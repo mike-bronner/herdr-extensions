@@ -3,27 +3,97 @@ name = "Agentic Panes Layout"
 version = "0.4.0"
 min_herdr_version = "0.9.0"
 description = "Lay out a workspace from a declarative TOML file: tabs, panes, commands, agents"
+
+# Windows is declared because the release publishes assets for it, and the two are one
+# decision rather than two. `["sh", ...]` cannot run on Windows, so a Windows user would
+# install the plugin, watch the shell shim never execute, and have no way to reach the
+# binary built for them. See herdr-plugin-kit SCOPE.md section 10.1.
+#
+# ⚠️ Declaring the platform makes those assets reachable. It does not make them tested: no
+# PowerShell shim in bin/ has ever been run or even parsed, and nobody on this project has
+# Windows hardware. Treat a bug there as new information rather than as a regression.
+#
+# 🚨 The two popups below are the part Windows does not reach, and that is recorded beside
+# them rather than here.
+platforms = ["macos", "linux", "windows"]
+
+# Getting the binary: fetch the one published for this platform, and compile only when no
+# verified binary can be had. Installing therefore needs no Rust toolchain, which is what
+# the shell shims in bin/ are for.
+#
+# 🔑 `--install` names the calling context, not the action. [[build]] fires only during
+# `herdr plugin install owner/repo` — measured as not running on plugin link, on enable,
+# or on a server restart — so the install is `github` by construction here, and the shim
+# asks Herdr what kind of install this is only on the startup path. See docs/design.md.
+#
+# Herdr supports per-item `platforms` that override the list above, so each shim is
+# declared twice: once for the shell and once for PowerShell. The `sh` entry comes first
+# in every pair, deliberately: whether Herdr filters by platform before it runs one is not
+# something anybody here has verified, and if it ever took the first entry regardless, the
+# platforms that are actually tested are the ones that would win.
+[[build]]
+command = ["sh", "bin/build", "--install"]
 platforms = ["macos", "linux"]
 
 [[build]]
-command = ["sh", "bin/build"]
+command = ["powershell", "-File", "bin/build.ps1", "--install"]
+platforms = ["windows"]
 
+# [[startup]] runs once per enabled plugin at every server start, and again on live
+# handoff. That it fires for a LINKED plugin is the case that matters, and it was measured
+# twice on 0.9.0 rather than inferred: the marker was written exactly once after a server
+# restart, and never on the link itself.
+#
+# The same shim with no flag, so a linked checkout that has been pulled is rebuilt when
+# the server starts. Without the flag it asks Herdr what kind of install this is, and a
+# local working tree compiles rather than fetching a binary built from somebody else's
+# commit.
 [[startup]]
 command = ["sh", "bin/build"]
+platforms = ["macos", "linux"]
 
+[[startup]]
+command = ["powershell", "-File", "bin/build.ps1"]
+platforms = ["windows"]
+
+# A plugin manifest cannot declare keybindings: RawPluginManifest has no `keys` field at
+# either version, so a [[keys.command]] block inside one is silently ignored. What it can
+# declare is an action, which the user's own binding then names as
+# `type = "plugin_action"`.
+#
+# The action's command is the launcher, never target/release: bin/launcher rebuilds the
+# binary when the source is newer and then execs it, so a linked checkout still picks up
+# a `git pull`, and a path under target/ would break the moment the profile changed.
 [[actions]]
 id = "apply"
 title = "Apply agent layout"
 contexts = ["workspace", "global"]
-command = ["sh", "bin/agent-layout", "--rebuild"]
+command = ["sh", "bin/launcher", "--rebuild"]
 
+# 🚨 One entry per pane, and `platforms` is absent on purpose: on a pane that key does not
+# do what it does on a build step. ✅ Measured against a live Herdr 0.9.0 on 2026-09-13 by
+# a sibling plugin: two [[panes]] entries sharing an id are refused even when their
+# `platforms` lists are disjoint, the whole manifest then fails to load, and Herdr serves
+# a cached older copy — so the plugin keeps working as an earlier version with nothing
+# saying so. A pane id has to be unique across every entry, whatever `platforms` says,
+# which is what makes the doubling above legal and the same doubling here fatal.
+#
+# ⚠️ So both popups run `sh` everywhere, and neither will open on Windows. The PowerShell
+# launcher stays in bin/ for the day somebody can test one.
+#
+# The ids are the kit's own entrypoint names, because the kit's `dialog::ask` and the
+# conventions its `report` module fixes are what put them in the request. A drift between
+# a constant and this file opens nothing: for the confirmation that means an unaskable
+# question, which answers "change nothing" and would silently stop rebuilds from ever
+# closing an agent pane, and for the issues popup it means a broken config goes back to
+# being invisible.
 [[panes]]
-id = "confirm"
+id = "dialog"
 title = "Agent layout"
 placement = "popup"
 width = "60%"
-height = "30%"
-command = ["sh", "bin/agent-layout", "--confirm"]
+height = "40%"
+command = ["sh", "bin/launcher", "--confirm"]
 
 [[panes]]
 id = "issues"
@@ -31,7 +101,7 @@ title = "Agent layout: config problems"
 placement = "popup"
 width = "80%"
 height = "60%"
-command = ["sh", "bin/agent-layout", "--issues"]
+command = ["sh", "bin/launcher", "--issues"]
 
 [[events]]
 on = "worktree.created"

@@ -41,9 +41,26 @@ a feature.
 
 ### Requirements
 
-**A Rust toolchain, 1.74 or newer**, with `cargo` on the machine. The plugin is a
-Rust binary and is compiled from source; Herdr installs no toolchains, so this one
-is yours to have. Nothing else is needed at runtime.
+**Nothing, if a binary is published for your platform.** The plugin now downloads the
+release built for it, verifies its published checksum before anything executes, and
+compiles only when no verified binary can be had. A release publishes six: macOS and
+Linux on arm64 and x64, and both Windows targets.
+
+**A Rust toolchain, if you are compiling** — a linked working copy always is, and so is
+any platform or commit with no published asset. No minimum version is declared, because
+the number would be whatever the dependency tree currently demands rather than anything
+this plugin chose; at the time of writing that tree needs **1.85**, since `herdr-plugin-kit`
+pulls in crates declaring `edition = "2024"`. Herdr installs no toolchains, so this one is
+yours to have.
+
+🚨 **Windows is compile-verified and nothing more.** The release publishes assets for both
+Windows targets and the manifest declares the platform, because holding the declaration
+back would publish two files nobody could install. But nobody on this project has Windows
+hardware: no PowerShell shim under `bin/` has ever been run or even parsed, and **neither
+popup opens there at all** — a pane entry cannot be declared twice, so both run `sh`, which
+Windows does not have. The confirmation before a rebuild that would close a running agent
+is one of those popups, and an unaskable question changes nothing rather than destroying
+anything. Treat a bug on Windows as new information rather than as a regression.
 
 ```sh
 # macOS, via Homebrew
@@ -67,8 +84,8 @@ build. So a linked checkout is refreshed whenever you restart Herdr, without wai
 for something to invoke the plugin. Measured as firing for a linked plugin, not
 inferred.
 
-**Everything else** is covered by `bin/agent-layout`, a small `sh` shim that
-builds the binary when it is missing or when the sources are newer, then execs it.
+**Everything else** is covered by `bin/launcher`, a small `sh` shim that
+builds or fetches the binary when it is missing or behind, then execs it.
 That is what catches a source edit while a server is already running, which no
 manifest hook fires for. `[[build]]` runs on neither `herdr plugin link` nor update
 — verified rather than assumed, and the evidence is in
@@ -97,10 +114,12 @@ neither cargo nor a built binary, it says so rather than going quiet.
 worktree lays it out, and so does opening one. Anything else exits at once. It hands
 off to the layout binary with `--from-event`.
 
-The binary then refuses to act unless the workspace is the **focused** one.
-`herdr worktree create --no-focus` emits `worktree.created` with
-`"focused": false`, and laying out an unfocused workspace would start an agent in
-whatever you were looking at instead.
+The binary then lays out **the workspace the event names**, read from the payload's
+workspace id, whether or not it is focused. It has to: on Herdr 0.9.1, a worktree
+made with the UI's `new_worktree` (prefix+ctrl+n) sends `worktree.created` about
+10ms before Herdr focuses it, so the payload says `"focused": false`. One
+consequence: `herdr worktree create --no-focus` sends the same `false`, so a
+`--no-focus` worktree gets its layout, and its agent, in the background.
 
 Both events act, which needed checking rather than assuming: two acting subscriptions
 firing for one action would race to split the same pane. Measured on Herdr 0.9.0 that
@@ -219,7 +238,7 @@ For invoking the script directly, or if you would rather not use an action:
 [[keys.command]]
 key = "prefix+ctrl+l"
 type = "shell"
-command = "/absolute/path/to/herdr-plugin-agentic-panes-layout/bin/agent-layout"
+command = "/absolute/path/to/herdr-plugin-agentic-panes-layout/bin/launcher"
 ```
 
 **The absolute path is required here**, for the `HERDR_PLUGIN_ROOT` reason above.
@@ -237,8 +256,8 @@ herdr plugin list
 # - mikebronner.agentic-panes-layout (Agentic Panes Layout) enabled [local:/path/to/checkout]
 ```
 
-The path in brackets is the plugin root. Every `bin/agent-layout ...` in this document
-means that path plus `/bin/agent-layout`. If you linked the plugin yourself you already
+The path in brackets is the plugin root. Every `bin/launcher ...` in this document
+means that path plus `/bin/launcher`. If you linked the plugin yourself you already
 know it; if you installed from GitHub, this is how to find it.
 
 ## Configure
@@ -347,7 +366,7 @@ matching and there are no globs.
 ### Check it before you rely on it
 
 ```sh
-bin/agent-layout --check
+bin/launcher --check
 ```
 
 Do this after every edit. It reports every problem, says which layouts are usable, and
@@ -379,7 +398,7 @@ Every diagnostic also goes to stderr, which is what
 ### Check which version is actually running
 
 ```sh
-bin/agent-layout --version
+bin/launcher --version
 ```
 
 ```
@@ -423,7 +442,7 @@ degrades to a sentence rather than an error.
 ### Check a config before you rely on it
 
 ```sh
-bin/agent-layout --check
+bin/launcher --check
 ```
 
 It prints the problems it found, the layout that would be chosen and why, and the tabs
@@ -459,13 +478,13 @@ name derived from that workspace's label. The keybinding presses it that way, so
 that behaviour is fixed.
 
 ```sh
-bin/agent-layout [--from-event] [--workspace <id>] [--agent-name <name>]
+bin/launcher [--from-event] [--workspace <id>] [--agent-name <name>]
 ```
 
-`--from-event` marks the automatic path. It reads `HERDR_PLUGIN_EVENT_JSON` and
-does nothing unless that workspace is the focused one, and it opts into the
-tab-name guard so an existing tab is skipped. The event hook passes it and nothing
-else does.
+`--from-event` marks the automatic path. It lays out the workspace whose id
+`HERDR_PLUGIN_EVENT_JSON` names, and does nothing when the payload names none. It
+also opts into the tab-name guard so an existing tab is skipped. The event hook
+passes it and nothing else does. It cannot be combined with `--workspace`.
 
 `--confirm` is how the plugin runs *itself* inside the confirmation popup. It is
 declared in the manifest's `[[panes]]` block and is not for you to type.

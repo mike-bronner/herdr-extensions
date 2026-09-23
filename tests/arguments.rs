@@ -1,4 +1,4 @@
-//! The argument list, the workspace it targets, and the event gate.
+//! The argument list, and the workspace it targets.
 //!
 //! Every parse case asserts that nothing changed, which is the point: the parse
 //! happens first, so a usage error must cost the caller nothing. Asserting the
@@ -10,10 +10,10 @@ mod support;
 use serde_json::json;
 use support::*;
 
-fn payload(focused: bool) -> String {
+fn payload(workspace_id: &str, focused: bool) -> String {
     json!({"event": "worktree_created",
            "data": {"type": "worktree_created",
-                    "workspace": {"workspace_id": "w9", "focused": focused}}})
+                    "workspace": {"workspace_id": workspace_id, "focused": focused}}})
     .to_string()
 }
 
@@ -220,18 +220,81 @@ fn no_focused_workspace_does_not_stop_a_targeted_run() {
 }
 
 // ---------------------------------------------------------------------------
-// The event gate.
+// The event target.
 //
-// v0.2.0 answered "is the new workspace the focused one?" in bin/on-event, with a
-// Python one-liner. The gate now lives behind --from-event, which the hook passes
-// and nothing else does. Its reason is unchanged: `herdr worktree create
-// --no-focus` emits worktree.created with "focused": false, and laying out an
-// unfocused workspace would start an agent in whatever the user is looking at.
+// --from-event lays out the workspace the payload names, whatever its focus state.
+// It used to lay out the focused workspace behind a gate that refused unfocused
+// payloads, and that gate refused the case the plugin exists for: measured on 0.9.1,
+// a UI new_worktree (prefix+ctrl+n) emits worktree.created about 10ms before Herdr
+// focuses the new workspace, so its payload carries "focused": false. `herdr worktree
+// create --no-focus` sends the same false, so it now gets its layout too, in the
+// background.
 //
 // The flag is explicit rather than inferred from the presence of the environment
 // variable, so that an ambient HERDR_PLUGIN_EVENT_JSON cannot silently change what
 // a keybinding press does.
 // ---------------------------------------------------------------------------
+
+#[test]
+fn an_unfocused_event_workspace_is_laid_out() {
+    // The UI new_worktree case. The payload names w7 and says it is not focused, while
+    // the server still reports w9 as focused. The layout must land on w7.
+    let stub = Stub::start(Script {
+        workspaces: two_workspaces(),
+        panes: one_bare_pane_in_t7(),
+        ..Script::default()
+    });
+    let run = run_with_env(
+        &stub,
+        &["--from-event"],
+        None,
+        &[("HERDR_PLUGIN_EVENT_JSON", &payload("w7", false))],
+    );
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    assert_eq!(
+        stub.params_for("pane.list"),
+        vec![json!({"workspace_id": "w7"})]
+    );
+    assert_eq!(
+        stub.applies(),
+        vec![(Applied::Replace("t7".into()), "agent".to_string())]
+    );
+    assert_eq!(
+        stub.params_for("agent.start")[0]["name"],
+        json!("other-proj")
+    );
+}
+
+#[test]
+fn the_captured_new_worktree_payload_is_laid_out() {
+    // The shape Herdr 0.9.1 really sent for prefix+ctrl+n, trimmed to the fields that
+    // exist around the ones this program reads. Extra fields must not get in the way.
+    let stub = Stub::start(Script {
+        workspaces: two_workspaces(),
+        panes: one_bare_pane_in_t7(),
+        ..Script::default()
+    });
+    let captured = json!({"event": "worktree_created",
+        "data": {"type": "worktree_created",
+                 "workspace": {"workspace_id": "w7", "number": 26,
+                               "label": "worktree-brave-stone-08b0", "focused": false,
+                               "pane_count": 1, "tab_count": 1, "active_tab_id": "t7",
+                               "worktree": {}},
+                 "worktree": {}}})
+    .to_string();
+    let run = run_with_env(
+        &stub,
+        &["--from-event"],
+        None,
+        &[("HERDR_PLUGIN_EVENT_JSON", &captured)],
+    );
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    assert_eq!(
+        stub.params_for("pane.list"),
+        vec![json!({"workspace_id": "w7"})]
+    );
+    assert_eq!(stub.applies().len(), 1, "{:?}", stub.methods());
+}
 
 #[test]
 fn a_focused_event_workspace_is_laid_out() {
@@ -240,36 +303,26 @@ fn a_focused_event_workspace_is_laid_out() {
         &stub,
         &["--from-event"],
         None,
-        &[("HERDR_PLUGIN_EVENT_JSON", &payload(true))],
+        &[("HERDR_PLUGIN_EVENT_JSON", &payload("w9", true))],
     );
     assert_eq!(run.status, 0, "{}", run.stderr);
     assert_eq!(stub.applies().len(), 1);
 }
 
 #[test]
-fn an_unfocused_event_workspace_is_refused_silently() {
-    let stub = Stub::start(Script::default());
-    let run = run_with_env(
-        &stub,
-        &["--from-event"],
-        None,
-        &[("HERDR_PLUGIN_EVENT_JSON", &payload(false))],
-    );
-    assert_eq!(run.status, 0, "{}", run.stderr);
-    assert!(stub.requests().is_empty(), "{:?}", stub.requests());
-}
-
-#[test]
-fn a_payload_that_cannot_be_read_is_refused() {
-    // Fail closed on every shape that is not a focused workspace. A gate that
-    // fell open on malformed input would act on exactly the events nobody
-    // designed for.
+fn a_payload_without_a_usable_workspace_id_sends_nothing() {
+    // Exit 0 and not one request. Herdr records a non-zero hook exit as a failure,
+    // and "this event was not mine" is not a failure. Falling back to the focused
+    // workspace instead would lay out whatever the user is looking at.
     for raw in [
         "not json",
         "",
         r#"{"event":"worktree_created","data":{}}"#,
         r#"{"data":{"workspace":{}}}"#,
-        r#"{"data":{"workspace":{"focused":"yes"}}}"#,
+        r#"{"data":{"workspace":{"focused":true}}}"#,
+        r#"{"data":{"workspace":{"workspace_id":""}}}"#,
+        r#"{"data":{"workspace":{"workspace_id":7}}}"#,
+        r#"{"workspace":{"workspace_id":"w9"}}"#,
     ] {
         let stub = Stub::start(Script::default());
         let run = run_with_env(
@@ -286,6 +339,52 @@ fn a_payload_that_cannot_be_read_is_refused() {
             stub.requests()
         );
     }
+}
+
+#[test]
+fn an_event_workspace_the_server_does_not_list_is_fatal() {
+    // The same answer --workspace gives a stale id, for the same reason: falling back
+    // to the focused workspace would lay out whatever the user is looking at.
+    let stub = Stub::start(Script {
+        workspaces: two_workspaces(),
+        ..Script::default()
+    });
+    let run = run_with_env(
+        &stub,
+        &["--from-event"],
+        None,
+        &[("HERDR_PLUGIN_EVENT_JSON", &payload("w404", false))],
+    );
+    assert_eq!(run.status, 1);
+    assert!(
+        run.says("no workspace \"w404\" in the Herdr server"),
+        "{}",
+        run.stderr
+    );
+    assert!(stub.changing().is_empty());
+}
+
+#[test]
+fn from_event_and_workspace_together_are_a_usage_error() {
+    // Two targets and no obvious winner. Fail closed before anything is read.
+    let stub = Stub::start(Script::default());
+    let run = run_with_env(
+        &stub,
+        &["--from-event", "--workspace", "w7"],
+        None,
+        &[("HERDR_PLUGIN_EVENT_JSON", &payload("w9", true))],
+    );
+    assert_eq!(run.status, 1);
+    assert!(
+        run.says("--from-event and --workspace both name a workspace"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        stub.methods_besides_the_toast().is_empty(),
+        "{:?}",
+        stub.methods()
+    );
 }
 
 #[test]
@@ -314,13 +413,17 @@ fn an_opened_workspace_is_laid_out_like_a_created_one() {
 }
 
 #[test]
-fn an_unfocused_opened_workspace_is_still_refused() {
-    // The gate has to hold on BOTH acting paths. A second subscription doubles the
-    // chances of laying out whatever the user is actually looking at.
-    let stub = Stub::start(Script::default());
+fn an_unfocused_opened_workspace_is_laid_out_too() {
+    // `herdr worktree open` from the CLI reports "focused": false and does not focus
+    // the workspace. It is targeted by id like a created one.
+    let stub = Stub::start(Script {
+        workspaces: two_workspaces(),
+        panes: one_bare_pane_in_t7(),
+        ..Script::default()
+    });
     let opened = json!({"event": "worktree_opened",
                         "data": {"type": "worktree_opened", "already_open": false,
-                                 "workspace": {"workspace_id": "w9", "focused": false}}})
+                                 "workspace": {"workspace_id": "w7", "focused": false}}})
     .to_string();
     let run = run_with_env(
         &stub,
@@ -329,9 +432,12 @@ fn an_unfocused_opened_workspace_is_still_refused() {
         &[("HERDR_PLUGIN_EVENT_JSON", &opened)],
     );
     assert_eq!(run.status, 0, "{}", run.stderr);
-    assert!(stub.requests().is_empty(), "{:?}", stub.requests());
+    assert_eq!(
+        stub.params_for("pane.list"),
+        vec![json!({"workspace_id": "w7"})]
+    );
+    assert_eq!(stub.applies().len(), 1, "{:?}", stub.methods());
 }
-
 #[test]
 fn reopening_an_already_open_workspace_changes_nothing() {
     // `already_open: true` is what reopening produces, measured on 0.9.0. The tab-name
@@ -373,16 +479,24 @@ fn a_missing_payload_variable_is_refused() {
 }
 
 #[test]
-fn the_gate_applies_only_when_the_flag_is_given() {
-    // Without --from-event an ambient payload must not gate anything, or a
-    // keybinding press in a shell that happens to carry one would do nothing.
-    let stub = Stub::start(Script::default());
+fn an_ambient_payload_does_not_retarget_a_bare_invocation() {
+    // Without --from-event an ambient payload must not change the target, or a
+    // keybinding press in a shell that happens to carry one would lay out the
+    // workspace the payload names instead of the focused one.
+    let stub = Stub::start(Script {
+        workspaces: two_workspaces(),
+        ..Script::default()
+    });
     let run = run_with_env(
         &stub,
         &[],
         None,
-        &[("HERDR_PLUGIN_EVENT_JSON", &payload(false))],
+        &[("HERDR_PLUGIN_EVENT_JSON", &payload("w7", false))],
     );
     assert_eq!(run.status, 0, "{}", run.stderr);
+    assert_eq!(
+        stub.params_for("pane.list"),
+        vec![json!({"workspace_id": "w9"})]
+    );
     assert_eq!(stub.applies().len(), 1);
 }

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use herdr_plugin_kit::env::{Environment, CONFIG_PATH_VAR, PLUGIN_CONFIG_DIR_VAR};
 use serde::Deserialize;
 
 pub const FILE_NAME: &str = "agent-layout.toml";
@@ -119,9 +120,15 @@ pub struct Loaded {
     pub unusable: Vec<String>,
 }
 
-pub fn config_root() -> PathBuf {
-    if let Some(raw) = non_empty_var("HERDR_CONFIG_PATH") {
-        let path = expand_home(&raw);
+/// Herdr's config root, from the launch contract the kit reads.
+///
+/// The two `HERDR_*` variables are named through the kit's constants rather than as
+/// string literals here. They are the launch contract's own names, Herdr writes them down
+/// nowhere, and a typo in one of these is a config file silently read from the wrong
+/// place.
+pub fn config_root(env: &Environment) -> PathBuf {
+    if let Some(raw) = non_empty(env, CONFIG_PATH_VAR) {
+        let path = env.expanduser(raw);
         if path.is_dir() {
             return path;
         }
@@ -132,8 +139,8 @@ pub fn config_root() -> PathBuf {
         }
     }
 
-    if let Some(raw) = non_empty_var("HERDR_PLUGIN_CONFIG_DIR") {
-        let dir = PathBuf::from(trim_slashes(&raw));
+    if let Some(raw) = non_empty(env, PLUGIN_CONFIG_DIR_VAR) {
+        let dir = PathBuf::from(trim_slashes(raw));
         if let Some(root) = dir.parent().and_then(Path::parent).and_then(Path::parent) {
             if !root.as_os_str().is_empty() {
                 return root.to_path_buf();
@@ -141,9 +148,9 @@ pub fn config_root() -> PathBuf {
         }
     }
 
-    let base = match non_empty_var("XDG_CONFIG_HOME") {
-        Some(raw) => expand_home(&raw),
-        None => expand_home("~/.config"),
+    let base = match non_empty(env, "XDG_CONFIG_HOME") {
+        Some(raw) => env.expanduser(raw),
+        None => env.expanduser("~/.config"),
     };
     let release = base.join("herdr");
     let debug = base.join("herdr-dev");
@@ -153,12 +160,12 @@ pub fn config_root() -> PathBuf {
     release
 }
 
-pub fn config_path() -> PathBuf {
-    config_root().join(FILE_NAME)
+pub fn config_path(env: &Environment) -> PathBuf {
+    config_root(env).join(FILE_NAME)
 }
 
-pub fn load() -> Loaded {
-    load_from(&config_path())
+pub fn load(env: &Environment) -> Loaded {
+    load_from(&config_path(env))
 }
 
 pub fn load_from(path: &Path) -> Loaded {
@@ -254,12 +261,12 @@ pub struct Chosen {
 }
 
 impl Loaded {
-    pub fn choose(&self, candidates: &[String]) -> Chosen {
+    pub fn choose(&self, env: &Environment, candidates: &[String]) -> Chosen {
         let rule = self
             .config
             .projects
             .iter()
-            .find(|rule| matches_project(&rule.path, candidates));
+            .find(|rule| matches_project(env, &rule.path, candidates));
         let name = rule
             .map(|r| r.layout.clone())
             .or_else(|| self.config.default.clone());
@@ -312,12 +319,12 @@ impl Loaded {
     }
 }
 
-pub fn matches_project(rule_path: &str, candidates: &[String]) -> bool {
-    let wanted = normalise(rule_path);
+pub fn matches_project(env: &Environment, rule_path: &str, candidates: &[String]) -> bool {
+    let wanted = normalise(env, rule_path);
     if wanted.as_os_str().is_empty() {
         return false;
     }
-    candidates.iter().any(|c| normalise(c) == wanted)
+    candidates.iter().any(|c| normalise(env, c) == wanted)
 }
 
 /// Where a key belongs, when it is a real key in the wrong table.
@@ -454,8 +461,8 @@ fn check_layout(name: &str, layout: &Layout, problems: &mut Vec<String>) {
     }
 }
 
-fn normalise(raw: &str) -> PathBuf {
-    let expanded = expand_home(raw);
+fn normalise(env: &Environment, raw: &str) -> PathBuf {
+    let expanded = env.expanduser(raw);
     PathBuf::from(trim_slashes(&expanded.to_string_lossy()))
 }
 
@@ -468,24 +475,13 @@ fn trim_slashes(raw: &str) -> String {
     }
 }
 
-fn expand_home(raw: &str) -> PathBuf {
-    if raw == "~" {
-        return home();
-    }
-    match raw.strip_prefix("~/") {
-        Some(rest) => home().join(rest),
-        None => PathBuf::from(raw),
-    }
-}
-
-fn home() -> PathBuf {
-    non_empty_var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
-}
-
-fn non_empty_var(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
+/// A variable that is set to something, treating an empty value as absent.
+///
+/// ⚠️ The kit's `Environment::get` reports set-but-empty apart from absent, deliberately,
+/// because its callers differ on which they want. Every reader here wants them the same:
+/// an empty config path names no directory.
+fn non_empty<'a>(env: &'a Environment, name: &str) -> Option<&'a str> {
+    env.get(name).filter(|value| !value.is_empty())
 }
 
 fn first_line(text: &str) -> String {

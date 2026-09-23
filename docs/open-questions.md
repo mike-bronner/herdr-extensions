@@ -60,12 +60,16 @@ skip branch rather than the rebuild branch.
 
 `herdr worktree open` from the CLI reports `focused: false` in its payload, and the
 workspace really is not focused afterwards. `worktree open` has no `--focus` flag.
-Since the focused gate is kept on both acting paths — laying out an unfocused workspace
-starts an agent in whatever the user is looking at — **a CLI `worktree open` will not
-lay out**. Whether Herdr's TUI focuses on open is unmeasured, because it needs an
-attached client. If opening through the TUI turns out not to focus either, this
-resolution has no effect in practice and the gate is what to revisit, not the
-subscription.
+This used to mean **a CLI `worktree open` would not lay out**, because a focused gate
+refused every unfocused payload on both acting paths.
+
+**Resolved 2026-09-23: the gate is gone.** The event path now lays out the workspace
+the payload names by `workspace_id`, whatever its focus state. The trigger was a
+measurement on Herdr 0.9.1: a real UI `new_worktree` (prefix+ctrl+n) sent
+`worktree.created` with `"focused": false`, about 10ms before Herdr focused the new
+workspace, so the gate refused the very case the plugin exists for. See
+[`herdr-behaviour.md`](herdr-behaviour.md). A CLI `worktree open` now lays out too, and
+so does `worktree create --no-focus`, in the background. Mike accepted that.
 
 ---
 
@@ -181,9 +185,24 @@ of them carries a live agent across.
 
 ---
 
-## Should `api::notify` read the `reason` it already receives?
+## Should the plugin **act** on the `reason` it now receives?
 
-**Open. Mike's call, and deliberately not taken while writing this up.**
+**Half closed by the herdr-plugin-kit migration, and the remaining half is still Mike's
+call.**
+
+➕ **What changed: the response is no longer discarded.** `api::notify` answers a
+`NotificationShowReason`, which is a real Rust enum of five values rather than a string,
+so an unknown value fails to deserialize instead of falling through a match. The kit's
+`surface::Transport` makes that the contract rather than a courtesy: an implementation that
+threw the reason away and answered success would reintroduce the defect inside the module
+that fixes it. Every caller in this plugin can now ask.
+
+⚠️ **What has not changed: nothing asks.** `main.rs`'s `report` writes `let _ =`, and
+`issues::show` hands the reason to a caller that drops it. So the information is present
+and typed and still unread, which is a better position than before and not the one the
+question was asking for.
+
+Everything below is the original question, and all of it still stands.
 
 `notification.show` answers with `shown` and a `reason`. That is Herdr telling the
 caller whether the message landed: `shown` means it rendered, `no_foreground_client`

@@ -11,6 +11,20 @@
 //! boundaries cannot be lost the way `"$*"` lost them in the old stub. The old
 //! suite needed two logs to prove a label with a space stayed one argument;
 //! here the recorded `params` carries the string whole or the test fails.
+//!
+//! # Every answer is a shape the kit's generated types accept
+//!
+//! 🚨 **The fixtures below are terse and the wire is not, and `fill_required` is what
+//! bridges them.** The plugin now reads Herdr's answers through types generated from
+//! Herdr's own schema, so a `pane_list` missing `agent_status` or `revision` is a
+//! `CallError::Protocol` rather than a field nobody looked at. The hand-written client
+//! this replaced read three keys off each object and ignored the rest, which is exactly
+//! how a plugin drifts from the server it talks to.
+//!
+//! 🔑 **The filling happens in the stub rather than in each fixture.** Herdr's
+//! required-field set is one fact, it belongs in one place, and a test about which tab
+//! gets replaced should not have to restate seven fields to say a pane exists. A fixture
+//! that names a field keeps its own value; only what it leaves out is supplied.
 
 #![allow(dead_code)]
 
@@ -25,6 +39,21 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 pub const LAUNCHD_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// The word the confirmation popup writes when the user chose the primary button.
+///
+/// Taken from the kit rather than spelled out, because `dialog::ask` is what reads it and
+/// a second spelling here would make one choice unreachable without failing anything.
+pub const PRIMARY: &str = herdr_plugin_kit::dialog::PRIMARY_WORD;
+
+/// The word the confirmation popup writes when the user cancelled.
+pub const CANCEL: &str = herdr_plugin_kit::dialog::CANCEL_WORD;
+
+/// Where the confirmation popup writes its answer, as `dialog::ask` names it.
+pub const ANSWER_FILE_VAR: &str = herdr_plugin_kit::dialog::ANSWER_FILE_VAR;
+
+/// Where the confirmation popup writes its own process id.
+pub const STARTED_FILE_VAR: &str = herdr_plugin_kit::dialog::STARTED_FILE_VAR;
 
 /// A short-lived directory under /private/tmp.
 ///
@@ -159,6 +188,75 @@ impl Script {
         self.busy_for = n;
         self
     }
+}
+
+/// Fills in every field Herdr's schema requires and the fixture left out.
+///
+/// It never overwrites a value a fixture set, so a test that cares about `focused` or
+/// `cwd` still decides it. What it supplies is the housekeeping a test has no opinion
+/// about and the generated types refuse to do without.
+fn fill(value: &mut Value, defaults: &[(&str, Value)]) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for (key, fallback) in defaults {
+        object
+            .entry(key.to_string())
+            .or_insert_with(|| fallback.clone());
+    }
+}
+
+/// Fills a list answer: the result's own `type` tag, and every element's required fields.
+///
+/// 🔑 **The `type` tag is the half that matters most, and no fixture carried it.** Each
+/// generated result type declares its tag as a one-variant enum, so an answer meant for
+/// another call fails to deserialize instead of being read as this one. The hand-written
+/// client checked nothing of the sort, which is why several fixtures here never had a
+/// `type` at all and nothing noticed.
+fn fill_list(answer: &Value, tag: &str, key: &str, defaults: &[(&str, Value)]) -> Value {
+    let mut answer = answer.clone();
+    fill(&mut answer, &[("type", json!(tag))]);
+    if let Some(list) = answer.get_mut(key).and_then(Value::as_array_mut) {
+        for element in list.iter_mut() {
+            fill(element, defaults);
+        }
+    }
+    answer
+}
+
+/// What a `pane_list` element needs beyond what a fixture says about it.
+fn pane_defaults() -> Vec<(&'static str, Value)> {
+    vec![
+        ("agent_status", json!("idle")),
+        ("focused", json!(false)),
+        ("revision", json!(1)),
+        ("tab_id", json!("t1")),
+        ("terminal_id", json!("term1")),
+        ("workspace_id", json!("w9")),
+    ]
+}
+
+fn workspace_defaults() -> Vec<(&'static str, Value)> {
+    vec![
+        ("active_tab_id", json!("t1")),
+        ("agent_status", json!("idle")),
+        ("focused", json!(false)),
+        ("label", json!("a workspace")),
+        ("number", json!(1)),
+        ("pane_count", json!(1)),
+        ("tab_count", json!(1)),
+    ]
+}
+
+fn tab_defaults() -> Vec<(&'static str, Value)> {
+    vec![
+        ("agent_status", json!("idle")),
+        ("focused", json!(false)),
+        ("label", json!("1")),
+        ("number", json!(1)),
+        ("pane_count", json!(1)),
+        ("workspace_id", json!("w9")),
+    ]
 }
 
 pub fn one_workspace() -> Value {
@@ -386,9 +484,19 @@ fn answer_for(
     }
 
     match method {
-        "workspace.list" => ok(script.workspaces.clone()),
-        "pane.list" => ok(script.panes.clone()),
-        "tab.list" => ok(script.tabs.clone()),
+        "workspace.list" => ok(fill_list(
+            &script.workspaces,
+            "workspace_list",
+            "workspaces",
+            &workspace_defaults(),
+        )),
+        "pane.list" => ok(fill_list(
+            &script.panes,
+            "pane_list",
+            "panes",
+            &pane_defaults(),
+        )),
+        "tab.list" => ok(fill_list(&script.tabs, "tab_list", "tabs", &tab_defaults())),
         "tab.rename" => ok(json!({"type": "tab_info", "tab": {"tab_id": "t1"}})),
         "tab.create" => {
             let n = tabs.fetch_add(1, Ordering::SeqCst) + 1;
@@ -415,9 +523,15 @@ fn answer_for(
                 }
                 root = chain;
             }
+            // `focused_pane_id` and `zoomed` are required by Herdr's own schema and no
+            // fixture ever supplied them, because the client this replaced read only
+            // `layout.root`. The plugin still reads only the root; the difference is that
+            // an answer missing a declared field now fails rather than passing unread.
             ok(json!({"type": "layout_apply",
                       "layout": {"workspace_id": "w9",
                                  "tab_id": format!("t{}", n),
+                                 "focused_pane_id": format!("t{}p1", n),
+                                 "zoomed": false,
                                  "root": root}}))
         }
         "pane.split" => {
@@ -428,7 +542,12 @@ fn answer_for(
             ok(json!({"type": "pane_info",
                       "pane": {"pane_id": format!("p{}", n + 1)}}))
         }
-        "pane.rename" => ok(json!({"type": "pane_info", "pane": {"pane_id": "p1"}})),
+        "pane.rename" => {
+            let mut pane = json!({"pane_id": params.get("pane_id").cloned()
+                                             .unwrap_or(json!("p1"))});
+            fill(&mut pane, &pane_defaults());
+            ok(json!({"type": "pane_info", "pane": pane}))
+        }
         "pane.send_input" => ok(json!({"type": "ok"})),
         "agent.start" => {
             // A pane that has not reached its prompt yet. Counted across calls so a
@@ -442,8 +561,16 @@ fn answer_for(
             }
             match &script.agent_error {
                 Some(code) => fail(code),
-                None => ok(json!({"type": "agent_started",
-                                  "agent": {"name": name}})),
+                None => {
+                    let mut agent = json!({"name": name,
+                                           "pane_id": params.get("pane_id").cloned()
+                                                            .unwrap_or(json!("p1"))});
+                    fill(&mut agent, &pane_defaults());
+                    // `argv` is required and no fixture had it: the plugin reads nothing
+                    // out of this answer beyond whether it arrived, and under the old
+                    // client an answer of any shape at all counted as a success.
+                    ok(json!({"type": "agent_started", "agent": agent, "argv": []}))
+                }
             }
         }
         "pane.close" => ok(json!({"type": "ok"})),
@@ -462,14 +589,14 @@ fn answer_for(
                     .map(|s| s.to_string())
             };
             if let Some(answer) = &script.popup_answer {
-                if let Some(started) = path_for("AGENT_LAYOUT_STARTED_FILE") {
+                if let Some(started) = path_for(STARTED_FILE_VAR) {
                     let _ = std::fs::write(started, std::process::id().to_string());
                 }
-                if let Some(path) = path_for("AGENT_LAYOUT_ANSWER_FILE") {
+                if let Some(path) = path_for(ANSWER_FILE_VAR) {
                     let _ = std::fs::write(path, answer);
                 }
             } else if script.popup_dies_unanswered {
-                if let Some(started) = path_for("AGENT_LAYOUT_STARTED_FILE") {
+                if let Some(started) = path_for(STARTED_FILE_VAR) {
                     let _ = std::fs::write(started, dead_pid());
                 }
             }
@@ -477,7 +604,16 @@ fn answer_for(
             ok(json!({"type": "ok"}))
         }
         "plugin.pane.close" => ok(json!({"type": "ok"})),
-        "notification.show" => ok(json!({"type": "notification_show", "shown": false})),
+        // 🚨 `reason` is required, and the fixture that stood here answered `shown: false`
+        // without one. That was readable under the old client only because it discarded
+        // the whole response, which is the defect the kit's §7.2 exists to fix: a dropped
+        // toast and a delivered one were indistinguishable from data already in hand.
+        //
+        // `no_foreground_client` is what a server with no attached UI answers, and it is
+        // what this stub is: nothing is drawing anything here.
+        "notification.show" => ok(json!({"type": "notification_show",
+                                         "shown": false,
+                                         "reason": "no_foreground_client"})),
         _ => fail("unhandled_by_stub"),
     }
 }

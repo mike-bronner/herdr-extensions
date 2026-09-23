@@ -20,46 +20,135 @@
 //! same call answers `shown: true`. The three limits above are the real argument and
 //! they were measured separately.
 //!
-//! A pane sidesteps all of it: our own terminal, our own colours, every issue in one
-//! place, no rate limit.
-//!
 //! **It never gates the layout.** The panes are built first and this is opened
 //! afterwards, without waiting. A cosmetic warning must not make somebody wait on a
 //! dialog to get their workspace.
+//!
+//! # What came from the kit, and the one thing that did not
+//!
+//! The kit's `report` module was promoted from this file, and this module now takes back
+//! everything about it that two plugins have to agree on: the entrypoint name, the two
+//! environment variables, the popup's width and height, and the transport that opens it.
+//! One definition, shared, so the pane a plugin opens and the pane its manifest declares
+//! cannot drift apart.
+//!
+//! 🚨 **`report::send`'s routing policy is the exception, and it is a behaviour
+//! difference rather than a preference.** That function sends a toast first and opens the
+//! pane only when Herdr's delivery reason says nothing was shown. On a machine where the
+//! toast lands — the ordinary case — the pane would never open, and a list of config
+//! problems would arrive as a one-line toast saying how many there are. That is the
+//! failure this module was built to end: the plugin used to say a broken config was
+//! wrong and never say what was wrong with it, and the three limits above are why a toast
+//! cannot carry the list. So the toast and the pane are both sent, every time there is
+//! something to report.
+//!
+//! ✅ **What `report::send` was right about is taken.** The toast's delivery reason is
+//! read rather than discarded, which is the defect that module exists to fix.
 
 use std::path::PathBuf;
 
-use serde_json::json;
+use herdr_plugin_kit::api::client::Client;
+use herdr_plugin_kit::api::generated::{
+    NotificationShowReason, PluginPaneOpenParams, PluginPanePlacement, PopupSize, PopupSizeString,
+};
+use herdr_plugin_kit::env::Environment;
+use herdr_plugin_kit::report;
+use herdr_plugin_kit::surface::Transport;
 
-use crate::api::Client;
-use crate::confirm::PLUGIN_ID;
+use crate::api::{self, PLUGIN_ID};
 
-pub const PANE_ENTRYPOINT: &str = "issues";
-pub const ISSUES_VAR: &str = "AGENT_LAYOUT_ISSUES_FILE";
-pub const HEADING_VAR: &str = "AGENT_LAYOUT_ISSUES_HEADING";
-
-/// Open the issues popup. Returns without waiting for it.
+/// The pane entrypoint this plugin declares for its issue reports.
 ///
-/// Failure to open is deliberately quiet here: stderr already carries every
-/// diagnostic, and a message about not being able to show messages helps nobody.
-pub fn show(client: &Client, heading: &str, diagnostics: &[String]) {
+/// Re-exported from the kit rather than restated. The kit fixes the convention so two
+/// plugins cannot name the same pane two ways, and each plugin declares the matching
+/// `[[panes]]` entry, which a crate cannot supply.
+pub const PANE_ENTRYPOINT: &str = report::ENTRYPOINT;
+
+/// Where the problems were written, for the popup to read.
+pub const ISSUES_VAR: &str = report::FILE_VAR;
+
+/// What the report is about, for the popup to head the list with.
+pub const HEADING_VAR: &str = report::HEADING_VAR;
+
+/// Open the issues popup and send one toast pointing at it. Returns without waiting.
+///
+/// The toast is one per run, never one per diagnostic. Measured on 0.9.0: a second toast
+/// answers `Busy`, and there is a rate limit on top of that, so the old per-diagnostic
+/// loop could never have shown more than its first item. The popup carries the detail;
+/// the toast is the nudge that something is wrong.
+///
+/// Failure to open the pane is deliberately quiet: stderr already carries every
+/// diagnostic, and a message about not being able to show messages helps nobody. The
+/// toast's delivery reason is handed back so the caller can say whether even the nudge
+/// landed.
+pub fn show(
+    client: &Client,
+    workspace_label: &str,
+    heading: &str,
+    diagnostics: &[String],
+) -> Option<Result<NotificationShowReason, String>> {
     if diagnostics.is_empty() {
-        return;
+        return None;
     }
-    let Some(path) = write_issues(diagnostics) else {
-        return;
-    };
-    let _ = client.call(
-        "plugin.pane.open",
-        json!({"plugin_id": PLUGIN_ID,
-               "entrypoint": PANE_ENTRYPOINT,
-               "placement": "popup",
-               "width": "80%",
-               "height": "60%",
-               "focus": true,
-               "env": {ISSUES_VAR: path.to_string_lossy(),
-                       HEADING_VAR: heading}}),
-    );
+
+    let sent = api::notify(client, &summary(workspace_label, diagnostics.len()));
+
+    if let Some(path) = write_issues(diagnostics) {
+        let _ = client
+            .clone()
+            .open_pane(open_params(heading, &path.to_string_lossy()));
+    }
+    Some(sent)
+}
+
+/// The toast's one line. It says how many and where the detail is, and nothing else,
+/// because one line is all a toast has.
+pub fn summary(workspace_label: &str, problems: usize) -> String {
+    format!(
+        "{}: {} problem{} in your config; see the popup",
+        workspace_label,
+        problems,
+        match problems {
+            1 => "",
+            _ => "s",
+        }
+    )
+}
+
+/// The `plugin.pane.open` request, built from the kit's own conventions.
+///
+/// ⚠️ The placement is `popup` and `workspace_id` is unset, both following what the kit
+/// measured against a live Herdr on 2026-09-11: sending `workspace_id` with a popup
+/// placement is refused outright, and with it unset the popup is visible only in the
+/// workspace that opened it.
+fn open_params(heading: &str, path: &str) -> PluginPaneOpenParams {
+    let mut env = std::collections::HashMap::new();
+    env.insert(HEADING_VAR.to_string(), heading.to_string());
+    env.insert(ISSUES_VAR.to_string(), path.to_string());
+
+    PluginPaneOpenParams {
+        cwd: None,
+        direction: None,
+        entrypoint: PANE_ENTRYPOINT.to_string(),
+        env,
+        focus: true,
+        height: popup_size(report::HEIGHT),
+        placement: Some(PluginPanePlacement::Popup),
+        plugin_id: PLUGIN_ID.to_string(),
+        target_pane_id: None,
+        width: popup_size(report::WIDTH),
+        workspace_id: None,
+    }
+}
+
+/// Builds a percentage size, or nothing when the text is not one.
+///
+/// The schema constrains these to `^(100|[1-9][0-9]?)%$`, so a malformed value cannot be
+/// represented. Answering `None` drops the size rather than the whole request.
+fn popup_size(percent: &str) -> Option<PopupSize> {
+    PopupSizeString::try_from(percent)
+        .ok()
+        .map(PopupSize::String)
 }
 
 /// Unique per call, not merely per process.
@@ -75,6 +164,11 @@ static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0)
 /// Only ever called with a non-empty slice: `show` returns before this when there is
 /// nothing to report, because the common case is a good config and it must cost no
 /// file, no pane and no process.
+///
+/// ⚠️ **A directory per call rather than the kit's bare file, because this popup cleans
+/// up after itself.** The kit's `report` never removes its file, since nothing there
+/// knows when the popup has finished reading it. This plugin's `--issues` half does know:
+/// it reads the file and then removes it and the directory around it.
 fn write_issues(diagnostics: &[String]) -> Option<PathBuf> {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir =
@@ -103,10 +197,21 @@ const RESET: &str = "\x1b[0m";
 /// Colours are plain ANSI on purpose. Herdr's theme setting can be `terminal`, meaning
 /// it follows the host palette rather than applying one of its own, so basic ANSI is
 /// what blends in. Nothing here needs 256 colours or truecolor.
-pub fn run_popup() -> Result<(), String> {
-    let path = std::env::var(ISSUES_VAR)
-        .map_err(|_| format!("{} is not set; nothing to show", ISSUES_VAR))?;
-    let heading = std::env::var(HEADING_VAR).unwrap_or_else(|_| "agent layout".to_string());
+///
+/// ⚠️ **The kit has no popup half for a report, so this one stays.** `report` writes the
+/// file and asks Herdr for a pane; what the pane draws is the plugin's own, because the
+/// content is the plugin's own.
+pub fn run_popup(env: &Environment) -> Result<(), String> {
+    let path = env
+        .get(ISSUES_VAR)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{} is not set; nothing to show", ISSUES_VAR))?
+        .to_string();
+    let heading = env
+        .get(HEADING_VAR)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("agent layout")
+        .to_string();
     let body = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read the issues from {}: {}", path, e))?;
     // This side owns the file, because the side that wrote it did not wait.
@@ -200,5 +305,48 @@ mod tests {
                 let _ = std::fs::remove_dir(d);
             }
         }
+    }
+
+    #[test]
+    fn the_pane_request_carries_the_kits_conventions_rather_than_this_plugins_own() {
+        // A drift between what this opens and what the kit's `report` declares would put
+        // two names on one pane, and the manifest can only declare one of them.
+        let params = open_params("/some/agent-layout.toml", "/tmp/issues");
+        assert_eq!(params.entrypoint, report::ENTRYPOINT);
+        assert_eq!(params.plugin_id, PLUGIN_ID);
+        assert_eq!(params.placement, Some(PluginPanePlacement::Popup));
+        assert_eq!(
+            params.env.get(report::HEADING_VAR).map(String::as_str),
+            Some("/some/agent-layout.toml")
+        );
+        assert_eq!(
+            params.env.get(report::FILE_VAR).map(String::as_str),
+            Some("/tmp/issues")
+        );
+        assert_eq!(params.workspace_id, None);
+    }
+
+    #[test]
+    fn both_popup_sizes_are_shapes_the_schema_accepts() {
+        // A size the schema refuses is dropped rather than failing the request, so a
+        // broken one would silently unsize every report instead of reddening.
+        assert!(popup_size(report::WIDTH).is_some());
+        assert!(popup_size(report::HEIGHT).is_some());
+        assert!(popup_size("120%").is_none());
+    }
+
+    #[test]
+    fn one_problem_is_not_described_as_plural() {
+        assert!(summary("proj", 1).contains("1 problem in"));
+        assert!(summary("proj", 2).contains("2 problems in"));
+    }
+
+    #[test]
+    fn the_toast_points_at_the_popup_rather_than_carrying_the_list() {
+        // One line is all a toast has, and the three measured limits are why the list
+        // cannot travel this way at all.
+        let line = summary("proj one", 4);
+        assert!(line.contains("proj one"), "{}", line);
+        assert!(line.contains("popup"), "{}", line);
     }
 }

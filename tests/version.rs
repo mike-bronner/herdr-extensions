@@ -265,51 +265,70 @@ fn the_flag_is_refused_twice_like_any_other() {
 }
 
 #[test]
-fn the_watch_list_and_the_dirty_pathspec_are_the_same_set() {
-    // The property that makes the marker coherent. One list defines what "dirty" means,
-    // and both halves read it: the paths cargo watches, and the pathspec git status is
-    // asked about.
+fn every_path_this_plugin_compiles_from_is_one_the_shim_watches() {
+    // The property that makes staleness coherent, checked across the two files in this
+    // repository that answer the same question about the same tree.
     //
-    // They used to differ. The script watched `src` and asked about the whole tree, so a
-    // modified README could mark it dirty with nothing rebuilding to notice, and an edit
-    // to Cargo.toml could leave it saying clean. That matched neither meaning.
-    let build = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs")).unwrap();
-    assert!(
-        build.contains("const BUILD_INPUTS"),
-        "one list must define the meaning"
-    );
+    // 🔻 **It used to read build.rs, and build.rs no longer has a list.** The stamp is
+    // `herdr-plugin-kit-build::stamp()` now, and the kit's own suite holds up the half
+    // that used to be checked here: one `BUILD_INPUTS` feeds both the paths cargo watches
+    // and the pathspec `git status` is asked about, and it names `rust-toolchain` and
+    // `rust-toolchain.toml` separately because a git pathspec matches whole components.
+    //
+    // 🔑 What this repository can still check, and what the kit cannot, is the other
+    // agreement: `bin/common`'s `COMPILER_INPUTS` decides whether the launcher rebuilds a
+    // stale binary, and it has to cover every path *this* plugin's compiler actually
+    // reads. A path missing from it is a binary that stays stale after an edit with
+    // nothing saying so, which is the failure the whole mechanism exists to catch.
+    let common =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/bin/common")).unwrap();
+    let watched = common
+        .lines()
+        .find_map(|line| line.strip_prefix("COMPILER_INPUTS='"))
+        .and_then(|rest| rest.strip_suffix('\''))
+        .expect("bin/common must name the compiler inputs in one assignment");
+
     for input in ["src", "build.rs", "Cargo.toml", "Cargo.lock"] {
         assert!(
-            build.contains(&format!("\"{}\"", input)),
-            "{} is a build input and must be in the list",
+            watched.split_whitespace().any(|path| path == input),
+            "{} is compiled into this binary and bin/common does not watch it: {}",
+            input,
+            watched
+        );
+        assert!(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR")))
+                .join(input)
+                .exists(),
+            "{} is asserted as a compiler input and is not in this tree",
             input
         );
     }
-    assert!(
-        build.contains("for input in BUILD_INPUTS"),
-        "the watch list must come from that one list"
-    );
-    assert!(
-        build.contains("args.extend(BUILD_INPUTS)"),
-        "the git pathspec must come from the same one list"
-    );
-    assert!(
-        build.contains("HEAD"),
-        "the commit must be watched, or the commit goes stale"
-    );
 }
 
 #[test]
-fn the_build_script_never_fails_for_want_of_git() {
+fn the_build_script_delegates_the_whole_stamp_and_keeps_no_logic_of_its_own() {
     // Herdr reports build failures and installs no toolchains, so failing a build for a
-    // diagnostic string would be a bad trade. Verified for real by building a copy of
-    // this crate outside any repository: it compiled and reported the commit as
-    // `unknown`. Pinned here so the degradation is not refactored into a `?` or an
-    // `unwrap`.
+    // diagnostic string would be a bad trade. The degradation that guarantees it — a
+    // missing git, a checkout that is not a repository, a status check that cannot run —
+    // is the kit's, and the kit tests every one of those against a real fixture repository.
+    //
+    // 🔑 What this pins is that there is nothing left here to go wrong. A build script
+    // that delegates and then does something else is a second place a panic can live, and
+    // this repository has no test that could catch one.
+    //
+    // The observable end of it is covered separately and for real:
+    // `the_commit_is_reported_and_is_not_empty` runs the built binary and accepts a short
+    // hash or the word `unknown`, which is the degradation arriving rather than being
+    // asserted about.
     let build = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs")).unwrap();
-    assert!(build.contains("\"unknown\""), "{}", build);
-    assert!(
-        !build.contains(".expect(") && !build.contains(".unwrap()"),
-        "the build script must not panic on a missing git or a missing repository"
+    let code: Vec<&str> = build
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .collect();
+    assert_eq!(
+        code,
+        vec!["fn main() {", "herdr_plugin_kit_build::stamp();", "}"],
+        "the stamp is the kit's, and anything beside it here is untested logic"
     );
 }

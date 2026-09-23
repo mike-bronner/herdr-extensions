@@ -17,15 +17,15 @@ configuration file has its own reference in
 | File | Job |
 | --- | --- |
 | `bin/on-event` | The plugin body. Answers "is this the event?" and hands off. No layout logic. |
-| `bin/agent-layout` | An sh shim. Finds cargo, builds the binary if it is stale, and execs it. |
-| `src/main.rs` | Arguments, the event gate, target resolution, and reporting. |
+| `bin/launcher` | An sh shim from herdr-plugin-kit's templates. Fetches or builds the binary if it is stale, and execs it. |
+| `src/main.rs` | Arguments, the event target, target resolution, and reporting. |
 | `src/api.rs` | The socket client, and one function per Herdr method used. |
 | `src/config.rs` | `agent-layout.toml`: the config root, the schema, validation, project matching, and the built-in default. |
 | `src/layout.rs` | Applying a layout: the tab-name guard, the splits, the labels, the agents. |
 | `src/name.rs` | Deriving an agent name from a workspace label, and suffixing a taken one. |
 
 `bin/on-event` contains **no layout logic** on purpose, and the binary contains
-no event logic beyond the gate flag. The split is what lets a layout be applied
+no event logic beyond the `--from-event` flag. The split is what lets a layout be applied
 to a workspace that already exists: a plain repo, a worktree opened rather than
 created, anything opened by hand.
 
@@ -38,7 +38,7 @@ that solve this exact problem, `razajamil/herdr-plugin-workspace-manager` and
 survey of 127 Herdr repos put Rust at 23%, the plurality but not a majority, with
 scripting languages at 58%.
 
-**The binary is built on demand by `bin/agent-layout`, an sh shim**, which stays
+**The binary is fetched or built on demand by `bin/launcher`, an sh shim**, which stays
 at the path the README documents and the `[[keys.command]]` binding points at.
 The shim rebuilds when the binary is missing or when anything in `src/`,
 `Cargo.toml` or `Cargo.lock` is newer than it. Cargo takes its own lock, so two
@@ -398,31 +398,44 @@ A repeat is refused **even with the same value**. The rule is about the caller
 not knowing what it is asking, so comparing the values would make it depend on a
 coincidence.
 
-### `--from-event`, and why the gate moved
+### `--from-event` targets the payload's workspace
 
-v0.2.0 answered "is the new workspace the focused one?" inside `bin/on-event`,
-with a Python one-liner over `HERDR_PLUGIN_EVENT_JSON`. No Python remains in the
-repository, so the check moved into the binary behind `--from-event`, which the
-hook passes and nothing else does.
+The event path lays out the workspace whose `workspace_id` the payload names, at
+`data.workspace.workspace_id` in `HERDR_PLUGIN_EVENT_JSON`. It targets that id the
+same way `--workspace` does, **whatever the payload says about focus**. The hook
+passes `--from-event` and nothing else does.
 
-The reason for the gate is unchanged: `herdr worktree create --no-focus` emits
-`worktree.created` with `"focused": false`, and laying out an unfocused workspace
-would start an agent in whatever the user is actually looking at.
+It used to lay out the **focused** workspace instead, behind a gate that refused any
+payload with `"focused": false`. The gate existed only to stop that from laying out
+whatever the user was looking at. It also refused the case the plugin exists for.
+Measured on Herdr 0.9.1: a real UI `new_worktree` (prefix+ctrl+n) emitted
+`worktree.created` with `"focused": false`, because Herdr emits the event about 10ms
+before it focuses the new workspace. So every worktree made from the UI opened with
+one bare pane. Taking the target from the payload removes the cause, and the gate
+went with it.
+
+**The cost Mike accepted.** `herdr worktree create --no-focus` sends the same
+`"focused": false`, so the payload cannot tell it apart from the UI path. A
+`--no-focus` worktree now gets its layout, and Claude, in the background.
 
 **The flag is explicit rather than inferred from the presence of the environment
 variable.** Inferring it would mean an ambient `HERDR_PLUGIN_EVENT_JSON` in some
 shell silently changed what a keybinding press did, which is the same class of
 mistake as reading the target from the environment.
 
-The gate **fails closed** on every shape that is not a focused workspace:
-malformed JSON, an empty string, a missing `workspace` key, a `focused` that is
-not a boolean. Each exits 0 and sends nothing, because "this event was not mine"
-is not a failure and a non-zero exit would have Herdr record it as one.
+`--from-event` and `--workspace` together are a usage error, because they are two
+targets and neither is the obvious winner.
+
+A payload with **no usable workspace id** exits 0 and sends nothing: malformed JSON,
+an empty string, a missing `workspace` key, and an id that is empty or not a string.
+"This event was not mine" is not a failure, and a non-zero exit would have Herdr
+record it as one. Falling back to the focused workspace is not an option either,
+for the reason the gate used to exist.
 
 ## Resolving the target
 
 `workspace.list` once, then either the workspace whose id matches `--workspace`
-or the one reporting `focused`. An unknown id is **fatal rather than a fallback**
+or the event payload, or the one reporting `focused`. An unknown id is **fatal rather than a fallback**
 to the focused workspace, because that fallback would lay out whatever the user
 happens to be looking at, which is the exact accident the flag exists to prevent.
 The two failures have different messages, so a caller with a stale id is not sent
@@ -881,7 +894,7 @@ budget, so something is running in it rather than the shell being slow — and i
 Herdr's own wording, because a silent give-up is the invisibility this plugin has spent
 its recent history removing.
 
-## `bin/on-event`: one gate, then a hand-off
+## `bin/on-event`: one event check, then a hand-off
 
 **Both worktree events act.** `worktree.created` and `worktree.opened` each run the
 layout, because opening a workspace should lay it out. Anything else exits at once.
@@ -903,12 +916,14 @@ failed plugin command and "this event was not mine" is not a failure.
 A non-zero exit is **not** used to refuse an event, because Herdr would record it
 as a failed plugin command and "this event was not mine" is not a failure.
 
-The focused-workspace check that used to live here is now `--from-event`, above.
+The focused-workspace check that used to live here moved into the binary, and is now
+gone. `--from-event`, above, says why.
 
 ## POSIX sh in the two shell files
 
 The manifest declares `linux` as well as `macos`, and a minimal Linux image ships
-`/bin/sh` as dash. Nothing in `bin/on-event` or `bin/agent-layout` is a bashism.
+`/bin/sh` as dash. Nothing in `bin/on-event` is a bashism, and everything else under
+`bin/` is herdr-plugin-kit's, held to the same rule there.
 
 `PLUGIN_ROOT` is `HERDR_PLUGIN_ROOT` when Herdr injects it, and otherwise derived
 from the script's own location, which keeps both files runnable straight out of a

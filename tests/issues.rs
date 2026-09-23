@@ -9,6 +9,7 @@
 
 mod support;
 
+use agent_layout::issues::{HEADING_VAR, ISSUES_VAR};
 use serde_json::{json, Value};
 use support::*;
 
@@ -44,7 +45,7 @@ fn popup_env(stub: &Stub) -> Vec<Value> {
 
 fn issue_lines(stub: &Stub) -> Vec<String> {
     let opened = popup_env(stub);
-    let path = opened[0]["env"]["AGENT_LAYOUT_ISSUES_FILE"]
+    let path = opened[0]["env"][ISSUES_VAR]
         .as_str()
         .expect("the issues file path must reach the popup");
     std::fs::read_to_string(path)
@@ -350,8 +351,8 @@ fn render(issues: &str, extra: &[(&str, &str)]) -> (String, i32) {
         .arg("--issues")
         .env_clear()
         .env("PATH", LAUNCHD_PATH)
-        .env("AGENT_LAYOUT_ISSUES_FILE", &path)
-        .env("AGENT_LAYOUT_ISSUES_HEADING", "/some/agent-layout.toml")
+        .env(ISSUES_VAR, &path)
+        .env(HEADING_VAR, "/some/agent-layout.toml")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     for (k, v) in extra {
@@ -434,7 +435,7 @@ fn the_popup_removes_the_file_it_was_given() {
         .arg("--issues")
         .env_clear()
         .env("PATH", LAUNCHD_PATH)
-        .env("AGENT_LAYOUT_ISSUES_FILE", &path)
+        .env(ISSUES_VAR, &path)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn()
@@ -454,7 +455,7 @@ fn the_popup_refuses_without_somewhere_to_read_from() {
         .output()
         .expect("cannot run the popup");
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("AGENT_LAYOUT_ISSUES_FILE"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(ISSUES_VAR));
 }
 
 #[test]

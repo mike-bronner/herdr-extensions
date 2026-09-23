@@ -269,9 +269,20 @@ fn candidates(paths: &[&str]) -> Vec<String> {
     paths.iter().map(|p| p.to_string()).collect()
 }
 
+/// The environment the matcher reads, built from pairs rather than from the process.
+///
+/// A rule path may start with `~`, and the kit's `Environment::expanduser` is what
+/// expands it. Building one from pairs keeps a stray `HOME` on the machine running the
+/// suite from deciding what a rule means, which is the reason the kit ships
+/// `from_pairs` at all.
+fn home() -> herdr_plugin_kit::env::Environment {
+    herdr_plugin_kit::env::Environment::from_pairs(&[("HOME", "/home/tester")])
+}
+
 #[test]
 fn a_rule_matches_the_checkout_path() {
     assert!(config::matches_project(
+        &home(),
         "/repos/thing",
         &candidates(&["/repos/thing"])
     ));
@@ -284,6 +295,7 @@ fn a_rule_naming_the_repo_root_covers_a_worktree_of_it() {
     // silently miss every worktree — which is nearly every workspace this plugin
     // sees.
     assert!(config::matches_project(
+        &home(),
         "/repos/thing",
         &candidates(&["/worktrees/thing/feature", "/repos/thing"])
     ));
@@ -292,6 +304,7 @@ fn a_rule_naming_the_repo_root_covers_a_worktree_of_it() {
 #[test]
 fn a_rule_naming_one_worktree_does_not_match_a_sibling() {
     assert!(!config::matches_project(
+        &home(),
         "/worktrees/thing/other",
         &candidates(&["/worktrees/thing/feature", "/repos/thing"])
     ));
@@ -300,10 +313,12 @@ fn a_rule_naming_one_worktree_does_not_match_a_sibling() {
 #[test]
 fn a_trailing_slash_does_not_change_a_match() {
     assert!(config::matches_project(
+        &home(),
         "/repos/thing/",
         &candidates(&["/repos/thing"])
     ));
     assert!(config::matches_project(
+        &home(),
         "/repos/thing",
         &candidates(&["/repos/thing/"])
     ));
@@ -314,10 +329,12 @@ fn a_rule_is_not_a_prefix_match() {
     // No globs and no prefixes: Mike did not ask for them, and a prefix rule would
     // silently capture every sibling repository under a shared parent.
     assert!(!config::matches_project(
+        &home(),
         "/repos",
         &candidates(&["/repos/thing"])
     ));
     assert!(!config::matches_project(
+        &home(),
         "/repos/thing",
         &candidates(&["/repos/thing-two"])
     ));
@@ -326,6 +343,7 @@ fn a_rule_is_not_a_prefix_match() {
 #[test]
 fn a_glob_is_taken_literally_rather_than_expanded() {
     assert!(!config::matches_project(
+        &home(),
         "/repos/*",
         &candidates(&["/repos/thing"])
     ));
@@ -335,8 +353,12 @@ fn a_glob_is_taken_literally_rather_than_expanded() {
 fn an_empty_rule_path_matches_nothing() {
     // Fail closed. An empty path is a mistake, and treating it as "matches
     // everything" would apply one project's layout to every workspace.
-    assert!(!config::matches_project("", &candidates(&["/repos/thing"])));
-    assert!(!config::matches_project("", &candidates(&[""])));
+    assert!(!config::matches_project(
+        &home(),
+        "",
+        &candidates(&["/repos/thing"])
+    ));
+    assert!(!config::matches_project(&home(), "", &candidates(&[""])));
 }
 
 #[test]
@@ -371,7 +393,7 @@ command = "true"
     let root = config_root_with(&dir, text);
     let loaded = config::load_from(&root.join("agent-layout.toml"));
     assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
-    let chosen = loaded.choose(&candidates(&["/repos/thing"]));
+    let chosen = loaded.choose(&home(), &candidates(&["/repos/thing"]));
     assert_eq!(chosen.name, "first");
 }
 
@@ -397,7 +419,7 @@ command = "true"
     let dir = TempDir::new();
     let root = config_root_with(&dir, text);
     let loaded = config::load_from(&root.join("agent-layout.toml"));
-    let chosen = loaded.choose(&candidates(&["/repos/thing"]));
+    let chosen = loaded.choose(&home(), &candidates(&["/repos/thing"]));
     assert_eq!(chosen.name, "fallback");
     assert!(chosen.rule_path.is_none());
 }
@@ -424,7 +446,7 @@ command = "true"
     let dir = TempDir::new();
     let root = config_root_with(&dir, text);
     let loaded = config::load_from(&root.join("agent-layout.toml"));
-    let chosen = loaded.choose(&candidates(&["/repos/thing"]));
+    let chosen = loaded.choose(&home(), &candidates(&["/repos/thing"]));
     assert_eq!(chosen.rule_path.as_deref(), Some("/repos/thing"));
 }
 
@@ -513,6 +535,6 @@ ratio = 0.6
     let root = config_root_with(&dir, text);
     let loaded = config::load_from(&root.join("agent-layout.toml"));
     assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
-    let chosen = loaded.choose(&[]);
+    let chosen = loaded.choose(&home(), &[]);
     assert_eq!(chosen.layout, config::built_in_layout());
 }

@@ -1,5 +1,8 @@
-use crate::api::{self, Client, Pane as LivePane};
-use crate::config::{Layout, Tab};
+use herdr_plugin_kit::api::client::{CallError, Client};
+use herdr_plugin_kit::api::generated::{LayoutNode, PaneInfo, SplitDirection, TabInfo};
+
+use crate::api;
+use crate::config::{Direction, Layout, Tab};
 use crate::confirm::{self, Answer};
 use crate::name;
 
@@ -9,23 +12,23 @@ pub struct Target {
     pub active_tab_id: String,
     /// Every pane of the workspace, not only the active tab's, because a rebuild
     /// has to find the panes of a tab it did not create.
-    pub panes: Vec<LivePane>,
-    pub tabs: Vec<api::TabInfo>,
+    pub panes: Vec<PaneInfo>,
+    pub tabs: Vec<TabInfo>,
 }
 
 impl Target {
-    fn active_panes(&self) -> Vec<&LivePane> {
+    fn active_panes(&self) -> Vec<&PaneInfo> {
         self.panes
             .iter()
             .filter(|p| p.tab_id == self.active_tab_id)
             .collect()
     }
 
-    fn panes_of(&self, tab_id: &str) -> Vec<&LivePane> {
+    fn panes_of(&self, tab_id: &str) -> Vec<&PaneInfo> {
         self.panes.iter().filter(|p| p.tab_id == tab_id).collect()
     }
 
-    fn tab_named(&self, name: &str) -> Option<&api::TabInfo> {
+    fn tab_named(&self, name: &str) -> Option<&TabInfo> {
         self.tabs.iter().find(|t| t.label == name)
     }
 }
@@ -177,10 +180,10 @@ fn may_replace<'a>(
     let Some(info) = target.tab_named(&tab.name) else {
         return Ok(None);
     };
-    let with_agents: Vec<&LivePane> = target
+    let with_agents: Vec<&PaneInfo> = target
         .panes_of(&info.tab_id)
         .into_iter()
-        .filter(|p| p.agent.is_some())
+        .filter(|p| api::pane_agent(p).is_some())
         .collect();
 
     // Nothing is at risk, so there is nothing to consent to. Asking here would stall the
@@ -189,7 +192,11 @@ fn may_replace<'a>(
         return Ok(Some(&info.tab_id));
     }
 
-    let (answer, note) = confirm::ask(client, &question(&tab.name, &with_agents));
+    let (answer, note) = confirm::ask(
+        client,
+        &title(&tab.name),
+        &question(&tab.name, &with_agents),
+    );
     if let Some(note) = note {
         outcome
             .notes
@@ -212,6 +219,9 @@ fn may_replace<'a>(
 /// old sequential engine built returns exactly this shape, which is how the mapping was
 /// confirmed rather than assumed.
 ///
+/// It builds the kit's `LayoutNode` rather than untyped JSON, so a field Herdr renames is
+/// a compile error here instead of a request Herdr refuses at run time.
+///
 /// **A leaf carries `cwd` and nothing else**, and both omissions are deliberate.
 ///
 /// `command` is left out because the field execs raw argv against the **server's** PATH.
@@ -227,11 +237,20 @@ fn may_replace<'a>(
 ///
 /// `cwd` is set on **every** leaf rather than relying on inheritance: a leaf that omits
 /// it inherits its sibling's, not the workspace's.
-fn tree_for(tab: &Tab, cwd: &str) -> serde_json::Value {
-    fn node(panes: &[crate::config::Pane], cwd: &str) -> serde_json::Value {
-        let leaf = serde_json::json!({"type": "pane", "cwd": cwd});
+fn tree_for(tab: &Tab, cwd: &str) -> LayoutNode {
+    fn leaf(cwd: &str) -> LayoutNode {
+        LayoutNode::Pane {
+            command: None,
+            cwd: Some(cwd.to_string()),
+            env: std::collections::HashMap::new(),
+            label: None,
+            pane_id: None,
+        }
+    }
+
+    fn node(panes: &[crate::config::Pane], cwd: &str) -> LayoutNode {
         match panes.split_first() {
-            None | Some((_, [])) => leaf,
+            None | Some((_, [])) => leaf(cwd),
             Some((_, rest)) => {
                 // The split's direction and ratio belong to the pane being created, and
                 // the ratio is the share the pane being split keeps. That is what the
@@ -246,28 +265,45 @@ fn tree_for(tab: &Tab, cwd: &str) -> serde_json::Value {
                 // `pane.split` with no ratio exports back as `"ratio": 0.5`. So the
                 // config's promise that an absent ratio is not invented still holds in
                 // effect, even though the wire now carries a value.
+                //
+                // ⚠️ The ratio crosses the wire as an `f64`, and that is the kit widening
+                // every `format: float` Herdr declares. An `f32` cannot hold what the
+                // server sends — 0.69 reads back as 0.6899999976158142 — and this
+                // plugin's own docs/herdr-behaviour.md recorded the write side of that
+                // weeks before the kit found the read side. The config was always an
+                // `f64`, so nothing here rounds on the way out any more.
                 let next = &rest[0];
-                serde_json::json!({
-                    "type": "split",
-                    "direction": next.split.map(|d| d.as_str()).unwrap_or("right"),
-                    "ratio": next.ratio.unwrap_or(0.5),
-                    "first": leaf,
-                    "second": node(rest, cwd),
-                })
+                LayoutNode::Split {
+                    direction: match next.split {
+                        Some(Direction::Down) => SplitDirection::Down,
+                        _ => SplitDirection::Right,
+                    },
+                    first: Box::new(leaf(cwd)),
+                    ratio: next.ratio.unwrap_or(0.5),
+                    second: Box::new(node(rest, cwd)),
+                }
             }
         }
     }
     node(&tab.panes, cwd)
 }
 
-fn question(tab_name: &str, with_agents: &[&LivePane]) -> String {
+/// The question's heading, drawn above the body.
+///
+/// One fact — which tab is at risk — so that the body can be the whole of what the user
+/// is consenting to rather than repeating the tab's name in its first clause.
+fn title(tab_name: &str) -> String {
+    format!("Rebuild tab \"{}\"?", tab_name)
+}
+
+fn question(tab_name: &str, with_agents: &[&PaneInfo]) -> String {
     if with_agents.len() == 1 {
         format!(
             "Rebuilding tab \"{}\" would close pane {}, which is running {}.\n\
              Its work cannot be recovered. Close it?",
             tab_name,
             with_agents[0].pane_id,
-            with_agents[0].agent.as_deref().unwrap_or("an agent")
+            api::pane_agent(with_agents[0]).unwrap_or("an agent")
         )
     } else {
         format!(
@@ -286,7 +322,7 @@ fn question(tab_name: &str, with_agents: &[&LivePane]) -> String {
 
 fn active_tab_is_free(target: &Target) -> bool {
     let active = target.active_panes();
-    active.len() == 1 && active[0].agent.is_none()
+    active.len() == 1 && api::pane_agent(active[0]).is_none()
 }
 
 fn run_commands(
@@ -373,13 +409,20 @@ enum Started {
     No(String),
 }
 
-fn classify(result: Result<(), api::CallError>) -> Started {
+/// ⚠️ **Only a refusal Herdr sent carries a code.** A socket that could not be reached, a
+/// call that timed out and an answer of the wrong shape all have none, and they land in
+/// the default arm rather than being read as one of the three retryable codes. Reading a
+/// timeout as `agent_pane_busy` would wait out the whole retry budget against a server
+/// that is not answering at all.
+fn classify(result: Result<(), CallError>) -> Started {
     match result {
         Ok(()) => Started::Yes,
-        Err(e) if e.code() == Some(name::NOT_READY) => Started::YesAtAPrompt,
-        Err(e) if e.code() == Some(name::TAKEN) => Started::NameTaken(e.to_string()),
-        Err(e) if e.code() == Some(name::PANE_BUSY) => Started::PaneBusy(e.to_string()),
-        Err(e) => Started::No(e.to_string()),
+        Err(e) => match api::code(&e) {
+            Some(name::NOT_READY) => Started::YesAtAPrompt,
+            Some(name::TAKEN) => Started::NameTaken(e.to_string()),
+            Some(name::PANE_BUSY) => Started::PaneBusy(e.to_string()),
+            _ => Started::No(e.to_string()),
+        },
     }
 }
 

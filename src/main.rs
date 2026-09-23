@@ -1,11 +1,16 @@
-use agent_layout::api::{self, Client};
+use herdr_plugin_kit::api::client::{Client, Socket};
+use herdr_plugin_kit::api::generated::WorkspaceInfo;
+use herdr_plugin_kit::env::{Environment, PLUGIN_EVENT_JSON_VAR};
+
+use agent_layout::api::{self, PLUGIN_ID};
 use agent_layout::{check, config, confirm, issues, layout, project};
 
 fn main() {
-    let code = match run() {
+    let env = Environment::from_process();
+    let code = match run(&env) {
         Ok(()) => 0,
         Err(Exit(message)) => {
-            report(Client::from_env().ok().as_ref(), &message);
+            report(client_for_reporting(&env).as_ref(), &message);
             1
         }
     };
@@ -14,7 +19,16 @@ fn main() {
 
 struct Exit(String);
 
-pub const EVENT_JSON_VAR: &str = "HERDR_PLUGIN_EVENT_JSON";
+/// A client good enough to send one toast about a failure, or nothing.
+///
+/// It resolves the socket the same way a real run does, and answers `None` only where no
+/// socket can be named at all — which today means off Unix. A failure still reaches
+/// stderr either way, so a missing toast costs the diagnostic nothing.
+fn client_for_reporting(env: &Environment) -> Option<Client> {
+    Socket::resolve(env)
+        .ok()
+        .map(|socket| Client::new(socket, PLUGIN_ID))
+}
 
 struct Args {
     workspace: Option<String>,
@@ -92,6 +106,10 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown argument: {}", other)),
         }
     }
+    // Two targets, and neither would be the obvious winner.
+    if args.from_event && args.workspace.is_some() {
+        return Err("--from-event and --workspace both name a workspace".to_string());
+    }
     Ok(args)
 }
 
@@ -102,144 +120,75 @@ fn value(given: Option<String>, complaint: &str) -> Result<String, String> {
     }
 }
 
-/// What this binary is, and whether it matches the manifest Herdr reads.
+/// The id of the workspace the triggering event is about, or `None` when the payload
+/// names none.
 ///
-/// The crate version alone would not have caught the failure this exists for: a binary
-/// two commits behind its source, where the stale artifact and the current manifest both
-/// read 0.3.0, because the version only moves on a release commit. **The commit is what
-/// distinguishes them within a release**, and the build time says at a glance whether it
-/// predates the last edit.
+/// The event path targets this id rather than the focused workspace, because Herdr emits
+/// `worktree.created` before it focuses the new workspace: a real prefix+ctrl+n on 0.9.1
+/// carried `"focused": false`. Every shape without a usable id answers `None`, and the
+/// caller turns that into a silent exit, since "this event was not mine" is not a failure.
 ///
-/// The manifest version is reported too, and it is a genuinely different fact.
-/// `CARGO_PKG_VERSION` is baked in at **compile** time; the manifest is read from disk at
-/// **run** time, and it is what Herdr itself reads to decide what this plugin is. So one
-/// is "what you are running" and the other is "what Herdr thinks you have". After a
-/// release commit, a stale binary reports the old number against a manifest holding the
-/// new one, and that is caught **with no git involved** — which matters because the
-/// commit is exactly what goes missing when git does.
-///
-/// **Nothing here can fail.** Every lookup degrades to a word. A `--version` that errored
-/// because it could not find its own manifest would be worse than one that says less, and
-/// this is the command that has to work when everything else is broken.
-fn version_line() -> String {
-    let crate_version = env!("CARGO_PKG_VERSION");
-    let mut lines = vec![format!(
-        "agent-layout {} ({}, built {})",
-        crate_version,
-        env!("AGENT_LAYOUT_COMMIT"),
-        env!("AGENT_LAYOUT_BUILT_AT")
-    )];
-
-    match manifest_version() {
-        Ok((version, path)) => {
-            lines.push(format!("manifest {} at {}", version, path.display()));
-            // Said outright rather than left as two numbers to compare. "0.3.0 / 0.3.1"
-            // with no explanation invites a bug report instead of a diagnosis.
-            if version != crate_version {
-                lines.push(format!(
-                    "STALE: this binary is {} but the manifest is {}. \
-                     Rebuild it with `cargo build --release`.",
-                    crate_version, version
-                ));
-            }
-        }
-        Err(why) => lines.push(why),
-    }
-
-    lines.join("\n")
-}
-
-/// The `version` key from `herdr-plugin.toml`, and where it was read from.
-///
-/// Resolved from the executable's own location rather than only from
-/// `HERDR_PLUGIN_ROOT`, because `--version` is typed by hand far more often than it is
-/// invoked by Herdr, and by hand that variable is not set.
-///
-/// **Each failure says which one it is.** This used to return an `Option`, so four
-/// different situations printed one message: "manifest unknown". That tells somebody
-/// troubleshooting nothing about which of them they are in, and troubleshooting is the
-/// use Mike endorsed this line for. The `not found` case also names the fix, which is
-/// the property that makes the `STALE` line worth having.
-///
-/// Still cannot fail. Every path returns a sentence rather than an error.
-fn manifest_version() -> Result<(String, std::path::PathBuf), String> {
-    let root = match std::env::var_os("HERDR_PLUGIN_ROOT") {
-        Some(root) if !root.is_empty() => std::path::PathBuf::from(root),
-        // <root>/target/<profile>/agent-layout
-        _ => std::env::current_exe()
-            .ok()
-            .and_then(|exe| Some(exe.parent()?.parent()?.parent()?.to_path_buf()))
-            .ok_or_else(|| {
-                "manifest not found: set HERDR_PLUGIN_ROOT to the plugin checkout to read it"
-                    .to_string()
-            })?,
-    };
-
-    let path = root.join("herdr-plugin.toml");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|_| format!("manifest unreadable at {}", path.display()))?;
-    let parsed = text
-        .parse::<toml::Table>()
-        .map_err(|_| format!("manifest unparsed at {}", path.display()))?;
-    let version = parsed
-        .get("version")
-        .and_then(|v| v.as_str())
-        // The fifth case, which the sibling plugin's three strings do not cover: a
-        // manifest that reads perfectly well and simply has no version in it.
-        .ok_or_else(|| format!("manifest has no version key at {}", path.display()))?;
-
-    Ok((version.to_string(), path))
-}
-
-fn event_workspace_is_focused() -> bool {
-    let raw = match std::env::var(EVENT_JSON_VAR) {
-        Ok(raw) if !raw.is_empty() => raw,
-        _ => return false,
-    };
-    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
-        Ok(parsed) => parsed,
-        Err(_) => return false,
-    };
+/// The payload is read out of the `Environment` rather than the process, so one reader
+/// resolves every launch variable this binary consults. The variable's name comes from
+/// the kit, because it is Herdr's launch contract rather than this plugin's convention.
+fn event_workspace_id(env: &Environment) -> Option<String> {
+    let raw = env.get(PLUGIN_EVENT_JSON_VAR)?;
+    let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
     parsed
-        .get("data")
-        .and_then(|d| d.get("workspace"))
-        .and_then(|w| w.get("focused"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
+        .get("data")?
+        .get("workspace")?
+        .get("workspace_id")?
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
 }
 
-fn run() -> Result<(), Exit> {
+fn run(env: &Environment) -> Result<(), Exit> {
     let args = parse_args().map_err(Exit)?;
 
     // First of all, because the question it answers is "what is this?" and that must be
     // answerable when everything else is broken. It reads nothing and reaches nothing.
+    //
+    // 🔑 The report is the kit's, and the macro is what makes that safe: `env!` resolves
+    // in whichever crate it is written in, so a plain kit function would have captured
+    // the kit's own version and reported it as this plugin's. `version_report!` expands
+    // here, in this crate, and reads what this crate's own build.rs stamped.
     if args.version {
-        println!("{}", version_line());
+        print!(
+            "{}",
+            herdr_plugin_kit::version_report!(env!("CARGO_BIN_NAME"), env)
+        );
         return Ok(());
     }
 
     // The popup pane runs this same binary. It talks to a terminal and a file, not
     // to the socket, so it returns before anything else is resolved.
     if args.confirm {
-        return confirm::run_popup().map_err(Exit);
+        return confirm::run_popup(env).map_err(Exit);
     }
 
     // The issues popup is this same binary too, and like the confirmation it talks to a
     // terminal and a file rather than to the socket.
     if args.issues {
-        return issues::run_popup().map_err(Exit);
+        return issues::run_popup(env).map_err(Exit);
     }
 
     // Before the socket, deliberately. A real run resolves the workspace first, so it
     // cannot reach config parsing without a server; the whole point of --check is that
     // it can, and that it touches nothing while doing it.
     if args.check {
-        std::process::exit(check::run(&check::current_dir()));
+        std::process::exit(check::run(env, &check::current_dir()));
     }
 
-    if args.from_event && !event_workspace_is_focused() {
-        return Ok(());
-    }
+    // The event path names its target from the payload, the same way `--workspace` does.
+    let wanted = if args.from_event {
+        match event_workspace_id(env) {
+            Some(id) => Some(id),
+            None => return Ok(()),
+        }
+    } else {
+        args.workspace.clone()
+    };
 
     // Only the automatic path wants the guard. `--rebuild` is the explicit way to ask
     // for the other behaviour and is what the manifest's `[[actions]]` entry passes,
@@ -252,12 +201,13 @@ fn run() -> Result<(), Exit> {
         layout::OnExisting::Rebuild
     };
 
-    let client = Client::from_env().map_err(|e| Exit(format!("cannot reach Herdr: {}", e)))?;
+    let socket = Socket::resolve(env).map_err(|e| Exit(format!("cannot reach Herdr: {}", e)))?;
+    let client = Client::new(socket, PLUGIN_ID);
 
     let workspaces =
         api::workspaces(&client).map_err(|e| Exit(format!("cannot list the workspaces: {}", e)))?;
 
-    let target = match args.workspace.as_deref() {
+    let target = match wanted.as_deref() {
         Some(wanted) => workspaces
             .iter()
             .find(|w| w.workspace_id == wanted)
@@ -280,46 +230,27 @@ fn run() -> Result<(), Exit> {
     let cwd = all_panes
         .iter()
         .filter(|p| p.tab_id == target.active_tab_id)
-        .find_map(|p| p.cwd.clone())
+        .find_map(api::pane_cwd)
         .ok_or_else(|| {
             Exit(format!(
                 "{}: no pane reports a working directory",
                 target.label
             ))
-        })?;
+        })?
+        .to_string();
 
-    let loaded = config::load();
-    let candidates = project::candidates(
-        target.checkout_path.as_deref(),
-        target.repo_root.as_deref(),
-        &cwd,
-    );
-    let chosen = loaded.choose(&candidates);
+    let loaded = config::load(env);
+    let candidates = project::candidates(checkout_path(&target), repo_root(&target), &cwd);
+    let chosen = loaded.choose(env, &candidates);
 
     // Every diagnostic reaches stderr, which is what `herdr plugin log list` keeps and
     // the only record that survives when nothing renders.
-    //
-    // Only ONE toast, though, and not one per diagnostic. Measured on 0.9.0: a second
-    // toast answers Busy, and there is a rate limit on top of that. The old loop could
-    // therefore never have shown more than its first item. The popup below carries the
-    // detail; this line is the nudge that something is wrong.
     let mut problems: Vec<String> = loaded.diagnostics.clone();
     if let Some(note) = &chosen.diagnostic {
         problems.push(format!("{}: {}", target.label, note));
     }
     for note in &problems {
         eprintln!("agent-layout: {}", note);
-    }
-    if !problems.is_empty() {
-        api::notify(
-            &client,
-            &format!(
-                "{}: {} problem{} in your config; see the popup",
-                target.label,
-                problems.len(),
-                if problems.len() == 1 { "" } else { "s" }
-            ),
-        );
     }
 
     let plan = layout::Target {
@@ -351,15 +282,42 @@ fn run() -> Result<(), Exit> {
     // AFTER the layout, deliberately, and without waiting for it. A config problem is a
     // cosmetic warning, and gating pane creation on a dialog would turn it into a stall.
     // By here every pane exists and the agent has started.
+    //
+    // One toast about the problems, never one per problem: measured on 0.9.0, a second
+    // toast answers Busy and there is a rate limit on top of that, so the old
+    // per-diagnostic loop could never have shown more than its first item.
     issues::show(
         &client,
+        &target.label,
         &match &loaded.source {
             Some(path) => path.display().to_string(),
-            None => config::config_path().display().to_string(),
+            None => config::config_path(env).display().to_string(),
         },
         &problems,
     );
     Ok(())
+}
+
+/// The workspace's checkout path, when it has a worktree.
+///
+/// The generated `WorkspaceInfo` nests these under `worktree`, where the hand-written
+/// client flattened them. Reading them here keeps the nesting in one place rather than
+/// spreading `Option` chains through the caller.
+fn checkout_path(workspace: &WorkspaceInfo) -> Option<&str> {
+    workspace
+        .worktree
+        .as_ref()
+        .map(|tree| tree.checkout_path.as_str())
+        .filter(|path| !path.is_empty())
+}
+
+/// The workspace's repository root, when it has a worktree.
+fn repo_root(workspace: &WorkspaceInfo) -> Option<&str> {
+    workspace
+        .worktree
+        .as_ref()
+        .map(|tree| tree.repo_root.as_str())
+        .filter(|path| !path.is_empty())
 }
 
 fn summary(
@@ -405,9 +363,15 @@ fn summary(
     )
 }
 
+/// Says it on stderr, and tries to say it as a toast.
+///
+/// ⚠️ **The toast's delivery reason is deliberately not acted on here.** Four of the five
+/// reasons mean the user saw nothing, and the honest answer to that is the pane
+/// `issues::show` opens rather than a second toast about the first. stderr is the record
+/// that survives either way, and it is what `herdr plugin log list` keeps.
 fn report(client: Option<&Client>, message: &str) {
     eprintln!("agent-layout: {}", message);
     if let Some(client) = client {
-        api::notify(client, message);
+        let _ = api::notify(client, message);
     }
 }

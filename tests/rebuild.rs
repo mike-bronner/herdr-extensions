@@ -17,6 +17,7 @@
 
 mod support;
 
+use herdr_plugin_kit::dialog::{BODY_VAR, CANCEL_VAR, PRIMARY_VAR, TITLE_VAR};
 use serde_json::json;
 use support::*;
 
@@ -103,7 +104,7 @@ fn a_rebuild_needs_no_change_to_the_documented_keybinding() {
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
     let binding = readme
         .lines()
-        .find(|l| l.trim_start().starts_with("command = ") && l.contains("bin/agent-layout"))
+        .find(|l| l.trim_start().starts_with("command = ") && l.contains("bin/launcher"))
         .expect("the README must document a [[keys.command]] binding");
     assert!(
         !binding.contains("--"),
@@ -283,13 +284,16 @@ fn panes_of_another_tab_are_not_destroyed_by_a_rebuild() {
 fn a_rebuild_that_would_close_an_agent_asks_first() {
     let dir = TempDir::new();
     let root = solo_config(&dir);
-    let stub = Stub::start(existing_tab_with_an_agent().answers("close"));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(PRIMARY));
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
     let asked = stub.params_for("plugin.pane.open");
     assert_eq!(asked.len(), 1, "exactly one question");
     assert_eq!(asked[0]["placement"], json!("popup"));
-    assert_eq!(asked[0]["entrypoint"], json!("confirm"));
+    assert_eq!(
+        asked[0]["entrypoint"],
+        json!(agent_layout::confirm::PANE_ENTRYPOINT)
+    );
     assert_eq!(
         asked[0]["plugin_id"],
         json!("mikebronner.agentic-panes-layout")
@@ -302,9 +306,9 @@ fn the_question_names_the_pane_and_the_agent_and_warns_about_the_work() {
     // the point of asking at all is that the work is unrecoverable.
     let dir = TempDir::new();
     let root = solo_config(&dir);
-    let stub = Stub::start(existing_tab_with_an_agent().answers("nothing"));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(CANCEL));
     run(&stub, &[], Some(root.as_path()));
-    let question = stub.params_for("plugin.pane.open")[0]["env"]["AGENT_LAYOUT_QUESTION"]
+    let question = stub.params_for("plugin.pane.open")[0]["env"][BODY_VAR]
         .as_str()
         .expect("the question must reach the popup")
         .to_string();
@@ -317,7 +321,7 @@ fn the_question_names_the_pane_and_the_agent_and_warns_about_the_work() {
 fn an_affirmative_answer_replaces_the_tab_and_rebuilds_clean() {
     let dir = TempDir::new();
     let root = solo_config(&dir);
-    let stub = Stub::start(existing_tab_with_an_agent().answers("close"));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(PRIMARY));
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
     assert_eq!(
@@ -349,7 +353,7 @@ fn an_affirmative_answer_covers_every_agent_pane_at_once() {
                  "agent": "codex"}]}),
             ..Script::default()
         }
-        .answers("close"),
+        .answers(PRIMARY),
     );
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
@@ -376,10 +380,10 @@ fn the_question_names_every_agent_pane_when_there_is_more_than_one() {
                  "agent": "codex"}]}),
             ..Script::default()
         }
-        .answers("nothing"),
+        .answers(CANCEL),
     );
     run(&stub, &[], Some(root.as_path()));
-    let question = stub.params_for("plugin.pane.open")[0]["env"]["AGENT_LAYOUT_QUESTION"]
+    let question = stub.params_for("plugin.pane.open")[0]["env"][BODY_VAR]
         .as_str()
         .unwrap()
         .to_string();
@@ -412,7 +416,7 @@ fn cancelling_changes_nothing_at_all() {
                 {"pane_id": "p3", "tab_id": "t1", "cwd": "/tmp/proj"}]}),
             ..Script::default()
         }
-        .answers("nothing"),
+        .answers(CANCEL),
     );
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
@@ -432,7 +436,7 @@ fn a_cancelled_tab_is_not_reported_as_skipped_by_the_guard() {
     // reason and hide the fact that a question was asked and declined.
     let dir = TempDir::new();
     let root = solo_config(&dir);
-    let stub = Stub::start(existing_tab_with_an_agent().answers("nothing"));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(CANCEL));
     let run = run(&stub, &[], Some(root.as_path()));
     assert!(!run.says("already there"), "{}", run.stderr);
 }
@@ -472,7 +476,7 @@ fn a_tab_with_two_agents_is_left_whole_when_the_answer_is_not_affirmative() {
                  "agent": "codex"}]}),
             ..Script::default()
         }
-        .answers("nothing"),
+        .answers(CANCEL),
     );
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
@@ -496,7 +500,7 @@ fn a_cancelled_tab_does_not_stop_the_other_tabs_of_the_layout() {
          [[layouts.pair.tabs]]\nname = \"notes\"\n\
          [[layouts.pair.tabs.panes]]\ncommand = \"true\"\n",
     );
-    let stub = Stub::start(existing_tab_with_an_agent().answers("nothing"));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(CANCEL));
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
     assert_eq!(
@@ -574,7 +578,7 @@ fn a_popup_that_will_not_open_changes_nothing_and_says_so() {
     let root = solo_config(&dir);
     let stub = Stub::start(
         existing_tab_with_an_agent()
-            .answers("close")
+            .answers(PRIMARY)
             .failing("plugin.pane.open", "pane_limit_reached"),
     );
     let run = run(&stub, &[], Some(root.as_path()));
@@ -598,7 +602,7 @@ fn the_popup_is_never_closed_by_id_because_none_is_returned() {
     // close somebody else's pane. The popup ends by its own process exiting.
     let dir = TempDir::new();
     let root = solo_config(&dir);
-    let stub = Stub::start(existing_tab_with_an_agent().answers("close"));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(PRIMARY));
     run(&stub, &[], Some(root.as_path()));
     assert!(
         stub.params_for("plugin.pane.close").is_empty(),
@@ -679,9 +683,12 @@ fn ask_popup(typed: &str, extra: &[(&str, &str)]) -> (String, String) {
         .arg("--confirm")
         .env_clear()
         .env("PATH", LAUNCHD_PATH)
-        .env("AGENT_LAYOUT_QUESTION", "Close pane p2 running claude?")
-        .env("AGENT_LAYOUT_ANSWER_FILE", &answer)
-        .env("AGENT_LAYOUT_STARTED_FILE", &started)
+        .env(TITLE_VAR, "Rebuild tab \"agent\"?")
+        .env(BODY_VAR, "Close pane p2 running claude?")
+        .env(PRIMARY_VAR, agent_layout::confirm::CLOSE_IT_LABEL)
+        .env(CANCEL_VAR, agent_layout::confirm::DO_NOTHING_LABEL)
+        .env(ANSWER_FILE_VAR, &answer)
+        .env(STARTED_FILE_VAR, &started)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     for (k, v) in extra {
@@ -711,7 +718,7 @@ fn the_popup_writes_close_only_for_an_explicit_yes() {
     // needs a tty and is covered by the fallback sharing its vocabulary.
     for typed in ["y\n", "Y\n", "yes\n", "YES\n"] {
         let (answer, _) = ask_popup(typed, &[]);
-        assert_eq!(answer, "close", "typed {:?}", typed);
+        assert_eq!(answer, PRIMARY, "typed {:?}", typed);
     }
 }
 
@@ -735,7 +742,7 @@ fn the_popup_writes_nothing_for_everything_else() {
         "esc\n",
     ] {
         let (answer, _) = ask_popup(typed, &[]);
-        assert_eq!(answer, "nothing", "typed {:?}", typed);
+        assert_eq!(answer, CANCEL, "typed {:?}", typed);
     }
 }
 
@@ -824,7 +831,7 @@ fn the_popup_needs_somewhere_to_answer_and_refuses_without_it() {
         .output()
         .expect("cannot run the popup");
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("AGENT_LAYOUT_ANSWER_FILE"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(ANSWER_FILE_VAR));
 }
 
 #[test]
@@ -836,7 +843,7 @@ fn the_popup_never_touches_the_socket() {
         "y\n",
         &[("HERDR_SOCKET_PATH", stub.socket().to_str().unwrap())],
     );
-    assert_eq!(answer, "close");
+    assert_eq!(answer, PRIMARY);
     assert!(stub.requests().is_empty(), "{:?}", stub.requests());
 }
 
@@ -861,5 +868,5 @@ fn the_plugin_id_the_popup_is_opened_under_matches_the_manifest() {
         .and_then(|v| v.as_str())
         .unwrap()
         .to_string();
-    assert_eq!(agent_layout::confirm::PLUGIN_ID, declared);
+    assert_eq!(agent_layout::api::PLUGIN_ID, declared);
 }

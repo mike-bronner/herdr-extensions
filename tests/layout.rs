@@ -259,15 +259,25 @@ fn an_unreachable_socket_is_fatal_and_changes_nothing() {
 }
 
 #[test]
-fn a_missing_socket_variable_is_fatal() {
+fn a_missing_socket_variable_is_fatal_and_says_what_would_fix_it() {
+    // The kit resolves an unset variable to Herdr's own documented default,
+    // `~/.config/herdr/herdr.sock`, rather than refusing before it tries. So the refusal
+    // moved from resolution to the first call, and it now names the path it reached for
+    // as well as the variable that would have pointed it somewhere else.
+    //
+    // Both halves are asserted. A message naming only the path leaves the reader with
+    // nothing to set, and one naming only the variable hides which socket was tried.
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_agent-layout"));
     let output = command
         .env_clear()
         .env("PATH", LAUNCHD_PATH)
+        .env("HOME", "/private/tmp/agent-layout-no-such-home")
         .output()
         .expect("cannot run the binary");
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("HERDR_SOCKET_PATH is not set"));
+    let said = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(said.contains("HERDR_SOCKET_PATH"), "{}", said);
+    assert!(said.contains("herdr.sock"), "{}", said);
 }
 
 // ---------------------------------------------------------------------------

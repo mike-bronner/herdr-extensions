@@ -105,7 +105,13 @@ fn a_real_run_in_the_same_environment_refuses_for_want_of_a_socket() {
         .output()
         .expect("cannot run the binary");
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("HERDR_SOCKET_PATH is not set"));
+    // The kit resolves an unset variable to Herdr's documented default rather than
+    // refusing outright, so the refusal now names the path it tried as well as the
+    // variable that would have changed it. Both halves are asserted: a message naming
+    // only the path would leave the reader with nothing to set.
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(said.contains("HERDR_SOCKET_PATH"), "{}", said);
+    assert!(said.contains("herdr.sock"), "{}", said);
 }
 
 #[test]

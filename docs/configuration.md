@@ -255,7 +255,7 @@ full. The three limits above are the real argument, and they were measured separ
 ## Checking a file before you rely on it
 
 ```sh
-bin/agent-layout --check
+bin/launcher --check
 ```
 
 It prints the file it read, every problem it found, which layout would be chosen and

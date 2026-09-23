@@ -17,6 +17,8 @@
 
 use std::path::{Path, PathBuf};
 
+use herdr_plugin_kit::env::Environment;
+
 use crate::config::{self, Direction, Loaded};
 use crate::project;
 
@@ -25,13 +27,22 @@ use crate::project;
 /// Non-zero means the file exists and **would not be used as written**, which is the
 /// condition worth failing a script on. Unknown keys are reported but do not fail,
 /// because the rest of the file still applies.
-pub fn run(cwd: &Path) -> i32 {
-    let path = config::config_path();
+///
+/// The `Environment` is read rather than the process, and it reaches nothing else: this
+/// path resolves where the config lives and what a `~` in a rule means, and no more.
+pub fn run(env: &Environment, cwd: &Path) -> i32 {
+    let path = config::config_path(env);
     let loaded = config::load_from(&path);
-    report(&path, &loaded, cwd, &mut std::io::stdout())
+    report(env, &path, &loaded, cwd, &mut std::io::stdout())
 }
 
-fn report(path: &Path, loaded: &Loaded, cwd: &Path, out: &mut impl std::io::Write) -> i32 {
+fn report(
+    env: &Environment,
+    path: &Path,
+    loaded: &Loaded,
+    cwd: &Path,
+    out: &mut impl std::io::Write,
+) -> i32 {
     let mut w = |line: String| {
         let _ = writeln!(out, "{}", line);
     };
@@ -100,7 +111,7 @@ fn report(path: &Path, loaded: &Loaded, cwd: &Path, out: &mut impl std::io::Writ
     }
     w(String::new());
 
-    let chosen = loaded.choose(&candidates);
+    let chosen = loaded.choose(env, &candidates);
     match (&chosen.rule_path, &loaded.source) {
         (Some(rule), _) => w(format!(
             "Layout \"{}\", matched by the [[projects]] rule for {}.",
@@ -194,7 +205,10 @@ mod tests {
         std::fs::write(&path, toml).unwrap();
         let loaded = config::load_from(&path);
         let mut out: Vec<u8> = Vec::new();
-        let code = report(&path, &loaded, &dir, &mut out);
+        // Built from pairs rather than from the process, so a stray HOME on the machine
+        // running the suite cannot decide what a `~` in a rule expands to.
+        let env = Environment::from_pairs(&[("HOME", "/home/tester")]);
+        let code = report(&env, &path, &loaded, &dir, &mut out);
         let _ = std::fs::remove_dir_all(&dir);
         (String::from_utf8(out).unwrap(), code)
     }

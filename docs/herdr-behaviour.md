@@ -83,7 +83,7 @@ workspaces, counted before and after.
 **Binary selection and server selection are separate axes.** `HERDR_BIN_PATH`
 decides which executable runs. The socket decides which server that executable
 reaches. In the run above, `HERDR_BIN_PATH` was set to the same value as the
-hardcoded default in `bin/agent-layout`, so it changed nothing, and the command
+hardcoded default in `bin/launcher`, so it changed nothing, and the command
 still reached the isolated server. Testing a client command in isolation
 therefore needs no redirected binary, and no shim injecting `--session`.
 
@@ -117,9 +117,14 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 Verified against the live process, 2026-09-05. `/opt/homebrew` is **not** on it,
 so a bare `herdr` does not resolve from anything the server spawns. This is the
 trap that killed four third-party plugins. It is why this plugin spells `/bin/sh`
-and `/usr/bin/git` by absolute path, why `bin/agent-layout` searches absolute
+and `/usr/bin/git` by absolute path, why `bin/find-cargo` searches absolute
 `cargo` locations rather than trusting `PATH`, and why it resolves the herdr
 binary from `HERDR_BIN_PATH` for its own toasts.
+
+⚠️ Two file names in this section were corrected when `bin/` moved to
+herdr-plugin-kit's templates: the launcher is `bin/launcher` and the cargo search
+lives in `bin/find-cargo`. **No measurement above or below was changed.** The
+PATH the server runs under, and everything measured against it, is as it was.
 
 ### What a `[[keys.command]]` process is handed
 
@@ -214,6 +219,24 @@ a live event.
 
 `herdr worktree create --no-focus` was measured to emit `worktree.created` with
 `"focused": false`.
+
+### The UI path reports `"focused": false` too
+
+Measured 2026-09-23 on Herdr 0.9.1, by logging `HERDR_PLUGIN_EVENT_JSON` from
+`bin/on-event` for a real UI `new_worktree` (prefix+ctrl+n). The payload was:
+
+```json
+{"event":"worktree_created","data":{"type":"worktree_created","workspace":{
+  "workspace_id":"w2V","number":26,"label":"worktree-brave-stone-08b0",
+  "focused":false,"pane_count":1,"tab_count":1,"active_tab_id":"w2V:t1",
+  "worktree":{...}},"worktree":{...}}}
+```
+
+**`"focused": false`, for a workspace the user ends up looking at.** Herdr emits the
+event about 10ms before it focuses the new workspace. So the payload cannot tell the
+UI path from `--no-focus`, and `focused` is no signal for "the user is looking at
+this". The plugin targets the payload's `workspace_id` instead, and has no focus
+gate.
 
 ### Hooks are not serialized
 

@@ -8,4 +8,4 @@ esac
 
 PLUGIN_ROOT="${HERDR_PLUGIN_ROOT:-$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)}"
 
-exec "$PLUGIN_ROOT/bin/agent-layout" --from-event
+exec "$PLUGIN_ROOT/bin/launcher" --from-event
