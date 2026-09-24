@@ -1,6 +1,6 @@
 [package]
 name = "agent-layout"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 license = "MIT"
 description = "Lay out a Herdr workspace from a declarative TOML file, over Herdr's socket API"
