@@ -3,6 +3,7 @@ use std::time::SystemTime;
 use herdr_plugin_kit::api::client::{Client, Socket};
 use herdr_plugin_kit::api::generated::{NotificationShowReason, WorkspaceInfo};
 use herdr_plugin_kit::env::{Environment, BIN_PATH_VAR, PLUGIN_EVENT_JSON_VAR};
+use herdr_plugin_kit::update as kit;
 
 use agent_layout::api::{self, PLUGIN_ID};
 use agent_layout::{check, config, issues, layout, popup, project, update};
@@ -83,9 +84,9 @@ fn parse_args() -> Result<Args, String> {
                 }
                 args.check = true;
             }
-            update::CHECK_FLAG => {
+            kit::CHECK_FLAG => {
                 if args.check_update {
-                    return Err(format!("{} given more than once", update::CHECK_FLAG));
+                    return Err(format!("{} given more than once", kit::CHECK_FLAG));
                 }
                 args.check_update = true;
             }
@@ -186,8 +187,19 @@ fn run(env: &Environment) -> Result<(), Exit> {
     // The detached update check, spawned by an earlier run. Nobody is watching it, so it
     // never reports a failure as a toast: what it learned is the result file.
     if args.check_update {
+        // The kit prints nothing, so the one line for `herdr plugin log list` is written
+        // here. `None` is an install the kit refused, and then nothing was asked.
         if let Ok(socket) = Socket::resolve(env) {
-            update::run_check(&Client::new(socket, PLUGIN_ID), SystemTime::now());
+            if let Some(decision) = kit::run_check(
+                &Client::new(socket, PLUGIN_ID),
+                PLUGIN_ID,
+                update::STATE_DIR,
+                SystemTime::now(),
+                update::INTERVAL,
+                &kit::CurlReleases::default(),
+            ) {
+                eprintln!("agent-layout: update check: {:?}", decision);
+            }
         }
         return Ok(());
     }
@@ -296,7 +308,7 @@ fn run(env: &Environment) -> Result<(), Exit> {
 
     // This install's record, read once. `None` for a local install and for any failure
     // to read it, and then nothing below touches an update: no file, no check, no offer.
-    let managed = update::lookup(&client);
+    let managed = kit::lookup(&client, PLUGIN_ID, update::STATE_DIR);
     let now = SystemTime::now();
 
     // The automatic run offers an update as one more line in its summary toast, and
@@ -337,7 +349,7 @@ fn run(env: &Environment) -> Result<(), Exit> {
 
     if let Some((plugin, files)) = &managed {
         // Before the dialog, which can wait on the user for minutes.
-        update::spawn_check_if_due(files, now);
+        kit::spawn_check_if_due(files, now, update::INTERVAL);
 
         // A layout the user started offers the update in a dialog. Only one popup can
         // be open at a time, so an issues popup opened by this run takes precedence and

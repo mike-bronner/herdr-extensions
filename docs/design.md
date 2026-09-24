@@ -801,11 +801,11 @@ was found against a version that is no longer installed.
 
 ### 🚨 A local install is never touched
 
-`update::managed` is the one door. It answers `None` for a `local:` install, for a
-record `plugin.list` could not give, and for one with no `plugin_root`. Then no check is
-spawned, no file is read or written, and nothing is offered. A linked working tree is
-how Mike runs this plugin, and a reinstall would replace it with a published copy. The
-kit refuses a local install again inside `check`, `offer` and `apply`, and that is
+The kit's `update::lookup` is the one door, since kit 0.5.2. It answers `None` for a
+`local:` install, for a record `plugin.list` could not give, and for a `plugin_root` that
+is not an absolute path, which includes an empty one. Then no check is spawned, no
+file is read or written, and nothing is offered. A linked working tree is how Mike runs
+this plugin, and a reinstall would replace it with a published copy. The kit refuses a local install again inside `check`, `offer` and `apply`, and that is
 defence in depth rather than the guard relied on here. `tests/update.rs` pins both
 properties: nothing is offered, and nothing is written.
 

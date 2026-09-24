@@ -13,11 +13,12 @@
 //! # 🚨 A local install is never offered anything, and never written to
 //!
 //! A linked working tree is how Mike runs this plugin, and a reinstall would replace it
-//! with a published copy. So [`managed`] is the one door: it answers `None` for anything
-//! that is not a GitHub install, and then no check is spawned, no file is read or
-//! written, and no question is asked. The kit refuses a local install three more times
-//! on its own (`check`, `offer`, `apply`), which is defence in depth rather than the
-//! guard this plugin relies on.
+//! with a published copy. So the kit's [`kit::lookup`] is the one door: it answers `None`
+//! for anything that is not a GitHub install, and for a `plugin_root` that is not an
+//! absolute path. Then no check is spawned, no file is read or written, and no question
+//! is asked. The kit refuses a local install three more times on its own (`check`,
+//! `offer`, `apply`), which is defence in depth rather than the guard this plugin relies
+//! on.
 //!
 //! # Where the files live, and what a reinstall does to them
 //!
@@ -39,13 +40,12 @@
 //! same binary as `--check-update`, detached, and the answer is offered at a later
 //! launch. Mike rejected a foreground check because it would stall a layout.
 
-use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use herdr_plugin_kit::api::client::Client;
 use herdr_plugin_kit::api::generated::InstalledPluginInfo;
 use herdr_plugin_kit::dialog::{self, Button, Dialog, Key, State, Unanswered};
-use herdr_plugin_kit::update::{self as kit, Available, Installer};
+use herdr_plugin_kit::update::{self as kit, Available, Files, Installer};
 
 use crate::api::PLUGIN_ID;
 
@@ -55,103 +55,19 @@ pub const INTERVAL: Duration = kit::DEFAULT_INTERVAL;
 /// The directory under `plugin_root` that holds the four files.
 pub const STATE_DIR: &str = ".agent-layout-update";
 
-/// The flag the detached check runs under.
-pub const CHECK_FLAG: &str = "--check-update";
+/// The dialog's offer record, `offered-dialog`, named apart from the toast's so that a
+/// toast pointing the user to the dialog does not silence it.
+const DIALOG: &str = "dialog";
 
-/// The four files, each with exactly one writer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Files {
-    /// When a check was last attempted. Written by the kit's `check`.
-    pub stamp: PathBuf,
-    /// The update the last check found, if any. Written by `check_and_save`.
-    pub result: PathBuf,
-    /// When the dialog last showed an offer.
-    pub offered_dialog: PathBuf,
-    /// When the toast last carried an offer.
-    pub offered_toast: PathBuf,
-}
-
-impl Files {
-    /// The files for an install rooted at `plugin_root`.
-    pub fn under(plugin_root: &Path) -> Files {
-        let dir = plugin_root.join(STATE_DIR);
-        Files {
-            stamp: dir.join("checked"),
-            result: dir.join("available.json"),
-            offered_dialog: dir.join("offered-dialog"),
-            offered_toast: dir.join("offered-toast"),
-        }
-    }
-}
-
-/// The install record and its files, when this is an install the plugin may update.
-///
-/// 🚨 **The one door, and it fails closed.** `None` for a local install, for a record
-/// Herdr could not give, and for a record with no `plugin_root`. Every caller asks this
-/// first and does nothing at all on `None`.
-pub fn managed(installed: Option<InstalledPluginInfo>) -> Option<(InstalledPluginInfo, Files)> {
-    let plugin = installed?;
-    if !kit::is_managed(&plugin) || plugin.plugin_root.trim().is_empty() {
-        return None;
-    }
-    let files = Files::under(Path::new(&plugin.plugin_root));
-    Some((plugin, files))
-}
-
-/// Reads this plugin's install record, and answers `None` on any failure to read it.
-pub fn lookup(client: &Client) -> Option<(InstalledPluginInfo, Files)> {
-    managed(crate::api::installed(client).ok().flatten())
-}
-
-/// Starts the detached check when one is due, and never waits for it.
-///
-/// ⚠️ A failure to spawn is ignored: the worst case is that a later launch tries again.
-pub fn spawn_check_if_due(files: &Files, now: SystemTime) {
-    if !kit::due(&files.stamp, now, INTERVAL) {
-        return;
-    }
-    let Ok(me) = std::env::current_exe() else {
-        return;
-    };
-    let mut command = std::process::Command::new(me);
-    command
-        .arg(CHECK_FLAG)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // Its own process group, so the check outlives a hook whose group Herdr ends.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let _ = command.spawn();
-}
-
-/// The `--check-update` side: ask GitHub, and keep the answer for a later launch.
-///
-/// Silent by design. Nobody is watching a detached process, so what it learned is the
-/// result file, and the one line on stderr is for `herdr plugin log list`.
-pub fn run_check(client: &Client, now: SystemTime) {
-    let Some((plugin, files)) = lookup(client) else {
-        return;
-    };
-    let decision = kit::check_and_save(
-        &plugin,
-        &files.stamp,
-        &files.result,
-        now,
-        INTERVAL,
-        &kit::CurlReleases::default(),
-    );
-    eprintln!("agent-layout: update check: {:?}", decision);
-}
+/// The toast's offer record, `offered-toast`.
+const TOAST: &str = "toast";
 
 /// The line the automatic run adds to its summary toast, when an offer is due there.
 ///
 /// Reading it records nothing. [`toast_shown`] records it once Herdr says it was shown.
 pub fn toast_line(plugin: &InstalledPluginInfo, files: &Files, now: SystemTime) -> Option<String> {
-    let update = kit::offer(plugin, &files.result, &files.offered_toast, now, INTERVAL)?;
+    let offered = files.offered(TOAST)?;
+    let update = kit::offer(plugin, &files.result(), &offered, now, INTERVAL)?;
     Some(format!(
         "agent-layout {} is available (you have {}). Update from \"Apply agent layout\", or run: herdr {}",
         update.tag,
@@ -162,7 +78,9 @@ pub fn toast_line(plugin: &InstalledPluginInfo, files: &Files, now: SystemTime) 
 
 /// Records that the toast carrying the offer was shown.
 pub fn toast_shown(files: &Files, now: SystemTime) {
-    kit::record_offer(&files.offered_toast, now);
+    if let Some(offered) = files.offered(TOAST) {
+        kit::record_offer(&offered, now);
+    }
 }
 
 /// The `herdr` arguments that apply `update`, as the kit would run them.
@@ -205,7 +123,8 @@ pub fn offer_in_dialog(
     herdr: Option<&str>,
 ) -> Option<String> {
     let herdr = herdr.filter(|path| !path.is_empty())?;
-    let update = kit::offer(plugin, &files.result, &files.offered_dialog, now, INTERVAL)?;
+    let offered = files.offered(DIALOG)?;
+    let update = kit::offer(plugin, &files.result(), &offered, now, INTERVAL)?;
     let answered = dialog::ask(
         &mut client.clone(),
         PLUGIN_ID,
@@ -249,8 +168,8 @@ pub fn settle(
             Unanswered::Busy(_) | Unanswered::Failed(_) | Unanswered::NeverShown
         )
     );
-    if shown {
-        kit::record_offer(&files.offered_dialog, now);
+    if let (true, Some(offered)) = (shown, files.offered(DIALOG)) {
+        kit::record_offer(&offered, now);
     }
     if !answered.chose(UPDATE) {
         return None;
@@ -268,6 +187,7 @@ pub fn settle(
 mod tests {
     use super::*;
     use herdr_plugin_kit::api::generated::{PluginSourceInfo, PluginSourceKind};
+    use std::path::{Path, PathBuf};
 
     struct Recorder(Vec<(String, String, String)>, Result<(), String>);
 
@@ -320,42 +240,23 @@ mod tests {
         }
     }
 
+    /// 🚨 **The names on disk are installed users' saved state.** The kit builds the
+    /// paths, and this pins that they are still the ones 0.5.0 wrote, so a rename in
+    /// either place cannot silently drop a saved result or restart an interval.
     #[test]
-    fn only_a_github_install_with_a_root_is_managed() {
-        assert!(managed(Some(plugin(PluginSourceKind::Github, "/x"))).is_some());
-        assert!(managed(Some(plugin(PluginSourceKind::Local, "/x"))).is_none());
-        assert!(managed(Some(plugin(PluginSourceKind::Github, ""))).is_none());
-        assert!(managed(Some(plugin(PluginSourceKind::Github, "  "))).is_none());
-        assert!(managed(None).is_none());
-    }
-
-    #[test]
-    fn the_files_live_under_the_install_root() {
-        let files = Files::under(Path::new("/root"));
-        for path in [
-            &files.stamp,
-            &files.result,
-            &files.offered_dialog,
-            &files.offered_toast,
-        ] {
-            assert!(path.starts_with("/root/.agent-layout-update"), "{:?}", path);
-        }
-        // Four files, four writers: a shared one would let one overwrite another.
-        let all: std::collections::HashSet<&PathBuf> = [
-            &files.stamp,
-            &files.result,
-            &files.offered_dialog,
-            &files.offered_toast,
-        ]
-        .into_iter()
-        .collect();
-        assert_eq!(all.len(), 4);
+    fn the_files_keep_the_names_installs_already_hold() {
+        let files = Files::under(Path::new("/root"), STATE_DIR).unwrap();
+        let dir = Path::new("/root/.agent-layout-update");
+        assert_eq!(files.stamp(), dir.join("checked"));
+        assert_eq!(files.result(), dir.join("available.json"));
+        assert_eq!(files.offered(DIALOG), Some(dir.join("offered-dialog")));
+        assert_eq!(files.offered(TOAST), Some(dir.join("offered-toast")));
     }
 
     #[test]
     fn only_an_explicit_update_applies_and_it_passes_the_tag() {
         let dir = Dir::new("apply");
-        let files = Files::under(&dir.0);
+        let files = Files::under(&dir.0, STATE_DIR).unwrap();
         let mut installer = Recorder(Vec::new(), Ok(()));
         let note = settle(
             dialog::Answer::Chose(UPDATE),
@@ -374,7 +275,7 @@ mod tests {
             )]
         );
         assert!(note.unwrap().contains("updated agent-layout to 0.6.0"));
-        assert!(files.offered_dialog.exists());
+        assert!(files.offered(DIALOG).unwrap().exists());
     }
 
     #[test]
@@ -394,7 +295,7 @@ mod tests {
                 answered.clone(),
                 &plugin(PluginSourceKind::Github, "/x"),
                 &update(),
-                &Files::under(&dir.0),
+                &Files::under(&dir.0, STATE_DIR).unwrap(),
                 SystemTime::now(),
                 &mut installer,
             );
@@ -425,7 +326,7 @@ mod tests {
             ),
         ] {
             let dir = Dir::new("record");
-            let files = Files::under(&dir.0);
+            let files = Files::under(&dir.0, STATE_DIR).unwrap();
             settle(
                 answered.clone(),
                 &plugin(PluginSourceKind::Github, "/x"),
@@ -434,7 +335,12 @@ mod tests {
                 SystemTime::now(),
                 &mut Recorder(Vec::new(), Ok(())),
             );
-            assert_eq!(files.offered_dialog.exists(), recorded, "{:?}", answered);
+            assert_eq!(
+                files.offered(DIALOG).unwrap().exists(),
+                recorded,
+                "{:?}",
+                answered
+            );
         }
     }
 
@@ -445,7 +351,7 @@ mod tests {
             dialog::Answer::Chose(UPDATE),
             &plugin(PluginSourceKind::Github, "/x"),
             &update(),
-            &Files::under(&dir.0),
+            &Files::under(&dir.0, STATE_DIR).unwrap(),
             SystemTime::now(),
             &mut Recorder(Vec::new(), Err("refused".into())),
         );
@@ -454,14 +360,14 @@ mod tests {
 
     #[test]
     fn a_local_install_is_never_reinstalled_even_when_update_is_chosen() {
-        // Defence in depth: `managed` already stops a local install reaching here.
+        // Defence in depth: the kit's `lookup` already stops a local install reaching here.
         let dir = Dir::new("local");
         let mut installer = Recorder(Vec::new(), Ok(()));
         settle(
             dialog::Answer::Chose(UPDATE),
             &plugin(PluginSourceKind::Local, "/x"),
             &update(),
-            &Files::under(&dir.0),
+            &Files::under(&dir.0, STATE_DIR).unwrap(),
             SystemTime::now(),
             &mut installer,
         );
@@ -479,9 +385,9 @@ mod tests {
     #[test]
     fn the_toast_line_names_the_tag_and_the_pinned_install_command() {
         let dir = Dir::new("toast");
-        let files = Files::under(&dir.0);
-        std::fs::create_dir_all(files.result.parent().unwrap()).unwrap();
-        std::fs::write(&files.result, serde_json::to_string(&update()).unwrap()).unwrap();
+        let files = Files::under(&dir.0, STATE_DIR).unwrap();
+        std::fs::create_dir_all(files.result().parent().unwrap()).unwrap();
+        std::fs::write(files.result(), serde_json::to_string(&update()).unwrap()).unwrap();
         let line = toast_line(
             &plugin(PluginSourceKind::Github, "/x"),
             &files,

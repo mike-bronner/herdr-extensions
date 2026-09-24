@@ -45,7 +45,7 @@
 //! | `pane.rename` | `PaneInfoAnswer` | measured against 0.9.0 |
 //! | `pane.send_input` | `OkAnswer` | measured against 0.9.0 |
 //! | `agent.start` | `AgentStartedAnswer` | measured against 0.9.0 |
-//! | `plugin.list` | `PluginListAnswer` | ⚠️ from the schema's name pairing, not a live server |
+//! | `plugin.list` | `PluginListAnswer`, inside the kit's `update::lookup` | ⚠️ from the schema's name pairing, not a live server |
 //! | `notification.show` | `NotificationShowAnswer`, inside the kit's `Transport` | it is what carries the delivery reason |
 //! | `plugin.pane.open` | the kit's own crate-private any-success, inside `Transport` | the promise is that Herdr accepted the request |
 //!
@@ -64,11 +64,10 @@
 
 use herdr_plugin_kit::api::client::{CallError, Client};
 use herdr_plugin_kit::api::generated::{
-    AgentStartParams, AgentStartedAnswer, EmptyParams, InstalledPluginInfo, LayoutApplyAnswer,
-    LayoutApplyParams, LayoutNode, NotificationShowParams, NotificationShowReason, OkAnswer,
-    PaneInfo, PaneInfoAnswer, PaneListAnswer, PaneListParams, PaneRenameParams,
-    PaneSendInputParams, PluginListAnswer, PluginListParams, RequestMethod, TabInfo, TabListAnswer,
-    TabListParams, WorkspaceInfo, WorkspaceListAnswer,
+    AgentStartParams, AgentStartedAnswer, EmptyParams, LayoutApplyAnswer, LayoutApplyParams,
+    LayoutNode, NotificationShowParams, NotificationShowReason, OkAnswer, PaneInfo, PaneInfoAnswer,
+    PaneListAnswer, PaneListParams, PaneRenameParams, PaneSendInputParams, RequestMethod, TabInfo,
+    TabListAnswer, TabListParams, WorkspaceInfo, WorkspaceListAnswer,
 };
 use herdr_plugin_kit::surface::Transport;
 
@@ -242,24 +241,6 @@ pub fn agent_start(
         .map(|_| ())
 }
 
-/// This plugin's own install record, as Herdr describes it, or `None` when it has none.
-///
-/// It is what tells a GitHub install from a linked working tree, and where the install
-/// lives. The request names this plugin's id, and the answer is filtered by it again, so
-/// a server that ignored the filter still cannot hand back another plugin's record.
-pub fn installed(client: &Client) -> Result<Option<InstalledPluginInfo>, CallError> {
-    client
-        .call::<PluginListAnswer>(RequestMethod::PluginList(PluginListParams {
-            plugin_id: Some(PLUGIN_ID.to_string()),
-        }))
-        .map(|answer| {
-            answer
-                .plugins
-                .into_iter()
-                .find(|plugin| plugin.plugin_id == PLUGIN_ID)
-        })
-}
-
 /// Send one toast, and answer **what Herdr said about delivery**.
 ///
 /// 🚨 **The reason is returned rather than discarded, and that is the point of the
@@ -366,14 +347,15 @@ mod tests {
         assert_eq!(found.len(), 1, "{:?}", found);
 
         // And the half that matters more: the check reads the code, so it has to see a
-        // call that is really there. Every narrowed call is one, and there are eight.
+        // call that is really there. Every narrowed call is one, and there are seven:
+        // `plugin.list` moved into the kit's `update::lookup` at kit 0.5.2.
         let narrowed = code_above_the_tests()
             .lines()
             .filter(|line| line.contains("call::<"))
             .count();
         assert_eq!(
-            narrowed, 8,
-            "eight call sites name a result type; a check reading a file it cannot find \
+            narrowed, 7,
+            "seven call sites name a result type; a check reading a file it cannot find \
              would count none and report no disagreement"
         );
     }
