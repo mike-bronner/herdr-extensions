@@ -18,11 +18,10 @@ name: CI
 # The kit publishes it as copyable text so that three plugins cannot end up running three
 # different checks, and a paraphrase is exactly the divergence copyable text prevents.
 #
-# 🔻 Two departures from that recipe, and an absence is the same divergence as a paraphrase
-# unless it is written down. This plugin does not run the version gate, and the
-# `fetch-depth` comment that named it is rewritten to say so. Both sit below, each under
-# its reason; the note where the gate used to run carries the cost and what brings it back.
-# Every other published line reads as the kit wrote it.
+# 🔑 The version gate is back as of 0.5.0. It was dropped while the manifests declared
+# 0.4.0, because the published tag v0.4.0 named that same version and the gate's `crossed`
+# assertion refuses that pair. Moving the version cleared it, and tests/plumbing.rs keeps
+# the gate from being dropped again.
 #
 # 🪤 Both triggers, and both are needed. When a pull request cannot compute a merge ref
 # against main, Actions skips its pull_request workflows entirely — no run, no error, and
@@ -45,13 +44,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # 🚨 Load-bearing for the version gate, which this job no longer runs —
-          # see the note below `sync_bin.py`. It stays because a shallow clone lets
-          # that gate pass by seeing no releases at all, so restoring the gate has
-          # to be the one line it removed and not two. ✅ Read out of kit 0.4.4 rather
-          # than assumed: nothing else this job runs touches history or tags. The pin
-          # comes from `cargo metadata`, `sync_bin.py` shells out only to source
-          # bin/common, and `matrix` starts no subprocess at all.
+          # 🚨 Load-bearing. The version gate reads tag history, and a shallow
+          # clone lets it pass by seeing no releases at all.
           fetch-depth: 0
 
       - id: kit
@@ -96,33 +90,7 @@ jobs:
           path: kit
 
       - run: python3 kit/templates/sync_bin.py . --check
-
-      # 🔻 `python3 kit/tools/plugin_gate.py versions .` ran here, and does not any more.
-      # The reason is written down because a check silently missing from one plugin while
-      # its two siblings run it is the divergence somebody rediscovers over an afternoon.
-      #
-      # ✅ Measured 2026-09-14, kit 0.4.4. Both manifests declare 0.4.0 and the published
-      # tag reads v0.4.0, and the gate's `crossed` assertion refuses that pair: an install
-      # would request releases/download/0.4.0/… and get a 404, then fall back to compiling
-      # without saying why. The gate is right about the mechanism. The three ways out were a
-      # bump to 0.5.0, a rewrite of the published tag, and dropping the check; Mike chose to
-      # drop the check and leave the version at 0.4.0.
-      #
-      # 🔑 What brings it back is the declared version leaving 0.4.0. v0.4.0 goes on naming
-      # 0.4.0 for as long as it exists, and rewriting it was the option declined, so no tag
-      # pushed later clears `crossed` while the manifests still say 0.4.0. Restoring the gate
-      # is putting this one line back. tests/plumbing.rs pins that condition and reddens at
-      # the next version bump, so it does not have to be remembered.
-      #
-      # ⚠️ What this costs, and what it does not. The release path is not affected: it
-      # passes `--tag`, which routes through `check_tag` and returns before `check_history`
-      # runs at all. `check_tag` asserts that the tag is a bare MAJOR.MINOR.PATCH, carries
-      # no prefix, and equals the declared version. ✅ Measured on both forms: `--tag 0.4.0`
-      # passes against a manifest declaring 0.4.0, and `--tag v0.4.0` is refused by name. So
-      # this repository can still publish, and still cannot publish under the wrong tag
-      # form. What is lost is the CI-path guard on the crossed pair, and the consequence of
-      # keeping that pair is two releases naming version 0.4.0: the existing v0.4.0 carrying
-      # no assets, and a later 0.4.0 carrying them.
+      - run: python3 kit/tools/plugin_gate.py versions .
 
       # The six targets the release publishes, read out of the kit rather than written
       # here. A copy of that table in this file could disagree with the one the kit's own
@@ -130,8 +98,8 @@ jobs:
       #
       # ⚠️ Added below the recipe rather than inside it. This step and the `outputs:` key are
       # the only additions, because the build job needs the table and the only other route to
-      # it is a second copy of the pin extraction. The two departures from §11.3 are the ones
-      # the header names, and neither is here.
+      # it is a second copy of the pin extraction. Every line above this step reads as §11.3
+      # wrote it.
       - id: table
         run: echo "matrix=$(python3 kit/tools/plugin_gate.py matrix)" >> "$GITHUB_OUTPUT"
 

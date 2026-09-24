@@ -1163,11 +1163,12 @@ fn ci_keeps_its_own_gates_and_writes_no_kit_version_of_its_own() {
     }
 }
 
-/// The version gate's absence is tied to this version and expires with it.
+/// The version gate's absence was tied to this version and expired with it.
 ///
-/// 🔻 §11.3's `plugin_gate.py versions .` is not in CI, because the published tag reads
-/// v0.4.0 while both manifests declare 0.4.0, and the gate's `crossed` assertion refuses
-/// that pair. Mike chose to drop the check rather than bump the version or rewrite the tag.
+/// 🔻 §11.3's `plugin_gate.py versions .` left CI while both manifests declared 0.4.0,
+/// because the published tag v0.4.0 names that version and the gate's `crossed` assertion
+/// refuses that pair. Mike chose to drop the check rather than bump or rewrite the tag, and
+/// the 0.5.0 release bump brought it back.
 ///
 /// 🔑 v0.4.0 goes on naming 0.4.0 for as long as it exists, so nothing this repository
 /// pushes later clears `crossed` while the manifests still say 0.4.0. The one thing that
@@ -1184,10 +1185,10 @@ fn ci_runs_the_shim_check_and_takes_the_history_the_version_gate_would_need() {
     //
     // 🚨 `fetch-depth: 0` is load-bearing for the version gate, which reads tag history and
     // which a shallow clone lets pass by seeing no releases at all. A gate that reports
-    // green because it saw nothing is worse than one that is absent. It is asserted here
-    // while the gate itself is dropped so that restoring the gate is the one line it
-    // removed, and so that nothing quietly drops `fetch-depth: 0` in the meantime and turns
-    // the restored gate into a silent pass.
+    // green because it saw nothing is worse than one that is absent. It was asserted here
+    // while the gate itself was dropped, so that restoring the gate was the one line it
+    // removed, and nothing could quietly drop `fetch-depth: 0` and turn the restored gate
+    // into a silent pass.
     //
     // ⚠️ `workflow_steps` and not `read`, though ✅ measured 2026-09-14 this test passes
     // either way today. A whole-file search is satisfied by a comment about a step as
