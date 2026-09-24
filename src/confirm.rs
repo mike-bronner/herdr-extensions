@@ -27,34 +27,29 @@
 //! starts, before drawing anything. The kit's `ask` reads that marker, which is what
 //! lets a popup the user closed be noticed at once rather than waited out.
 //!
-//! # The popup half stays here, and the reason is the key bindings
+//! # The popup half is `popup`, and it is not the kit's
 //!
-//! 🚨 **The kit ships a popup half, `dialog::run`, and this plugin does not use it.** It
-//! binds **Enter** to the primary button and resolves a click only on a button
-//! rectangle. Both are right for the kit's four styled states, and both are wrong here:
-//!
-//! - This dialog's primary answer **destroys a pane running an agent**, whose work cannot
-//!   be recovered. Today Enter is inert and `y` is the only way to reach that answer.
-//!   Moving it to Enter puts an unrecoverable action on the key people press to dismiss
-//!   things, and the commit that unbound `n` and `q` did so precisely because an answer
-//!   that destructive must not be reachable by habit.
-//! - **A click anywhere in this pane dismisses.** Measured on 0.9.0: Herdr forwards a
-//!   click inside a plugin pane to that pane, SGR-encoded and rebased to pane-local
-//!   coordinates, and does not forward one outside it. There is nothing to aim at in a
-//!   two-line question, so the whole pane is the dismiss target — which is what "click to
-//!   get out" has to mean in a dialog with no buttons drawn.
-//!
-//! So the kit carries everything that had to be measured against a live server, and this
-//! file carries the two bindings that are a decision about this plugin's own risk. The
-//! reading step is still the kit's: `dialog::Popup::from_env` parses what `ask` sent, so
-//! the two halves cannot disagree about the vocabulary, and the words on the wire are
-//! `dialog::PRIMARY_WORD` and `dialog::CANCEL_WORD` rather than a pair of this plugin's
-//! own.
+//! 🚨 **The kit ships a popup half, `dialog::run`, and this plugin does not use it.**
+//! Since kit 0.5.0 a caller names the key on each button, so the kit's half would no
+//! longer put the destructive answer on Enter: `ask` below names `y` and `esc`, and Enter
+//! then answers nothing there either. What still differs is the mouse. The kit's half
+//! **fires a button when it is clicked**. This dialog's first answer **destroys a pane
+//! running an agent**, whose work cannot be recovered, and a click is the most habitual
+//! input there is. So `popup` draws the buttons itself, and **a click anywhere in the pane
+//! dismisses and can never confirm**. The words on the wire are the kit's: a button's
+//! index, or `dialog::DISMISSED_WORD` when nobody chose one.
 //!
 //! **Two answers, and every failure is the second.**
 //!
 //! - `y` closes the pane running the agent and rebuilds the tab clean.
 //! - `esc`, `Ctrl-C`, or a **click anywhere in the pane**, changes nothing at all.
+//!
+//! ⚠️ **`esc` answers the "change nothing" button, and `Ctrl-C` or a click answers no
+//! button at all.** That split is the kit's rule since 0.5.0 (SCOPE.md §7.5.8): Ctrl-C
+//! aborts rather than choosing, because with a list of buttons every candidate is a real
+//! action the user did not pick. Here both endings change nothing, so the outcome is the
+//! one it was; only the sentence the caller reports differs ("cancelled" against
+//! "dismissed").
 //!
 //! There was a third answer, `n`, which kept the agent and built the layout around it.
 //! It is gone because the engine cannot express it: `layout.apply` replaces a tab
@@ -73,12 +68,12 @@
 //! A dismissed popup, a popup that could not be opened, a question that timed out, and
 //! an answer nobody recognises all mean **`esc`**. That reasoning is unchanged by losing
 //! `n`: a popup the user closed or ignored is the same class of event as a misfire, and
-//! acting on silence is the thing being prevented.
+//! acting on silence is the thing being prevented. 🚨 **An answer in kit 0.4.4's format
+//! (`primary`, `cancel`) is one nobody recognises now**, so a popup left over from the
+//! previous build changes nothing rather than closing a pane.
 
-use crossterm::event::{KeyCode, KeyModifiers, MouseEventKind};
 use herdr_plugin_kit::api::client::Client;
-use herdr_plugin_kit::dialog::{self, Buttons, Dialog, Explained, State, Unanswered};
-use herdr_plugin_kit::env::Environment;
+use herdr_plugin_kit::dialog::{self, Button, Dialog, Explained, Key, State, Unanswered};
 
 use crate::api::PLUGIN_ID;
 
@@ -91,15 +86,45 @@ use crate::api::PLUGIN_ID;
 /// closing an agent pane.
 pub const PANE_ENTRYPOINT: &str = dialog::ENTRYPOINT;
 
-/// The primary button's label, and the words the popup draws beside `y`.
+/// The first button's label, and the words the popup draws beside `y`.
 ///
 /// The kit draws each button's key affordance and leaves the label to the caller. This
 /// popup draws both itself, but the label still travels through the kit's environment
 /// variable, so the question and its answers are worded in one place.
 pub const CLOSE_IT_LABEL: &str = "close it and rebuild the tab";
 
-/// The cancel affordance's label.
+/// The second button's label, the one `esc` answers.
 pub const DO_NOTHING_LABEL: &str = "change nothing";
+
+/// Where "close it" sits in the button list. The kit identifies a choice by index.
+pub const CLOSE_IT: usize = 0;
+
+/// Where "change nothing" sits in the button list.
+pub const DO_NOTHING: usize = 1;
+
+/// What the popup writes for "close it": the button's index, as the kit reads it back.
+///
+/// 🔑 **The kit rebuilds this spelling to match an answer** rather than parsing one, so
+/// `00` or `+0` would be unrecognised. A test pins both words to `index.to_string()`,
+/// and the rebuild suite drives them through the kit's real waiting half.
+pub const CLOSE_IT_WORD: &str = "0";
+
+/// What the popup writes for "change nothing".
+pub const DO_NOTHING_WORD: &str = "1";
+
+/// The two buttons, each with the key that answers it named explicitly.
+///
+/// 🚨 **Both keys are named rather than left to the kit's ladder.** Left alone, the kit
+/// gives the first button Enter, which is the key people press to dismiss what they have
+/// not read. Naming `y` leaves Enter answering nothing, and naming Escape on the second
+/// keeps the way out where it has always been. `Button::keys` resolves these to exactly
+/// `[y, esc]`, and a test pins that.
+pub fn buttons() -> Vec<Button> {
+    vec![
+        Button::new(CLOSE_IT_LABEL).on_key(Key::Char('y')),
+        Button::new(DO_NOTHING_LABEL).on_key(Key::Escape),
+    ]
+}
 
 /// The two things the user can mean.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -123,19 +148,19 @@ pub fn ask(client: &Client, title: &str, question: &str) -> (Answer, Option<Stri
         &mut client.clone(),
         PLUGIN_ID,
         &Dialog::new(State::Danger, title, question),
-        &Buttons::new(CLOSE_IT_LABEL, DO_NOTHING_LABEL),
+        &buttons(),
     );
     read(answered)
 }
 
 /// What the kit's answer means here.
 ///
-/// 🔑 **Only an explicit primary answer acts.** `Answer::chose_primary` is the kit's one
-/// call for that, and it is used rather than a match so that a variant the kit adds later
-/// cannot fall through to closing a pane. Everything else changes nothing, and says why:
-/// a silent no-op after a keypress reads as a broken keybinding.
+/// 🔑 **Only an explicit "close it" acts.** `Answer::chose` is the kit's one call for
+/// that, and it is used rather than a match so that a variant the kit adds later cannot
+/// fall through to closing a pane. Everything else changes nothing, and says why: a
+/// silent no-op after a keypress reads as a broken keybinding.
 pub fn read(answered: dialog::Answer) -> (Answer, Option<String>) {
-    if answered.chose_primary() {
+    if answered.chose(CLOSE_IT) {
         return (Answer::CloseIt, None);
     }
     (Answer::DoNothing, Some(why(&answered)))
@@ -149,14 +174,21 @@ pub fn read(answered: dialog::Answer) -> (Answer, Option<String>) {
 fn why(answered: &dialog::Answer) -> String {
     let left_alone = "so the tab was left alone";
     match answered {
-        dialog::Answer::Primary => unreachable!("read() answers before it reaches here"),
-        dialog::Answer::Cancel => {
+        dialog::Answer::Chose(DO_NOTHING) => {
             format!("the confirmation was cancelled, {}", left_alone)
         }
+        // CLOSE_IT never reaches here, because read() answers first. Any other index is
+        // one this dialog has no button for, which the kit already refuses; it is spelled
+        // out rather than left to a panic, because the failure direction is "do nothing".
+        dialog::Answer::Chose(index) => format!(
+            "the confirmation answered button {}, which is neither choice, {}",
+            index, left_alone
+        ),
         dialog::Answer::Unanswered(Unanswered::Unrecognised(word)) => format!(
             "the confirmation answered \"{}\", which is neither choice, {}",
             word, left_alone
         ),
+        // Ctrl-C and a click land here since kit 0.5.0, as does closing the popup.
         dialog::Answer::Unanswered(Unanswered::Dismissed) => {
             format!("the confirmation was dismissed, {}", left_alone)
         }
@@ -197,228 +229,42 @@ fn explanation(explained: &Explained) -> String {
     }
 }
 
-/// The `--confirm` side: draw the question in the popup and record the answer.
-///
-/// One keypress, no Enter. There is no ratatui here on purpose: a yes/no needs no
-/// widgets, no layout engine and no render loop, and Herdr already draws the pane frame
-/// and puts the manifest's `title` on it. A few `println!`s and one key is the whole
-/// interface.
-///
-/// What to draw comes from `dialog::Popup::from_env`, so the reading step is the kit's
-/// and the two halves of one binary cannot disagree about the variable names.
-pub fn run_popup(env: &Environment) -> Result<(), String> {
-    let popup = dialog::Popup::from_env(env);
-
-    // Report that a pane really appeared, before drawing anything. The waiting side
-    // cannot learn this from `plugin.pane.open`, which answers `ok` either way, and
-    // the process id is what lets a popup the user closes be noticed at once.
-    if let Some(started) = &popup.started_file {
-        let _ = std::fs::write(started, std::process::id().to_string());
-    }
-
-    // Fail closed rather than draw a prompt whose answer goes nowhere: the waiting side
-    // would then time out and the user would think they had been heard.
-    let answer_path = popup.answer_file.ok_or_else(|| {
-        format!(
-            "{} is not set; nothing to answer into",
-            dialog::ANSWER_FILE_VAR
-        )
-    })?;
-
-    let buttons = popup
-        .buttons
-        .unwrap_or_else(|| Buttons::new(CLOSE_IT_LABEL, DO_NOTHING_LABEL));
-
-    if !popup.dialog.title.is_empty() {
-        println!("{}", popup.dialog.title);
-        println!();
-    }
-    println!("{}", popup.dialog.body);
-    println!();
-    println!("  y    {}", buttons.primary);
-    println!("  esc  {}", buttons.cancel);
-    println!();
-    println!("  A click anywhere in this pane also changes nothing.");
-    println!();
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
-
-    let answer = read_choice();
-
-    std::fs::write(&answer_path, answer).map_err(|e| {
-        format!(
-            "cannot write the answer to {}: {}",
-            answer_path.display(),
-            e
-        )
-    })?;
-
-    println!();
-    println!(
-        "{}",
-        match answer {
-            dialog::PRIMARY_WORD => "Closing it and rebuilding.",
-            _ => "Changing nothing.",
-        }
-    );
-    Ok(())
-}
-
-/// One keypress, or one line where there is no terminal to read a keypress from.
-///
-/// Raw mode needs a tty. The popup always has one, being a real pane; a test harness
-/// piping stdin does not, and neither would a stray invocation from a script. Rather
-/// than fail there, it falls back to a line — which keeps both choices answerable either
-/// way and means the fallback is exercised by the suite rather than being untested code
-/// that only runs when something has gone wrong.
-fn read_choice() -> &'static str {
-    match read_key() {
-        Some(answer) => answer,
-        None => read_line(),
-    }
-}
-
-/// What one key means, or `None` for "not an answer, keep waiting".
-///
-/// Pure, and separated from the reading loop so that every binding is checked by the
-/// suite rather than only by hand.
-///
-/// 🚨 **`y` and not Enter, deliberately, and this is the divergence from the kit's own
-/// popup half.** The primary answer destroys a pane running an agent, and Enter is the
-/// key people press to dismiss things they have not read. The kit binds Enter because its
-/// four states are general; this dialog has one risk and it is unrecoverable.
-///
-/// **An unlisted key is ignored and the dialog stays open.** That is not the same as
-/// cancelling, and the difference matters: the destructive answer is one keystroke away,
-/// so a key nobody bound must not resolve the question in either direction.
-fn key_answer(code: KeyCode, modifiers: KeyModifiers) -> Option<&'static str> {
-    match code {
-        KeyCode::Char('y') | KeyCode::Char('Y') => Some(dialog::PRIMARY_WORD),
-        KeyCode::Esc => Some(dialog::CANCEL_WORD),
-        // Ctrl-C in raw mode is a key event, not a signal, and somebody pressing it
-        // means to get out.
-        KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
-            Some(dialog::CANCEL_WORD)
-        }
-        _ => None,
-    }
-}
-
-/// What one mouse event means, or `None` for "not an answer, keep waiting".
-///
-/// **A button press dismisses, and nothing else does.** Motion is not an answer: mouse
-/// capture reports movement as well as clicks, so acting on it would close the dialog
-/// the instant the pointer crossed the pane. Scrolling is not an answer either, because
-/// it is not a click.
-///
-/// **No mouse event can ever confirm.** A stray click destroying an agent's work is the
-/// failure this whole dialog exists to prevent, so the destructive answer stays on an
-/// explicit `y`.
-///
-/// Any button qualifies. There is nothing to aim at in this dialog, so there is no
-/// reading of a right-click that differs from a left one: both mean "get out".
-fn mouse_answer(kind: MouseEventKind) -> Option<&'static str> {
-    match kind {
-        MouseEventKind::Down(_) => Some(dialog::CANCEL_WORD),
-        _ => None,
-    }
-}
-
-/// Raw mode and mouse capture, restored on every way out.
-///
-/// A `Drop` guard rather than a call after the loop, because the terminal state is the
-/// pane's and outlives this function on every path a plain call would miss: an early
-/// return, an error, a panic. A pane left in raw mode with mouse reporting on is a pane
-/// that prints escape sequences at whoever uses it next.
-struct TerminalState;
-
-impl TerminalState {
-    fn enter() -> Option<TerminalState> {
-        crossterm::terminal::enable_raw_mode().ok()?;
-        // Measured on 0.9.0: Herdr forwards a click inside a plugin pane to that pane as
-        // an SGR sequence, rebased to pane-local coordinates, and does not forward a
-        // click outside it. This is the request that makes it do so.
-        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
-        Some(TerminalState)
-    }
-}
-
-impl Drop for TerminalState {
-    fn drop(&mut self) {
-        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
-        let _ = crossterm::terminal::disable_raw_mode();
-    }
-}
-
-fn read_key() -> Option<&'static str> {
-    use crossterm::event::{read, Event, KeyEvent, KeyEventKind};
-
-    let _terminal = TerminalState::enter()?;
-    loop {
-        match read() {
-            Ok(Event::Key(KeyEvent {
-                code,
-                modifiers,
-                kind,
-                ..
-            })) => {
-                // A key press and its release both arrive on some terminals; acting on
-                // both would read one keystroke as two.
-                if kind != KeyEventKind::Press {
-                    continue;
-                }
-                if let Some(answer) = key_answer(code, modifiers) {
-                    return Some(answer);
-                }
-            }
-            Ok(Event::Mouse(event)) => {
-                if let Some(answer) = mouse_answer(event.kind) {
-                    return Some(answer);
-                }
-            }
-            // Anything else, such as a resize, is not an answer.
-            Ok(_) => continue,
-            Err(_) => return Some(dialog::CANCEL_WORD),
-        }
-    }
-}
-
-/// One line, where there is no terminal to read a keypress or a click from.
-///
-/// ⚠️ **Only `y` or `yes` reaches the primary answer**, matching the raw-mode binding. The
-/// kit's own line fallback reads an empty line as the primary, because its raw-mode
-/// binding is Enter; that inversion is exactly why this half is not the kit's. A bare
-/// Enter here changes nothing.
-fn read_line() -> &'static str {
-    let mut typed = String::new();
-    match std::io::stdin().read_line(&mut typed) {
-        // End of input is not an answer.
-        Ok(0) | Err(_) => dialog::CANCEL_WORD,
-        Ok(_) => match typed.trim().to_ascii_lowercase().as_str() {
-            "y" | "yes" => dialog::PRIMARY_WORD,
-            _ => dialog::CANCEL_WORD,
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const NONE: KeyModifiers = KeyModifiers::NONE;
+    fn chose(index: usize) -> dialog::Answer {
+        dialog::Answer::Chose(index)
+    }
 
-    fn answered(word: &str) -> dialog::Answer {
-        match word {
-            dialog::PRIMARY_WORD => dialog::Answer::Primary,
-            dialog::CANCEL_WORD => dialog::Answer::Cancel,
-            other => dialog::Answer::Unanswered(Unanswered::Unrecognised(other.to_string())),
-        }
+    fn unrecognised(word: &str) -> dialog::Answer {
+        dialog::Answer::Unanswered(Unanswered::Unrecognised(word.to_string()))
     }
 
     #[test]
-    fn the_two_words_map_to_the_two_answers() {
-        assert_eq!(read(answered(dialog::PRIMARY_WORD)).0, Answer::CloseIt);
-        assert_eq!(read(answered(dialog::CANCEL_WORD)).0, Answer::DoNothing);
+    fn the_two_buttons_map_to_the_two_answers() {
+        assert_eq!(read(chose(CLOSE_IT)).0, Answer::CloseIt);
+        assert_eq!(read(chose(DO_NOTHING)).0, Answer::DoNothing);
+    }
+
+    #[test]
+    fn the_buttons_resolve_to_y_and_escape_and_leave_enter_answering_nothing() {
+        // 🚨 Left to the kit's ladder, the first button takes Enter. Naming `y` is what
+        // keeps the destructive answer off the key people press to dismiss things.
+        assert_eq!(Button::keys(&buttons()), vec![Key::Char('y'), Key::Escape]);
+        assert_eq!(buttons()[CLOSE_IT].label, CLOSE_IT_LABEL);
+        assert_eq!(buttons()[DO_NOTHING].label, DO_NOTHING_LABEL);
+    }
+
+    #[test]
+    fn the_words_the_popup_writes_are_the_indexes_the_kit_reads_back() {
+        // The kit matches an answer by rebuilding `index.to_string()`, so any other
+        // spelling is unrecognised and a "close it" would silently change nothing.
+        assert_eq!(CLOSE_IT_WORD, CLOSE_IT.to_string());
+        assert_eq!(DO_NOTHING_WORD, DO_NOTHING.to_string());
+        assert_ne!(CLOSE_IT_WORD, DO_NOTHING_WORD);
+        assert_ne!(CLOSE_IT_WORD, dialog::DISMISSED_WORD);
+        assert_ne!(DO_NOTHING_WORD, dialog::DISMISSED_WORD);
     }
 
     #[test]
@@ -426,22 +272,46 @@ mod tests {
         // `keep` used to mean "keep the agent and build around it". A popup left over
         // from an older build, or anything else still sending it, must change nothing
         // rather than fall through to destroying the pane.
-        assert_eq!(read(answered("keep")).0, Answer::DoNothing);
+        assert_eq!(read(unrecognised("keep")).0, Answer::DoNothing);
     }
 
     #[test]
-    fn only_the_exact_word_closes_a_pane() {
+    fn an_answer_in_the_old_kits_format_changes_nothing() {
+        // 🚨 Kit 0.4.4's popup wrote `primary` and `cancel`. Since 0.5.0 the kit reads
+        // those as unrecognised, and a popup left over from the previous build must not
+        // close a pane by writing the word that used to mean "close it".
+        for word in ["primary", "cancel"] {
+            let (answer, note) = read(unrecognised(word));
+            assert_eq!(answer, Answer::DoNothing, "{} acted", word);
+            assert!(note.unwrap().contains("neither choice"), "{}", word);
+        }
+    }
+
+    #[test]
+    fn ctrl_c_and_a_click_arrive_as_dismissed_and_change_nothing() {
+        // Since kit 0.5.0 Ctrl-C answers no button, and neither does a click here. Both
+        // reach the waiting side as Dismissed, which has to mean "leave the tab alone".
+        let (answer, note) = read(dialog::Answer::Unanswered(Unanswered::Dismissed));
+        assert_eq!(answer, Answer::DoNothing);
+        assert!(note.unwrap().contains("dismissed"));
+    }
+
+    #[test]
+    fn only_the_exact_close_it_index_closes_a_pane() {
         // The safety property in one place. Every one of these would otherwise be
         // able to close a pane running an agent, whose work cannot be recovered.
         for outcome in [
-            answered(dialog::CANCEL_WORD),
-            answered("keep"),
-            answered(""),
-            answered("maybe"),
-            answered("PRIMARY"),
-            answered("y"),
-            answered("yes"),
-            answered("close"),
+            chose(DO_NOTHING),
+            chose(2),
+            chose(usize::MAX),
+            unrecognised("keep"),
+            unrecognised(""),
+            unrecognised("maybe"),
+            unrecognised("primary"),
+            unrecognised("PRIMARY"),
+            unrecognised("y"),
+            unrecognised("yes"),
+            unrecognised("00"),
             dialog::Answer::Unanswered(Unanswered::Dismissed),
             dialog::Answer::Unanswered(Unanswered::NeverShown),
             dialog::Answer::Unanswered(Unanswered::TimedOut),
@@ -450,7 +320,7 @@ mod tests {
                 "no socket".to_string(),
             ))),
         ] {
-            assert_ne!(read(outcome).0, Answer::CloseIt);
+            assert_ne!(read(outcome.clone()).0, Answer::CloseIt, "{:?}", outcome);
         }
     }
 
@@ -462,8 +332,8 @@ mod tests {
             dialog::Answer::Unanswered(Unanswered::Dismissed),
             dialog::Answer::Unanswered(Unanswered::NeverShown),
             dialog::Answer::Unanswered(Unanswered::TimedOut),
-            answered("maybe"),
-            answered(""),
+            unrecognised("maybe"),
+            unrecognised(""),
         ] {
             assert_eq!(read(outcome).0, Answer::DoNothing);
         }
@@ -472,12 +342,10 @@ mod tests {
     #[test]
     fn an_acted_on_answer_is_silent_and_every_other_ending_explains_itself() {
         // A silent no-op after a keypress reads as a broken keybinding.
-        assert_eq!(read(answered(dialog::PRIMARY_WORD)).1, None);
-        assert!(read(answered(dialog::CANCEL_WORD))
-            .1
-            .unwrap()
-            .contains("cancelled"));
-        assert!(read(answered("maybe"))
+        assert_eq!(read(chose(CLOSE_IT)).1, None);
+        assert!(read(chose(DO_NOTHING)).1.unwrap().contains("cancelled"));
+        assert!(read(chose(7)).1.unwrap().contains("neither choice"));
+        assert!(read(unrecognised("maybe"))
             .1
             .unwrap()
             .contains("neither choice"));
@@ -519,116 +387,5 @@ mod tests {
         .unwrap();
         assert!(dropped.contains("RateLimited"), "{}", dropped);
         assert_ne!(shown, dropped, "both reasons read as the same outcome");
-    }
-
-    #[test]
-    fn only_y_confirms_and_only_escape_or_ctrl_c_cancels() {
-        assert_eq!(
-            key_answer(KeyCode::Char('y'), NONE),
-            Some(dialog::PRIMARY_WORD)
-        );
-        assert_eq!(
-            key_answer(KeyCode::Char('Y'), NONE),
-            Some(dialog::PRIMARY_WORD)
-        );
-        assert_eq!(key_answer(KeyCode::Esc, NONE), Some(dialog::CANCEL_WORD));
-        assert_eq!(
-            key_answer(KeyCode::Char('c'), KeyModifiers::CONTROL),
-            Some(dialog::CANCEL_WORD)
-        );
-    }
-
-    #[test]
-    fn enter_is_not_bound_here_even_though_the_kit_binds_it() {
-        // 🚨 The one binding this plugin refuses to take from the kit. `dialog::run`
-        // reads Enter as the primary button, and the primary answer here destroys a pane
-        // running an agent. Enter is the key people press to dismiss something they have
-        // not read, so it stays unbound and the dialog stays open.
-        assert_eq!(key_answer(KeyCode::Enter, NONE), None);
-    }
-
-    #[test]
-    fn the_letter_aliases_for_cancelling_are_gone_and_do_not_cancel() {
-        // `n` and `q` were bound to defend against a habit Mike says he never had. An
-        // unbound key must be ignored rather than reassigned, and ignored is not
-        // cancelled: the dialog stays open and waits for a real answer.
-        for code in [
-            KeyCode::Char('n'),
-            KeyCode::Char('N'),
-            KeyCode::Char('q'),
-            KeyCode::Char('Q'),
-        ] {
-            assert_eq!(key_answer(code, NONE), None, "{:?} still answers", code);
-        }
-    }
-
-    #[test]
-    fn an_unbound_key_is_ignored_rather_than_answering_either_way() {
-        for code in [
-            KeyCode::Enter,
-            KeyCode::Char(' '),
-            KeyCode::Char('x'),
-            KeyCode::Backspace,
-            KeyCode::Tab,
-            KeyCode::Up,
-            KeyCode::F(1),
-        ] {
-            assert_eq!(key_answer(code, NONE), None, "{:?} answered", code);
-        }
-        // A bare `c` is not Ctrl-C, and reading it as one would put the modifier check
-        // there for nothing.
-        assert_eq!(key_answer(KeyCode::Char('c'), NONE), None);
-    }
-
-    #[test]
-    fn a_click_dismisses_and_no_mouse_event_can_ever_confirm() {
-        use crossterm::event::MouseButton;
-
-        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
-            assert_eq!(
-                mouse_answer(MouseEventKind::Down(button)),
-                Some(dialog::CANCEL_WORD),
-                "{:?} did not dismiss",
-                button
-            );
-        }
-        // The safety property, stated as its own assertion rather than left implied by
-        // the arm above: a stray click destroying an agent's work is the failure this
-        // dialog exists to prevent.
-        for kind in [
-            MouseEventKind::Down(MouseButton::Left),
-            MouseEventKind::Up(MouseButton::Left),
-            MouseEventKind::Drag(MouseButton::Left),
-            MouseEventKind::Moved,
-            MouseEventKind::ScrollUp,
-            MouseEventKind::ScrollDown,
-        ] {
-            assert_ne!(
-                mouse_answer(kind),
-                Some(dialog::PRIMARY_WORD),
-                "{:?} confirmed",
-                kind
-            );
-        }
-    }
-
-    #[test]
-    fn a_click_anywhere_dismisses_rather_than_only_on_a_button() {
-        // 🚨 The second binding this plugin refuses to take from the kit. `dialog::run`
-        // hit-tests a click against the two button rectangles and resolves nothing on
-        // the body, which is right for a drawn frame with buttons in it. This popup
-        // draws no buttons, so a click with nothing to aim at has to mean "get out" or
-        // mean nothing at all, and Herdr forwards only clicks inside this pane.
-        assert_eq!(
-            mouse_answer(MouseEventKind::Down(crossterm::event::MouseButton::Left)),
-            Some(dialog::CANCEL_WORD)
-        );
-    }
-
-    #[test]
-    fn the_two_words_are_distinct() {
-        // They travel through a file between two processes, so a collision would make
-        // one choice unreachable.
-        assert_ne!(dialog::PRIMARY_WORD, dialog::CANCEL_WORD);
     }
 }

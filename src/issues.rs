@@ -81,24 +81,37 @@ pub const HEADING_VAR: &str = report::HEADING_VAR;
 /// diagnostic, and a message about not being able to show messages helps nobody. The
 /// toast's delivery reason is handed back so the caller can say whether even the nudge
 /// landed.
+///
+/// `opened` says whether Herdr accepted the popup. The update offer reads it: only one
+/// popup can be open at a time, so an offer asked while this one is up could only ever
+/// answer busy.
 pub fn show(
     client: &Client,
     workspace_label: &str,
     heading: &str,
     diagnostics: &[String],
-) -> Option<Result<NotificationShowReason, String>> {
+) -> Option<Shown> {
     if diagnostics.is_empty() {
         return None;
     }
 
-    let sent = api::notify(client, &summary(workspace_label, diagnostics.len()));
+    let toast = api::notify(client, &summary(workspace_label, diagnostics.len()));
 
-    if let Some(path) = write_issues(diagnostics) {
-        let _ = client
+    let opened = match write_issues(diagnostics) {
+        Some(path) => client
             .clone()
-            .open_pane(open_params(heading, &path.to_string_lossy()));
-    }
-    Some(sent)
+            .open_pane(open_params(heading, &path.to_string_lossy()))
+            .is_ok(),
+        None => false,
+    };
+    Some(Shown { toast, opened })
+}
+
+/// What became of one report: the toast's delivery reason, and whether the popup opened.
+#[derive(Debug)]
+pub struct Shown {
+    pub toast: Result<NotificationShowReason, String>,
+    pub opened: bool,
 }
 
 /// The toast's one line. It says how many and where the detail is, and nothing else,

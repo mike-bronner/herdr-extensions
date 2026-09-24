@@ -40,14 +40,18 @@ use serde_json::{json, Value};
 
 pub const LAUNCHD_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
-/// The word the confirmation popup writes when the user chose the primary button.
+/// The word the confirmation popup writes when the user chose "close it".
 ///
-/// Taken from the kit rather than spelled out, because `dialog::ask` is what reads it and
-/// a second spelling here would make one choice unreachable without failing anything.
-pub const PRIMARY: &str = herdr_plugin_kit::dialog::PRIMARY_WORD;
+/// Taken from the plugin rather than spelled out, because the popup writes it and
+/// `dialog::ask` reads it back. A second spelling here would make one choice unreachable
+/// without failing anything, and these tests drive the kit's real waiting half with it.
+pub const CLOSE_IT: &str = agent_layout::confirm::CLOSE_IT_WORD;
 
-/// The word the confirmation popup writes when the user cancelled.
-pub const CANCEL: &str = herdr_plugin_kit::dialog::CANCEL_WORD;
+/// The word the confirmation popup writes when the user chose "change nothing".
+pub const DO_NOTHING: &str = agent_layout::confirm::DO_NOTHING_WORD;
+
+/// The word the popup writes when nobody chose a button: Ctrl-C, a click, end of input.
+pub const DISMISSED: &str = herdr_plugin_kit::dialog::DISMISSED_WORD;
 
 /// Where the confirmation popup writes its answer, as `dialog::ask` names it.
 pub const ANSWER_FILE_VAR: &str = herdr_plugin_kit::dialog::ANSWER_FILE_VAR;
@@ -124,6 +128,12 @@ pub struct Script {
     /// `agent.start` answers `agent_pane_busy` for this many calls, then behaves
     /// normally. Stands in for a pane whose shell has not reached its prompt yet.
     pub busy_for: u32,
+    /// What `plugin.list` answers with, as one install record. `None` refuses the call,
+    /// which is how every test that is not about updates sees it: the plugin must then
+    /// touch no update at all.
+    pub installed: Option<Value>,
+    /// The delivery reason `notification.show` answers with.
+    pub toast_reason: &'static str,
 }
 
 impl Default for Script {
@@ -140,6 +150,8 @@ impl Default for Script {
             popup_dies_unanswered: false,
             apply_panes: None,
             busy_for: 0,
+            installed: None,
+            toast_reason: "no_foreground_client",
         }
     }
 }
@@ -180,6 +192,18 @@ impl Script {
     /// layout.apply answers with a tree carrying `n` panes, whatever was asked for.
     pub fn apply_returns_panes(mut self, n: usize) -> Script {
         self.apply_panes = Some(n);
+        self
+    }
+
+    /// `plugin.list` answers with this install record.
+    pub fn installed(mut self, record: Value) -> Script {
+        self.installed = Some(record);
+        self
+    }
+
+    /// Every toast answers that it was shown.
+    pub fn toasts_shown(mut self) -> Script {
+        self.toast_reason = "shown";
         self
     }
 
@@ -612,8 +636,12 @@ fn answer_for(
         // `no_foreground_client` is what a server with no attached UI answers, and it is
         // what this stub is: nothing is drawing anything here.
         "notification.show" => ok(json!({"type": "notification_show",
-                                         "shown": false,
-                                         "reason": "no_foreground_client"})),
+                                         "shown": script.toast_reason == "shown",
+                                         "reason": script.toast_reason})),
+        "plugin.list" => match &script.installed {
+            Some(record) => ok(json!({"type": "plugin_list", "plugins": [record]})),
+            None => fail("unhandled_by_stub"),
+        },
         _ => fail("unhandled_by_stub"),
     }
 }

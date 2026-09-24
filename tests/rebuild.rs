@@ -17,7 +17,7 @@
 
 mod support;
 
-use herdr_plugin_kit::dialog::{BODY_VAR, CANCEL_VAR, PRIMARY_VAR, TITLE_VAR};
+use herdr_plugin_kit::dialog::{button_var, Button, BODY_VAR, TITLE_VAR};
 use serde_json::json;
 use support::*;
 
@@ -284,7 +284,7 @@ fn panes_of_another_tab_are_not_destroyed_by_a_rebuild() {
 fn a_rebuild_that_would_close_an_agent_asks_first() {
     let dir = TempDir::new();
     let root = solo_config(&dir);
-    let stub = Stub::start(existing_tab_with_an_agent().answers(PRIMARY));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(CLOSE_IT));
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
     let asked = stub.params_for("plugin.pane.open");
@@ -306,7 +306,7 @@ fn the_question_names_the_pane_and_the_agent_and_warns_about_the_work() {
     // the point of asking at all is that the work is unrecoverable.
     let dir = TempDir::new();
     let root = solo_config(&dir);
-    let stub = Stub::start(existing_tab_with_an_agent().answers(CANCEL));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(DO_NOTHING));
     run(&stub, &[], Some(root.as_path()));
     let question = stub.params_for("plugin.pane.open")[0]["env"][BODY_VAR]
         .as_str()
@@ -321,7 +321,7 @@ fn the_question_names_the_pane_and_the_agent_and_warns_about_the_work() {
 fn an_affirmative_answer_replaces_the_tab_and_rebuilds_clean() {
     let dir = TempDir::new();
     let root = solo_config(&dir);
-    let stub = Stub::start(existing_tab_with_an_agent().answers(PRIMARY));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(CLOSE_IT));
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
     assert_eq!(
@@ -353,7 +353,7 @@ fn an_affirmative_answer_covers_every_agent_pane_at_once() {
                  "agent": "codex"}]}),
             ..Script::default()
         }
-        .answers(PRIMARY),
+        .answers(CLOSE_IT),
     );
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
@@ -380,7 +380,7 @@ fn the_question_names_every_agent_pane_when_there_is_more_than_one() {
                  "agent": "codex"}]}),
             ..Script::default()
         }
-        .answers(CANCEL),
+        .answers(DO_NOTHING),
     );
     run(&stub, &[], Some(root.as_path()));
     let question = stub.params_for("plugin.pane.open")[0]["env"][BODY_VAR]
@@ -416,7 +416,7 @@ fn cancelling_changes_nothing_at_all() {
                 {"pane_id": "p3", "tab_id": "t1", "cwd": "/tmp/proj"}]}),
             ..Script::default()
         }
-        .answers(CANCEL),
+        .answers(DO_NOTHING),
     );
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
@@ -436,7 +436,7 @@ fn a_cancelled_tab_is_not_reported_as_skipped_by_the_guard() {
     // reason and hide the fact that a question was asked and declined.
     let dir = TempDir::new();
     let root = solo_config(&dir);
-    let stub = Stub::start(existing_tab_with_an_agent().answers(CANCEL));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(DO_NOTHING));
     let run = run(&stub, &[], Some(root.as_path()));
     assert!(!run.says("already there"), "{}", run.stderr);
 }
@@ -476,7 +476,7 @@ fn a_tab_with_two_agents_is_left_whole_when_the_answer_is_not_affirmative() {
                  "agent": "codex"}]}),
             ..Script::default()
         }
-        .answers(CANCEL),
+        .answers(DO_NOTHING),
     );
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
@@ -500,7 +500,7 @@ fn a_cancelled_tab_does_not_stop_the_other_tabs_of_the_layout() {
          [[layouts.pair.tabs]]\nname = \"notes\"\n\
          [[layouts.pair.tabs.panes]]\ncommand = \"true\"\n",
     );
-    let stub = Stub::start(existing_tab_with_an_agent().answers(CANCEL));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(DO_NOTHING));
     let run = run(&stub, &[], Some(root.as_path()));
     assert_eq!(run.status, 0, "{}", run.stderr);
     assert_eq!(
@@ -573,12 +573,71 @@ fn an_answer_that_is_neither_choice_changes_nothing_and_says_so() {
 }
 
 #[test]
+fn an_answer_in_the_previous_kits_format_changes_nothing() {
+    // 🚨 Kit 0.4.4's popup wrote `primary` for "close it". Since 0.5.0 the waiting half
+    // reads a button index, so a popup left over from the previous build writing that
+    // word must land as unrecognised and leave the agent's tab alone.
+    for word in ["primary", "cancel"] {
+        let dir = TempDir::new();
+        let root = solo_config(&dir);
+        let stub = Stub::start(existing_tab_with_an_agent().answers(word));
+        let run = run(&stub, &[], Some(root.as_path()));
+        assert_eq!(run.status, 0, "{}", run.stderr);
+        assert!(
+            stub.changing().is_empty(),
+            "{} must change nothing: {:?}",
+            word,
+            stub.changing()
+        );
+        assert!(run.says("neither choice"), "{}: {}", word, run.stderr);
+    }
+}
+
+#[test]
+fn a_dismissed_answer_changes_nothing_and_says_so() {
+    // Ctrl-C and a click write the kit's dismissed word since 0.5.0. It is read back as
+    // Dismissed, which answers no button, so the tab is left exactly as it was.
+    let dir = TempDir::new();
+    let root = solo_config(&dir);
+    let stub = Stub::start(existing_tab_with_an_agent().answers(DISMISSED));
+    let run = run(&stub, &[], Some(root.as_path()));
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    assert!(
+        stub.changing().is_empty(),
+        "a dismissed question must change nothing: {:?}",
+        stub.changing()
+    );
+    assert!(run.says("dismissed"), "{}", run.stderr);
+}
+
+#[test]
+fn the_question_carries_both_buttons_with_the_keys_that_answer_them() {
+    // The popup draws its keys beside the labels the kit sends. `y` and `esc` travel on
+    // the wire, so a kit reading these buttons would bind the same keys, and Enter
+    // answers neither.
+    let dir = TempDir::new();
+    let root = solo_config(&dir);
+    let stub = Stub::start(existing_tab_with_an_agent().answers(DO_NOTHING));
+    run(&stub, &[], Some(root.as_path()));
+    let env = &stub.params_for("plugin.pane.open")[0]["env"];
+    assert_eq!(
+        env[button_var(0)],
+        json!(format!("y {}", agent_layout::confirm::CLOSE_IT_LABEL))
+    );
+    assert_eq!(
+        env[button_var(1)],
+        json!(format!("esc {}", agent_layout::confirm::DO_NOTHING_LABEL))
+    );
+    assert!(env.get(button_var(2)).is_none(), "{}", env);
+}
+
+#[test]
 fn a_popup_that_will_not_open_changes_nothing_and_says_so() {
     let dir = TempDir::new();
     let root = solo_config(&dir);
     let stub = Stub::start(
         existing_tab_with_an_agent()
-            .answers(PRIMARY)
+            .answers(CLOSE_IT)
             .failing("plugin.pane.open", "pane_limit_reached"),
     );
     let run = run(&stub, &[], Some(root.as_path()));
@@ -602,7 +661,7 @@ fn the_popup_is_never_closed_by_id_because_none_is_returned() {
     // close somebody else's pane. The popup ends by its own process exiting.
     let dir = TempDir::new();
     let root = solo_config(&dir);
-    let stub = Stub::start(existing_tab_with_an_agent().answers(PRIMARY));
+    let stub = Stub::start(existing_tab_with_an_agent().answers(CLOSE_IT));
     run(&stub, &[], Some(root.as_path()));
     assert!(
         stub.params_for("plugin.pane.close").is_empty(),
@@ -671,6 +730,16 @@ thread_local! {
     static LAST_STARTED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
+/// What `dialog::ask` sends for the button at `index`: its resolved key, a space, its label.
+fn wire(index: usize) -> String {
+    let buttons = agent_layout::confirm::buttons();
+    format!(
+        "{} {}",
+        Button::keys(&buttons)[index].drawn(),
+        buttons[index].label
+    )
+}
+
 fn ask_popup(typed: &str, extra: &[(&str, &str)]) -> (String, String) {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -685,8 +754,8 @@ fn ask_popup(typed: &str, extra: &[(&str, &str)]) -> (String, String) {
         .env("PATH", LAUNCHD_PATH)
         .env(TITLE_VAR, "Rebuild tab \"agent\"?")
         .env(BODY_VAR, "Close pane p2 running claude?")
-        .env(PRIMARY_VAR, agent_layout::confirm::CLOSE_IT_LABEL)
-        .env(CANCEL_VAR, agent_layout::confirm::DO_NOTHING_LABEL)
+        .env(button_var(0), wire(0))
+        .env(button_var(1), wire(1))
         .env(ANSWER_FILE_VAR, &answer)
         .env(STARTED_FILE_VAR, &started)
         .stdin(Stdio::piped())
@@ -718,15 +787,15 @@ fn the_popup_writes_close_only_for_an_explicit_yes() {
     // needs a tty and is covered by the fallback sharing its vocabulary.
     for typed in ["y\n", "Y\n", "yes\n", "YES\n"] {
         let (answer, _) = ask_popup(typed, &[]);
-        assert_eq!(answer, PRIMARY, "typed {:?}", typed);
+        assert_eq!(answer, CLOSE_IT, "typed {:?}", typed);
     }
 }
 
 #[test]
-fn the_popup_writes_nothing_for_everything_else() {
-    // Including a bare Enter, end of input, and the word that used to mean the third
-    // answer. The one acting answer destroys a tab that may be running an agent, so it
-    // must not be reachable by accident.
+fn the_popup_writes_change_nothing_for_every_other_line() {
+    // Including a bare Enter and the word that used to mean the third answer. The one
+    // acting answer destroys a tab that may be running an agent, so it must not be
+    // reachable by accident.
     for typed in [
         "\n",
         "n\n",
@@ -735,15 +804,33 @@ fn the_popup_writes_nothing_for_everything_else() {
         "NO\n",
         "keep\n",
         "maybe\n",
-        "",
         "yes please\n",
         " \n",
         "q\n",
         "esc\n",
     ] {
         let (answer, _) = ask_popup(typed, &[]);
-        assert_eq!(answer, CANCEL, "typed {:?}", typed);
+        assert_eq!(answer, DO_NOTHING, "typed {:?}", typed);
     }
+}
+
+#[test]
+fn the_popup_writes_dismissed_at_end_of_input() {
+    // End of input chose nothing, which is the kit's rule for a choiceless ending since
+    // 0.5.0. It still changes nothing: the waiting half reads it as Dismissed.
+    let (answer, _) = ask_popup("", &[]);
+    assert_eq!(answer, DISMISSED);
+}
+
+#[test]
+fn the_popup_draws_the_keys_it_binds_beside_the_labels_it_was_sent() {
+    let (_, shown) = ask_popup("", &[]);
+    assert!(
+        shown.contains("  y    close it and rebuild the tab"),
+        "{}",
+        shown
+    );
+    assert!(shown.contains("  esc  change nothing"), "{}", shown);
 }
 
 #[test]
@@ -774,9 +861,11 @@ fn the_popup_shows_the_question_it_was_given() {
 #[test]
 fn the_popup_says_which_way_it_went() {
     let (_, shown) = ask_popup("y\n", &[]);
-    assert!(shown.contains("Closing it"), "{}", shown);
+    assert!(shown.contains("Close it and rebuild the tab."), "{}", shown);
     let (_, shown) = ask_popup("n\n", &[]);
-    assert!(shown.contains("Changing nothing"), "{}", shown);
+    assert!(shown.contains("Change nothing."), "{}", shown);
+    let (_, shown) = ask_popup("", &[]);
+    assert!(shown.contains("Dismissed"), "{}", shown);
 }
 
 #[test]
@@ -843,7 +932,7 @@ fn the_popup_never_touches_the_socket() {
         "y\n",
         &[("HERDR_SOCKET_PATH", stub.socket().to_str().unwrap())],
     );
-    assert_eq!(answer, PRIMARY);
+    assert_eq!(answer, CLOSE_IT);
     assert!(stub.requests().is_empty(), "{:?}", stub.requests());
 }
 

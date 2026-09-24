@@ -147,8 +147,8 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "herdr-plugin-kit"
-version = "0.4.4"
-source = "git+https://github.com/mike-bronner/herdr-plugin-kit?tag=0.4.4#deeb8835bacc98ad6928fbe013177c70257c5e77"
+version = "0.5.1"
+source = "git+https://github.com/mike-bronner/herdr-plugin-kit?tag=0.5.1#22d7401e0f69063f31159aafedd8e4af65160eb6"
 dependencies = [
  "crossterm",
  "interprocess",
@@ -160,8 +160,8 @@ dependencies = [
 
 [[package]]
 name = "herdr-plugin-kit-build"
-version = "0.4.4"
-source = "git+https://github.com/mike-bronner/herdr-plugin-kit?tag=0.4.4#deeb8835bacc98ad6928fbe013177c70257c5e77"
+version = "0.5.1"
+source = "git+https://github.com/mike-bronner/herdr-plugin-kit?tag=0.5.1#22d7401e0f69063f31159aafedd8e4af65160eb6"
 
 [[package]]
 name = "indexmap"

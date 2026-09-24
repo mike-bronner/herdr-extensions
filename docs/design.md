@@ -366,6 +366,10 @@ The shim has three ways in, and they are equals:
 3. Another program runs it as an executable, optionally with `--workspace` and
    `--agent-name`.
 
+Two more run it without laying anything out. The popup pane runs it as `--confirm`,
+and a run that is due for a release check starts it as `--check-update` (see
+[Offering an update](#offering-an-update)).
+
 ### The no-arguments contract
 
 With no arguments the binary lays out the **focused** workspace with an agent
@@ -555,8 +559,20 @@ mechanism. There are **two** answers.
 
 | What the user does | Word on the wire | What happens |
 | --- | --- | --- |
-| `y` | `close` | The tab is replaced, agents and all, and rebuilt clean. |
-| `esc`, `Ctrl-C`, or a click anywhere in the pane | `nothing` | **Not one pane of the tab is touched.** |
+| `y` | `0`, the "close it" button | The tab is replaced, agents and all, and rebuilt clean. |
+| `esc` | `1`, the "change nothing" button | **Not one pane of the tab is touched.** |
+| `Ctrl-C`, or a click anywhere in the pane | `dismissed`, no button | **Not one pane of the tab is touched.** |
+
+The words are herdr-plugin-kit's since 0.5.0: a button's index, or the kit's
+`DISMISSED_WORD` when nobody chose one. Ctrl-C used to answer the cancel button and
+now answers none, which is the kit's rule (SCOPE.md §7.5.8). Both endings change
+nothing, so the outcome is unchanged and only the reported reason differs. 🚨 An answer
+in kit 0.4.4's format, `primary` or `cancel`, is unrecognised now, so a popup left over
+from the previous build changes nothing rather than closing a pane.
+
+`ask` names `y` on the first button and Escape on the second. Left to the kit, the
+first button would take Enter, and Enter is the key people press to dismiss what they
+have not read.
 
 There used to be a third. `n` kept the running agent and rebuilt the layout **around**
 it, and it is gone because this engine cannot express it: a `tab_id` replaces the tab
@@ -616,6 +632,11 @@ and puts the manifest's `title` on it. A few `println!`s and one event is the wh
 interface. The
 version is pinned to what Herdr's own `Cargo.toml` uses, which keeps the property that
 every crate here is one Herdr already depends on.
+
+The popup half lives in `src/popup.rs` and serves the update offer as well. The kit
+fixes one dialog entrypoint, and the manifest declares one pane for it. So the popup
+draws whatever buttons it was sent, binds the key each one resolved to, and treats a
+click anywhere as a dismissal for both questions.
 
 Raw mode needs a tty. The popup always has one, being a real pane; a test harness
 piping stdin does not. Rather than fail there, it falls back to reading a line, which
@@ -719,6 +740,88 @@ discarded. Read the log back with:
 ```sh
 herdr plugin log list --plugin mikebronner.agentic-panes-layout
 ```
+
+⚠️ One exception: the summary toast's delivery reason **is** read, because it decides
+whether the update line it carries counts as shown (below).
+
+## Offering an update
+
+herdr-plugin-kit's `update` module answers values and never prompts. `src/update.rs`
+decides how to ask, and the shape is Mike's decisions of 2026-09-23.
+
+| Run | What it offers | What it records |
+| --- | --- | --- |
+| started by the user (`apply`, a keybinding) | a dialog, after the layout: `u` updates, `esc` or a click means not now | `offered-dialog`, when the question reached the user |
+| the automatic worktree run | one line added to the summary toast, **never a popup** | `offered-toast`, only when Herdr answers `shown` |
+
+**Separate records, one per surface.** A shared one would let the toast silence the
+dialog it points the user to for 24 hours. A declined dialog is asked again after
+`update::INTERVAL`, 24 hours, and so is the toast line.
+
+**What counts as shown.** A chosen button, a dismissal and a timeout all record the
+dialog. A busy popup, a failed open and a popup that never started record nothing, so
+the next run asks again. Only an explicit "update" applies, through `update::apply`,
+which passes `--ref` so the install stays pinned.
+
+**No offer without `HERDR_BIN_PATH`.** The apply step runs Herdr's own CLI, and an
+event hook is not handed its path. A question whose "yes" cannot be honoured is not
+asked, and nothing is recorded.
+
+**One popup at a time.** When the same run opened the issues popup, the offer waits for
+a later run rather than asking a question that could only answer busy.
+
+### The check is detached
+
+A run that is due (`update::due` on the attempt stamp) spawns this binary as
+`--check-update`, in its own process group, and does not wait for it. The check reads
+this plugin's record from `plugin.list`, asks GitHub through `curl`, and saves the
+answer through `update::check_and_save`. The offer is made at a later run, from the
+saved file, with no network call. A foreground check was rejected because it can take
+ten seconds.
+
+### Where the four files live
+
+In `.agent-layout-update/` under the install's `plugin_root`, which `plugin.list`
+names. Mike chose this location because every entry point can reach it over the
+socket, whereas an event hook is handed neither `HERDR_PLUGIN_STATE_DIR` nor
+`HERDR_BIN_PATH`.
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `checked` | the kit's `check`, before the network call | the last attempt |
+| `available.json` | `check_and_save` | the update found, or nothing |
+| `offered-dialog` | `settle`, after the dialog | the last time the dialog reached the user |
+| `offered-toast` | the run whose summary toast Herdr showed | the last time the toast carried the line |
+
+✅ The kit measured (SCOPE.md §8.2.1) that `plugin install --ref` empties the install
+directory and reuses the path. So an accepted update deletes all four files, and every
+absence reads safely: no result offers nothing, no stamp makes the next check due, no
+offer record means never offered. A result that survived anyway is refused, because it
+was found against a version that is no longer installed.
+
+### 🚨 A local install is never touched
+
+`update::managed` is the one door. It answers `None` for a `local:` install, for a
+record `plugin.list` could not give, and for one with no `plugin_root`. Then no check is
+spawned, no file is read or written, and nothing is offered. A linked working tree is
+how Mike runs this plugin, and a reinstall would replace it with a published copy. The
+kit refuses a local install again inside `check`, `offer` and `apply`, and that is
+defence in depth rather than the guard relied on here. `tests/update.rs` pins both
+properties: nothing is offered, and nothing is written.
+
+### What the kit decides, not this plugin
+
+Whether a release counts as newer is `update::check`'s question, and this plugin
+deliberately carries no comparison of its own. Since kit 0.5.1 the answer is SemVer 2.0.0
+precedence:
+
+- A release is offered only when it is **strictly newer** than the installed version,
+  never merely different. An install ahead of the newest release, such as a prerelease
+  that `releases/latest` does not list, is up to date.
+- One leading `v` is ignored on either side, so the published `v0.4.0` reads as equal to
+  an installed `0.4.0` rather than as an update.
+- A version on either side that is not SemVer is a non-answer, never "up to date".
+- `offer` refuses a saved result that is not newer, as well as a stale one.
 
 ## The flat config nests to the right
 

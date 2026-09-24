@@ -5,4 +5,6 @@ pub mod confirm;
 pub mod issues;
 pub mod layout;
 pub mod name;
+pub mod popup;
 pub mod project;
+pub mod update;

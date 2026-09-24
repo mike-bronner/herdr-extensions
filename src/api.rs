@@ -3,7 +3,7 @@
 //! **The hand-written client is gone.** Everything on the wire now comes from
 //! `herdr-plugin-kit`, whose types are generated from Herdr's own published schema, so a
 //! Herdr release is an ingestion step in one repository rather than a manual patch across
-//! three. What is left here is the part that is this plugin's own: which nine methods it
+//! three. What is left here is the part that is this plugin's own: which ten methods it
 //! sends, and what it does with the answers.
 //!
 //! # A result type is named at every call site, and that is the whole migration
@@ -27,7 +27,9 @@
 //! than narrowing saves it, because nine methods reach eight distinct result shapes and
 //! each drags its own nested types in. What is bought for that is one description of
 //! Herdr's wire format, generated from Herdr's own schema, instead of a hand-maintained
-//! one that drifts every time Herdr ships.
+//! one that drifts every time Herdr ships. ⚠️ Those figures predate `plugin.list`, which
+//! the update offer added as a tenth method with a ninth result shape, and nobody has
+//! re-measured since.
 //!
 //! ⚠️ **There is no signal when somebody stops halfway.** The middle rung above builds,
 //! runs, and passes this whole suite. It is simply a megabyte bigger, and nothing says so.
@@ -43,6 +45,7 @@
 //! | `pane.rename` | `PaneInfoAnswer` | measured against 0.9.0 |
 //! | `pane.send_input` | `OkAnswer` | measured against 0.9.0 |
 //! | `agent.start` | `AgentStartedAnswer` | measured against 0.9.0 |
+//! | `plugin.list` | `PluginListAnswer` | ⚠️ from the schema's name pairing, not a live server |
 //! | `notification.show` | `NotificationShowAnswer`, inside the kit's `Transport` | it is what carries the delivery reason |
 //! | `plugin.pane.open` | the kit's own crate-private any-success, inside `Transport` | the promise is that Herdr accepted the request |
 //!
@@ -61,10 +64,11 @@
 
 use herdr_plugin_kit::api::client::{CallError, Client};
 use herdr_plugin_kit::api::generated::{
-    AgentStartParams, AgentStartedAnswer, EmptyParams, LayoutApplyAnswer, LayoutApplyParams,
-    LayoutNode, NotificationShowParams, NotificationShowReason, OkAnswer, PaneInfo, PaneInfoAnswer,
-    PaneListAnswer, PaneListParams, PaneRenameParams, PaneSendInputParams, RequestMethod, TabInfo,
-    TabListAnswer, TabListParams, WorkspaceInfo, WorkspaceListAnswer,
+    AgentStartParams, AgentStartedAnswer, EmptyParams, InstalledPluginInfo, LayoutApplyAnswer,
+    LayoutApplyParams, LayoutNode, NotificationShowParams, NotificationShowReason, OkAnswer,
+    PaneInfo, PaneInfoAnswer, PaneListAnswer, PaneListParams, PaneRenameParams,
+    PaneSendInputParams, PluginListAnswer, PluginListParams, RequestMethod, TabInfo, TabListAnswer,
+    TabListParams, WorkspaceInfo, WorkspaceListAnswer,
 };
 use herdr_plugin_kit::surface::Transport;
 
@@ -238,6 +242,24 @@ pub fn agent_start(
         .map(|_| ())
 }
 
+/// This plugin's own install record, as Herdr describes it, or `None` when it has none.
+///
+/// It is what tells a GitHub install from a linked working tree, and where the install
+/// lives. The request names this plugin's id, and the answer is filtered by it again, so
+/// a server that ignored the filter still cannot hand back another plugin's record.
+pub fn installed(client: &Client) -> Result<Option<InstalledPluginInfo>, CallError> {
+    client
+        .call::<PluginListAnswer>(RequestMethod::PluginList(PluginListParams {
+            plugin_id: Some(PLUGIN_ID.to_string()),
+        }))
+        .map(|answer| {
+            answer
+                .plugins
+                .into_iter()
+                .find(|plugin| plugin.plugin_id == PLUGIN_ID)
+        })
+}
+
 /// Send one toast, and answer **what Herdr said about delivery**.
 ///
 /// 🚨 **The reason is returned rather than discarded, and that is the point of the
@@ -344,14 +366,14 @@ mod tests {
         assert_eq!(found.len(), 1, "{:?}", found);
 
         // And the half that matters more: the check reads the code, so it has to see a
-        // call that is really there. Every narrowed call is one, and there are seven.
+        // call that is really there. Every narrowed call is one, and there are eight.
         let narrowed = code_above_the_tests()
             .lines()
             .filter(|line| line.contains("call::<"))
             .count();
         assert_eq!(
-            narrowed, 7,
-            "seven call sites name a result type; a check reading a file it cannot find \
+            narrowed, 8,
+            "eight call sites name a result type; a check reading a file it cannot find \
              would count none and report no disagreement"
         );
     }
