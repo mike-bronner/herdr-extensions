@@ -56,6 +56,12 @@ On **0.9.0** the probe socket is at
 `<config root>/herdr/sessions/<session>/herdr.sock`, measured 2026-09-09. The
 method is unchanged; only the path is worth knowing when looking for it.
 
+**`XDG_CONFIG_HOME` does not move a plugin's state directory.** Measured 2026-10-14
+on 0.9.4: a plugin in an isolated server was handed
+`HERDR_PLUGIN_STATE_DIR=~/.local/state/herdr/plugins/<plugin id>`, the same directory
+the live server hands it. A probe that writes state there shares it with the live
+plugin.
+
 Two near misses look like isolation and are not:
 
 - **`HERDR_SOCKET_PATH` moves only the socket, so it cannot isolate a server
@@ -677,3 +683,112 @@ What this does **not** overturn: the reasons a popup carries config diagnostics 
 of a toast. Herdr hardcodes plugin toasts to one kind so an error cannot look like one,
 only one toast is live at a time, and there is a rate limit. Those were measured
 separately and still hold.
+
+## Restored panes, client attach and pane size
+
+Measured 2026-10-14 on **0.9.4**, against an isolated `herdr --session` server, with a
+UI client attached through a pseudo-terminal of a known size. The rows marked live
+were read, never written, from the live server.
+
+### What a restore keeps
+
+`session.json` keeps each pane's `cwd` and `label`, and the agent session where there
+is one. It keeps **no command**. A pane this plugin typed a command into comes back as
+the user's login shell with its label.
+
+### Sizes before and after a client attaches
+
+- **Restored panes spawn at 24 rows by 80 columns.** The server log says so for every
+  pane, live and isolated alike.
+- **With no client, the server lays out at 120 by 40.** `pane.layout`'s `area` is
+  `120x40`, for a fresh workspace and a restored one alike. Within about 1.5 seconds
+  the restored terminals are resized to their share of that area.
+- **When a client attaches, `area` becomes the client's content area.** A 222 by 58
+  client gave `196x57`, which is the terminal less the sidebar and one row. Every pane
+  in **every** workspace was resized, not only the focused one.
+- **When the client detaches, `area` goes back to `120x40`**, while the terminals keep
+  the last client's size.
+- **No method reports whether a client is attached.** `status`, `session.snapshot`,
+  `workspace.list` and `tab.list` are identical with and without one, apart from the
+  layout rectangles. `events.subscribe` sends no `layout.updated` on attach, only
+  `pane.scroll_changed` with the new `viewport_rows`. `notification.show` answers
+  `shown` with a client, but it also draws a toast, so it is no probe.
+
+### The rows a pane really has
+
+`PaneInfo.scroll.viewport_rows` is the terminal's row count, and agreed with
+`stty size` on the pane's tty in every sample. The columns are not exposed anywhere in
+the API.
+
+The layout `rect` is the size the layout gives the pane, and `viewport_rows` trails it
+by the border:
+
+| Pane | `rect.height` | `viewport_rows` |
+| --- | --- | --- |
+| split, headless | 20 | 18 |
+| split, client attached | 29 | 27 |
+| alone in its tab | 57 | 57 |
+| live, three split panes | 58, 41, 17 | 56, 39, 15 |
+
+Right after an attach, before the resize, the rect already has the new height while
+the rows still have the old one.
+
+### What the foreground looks like while zsh loads
+
+`pane.process_info` answers `shell_pid`, `foreground_process_group_id` and the
+`foreground_processes`. Sampled every 0.1 seconds from server start, with the real rc:
+
+| Time | Foreground group | Processes |
+| --- | --- | --- |
+| 0.33s | the shell's | `zsh`, `zsh` |
+| 0.43s | the shell's | `mise`, `zsh` |
+| 0.52s | the shell's | `starship`, `zsh` |
+| 0.61s | the shell's | `zsh` |
+
+So the foreground group is the shell's for the whole rc load, and only the process
+list tells a loading shell from an idle one. A client attach makes the shell redraw
+its prompt, and `starship` shows up again for one sample. A running command is a
+different group: `sleep 1000` answered group `23157` against shell `23111`.
+
+### `[[startup]]` at a server start
+
+- It fired **0.3 seconds after the server started**, after the session was restored,
+  so every restored pane already existed.
+- It ran for **57 seconds** and finished `succeeded`. Nothing stopped it.
+- Its environment carries `HERDR_PLUGIN_STATE_DIR`, `HERDR_SOCKET_PATH`, and
+  `HERDR_PLUGIN_CONTEXT_JSON` with `"invocation_source":"startup"`.
+- On Mike's live server the client attached 0.19 seconds after the server started, so
+  a startup step can begin with a client already attached.
+
+### Live handoff
+
+`server.live_handoff` re-ran `[[startup]]` in the new server. The panes and their
+processes survived: a pane running `sleep 600` was still running it afterwards. The
+isolated test client did not reconnect after the handoff, so `area` read `120x40` until
+a new client attached.
+
+**A live handoff replaces the server process.** Measured 2026-10-14 on 0.9.4 against
+an isolated `herdr --session` server, by sending `server.live_handoff` over its socket
+and reading process ids, parents and start times from `ps` and `proc_pidinfo`:
+
+| Process | Before the handoff | After the handoff |
+| --- | --- | --- |
+| server | pid 23721, started 10:44:03 | pid 27377, started 10:44:31, `herdr server --handoff-import <socket> <token>` |
+| a pane's shell | pid 26131, parent 23721 | pid 26131, parent 1 (launchd), same start time |
+
+- The old server exits. The new one is spawned by the old one, then reparented to
+  launchd once the old one exits.
+- The shells keep their pids and start times. They are **not** reparented to the new
+  server: their parent becomes launchd.
+- `[[startup]]` runs as a **direct child of the new server**: `sh probe.sh` had the new
+  server's pid as its parent. The same holds at a cold start.
+- A pane created after the handoff gets a shell whose parent is the new server.
+- At a cold start, a restored pane's shell is a direct child of the server. Measured
+  with microsecond start times, the shell started 15 milliseconds after the server.
+- `pane.get`, `pane.process_info` and `pane.layout` all answer `pane_not_found` for a
+  pane id that does not exist.
+- Neither `herdr plugin disable` and `enable`, nor `herdr server reload-config`,
+  re-runs `[[startup]]`. Linking a plugin does not run it either.
+- No API method reports the server's pid or start time. `ServerCapabilities` carries
+  only feature flags.
+

@@ -92,7 +92,7 @@ label = "shell"
 | `command` | yes | One command line, typed into the pane's own shell and executed. |
 | `split` | first pane: forbidden; later panes: **required** | `right` or `down`. |
 | `ratio` | yes | The share the pane **being split** keeps. |
-| `label` | yes | Rename the pane. **Omit the key and no rename happens at all.** |
+| `label` | yes | Rename the pane. **Omit the key and no rename happens at all.** A pane with a `command` needs one to get its command back after a server restart. |
 
 **`label` is the reason this release exists.** v0.2.0 always wrote three pane
 labels whether the user wanted them or not. Omitting the key now sends no

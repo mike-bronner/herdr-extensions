@@ -108,10 +108,10 @@ Two mechanisms, because each covers what the other cannot.
 before Herdr registers the plugin. The compile happens where you are already
 looking, and Herdr reports a failure.
 
-**Every Herdr server start** runs the manifest's `[[startup]]` step, which is the same
-build. So a linked checkout is refreshed whenever you restart Herdr, without waiting
-for something to invoke the plugin. Measured as firing for a linked plugin, not
-inferred.
+**Every Herdr server start** runs the manifest's first `[[startup]]` step, which is
+the same build. So a linked checkout is refreshed whenever you restart Herdr, without
+waiting for something to invoke the plugin. Measured as firing for a linked plugin,
+not inferred.
 
 **Everything else** is covered by `bin/launcher`, a small `sh` shim that
 builds or fetches the binary when it is missing or behind, then execs it.
@@ -163,6 +163,62 @@ labelled, and each pane's agent is started.
 
 Building a tab in one call is what makes it all-or-nothing. A tab arrives whole or
 not at all, so a failure never leaves you half a layout to clean up by hand.
+
+### After a server restart, commands run again
+
+Herdr saves each pane's directory, label and agent session, but not the command this
+plugin typed into it. A restored agent pane resumes its session. A restored command
+pane comes back as a bare shell. No worktree event fires on a restore, so the layout
+does not run again either.
+
+So every server start, and every live handoff, runs a restore pass from the
+manifest's second `[[startup]]` step. It looks at every workspace and finds each pane
+that:
+
+- sits in a tab named like a tab of the layout chosen for that workspace,
+- carries a label that exactly one command pane of that layout tab carries, and
+- runs no agent and has no agent session.
+
+**Only a labelled command pane can be found.** Herdr restores the label and nothing
+else that ties a pane to its layout entry, so give every command pane you want back a
+`label`. The built-in layout's `lazygit` pane has no label, so it does not come back.
+
+The pass types the command only when all three of these hold:
+
+1. **A UI client is attached.** Herdr lays panes out at a 120 by 40 placeholder until
+   one is, and a TUI started then draws at that size.
+2. **The pane has its real size.** Its terminal has the rows the client's layout gives
+   it.
+3. **The pane's shell is idle**, alone in the foreground, on two polls in a row. While
+   zsh loads its rc, `mise` and the prompt run in the shell's own process group, so the
+   shell being in front is not enough.
+
+It checks every 250ms. On every check the pane must still carry the label it was
+found by. A pane relabelled during the wait, or closed and its id reused, gets
+nothing. A pane that has its size but stays busy for 20 checks is left alone. If a
+client never attaches, or the pane never reaches its size, the pass gives up after 5
+minutes and sends nothing.
+
+**Only a shell the current server started gets input.** A live handoff starts a new
+server process and keeps every pane's shell, and an idle prompt, or one you are typing
+at, looks the same as a fresh one. So the pass types only into a shell whose parent
+process is the server that runs the pass. A shell that survived a handoff has another
+parent, so it is left alone, however its command was first started. A real server
+restart starts new shells as children of the new server, so those get the command again.
+The pass first confirms that its own parent is a running `herdr ... server` process
+and not process 1. It reads its parent again before each send, and stops if the
+parent changed. A stop that leaves panes unrestored raises a toast that names them.
+
+**A shell gets its command once.** The pass also records each pane's shell pid when it
+sends, in `restore-sent.json` in `HERDR_PLUGIN_STATE_DIR`, and never types into a shell
+it has recorded. It drops a pane from the record once no workspace lists that pane.
+
+Every outcome is a line in `herdr plugin log list`. A toast lists only the commands
+started, the give-ups, the failures and the panes a stop left unrestored. A pane left alone because it needs nothing
+raises none.
+
+A second pass started while one is still waiting stops at once, so a handoff during
+the wait cannot type a command twice.
 
 ### It speaks Herdr's socket API, not the CLI
 
@@ -338,7 +394,7 @@ Every key on a pane is optional:
 | `command` | One command line, typed into the pane's own shell. Flags work unquoted. |
 | `split` | `right` or `down`. Required on every pane after the first. |
 | `ratio` | The share kept by the pane **being split**. Omit it and you get Herdr's own default of 0.5. |
-| `label` | Renames the pane. **Omit it and no rename happens at all.** |
+| `label` | Renames the pane. **Omit it and no rename happens at all.** A pane with a `command` needs one to get its command back after a server restart. |
 
 ### One pane block is one pane, not one split
 
@@ -514,6 +570,12 @@ bin/launcher [--from-event] [--workspace <id>] [--agent-name <name>]
 `HERDR_PLUGIN_EVENT_JSON` names, and does nothing when the payload names none. It
 also opts into the tab-name guard so an existing tab is skipped. The event hook
 passes it and nothing else does. It cannot be combined with `--workspace`.
+
+`--restore` is the restore pass described in
+[After a server restart](#after-a-server-restart-commands-run-again). It covers every
+workspace, so it takes no `--workspace`, `--from-event` or `--agent-name`. The
+manifest's `[[startup]]` step passes it. It needs `HERDR_PLUGIN_STATE_DIR` for its lock and
+its send record, and refuses to run without it.
 
 `--confirm` is how the plugin runs *itself* inside a popup: the rebuild confirmation,
 or the update offer. It is declared in the manifest's `[[panes]]` block and is not for

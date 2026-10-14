@@ -280,11 +280,11 @@ fn the_manifest_declares_a_startup_step_for_every_platform_it_claims() {
     // local working tree compiles rather than fetching a binary built from somebody
     // else's commit.
     for platform in declared_platforms() {
-        let starting: Vec<Vec<String>> = entries("startup")
+        let (restoring, starting): (Vec<Vec<String>>, Vec<Vec<String>>) = entries("startup")
             .iter()
             .filter(|entry| platforms(entry).contains(&platform))
             .map(argv)
-            .collect();
+            .partition(|argv| argv.iter().any(|a| a == "--restore"));
         assert_eq!(starting.len(), 1, "{} has {:?}", platform, starting);
         assert!(
             !starting[0].iter().any(|a| a == "--install"),
@@ -292,6 +292,7 @@ fn the_manifest_declares_a_startup_step_for_every_platform_it_claims() {
              developer's working tree: {:?}",
             starting[0]
         );
+        assert_eq!(restoring.len(), 1, "{} has {:?}", platform, restoring);
     }
 }
 

@@ -56,6 +56,14 @@ platforms = ["macos", "linux"]
 command = ["powershell", "-File", "bin/build.ps1"]
 platforms = ["windows"]
 
+[[startup]]
+command = ["sh", "bin/launcher", "--restore"]
+platforms = ["macos", "linux"]
+
+[[startup]]
+command = ["powershell", "-File", "bin/launcher.ps1", "--restore"]
+platforms = ["windows"]
+
 # A plugin manifest cannot declare keybindings: RawPluginManifest has no `keys` field at
 # either version, so a [[keys.command]] block inside one is silently ignored. What it can
 # declare is an action, which the user's own binding then names as

@@ -1,12 +1,17 @@
+use std::collections::HashSet;
+use std::fs::{File, TryLockError};
+use std::path::Path;
 use std::time::SystemTime;
 
 use herdr_plugin_kit::api::client::{Client, Socket};
 use herdr_plugin_kit::api::generated::{NotificationShowReason, WorkspaceInfo};
-use herdr_plugin_kit::env::{Environment, BIN_PATH_VAR, PLUGIN_EVENT_JSON_VAR};
+use herdr_plugin_kit::env::{
+    Environment, BIN_PATH_VAR, PLUGIN_EVENT_JSON_VAR, PLUGIN_STATE_DIR_VAR,
+};
 use herdr_plugin_kit::update as kit;
 
 use agent_layout::api::{self, PLUGIN_ID};
-use agent_layout::{check, config, issues, layout, popup, project, update};
+use agent_layout::{check, config, issues, layout, popup, project, restore, update};
 
 fn main() {
     let env = Environment::from_process();
@@ -42,6 +47,7 @@ struct Args {
     check: bool,
     check_update: bool,
     issues: bool,
+    restore: bool,
     version: bool,
 }
 
@@ -55,6 +61,7 @@ fn parse_args() -> Result<Args, String> {
         check: false,
         check_update: false,
         issues: false,
+        restore: false,
         version: false,
     };
     let mut raw = std::env::args().skip(1);
@@ -96,6 +103,12 @@ fn parse_args() -> Result<Args, String> {
                 }
                 args.issues = true;
             }
+            "--restore" => {
+                if args.restore {
+                    return Err("--restore given more than once".to_string());
+                }
+                args.restore = true;
+            }
             "--version" | "-V" => {
                 if args.version {
                     return Err("--version given more than once".to_string());
@@ -120,6 +133,12 @@ fn parse_args() -> Result<Args, String> {
     // Two targets, and neither would be the obvious winner.
     if args.from_event && args.workspace.is_some() {
         return Err("--from-event and --workspace both name a workspace".to_string());
+    }
+    if args.restore && (args.from_event || args.workspace.is_some() || args.agent_name.is_some()) {
+        return Err(
+            "--restore covers every workspace and starts no agent, so it takes no other target"
+                .to_string(),
+        );
     }
     Ok(args)
 }
@@ -209,6 +228,10 @@ fn run(env: &Environment) -> Result<(), Exit> {
     // it can, and that it touches nothing while doing it.
     if args.check {
         std::process::exit(check::run(env, &check::current_dir()));
+    }
+
+    if args.restore {
+        return restore(env);
     }
 
     // The event path names its target from the payload, the same way `--workspace` does.
@@ -362,6 +385,125 @@ fn run(env: &Environment) -> Result<(), Exit> {
                 report(Some(&client), &note);
             }
         }
+    }
+    Ok(())
+}
+
+fn restore(env: &Environment) -> Result<(), Exit> {
+    let state = env
+        .get(PLUGIN_STATE_DIR_VAR)
+        .filter(|dir| !dir.is_empty())
+        .ok_or_else(|| {
+            Exit(format!(
+                "restore: {} is not set, so it has nowhere to keep its lock and send record",
+                PLUGIN_STATE_DIR_VAR
+            ))
+        })?;
+    let server = restore::server_pid().ok_or_else(|| {
+        Exit(
+            "restore: cannot tell which process is the Herdr server here, so it types into no shell"
+                .to_string(),
+        )
+    })?;
+    if let Err(why) = restore::vet_server(server) {
+        eprintln!("agent-layout: restore: {}, so it types into no shell", why);
+        return Ok(());
+    }
+    let lock = std::fs::create_dir_all(state)
+        .and_then(|()| File::create(Path::new(state).join("restore.lock")))
+        .map_err(|e| Exit(format!("restore: cannot open the lock in {}: {}", state, e)))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            eprintln!("agent-layout: restore: another pass is already waiting, so this one stops");
+            return Ok(());
+        }
+        Err(TryLockError::Error(e)) => {
+            return Err(Exit(format!(
+                "restore: cannot take the lock in {}: {}",
+                state, e
+            )))
+        }
+    }
+    let mut sent = restore::Sent::load(Path::new(state).join("restore-sent.json"))
+        .map_err(|e| Exit(format!("restore: {}", e)))?;
+
+    let socket = Socket::resolve(env).map_err(|e| Exit(format!("cannot reach Herdr: {}", e)))?;
+    let client = Client::new(socket, PLUGIN_ID);
+    let workspaces =
+        api::workspaces(&client).map_err(|e| Exit(format!("cannot list the workspaces: {}", e)))?;
+    let loaded = config::load(env);
+    for note in &loaded.diagnostics {
+        eprintln!("agent-layout: restore: {}", note);
+    }
+
+    let mut targets = Vec::new();
+    let mut listed = Some(HashSet::new());
+    for workspace in &workspaces {
+        let (panes, tabs) = match (
+            api::panes(&client, &workspace.workspace_id),
+            api::tabs(&client, &workspace.workspace_id),
+        ) {
+            (Ok(panes), Ok(tabs)) => (panes, tabs),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!(
+                    "agent-layout: restore: {}: left alone, cannot list it: {}",
+                    workspace.label, e
+                );
+                listed = None;
+                continue;
+            }
+        };
+        if let Some(listed) = listed.as_mut() {
+            listed.extend(panes.iter().map(|p| p.pane_id.clone()));
+        }
+        let Some(cwd) = panes
+            .iter()
+            .filter(|p| p.tab_id == workspace.active_tab_id)
+            .find_map(api::pane_cwd)
+        else {
+            continue;
+        };
+        let candidates = project::candidates(checkout_path(workspace), repo_root(workspace), cwd);
+        let chosen = loaded.choose(env, &candidates);
+        targets.extend(restore::targets(
+            &workspace.label,
+            &chosen.layout,
+            &tabs,
+            &panes,
+        ));
+    }
+
+    if let Some(listed) = listed {
+        if let Err(e) = sent.forget_all_but(&listed) {
+            eprintln!(
+                "agent-layout: restore: the send record keeps panes that are gone, it could not be written: {}",
+                e
+            );
+        }
+    }
+    if targets.is_empty() {
+        eprintln!("agent-layout: restore: no pane is waiting for its command");
+        return Ok(());
+    }
+    let notes = restore::run(
+        &client,
+        targets,
+        &restore::PACING,
+        &mut sent,
+        server,
+        &restore::server_pid,
+    );
+    for note in &notes {
+        eprintln!("agent-layout: restore: {}", note.text);
+    }
+    let toast: Vec<&str> = notes
+        .iter()
+        .filter(|n| n.toast)
+        .map(|n| n.text.as_str())
+        .collect();
+    if !toast.is_empty() {
+        let _ = api::notify(&client, &toast.join("\n"));
     }
     Ok(())
 }

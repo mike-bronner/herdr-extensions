@@ -3,7 +3,7 @@
 //! **The hand-written client is gone.** Everything on the wire now comes from
 //! `herdr-plugin-kit`, whose types are generated from Herdr's own published schema, so a
 //! Herdr release is an ingestion step in one repository rather than a manual patch across
-//! three. What is left here is the part that is this plugin's own: which ten methods it
+//! three. What is left here is the part that is this plugin's own: which methods it
 //! sends, and what it does with the answers.
 //!
 //! # A result type is named at every call site, and that is the whole migration
@@ -45,6 +45,9 @@
 //! | `pane.rename` | `PaneInfoAnswer` | measured against 0.9.0 |
 //! | `pane.send_input` | `OkAnswer` | measured against 0.9.0 |
 //! | `agent.start` | `AgentStartedAnswer` | measured against 0.9.0 |
+//! | `pane.get` | `PaneInfoAnswer` | measured against 0.9.4 |
+//! | `pane.layout` | `PaneLayoutAnswer` | measured against 0.9.4 |
+//! | `pane.process_info` | `PaneProcessInfoAnswer` | measured against 0.9.4 |
 //! | `plugin.list` | `PluginListAnswer`, inside the kit's `update::lookup` | ⚠️ from the schema's name pairing, not a live server |
 //! | `notification.show` | `NotificationShowAnswer`, inside the kit's `Transport` | it is what carries the delivery reason |
 //! | `plugin.pane.open` | the kit's own crate-private any-success, inside `Transport` | the promise is that Herdr accepted the request |
@@ -66,8 +69,10 @@ use herdr_plugin_kit::api::client::{CallError, Client};
 use herdr_plugin_kit::api::generated::{
     AgentStartParams, AgentStartedAnswer, EmptyParams, LayoutApplyAnswer, LayoutApplyParams,
     LayoutNode, NotificationShowParams, NotificationShowReason, OkAnswer, PaneInfo, PaneInfoAnswer,
-    PaneListAnswer, PaneListParams, PaneRenameParams, PaneSendInputParams, RequestMethod, TabInfo,
-    TabListAnswer, TabListParams, WorkspaceInfo, WorkspaceListAnswer,
+    PaneLayoutAnswer, PaneLayoutParams, PaneLayoutSnapshot, PaneListAnswer, PaneListParams,
+    PaneProcessInfo, PaneProcessInfoAnswer, PaneProcessInfoParams, PaneRenameParams,
+    PaneSendInputParams, PaneTarget, RequestMethod, TabInfo, TabListAnswer, TabListParams,
+    WorkspaceInfo, WorkspaceListAnswer,
 };
 use herdr_plugin_kit::surface::Transport;
 
@@ -223,6 +228,30 @@ pub fn pane_run(client: &Client, pane_id: &str, command: &str) -> Result<(), Cal
         .map(|_| ())
 }
 
+pub fn pane(client: &Client, pane_id: &str) -> Result<PaneInfo, CallError> {
+    client
+        .call::<PaneInfoAnswer>(RequestMethod::PaneGet(PaneTarget {
+            pane_id: pane_id.to_string(),
+        }))
+        .map(|answer| answer.pane)
+}
+
+pub fn pane_layout(client: &Client, pane_id: &str) -> Result<PaneLayoutSnapshot, CallError> {
+    client
+        .call::<PaneLayoutAnswer>(RequestMethod::PaneLayout(PaneLayoutParams {
+            pane_id: Some(pane_id.to_string()),
+        }))
+        .map(|answer| answer.layout)
+}
+
+pub fn pane_process_info(client: &Client, pane_id: &str) -> Result<PaneProcessInfo, CallError> {
+    client
+        .call::<PaneProcessInfoAnswer>(RequestMethod::PaneProcessInfo(PaneProcessInfoParams {
+            pane_id: Some(pane_id.to_string()),
+        }))
+        .map(|answer| answer.process_info)
+}
+
 /// Start an agent in one pane, under one name.
 pub fn agent_start(
     client: &Client,
@@ -347,15 +376,14 @@ mod tests {
         assert_eq!(found.len(), 1, "{:?}", found);
 
         // And the half that matters more: the check reads the code, so it has to see a
-        // call that is really there. Every narrowed call is one, and there are seven:
-        // `plugin.list` moved into the kit's `update::lookup` at kit 0.5.2.
+        // call that is really there. Every narrowed call is one.
         let narrowed = code_above_the_tests()
             .lines()
             .filter(|line| line.contains("call::<"))
             .count();
         assert_eq!(
-            narrowed, 7,
-            "seven call sites name a result type; a check reading a file it cannot find \
+            narrowed, 10,
+            "ten call sites name a result type; a check reading a file it cannot find \
              would count none and report no disagreement"
         );
     }

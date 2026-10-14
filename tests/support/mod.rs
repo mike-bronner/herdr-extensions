@@ -31,8 +31,9 @@
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -134,6 +135,9 @@ pub struct Script {
     pub installed: Option<Value>,
     /// The delivery reason `notification.show` answers with.
     pub toast_reason: &'static str,
+    pub layouts: Vec<Value>,
+    pub processes: Vec<Value>,
+    pub pane_reads: Vec<Value>,
 }
 
 impl Default for Script {
@@ -152,6 +156,9 @@ impl Default for Script {
             busy_for: 0,
             installed: None,
             toast_reason: "no_foreground_client",
+            layouts: Vec::new(),
+            processes: Vec::new(),
+            pane_reads: Vec::new(),
         }
     }
 }
@@ -212,6 +219,151 @@ impl Script {
         self.busy_for = n;
         self
     }
+
+    pub fn layouts(mut self, answers: Vec<Value>) -> Script {
+        self.layouts = answers;
+        self
+    }
+
+    pub fn processes(mut self, answers: Vec<Value>) -> Script {
+        self.processes = answers;
+        self
+    }
+
+    pub fn pane_reads(mut self, panes: Vec<Value>) -> Script {
+        self.pane_reads = panes;
+        self
+    }
+}
+
+pub fn pane_layout(area: (u16, u16), pane_id: &str, height: u16) -> Value {
+    json!({"type": "pane_layout", "layout": {
+        "workspace_id": "w9", "tab_id": "t1", "zoomed": false, "focused_pane_id": pane_id,
+        "area": {"x": 0, "y": 0, "width": area.0, "height": area.1},
+        "panes": [{"pane_id": pane_id, "focused": false,
+                   "rect": {"x": 0, "y": 0, "width": area.0 / 2, "height": height}}],
+        "splits": []}})
+}
+
+pub struct Shell(Child);
+
+impl Shell {
+    pub fn start() -> Shell {
+        Shell(
+            Command::new("sleep")
+                .arg("600")
+                .spawn()
+                .expect("cannot start a stand-in shell"),
+        )
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub struct FakeServer {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
+    shell: u32,
+}
+
+impl FakeServer {
+    pub fn start(args: &[&str], config_root: &Path, extra: &[(&str, &str)]) -> FakeServer {
+        let script = format!(
+            "sleep 600 & shell=$!; echo $shell; \
+             while IFS= read -r socket; do \
+             HERDR_SOCKET_PATH=$socket '{}' {} >\"$socket.err\" 2>&1; echo $?; \
+             done; kill $shell",
+            env!("CARGO_BIN_EXE_agent-layout"),
+            args.join(" ")
+        );
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg0("herdr")
+            .args(["-c", &script, "server"])
+            .env_clear()
+            .env("PATH", LAUNCHD_PATH)
+            .env("HOME", config_root)
+            .env("HERDR_CONFIG_PATH", config_root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        for (key, value) in extra {
+            command.env(key, value);
+        }
+        let mut child = command
+            .spawn()
+            .expect("cannot start a stand-in Herdr server");
+        let input = child.stdin.take();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let mut server = FakeServer {
+            child,
+            input,
+            output,
+            shell: 0,
+        };
+        server.shell = server
+            .line()
+            .expect("the stand-in shell pid is not a number");
+        server
+    }
+
+    fn line(&mut self) -> Option<u32> {
+        let mut line = String::new();
+        self.output.read_line(&mut line).ok()?;
+        line.trim().parse().ok()
+    }
+
+    pub fn shell(&self) -> u32 {
+        self.shell
+    }
+
+    pub fn run(&mut self, stub: &Stub) -> Run {
+        let input = self.input.as_mut().unwrap();
+        writeln!(input, "{}", stub.socket().display()).unwrap();
+        input.flush().unwrap();
+        let status = self
+            .line()
+            .expect("the stand-in Herdr server lost the binary");
+        let mut err = stub.socket().as_os_str().to_owned();
+        err.push(".err");
+        Run {
+            status: status as i32,
+            stderr: std::fs::read_to_string(err).unwrap_or_default(),
+        }
+    }
+}
+
+impl Drop for FakeServer {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        let _ = self.child.wait();
+    }
+}
+
+pub fn idle_shell(pid: u32) -> Value {
+    json!({"type": "pane_process_info", "process_info": {
+        "pane_id": "p2", "shell_pid": pid, "foreground_process_group_id": pid,
+        "foreground_processes": [{"pid": pid, "name": "zsh"}]}})
+}
+
+pub fn running(pid: u32, name: &str) -> Value {
+    json!({"type": "pane_process_info", "process_info": {
+        "pane_id": "p2", "shell_pid": pid, "foreground_process_group_id": pid + 1,
+        "foreground_processes": [{"pid": pid + 1, "name": name}]}})
+}
+
+fn nth(answers: &[Value], counter: &AtomicU32) -> Option<Value> {
+    let n = counter.fetch_add(1, Ordering::SeqCst) as usize;
+    answers.get(n.min(answers.len().checked_sub(1)?)).cloned()
 }
 
 /// Fills in every field Herdr's schema requires and the fixture left out.
@@ -345,12 +497,21 @@ impl Stub {
             let splits = AtomicU32::new(0);
             let tabs = AtomicU32::new(1);
             let starts = AtomicU32::new(0);
+            let reads = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
             for stream in listener.incoming() {
                 if thread_stop.load(Ordering::SeqCst) {
                     break;
                 }
                 let Ok(stream) = stream else { break };
-                serve(&stream, &script, &thread_log, &splits, &tabs, &starts);
+                serve(
+                    &stream,
+                    &script,
+                    &thread_log,
+                    &splits,
+                    &tabs,
+                    &starts,
+                    &reads,
+                );
             }
         });
 
@@ -461,6 +622,7 @@ fn serve(
     splits: &AtomicU32,
     tabs: &AtomicU32,
     starts: &AtomicU32,
+    reads: &[AtomicU32; 3],
 ) {
     let mut line = String::new();
     if BufReader::new(stream).read_line(&mut line).is_err() || line.trim().is_empty() {
@@ -481,7 +643,7 @@ fn serve(
         .push(json!({"method": method, "params": params}));
 
     let id = request.get("id").cloned().unwrap_or(json!("stub"));
-    let answer = answer_for(&method, &params, script, splits, tabs, starts, &id);
+    let answer = answer_for(&method, &params, script, splits, tabs, starts, reads, &id);
     let mut out = stream;
     let _ = out.write_all(format!("{}\n", answer).as_bytes());
     let _ = out.flush();
@@ -495,6 +657,7 @@ fn answer_for(
     splits: &AtomicU32,
     tabs: &AtomicU32,
     starts: &AtomicU32,
+    reads: &[AtomicU32; 3],
     id: &Value,
 ) -> Value {
     let fail = |code: &str| {
@@ -598,6 +761,34 @@ fn answer_for(
             }
         }
         "pane.close" => ok(json!({"type": "ok"})),
+        "pane.get" => {
+            let wanted = params.get("pane_id").cloned().unwrap_or(Value::Null);
+            let found = if script.pane_reads.is_empty() {
+                script
+                    .panes
+                    .get("panes")
+                    .and_then(Value::as_array)
+                    .and_then(|panes| panes.iter().find(|p| p.get("pane_id") == Some(&wanted)))
+                    .cloned()
+            } else {
+                nth(&script.pane_reads, &reads[2]).filter(|pane| !pane.is_null())
+            };
+            match found {
+                Some(mut pane) => {
+                    fill(&mut pane, &pane_defaults());
+                    ok(json!({"type": "pane_info", "pane": pane}))
+                }
+                None => fail("pane_not_found"),
+            }
+        }
+        "pane.layout" => match nth(&script.layouts, &reads[0]) {
+            Some(answer) => ok(answer),
+            None => fail("unhandled_by_stub"),
+        },
+        "pane.process_info" => match nth(&script.processes, &reads[1]) {
+            Some(answer) => ok(answer),
+            None => fail("unhandled_by_stub"),
+        },
         "plugin.pane.open" => {
             // Play both Herdr and the user. The two file paths arrive in `env`,
             // exactly as the real popup process would receive them, so the waiting

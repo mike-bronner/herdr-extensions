@@ -370,6 +370,181 @@ Two more run it without laying anything out. The popup pane runs it as `--confir
 and a run that is due for a release check starts it as `--check-update` (see
 [Offering an update](#offering-an-update)).
 
+One more lays nothing out either: the manifest's second `[[startup]]` step runs
+it as `--restore` at every server start and live handoff (see
+[Restoring command panes](#restoring-command-panes)).
+
+## Restoring command panes
+
+Herdr's `session.json` keeps each pane's cwd, label and agent session. It does not keep
+the command this plugin typed with `pane.send_input`. So after a server start a
+command pane is a bare login shell, and no worktree event fires to lay it out again.
+The `--restore` pass puts the command back. The Herdr facts it rests on are in
+[`herdr-behaviour.md`](herdr-behaviour.md#restored-panes-client-attach-and-pane-size).
+
+### Which panes
+
+For each workspace the pass chooses the layout the same way a layout run does, from
+the workspace's checkout path, repo root and active-tab cwd. A pane is a target when:
+
+- its tab's label equals the name of a tab in that layout,
+- its label equals the label of exactly one command pane in that layout tab, and
+- it reports no agent and no agent session.
+
+The label is the only key, because it is the only thing Herdr restores that ties a
+pane to its layout entry. A label two command panes share is ambiguous, so neither is
+targeted. A command pane with no label cannot be found. A workspace with no matching
+tab, or a layout with no labelled command pane, gets no call beyond the listing.
+
+### When the command is typed
+
+Mike's requirement was that nothing types early, and that no fixed timer stands in for
+readiness. Each poll reads `pane.get`, `pane.process_info` and `pane.layout`, and the
+command is sent only to a shell the current server started (see
+[Which shells](#which-shells)), and only when:
+
+1. **A client is attached.** No method reports this. The pass reads it from
+   `pane.layout`'s `area`, which is 120 by 40 with no client and the client's content
+   area while one is attached. A client whose content area is exactly 120 by 40 looks
+   unattached, so the pass gives up on it. That is the safe direction.
+2. **The pane has its real size.** `scroll.viewport_rows` is the terminal's rows, and
+   the layout `rect` is the size the client's layout gives the pane. The pane is sized
+   when the rows are at most the rect's height and at most 2 below it, the border
+   measured on a split pane. Herdr does not expose a pane's columns, so a change that
+   moves only the width is not seen.
+3. **The shell is idle on two polls in a row.** Idle means the shell is the only
+   process in the foreground group, and that group is the shell's. A foreground group
+   check alone is not enough: while zsh loads its rc, `mise` and `starship` run inside
+   the shell's own group.
+
+Every poll also checks the pane's label against the label it was targeted by. A
+pane relabelled during the wait, or closed and its id given to a new pane, no longer
+matches, so the wait for it ends and it gets no input. An agent that turns up in the
+pane while the pass waits ends the wait for that pane too.
+
+### Which shells
+
+A live handoff runs `[[startup]]` again while every pane process survives. An idle
+shell then looks the same as a fresh one, and a line Mike has typed but not submitted
+is invisible to `pane.process_info`. Typing the command there would run it a second
+time, or append it to his line and press Enter. That holds for every pane, also one
+whose command a layout run typed: the layout path types with `pane.send_input` and
+keeps no record, and an event hook is not given `HERDR_PLUGIN_STATE_DIR`, so it could
+not share one.
+
+So the pass types only into a shell that the current server process started. Measured
+on 0.9.4 (see
+[`herdr-behaviour.md`](herdr-behaviour.md#live-handoff)): a live handoff starts a
+new server process, the surviving shells are reparented away from it, a cold start's
+restored shells are direct children of the server, and `[[startup]]` runs as a direct
+child of the server too. The launcher `exec`s the binary, so the pass's parent process
+is the server. A shell is a target only when `ps -o ppid=` names that parent. That is
+stricter than "started after the server": a child cannot start before its parent, and
+the check does not depend on clock resolution. A shell with another parent gets no
+input and no toast. A shell whose parent cannot be read gets no input and a toast,
+unless `pane.get` then answers `pane_not_found`: the pane closed between the two
+reads, so it is gone and raises no toast. Off Unix the pass cannot name its parent, so
+it refuses to run.
+
+The check runs before the client and size checks, so after a handoff the pass ends at
+once for every pane rather than waiting for a client.
+
+**The pass's own parent has to be a live Herdr server.** The shell check is only as
+good as the parent it compares against. If the server that started the pass exits
+first, the pass is reparented to process 1, or on Linux to a subreaper such as
+`systemd --user`. Every shell that survived the handoff has that same parent, so all
+of them would match. This happens when two live handoffs come close together and the
+first new server's launcher is still rebuilding: that server exits, and its pass
+connects through the same socket to the next server. So before it takes the lock,
+the pass refuses to run when:
+
+- its parent is process 1 or lower,
+- `ps -ww -o args=` for the parent cannot be read, or
+- that command is not a Herdr server: its first word's file name is not `herdr`, or
+  its last word is not `server`. The live server runs as
+  `/opt/homebrew/bin/herdr server`, and an isolated one as
+  `herdr --session <name> server`. A path with a space in it fails the check, which
+  is the safe direction.
+
+**Every server a live handoff started is refused.** Such a server runs as
+`herdr server --handoff-import <socket> <token>`, so its last word is not `server`.
+That is harmless: a handoff keeps every pane's process, and the surviving shells have
+launchd as their parent, so no shell is a child of the new server and the pass would
+type into none of them. The refusal says the parent is a server that a live handoff
+started.
+
+A refusal names the parent by its program's file name only, never by its arguments.
+The handoff command line carries the handoff token, and `herdr plugin log list` keeps
+every refusal.
+
+Each refusal is one line on stderr and no toast, because the next server's own pass
+does the restore. The check runs before the lock, so a refused pass does not stop
+that pass.
+
+**The pass reads its parent again before each send.** It also reads it at the start of
+every poll. When the parent is no longer the server pid it started under, or cannot be
+read, the pass stops at once and sends nothing more. The cause is a live handoff
+during the wait. After it, nothing restores the panes the pass was still waiting on:
+their shells now have launchd as their parent, and the new server's pass is refused
+because a handoff started it. So the stop is one line on stderr, and when panes were
+still pending, a toast names each one and says its command will not be sent. A stop
+with no pane pending raises no toast.
+
+### The send record
+
+The parent check alone allows a second pass in the same server to type into a shell
+that already received its command. Enabling the plugin and reloading the config were
+measured and do not re-run `[[startup]]`, but other routes were not, so the record
+stays as a second guard.
+
+The pass keeps `restore-sent.json` in `HERDR_PLUGIN_STATE_DIR`. It maps each pane id
+to the shell pid that received the command. A pane whose current shell pid is already
+recorded gets nothing, idle or not. A real server start makes new shells with new
+pids, so their panes get the command again. The pass writes the record before it
+sends, and sends nothing when the write fails. A record that does not parse stops the
+pass before any call, because reading it as empty could send a command twice.
+
+Each pass drops from the record every pane id that no workspace lists. When a
+workspace cannot be listed, the pass drops nothing, because that workspace's panes
+may still exist.
+
+One gap remains. A new shell that happens to get the pid the old shell had in the
+same pane id is taken for the old one, and its command is not typed.
+
+### Bounds
+
+The poll interval is `name::BUSY_WAIT_MS`, 250ms, one measured shell startup. A pane
+that is sized but busy for `name::BUSY_MAX_TRIES` polls is left alone. That is usually
+a command already running in a shell the current server started.
+
+The whole wait is 1200 polls, 5 minutes. That is long enough for a server started by a
+client restart, where the client attaches within a second, and for a short gap before
+a terminal opens. It is not long enough for a server started at login hours before a
+terminal opens. Then the pass gives up, sends nothing, and says why on stderr and in a
+toast. `[[startup]]` is asynchronous and was measured running for 57 seconds without
+being stopped, so a long wait blocks nothing. A test pins the production poll times
+the poll count at 5 minutes, so a change to either one fails the suite.
+
+### What reaches the toast
+
+Every outcome is a line on stderr. The toast carries only the outcomes Mike may need
+to act on: a started command, a give-up, a stop that leaves panes unrestored, and a
+failure to read a pane or its shell's parent, write the send record or send the
+command. A pane left alone because the pass
+decided correctly that it needs nothing raises no toast. That covers a busy pane, a
+shell the current server did not start, a shell already in the send record, a lost
+label, an agent in the pane, and a pane that is gone. A pane is gone when the layout
+no longer lists it, or when `pane.get`, `pane.process_info` or `pane.layout` answers
+`pane_not_found`. Otherwise every live handoff would toast the normal case.
+
+### One pass at a time
+
+The pass takes an exclusive lock on `restore.lock` in `HERDR_PLUGIN_STATE_DIR` and
+holds it until it exits. A second pass that finds the lock taken stops at once. That
+covers a live handoff during a pass's wait: both would otherwise see the same idle
+shell and type the command twice. Without the state directory the pass refuses to
+run rather than run unguarded.
+
 ### The no-arguments contract
 
 With no arguments the binary lays out the **focused** workspace with an agent
