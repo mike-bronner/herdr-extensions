@@ -16,6 +16,7 @@ another version.
   questions/<id>.json       written by the hook
   answers/<id>.json         written by the mod
   messages/<terminal>.json  written by the hook
+  sessions/<terminal>.json  written by the hook
 ```
 
 - The folder sits under `~/.config/herdr-app`, the one place a mod can write.
@@ -24,9 +25,9 @@ another version.
 - The mod makes `agent-chat/` before it writes its first heartbeat. On a fresh
   install nothing else has made it yet, and the hooks ask the mod nothing
   until a heartbeat exists.
-- The hooks make `questions/`, `answers/` and `messages/` when they write to
-  them. They never make `~/.config/herdr-app` itself. When that folder is
-  missing, Herdr is not installed, and the hooks do nothing.
+- The hooks make `questions/`, `answers/`, `messages/` and `sessions/` when
+  they write to them. They never make `~/.config/herdr-app` itself. When that
+  folder is missing, Herdr is not installed, and the hooks do nothing.
 - `<id>` is the `tool_use_id` of the `AskUserQuestion` call, such as
   `toolu_01AbC`. It is unique per call.
 - `<terminal>` is the Herdr terminal address from `HC_TERMINAL_ID`, such as
@@ -180,18 +181,53 @@ message.
 - A turn with an empty final text writes nothing, so the last message stays.
 - `session_id` tells a new session in the same terminal from the old one.
 
+## Session
+
+The `SessionStart` hook writes `sessions/<terminal>.json` when an interactive
+session starts in a Herdr terminal: a new session, a resume, a `/clear` or a
+compaction. The panel reads it to find the transcript of the session in its
+terminal before the first turn ends.
+
+```json
+{
+  "protocol": 1,
+  "terminal": "t1y",
+  "session_id": "5f0c…",
+  "cwd": "/Users/mike/Developer/project",
+  "transcript_path": "/Users/mike/.claude/projects/…/5f0c….jsonl",
+  "source": "startup",
+  "at": 1795430400000
+}
+```
+
+- `cwd` and `source` are optional. They are absent when Claude Code does not
+  send them. `source` is Claude Code's own word, such as `startup`, `resume`,
+  `clear` or `compact`.
+- The hook writes nothing when `session_id` or `transcript_path` is missing
+  or empty.
+- Each start replaces the file for its terminal. Other terminals' files stay
+  as they are.
+- The hook prints nothing, so Claude gets no added context from it.
+- The transcript file may not exist yet: Claude Code writes it with the first
+  message.
+
+To find a pane's transcript, read `sessions/<terminal>.json` and
+`messages/<terminal>.json`, and take the `transcript_path` of the one with
+the larger `at`. A record for a session that ended stays in place, so check
+that the terminal still runs Claude Code before you show it.
+
 ## When the hook does nothing
 
 In each case below, the `AskUserQuestion` hook prints nothing and exits at
-once, and Claude Code shows its own terminal dialog. The `Stop` hook writes
-nothing in the first four.
+once, and Claude Code shows its own terminal dialog. The `Stop` and
+`SessionStart` hooks write nothing in the first four.
 
 - `HC_TERMINAL_ID` is not set, as outside Herdr, or is not a plain name.
 - `CLAUDE_CODE_ENTRYPOINT` is not `cli`. An interactive session gets `cli`. A
   headless `claude -p` run started from a Herdr terminal inherits that
   terminal's `HC_TERMINAL_ID` but gets `sdk-cli`, measured on Claude Code
-  2.1.332. So a headless run never overwrites the terminal's message and
-  never asks the mod a question in the terminal's name.
+  2.1.332. So a headless run never overwrites the terminal's message or
+  session record, and never asks the mod a question in the terminal's name.
 - `~/.config/herdr-app` does not exist.
 - `node` is not on the hook's `PATH`.
 - The heartbeat is stale.
@@ -211,7 +247,7 @@ nothing in the first four.
 
 ## Watching for changes
 
-`watchFolder` on the absolute paths of `questions` and `messages` tells the
-mod when a file arrives or goes. Read the folder once when the watch starts,
+`watchFolder` on the absolute paths of `questions`, `messages` and
+`sessions` tells the mod when a file arrives or goes. Read the folder once when the watch starts,
 and again on each change. Keep a slow timer as a fallback, because Herdr can
 reclaim an idle watch.

@@ -158,6 +158,30 @@ export function recordStop(input, env, now = Date.now()) {
   }
 }
 
+export function recordSession(input, env, now = Date.now()) {
+  const terminal = terminalOf(env);
+  const root = bridgeRoot(env);
+  const session = input?.session_id;
+  const transcript = input?.transcript_path;
+  if (!terminal || !root || typeof session !== "string" || !session || typeof transcript !== "string" || !transcript) return false;
+  try {
+    const dir = join(root, "sessions");
+    mkdirSync(dir, { recursive: true });
+    writeJson(join(dir, `${terminal}.json`), {
+      protocol: PROTOCOL,
+      terminal,
+      session_id: session,
+      cwd: input.cwd,
+      transcript_path: transcript,
+      source: typeof input.source === "string" ? input.source : undefined,
+      at: now,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function readStdin(stream = process.stdin) {
   const chunks = [];
   for await (const chunk of stream) chunks.push(chunk);

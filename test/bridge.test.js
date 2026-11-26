@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { ask, bridgeRoot, heartbeatFresh, pending, recordStop, SKEW_MS, STALE_MS } from "../plugin/hooks/bridge.mjs";
+import { ask, bridgeRoot, heartbeatFresh, pending, recordSession, recordStop, SKEW_MS, STALE_MS } from "../plugin/hooks/bridge.mjs";
 
 function home(t, { app = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "agent-chat-"));
@@ -354,5 +354,53 @@ test("the Stop hook writes nothing without a terminal, a Herdr config folder or 
   assert.equal(existsSync(rootOf(h)), false);
   const bare = home(t, { app: false });
   assert.equal(recordStop({ last_assistant_message: "hi" }, envFor(bare)), false);
+  assert.equal(existsSync(join(bare, ".config")), false);
+});
+
+const started = (session, extra = {}) => ({ hook_event_name: "SessionStart", session_id: session, cwd: "/work", transcript_path: `/home/me/.claude/projects/-work/${session}.jsonl`, source: "startup", ...extra });
+const sessionOf = (h, terminal) => JSON.parse(readFileSync(join(rootOf(h), "sessions", `${terminal}.json`), "utf8"));
+
+test("the SessionStart hook records each terminal's session, and a new session replaces the old one", (t) => {
+  const h = home(t);
+  assert.equal(recordSession(started("s-a"), envFor(h, "t1"), 1), true);
+  assert.equal(recordSession(started("s-b"), envFor(h, "t2"), 2), true);
+  assert.equal(recordSession(started("s-c", { source: "clear" }), envFor(h, "t1"), 3), true);
+  assert.deepEqual(sessionOf(h, "t1"), { protocol: 1, terminal: "t1", session_id: "s-c", cwd: "/work", transcript_path: "/home/me/.claude/projects/-work/s-c.jsonl", source: "clear", at: 3 });
+  assert.equal(sessionOf(h, "t2").session_id, "s-b");
+  assert.deepEqual(readdirSync(join(rootOf(h), "sessions")).sort(), ["t1.json", "t2.json"]);
+});
+
+test("a session record leaves out a source that is not a string", (t) => {
+  const h = home(t);
+  assert.equal(recordSession(started("s-a", { source: 7 }), envFor(h), 1), true);
+  assert.equal(Object.hasOwn(sessionOf(h, "t1y"), "source"), false);
+});
+
+test("a non-interactive SessionStart leaves the terminal's session record unchanged", (t) => {
+  const h = home(t);
+  assert.equal(recordSession(started("s-main"), envFor(h), 1), true);
+  assert.equal(recordSession(started("s-headless"), envFor(h, "t1y", "sdk-cli"), 2), false);
+  assert.equal(sessionOf(h, "t1y").session_id, "s-main");
+});
+
+test("the SessionStart hook returns false when sessions/ is taken by a plain file", (t) => {
+  const h = home(t);
+  mkdirSync(rootOf(h), { recursive: true });
+  writeFileSync(join(rootOf(h), "sessions"), "");
+  assert.equal(recordSession(started("s-a"), envFor(h)), false);
+});
+
+test("the SessionStart hook writes nothing without a terminal, a Herdr config folder, a session or a transcript", (t) => {
+  const h = home(t);
+  assert.equal(recordSession(started("s-a"), envFor(h, null)), false);
+  assert.equal(recordSession(started("s-a"), envFor(h, "a/b")), false);
+  assert.equal(recordSession(started(""), envFor(h)), false);
+  assert.equal(recordSession(started("s-a", { session_id: 4 }), envFor(h)), false);
+  assert.equal(recordSession(started("s-a", { transcript_path: "" }), envFor(h)), false);
+  assert.equal(recordSession(started("s-a", { transcript_path: null }), envFor(h)), false);
+  assert.equal(recordSession(null, envFor(h)), false);
+  assert.equal(existsSync(rootOf(h)), false);
+  const bare = home(t, { app: false });
+  assert.equal(recordSession(started("s-a"), envFor(bare)), false);
   assert.equal(existsSync(join(bare, ".config")), false);
 });

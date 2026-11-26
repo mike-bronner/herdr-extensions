@@ -113,34 +113,37 @@ test("the hook's own deadline ends before Claude Code's PreToolUse timeout", () 
   assert.ok(DEADLINE_MS < hooks.PreToolUse[0].hooks[0].timeout * 1000);
 });
 
-test("a headless run in a Herdr terminal steps aside in both hooks", async (t) => {
+const start = { hook_event_name: "SessionStart", session_id: "s-cli", cwd: "/work", transcript_path: "/home/me/.claude/projects/-work/s-cli.jsonl", source: "startup" };
+
+test("a headless run in a Herdr terminal steps aside in every hook", async (t) => {
   const h = home(t);
   keepBeating(t, h);
   const env = { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "sdk-cli" };
   const ask = await run("PreToolUse", call, env).done;
   const stop = await run("Stop", { last_assistant_message: "hi" }, env).done;
-  for (const r of [ask, stop]) assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
+  const session = await run("SessionStart", start, env).done;
+  for (const r of [ask, stop, session]) assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
   assert.deepEqual(readdirSync(rootOf(h)), ["heartbeat.json"]);
 });
 
-test("with no node on the PATH both hooks print nothing and exit 0", async (t) => {
+test("with no node on the PATH every hook prints nothing and exits 0", async (t) => {
   const h = home(t);
   keepBeating(t, h);
   const PATH = "/usr/bin:/bin";
   assert.notEqual(spawnSync("/bin/sh", ["-c", "command -v node"], { env: { PATH } }).status, 0);
   const env = { PATH, HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" };
-  for (const event of ["PreToolUse", "Stop"]) {
-    const r = await run(event, call, env).done;
+  for (const event of ["PreToolUse", "Stop", "SessionStart"]) {
+    const r = await run(event, event === "SessionStart" ? start : call, env).done;
     assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
   }
   assert.deepEqual(readdirSync(rootOf(h)), ["heartbeat.json"]);
 });
 
-test("stdin that is not JSON gives exit 0 and no output or bridge writes, in both hooks", async (t) => {
+test("stdin that is not JSON gives exit 0 and no output or bridge writes, in every hook", async (t) => {
   const h = home(t);
   keepBeating(t, h);
   const env = { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" };
-  for (const event of ["PreToolUse", "Stop"]) {
+  for (const event of ["PreToolUse", "Stop", "SessionStart"]) {
     const r = await run(event, "{not json", env, true).done;
     assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
   }
@@ -162,4 +165,20 @@ test("outside Herdr the Stop hook writes nothing", async (t) => {
   const r = await run("Stop", { last_assistant_message: "hi" }, { HOME: h, CLAUDE_CODE_ENTRYPOINT: "cli" }).done;
   assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
   assert.equal(existsSync(join(rootOf(h), "messages")), false);
+});
+
+test("the SessionStart hook records its terminal's transcript and prints nothing, so Claude gets no added context", async (t) => {
+  const h = home(t);
+  const r = await run("SessionStart", start, { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" }).done;
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
+  const doc = JSON.parse(readFileSync(join(rootOf(h), "sessions", "t1y.json"), "utf8"));
+  assert.deepEqual([doc.protocol, doc.terminal, doc.session_id, doc.transcript_path, doc.source], [1, "t1y", "s-cli", start.transcript_path, "startup"]);
+  assert.equal(typeof doc.at, "number");
+});
+
+test("outside Herdr the SessionStart hook writes nothing", async (t) => {
+  const h = home(t);
+  const r = await run("SessionStart", start, { HOME: h, CLAUDE_CODE_ENTRYPOINT: "cli" }).done;
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
+  assert.equal(existsSync(join(rootOf(h), "sessions")), false);
 });

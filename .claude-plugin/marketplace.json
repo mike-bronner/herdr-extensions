@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "herdr-agent-chat",
-      "description": "Hands Claude Code's AskUserQuestion calls and each turn's final message to the herdr-agent-chat mod in Herdr.app, and falls back to the terminal dialog when the mod does not answer.",
+      "description": "Hands Claude Code's AskUserQuestion calls, each turn's final message and each session's transcript location to the herdr-agent-chat mod in Herdr.app, and falls back to the terminal dialog when the mod does not answer.",
       "category": "productivity",
       "source": "./plugin",
       "homepage": "https://github.com/mike-bronner/herdr-agent-chat"
