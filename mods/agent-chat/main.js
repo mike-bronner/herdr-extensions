@@ -4,7 +4,7 @@ import { agents, appHome, checking, closeOverlay, exec, focused, home, nextComma
 import { exists, mkdir, readFile, readdir, unlink } from "fs/promises";
 import { createFeed } from "./feed.js";
 import { BEAT_MS, SWEEP_MS, after, alertFor, answerDoc, answerOf, beatDoc, cardKey, cardStep, chatPane, freshState, listed, ownPane, panelId, paneShown, questionsTouched, readQuestion, stopOf, stops, typed, withoutCards } from "./card.js";
-import { WINDOW, atEnd, bridgeTouched, claudeIn, clip, folded, indexOf, inert, keyAction, pickSession, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
+import { WINDOW, atEnd, bridgeTouched, claudeIn, clip, folded, iconOf, indexOf, inert, keyAction, pickSession, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SYNC_MS = 5000;
@@ -496,8 +496,10 @@ export default class AgentChat extends View {
   foldedRow(t, row, focus) {
     const { item } = row;
     const status = statusText(item);
+    const icon = iconOf(item);
     const line = h_flex().h(24).px(8).gap(6).items_center().text_size(12).text_color(focus ? t.foreground : t.dim).hover((s) => s.text_color(t.foreground))
       .child(div().flex_none().w(10).child(row.open ? "▾" : "▸"))
+      .when(Boolean(icon), (el) => el.child(div().flex_none().child(icon)))
       .child(div().flex_1().min_w(0).truncate().child(item.summary))
       .when(item.status === "running", (el) => el.child(div().flex_none().text_color(t.working).frames(SPINNER, 90)))
       .when(Boolean(status) && item.status !== "running", (el) => el.child(div().flex_none().text_color(item.status === "error" ? t.blocked : t.dim).child(status)));

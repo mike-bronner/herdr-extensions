@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, PAGE, WINDOW, atEnd, bridgeTouched, chunks, claudeIn, clip, complete, indexOf, inert, keyAction, pickSession, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, PAGE, WINDOW, atEnd, bridgeTouched, chunks, claudeIn, clip, complete, iconOf, indexOf, inert, keyAction, pickSession, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 const PATH = `${HOME}/.claude/projects/-work-demo/sess-1.jsonl`;
@@ -276,6 +276,13 @@ test("step marks leave for escape, and does nothing on an empty list", () => {
   assert.equal(step(fresh({ leave: true }), "next", []).leave, false);
   assert.equal(step(fresh(), "next", []).selected, null);
   assert.equal(step(fresh({ leave: true }), "unknown", rows(TURNS, new Map())).leave, false);
+});
+
+test("iconOf names the thinking, sub-agent and tool kinds, and no other kind", () => {
+  assert.deepEqual(["thinking", "agent", "tool"].map((kind) => iconOf({ kind })), ["🧠", "🤖", "🛠️"]);
+  for (const kind of ["hook", "note", "notification", "message", "compaction", "narration", "prompt", "reply", "error", "question", "constructor", "toString", "", undefined]) assert.equal(iconOf({ kind }), null, String(kind));
+  assert.equal(iconOf(null), null);
+  assert.equal(iconOf(undefined), null);
 });
 
 test("statusText names running, failed and question states", () => {
