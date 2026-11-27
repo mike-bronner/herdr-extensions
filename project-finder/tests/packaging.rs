@@ -198,18 +198,18 @@ fn the_shell_entry_is_declared_before_the_powershell_one() {
 }
 
 #[test]
-fn the_manifest_declares_the_picker_and_the_dialog_under_distinct_ids() {
+fn the_manifest_declares_the_picker_as_its_only_pane() {
     let panes = entries("panes");
     let ids: Vec<&str> = panes.iter().filter_map(|p| p["id"].as_str()).collect();
     assert_eq!(
         ids,
-        vec!["picker", herdr_plugin_kit::dialog::ENTRYPOINT],
+        vec!["picker"],
         "measured against a live Herdr 0.9.0: a pane id has to be unique across every entry, \
          whatever `platforms` says, so a second entry sharing the id is refused with `manifest \
          unavailable: duplicate pane id` and the whole plugin falls back to the manifest Herdr \
          last cached — which is how 0.9.0 left the keybinding running a Python file that \
          release had deleted. So the picker is declared once, under the id the keybinding \
-         names, and the update dialog under the id herdr-plugin-kit opens it by. {:?}",
+         names. {:?}",
         panes
     );
 }
@@ -219,20 +219,13 @@ fn the_panes_are_dispatched_through_the_shim_not_a_build_artifact() {
     for platform in declared_platforms() {
         assert_eq!(
             commands_for("panes", &platform),
-            strings(&[
-                &["sh", "bin/launcher"],
-                &["sh", "bin/launcher", pick_project::version::DIALOG_FLAG],
-            ]),
+            strings(&[&["sh", "bin/launcher"]]),
             "each pane answers for every declared platform, and Windows being handed `sh` is \
              the known cost of that: {}",
             platform
         );
     }
     assert_eq!(pane_command("picker"), vec!["sh", "bin/launcher"]);
-    assert_eq!(
-        pane_command(herdr_plugin_kit::dialog::ENTRYPOINT),
-        vec!["sh", "bin/launcher", "--dialog"]
-    );
 }
 
 #[test]
@@ -352,26 +345,6 @@ fn the_readme_pins_its_install_example_to_the_version_the_manifest_declares() {
 }
 
 #[test]
-fn the_readme_names_the_command_an_accepted_update_really_runs() {
-    let command = format!(
-        "herdr {}",
-        herdr_plugin_kit::update::install_arguments(
-            "mike-bronner",
-            "herdr-plugin-project-finder",
-            "<tag>"
-        )
-        .join(" ")
-    );
-    assert!(
-        read_repo_file("README.md")
-            .lines()
-            .any(|line| line.trim() == command),
-        "README.md does not show the command the update offer runs: {}",
-        command
-    );
-}
-
-#[test]
 fn the_shipped_defaults_keep_the_comments_that_are_their_interface() {
     let text = read_repo_file("defaults.toml");
     let comments = text
@@ -426,7 +399,6 @@ fn every_rust_source_file_is_covered_by_that_guard() {
         "picker.rs",
         "ui.rs",
         "version.rs",
-        "update.rs",
         "mod.rs",
     ] {
         assert!(
@@ -451,7 +423,8 @@ fn cargo_metadata() -> serde_json::Value {
     serde_json::from_slice(&out.stdout).expect("cargo metadata is not JSON")
 }
 
-fn kit_pins() -> Vec<(String, String)> {
+#[test]
+fn the_kit_is_a_path_dependency_inside_this_repository() {
     let metadata = cargo_metadata();
     let mut found = Vec::new();
     for package in metadata["packages"].as_array().unwrap() {
@@ -460,90 +433,39 @@ fn kit_pins() -> Vec<(String, String)> {
             if !name.starts_with("herdr-plugin-kit") {
                 continue;
             }
-            let source = dependency["source"].as_str().unwrap_or("");
-            let tag = source
-                .split_once("?tag=")
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{} is not pinned to a tag; cargo reports {:?}",
-                        name, source
-                    )
-                })
-                .1
-                .to_string();
-            found.push((name.to_string(), tag));
+            assert!(
+                dependency["source"].is_null(),
+                "{} comes from {:?} rather than from this repository",
+                name,
+                dependency["source"]
+            );
+            let path = PathBuf::from(dependency["path"].as_str().unwrap_or(""));
+            assert_eq!(
+                path,
+                manifest_dir()
+                    .join("../crates")
+                    .join(name)
+                    .canonicalize()
+                    .unwrap(),
+                "{} is not the kit crate under this repository's crates/",
+                name
+            );
+            found.push(name.to_string());
         }
     }
-    found
+    found.sort();
+    assert_eq!(found, vec!["herdr-plugin-kit", "herdr-plugin-kit-build"]);
 }
 
 fn workflow(name: &str) -> String {
     read_repo_file(&format!(".github/workflows/{}", name))
 }
 
-fn called_kit_tag() -> String {
-    workflow("release.yml")
-        .lines()
-        .map(str::trim)
-        .find_map(|line| line.strip_prefix("uses:")?.trim().split_once('@'))
-        .map(|(_, tag)| tag.to_string())
-        .expect("release.yml calls no reusable workflow at a tag")
-}
-
 #[test]
-fn every_kit_pin_in_the_repository_names_the_same_tag() {
-    let pins = kit_pins();
-    assert_eq!(
-        pins.len(),
-        2,
-        "the crate and the build stamp are two separate pins, and both have to be here: {:?}",
-        pins
-    );
-
-    let mut named: Vec<String> = pins.iter().map(|(_, tag)| tag.clone()).collect();
-    named.push(called_kit_tag());
-    named.dedup();
-    assert_eq!(
-        named.len(),
-        1,
-        "a crate pin and a CI pin that disagree check this plugin against one kit and build \
-         it against another, and the kit's own kit-pins gate runs only at release: {:?} \
-         against the workflow's {}",
-        pins,
-        called_kit_tag()
-    );
-}
-
-#[test]
-fn the_release_workflow_calls_the_kits_own_and_grants_the_write_it_needs() {
-    let text = workflow("release.yml");
+fn the_ci_workflow_checks_bin_against_the_templates_in_this_repository() {
     assert!(
-        text.contains("mike-bronner/herdr-plugin-kit/.github/workflows/plugin-release.yml@"),
-        "the release is the kit's reusable workflow, not a copy of it: {}",
-        text
-    );
-    assert!(
-        text.matches("contents: write").count() >= 1,
-        "a called workflow runs on the caller's permissions and cannot raise its own, so a \
-         caller that omits this fails before it starts: {}",
-        text
-    );
-}
-
-#[test]
-fn the_ci_workflow_runs_every_conformance_gate_against_a_full_clone() {
-    let text = workflow("ci.yml");
-    for gate in [
-        "kit/templates/sync_bin.py . --check",
-        "kit/tools/plugin_gate.py versions .",
-        "kit/tools/plugin_gate.py pin-block .",
-    ] {
-        assert!(text.contains(gate), "ci.yml never runs `{}`", gate);
-    }
-    assert!(
-        text.contains("fetch-depth: 0"),
-        "the version gate reads tag history, and a shallow clone lets it pass by seeing no \
-         releases at all"
+        workflow("ci.yml").contains("python3 ../templates/sync_bin.py . --check"),
+        "ci.yml never runs the bin/ sync check"
     );
 }
 
@@ -551,7 +473,7 @@ fn the_ci_workflow_runs_every_conformance_gate_against_a_full_clone() {
 fn the_ci_workflow_compiles_every_target_the_release_publishes() {
     let text = workflow("ci.yml");
     assert!(
-        text.contains("kit/tools/plugin_gate.py matrix"),
+        text.contains("../tools/plugin_gate.py matrix"),
         "the target table comes from the kit; a copy here could disagree with the one the \
          kit's own tests cover, and the two would disagree in silence"
     );

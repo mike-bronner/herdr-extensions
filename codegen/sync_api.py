@@ -9,7 +9,7 @@ Five stages, in the order SCOPE.md section 3.2 sets out:
 4. **Split** the response union, naming one type per variant beside it.
 5. **Generate** with ``cargo-typify``, and write the committed output.
 
-Every intermediate lands in ``target/codegen/``, which is already ignored by
+Every intermediate lands in ``crates/target/codegen/``, which is already ignored by
 git, so a failed run leaves its evidence behind without leaving anything to
 commit.
 
@@ -43,7 +43,7 @@ from lift_envelope import lift
 from split_results import impls, split
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WORK_DIR = REPO_ROOT / "target" / "codegen"
+WORK_DIR = REPO_ROOT / "crates" / "target" / "codegen"
 CRATE = REPO_ROOT / "crates" / "herdr-plugin-kit"
 GENERATED_RS = CRATE / "src" / "api" / "generated.rs"
 SWEEP_RS = CRATE / "tests" / "method_sweep.rs"

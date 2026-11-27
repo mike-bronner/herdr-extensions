@@ -27,44 +27,24 @@ sync-api tag:
 #
 # Without `just`, run `python3 templates/sync_bin.py <checkout>`, which is the
 # same entry point. A human reviews the diff in that repository before it lands.
-sync-bin plugin:
-    python3 templates/sync_bin.py {{plugin}}
+sync-bin *plugins:
+    python3 templates/sync_bin.py {{plugins}}
 
 # Ask whether a plugin's bin/ still matches the kit. Writes nothing.
 #
 # This is what a plugin's own CI runs, and it is what turns shell drift into a
 # failing build instead of a discovery.
-check-bin plugin:
-    python3 templates/sync_bin.py {{plugin}} --check
-
-# Ask whether a plugin's manifests, its tags and its binary name still agree.
-#
-# One of the three checks a plugin's own CI runs, beside `check-bin` and
-# `check-pin-block`. SCOPE.md §11.3 carries the recipe verbatim, because a
-# paraphrase is how three plugins end up running three different checks. Every
-# disagreement this names is silent in production: the install still works and
-# simply stops downloading.
-gate plugin:
-    python3 tools/plugin_gate.py versions {{plugin}}
-
-# Ask whether a plugin's copy of the kit pin resolution is still this kit's.
-#
-# The one piece of the recipe a plugin carries as text, so the one piece that
-# can drift in a plugin while every executable line still works. Compared byte
-# for byte, comments included. SCOPE.md §11.3 says how to re-copy it.
-check-pin-block plugin:
-    python3 tools/plugin_gate.py pin-block {{plugin}}
+check-bin *plugins:
+    python3 templates/sync_bin.py --check {{plugins}}
 
 # Run every test: the codegen guards, the shell templates, the mutation
-# harness's own tests, the plugin conformance gate, the one block that has to
-# live in YAML, then the Rust suite.
+# harness's own tests, the plugin conformance gate, then the Rust suite.
 test:
     python3 codegen/test_codegen.py
     python3 templates/test_templates.py
     python3 tools/test_mutate.py
     python3 tools/test_plugin_gate.py
-    python3 tools/test_kit_pin.py
-    cargo test --all-features
+    cargo test --manifest-path crates/Cargo.toml --all-features
 
 # Check the tests actually test: break one thing at a time and confirm the
 # suite reddens.
@@ -80,15 +60,15 @@ test:
 # Without `just`, run `python3 tools/mutate.py <spec>`, which is the same
 # entry point.
 mutate spec="tools/mutations/dialog.json":
-    python3 tools/mutate.py {{spec}}
+    cd crates && python3 ../tools/mutate.py ../{{spec}}
 
 # Format every Rust file.
 fmt:
-    cargo fmt --all
+    cargo fmt --manifest-path crates/Cargo.toml --all
 
 # Check formatting without changing anything.
 fmt-check:
-    cargo fmt --all -- --check
+    cargo fmt --manifest-path crates/Cargo.toml --all -- --check
 
 # Lint with warnings denied.
 #
@@ -101,7 +81,7 @@ fmt-check:
 # the day a feature is added and says nothing when it does. `update` was added
 # to a list that read `--features dialog`.
 lint:
-    cargo clippy --all-targets --all-features -- -D warnings
+    cargo clippy --manifest-path crates/Cargo.toml --all-targets --all-features -- -D warnings
 
 # Build the documentation, and fail on anything rustdoc complains about.
 #
@@ -118,8 +98,8 @@ lint:
 # function passes silently. This repository documents its private functions as
 # carefully as its public ones.
 docs:
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --document-private-items
+    RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path crates/Cargo.toml --no-deps --document-private-items
+    RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path crates/Cargo.toml --no-deps --all-features --document-private-items
 
 # Everything that has to be green before a change lands.
 check: fmt-check lint docs test

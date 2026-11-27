@@ -4,8 +4,8 @@
 Two entry points run exactly this module, so the documented one and the tested
 one cannot drift apart::
 
-    just sync-bin ../herdr-plugin-recent-spaces
-    python3 templates/sync_bin.py ../herdr-plugin-recent-spaces
+    just sync-bin recent-spaces
+    python3 templates/sync_bin.py recent-spaces
 
 The second exists because ``just`` is not installed on every machine that has
 to be able to do this, and a task nobody can run is a task nobody tests.
@@ -45,6 +45,8 @@ from typing import List, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE_DIR = REPO_ROOT / "templates" / "bin"
+
+PLUGINS = ("project-finder", "recent-spaces", "agentic-panes-layout")
 
 #: Everything a plugin's ``bin/`` gets, in reading order rather than
 #: alphabetical: the shared floor, then the two entry points, then the
@@ -264,7 +266,12 @@ def sync(target: Path, check_only: bool) -> int:
 
 def main(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("plugin", help="the plugin checkout to sync into")
+    parser.add_argument(
+        "plugins",
+        nargs="*",
+        default=[str(REPO_ROOT / name) for name in PLUGINS],
+        help="the plugin folders to sync into, every plugin in this repository by default",
+    )
     parser.add_argument(
         "--check",
         action="store_true",
@@ -272,11 +279,14 @@ def main(argv: List[str]) -> int:
     )
     args = parser.parse_args(argv)
 
-    try:
-        return sync(Path(args.plugin).resolve(), args.check)
-    except SyncError as error:
-        print(f"sync-bin: {error}", file=sys.stderr)
-        return 1
+    failed = 0
+    for plugin in args.plugins:
+        try:
+            failed |= sync(Path(plugin).resolve(), args.check)
+        except SyncError as error:
+            print(f"sync-bin: {error}", file=sys.stderr)
+            failed = 1
+    return failed
 
 
 if __name__ == "__main__":

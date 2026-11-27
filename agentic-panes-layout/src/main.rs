@@ -1,17 +1,13 @@
 use std::collections::HashSet;
 use std::fs::{File, TryLockError};
 use std::path::Path;
-use std::time::SystemTime;
 
 use herdr_plugin_kit::api::client::{Client, Socket};
-use herdr_plugin_kit::api::generated::{NotificationShowReason, WorkspaceInfo};
-use herdr_plugin_kit::env::{
-    Environment, BIN_PATH_VAR, PLUGIN_EVENT_JSON_VAR, PLUGIN_STATE_DIR_VAR,
-};
-use herdr_plugin_kit::update as kit;
+use herdr_plugin_kit::api::generated::WorkspaceInfo;
+use herdr_plugin_kit::env::{Environment, PLUGIN_EVENT_JSON_VAR, PLUGIN_STATE_DIR_VAR};
 
 use agent_layout::api::{self, PLUGIN_ID};
-use agent_layout::{check, config, issues, layout, popup, project, restore, update};
+use agent_layout::{check, config, issues, layout, popup, project, restore};
 
 fn main() {
     let env = Environment::from_process();
@@ -45,7 +41,6 @@ struct Args {
     confirm: bool,
     rebuild: bool,
     check: bool,
-    check_update: bool,
     issues: bool,
     restore: bool,
     version: bool,
@@ -59,7 +54,6 @@ fn parse_args() -> Result<Args, String> {
         confirm: false,
         rebuild: false,
         check: false,
-        check_update: false,
         issues: false,
         restore: false,
         version: false,
@@ -90,12 +84,6 @@ fn parse_args() -> Result<Args, String> {
                     return Err("--check given more than once".to_string());
                 }
                 args.check = true;
-            }
-            kit::CHECK_FLAG => {
-                if args.check_update {
-                    return Err(format!("{} given more than once", kit::CHECK_FLAG));
-                }
-                args.check_update = true;
             }
             "--issues" => {
                 if args.issues {
@@ -201,26 +189,6 @@ fn run(env: &Environment) -> Result<(), Exit> {
     // terminal and a file rather than to the socket.
     if args.issues {
         return issues::run_popup(env).map_err(Exit);
-    }
-
-    // The detached update check, spawned by an earlier run. Nobody is watching it, so it
-    // never reports a failure as a toast: what it learned is the result file.
-    if args.check_update {
-        // The kit prints nothing, so the one line for `herdr plugin log list` is written
-        // here. `None` is an install the kit refused, and then nothing was asked.
-        if let Ok(socket) = Socket::resolve(env) {
-            if let Some(decision) = kit::run_check(
-                &Client::new(socket, PLUGIN_ID),
-                PLUGIN_ID,
-                update::STATE_DIR,
-                SystemTime::now(),
-                update::INTERVAL,
-                &kit::CurlReleases::default(),
-            ) {
-                eprintln!("agent-layout: update check: {:?}", decision);
-            }
-        }
-        return Ok(());
     }
 
     // Before the socket, deliberately. A real run resolves the workspace first, so it
@@ -329,29 +297,9 @@ fn run(env: &Environment) -> Result<(), Exit> {
         report(Some(&client), &format!("{}: {}", target.label, note));
     }
 
-    // This install's record, read once. `None` for a local install and for any failure
-    // to read it, and then nothing below touches an update: no file, no check, no offer.
-    let managed = kit::lookup(&client, PLUGIN_ID, update::STATE_DIR);
-    let now = SystemTime::now();
-
-    // The automatic run offers an update as one more line in its summary toast, and
-    // never as a popup. The line is recorded only once Herdr says the toast was shown.
-    let toast_offer = match (&managed, args.from_event) {
-        (Some((plugin, files)), true) => update::toast_line(plugin, files, now),
-        _ => None,
-    };
-    let mut said = summary(&target.label, &loaded, &chosen, &outcome);
-    if let Some(line) = &toast_offer {
-        said.push('\n');
-        said.push_str(line);
-    }
+    let said = summary(&target.label, &loaded, &chosen, &outcome);
     eprintln!("agent-layout: {}", said);
-    let delivered = api::notify(&client, &said);
-    if let (Some(_), Some((_, files))) = (&toast_offer, &managed) {
-        if matches!(delivered, Ok(NotificationShowReason::Shown)) {
-            update::toast_shown(files, now);
-        }
-    }
+    let _ = api::notify(&client, &said);
 
     // AFTER the layout, deliberately, and without waiting for it. A config problem is a
     // cosmetic warning, and gating pane creation on a dialog would turn it into a stall.
@@ -360,7 +308,7 @@ fn run(env: &Environment) -> Result<(), Exit> {
     // One toast about the problems, never one per problem: measured on 0.9.0, a second
     // toast answers Busy and there is a rate limit on top of that, so the old
     // per-diagnostic loop could never have shown more than its first item.
-    let reported = issues::show(
+    issues::show(
         &client,
         &target.label,
         &match &loaded.source {
@@ -369,23 +317,6 @@ fn run(env: &Environment) -> Result<(), Exit> {
         },
         &problems,
     );
-
-    if let Some((plugin, files)) = &managed {
-        // Before the dialog, which can wait on the user for minutes.
-        kit::spawn_check_if_due(files, now, update::INTERVAL);
-
-        // A layout the user started offers the update in a dialog. Only one popup can
-        // be open at a time, so an issues popup opened by this run takes precedence and
-        // the offer waits for a later run.
-        let issues_open = reported.as_ref().is_some_and(|shown| shown.opened);
-        if !args.from_event && !issues_open {
-            if let Some(note) =
-                update::offer_in_dialog(&client, plugin, files, now, env.get(BIN_PATH_VAR))
-            {
-                report(Some(&client), &note);
-            }
-        }
-    }
     Ok(())
 }
 

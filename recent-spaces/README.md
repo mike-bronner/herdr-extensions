@@ -137,9 +137,7 @@ no toolchain is needed. A checkout you are working on compiles, because a
 release binary cannot contain the change you just made.
 
 The shims that do this are not written here. Everything in `bin/` is synced
-byte-identical from
-[herdr-plugin-kit](https://github.com/mike-bronner/herdr-plugin-kit), pinned at
-the same tag `Cargo.toml` pins the crate to, so a hand-edit to any of those
+byte-identical from this repository's `templates/bin/`, so a hand-edit to any of those
 files fails the build instead of diverging in silence. Each shim reads the two
 facts it needs out of this plugin's own files when it runs: the binary's name
 from `Cargo.toml`'s `[[bin]]` entry, and the plugin's name from
@@ -575,12 +573,6 @@ which holds the mangled names. Each name carries the kit crate's hash, and a new
 kit version gives it a new hash, so the same symbols compress to a different
 length.
 
-What 0.4.3 to 0.5.1 changed otherwise is the tooling. The kit's release workflow
-now runs `plugin_gate.py kit-pins`, which refuses a release whose three kit pins
-disagree. `the_release_caller_and_the_crate_pin_one_kit_between_them` asserts
-the same thing on every push, so a disagreement fails here before a release can
-reach it.
-
 **Kit 0.5.2 is not a row either, and the binary moved 16 bytes down.** The
 crate's `src/` changes in one file, `update.rs`, and that module sits behind the
 `update` feature this plugin leaves off. Outside `update.rs` and its tests, both
@@ -596,14 +588,6 @@ different order. Sorted, the two listings differ by 32 instructions on each side
 and every one is an `adrp` or `add` that forms an address. The export trie in
 `__LINKEDIT` is 24 bytes shorter. Stripped, `__gcc_except_tab` and `__eh_frame`
 are each 4 bytes shorter, and those 8 bytes are unexplained.
-
-What 0.5.2 changed otherwise is the tooling. `plugin_gate.py` gains `pin-block`,
-which compares every copy of the kit pin resolution under `.github/workflows/`
-with the pinned kit's, comments included. 0.5.2 also rewrote that block's
-opening comment to name the new check. This plugin's copy matched 0.5.1's text
-exactly, and it failed `pin-block` on that comment alone until it was re-copied.
-`kit-gates` now runs `pin-block` after the version gate. The kit's release
-workflow changed only in that comment and in the caller its usage example shows.
 
 The 0.1.0 figure was recorded as 3,257,616 bytes the day before. The same commit
 builds at 3,257,600 here on the same machine and the same profile, and the 16
@@ -897,12 +881,7 @@ enforce it: this repository's own CI runs the kit's sync check on every push, so
 an edit to a synced file is a failing build rather than a silent divergence.
 
 What this repository does check about them is what only it can: that `bin/`
-matches the kit, and that every kit version it states is the same one. CI carries
-none — it reads the pin out of `Cargo.toml` at run time — and the release caller
-carries exactly one, in the ref on its `uses:` line, because a caller has to name
-the workflow it calls. That ref and the manifest's two tags are asserted equal,
-since a caller naming one version while the crate pins another checks this tree
-against one kit while publishing it with another.
+matches the kit.
 
 The tree is rustfmt-formatted on the tool's defaults, with no `rustfmt.toml` to
 carry: `cargo fmt --check` is expected to pass. `cargo clippy --all-targets -- -D
@@ -910,42 +889,7 @@ warnings` is expected to be silent.
 
 ### What CI runs, and what it gates
 
-`.github/workflows/ci.yml` holds its own gates. It was a five-line caller into
-`plugin-ci.yml` in herdr-plugin-kit until that workflow was withdrawn in the
-kit's 0.4.0, and it was withdrawn because it could not work.
-
-**A called workflow cannot discover which of its own versions a caller pinned.**
-`github.job_workflow_sha` is empty, `github.job_workflow_ref` is not in the
-context at all, and `github.workflow_ref` names the caller's own entry workflow
-rather than the called one. Measured twice on 2026-09-12, on a branch and on a
-tag, across two trigger events, so it is about neither ref kinds nor events. The
-kit's conformance job checked this plugin out and then refused, in three seconds,
-on every legitimate call. It failed closed, which is the only reason it surfaced
-as a red build rather than as a silent check against the wrong kit.
-
-**The discovery problem runs one way only, and that asymmetry is what makes it
-fixable.** A callee cannot learn what a caller pinned. A caller always knows,
-because the pin is sitting in its own `Cargo.toml`. So the gates moved to the
-side that holds the answer: this workflow reads its own pin, checks the kit out
-at that tag, and runs the kit's two gate scripts itself. Nothing about the gates
-changed in the move, and the conformance steps are the kit's published recipe
-copied rather than restated — a paraphrase is how three plugins end up running
-three different checks.
-
-The same asymmetry can be used from the other end, and the release half is where
-it was. `plugin-release.yml` came back in the kit's 0.4.2 resolving the pin from
-the plugin it has already checked out, because `github.repository` is the
-caller's repository. So the two workflows here differ only because one reusable
-workflow exists and the other does not — `release.yml` is a call again and this
-file is not.
-
-The pin is read through `cargo metadata` rather than out of the TOML, because
-that needs no network and no lockfile and answers for a workspace-inherited
-dependency that a regex cannot see at all. A pin that is not a tag — a branch, a
-commit, a bare git source or a path — stops the job rather than checking out
-nothing, because none of them has a version to check against.
-
-It runs on every push and every pull request. Both triggers are needed: when a
+`.github/workflows/ci.yml` runs on every push and every pull request. Both triggers are needed: when a
 pull request cannot compute a merge ref against `main`, Actions skips its
 `pull_request` workflows entirely, with no run and no error, and the checks
 simply never appear.
@@ -954,22 +898,9 @@ Three jobs:
 
 | Job | What it settles |
 | --- | --- |
-| `kit-gates` | `bin/` still matches the kit's templates, the versions and the tag form agree, and the copied kit pin resolution is the kit's text |
+| `kit-gates` | `bin/` still matches the kit's templates |
 | `gates` | the suite, the formatting, and clippy with warnings denied |
 | `build` | all six release targets compile and link, on native runners |
-
-The version gate is the load-bearing one, and it is silent in production without
-it. It asserts that `bin/common` and cargo name the same binary, that
-`herdr-plugin.toml` and `Cargo.toml` state the same version, that no
-`v`-prefixed tag names the declared version, and that no release tag sorts above
-it. Under download-by-default, a manifest that disagrees with its tag means every
-install requests an asset that does not exist and compiles instead — and the
-plugin still works, so nothing surfaces.
-
-The plugin checkout takes `fetch-depth: 0`, and that line is not housekeeping.
-The version gate reads tag history, and a shallow clone lets it pass by seeing no
-releases at all. A gate that passes because it saw nothing reports green, which
-is worse than a gate that is missing.
 
 The suite runs on macOS because it cannot run anywhere else: its temporary
 directories live under `/private/tmp`, which exists on macOS and not on Linux.
@@ -977,38 +908,6 @@ The `build` job takes its six rows from the kit's `plugin_gate.py matrix`, so
 this file names no target triple at all. Nobody on this project has Windows
 hardware, which makes that job the only thing that ever checks the Windows paths
 — and it has to check them before a release rather than during one.
-
-`.github/workflows/release.yml` is a caller: eleven lines of YAML, of which the
-job is five. It grants `contents: write` at both the workflow and the job. A
-called workflow runs on the caller's permissions and cannot raise its own, so
-without that grant the run fails before it starts rather than 403-ing halfway
-through a release.
-
-**It is a call rather than a job because the alternative is the same 260 lines
-maintained in three plugins.** That is the duplication this whole migration
-exists to end, and the kit is where a release job can be tested: its
-`plugin_gate.py` holds the target table and every asset name, with its own tests
-behind both. The producing half of that name is `plugin_gate.py`, the consuming
-half is `asset_url` in `bin/common`, and the kit runs both sides against each
-other — a copy of either here could disagree with the copy those tests cover, and
-a producer and a consumer disagreeing about an asset name is a 404, a silent fall
-back to compiling, and nobody finding out.
-
-So the ref on that `uses:` line is a second kit pin, and it is the one thing a
-caller can get wrong on its own. It names a version while `Cargo.toml` names
-another, and the release then runs one kit's workflow against another kit's
-tools. `the_release_caller_and_the_crate_pin_one_kit_between_them` fails the
-suite when the three drift apart, which is why the pin is moved in one commit or
-not at all.
-
-What the kit's workflow does with it is unchanged from what this repository used
-to describe. It builds the six targets on native runners, writes a `.sha256`
-beside each binary, and publishes all six or none: five platforms published and a
-sixth missing is not a partial success, it is one platform compiling on every
-install forever with nothing to say so. Linux is musl, so the published binary
-carries no glibc floor. Nothing is stripped after the fact, because
-`[profile.release]` sets `strip = true` and cargo strips at link time, before
-macOS ad-hoc signs the Mach-O.
 
 No Rust file carries a comment or a doc comment, tests included, and
 `no_rust_source_file_carries_a_comment` fails the suite when one appears. Test

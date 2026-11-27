@@ -207,22 +207,10 @@ picker: discovery 26.9ms, 90 rows (85 from depth bands, 5 from worktree containe
 
 ### Update
 
-- A GitHub install checks for a newer release at most once a day.
-- When it finds one, a dialog asks. **Enter** updates, and **Esc** says not
-  now. The update takes effect at the next launch.
-- A declined offer stays quiet for 24 hours.
-- ⚠️ The dialog opens without warning, so an Enter meant for another pane can
-  answer it.
-- The dialog runs this command:
-
-```sh
-herdr plugin install mike-bronner/herdr-plugin-project-finder --ref <tag> --yes
-```
-
-To update by hand:
+To update:
 
 - A GitHub install: run the install command again.
-- A linked checkout: `git pull`. The plugin never offers an update for it.
+- A linked checkout: `git pull`.
   `herdr plugin list` can show an old version for a linked plugin.
 
 To see which binary runs:
@@ -291,7 +279,7 @@ herdr-app check ~/.config/herdr-app/mods/project-finder
 - Matches a space to a project by the folder of its first terminal, not by
   name.
 - Opens a new space as a plain shell, or starts an agent if you set one. The
-  TUI's `layout` command and update offer do not exist here.
+  TUI's `layout` command does not exist here.
 - Reads worktree folders from `worktrees.directory` in
   `~/.config/herdr-app/settings.json`. The default is `~/.herdr/worktrees`.
 
@@ -337,13 +325,10 @@ herdr-app check mods/project-finder
 
 - `herdr-app check` writes `jsconfig.json` and `gpui-kit.d.ts` into the mod
   folder. `.gitignore` keeps them out of the repo.
-- CI also runs the herdr-plugin-kit checks, with the kit checked out beside
-  this repo:
+- CI also checks that `bin/` still matches the templates in this repository:
 
 ```sh
-python3 ../herdr-plugin-kit/templates/sync_bin.py . --check
-python3 ../herdr-plugin-kit/tools/plugin_gate.py versions .
-python3 ../herdr-plugin-kit/tools/plugin_gate.py pin-block .
+python3 ../templates/sync_bin.py . --check
 ```
 
 - Before a release, run `herdr plugin list --json` against a live Herdr.

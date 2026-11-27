@@ -8,4 +8,3 @@ pub mod name;
 pub mod popup;
 pub mod project;
 pub mod restore;
-pub mod update;

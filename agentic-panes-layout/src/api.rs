@@ -27,9 +27,7 @@
 //! than narrowing saves it, because nine methods reach eight distinct result shapes and
 //! each drags its own nested types in. What is bought for that is one description of
 //! Herdr's wire format, generated from Herdr's own schema, instead of a hand-maintained
-//! one that drifts every time Herdr ships. ⚠️ Those figures predate `plugin.list`, which
-//! the update offer added as a tenth method with a ninth result shape, and nobody has
-//! re-measured since.
+//! one that drifts every time Herdr ships.
 //!
 //! ⚠️ **There is no signal when somebody stops halfway.** The middle rung above builds,
 //! runs, and passes this whole suite. It is simply a megabyte bigger, and nothing says so.
@@ -48,7 +46,6 @@
 //! | `pane.get` | `PaneInfoAnswer` | measured against 0.9.4 |
 //! | `pane.layout` | `PaneLayoutAnswer` | measured against 0.9.4 |
 //! | `pane.process_info` | `PaneProcessInfoAnswer` | measured against 0.9.4 |
-//! | `plugin.list` | `PluginListAnswer`, inside the kit's `update::lookup` | ⚠️ from the schema's name pairing, not a live server |
 //! | `notification.show` | `NotificationShowAnswer`, inside the kit's `Transport` | it is what carries the delivery reason |
 //! | `plugin.pane.open` | the kit's own crate-private any-success, inside `Transport` | the promise is that Herdr accepted the request |
 //!

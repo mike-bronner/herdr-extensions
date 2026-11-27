@@ -906,7 +906,11 @@ class WindowsIsNamedInExactlyOnePlace(unittest.TestCase):
         # 🔑 Reversing the recommendation is one line on this side and one on
         # the producing side. That is only true while there is one line here.
         assignments = []
-        for path in sorted(REPO_ROOT.glob("**/*")):
+        for path in sorted(
+            path
+            for directory in ("templates", "tools", "codegen", "crates")
+            for path in (REPO_ROOT / directory).glob("**/*")
+        ):
             if not path.is_file() or ".git/" in str(path) or "target/" in str(path):
                 continue
             try:
@@ -1314,6 +1318,38 @@ class Syncing(Fixture):
         stray = Path(self.directory.name) / "also-not-a-plugin"
         stray.mkdir()
         self.assertEqual(1, main([str(stray)]))
+
+    def test_one_refused_plugin_fails_the_run_and_the_others_are_still_synced(self):
+        first = self.make()
+        stray = Path(self.directory.name) / "neither-a-plugin"
+        stray.mkdir()
+        last = self.make()
+        self.assertEqual(1, main([str(first.root), str(stray), str(last.root)]))
+        self.assertTrue((first.root / "bin" / "common").is_file())
+        self.assertTrue((last.root / "bin" / "common").is_file())
+        self.assertEqual(0, main(["--check", str(first.root), str(last.root)]))
+
+    def test_with_no_plugin_named_it_checks_every_plugin_in_this_repository(self):
+        expected = {
+            str(folder)
+            for folder in REPO_ROOT.iterdir()
+            if (folder / "herdr-plugin.toml").is_file() and (folder / "Cargo.toml").is_file()
+        }
+        self.assertTrue(expected)
+        result = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "templates" / "sync_bin.py"), "--check"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        reported = {
+            line[len("sync-bin: "):-len(" matches the kit")]
+            for line in (
+                line.split(" (", 1)[0] for line in result.stdout.splitlines()
+            )
+            if line.startswith("sync-bin: ") and line.endswith(" matches the kit")
+        }
+        self.assertEqual(expected, reported)
 
 
 if __name__ == "__main__":

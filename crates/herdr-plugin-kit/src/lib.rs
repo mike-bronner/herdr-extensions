@@ -6,10 +6,10 @@
 //! manual patch across three repositories.
 //!
 //! The kit carries the wire types, the socket transport, the launch-contract
-//! reader, version reporting, the styled dialogs, issue reporting, and the
-//! update check. ⚠️ **None of it has run against a live Herdr server.** Every
-//! module that sends anything is exercised against a fake answering what a
-//! measured Herdr answers, and no further.
+//! reader, version reporting, the styled dialogs, and issue reporting.
+//! ⚠️ **None of it has run against a live Herdr server.** Every module that
+//! sends anything is exercised against a fake answering what a measured Herdr
+//! answers, and no further.
 //!
 //! # Features
 //!
@@ -19,11 +19,8 @@
 //! |---|---|---|
 //! | `dialog` | `dialog`, the four-state popup dialogs | `crossterm`, for raw mode |
 //! | `report` | `report`, the delivery reason and the issues pane | nothing |
-//! | `update` | `update`, the release check and the refresh | nothing |
 //!
-//! `report` and `update` each cost no dependency, which was measured rather
-//! than assumed: `cargo tree` lists `crossterm` for `dialog` and for neither of
-//! the other two. `report` opens its pane through `plugin.pane.open`, a socket
+//! `report` opens its pane through `plugin.pane.open`, a socket
 //! call, and draws nothing.
 //!
 //! 🔑 Gated because recent-spaces is a headless watcher, and should carry
@@ -58,6 +55,4 @@ pub mod env;
 pub mod report;
 #[cfg(any(feature = "dialog", feature = "report"))]
 pub mod surface;
-#[cfg(feature = "update")]
-pub mod update;
 pub mod version;

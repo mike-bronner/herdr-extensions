@@ -46,6 +46,23 @@ fn a_removed_flag_reads_as_unknown_rather_than_being_ignored() {
 }
 
 #[test]
+fn the_retired_update_check_flag_reads_as_unknown_and_asks_nothing() {
+    let stub = Stub::start(Script::default());
+    let run = run(&stub, &["--check-update"], None);
+    assert_eq!(run.status, 1);
+    assert!(
+        run.says("unknown argument: --check-update"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        stub.methods_besides_the_toast().is_empty(),
+        "{:?}",
+        stub.methods()
+    );
+}
+
+#[test]
 fn the_removed_recipe_setting_has_no_flag_either() {
     // AGENT_LAYOUT_RECIPE is gone, and the declarative config is the thing it was
     // a workaround for. A flag spelled after it must not quietly appear.

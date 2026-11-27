@@ -407,18 +407,6 @@ fn two_temporary_directories_never_share_a_path() {
 
 const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 
-const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
-
-const KIT: &str = "mike-bronner/herdr-plugin-kit";
-
-fn called_workflows(workflow: &str) -> Vec<String> {
-    read_repo_file(workflow)
-        .lines()
-        .filter_map(|line| line.strip_prefix("    uses: "))
-        .map(str::to_string)
-        .collect()
-}
-
 fn jobs_section(workflow: &str) -> Vec<String> {
     let text = read_repo_file(workflow);
     let body: Vec<String> = text
@@ -451,14 +439,6 @@ fn workflow_job(workflow: &str, job: &str) -> String {
     body.join("\n")
 }
 
-fn checkout_refs(workflow: &str) -> Vec<String> {
-    read_repo_file(workflow)
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("ref: "))
-        .map(str::to_string)
-        .collect()
-}
-
 fn workflow_steps(workflow: &str) -> String {
     jobs_section(workflow)
         .iter()
@@ -468,101 +448,14 @@ fn workflow_steps(workflow: &str) -> String {
         .join("\n")
 }
 
-fn pinned_ref(reference: &str) -> String {
-    reference
-        .rsplit_once('@')
-        .unwrap_or_else(|| panic!("{} names no ref, so it tracks a moving branch", reference))
-        .1
-        .to_string()
-}
-
 #[test]
-fn ci_keeps_its_own_gates_rather_than_calling_for_them() {
-    let called = called_workflows(CI_WORKFLOW);
+fn ci_runs_the_bin_check_from_the_templates_in_this_repository() {
+    let job = workflow_job(CI_WORKFLOW, "kit-gates");
     assert!(
-        called.is_empty(),
-        "plugin-ci.yml was withdrawn in kit 0.4.0 and did not come back, because a \
-         called workflow cannot discover which of its own versions a caller pinned: \
-         {} calls {:?}",
-        CI_WORKFLOW,
-        called
-    );
-}
-
-#[test]
-fn the_release_calls_the_kit_rather_than_carrying_a_job_of_its_own() {
-    assert_eq!(
-        called_workflows(RELEASE_WORKFLOW),
-        vec![format!(
-            "{}/.github/workflows/plugin-release.yml@0.5.2",
-            KIT
-        )],
-        "the kit is the one place that publishes, and it is what refuses the wrong \
-         tag form; a job rewritten here is the duplication three plugins pay for \
-         and the copy the kit's own tests cannot cover"
-    );
-}
-
-#[test]
-fn ci_checks_the_kit_out_at_the_pin_this_crate_compiles_against() {
-    let text = read_repo_file(CI_WORKFLOW);
-    assert!(
-        text.contains(&format!("repository: {}", KIT)),
-        "the gates live in the kit, so it has to reach the runner: {}",
+        job.contains("python3 ../templates/sync_bin.py . --check"),
+        "without it an edit to a synced shim diverges in silence: {} is missing it",
         CI_WORKFLOW
     );
-    assert!(
-        text.contains("ref: ${{ steps.kit.outputs.tag }}"),
-        "the tag the crate compiles against is the tag the gates come from, and \
-         anything else checks this tree against a kit it never uses: {}",
-        CI_WORKFLOW
-    );
-}
-
-#[test]
-fn ci_reads_the_kit_pin_from_cargo_rather_than_from_the_toml() {
-    let job = workflow_job(CI_WORKFLOW, "kit-gates");
-    assert!(
-        job.contains("cargo metadata --no-deps --format-version 1"),
-        "a regex over Cargo.toml cannot see a workspace-inherited dependency, and \
-         cargo answers with no network and no lockfile: {}",
-        job
-    );
-    assert!(
-        job.contains("exit 1"),
-        "a branch, a commit or a path pin has no version to check against, and the \
-         gate has to stop rather than check out nothing: {}",
-        job
-    );
-}
-
-#[test]
-fn ci_takes_the_whole_tag_history_because_the_version_gate_reads_it() {
-    let job = workflow_job(CI_WORKFLOW, "kit-gates");
-    assert!(
-        job.contains("fetch-depth: 0"),
-        "a shallow clone lets the version gate pass by seeing no releases at all, \
-         which reports green rather than reporting nothing: {}",
-        job
-    );
-}
-
-#[test]
-fn ci_runs_both_of_the_gates_the_kit_publishes() {
-    let job = workflow_job(CI_WORKFLOW, "kit-gates");
-    for gate in [
-        "python3 kit/templates/sync_bin.py . --check",
-        "python3 kit/tools/plugin_gate.py versions .",
-    ] {
-        assert!(
-            job.contains(gate),
-            "without it the kit is a suggestion, and a manifest that disagrees with \
-             its tag 404s on every install and then compiles in silence: {} is \
-             missing {}",
-            CI_WORKFLOW,
-            gate
-        );
-    }
 }
 
 #[test]
@@ -617,152 +510,57 @@ fn ci_is_triggered_by_a_push_as_well_as_a_pull_request() {
 }
 
 #[test]
-fn the_release_builds_nothing_publishes_nothing_and_names_nothing_itself() {
-    let steps = workflow_steps(RELEASE_WORKFLOW);
-    for job_of_its_own in [
-        "cargo build",
-        "rustup target add",
-        "upload-artifact",
-        "download-artifact",
-        "gh release upload",
-        "sha256sum",
-        "plugin_gate.py",
-        "cargo metadata",
-        "strategy:",
-        "runs-on:",
-        "steps:",
-    ] {
+fn ci_writes_no_target_triple_and_composes_no_asset_name() {
+    let steps = workflow_steps(CI_WORKFLOW);
+    for triple in ["-apple-darwin", "-unknown-linux-", "-pc-windows-"] {
         assert!(
-            !steps.contains(job_of_its_own),
-            "a release job maintained once and consumed by three plugins is the \
-             duplication this call exists to end, and a second copy here is the one \
-             the kit's own tests cannot cover: {} still runs {}\n{}",
-            RELEASE_WORKFLOW,
-            job_of_its_own,
-            steps
-        );
-    }
-}
-
-#[test]
-fn neither_workflow_writes_a_target_triple_or_composes_an_asset_name() {
-    for workflow in [CI_WORKFLOW, RELEASE_WORKFLOW] {
-        let steps = workflow_steps(workflow);
-        for triple in ["-apple-darwin", "-unknown-linux-", "-pc-windows-"] {
-            assert!(
-                !steps.contains(triple),
-                "a second copy of the target table can disagree with the one the \
-                 kit's own tests cover: {} writes {}",
-                workflow,
-                triple
-            );
-        }
-        assert!(
-            !steps.contains("cut -c1-12"),
-            "an asset name composed here is the producing half of a two-sided \
-             agreement written a second time, and the two disagree as a 404 and a \
-             silent compile that nobody sees: {}",
-            workflow
-        );
-    }
-}
-
-#[test]
-fn the_release_caller_grants_the_permission_the_called_workflow_cannot_raise() {
-    let text = read_repo_file(RELEASE_WORKFLOW);
-    assert!(
-        text.contains("\npermissions:\n  contents: write\n"),
-        "the kit's documented caller grants it at the workflow too, so a job added \
-         later inherits it rather than silently publishing nothing: {}",
-        text
-    );
-    assert!(
-        workflow_job(RELEASE_WORKFLOW, "release").contains("contents: write"),
-        "a called workflow runs on the caller's permissions and cannot raise its \
-         own, so without the job's own grant the run fails before it starts: {}",
-        text
-    );
-}
-
-#[test]
-fn every_checkout_ref_in_ci_is_computed_rather_than_written() {
-    for reference in checkout_refs(CI_WORKFLOW) {
-        assert!(
-            reference.starts_with("${{"),
-            "a kit version written here is a second pin that can disagree with \
-             Cargo.toml, and this tree would then be checked against one kit while \
-             compiling against another: {} pins {}",
+            !steps.contains(triple),
+            "a second copy of the target table can disagree with the one the \
+             kit's own tests cover: {} writes {}",
             CI_WORKFLOW,
-            reference
+            triple
         );
     }
-}
-
-#[test]
-fn the_release_caller_and_the_crate_pin_one_kit_between_them() {
-    let pins = read_repo_file("Cargo.toml")
-        .lines()
-        .filter(|line| line.contains(KIT))
-        .filter_map(|line| line.split_once("tag = \""))
-        .filter_map(|(_, rest)| rest.split('"').next().map(str::to_string))
-        .collect::<Vec<String>>();
-    assert_eq!(
-        pins.len(),
-        2,
-        "the shipped crate and the build-script helper both come from the kit: {:?}",
-        pins
-    );
-
-    let mut every = pins;
-    for reference in called_workflows(RELEASE_WORKFLOW) {
-        assert!(
-            reference.starts_with(KIT),
-            "{} calls something that is not the kit: {}",
-            RELEASE_WORKFLOW,
-            reference
-        );
-        every.push(pinned_ref(&reference));
-    }
-    assert_eq!(
-        every.len(),
-        3,
-        "two crate pins and one caller ref are the three this repository carries, \
-         and a missing one is a pin that stopped being checked: {:?}",
-        every
-    );
-
-    every.sort();
-    every.dedup();
-    assert_eq!(
-        every.len(),
-        1,
-        "the caller runs one kit's release workflow and the crate compiles against \
-         another kit's tools, so two pins that disagree publish assets named by a \
-         plugin_gate.py this tree never compiled against: {:?}",
-        every
+    assert!(
+        !steps.contains("cut -c1-12"),
+        "an asset name composed here is the producing half of a two-sided \
+         agreement written a second time, and the two disagree as a 404 and a \
+         silent compile that nobody sees: {}",
+        CI_WORKFLOW
     );
 }
 
 #[test]
-fn the_kit_is_pinned_by_tag_and_never_by_a_moving_reference() {
-    for line in read_repo_file("Cargo.toml")
-        .lines()
-        .filter(|line| line.contains(KIT))
-    {
-        assert!(
-            line.contains("tag = \""),
-            "the kit's release workflow resolves this pin with cargo metadata and \
-             refuses a branch, a commit, a bare git source and a path pin by name, \
-             so anything else stops the release rather than degrading quietly: {}",
-            line
+fn the_kit_is_a_path_dependency_inside_this_repository() {
+    let parsed = read_repo_file("Cargo.toml").parse::<toml::Table>().unwrap();
+    for (section, name) in [
+        ("dependencies", "herdr-plugin-kit"),
+        ("build-dependencies", "herdr-plugin-kit-build"),
+    ] {
+        let entry = parsed[section][name]
+            .as_table()
+            .unwrap_or_else(|| panic!("{} names {} without a table", section, name));
+        assert_eq!(
+            entry.get("path").and_then(|path| path.as_str()),
+            Some(format!("../crates/{}", name).as_str()),
+            "the plugin builds against the kit in this repository: {:?}",
+            entry
         );
-        for moving in ["branch = \"", "rev = \"", "path = \""] {
+        for key in entry.keys() {
             assert!(
-                !line.contains(moving),
-                "a second source key beside the tag is what cargo resolves instead \
-                 of it, and the release job has no version left to check against: {}",
-                line
+                key == "path" || key == "features",
+                "a git, tag, branch or rev key beside the path pins a kit outside \
+                 this repository: {} has {}",
+                name,
+                key
             );
         }
+        assert!(
+            manifest_dir()
+                .join(format!("../crates/{}/Cargo.toml", name))
+                .is_file(),
+            "{} points at a kit crate that is not there",
+            name
+        );
     }
 }

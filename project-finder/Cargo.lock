@@ -494,10 +494,8 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "herdr-plugin-kit"
-version = "0.5.2"
-source = "git+https://github.com/mike-bronner/herdr-plugin-kit?tag=0.5.2#96ffef8bec54910786ebb0b006959da1726701a2"
+version = "0.5.4"
 dependencies = [
- "crossterm",
  "interprocess",
  "regress",
  "serde",
@@ -507,8 +505,7 @@ dependencies = [
 
 [[package]]
 name = "herdr-plugin-kit-build"
-version = "0.5.2"
-source = "git+https://github.com/mike-bronner/herdr-plugin-kit?tag=0.5.2#96ffef8bec54910786ebb0b006959da1726701a2"
+version = "0.5.4"
 
 [[package]]
 name = "hex"

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/herdr-plugin-kit", "crates/herdr-plugin-kit-build"]
+members = ["herdr-plugin-kit", "herdr-plugin-kit-build"]
 resolver = "2"
 
 [workspace.package]
@@ -16,7 +16,7 @@ edition = "2021"
 # loud and names itself, which is why it does not justify keeping a claim that
 # was measurably false. SCOPE.md §11.8 records what the tree demands today.
 license = "MIT"
-repository = "https://github.com/mike-bronner/herdr-plugin-kit"
+repository = "https://github.com/mike-bronner/herdr-extensions"
 
 [workspace.dependencies]
 # Optional, and reached only through the `dialog` feature. ⚠️ It fails the bar

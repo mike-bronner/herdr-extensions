@@ -60,6 +60,17 @@ fn an_argument_nobody_defined_is_refused_rather_than_ignored() {
 }
 
 #[test]
+fn the_flags_the_update_offer_used_are_refused_like_any_other() {
+    for flag in ["--dialog", "--check-update"] {
+        assert_eq!(
+            requested(&args(&[flag, "extra"])),
+            Request::Refuse(flag.to_string())
+        );
+        assert_eq!(requested(&args(&[flag])), Request::Refuse(flag.to_string()));
+    }
+}
+
+#[test]
 fn something_trailing_the_flag_is_refused_rather_than_dropped() {
     assert_eq!(
         requested(&args(&[FLAG, "extra"])),

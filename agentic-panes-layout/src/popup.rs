@@ -1,11 +1,8 @@
 //! The popup half of every question this plugin asks: the `dialog` pane, run as
 //! `--confirm`.
 //!
-//! Two questions share it, because the kit fixes one entrypoint (`dialog::ENTRYPOINT`) and
-//! the manifest declares one pane for it: the rebuild confirmation in `confirm`, and the
-//! update offer in `update`. So this half draws **whatever buttons it was sent** and binds
-//! exactly the key each one resolved to, and nothing here knows which question it is
-//! drawing.
+//! This half draws **whatever buttons it was sent** and binds exactly the key each one
+//! resolved to, and nothing here knows which question it is drawing.
 //!
 //! The reading step is the kit's: `dialog::Popup::from_env` parses what `dialog::ask`
 //! sent, so the two halves cannot disagree about the vocabulary. The words written back

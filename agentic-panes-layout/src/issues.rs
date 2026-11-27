@@ -82,9 +82,7 @@ pub const HEADING_VAR: &str = report::HEADING_VAR;
 /// toast's delivery reason is handed back so the caller can say whether even the nudge
 /// landed.
 ///
-/// `opened` says whether Herdr accepted the popup. The update offer reads it: only one
-/// popup can be open at a time, so an offer asked while this one is up could only ever
-/// answer busy.
+/// `opened` says whether Herdr accepted the popup.
 pub fn show(
     client: &Client,
     workspace_label: &str,

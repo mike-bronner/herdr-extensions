@@ -129,10 +129,6 @@ pub struct Script {
     /// `agent.start` answers `agent_pane_busy` for this many calls, then behaves
     /// normally. Stands in for a pane whose shell has not reached its prompt yet.
     pub busy_for: u32,
-    /// What `plugin.list` answers with, as one install record. `None` refuses the call,
-    /// which is how every test that is not about updates sees it: the plugin must then
-    /// touch no update at all.
-    pub installed: Option<Value>,
     /// The delivery reason `notification.show` answers with.
     pub toast_reason: &'static str,
     pub layouts: Vec<Value>,
@@ -154,7 +150,6 @@ impl Default for Script {
             popup_dies_unanswered: false,
             apply_panes: None,
             busy_for: 0,
-            installed: None,
             toast_reason: "no_foreground_client",
             layouts: Vec::new(),
             processes: Vec::new(),
@@ -199,18 +194,6 @@ impl Script {
     /// layout.apply answers with a tree carrying `n` panes, whatever was asked for.
     pub fn apply_returns_panes(mut self, n: usize) -> Script {
         self.apply_panes = Some(n);
-        self
-    }
-
-    /// `plugin.list` answers with this install record.
-    pub fn installed(mut self, record: Value) -> Script {
-        self.installed = Some(record);
-        self
-    }
-
-    /// Every toast answers that it was shown.
-    pub fn toasts_shown(mut self) -> Script {
-        self.toast_reason = "shown";
         self
     }
 
@@ -829,10 +812,6 @@ fn answer_for(
         "notification.show" => ok(json!({"type": "notification_show",
                                          "shown": script.toast_reason == "shown",
                                          "reason": script.toast_reason})),
-        "plugin.list" => match &script.installed {
-            Some(record) => ok(json!({"type": "plugin_list", "plugins": [record]})),
-            None => fail("unhandled_by_stub"),
-        },
         _ => fail("unhandled_by_stub"),
     }
 }

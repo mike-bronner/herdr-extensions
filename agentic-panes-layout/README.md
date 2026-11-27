@@ -39,35 +39,6 @@ declares. Every socket method this plugin uses in fact exists at protocol 20, wh
 is 0.8.2, so the floor is about keeping the two plugins consistent rather than about
 a feature.
 
-### Updates
-
-A copy installed from GitHub looks for a newer release **at most once a day**, and it
-offers one in two ways:
-
-- **A layout you start yourself** (the `apply` action or a keybinding) asks you in a
-  popup after the layout is built. `u` updates and `esc` says not now. A click anywhere
-  in the popup also means not now. Updating runs
-  `herdr plugin install mike-bronner/herdr-plugin-agentic-panes-layout --ref <tag> --yes`,
-  so the new version is pinned exactly as the first install was.
-- **The automatic worktree run** never opens a popup. It adds one line to the summary
-  toast it already sends, naming the release and the command that installs it.
-
-If you say not now, you are asked again after 24 hours. The toast line also waits 24
-hours after it was shown, and it keeps its own record, so it never hides the popup it
-points you to.
-
-The check runs in the background and never delays a layout. It asks GitHub for the
-repository's latest release and stores the answer in `.agent-layout-update/` inside the
-installed copy. A release is offered only when it is strictly newer than what you have,
-by semantic-version order. A leading `v` on the tag is ignored, so an older release, the
-same release, or a tag that is not a version number is never offered. Reinstalling deletes that directory, which is correct: a fresh install
-has nothing waiting to offer. A run that was not given `HERDR_BIN_PATH` could not apply
-an update, so it does not offer one.
-
-**A linked working copy is never checked, offered anything, or written to.** Updating one
-would replace your working tree with a published copy, so you update it with `git pull`
-as before.
-
 ### Requirements
 
 **Nothing, if a binary is published for your platform.** The plugin now downloads the
@@ -577,13 +548,9 @@ workspace, so it takes no `--workspace`, `--from-event` or `--agent-name`. The
 manifest's `[[startup]]` step passes it. It needs `HERDR_PLUGIN_STATE_DIR` for its lock and
 its send record, and refuses to run without it.
 
-`--confirm` is how the plugin runs *itself* inside a popup: the rebuild confirmation,
-or the update offer. It is declared in the manifest's `[[panes]]` block and is not for
+`--confirm` is how the plugin runs *itself* inside a popup: the rebuild confirmation.
+It is declared in the manifest's `[[panes]]` block and is not for
 you to type.
-
-`--check-update` is the background release check a run starts when one is due (see
-[Updates](#updates)). It is not for you to type either, and on a linked working copy
-it does nothing.
 
 `--workspace <id>` lays out the workspace with that id rather than the focused
 one. "Which workspace is focused?" is the right question for the hook and the

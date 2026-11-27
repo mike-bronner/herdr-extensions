@@ -856,11 +856,6 @@ fn no_python_remains_anywhere_in_the_repository() {
             offenders.push(display.clone());
             return;
         }
-        // ⚠️ The kit's shims are not on this list, and that is not an omission. The CI
-        // gate runs `python3 kit/templates/sync_bin.py --check`, so this repository does
-        // depend on Python at build time now — it just does not ship any, and nothing
-        // under bin/ calls it. The claim the test makes is the narrow one: the plugin is
-        // one Rust binary behind one sh shim.
         if matches!(
             display.as_str(),
             "bin/launcher" | "bin/on-event" | "herdr-plugin.toml"
@@ -993,7 +988,7 @@ fn the_one_shell_file_this_plugin_still_owns_carries_no_comments() {
     // Everything in bin/ except this hook comes from the kit and is byte-identical in
     // three plugins. Those files are deliberately comment-heavy: the kit's whole argument
     // is that a `diff` between two plugins' bin/ directories shows drift and nothing else,
-    // and `sync_bin.py --check` in CI compares them against the pinned kit byte for byte.
+    // and `sync_bin.py --check` in CI compares them byte for byte.
     // That is a strictly stronger guard than a comment ban against the failure the ban was
     // for, so the ban would now only forbid the kit from explaining itself.
     //
@@ -1043,203 +1038,51 @@ fn the_gitignore_keeps_the_build_directory_out_of_the_repository() {
     assert!(ignore.lines().any(|l| l.trim() == "/target"));
 }
 
-// ---------------------------------------------------------------------------
-// The kit, and the three places this repository names it.
-//
-// 🚨 Added because it is a hole in the kit rather than in this plugin, and the kit says so
-// itself. A plugin names herdr-plugin-kit in three places — the runtime crate, the build
-// crate, and the `uses:` that calls the release workflow — and nothing in the kit's own
-// gates compares them. `plugin_gate.py kit-pins` runs at release time and cannot judge the
-// kit's own repository, so a consumer that wants this checked before a release has to
-// check it. herdr-plugin-kit SCOPE.md §11.4.1.
-//
-// What a disagreement costs: a release built by one kit version while the crate depends on
-// another publishes assets named by a `plugin_gate.py` this tree never compiled against,
-// and the consuming half of that name is `asset_url` in bin/common. A producer and a
-// consumer that disagree here is a 404, a silent fall back to compiling, and nobody
-// finding out.
-// ---------------------------------------------------------------------------
-
-const KIT: &str = "mike-bronner/herdr-plugin-kit";
-
-const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
-
 const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 
 #[test]
-fn the_release_caller_and_both_crate_pins_name_one_kit_between_them() {
-    let pins: Vec<String> = read("Cargo.toml")
-        .lines()
-        .filter(|line| line.contains(KIT))
-        .filter_map(|line| line.split_once("tag = \""))
-        .filter_map(|(_, rest)| rest.split('"').next().map(str::to_string))
-        .collect();
-    assert_eq!(
-        pins.len(),
-        2,
-        "the shipped crate and the build-script stamp both come from the kit: {:?}",
-        pins
-    );
-
-    let called: Vec<String> = read(RELEASE_WORKFLOW)
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("uses: "))
-        .map(str::to_string)
-        .collect();
-    assert_eq!(
-        called.len(),
-        1,
-        "the release is one call to the kit and nothing else: {:?}",
-        called
-    );
-    assert!(called[0].starts_with(KIT), "{} is not the kit", called[0]);
-
-    let mut every = pins;
-    every.push(
-        called[0]
-            .rsplit_once('@')
-            .unwrap_or_else(|| panic!("{} names no ref, so it tracks a moving branch", called[0]))
-            .1
-            .to_string(),
-    );
-    every.sort();
-    every.dedup();
-    assert_eq!(
-        every.len(),
-        1,
-        "three pins name the kit and they have to agree: {:?}",
-        every
-    );
-}
-
-#[test]
-fn the_kit_is_pinned_by_tag_and_never_by_a_moving_reference() {
-    // The kit's release workflow resolves this pin with `cargo metadata` and refuses a
-    // branch, a commit, a bare git source and a path pin by name, so anything else stops
-    // the release rather than degrading quietly.
-    for line in read("Cargo.toml").lines().filter(|l| l.contains(KIT)) {
-        assert!(line.contains("tag = \""), "{}", line);
-        for moving in ["branch = \"", "rev = \"", "path = \""] {
+fn the_kit_is_a_path_dependency_inside_this_repository() {
+    let parsed = read("Cargo.toml").parse::<toml::Table>().unwrap();
+    for (section, name) in [
+        ("dependencies", "herdr-plugin-kit"),
+        ("build-dependencies", "herdr-plugin-kit-build"),
+    ] {
+        let entry = parsed[section][name]
+            .as_table()
+            .unwrap_or_else(|| panic!("{} names {} without a table", section, name));
+        assert_eq!(
+            entry.get("path").and_then(|path| path.as_str()),
+            Some(format!("../crates/{}", name).as_str()),
+            "the plugin builds against the kit in this repository: {:?}",
+            entry
+        );
+        for key in entry.keys() {
             assert!(
-                !line.contains(moving),
-                "a second source key beside the tag is what cargo resolves instead of it, \
-                 and the release then has no version left to check against: {}",
-                line
+                key == "path" || key == "features",
+                "a git, tag, branch or rev key beside the path pins a kit outside this \
+                 repository: {} has {}",
+                name,
+                key
             );
         }
+        assert!(
+            root()
+                .join(format!("../crates/{}/Cargo.toml", name))
+                .is_file(),
+            "{} points at a kit crate that is not there",
+            name
+        );
     }
 }
 
 #[test]
-fn ci_keeps_its_own_gates_and_writes_no_kit_version_of_its_own() {
-    // 🔻 The kit's reusable CI workflow was withdrawn in 0.4.0 and is not coming back,
-    // because a called workflow cannot discover which of its own versions a caller pinned.
-    // So the gates live here, and the kit reaches the runner at a ref this file computes
-    // from Cargo.toml rather than one it writes down.
-    let ci = read(CI_WORKFLOW);
+fn ci_runs_the_shim_check_from_the_templates_in_this_repository() {
+    let ci = workflow_steps(CI_WORKFLOW);
     assert!(
-        !ci.lines()
-            .any(|line| line.trim().starts_with("uses: ") && line.contains("workflows/plugin-ci")),
-        "plugin-ci.yml does not exist to be called: {}",
+        ci.contains("python3 ../templates/sync_bin.py . --check"),
+        "{} is missing the bin/ sync check",
         CI_WORKFLOW
     );
-    assert!(
-        ci.contains(&format!("repository: {}", KIT)),
-        "the gates live in the kit, so it has to reach the runner"
-    );
-    assert!(
-        ci.contains("ref: ${{ steps.kit.outputs.tag }}"),
-        "a kit version written here is a fourth pin that can disagree with the other three"
-    );
-    for reference in ci
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("ref: "))
-    {
-        assert!(
-            reference.starts_with("${{"),
-            "{} pins a kit version by hand: {}",
-            CI_WORKFLOW,
-            reference
-        );
-    }
-}
-
-/// The version gate's absence was tied to this version and expired with it.
-///
-/// 🔻 §11.3's `plugin_gate.py versions .` left CI while both manifests declared 0.4.0,
-/// because the published tag v0.4.0 names that version and the gate's `crossed` assertion
-/// refuses that pair. Mike chose to drop the check rather than bump or rewrite the tag, and
-/// the 0.5.0 release bump brought it back.
-///
-/// 🔑 v0.4.0 goes on naming 0.4.0 for as long as it exists, so nothing this repository
-/// pushes later clears `crossed` while the manifests still say 0.4.0. The one thing that
-/// does is the declared version moving, which is why this constant is the condition rather
-/// than a comment somebody has to find.
-const VERSION_THE_CI_GATE_IS_DROPPED_FOR: &str = "0.4.0";
-
-const CI_VERSION_GATE: &str = "python3 kit/tools/plugin_gate.py versions .";
-
-#[test]
-fn ci_runs_the_shim_check_and_takes_the_history_the_version_gate_would_need() {
-    // Without `sync_bin.py --check` the kit is a suggestion and drift in bin/ becomes a
-    // discovery rather than a failing build.
-    //
-    // 🚨 `fetch-depth: 0` is load-bearing for the version gate, which reads tag history and
-    // which a shallow clone lets pass by seeing no releases at all. A gate that reports
-    // green because it saw nothing is worse than one that is absent. It was asserted here
-    // while the gate itself was dropped, so that restoring the gate was the one line it
-    // removed, and nothing could quietly drop `fetch-depth: 0` and turn the restored gate
-    // into a silent pass.
-    //
-    // ⚠️ `workflow_steps` and not `read`, though ✅ measured 2026-09-14 this test passes
-    // either way today. A whole-file search is satisfied by a comment about a step as
-    // happily as by the step, and this workflow's comments now discuss all three of these
-    // tools. None of them quotes a needle verbatim yet, and the next sentence of prose that
-    // does would make this test green on a workflow missing the step.
-    let ci = workflow_steps(CI_WORKFLOW);
-    for needed in [
-        "python3 kit/templates/sync_bin.py . --check",
-        "fetch-depth: 0",
-        "cargo metadata --no-deps --format-version 1",
-    ] {
-        assert!(ci.contains(needed), "{} is missing {}", CI_WORKFLOW, needed);
-    }
-}
-
-#[test]
-fn the_version_gate_is_absent_only_while_the_version_it_cannot_pass_is_declared() {
-    // 🪤 The half of this that matters is the second branch. A check dropped for one
-    // version and never restored is the divergence somebody rediscovers over an afternoon,
-    // and this repository's two siblings run the gate. So the bump that makes the gate pass
-    // is the event that reddens the suite and asks for it back.
-    //
-    // 🚨 `workflow_steps` and not `read`, and here it is load-bearing rather than defensive.
-    // ✅ Measured 2026-09-14: with `read` this test fails on a correct tree, because the note
-    // above the dropped step quotes the command verbatim to say what it dropped. A whole-file
-    // search cannot tell an absent step from an explained one, in either direction.
-    let ci = workflow_steps(CI_WORKFLOW);
-    let declared = manifest()["version"].as_str().unwrap().to_string();
-
-    if declared == VERSION_THE_CI_GATE_IS_DROPPED_FOR {
-        assert!(
-            !ci.contains(CI_VERSION_GATE),
-            "the gate cannot pass against {}: the published tag v{} names the version the \
-             manifests declare, and its `crossed` assertion refuses that pair. Either drop \
-             the line again or move the version off {}.",
-            declared,
-            declared,
-            declared
-        );
-    } else {
-        assert!(
-            ci.contains(CI_VERSION_GATE),
-            "the version is now {}, so the pair that forced the gate out is gone and \
-             {} owes §11.3 its missing line back: {}",
-            declared,
-            CI_WORKFLOW,
-            CI_VERSION_GATE
-        );
-    }
 }
 
 #[test]
@@ -1279,54 +1122,4 @@ fn workflow_steps(workflow: &str) -> String {
         .collect();
     assert!(!body.is_empty(), "{} declares no jobs at all", workflow);
     body.join("\n")
-}
-
-#[test]
-fn the_release_workflow_builds_nothing_and_names_no_asset_itself() {
-    // A release job maintained once and consumed by three plugins is the duplication this
-    // call exists to end, and a second copy here is the one the kit's own tests cannot
-    // cover. Naming an asset here especially: that name is the producing half of a
-    // two-sided agreement whose consuming half is `asset_url` in bin/common.
-    let release = workflow_steps(RELEASE_WORKFLOW);
-    for job_of_its_own in [
-        "cargo build",
-        "rustup target add",
-        "upload-artifact",
-        "gh release upload",
-        "sha256sum",
-        "plugin_gate.py",
-        "strategy:",
-        "runs-on:",
-        "steps:",
-        "cut -c1-12",
-        "-apple-darwin",
-        "-unknown-linux-",
-        "-pc-windows-",
-    ] {
-        assert!(
-            !release.contains(job_of_its_own),
-            "{} still carries {}",
-            RELEASE_WORKFLOW,
-            job_of_its_own
-        );
-    }
-}
-
-#[test]
-fn the_release_caller_grants_the_permission_the_called_workflow_cannot_raise() {
-    // 🚨 A called workflow runs on the caller's permissions and cannot raise its own, so
-    // a caller that omits this gets a run that fails before it starts rather than a 403
-    // halfway through a release.
-    let release = read(RELEASE_WORKFLOW);
-    assert!(
-        release.contains("\npermissions:\n  contents: write\n"),
-        "the workflow itself has to grant it: {}",
-        release
-    );
-    assert!(
-        workflow_steps(RELEASE_WORKFLOW).contains("contents: write"),
-        "the job needs its own grant too, because the grant at the top of the file is not \
-         what a called workflow inherits: {}",
-        release
-    );
 }
