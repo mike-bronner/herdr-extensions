@@ -1,0 +1,42 @@
+name: Release
+
+# A caller, and nothing more. herdr-plugin-kit's reusable workflow builds the six targets
+# on native runners and publishes a raw binary plus its checksum for each, named exactly as
+# the synced bin/build asks for them:
+#
+#     releases/download/<version>/agent-layout-<platform>-<first 12 of the commit>
+#
+# 🔑 The tag is version-keyed and the asset is commit-keyed, so the URL asserts that the
+# binary was built from the source in the folder asking for it. A checkout one commit past
+# the tag asks for a file that does not exist, gets a 404 and compiles, which is the
+# correct outcome reached with no comparison logic and no network call.
+#
+# 🚨 The tag carries no `v`. The kit's version gate refuses the other form by name, which
+# is what stops the two conventions crossing at the one place that publishes: a stale `v`
+# in an asset URL is a 404 and a silent fall back to compiling, and nothing surfaces. The
+# five existing releases up to v0.4.0 keep their prefix and are not rewritten.
+#
+# ⚠️ This repository has never published an asset, so its first migrated version has to be
+# a fresh release cut through this workflow. There is nothing to attach commit-keyed assets
+# to retrospectively. SCOPE.md §13.1.
+#
+# 🚨 This `@` ref and Cargo.toml's two `tag =` pins have to name the same kit. Nothing in
+# the kit's own gates compares them, so tests/plumbing.rs does: a caller running one kit's
+# release workflow while the crate compiles against another publishes assets named by a
+# plugin_gate.py this tree never compiled against.
+
+on:
+  release:
+    types: [created]
+
+# 🚨 Required, and it has to be here. A called workflow runs on the caller's permissions
+# and cannot raise its own, so without this the run fails before it starts. It is what
+# creates the release and attaches the twelve files to it.
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: mike-bronner/herdr-plugin-kit/.github/workflows/plugin-release.yml@0.5.2
+    permissions:
+      contents: write
