@@ -3,7 +3,7 @@ import { v_flex, h_flex, Input, InputState, ScrollHandle, TextView } from "gpui-
 import { agents, appHome, checking, closeOverlay, exec, focused, home, nextCommand, notify, panes, playSound, props, readTextFile, run, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { exists, mkdir, readFile, readdir, unlink } from "fs/promises";
 import { createFeed } from "./feed.js";
-import { BEAT_MS, SWEEP_MS, after, alertFor, answerDoc, answerOf, beatDoc, cardKey, cardStep, chatPane, freshState, listed, ownPane, panelId, paneShown, questionsTouched, readQuestion, stopOf, stops, typed } from "./card.js";
+import { BEAT_MS, SWEEP_MS, after, alertFor, answerDoc, answerOf, beatDoc, cardKey, cardStep, chatPane, freshState, listed, ownPane, panelId, paneShown, questionsTouched, readQuestion, stopOf, stops, typed, withoutCards } from "./card.js";
 import { WINDOW, atEnd, bridgeTouched, claudeIn, clip, folded, indexOf, inert, keyAction, pickSession, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -247,6 +247,7 @@ export default class AgentChat extends View {
     for (const card of found) if (!this.answers.has(card.id)) this.answers.set(card.id, freshState(card));
     for (const id of [...this.answers.keys()]) if (!found.some((card) => card.id === id)) this.answers.delete(id);
     this.cards = found;
+    this.rebuild();
     if (this.typing && !this.answers.has(this.typing.id)) {
       this.typing = null;
       this.input.blur();
@@ -384,7 +385,11 @@ export default class AgentChat extends View {
 
   refresh() {
     this.seen = this.feed?.version ?? -1;
-    this.list = this.feed ? rows(this.feed.turns(), this.state.open) : [];
+    this.rebuild();
+  }
+
+  rebuild() {
+    this.list = withoutCards(rows(this.feed?.turns() ?? [], this.state.open), this.cards);
   }
 
   apply(action) {
@@ -395,7 +400,7 @@ export default class AgentChat extends View {
       run("pane.focus", { terminal: this.terminal });
       return;
     }
-    if (this.state.open !== before) this.list = rows(this.feed?.turns() ?? [], this.state.open);
+    if (this.state.open !== before) this.rebuild();
     this.reveal = this.state.follow ? "end" : this.state.selected;
   }
 

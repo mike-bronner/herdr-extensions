@@ -780,6 +780,64 @@ test("a card that arrives later takes the keys, and one the hook removes leaves 
   assert.deepEqual(beatsOf()[0].showing, []);
 });
 
+test("an open question shows once, as its card, and its transcript row comes back pointing to the terminal once the card goes", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Ask me"), assistant("a-ask", [{ type: "tool_use", id: "toolu_1", name: "AskUserQuestion", input: { questions: [pickQ] } }])]));
+  asks("toolu_1");
+  const { view, cx } = await open();
+  const lines = () => draw(view).split("\n");
+  let shown = lines();
+  assert.equal(shown.filter((l) => l === "Which framework?").length, 1);
+  assert.ok(shown.includes("Send answer"));
+  assert.ok(!shown.includes("Answer in the terminal"));
+  assert.ok(!view.list.some((row) => row.item.id === "toolu_1"));
+  await pulse(cx);
+  assert.deepEqual(beatsOf()[0].showing, ["toolu_1"]);
+  rmSync(questionPath("toolu_1"));
+  watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_1")]);
+  await settle();
+  shown = lines();
+  assert.equal(shown.filter((l) => l === "Which framework?").length, 1);
+  assert.ok(!shown.includes("Send answer"));
+  assert.ok(shown.includes("Answer in the terminal"));
+  assert.ok(view.list.some((row) => row.item.id === "toolu_1"));
+});
+
+test("a card that arrives after its transcript row hides the row, and opening and closing another row by key and by click keeps it hidden", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Ask me"), assistant("a1", [{ type: "thinking", thinking: "Hmm.", signature: "s" }]), assistant("a-ask", [{ type: "tool_use", id: "toolu_1", name: "AskUserQuestion", input: { questions: [pickQ] } }])]));
+  const { view, cx } = await open();
+  let shown = draw(view).split("\n");
+  assert.ok(shown.includes("Answer in the terminal"));
+  assert.ok(view.list.some((row) => row.item.id === "toolu_1"));
+  asks("toolu_1");
+  watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_1")]);
+  await settle();
+  const once = () => {
+    shown = draw(view).split("\n");
+    assert.ok(!view.list.some((row) => row.item.id === "toolu_1"));
+    assert.equal(shown.filter((l) => l === "Which framework?").length, 1);
+    assert.ok(shown.includes("Send answer"));
+    assert.ok(!shown.includes("Answer in the terminal"));
+  };
+  once();
+  press(view, cx, "escape");
+  assert.equal(view.zone, "feed");
+  view.state = { ...view.state, selected: "a1:0", follow: false };
+  press(view, cx, "right");
+  assert.equal(view.state.open.get("a1:0"), "open");
+  once();
+  press(view, cx, "left");
+  assert.equal(view.state.open.has("a1:0"), false);
+  once();
+  clickOn("row-a1:0", cx);
+  assert.equal(view.state.open.get("a1:0"), "open");
+  once();
+  clickOn("row-a1:0", cx);
+  assert.equal(view.state.open.has("a1:0"), false);
+  once();
+});
+
 test("answering one terminal's card writes only that terminal's answer", async () => {
   asks("toolu_1", "t1");
   asks("toolu_2", "t2");

@@ -127,6 +127,8 @@ export function cardKey(event) {
 
 export const answerDoc = (card, answers) => ({ protocol: PROTOCOL, id: card.id, terminal: card.terminal, session_id: card.session_id, answers });
 
+export const withoutCards = (list, cards) => list.filter((row) => row.item.kind !== "question" || !cards.some((card) => card.id === row.item.id));
+
 export const listed = (cards, drawn, win) => cards.filter((card) => win?.visible === false || drawn.has(card.id)).map((card) => card.id);
 
 export function alertFor(card, agents, win) {

@@ -241,6 +241,6 @@ export function step(state, action, list) {
 }
 
 export function statusText(item) {
-  if (item.kind === "question") return { open: "Waiting for an answer", answered: "Answered", declined: "Declined" }[item.status] ?? "";
+  if (item.kind === "question") return { open: "Answer in the terminal", answered: "Answered", declined: "Declined" }[item.status] ?? "";
   return { running: "running", error: "failed" }[item.status] ?? "";
 }

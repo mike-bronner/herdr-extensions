@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { after, alertFor, answerDoc, answerOf, beatDoc, cardKey, cardStep, chatPane, freshState, listed, ownPane, panelId, paneShown, questionsTouched, readQuestion, stopOf, stops, typed } from "../mods/agent-chat/card.js";
+import { after, alertFor, answerDoc, answerOf, beatDoc, cardKey, cardStep, chatPane, freshState, listed, ownPane, panelId, paneShown, questionsTouched, readQuestion, stopOf, stops, typed, withoutCards } from "../mods/agent-chat/card.js";
 
 const pick = { question: "Which framework?", header: "Framework", multiSelect: false, options: [{ label: "React", description: "Components" }, { label: "Vue", description: "Progressive", preview: "<App />\n  <Nav />" }] };
 const many = { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit" }] };
@@ -213,4 +213,12 @@ test("an alert plays the blocked sound, toasts unless Mike is looking, and stays
   assert.deepEqual(alertFor(ask, [], { visible: true, active: true }), { sound: true, toast: false });
   assert.deepEqual(alertFor(ask, [{ address: "t1", status: "blocked" }], { visible: false }), { sound: false, toast: false });
   assert.deepEqual(alertFor(ask, [{ address: "t2", status: "blocked" }, { address: "t1", status: "working" }], { visible: false }), { sound: true, toast: true });
+});
+
+test("withoutCards drops the transcript row of each question that has an open card, at any depth, and keeps every other row", () => {
+  const row = (id, kind, key = id) => ({ key, item: { id, kind } });
+  const list = [row("toolu_1", "question"), row("toolu_2", "question"), row("t-bash", "tool"), row("toolu_3", "question", "ag-1/toolu_3")];
+  const cards = [{ id: "toolu_1" }, { id: "toolu_3" }, { id: "t-bash" }];
+  assert.deepEqual(withoutCards(list, cards).map((r) => r.key), ["toolu_2", "t-bash"]);
+  assert.deepEqual(withoutCards(list, []).map((r) => r.key), ["toolu_1", "toolu_2", "t-bash", "ag-1/toolu_3"]);
 });

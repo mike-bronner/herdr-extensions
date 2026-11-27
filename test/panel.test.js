@@ -282,7 +282,7 @@ test("statusText names running, failed and question states", () => {
   assert.equal(statusText({ kind: "tool", status: "running" }), "running");
   assert.equal(statusText({ kind: "agent", status: "error" }), "failed");
   assert.equal(statusText({ kind: "tool", status: "done" }), "");
-  assert.equal(statusText({ kind: "question", status: "open" }), "Waiting for an answer");
+  assert.equal(statusText({ kind: "question", status: "open" }), "Answer in the terminal");
   assert.equal(statusText({ kind: "question", status: "answered" }), "Answered");
   assert.equal(statusText({ kind: "question", status: "declined" }), "Declined");
   assert.equal(statusText({ kind: "thinking" }), "");
