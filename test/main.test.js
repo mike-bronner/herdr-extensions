@@ -228,6 +228,41 @@ test("prompts and replies render as Markdown with images made inert, and folded 
   assert.ok(!text.includes("hook ok"));
 });
 
+test("folded thinking, sub-agent and tool rows carry their icon, and other folded rows only the arrow", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  const call = (uuid, id, name, input) => assistant(uuid, [{ type: "tool_use", id, name, input }]);
+  writeFileSync(transcript(), jsonl([
+    prompt("u1", "Go"),
+    assistant("a1", [{ type: "thinking", thinking: "", signature: "s" }]),
+    assistant("a2", [{ type: "thinking", thinking: "Weigh the options.", signature: "s" }]),
+    reply("a3", "I will look."),
+    call("a4", "t1", "Bash", { command: "ls", description: "List files" }),
+    call("a5", "t2", "mcp__memory__search", { query: "notes" }),
+    call("a6", "t3", "Skill", { skill: "develop" }),
+    call("a7", "t4", "SlashCommand", { command: "/review 42" }),
+    call("a8", "t5", "Agent", { subagent_type: "writer", description: "Draft" }),
+    call("a9", "t6", "SendMessage", { to: "lead", message: "Hi" }),
+    { type: "attachment", uuid: "h1", attachment: { type: "hook_success", hookName: "Stop", hookEvent: "Stop", toolUseID: "none", content: "", stdout: "ok" } },
+    user("n1", "Note text", { isMeta: true }),
+    user("n2", "<task-notification>\n<tool-use-id>gone</tool-use-id>\n<status>completed</status>\n<summary>Build done</summary>\n</task-notification>", { origin: { kind: "task-notification" } }),
+    user("c1", "Summary of before", { isCompactSummary: true }),
+  ]));
+  const { view } = await open();
+  draw(view);
+  const drawn = globalThis.drawn;
+  const before = (summary) => {
+    const at = drawn.indexOf(summary);
+    assert.ok(at > 1, summary);
+    return drawn.slice(at - 2, at);
+  };
+  assert.deepEqual(before("Thinking: Weigh the options."), ["▸", "🧠"]);
+  assert.deepEqual(before("Agent (writer): Draft"), ["▸", "🤖"]);
+  for (const summary of ["Bash: List files", "mcp__memory__search: notes", "Skill: develop", "SlashCommand: /review 42"]) assert.deepEqual(before(summary), ["▸", "🛠️"], summary);
+  for (const summary of ["I will look.", "Message to lead: Hi", "Hook Stop", "Note text", "Build done", "Conversation compacted"]) assert.equal(before(summary)[1], "▸", summary);
+  assert.ok(!drawn.includes("Thinking"));
+  assert.equal(drawn.filter((text) => ["🧠", "🤖", "🛠️"].includes(text)).length, 6);
+});
+
 test("a reply image never reaches the Markdown view as an image", async () => {
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Show it"), reply("a1", "Here ![x](https://tracker.test/p.png)")]));

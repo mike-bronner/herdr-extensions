@@ -140,6 +140,10 @@ export function clip(text, all) {
 
 export const folded = (item) => item?.display !== "expanded";
 
+const ICONS = new Map([["thinking", "🧠"], ["agent", "🤖"], ["tool", "🛠️"]]);
+
+export const iconOf = (item) => ICONS.get(item?.kind) ?? null;
+
 export function rows(turns, open) {
   const out = [];
   const visit = (item, depth, parent, turn) => {

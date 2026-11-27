@@ -257,7 +257,7 @@ export function createReader() {
       if (block.type === "text") assistantText(context, index, asText(block.text));
       else if (block.type === "thinking" || block.type === "redacted_thinking") {
         const thought = asText(block.thinking);
-        add(context, index, "thinking", "folded", thought ? `Thinking: ${oneLine(thought)}` : "Thinking", thought);
+        if (thought.trim()) add(context, index, "thinking", "folded", `Thinking: ${oneLine(thought)}`, thought);
       } else if (block.type === "tool_use") toolCall(context, index, block);
     });
   }

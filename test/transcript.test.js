@@ -72,8 +72,17 @@ test("text stays a reply until a working step follows it", () => {
 
 test("thinking is folded with a one-line summary and the full text", () => {
   const turns = read();
-  assert.deepEqual([byId(turns, "a-think-1:0").kind, byId(turns, "a-think-1:0").display, byId(turns, "a-think-1:0").summary, byId(turns, "a-think-1:0").detail], ["thinking", "folded", "Thinking", ""]);
-  assert.deepEqual([byId(turns, "a-think-2:0").summary, byId(turns, "a-think-2:0").detail], ["Thinking: Check the changelog first.", "Check the changelog first.\nThen draft."]);
+  assert.deepEqual([byId(turns, "a-think-2:0").kind, byId(turns, "a-think-2:0").display, byId(turns, "a-think-2:0").summary, byId(turns, "a-think-2:0").detail], ["thinking", "folded", "Thinking: Check the changelog first.", "Check the changelog first.\nThen draft."]);
+});
+
+test("thinking with no text makes no row", () => {
+  assert.equal(byId(read(), "a-think-1:0"), undefined);
+  const reader = createReader();
+  reader.push(jsonl([
+    user("u1", "Go"),
+    assistant("a1", [{ type: "thinking", thinking: " \n\t", signature: "s" }, { type: "redacted_thinking", data: "opaque" }, { type: "thinking", signature: "s" }, { type: "text", text: "Done." }]),
+  ]));
+  assert.deepEqual(items(reader.turns()).map((item) => [item.id, item.kind]), [["u1:0", "prompt"], ["a1:3", "reply"]]);
 });
 
 test("a tool call is folded with its input, result, status and hooks", () => {
@@ -250,7 +259,7 @@ test("streams buffer their partial lines apart", () => {
 test("windows line endings parse", () => {
   const reader = createReader();
   reader.push(jsonl(MAIN.slice(3, 8)).replaceAll("\n", "\r\n"));
-  assert.equal(reader.turns()[0].items.length, 5);
+  assert.deepEqual(reader.turns()[0].items.map((item) => item.id), ["u1:0", "h-prompt:0", "a-think-2:0", "a-text-1:0"]);
 });
 
 test("malformed and unknown entries are skipped and never throw", () => {
