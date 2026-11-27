@@ -1,8 +1,5 @@
 # Gets this plugin's binary on Windows: fetch a published one, or compile it.
 #
-# SYNCED FROM herdr-plugin-kit. Edit templates/bin/build.ps1 in the kit, never
-# this copy.
-#
 # ================================ WARNING =================================
 #
 # NOTHING IN THIS FILE HAS EVER BEEN RUN, and it has not even been parsed for

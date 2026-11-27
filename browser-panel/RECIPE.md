@@ -331,7 +331,8 @@ before you install:
 
 **Install into a setup.** The worked example is the author's own install:
 both mods copied into `~/.config/herdr-app/mods/`, and the layout change
-applied to `layouts/mine.json`. Run these from a clone of this repo.
+applied to `layouts/mine.json`. Run these from the `browser-panel` folder of
+a clone of https://github.com/mike-bronner/herdr-extensions.
 
 1. Read this recipe and every file. Tell the person what the mods run, read,
    write and connect to, from the list above.
@@ -354,7 +355,7 @@ applied to `layouts/mine.json`. Run these from a clone of this repo.
 4. Ask the person which of their own layouts gets the panel. The example uses
    `mine.json`.
 5. Make the new layout beside the old one, and show the change. Run this
-   block whole, from the root of the clone. It needs Node.js, and was tested
+   block whole, from the `browser-panel` folder. It needs Node.js, and was tested
    on Node.js 24.20.0. It keeps a backup in `~/mine.json.before-browser` and
    writes the new layout to `~/mine.json.with-browser`. It stops, with the
    layout untouched, if either file already exists, or if `add-browser.js`

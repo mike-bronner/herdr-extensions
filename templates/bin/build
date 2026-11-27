@@ -1,10 +1,6 @@
 #!/bin/sh
 # Gets this plugin's binary, two ways: fetch a published one, or compile it.
 #
-# ⚠️ SYNCED FROM herdr-plugin-kit. Edit templates/bin/build in the kit, never
-# this copy. It is byte-identical in every plugin, and a `diff` between two
-# plugins' copies is drift and nothing else.
-#
 # Runs from two manifest entries, and has to tell them apart:
 #
 #     [[build]]    command = ["sh", "bin/build", "--install"]

@@ -1,4 +1,4 @@
-# herdr-browser-panel
+# browser-panel
 
 A Browser panel for [Herdr.app](https://herdr.dev). It shows the focused
 terminal's [agent-browser](https://agent-browser.dev/)
@@ -67,7 +67,7 @@ on and can click and type in it too.
 
 ## Install
 
-The repo has two mods:
+This folder has two mods:
 
 - `mods/browser`: the panel.
 - `mods/tabs-browser`: a copy of Herdr's tab bar with a Browser button after
@@ -78,7 +78,7 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
 1. Copy both folders into `~/.config/herdr-app/mods/`, without overwriting
    anything.
 2. Run `herdr-app check` on each one.
-3. Change your own layout with `tools/add-browser.js`, from the root of a
+3. Change your own layout with `tools/add-browser.js`, from this folder in a
    clone of this repo. It needs Node.js, and was tested on Node.js 24.20.0.
    It prints the layout with the tab bar pointed at `tabs-browser` and a
    `browser` block added to `panel-body`. Use the blocks in RECIPE.md's
@@ -155,7 +155,7 @@ Run one file with `node --test test/layout.test.js`.
 
 ## License
 
-- MIT, copyright 2026 Mike Bronner. See [`LICENSE`](LICENSE).
+- MIT, copyright 2026 Mike Bronner. See [`LICENSE`](../LICENSE).
 - The code adapted from deevs-herdr-kit, named under Credits, keeps its own MIT
   license and copyright line in `mods/browser/LICENSE-deevs-herdr-kit.txt`.
 

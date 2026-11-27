@@ -111,8 +111,8 @@ and a fresh panel beat exists for its terminal.
   "id": "toolu_01AbC",
   "terminal": "t1y",
   "session_id": "5f0c…",
-  "cwd": "/Users/mike/Developer/project",
-  "transcript_path": "/Users/mike/.claude/projects/…/5f0c….jsonl",
+  "cwd": "/Users/you/Developer/project",
+  "transcript_path": "/Users/you/.claude/projects/…/5f0c….jsonl",
   "asked_at": 1795430400000,
   "expires_at": 1795430940000,
   "pid": 41234,
@@ -203,8 +203,8 @@ message.
   "protocol": 1,
   "terminal": "t1y",
   "session_id": "5f0c…",
-  "cwd": "/Users/mike/Developer/project",
-  "transcript_path": "/Users/mike/.claude/projects/…/5f0c….jsonl",
+  "cwd": "/Users/you/Developer/project",
+  "transcript_path": "/Users/you/.claude/projects/…/5f0c….jsonl",
   "at": 1795430400000,
   "message": "## Done\n\nThe tests pass."
 }
@@ -232,8 +232,8 @@ terminal before the first turn ends.
   "protocol": 1,
   "terminal": "t1y",
   "session_id": "5f0c…",
-  "cwd": "/Users/mike/Developer/project",
-  "transcript_path": "/Users/mike/.claude/projects/…/5f0c….jsonl",
+  "cwd": "/Users/you/Developer/project",
+  "transcript_path": "/Users/you/.claude/projects/…/5f0c….jsonl",
   "source": "startup",
   "at": 1795430400000
 }

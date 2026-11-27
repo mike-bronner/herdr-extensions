@@ -1,8 +1,5 @@
 # Shared by bin/build.ps1 and bin/launcher.ps1. Dot-sourced, never run.
 #
-# SYNCED FROM herdr-plugin-kit. Edit templates/bin/common.ps1 in the kit,
-# never this copy.
-#
 # ================================ WARNING =================================
 #
 # NOTHING IN THIS FILE HAS EVER BEEN RUN.

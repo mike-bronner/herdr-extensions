@@ -22,91 +22,64 @@ panes. **Pane labels are opt-in**: nothing is renamed unless you ask for it.
 ## Install
 
 ```sh
-herdr plugin install mike-bronner/herdr-plugin-agentic-panes-layout
+herdr plugin install mike-bronner/herdr-extensions/agentic-panes-layout
 ```
 
-To work on the plugin instead, clone it and link the working copy by absolute
-path:
+To work on the plugin, link a checkout by absolute path:
 
 ```sh
-git clone git@github.com:mike-bronner/herdr-plugin-agentic-panes-layout.git
-herdr plugin link /absolute/path/to/herdr-plugin-agentic-panes-layout
+git clone https://github.com/mike-bronner/herdr-extensions.git
+herdr plugin link /absolute/path/to/herdr-extensions/agentic-panes-layout
 ```
 
-Requires Herdr 0.9.0 or newer, matching the floor
-[`mikebronner.project-finder`](https://github.com/mike-bronner/herdr-plugin-project-finder)
-declares. Every socket method this plugin uses in fact exists at protocol 20, which
-is 0.8.2, so the floor is about keeping the two plugins consistent rather than about
-a feature.
+Requires Herdr 0.9.0 or newer, the same floor as [project-finder](../project-finder).
+
+To update, run `herdr plugin update`, which fetches the latest `main`. A linked
+checkout updates with `git pull`.
 
 ### Requirements
 
-**Nothing, if a binary is published for your platform.** The plugin now downloads the
-release built for it, verifies its published checksum before anything executes, and
-compiles only when no verified binary can be had. A release publishes six: macOS and
-Linux on arm64 and x64, and both Windows targets.
+- **Nothing**, when CI has published a binary for the installed commit. The
+  install downloads it from the repo's `binaries` release and checks its
+  SHA-256 first. CI builds macOS and Linux on arm64 and x64, and both Windows
+  targets.
+- **A Rust toolchain** when compiling: a linked checkout, a commit CI has not
+  published, or a platform with no binary. Today the build needs Rust 1.85 or
+  newer. Herdr installs no toolchains.
 
-**A Rust toolchain, if you are compiling** — a linked working copy always is, and so is
-any platform or commit with no published asset. No minimum version is declared, because
-the number would be whatever the dependency tree currently demands rather than anything
-this plugin chose; at the time of writing that tree needs **1.85**, since `herdr-plugin-kit`
-pulls in crates declaring `edition = "2024"`. Herdr installs no toolchains, so this one is
-yours to have.
+  ```sh
+  # macOS, via Homebrew
+  brew install rustup && rustup-init
+  ```
 
-🚨 **Windows is compile-verified and nothing more.** The release publishes assets for both
-Windows targets and the manifest declares the platform, because holding the declaration
-back would publish two files nobody could install. But nobody on this project has Windows
-hardware: no PowerShell shim under `bin/` has ever been run or even parsed, and **neither
-popup opens there at all** — a pane entry cannot be declared twice, so both run `sh`, which
-Windows does not have. The confirmation before a rebuild that would close a running agent
-is one of those popups, and an unaskable question changes nothing rather than destroying
-anything. Treat a bug on Windows as new information rather than as a regression.
+- `git`, at `/usr/bin/git`, to identify a workspace's repository.
 
-```sh
-# macOS, via Homebrew
-brew install rustup && rustup-init
-```
-
-`git` is used to identify a workspace's repository, at `/usr/bin/git`, which macOS
-and every Linux this targets already have.
+🚨 **Windows is compile-verified and nothing more.** No PowerShell shim under
+`bin/` has ever run, and **neither popup opens there**: a pane entry cannot be
+declared twice, so both run `sh`. The confirmation before a rebuild that would
+close a running agent is one of those popups, so on Windows that rebuild
+changes nothing.
 
 ### How the binary gets built
 
-Two mechanisms, because each covers what the other cannot.
+- `herdr plugin install` runs `[[build]]`, which fetches or compiles once.
+- Every Herdr server start runs the first `[[startup]]` step, the same
+  `bin/build`, so a linked checkout is refreshed on restart.
+- `bin/launcher` builds or fetches the binary when it is missing or behind,
+  then execs it. That covers a source edit while the server runs.
+  `[[build]]` runs on neither `herdr plugin link` nor update. The evidence is
+  in [`docs/design.md`](docs/design.md).
+- Two builds racing is safe, because cargo serialises them.
+- The shim finds `cargo` outside Herdr's launchd `PATH`: it searches `CARGO`,
+  `$CARGO_HOME/bin`, `~/.cargo/bin` and the Homebrew rustup prefixes.
 
-**Installing from GitHub** runs the manifest's `[[build]]` step: `cargo build
---release`, once, during `herdr plugin install`, after the confirmation prompt and
-before Herdr registers the plugin. The compile happens where you are already
-looking, and Herdr reports a failure.
-
-**Every Herdr server start** runs the manifest's first `[[startup]]` step, which is
-the same build. So a linked checkout is refreshed whenever you restart Herdr, without
-waiting for something to invoke the plugin. Measured as firing for a linked plugin,
-not inferred.
-
-**Everything else** is covered by `bin/launcher`, a small `sh` shim that
-builds or fetches the binary when it is missing or behind, then execs it.
-That is what catches a source edit while a server is already running, which no
-manifest hook fires for. `[[build]]` runs on neither `herdr plugin link` nor update
-— verified rather than assumed, and the evidence is in
-[`docs/design.md`](docs/design.md).
-
-All three point at the same `bin/build`, so there is one definition of how the binary
-gets built. Two builds racing is safe: cargo serialises them, measured.
-
-If you linked a working copy, **build once yourself** so your first worktree
-creation is not waiting on a compile:
+For a linked checkout, build once yourself so the first worktree does not wait
+on a compile:
 
 ```sh
-cd /path/to/herdr-plugin-agentic-panes-layout
+cd /absolute/path/to/herdr-extensions/agentic-panes-layout
 cargo build --release
 ```
-
-The shim does **not** assume `cargo` is on `PATH`, because Herdr's server runs
-under launchd with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. It searches `CARGO`,
-`$CARGO_HOME/bin`, `~/.cargo/bin`, and the Homebrew rustup prefixes, and puts
-cargo's own directory on `PATH` for the build so `rustc` resolves. If it can find
-neither cargo nor a built binary, it says so rather than going quiet.
 
 ## What it does
 
@@ -294,7 +267,7 @@ For invoking the script directly, or if you would rather not use an action:
 [[keys.command]]
 key = "prefix+ctrl+l"
 type = "shell"
-command = "/absolute/path/to/herdr-plugin-agentic-panes-layout/bin/launcher"
+command = "/absolute/path/to/herdr-extensions/agentic-panes-layout/bin/launcher"
 ```
 
 **The absolute path is required here**, for the `HERDR_PLUGIN_ROOT` reason above.
@@ -462,13 +435,10 @@ agent-layout 0.3.0 (67f7c27, built 2026-09-10T17:09:29Z)
 manifest 0.3.0 at /path/to/herdr-plugin.toml
 ```
 
-Three facts, because no one of them is enough. The **commit** is what catches a binary
-built before your last change, which a version number cannot: this repository moves the
-version only on a release commit, so a stale binary and a current manifest read the same
-number. The **build time** says at a glance whether it predates your last edit. The
-**manifest version** is read from disk at run time and is what Herdr itself reads, so
-comparing it against the compiled-in crate version catches staleness across a release
-even when git is unavailable.
+- The **commit** catches a binary built before your last change.
+- The **build time** says whether it predates your last edit.
+- The **manifest version** is read from disk, as Herdr reads it, and is
+  compared against the version compiled in.
 
 When those two disagree it says so outright:
 
@@ -478,8 +448,7 @@ STALE: this binary is 0.3.0 but the manifest is 0.3.1. Rebuild it with `cargo bu
 
 A commit reading `unknown` means the build had no git or no repository, which is normal
 for a source tarball. A commit marked `-dirty` was built from uncommitted changes to
-`src`, `build.rs`, `Cargo.toml` or `Cargo.lock`, so the hash alone would misrepresent what
-was compiled. Edits elsewhere do not mark it, because a modified README casts no doubt on
+the plugin's source or the kit crates. Edits elsewhere do not mark it, because a modified README casts no doubt on
 the binary. `-unverified` means `git status` itself failed, which is not the same as
 clean.
 
@@ -525,7 +494,7 @@ hatch. Move your settings into `agent-layout.toml`; the table in
 [`docs/configuration.md`](docs/configuration.md) says what replaced what.
 
 If you relied on the three pane labels, add `label` keys to the block above. They
-are no longer applied by default, which was the point of the release.
+are no longer applied by default, which was the point of that change.
 
 ## Arguments
 

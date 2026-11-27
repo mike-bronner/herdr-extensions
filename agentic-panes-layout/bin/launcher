@@ -1,10 +1,6 @@
 #!/bin/sh
 # Runs this plugin's binary, building it first when it is behind.
 #
-# ⚠️ SYNCED FROM herdr-plugin-kit. Edit templates/bin/launcher in the kit,
-# never this copy. It is byte-identical in every plugin, and a `diff` between
-# two plugins' copies is drift and nothing else.
-#
 # This is what a manifest entry points at — a pane, a key command, an event
 # hook — rather than the binary itself:
 #

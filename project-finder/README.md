@@ -3,7 +3,7 @@
 Pick git repos and worktrees from a fuzzy list, and open them as workspaces in
 [Herdr](https://herdr.dev).
 
-Two builds live in this repo:
+Two builds live in this folder:
 
 - **The TUI plugin**, for Herdr in the terminal.
 - **The app mod** in `mods/project-finder/`, for the Herdr desktop app. The app
@@ -68,21 +68,17 @@ The app mod has no `Home`, `End`, `Ctrl-W` or `Ctrl-U` binding.
 ### Install
 
 ```sh
-herdr plugin install mike-bronner/herdr-plugin-project-finder
+herdr plugin install mike-bronner/herdr-extensions/project-finder
 ```
 
-- The install downloads a prebuilt picker and checks its SHA-256.
-- To pin a version, add `--ref`:
-
-```sh
-herdr plugin install mike-bronner/herdr-plugin-project-finder --ref 0.9.5
-```
+- The install downloads the picker CI built for that commit and checks its
+  SHA-256. An install at a commit CI has not published compiles instead.
 
 To work on the plugin, link a checkout:
 
 ```sh
-git clone https://github.com/mike-bronner/herdr-plugin-project-finder.git
-herdr plugin link /absolute/path/to/herdr-plugin-project-finder
+git clone https://github.com/mike-bronner/herdr-extensions.git
+herdr plugin link /absolute/path/to/herdr-extensions/project-finder
 ```
 
 ### Open it
@@ -123,13 +119,11 @@ herdr() {
 
 - The picker opens each new workspace and hands it to the `layout` command.
 - By default that command is the
-  [agentic-panes-layout](https://github.com/mike-bronner/herdr-plugin-agentic-panes-layout)
-  plugin. It splits the workspace into an agent, a tool pane and a shell.
+  [agentic-panes-layout](../agentic-panes-layout) plugin. It splits the workspace into an agent, a tool pane and a shell.
 - Without that plugin, each project opens as one bare pane, and one Herdr
   notification says why.
-- Pairs well with
-  [herdr-plugin-recent-spaces](https://github.com/mike-bronner/herdr-plugin-recent-spaces),
-  which keeps the sidebar in most-recently-used order.
+- Pairs well with [recent-spaces](../recent-spaces), which keeps the sidebar
+  in most-recently-used order.
 
 ### Settings
 
@@ -207,9 +201,7 @@ picker: discovery 26.9ms, 90 rows (85 from depth bands, 5 from worktree containe
 
 ### Update
 
-To update:
-
-- A GitHub install: run the install command again.
+- A GitHub install: `herdr plugin update`, which fetches the latest `main`.
 - A linked checkout: `git pull`.
   `herdr plugin list` can show an old version for a linked plugin.
 
@@ -225,7 +217,7 @@ A `STALE:` line says whether to rebuild or reinstall.
 
 - Nothing on macOS, Linux or Windows, on x86-64 or arm64.
 - A Rust toolchain only when no prebuilt picker can be used, such as a
-  checkout with local changes or no network. Today the build needs Rust 1.85
+  commit CI has not published, a checkout with local changes or no network. Today the build needs Rust 1.85
   or newer.
 - To always compile, create an empty `BUILD_FROM_SOURCE` file in the plugin
   folder.
@@ -243,15 +235,16 @@ A `STALE:` line says whether to rebuild or reinstall.
 
 ### Install
 
-Your Herdr agent can install it: give it this repo's address. To install it
-yourself:
+Your Herdr agent can install it: give it this folder's address,
+https://github.com/mike-bronner/herdr-extensions/tree/main/project-finder. To
+install it yourself:
 
 1. Make sure `~/.config/herdr-app/mods/project-finder` does not exist.
 2. Run:
 
 ```sh
-git clone https://github.com/mike-bronner/herdr-plugin-project-finder.git
-cp -R herdr-plugin-project-finder/mods/project-finder ~/.config/herdr-app/mods/project-finder
+git clone https://github.com/mike-bronner/herdr-extensions.git
+cp -R herdr-extensions/project-finder/mods/project-finder ~/.config/herdr-app/mods/project-finder
 herdr-app check ~/.config/herdr-app/mods/project-finder
 ```
 
@@ -262,7 +255,7 @@ herdr-app check ~/.config/herdr-app/mods/project-finder
 ### Open it
 
 - From the command palette: **Find projects**.
-- From a key: copy the binding in this repo's `keys.json` into
+- From a key: copy the binding in this folder's `keys.json` into
   `~/.config/herdr-app/keys.json`. It binds `cmd-shift-o`.
 
 ### How it differs from the TUI plugin
@@ -324,13 +317,9 @@ herdr-app check mods/project-finder
 ```
 
 - `herdr-app check` writes `jsconfig.json` and `gpui-kit.d.ts` into the mod
-  folder. `.gitignore` keeps them out of the repo.
+  folder. The repo's `.gitignore` keeps them out of git.
 - CI also checks that `bin/` still matches the templates in this repository:
 
 ```sh
 python3 ../templates/sync_bin.py . --check
 ```
-
-- Before a release, run `herdr plugin list --json` against a live Herdr.
-  Check that this plugin has no `warnings` and shows the version in
-  `herdr-plugin.toml`.

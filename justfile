@@ -1,5 +1,3 @@
-# Tasks for herdr-plugin-kit.
-#
 # Every recipe here is a one-line wrapper. `just` is not installed on every
 # machine that has to be able to regenerate these types, so the real work lives
 # in `codegen/` and in cargo, and both can be run directly. Keep it that way:
@@ -24,9 +22,6 @@ sync-api tag:
 # each shim reads that plugin's own name and binary from its own files at run
 # time. So a `diff` between two plugins' bin/ directories is drift and nothing
 # else, which is the whole reason these live here.
-#
-# Without `just`, run `python3 templates/sync_bin.py <checkout>`, which is the
-# same entry point. A human reviews the diff in that repository before it lands.
 sync-bin *plugins:
     python3 templates/sync_bin.py {{plugins}}
 

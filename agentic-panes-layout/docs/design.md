@@ -196,23 +196,23 @@ Herdr held was current, including `startup` and both panes, so the busy-pane ret
 the `worktree.opened` layout were registered and not actually running. Diagnosing it took
 three commands and an inference.
 
-A crate version alone would not have caught it. Under this repository's convention the
-version moves **only on a release commit**, so the stale binary and the current manifest
+A crate version alone would not have caught it. Every commit to `main` ships and the
+version moves only when somebody bumps it, so the stale binary and the current manifest
 both read 0.3.0. Three facts are reported because each catches something the others
 cannot:
 
 | Fact | Catches |
 | --- | --- |
-| Crate version, compiled in | Which release the binary belongs to |
-| Git commit, compiled in | A binary behind its source **within** a release |
+| Crate version, compiled in | Which version the binary was built at |
+| Git commit, compiled in | A binary behind its source while the version stays put |
 | Build time, compiled in | Whether the artifact predates the last edit |
-| Manifest version, read at run time | Staleness **across** a release, with no git involved |
+| Manifest version, read at run time | Staleness **across** a version bump, with no git involved |
 
 The manifest line was not in the original design and is a real addition rather than a
 duplicate. `CARGO_PKG_VERSION` is baked in at **compile** time; the manifest is read from
 disk at **run** time, and it is the file Herdr itself reads to decide what this plugin is.
 So one says what you are running and the other says what Herdr thinks you have. After the
-next release commit, a stale binary reports the old number against a manifest holding the
+next version bump, a stale binary reports the old number against a manifest holding the
 new one — caught **without git**, which matters because the commit is exactly what goes
 missing when git does.
 

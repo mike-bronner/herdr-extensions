@@ -1034,8 +1034,8 @@ fn the_comment_check_really_finds_a_comment() {
 
 #[test]
 fn the_gitignore_keeps_the_build_directory_out_of_the_repository() {
-    let ignore = read(".gitignore");
-    assert!(ignore.lines().any(|l| l.trim() == "/target"));
+    let ignore = read("../.gitignore");
+    assert!(ignore.lines().any(|l| l.trim() == "target/"));
 }
 
 #[test]

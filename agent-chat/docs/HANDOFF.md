@@ -1,6 +1,6 @@
 # Handoff: herdr-agent-chat
 
-Start-of-project brief, written 2026-11-26 from a research session. Nothing is built yet. The repo holds only `LICENSE`, `.gitignore` and this file. The GitHub repo `mike-bronner/herdr-agent-chat` exists, is public and is empty.
+Start-of-project brief, written 2026-11-26 from a research session. It was written before anything was built. The mod and its Claude Code plugin now live in the `agent-chat` folder of https://github.com/mike-bronner/herdr-extensions.
 
 ## Goal
 
@@ -119,8 +119,8 @@ Settle each with a small spike before building on it:
 
 ## Reference repos and files
 
-- `~/Developer/herdr-plugin-project-finder/mods/project-finder/` is an existing app mod by Mike: `mod.json`, `main.js`, and the overlay and palette setup. `README.md` there shows the install and check steps.
-- `~/Developer/herdr-browser-panel/` is a public app mod repo with the house layout: `mods/`, `RECIPE.md`, `README.md`, `preview.png`, `test/`, `tools/` and `package.json`. Copy its structure and conventions.
+- `project-finder/mods/project-finder/` in this repo is an existing app mod by Mike: `mod.json`, `main.js`, and the overlay and palette setup. `README.md` there shows the install and check steps.
+- `browser-panel/` in this repo is an app mod with the house layout: `mods/`, `RECIPE.md`, `README.md`, `preview.png`, `test/`, `tools/` and `package.json`. Copy its structure and conventions.
 - `~/.config/herdr-app/AGENTS.md` is the app's own guide for agents writing mods. Read it first.
 - `~/.config/herdr-app/gpui-kit.d.ts` and `herdr.d.ts` are the mod API types. The app rewrites them, so never edit them. The `.gitignore` already excludes per-mod copies.
 - Flockbook's source (github.com/minchenlee/flockbook, MIT) is a reference for card UI and for how it sends answers.

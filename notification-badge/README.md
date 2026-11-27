@@ -38,19 +38,19 @@ The Dock badge itself runs no programs. It uses Herdr's own `setBadge`.
 
 ## Install
 
-Your Herdr agent can install it for you. Give it this repo's address, `https://github.com/mike-bronner/herdr-notification-badge`, or the mod's page on https://herdr.dev/mods.
+Your Herdr agent can install it for you. Give it this folder's address, `https://github.com/mike-bronner/herdr-extensions/tree/main/notification-badge`, or the mod's page on https://herdr.dev/mods.
 
 To do it yourself, first make sure `~/.config/herdr-app/mods/agent-alerts` does not exist yet. If it does, compare the two folders before you replace anything. Then run:
 
 ```sh
-git clone https://github.com/mike-bronner/herdr-notification-badge.git
-cp -R herdr-notification-badge/mods/agent-alerts ~/.config/herdr-app/mods/agent-alerts
+git clone https://github.com/mike-bronner/herdr-extensions.git
+cp -R herdr-extensions/notification-badge/mods/agent-alerts ~/.config/herdr-app/mods/agent-alerts
 herdr-app check ~/.config/herdr-app/mods/agent-alerts
 ```
 
 Keep the folder name `agent-alerts`. The mod finds its notifier copies there.
 
-This mod replaces the earlier `dock-badge` mod from this repo. If you installed `dock-badge`, delete its folder and its block from your layouts. Both set the same badge.
+This mod replaces the earlier `dock-badge` mod. If you installed `dock-badge`, delete its folder and its block from your layouts. Both set the same badge.
 
 When Herdr first finds the mod, it adds the mod's block to the layout on screen and to no other. Paste this block into each other layout you use:
 
@@ -95,6 +95,6 @@ To build the mod again from a description, read [RECIPE.md](RECIPE.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](../LICENSE).
 
 `herdr-dark.svg`, and the icon `make-notifier.sh` builds from it, use the ram from [Herdr's logo](https://github.com/herdrdev/herdr/blob/HEAD/assets/logo.svg). Herdr is licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0). The colors are changed. See [NOTICE](mods/agent-alerts/NOTICE).

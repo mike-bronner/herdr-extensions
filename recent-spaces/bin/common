@@ -1,10 +1,6 @@
 #!/bin/sh
 # Shared by bin/build and bin/launcher. Sourced, never run.
 #
-# ⚠️ SYNCED FROM herdr-plugin-kit. Editing this file inside a plugin is
-# pointless: the next `sync-bin` overwrites it, silently and without a
-# conflict. Change templates/bin/common in the kit, then sync every plugin.
-#
 # 🔑 Byte-identical in every plugin, on purpose. Nothing here is substituted at
 # sync time, so a `diff` across two plugins' bin/ directories shows drift and
 # nothing else. That is the whole reason these files live in the kit: three

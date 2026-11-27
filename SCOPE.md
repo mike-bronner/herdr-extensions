@@ -1,10 +1,12 @@
 # herdr-plugin-kit — Specification
 
-**Status:** partly built. `api` including its transport (§4.2, §4.3), `env`, `version`
-and the shell templates have landed, plus `dialog` (§7.5), which §13 released from its
-one-consumer hold by a deliberate decision. CI has not.
-**Date:** 2026-09-10, corrected and extended 2026-09-11 (§15.1, §15.2, §15.3).
-**Repo:** `mike-bronner/herdr-plugin-kit`, public, under the `mike-bronner` GitHub organization.
+**Status:** built. `api` including its transport (§4.2, §4.3), `env`, `version`,
+`dialog` (§7.5), `report` (§7) and the shell templates have landed, and the root CI
+workflow runs them (§11).
+**Date:** 2026-09-10, corrected and extended since (§15). Moved into one repository
+2026-11-27.
+**Repo:** `mike-bronner/herdr-extensions`. The kit lives in `crates/`, `codegen/`,
+`templates/` and `tools/`, beside the plugins that use it.
 
 **Verified against:** Herdr 0.9.0, API protocol 22, schema_version 1, `cargo-typify` 0.8.0, rustc 1.97.0, cargo 1.97.0.
 
@@ -20,13 +22,11 @@ toasts and throw away the answer that says whether the toast arrived. This kit e
 duplication and turns a Herdr release into an ingestion step rather than a manual patch
 across three repositories.
 
-**In scope:** wire types, transport, environment, version reporting, error popups, update
-checking, distribution shims, CI.
+**In scope:** wire types, transport, environment, version reporting, error popups,
+distribution shims, CI.
 
-**Out of scope:** anything specific to one plugin's behaviour.
-
-⚠️ **Do not apply the `herdr-plugin` GitHub topic to this repo.** That topic feeds the
-marketplace index, and the kit is not an installable plugin.
+**Out of scope:** anything specific to one plugin's behaviour, and updates, which Herdr's
+own `herdr plugin update` does (§8). The kit is not an installable plugin.
 
 ### 1.1 Measured duplication this replaces
 
@@ -66,17 +66,13 @@ information the caller already received. §7.2 is what the kit does about it.
 
 ## 2. Repository layout
 
-The target layout. Built so far: `codegen/`, the `api` module including `client.rs`,
-`env.rs`, `version.rs`, `dialog.rs`, the whole of `crates/herdr-plugin-kit-build/`,
-`templates/`, and `.github/workflows/`. `report.rs` and `update.rs` are held by §13
-rather than merely pending. ⚠️ **`dialog.rs` was held by the same bar and was released
-from it by a deliberate decision** — §13 records which half of that was evidence and
-which was a choice.
+The kit's part of `mike-bronner/herdr-extensions`. The plugins and mods sit beside it in
+their own folders.
 
 ```
-herdr-plugin-kit/
-├── Cargo.toml                        # workspace root
+herdr-extensions/
 ├── crates/
+│   ├── Cargo.toml                    # workspace root
 │   ├── herdr-plugin-kit/             # runtime crate
 │   │   ├── src/
 │   │   │   ├── lib.rs
@@ -88,17 +84,17 @@ herdr-plugin-kit/
 │   │   │   │   └── client.rs         # transport
 │   │   │   ├── env.rs
 │   │   │   ├── version.rs
-│   │   │   ├── surface.rs           # the two user-facing calls, shared — §7.5.6
+│   │   │   ├── surface.rs            # the two user-facing calls, shared — §7.5.6
 │   │   │   ├── dialog.rs             # feature: "dialog"
-│   │   │   ├── report.rs             # feature: "report"
-│   │   │   └── update.rs             # feature: "update"
+│   │   │   └── report.rs             # feature: "report"
 │   │   ├── examples/
 │   │   │   └── preview.rs            # draws every dialog locally, in real colour
 │   │   └── tests/
 │   │       ├── client.rs             # the transport, against a scripted server
 │   │       ├── dialog.rs             # the dialogs, against a fake opener
 │   │       ├── report.rs             # the issue reports, against a fake sender
-│   │       ├── update.rs             # the update check, against two fake seams
+│   │       ├── env.rs
+│   │       ├── version.rs
 │   │       ├── method_sweep.rs       # generated, the 102-discriminator sweep
 │   │       └── response_sweep.rs     # generated, the 64-result sweep
 │   └── herdr-plugin-kit-build/       # build-dependency crate only
@@ -120,21 +116,12 @@ herdr-plugin-kit/
 │   └── test_templates.py             # the shims' own tests, no network
 ├── tools/
 │   ├── mutate.py                     # the mutation harness, JSON-classified
-│   ├── test_mutate.py                # its own tests, including two regressions
-│   ├── plugin_gate.py                # the target table and the version rules
+│   ├── test_mutate.py                # its own tests
+│   ├── plugin_gate.py                # the target table and the asset naming
 │   ├── test_plugin_gate.py           # both sides of every agreement, run
-│   ├── test_kit_pin.py               # the pin block, run, and a plugin's copy held
-│   ├── fixtures/kit_pin/             # two real plugin copies, and kit 0.5.1's text
-│   └── mutations/
-│       ├── client.json               # the transport's 21 mutations
-│       ├── dialog.json               # the dialogs' 69 mutations
-│       ├── pin_block.json            # the plugin pin-block check's 15, in Python
-│       ├── report.json               # the issue reports' 19 mutations
-│       ├── surface.json              # the shared seam's 3 mutations
-│       └── update.json               # the update check's 100 mutations
-├── .github/workflows/
-│   ├── kit-ci.yml                    # the kit's own, fast
-│   └── kit-mutation.yml              # the kit's own, slow — §11.8
+│   └── mutations/                    # one spec per module
+├── .github/workflows/ci.yml          # the one workflow for the whole repository
+├── SCOPE.md
 └── justfile
 ```
 
@@ -804,7 +791,7 @@ zero-reader variables rather than with the readers.
 **Four `Environment` methods have exactly one consumer each and stay in project-finder:**
 `expanduser`, `overridden`, `overlaid`, `without_plugin_vars`. It uses them to build a
 child-process environment (`app.rs:62`, `app.rs:80`, `layout.rs:205`). This is the same
-one-consumer bar §13 already applies to hold back `report` and `update`. Promoting them
+one-consumer bar §13 records. Promoting them
 anyway would have contradicted the document's own rule.
 
 **Kept**, each with two or more consumers: `from_process`, `from_pairs`, `get`, `home`,
@@ -872,8 +859,7 @@ and the first person to answer it got two of three. The second person writing th
 gets it wrong too, for the same reason.
 
 ✅ **Herdr does set it for plugin processes, measured 2026-09-25 on Herdr 0.9.1**: an
-`[[actions]]` command, four event hooks and a `[[startup]]` entry all receive it (§8.2,
-"Where the files live"). ⚠️ **Still unmeasured, and the list does not rest on it**:
+`[[actions]]` command, four event hooks and a `[[startup]]` entry all receive it. ⚠️ **Still unmeasured, and the list does not rest on it**:
 whether a pane command receives it, so the leak through a pane may be theoretical.
 
 🔑 **Named for the condition, not for what a caller does with it.** `without_plugin_vars`
@@ -896,8 +882,8 @@ Herdr 0.9.0.** ⚠️ **The kit has not reproduced any of it**, and states it as
 the style §10.1 uses: the measurements are real, the reproduction is not ours.
 
 🚨 **It is here because two plugins carry their own copy and the copies have already
-diverged.** `herdr-plugin-agentic-panes-layout/docs/herdr-behaviour.md` runs to 656 lines
-and `herdr-plugin-recent-spaces/docs/herdr-behaviour.md` to 373, and the shorter one
+diverged.** `agentic-panes-layout/docs/herdr-behaviour.md` runs to 656 lines
+and `recent-spaces/docs/herdr-behaviour.md` to 373, and the shorter one
 carries the lever **without the distinction below**. That is the half whose absence
 writes over a live session, so this is not a tidiness argument: it is §1.1's duplication
 with a measured consequence attached.
@@ -1075,7 +1061,7 @@ outlived the binary it describes would describe the wrong one.
 version=0.5.0
 asset=watch-macos-arm64-6c55e13a5445
 sha256=<64 hex characters>
-url=https://github.com/.../releases/download/0.5.0/watch-macos-arm64-6c55e13a5445
+url=https://github.com/.../releases/download/binaries/watch-macos-arm64-6c55e13a5445
 ```
 
 So §5's `parse_env_file` reads it. The shim already writes this shape, and a second
@@ -1677,10 +1663,9 @@ mutation-verified (69 mutations on this module since 0.5.3, none surviving). Tha
 resolved keys to the two decoders is **not** tested, because reaching `interact` needs a pty
 — the same limit `TerminalState` already carries, and the same one the pre-change code had.
 
-📏 **The number this asks for: a minor at minimum, because this is source-breaking.** §12.3's
-rule is whether a **correct** upgrade needs work, and every consumer of `ask` needs work:
-the pair type is gone. ✅ **It ships as 0.5.0**, decided by Mike 2026-09-23, and pinning
-that tag is where the migration below begins.
+📏 **The number this asked for: a minor at minimum, because this is source-breaking.** The
+rule was whether a **correct** upgrade needs work, and every consumer of `ask` needs work:
+the pair type is gone. ✅ **It shipped as 0.5.0**, decided by Mike 2026-09-23.
 
 🚨 **What 0.4.4 had and this removes**, listed for the consumer planning its migration:
 
@@ -1802,9 +1787,9 @@ rest.
 
 🔑 **Source-compatible with 0.5.2.** The pre-check is a default method on `Transport`
 (§7.5.6), and the default answers `Err`, which opens as 0.5.2 did. ⚠️ **So a wrapper
-transport that does not forward the call gets the kill and never the pre-check.**
-project-finder's `Quiet` in `src/update.rs` is one: it forwards `open_pane` and nothing
-else, so it needs a one-line `clear_window_title` forward to get the fast path.
+transport that does not forward the call gets the kill and never the pre-check.** One
+that forwards only `open_pane` needs a one-line `clear_window_title` forward to get the
+fast path.
 
 **What a caller sees change.** A headless `ask` answers `NeverShown` at once, where it
 answered `TimedOut` after 120 s. project-finder's `settle` reads both as "not shown", so
@@ -1835,327 +1820,13 @@ first attached run pressed Enter into the onboarding rather than into the dialog
 it before asking: Enter, then Escape. The live `plugins.json` and the listing of
 `~/.local/state/herdr/plugins` were unchanged afterwards, so `XDG_STATE_HOME` held.
 
-## 8. Module: `update` (feature-gated)
+## 8. Updates belong to Herdr
 
-### 8.1 Constraints
-
-✅ No `herdr plugin update` exists.
-✅ `[[build]]` runs only on install.
-✅ `[[startup]]` fires once per server start and is not a timer.
-
-### 8.2 Design
-
-- **Timer:** a stamp file, checked at launch against a minimum interval. Default 24
-  hours. No new process for the two on-demand plugins. recent-spaces folds the check
-  into its existing poll loop. The low-level calls below take every path from the
-  caller. 🔑 **The setup that chooses the paths puts them in `HERDR_PLUGIN_STATE_DIR`,
-  and falls back to `plugin_root` only when Herdr provides none.** Decided by Mike
-  2026-09-25, for 0.5.4. "Where the files live" below has the measurement and the rule.
-  🪤 Up to 0.5.3 this said a Herdr event hook receives neither that variable nor
-  `HERDR_BIN_PATH`, so the module read no environment variable at all. That was false on
-  Herdr 0.9.1.
-- 🚨 **The stamp records the attempt, not the result**, decided 2026-09-13 and the one
-  design consequence of asking an API instead of git.
-
-  | | |
-  |---|---|
-  | The budget | **60 requests per hour**, unauthenticated |
-  | Three plugins on a daily timer | 3 per day against 1,440, **0.2%** |
-  | So the plugin count | is **not** the risk |
-
-  ⚠️ **The retry storm is.** A free git call can be retried on failure for nothing. A
-  rate-limited one cannot: a 403 that leaves the timer unadvanced turns one-per-day into
-  **one-per-launch**, against a budget that is already exhausted. Writing the stamp
-  *before* the call is what bounds it, and it costs at most one skipped day.
-
-  🚨 **The 60 is per IP, not per machine.** Behind NAT or a shared gateway the budget is
-  shared with machines this plugin cannot see, so **a 403 reads as "no answer", never as
-  "no update"**. 🔑 The interval is not the lever here; the stamp semantics are.
-- **Check:** the newest **release** on the plugin's origin, not its newest tag.
-  🔑 **Decided by Mike 2026-09-13, and it is a decision about what the question means.**
-  ⚠️ This said `git ls-remote --tags`, which answers a different question: under
-  download-by-default the thing a user can install is a **release with commit-keyed
-  assets** (§9.6), and a tag without one prompts an update that then compiles from
-  source — the silent fallback §9 exists to prevent, reached by way of the thing meant to
-  prevent it. **The cost accepted is an API call in place of a free git call**, with the
-  rate-limit consequence below.
-
-  Two of §9.6's three grounds for rejecting `ls-remote` on the bootstrap path still
-  apply, and the third changes shape:
-
-  | Ground for rejecting it in `bin/build` | Applies to this check? |
-  |---|---|
-  | A network round trip on a hot path, and `bin/build` runs at every server start | ❌ no. This one is on a timer and detached |
-  | ⚠️ It can **hang** on an ssh remote, waiting for a passphrase | ✅ yes for `ls-remote`, and an HTTPS API call has its own timeout to set. A detached spawn that hangs leaks a process either way |
-  | ⚠️ It is **wrong for a fork** | ⚠️ **narrower than this said.** See below |
-
-  🪤 **The fork trap, re-read rather than repeated.** This said a fork's tag says nothing
-  about the upstream release, which describes checking *upstream*. The check reads the
-  plugin's **own origin**, so a fork is compared with itself, which is what a fork's user
-  wants. **The trap that exists is narrower**: a fork that inherited upstream's tags at
-  fork time and has cut no release of its own. Its newest tag is upstream's, its newest
-  release is either upstream's or nothing, and neither describes the code the user is
-  running. ✅ Asking for releases rather than tags shrinks that case without closing it.
-
-- **Compare:** 🔑 **an update is a release strictly newer than the installed version
-  under SemVer 2.0.0 precedence. Decided by Mike 2026-09-23, shipped in 0.5.1.** Up to
-  0.5.0 the check compared the tag with the installed version as strings, and any
-  mismatch read as `Available`. agentic-panes-layout, the first consumer, found both
-  failures that follow from that while wiring 0.5.0:
-
-  | Installed | Newest release | 0.5.0 answered | Now |
-  |---|---|---|---|
-  | `0.4.0` | `v0.4.0` | `Available`, a pointless reinstall | `UpToDate` |
-  | `0.9.1` | `0.9.0` | 🚨 `Available`, and `apply` passes the tag as `--ref`, so accepting it **installs the downgrade** | `UpToDate` |
-  | `1.0.0-rc.1` | `0.9.1` | 🚨 the same downgrade. ⚠️ The likely route: `releases/latest` skips prereleases | `UpToDate` |
-  | `0.8.1` | `nightly` | `Available` | `NoAnswer`, naming the side that is not a version |
-
-  The rule, in full:
-
-  - **One leading `v` is ignored on either side**, for the comparison only. §12.1 left
-    older prefixed tags unrewritten, so a check meets both forms. `Available.tag` keeps
-    the tag as published, because `apply` has to name a ref that exists.
-  - **Precedence is SemVer §11's**: the core as numbers (`0.10.0` is above `0.9.0`), a
-    release above its own prereleases, prerelease identifiers left to right with numbers
-    below text, and more identifiers above fewer. **Build metadata is validated and then
-    ignored** (§10), so `0.9.1+build.8` is not newer than `0.9.1+build.7`.
-  - **An older or equal release is `UpToDate`.** `Decision` has no variant for "installed
-    is ahead", and adding one would break every exhaustive `match` in a patch (§12.3).
-    "No release is newer" is what `UpToDate` now documents.
-  - 🚨 **A version that does not parse is `NoAnswer`, never `UpToDate` and never
-    `Available`.** The rule `Decision` exists for applies unchanged: a question that
-    cannot be answered is not good news, and it is not an offer either. The grammar is
-    parsed strictly, so a leading zero, a missing patch or an empty identifier all refuse.
-  - **`offer` re-checks the saved pair.** Its existing test of the installed version stays
-    an exact string match, because it asks "is this the same install", not "which is
-    newer", and both sides come from the same field. ⚠️ What it lacked was the precedence
-    test itself: a result saved by 0.5.0 can hold a reinstall or a downgrade, and `offer`
-    makes no network call that would correct it. It now offers only a tag `check` would
-    offer.
-
-  **Two alternatives were rejected.** The `semver` crate, because the 0.4.4 release notes
-  published a measured promise that `update = []` costs no dependency. `semver` reaches
-  the lock file today only as a build dependency of `crossterm`, under `dialog`. And
-  stripping the `v` alone, because it leaves the downgrade offer in place. The comparison
-  is 85 lines of code in `update.rs`, doc comments and blank lines aside, and it keeps
-  numbers as text so that no version is too large to compare.
-
-- **Never block a launch.** Spawn detached, write the result, prompt on the *next*
-  launch. 🔑 **Decided by Mike 2026-09-23: three files, one writer each.** This said
-  "write the result to the stamp file", and the kit up to 0.4.4 could not: `check` wrote
-  only the attempt time and returned the `Decision` in memory, `Available` did not
-  serialize, and `due` was private.
-
-  | File | Written by | Holds |
-  |---|---|---|
-  | The attempt stamp | `check`, **before** the network call | when a check was last attempted, as whole seconds. **Format unchanged** |
-  | The result | `check_and_save`, after the answer | the `Available` found, as JSON |
-  | The offer record | `record_offer`, at the launch that offered | when an offer was last shown or declined |
-
-  🚨 **Why not one file.** A result written after the call could overwrite a newer attempt
-  time, and an attempt that no longer shows is one that happens again: the retry storm
-  above, reopened. Mike also rejected the minimal fix (make `Available` serializable and
-  `due` public), because every plugin would then copy the same state logic.
-
-  The API, all in `update`, none of it prompting:
-
-  | Call | Who calls it | What it does |
-  |---|---|---|
-  | `due(stamp, now, interval)` | a launch | whether a detached check is worth spawning. No network call |
-  | `check_and_save(plugin, stamp, result, now, interval, releases)` | the detached check | `check`, then keeps its answer in `result` |
-  | `offer(plugin, result, offered, now, interval)` | a later launch | the saved `Available` to offer now, or `None`. No network call |
-  | `record_offer(offered, now)` | that launch, once it has shown the offer | starts the interval before the next offer |
-  | `apply(plugin, update, installer)` | that launch, when the user accepts | unchanged |
-
-  What `check_and_save` leaves in `result`, per answer:
-
-  | The check answered | `result` afterwards | Why |
-  |---|---|---|
-  | `Available` | that update, written whole through a rename | a launch reading mid-write sees the old file or the new one |
-  | `UpToDate` | removed | 🚨 an older `Available` left standing would be offered as if still true |
-  | `NoAnswer` | untouched | 🚨 a refusal says nothing about the older find, so it has nothing to replace it with |
-  | `Skipped` | untouched | nothing was asked, so there is nothing to replace the last answer with |
-
-  ✅ **A non-answer leaves the result alone.** Decided by Mike 2026-09-24, shipped in
-  0.5.3. Holmes found it reviewing project-finder 0.9.4, the second consumer. Up to 0.5.2
-  `NoAnswer` removed the result. So a due check that hit a network outage, a timeout or a
-  missing `curl` deleted a found update that no launch had offered yet. It stayed lost
-  until the next answered check, up to one interval later. 🚨 That treated a non-answer as
-  information, which is the conflation `Decision` keeps `NoAnswer` apart from `UpToDate`
-  to prevent. Mike rejected keeping the clearing and documenting the delay. He also
-  rejected an age-based expiry on the saved result.
-
-  🔑 **A kept result is still safe, because `offer` re-checks it at every launch.** It
-  refuses one that is corrupt, found for another repository, or found against another
-  installed version (the table below). It also refuses one not newer than the version
-  installed now (the precedence rule above). ⚠️ **The one
-  case it cannot catch is a release pulled from GitHub after it was found.** The next
-  answered check clears it, as `UpToDate` or as a newer find.
-
-  `offer` refuses, rather than repairs, anything it cannot trust:
-
-  | Saved result | Offered? |
-  |---|---|
-  | absent, unreadable, not JSON, or missing a field | ❌ no |
-  | found for another repository | ❌ no. `apply` would install it under this plugin's name |
-  | found against a version other than the one installed now | ❌ no. 🚨 the plugin was upgraded since, so it describes an install that no longer exists |
-  | any result, on a `local:` install | ❌ no. §8.3, the third entry point to carry the guard |
-  | valid, and `record_offer` wrote less than `interval` ago | ❌ not yet |
-  | valid, and the interval has passed or no offer was ever recorded | ✅ yes |
-
-  ✅ **A declined offer is asked again after the interval**, decided by Mike 2026-09-23 for
-  agentic-panes-layout, over "skip that version until a newer release". The offer record
-  carries a time and no tag, so a newer find does not reset it.
-- **Where the kit ends and the plugin begins.** 🔑 **Decided by Mike 2026-09-24: the
-  setup every plugin needs moves into the kit, and the wording stays out.**
-  agentic-panes-layout wired the calls above and found that about half of its file was
-  setup with nothing plugin-specific in it. project-finder needs the same setup and has
-  no update check at all, so a second copy was the alternative.
-
-  | In the kit | In the plugin |
-  |---|---|
-  | `lookup(client, plugin_id, state_dir)`: the install record through `plugin.list`, filtered by id again | its plugin id and its state-directory name |
-  | `managed(plugin, state_dir)`: 🚨 **the one door**. `None` for a `local:` install, a root that is not absolute, or a name that could leave the install | what to do on `None`, which is nothing |
-  | `Files`: `checked`, `available.json` and `offered-<name>` inside `HERDR_PLUGIN_STATE_DIR/state_dir`, or `plugin_root/state_dir` when Herdr provides no usable state directory | a name for each offer channel |
-  | `spawn_check_if_due(files, now, interval)`: re-runs the binary as `CHECK_FLAG`, detached, in its own process group with no stdio, with `HERDR_PLUGIN_STATE_DIR` set to the directory `files` use or removed, and reaps it on a thread so a long-lived caller collects no zombies | answering `CHECK_FLAG` in `main` |
-  | `run_check(client, plugin_id, state_dir, now, interval, releases)`: `lookup`, then `check_and_save` | logging the `Decision` it answers |
-  | ➕ 0.5.4: `lookup_in`, `managed_in` and `run_check_in`, which take an `Environment` after `state_dir`. The calls above read the process environment and are otherwise unchanged | nothing, unless it already holds an `Environment` or tests the placement |
-  | | 🔑 the wording, the buttons, the dialog-or-toast choice, and acting on the answer |
-
-  - 🔑 **Where the files live: Herdr's state directory first, `plugin_root` second.**
-    Decided by Mike 2026-09-25, for 0.5.4. See "Where the files live" below.
-  - **Any number of named offer records.** agentic-panes-layout keeps one for its dialog
-    and one for its toast, so a toast does not silence the dialog it points to. A name,
-    like the state directory, must be one plain path component, or `Files` refuses it.
-  - **The file names are the ones agentic-panes-layout already wrote.** Moving onto the
-    kit in 0.5.2 stranded no saved result. ⚠️ The 0.5.4 move to the state directory
-    strands them once, which is the cost accepted below.
-  - ⚠️ **Still no prompt, and still no `dialog`.** Mike's 2026-09-13 decision holds, so
-    nothing in this table pulls `dialog` in, and the headless recent-spaces watcher can
-    still build the module.
-- **Where the files live.** 🔑 **In `HERDR_PLUGIN_STATE_DIR`, and in `plugin_root` only
-  when Herdr provides none. Decided by Mike 2026-09-25, for 0.5.4.**
-
-  ✅ **Measured 2026-09-25 on isolated Herdr 0.9.1 servers**, each with `XDG_CONFIG_HOME`
-  and `XDG_STATE_HOME` inside a `mktemp -d` root and every client call under `env -i`. A
-  probe plugin dumped its environment from every process kind Herdr starts for it:
-
-  | Process | `HERDR_PLUGIN_STATE_DIR` | `HERDR_BIN_PATH` |
-  |---|---|---|
-  | `[[actions]]`, from a `plugin_action` keybinding and from `herdr plugin action invoke` | ✅ | ✅ |
-  | event hook: `worktree.created`, `worktree.opened`, `workspace.created`, `workspace.focused` | ✅ | ✅ |
-  | `[[startup]]` | ✅ | ✅ |
-
-  The value is `$XDG_STATE_HOME/herdr/plugins/<plugin_id>`, and Herdr creates the
-  directory. The vault notes `insights/2026-09-25-herdr-action-process-environment.md`
-  and `insights/2026-09-25-herdr-0-9-1-event-and-startup-environment.md` hold the full
-  tables. ⚠️ **Not measured:** Herdr 0.9.0, a pane command, and the value for an event or
-  startup process when `XDG_STATE_HOME` is unset. That value is inferred to be
-  `~/.local/state/herdr/plugins/<plugin_id>`, which is what an action got.
-
-  🪤 **What this replaced.** Up to 0.5.3 the files lived in `plugin_root`, because this
-  section said an event hook receives neither variable. That claim was copied from
-  agentic-panes-layout's `docs/herdr-behaviour.md`, which rests on a Herdr 0.8.2 note
-  that listed only pane ids rather than a full dump. It is false on 0.9.1.
-
-  | `HERDR_PLUGIN_STATE_DIR` is | The files live in |
-  |---|---|
-  | an absolute path whose last component is this plugin's id | `HERDR_PLUGIN_STATE_DIR/state_dir` |
-  | absent, empty, or relative | `plugin_root/state_dir`, as in 0.5.3 |
-  | named for another plugin | `plugin_root/state_dir`. 🚨 A plugin that runs another plugin's binary can hand it its own state directory (§5.1, `PER_PLUGIN_VARS`), and two plugins with one state-directory name would then share a stamp |
-
-  ✅ **Herdr percent-encodes some plugin ids in the state directory's name.** Seen live:
-  a state directory named `mvc.%52%45%4E%41%4D%45%44-id`, which decodes to
-  `mvc.RENAMED-id`, with each capital letter encoded. The kit compares that last
-  component to the plugin id byte for byte and decodes nothing. So such a plugin falls
-  back to `plugin_root/state_dir` by the last row above. It keeps the 0.5.3 placement
-  rather than breaking. ⚠️ **Which characters Herdr encodes is not measured** beyond
-  those capitals, and the Herdr version of that observation was not recorded. None of
-  Mike's plugin ids needs encoding, so none of them falls back. Decoding the name would
-  buy the state directory for such a plugin, and nobody has one yet.
-
-  **Mike's reasons, 2026-09-25.** Herdr provides the directory for exactly this. A
-  reinstall empties `plugin_root` (§8.2.1) but not the state directory. And the
-  `plugin_root` choice rested on a belief that was false. ⚠️ That a reinstall leaves the
-  state directory alone is inferred from where it sits, outside the root, and is not
-  measured. **Two alternatives were rejected:** keeping `plugin_root` with the docs
-  corrected, and deferring the move.
-
-  ⚠️ **Accepted cost: state a plugin saved under `plugin_root` is left behind, once.** The
-  first launch after the upgrade finds no stamp, which reads as due, so it costs at most
-  one extra check. A found update not yet offered is found again by that check. Nothing
-  moves or deletes the old files.
-
-  🚨 **The door is exactly as strict.** `managed` refuses a `local:` install before it
-  reads any directory, so a linked working tree gets no file in the state directory,
-  which now sits outside the tree and could otherwise take one. A record with no
-  absolute root and a name that is not one plain component are refused whichever
-  directory would be used.
-
-  🔑 **The detached check resolves the same directory as its parent.** The child is this
-  binary re-run by `spawn_check_if_due`, so it inherits the parent's process
-  environment. That is not enough: a caller of `managed_in` may have resolved from
-  another `Environment`. So the spawn sets `HERDR_PLUGIN_STATE_DIR` on the child to the
-  directory its `Files` used, or removes it when they fell back, and the child's
-  `run_check` resolves from that.
-
-  🔑 **Source-compatible with 0.5.3.** `managed`, `lookup` and `run_check` keep their
-  signatures and read the process environment, so a plugin that bumps its pin gets the
-  new placement with no change to its source. `managed_in`, `lookup_in` and
-  `run_check_in` take the `Environment` explicitly: they are the test seam, and the
-  choice for a plugin that already holds one. Still no dependency, and still no
-  `dialog`.
-- **Prompt:** ✅ **`dialog::ask`, which already exists.** `crates/herdr-plugin-kit/src/dialog.rs`
-  ships `ask` taking a list of `Button`s and answering `Answer`, beside `notify`. ➕ The
-  line numbers this cited went stale when the pair became a list (§7.5.8). ⚠️ This said "a popup through `report`, never a toast", which was
-  written before `dialog` existed and made `report` look like a prerequisite. **It is
-  not**: the prompt channel is built, mouse-first, and §13 holds `report` for its own
-  reasons.
-- **Apply:** managed installs re-run
-  `$HERDR_BIN_PATH plugin install owner/repo --ref <version> --yes`.
-  🚨 **`--ref` is not optional, and that is the finding of the measurement below.**
-
-#### ✅ 8.2.1 What the refresh actually does — measured 2026-09-13
-
-Against **Herdr 0.9.0**, in an isolated probe server stood up by §5.3's method:
-`XDG_CONFIG_HOME` with `--session`, every client command through the `env -i` allowlist,
-and the live `plugins.json` hashed before and after — **byte-identical**, as was the whole
-live config root. project-finder served as the subject, upgraded **0.8.1 → 0.9.1**.
-
-| Question | Measured answer |
-|---|---|
-| Does it succeed on an already-installed plugin? | ✅ Yes, in 1.96s. No refusal |
-| Does it move the version? | ✅ 0.8.1 → 0.9.1, announced as `replaces: …@0.8.1` |
-| Replace, merge, or stale files? | ✅ **Replace.** Two planted markers, one at the root and one in `src/`, were both gone. The directory **path is reused** and its contents wiped |
-| Does `source.kind` survive? | ✅ Stays `github` |
-| Does it re-run `[[build]]`? | ✅ Yes, and it took the **download** branch |
-| Anything outside the probe root? | ✅ Nothing. All 16 files of the live config root unchanged |
-
-##### 🚨 A refresh erases the pin, which is why `--ref` is mandatory
-
-✅ Installing with `--ref 0.8.1` records `requested_ref: "0.8.1"` in `plugins.json`.
-Refreshing with the documented command and **no** `--ref` produces a record with **no
-`requested_ref` at all**, leaving only `resolved_commit`.
-
-🔑 **So the documented refresh silently converts a pinned install into a floating one.**
-An update that does that has removed the only thing saying which version the user chose,
-and every later refresh then takes whatever is newest — which is the state §12's pin
-discipline exists to prevent everywhere else in this design. **The apply step therefore
-passes `--ref` explicitly, so an update *moves* a pin rather than deleting it.**
-
-##### 🔑 Every update is a fetch-or-build decision, and §9.6 is on the update path
-
-`[[build]]` re-running means §9's whole distribution path runs on every update, not only
-on first install. ✅ **And it cannot strand a stale binary beside new source**, because
-the directory is replaced wholesale rather than merged — which is the failure
-`needs_build()` exists to prevent, ruled out here by construction rather than by timing.
-
-##### ⚠️ Not tested: a refresh against a `local:` install
-
-Everything above is a `github:` install. **The `local:` case is the one §8.3 cares about
-most and it is untested**, because all three plugins are `local:` links to working
-repositories and the call is what would convert one into a managed install. That it would
-behave the same is an **inference**, not a measurement.
+**Removed 2026-11-27.** The kit has no `update` module. Every commit to `main` ships,
+and `herdr plugin update` refetches the default branch, so a plugin needs no release
+check, no saved offer and no pin to move. Sections 8.1 and 8.2 described that module and
+are gone with it. §8.3 stays, because `bin/build` still asks Herdr which kind of install
+it is running in.
 
 ### 8.3 Local installs: ask Herdr, and only where the question is live
 
@@ -2203,9 +1874,8 @@ that.** What is measured:
 | `[[build]]` | 🚨 measured **absent**, 2026-09-11 on Herdr 0.9.0, along with every other `HERDR_*` variable. ⚠️ Not re-measured on 0.9.1 |
 
 🪤 **The event-hook row was corrected on 2026-09-25.** Isolated Herdr 0.9.1 servers
-dumped the full environment of every plugin process kind (§8.2, "Where the files live",
-has the method). Each one received `HERDR_SOCKET_PATH`. The old **absent** most likely
-came from the same partial source as §8.2's old state-directory claim: a Herdr 0.8.2 note
+dumped the full environment of every plugin process kind. Each one received
+`HERDR_SOCKET_PATH`. The old **absent** most likely came from a partial source: a Herdr 0.8.2 note
 that listed only pane ids, not a full dump. Whether 0.9.0 withheld the socket from an
 event hook is unknown, and 0.9.0 can no longer be measured. The vault notes
 `insights/2026-09-25-herdr-action-process-environment.md` and
@@ -2279,7 +1949,6 @@ binary, so it cannot live inside it.
 | Fetch | Runs | Lives |
 |---|---|---|
 | Bootstrap | install, and every server start with no current binary | 🐚 shell, `bin/build` |
-| Update | plugin already running | 🦀 Rust, `update` module |
 
 ⚠️ `bin/build` serves both `[[build]]` and `[[startup]]`, which is why §8.3 has to tell
 the two contexts apart, and why §9.6 refuses a network call to resolve a tag.
@@ -2387,8 +2056,7 @@ shim can still find it in a directory listing.
 The marker is untracked, it sits in the plugin root, and one careless `git add .` commits
 it. Every install of that release then compiles from source. **The plugin still works**,
 which is why nothing complains: the only signal is a `note` line in a server log during
-an install nobody is watching. §12.2 and §11.4 exist for the same failure shape, and
-this one had no guard at all.
+an install nobody is watching, and nothing guarded against it.
 
 So `templates/sync_bin.py` appends this to the plugin's **root** `.gitignore`, and
 `--check` fails when it is missing:
@@ -2408,12 +2076,9 @@ way is left alone under either anchoring, and a second sync adds nothing.
 marker in a real repository, runs `git add -A`, and asserts it is not staged. A text
 assertion would pass on an entry git does not honour.
 
-✅ **No plugin's CI breaks on this, and the reason survives the removal of the reusable
-workflows (§11).** A plugin runs `sync_bin.py --check` out of a kit **it** checked out at
-**its own** pin, so a plugin pinned at `0.1.0` runs 0.1.0's sync task and never sees this
-check until it bumps. **Opting in is an explicit act**, which is precisely what lets the
-check be a hard failure rather than a warning: no plugin can meet it by accident, and
-none is held to it without asking.
+✅ The root CI workflow runs `sync_bin.py --check` against every plugin folder, so the
+check is a hard failure rather than a warning, and each plugin's `.gitignore` carries the
+entry.
 
 ### 9.5 The fallback is loud, and failure classes differ
 
@@ -2451,7 +2116,7 @@ plugin compiles. The text below records the version-tagged form that came before
 #### ✅ Confirmed end to end on a real install — 2026-09-13
 
 **The first time this convention has been observed working rather than compared.**
-Measured against Herdr 0.9.0 during §8.2.1's run, in an isolated server (§5.3).
+Measured against Herdr 0.9.0 in an isolated server (§5.3).
 
 Installing project-finder 0.9.1 produced a binary and, beside it, the provenance note
 §6.3 specifies:
@@ -2482,7 +2147,7 @@ matching `.sha256`. ✅ **project-finder shipped something different, and it wor
 its `bin/build`:
 
 ```
-https://github.com/mike-bronner/herdr-plugin-project-finder/releases/download/0.8.0/
+https://github.com/<owner>/<repo>/releases/download/0.8.0/
   pick-project-macos-arm64-6c55e13a5445        (and .sha256)
   pick-project-macos-x64-6c55e13a5445          (and .sha256)
   pick-project-linux-arm64-6c55e13a5445        (and .sha256)
@@ -2506,7 +2171,7 @@ version-keyed name cannot make the same claim, because two different trees can b
 themselves `0.8.0`.
 
 🚨 It also **removes any network call to resolve a tag**, which matters because
-`bin/build` runs at every server start (§8.1, §9.1). `git ls-remote` was rejected on that
+`bin/build` runs at every server start (§9.1). `git ls-remote` was rejected on that
 path for three reasons, all three of which stand:
 
 - A network round trip on a hot path.
@@ -2515,12 +2180,10 @@ path for three reasons, all three of which stand:
 - ⚠️ It is **wrong for a fork**, whose tag points at different code than the upstream tag
   of the same name.
 
-§8.2 records which of the three still apply to the update check, where the answer differs.
-
-**The release tag stays version-keyed.** ✅ The shipped URL is
-`releases/download/<version>/<bin>-<platform>-<commit12>`. So the tag names the release a
-human recognises, and the asset name names the tree that produced the binary. §12 governs
-the form of that tag, and a stale `v` there is a silent 404.
+**The release tag was version-keyed then.** The URL was
+`releases/download/<version>/<bin>-<platform>-<commit12>`, so the tag named a release a
+human recognised, and the asset name named the tree that produced the binary. A stale `v`
+in that tag was a silent 404.
 
 #### Six platform names, because six triples ship
 
@@ -2615,20 +2278,15 @@ it, which accepts escape sequences and then draws them as themselves.
 ### 10.0 The sync task, and the `--check` that makes it stick
 
 ```sh
-just sync-bin ../herdr-plugin-recent-spaces      # or: python3 templates/sync_bin.py …
-just check-bin ../herdr-plugin-recent-spaces     # writes nothing, exits non-zero on drift
+just sync-bin recent-spaces      # or: python3 templates/sync_bin.py recent-spaces
+just check-bin                   # every plugin folder, writes nothing, non-zero on drift
 ```
 
 ✅ Both forms run the same module, because `just` is not installed on every machine that
 has to be able to do this, and a task nobody can run is a task nobody tests.
 
-🔑 **`--check` is what a plugin's own CI runs.** Without it the kit is a suggestion:
+🔑 **`--check` is what the root CI workflow runs.** Without it the kit is a suggestion:
 drift becomes a discovery rather than a failing build.
-
-➕ **Unchanged by §11's removal of the reusable workflows, and worth saying because the
-opposite was assumed for a day.** The mechanism was never the kit running this; it was
-this running. §11.3 has the three-command recipe a plugin copies, against a kit the plugin
-checks out at its own pin. Only the invoker changed.
 
 ⚠️ **The sync verifies by running the synced `bin/common`, not by parsing the TOML
 itself.** A second parser on the Python side would agree with itself while disagreeing
@@ -2784,7 +2442,7 @@ named.
 
 ---
 
-## 11. CI ✅ **built 2026-09-11**, 🔻 **plugin testing removed, releases kept**
+## 11. CI ✅ **one root workflow since 2026-11-27**
 
 **Superseded 2026-11-27.** The kit and the three plugins now live in one repository, and
 one root workflow, `.github/workflows/ci.yml`, replaces `kit-ci.yml`, `kit-mutation.yml`,
@@ -2795,26 +2453,10 @@ a push to `main` it publishes those builds to the rolling `binaries` release (§
 mutation run is carried over. The text below records the per-repository CI that came
 before.
 
-🔑 **Decided by Mike 2026-09-12, and corrected the same day.** The kit does not run
-**tests** for other repositories: `plugin-ci.yml` is gone and stays gone. It does
-publish releases: `plugin-release.yml` came back once the resolution problem turned out
-to be solvable (§11.2.1).
-
-⚠️ **`plugin-ci.yml` could work now, and is still not coming back.** The correction below
-applies to it identically. It stays deleted because Mike does not want the kit running
-another repository's tests, which is a **scope decision rather than a technical one**.
-Nobody should reinstate it believing they have solved something.
-
-🔑 **The gates never failed; one lookup did.** A callee cannot discover which version of
-itself a caller pinned **from the Actions context** — but it does not have to, because
-the caller's repository is checked out in front of it and the pin is in that repository's
-`Cargo.toml`. §11.3's recipe and §11.5's workflow now read it the same way, out of the
-same file, with the same block of shell.
-
 **Corrected 2026-09-11 against what shipped.** This section was written before any code
-existed. Three things changed in the building and survive the removal: Linux is musl
-rather than gnu (§11.6), the release strips nothing (§11.5), and the logic lives in a
-tested Python module rather than in YAML (§11.2.1).
+existed. Three things changed in the building and still hold: Linux is musl rather than
+gnu (§11.6), the release build strips nothing, and the logic lives in a tested Python
+module rather than in YAML (§11.2.1).
 
 ### 11.1 Workflows cannot ship inside the crate
 
@@ -2833,8 +2475,8 @@ a called workflow nothing about which of its own versions it is. §11.2.1 carrie
 measurement and the correction: it does not need the context, because the caller's
 repository is checked out in front of it.
 
-**Both arrangements now work, and the split between them is a scope decision.** A plugin
-runs its own checks (§11.3); the kit publishes its releases (§11.5).
+**Both arrangements worked, and the split between them was a scope decision.** A plugin
+ran its own checks, and the kit published its releases.
 
 ### 11.2.1 The logic is `tools/plugin_gate.py`, and that is what outlived the workflows
 
@@ -2856,7 +2498,7 @@ has its tests, and is now invoked by the plugin instead.
 ```
 github.job_workflow_sha = <empty>
 github.job_workflow_ref = <empty>
-github.workflow_ref     = mike-bronner/herdr-plugin-kit/.github/workflows/
+github.workflow_ref     = <owner>/<repo>/.github/workflows/
                           kit-ref-probe-caller.yml@refs/heads/main
 ```
 
@@ -2884,12 +2526,12 @@ outside this repository than in it.
 #### 🪤 Corrected an hour later: the conclusion drawn from it was too strong
 
 🚨 **"So there is no route" is what this section said, and it was wrong.** There is a
-route, and it was written one subsection later while §11.3's recipe was being drafted for
+route, and it was written one subsection later while the plugin CI recipe was being drafted for
 plugins to use.
 
 `github.repository` is the **caller's** repository, so a called workflow that runs
 `actions/checkout` with no `repository:` gets the **plugin**. The plugin's `Cargo.toml`
-carries the kit pin. So the callee resolves the kit's ref exactly as §11.3 does, and
+carries the kit pin. So the callee resolves the kit's ref exactly as that recipe did, and
 never consults `job_workflow_sha` at all.
 
 🔑 **The asymmetry was right and the inference from it was not.** A callee cannot learn
@@ -2898,13 +2540,13 @@ because it has one. The difference between those two sentences is a working rele
 workflow.
 
 ⚠️ **The tell, for next time: the answer was already written down in a neighbouring
-section, for a different audience.** §11.3 told plugins to read their own pin with `cargo
+section, for a different audience.** The plugin CI recipe told plugins to read their own pin with `cargo
 metadata` at the same moment §11.2.1 concluded that nothing could. Both were written the
 same afternoon. **A conclusion of the form "there is no way to do X" deserves one pass
 over what was just built for somebody else.**
 
 🪤 **Cover the invocation as well as the logic, and mutate both.** ✅ Measured
-2026-09-13 while building §11.4.1's gate: replacing `python3` with `true` in the workflow
+2026-09-13 while building the kit-pin gate: replacing `python3` with `true` in the workflow
 step left **every other test green**, because seven tests covered what the gate decides
 and none covered whether anything called it. **A gate nobody runs passes every test
 written about it.**
@@ -2941,335 +2583,12 @@ reading did not.
 measurement is the reason the sections around it changed, and the correction is the
 reason one of them changed back.
 
-### 11.3 What a plugin's own CI runs
+### 11.3 to 11.5: removed
 
-**Copy this, do not paraphrase it.** 🚨 A recipe somebody restates is how three plugins
-end up running three different checks, which is the same argument that makes
-`templates/bin/` land byte-identical (§10).
-
-```yaml
-# .github/workflows/ci.yml in the plugin
-jobs:
-  kit-gates:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # 🚨 Load-bearing. The version gate reads tag history, and a shallow
-          # clone lets it pass by seeing no releases at all.
-          fetch-depth: 0
-
-      - id: kit
-        run: |
-          # ---8<--- kit pin resolution. Copy it whole from the kit at the tag you pin,
-          # and edit no line of it, comments included. `plugin_gate.py pin-block`
-          # fails a plugin's CI when its copy differs from that kit's, so re-copy it
-          # at every pin bump. In the kit, tools/test_kit_pin.py runs it and holds
-          # SCOPE.md §11.3, the README and plugin-release.yml to one text.
-          #
-          # 🔑 It reads the pin out of the repository rather than asking the Actions
-          # context. ✅ Measured 2026-09-12 (§11.2.1): a called workflow is told nothing
-          # about which of its own versions was pinned. It does not need to be told —
-          # `github.repository` is the *caller's*, so the plugin is already checked out,
-          # and the pin is in the plugin's own Cargo.toml.
-          #
-          # `--no-deps` needs no network and no lockfile, and it answers for a
-          # workspace-inherited dependency, which a regex over Cargo.toml cannot see.
-          source=$(cargo metadata --no-deps --format-version 1 | python3 -c '
-          import json, sys
-          for package in json.load(sys.stdin)["packages"]:
-              for dependency in package["dependencies"]:
-                  if dependency["name"] == "herdr-plugin-kit":
-                      print(dependency.get("source") or "")
-          ' | head -1)
-          case "$source" in
-            *\?tag=*) tag="${source##*\?tag=}" ;;
-            *) tag='' ;;
-          esac
-          if [ -z "$tag" ]; then
-            echo "this plugin does not pin herdr-plugin-kit to a tag." >&2
-            echo "cargo reports its source as: ${source:-<none>}" >&2
-            echo "A branch, a commit or a path pin has no version to check" >&2
-            echo "against, so nothing is guessed here. Pin a tag." >&2
-            exit 1
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          # --->8--- end kit pin resolution
-
-      - uses: actions/checkout@v7
-        with:
-          repository: mike-bronner/herdr-plugin-kit
-          ref: ${{ steps.kit.outputs.tag }}
-          path: kit
-
-      - run: python3 kit/templates/sync_bin.py . --check
-      - run: python3 kit/tools/plugin_gate.py versions .
-      - run: python3 kit/tools/plugin_gate.py pin-block .
-```
-
-Three things in it are load-bearing and none is obvious:
-
-- 🚨 **`fetch-depth: 0`.** The version gate reads tag history, and a shallow clone lets it
-  pass by seeing **no releases at all** (§11.4). A gate that passes because it saw
-  nothing is the silent-pass class this project keeps finding.
-- 🔑 **The tag comes from the plugin's own dependency pin**, read through `cargo
-  metadata` rather than out of the TOML. ✅ Measured 2026-09-12: `--no-deps` needs no
-  network and no lockfile, and it answers `git+…?tag=0.3.0` for a **workspace-inherited**
-  dependency, which a regex over the member's `Cargo.toml` cannot see at all. It is the
-  same standard `plugin_gate.py` already holds itself to — ask the tool, do not parse the
-  file.
-- ⚠️ **A pin that is not a tag stops the job.** ✅ Measured on all four forms: `?branch=`,
-  `?rev=`, a bare git source and a path dependency each answer no tag, and the recipe
-  says so rather than checking out nothing. A plugin pinning a branch is a real case and
-  it has no version to check against.
-
-⚠️ **The plugin's own suite, formatting and lint are the plugin's business.** The old
-`gates` job ran them and it was the one part that worked, but nothing about it needed the
-kit: it is `cargo test` and `cargo clippy` on the runner's own toolchain.
-
-#### 🔑 Sync `bin/` from the tag you pin, never from the kit's `main`
-
-➕ **Reached independently by both migrating plugins, 2026-09-13**, which is as close to
-confirmation as two consumers get.
-
-**The check above reads a tag; `just sync-bin` reads a working tree.** The recipe
-resolves the pin, checks the kit out at that ref, and runs `sync_bin.py --check` against
-**that** tree. A tag is immutable, so whatever `main` says is invisible to it.
-
-🪤 **So syncing from `main` is the one action that turns a passing check into a failing
-one**, and it fails naming the file it has just "fixed". A template change on `main`
-cannot reach a plugin until the plugin asks for it.
-
-✅ **Which means a plugin picks a template fix up at the pin bump, and not before.** One
-action, one diff, one review — rather than a sync now and a bump later that may not agree
-with each other.
-
-⚠️ **This corrects an inference, not a measurement.** A source change in `templates/`
-was read as consumer drift without asking what the check compares against, and the answer
-was thirty lines away in the recipe itself. **Ask what a check reads before predicting
-what it will say.**
-
-#### 🚨 The pin block is checked byte for byte, and a pin bump re-copies it
-
-➕ **Added 2026-09-24, in 0.5.2.** The pin resolution is the one piece of the recipe a
-plugin carries as text rather than runs from the kit, and **nothing held a plugin's copy**.
-`tools/test_kit_pin.py` holds the kit's three copies together, and a plugin's copy named
-that test in its own comment, so a plugin reader believed the copy was policed.
-
-✅ **Found by hand, 2026-09-24.** recent-spaces' copy drifted between kit 0.4.2 and 0.5.1:
-its comment lines became a paraphrase, and its markers went with them, while every
-executable line stayed intact. A Holmes review found it. Nothing else could have.
-
-🔑 **So `plugin_gate.py pin-block` compares every copy in a plugin's
-`.github/workflows/` with the kit's, whole.** Decided by Mike on 2026-09-24:
-
-- **Byte for byte, comments included.** The drift that was found was in comment lines, so
-  a check of the executable lines alone would have passed it. Only the indentation the
-  whole block shares is removed, because the plugin's `run: |` step decides that.
-- **No copy at all fails.** The drifted copy had lost its markers, so a check that skipped
-  a workflow with no block would have passed it too.
-- **The kit's copy is the kit checked out at the plugin's pin**, the same tree
-  `sync_bin.py --check` reads. A change here reaches a plugin at its pin bump and never
-  before, exactly as a template change does.
-
-⚠️ **The comment in the block changed in 0.5.2 to name this check.** Every plugin's copy is
-therefore stale against 0.5.2 and fails the check once, at the bump. **That failure is the
-re-copy step, and it is the same for every plugin:**
-
-1. Bump the kit pin to the new tag, in `Cargo.toml` and in the `uses:` naming
-   `plugin-release.yml` (§11.4.1 holds them together).
-2. Replace the plugin's block, from its opening scissors line to its closing one, with
-   the block from this section **at that tag**, both scissors lines included, at the
-   indentation the step already uses. Edit no line of it.
-3. Add `- run: python3 kit/tools/plugin_gate.py pin-block .` beside the other two gates,
-   the first time only.
-4. Run the check before pushing: check the kit out at the new tag beside the plugin and
-   run `python3 <kit>/tools/plugin_gate.py pin-block <plugin>`. It prints a diff against
-   the kit's text for any copy that differs.
-
-🪤 **Explanation that has to live beside the block goes above the step, never inside it.**
-A plugin that wants to say why the step exists writes a YAML comment over `- id: kit`. The
-block itself belongs to the kit.
-
-### 11.4 The version-agreement gate is load-bearing
-
-Assert that `herdr-plugin.toml`, `Cargo.toml`, and the git tag all state the same version.
-
-It was originally justified by a stale-binary scare. Under download-by-default it also
-guards the download path, because a manifest ahead of its latest tag means **every install
-404s and silently compiles**.
-
-✅ **The worked example has changed. The gate has not.** This section once named a live
-instance: a plugin whose manifest had been bumped while its newest tag was a release
-behind, which is this failure exactly. That instance is closed, and §13.1 records
-agreement as a yes-or-no property rather than the pair of numbers that produced it.
-
-**The gate stays, for two reasons.** A fixed instance is not a closed class, and this
-class went wrong once already. ➕ **The gate also asserts the tag *form*, not only the
-version.** §12 records why: a `v` on one side and none on the other 404s and then
-compiles, in silence.
-
-➕ **As built it makes four assertions, in this order.** Each one is silent in production.
-
-| # | Assertion | What its absence costs |
-|---|---|---|
-| 1 | `bin/common` and cargo name the same binary | The release publishes one name and every install requests another |
-| 2 | `herdr-plugin.toml` and `Cargo.toml` state the same version | The shim reads the first and cargo builds the second |
-| 3 | No `v`-prefixed tag names the declared version | The fetch 404s and compiles, in silence (§12.2) |
-| 4 | No release tag sorts above the declared version | An install at that release asks for a tag naming an older version |
-
-🔑 **Nothing in the gate parses TOML.** The shim's answers come from running the plugin's
-own synced `bin/common`, and cargo's come from `cargo metadata`. Those are the two
-readers that actually run, at install time and at build time, so the gate compares two
-live implementations rather than adding a third opinion about the files. ⚠️ This is
-§10.0's rule — *a second parser would agree with itself while disagreeing with the
-shell* — applied one directory over.
-
-⚠️ One window the gate cannot close: between the version-bump commit landing on `main`
-and the tag being pushed, `main` advertises an unreleased version. Assertion 4 permits it
-deliberately, because it is the ordinary state of a bumped tree. Push the bump and the
-tag together, or trigger the release from the bump commit.
-
-#### 🚨 11.4.1 Every pin naming the kit names the same kit
-
-➕ **Added 2026-09-13, and it closes a hole in the kit rather than in a plugin.**
-
-A plugin names this kit in **three** places: the runtime crate, the build crate, and the
-`uses:` that calls the release workflow. ✅ Measured on project-finder: all three, and
-nothing compared them. **A release built by one kit version while the crate depends on
-another publishes assets from a tree the plugin does not use**, and §11.4's gate does not
-look at it because it compares the plugin's own versions rather than the kit's.
-
-🔑 **The evidence that it is the kit's hole**: project-finder's caller carried *"Nothing
-in the kit's own gates compares them, so tests/packaging.rs does."* A consumer patching a
-hole in the thing it depends on is how three plugins end up with three different tests,
-which is the argument §11.3's recipe rests on.
-
-⚠️ **The workflow's own ref is not recoverable from the Actions context.** ✅ Measured
-2026-09-12 (§11.2.1): `job_workflow_sha` empty, `job_workflow_ref` absent, and
-`workflow_ref` naming the **caller's** entry workflow. So the check does not ask what
-version it is. It reads every pin out of the plugin's own checkout and compares them to
-the kit that was actually checked out — the same route as the pin resolution, and the one
-the first successful release proved.
-
-⚠️ **It runs after the kit checkout, so it is not YAML logic.** The pin resolution cannot
-call the kit, because it is deciding which kit to fetch. This can, so it lives in
-`tools/plugin_gate.py` with everything else (§11.2.1).
-
-➕ **Wider than the hole reported.** The rule is *every* pin naming this repository, not
-the two that were noticed. A fork whose name merely starts the same is excluded by an
-anchored match, because a prefix test is not a name test.
-
-##### ⚠️ The gate cannot judge this repository, and that is why the examples are tested
-
-✅ **Measured 2026-09-13.** `python3 tools/plugin_gate.py kit-pins .` here exits **1**
-with *"nothing in . pins mike-bronner/herdr-plugin-kit, so there is no kit version to
-agree about."* Correct: the kit is not a plugin and pins nothing. The usage comment in
-`plugin-release.yml` is a comment, not a live `uses:`, and the gate does not match one.
-
-🚨 **But the kit produces the pins a consumer holds.** A plugin copies the README's
-dependency line into `Cargo.toml` and its release snippet into a workflow — two files,
-two pins, and `kit-pins` requires them to agree **in that plugin's release**. So a sweep
-here that bumps one and misses the other fails on somebody else's machine, at their
-release, with nothing in this repository having noticed.
-
-🔑 **So the examples are held against the crate's own version by a test**
-(`tools/test_plugin_gate.py`), which reads that version from cargo rather than carrying
-it, because a literal would be one more place a sweep has to reach and sweeps missing
-places is the failure being guarded. ⚠️ Both shapes and both carriers are asserted to
-match something, after neutering one pattern left the comparison green: a pattern that
-matches nothing finds no disagreement.
-
-### 11.5 `plugin-release.yml` ✅ **restored 2026-09-12**
-
-Tag-triggered, cross-repository, and the one workflow the kit still runs for a plugin.
-Builds the matrix, generates a `.sha256` beside each binary, and uploads both. Produces
-exactly what §9.6 consumes: raw binaries, keyed on the commit, and **no archive step**.
-
-➕ **Two things changed while it was away, and both are improvements it keeps.**
-
-- 🔑 **It resolves the kit from the plugin's own pin** (§11.2.1), not from the Actions
-  context. The same block of shell as §11.3's recipe, byte-identical, held together by
-  `tools/test_kit_pin.py`.
-- 🔑 **It no longer names assets itself.** `plugin_gate.py asset-name` is the producing
-  half of §9.6's convention, and the shim is the consuming half. A name this workflow
-  built for itself would be a second opinion about a convention already written down, and
-  `tools/test_plugin_gate.py` runs both halves and compares them.
-
-Requires the **caller** to grant `contents: write`. A called workflow runs on the
-caller's permissions. ✅ The requirement is stated in the workflow's own header and in the
-README's caller snippet, which are the two places a caller reads, and a caller who omits
-it gets a run that fails before it starts rather than a 403 halfway through a release.
-
-⚠️ **It strips nothing.** All three plugins set `strip = true` in `[profile.release]`, so
-cargo strips at link time, **before** macOS ad-hoc signs the Mach-O. A strip step after
-the fact would re-strip an already stripped binary and take a re-signing risk on arm64
-for nothing.
-
-➕ **All six, or none.** The publish job needs the whole matrix, and it counts the files
-it collected against the size of the table before uploading any of them. Five platforms
-published and a sixth missing is not a partial success: it is one platform compiling on
-every install, forever, with nothing to say so.
-
-➕ **Both caller triggers work.** `release: types: [created]` is what project-finder uses
-today; a bare tag push works too, and the release is created if it does not exist.
-Anything else — a branch, a manual run on `main` — reaches the tag-form gate and is
-refused there.
-
-#### ✅ Established 2026-09-12: a target that cannot compile is already loud
-
-**Asked because it had to be established rather than assumed**, and the answer is that
-nothing needs closing. Read off the file, there is no path to a green release with
-nothing attached:
-
-| Step | What the file does |
-|---|---|
-| A leg cannot compile | `cargo build` fails, so that leg fails |
-| A leg compiles but produces no file | `upload-artifact` carries `if-no-files-found: error`, so that leg fails |
-| Any leg fails | `build` fails. ⚠️ `fail-fast: false` only stops the **others being cancelled**, so every failure is visible; it does not change the job's conclusion |
-| `build` fails | `publish` declares `needs: [guard, build]` and **no `if:`**, so it is skipped. The only `if:` in the whole file is the musl step's `runner.os == 'Linux'`, and there is no `always()` and no `continue-on-error` anywhere |
-| `publish` is skipped | `gh release create` lives **only** inside it, so nothing is created and nothing is uploaded |
-| `publish` somehow ran partial | The count compares files found against twice the matrix rows and exits **before** any upload |
-
-🔑 **So the worst case is a red run**, which is a problem somebody fixes, rather than a
-green release with no assets, which is one nobody notices until every install compiles.
-
-⚠️ **One shape resembles it and is not it.** Under the `release: created` trigger a
-*human* created the release before the workflow started, so a red run leaves a
-human-created release with no assets attached. The workflow cannot prevent that — the
-release existed before it ran — and its loudness is the red run beside it.
-
-🚨 **The worked example was live and is now closed.** project-finder could not compile
-for **either** Windows target: `src/layout.rs` reached for
-`std::os::unix::fs::PermissionsExt` to test executability and
-`std::os::unix::process::CommandExt` with `setsid` to detach a child. 🔑 **Mike's
-decision: port `layout.rs` rather than narrow the matrix.** ✅ Both reaches are now
-`#[cfg]`-split, the six targets stay, and all six compile and link.
-
-⚠️ **The chain above is still read off the file, and that caveat narrows rather than
-disappears.** ✅ What is now observed is the **success** path. **No leg has failed in a
-real run**, so every row in that table except the first remains GitHub's documented
-`needs` and matrix semantics rather than something anybody has watched happen.
-
-#### ✅ It has run — measured 2026-09-13
-
-Verified against GitHub rather than reported: project-finder's **0.9.0**, run
-`34762541628`, conclusion **success**, event `release`, published `2026-09-13T14:23:49Z`
-with **12 assets** — six platforms, a binary and a `.sha256` each, every one keyed on
-commit `0837eb5571b6`.
-
-| What that settles | How |
-|---|---|
-| The six build legs | All six native runners produced a binary |
-| The publish job | The all-six count passed and the upload ran |
-| §9.6's commit-keyed convention | Every published name carries the same 12 characters |
-| `asset-name` as the producing half | The names GitHub holds are the ones it emits |
-| The `.exe` recommendation, **naming half only** | Both Windows assets published as `.exe` (§14.2) |
-
-🔑 **project-finder also fetched what the real `asset_url` named and matched its sha256
-against the published one.** That is the round trip `tools/test_plugin_gate.py`
-structurally cannot do: the suite runs both halves of the naming agreement and compares
-them, and nothing in it can ask GitHub whether the file is actually there.
+**Removed 2026-11-27.** These sections held the recipe a plugin copied into its own CI,
+the version-agreement and kit-pin gates, and `plugin-release.yml`. A plugin now depends
+on the kit by path, nothing is tagged, and the root workflow builds and publishes every
+plugin (§9.6), so none of them has anything left to describe.
 
 ### 11.6 Build matrix — native runners, not cross-compilation
 
@@ -3313,11 +2632,12 @@ label that does not exist never starts, and the release then publishes five asse
 workflows entirely. No run, no error, and the checks simply never appear. A push trigger
 keeps a conflicted branch covered.
 
-➕ **It applies to a plugin's own workflows now**, and the kit's own CI (§11.8) already
-carries both triggers. It is written down here because a plugin author copying §11.3's
-recipe is choosing triggers at the same moment.
+➕ The root workflow carries both triggers.
 
 ### 11.8 ➕ The kit's own CI, and where the slow check lives
+
+**Superseded 2026-11-27.** The root workflow replaced `kit-ci.yml` and `kit-mutation.yml`,
+and no mutation run was carried over. The text below records them.
 
 `kit-ci.yml` runs on push and pull request: five suites on **both** Ubuntu and macOS,
 formatting, clippy with warnings denied, and a clippy pass over all six target triples.
@@ -3456,315 +2776,39 @@ resolved `hashbrown 0.17.1`, which is itself proof it was never steering anythin
 
 ## 12. Versioning and sync policy
 
-### 12.1 Mike's own tags carry no `v`. Herdr's keep theirs.
+**Rewritten 2026-11-27.** Every commit to `main` ships. There are no tags, no versioned
+releases and no per-plugin branches.
 
-**Decided by Mike 2026-09-10**, from project-finder 0.8.0 onward. Git tags and GitHub
-release names are the bare semantic version. SemVer's own FAQ is the reason: a
-`v`-prefixed string is a **tag name**, and the semantic version is the unprefixed part.
-The versions in `herdr-plugin.toml` and `Cargo.toml` were already unprefixed, so the tag
-matches them instead of leaning on a convention. Existing prefixed tags are **not**
-rewritten. See `decisions/2026-09-10-unprefixed-release-tags.md`.
-
-- ✅ **This kit tags `0.1.0` onward**, not `v0.1.0`.
-- ⚠️ **Herdr's release tags keep their `v`, and the schema URL resolves at `v0.9.0`.** So
-  `just sync-api v0.9.0` takes the prefix, because that is Herdr's own tag name. **Do not
-  let the two conventions cross.**
-
-### 12.2 A stale `v` in an asset URL fails silently
-
-🚨 The fetch 404s, falls back to compiling, and the plugin still works. It just stops
-using the prebuilt binary the whole mechanism exists to deliver, and nothing surfaces.
-That is the same failure §9.3 was told to answer by design rather than by delay.
-
-Two requirements follow, and both are requirements rather than advice:
-
-- ➕ ✅ **Pin the expected asset URL in a test, whole, including the tag form.** ⚠️ A test
-  that builds the URL the same way the shim builds it cannot catch a wrong tag form. It
-  has to state the expected string. **Done 2026-09-11**, in
-  `templates/test_templates.py`: `uname` is stubbed so that every part of the string is a
-  literal except the commit, which cannot be one.
-- ➕ ✅ **The gate must reject one of the two forms.** Tolerating both `0.8.0` and
-  `v0.8.0` is exactly how two conventions drift apart and then disagree without saying
-  so. **Done 2026-09-11**: `TAG_PREFIX` in `tools/plugin_gate.py` is one named constant,
-  and the gate refuses the other form by name rather than ignoring it. It runs in
-  `plugin-release.yml`'s guard job (§11.5), which is the one place that publishes and so
-  the one place that can stop the two conventions crossing.
-
-⚠️ **Live instance to carry.** recent-spaces' own `bin/build` builds
-`releases/download/v$version/...`, and that repo still tags with a `v` (§13.1). The two
-agree, so nothing is broken there yet. It breaks on the **first unprefixed tag that repo
-cuts**, and it breaks by compiling instead of fetching. ✅ The shell template hardcodes
-neither form: it reads the tag out of the manifest version and prefixes nothing, so a
-migrated plugin inherits the unprefixed convention by construction. Fix the repo's own
-tag form when recent-spaces migrates (§13).
-
-### 12.3 The rest
-
-- Consumers pin to a tag via a git dependency.
+- A plugin depends on the kit by path, `../crates/<crate>`, so a plugin always builds
+  against the kit in the same commit.
+- The version in a plugin's `herdr-plugin.toml` and `Cargo.toml` is what `--version`
+  reports and what Herdr lists. Nothing fetches by it, and no asset URL carries it
+  (§9.6).
+- ⚠️ **Herdr's own release tags keep their `v`, and the schema URL resolves at
+  `v0.9.0`.** So `just sync-api v0.9.0` takes the prefix, because that is Herdr's tag.
 - The kit records the Herdr tag and protocol it was generated against.
 - `just sync-api <tag>` refetches and regenerates. **A human reviews the diff before it
   lands.**
-- A protocol change is a minor bump at minimum.
-- ➕ **A source-breaking change is a minor bump at minimum**, added 2026-09-12. 🔑 **0.2.0
-  is the first test of this rule, and it arrived before the protocol case it was written
-  for.** `Client::call` became generic (§4.4), so every call site needs a turbofish that
-  0.1.0 did not. ⚠️ A patch bump would have been worse than merely understated: Cargo
-  treats 0.1.1 as compatible with 0.1.0, so a consumer on a version range would have
-  taken it silently and then failed to compile. **The number is what tells a consumer
-  whether to expect work**, and it is the only thing that tells them before they upgrade.
-  ⚠️ **The second and third tests arrived the same day.** 0.3.0 widens every `ratio`
-  from `f32` to `f64` (§3.2.1), which breaks any consumer that bound one to an `f32`.
-  0.4.0 removes two reusable workflows consumers were told to call (§11), which breaks
-  any plugin that wired one up — recent-spaces did. 🔑 **Three source-breaking changes in
-  one day, on a rule with no exercise before any of them**, and the third is the one the
-  rule's wording nearly missed: nothing about a deleted workflow is Rust source, and it
-  breaks a consumer just the same.
-- ➕ **A change that does not break a consumer is a patch**, added 2026-09-12, and 0.4.1
-  is the first. ⚠️ **It read "a purely additive change" for one release**, which is
-  narrower than the rule intends and did not cover 0.4.2, a documentation-only release
-  that adds nothing at all. **Additive and documentation-only are two shapes of
-  non-breaking, and the rule is about the class rather than either shape** — the same
-  wording trap that nearly let a deleted workflow through as a patch, two clauses down.
-  🔑 **The rule above had been tested three times in one day and every test was a break**,
-  so this section spoke only to breaking changes while the common case went unstated and
-  the next person would have inferred it. Stated beside the breaking clause so the
-  contrast is visible rather than assembled.
-  ⚠️ **Two cases from that same day show what "additive" does not mean.** A deleted
-  reusable workflow is not Rust source and breaks a consumer just the same, so it took a
-  minor bump. And restoring it is additive **against the release that removed it**, not
-  against the release that had it: the interval a version describes is the one since the
-  last tag, never the last time the tree looked this way.
-- ➕ **The commit type and the version number answer different questions, and may
-  disagree**, added 2026-09-13. The type says **what the change is**; the number says
-  **what a correct upgrade asks of a consumer**. ⚠️ Conventional Commits maps `feat:` to
-  a minor, and this project does not follow that mapping, because the clause below
-  governs the number. ✅ Both directions are already in this history: **0.3.0 was a
-  `fix:` at a minor** (widening `f32` to `f64` broke every consumer) and **0.4.1 was a
-  `feat:` at a patch** (three additions broke none). 🔑 Forcing them to agree would have
-  mis-numbered one of those two. ✅ **0.4.4 is the hardest test of it so far**: two
-  `feat:` commits, adding `report` and `update`, at a patch. Both modules are new,
-  feature-gated, off by default, and ⚠️ **cost no dependency, which was measured rather
-  than argued** — `cargo tree --features report` lists no `crossterm` and `update = []`.
-  So a consumer who upgrades correctly and turns nothing on gets a tree that is byte for
-  byte what they had. **Two new modules can be a patch**, because the number answers what
-  the upgrade asks of them and not how much work went in.
-  ✅ **0.5.0 is the case where they agree**, decided by Mike 2026-09-23: a `feat!:` at a
-  minor. The N-button dialog removes the pair type and every name built on it (§7.5.8),
-  so every caller of `ask` has work to do. The same span adds update-result persistence
-  (§8.2), which is additive and rides free on the minor the removal already spends.
-- ➕ **What decides the number is whether a *correct* upgrade needs work**, added
-  2026-09-13, and it is the class the three clauses above were reaching for. A change
-  that asks something of a consumer who upgrades **correctly** is a minor at minimum:
-  0.2.0's turbofish, 0.3.0's `f32` to `f64`, 0.4.0's deleted caller. A change that only
-  refuses an upgrade done **incorrectly** is a patch, because a consumer doing it right
-  sees nothing. 🔑 **0.4.3 is the first of the second kind**: a plugin whose three kit
-  pins agree is unaffected, and one that bumps only some of them was already publishing
-  assets from a kit it does not depend on. ⚠️ **"It can make a build fail" is not the
-  test**, or every new check would be a break and no check would ever ship.
-  ✅ **0.5.2 is a patch that asks a plugin's CI for a step**, decided by Mike 2026-09-24.
-  It adds `plugin_gate.py pin-block` and changes the comment in the block that check
-  compares (§11.3), so a copy made from 0.5.1 or earlier fails it once, and every plugin
-  re-copies the block at its 0.5.2 bump. 🔑 **The re-copy comes with adopting the new
-  gate, and a correct upgrade does not require that.** A plugin that moves every kit pin
-  together (§11.4.1) and changes nothing else still runs what it ran: 0.5.2 leaves the
-  templates `sync_bin.py --check` reads and the `versions` gate untouched, and changes
-  only a comment in `plugin-release.yml`. So the stale copy fails only a check the plugin
-  has chosen to run, the same shape as 0.4.4's modules, which cost nothing until turned
-  on. The Rust side is additive too: the `update` setup (§8.2) changes no 0.5.1
-  signature and adds no dependency. ⚠️ **"It asks nothing of the Rust source" is not the
-  reason**: the clause on 0.4.0 already counts a workflow as something a consumer
-  depends on. ⚠️ That the pin bump alone stays green was read off the diff, not run
-  against a plugin. The three plugins pinning 0.5.2 will adopt the gate at the bump, so
-  none of them measures it.
-  ✅ **0.5.3 is a patch of two fixes**, decided by Mike 2026-09-25. `dialog::ask` ends a
-  popup it gave up on and skips one nobody can see (§7.5.9), and `check_and_save` keeps
-  the saved result on `NoAnswer` (§8.2). 🔑 **Every 0.5.2 signature still compiles.** The
-  new `clear_window_title` is a default `Transport` method behind `dialog` (§7.5.6), and a
-  transport that does not forward it opens as 0.5.2 did, with the kill as backstop. So
-  forwarding it buys the fast headless answer, and leaving it out costs no correctness.
-  The `dialog` feature's floor rises to 1.89 (§11.8.1). That is not a break, because the
-  kit declares no `rust-version` and a plugin ships compiled. ⚠️ **The `NoAnswer` change
-  can still fail a plugin's own test**, and project-finder's does: `tests/updating.rs`
-  asserts the removal. That test pinned the defect §8.2 describes, not a contract the kit
-  offered, so flipping it is the fix arriving and not work the upgrade invents. The
-  README names both where a plugin bumps its pin.
-  ✅ **0.5.4 is a patch of one fix and one correction**, decided by Mike 2026-09-25. The
-  `update` setup keeps its files in Herdr's state directory when Herdr provides one for
-  this plugin (§8.2), and the `HERDR_SOCKET_PATH` claims now name the Herdr version they
-  were measured on (§8.3). 🔑 **Every 0.5.3 signature still compiles.** `managed`,
-  `lookup` and `run_check` keep theirs, and `managed_in`, `lookup_in` and `run_check_in`
-  are additions. `templates/` is unchanged, so no plugin runs `sync-bin` at this bump. A
-  plugin that moves its pins gets the new placement with no change to its source. ⚠️
-  **The placement change is behaviour a plugin can see**, in three ways the README names
-  where a plugin bumps its pin. State saved under `plugin_root` is left behind once,
-  which costs at most one extra check and restarts the offer intervals. A plugin test
-  that asserts files under `plugin_root` through the calls without the suffix moves them
-  when `HERDR_PLUGIN_STATE_DIR` is set in its environment. And a plugin whose id Herdr
-  percent-encodes falls back to `plugin_root` (§8.2). 🔑 **Still a patch**, because the
-  files' place is not part of any signature, and a test that pins it has the `_in`
-  calls to pin it with. The 0.5.3 placement also rested on a belief §8.2 shows false,
-  so moving it is the fix arriving. ✅ Checked
-  2026-09-25: no test in agentic-panes-layout, project-finder or recent-spaces calls
-  `managed`, `lookup` or `run_check`, and none of their ids needs encoding.
-- ➕ **A consumer may pin any kind of tag**, added 2026-09-12. ✅ **Every tag this kit
-  has cut is annotated**, and the probe in §11.2.1 measured both kinds behaving
-  identically. ⚠️ **This clause read "all three of this kit's releases" until
-  2026-09-14**, when there were seven. The count was right the day it was written and
-  nobody re-measured it, which is §13.1's argument arriving in the section next door:
-  **a property stays true or becomes visibly false, and a count just rots.** The
-  re-measurement that caught it was the 0.4.4 sweep, which is the only thing in this
-  repository that reads every line naming a version. `actions/checkout` takes either,
-  and a `cargo` git dependency takes either.
-  ⚠️ **If that ever stops being true, it belongs here rather than in whoever happens to
-  remember it**: a check that serves one kind of tag is a trap for whoever tags the next
-  release without knowing which kind they made.
-- Promotion to crates.io stays open and needs no design change.
-
----
 
 ## 13. Migration
 
-| Order | Plugin | Why |
-|---|---|---|
-| 1️⃣ | recent-spaces | Smallest at 158 lines of `api.rs`, no TUI, donates the best `version.rs`, and carries the live `v`-prefix hazard (§12.2) |
-| 2️⃣ | agentic-panes-layout | Donates `issues.rs` |
-| 3️⃣ | project-finder | Only one with a real behaviour change (§7.3), and donates the shim (§9.4) |
+**Done.** recent-spaces, agentic-panes-layout and project-finder all build against the
+kit by path, and each `bin/` is synced from `templates/bin/`.
 
-#### What migrating a plugin now involves
+🚨 **The migration is the call sites, not the dependency.** ✅ Measured 2026-09-12 by
+recent-spaces at `opt-level = "s"` with `strip = true` on macOS arm64: naming
+`ResponseResult` gave 3,350,544 bytes, and naming `WorkspaceListAnswer` gave 1,878,832.
+A plugin that takes the kit and keeps naming the union is bigger than it was, and nothing
+says so. §4.4 has the mechanism and the kit's own figures.
 
-➕ **Rewritten 2026-09-12**, because two of the four steps changed the same day.
+The kit's rule was to hold a module until one real consumer had proven its boundaries.
+Mike overrode it for `dialog` on 2026-09-11 and for `report` on 2026-09-13. Only `dialog`
+had a donor: agentic-panes-layout's `confirm.rs`. The styled states and `report`'s
+fallback policy were new design.
 
-1. Pin the kit by tag, and **name a result type at every call site**. The pin alone makes
-   the binary bigger, which is the next subsection.
-2. `just sync-bin <plugin>`, then commit `bin/` and the `.gitignore` entry (§9.4.2).
-3. Copy §11.3's recipe into the plugin's own CI. ⚠️ **Copy it; the kit no longer runs it
-   for anybody** (§11), and a paraphrase is how three plugins end up running three
-   different checks.
-4. Wire up `plugin-release.yml` (§11.5), which the kit still runs. ➕ **Corrected
-   2026-09-12**: this step said "build your own release job" for part of one day, while
-   the workflow was deleted.
-
-#### 🚨 Bumping the pin is half the migration, and half is worse than none
-
-✅ **Measured 2026-09-12 by recent-spaces, the first real migration**, across three builds
-of one tree at `opt-level = "s"` with `strip = true` on macOS arm64.
-
-| Build | Bytes |
-|---|---|
-| kit 0.1.0, naming `ResponseResult` | 3,257,600 |
-| kit 0.2.0, naming `ResponseResult` — **the pin bumped and nothing else** | **3,350,544** |
-| kit 0.2.0, naming `WorkspaceListAnswer` | 1,878,832 |
-
-🚨 **And a whole migration can still cost more than it saves.** ✅ project-finder
-narrowed every one of its seven call sites and its binary grew 66% against the
-hand-written client it replaced (§4.4). Narrowing was worth 1.1 MB to it and the kit cost
-it more than that. **Neither figure generalises**: what the kit buys a plugin is one
-description of Herdr's wire format instead of a hand-maintained one, and on a plugin that
-touches much of the API it is not bought cheaply.
-
-🚨 **A plugin that bumps the pin and stops is 92,944 bytes worse off than it was on
-0.1.0.** The per-variant types are 128 new types every consumer compiles, and nothing
-recovers that until a call site names one. Narrowing then saves **1,471,712 bytes,
-43.9%**, and the net against 0.1.0 is **1,378,768, 42.3%**.
-
-⚠️ **So the migration is the call sites, not the pin.** There is no signal when somebody
-does half of it: the build succeeds, the plugin works, and it is simply bigger. §4.4 has
-the mechanism and the kit's own figures.
-
-**Ship the kit with `api`, `env`, and `version` only.** Hold `report` and `update` until
-one real consumer has proven the boundaries. Designing abstractions with no consumer is
-how they come out wrong.
-
-➕ **The hold was overridden three times and now holds nothing.** `dialog` on 2026-09-11,
-`update` and `report` on 2026-09-13. The rule stays written here rather than deleted,
-because the rule is what makes the exceptions legible, and because it is the bar the
-first migration will test.
-
-#### The hold was overridden once, for `dialog`, on 2026-09-11
-
-🔑 **Decided by Mike, deliberately and for that module alone.** The rule above still
-stands and still holds `report` and `update`. This is an exception somebody made, not a
-bar that quietly stopped being enforced.
-
-⚠️ **Two different justifications are doing the work here, and a reader applying this bar
-to something else needs to tell them apart.**
-
-| Half | Basis | Does it satisfy the one-consumer bar? |
-|---|---|---|
-| **The mechanism** — popup placement, the file answer channel, the pid marker | agentic-panes-layout's `src/confirm.rs`, 668 lines solved once against a live server and shipping in production for months | ✅ **Yes.** This is exactly what the bar asks for: boundaries proven by a real consumer before promotion |
-| **The four styled states** — the states, the glyph set, the button row, hover | None. New design | ❌ **No.** Mike asked for these by name, and chose to build them without one |
-
-So the bar was **met** for the risky part and **waived** for the new part. That split is
-the whole reason the override was safe to make: the machinery nobody could design blind
-already had its consumer, and what had no consumer is a visual design Mike specified
-himself and can look at.
-
-⚠️ **`report` and `update` have neither half.** Nothing about this exception transfers to
-them, and §7.5's mechanism being proven says nothing about §7.2's fall-back policy or
-§8's updater.
-
-#### The hold was overridden again on 2026-09-13, for `update` and `report`
-
-🔑 **Decided by Mike, for both modules, with the sentence above unchanged and unmet.**
-The same split as `dialog` applies, and it lands differently in each.
-
-| Module | The half with a consumer | The half without |
-|---|---|---|
-| `report` | ✅ The pane mechanism, promoted from agentic-panes-layout's `issues.rs`: a temp file, a popup, and nothing waited on | ❌ §7.2's fallback policy. Mike's decision, and no plugin has run it |
-| `update` | ❌ Nothing. No donor plugin has an updater at all | ❌ All of it |
-
-⚠️ **`update` is the only module here with no donor code.** Its boundaries were drawn
-from measurement instead: §8.2.1's refresh against a live Herdr, §8.3's install kinds out
-of the schema, and the rate-limit budget off the documented API. That is a different
-basis from a proven consumer rather than a substitute for one. A measurement establishes
-what Herdr does, and it establishes nothing about what a caller wants — which is the half
-the bar was asking about.
-
-🚨 **So the first migration is now the test of three modules rather than one.** §13's
-order puts recent-spaces first, and it is the plugin `update` was designed around.
-
-**Consequences accepted with the override:**
-
-- Two of three consumers gain a `crossterm` dependency (§7.5.7).
-- ✅ **The palette shipped unmeasured and was reviewed and approved on 2026-09-11**
-  (§7.5.4). It is the consequence on this list that closed, and it closed because
-  `examples/preview.rs` made looking at it a local command.
-- The module is feature-gated off by default, so a consumer that wants none of this
-  carries none of it.
-
-### 13.1 Release state: the properties, never the numbers
-
-🚨 **This section used to carry a version column, and it is gone on purpose.** It held
-each plugin's manifest version and its latest release tag, freshly measured. One of those
-numbers was wrong the following day, which is what a table of current values in a
-document nobody re-measures on a schedule always becomes. **Being wrong in a
-specification is worse than being silent**, because a reader trusts it.
-
-So this records only what the design turns on, and every cell is a yes or a no. Somebody
-re-measuring in three months changes an answer, never a number.
-
-| Repo | Publishes assets | Tag form | Manifest agrees with its latest release |
-|---|---|---|---|
-| project-finder | ✅ yes | ✅ unprefixed | ✅ yes |
-| recent-spaces | ✅ yes | ⚠️ `v`-prefixed | ✅ yes |
-| agentic-panes-layout | ❌ no | ⚠️ `v`-prefixed | ✅ yes |
-
-Last measured 2026-09-11. **Re-measure rather than trust it.**
-
-- ✅ **Agreement is a property, not a number.** It is what §11.4's gate asserts, and the
-  gate is unchanged by any release either side of it cuts.
-- ⚠️ **A repo publishing no assets cannot be retrofitted.** Its first migrated version has
-  to be a new release cut through `plugin-release.yml` (§11.5), because there is
-  nothing to attach commit-keyed assets to retrospectively.
-- ⚠️ **Two of the three tags still carry a `v`.** §12 governs which form is right, and
-  §12.2 records why crossing the two fails silently rather than loudly.
-
-⚠️ **This rule does not reach the Herdr generation tag.** `GENERATED_FOR_HERDR_TAG`, the
-tag in every generated file's header, and the tag argument to `sync_api.py` are a
-deliberate **pin on an external dependency**, and §12 requires a human to review the diff
-every time it moves. That pin is load-bearing precisely because it does not track the
-latest. A plugin's own version number is an incidental snapshot of one of Mike's
-repositories, and the two are not the same kind of fact.
+⚠️ **The generation tag is a pin on an external dependency.** `GENERATED_FOR_HERDR_TAG`,
+the tag in every generated file's header, and the tag argument to `sync_api.py` move only
+when a human reviews the diff (§12).
 
 ---
 
@@ -3792,7 +2836,7 @@ and nobody on this project has Windows hardware. §10.1 and the README both say 
 ✅ **The naming half closed on 2026-09-13.** project-finder's 0.9.0 published
 `pick-project-windows-arm64-0837eb5571b6.exe` and its x64 sibling, so the extension is no
 longer a recommendation: it is what the producing and consuming halves both say, on a
-real release (§11.5). **Reversing it is still one line in each of two places** (§9.6).
+real release. **Reversing it is still one line in each of two places** (§9.6).
 
 🚨 **The running half is untouched, and it is the half that matters.** Both Windows
 binaries **compiled, linked and published. Nobody has run one.** Nobody on this project
@@ -4050,11 +3094,11 @@ wrappers around `tools/plugin_gate.py`, so deleting them deleted wrappers. Every
 still exists, still has its tests, and is now invoked by the plugin.
 
 🪤 **"So there is no route" was written, and corrected an hour later.** The callee has the
-caller's checkout, so it reads the pin out of `Cargo.toml` exactly as §11.3 tells plugins
+caller's checkout, so it reads the pin out of `Cargo.toml` exactly as the plugin CI recipe told plugins
 to. The answer was already written down one subsection away, for a different audience,
 the same afternoon.
 
-#### 🚨 `kit-pins`, a hole in the kit rather than in a plugin (§11.4.1)
+#### 🚨 `kit-pins`, a hole in the kit rather than in a plugin
 
 **Measured** on project-finder: three pins name this kit — the runtime crate, the build
 crate, and the `uses:` — and nothing compared them. A release built by one kit version
@@ -4137,7 +3181,7 @@ wrong.
 
 | The claim | Who made it | What it was |
 |---|---|---|
-| A template change on `main` shows up as consumer drift, so two plugins' CI breaks | the orchestrator | An inference about a check nobody had read. A plugin's check compares against its pin, and the answer was thirty lines away in §11.3's own recipe |
+| A template change on `main` shows up as consumer drift, so two plugins' CI breaks | the orchestrator | An inference about a check nobody had read. A plugin's check compares against its pin, and the answer was thirty lines away in the plugin CI recipe |
 | The isolation recipe is in `§5` | the orchestrator | No such section. It is `agentic-panes-layout/docs/herdr-behaviour.md`, under `## How to measure safely` |
 | Five commits are unpushed | the orchestrator | One. `git log origin/main..main` answers it in one command |
 | A comment saying a test holds four copies together | the kit's own session | No such test, and it miscounted the copies |

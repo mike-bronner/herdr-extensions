@@ -1,8 +1,5 @@
 # Runs this plugin's binary on Windows, building it first when it is behind.
 #
-# SYNCED FROM herdr-plugin-kit. Edit templates/bin/launcher.ps1 in the kit,
-# never this copy.
-#
 # ================================ WARNING =================================
 #
 # NOTHING IN THIS FILE HAS EVER BEEN RUN, and it has not even been parsed for

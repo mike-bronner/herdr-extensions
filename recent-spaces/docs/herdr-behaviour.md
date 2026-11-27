@@ -112,9 +112,16 @@ variant, and every one stays reachable through the one type, so nothing can drop
 them. All three calls here name `WorkspaceListAnswer`, which carries a
 one-variant `type` tag and the workspaces. An answer of any other shape is
 refused rather than ignored, so a plugin that guesses wrong stops working the
-first time it calls. What that is worth in bytes is measured in the README, under
-[Every call names one result
-type](../README.md#every-call-names-one-result-type-not-the-union-of-all-64).
+first time it calls.
+
+Measured 2026-09-12 on macOS arm64, at `opt-level = "s"` with `strip = true`:
+
+| What the calls name | Stripped `watch` |
+| --- | --- |
+| `ResponseResult`, on kit 0.2.0 | 3,350,544 bytes |
+| `WorkspaceListAnswer`, on kit 0.2.0 | 1,878,832 bytes |
+
+Naming the narrow type saves 43.9% of the binary.
 
 ### `workspace.move` is answered with the whole sidebar
 
@@ -159,7 +166,7 @@ It is answered with the sidebar **after** the move, the same shape
 ```
 
 **Not a block-shaped result, and not `ok`.** So a plugin doing both needs no
-second result type, which is what keeps the saving in the README's table intact.
+second result type, which is what keeps the saving in the table above intact.
 
 Four refusals were measured, and two of them constrain a caller:
 
@@ -432,12 +439,10 @@ everything the compiler reads — `src`, `build.rs`, `Cargo.toml`, `Cargo.lock`,
 rebuilds when any is newer or exactly as old, and then execs it.
 
 That mtime comparison is right for a binary compiled from the source beside it
-and wrong for a downloaded one, which belongs to a release instead. On every
-commit after a release the source is permanently newer, so the comparison would
-ask for a rebuild on every server start, for ever, on the one machine that has no
-toolchain to rebuild with. A downloaded binary therefore carries a note of the
-version it was fetched for, and the shim asks the version question for those
-rather than the mtime one.
+and wrong for a downloaded one, whose source is newer than it from the moment it
+lands, on the one machine that has no toolchain to rebuild with. A downloaded
+binary therefore carries a note naming its asset, whose name ends in the commit
+it was built from, and the shim counts it stale once HEAD is another commit.
 
 ### It has network access
 

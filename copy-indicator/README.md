@@ -1,4 +1,4 @@
-# herdr-copy-indicator
+# copy-indicator
 
 A mod for [Herdr.app](https://herdr.dev). When something is copied to the
 clipboard while Herdr is the active app, a small "✓ Copied" pill shows beside

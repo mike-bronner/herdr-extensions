@@ -1,9 +1,6 @@
 #!/bin/sh
 # Prints the path to a usable cargo, or exits 1 when there is none.
 #
-# ⚠️ SYNCED FROM herdr-plugin-kit. Edit templates/bin/find-cargo in the kit,
-# never this copy.
-#
 # 🔑 Herdr runs as a launchd agent with PATH=/usr/bin:/bin:/usr/sbin:/sbin.
 # That is the entire reason this file exists. Nothing in /opt/homebrew or
 # ~/.cargo/bin is reachable by bare name, so cargo has to be looked for by

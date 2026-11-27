@@ -45,7 +45,7 @@ A section added *inside* `config.toml` is also ignored, but then
 command as a health check. That is why the flat sibling file won.
 
 The file is named for the **concern** rather than for this plugin, so
-`herdr-plugin-project-finder` can read the same file later. Those two plugins
+`project-finder` can read the same file later. Those two plugins
 deliberately share vocabulary and currently have to duplicate values.
 
 ## The schema

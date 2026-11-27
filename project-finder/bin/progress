@@ -2,9 +2,6 @@
 # The progress display, and the seam a Herdr popup will replace. Sourced by
 # bin/build, never run.
 #
-# ⚠️ SYNCED FROM herdr-plugin-kit. Edit templates/bin/progress in the kit,
-# never this copy.
-#
 # ── The seam ──────────────────────────────────────────────────────────────
 #
 # 🔑 Two calls carry every progress display these shims make:
