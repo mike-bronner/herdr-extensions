@@ -1,0 +1,9 @@
+{
+  "place": "none",
+  "title": "Agent chat",
+  "focusable": true,
+  "overlay": { "kind": "popup", "width": 40, "height": 40 },
+  "palette": [
+    { "title": "Agent chat", "command": "mod.open", "args": { "name": "agent-chat" }, "words": "claude chat conversation transcript session" }
+  ]
+}

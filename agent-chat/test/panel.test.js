@@ -1,0 +1,305 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { DETAIL_LIMIT, PAGE, WINDOW, atEnd, bridgeTouched, chunks, claudeIn, clip, complete, iconOf, indexOf, inert, keyAction, pickSession, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, windowStart } from "../mods/agent-chat/panel.js";
+
+const HOME = "/home/me";
+const PATH = `${HOME}/.claude/projects/-work-demo/sess-1.jsonl`;
+const record = (extra) => ({ protocol: 1, terminal: "t1", session_id: "sess-1", transcript_path: PATH, at: 10, ...extra });
+
+const item = (id, kind, display = "folded", extra = {}) => ({ id, kind, display, summary: id, detail: `${id} detail`, ...extra });
+const turn = (id, items) => ({ id, prompt: items[0]?.kind === "prompt" ? items[0] : null, items });
+const TURNS = [
+  turn("p1", [item("p1", "prompt", "expanded"), item("th", "thinking"), item("ag", "agent", "folded", { transcript: [item("s1", "tool"), item("s2", "agent", "folded", { transcript: [item("s3", "tool")] })] }), item("r1", "reply", "expanded")]),
+  turn("p2", [item("p2", "prompt", "expanded"), item("tl", "tool"), item("r2", "reply", "expanded")]),
+];
+const fresh = (extra = {}) => ({ selected: null, follow: true, shown: WINDOW, open: new Map(), leave: false, ...extra });
+const keys = (list) => list.map((row) => row.key);
+
+test("terminalOf takes only a plain terminal name from the props", () => {
+  assert.equal(terminalOf({ terminal: "t1y" }), "t1y");
+  for (const terminal of ["", "a/b", "box/t1", "t 1", "../t1", null, 7, undefined]) assert.equal(terminalOf({ terminal }), null, String(terminal));
+  assert.equal(terminalOf(null), null);
+  assert.equal(terminalOf(undefined), null);
+});
+
+test("transcriptPath accepts only a jsonl file one folder deep in the home's Claude projects", () => {
+  assert.equal(transcriptPath(PATH, HOME), PATH);
+  assert.equal(transcriptPath(PATH, `${HOME}/`), PATH);
+  for (const path of [
+    "/etc/passwd",
+    `${HOME}/.claude/projects/sess.jsonl`,
+    `${HOME}/.claude/projects/-work/sub/sess.jsonl`,
+    `${HOME}/.claude/projects/../sess.jsonl/x.jsonl`,
+    `${HOME}/.claude/projects/-work/../../x.jsonl`,
+    `${HOME}/.claude/projects/../projects/x.jsonl`,
+    `${HOME}/.claude/projects/-work/.jsonl`,
+    `${HOME}/.claude/projects/-work/sess.json`,
+    `${HOME}/.claude/projects//sess.jsonl`,
+    `${HOME}/.claude/projects/-work/se\0ss.jsonl`,
+    `/home/meet/.claude/projects/-work/sess.jsonl`,
+    ".claude/projects/-work/sess.jsonl",
+    "",
+    null,
+    42,
+  ]) assert.equal(transcriptPath(path, HOME), null, String(path));
+  assert.equal(transcriptPath(PATH, "home/me"), null);
+  assert.equal(transcriptPath(PATH, null), null);
+});
+
+test("pickSession takes the newest valid record for this terminal", () => {
+  const sessions = record({ session_id: "new", transcript_path: `${HOME}/.claude/projects/-work-demo/new.jsonl`, at: 30 });
+  const messages = record({ at: 20 });
+  assert.deepEqual(pickSession([sessions, messages], "t1", HOME), { path: `${HOME}/.claude/projects/-work-demo/new.jsonl`, at: 30, session: "new" });
+  assert.deepEqual(pickSession([record({ at: 5 }), messages], "t1", HOME), { path: PATH, at: 20, session: "sess-1" });
+  assert.equal(pickSession([record({ session_id: 4 })], "t1", HOME).session, null);
+});
+
+test("pickSession ignores another terminal's record and every malformed one", () => {
+  assert.equal(pickSession([record({ terminal: "t2", at: 99 })], "t1", HOME), null);
+  assert.equal(pickSession([record({ terminal: "t2", at: 99 }), record({ at: 1 })], "t1", HOME).at, 1);
+  for (const bad of [record({ protocol: 2 }), record({ transcript_path: "/etc/passwd" }), record({ at: "10" }), record({ at: NaN }), record({ at: Infinity }), null, "x", 3, []]) {
+    assert.equal(pickSession([bad], "t1", HOME), null, JSON.stringify(bad));
+  }
+  assert.equal(pickSession(null, "t1", HOME), null);
+  assert.equal(pickSession([], "t1", HOME), null);
+});
+
+test("claudeIn says a terminal runs Claude Code only while herdr-core lists it live with a Claude agent", () => {
+  assert.equal(claudeIn([{ address: "t1", state: "live", agent: "claude-code" }], "t1"), true);
+  assert.equal(claudeIn([{ address: "t1", state: "live", agent: "zsh" }], "t1"), false);
+  assert.equal(claudeIn([{ address: "t1", state: "finished", agent: "claude-code" }], "t1"), false);
+  assert.equal(claudeIn([{ address: "t2", state: "live", agent: "claude-code" }], "t1"), false);
+  assert.equal(claudeIn([{ address: "t1" }], "t1"), true);
+  assert.equal(claudeIn([], "t1"), false);
+  assert.equal(claudeIn(null, "t1"), false);
+});
+
+test("sessionFiles names the transcript, its project folder and its sub-agent folder", () => {
+  assert.deepEqual(sessionFiles(PATH), { main: PATH, project: `${HOME}/.claude/projects/-work-demo`, subagents: `${HOME}/.claude/projects/-work-demo/sess-1/subagents` });
+});
+
+test("touches keeps only changes to this session's files", () => {
+  const files = sessionFiles(PATH);
+  assert.equal(touches(null, files), true);
+  assert.equal(touches([PATH], files), true);
+  assert.equal(touches([`${files.subagents}/agent-a.jsonl`], files), true);
+  assert.equal(touches([files.project], files), true);
+  assert.equal(touches([`${HOME}/.claude`], files), true);
+  assert.equal(touches([`${files.project}/other-session.jsonl`, `${files.project}/sess-10.jsonl`], files), false);
+  assert.equal(touches([`${files.project}/sess-1/subagents-x/a.jsonl`], files), false);
+  assert.equal(touches([], files), false);
+});
+
+test("bridgeTouched keeps only changes to this terminal's session and message records", () => {
+  const bridge = `${HOME}/.config/herdr-app/agent-chat`;
+  assert.equal(bridgeTouched(null, bridge, "t1"), true);
+  assert.equal(bridgeTouched([`${bridge}/sessions/t1.json`], bridge, "t1"), true);
+  assert.equal(bridgeTouched([`${bridge}/messages/t1.json`], bridge, "t1"), true);
+  assert.equal(bridgeTouched([bridge], bridge, "t1"), true);
+  assert.equal(bridgeTouched([`${HOME}/.config`], bridge, "t1"), true);
+  assert.equal(bridgeTouched([`${bridge}/sessions/t2.json`, `${bridge}/messages/t1y.json`, `${bridge}/heartbeat.json`, `${bridge}/sessions/t1.json.123.tmp`], bridge, "t1"), false);
+});
+
+test("complete keeps text up to and including the last newline", () => {
+  assert.equal(complete("a\nb\nc"), "a\nb\n");
+  assert.equal(complete("a\n"), "a\n");
+  assert.equal(complete("abc"), "");
+  assert.equal(complete(""), "");
+  assert.equal(complete(null), "");
+});
+
+test("utf8Length counts bytes as UTF-8 encodes them", () => {
+  for (const text of ["", "plain", "é", "naïve café", "→ ✓", "日本語", "emoji 😀 and 🧪", "\ud800 lone", "end \udc00", "mixed é😀→a\n"]) {
+    assert.equal(utf8Length(text), Buffer.byteLength(text, "utf8"), JSON.stringify(text));
+  }
+});
+
+test("chunks splits at line ends into pieces of about the size, and rejoins whole", () => {
+  const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(i)}\n`).join("");
+  const pieces = chunks(text, 100);
+  assert.equal(pieces.join(""), text);
+  assert.ok(pieces.length > 5);
+  assert.ok(pieces.every((piece) => piece.endsWith("\n")));
+  assert.ok(pieces.slice(0, -1).every((piece) => piece.length >= 100));
+  assert.deepEqual(chunks("a\nb\n", 1000), ["a\nb\n"]);
+  assert.deepEqual(chunks("", 10), []);
+});
+
+test("inert turns Markdown images into text and leaves code alone", () => {
+  assert.equal(inert("See ![logo](https://example.com/x.png) here"), "See !\\[logo](https://example.com/x.png) here");
+  assert.equal(inert("![a][ref] and ![b](c)"), "!\\[a][ref] and !\\[b](c)");
+  assert.equal(inert("Use `![x](y)` in code"), "Use `![x](y)` in code");
+  assert.equal(inert("Use ``a ` ![x](y)`` then ![z](w)"), "Use ``a ` ![x](y)`` then !\\[z](w)");
+  assert.equal(inert("Odd ` tick ![x](y)"), "Odd ` tick !\\[x](y)");
+  assert.equal(inert("```md\n![x](y)\n```\n![z](w)"), "```md\n![x](y)\n```\n!\\[z](w)");
+  assert.equal(inert("~~~\n![x](y)\n```\n![x](y)\n~~~\n![z](w)"), "~~~\n![x](y)\n```\n![x](y)\n~~~\n!\\[z](w)");
+  assert.equal(inert("````\n```\n![x](y)\n````\n![z](w)"), "````\n```\n![x](y)\n````\n!\\[z](w)");
+  assert.equal(inert("**bold** and [link](https://x.test)"), "**bold** and [link](https://x.test)");
+  assert.equal(inert(null), "");
+});
+
+test("clip caps long detail until all of it is asked for", () => {
+  const long = "x".repeat(DETAIL_LIMIT + 5);
+  assert.deepEqual(clip(long, false), { text: "x".repeat(DETAIL_LIMIT), more: 5 });
+  assert.deepEqual(clip(long, true), { text: long, more: 0 });
+  assert.deepEqual(clip("x".repeat(DETAIL_LIMIT), false), { text: "x".repeat(DETAIL_LIMIT), more: 0 });
+  assert.deepEqual(clip(undefined, false), { text: "", more: 0 });
+});
+
+test("rows lists every item of every turn, and an open agent row nests its own transcript", () => {
+  assert.deepEqual(keys(rows(TURNS, new Map())), ["p1", "th", "ag", "r1", "p2", "tl", "r2"]);
+  const open = new Map([["ag", "open"]]);
+  const list = rows(TURNS, open);
+  assert.deepEqual(keys(list), ["p1", "th", "ag", "ag/s1", "ag/s2", "r1", "p2", "tl", "r2"]);
+  assert.deepEqual(list.map((row) => [row.depth, row.turn]), [[0, 0], [0, 0], [0, 0], [1, 0], [1, 0], [0, 0], [0, 1], [0, 1], [0, 1]]);
+  open.set("ag/s2", "open");
+  assert.deepEqual(keys(rows(TURNS, open)).slice(3, 6), ["ag/s1", "ag/s2", "ag/s2/s3"]);
+  assert.equal(rows(TURNS, new Map([["th", "all"]]))[1].all, true);
+});
+
+test("rows ignores an open mark on an expanded item and a closed parent hides its children", () => {
+  const list = rows(TURNS, new Map([["p1", "open"], ["ag/s2", "open"]]));
+  assert.equal(list[0].open, false);
+  assert.deepEqual(keys(list), ["p1", "th", "ag", "r1", "p2", "tl", "r2"]);
+  assert.deepEqual(rows(null, new Map()), []);
+});
+
+test("indexOf falls back to the nearest listed parent of a key that went away", () => {
+  const list = rows(TURNS, new Map());
+  assert.equal(indexOf(list, "ag"), 2);
+  assert.equal(indexOf(list, "ag/s2/s3"), 2);
+  assert.equal(indexOf(list, "gone"), -1);
+  assert.equal(indexOf(list, null), -1);
+});
+
+test("windowStart shows the last rows of a long session", () => {
+  assert.equal(windowStart(10, WINDOW), 0);
+  assert.equal(windowStart(WINDOW + 7, WINDOW), 7);
+});
+
+test("atEnd reads the end of a scroll area, and counts an unreadable one as at the end", () => {
+  const area = (y, view, content) => ({ offset: () => ({ x: 0, y }), viewport_size: () => ({ width: 1, height: view }), content_size: () => ({ width: 1, height: content }) });
+  assert.equal(atEnd(area(400, 100, 500)), true);
+  assert.equal(atEnd(area(399.5, 100, 500)), true);
+  assert.equal(atEnd(area(300, 100, 500)), false);
+  assert.equal(atEnd(area(0, 0, 0)), true);
+  assert.equal(atEnd({ offset() { throw new Error("released"); } }), true);
+});
+
+test("keyAction maps the panel's keys and leaves chords to Herdr", () => {
+  const press = (key, modifiers = {}) => keyAction({ key, modifiers });
+  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "escape", "a", "tab"].map((k) => press(k)),
+    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "leave", "answer", "answer"]);
+  assert.equal(press("g", { shift: true }), "latest");
+  for (const modifiers of [{ control: true }, { alt: true }, { platform: true }, { function: true }, { shift: true }]) assert.equal(press("j", modifiers), null, JSON.stringify(modifiers));
+  assert.equal(press("x"), null);
+  assert.equal(keyAction(null), null);
+});
+
+test("step moves the selection, starting from the latest row, and follows only at the end", () => {
+  const list = rows(TURNS, new Map());
+  let state = step(fresh(), "prev", list);
+  assert.deepEqual([state.selected, state.follow], ["r2", true]);
+  state = step(state, "prev", list);
+  assert.deepEqual([state.selected, state.follow], ["tl", false]);
+  state = step(state, "next", list);
+  assert.deepEqual([state.selected, state.follow], ["r2", true]);
+  assert.equal(step(state, "next", list).selected, "r2");
+  assert.equal(step(fresh({ selected: "p1" }), "prev", list).selected, "p1");
+  assert.equal(step(fresh({ selected: "p1" }), "page-down", list).selected, "r2");
+  assert.equal(step(fresh({ selected: "r2" }), "page-up", list).selected, "p1");
+  assert.equal(step(fresh({ selected: "gone" }), "next", list).selected, "r2");
+});
+
+test("step jumps to the latest row and to the first shown row", () => {
+  const list = rows(TURNS, new Map());
+  assert.deepEqual([step(fresh({ selected: "p1", follow: false }), "latest", list).selected, step(fresh({ selected: "p1", follow: false }), "latest", list).follow], ["r2", true]);
+  assert.equal(step(fresh({ selected: "r2" }), "first", list).selected, "p1");
+  assert.equal(step(fresh({ selected: "r2", shown: 3 }), "first", list).selected, "p2");
+});
+
+test("step moves between turns", () => {
+  const list = rows(TURNS, new Map());
+  assert.equal(step(fresh({ selected: "th" }), "next-turn", list).selected, "p2");
+  assert.equal(step(fresh({ selected: "tl" }), "next-turn", list).selected, "r2");
+  assert.equal(step(fresh({ selected: "tl" }), "prev-turn", list).selected, "p2");
+  assert.equal(step(fresh({ selected: "p2" }), "prev-turn", list).selected, "p1");
+  assert.equal(step(fresh({ selected: "p1" }), "prev-turn", list).selected, "p1");
+});
+
+test("step opens and closes a folded row, and leaves an expanded row as it is", () => {
+  const list = rows(TURNS, new Map());
+  const opened = step(fresh({ selected: "th" }), "toggle", list);
+  assert.deepEqual([...opened.open], [["th", "open"]]);
+  assert.equal(opened.follow, false);
+  assert.deepEqual([...step(opened, "toggle", rows(TURNS, opened.open)).open], []);
+  assert.deepEqual([...step(fresh({ selected: "th" }), "open", list).open], [["th", "open"]]);
+  assert.deepEqual([...step({ ...opened }, "close", rows(TURNS, opened.open)).open], []);
+  const expanded = step(fresh({ selected: "p1" }), "toggle", list);
+  assert.deepEqual([expanded.selected, [...expanded.open]], ["p1", []]);
+  assert.equal(step(fresh({ selected: "p1" }), "open", list).open.size, 0);
+});
+
+test("step walks into an open agent's transcript and back out to the agent", () => {
+  const open = new Map([["ag", "open"]]);
+  const list = rows(TURNS, open);
+  assert.equal(step(fresh({ selected: "ag", open }), "open", list).selected, "ag/s1");
+  assert.equal(step(fresh({ selected: "th", open: new Map([["th", "open"]]) }), "open", rows(TURNS, new Map([["th", "open"]]))).selected, "th");
+  const back = step(fresh({ selected: "ag/s2", open }), "close", list);
+  assert.deepEqual([back.selected, [...back.open]], ["ag", [["ag", "open"]]]);
+  assert.equal(step(fresh({ selected: "th", open }), "close", list).selected, "th");
+});
+
+test("step shows all of a clipped detail only when the open row is clipped", () => {
+  const big = [turn("p", [item("p", "prompt", "expanded"), item("b", "tool", "folded", { detail: "y".repeat(DETAIL_LIMIT + 1) }), item("s", "tool")])];
+  const open = new Map([["b", "open"], ["s", "open"]]);
+  const list = rows(big, open);
+  assert.equal(step(fresh({ selected: "b", open }), "more", list).open.get("b"), "all");
+  assert.equal(step(fresh({ selected: "s", open }), "more", list).open.get("s"), "open");
+  assert.equal(step(fresh({ selected: "b" }), "more", rows(big, new Map())).open.size, 0);
+});
+
+test("step grows the shown window when the selection moves above it", () => {
+  const many = [turn("p", [item("p", "prompt", "expanded"), ...Array.from({ length: WINDOW + 20 }, (_, i) => item(`t${i}`, "tool"))])];
+  const list = rows(many, new Map());
+  const top = list[windowStart(list.length, WINDOW)].key;
+  const state = step(fresh({ selected: top }), "prev", list);
+  assert.equal(state.shown, WINDOW * 2);
+  assert.equal(step(fresh({ selected: list[list.length - 1].key }), "prev", list).shown, WINDOW);
+  assert.equal(step(fresh({ selected: list[PAGE + 1].key, shown: WINDOW }), "first", list).shown, WINDOW);
+});
+
+test("step marks leave for escape, and does nothing on an empty list", () => {
+  assert.equal(step(fresh(), "leave", []).leave, true);
+  assert.equal(step(fresh({ leave: true }), "next", []).leave, false);
+  assert.equal(step(fresh(), "next", []).selected, null);
+  assert.equal(step(fresh({ leave: true }), "unknown", rows(TURNS, new Map())).leave, false);
+});
+
+test("iconOf names the thinking, sub-agent and tool kinds, and no other kind", () => {
+  assert.deepEqual(["thinking", "agent", "tool"].map((kind) => iconOf({ kind })), ["🧠", "🤖", "🛠️"]);
+  for (const kind of ["hook", "note", "notification", "message", "compaction", "narration", "prompt", "reply", "error", "question", "constructor", "toString", "", undefined]) assert.equal(iconOf({ kind }), null, String(kind));
+  assert.equal(iconOf(null), null);
+  assert.equal(iconOf(undefined), null);
+});
+
+test("statusText names running, failed and question states", () => {
+  assert.equal(statusText({ kind: "tool", status: "running" }), "running");
+  assert.equal(statusText({ kind: "agent", status: "error" }), "failed");
+  assert.equal(statusText({ kind: "tool", status: "done" }), "");
+  assert.equal(statusText({ kind: "question", status: "open" }), "Answer in the terminal");
+  assert.equal(statusText({ kind: "question", status: "answered" }), "Answered");
+  assert.equal(statusText({ kind: "question", status: "declined" }), "Declined");
+  assert.equal(statusText({ kind: "thinking" }), "");
+});
+
+test("the panel logic imports nothing and runs without Node globals", () => {
+  const source = readFileSync(new URL("../mods/agent-chat/panel.js", import.meta.url), "utf8");
+  assert.ok(!/^\s*import\b/m.test(source));
+  const sandbox = {};
+  runInNewContext(`${source.replace(/^export /gm, "")}\nglobalThis.utf8Length = utf8Length;`, sandbox);
+  for (const name of ["process", "require", "Buffer", "setTimeout", "setInterval"]) assert.equal(runInNewContext(`typeof ${name}`, sandbox), "undefined", name);
+  assert.equal(sandbox.utf8Length("é"), 2);
+});

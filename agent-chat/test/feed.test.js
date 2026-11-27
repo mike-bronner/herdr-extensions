@@ -1,0 +1,200 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { CHUNK, createFeed } from "../mods/agent-chat/feed.js";
+import { createReader } from "../mods/agent-chat/transcript.js";
+import { MAIN, AGENTS, jsonl, user, assistant } from "./fixtures/session.js";
+
+const PATH = "/home/me/.claude/projects/-work-demo/sess-1.jsonl";
+const SUB = "/home/me/.claude/projects/-work-demo/sess-1/subagents";
+
+function disk(start = {}) {
+  const files = new Map(Object.entries(start));
+  const calls = [];
+  const io = {
+    pauses: 0,
+    read: async (path) => {
+      calls.push(["read", path]);
+      if (!files.has(path)) throw new Error("ENOENT");
+      return files.get(path);
+    },
+    tail: async (path, bytes) => {
+      calls.push(["tail", path, bytes]);
+      if (!files.has(path)) return null;
+      return Buffer.from(files.get(path), "utf8").subarray(bytes).toString("utf8");
+    },
+    list: async (dir) => {
+      calls.push(["list", dir]);
+      const names = [...files.keys()].filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1));
+      if (!names.length) throw new Error("ENOENT");
+      return names;
+    },
+    pause: async () => { io.pauses += 1; },
+  };
+  return { files, calls, io, append: (path, text) => files.set(path, (files.get(path) ?? "") + text) };
+}
+
+const flat = (feed) => feed.turns().flatMap((turn) => turn.items);
+const texts = (feed) => flat(feed).filter((item) => item.display === "expanded").map((item) => item.detail);
+
+function whole() {
+  const start = { [PATH]: jsonl(MAIN) };
+  for (const [id, entries] of Object.entries(AGENTS)) start[`${SUB}/agent-${id}.jsonl`] = jsonl(entries);
+  return start;
+}
+
+test("a first sync reads the transcript and every sub-agent file into the same turns as the reader alone", async () => {
+  const d = disk(whole());
+  const feed = createFeed(PATH);
+  assert.equal(feed.ready, false);
+  await feed.sync(null, d.io);
+  const direct = createReader();
+  direct.push(jsonl(MAIN), "main");
+  for (const entries of Object.values(AGENTS)) direct.push(jsonl(entries), "agent");
+  assert.deepEqual(feed.turns(), direct.turns());
+  assert.equal(feed.ready, true);
+  assert.equal(feed.version, 1 + Object.keys(AGENTS).length);
+  assert.ok(flat(feed).find((item) => item.id === "ag-1").transcript.length > 0);
+});
+
+test("new lines arrive through a tail from the byte after the last whole line read", async () => {
+  const d = disk({ [PATH]: jsonl([user("u1", "Héllo 😀", { origin: { kind: "human" } })]) });
+  const feed = createFeed(PATH);
+  await feed.sync([PATH], d.io);
+  const size = Buffer.byteLength(d.files.get(PATH), "utf8");
+  d.append(PATH, jsonl([assistant("a1", [{ type: "text", text: "Réponse ✓" }])]));
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(d.calls.filter(([kind]) => kind === "tail"), [["tail", PATH, size]]);
+  assert.deepEqual(texts(feed), ["Héllo 😀", "Réponse ✓"]);
+});
+
+test("a line still being written waits until its newline arrives", async () => {
+  const line = JSON.stringify(user("u1", "Wait for me", { origin: { kind: "human" } }));
+  const d = disk({ [PATH]: line.slice(0, 20) });
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  assert.deepEqual([feed.ready, feed.turns(), feed.version], [true, [], 0]);
+  d.files.set(PATH, `${line}\n`);
+  await feed.sync(null, d.io);
+  assert.deepEqual(texts(feed), ["Wait for me"]);
+  assert.deepEqual(d.calls.filter(([kind]) => kind !== "list").map(([kind]) => kind), ["read", "read"]);
+});
+
+test("a cut inside a multi-byte character never splits it, because only whole lines are taken", async () => {
+  const line = `${JSON.stringify(user("u1", "naïve 😀 café", { origin: { kind: "human" } }))}\n`;
+  const d = disk({ [PATH]: line });
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  const next = `${JSON.stringify(user("u2", "😀😀 two", { origin: { kind: "human" } }))}\n`;
+  const bytes = Buffer.from(next, "utf8");
+  const emoji = bytes.indexOf(Buffer.from("😀", "utf8"));
+  d.files.set(PATH, line + bytes.subarray(0, emoji + 2).toString("utf8"));
+  await feed.sync([PATH], d.io);
+  d.files.set(PATH, line + next);
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(texts(feed), ["naïve 😀 café", "😀😀 two"]);
+});
+
+test("a missing transcript is not ready and reads again on the next sync", async () => {
+  const d = disk();
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  assert.deepEqual([feed.ready, feed.version], [false, 0]);
+  d.files.set(PATH, jsonl([user("u1", "Now here", { origin: { kind: "human" } })]));
+  await feed.sync([PATH], d.io);
+  assert.deepEqual([feed.ready, texts(feed)], [true, ["Now here"]]);
+});
+
+test("a failed tail keeps the place and the next one goes on from there", async () => {
+  const d = disk({ [PATH]: jsonl([user("u1", "One", { origin: { kind: "human" } })]) });
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  d.append(PATH, jsonl([user("u2", "Two", { origin: { kind: "human" } })]));
+  const tail = d.io.tail;
+  d.io.tail = async () => { throw new Error("tail failed"); };
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(texts(feed), ["One"]);
+  d.io.tail = async () => null;
+  await feed.sync([PATH], d.io);
+  d.io.tail = tail;
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(texts(feed), ["One", "Two"]);
+});
+
+test("a change to another session's file reads nothing", async () => {
+  const d = disk(whole());
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  d.calls.length = 0;
+  await feed.sync(["/home/me/.claude/projects/-work-demo/other.jsonl"], d.io);
+  assert.deepEqual(d.calls, []);
+});
+
+test("a change to the transcript alone reads only the transcript", async () => {
+  const d = disk(whole());
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  d.calls.length = 0;
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["tail", PATH]]);
+});
+
+test("a new sub-agent file is read in full when its folder changes, and an old one only from its place", async () => {
+  const d = disk({ [PATH]: jsonl(MAIN) });
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  const [id, entries] = Object.entries(AGENTS)[0];
+  const file = `${SUB}/agent-${id}.jsonl`;
+  d.files.set(file, jsonl(entries.slice(0, 1)));
+  await feed.sync([file], d.io);
+  d.calls.length = 0;
+  d.append(file, jsonl(entries.slice(1)));
+  d.files.set(`${SUB}/agent-new.meta.json`, "{}");
+  await feed.sync([file], d.io);
+  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["list", SUB], ["tail", file]]);
+  const agent = flat(feed).find((item) => item.agentId === id);
+  assert.equal(agent.transcript.length, createReaderCount(entries));
+});
+
+function createReaderCount(entries) {
+  const reader = createReader();
+  reader.push(jsonl(MAIN));
+  reader.push(jsonl(entries));
+  return reader.turns().flatMap((turn) => turn.items).find((item) => item.agentId === entries[0].agentId).transcript.length;
+}
+
+test("a large file is fed in chunks with a pause between them", async () => {
+  const many = Array.from({ length: 400 }, (_, i) => user(`u${i}`, `Prompt ${i} ${"x".repeat(1000)}`, { origin: { kind: "human" } }));
+  const text = jsonl(many);
+  assert.ok(text.length > CHUNK);
+  const d = disk({ [PATH]: text });
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  assert.ok(d.io.pauses >= Math.floor(text.length / CHUNK));
+  assert.equal(feed.turns().length, 400);
+  assert.equal(feed.version, 1);
+});
+
+test("syncs started together run one after another and never read a line twice", async () => {
+  const d = disk({ [PATH]: jsonl([user("u1", "One", { origin: { kind: "human" } })]) });
+  const feed = createFeed(PATH);
+  const first = feed.sync(null, d.io);
+  d.append(PATH, jsonl([user("u2", "Two", { origin: { kind: "human" } })]));
+  const second = feed.sync([PATH], d.io);
+  const third = feed.sync([PATH], d.io);
+  await Promise.all([first, second, third]);
+  assert.deepEqual(texts(feed), ["One", "Two"]);
+});
+
+test("a sub-agent listing that fails or holds odd names reads only real sub-agent files", async () => {
+  const d = disk({ [PATH]: jsonl(MAIN) });
+  const feed = createFeed(PATH);
+  d.io.list = async () => ["agent-a.jsonl", "nested/x.jsonl", 7, "agent-a.meta.json"];
+  d.files.set(`${SUB}/agent-a.jsonl`, jsonl(AGENTS[Object.keys(AGENTS)[0]]));
+  await feed.sync(null, d.io);
+  assert.deepEqual(d.calls.filter(([kind]) => kind === "read").map(([, path]) => path), [PATH, `${SUB}/agent-a.jsonl`]);
+  d.io.list = async () => "not a list";
+  await feed.sync(null, d.io);
+  d.io.list = async () => { throw new Error("gone"); };
+  await feed.sync(null, d.io);
+  assert.equal(feed.ready, true);
+});

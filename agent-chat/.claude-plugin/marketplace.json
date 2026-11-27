@@ -1,0 +1,18 @@
+{
+  "name": "herdr-agent-chat",
+  "owner": {
+    "name": "Mike Bronner"
+  },
+  "metadata": {
+    "description": "The Claude Code side of the herdr-agent-chat mod for Herdr.app."
+  },
+  "plugins": [
+    {
+      "name": "herdr-agent-chat",
+      "description": "Hands Claude Code's AskUserQuestion calls, each turn's final message and each session's transcript location to the herdr-agent-chat mod in Herdr.app, and falls back to the terminal dialog when the mod does not answer.",
+      "category": "productivity",
+      "source": "./plugin",
+      "homepage": "https://github.com/mike-bronner/herdr-agent-chat"
+    }
+  ]
+}

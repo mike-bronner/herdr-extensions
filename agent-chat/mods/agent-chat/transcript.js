@@ -1,0 +1,348 @@
+const SUMMARY_LENGTH = 120;
+const PEER_TAGS = ["<agent-message", "<cross-session-message"];
+const OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"];
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const asText = (value) => (typeof value === "string" ? value : "");
+const asList = (value) => (Array.isArray(value) ? value : []);
+
+export function oneLine(value) {
+  const line = asText(value).split("\n").map((part) => part.trim()).find(Boolean) ?? "";
+  const flat = line.replace(/\s+/g, " ");
+  return flat.length > SUMMARY_LENGTH ? `${flat.slice(0, SUMMARY_LENGTH - 1)}…` : flat;
+}
+
+function blocksText(content) {
+  if (typeof content === "string") return content;
+  return asList(content)
+    .map((block) => (!isObject(block) ? "" : block.type === "image" ? "[image]" : asText(block.text)))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function tag(source, name) {
+  const open = source.indexOf(`<${name}>`);
+  const close = source.lastIndexOf(`</${name}>`);
+  return open === -1 || close < open ? "" : source.slice(open + name.length + 2, close).trim();
+}
+
+function json(value) {
+  try {
+    return JSON.stringify(value, null, 2) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function inputLine(input) {
+  for (const key of ["description", "command", "file_path", "pattern", "path", "url", "query", "skill", "prompt"]) {
+    const line = oneLine(input[key]);
+    if (line) return line;
+  }
+  return oneLine(Object.values(input).find((value) => typeof value === "string"));
+}
+
+function questions(input) {
+  return asList(input.questions).filter(isObject).map((question) => ({
+    question: asText(question.question),
+    header: asText(question.header),
+    multiSelect: question.multiSelect === true,
+    options: asList(question.options).filter(isObject).map((option) => ({
+      label: asText(option.label),
+      description: asText(option.description),
+      ...(typeof option.preview === "string" ? { preview: option.preview } : {}),
+    })),
+  }));
+}
+
+function answers(value) {
+  if (!isObject(value)) return null;
+  return Object.fromEntries(Object.entries(value).filter(([, answer]) => typeof answer === "string"));
+}
+
+function questionDetail(item) {
+  return item.questions
+    .map((question) => [
+      question.header ? `${question.header}: ${question.question}` : question.question,
+      ...question.options.map((option) => `- ${option.label}${option.description ? `: ${option.description}` : ""}`),
+      ...(typeof item.answers?.[question.question] === "string" ? [`Answer: ${item.answers[question.question]}`] : []),
+    ].join("\n"))
+    .concat((item.status === "declined" || !item.answers) && item.result ? [item.result] : [])
+    .join("\n\n");
+}
+
+function callDetail(item) {
+  const head = item.kind === "agent" ? item.prompt : item.kind === "message" ? item.text : json(item.input);
+  return item.result ? `${head}\n\n${item.result}` : head;
+}
+
+function unwrapPeer(source) {
+  const open = source.indexOf(">");
+  const close = source.lastIndexOf("</");
+  return open === -1 || close <= open ? source : source.slice(open + 1, close).trim();
+}
+
+function peerSender(source) {
+  return /\bfrom-name="([^"]*)"/.exec(source)?.[1] ?? /\bfrom="([^"]*)"/.exec(source)?.[1] ?? "";
+}
+
+export function createReader() {
+  const buffers = new Map();
+  const seen = new Set();
+  const main = [];
+  const agents = new Map();
+  const parents = new Map();
+  const calls = new Map();
+  const linked = new Map();
+  let spoken = [];
+  let lineCount = 0;
+
+  const stream = (agentId) => {
+    if (!agents.has(agentId)) agents.set(agentId, []);
+    return agents.get(agentId);
+  };
+
+  function add(context, index, kind, display, summary, detail, extra = {}) {
+    const item = {
+      ...extra,
+      id: extra.id || `${context.uuid || `line-${context.line}`}:${index}`,
+      kind,
+      display: context.agentId === null ? display : "folded",
+      summary: oneLine(summary) || kind,
+      detail,
+      timestamp: context.timestamp,
+    };
+    context.list.push(item);
+    if (context.agentId === null) settle(item);
+    return item;
+  }
+
+  function settle(item) {
+    if (item.kind === "reply") spoken.push(item);
+    else if (item.kind === "prompt" || item.kind === "question") spoken = [];
+    else if (item.kind === "tool" || item.kind === "agent" || item.direction === "out") {
+      for (const reply of spoken) Object.assign(reply, { kind: "narration", display: "folded" });
+      spoken = [];
+    }
+  }
+
+  function assistantText(context, index, value) {
+    if (!value.trim()) return;
+    if (context.entry.isApiErrorMessage === true) add(context, index, "error", "expanded", value, value);
+    else add(context, index, "reply", "expanded", value, value);
+  }
+
+  function toolCall(context, index, block) {
+    const id = asText(block.id);
+    const name = asText(block.name) || "tool";
+    const input = isObject(block.input) ? block.input : {};
+    const base = { id, name, status: "running", result: null };
+    let item;
+    if (name === "AskUserQuestion") {
+      item = add(context, index, "question", "expanded", "", "", { ...base, status: "open", questions: questions(input), answers: null });
+      item.summary = oneLine(item.questions[0]?.question) || "Question";
+      item.detail = questionDetail(item);
+    } else if (name === "Agent" || name === "Task") {
+      const type = asText(input.subagent_type);
+      const description = asText(input.description);
+      item = add(context, index, "agent", "folded", `Agent${type ? ` (${type})` : ""}: ${description || oneLine(input.prompt)}`, "", {
+        ...base, agentType: type, description, prompt: asText(input.prompt), agentId: null, transcript: [],
+      });
+    } else if (name === "SendMessage") {
+      const to = asText(input.to) || asText(input.recipient);
+      const text = asText(input.message) || asText(input.content);
+      item = add(context, index, "message", "folded", `Message to ${to || "agent"}: ${asText(input.summary) || oneLine(text)}`, "", {
+        ...base, direction: "out", peer: to, text,
+      });
+    } else {
+      const line = inputLine(input);
+      item = add(context, index, "tool", "folded", line ? `${name}: ${line}` : name, "", { ...base, input });
+    }
+    if (item.kind !== "question") item.detail = callDetail(item);
+    if (id) calls.set(id, item);
+  }
+
+  function link(item, agentId, owner) {
+    for (let at = owner; at !== null; at = parents.get(at) ?? null) if (at === agentId) return;
+    parents.set(agentId, owner);
+    linked.set(agentId, item);
+    item.agentId = agentId;
+    item.transcript = stream(agentId);
+  }
+
+  function toolResult(context, block) {
+    const item = calls.get(asText(block.tool_use_id));
+    if (!item) return;
+    const meta = isObject(context.entry.toolUseResult) ? context.entry.toolUseResult : {};
+    const failed = block.is_error === true;
+    item.result = blocksText(block.content);
+    if (item.kind === "question") {
+      item.answers = answers(meta.answers);
+      item.status = failed ? "declined" : "answered";
+      if (isObject(meta.annotations)) item.annotations = meta.annotations;
+      item.detail = questionDetail(item);
+      return;
+    }
+    if (item.kind === "agent" && asText(meta.agentId)) link(item, meta.agentId, context.agentId);
+    const launched = item.kind === "agent" && (meta.isAsync === true || meta.status === "async_launched");
+    item.status = failed ? "error" : launched ? "running" : "done";
+    item.detail = callDetail(item);
+  }
+
+  function notification(context, index, source) {
+    const status = tag(source, "status");
+    const result = tag(source, "result");
+    const summary = tag(source, "summary");
+    const item = calls.get(tag(source, "tool-use-id"));
+    if (item?.kind === "agent") {
+      item.status = /^(completed|done|success)/i.test(status) ? "done" : "error";
+      item.result = result || summary;
+      item.detail = callDetail(item);
+      return;
+    }
+    add(context, index, "notification", "folded", summary || "Background task finished", source, { status, result });
+  }
+
+  function userText(context, index, source) {
+    const trimmed = source.trim();
+    if (!trimmed) return;
+    const origin = isObject(context.entry.origin) ? context.entry.origin : {};
+    if (origin.kind === "task-notification" || trimmed.startsWith("<task-notification>")) return notification(context, index, trimmed);
+    if (origin.kind === "peer" || PEER_TAGS.some((open) => trimmed.startsWith(open))) {
+      const peer = asText(origin.name) || asText(origin.from) || peerSender(trimmed);
+      const text = asText(origin.body) || unwrapPeer(trimmed);
+      const agent = origin.handback === true ? linked.get(asText(origin.from)) : undefined;
+      if (agent) {
+        Object.assign(agent, { status: "done", result: asText(origin.handbackReportText) || text });
+        agent.detail = callDetail(agent);
+      }
+      return add(context, index, "message", "folded", `Message from ${peer || "agent"}: ${oneLine(text)}`, text, { direction: "in", peer, text });
+    }
+    if (trimmed.startsWith("<local-command-caveat>")) return;
+    if (context.entry.isMeta === true) return add(context, index, "note", "folded", trimmed, trimmed);
+    const output = OUTPUT_TAGS.find((name) => trimmed.startsWith(`<${name}>`));
+    if (output) {
+      const text = OUTPUT_TAGS.map((name) => tag(trimmed, name)).filter(Boolean).join("\n");
+      return add(context, index, "note", "folded", `Command output: ${oneLine(text)}`, text);
+    }
+    if (trimmed.startsWith("[Request interrupted")) return add(context, index, "note", "folded", trimmed, trimmed);
+    const command = /^<command-(name|message)>/.test(trimmed) ? tag(trimmed, "command-name") : "";
+    const shell = trimmed.startsWith("<bash-input>") ? tag(trimmed, "bash-input") : "";
+    const text = command ? [command, tag(trimmed, "command-args")].filter(Boolean).join(" ") : shell ? `! ${shell}` : trimmed;
+    add(context, index, "prompt", "expanded", text, text);
+  }
+
+  function userEntry(context) {
+    const content = context.entry.message.content;
+    if (context.entry.isCompactSummary === true) {
+      const text = blocksText(content);
+      return add(context, 0, "compaction", "folded", "Conversation compacted", text);
+    }
+    if (typeof content === "string") return userText(context, 0, content);
+    const text = [];
+    asList(content).forEach((block, index) => {
+      if (!isObject(block)) return;
+      if (block.type === "tool_result") toolResult(context, block);
+      else if (block.type === "text" && asText(block.text).startsWith("[Request interrupted")) userText(context, index, block.text);
+      else if (block.type === "text" || block.type === "image") text.push(blocksText([block]));
+    });
+    if (text.length) userText(context, "text", text.join("\n"));
+  }
+
+  function assistantEntry(context) {
+    const content = context.entry.message.content;
+    if (typeof content === "string") return assistantText(context, 0, content);
+    asList(content).forEach((block, index) => {
+      if (!isObject(block)) return;
+      if (block.type === "text") assistantText(context, index, asText(block.text));
+      else if (block.type === "thinking" || block.type === "redacted_thinking") {
+        const thought = asText(block.thinking);
+        if (thought.trim()) add(context, index, "thinking", "folded", `Thinking: ${oneLine(thought)}`, thought);
+      } else if (block.type === "tool_use") toolCall(context, index, block);
+    });
+  }
+
+  function hookEntry(context) {
+    const hook = context.entry.attachment;
+    const output = [asText(hook.content) || asList(hook.content).filter((part) => typeof part === "string").join("\n"), asText(hook.stdout), asText(hook.stderr)]
+      .filter(Boolean).join("\n");
+    const record = { event: asText(hook.hookEvent), name: asText(hook.hookName), type: asText(hook.type), output, exitCode: typeof hook.exitCode === "number" ? hook.exitCode : null };
+    const owner = calls.get(asText(hook.toolUseID));
+    if (owner) (owner.hooks ??= []).push(record);
+    else add(context, 0, "hook", "folded", `Hook ${record.name || record.event || record.type}`, output || json(hook), record);
+  }
+
+  function systemEntry(context) {
+    const entry = context.entry;
+    if (entry.subtype === "stop_hook_summary") {
+      const errors = asList(entry.hookErrors).filter((error) => typeof error === "string");
+      if (errors.length) add(context, 0, "hook", "folded", `Stop hook error: ${oneLine(errors[0])}`, errors.join("\n\n"), { event: "Stop", name: "", type: "stop_hook_summary", output: errors.join("\n\n"), exitCode: null });
+      return;
+    }
+    if (entry.subtype === "informational" || entry.subtype === "away_summary") {
+      const text = asText(entry.content);
+      if (text.trim()) add(context, 0, "note", "folded", text, text);
+    }
+  }
+
+  function wakes(entry) {
+    if (entry.type === "system") return entry.subtype === "turn_duration" || entry.subtype === "stop_hook_summary";
+    if (entry.type !== "user" || !isObject(entry.message)) return false;
+    const content = entry.message.content;
+    return !Array.isArray(content) || !content.every((block) => isObject(block) && block.type === "tool_result");
+  }
+
+  function take(line) {
+    lineCount += 1;
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let entry;
+    try {
+      entry = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (!isObject(entry)) return;
+    const uuid = asText(entry.uuid);
+    if (uuid && seen.has(uuid)) return;
+    if (uuid) seen.add(uuid);
+    const sidechain = asText(entry.agentId) || (entry.isSidechain === true ? "" : null);
+    if (sidechain === null && wakes(entry)) spoken = [];
+    const context = { entry, uuid, line: lineCount, timestamp: asText(entry.timestamp) || null, agentId: sidechain, list: sidechain === null ? main : stream(sidechain) };
+    try {
+      if ((entry.type === "user" || entry.type === "assistant") && isObject(entry.message)) (entry.type === "user" ? userEntry : assistantEntry)(context);
+      else if (entry.type === "system") systemEntry(context);
+      else if (entry.type === "attachment" && isObject(entry.attachment) && asText(entry.attachment.type).startsWith("hook_")) hookEntry(context);
+    } catch {
+      return;
+    }
+  }
+
+  function push(chunk, source = "") {
+    if (typeof chunk !== "string" || !chunk) return;
+    const key = String(source);
+    if (!buffers.has(key)) buffers.set(key, []);
+    const parts = buffers.get(key);
+    let start = 0;
+    for (let at = chunk.indexOf("\n"); at !== -1; at = chunk.indexOf("\n", start)) {
+      parts.push(chunk.slice(start, at));
+      const line = parts.join("");
+      parts.length = 0;
+      start = at + 1;
+      take(line);
+    }
+    if (start < chunk.length) parts.push(chunk.slice(start));
+  }
+
+  function turns() {
+    const result = [];
+    for (const item of main) {
+      const opens = item.kind === "prompt";
+      if (opens || !result.length) result.push({ id: opens ? item.id : "start", prompt: opens ? item : null, items: [] });
+      result[result.length - 1].items.push(item);
+    }
+    return result;
+  }
+
+  return { push, turns };
+}

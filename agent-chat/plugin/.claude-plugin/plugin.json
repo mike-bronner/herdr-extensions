@@ -1,0 +1,11 @@
+{
+  "name": "herdr-agent-chat",
+  "description": "Hands Claude Code's AskUserQuestion calls, each turn's final message and each session's transcript location to the herdr-agent-chat mod in Herdr.app, and falls back to the terminal dialog when the mod does not answer.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Mike Bronner",
+    "url": "https://github.com/mike-bronner"
+  },
+  "repository": "https://github.com/mike-bronner/herdr-agent-chat",
+  "license": "MIT"
+}
