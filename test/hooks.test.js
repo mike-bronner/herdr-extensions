@@ -22,7 +22,8 @@ function home(t) {
 const rootOf = (h) => join(h, ".config", "herdr-app", "agent-chat");
 
 function keepBeating(t, h) {
-  const write = () => writeFileSync(join(rootOf(h), "heartbeat.json"), JSON.stringify({ protocol: 1, at: Date.now() }));
+  mkdirSync(join(rootOf(h), "panels", "t1y"), { recursive: true });
+  const write = () => writeFileSync(join(rootOf(h), "panels", "t1y", "p1.json"), JSON.stringify({ protocol: 1, terminal: "t1y", at: Date.now(), showing: ["toolu_cli"] }));
   write();
   const timer = setInterval(write, 200);
   t.after(() => clearInterval(timer));
@@ -69,7 +70,7 @@ test("outside Herdr the AskUserQuestion hook prints nothing and exits 0, so the 
   assert.equal(existsSync(join(rootOf(h), "questions")), false);
 });
 
-test("with no heartbeat the AskUserQuestion hook prints nothing and ends well within 2 seconds", async (t) => {
+test("with no panel beat the AskUserQuestion hook prints nothing and ends well within 2 seconds", async (t) => {
   const h = home(t);
   const { done } = run("PreToolUse", call, { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" });
   const r = await done;
@@ -123,7 +124,7 @@ test("a headless run in a Herdr terminal steps aside in every hook", async (t) =
   const stop = await run("Stop", { last_assistant_message: "hi" }, env).done;
   const session = await run("SessionStart", start, env).done;
   for (const r of [ask, stop, session]) assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
-  assert.deepEqual(readdirSync(rootOf(h)), ["heartbeat.json"]);
+  assert.deepEqual(readdirSync(rootOf(h)), ["panels"]);
 });
 
 test("with no node on the PATH every hook prints nothing and exits 0", async (t) => {
@@ -136,7 +137,7 @@ test("with no node on the PATH every hook prints nothing and exits 0", async (t)
     const r = await run(event, event === "SessionStart" ? start : call, env).done;
     assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
   }
-  assert.deepEqual(readdirSync(rootOf(h)), ["heartbeat.json"]);
+  assert.deepEqual(readdirSync(rootOf(h)), ["panels"]);
 });
 
 test("stdin that is not JSON gives exit 0 and no output or bridge writes, in every hook", async (t) => {
@@ -147,7 +148,7 @@ test("stdin that is not JSON gives exit 0 and no output or bridge writes, in eve
     const r = await run(event, "{not json", env, true).done;
     assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
   }
-  assert.deepEqual(readdirSync(rootOf(h)), ["heartbeat.json"]);
+  assert.deepEqual(readdirSync(rootOf(h)), ["panels"]);
 });
 
 test("the Stop hook writes the final message for its terminal and prints nothing", async (t) => {

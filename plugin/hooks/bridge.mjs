@@ -1,10 +1,11 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const PROTOCOL = 1;
 export const STALE_MS = 1500;
 export const SKEW_MS = 250;
+export const SHOW_MS = 1500;
 export const POLL_MS = 100;
 export const DEADLINE_MS = 540000;
 
@@ -39,11 +40,18 @@ function writeJson(path, doc) {
   renameSync(tmp, path);
 }
 
-export function heartbeatFresh(root, now) {
-  const beat = readJson(join(root, "heartbeat.json"));
-  if (beat?.protocol !== PROTOCOL || !Number.isFinite(beat.at)) return false;
-  const age = (now ?? Date.now()) - beat.at;
-  return age >= -SKEW_MS && age <= STALE_MS;
+export function panelState(root, terminal, id, now) {
+  let names;
+  try {
+    names = readdirSync(join(root, "panels", terminal));
+  } catch {
+    return "none";
+  }
+  const beats = names.filter((name) => name.endsWith(".json")).map((name) => readJson(join(root, "panels", terminal, name)));
+  const at = now ?? Date.now();
+  const fresh = beats.filter((beat) => beat?.protocol === PROTOCOL && beat.terminal === terminal && Number.isFinite(beat.at) && at - beat.at >= -SKEW_MS && at - beat.at <= STALE_MS);
+  if (fresh.some((beat) => Array.isArray(beat.showing) && beat.showing.includes(id))) return "showing";
+  return fresh.length ? "alive" : "none";
 }
 
 function questionsOf(input) {
@@ -93,7 +101,7 @@ function allow(input, answers) {
   };
 }
 
-async function wait(p, input, pollMs, deadline) {
+async function wait(p, input, pollMs, askedAt, deadline) {
   for (;;) {
     const gone = !existsSync(p.question);
     const doc = readJson(p.answer);
@@ -101,14 +109,16 @@ async function wait(p, input, pollMs, deadline) {
       const answers = answersFrom(doc, p, input);
       return answers ? allow(input, answers) : null;
     }
-    if (gone || Date.now() >= deadline || !heartbeatFresh(p.root)) return null;
+    if (gone || Date.now() >= deadline) return null;
+    const state = panelState(p.root, p.terminal, p.id);
+    if (state === "none" || (state === "alive" && Date.now() - askedAt > SHOW_MS)) return null;
     await sleep(pollMs);
   }
 }
 
 export async function ask(input, env, { pollMs = POLL_MS, deadlineMs = DEADLINE_MS } = {}) {
   const p = pending(input, env);
-  if (!p || !heartbeatFresh(p.root)) return null;
+  if (!p || panelState(p.root, p.terminal, p.id) === "none") return null;
   try {
     mkdirSync(join(p.root, "questions"), { recursive: true });
     mkdirSync(join(p.root, "answers"), { recursive: true });
@@ -127,7 +137,7 @@ export async function ask(input, env, { pollMs = POLL_MS, deadlineMs = DEADLINE_
       pid: process.pid,
       questions: input.tool_input.questions,
     });
-    return await wait(p, input, pollMs, deadline);
+    return await wait(p, input, pollMs, askedAt, deadline);
   } catch {
     return null;
   } finally {

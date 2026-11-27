@@ -186,6 +186,7 @@ export function keyAction(event) {
     end: "latest", home: "first", g: "first",
     "]": "next-turn", "[": "prev-turn",
     m: "more", escape: "leave",
+    a: "answer", tab: "answer",
   }[key] ?? null;
 }
 

@@ -190,8 +190,8 @@ test("atEnd reads the end of a scroll area, and counts an unreadable one as at t
 
 test("keyAction maps the panel's keys and leaves chords to Herdr", () => {
   const press = (key, modifiers = {}) => keyAction({ key, modifiers });
-  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "escape"].map((k) => press(k)),
-    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "leave"]);
+  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "escape", "a", "tab"].map((k) => press(k)),
+    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "leave", "answer", "answer"]);
   assert.equal(press("g", { shift: true }), "latest");
   for (const modifiers of [{ control: true }, { alt: true }, { platform: true }, { function: true }, { shift: true }]) assert.equal(press("j", modifiers), null, JSON.stringify(modifiers));
   assert.equal(press("x"), null);

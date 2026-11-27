@@ -5,26 +5,26 @@ one folder. This page is the contract. A mod built against it needs nothing
 from the hook code.
 
 Protocol version: **1**. Every file below carries `"protocol": 1`. The hook
-treats a heartbeat of another version as stale, and refuses an answer of
+treats a panel beat of another version as stale, and refuses an answer of
 another version.
 
 ## The folder
 
 ```
 ~/.config/herdr-app/agent-chat/
-  heartbeat.json            written by the mod
-  questions/<id>.json       written by the hook
-  answers/<id>.json         written by the mod
-  messages/<terminal>.json  written by the hook
-  sessions/<terminal>.json  written by the hook
+  panels/<terminal>/<panel>.json  written by the mod
+  questions/<id>.json             written by the hook
+  answers/<id>.json               written by the mod
+  messages/<terminal>.json        written by the hook
+  sessions/<terminal>.json        written by the hook
 ```
 
 - The folder sits under `~/.config/herdr-app`, the one place a mod can write.
   It is not `data/` or `shared.json`, which Herdr owns. It is not inside
   `mods/`, because Herdr reloads a mod when a file in its folder changes.
-- The mod makes `agent-chat/` before it writes its first heartbeat. On a fresh
-  install nothing else has made it yet, and the hooks ask the mod nothing
-  until a heartbeat exists.
+- The mod makes `agent-chat/` and `panels/<terminal>/` before it writes its
+  first beat. On a fresh install nothing else has made them yet, and the hooks
+  ask the mod nothing until a beat exists.
 - The hooks make `questions/`, `answers/`, `messages/` and `sessions/` when
   they write to them. They never make `~/.config/herdr-app` itself. When that
   folder is missing, Herdr is not installed, and the hooks do nothing.
@@ -32,40 +32,78 @@ another version.
   `toolu_01AbC`. It is unique per call.
 - `<terminal>` is the Herdr terminal address from `HC_TERMINAL_ID`, such as
   `t1y`.
-- Both are plain names: letters, digits, `_` and `-`, at most 128 characters.
-  When either is anything else, the hooks do nothing.
+- `<panel>` names one running copy of the chat panel. The copy picks it when
+  it starts, such as `mi3k2x-1v8a0c`, and keeps it until it ends.
+- All three are plain names: letters, digits, `_` and `-`, at most 128
+  characters. When `<id>` or `<terminal>` is anything else, the hooks do
+  nothing.
 - Every file is JSON in UTF-8. Read only names that end in `.json`. Every
-  writer writes a temporary file in the same folder, with a name that does not
-  end in `.json`, and then renames it into place. So a reader never sees half
-  a file.
+  writer replaces a file atomically. The hooks write a temporary file in the
+  same folder, with a name that does not end in `.json`, and then rename it
+  into place. The mod writes with Herdr's `writeTextFile`, which replaces a
+  file atomically. So a reader never sees half a file.
 - Times are milliseconds since the Unix epoch, as `Date.now()` gives them.
 
-## Heartbeat
+## Panel beat
 
-The mod writes the heartbeat. The hook asks the mod only while it is fresh.
+A question goes to the mod only while a chat panel that shows the asking
+terminal is on screen. Each such panel says so in its own beat file.
 
 ```json
-{ "protocol": 1, "at": 1795430400000 }
+{ "protocol": 1, "terminal": "t1y", "at": 1795430400000, "showing": ["toolu_01AbC"] }
 ```
 
-- Write it every **500 ms** while the mod runs, with `at` set to `Date.now()`.
-  Write it atomically, as above. A half-written heartbeat reads as no
-  heartbeat.
-- The hook judges it fresh when `-250 <= now - at <= 1500`. The 250 ms
-  allows for a beat that lands between the hook reading its clock and reading
-  the file. A heartbeat older than 1500 ms, more than 250 ms in the future, of
-  another protocol, without a number in `at`, or that does not parse is stale.
-- Stop writing it when the mod should not get questions, for example when it
-  closes. Do not delete it: a stale file and a missing file mean the same.
+- A panel copy writes `panels/<terminal>/<panel>.json` every **500 ms**
+  while its pane is on screen, with `at` set to `Date.now()`. `terminal` is
+  the terminal the panel shows. `showing` lists the `id` of every question
+  card the panel has drawn and still shows.
+- While the Herdr window is hidden (`window().visible` is false: minimized,
+  covered, on another Space or on a sleeping display), `showing` lists every
+  open question of the terminal that the panel has read, drawn or not. The
+  card then waits in the panel for Mike to come back, and does not move to
+  the terminal dialog. Only the hook's deadline ends that wait.
+- On screen means all of these hold: Herdr has a window, the panel's pane is
+  in the shown tab of the shown space, and no other pane of that tab is
+  zoomed. A panel that does not know its own pane yet counts as off screen.
+  It learns its pane when it starts as the only chat pane in the shown tab,
+  or when it next has the keyboard.
+- When the panel goes off screen, or closes, it deletes its own beat file.
+  A copy that stops without closing, such as after a reload or a crash,
+  leaves a file that goes stale.
+- A beat is fresh when its `protocol` is 1, its `terminal` matches, and
+  `-250 <= now - at <= 1500`. The hook reads its clock after it reads the
+  beats, and the 250 ms allows for a small step of the clock. Any other
+  beat, a missing one and one that does not parse count as no beat.
+- When a panel starts, it deletes each beat file of its terminal whose `at`
+  is more than 60 seconds old, so stopped copies leave nothing behind.
 
-The 1500 ms limit and the 100 ms poll keep the terminal dialog within 2
-seconds of a call when the mod dies: the hook sees the stale heartbeat at most
-about 1600 ms after the last beat.
+The hook reads every beat for its terminal:
+
+- **No fresh beat** when the call arrives: the hook writes nothing, and the
+  terminal dialog shows at once.
+- **No fresh beat** while it waits: the dialog shows within 100 ms.
+- **Fresh beats, none listing the question**, more than **1500 ms** after
+  the hook wrote it: the dialog shows. A panel that is alive but does not show
+  this question, such as one that cannot read it, gives it back this way.
+- **A fresh beat that lists the question**: the hook keeps waiting.
+
+So a question that no panel shows reaches the terminal dialog within about
+1600 ms of the call. A panel that goes off screen or closes gives it back
+within about 600 ms. A copy that stops without closing gives it back within
+about 1600 ms of its last beat. A session never waits on a panel that is not
+on screen. A hidden Herdr window does not count as off screen: its card waits
+until the 540 s deadline, and then the terminal dialog shows.
+
+The first time a panel lists a question, it alerts Mike once for that card.
+It plays Herdr's `blocked` sound. It also posts a toast whose click focuses
+the panel's pane, unless the window is both visible and active. When Herdr
+already shows the terminal's agent as `blocked`, Herdr has alerted for it,
+and the panel adds neither.
 
 ## Question
 
 The hook writes `questions/<id>.json` when Claude Code calls `AskUserQuestion`
-and the heartbeat is fresh.
+and a fresh panel beat exists for its terminal.
 
 ```json
 {
@@ -103,11 +141,12 @@ and the heartbeat is fresh.
 - `pid` is the hook's process. A question file that outlives its `expires_at`
   belongs to a hook that was killed hard, and the mod can ignore it.
 - The hook deletes the question file when it ends, on every path: answer,
-  deadline, stale heartbeat, refused answer, or a stop from Claude Code. A
+  deadline, no panel showing it, refused answer, or a stop from Claude Code. A
   question file that disappears is no longer open.
 
 To find the questions for a pane, match `terminal` to the pane's terminal.
-Never show a question in a pane of another terminal.
+Never show a question in a pane of another terminal, and never list it in
+another terminal's beat.
 
 ## Answer
 
@@ -151,7 +190,7 @@ written, and the hook keeps waiting.
 
 Delete `questions/<id>.json`. The hook sees it gone within 100 ms, ends, and
 the terminal dialog shows. Use it for an "Answer in terminal" action, or when
-the mod will not show the question.
+the mod cannot write its answer.
 
 ## Final message
 
@@ -230,7 +269,7 @@ once, and Claude Code shows its own terminal dialog. The `Stop` and
   session record, and never asks the mod a question in the terminal's name.
 - `~/.config/herdr-app` does not exist.
 - `node` is not on the hook's `PATH`.
-- The heartbeat is stale.
+- No fresh panel beat exists for its terminal.
 - The call is not a well-formed `AskUserQuestion`: no `tool_use_id`, no
   `session_id`, no questions, or a repeated or empty question text.
 
@@ -238,16 +277,19 @@ once, and Claude Code shows its own terminal dialog. The `Stop` and
 
 | What | Value |
 |---|---|
-| Heartbeat interval (mod) | 500 ms |
-| Heartbeat stale after | 1500 ms |
-| Heartbeat accepted ahead of the hook's clock | 250 ms |
-| Hook poll for answer and heartbeat | 100 ms |
+| Panel beat interval (mod) | 500 ms |
+| Panel beat stale after | 1500 ms |
+| Panel beat accepted ahead of the hook's clock | 250 ms |
+| A panel must list the question within | 1500 ms of the call |
+| Old beat files removed after | 60 s |
+| Hook poll for answer and panel beats | 100 ms |
 | Hook deadline for an answer | 540 s (9 minutes) |
 | Hook timeout in `hooks.json` | 600 s |
 
 ## Watching for changes
 
-`watchFolder` on the absolute paths of `questions`, `messages` and
-`sessions` tells the mod when a file arrives or goes. Read the folder once when the watch starts,
+`watchFolder` on the absolute path of `agent-chat` tells the mod when a file
+in `questions`, `messages` or `sessions` arrives or goes. Ignore changes under
+`panels` and `answers`, which the mod writes itself. Read the folder once when the watch starts,
 and again on each change. Keep a slow timer as a fallback, because Herdr can
 reclaim an idle watch.

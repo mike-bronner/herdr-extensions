@@ -1,20 +1,22 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAIN, AGENTS, jsonl, user, assistant } from "./fixtures/session.js";
 
 const element = `
 const make = () => {
+  let id = null;
   const el = new Proxy(function () {}, {
     get: (_t, k) => {
       if (k === "then") return undefined;
       return (...args) => {
+        if (k === "id") id = args[0];
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push(String(args[0]));
-        if (k === "on_click" || k === "on_key_down" || k === "on_mouse_down") globalThis.handlers.push([k, args[args.length - 1]]);
+        if (k === "on_click" || k === "on_key_down" || k === "on_mouse_down") globalThis.handlers.push([k, args[args.length - 1], id]);
         return el;
       };
     },
@@ -26,10 +28,14 @@ const make = () => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make();`,
   "gpui-base": `${element} export const v_flex = () => make(); export const h_flex = () => make();
+    export const Input = { new: (state) => { globalThis.inputs.push(state); return make(); } };
+    export const InputState = { new: (options) => globalThis.host.input(options) };
     export const ScrollHandle = { new: () => globalThis.scroll };
     export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
-  herdr: ["appHome", "checking", "closeOverlay", "exec", "focused", "home", "nextCommand", "notify", "props", "run", "terminals", "theme", "watchFolder", "window"]
+  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "home", "nextCommand", "notify", "panes", "playSound", "props", "readTextFile", "run", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
+  "fs/promises": `export * from "node:fs/promises"; import { access } from "node:fs/promises";
+    export const exists = (path) => access(path).then(() => true, () => false);`,
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
 export async function resolve(specifier, context, next) {
@@ -40,7 +46,7 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const { default: AgentChat } = await import("../mods/agent-chat/main.js");
 
-let h, commands, notes, closed, live, watches, focusedNow, scrolled;
+let h, commands, notes, closed, live, watches, focusedNow, scrolled, livePanes, liveSpaces, shownWindow, writes, sounds, liveAgents;
 
 const project = () => join(h, ".claude", "projects", "-work-demo");
 const transcript = (name = "sess-1") => join(project(), `${name}.jsonl`);
@@ -62,6 +68,13 @@ beforeEach((t) => {
   scrolled = [];
   live = [{ address: "t1", state: "live", agent: "claude-code" }];
   focusedNow = { pane: "p1", terminal: "t1" };
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1" }];
+  liveSpaces = [{ active: true, tabs: [{ id: "tab1", active: true }, { id: "tab2", active: false }] }];
+  shownWindow = { visible: true };
+  writes = [];
+  sounds = [];
+  liveAgents = [];
+  globalThis.inputs = [];
   globalThis.drawn = [];
   globalThis.handlers = [];
   globalThis.markdown = [];
@@ -91,12 +104,36 @@ beforeEach((t) => {
       watches.push(entry);
       return p;
     },
-    window: () => ({ visible: true }),
+    window: () => shownWindow,
+    agents: () => liveAgents,
+    playSound: (sound) => { sounds.push(sound); return null; },
+    panes: () => livePanes,
+    spaces: () => liveSpaces,
+    readTextFile: async (path) => (existsSync(path) ? readFileSync(path, "utf8") : null),
+    writeTextFile: async (path, text, expected) => {
+      writes.push(path);
+      const current = existsSync(path) ? readFileSync(path, "utf8") : null;
+      if (current !== expected) throw new Error("stale snapshot");
+      writeFileSync(`${path}.tmp`, text);
+      renameSync(`${path}.tmp`, path);
+      return null;
+    },
+    input: (options) => {
+      const state = { options, text: "", focused: 0, blurred: 0, handlers: {}, released: false,
+        on(event, fn) { this.handlers[event] = fn; return true; },
+        value() { return this.text; },
+        set_value(text) { this.text = text; },
+        focus() { this.focused += 1; },
+        blur() { this.blurred += 1; },
+        release() { this.released = true; return true; } };
+      globalThis.input = state;
+      return state;
+    },
   };
 });
 
 function context() {
-  const cx = { tasks: [], notified: 0, stopped: 0, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, focus_handle: () => ({ focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } }), sleep: async () => {}, timer: { every: (ms, fn) => { cx.tick = fn; } }, spawn(body) { const p = Promise.resolve().then(() => body(cx)); cx.tasks.push(p); return p; } };
+  const cx = { tasks: [], timers: {}, notified: 0, stopped: 0, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, focus_handle: () => ({ focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } }), sleep: async () => {}, timer: { every: (ms, fn) => { cx.timers[ms] = fn; cx.tick = fn; } }, spawn(body) { const p = Promise.resolve().then(() => body(cx)); cx.tasks.push(p); return p; } };
   return cx;
 }
 
@@ -460,4 +497,470 @@ test("switching to a new session cancels the old session's pending folder watch"
   assert.equal(old.cancelled, true);
   assert.equal(watches.filter((w) => w.dir === project() && !w.cancelled).length >= 1, true);
   assert.equal(view.watches.has(old.p), false);
+});
+
+const pickQ = { question: "Which framework?", header: "Framework", multiSelect: false, options: [{ label: "React", description: "A component library with a large ecosystem" }, { label: "Vue", description: "A progressive framework", preview: "<template>\n  <App />\n</template>" }] };
+const manyQ = { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style rules" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit tests" }] };
+const otherQ = { question: "Deploy where?", header: "Target", multiSelect: false, options: [{ label: "Staging", description: "" }] };
+
+const questionPath = (id) => join(bridge(), "questions", `${id}.json`);
+const answerPath = (id) => join(bridge(), "answers", `${id}.json`);
+const beatDir = (terminal = "t1") => join(bridge(), "panels", terminal);
+
+function asks(id, terminal = "t1", questions = [pickQ]) {
+  mkdirSync(join(bridge(), "questions"), { recursive: true });
+  mkdirSync(join(bridge(), "answers"), { recursive: true });
+  writeFileSync(questionPath(id), JSON.stringify({ protocol: 1, id, terminal, session_id: `s-${terminal}`, asked_at: Date.now(), expires_at: Date.now() + 60000, pid: 1, questions }));
+}
+
+const beatsOf = (terminal = "t1") => (existsSync(beatDir(terminal)) ? readdirSync(beatDir(terminal)).map((n) => JSON.parse(readFileSync(join(beatDir(terminal), n), "utf8"))) : []);
+const answerOf = (id) => JSON.parse(readFileSync(answerPath(id), "utf8"));
+
+async function pulse(cx) {
+  cx.timers[500](cx);
+  await settle();
+}
+
+function clickOn(id, cx) {
+  const found = globalThis.handlers.filter(([kind, , at]) => kind === "on_click" && at === id);
+  assert.ok(found.length, `no click handler on ${id}`);
+  found.at(-1)[1]({}, cx);
+}
+
+const press = (view, cx, key, modifiers = {}) => view.key({ key, modifiers }, cx);
+
+test("a question from the panel's own terminal shows as a card with header, full descriptions, preview and select marks; another terminal's never shows", async () => {
+  asks("toolu_1", "t1", [pickQ, manyQ]);
+  asks("toolu_9", "t2", [otherQ]);
+  const { view } = await open();
+  const text = draw(view);
+  for (const part of ["Claude asks 2 questions", "Framework", "Which framework?", "Choose one", "React", "A component library with a large ecosystem", "Vue", "A progressive framework", "<template>\n  <App />\n</template>", "Checks", "Which checks?", "Choose any", "Lint", "Style rules", "Tests", "Unit tests", "Type your own answer", "Send answer", "Answer in terminal"]) assert.ok(text.includes(part), part);
+  assert.equal(text.split("\n").filter((line) => line === "○").length, 2);
+  assert.equal(text.split("\n").filter((line) => line === "☐").length, 3);
+  assert.ok(!text.includes("Deploy where?"));
+  assert.match(text, /Waiting for this terminal's Claude Code session/);
+});
+
+test("the multi-select marks and the single pick show what is chosen", async () => {
+  asks("toolu_1", "t1", [pickQ, manyQ]);
+  const { view, cx } = await open();
+  draw(view);
+  press(view, cx, "j");
+  press(view, cx, "enter");
+  press(view, cx, "space");
+  const text = draw(view).split("\n");
+  assert.deepEqual([text.filter((l) => l === "●").length, text.filter((l) => l === "○").length], [1, 1]);
+  assert.deepEqual([text.filter((l) => l === "☑").length, text.filter((l) => l === "☐").length], [1, 2]);
+});
+
+test("while its pane is on screen the panel beats for its terminal and lists only the cards it has drawn", async () => {
+  asks("toolu_1");
+  asks("toolu_9", "t2", [otherQ]);
+  const { view, cx } = await open();
+  await pulse(cx);
+  assert.deepEqual(beatsOf().map((b) => [b.protocol, b.terminal, b.showing]), [[1, "t1", []]]);
+  assert.ok(Math.abs(beatsOf()[0].at - Date.now()) < 1000);
+  draw(view);
+  await pulse(cx);
+  assert.deepEqual(beatsOf()[0].showing, ["toolu_1"]);
+  assert.deepEqual(beatsOf("t2"), []);
+});
+
+test("the panel deletes its beat when its tab is not shown, another pane is zoomed, or Herdr has no window", async () => {
+  for (const hide of [
+    () => { liveSpaces = [{ active: true, tabs: [{ id: "tab1", active: false }, { id: "tab2", active: true }] }]; },
+    () => { liveSpaces = [{ active: false, tabs: [{ id: "tab1", active: true }] }, { active: true, tabs: [{ id: "tab9", active: true }] }]; },
+    () => { livePanes = livePanes.map((p) => (p.pane === "p1" ? { ...p, zoomed: true } : p)); },
+    () => { shownWindow = null; },
+  ]) {
+    livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1" }];
+    liveSpaces = [{ active: true, tabs: [{ id: "tab1", active: true }] }];
+    shownWindow = { visible: true };
+    const { view, cx } = await open();
+    await pulse(cx);
+    assert.equal(beatsOf().length, 1);
+    hide();
+    await pulse(cx);
+    assert.deepEqual(beatsOf(), [], hide.toString());
+    await view.close();
+  }
+});
+
+test("a panel that cannot tell its own pane does not beat until it next has the keyboard", async () => {
+  livePanes = [...livePanes, { pane: "chat2", terminal: null, mod: "agent-chat", tab: "tab1" }];
+  const { view, cx } = await open();
+  await pulse(cx);
+  assert.deepEqual(beatsOf(), []);
+  focusedNow = { pane: "chat2", terminal: null };
+  press(view, cx, "j");
+  await pulse(cx);
+  assert.equal(beatsOf().length, 1);
+});
+
+test("a panel opened with its pane in props uses that pane", async () => {
+  livePanes = [...livePanes, { pane: "chat2", terminal: null, mod: "agent-chat", tab: "tab2" }];
+  const { cx } = await open({ terminal: "t1", pane: "chat2" });
+  await pulse(cx);
+  assert.deepEqual(beatsOf(), []);
+});
+
+test("closing the panel deletes its beat, and old beats of its terminal are cleared when a panel starts", async () => {
+  mkdirSync(beatDir(), { recursive: true });
+  writeFileSync(join(beatDir(), "old.json"), JSON.stringify({ protocol: 1, terminal: "t1", at: Date.now() - 61000, showing: ["x"] }));
+  writeFileSync(join(beatDir(), "live.json"), JSON.stringify({ protocol: 1, terminal: "t1", at: Date.now() - 1000, showing: [] }));
+  const { view, cx } = await open();
+  assert.deepEqual(readdirSync(beatDir()).sort(), ["live.json"]);
+  await pulse(cx);
+  assert.equal(readdirSync(beatDir()).length, 2);
+  await view.close();
+  assert.deepEqual(readdirSync(beatDir()), ["live.json"]);
+  await pulse(cx);
+  assert.deepEqual(readdirSync(beatDir()), ["live.json"]);
+});
+
+test("Enter picks a single-select option and moves to Send, and Enter there writes the answer, echoing id, terminal and session", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  draw(view);
+  press(view, cx, "j");
+  press(view, cx, "enter");
+  press(view, cx, "enter");
+  await settle();
+  assert.deepEqual(answerOf("toolu_1"), { protocol: 1, id: "toolu_1", terminal: "t1", session_id: "s-t1", answers: { "Which framework?": "Vue" } });
+  assert.match(draw(view), /Sending…/);
+  assert.ok(existsSync(questionPath("toolu_1")));
+});
+
+test("the keyboard answers several questions in one call, with multi-select labels joined in option order", async () => {
+  asks("toolu_1", "t1", [pickQ, manyQ]);
+  const { view, cx } = await open();
+  draw(view);
+  for (const key of ["enter", "j", "j", "space", "k", "k", "enter", "j", "j", "j", "j", "enter"]) press(view, cx, key);
+  await settle();
+  assert.deepEqual(answerOf("toolu_1").answers, { "Which framework?": "React", "Which checks?": "Lint, Tests" });
+});
+
+test("Send with a question unanswered writes nothing and moves to that question", async () => {
+  asks("toolu_1", "t1", [pickQ, manyQ]);
+  const { view, cx } = await open();
+  for (const key of ["enter", "j", "j", "j", "j", "enter"]) press(view, cx, key);
+  await settle();
+  assert.equal(existsSync(answerPath("toolu_1")), false);
+  assert.equal(view.answers.get("toolu_1").cursor, 3);
+});
+
+test("a typed answer goes in through the text field and is sent as written", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  draw(view);
+  press(view, cx, "j");
+  press(view, cx, "j");
+  press(view, cx, "enter");
+  assert.equal(globalThis.input.focused, 1);
+  draw(view);
+  assert.deepEqual(globalThis.inputs, [globalThis.input]);
+  const stopped = cx.stopped;
+  press(view, cx, "j");
+  press(view, cx, "enter");
+  assert.equal(cx.stopped, stopped);
+  assert.equal(view.answers.get("toolu_1").cursor, 2);
+  globalThis.input.text = "Explain the trade-offs first";
+  globalThis.input.handlers.change({}, cx);
+  globalThis.input.handlers.submit({}, cx);
+  assert.equal(view.typing, null);
+  assert.equal(globalThis.input.blurred, 1);
+  assert.equal(view.answers.get("toolu_1").cursor, 3);
+  press(view, cx, "enter");
+  await settle();
+  assert.deepEqual(answerOf("toolu_1").answers, { "Which framework?": "Explain the trade-offs first" });
+});
+
+test("Esc leaves the text field and keeps the text, and a blur from elsewhere ends typing without taking the keyboard back", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  for (const key of ["j", "j", "enter"]) press(view, cx, key);
+  globalThis.input.text = "Half typed";
+  globalThis.input.handlers.change({}, cx);
+  press(view, cx, "escape");
+  assert.deepEqual([view.typing, view.zone, view.answers.get("toolu_1").texts[0], globalThis.input.blurred], [null, "card", "Half typed", 1]);
+  press(view, cx, "enter");
+  assert.equal(globalThis.input.text, "Half typed");
+  globalThis.input.handlers.blur({}, cx);
+  assert.deepEqual([view.typing, globalThis.input.blurred], [null, 1]);
+});
+
+test("the mouse picks, toggles, types and sends", async () => {
+  asks("toolu_1", "t1", [pickQ, manyQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-stop-1", cx);
+  clickOn("card-toolu_1-stop-3", cx);
+  clickOn("card-toolu_1-stop-5", cx);
+  clickOn("card-toolu_1-stop-4", cx);
+  clickOn("card-toolu_1-stop-4", cx);
+  clickOn("card-toolu_1-stop-6", cx);
+  assert.deepEqual(view.typing, { id: "toolu_1", q: 1 });
+  globalThis.input.text = "and the smoke run";
+  globalThis.input.handlers.change({}, cx);
+  globalThis.input.handlers.blur({}, cx);
+  draw(view);
+  clickOn("card-toolu_1-send", cx);
+  await settle();
+  assert.deepEqual(answerOf("toolu_1").answers, { "Which framework?": "Vue", "Which checks?": "Lint, Tests, and the smoke run" });
+});
+
+test("Answer in terminal deletes the question, by keyboard and by mouse, and the card goes", async () => {
+  asks("toolu_1");
+  const first = await open();
+  press(first.view, first.cx, "end");
+  press(first.view, first.cx, "enter");
+  await settle();
+  assert.equal(existsSync(questionPath("toolu_1")), false);
+  assert.ok(!draw(first.view).includes("Which framework?"));
+  assert.equal(first.view.zone, "feed");
+  asks("toolu_2");
+  const second = await open();
+  draw(second.view);
+  clickOn("card-toolu_2-back", second.cx);
+  await settle();
+  assert.equal(existsSync(questionPath("toolu_2")), false);
+  assert.equal(existsSync(answerPath("toolu_2")), false);
+});
+
+test("a card takes the keys while it is open, Esc hands them to the chat and a or Tab brings them back", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Go"), reply("a1", "One"), reply("a2", "Two")]));
+  asks("toolu_1");
+  const { view, cx } = await open();
+  draw(view);
+  const selected = view.state.selected;
+  press(view, cx, "j");
+  assert.deepEqual([view.state.selected, view.answers.get("toolu_1").cursor], [selected, 1]);
+  press(view, cx, "escape");
+  assert.equal(view.zone, "feed");
+  assert.deepEqual(commands, []);
+  press(view, cx, "k");
+  assert.equal(view.state.selected, "a1:0");
+  assert.equal(view.answers.get("toolu_1").cursor, 1);
+  press(view, cx, "a");
+  assert.equal(view.zone, "card");
+  press(view, cx, "escape");
+  press(view, cx, "tab");
+  assert.equal(view.zone, "card");
+  press(view, cx, "escape");
+  press(view, cx, "escape");
+  assert.deepEqual(commands.at(-1), ["pane.focus", { terminal: "t1" }]);
+  view.click("a2:0", cx);
+  assert.equal(view.zone, "feed");
+});
+
+test("with no card open, a and Tab are not taken from the panel", async () => {
+  const { view, cx } = await open();
+  press(view, cx, "a");
+  press(view, cx, "tab");
+  assert.equal(cx.stopped, 0);
+});
+
+test("a card that arrives later takes the keys, and one the hook removes leaves the panel and its beat", async () => {
+  const { view, cx } = await open();
+  assert.equal(view.zone, "feed");
+  asks("toolu_1");
+  watches.find((w) => w.dir === bridge()).fire([questionPath("toolu_1")]);
+  await settle();
+  assert.match(draw(view), /Which framework\?/);
+  assert.equal(view.zone, "card");
+  await pulse(cx);
+  assert.deepEqual(beatsOf()[0].showing, ["toolu_1"]);
+  rmSync(questionPath("toolu_1"));
+  watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_1")]);
+  await settle();
+  assert.ok(!draw(view).includes("Which framework?"));
+  assert.equal(view.zone, "feed");
+  await pulse(cx);
+  assert.deepEqual(beatsOf()[0].showing, []);
+});
+
+test("answering one terminal's card writes only that terminal's answer", async () => {
+  asks("toolu_1", "t1");
+  asks("toolu_2", "t2");
+  const { view, cx } = await open();
+  press(view, cx, "enter");
+  press(view, cx, "enter");
+  await settle();
+  assert.deepEqual(readdirSync(join(bridge(), "answers")), ["toolu_1.json"]);
+  assert.equal(answerOf("toolu_1").terminal, "t1");
+});
+
+test("an answer written after the hook ended is deleted again", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  const write = globalThis.host.writeTextFile;
+  globalThis.host.writeTextFile = async (path, text, expected) => {
+    await write(path, text, expected);
+    if (path === answerPath("toolu_1")) rmSync(questionPath("toolu_1"));
+    return null;
+  };
+  press(view, cx, "enter");
+  press(view, cx, "enter");
+  await settle();
+  assert.deepEqual([existsSync(answerPath("toolu_1")), existsSync(questionPath("toolu_1"))], [false, false]);
+});
+
+test("an answer that cannot be written sends the question back to the terminal", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  globalThis.host.writeTextFile = async () => { throw new Error("disk full"); };
+  press(view, cx, "enter");
+  press(view, cx, "enter");
+  await settle();
+  assert.equal(existsSync(questionPath("toolu_1")), false);
+});
+
+test("an answer another panel already wrote is left in place, with the question still open for the hook", async () => {
+  asks("toolu_1");
+  writeFileSync(answerPath("toolu_1"), JSON.stringify({ protocol: 1, id: "toolu_1", terminal: "t1", session_id: "s-t1", answers: { "Which framework?": "React" } }));
+  const { view, cx } = await open();
+  press(view, cx, "j");
+  press(view, cx, "enter");
+  press(view, cx, "enter");
+  await settle();
+  assert.equal(answerOf("toolu_1").answers["Which framework?"], "React");
+  assert.ok(existsSync(questionPath("toolu_1")));
+});
+
+test("a question whose file is gone by Send writes no answer", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  rmSync(questionPath("toolu_1"));
+  press(view, cx, "enter");
+  press(view, cx, "enter");
+  await settle();
+  assert.equal(existsSync(answerPath("toolu_1")), false);
+});
+
+const hookEnv = () => ({ HOME: h, HC_TERMINAL_ID: "t1", CLAUDE_CODE_ENTRYPOINT: "cli" });
+const hookCall = (questions) => ({ hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_use_id: "toolu_live", session_id: "s-live", tool_input: { questions } });
+
+async function untilFile(path) {
+  for (let i = 0; i < 200 && !existsSync(path); i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(existsSync(path), path);
+}
+
+test("end to end: the hook hands the call to the open panel, the card answers it, and Claude resumes with that answer", async () => {
+  const { ask: hookAsk } = await import("../plugin/hooks/bridge.mjs");
+  const { view, cx } = await open();
+  await pulse(cx);
+  const run = hookAsk(hookCall([pickQ, manyQ]), hookEnv(), { pollMs: 20 });
+  await untilFile(questionPath("toolu_live"));
+  await pulse(cx);
+  draw(view);
+  await pulse(cx);
+  assert.deepEqual(beatsOf()[0].showing, ["toolu_live"]);
+  for (const key of ["j", "enter", "space", "end", "k", "enter"]) press(view, cx, key);
+  const out = await run;
+  assert.deepEqual(out.hookSpecificOutput.updatedInput, { questions: [pickQ, manyQ], answers: { "Which framework?": "Vue", "Which checks?": "Lint" } });
+  assert.deepEqual(readdirSync(join(bridge(), "questions")), []);
+  assert.deepEqual(readdirSync(join(bridge(), "answers")), []);
+});
+
+test("end to end: with the panel's tab hidden the hook gives the call straight to the terminal dialog", async () => {
+  const { ask: hookAsk } = await import("../plugin/hooks/bridge.mjs");
+  const { cx } = await open();
+  await pulse(cx);
+  liveSpaces = [{ active: true, tabs: [{ id: "tab1", active: false }, { id: "tab2", active: true }] }];
+  await pulse(cx);
+  const started = Date.now();
+  assert.equal(await hookAsk(hookCall([pickQ]), hookEnv(), { pollMs: 20 }), null);
+  assert.ok(Date.now() - started < 100);
+  assert.equal(existsSync(questionPath("toolu_live")), false);
+});
+
+test("end to end: a panel that hides while a card is open sends the call to the terminal dialog", async () => {
+  const { ask: hookAsk } = await import("../plugin/hooks/bridge.mjs");
+  const { view, cx } = await open();
+  await pulse(cx);
+  const run = hookAsk(hookCall([pickQ]), hookEnv(), { pollMs: 20 });
+  await untilFile(questionPath("toolu_live"));
+  await pulse(cx);
+  draw(view);
+  await pulse(cx);
+  liveSpaces = [{ active: true, tabs: [{ id: "tab1", active: false }, { id: "tab2", active: true }] }];
+  const hidden = Date.now();
+  await pulse(cx);
+  assert.equal(await run, null);
+  assert.ok(Date.now() - hidden < 2000);
+});
+
+test("a card drawn before the window hid stays listed while the window is hidden", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  draw(view);
+  await pulse(cx);
+  assert.deepEqual(beatsOf()[0].showing, ["toolu_1"]);
+  shownWindow = { visible: false, active: false };
+  await pulse(cx);
+  await pulse(cx);
+  assert.deepEqual(beatsOf()[0].showing, ["toolu_1"]);
+});
+
+test("a question that arrives while the window is hidden is listed and alerts once with the blocked sound and a toast to the panel", async () => {
+  shownWindow = { visible: false, active: false };
+  const { cx } = await open();
+  await pulse(cx);
+  asks("toolu_1");
+  await pulse(cx);
+  assert.deepEqual(beatsOf()[0].showing, ["toolu_1"]);
+  assert.deepEqual(sounds, ["blocked"]);
+  assert.equal(notes.length, 1);
+  assert.deepEqual([notes[0].title, notes[0].body, notes[0].action], ["Claude is asking", "Which framework?", { name: "pane.focus", args: { pane: "chat1" } }]);
+  await pulse(cx);
+  await pulse(cx);
+  assert.deepEqual([sounds.length, notes.length], [1, 1]);
+  asks("toolu_2", "t1", [otherQ]);
+  await pulse(cx);
+  assert.deepEqual([sounds.length, notes.length, notes[1].body], [2, 2, "Deploy where?"]);
+});
+
+test("a question arriving while the window is visible is listed only once drawn, and alerts by sound alone while Mike is looking", async () => {
+  shownWindow = { visible: true, active: true };
+  const { view, cx } = await open();
+  asks("toolu_1");
+  await pulse(cx);
+  assert.deepEqual([beatsOf()[0].showing, sounds], [[], []]);
+  draw(view);
+  await pulse(cx);
+  assert.deepEqual([beatsOf()[0].showing, sounds, notes], [["toolu_1"], ["blocked"], []]);
+});
+
+test("no alert when Herdr already shows the terminal's agent as blocked, and none for a card in a hidden tab", async () => {
+  shownWindow = { visible: false, active: false };
+  liveAgents = [{ address: "t1", status: "blocked" }];
+  asks("toolu_1");
+  const { cx } = await open();
+  await pulse(cx);
+  assert.deepEqual(beatsOf()[0].showing, ["toolu_1"]);
+  assert.deepEqual([sounds, notes], [[], []]);
+  liveAgents = [];
+  liveSpaces = [{ active: true, tabs: [{ id: "tab1", active: false }, { id: "tab2", active: true }] }];
+  asks("toolu_2");
+  await pulse(cx);
+  assert.deepEqual([beatsOf(), sounds, notes], [[], [], []]);
+});
+
+test("end to end: while the window is hidden the card waits, and the hook's deadline still hands it to the terminal dialog", async () => {
+  const { ask: hookAsk } = await import("../plugin/hooks/bridge.mjs");
+  shownWindow = { visible: false, active: false };
+  const { view, cx } = await open();
+  await pulse(cx);
+  const started = Date.now();
+  const run = hookAsk(hookCall([pickQ]), hookEnv(), { pollMs: 20, deadlineMs: 400 });
+  await untilFile(questionPath("toolu_live"));
+  await pulse(cx);
+  assert.deepEqual(beatsOf()[0].showing, ["toolu_live"]);
+  assert.equal(await run, null);
+  assert.ok(Date.now() - started >= 400);
+  assert.equal(existsSync(questionPath("toolu_live")), false);
+  await pulse(cx);
+  assert.ok(!draw(view).includes("Which framework?"));
+  assert.deepEqual(beatsOf()[0].showing, []);
 });

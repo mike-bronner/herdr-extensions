@@ -1,8 +1,9 @@
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, home, nextCommand, notify, props, run, terminals, theme, watchFolder, window } from "herdr";
-import { mkdir, readFile, readdir } from "fs/promises";
+import { v_flex, h_flex, Input, InputState, ScrollHandle, TextView } from "gpui-base";
+import { agents, appHome, checking, closeOverlay, exec, focused, home, nextCommand, notify, panes, playSound, props, readTextFile, run, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { exists, mkdir, readFile, readdir, unlink } from "fs/promises";
 import { createFeed } from "./feed.js";
+import { BEAT_MS, SWEEP_MS, after, alertFor, answerDoc, answerOf, beatDoc, cardKey, cardStep, chatPane, freshState, listed, ownPane, panelId, paneShown, questionsTouched, readQuestion, stopOf, stops, typed } from "./card.js";
 import { WINDOW, atEnd, bridgeTouched, claudeIn, clip, folded, indexOf, inert, keyAction, pickSession, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -55,18 +56,42 @@ export default class AgentChat extends View {
     this.slots = {};
     this.home = home();
     this.bridge = `${appHome()}/agent-chat`;
-    if (checking() || !this.terminal) return;
+    this.cards = [];
+    this.answers = new Map();
+    this.active = null;
+    this.zone = "feed";
+    this.typing = null;
+    this.drawn = new Set();
+    this.alerted = new Set();
+    this.loading = Promise.resolve();
+    if (!this.terminal) return;
+    this.panel = panelId(Date.now(), Math.random());
+    this.beats = `${this.bridge}/panels/${this.terminal}`;
+    this.beatPath = `${this.beats}/${this.panel}.json`;
+    this.beatText = null;
+    this.pane = chatPane(panes(), p.pane) ?? ownPane(panes(), spaces());
+    this.input = InputState.new({ placeholder: "Type your own answer" });
+    this.input.on("change", (_e, cx) => this.edited(cx));
+    this.input.on("submit", (_e, cx) => this.endTyping(cx, true, true));
+    this.input.on("blur", (_e, cx) => this.endTyping(cx, false, false));
+    if (checking()) return;
     cx.spawn(async (cx) => {
       for (;;) {
-        if (await nextCommand() === "focus") this.h.focus();
+        if (await nextCommand() === "focus") {
+          this.h.focus();
+          this.learnPane();
+        }
         cx.notify();
       }
     });
     cx.spawn(async (cx) => {
       try { await mkdir(this.bridge, { recursive: true }); } catch {}
+      await this.sweep();
+      await this.loadCards(cx);
       await this.locate(cx);
       this.watchBridge(cx);
     });
+    cx.timer.every(BEAT_MS, (cx) => this.pulse(cx));
     cx.timer.every(SYNC_MS, (cx) => {
       if (window()?.visible === false) return;
       cx.spawn(async (cx) => {
@@ -84,7 +109,10 @@ export default class AgentChat extends View {
     if (this.bridgeWatched) return;
     this.bridgeWatched = true;
     cx.spawn(async (cx) => {
-      await this.watch("bridge", this.bridge, (changed) => bridgeTouched(changed, this.bridge, this.terminal), () => this.locate(cx));
+      await this.watch("bridge", this.bridge, (changed) => bridgeTouched(changed, this.bridge, this.terminal) || questionsTouched(changed, this.bridge), async (changed) => {
+        if (questionsTouched(changed, this.bridge)) await this.loadCards(cx);
+        if (bridgeTouched(changed, this.bridge, this.terminal)) await this.locate(cx);
+      });
       this.bridgeWatched = false;
     });
   }
@@ -131,6 +159,183 @@ export default class AgentChat extends View {
         return;
       }
     }
+  }
+
+  learnPane() {
+    const pane = chatPane(panes(), focused()?.pane);
+    if (pane) this.pane = pane;
+  }
+
+  pulse(cx) {
+    if (this.pulsing || this.closed) return;
+    this.pulsing = true;
+    cx.spawn(async (cx) => {
+      try {
+        if (this.h.is_focused()) this.learnPane();
+        const win = window();
+        if (win && paneShown(panes(), spaces(), this.pane)) {
+          await this.loadCards(cx);
+          const showing = listed(this.cards, this.drawn, win);
+          await this.beat(showing);
+          this.alert(showing, win);
+        } else await this.dropBeat();
+      } finally {
+        this.pulsing = false;
+      }
+    });
+  }
+
+  alert(showing, win) {
+    for (const id of [...this.alerted]) if (!this.cards.some((card) => card.id === id)) this.alerted.delete(id);
+    for (const card of this.cards.filter((c) => showing.includes(c.id) && !this.alerted.has(c.id))) {
+      this.alerted.add(card.id);
+      const plan = alertFor(card, agents(), win);
+      if (plan.sound) playSound("blocked");
+      if (plan.toast) notify({ title: "Claude is asking", body: card.questions[0].question, level: "warning", action: { name: "pane.focus", args: { pane: this.pane } } });
+    }
+  }
+
+  async beat(showing) {
+    const text = JSON.stringify(beatDoc(this.terminal, showing, Date.now()));
+    for (let tries = 0; tries < 2 && !this.closed; tries += 1) {
+      try {
+        await writeTextFile(this.beatPath, text, this.beatText);
+        this.beatText = text;
+        break;
+      } catch {
+        try { await mkdir(this.beats, { recursive: true }); } catch {}
+        this.beatText = await readTextFile(this.beatPath).catch(() => null);
+      }
+    }
+    if (this.closed) await this.dropBeat(true);
+  }
+
+  async dropBeat(always = false) {
+    if (this.beatText === null && !always) return;
+    this.beatText = null;
+    await unlink(this.beatPath).catch(() => {});
+  }
+
+  async sweep() {
+    let names = [];
+    try { names = await readdir(this.beats); } catch {}
+    const now = Date.now();
+    for (const name of names) {
+      if (!name.endsWith(".json") || name === `${this.panel}.json`) continue;
+      const beat = await readJson(`${this.beats}/${name}`);
+      if (Number.isFinite(beat?.at) && now - beat.at > SWEEP_MS) await unlink(`${this.beats}/${name}`).catch(() => {});
+    }
+  }
+
+  loadCards(cx) {
+    this.loading = this.loading.then(() => this.readCards(cx)).catch(() => {});
+    return this.loading;
+  }
+
+  async readCards(cx) {
+    const dir = `${this.bridge}/questions`;
+    let names = [];
+    try { names = await readdir(dir); } catch {}
+    const found = [];
+    for (const name of names.filter((n) => typeof n === "string" && n.endsWith(".json"))) {
+      const card = readQuestion(await readJson(`${dir}/${name}`), name, this.terminal, Date.now());
+      if (card) found.push(card);
+    }
+    found.sort((a, b) => a.asked_at - b.asked_at || (a.id < b.id ? -1 : 1));
+    if (found.map((c) => c.id).join(" ") === this.cards.map((c) => c.id).join(" ")) return;
+    const arrived = found.some((card) => !this.answers.has(card.id));
+    for (const card of found) if (!this.answers.has(card.id)) this.answers.set(card.id, freshState(card));
+    for (const id of [...this.answers.keys()]) if (!found.some((card) => card.id === id)) this.answers.delete(id);
+    this.cards = found;
+    if (this.typing && !this.answers.has(this.typing.id)) {
+      this.typing = null;
+      this.input.blur();
+      this.h.focus();
+    }
+    if (!found.some((card) => card.id === this.active)) this.active = found[0]?.id ?? null;
+    if (arrived) this.zone = "card";
+    if (!found.length) this.zone = "feed";
+    cx.notify();
+  }
+
+  activeCard() {
+    return this.cards.find((card) => card.id === this.active) ?? this.cards[0] ?? null;
+  }
+
+  cardAct(id, action, cx, at) {
+    const card = this.cards.find((c) => c.id === id);
+    const state = this.answers.get(id);
+    if (!card || !state) return;
+    const { state: next, effect } = cardStep(card, at === undefined ? state : { ...state, cursor: at }, action);
+    this.answers.set(id, next);
+    this.active = id;
+    this.zone = effect === "feed" ? "feed" : "card";
+    if (effect === "type") this.startTyping(card, stops(card)[next.cursor].q);
+    if (effect === "send") cx.spawn(async (cx) => this.send(cx, card));
+    if (effect === "back") cx.spawn(async (cx) => this.sendBack(cx, card));
+  }
+
+  cardClick(id, at, action, cx) {
+    this.h.focus();
+    this.cardAct(id, action, cx, at);
+    cx.notify();
+  }
+
+  startTyping(card, q) {
+    this.typing = { id: card.id, q };
+    this.input.set_value(this.answers.get(card.id).texts[q]);
+    this.input.focus();
+  }
+
+  edited(cx) {
+    const { id, q } = this.typing ?? {};
+    const card = this.cards.find((c) => c.id === id);
+    if (!card || !this.answers.has(id)) return;
+    this.answers.set(id, typed(card, this.answers.get(id), q, this.input.value()));
+    cx.notify();
+  }
+
+  endTyping(cx, advance, refocus) {
+    if (!this.typing) return;
+    const { id, q } = this.typing;
+    this.typing = null;
+    const card = this.cards.find((c) => c.id === id);
+    if (card && this.answers.has(id)) {
+      const next = typed(card, this.answers.get(id), q, this.input.value());
+      this.answers.set(id, advance ? { ...next, cursor: after(card, q) } : next);
+    }
+    if (refocus) {
+      this.input.blur();
+      this.h.focus();
+    }
+    cx.notify();
+  }
+
+  async send(cx, card) {
+    const state = this.answers.get(card.id);
+    const answers = state && answerOf(card, state);
+    if (!answers) return;
+    this.answers.set(card.id, { ...state, sending: true });
+    cx.notify();
+    const question = `${this.bridge}/questions/${card.id}.json`;
+    const answer = `${this.bridge}/answers/${card.id}.json`;
+    try {
+      if (await exists(question)) {
+        await writeTextFile(answer, JSON.stringify(answerDoc(card, answers)), null);
+        if (!(await exists(question)) && (await exists(answer))) await unlink(answer);
+      }
+    } catch {
+      if (!(await exists(answer).catch(() => false))) await unlink(question).catch(() => {});
+    }
+    await this.loadCards(cx);
+  }
+
+  async sendBack(cx, card) {
+    const state = this.answers.get(card.id);
+    if (state) this.answers.set(card.id, { ...state, sending: true });
+    cx.notify();
+    await unlink(`${this.bridge}/questions/${card.id}.json`).catch(() => {});
+    await this.loadCards(cx);
   }
 
   async locate(cx) {
@@ -195,23 +400,43 @@ export default class AgentChat extends View {
   }
 
   key(event, cx) {
+    this.learnPane();
+    if (this.typing) {
+      if (event?.key !== "escape") return;
+      cx.stop_propagation();
+      this.endTyping(cx, false, true);
+      return;
+    }
+    const card = this.activeCard();
+    if (card && this.zone === "card") {
+      const action = cardKey(event);
+      if (!action) return;
+      cx.stop_propagation();
+      this.cardAct(card.id, action, cx);
+      cx.notify();
+      return;
+    }
     const action = keyAction(event);
-    if (!action) return;
+    if (!action || (action === "answer" && !card)) return;
     cx.stop_propagation();
-    this.apply(action);
+    if (action === "answer") this.zone = "card";
+    else this.apply(action);
     cx.notify();
   }
 
   click(key, cx) {
     this.h.focus();
+    this.zone = "feed";
     this.state = { ...this.state, selected: key };
     this.apply("toggle");
     cx.notify();
   }
 
   async close() {
+    this.closed = true;
     for (const pending of this.watches ?? []) pending.cancel();
     this.feed = null;
+    if (this.beatPath) await this.dropBeat(true);
   }
 
   body(t) {
@@ -298,6 +523,63 @@ export default class AgentChat extends View {
         .when(typeof item.answers?.[q.question] === "string", (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(`Answer: ${item.answers[q.question]}`)))));
   }
 
+  cardList(t) {
+    const active = this.activeCard();
+    const keys = this.zone === "card";
+    return v_flex().id("chat-cards").flex_none().max_h_2_3().overflow_y_scrollbar().px(12).py(8).gap(8).border_t(1).border_color(t.border)
+      .child(div().text_size(11).text_color(t.dim).child(keys ? "j/k move · Space pick · Enter choose · Esc back to chat" : "Press a or Tab to answer"))
+      .children(this.cards.map((card) => this.card(t, card, keys && card.id === active?.id)));
+  }
+
+  card(t, card, keyed) {
+    this.drawn.add(card.id);
+    const state = this.answers.get(card.id) ?? freshState(card);
+    const here = (n) => keyed && state.cursor === n;
+    const done = Boolean(answerOf(card, state));
+    const button = (n, id, label, enabled) => div().id(`card-${card.id}-${id}`).px(10).py(4).rounded(6).text_size(12).cursor_pointer()
+      .border_1().border_color(here(n) ? t.accent : t.border)
+      .text_color(enabled ? t.foreground : t.dim)
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.cardClick(card.id, n, "choose", cx))
+      .child(label);
+    return v_flex().id(`card-${card.id}`).px(12).py(10).gap(10).rounded(10).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
+      .child(div().text_size(11).text_color(t.dim).child(state.sending ? "Sending…" : card.questions.length > 1 ? `Claude asks ${card.questions.length} questions` : "Claude asks"))
+      .children(card.questions.map((q, at) => this.cardQuestion(t, card, state, q, at, here)))
+      .when(!state.sending, (el) => el.child(h_flex().gap(8)
+        .child(button(stopOf(card, { submit: true }), "send", "Send answer", done))
+        .child(button(stopOf(card, { back: true }), "back", "Answer in terminal", true))));
+  }
+
+  cardQuestion(t, card, state, q, at, here) {
+    const other = stopOf(card, { q: at, other: true });
+    const typing = this.typing?.id === card.id && this.typing.q === at;
+    const row = (n) => div().id(`card-${card.id}-stop-${n}`).px(8).py(4).rounded(6).cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .when(here(n), (el) => el.bg(t.selected))
+      .on_click((_e, cx) => this.cardClick(card.id, n, "toggle", cx));
+    return v_flex().id(`card-${card.id}-q-${at}`).gap(4)
+      .when(Boolean(q.header), (el) => el.child(div().text_size(11).text_color(t.accent).child(q.header)))
+      .child(div().text_size(14).text_color(t.foreground).whitespace_normal().child(q.question))
+      .child(div().text_size(11).text_color(t.dim).child(q.multiSelect ? "Choose any" : "Choose one"))
+      .children(q.options.map((o, n) => {
+        const picked = state.picks[at].includes(n);
+        return row(stopOf(card, { q: at, option: n })).child(h_flex().gap(8).items_start()
+          .child(div().flex_none().text_color(picked ? t.accent : t.dim).child(q.multiSelect ? (picked ? "☑" : "☐") : (picked ? "●" : "○")))
+          .child(v_flex().flex_1().min_w(0).gap(2)
+            .child(div().text_size(13).text_color(t.foreground).whitespace_normal().child(o.label))
+            .when(Boolean(o.description), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(o.description)))
+            .when(typeof o.preview === "string", (el) => el.child(div().mt(4).px(8).py(6).rounded(6).bg(t.background).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(o.preview)))));
+      }))
+      .child(row(other).child(h_flex().gap(8).items_center()
+        .child(div().flex_none().text_color(state.texts[at].trim() ? t.accent : t.dim).child("✎"))
+        .child(typing
+          ? div().id(`card-${card.id}-input`).flex_1().min_w(0).px(6).py(2).rounded(6).border_1().border_color(t.accent).bg(t.background)
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => cx.stop_propagation())
+            .child(Input.new(this.input).w_full().text_size(13).text_color(t.foreground))
+          : div().flex_1().min_w(0).text_size(13).whitespace_normal().text_color(state.texts[at] ? t.foreground : t.dim).child(state.texts[at] || "Type your own answer"))));
+  }
+
   header(t) {
     const button = (id, label, act) => div().id(id).px(8).py(2).rounded(6).text_size(12).text_color(t.dim).cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -316,6 +598,7 @@ export default class AgentChat extends View {
 
   render() {
     if (this.launcher) return div();
+    this.drawn = new Set();
     const t = theme();
     if (this.feed && this.feed.version !== this.seen) this.refresh();
     return v_flex().id("agent-chat").size_full().min_h(0).bg(t.background).text_color(t.foreground)
@@ -323,6 +606,7 @@ export default class AgentChat extends View {
       .on_key_down((e, cx) => this.key(e, cx))
       .on_mouse_down("left", () => this.h.focus())
       .child(this.header(t))
-      .child(this.body(t));
+      .child(this.body(t))
+      .when(this.cards.length > 0, (el) => el.child(this.cardList(t)));
   }
 }
