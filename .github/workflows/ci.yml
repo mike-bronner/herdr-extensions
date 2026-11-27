@@ -1,0 +1,289 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: binaries
+  KEEP_COMMITS: 10
+
+jobs:
+  table:
+    name: Shims and build table
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.table.outputs.matrix }}
+      plugins: ${{ steps.table.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Every plugin's bin/ matches the templates
+        run: python3 templates/sync_bin.py --check
+
+      - id: table
+        name: Read the targets and plugins
+        run: |
+          echo "matrix=$(python3 tools/plugin_gate.py matrix)" >> "$GITHUB_OUTPUT"
+          echo "plugins=$(python3 tools/plugin_gate.py plugins)" >> "$GITHUB_OUTPUT"
+
+  mods:
+    name: Node tests in ${{ matrix.folder }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - folder: browser-panel
+          - folder: copy-indicator
+          - folder: agent-chat
+          - folder: notification-badge
+            pattern: tests/*.test.mjs
+          - folder: project-finder
+            pattern: tests/app-mod/*.test.mjs
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.20.0
+
+      - name: Run the tests
+        working-directory: ${{ matrix.folder }}
+        env:
+          PATTERN: ${{ matrix.pattern }}
+        run: node --test $PATTERN
+
+  kit-suites:
+    name: Kit suites on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The codegen guards
+        run: python3 codegen/test_codegen.py
+
+      - name: The shell templates
+        run: python3 templates/test_templates.py
+
+      - name: The plugin gate
+        run: python3 tools/test_plugin_gate.py
+
+      - name: The kit crates
+        run: cargo test --manifest-path crates/Cargo.toml --locked --all-features
+
+  kit-lint:
+    name: Kit formatting and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Take the linters
+        run: rustup component add clippy rustfmt
+
+      - name: Check the formatting
+        run: cargo fmt --manifest-path crates/Cargo.toml --all -- --check
+
+      - name: Lint with warnings denied
+        run: cargo clippy --manifest-path crates/Cargo.toml --all-targets --all-features --locked -- -D warnings
+
+  kit-docs:
+    name: Kit documentation
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the documentation with every feature off
+        run: cargo doc --manifest-path crates/Cargo.toml --no-deps --locked --document-private-items
+
+      - name: Build the documentation with every feature on
+        run: cargo doc --manifest-path crates/Cargo.toml --no-deps --locked --all-features --document-private-items
+
+  kit-targets:
+    name: Kit lint on every target
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Take clippy
+        run: rustup component add clippy
+
+      - name: Lint every target the build table lists
+        run: |
+          for target in $(python3 tools/plugin_gate.py targets); do
+            echo "::group::$target"
+            rustup target add "$target"
+            cargo clippy --manifest-path crates/Cargo.toml --all-targets --all-features --locked \
+              --target "$target" -- -D warnings
+            echo "::endgroup::"
+          done
+
+  plugins:
+    name: ${{ matrix.plugin }} suite, formatting and lint
+    needs: table
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.table.outputs.plugins) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Take the linters
+        run: rustup component add clippy rustfmt
+
+      - name: Run the suite
+        working-directory: ${{ matrix.plugin }}
+        run: cargo test --locked
+
+      - name: Check the formatting
+        working-directory: ${{ matrix.plugin }}
+        run: cargo fmt --all -- --check
+
+      - name: Lint with warnings denied
+        working-directory: ${{ matrix.plugin }}
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+  build:
+    name: ${{ matrix.plugin }} on ${{ matrix.row.platform }}
+    needs: table
+    runs-on: ${{ matrix.row.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.table.outputs.plugins) }}
+        row: ${{ fromJSON(needs.table.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Take the musl toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Take the standard library for this target
+        run: rustup target add ${{ matrix.row.target }}
+
+      - name: Build the release binary
+        working-directory: ${{ matrix.plugin }}
+        run: cargo build --release --locked --target ${{ matrix.row.target }}
+
+      - name: Name it for the commit it was built from
+        id: asset
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          PLUGIN: ${{ matrix.plugin }}
+          TARGET: ${{ matrix.row.target }}
+          EXE_SUFFIX: ${{ matrix.row.exe_suffix }}
+        run: |
+          set -eu
+          binary="$(python3 tools/plugin_gate.py binary-name "$PLUGIN")"
+          asset="$(python3 tools/plugin_gate.py asset-name "$PLUGIN" --target "$TARGET" --commit "$GITHUB_SHA")"
+          cp "$PLUGIN/target/$TARGET/release/$binary$EXE_SUFFIX" "$asset"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$asset" > "$asset.sha256"
+          else
+            shasum -a 256 "$asset" > "$asset.sha256"
+          fi
+          echo "name=$asset" >> "$GITHUB_OUTPUT"
+          cat "$asset.sha256"
+
+      - name: Hold both files until every build has arrived
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: asset-${{ matrix.plugin }}-${{ matrix.row.platform }}
+          path: |
+            ${{ steps.asset.outputs.name }}
+            ${{ steps.asset.outputs.name }}.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish binaries
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [table, mods, kit-suites, kit-lint, kit-docs, kit-targets, plugins, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-binaries
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ env.KEEP_COMMITS }}
+
+      - name: Is this commit still the tip of main
+        id: tip
+        run: |
+          set -euo pipefail
+          tip="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [ "$tip" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "main is at $tip, so $GITHUB_SHA neither uploads nor prunes"
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Collect every build's two files
+        if: steps.tip.outputs.current == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          path: assets
+
+      - name: Every build, or none
+        if: steps.tip.outputs.current == 'true'
+        env:
+          MATRIX: ${{ needs.table.outputs.matrix }}
+          PLUGINS: ${{ needs.table.outputs.plugins }}
+        run: |
+          set -eu
+          expected="$(python3 -c 'import json, os; print(2 * len(json.loads(os.environ["MATRIX"])) * len(json.loads(os.environ["PLUGINS"])))')"
+          found="$(find assets -type f | wc -l | tr -d ' ')"
+          if [ "$found" -ne "$expected" ]; then
+            echo "expected $expected files and collected $found; nothing is published" >&2
+            find assets -type f >&2
+            exit 1
+          fi
+          find assets -type f | sort
+
+      - name: Attach them to the rolling release
+        if: steps.tip.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 ||
+            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "$RELEASE_TAG" \
+              --prerelease --latest=false \
+              --notes "Plugin binaries that CI built for the most recent commits on main."
+          gh release upload "$RELEASE_TAG" assets/*/* --clobber
+
+      - name: Delete the assets of older commits
+        if: steps.tip.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          keep="$(git log --format=%H -n "$KEEP_COMMITS")"
+          release="$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq .id)"
+          gh api --paginate "repos/$GH_REPO/releases/$release/assets?per_page=100" \
+            --jq '.[] | "\(.id) \(.name)"' > release-assets
+          cut -d' ' -f2 release-assets | python3 tools/plugin_gate.py stale-assets --keep $keep > stale-assets
+          awk 'NR == FNR { stale[$1]; next } $2 in stale { print $1 }' stale-assets release-assets |
+            while read -r id; do
+              gh api -X DELETE "repos/$GH_REPO/releases/assets/$id"
+            done

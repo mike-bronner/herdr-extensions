@@ -31,9 +31,6 @@ sync-bin *plugins:
     python3 templates/sync_bin.py {{plugins}}
 
 # Ask whether a plugin's bin/ still matches the kit. Writes nothing.
-#
-# This is what a plugin's own CI runs, and it is what turns shell drift into a
-# failing build instead of a discovery.
 check-bin *plugins:
     python3 templates/sync_bin.py --check {{plugins}}
 
@@ -50,8 +47,7 @@ test:
 # suite reddens.
 #
 # One spec per file, and this takes one of them. `ls tools/mutations` is the
-# list, and CI reads that same directory rather than a list anybody maintains.
-# The harness reads a single spec by design, so run it once per spec rather
+# list. The harness reads a single spec by design, so run it once per spec rather
 # than teaching this recipe to loop.
 #
 # Not part of `check`, because it recompiles once per mutation and takes

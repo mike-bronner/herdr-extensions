@@ -157,15 +157,12 @@ function Test-CanDraw {
 
 # ---- What the compiler reads ---------------------------------------------
 
-# The same list as bin/common's COMPILER_INPUTS and the kit's build stamp, for
-# the same reason: three questions ask it, and letting them differ makes the
-# stamp and the fetch disagree about one tree.
-#
 # 'rust-toolchain' and 'rust-toolchain.toml' are both here and neither is
 # redundant. Git pathspecs match whole path components.
 $CompilerInputs = @(
     'src', 'Cargo.toml', 'Cargo.lock', 'build.rs',
-    '.cargo', 'rust-toolchain', 'rust-toolchain.toml'
+    '.cargo', 'rust-toolchain', 'rust-toolchain.toml',
+    '../crates/Cargo.toml', '../crates/herdr-plugin-kit', '../crates/herdr-plugin-kit-build'
 )
 
 # Whether anything the compiler reads is newer than the binary — or exactly as
@@ -229,17 +226,17 @@ function Get-NoteValue {
 
 # A downloaded binary and a compiled one go stale for different reasons.
 #
-# A compiled binary belongs to the source beside it, so timestamps answer. A
-# downloaded one belongs to a release, and on any commit past that release the
-# source is permanently newer — so timestamps would say "rebuild" forever, on
-# the one machine with no toolchain to rebuild with. An unreadable version
-# fails closed and builds.
+# A compiled binary belongs to the source beside it, so timestamps answer.
 function Test-NeedsBuild {
     if (-not (Test-Path -LiteralPath $Binary)) { return $true }
     if (Test-Path -LiteralPath $Mark) {
-        $declared = Get-ManifestVersion
-        if (-not $declared) { return $true }
-        return $declared -ne (Get-NoteValue 'version')
+        $commit = Get-ReleasedCommit
+        if (-not $commit) { return $true }
+        $asset = Get-NoteValue 'asset'
+        if ($AssetNameExtension -and $asset.EndsWith($AssetNameExtension)) {
+            $asset = $asset.Substring(0, $asset.Length - $AssetNameExtension.Length)
+        }
+        return ($asset -split '-')[-1] -ne $commit
     }
     return Test-CompilerInputNotOlderThan $Binary
 }
@@ -266,12 +263,7 @@ function Get-RepoSlug {
     return $slug
 }
 
-# The first twelve characters of HEAD, but only when this checkout could have
-# produced a published binary: its own repository root, clean in every
-# compiler-read path, and a hex commit.
 function Get-ReleasedCommit {
-    $top = & git -C $PluginRoot rev-parse --show-toplevel 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not $top) { return '' }
     $dirty = & git -C $PluginRoot status --porcelain -- $CompilerInputs 2>$null
     if ($LASTEXITCODE -ne 0 -or $dirty) { return '' }
     $commit = & git -C $PluginRoot rev-parse HEAD 2>$null
@@ -279,20 +271,15 @@ function Get-ReleasedCommit {
     return $commit.Substring(0, 12)
 }
 
-# The URL itself asserts that the binary was built from the source in this
-# folder. A checkout one commit past the tag asks for a file that does not
-# exist, gets a 404, and compiles, with no network call to resolve a tag.
 function Get-AssetUrl {
     $platform = Get-Platform
     if (-not $platform) { return '' }
-    $version = Get-ManifestVersion
-    if (-not $version) { return '' }
     $slug = Get-RepoSlug
     if (-not $slug) { return '' }
     $commit = Get-ReleasedCommit
     if (-not $commit) { return '' }
     $asset = "$BinaryName-$platform-$commit$AssetNameExtension"
-    return "https://github.com/$slug/releases/download/$version/$asset"
+    return "https://github.com/$slug/releases/download/binaries/$asset"
 }
 
 # Records how this binary arrived, beside the binary it describes.

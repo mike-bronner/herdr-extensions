@@ -457,37 +457,6 @@ fn the_kit_is_a_path_dependency_inside_this_repository() {
     assert_eq!(found, vec!["herdr-plugin-kit", "herdr-plugin-kit-build"]);
 }
 
-fn workflow(name: &str) -> String {
-    read_repo_file(&format!(".github/workflows/{}", name))
-}
-
-#[test]
-fn the_ci_workflow_checks_bin_against_the_templates_in_this_repository() {
-    assert!(
-        workflow("ci.yml").contains("python3 ../templates/sync_bin.py . --check"),
-        "ci.yml never runs the bin/ sync check"
-    );
-}
-
-#[test]
-fn the_ci_workflow_compiles_every_target_the_release_publishes() {
-    let text = workflow("ci.yml");
-    assert!(
-        text.contains("../tools/plugin_gate.py matrix"),
-        "the target table comes from the kit; a copy here could disagree with the one the \
-         kit's own tests cover, and the two would disagree in silence"
-    );
-    assert!(
-        text.contains("fromJSON(needs.kit-gates.outputs.matrix)"),
-        "the build job has to take its targets from that table rather than listing its own"
-    );
-    assert!(
-        text.contains("cargo build --locked --target"),
-        "nobody here has Windows hardware, so this job is the only reader src/layout.rs's \
-         Windows paths ever get"
-    );
-}
-
 #[test]
 fn the_manifest_names_only_shims_that_are_really_there() {
     let parsed = manifest();

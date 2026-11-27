@@ -8,15 +8,16 @@ Python 3.9 is the floor, as it is for every other script here.
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "templates"))
 
-from sync_bin import SyncError  # noqa: E402
+from sync_bin import PLUGINS, SyncError  # noqa: E402
 
 #: The six targets that ship, and the runner each is built on natively.
 #: SCOPE.md §11.6. There is no ``ubuntu-latest-arm`` alias: arm64 runners carry
@@ -96,6 +97,29 @@ def asset_name(binary: str, target: str, commit: str) -> str:
         )
     suffix = WINDOWS_ASSET_EXTENSION if is_windows(target) else ""
     return f"{binary}-{row['platform']}-{commit[:COMMIT_CHARACTERS]}{suffix}"
+
+
+ASSET_COMMIT = re.compile(
+    rf"-([0-9a-f]{{{COMMIT_CHARACTERS}}})(?:{re.escape(WINDOWS_ASSET_EXTENSION)})?(?:\.sha256)?$"
+)
+
+
+def stale_assets(names: Iterable[str], keep: Iterable[str]) -> List[str]:
+    keep = list(keep)
+    if not keep:
+        raise SyncError("no commit to keep was named, so every asset would be deleted")
+    for commit in keep:
+        if not re.fullmatch(rf"[0-9a-f]{{{COMMIT_CHARACTERS},}}", commit):
+            raise SyncError(
+                f"{commit!r} is not a commit of at least {COMMIT_CHARACTERS} hex characters"
+            )
+    kept = {commit[:COMMIT_CHARACTERS] for commit in keep}
+    stale = []
+    for name in names:
+        found = ASSET_COMMIT.search(name)
+        if found and found.group(1) not in kept:
+            stale.append(name)
+    return stale
 
 
 def matrix() -> List[Dict[str, str]]:
@@ -179,6 +203,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     subcommands.add_parser("matrix", help="print the build matrix as one line of JSON")
     subcommands.add_parser("targets", help="print the six target triples, one per line")
+    subcommands.add_parser("plugins", help="print the plugin folders as one line of JSON")
+
+    stale = subcommands.add_parser(
+        "stale-assets", help="print the asset names on stdin that no kept commit owns"
+    )
+    stale.add_argument("--keep", nargs="+", required=True, help="the commits whose assets stay")
 
     facts = subcommands.add_parser("binary-name", help="print the binary cargo builds")
     facts.add_argument("plugin", type=Path, help="a plugin checkout")
@@ -199,6 +229,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         if arguments.command == "targets":
             print("\n".join(row["target"] for row in TARGETS))
+            return 0
+        if arguments.command == "plugins":
+            print(json.dumps(list(PLUGINS), separators=(",", ":")))
+            return 0
+        if arguments.command == "stale-assets":
+            names = [line.strip() for line in sys.stdin if line.strip()]
+            for name in stale_assets(names, arguments.keep):
+                print(name)
             return 0
         if arguments.command == "binary-name":
             print(cargo_facts(arguments.plugin)[1])

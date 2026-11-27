@@ -59,6 +59,11 @@ PAYLOAD = b"a published binary"
 PAYLOAD_SHA = "5e4dc3a40ca0b0c1dbbef50b0d52e0dba58e3e78b2a40d2cbdeae9ab94e5a5db"
 
 
+def published_release() -> str:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    return re.search(r"^\s*RELEASE_TAG:\s*(\S+)\s*$", workflow, re.M).group(1)
+
+
 def sha256_of(data: bytes) -> str:
     import hashlib
 
@@ -77,11 +82,15 @@ class Plugin:
     def __init__(
         self, directory, binary="decoy-binary", bins=None, version="1.2.3", cargo_version=None
     ):
-        self.root = Path(directory)
-        self.stubs = self.root.parent / "stubs"
+        self.repo = Path(directory)
+        self.root = self.repo / "plugin"
+        self.stubs = self.repo.parent / "stubs"
         self.stubs.mkdir(exist_ok=True)
         (self.root / "src").mkdir(parents=True, exist_ok=True)
         (self.root / "src" / "main.rs").write_text("fn main() {}\n")
+        self.kit = self.repo / "crates" / "herdr-plugin-kit"
+        (self.kit / "src").mkdir(parents=True, exist_ok=True)
+        (self.kit / "src" / "lib.rs").write_text("pub fn kit() {}\n")
 
         self.write_manifest(version=version)
         self.write_cargo(
@@ -154,7 +163,7 @@ class Plugin:
         self.bin_path.write_text(body)
         self.bin_path.chmod(0o755)
         older = time.time() - 60
-        for path in self.root.rglob("*"):
+        for path in self.repo.rglob("*"):
             if path != self.bin_path:
                 os.utime(path, (older, older))
 
@@ -233,15 +242,21 @@ class Plugin:
 
     def git_init(self, remote="https://github.com/mike-bronner/decoy.git"):
         run = lambda *a: subprocess.run(
-            ["git", "-C", str(self.root), *a], capture_output=True, check=True
+            ["git", "-C", str(self.repo), *a], capture_output=True, check=True
         )
         run("init", "-q")
         run("config", "user.email", "t@example.com")
         run("config", "user.name", "Test")
         if remote:
             run("remote", "add", "origin", remote)
+        return self.record("init")
+
+    def record(self, message):
+        run = lambda *a: subprocess.run(
+            ["git", "-C", str(self.repo), *a], capture_output=True, check=True
+        )
         run("add", "-A")
-        run("commit", "-qm", "init")
+        run("commit", "-qm", message)
         return (
             subprocess.run(
                 ["git", "-C", str(self.root), "rev-parse", "HEAD"],
@@ -473,6 +488,11 @@ class Staleness(Fixture):
         (self.plugin.root / "rust-toolchain.toml").write_text('[toolchain]\n')
         self.assertEqual("yes", self.ask())
 
+    def test_a_touched_kit_source_makes_it_stale(self):
+        self.build_a_binary()
+        os.utime(self.plugin.kit / "src" / "lib.rs", None)
+        self.assertEqual("yes", self.ask())
+
     def test_a_touched_readme_does_not(self):
         # An edited README cannot change the binary and must not force a
         # sixty-second compile.
@@ -480,25 +500,59 @@ class Staleness(Fixture):
         (self.plugin.root / "README.md").write_text("# later\n")
         self.assertEqual("no", self.ask())
 
-    def test_a_downloaded_binary_is_judged_by_version_not_by_mtime(self):
-        # 🔑 The case mtimes get wrong. On any commit past a release the source
-        # is permanently newer, so an mtime check says "rebuild" forever — on
-        # the one machine with no toolchain to rebuild with.
+    def fetched_from(self, commit):
+        self.plugin.mark.write_text(
+            f"version=1.2.3\nasset=decoy-binary-macos-arm64-{commit}\nsha256=x\nurl=u\n"
+        )
+
+    def test_a_downloaded_binary_from_this_commit_is_current_whatever_the_mtimes(self):
+        commit = self.plugin.git_init()
         self.build_a_binary()
-        self.plugin.mark.write_text("version=1.2.3\nasset=a\n")
+        self.fetched_from(commit)
         os.utime(self.plugin.root / "src" / "main.rs", None)
         self.assertEqual("no", self.ask())
 
-    def test_a_downloaded_binary_from_an_older_version_is_stale(self):
+    def test_a_downloaded_binary_from_another_commit_with_the_same_version_is_rebuilt(self):
+        first = self.plugin.git_init()
         self.build_a_binary()
-        self.plugin.mark.write_text("version=1.0.0\nasset=a\n")
+        self.fetched_from(first)
+        (self.plugin.root / "src" / "main.rs").write_text("fn main() { /* next */ }\n")
+        second = self.plugin.record("next")
+        self.assertNotEqual(first, second)
+        self.assertIn('version = "1.2.3"', (self.plugin.root / "herdr-plugin.toml").read_text())
+        self.assertEqual("yes", self.ask())
+        self.plugin.fake_curl()
+        self.plugin.fake_cargo()
+        result = self.plugin.run("build", "--install")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(PAYLOAD, self.plugin.bin_path.read_bytes())
+        self.assertIn(
+            f"asset=decoy-binary-{self._platform()}-{second}\n", self.plugin.mark.read_text()
+        )
+
+    def test_a_downloaded_binary_under_an_edited_source_is_stale(self):
+        commit = self.plugin.git_init()
+        self.build_a_binary()
+        self.fetched_from(commit)
+        (self.plugin.root / "src" / "main.rs").write_text("fn main() { /* edited */ }\n")
         self.assertEqual("yes", self.ask())
 
-    def test_an_unreadable_manifest_version_fails_closed_and_builds(self):
+    def test_a_note_naming_no_asset_fails_closed_and_builds(self):
+        self.plugin.git_init()
         self.build_a_binary()
         self.plugin.mark.write_text("version=1.2.3\n")
-        (self.plugin.root / "herdr-plugin.toml").write_text('id = "a.b"\n')
         self.assertEqual("yes", self.ask())
+
+    def test_a_downloaded_binary_outside_any_checkout_fails_closed_and_builds(self):
+        self.build_a_binary()
+        self.fetched_from("0123456789ab")
+        self.assertEqual("yes", self.ask())
+
+    def _platform(self):
+        machine = os.uname().machine
+        arch = "arm64" if machine in ("arm64", "aarch64") else "x64"
+        system = "macos" if os.uname().sysname == "Darwin" else "linux"
+        return f"{system}-{arch}"
 
 
 class Provenance(Fixture):
@@ -600,19 +654,40 @@ class TheAssetUrlIsPinnedWhole(Fixture):
 
     def test_it_is_this_exact_string(self):
         self.assertEqual(
-            "https://github.com/mike-bronner/decoy/releases/download/1.2.3/"
+            f"https://github.com/mike-bronner/decoy/releases/download/{published_release()}/"
             f"decoy-binary-macos-arm64-{self.commit}",
             self.ask(),
         )
 
-    def test_the_tag_carries_no_v_however_the_version_is_written(self):
-        # ⚠️ §12.1: Mike's tags are the bare version and Herdr's keep their
-        # prefix. recent-spaces' own bin/build hardcoded `v$version` and will
-        # break on the first unprefixed tag it cuts. The template prefixes
-        # nothing, so a migrated plugin inherits the right convention by
-        # construction, and this is what says so.
-        self.assertIn("/releases/download/1.2.3/", self.ask())
-        self.assertNotIn("/download/v", self.ask())
+    def test_the_manifest_version_does_not_reach_the_url(self):
+        before = self.ask()
+        self.plugin.write_manifest(version="7.7.7")
+        self.assertEqual(before, self.ask())
+        self.assertNotIn("7.7.7", self.ask())
+
+    def test_a_manifest_with_no_version_still_gets_a_url(self):
+        before = self.ask()
+        (self.plugin.root / "herdr-plugin.toml").write_text('id = "mikebronner.decoy-plugin"\n')
+        self.assertTrue(before)
+        self.assertEqual(before, self.ask())
+
+    def test_a_plugin_that_is_its_own_repository_gets_no_url(self):
+        plugin = Plugin(Path(self.directory.name) / "standalone")
+        plugin.stub(
+            "uname",
+            "#!/bin/sh\ncase \"$1\" in\n  -s) printf 'Darwin\\n' ;;\n"
+            "  -m) printf 'arm64\\n' ;;\nesac\n",
+        )
+        plugin.repo = plugin.root
+        plugin.git_init()
+        result = plugin.evaluate(
+            'asset_url; printf "%s|%s" "$ASSET_URL" "$ASSET_REASON"',
+            PATH=f"{plugin.stubs}:{LAUNCHD_PATH}",
+        )
+        self.assertEqual(
+            "|this is not a clean checkout at a commit, so no published asset can match it",
+            result.stdout,
+        )
 
 
 class TheFetchGate(Fixture):
@@ -711,6 +786,25 @@ class TheFetchGate(Fixture):
         self.assertIn("not a clean checkout", result.stderr)
         self.assertFalse(self.plugin.mark.exists())
 
+    def test_a_dirty_kit_crate_refuses_to_fetch_and_compiles(self):
+        for relative in (
+            "crates/herdr-plugin-kit/src/lib.rs",
+            "crates/herdr-plugin-kit-build/src/lib.rs",
+            "crates/Cargo.toml",
+        ):
+            plugin = self.make()
+            plugin.git_init()
+            plugin.fake_cargo()
+            plugin.fake_curl()
+            path = plugin.repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("// edited after the commit\n")
+            result = plugin.run("build", "--install")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("not a clean checkout", result.stderr, relative)
+            self.assertFalse(plugin.mark.exists(), relative)
+            self.assertEqual("#!/bin/sh\necho compiled\n", plugin.bin_path.read_text(), relative)
+
     def test_a_dirty_readme_does_not_stop_a_fetch(self):
         # 🔑 The narrowing that makes the whole thing usable. git status would
         # call this tree dirty; the compiler does not care.
@@ -801,11 +895,18 @@ class WhichWayRound(Fixture):
         self.assertIn("unknown argument", result.stderr)
         self.assertFalse(self.plugin.bin_path.exists())
 
-    def test_a_current_binary_costs_no_network_and_no_git(self):
-        # Step one of the order, and the reason it is step one: this runs at
-        # every server start.
-        self.plugin.fake_cargo()
+    def test_a_current_fetched_binary_costs_no_network(self):
         self.plugin.run("build", "--install")
+        self.assertTrue(self.fetched())
+        self.plugin.stub("curl", "#!/bin/sh\necho 'curl must not run' >&2\nexit 99\n")
+        result = self.plugin.run("build")
+        self.assertEqual(0, result.returncode)
+        self.assertEqual("", result.stderr)
+
+    def test_a_current_compiled_binary_costs_no_network_and_no_git(self):
+        self.plugin.run("build")
+        self.assertFalse(self.fetched())
+        self.assertTrue(self.plugin.bin_path.exists())
         self.plugin.stub("curl", "#!/bin/sh\necho 'curl must not run' >&2\nexit 99\n")
         self.plugin.stub("git", "#!/bin/sh\necho 'git must not run' >&2\nexit 99\n")
         result = self.plugin.run("build")

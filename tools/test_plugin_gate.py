@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the conformance gate the reusable workflows run.
+"""Tests for the conformance gate.
 
     python3 tools/test_plugin_gate.py
 
@@ -32,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "templates"))
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-from test_templates import LAUNCHD_PATH, Plugin  # noqa: E402
+from test_templates import LAUNCHD_PATH, Plugin, published_release  # noqa: E402
 
 import plugin_gate  # noqa: E402
 
@@ -263,13 +263,18 @@ class TheReleaseNamesWhatTheShimAsksFor(GateFixture):
             )
 
     def test_the_published_name_carries_the_commit_it_was_built_from(self):
-        # 🔑 The URL asserts that the binary came from the source in the folder
-        # asking for it. A checkout one commit past the tag asks for a file
-        # that does not exist, and compiling is the correct answer.
         head = git(self.plugin.root, "rev-parse", "HEAD").stdout.strip()
         published = self.published_name("aarch64-apple-darwin")
         self.assertTrue(published.endswith(head[:12]), published)
         self.assertNotIn(head[:13], published)
+
+    def test_the_shim_asks_the_release_the_workflow_publishes_to(self):
+        self.requested_name("Darwin", "arm64")
+        url = self.plugin.evaluate(
+            'asset_url; printf %s "$ASSET_URL"', PATH=f"{self.plugin.stubs}:{LAUNCHD_PATH}"
+        ).stdout
+        self.assertTrue(url.startswith("https://github.com/"), url)
+        self.assertIn(f"/releases/download/{published_release()}/", url)
 
     def test_a_windows_asset_carries_the_recommended_extension(self):
         # The one platform whose name nothing has ever exchanged. Structural on
@@ -277,6 +282,100 @@ class TheReleaseNamesWhatTheShimAsksFor(GateFixture):
         row = next(row for row in plugin_gate.matrix() if row["platform"] == "windows-x64")
         published = self.published_name(row["target"])
         self.assertTrue(published.endswith(plugin_gate.WINDOWS_ASSET_EXTENSION), published)
+
+
+class TheReleaseKeepsOnlyRecentCommits(unittest.TestCase):
+    KEPT = "a" * 40
+    GONE = "b" * 40
+
+    def names(self, commit):
+        return [
+            f"watch-macos-arm64-{commit[:12]}",
+            f"watch-macos-arm64-{commit[:12]}.sha256",
+            f"watch-windows-x64-{commit[:12]}{plugin_gate.WINDOWS_ASSET_EXTENSION}",
+            f"watch-windows-x64-{commit[:12]}{plugin_gate.WINDOWS_ASSET_EXTENSION}.sha256",
+        ]
+
+    def test_every_file_of_an_older_commit_is_stale_and_no_kept_file_is(self):
+        names = self.names(self.KEPT) + self.names(self.GONE)
+        self.assertEqual(self.names(self.GONE), plugin_gate.stale_assets(names, [self.KEPT]))
+
+    def test_every_kept_commit_keeps_its_files_and_only_the_rest_are_stale(self):
+        newer = "c" * 40
+        names = self.names(self.GONE) + self.names(self.KEPT) + self.names(newer)
+        self.assertEqual(
+            self.names(self.GONE), plugin_gate.stale_assets(names, [newer, self.KEPT])
+        )
+        self.assertEqual(
+            self.names(self.GONE) + self.names(self.KEPT),
+            plugin_gate.stale_assets(names, [newer]),
+        )
+
+    def test_the_subcommand_takes_several_kept_commits(self):
+        newer = "c" * 40
+        names = self.names(self.GONE) + self.names(self.KEPT) + self.names(newer)
+        finished = subprocess.run(
+            [sys.executable, str(GATE), "stale-assets", "--keep", newer, self.KEPT],
+            input="\n".join(names) + "\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(self.names(self.GONE), finished.stdout.split())
+
+    def test_a_name_that_carries_no_commit_is_left_alone(self):
+        self.assertEqual([], plugin_gate.stale_assets(["notes.txt", "watch"], [self.KEPT]))
+
+    def test_the_names_the_gate_publishes_are_the_names_it_prunes(self):
+        published = [
+            plugin_gate.asset_name("watch", row["target"], self.GONE)
+            for row in plugin_gate.matrix()
+        ]
+        names = published + [name + ".sha256" for name in published]
+        self.assertEqual(names, plugin_gate.stale_assets(names, [self.KEPT]))
+        self.assertEqual([], plugin_gate.stale_assets(names, [self.GONE]))
+
+    def test_no_kept_commit_refuses_rather_than_deleting_everything(self):
+        with self.assertRaises(plugin_gate.SyncError):
+            plugin_gate.stale_assets(self.names(self.GONE), [])
+
+    def test_a_kept_commit_shorter_than_an_asset_name_carries_is_refused(self):
+        with self.assertRaises(plugin_gate.SyncError):
+            plugin_gate.stale_assets(self.names(self.GONE), [self.KEPT[:11]])
+
+    def test_a_kept_commit_that_is_not_hex_is_refused(self):
+        with self.assertRaises(plugin_gate.SyncError):
+            plugin_gate.stale_assets(self.names(self.GONE), ["g" * 40])
+
+    def test_the_subcommand_reads_names_on_stdin_and_prints_the_stale_ones(self):
+        names = self.names(self.KEPT) + self.names(self.GONE)
+        finished = subprocess.run(
+            [sys.executable, str(GATE), "stale-assets", "--keep", self.KEPT],
+            input="\n".join(names) + "\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(self.names(self.GONE), finished.stdout.split())
+
+    def test_the_subcommand_fails_when_it_refuses(self):
+        finished = subprocess.run(
+            [sys.executable, str(GATE), "stale-assets", "--keep", "short"],
+            input="\n".join(self.names(self.GONE)) + "\n",
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(1, finished.returncode)
+        self.assertEqual("", finished.stdout)
+
+
+class TheWorkflowBuildsEveryPlugin(unittest.TestCase):
+    def test_the_plugins_subcommand_lists_every_plugin_sync_bin_keeps(self):
+        finished = subprocess.run(
+            [sys.executable, str(GATE), "plugins"], capture_output=True, text=True, check=True
+        )
+        self.assertEqual(1, len(finished.stdout.splitlines()))
+        self.assertEqual(list(plugin_gate.PLUGINS), json.loads(finished.stdout))
 
 
 class TheRetiredChecksAreRefused(unittest.TestCase):

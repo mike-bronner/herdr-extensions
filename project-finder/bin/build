@@ -167,13 +167,6 @@ FETCH_OUTCOME=''
 URL=''
 
 # curl's own exit codes, mapped to the loudness SCOPE.md section 9.5 asks for.
-#
-# ⚠️ 22 is any HTTP status past 400, and a 404 there is *expected* for a clean
-# checkout one commit past the tag: section 9.6 calls compiling in that case
-# the correct outcome, reached with no comparison logic. So a 404 says why it
-# is compiling and does not shout. Nothing here can tell that case from a
-# release that failed to publish its assets without the network call section
-# 9.6 rejects, and the state file keeps the distinction for whoever looks.
 classify_download_failure() {
     case "$DOWNLOAD_STATUS" in
         22)

@@ -1038,8 +1038,6 @@ fn the_gitignore_keeps_the_build_directory_out_of_the_repository() {
     assert!(ignore.lines().any(|l| l.trim() == "/target"));
 }
 
-const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
-
 #[test]
 fn the_kit_is_a_path_dependency_inside_this_repository() {
     let parsed = read("Cargo.toml").parse::<toml::Table>().unwrap();
@@ -1073,53 +1071,4 @@ fn the_kit_is_a_path_dependency_inside_this_repository() {
             name
         );
     }
-}
-
-#[test]
-fn ci_runs_the_shim_check_from_the_templates_in_this_repository() {
-    let ci = workflow_steps(CI_WORKFLOW);
-    assert!(
-        ci.contains("python3 ../templates/sync_bin.py . --check"),
-        "{} is missing the bin/ sync check",
-        CI_WORKFLOW
-    );
-}
-
-#[test]
-fn ci_is_triggered_by_a_push_as_well_as_a_pull_request() {
-    // 🪤 When a pull request cannot compute a merge ref against main, Actions skips its
-    // pull_request workflows entirely — no run, no error, and the checks never appear.
-    let triggers: Vec<String> = read(CI_WORKFLOW)
-        .lines()
-        .map(|line| line.trim().to_string())
-        .skip_while(|line| line != "on:")
-        .take_while(|line| line != "jobs:")
-        .collect();
-    for event in ["push:", "pull_request:"] {
-        assert!(
-            triggers.contains(&event.to_string()),
-            "{:?} does not carry {}",
-            triggers,
-            event
-        );
-    }
-}
-
-/// Everything a workflow actually runs: the lines below `jobs:`, comments stripped.
-///
-/// ⚠️ Stripping comments is not leniency, it is what makes these tests about behaviour.
-/// A workflow explaining that it deliberately does not name an asset would otherwise fail
-/// a test looking for the name, which would push the reasoning out of the file that needs
-/// it. Starting below `jobs:` matters for the same class of reason: `on: release:` and a
-/// job called `release` are different things with the same word.
-fn workflow_steps(workflow: &str) -> String {
-    let text = read(workflow);
-    let body: Vec<&str> = text
-        .lines()
-        .skip_while(|line| *line != "jobs:")
-        .skip(1)
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .collect();
-    assert!(!body.is_empty(), "{} declares no jobs at all", workflow);
-    body.join("\n")
 }

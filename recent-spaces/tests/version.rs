@@ -192,7 +192,7 @@ fn the_remedy_a_running_binary_prints_follows_where_that_binary_came_from() {
     );
 }
 
-const COMPILED_FROM: [&str; 7] = [
+const COMPILED_FROM: [&str; 10] = [
     "src",
     "build.rs",
     "Cargo.toml",
@@ -200,6 +200,9 @@ const COMPILED_FROM: [&str; 7] = [
     ".cargo",
     "rust-toolchain",
     "rust-toolchain.toml",
+    "../crates/Cargo.toml",
+    "../crates/herdr-plugin-kit",
+    "../crates/herdr-plugin-kit-build",
 ];
 
 #[test]
@@ -402,13 +405,27 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 fn crate_copy(dir: &TempDir) -> PathBuf {
-    let root = dir.dir("crate");
+    let root = dir.dir("checkout/crate");
     for name in ["Cargo.toml", "Cargo.lock", "build.rs", "herdr-plugin.toml"] {
         std::fs::copy(manifest_dir().join(name), root.join(name)).unwrap();
     }
     copy_tree(&manifest_dir().join("src"), &root.join("src"));
+    let kit = manifest_dir().join("../crates");
+    let crates = checkout_of(&root).join("crates");
+    std::fs::create_dir_all(&crates).unwrap();
+    for name in ["Cargo.toml", "Cargo.lock"] {
+        std::fs::copy(kit.join(name), crates.join(name)).unwrap();
+    }
+    for name in ["herdr-plugin-kit", "herdr-plugin-kit-build"] {
+        copy_tree(&kit.join(name), &crates.join(name));
+    }
     assert!(!root.join(".git").exists());
+    assert!(!checkout_of(&root).join(".git").exists());
     root
+}
+
+fn checkout_of(root: &Path) -> PathBuf {
+    root.parent().unwrap().to_path_buf()
 }
 
 fn build(root: &Path, target: &Path) -> PathBuf {
@@ -602,9 +619,10 @@ fn edit_a_compiled_file(root: &Path) {
 
 fn committed_copy(dir: &TempDir) -> PathBuf {
     let root = crate_copy(dir);
-    git_in(&root, &["init", "--quiet"]);
-    git_in(&root, &["add", "."]);
-    git_in(&root, &["commit", "--quiet", "-m", "first"]);
+    let checkout = checkout_of(&root);
+    git_in(&checkout, &["init", "--quiet"]);
+    git_in(&checkout, &["add", "."]);
+    git_in(&checkout, &["commit", "--quiet", "-m", "first"]);
     root
 }
 
@@ -693,7 +711,7 @@ fn a_second_build_in_a_git_checkout_with_nothing_changed_rebuilds_nothing() {
     let root = committed_copy(&dir);
     let target = dir.join("target");
     assert!(
-        !root.join(".git/packed-refs").exists(),
+        !checkout_of(&root).join(".git/packed-refs").exists(),
         "this checkout packs no refs, which is the case a watched path that is not there would rebuild on forever"
     );
 
@@ -712,7 +730,7 @@ fn a_commit_still_moves_the_hash_after_the_refs_have_been_packed() {
     let root = committed_copy(&dir);
     let target = dir.join("target");
     git_in(&root, &["pack-refs", "--all"]);
-    assert!(root.join(".git/packed-refs").exists());
+    assert!(checkout_of(&root).join(".git/packed-refs").exists());
 
     let head = git_out(&root, &["rev-parse", "--short", "HEAD"]).unwrap();
     let packed = in_parentheses(&header_of(&build_and_ask(&root, &target)));

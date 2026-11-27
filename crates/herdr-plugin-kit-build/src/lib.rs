@@ -68,11 +68,7 @@ pub const UNKNOWN: &str = "unknown";
 /// not redundant.** Git pathspecs match whole path components, so
 /// `rust-toolchain` does not match `rust-toolchain.toml`. Measured, not
 /// assumed. Drop either entry and a file the compiler reads goes unwatched.
-///
-/// ✅ This is the same list `bin/build` uses to decide whether a checkout is
-/// releasable (SCOPE.md §9.4.1). Both answer "was this binary built from
-/// committed source?", so they cannot be allowed to disagree.
-pub const BUILD_INPUTS: [&str; 7] = [
+pub const BUILD_INPUTS: [&str; 10] = [
     "src",
     "build.rs",
     "Cargo.toml",
@@ -80,7 +76,17 @@ pub const BUILD_INPUTS: [&str; 7] = [
     ".cargo",
     "rust-toolchain",
     "rust-toolchain.toml",
+    "../crates/Cargo.toml",
+    "../crates/herdr-plugin-kit",
+    "../crates/herdr-plugin-kit-build",
 ];
+
+fn inputs(root: &Path) -> Vec<&'static str> {
+    BUILD_INPUTS
+        .into_iter()
+        .filter(|input| !input.starts_with("../") || root.join(input).exists())
+        .collect()
+}
 
 /// The git files whose contents move when `HEAD` does.
 ///
@@ -159,7 +165,7 @@ fn commit(root: &Path) -> String {
         return UNKNOWN.to_string();
     };
     let mut status = vec!["status", "--porcelain", "--"];
-    status.extend(BUILD_INPUTS);
+    status.extend(inputs(root));
     match run(root, &status) {
         Err(_) => format!("{}-unverified", short),
         Ok(output) if !output.status.success() => format!("{}-unverified", short),
@@ -408,6 +414,27 @@ mod tests {
             "a status check that could not run must never read as a clean tree"
         );
         assert!(!marker.ends_with("-dirty"), "{}", marker);
+    }
+
+    #[test]
+    fn a_dirty_sibling_kit_crate_makes_the_marker_dirty_and_is_watched() {
+        let repo = Repo::bare_directory("kit");
+        repo.write("plugin/src/main.rs", "fn main() {}\n");
+        repo.write("plugin/Cargo.toml", "[package]\n");
+        repo.write("crates/Cargo.toml", "[workspace]\n");
+        repo.write("crates/herdr-plugin-kit/src/lib.rs", "// kit\n");
+        repo.git(&["init", "--quiet"]);
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "--quiet", "-m", "first"]);
+        let plugin = repo.path().join("plugin");
+        assert_eq!(commit(&plugin), repo.head());
+
+        repo.write("crates/herdr-plugin-kit/src/lib.rs", "// edited\n");
+        assert_eq!(commit(&plugin), format!("{}-dirty", repo.head()));
+        assert!(directives(&plugin)
+            .contains(&"cargo:rerun-if-changed=../crates/herdr-plugin-kit".to_string()));
+        assert!(directives(&plugin)
+            .contains(&"cargo:rerun-if-changed=../crates/Cargo.toml".to_string()));
     }
 
     #[test]

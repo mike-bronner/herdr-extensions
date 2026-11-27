@@ -2321,8 +2321,8 @@ the §8.3 redesign.
 3. **Is this checkout releasable?** Read `HEAD`, and ask `git status` about the
    compiler-read paths only (§9.4.1). A dirty compiler-read path means build from source:
    no published asset can match this tree.
-4. Read `version` from `herdr-plugin.toml` for the release tag, and take the first twelve
-   characters of `HEAD` for the asset name (§9.6).
+4. Take the first twelve characters of `HEAD` for the asset name. The release is always
+   the rolling `binaries` release, so no version is read (§9.6).
 5. Map the host to a platform name (§9.6).
 6. Fetch the asset and its `.sha256` over HTTPS.
 7. Verify the checksum **before anything executes**, and before the file ever reaches the
@@ -2344,7 +2344,12 @@ pathspec and no more:
 
 ```
 src Cargo.toml Cargo.lock build.rs .cargo rust-toolchain rust-toolchain.toml
+../crates/Cargo.toml ../crates/herdr-plugin-kit ../crates/herdr-plugin-kit-build
 ```
+
+**Corrected 2026-11-27.** The plugins now compile the kit from `../crates` as path
+dependencies, so the kit's crates and its workspace manifest are compiler inputs too. A
+dirty kit crate stops a fetch, and the plugin compiles.
 
 **An edited README cannot change the binary, and must not force a compile.** The question
 being asked is "what was compiled", not "what does `git status` say about the tree".
@@ -2426,6 +2431,22 @@ The state directory records the last attempt: timestamp, URL, and outcome. Repea
 become visible rather than something you have to notice.
 
 ### 9.6 Asset convention: keyed on the commit, not on the version
+
+#### Corrected 2026-11-27: one rolling release, no version in the URL
+
+The plugins now live in the herdr-extensions repository, and every commit to `main`
+ships. There are no tags and no versioned releases. The root CI workflow builds every
+plugin for every target in `tools/plugin_gate.py` on each push to `main`. It uploads the
+assets to one rolling release, `binaries`, and deletes the assets of commits older than
+the newest ten. The shim asks for:
+
+```
+https://github.com/<owner>/<repo>/releases/download/binaries/<bin>-<platform>-<commit12>
+```
+
+The commit is the whole repository's `HEAD`, because Herdr clones the whole repository.
+A commit whose assets are not built yet, or are already deleted, gets a 404, and the
+plugin compiles. The text below records the version-tagged form that came before.
 
 #### ✅ Confirmed end to end on a real install — 2026-09-13
 
@@ -2764,6 +2785,15 @@ named.
 ---
 
 ## 11. CI ✅ **built 2026-09-11**, 🔻 **plugin testing removed, releases kept**
+
+**Superseded 2026-11-27.** The kit and the three plugins now live in one repository, and
+one root workflow, `.github/workflows/ci.yml`, replaces `kit-ci.yml`, `kit-mutation.yml`,
+`plugin-release.yml` and every plugin's own CI. It runs every mod's node tests, the
+kit's suites, formatting, lint, documentation and target lint, and each plugin's suite,
+formatting and lint. It builds each plugin for every target in `tools/plugin_gate.py`. On
+a push to `main` it publishes those builds to the rolling `binaries` release (§9.6). No
+mutation run is carried over. The text below records the per-repository CI that came
+before.
 
 🔑 **Decided by Mike 2026-09-12, and corrected the same day.** The kit does not run
 **tests** for other repositories: `plugin-ci.yml` is gone and stays gone. It does

@@ -164,11 +164,6 @@ can_draw() {
 
 # Everything the compiler reads, and the only list of it.
 #
-# 🔑 Three questions ask this list: is the binary behind the source, is this
-# checkout releasable, and — in the kit's build stamp — was this binary built
-# from committed source? SCOPE.md section 9.4.1: letting them differ makes the
-# stamp and the fetch disagree about the same tree.
-#
 # ⚠️ `rust-toolchain` and `rust-toolchain.toml` are both here and neither is
 # redundant. Git pathspecs match whole path components, so `rust-toolchain`
 # does not match `rust-toolchain.toml`, and dropping either leaves a file the
@@ -176,7 +171,7 @@ can_draw() {
 #
 # An edited README cannot change the binary, and must not force a compile. The
 # question is what was compiled, not what `git status` says about the tree.
-COMPILER_INPUTS='src Cargo.toml Cargo.lock build.rs .cargo rust-toolchain rust-toolchain.toml'
+COMPILER_INPUTS='src Cargo.toml Cargo.lock build.rs .cargo rust-toolchain rust-toolchain.toml ../crates/Cargo.toml ../crates/herdr-plugin-kit ../crates/herdr-plugin-kit-build'
 
 # Whether anything the compiler reads is newer than the binary — or exactly
 # as old as it.
@@ -228,22 +223,12 @@ note_value() { sed -n "s/^$1=//p" "$MARK" 2>/dev/null | head -1; }
 # the compiler reads that is newer than the binary — or exactly as old as it —
 # means the binary is behind. That is the developer loop, and the second half
 # of that rule is measured rather than defensive: see above.
-#
-# 🔑 A downloaded binary belongs to a *release*, not to the source beside it.
-# On any commit after a release the source is permanently newer, so mtimes
-# would say "rebuild" forever — on the one machine that has no toolchain to
-# rebuild with. The honest question is which version it was downloaded for,
-# against the version the manifest declares now. Those differ only when a
-# release has been cut, which is exactly when a new binary exists to fetch.
-#
-# An unreadable version fails closed and builds. Running an unknown binary
-# quietly is worse than a build that may warn.
 needs_build() {
     [ -x "$BIN" ] || return 0
     if [ -f "$MARK" ]; then
-        _declared="$(manifest_version)"
-        [ -n "$_declared" ] || return 0
-        [ "$_declared" != "$(note_value version)" ]
+        _commit="$(released_commit)" || return 0
+        _asset="$(note_value asset)"
+        [ "${_asset##*-}" != "$_commit" ]
     else
         compiler_input_not_older_than "$BIN"
     fi
@@ -295,16 +280,7 @@ repo_slug() {
     esac
 }
 
-# The first twelve characters of HEAD, but only when this checkout could have
-# produced a published binary.
-#
-# Three refusals, and each one means "no asset can match this tree":
-# a directory that is not its own repository root, a dirty compiler-read path,
-# and a HEAD that is not a hex commit.
 released_commit() {
-    _top="$(git -C "$PLUGIN_ROOT" rev-parse --show-toplevel 2>/dev/null)" || return 1
-    _here="$(CDPATH='' cd -P -- "$PLUGIN_ROOT" 2>/dev/null && pwd)" || return 1
-    [ "$_top" = "$_here" ] || return 1
     # Unquoted on purpose: COMPILER_INPUTS is a pathspec list and has to split.
     # shellcheck disable=SC2086
     _dirty="$(git -C "$PLUGIN_ROOT" status --porcelain -- $COMPILER_INPUTS 2>/dev/null)" || return 1
@@ -318,19 +294,8 @@ released_commit() {
     printf '%s\n' "$_commit" | cut -c1-12
 }
 
-# 🔑 The URL itself asserts that the binary was built from the source in this
-# folder. A checkout one commit past the tag asks for a file that does not
-# exist, gets a 404, and compiles — the correct outcome, reached with no
-# comparison logic and, crucially, with no network call to resolve a tag.
-#
-# The tag stays version-keyed, because that is the name a human recognises.
-# The asset name is keyed on the commit, because two different trees can both
-# call themselves 0.8.0.
-#
 # 🔑 Every refusal names itself in ASSET_REASON rather than leaving the caller
-# to work it out. The caller would have to re-ask the same four questions in
-# the same order to do that, and a second copy of this list is a second thing
-# to keep in step with it.
+# to work it out.
 #
 # ⚠️ It sets ASSET_URL rather than printing it, and that is not a style choice.
 # A caller writing `URL="$(asset_url)"` runs this in a subshell, so every
@@ -346,11 +311,6 @@ asset_url() {
         ASSET_REASON="no binary is published for $(uname -s 2>/dev/null || true) $(uname -m 2>/dev/null || true)"
         return 1
     fi
-    _version="$(manifest_version)"
-    if [ -z "$_version" ]; then
-        ASSET_REASON='herdr-plugin.toml declares no version, so no release could be named'
-        return 1
-    fi
     if ! _slug="$(repo_slug)"; then
         ASSET_REASON='this checkout has no GitHub origin, so no release could be found'
         return 1
@@ -359,5 +319,5 @@ asset_url() {
         ASSET_REASON='this is not a clean checkout at a commit, so no published asset can match it'
         return 1
     fi
-    ASSET_URL="https://github.com/$_slug/releases/download/$_version/$BINARY-$_platform-$_short"
+    ASSET_URL="https://github.com/$_slug/releases/download/binaries/$BINARY-$_platform-$_short"
 }
