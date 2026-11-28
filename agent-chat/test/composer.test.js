@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FILES_ACTION } from "../mods/agent-chat/attach.js";
-import { ANSWER_CONTEXT, CLEAR_ACTION, COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, PICK_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, plainBindings, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
+import { COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, boxKey, draftKey, earlyWhy, innerBindings, openFence, plainBindings, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 const json = (doc, code = 0) => ({ code, stdout: JSON.stringify(doc), stderr: "" });
@@ -135,14 +134,23 @@ test("sendNowArgs presses ctrl+enter, the key Claude Code names for sending a qu
   assert.equal(sentWhy(json({ status: "working", turn: 1 })), null);
 });
 
-test("the key bindings send on Enter, add a line on Shift+Enter, clear on Cmd+Shift+Backspace, pick files on Cmd+O, and reach the attachments on Shift+Tab, only inside the box's or the answer field's context", () => {
+test("the keymap keeps only Enter and Shift+Enter, in the box's context", () => {
   for (const list of [plainBindings(), innerBindings()]) {
-    assert.deepEqual(list.map((b) => [b.keystroke, b.action]), [["enter", ENTER_ACTION], ["shift-enter", NEWLINE_ACTION], ["cmd-shift-backspace", CLEAR_ACTION], ["cmd-o", PICK_ACTION], ["shift-tab", FILES_ACTION], ["shift-tab", FILES_ACTION]]);
+    assert.deepEqual(list.map((b) => [b.keystroke, b.action]), [["enter", ENTER_ACTION], ["shift-enter", NEWLINE_ACTION]]);
   }
-  assert.deepEqual(plainBindings().map((b) => b.context), [COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, ANSWER_CONTEXT]);
-  assert.deepEqual(innerBindings().map((b) => b.context.split(" > ")[0]), [COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, ANSWER_CONTEXT]);
+  assert.deepEqual(plainBindings().map((b) => b.context), [COMPOSE_CONTEXT, COMPOSE_CONTEXT]);
+  assert.deepEqual(innerBindings().map((b) => b.context.split(" > ")[0]), [COMPOSE_CONTEXT, COMPOSE_CONTEXT]);
   assert.ok(innerBindings().every((b) => b.context.includes(" > ")));
   assert.equal(draftKey("t1"), "agent-chat.draft.t1");
+});
+
+test("boxKey reads Cmd+O as pick, Cmd+Shift+Backspace as clear and Option+Tab as files, and passes every other chord on", () => {
+  assert.equal(boxKey({ keystroke: "cmd-o" }), "pick");
+  assert.equal(boxKey({ keystroke: "cmd-shift-backspace" }), "clear");
+  assert.equal(boxKey({ keystroke: "alt-tab" }), "files");
+  for (const keystroke of ["o", "shift-tab", "tab", "cmd-shift-o", "cmd-backspace", "shift-backspace", "enter", "escape"]) assert.equal(boxKey({ keystroke }), null, keystroke);
+  assert.equal(boxKey({ key: "o", modifiers: { platform: true } }), null, "a key event without its keystroke spelling matches nothing");
+  assert.equal(boxKey(undefined), null);
 });
 
 test("the sent-text log knows each text the box sent, whatever its line endings or edge space, and keeps only the newest ones", () => {

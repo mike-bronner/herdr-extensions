@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONFIRM_MS, dialogBlock, optionRows, planOf, reviewOf, screenFor, typeAnswer, typeCancel, untouched } from "../mods/agent-chat/dialog.js";
+import { CONFIRM_MS, dialogBlock, expectedOf, optionRows, planOf, reviewOf, screenFor, typeAnswer, typeCancel, untouched } from "../mods/agent-chat/dialog.js";
 import { claudeDialog } from "./fixtures/dialog.js";
 
 const fruit = { question: "Which fruit do you want?", header: "Fruit", multiSelect: false, options: [{ label: "Apple", description: "a" }, { label: "Banana", description: "b" }, { label: "Cherry", description: "c" }] };
@@ -68,6 +68,25 @@ test("a multi-select answer with typed text pastes it, checks its row with an ex
   assert.deepEqual(out, { ok: true });
   assert.deepEqual(keysSent(sim), ["3", "send:Basil leaves", "enter", "down", "enter", "1"]);
   assert.deepEqual(sim.result.answers, { "Which toppings?": "Olive, Basil leaves" });
+});
+
+test("a multi-select answer with picks, typed text holding a comma and a quoted attachment path submits, and Claude receives it in Claude Code's quoted form", async () => {
+  const sim = claudeDialog([toppings]);
+  const text = "Too salty, sadly \"/Users/me/Screen Shot 1.png\"";
+  const out = await typeAnswer(ioFor(sim), "t1", cardOf([toppings]), stateOf([[0, 2]], [text]));
+  assert.deepEqual(out, { ok: true });
+  assert.deepEqual(keysSent(sim), ["1", "3", `send:${text}`, "enter", "down", "enter", "1"]);
+  assert.deepEqual(sim.result.answers, { "Which toppings?": "Cheese, Olive, \"Too salty, sadly \\\"/Users/me/Screen Shot 1.png\\\"\"" });
+});
+
+test("the expected multi-select answer quotes each part that holds a comma and a space or a double quote, as Claude Code does, and leaves the rest bare", () => {
+  const q = { question: "Which?", header: "W", multiSelect: true, options: [{ label: "Salt, pepper", description: "" }, { label: "a,b", description: "" }, { label: "Plain", description: "" }] };
+  const expect = (picks, text) => expectedOf(cardOf([q]), [{ picks, text }])["Which?"];
+  assert.equal(expect([0, 1, 2], ""), "\"Salt, pepper\", a,b, Plain");
+  assert.equal(expect([2], "say \"hi\""), "Plain, \"say \\\"hi\\\"\"");
+  assert.equal(expect([2], "back\\slash, too"), "Plain, \"back\\\\slash, too\"");
+  assert.equal(expect([], "no comma here"), "no comma here");
+  assert.equal(expectedOf(cardOf([fruit]), [{ picks: [], text: "Red, \"ripe\"" }])["Which fruit do you want?"], "Red, \"ripe\"", "a single-select answer is never quoted");
 });
 
 test("several questions are answered tab by tab and submitted from the review", async () => {

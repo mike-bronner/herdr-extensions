@@ -126,6 +126,12 @@ This folder has three parts:
   - **Answer in terminal** moves the focus to the terminal.
   - The card checks the dialog before each key. When the dialog differs from
     the card, or you touched it, the card stops and says why.
+  - Before it submits a multi-select answer, the card checks the dialog's
+    review against the answer as Claude Code writes it. Claude Code puts
+    each pick, and your own text, in quotes when it holds a comma and a
+    space or a quote, such as the quotes around an attached path.
+  - When a question has no answer yet, **Send answer** and **Submit
+    answers** send nothing, and the card says which question needs one.
   - Once answered, the question stays in the chat as a short row: how it
     ended, then one line per question with its header and the chosen
     answers.
@@ -157,7 +163,8 @@ This folder has three parts:
 - Has a message box that sends Markdown to Claude.
   - The controls sit inside the box as icons, each with a tooltip that
     names its action and key: a paperclip to pick files (Cmd+O), an × to
-    clear, and the send button at the end.
+    clear, and the send button at the end. Option+Tab moves to the
+    attachments.
   - Drop files anywhere on the panel, or pick them with the paperclip, to
     attach them. The attachments show inside the box, above the text.
     - While a question card is open, a drop or a pick attaches to the
@@ -307,8 +314,7 @@ an answered question to open or close it.
 
 On the row to type your own answer, Space or Enter starts typing. While you
 type, Enter keeps the text and goes to the next question, and Esc keeps the
-text and stops typing. Shift+Tab moves to the answer's attachments, as in the
-message box.
+text and stops typing. Option+Tab moves to the answer's attachments.
 
 ### Keys on an approval card
 
@@ -332,7 +338,7 @@ type, Enter answers with the note, and Esc keeps the text and stops typing.
 | Cmd+Shift+Backspace | Clear the box |
 | Cmd+O | Pick files to attach |
 | Enter inside an open code fence | New line |
-| Shift+Tab | Move to the attachments |
+| Option+Tab | Move to the attachments |
 | Esc | Leave the box |
 
 ### Keys on the attachments

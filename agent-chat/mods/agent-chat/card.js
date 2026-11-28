@@ -75,6 +75,13 @@ export const answered = (card, state, at) => Boolean(answerFor(card.questions[at
 
 const unanswered = (card, state) => card.questions.findIndex((_q, at) => !answered(card, state, at));
 
+export function unsentWhy(card, state) {
+  const missing = unanswered(card, state);
+  if (missing === -1) return null;
+  const q = card.questions[missing];
+  return tabbed(card) ? `Not sent: ${q.header || `Question ${missing + 1}`} has no answer yet.` : "Not sent: pick an option or type your own answer first.";
+}
+
 function pick(card, state, q, option) {
   const picks = state.picks.map((list) => [...list]);
   const texts = [...state.texts];
@@ -86,7 +93,7 @@ function pick(card, state, q, option) {
     texts[q] = "";
     files[q] = [];
   }
-  return { ...state, picks, texts, files };
+  return { ...state, picks, texts, files, note: null };
 }
 
 export function typed(card, state, q, text) {
@@ -94,7 +101,7 @@ export function typed(card, state, q, text) {
   texts[q] = text;
   const picks = state.picks.map((list) => [...list]);
   if (!card.questions[q].multiSelect && text.trim()) picks[q] = [];
-  return { ...state, texts, picks };
+  return { ...state, texts, picks, note: null };
 }
 
 export function attachTo(card, state, q, paths) {
@@ -102,7 +109,7 @@ export function attachTo(card, state, q, paths) {
   if (!list) return null;
   const files = card.questions.map((_q, at) => (at === q ? list : [...(state.files?.[at] ?? [])]));
   const picks = state.picks.map((picked, at) => (at === q && !card.questions[q].multiSelect ? [] : [...picked]));
-  return { ...state, files, picks };
+  return { ...state, files, picks, note: null };
 }
 
 export const detachFrom = (card, state, q, at) => ({ ...state, files: card.questions.map((_q, n) => (n === q ? detach(state.files?.[n], at) : [...(state.files?.[n] ?? [])])) });
@@ -144,7 +151,7 @@ export function cardStep(card, state, action) {
       if (stop.submit) {
         const missing = unanswered(card, state);
         if (missing === -1) return { state: at, effect: "send" };
-        return { state: tabbed(card) ? toTab(card, state, missing) : { ...state, cursor: 0 }, effect: null };
+        return { state: { ...(tabbed(card) ? toTab(card, state, missing) : { ...state, cursor: 0 }), note: unsentWhy(card, state) }, effect: null };
       }
       const next = { ...pick(card, state, stop.q, stop.option), cursor: here };
       return { state: action === "choose" && !card.questions[stop.q].multiSelect ? after(card, next, stop.q) : next, effect: null };

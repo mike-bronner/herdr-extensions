@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NOTES_MAX, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withFiles, withoutCards, zoomedIn } from "../mods/agent-chat/card.js";
+import { NOTES_MAX, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, toTab, unsentWhy, toTerminal, typed, withFiles, withoutCards, zoomedIn } from "../mods/agent-chat/card.js";
 
 const pick = { question: "Which framework?", header: "Framework", multiSelect: false, options: [{ label: "React", description: "Components" }, { label: "Vue", description: "Progressive", preview: "<App />\n  <Nav />" }] };
 const many = { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit" }] };
@@ -121,6 +121,19 @@ test("a multi-select option toggles on and off in place with Space or Enter, and
   const next = run({ ...on, cursor: 4 }, "choose");
   assert.deepEqual([next.effect, next.state.tab, next.state.cursor, next.state.picks[1]], [null, 2, 0, [2, 0]]);
   assert.equal(run({ ...on, cursor: 4 }, "toggle").state.tab, 2);
+});
+
+test("Send with a question unanswered sends nothing and says why on the card, and answering clears the reason", () => {
+  const lonely = cardStep(lone, { ...freshState(lone), cursor: stopOf(lone, { submit: true }) }, "choose");
+  assert.deepEqual([lonely.effect, lonely.state.cursor, lonely.state.note], [null, 0, "Not sent: pick an option or type your own answer first."]);
+  assert.equal(cardStep(lone, lonely.state, "toggle").state.note, null, "a pick clears it");
+  assert.equal(typed(lone, lonely.state, 0, "x").note, null, "typing clears it");
+  assert.equal(attachTo(lone, lonely.state, 0, ["/a.png"]).note, null, "an attachment clears it");
+  const tabs = cardStep(card, { ...freshState(card), tab: 2, cursor: 0 }, "choose");
+  assert.deepEqual([tabs.effect, tabs.state.tab, tabs.state.note], [null, 0, "Not sent: Framework has no answer yet."]);
+  const bare = readQuestion(doc({ questions: [{ ...pick, header: undefined }, many] }), "toolu_1.json", "t1");
+  assert.equal(unsentWhy(bare, freshState(bare)), "Not sent: Question 1 has no answer yet.");
+  assert.equal(unsentWhy(lone, { ...freshState(lone), picks: [[1]] }), null);
 });
 
 test("the one-question card's single-select choice moves on to Send", () => {

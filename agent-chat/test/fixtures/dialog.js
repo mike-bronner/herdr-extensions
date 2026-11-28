@@ -38,7 +38,7 @@ export function claudeDialog(questions, { terminal = "t1", turn = 7, width = 200
     const question = questions[at];
     if (!question.multiSelect) return sim.done[at];
     const labels = question.options.filter((_o, i) => sim.picks[at].has(i + 1)).map((o) => o.label);
-    return [...labels, sim.textOn[at] ? sim.texts[at] : ""].filter(Boolean).join(", ");
+    return [...labels, sim.textOn[at] ? sim.texts[at] : ""].filter(Boolean).map((part) => (part.includes(", ") || part.includes("\"") ? JSON.stringify(part) : part)).join(", ");
   }
 
   function finish(status) {

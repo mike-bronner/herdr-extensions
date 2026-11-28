@@ -1,5 +1,3 @@
-export const FILES_ACTION = "agent_chat_files_focus";
-export const FILES_KEY = "shift-tab";
 export const filesKey = (terminal) => `agent-chat.files.${terminal}`;
 
 export const usable = (path) => typeof path === "string" && path.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(path);

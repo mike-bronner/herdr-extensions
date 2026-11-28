@@ -24,6 +24,7 @@ const make = () => {
         if (k === "frames") globalThis.drawn.push("spinner");
         if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "size_full", "overflow_hidden", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "key_context" || k === "tooltip" || k === "accessibility_label" || k === "disabled") globalThis.styles.push([id, k, ...args]);
+        if (String(id).startsWith("chat-compose-") && ["p", "right", "text_size", "line_height"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "on_click" || k === "on_hover" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
         return el;
       };
@@ -1944,6 +1945,32 @@ test("Send with a question unanswered types nothing and moves to that question",
   await settle();
   assert.deepEqual(calls, []);
   assert.deepEqual([view.answers.get("toolu_1").tab, view.answers.get("toolu_1").cursor], [1, 0]);
+  assert.ok(draw(view).split("\n").includes("Not sent: Checks has no answer yet."));
+});
+
+test("a click on Send answer with nothing picked or typed sends nothing and says why on the card until an option is picked", async () => {
+  asks("toolu_1", "t1", [manyQ]);
+  const calls = [];
+  globalThis.host.hc = async (args) => { calls.push(args); return { code: 1, stdout: "", stderr: "" }; };
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-send", cx);
+  await settle();
+  assert.deepEqual(calls, []);
+  assert.ok(draw(view).split("\n").includes("Not sent: pick an option or type your own answer first."));
+  clickOn("card-toolu_1-stop-0", cx);
+  assert.ok(!draw(view).includes("Not sent:"));
+});
+
+test("an answer that is gone by the time the send starts sends nothing and says why on the card", async () => {
+  asks("toolu_1", "t1", [manyQ]);
+  const calls = [];
+  globalThis.host.hc = async (args) => { calls.push(args); return { code: 1, stdout: "", stderr: "" }; };
+  const { view, cx } = await open();
+  draw(view);
+  await view.send(cx, view.cards[0]);
+  assert.deepEqual(calls, []);
+  assert.ok(draw(view).split("\n").includes("Not sent: pick an option or type your own answer first."));
 });
 
 test("a typed answer goes in through the text field and is pasted into the dialog as written", async () => {
@@ -2628,6 +2655,12 @@ function claudeAt(status = { app: "claude-code", state: "idle" }, sent = () => (
 
 const sends = (calls) => calls.filter(([cmd]) => cmd === "send");
 const act = (name, cx) => globalThis.handlers.find(([k, , , action]) => k === "on_action" && action === name)[1]({ action: name }, cx);
+const keyOn = (id, keystroke, cx) => {
+  const parts = keystroke.split("-");
+  const modifiers = { platform: parts.includes("cmd"), shift: parts.includes("shift"), alt: parts.includes("alt"), control: parts.includes("ctrl") };
+  globalThis.handlers.find(([k, , at]) => k === "on_key_down" && at === id)[1]({ keystroke, key: parts.at(-1), modifiers }, cx);
+};
+const boxKeyDown = (keystroke, cx) => keyOn("chat-compose-box", keystroke, cx);
 const typeIn = (text, cx, range) => {
   globalThis.box.text = text;
   globalThis.box.range = range ?? null;
@@ -2655,7 +2688,7 @@ test("the message box sits last at the bottom, outside the chat's scroll area, a
   assert.ok(!globalThis.tree.some(([parent, kid]) => ["chat-wheel", "chat-rows"].includes(parent) && kid.startsWith("chat-compose")));
 });
 
-test("the box state is made once in init, and Enter, Shift+Enter, Cmd+Shift+Backspace, Cmd+O and Shift+Tab are bound once for every copy, inside the box's or the answer field's own key context", async () => {
+test("the box state is made once in init, and only Enter and Shift+Enter are bound, once for every copy, inside the box's own key context", async () => {
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Start")]));
   const { view } = await open();
@@ -2666,8 +2699,7 @@ test("the box state is made once in init, and Enter, Shift+Enter, Cmd+Shift+Back
   draw(view);
   assert.equal(globalThis.box, box);
   const bound = [
-    ["enter", "agent_chat_compose_enter", "AgentChatComposer"], ["shift-enter", "agent_chat_compose_newline", "AgentChatComposer"], ["cmd-shift-backspace", "agent_chat_compose_clear", "AgentChatComposer"],
-    ["cmd-o", "agent_chat_compose_pick", "AgentChatComposer"], ["shift-tab", "agent_chat_files_focus", "AgentChatComposer"], ["shift-tab", "agent_chat_files_focus", "AgentChatAnswer"],
+    ["enter", "agent_chat_compose_enter", "AgentChatComposer"], ["shift-enter", "agent_chat_compose_newline", "AgentChatComposer"],
   ];
   assert.deepEqual(everBound.flat().map((b) => [b.keystroke, b.action, b.context.split(" > ")[0]]), [...bound, ...bound]);
 });
@@ -3244,23 +3276,26 @@ test("a removed chip's hover does not pass to a chip attached later at its place
   assert.ok(!globalThis.handlers.some(([, , id]) => id === "card-toolu_1-files-0-0-remove"));
 });
 
-test("Shift+Tab with nothing attached passes on, in the box and in a card's answer field", async () => {
+test("Option+Tab in a card's answer field passes on with nothing attached, moves onto the answer's attachments with one, and every other key passes on", async () => {
   terminalWith([pickQ]);
   asks("toolu_1");
   const { view, cx } = await open();
   draw(view);
-  actOn("chat-compose-box", "agent_chat_files_focus", cx);
-  assert.equal(cx.propagated, 1);
-  assert.equal(view.chipAt, null);
   clickOn("card-toolu_1-stop-2", cx);
   draw(view);
-  actOn("card-toolu_1-input", "agent_chat_files_focus", cx);
-  assert.equal(cx.propagated, 2);
+  const before = cx.stopped;
+  keyOn("card-toolu_1-input", "alt-tab", cx);
+  assert.equal(cx.stopped, before);
   assert.deepEqual(view.typing, { id: "toolu_1", q: 0 }, "the answer field keeps the keys");
+  assert.ok(!globalThis.handlers.some(([k, , id]) => k === "on_action" && id === "card-toolu_1-input"), "no keymap action is left on the answer field");
+  assert.ok(globalThis.styles.findLast(([at, k]) => at === "card-toolu_1-input" && k === "tooltip")[2].includes("⌥⇥"), "the field's tooltip names the key");
   handler("on_drop", "agent-chat")({ paths: ["/a.txt"] }, cx);
   draw(view);
-  actOn("card-toolu_1-input", "agent_chat_files_focus", cx);
-  assert.equal(cx.propagated, 2, "with an attachment it moves onto it and passes nothing on");
+  for (const keystroke of ["shift-tab", "tab", "cmd-o", "cmd-shift-backspace", "enter"]) keyOn("card-toolu_1-input", keystroke, cx);
+  assert.equal(cx.stopped, before, "Shift+Tab and the box's chords stay the field's own");
+  assert.equal(view.chipAt, null);
+  keyOn("card-toolu_1-input", "alt-tab", cx);
+  assert.equal(cx.stopped, before + 1, "with an attachment it moves onto it and stops the key there");
   assert.deepEqual(view.chipAt, { where: { id: "toolu_1", q: 0 }, at: 0 });
 });
 
@@ -3297,14 +3332,19 @@ test("the Files button follows the drop: to the question its card shows, nowhere
   assert.deepEqual(view.files, ["/later.png"]);
 });
 
-test("Shift+Tab in the box moves the keys onto its attachments: the arrows pick, Backspace removes, and Esc or the last removal goes back to the box", async () => {
+test("Option+Tab in the box moves the keys onto its attachments: the arrows pick, Backspace removes, and Esc or the last removal goes back to the box", async () => {
   const { view, cx } = await composing();
   draw(view);
-  actOn("chat-compose-box", "agent_chat_files_focus", cx);
-  assert.equal(view.chipAt, null, "with nothing attached, Shift+Tab does nothing");
+  const before = cx.stopped;
+  boxKeyDown("alt-tab", cx);
+  assert.equal(view.chipAt, null, "with nothing attached, Option+Tab does nothing");
+  assert.equal(cx.stopped, before, "and passes the key on");
   handler("on_drop", "agent-chat")({ paths: ["/a.txt", "/b.txt", "/c.txt"] }, cx);
   draw(view);
-  actOn("chat-compose-box", "agent_chat_files_focus", cx);
+  boxKeyDown("shift-tab", cx);
+  assert.equal(view.chipAt, null, "Shift+Tab stays the text area's own key");
+  boxKeyDown("alt-tab", cx);
+  assert.equal(cx.stopped, before + 1, "the key that moves stops there");
   assert.equal(view.filesFocus.is_focused(), true);
   assert.deepEqual(view.chipAt, { where: "box", at: 2 });
   let text = draw(view).split("\n");
@@ -3486,6 +3526,25 @@ test("a file dropped on a card's own-answer row attaches to that answer, keeps t
   assert.deepEqual(sim.result.answers, { "Which framework?": "\"/Users/me/Shot 1.png\"" });
 });
 
+test("a multi-select answer with a pick, own text holding a comma and an attached file with a space in its path submits from the card, and Claude receives exactly that answer", async () => {
+  const sim = terminalWith([manyQ]);
+  asks("toolu_1", "t1", [manyQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-stop-0", cx);
+  draw(view);
+  clickOn("card-toolu_1-stop-3", cx);
+  globalThis.input.text = "Types did not run, the hint is off";
+  globalThis.input.handlers.change({}, cx);
+  globalThis.input.handlers.blur({}, cx);
+  draw(view);
+  handler("on_drop", "agent-chat")({ paths: ["/Users/me/Screen Shot 1.png"] }, cx);
+  draw(view);
+  clickOn("card-toolu_1-send", cx);
+  await until(cardGone(view));
+  assert.deepEqual(sim.result.answers, { "Which checks?": "Lint, \"Types did not run, the hint is off \\\"/Users/me/Screen Shot 1.png\\\"\"" });
+});
+
 test("a file dropped anywhere on the pane while a question card is open attaches to its answer, after the typed text, and a drop with no usable path changes nothing", async () => {
   const sim = terminalWith([pickQ]);
   asks("toolu_1");
@@ -3597,7 +3656,7 @@ test("a card's attachments show under its own answer, the × or the keys remove 
   clickOn("card-toolu_1-stop-2", cx);
   assert.deepEqual(view.typing, { id: "toolu_1", q: 0 });
   draw(view);
-  actOn("card-toolu_1-input", "agent_chat_files_focus", cx);
+  keyOn("card-toolu_1-input", "alt-tab", cx);
   assert.equal(view.typing, null);
   assert.equal(view.cardFilesFocus.is_focused(), true);
   assert.deepEqual(view.chipAt, { where: { id: "toolu_1", q: 0 }, at: 1 });
@@ -4362,19 +4421,43 @@ test("the box's icon controls carry an accessible name, report when they are off
   await settle();
 });
 
-test("Cmd+O in the box picks files the way the paperclip does", async () => {
-  globalThis.host.pickFiles = async () => ["/picked.png"];
+test("Cmd+O pressed in the box reaches the box's own key handler, which picks files the way the paperclip does, and other keys pass on", async () => {
+  let picks = 0;
+  globalThis.host.pickFiles = async () => {
+    picks += 1;
+    return ["/picked.png"];
+  };
   const { view, cx } = await composing();
-  act("agent_chat_compose_pick", cx);
+  const before = cx.stopped;
+  for (const keystroke of ["o", "cmd-shift-o", "shift-tab", "enter"]) boxKeyDown(keystroke, cx);
   await settle();
+  assert.equal(picks, 0);
+  assert.equal(cx.stopped, before, "keys the box does not use go on to the text area and the panel");
+  boxKeyDown("cmd-o", cx);
+  await settle();
+  assert.equal(picks, 1);
+  assert.equal(cx.stopped, before + 1);
   assert.deepEqual(view.files, ["/picked.png"]);
+  draw(view);
+  const tip = globalThis.styles.findLast(([at, k]) => at === "chat-compose-files" && k === "tooltip")?.[2];
+  assert.ok(tip.includes("⌘O") && tip.includes("⌥⇥"), "the paperclip's tooltip names both keys");
+  assert.ok(!globalThis.handlers.some(([k, , id, action]) => k === "on_action" && id === "chat-compose-box" && ["agent_chat_compose_pick", "agent_chat_compose_clear", "agent_chat_files_focus"].includes(action)));
 });
 
-test("the box's hint shows only while the box holds no text", async () => {
+test("the box's hint is a dim label laid over the text area at the text area's own text origin, size and line height, and shows only while the box holds no text", async () => {
   const { view, cx } = await composing();
   const hint = "Message Claude · Enter sends · Shift+Enter adds a line · drop files anywhere";
   assert.ok(draw(view).includes(hint));
-  assert.equal(globalThis.box.options?.placeholder, undefined, "the hint is drawn by the panel, not passed to the text area");
+  assert.equal(globalThis.box.options?.placeholder, undefined, "the text area's own placeholder draws as dark as typed text");
+  const style = (id, kind) => globalThis.styles.filter(([at, k]) => at === id && k === kind).map(([, , ...args]) => args);
+  assert.deepEqual(style("chat-compose-input", "p"), [[0]], "the text area's padding is set, not left to the control");
+  const pad = style("chat-compose-box", "p");
+  assert.equal(pad.length, 1, "the box sets its padding");
+  for (const side of ["top", "left", "right"]) assert.deepEqual(style("chat-compose-hint", side), pad, side);
+  for (const kind of ["text_size", "line_height"]) {
+    assert.equal(style("chat-compose-input", kind).length, 1, `the text area sets its ${kind}`);
+    assert.deepEqual(style("chat-compose-hint", kind), style("chat-compose-input", kind), kind);
+  }
   typeIn("Hello", cx);
   assert.ok(!draw(view).includes(hint));
   handler("on_drop", "agent-chat")({ paths: ["/work/demo/b.png"] }, cx);
@@ -4396,11 +4479,15 @@ test("Clear and Cmd+Shift+Backspace in the box empty the draft, its attachments 
   assert.equal(storedFiles(), null);
   handler("on_drop", "agent-chat")({ paths: ["/work/demo/c.png"] }, cx);
   draw(view);
-  act("agent_chat_compose_clear", cx);
+  let stopped = cx.stopped;
+  boxKeyDown("cmd-shift-backspace", cx);
+  assert.equal(cx.stopped, stopped + 1, "the chord stops at the box");
   assert.deepEqual(view.files, [], "Clear takes attachments with an empty box too");
   typeIn("Again", cx);
   draw(view);
-  act("agent_chat_compose_clear", cx);
+  stopped = cx.stopped;
+  boxKeyDown("cmd-shift-backspace", cx);
+  assert.equal(cx.stopped, stopped + 1);
   assert.equal(globalThis.box.text, "");
   assert.equal(globalThis.localStorage.getItem("agent-chat.draft.t1"), null);
   const reopened = await open();

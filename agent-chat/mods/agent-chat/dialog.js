@@ -92,10 +92,12 @@ export function planOf(card, state) {
   });
 }
 
+const quotedPart = (part) => (part.includes(", ") || part.includes("\"") ? JSON.stringify(part) : part);
+
 export function expectedOf(card, plan) {
   return Object.fromEntries(card.questions.map((q, at) => {
     const labels = plan[at].picks.map((n) => q.options[n].label);
-    return [q.question, q.multiSelect ? [...labels, plan[at].text].filter(Boolean).join(", ") : plan[at].text || labels[0] || ""];
+    return [q.question, q.multiSelect ? [...labels, plan[at].text].filter(Boolean).map(quotedPart).join(", ") : plan[at].text || labels[0] || ""];
   }));
 }
 
