@@ -1,8 +1,9 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { existsSync, lstatSync, readlinkSync, symlinkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, lutimesSync, readlinkSync, symlinkSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { MAIN, AGENTS, jsonl, user, assistant, hook } from "./fixtures/session.js";
 import { claudeDialog } from "./fixtures/dialog.js";
@@ -44,8 +45,9 @@ const stubs = {
     export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
   herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "nextCommand", "notify", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
-  "fs/promises": `export * from "node:fs/promises"; import { access } from "node:fs/promises";
-    export const exists = (path) => access(path).then(() => true, () => false);`,
+  "fs/promises": `export * from "node:fs/promises"; import { access, readFile as nodeReadFile } from "node:fs/promises";
+    export const exists = (path) => access(path).then(() => true, () => false);
+    export const readFile = (path, ...rest) => nodeReadFile(globalThis.mapPath ? globalThis.mapPath(path) : path, ...rest);`,
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
 export async function resolve(specifier, context, next) {
@@ -57,7 +59,8 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 const { default: AgentChat } = await import("../mods/agent-chat/main.js");
 const { LOAD_MS, STUCK_MS } = await import("../mods/agent-chat/card.js");
 const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-chat/panel.js");
-const { FOLDER } = await import("../mods/agent-chat/preview.js");
+const { FOLDER, KEEP_DAYS } = await import("../mods/agent-chat/preview.js");
+const { REFRESH_MS } = await import("../mods/agent-chat/keep.js");
 
 const everBound = [];
 let saved, store, h, commands, notes, closed, live, watches, focusedNow, scrolled, livePanes, liveSpaces, shownWindow, writes, sounds, liveAgents;
@@ -98,6 +101,7 @@ beforeEach((t) => {
   globalThis.drawn = [];
   globalThis.handlers = [];
   globalThis.markdown = [];
+  globalThis.mapPath = undefined;
   globalThis.scroll = { at: { y: 0, view: 0, content: 0 }, offset() { return { x: 0, y: this.at.y }; }, viewport_size() { return { width: 0, height: this.at.view }; }, content_size() { return { width: 0, height: this.at.content }; }, scroll_to_item: (i) => scrolled.push(i) };
   globalThis.host = {
     appHome: () => join(h, ".config", "herdr-app"),
@@ -2984,6 +2988,202 @@ test("an attached image shows as its own thumbnail through a checked link, and a
   const links = readdirSync(images()).map((name) => readlinkSync(join(images(), name)));
   assert.deepEqual(links, [shot]);
   assert.ok(!calls.some((call) => call.includes(notes)), "no command touches the text file");
+});
+
+const TEMPORARY = "/var/folders/zz/test/T/TemporaryItems/NSIRD_screencaptureui_x";
+const real = (path) => (typeof path === "string" && path.startsWith(`${TEMPORARY}/`) ? join(h, "temporary", path.slice(TEMPORARY.length + 1)) : path);
+const screenshotAt = (name = "Screenshot 1.png") => {
+  mkdirSync(join(h, "temporary"), { recursive: true });
+  return `${TEMPORARY}/${name}`;
+};
+const DAY_MS = 24 * 60 * 60 * 1000;
+const age = (path, days) => { const then = new Date(Date.now() - days * DAY_MS); utimesSync(path, then, then); };
+const fresh = (path) => Date.now() - statSync(path).mtimeMs < 60 * 1000;
+
+function temporary() {
+  imaging();
+  const inner = globalThis.host.exec;
+  const calls = [];
+  const ok = { code: 0, stdout: "", stderr: "" };
+  globalThis.mapPath = real;
+  globalThis.host.exec = async (command, args, options) => {
+    if (command !== "tail") calls.push([command, ...args]);
+    const mapped = args.map(real);
+    if (command === "touch") {
+      const now = new Date();
+      const flags = mapped.filter((arg) => arg.startsWith("-"));
+      for (const path of mapped.filter((arg) => !arg.startsWith("-"))) {
+        if (!existsSync(path) && !(flags.includes("-h") && lstatSync(path, { throwIfNoEntry: false }))) {
+          if (!flags.includes("-c")) writeFileSync(path, "");
+        } else if (flags.includes("-h")) lutimesSync(path, now, now);
+        else utimesSync(path, now, now);
+      }
+      return ok;
+    }
+    if (command === "cp") {
+      copyFileSync(mapped[0], mapped[1]);
+      return ok;
+    }
+    if (command === "find") {
+      if (existsSync(mapped[0])) for (const name of readdirSync(mapped[0])) if (Date.now() - lstatSync(join(mapped[0], name)).mtimeMs > KEEP_DAYS * DAY_MS) rmSync(join(mapped[0], name));
+      return ok;
+    }
+    return inner(command, mapped, options);
+  };
+  return calls;
+}
+const keptCopy = (bytes, name = "Screenshot 1.png") => join(images(), `${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}-${name}`);
+
+test("a screenshot dropped from a temporary folder is copied at the drop, attaches as the copy, shows its picture after macOS deletes it, and sends the copy's path", async () => {
+  const calls = temporary();
+  const hc = claudeAt();
+  const shot = screenshotAt();
+  const bytes = png(40, 20, "shot");
+  writeFileSync(real(shot), bytes);
+  const notes = join(h, "notes.txt");
+  writeFileSync(notes, "plain");
+  const { view, cx } = await composing();
+  handler("on_drop", "agent-chat")({ paths: [shot, notes] }, cx);
+  await settle();
+  const copy = keptCopy(bytes);
+  assert.deepEqual(view.files, [copy, notes], "the copy takes the screenshot's place, and the ordinary file stays as it was");
+  assert.deepEqual(readFileSync(copy), bytes);
+  rmSync(real(shot));
+  draw(view);
+  await settle();
+  const text = draw(view).split("\n");
+  assert.equal(pictures().length, 1, "the copy draws as a thumbnail after the original is gone");
+  assert.ok(!text.includes("Screenshot 1.png"));
+  assert.equal(noteOf(text.join("\n")), undefined);
+  assert.ok(!calls.some(([command]) => command === "cp"), "the in-process read was enough");
+  act("agent_chat_compose_enter", cx);
+  await settle();
+  assert.deepEqual(sends(hc), [["send", "--json", "t1", "--", `"${copy}" ${notes}`]]);
+});
+
+test("a screenshot that cannot be read is not attached, the dock says why and how to attach it, and its path is never sent", async () => {
+  const calls = temporary();
+  const hc = claudeAt();
+  const shot = screenshotAt("Screenshot 2.png");
+  const { view, cx } = await composing();
+  typeIn("Look", cx);
+  handler("on_drop", "agent-chat")({ paths: [shot, "/Users/me/a.txt"] }, cx);
+  await settle();
+  assert.deepEqual(view.files, ["/Users/me/a.txt"]);
+  assert.ok(calls.some(([command, ...args]) => command === "stat" && args.at(-1) === shot), "the child process was tried after the in-process read failed");
+  const note = draw(view).split("\n").find((line) => line.startsWith("Not added"));
+  assert.equal(note, "Not added: Screenshot 2.png could not be read, because macOS keeps a screenshot thumbnail's file in a private temporary folder and deletes it soon. Let the thumbnail save to the Desktop first, then drop the saved file.");
+  act("agent_chat_compose_enter", cx);
+  await settle();
+  assert.deepEqual(sends(hc), [["send", "--json", "t1", "--", "Look /Users/me/a.txt"]]);
+  assert.ok(!JSON.stringify(sends(hc)).includes("Screenshot 2"));
+  handler("on_drop", "agent-chat")({ paths: [shot] }, cx);
+  await settle();
+  assert.deepEqual(view.files, []);
+  assert.ok(draw(view).split("\n").some((line) => line.startsWith("Not added: Screenshot 2.png")), "a drop of only the lost file adds nothing and keeps the note");
+});
+
+test("a screenshot dropped on a card's own-answer row attaches the copy to that answer", async () => {
+  terminalWith([pickQ]);
+  asks("toolu_1");
+  temporary();
+  const shot = screenshotAt();
+  const bytes = png(10, 10, "card");
+  writeFileSync(real(shot), bytes);
+  const { view, cx } = await open();
+  draw(view);
+  handler("on_drop", "card-toolu_1-stop-2")({ paths: [shot] }, cx);
+  await settle();
+  assert.deepEqual(view.answers.get("toolu_1").files, [[keptCopy(bytes)]]);
+  assert.deepEqual(view.files, []);
+});
+
+test("a kept copy that a saved draft attaches survives the 30-day sweep, and a re-drop refreshes its age", async () => {
+  temporary();
+  mkdirSync(images(), { recursive: true });
+  const bytes = png(12, 12, "old");
+  const copy = keptCopy(bytes);
+  const orphan = join(images(), "0000000000000000-Old.png");
+  writeFileSync(copy, bytes);
+  writeFileSync(orphan, bytes);
+  age(copy, KEEP_DAYS + 2);
+  age(orphan, KEEP_DAYS + 2);
+  globalThis.localStorage.setItem("agent-chat.files.t1", JSON.stringify([copy]));
+  const { view, cx } = await composing();
+  await settle();
+  assert.ok(!existsSync(orphan), "the sweep ran and removed an old copy no draft attaches");
+  assert.ok(existsSync(copy), "the attached copy survived the sweep");
+  assert.ok(fresh(copy));
+  assert.deepEqual(view.files, [copy]);
+  const shot = screenshotAt();
+  writeFileSync(real(shot), bytes);
+  age(copy, KEEP_DAYS - 1);
+  handler("on_drop", "agent-chat")({ paths: [shot] }, cx);
+  await settle();
+  assert.deepEqual(view.files, [copy]);
+  assert.ok(fresh(copy), "dropping the same screenshot again refreshes its copy's age");
+});
+
+test("a draft whose kept copy is already gone does not make an empty file in its place", async () => {
+  const calls = temporary();
+  mkdirSync(images(), { recursive: true });
+  const copy = keptCopy(png(12, 12, "gone"));
+  globalThis.localStorage.setItem("agent-chat.files.t1", JSON.stringify([copy]));
+  await composing();
+  await settle();
+  assert.ok(calls.some(([command, ...args]) => command === "touch" && args.at(-1) === copy), "the panel tried to refresh it");
+  assert.ok(!existsSync(copy));
+});
+
+test("a panel left open refreshes the copies its draft and open cards attach once a day", async () => {
+  terminalWith([pickQ]);
+  asks("toolu_1");
+  temporary();
+  const boxBytes = png(12, 12, "box");
+  const cardBytes = png(12, 12, "card");
+  const cardShot = screenshotAt("Card.png");
+  writeFileSync(real(cardShot), cardBytes);
+  const { view, cx } = await open();
+  draw(view);
+  handler("on_drop", "card-toolu_1-stop-2")({ paths: [cardShot] }, cx);
+  await settle();
+  const boxCopy = keptCopy(boxBytes, "Box.png");
+  const cardCopy = keptCopy(cardBytes, "Card.png");
+  view.setFiles([boxCopy]);
+  writeFileSync(boxCopy, boxBytes);
+  assert.deepEqual(view.answers.get("toolu_1").files, [[cardCopy]]);
+  age(boxCopy, KEEP_DAYS - 1);
+  age(cardCopy, KEEP_DAYS - 1);
+  cx.timers[REFRESH_MS](cx);
+  await settle();
+  assert.ok(fresh(boxCopy), "the box's copy");
+  assert.ok(fresh(cardCopy), "the open card's copy");
+});
+
+test("a lost screenshot's note joins the note of a path that could not be placed", async () => {
+  temporary();
+  const { view, cx } = await composing();
+  handler("on_drop", "agent-chat")({ paths: [screenshotAt("Screenshot 3.png"), "relative.txt"] }, cx);
+  await settle();
+  const note = draw(view).split("\n").find((line) => line.startsWith("Nothing added"));
+  assert.ok(note.startsWith("Nothing added: the drop held no file path on this computer. "), note);
+  assert.ok(note.includes("Not added: Screenshot 3.png could not be read"), note);
+  assert.deepEqual(view.files, []);
+});
+
+test("a screenshot dropped on a card that closes before its copy is ready says so", async () => {
+  terminalWith([pickQ]);
+  asks("toolu_1");
+  temporary();
+  const shot = screenshotAt();
+  writeFileSync(real(shot), png(10, 10, "gone"));
+  const { view, cx } = await open();
+  draw(view);
+  handler("on_drop", "card-toolu_1-stop-2")({ paths: [shot] }, cx);
+  view.answers.delete("toolu_1");
+  await settle();
+  assert.ok(draw(view).split("\n").includes("Nothing added: the question card closed before the drop arrived."));
+  assert.deepEqual(view.files, []);
 });
 
 test("hovering an attachment shows its ×, and the × removes only that one", async () => {

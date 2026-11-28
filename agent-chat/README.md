@@ -72,7 +72,8 @@ This folder has three parts:
   - An image file is shown where it lies, through a symbolic link in
     `~/.config/herdr-app/mods/agent-chat-images`. A pasted image, and an
     image in a tool's output, is drawn from the transcript through a small
-    SVG file there that holds its data. The panel makes no other copy.
+    SVG file there that holds its data. The only other copy is a dropped
+    screenshot thumbnail, as the attachments below say.
   - A path in a reply can name any file on this computer, so the panel checks
     those files. It refuses one that declares more than 16384 pixels on a
     side or 40 million pixels in all, and an SVG that refers to anything
@@ -168,6 +169,22 @@ This folder has three parts:
       remove it.
     - A send adds the attached paths after the text, quoted where needed.
       Claude Code reads them as attached files.
+    - A file dropped from the `TemporaryItems` folder of the macOS
+      temporary root (`/var/folders/…/T/TemporaryItems`), such as the
+      floating thumbnail after Cmd+Shift+4, is copied at the drop into
+      `~/.config/herdr-app/mods/agent-chat-images`, and the copy is
+      attached. macOS deletes the original soon after the drag, so without
+      the copy neither the thumbnail nor Claude Code could read it. The
+      panel checks the file's size with `stat` first, then reads the file
+      itself, and tries `cp` if that read is refused. A copy is at most
+      50 MiB. Like the other files there, it is deleted after 30 days
+      unused. Use means a second drop of the same screenshot, or a panel
+      whose draft or open card attaches the copy, which refreshes it when
+      the panel opens and once a day while it stays open. Any other
+      dropped file is attached where it lies, with no copy.
+    - If the panel cannot read such a file, it attaches nothing, and the
+      note under the box says why. Let the thumbnail save to the Desktop
+      first, then drop the saved file.
   - Keeps an unsent draft for each terminal, with its attachments. **Clear**
     (the ×, or Cmd+Shift+Backspace) empties the box, its attachments and
     the kept draft. The × shows only while the box holds text or an
@@ -408,8 +425,9 @@ Every commit to `main` ships. There are no version numbers.
 - The panel keeps the last 200 messages sent from the box for each
   terminal in Herdr's local storage, so it can tell them from pastes. That
   storage is an unencrypted file.
-- The SVG files for pasted and tool images hold copies of those images.
-  They keep the permissions of other new files in `~/.config/herdr-app`.
+- The SVG files for pasted and tool images hold copies of those images,
+  and a dropped screenshot thumbnail is kept as a copy. They keep the
+  permissions of other new files in `~/.config/herdr-app`.
 - A new thumbnail can take several seconds to draw. It shows "Loading" until
   then.
 - An SVG file named in a reply can pass the panel's checks and still make

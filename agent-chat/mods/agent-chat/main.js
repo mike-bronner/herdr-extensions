@@ -14,6 +14,7 @@ import { call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
 import { ANSWER_CONTEXT, CLEAR_ACTION, COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, PICK_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, plainBindings, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
+import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
 import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bounded, bridgeTouched, claudeIn, crewLine, codeFence, crewSummary, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rawOf, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
@@ -146,6 +147,15 @@ export default class AgentChat extends View {
       hash: (value) => createHash("sha256").update(value).digest("hex").slice(0, 32),
       now: () => Date.now(),
     });
+    this.keeping = {
+      root: `${appHome()}/${FOLDER}`,
+      exec: (command, args, options) => exec(command, args, options),
+      exists: (path) => exists(path),
+      read: (path) => readFile(path),
+      write: (path, bytes) => writeFile(path, bytes),
+      mkdir: (path) => mkdir(path, { recursive: true }),
+      hash: (value) => createHash("sha256").update(value).digest("hex").slice(0, 16),
+    };
     this.panel = panelId(Date.now(), Math.random());
     this.beats = `${this.bridge}/panels/${this.terminal}`;
     this.beatPath = `${this.beats}/${this.panel}.json`;
@@ -199,7 +209,10 @@ export default class AgentChat extends View {
       }
     }
     if (checking()) return;
-    cx.spawn(async (cx) => this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms)));
+    cx.spawn(async (cx) => {
+      await this.refreshKept(cx);
+      return this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms));
+    });
     cx.spawn(async (cx) => {
       for (;;) {
         if (await nextCommand() === "focus") {
@@ -226,6 +239,7 @@ export default class AgentChat extends View {
       if (heal) this.recheck(cx);
     });
     cx.timer.every(BEAT_MS, (cx) => this.pulse(cx));
+    cx.timer.every(REFRESH_MS, (cx) => cx.spawn(async (cx) => this.refreshKept(cx)));
     cx.timer.every(ZOOM_MS, (cx) => this.claimFocus(cx));
     cx.timer.every(SYNC_MS, (cx) => {
       if (window()?.visible === false) return;
@@ -640,7 +654,28 @@ export default class AgentChat extends View {
     cx.notify();
   }
 
+  refreshKept(cx) {
+    const cards = [...this.answers.values()].flatMap((state) => (state.files ?? []).flat());
+    return refreshKept([...this.files, ...cards], { ...this.keeping, sleep: (ms) => cx.sleep(ms) });
+  }
+
+  keepDropped(paths, cx, add) {
+    if (!(Array.isArray(paths) && paths.some(fleeting))) return add(paths, cx);
+    cx.spawn(async (cx) => {
+      const kept = await keepFiles(paths, { ...this.keeping, sleep: (ms) => cx.sleep(ms) });
+      this.compose = { ...this.compose, note: null };
+      if (kept.paths.length) add(kept.paths, cx);
+      const note = [this.compose.note, lostNote(kept.lost)].filter(Boolean).join(" ");
+      this.compose = { ...this.compose, note: note || null };
+      cx.notify();
+    });
+  }
+
   dropAnywhere(paths, cx, from = "the drop") {
+    this.keepDropped(paths, cx, (list, cx) => this.placeDrop(list, cx, from));
+  }
+
+  placeDrop(paths, cx, from) {
     const card = this.activeCard();
     const target = dropTarget(card, card && this.answers.get(card.id));
     if (target.to === "card") this.dropOnCard(card, target.q, paths, cx, from);
@@ -653,7 +688,11 @@ export default class AgentChat extends View {
 
   dropOnCard(card, q, paths, cx, from = "the drop") {
     const state = this.answers.get(card.id);
-    if (!state) return;
+    if (!state) {
+      this.compose = { ...this.compose, note: "Nothing added: the question card closed before the drop arrived." };
+      cx.notify();
+      return;
+    }
     const next = state.sending ? null : attachTo(card, state, q, paths);
     if (!next) {
       this.compose = { ...this.compose, note: state.sending ? "Nothing added: the card is typing its answer into the terminal." : `Nothing added: ${from} held no file path on this computer.` };
@@ -1454,7 +1493,7 @@ export default class AgentChat extends View {
       }))
       .child(row(other).on_drop((event, cx) => {
         cx.stop_propagation();
-        this.dropOnCard(card, at, event?.paths, cx);
+        this.keepDropped(event?.paths, cx, (list, cx) => this.dropOnCard(card, at, list, cx));
       }).child(h_flex().gap(8).items_center()
         .child(div().flex_none().text_color(ownText(state, at).trim() ? t.accent : t.dim).child("✎"))
         .child(typing
