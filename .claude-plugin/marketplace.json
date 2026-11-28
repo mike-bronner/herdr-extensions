@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "herdr-agent-chat",
-      "description": "Hands Claude Code's AskUserQuestion calls, each turn's final message and each session's transcript location to the herdr-agent-chat mod in Herdr.app. The terminal dialog always shows, and the mod's card answers by typing into it.",
+      "description": "Hands Claude Code's AskUserQuestion calls, its permission prompts, each turn's final message and each session's transcript location to the herdr-agent-chat mod in Herdr.app. The terminal dialog always shows, and the mod's cards answer by typing into it.",
       "category": "productivity",
       "source": "./agent-chat/plugin",
       "homepage": "https://github.com/mike-bronner/herdr-extensions/tree/main/agent-chat"

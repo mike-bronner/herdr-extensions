@@ -13,6 +13,31 @@ This folder has two parts:
 ## What it does
 
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
+- Shows images as small thumbnails. A click on one shows the whole image in
+  the panel, scaled to fit. The × button or Esc closes it. While it is
+  open, the keys go to it and not to the chat.
+  - An image you paste or drop into a prompt shows in that prompt's row.
+  - An image in a tool result or a sub-agent's step shows when you open its
+    row.
+  - A Markdown image on a line of its own shows when it points at a PNG,
+    JPEG, GIF, WebP or SVG file on this computer. The path can be absolute,
+    `~/`, `file://`, or relative to the folder the session worked in.
+  - The panel never loads an image from the network. A remote image, an
+    inline one and a missing file show as their Markdown text.
+  - An image file is shown where it lies, through a symbolic link in
+    `~/.config/herdr-app/mods/agent-chat-images`. A pasted image, and an
+    image in a tool's output, is drawn from the transcript through a small
+    SVG file there that holds its data. The panel makes no other copy.
+  - A path in a reply can name any file on this computer, so the panel checks
+    those files. It refuses one that declares more than 16384 pixels on a
+    side or 40 million pixels in all, and an SVG that refers to anything
+    outside itself or chains more than 12 references inside itself. Those
+    show as their Markdown text. Pasted images and tool images show as
+    Claude Code took them, with no check, drawn at most 4096 pixels on the
+    longer side.
+  - The newest 48 images in the shown rows get thumbnails. Older ones show
+    as `[image]`.
+  - It deletes links and files there that were unused for 30 days.
 - Folds thinking, tool calls and sub-agents into one line each, with a Lucide
   icon, a spinner while they run, and their status. Open a line to see its
   detail. A sub-agent opens to its own steps.
@@ -186,10 +211,11 @@ Every commit to `main` ships. There are no version numbers.
 ## Remove
 
 1. Close every chat panel.
-2. Delete the mod:
+2. Delete the mod and its image links:
 
    ```sh
    rm -rf ~/.config/herdr-app/mods/agent-chat
+   rm -rf ~/.config/herdr-app/mods/agent-chat-images
    ```
 
 3. Remove the plugin. Remove the marketplace too, if you use no other plugin
@@ -224,6 +250,10 @@ Every commit to `main` ships. There are no version numbers.
 - The plugin runs a hook before every tool call, to match a permission
   prompt to its call. It adds a Node.js start to each tool call in Herdr.
 - The panel works only for a terminal on this computer.
+- The SVG files for pasted and tool images hold copies of those images.
+  They keep the permissions of other new files in `~/.config/herdr-app`.
+- A new thumbnail can take several seconds to draw. It shows "Loading" until
+  then.
 
 ## Requirements
 

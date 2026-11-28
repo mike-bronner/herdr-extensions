@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, symlinkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAIN, AGENTS, jsonl, user, assistant, hook } from "./fixtures/session.js";
@@ -21,7 +21,7 @@ const make = () => {
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push(String(args[0]));
         if (k === "frames") globalThis.drawn.push("spinner");
-        if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "pl", "max_w", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
+        if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "key_context") globalThis.styles.push([id, k, ...args]);
         if (k === "on_click" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
         return el;
@@ -33,7 +33,7 @@ const make = () => {
 };
 `;
 const stubs = {
-  "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.drawn.push("svg:" + path); return make(); };`,
+  "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.drawn.push("svg:" + path); return make(); }; export const image = (path) => { globalThis.drawn.push("image:" + path); return make(); };`,
   "gpui-base": `${element} export const v_flex = () => make(); export const h_flex = () => make();
     export const Input = { new: (state) => { globalThis.inputs.push(state); return make(); } };
     export const InputState = { new: (options) => globalThis.host.input(options) };
@@ -56,7 +56,8 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const { default: AgentChat } = await import("../mods/agent-chat/main.js");
 const { LOAD_MS, STUCK_MS } = await import("../mods/agent-chat/card.js");
-const { WINDOW, windowStart } = await import("../mods/agent-chat/panel.js");
+const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-chat/panel.js");
+const { FOLDER } = await import("../mods/agent-chat/preview.js");
 
 const everBound = [];
 let saved, store, h, commands, notes, closed, live, watches, focusedNow, scrolled, livePanes, liveSpaces, shownWindow, writes, sounds, liveAgents;
@@ -340,6 +341,279 @@ test("a running folded row draws its spinner on the left, between the arrow and 
   const done = drawn.indexOf("Bash: Pass it");
   assert.deepEqual(drawn.slice(done - 2, done + 1), ["▸", icon, "Bash: Pass it"]);
   assert.equal(drawn.filter((text) => text === "spinner").length, 1);
+});
+
+function imaging() {
+  const calls = [];
+  const tail = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (command === "tail") return tail(command, args, options);
+    calls.push([command, ...args]);
+    const last = args.at(-1);
+    if (command === "stat") {
+      if (!existsSync(last)) return { code: 1, stdout: "", stderr: "No such file" };
+      const info = statSync(last);
+      return { code: 0, stdout: `${info.isFile() ? "Regular File" : "Directory"}|${info.size}|${Math.floor(info.mtimeMs / 1000)}\n`, stderr: "" };
+    }
+    if (command === "ln") symlinkSync(args.at(-2), last);
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  return calls;
+}
+
+const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+const png = (w, h, tag = "") => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, ...u32(w), ...u32(h), 8, 6, 0, 0, 0, ...Buffer.from(tag)]);
+const pasted = (bytes) => ({ type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from(bytes).toString("base64") } });
+const images = () => join(h, ".config", "herdr-app", FOLDER);
+const pictures = () => globalThis.drawn.filter((text) => text.startsWith("image:"));
+
+test("an image pasted into a prompt is drawn from its transcript data, and a click shows it whole in the panel until the X or Esc closes it", async () => {
+  const calls = imaging();
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([user("u1", [{ type: "text", text: "Why is this red? [Image #1]" }, pasted(png(40, 20))], { origin: { kind: "human" }, imagePasteIds: [1] })]));
+  const { view, cx } = await open();
+  const before = cx.notified;
+  draw(view);
+  assert.deepEqual(globalThis.markdown, [["md-u1:text", "Why is this red?"]]);
+  assert.deepEqual(pictures(), []);
+  assert.ok(globalThis.drawn.includes("[image]"));
+  await settle();
+  assert.ok(cx.notified > before);
+  draw(view);
+  const [shown] = pictures();
+  assert.match(shown, new RegExp(`^image:${FOLDER}/[0-9a-f]{32}\\.svg$`));
+  const wrapper = readFileSync(join(h, ".config", "herdr-app", shown.slice("image:".length)), "utf8");
+  assert.match(wrapper, /width="40" height="20"/);
+  assert.ok(wrapper.includes(`href="data:image/png;base64,${Buffer.from(png(40, 20)).toString("base64")}"`));
+  assert.ok(globalThis.drawn.includes("Loading"), "a placeholder sits under the image until it draws");
+  assert.ok(!globalThis.drawn.includes("[image]"));
+  assert.ok(!globalThis.drawn.some((text) => text.includes("[Image #1]")));
+  assert.ok(globalThis.styles.some(([id, k, value]) => id === "img-u1:text-0" && k === "size" && value === THUMB));
+  assert.ok(!globalThis.drawn.includes("×"));
+  const handler = (id) => globalThis.handlers.find(([k, , at]) => k === "on_click" && at === id)[1];
+  const clicked = context();
+  handler("img-u1:text-0")(null, clicked);
+  assert.equal(clicked.stopped, 1);
+  assert.ok(clicked.notified > 0);
+  draw(view);
+  assert.deepEqual(pictures(), [shown, shown], "the full view draws through the same wrapper");
+  assert.ok(globalThis.drawn.includes("×"));
+  assert.ok(globalThis.tree.some(([parent, kid]) => parent === "chat-wheel" && kid === "viewer"));
+  handler("viewer-close")(null, context());
+  draw(view);
+  assert.deepEqual(pictures(), [shown]);
+  assert.ok(!globalThis.drawn.includes("×"));
+  handler("img-u1:text-0")(null, context());
+  draw(view);
+  assert.equal(pictures().length, 2);
+  const esc = context();
+  view.key({ key: "escape", modifiers: {} }, esc);
+  assert.equal(esc.stopped, 1);
+  draw(view);
+  assert.deepEqual(pictures(), [shown]);
+  assert.deepEqual(commands.filter(([name]) => name === "pane.focus"), [], "Esc closes the view before it would leave the panel");
+  assert.deepEqual(readdirSync(images()), [shown.split("/").at(-1)], "only the wrapper, no copy");
+  assert.ok(!calls.some(([command]) => command === "open"));
+});
+
+test("while the full view is open it takes every key, and a session switch or a refused image closes it", async () => {
+  imaging();
+  const shot = join(h, "shot.png");
+  writeFileSync(shot, png(20, 10));
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript("sess-1"), jsonl([prompt("u1", "One"), reply("a1", `![shot](${shot})`), prompt("u2", "Two")]));
+  writeFileSync(transcript("sess-2"), jsonl([prompt("u9", "Other session")]));
+  const { view, cx } = await open();
+  draw(view);
+  await settle();
+  draw(view);
+  const show = () => {
+    globalThis.handlers.find(([k, , id]) => k === "on_click" && id === "img-a1:0#0")[1](null, context());
+    draw(view);
+    assert.equal(pictures().length, 2);
+  };
+  show();
+  const selected = view.state.selected;
+  for (const key of ["up", "k", "g", "enter", "i", "a", "end"]) {
+    const keyed = context();
+    view.key({ key, modifiers: {} }, keyed);
+    assert.equal(keyed.stopped, 1, key);
+  }
+  assert.equal(view.state.selected, selected);
+  assert.equal(globalThis.box.focused, 0);
+  draw(view);
+  assert.equal(pictures().length, 2, "the view is still open");
+  record("sessions", "t1", "sess-2", 20);
+  watches.find((w) => w.dir === bridge()).fire([join(bridge(), "sessions", "t1.json")]);
+  await settle();
+  draw(view);
+  assert.deepEqual(pictures(), []);
+  assert.ok(!globalThis.drawn.includes("×"));
+  assert.equal(view.viewer, null);
+  assert.ok(cx.notified > 0);
+});
+
+test("a full view whose image is refused at a recheck closes and gives the focus back", async () => {
+  imaging();
+  const shot = join(h, "shot.png");
+  writeFileSync(shot, png(20, 10));
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "One"), reply("a1", `![shot](${shot})`)]));
+  const { view } = await open();
+  draw(view);
+  await settle();
+  draw(view);
+  globalThis.handlers.find(([k, , id]) => k === "on_click" && id === "img-a1:0#0")[1](null, context());
+  view.h.focused = false;
+  writeFileSync(shot, png(60000, 60000, "grown"));
+  view.previews.shown(shot);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 60000;
+  try {
+    view.previews.shown(shot);
+    await settle();
+  } finally {
+    Date.now = realNow;
+  }
+  draw(view);
+  assert.equal(view.viewer, null);
+  assert.ok(!globalThis.drawn.includes("×"));
+  assert.equal(view.h.is_focused(), true);
+});
+
+test("a pasted image or a tool's image is drawn as it is, with no size or SVG check", async () => {
+  imaging();
+  record("sessions", "t1", "sess-1", 10);
+  const unsafe = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="60000" height="60000"><image href="/Users/me/secret.png"/></svg>');
+  writeFileSync(transcript(), jsonl([
+    user("u1", [{ type: "text", text: "Huge" }, pasted(png(60000, 60000))], { origin: { kind: "human" } }),
+    user("u2", [{ type: "text", text: "Vector" }, { type: "image", source: { type: "base64", media_type: "image/svg+xml", data: unsafe.toString("base64") } }], { origin: { kind: "human" } }),
+    user("u3", [{ type: "text", text: "Odd" }, { type: "image", source: { type: "base64", media_type: "image/webp", data: Buffer.from("not a header").toString("base64") } }], { origin: { kind: "human" } }),
+  ]));
+  const { view } = await open();
+  draw(view);
+  await settle();
+  draw(view);
+  assert.equal(pictures().length, 3);
+  const wrappers = pictures().map((rel) => readFileSync(join(h, ".config", "herdr-app", rel.slice("image:".length)), "utf8"));
+  assert.match(wrappers[0], /width="4096" height="4096"/);
+  assert.match(wrappers[1], /href="data:image\/svg\+xml;base64,/);
+  assert.match(wrappers[2], /width="1024" height="1024".*href="data:image\/webp;base64,/);
+});
+
+test("a Markdown image of a readable local file is drawn through a link to it, and a remote, missing, unsafe or oversized one stays text", async () => {
+  const calls = imaging();
+  const shot = join(h, "Shot 1\u202fAM.png");
+  const logo = join(h, "logo.svg");
+  const peek = join(h, "peek.svg");
+  const bomb = join(h, "bomb.png");
+  writeFileSync(shot, png(1970, 220));
+  writeFileSync(logo, '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32"/></svg>');
+  writeFileSync(peek, '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><image href="/Volumes/share/x.png"/></svg>');
+  writeFileSync(bomb, png(60000, 60000));
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Show it"), reply("a1", `Here it is:\n![shot](<${shot}>)\n![remote](https://tracker.test/p.png)\n![gone](${join(h, "gone.png")})\n![logo](${logo})\n![peek](${peek})\n![bomb](${bomb})\nDone.`)]));
+  const { view } = await open();
+  draw(view);
+  await settle();
+  draw(view);
+  assert.equal(pictures().length, 2);
+  assert.deepEqual(globalThis.markdown.slice(1), [
+    ["md-a1:0", "Here it is:"],
+    ["md-a1:0#2", "!\\[remote](https://tracker.test/p.png)"],
+    ["md-a1:0#3", `!\\[gone](${join(h, "gone.png")})`],
+    ["md-a1:0#5", `!\\[peek](${peek})`],
+    ["md-a1:0#6", `!\\[bomb](${bomb})`],
+    ["md-a1:0#7", "Done."],
+  ]);
+  assert.ok(!calls.some((call) => call.some((arg) => String(arg).includes("tracker.test"))));
+  const links = readdirSync(images()).map((name) => join(images(), name));
+  assert.equal(links.length, 2);
+  for (const link of links) assert.ok(lstatSync(link).isSymbolicLink(), link);
+  assert.deepEqual(links.map((link) => readlinkSync(link)).sort(), [logo, shot].sort());
+  const logoLink = pictures().find((rel) => rel.endsWith(".svg"));
+  globalThis.handlers.find(([k, , id]) => k === "on_click" && id === "img-a1:0#4")[1](null, context());
+  draw(view);
+  assert.equal(pictures().filter((rel) => rel === logoLink).length, 2, "the full view draws through the same link");
+  assert.ok(!calls.some(([command]) => command === "open"));
+});
+
+test("a relative Markdown image path is resolved against the reply's working folder and checked like any other", async () => {
+  imaging();
+  mkdirSync(join(h, "docs"));
+  writeFileSync(join(h, "docs", "shot.png"), png(30, 20));
+  writeFileSync(join(h, "docs", "bomb.png"), png(60000, 60000));
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([
+    prompt("u1", "Show it"),
+    assistant("a1", [{ type: "text", text: "![a](docs/shot.png)\n![b](./docs/../docs/shot.png)\n![c](docs/bomb.png)\n![d](docs/none.png)" }], { cwd: h }),
+    assistant("a2", [{ type: "text", text: "![e](docs/shot.png)" }], { cwd: "" }),
+  ]));
+  const { view } = await open();
+  draw(view);
+  await settle();
+  draw(view);
+  assert.equal(new Set(pictures()).size, 1);
+  assert.equal(pictures().length, 2);
+  assert.deepEqual(readdirSync(images()).map((name) => readlinkSync(join(images(), name))), [join(h, "docs", "shot.png")]);
+  assert.deepEqual(globalThis.markdown.slice(1).map(([, md]) => md), ["!\\[c](docs/bomb.png)", "!\\[d](docs/none.png)", "!\\[e](docs/shot.png)"]);
+});
+
+test("only the newest images in the shown rows get thumbnails, and an opened folded row shares that budget", async () => {
+  const calls = imaging();
+  record("sessions", "t1", "sess-1", 10);
+  const shots = Array.from({ length: PREVIEWS + 3 }, (_, i) => {
+    const path = join(h, `shot-${i}.png`);
+    writeFileSync(path, png(10 + i, 10));
+    return reply(`r${i}`, `Shot ${i}\n![shot ${i}](${path})`);
+  });
+  writeFileSync(transcript(), jsonl([
+    prompt("u1", "Show them"),
+    user("u2", [{ type: "text", text: "Pasted" }, pasted(png(5, 5, "pasted"))], { origin: { kind: "human" } }),
+    ...shots,
+    prompt("u3", "Read the tool shot"),
+    assistant("t-a", [{ type: "tool_use", id: "t-shot", name: "Read", input: { file_path: join(h, "tool.png") } }]),
+    user("t-r", [{ type: "tool_result", tool_use_id: "t-shot", content: [pasted(png(7, 7, "tool"))] }]),
+  ]));
+  const { view } = await open();
+  const slots = () => globalThis.drawn.filter((text) => text === "[image]" || text.startsWith("image:")).map((text) => (text === "[image]" ? "text" : "thumb"));
+  const escaped = () => globalThis.markdown.filter(([, md]) => md.startsWith("!\\[shot")).map(([, md]) => md);
+  draw(view);
+  await settle();
+  draw(view);
+  assert.deepEqual(slots(), ["text", ...Array(PREVIEWS).fill("thumb")], "a closed folded row spends nothing");
+  assert.deepEqual(escaped(), [0, 1, 2].map((i) => `!\\[shot ${i}](${join(h, `shot-${i}.png`)})`));
+  view.state = { ...view.state, open: new Map([["t-shot", "open"]]) };
+  view.rebuild();
+  draw(view);
+  await settle();
+  draw(view);
+  assert.deepEqual(slots(), ["text", ...Array(PREVIEWS).fill("thumb")]);
+  assert.deepEqual(escaped(), [0, 1, 2, 3].map((i) => `!\\[shot ${i}](${join(h, `shot-${i}.png`)})`));
+  assert.ok(globalThis.drawn.lastIndexOf("Read: " + join(h, "tool.png")) < globalThis.drawn.findLastIndex((text) => text.startsWith("image:")));
+  assert.equal(new Set(pictures()).size, PREVIEWS);
+  assert.equal(calls.filter(([command]) => command === "ln").length, PREVIEWS);
+  assert.equal(readdirSync(images()).filter((name) => name.endsWith(".svg")).length, 1, "the tool image is drawn from its wrapper");
+});
+
+test("during a check, a pasted image and a local Markdown image draw no thumbnail and run no command", async () => {
+  globalThis.host.checking = () => true;
+  const calls = imaging();
+  const shot = join(h, "shot.png");
+  writeFileSync(shot, png(10, 10));
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([user("u1", [{ type: "text", text: "Pasted" }, pasted(png(10, 10))], { origin: { kind: "human" } }), reply("a1", `![shot](${shot})`)]));
+  const { view } = await open();
+  await view.locate(context());
+  for (let i = 0; i < 2; i += 1) {
+    draw(view);
+    await settle();
+  }
+  assert.ok(globalThis.markdown.some(([, md]) => md === `!\\[shot](${shot})`));
+  assert.ok(globalThis.drawn.includes("[image]"));
+  assert.deepEqual(pictures(), []);
+  assert.deepEqual(calls, []);
+  assert.ok(!existsSync(images()));
 });
 
 test("a reply image never reaches the Markdown view as an image", async () => {

@@ -24,7 +24,7 @@ test("user prompts and replies come out expanded, in order, grouped into turns",
     ["u1:0", "Plan the release notes."],
     ["u2:0", "/review 42"],
     ["u3:0", "! git status"],
-    ["u4:text", "Does this screenshot match?\n[image]"],
+    ["u4:text", "Does this screenshot match?"],
     ["u5:0", "Why does <command-name>/x</command-name> appear in the docs?"],
   ]);
   assert.deepEqual(shown(turns).filter(([kind]) => kind === "prompt" || kind === "reply" || kind === "error"), [
@@ -34,7 +34,7 @@ test("user prompts and replies come out expanded, in order, grouped into turns",
     ["prompt", "/review 42"],
     ["prompt", "! git status"],
     ["error", "API Error: overloaded"],
-    ["prompt", "Does this screenshot match?\n[image]"],
+    ["prompt", "Does this screenshot match?"],
     ["reply", "Pick one tone."],
     ["prompt", "Why does <command-name>/x</command-name> appear in the docs?"],
   ]);
@@ -303,6 +303,76 @@ test("an agent whose transcript names itself does not loop", () => {
   ]));
   assert.doesNotThrow(() => JSON.stringify(reader.turns()));
   assert.equal(byId(reader.turns(), "top-call").transcript[0].transcript.length, 0);
+});
+
+test("prompts and replies carry the working folder of their entry, so relative image paths can resolve", () => {
+  const reader = createReader();
+  reader.push(jsonl([user("w1", "Look", { origin: { kind: "human" }, cwd: "/work/app" }), assistant("w2", [{ type: "text", text: "![a](docs/a.png)" }], { cwd: "/work/app/sub" }), assistant("w3", [{ type: "text", text: "No folder" }], { cwd: 7 })]));
+  assert.deepEqual(items(reader.turns()).map((item) => [item.id, item.cwd ?? null]), [["w1:0", "/work/app"], ["w2:0", "/work/app/sub"], ["w3:0", null]]);
+});
+
+test("a prompt carries its pasted images, and drops one paste placeholder for each image it keeps", () => {
+  const png = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } };
+  const webp = { type: "image", source: { type: "base64", media_type: "image/webp", data: "UklGRg" } };
+  const svg = { type: "image", source: { type: "base64", media_type: "image/svg+xml", data: "PHN2Zz4" } };
+  const remote = { type: "image", source: { type: "url", url: "https://tracker.test/p.png" } };
+  const human = (ids) => ({ origin: { kind: "human" }, ...(ids ? { imagePasteIds: ids } : {}) });
+  const reader = createReader();
+  reader.push(jsonl([
+    user("i1", [{ type: "text", text: "Why is this red? [Image #1]" }, png], human([1])),
+    user("i2", [webp, svg, { type: "text", text: "[Image #2] [Image #3]" }], human([2, 3])),
+    user("i3", [png], human()),
+    user("i4", [{ type: "text", text: "Remote [Image #4]" }, remote], human([4])),
+    user("i5", [png, remote, { type: "text", text: "[Image #5] and [Image #6]" }], human([5, 6])),
+    user("i6", [{ type: "text", text: "Typed [Image #9] by hand [Image #1]" }, png], human([1])),
+    user("i7", [{ type: "text", text: "Bad [Image #7]" }, { type: "image", source: { type: "base64", media_type: "image/tiff", data: "SUkq" } }, { type: "image", source: { type: "base64", media_type: "image/png", data: "" } }], human([7, 8])),
+  ]));
+  const prompts = reader.turns().map((turn) => turn.prompt);
+  const kept = (...blocks) => blocks.map((block) => ({ media: block.source.media_type, data: block.source.data }));
+  assert.deepEqual(prompts.map((item) => [item.id, item.detail, item.summary, item.images ?? null]), [
+    ["i1:text", "Why is this red?", "Why is this red?", kept(png)],
+    ["i2:text", "", "Image", kept(webp, svg)],
+    ["i3:text", "", "Image", kept(png)],
+    ["i4:text", "Remote [Image #4]\n[image]", "Remote [Image #4]", null],
+    ["i5:text", "[image]\n and [Image #6]", "[image]", kept(png)],
+    ["i6:text", "Typed [Image #9] by hand", "Typed [Image #9] by hand", kept(png)],
+    ["i7:text", "Bad [Image #7]\n[image]\n[image]", "Bad [Image #7]", null],
+  ]);
+  assert.deepEqual(byId(read(), "u4:text").images, [{ media: "image/png", data: "AAAA" }]);
+});
+
+test("images in notes, peer messages, tool results and sub-agent steps are kept on their folded rows", () => {
+  const png = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } };
+  const remote = { type: "image", source: { type: "url", url: "https://tracker.test/p.png" } };
+  const reader = createReader();
+  reader.push(jsonl([
+    user("n1", [{ type: "text", text: "Hook note" }, png], { isMeta: true }),
+    user("n2", [{ type: "text", text: "<agent-message from=\"a2\">\nSee this\n</agent-message>" }, png], { origin: { kind: "peer", from: "a2", name: "checker" } }),
+    assistant("t-a", [{ type: "tool_use", id: "t-shot", name: "Read", input: { file_path: "/work/demo/shot.png" } }]),
+    result("t-r", "t-shot", [png, remote]),
+    assistant("t-b", [{ type: "tool_use", id: "t-text", name: "Bash", input: { command: "ls" } }]),
+    result("t-s", "t-text", "a\nb"),
+    assistant("g-a", [{ type: "tool_use", id: "g-call", name: "Agent", input: { description: "Shoot", subagent_type: "shooter", prompt: "Take a shot." } }]),
+    result("g-r", "g-call", [{ type: "text", text: "Done" }, png], { status: "completed", agentId: "z9" }),
+  ]));
+  reader.push(jsonl([
+    { ...assistant("s-a", [{ type: "tool_use", id: "s-shot", name: "Read", input: { file_path: "/work/demo/s.png" } }]), isSidechain: true, agentId: "z9" },
+    { ...result("s-r", "s-shot", [{ type: "text", text: "Here" }, png]), isSidechain: true, agentId: "z9" },
+  ]), "agent-z9.jsonl");
+  const all = items(reader.turns());
+  const pic = [{ media: "image/png", data: "iVBORw0K" }];
+  assert.deepEqual(all.map((item) => [item.id, item.kind, item.display, item.images ?? null]), [
+    ["n1:text", "note", "folded", pic],
+    ["n2:text", "message", "folded", pic],
+    ["t-shot", "tool", "folded", pic],
+    ["t-text", "tool", "folded", null],
+    ["g-call", "agent", "folded", pic],
+  ]);
+  assert.equal(all[0].detail, "Hook note");
+  assert.equal(byId(reader.turns(), "t-shot").result, "[image]");
+  assert.equal(byId(reader.turns(), "g-call").result, "Done");
+  const step = byId(reader.turns(), "g-call").transcript.find((item) => item.id === "s-shot");
+  assert.deepEqual([step.display, step.images, step.result], ["folded", pic, "Here"]);
 });
 
 test("oneLine keeps the first non-empty line and caps its length", () => {

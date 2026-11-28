@@ -176,7 +176,9 @@ The card runs these guards, and stops at the first one that fails:
 3. **After each key.** The reply must show the status `blocked` with the same
    turn, except after the key that ends the dialog.
 4. **Review.** Before it presses `1`, the review lines must match the card's
-   answers.
+   answers. The review draws a wrapped question with the same `│` bar, and
+   the card reads any line that starts with the bar, at any spacing, as
+   question text.
 5. **Post-check.** The transcript must hold the call's `tool_result` within
    15 s: its `toolUseResult.answers` match the card's answers, or it is an
    error for a cancel.

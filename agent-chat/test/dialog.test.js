@@ -96,6 +96,46 @@ test("a question that wraps, drawn with a bar on each line as Claude Code does, 
   assert.deepEqual(out, { ok: true });
 });
 
+const zoom = { ...size, question: "Where should the switch between the terminal view and the chat view sit, while the terminal is zoomed?" };
+const probe = { ...name, question: "May a test agent open a throwaway tab with a test terminal and a chat pane to measure pane zoom live?" };
+
+test("two long questions, wrapped with a bar on the review as Claude Code draws them, are submitted from the review", async () => {
+  const sim = claudeDialog([zoom, probe], { width: 40 });
+  sim.before.push((args, s) => {
+    if (s.review && args[0] === "read") assert.ok(s.screen().split("\n").filter((line) => line.startsWith(" │ ")).length >= 4);
+  });
+  const out = await typeAnswer(ioFor(sim), "t1", cardOf([zoom, probe]), stateOf([[1], [0]]));
+  assert.deepEqual(out, { ok: true });
+  assert.deepEqual(keysSent(sim), ["2", "1", "1"]);
+  assert.deepEqual(sim.result.answers, { [zoom.question]: "Large", [probe.question]: "Anon" });
+});
+
+test("a review of two long wrapped questions that shows other answers than the card stops before 1 is pressed", async () => {
+  const sim = claudeDialog([zoom, probe], { width: 40 });
+  sim.before.push((args, s) => {
+    if (s.review && args[0] === "keys" && args[2] === "f12") s.done[1] = "Guest";
+  });
+  const out = await typeAnswer(ioFor(sim), "t1", cardOf([zoom, probe]), stateOf([[1], [0]]));
+  assert.deepEqual([out.ok, out.typed, out.why], [false, true, "the review shows other answers than the card"]);
+  assert.equal(sim.result, null);
+});
+
+test("the review reader skips a question's bar at any spacing, so wrapped question lines never join an answer", () => {
+  const screen = ["Review your answers", "", "│● Where should the", "│  switch sit?", "   → In the pane", "     header", "   │   ●   May a test", "      │     agent run?", "   → Run it now", " │ ● Short?", "→ Yes", "", "❯ 1. Submit answers", "  2. Cancel"].join("\n");
+  assert.deepEqual(reviewOf(screen), { answers: ["In the pane header", "Run it now", "Yes"], submit: true });
+});
+
+test("a barred review line is question text: an arrow in it starts no answer, and a barred Submit row does not count", () => {
+  assert.deepEqual(reviewOf(["Review your answers", "", " │ ● Should the flow go A", " │   → B?", "   → Yes", "", "❯ 1. Submit answers"].join("\n")), { answers: ["Yes"], submit: true });
+  assert.equal(reviewOf(["Review your answers", "", " ● Ready?", "   → Yes", "", " │ 1. Submit answers"].join("\n")).submit, false);
+});
+
+test("a barred line after an answer closes it, so the answer differs from the same answer written without the bar", () => {
+  const review = (next) => reviewOf(["Review your answers", "", " ● Size?", "   → Large and", next, "", "❯ 1. Submit answers"].join("\n")).answers;
+  assert.deepEqual(review("     tall"), ["Large and tall"]);
+  assert.deepEqual(review("   │ tall"), ["Large and"]);
+});
+
 const noKeys = (sim) => assert.deepEqual(keysSent(sim).concat(sim.calls.filter(([cmd, , key]) => cmd === "keys" && key === "f12").map(() => "f12")), []);
 
 test("the pre-check types nothing when the terminal is not blocked on a question", async () => {

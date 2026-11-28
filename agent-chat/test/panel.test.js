@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, clip, complete, iconOf, indexOf, inert, keyAction, pickSession, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, clip, complete, iconOf, indexOf, inert, keyAction, pickSession, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 const PATH = `${HOME}/.claude/projects/-work-demo/sess-1.jsonl`;
@@ -138,6 +138,78 @@ test("inert turns Markdown images into text and leaves code alone", () => {
   assert.equal(inert("````\n```\n![x](y)\n````\n![z](w)"), "````\n```\n![x](y)\n````\n!\\[z](w)");
   assert.equal(inert("**bold** and [link](https://x.test)"), "**bold** and [link](https://x.test)");
   assert.equal(inert(null), "");
+});
+
+test("localImage takes only an absolute, file or home path to a picture file, and never a URL", () => {
+  assert.equal(localImage("/shots/a.png", HOME), "/shots/a.png");
+  assert.equal(localImage("/shots/My%20Shot.JPG", HOME), "/shots/My Shot.JPG");
+  assert.equal(localImage("file:///shots/a.jpeg", HOME), "/shots/a.jpeg");
+  assert.equal(localImage("file://localhost/shots/a.gif", HOME), "/shots/a.gif");
+  assert.equal(localImage("~/shots/a.webp", HOME), `${HOME}/shots/a.webp`);
+  assert.equal(localImage("~/shots/a.webp", `${HOME}/`), `${HOME}/shots/a.webp`);
+  assert.equal(localImage("/shots/logo.SVG", HOME), "/shots/logo.SVG");
+  for (const target of [
+    "https://tracker.test/p.png",
+    "http://tracker.test/p.png",
+    "HTTPS://tracker.test/p.png",
+    "//tracker.test/p.png",
+    "data:image/png;base64,AAAA",
+    "file://tracker.test/p.png",
+    "shots/a.png",
+    "./a.png",
+    "/shots/a.tiff",
+    "/shots/a.png.txt",
+    "/shots/a%00.png",
+    "/shots/%E0%A4%A.png",
+    null,
+  ]) assert.equal(localImage(target, HOME), null, String(target));
+  assert.equal(localImage("~/a.png", "relative"), null);
+  assert.equal(localImage("~/a.png", undefined), null);
+});
+
+test("localImage resolves a relative path against the entry's working folder, and normalizes every path", () => {
+  assert.equal(localImage("docs/shot.png", HOME, "/work/demo"), "/work/demo/docs/shot.png");
+  assert.equal(localImage("./docs/../shot.png", HOME, "/work/demo/"), "/work/demo/shot.png");
+  assert.equal(localImage("../../../../etc/x.png", HOME, "/work/demo"), "/etc/x.png");
+  assert.equal(localImage("my%20shot.png", HOME, "/work"), "/work/my shot.png");
+  assert.equal(localImage("/a/./b/../c.png", HOME, "/work"), "/a/c.png");
+  assert.equal(localImage("docs/shot.png", HOME, "/work/100%done"), "/work/100%done/docs/shot.png");
+  assert.equal(localImage("a%20b.png", HOME, "/work/a%41"), "/work/a%41/a b.png");
+  assert.equal(localImage("~/a%20b.png", "/Users/100%me"), "/Users/100%me/a b.png");
+  assert.equal(localImage("shot.png", HOME, "/"), "/shot.png");
+  assert.equal(localImage("docs/shot.png", HOME, "relative/dir"), null);
+  assert.equal(localImage("docs/shot.png", HOME, ""), null);
+  assert.equal(localImage("docs/shot.png", HOME, undefined), null);
+  assert.equal(localImage("//tracker.test/p.png", HOME, "/work"), null);
+  assert.equal(localImage("https://tracker.test/p.png", HOME, "/work"), null);
+  assert.deepEqual(pieces("![a](docs/a.png)", HOME, "/work"), [{ path: "/work/docs/a.png", line: "![a](docs/a.png)" }]);
+  assert.deepEqual(pieces("![a](docs/a.png)", HOME), [{ text: "![a](docs/a.png)" }]);
+});
+
+test("pieces lifts a local image that stands on its own line, and leaves every other image in the text", () => {
+  assert.deepEqual(pieces("Before\n![shot](/shots/a.png)\nAfter", HOME), [{ text: "Before" }, { path: "/shots/a.png", line: "![shot](/shots/a.png)" }, { text: "After" }]);
+  assert.deepEqual(pieces("![a](</shots/my shot.png>)", HOME), [{ path: "/shots/my shot.png", line: "![a](</shots/my shot.png>)" }]);
+  assert.deepEqual(pieces("   ![a](/shots/a.png \"Title\")  ", HOME), [{ path: "/shots/a.png", line: "   ![a](/shots/a.png \"Title\")  " }]);
+  for (const markdown of [
+    "![x](https://tracker.test/p.png)",
+    "See ![x](/shots/a.png) inline",
+    "    ![x](/shots/a.png)",
+    "> ![x](/shots/a.png)",
+    "![x](/shots/a.png) ![y](/shots/b.png)",
+    "![x](shots/a.png)",
+    "```\n![x](/shots/a.png)\n```",
+    "~~~~\n```\n![x](/shots/a.png)\n~~~~",
+  ]) assert.deepEqual(pieces(markdown, HOME), [{ text: markdown }], markdown);
+  assert.deepEqual(pieces("```\ncode\n```\n![x](/shots/a.png)", HOME), [{ text: "```\ncode\n```" }, { path: "/shots/a.png", line: "![x](/shots/a.png)" }]);
+  assert.deepEqual(pieces("", HOME), [{ text: "" }]);
+  assert.deepEqual(pieces(null, HOME), []);
+});
+
+test("allot hands the preview budget to the newest rows first", () => {
+  assert.deepEqual(allot([2, 0, 3, 1], 10), [2, 0, 3, 1]);
+  assert.deepEqual(allot([2, 0, 3, 1], 3), [0, 0, 2, 1]);
+  assert.deepEqual(allot([2, 3], 0), [0, 0]);
+  assert.deepEqual(allot([], 5), []);
 });
 
 test("clip caps long detail until all of it is asked for", () => {

@@ -1,6 +1,7 @@
 const SUMMARY_LENGTH = 120;
 const PEER_TAGS = ["<agent-message", "<cross-session-message"];
 const OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"];
+const MEDIA = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const asText = (value) => (typeof value === "string" ? value : "");
@@ -15,13 +16,27 @@ export function oneLine(value) {
   return flat.length > SUMMARY_LENGTH ? `${flat.slice(0, SUMMARY_LENGTH - 1)}…` : flat;
 }
 
-function blocksText(content) {
+function blocksText(content, images = null) {
   if (typeof content === "string") return content;
   return asList(content)
-    .map((block) => (!isObject(block) ? "" : block.type === "image" ? "[image]" : asText(block.text)))
+    .map((block) => {
+      if (!isObject(block)) return "";
+      if (block.type !== "image") return asText(block.text);
+      const picture = images ? pictureOf(block) : null;
+      if (!picture) return "[image]";
+      images.push(picture);
+      return "";
+    })
     .filter(Boolean)
     .join("\n");
 }
+
+function pictureOf(block) {
+  const source = isObject(block.source) ? block.source : {};
+  return source.type === "base64" && MEDIA.includes(source.media_type) && typeof source.data === "string" && source.data ? { media: source.media_type, data: source.data } : null;
+}
+
+const cwdOf = (context) => (typeof context.entry.cwd === "string" && context.entry.cwd ? { cwd: context.entry.cwd } : {});
 
 function tag(source, name) {
   const open = source.indexOf(`<${name}>`);
@@ -136,7 +151,7 @@ export function createReader() {
   function assistantText(context, index, value) {
     if (!value.trim()) return;
     if (context.entry.isApiErrorMessage === true) add(context, index, "error", "expanded", value, value);
-    else add(context, index, "reply", "expanded", value, value);
+    else add(context, index, "reply", "expanded", value, value, cwdOf(context));
   }
 
   function toolCall(context, index, block) {
@@ -182,7 +197,9 @@ export function createReader() {
     if (!item) return;
     const meta = isObject(context.entry.toolUseResult) ? context.entry.toolUseResult : {};
     const failed = block.is_error === true;
-    item.result = blocksText(block.content);
+    const images = [];
+    item.result = blocksText(block.content, images);
+    if (images.length) item.images = images;
     const decision = isObject(context.entry.permissionDecision) ? asText(context.entry.permissionDecision.decision) : "";
     if (decision) item.decision = decision;
     if (item.kind === "question") {
@@ -222,9 +239,10 @@ export function createReader() {
     add(context, index, "notification", "folded", summary || "Background task finished", source, { status, result });
   }
 
-  function userText(context, index, source) {
+  function userText(context, index, source, images = [], pasted = []) {
     const trimmed = source.trim();
-    if (!trimmed) return;
+    if (!trimmed && !images.length) return;
+    const pics = images.length ? { images } : {};
     const origin = isObject(context.entry.origin) ? context.entry.origin : {};
     if (origin.kind === "task-notification" || trimmed.startsWith("<task-notification>")) return notification(context, index, trimmed);
     if (origin.kind === "peer" || PEER_TAGS.some((open) => trimmed.startsWith(open))) {
@@ -235,20 +253,21 @@ export function createReader() {
         Object.assign(agent, { status: "done", result: asText(origin.handbackReportText) || text });
         agent.detail = callDetail(agent);
       }
-      return add(context, index, "message", "folded", `Message from ${peer || "agent"}: ${oneLine(text)}`, text, { direction: "in", peer, text });
+      return add(context, index, "message", "folded", `Message from ${peer || "agent"}: ${oneLine(text)}`, text, { direction: "in", peer, text, ...pics });
     }
     if (trimmed.startsWith("<local-command-caveat>")) return;
-    if (context.entry.isMeta === true) return add(context, index, "note", "folded", trimmed, trimmed);
+    if (context.entry.isMeta === true) return add(context, index, "note", "folded", trimmed, trimmed, pics);
     const output = OUTPUT_TAGS.find((name) => trimmed.startsWith(`<${name}>`));
     if (output) {
       const text = OUTPUT_TAGS.map((name) => tag(trimmed, name)).filter(Boolean).join("\n");
-      return add(context, index, "note", "folded", `Command output: ${oneLine(text)}`, text);
+      return add(context, index, "note", "folded", `Command output: ${oneLine(text)}`, text, pics);
     }
-    if (trimmed.startsWith("[Request interrupted")) return add(context, index, "note", "folded", trimmed, trimmed);
+    if (trimmed.startsWith("[Request interrupted")) return add(context, index, "note", "folded", trimmed, trimmed, pics);
     const command = /^<command-(name|message)>/.test(trimmed) ? tag(trimmed, "command-name") : "";
     const shell = trimmed.startsWith("<bash-input>") ? tag(trimmed, "bash-input") : "";
-    const text = command ? [command, tag(trimmed, "command-args")].filter(Boolean).join(" ") : shell ? `! ${shell}` : trimmed;
-    add(context, index, "prompt", "expanded", text, text);
+    const said = command ? [command, tag(trimmed, "command-args")].filter(Boolean).join(" ") : shell ? `! ${shell}` : trimmed;
+    const text = pasted.reduce((rest, placeholder) => rest.replace(placeholder, ""), said).trim();
+    add(context, index, "prompt", "expanded", text || "Image", text, { ...pics, ...cwdOf(context) });
   }
 
   function userEntry(context) {
@@ -259,13 +278,25 @@ export function createReader() {
     }
     if (typeof content === "string") return userText(context, 0, content);
     const text = [];
+    const images = [];
+    const pasted = [];
+    const ids = asList(context.entry.imagePasteIds);
+    let seen = 0;
     asList(content).forEach((block, index) => {
       if (!isObject(block)) return;
       if (block.type === "tool_result") toolResult(context, block);
       else if (block.type === "text" && asText(block.text).startsWith("[Request interrupted")) userText(context, index, block.text);
-      else if (block.type === "text" || block.type === "image") text.push(blocksText([block]));
+      else if (block.type === "text" || block.type === "image") {
+        const kept = images.length;
+        const part = blocksText([block], images);
+        if (part) text.push(part);
+        if (block.type !== "image") return;
+        const id = ids[seen];
+        seen += 1;
+        if (images.length > kept && Number.isInteger(id)) pasted.push(`[Image #${id}]`);
+      }
     });
-    if (text.length) userText(context, "text", text.join("\n"));
+    if (text.length || images.length) userText(context, "text", text.join("\n"), images, pasted);
   }
 
   function assistantEntry(context) {

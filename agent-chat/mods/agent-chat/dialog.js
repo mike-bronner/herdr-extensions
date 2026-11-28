@@ -64,7 +64,8 @@ export function reviewOf(text) {
   let submit = false;
   for (const line of lines.slice(start + 1)) {
     const trimmed = line.trim();
-    if (OPTION_LINE.test(line)) {
+    if (trimmed.startsWith("│")) open = false;
+    else if (OPTION_LINE.test(line)) {
       submit = submit || /^❯?\s*1\.\s+Submit answers$/u.test(trimmed);
       open = false;
     } else if (trimmed.startsWith("●")) open = false;

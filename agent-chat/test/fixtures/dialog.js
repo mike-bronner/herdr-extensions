@@ -119,7 +119,10 @@ export function claudeDialog(questions, { terminal = "t1", turn = 7, width = 200
     if (sim.state !== "blocked") return [...sim.scrollback, "", "✻ Working…"].join("\n");
     if (sim.review) {
       lines.push("Review your answers", "");
-      questions.forEach((question, at) => lines.push(` ● ${question.question}`, `   → ${valueOf(at)}`));
+      questions.forEach((question, at) => {
+        const asked = wrap(question.question, sim.width - 6);
+        lines.push(...(asked.length > 1 ? asked.map((line, i) => ` │ ${i ? " " : "●"} ${line}`) : [` ● ${asked[0]}`]), `   → ${valueOf(at)}`);
+      });
       lines.push("", "❯ 1. Submit answers", "  2. Cancel", "", "Enter to select · Esc to cancel");
       return lines.join("\n");
     }

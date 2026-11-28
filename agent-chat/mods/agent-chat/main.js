@@ -1,13 +1,16 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, TextareaState, TextView } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, panes, pickFiles, playSound, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { mkdir, readFile, readdir, rmdir, unlink } from "fs/promises";
+import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
+import { Buffer } from "buffer";
+import { createHash } from "crypto";
 import { createFeed } from "./feed.js";
 import { BEAT_MS, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerOf, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, typed, withoutCards } from "./card.js";
 import { call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
 import { COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sentWhy, statusWhy } from "./composer.js";
-import { CREW_ROWS, WINDOW, activity, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, pickSession, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
+import { FOLDER, createPreviews } from "./preview.js";
+import { CREW_ROWS, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, pickSession, pieces, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SYNC_MS = 5000;
@@ -28,6 +31,8 @@ const stoppedText = (result) => result.typed
   : `Did not type: ${result.why}. Answer in the terminal.`;
 
 let bound = false;
+
+const imagesOf = (item) => (Array.isArray(item.images) ? item.images : []);
 
 function readDraft(key) {
   try {
@@ -105,6 +110,19 @@ export default class AgentChat extends View {
     this.alerted = new Set();
     this.loading = Promise.resolve();
     if (!this.terminal) return;
+    this.parts = new WeakMap();
+    this.previews = createPreviews({
+      root: `${appHome()}/${FOLDER}`,
+      exec: (command, args, options) => exec(command, args, options),
+      exists: (path) => exists(path),
+      read: (path) => readFile(path),
+      write: (path, bytes) => writeFile(path, bytes),
+      unlink: (path) => unlink(path),
+      mkdir: (path) => mkdir(path, { recursive: true }),
+      decode: (data) => Buffer.from(data, "base64"),
+      hash: (value) => createHash("sha256").update(value).digest("hex").slice(0, 32),
+      now: () => Date.now(),
+    });
     this.panel = panelId(Date.now(), Math.random());
     this.beats = `${this.bridge}/panels/${this.terminal}`;
     this.beatPath = `${this.beats}/${this.panel}.json`;
@@ -148,6 +166,7 @@ export default class AgentChat extends View {
       }
     }
     if (checking()) return;
+    cx.spawn(async (cx) => this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms)));
     cx.spawn(async (cx) => {
       for (;;) {
         if (await nextCommand() === "focus") {
@@ -719,6 +738,7 @@ export default class AgentChat extends View {
     this.slots.feed?.cancel();
     const feed = found ? createFeed(found.path) : null;
     this.feed = feed;
+    if (this.viewer) this.closeViewer();
     this.list = [];
     this.seen = -1;
     this.state = { selected: null, follow: true, shown: WINDOW, open: new Map(), leave: false };
@@ -790,6 +810,11 @@ export default class AgentChat extends View {
 
   key(event, cx) {
     this.learnPane();
+    if (this.viewer) {
+      cx.stop_propagation();
+      if (event?.key === "escape") this.closeViewer(cx);
+      return;
+    }
     if (this.composing) {
       if (event?.key !== "escape") return;
       cx.stop_propagation();
@@ -859,9 +884,76 @@ export default class AgentChat extends View {
           cx.notify();
         })
         .child(`Show ${Math.min(WINDOW, start)} earlier`)))
-      .children(shown.map((row, at) => this.row(t, row, start + at === selected)))
+      .children(this.rowsOf(t, shown, start, selected))
       .child(div().id("chat-end").h(12)))
-      .child(Scrollbar.vertical("chat-rows").absolute().inset_0());
+      .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
+      .when(Boolean(this.viewer), (el) => el.child(this.viewing(t)));
+  }
+
+  viewing(t) {
+    const rel = this.previews.shown(this.viewer);
+    if (!rel) {
+      this.closeViewer();
+      return div();
+    }
+    return v_flex().id("viewer").absolute().inset_0().bg(t.background).p(8).gap(6)
+      .on_click((_e, cx) => cx.stop_propagation())
+      .child(h_flex().justify_end().child(div().id("viewer-close").px(8).py(2).rounded(6).text_size(16).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.closeViewer(cx);
+        })
+        .child("×")))
+      .child(div().id("viewer-image").relative().flex_1().min_h(0).w_full()
+        .child(div().absolute().inset_0().flex().items_center().justify_center().text_size(12).text_color(t.dim).child("Loading"))
+        .child(image(rel).absolute().inset_0().size_full()));
+  }
+
+  closeViewer(cx) {
+    this.viewer = null;
+    this.h.focus();
+    cx?.notify();
+  }
+
+  rowsOf(t, shown, start, selected) {
+    const slots = allot(shown.map((row) => this.previewCount(row)), PREVIEWS);
+    return shown.map((row, at) => this.row(t, row, start + at === selected, { left: slots[at] }));
+  }
+
+  partsOf(item) {
+    const cached = this.parts.get(item);
+    if (cached?.text === item.detail) return cached.parts;
+    const parts = pieces(item.detail, this.home, item.cwd);
+    this.parts.set(item, { text: item.detail, parts });
+    return parts;
+  }
+
+  previewCount(row) {
+    const { item } = row;
+    const images = imagesOf(item).length;
+    if (folded(item)) return row.open ? images : 0;
+    if (item.kind === "question" || item.kind === "error") return 0;
+    return images + this.partsOf(item).filter((part) => part.path).length;
+  }
+
+  thumb(t, id, source, slots) {
+    const rel = slots.left > 0 ? this.previews.shown(source) : null;
+    slots.left -= 1;
+    if (!rel) return null;
+    return div().id(id).relative().flex_none().size(THUMB).rounded(6).overflow_hidden().bg(t.surface).cursor_pointer()
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.h.focus();
+        this.viewer = source;
+        cx.notify();
+      })
+      .child(div().absolute().inset_0().flex().items_center().justify_center().text_size(12).text_color(t.dim).child("Loading"))
+      .child(image(rel).absolute().inset_0().size(THUMB));
+  }
+
+  thumbs(t, key, images, slots) {
+    return h_flex().flex_wrap().gap(6)
+      .children(images.map((source, at) => this.thumb(t, `img-${key}-${at}`, source, slots) ?? div().text_size(12).text_color(t.dim).child("[image]")));
   }
 
   empty(t, text) {
@@ -869,25 +961,31 @@ export default class AgentChat extends View {
       .child(div().text_size(13).text_color(t.dim).text_center().child(text));
   }
 
-  row(t, row, selected) {
+  row(t, row, selected, slots = { left: 0 }) {
     const { item, key } = row;
     const focus = selected && this.h.is_focused();
     const base = div().id(`row-${key}`).w_full().min_w(0).pl(row.depth * 16).rounded(6).border_l(2)
       .border_color(selected ? (focus ? t.accent : t.border) : "#00000000")
       .on_click((_e, cx) => this.click(key, cx));
-    if (folded(item)) return base.child(this.foldedRow(t, row, focus));
-    if (item.kind === "prompt") return base.mt(14).mb(6).child(div().px(12).py(8).rounded(10).bg(t.raised).child(this.markdown(key, item.detail)));
+    if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
+    if (item.kind === "prompt") return base.mt(14).mb(6).child(v_flex().gap(8).px(12).py(8).rounded(10).bg(t.raised)
+      .children(item.detail ? this.markdown(t, key, item, slots) : [])
+      .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots))));
     if (item.kind === "question") return base.my(6).child(this.question(t, item));
     if (item.kind === "error") return base.my(4).px(10).child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(item.detail));
-    return base.my(4).px(10).child(this.markdown(key, item.detail));
+    return base.my(4).px(10).child(v_flex().gap(8).children(this.markdown(t, key, item, slots)));
   }
 
-  markdown(key, text) {
-    return TextView.markdown(`md-${key}`, inert(text)).raw_html(false).on_link_click(() => {})
-      .text_size(14).w_full().min_w(0).scrollable(false).selectable(true);
+  markdown(t, key, item, slots) {
+    return this.partsOf(item).map((part, at) => {
+      const id = at ? `md-${key}#${at}` : `md-${key}`;
+      const text = () => TextView.markdown(id, inert(part.path ? part.line : part.text)).raw_html(false).on_link_click(() => {})
+        .text_size(14).w_full().min_w(0).scrollable(false).selectable(true);
+      return (part.path ? this.thumb(t, `img-${key}#${at}`, part.path, slots) : null) ?? text();
+    });
   }
 
-  foldedRow(t, row, focus) {
+  foldedRow(t, row, focus, slots = { left: 0 }) {
     const { item } = row;
     const status = statusText(item);
     const icon = iconOf(item);
@@ -901,6 +999,7 @@ export default class AgentChat extends View {
     const shown = clip(item.detail, row.all);
     return v_flex().child(line)
       .when(Boolean(shown.text), (el) => el.child(div().ml(24).mr(8).mb(6).px(10).py(8).rounded(6).bg(t.surface).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(shown.text)))
+      .when(imagesOf(item).length > 0, (el) => el.child(div().ml(24).mr(8).mb(6).child(this.thumbs(t, row.key, imagesOf(item), slots))))
       .when(shown.more > 0, (el) => el.child(div().id(`more-${row.key}`).ml(24).mb(6).text_size(12).text_color(t.accent).cursor_pointer()
         .on_click((_e, cx) => {
           cx.stop_propagation();

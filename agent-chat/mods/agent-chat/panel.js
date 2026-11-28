@@ -2,6 +2,8 @@ export const PROTOCOL = 1;
 export const WINDOW = 150;
 export const PAGE = 10;
 export const DETAIL_LIMIT = 20000;
+export const PREVIEWS = 48;
+export const THUMB = 96;
 
 const NAME = /^[A-Za-z0-9_-]{1,128}$/;
 const SEGMENT = /^(?!\.\.?$)[^/\0]+$/;
@@ -115,21 +117,81 @@ function escapeImages(text) {
   return out;
 }
 
+function fenceAt(fence, line) {
+  const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+  if (fence) return { code: true, fence: open && open[1][0] === fence[0] && open[1].length >= fence.length && !line.slice(open[0].length).trim() ? null : fence };
+  return { code: Boolean(open), fence: open ? open[1] : null };
+}
+
 export function inert(markdown) {
   if (typeof markdown !== "string") return "";
   let fence = null;
   return markdown.split("\n").map((line) => {
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fence) {
-      if (open && open[1][0] === fence[0] && open[1].length >= fence.length && !line.slice(open[0].length).trim()) fence = null;
-      return line;
-    }
-    if (open) {
-      fence = open[1];
-      return line;
-    }
-    return escapeImages(line);
+    const at = fenceAt(fence, line);
+    fence = at.fence;
+    return at.code ? line : escapeImages(line);
   }).join("\n");
+}
+
+const PICTURE = /\.(png|jpe?g|gif|webp|svg)$/i;
+const IMAGE_LINE = /^ {0,3}!\[[^\]]*\]\((?:<([^<>\n]+)>|([^\s()<>]+))(?:\s+"[^"\n]*")?\)\s*$/;
+
+const absolute = (dir) => (typeof dir === "string" && dir.startsWith("/") ? dir.replace(/\/+$/, "") : null);
+
+function normal(path) {
+  const parts = [];
+  for (const part of path.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return `/${parts.join("/")}`;
+}
+
+export function localImage(target, home, cwd) {
+  if (typeof target !== "string" || !target || target.startsWith("//")) return null;
+  let base = null;
+  let rest = target;
+  if (/^file:\/\//i.test(rest)) rest = rest.replace(/^file:\/\/(localhost)?/i, "");
+  else if (rest.startsWith("~/")) [base, rest] = [absolute(home), rest.slice(2)];
+  else if (/^[a-z][a-z0-9+.-]*:/i.test(rest)) return null;
+  else if (!rest.startsWith("/")) base = absolute(cwd);
+  if (base === null && !rest.startsWith("/")) return null;
+  try {
+    rest = decodeURIComponent(rest);
+  } catch {
+    return null;
+  }
+  const path = base !== null ? `${base}/${rest}` : rest;
+  return path.startsWith("/") && !path.startsWith("//") && !path.includes("\0") && PICTURE.test(path) ? normal(path) : null;
+}
+
+export function pieces(markdown, home, cwd) {
+  const out = [];
+  const text = (line) => {
+    const last = out[out.length - 1];
+    if (last && "text" in last) last.text += `\n${line}`;
+    else out.push({ text: line });
+  };
+  let fence = null;
+  for (const line of typeof markdown === "string" ? markdown.split("\n") : []) {
+    const at = fenceAt(fence, line);
+    fence = at.fence;
+    const image = at.code ? null : IMAGE_LINE.exec(line);
+    const path = image ? localImage(image[1] ?? image[2], home, cwd) : null;
+    if (path) out.push({ path, line });
+    else text(line);
+  }
+  return out;
+}
+
+export function allot(counts, total) {
+  const out = counts.map(() => 0);
+  let left = total;
+  for (let at = counts.length - 1; at >= 0 && left > 0; at -= 1) {
+    out[at] = Math.min(left, counts[at]);
+    left -= out[at];
+  }
+  return out;
 }
 
 export function clip(text, all) {
