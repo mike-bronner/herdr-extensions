@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, PAGE, WINDOW, atEnd, bridgeTouched, chunks, claudeIn, clip, complete, iconOf, indexOf, inert, keyAction, pickSession, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, clip, complete, iconOf, indexOf, inert, keyAction, pickSession, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 const PATH = `${HOME}/.claude/projects/-work-demo/sess-1.jsonl`;
@@ -188,10 +188,22 @@ test("atEnd reads the end of a scroll area, and counts an unreadable one as at t
   assert.equal(atEnd({ offset() { throw new Error("released"); } }), true);
 });
 
+test("follow pins at the end, keeps a pin while the content grows under it, and drops it once the view moves up", () => {
+  const area = (y, view, content) => ({ offset: () => ({ x: 0, y }), viewport_size: () => ({ width: 1, height: view }), content_size: () => ({ width: 1, height: content }) });
+  assert.deepEqual(follow({ pinned: false, y: 100 }, area(400, 100, 500)), { pinned: true, y: 400 });
+  assert.deepEqual(follow({ pinned: true, y: 400 }, area(400, 100, 900)), { pinned: true, y: 400 });
+  assert.deepEqual(follow({ pinned: true, y: 400 }, area(500, 100, 900)), { pinned: true, y: 500 });
+  assert.deepEqual(follow({ pinned: true, y: 400 }, area(399, 100, 900)), { pinned: false, y: 399 });
+  assert.deepEqual(follow({ pinned: false, y: 200 }, area(300, 100, 900)), { pinned: false, y: 300 });
+  assert.deepEqual(follow({ pinned: true, y: null }, area(0, 100, 900)), { pinned: true, y: 0 });
+  assert.deepEqual(follow({ pinned: true, y: 400 }, area(300, 100, 400)), { pinned: true, y: 300 });
+  assert.deepEqual(follow({ pinned: false, y: 5 }, { offset() { throw new Error("released"); } }), { pinned: true, y: null });
+});
+
 test("keyAction maps the panel's keys and leaves chords to Herdr", () => {
   const press = (key, modifiers = {}) => keyAction({ key, modifiers });
-  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "escape", "a", "tab"].map((k) => press(k)),
-    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "leave", "answer", "answer"]);
+  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "escape", "a", "tab", "i"].map((k) => press(k)),
+    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "leave", "answer", "answer", "compose"]);
   assert.equal(press("g", { shift: true }), "latest");
   for (const modifiers of [{ control: true }, { alt: true }, { platform: true }, { function: true }, { shift: true }]) assert.equal(press("j", modifiers), null, JSON.stringify(modifiers));
   assert.equal(press("x"), null);
@@ -278,9 +290,12 @@ test("step marks leave for escape, and does nothing on an empty list", () => {
   assert.equal(step(fresh({ leave: true }), "unknown", rows(TURNS, new Map())).leave, false);
 });
 
-test("iconOf names the thinking, sub-agent and tool kinds, and no other kind", () => {
-  assert.deepEqual(["thinking", "agent", "tool"].map((kind) => iconOf({ kind })), ["🧠", "🤖", "🛠️"]);
-  for (const kind of ["hook", "note", "notification", "message", "compaction", "narration", "prompt", "reply", "error", "question", "constructor", "toString", "", undefined]) assert.equal(iconOf({ kind }), null, String(kind));
+test("iconOf names a shipped Lucide SVG for the thinking, sub-agent, tool and message kinds, and none for any other kind", () => {
+  const paths = ["thinking", "agent", "tool", "message"].map((kind) => iconOf({ kind }));
+  assert.deepEqual(paths, ["brain", "bot", "wrench", "message-square"].map((name) => `mods/agent-chat/${name}.svg`));
+  for (const path of paths) assert.match(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), /^<svg [^>]*fill="none" stroke="currentColor"/, path);
+  assert.match(readFileSync(new URL("../mods/agent-chat/LICENSE-Lucide.txt", import.meta.url), "utf8"), /^ISC License\n\nCopyright \(c\) \d{4} Lucide Icons and Contributors/);
+  for (const kind of ["hook", "note", "notification", "compaction", "narration", "prompt", "reply", "error", "question", "constructor", "toString", "", undefined]) assert.equal(iconOf({ kind }), null, String(kind));
   assert.equal(iconOf(null), null);
   assert.equal(iconOf(undefined), null);
 });
@@ -302,4 +317,44 @@ test("the panel logic imports nothing and runs without Node globals", () => {
   runInNewContext(`${source.replace(/^export /gm, "")}\nglobalThis.utf8Length = utf8Length;`, sandbox);
   for (const name of ["process", "require", "Buffer", "setTimeout", "setInterval"]) assert.equal(runInNewContext(`typeof ${name}`, sandbox), "undefined", name);
   assert.equal(sandbox.utf8Length("é"), 2);
+});
+
+const crew = (agentId, status, started, last, extra = {}) => ({ agentId, status, type: "plugin:worker", description: `${agentId} job`, depth: 1, started, last, tokens: null, doing: "", ...extra });
+
+test("activity keeps running agents, finished ones for DONE_MS and failed ones for FAILED_MS after their last write, running first", () => {
+  const now = 10_000_000;
+  const list = [
+    crew("old-done", "done", 0, now - DONE_MS - 1),
+    crew("done-late", "done", 0, now - 1000),
+    crew("done-edge", "done", 0, now - DONE_MS),
+    crew("fail-edge", "error", 0, now - FAILED_MS),
+    crew("old-fail", "error", 0, now - FAILED_MS - 1),
+    crew("run-new", "running", now - 10, null),
+    crew("run-old", "running", 5, 0),
+    crew("no-times", "done", null, null),
+  ];
+  assert.deepEqual(activity(list, now).map((agent) => agent.agentId), ["run-old", "run-new", "fail-edge", "done-late", "done-edge"]);
+  assert.deepEqual(activity(null, now), []);
+});
+
+test("duration and tokenText read as short labels at each unit's edges", () => {
+  assert.deepEqual([0, 999, 59999, 60000, 61000, 3599999, 3600000, 3660000, -5].map(duration), ["0s", "0s", "59s", "1m 00s", "1m 01s", "59m 59s", "1h 00m", "1h 01m", "0s"]);
+  assert.equal(duration(NaN), "");
+  assert.deepEqual([0, 999, 1000, 42200, 999499, 999500, 1250000].map(tokenText), ["0 tokens", "999 tokens", "1k tokens", "42k tokens", "999k tokens", "1.0M tokens", "1.3M tokens"]);
+  for (const bad of [null, undefined, NaN, -1, "12"]) assert.equal(tokenText(bad), "", String(bad));
+});
+
+test("crewLine names the agent by its type, shows its step while running and its description after, and times to now or to its last write", () => {
+  const now = 100_000;
+  assert.deepEqual(crewLine(crew("a", "running", 40_000, 90_000, { doing: "Bash: Run it", tokens: 4200 }), now), { name: "worker", what: "Bash: Run it", tokens: "4k tokens", ran: "1m 00s", status: "running" });
+  assert.deepEqual(crewLine(crew("a", "running", 40_000, 90_000), now).what, "a job");
+  assert.deepEqual(crewLine(crew("a", "done", 40_000, 90_000, { doing: "Bash: Run it" }), now), { name: "worker", what: "a job", tokens: "", ran: "50s", status: "done" });
+  assert.equal(crewLine(crew("a", "error", 40_000, null), now).ran, "0s");
+  assert.equal(crewLine(crew("a", "error", 40_000, null), now).status, "failed");
+  assert.deepEqual([crewLine(crew("a", "running", null, null, { type: "" }), now).name, crewLine(crew("a", "running", null, null), now).ran], ["agent", ""]);
+});
+
+test("crewSummary counts running, failed and done agents and leaves out the empty counts", () => {
+  assert.equal(crewSummary([crew("a", "running"), crew("b", "running"), crew("c", "done"), crew("d", "error")]), "Agents · 2 running · 1 failed · 1 done");
+  assert.equal(crewSummary([crew("c", "done")]), "Agents · 1 done");
 });

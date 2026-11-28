@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { createReader, oneLine } from "../mods/agent-chat/transcript.js";
-import { MAIN, AGENTS, QUESTIONS, jsonl, user, assistant, result } from "./fixtures/session.js";
+import { MAIN, AGENTS, QUESTIONS, jsonl, user, assistant, result, hook } from "./fixtures/session.js";
 
 const SOURCE = readFileSync(new URL("../mods/agent-chat/transcript.js", import.meta.url), "utf8");
 
@@ -460,4 +460,120 @@ test("a declined question shows its result text even when answers came back", ()
   const question = byId(reader.turns(), "q-de");
   assert.deepEqual([question.status, question.answers], ["declined", { "Which tone should the notes use?": "Plain" }]);
   assert.ok(question.detail.endsWith("\n\nThe user declined."));
+});
+
+const queued = (uuid, origin, prompt, extra = {}) => ({ ...hook(uuid, { type: "queued_command", commandMode: extra.commandMode ?? "prompt", origin, prompt }) });
+const launch = (call, id, extra = {}) => [
+  assistant(`a-${call}`, [{ type: "tool_use", id: call, name: "Agent", input: { description: "Check links", subagent_type: "plugin:checker", prompt: "Check.", run_in_background: true } }]),
+  result(`r-${call}`, call, "Async agent launched successfully.", { isAsync: true, status: "async_launched", agentId: id }),
+  ...(extra.more ?? []),
+];
+const notice = (call, status) => `<task-notification>\n<tool-use-id>${call}</tool-use-id>\n<status>${status}</status>\n<summary>Agent finished</summary>\n<result>Report.</result>\n</task-notification>`;
+
+test("a task notification queued as an attachment ends its background agent", () => {
+  const reader = createReader();
+  reader.push(jsonl([...launch("ag-q", "aq"), queued("q-1", { kind: "task-notification" }, notice("ag-q", "completed"), { commandMode: "task-notification" })]));
+  const agent = byId(reader.turns(), "ag-q");
+  assert.deepEqual([agent.status, agent.result], ["done", "Report."]);
+  const failed = createReader();
+  failed.push(jsonl([...launch("ag-q", "aq"), queued("q-1", { kind: "task-notification" }, notice("ag-q", "failed"))]));
+  assert.equal(byId(failed.turns(), "ag-q").status, "error");
+});
+
+test("a hand-back queued as an attachment ends its agent and shows as a message, and a queued prompt from Mike adds nothing", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    ...launch("ag-q", "aq"),
+    queued("q-2", { kind: "peer", from: "aq", name: "checker", body: "All fine.", handback: true, handbackReportText: "All links fine." }, "<agent-message from=\"aq\">\nAll fine.\n</agent-message>"),
+    queued("q-3", { kind: "human" }, "Also check images."),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual([byId(turns, "ag-q").status, byId(turns, "ag-q").result], ["done", "All links fine."]);
+  assert.deepEqual([byId(turns, "q-2:0").kind, byId(turns, "q-2:0").direction, byId(turns, "q-2:0").peer], ["message", "in", "checker"]);
+  assert.equal(byId(turns, "q-3:0"), undefined);
+  assert.ok(!items(turns).some((item) => item.detail?.includes("Also check images.")));
+});
+
+test("a SendMessage that resumes a finished agent marks it running again until it ends once more", () => {
+  const reader = createReader();
+  const resume = [
+    assistant("a-send", [{ type: "tool_use", id: "m-r", name: "SendMessage", input: { to: "aq", summary: "Round 2", message: "Fix it." } }]),
+    result("r-send", "m-r", "Resuming.", { success: true, resumedAgentId: "aq" }),
+  ];
+  reader.push(jsonl([...launch("ag-q", "aq"), user("n-1", notice("ag-q", "completed"), { origin: { kind: "task-notification" } }), ...resume]));
+  assert.equal(byId(reader.turns(), "ag-q").status, "running");
+  reader.push(jsonl([user("n-2", notice("m-r", "completed"), { origin: { kind: "task-notification" } })]));
+  assert.equal(byId(reader.turns(), "ag-q").status, "done");
+  assert.equal(byId(reader.turns(), "n-2:0"), undefined);
+  const plain = createReader();
+  plain.push(jsonl([...launch("ag-q", "aq"), user("n-1", notice("ag-q", "completed"), { origin: { kind: "task-notification" } }), resume[0], result("r-send", "m-r", "Sent.", { success: true })]));
+  assert.equal(byId(plain.turns(), "ag-q").status, "done");
+});
+
+test("a meta file that says finished ends a running agent's row, but not a resumed one, a failed one, or one it does not name", () => {
+  const reader = createReader();
+  reader.push(jsonl(launch("ag-q", "aq")));
+  reader.meta("aq", { toolUseId: "ag-q", finished: false });
+  assert.equal(byId(reader.turns(), "ag-q").status, "running");
+  reader.meta("aq", { toolUseId: "ag-q", finished: true });
+  assert.equal(byId(reader.turns(), "ag-q").status, "done");
+  const resumed = createReader();
+  resumed.push(jsonl([...launch("ag-q", "aq"), assistant("a-send", [{ type: "tool_use", id: "m-r", name: "SendMessage", input: { to: "aq", message: "Again." } }]), result("r-send", "m-r", "Resuming.", { resumedAgentId: "aq" })]));
+  resumed.meta("aq", { toolUseId: "ag-q", finished: true });
+  assert.equal(byId(resumed.turns(), "ag-q").status, "running");
+  const failed = createReader();
+  failed.push(jsonl([...launch("ag-q", "aq"), user("n-1", notice("ag-q", "killed"), { origin: { kind: "task-notification" } })]));
+  failed.meta("aq", { toolUseId: "ag-q", finished: true });
+  assert.equal(byId(failed.turns(), "ag-q").status, "error");
+  const other = createReader();
+  other.push(jsonl(launch("ag-q", "aq")));
+  for (const [id, value] of [["zz", { finished: true }], ["aq", null], ["aq", "finished"], ["", { finished: true }], [7, { finished: true }]]) other.meta(id, value);
+  assert.equal(byId(other.turns(), "ag-q").status, "running");
+});
+
+test("agents lists each sub-agent with its type, time span, latest token count and latest step", () => {
+  const reader = createReader();
+  const side = (entry) => ({ ...entry, isSidechain: true, agentId: "aq" });
+  const step = (uuid, at, usage, content) => ({ ...side(assistant(uuid, content, { timestamp: at })), message: { id: `msg-${uuid}`, role: "assistant", content, usage } });
+  reader.push(jsonl([
+    ...launch("ag-q", "aq"),
+    side(user("s-u", "Check.", { timestamp: "2026-11-27T12:00:00.000Z" })),
+    step("s-1", "2026-11-27T12:00:03.000Z", { input_tokens: 5, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 20 }, [{ type: "tool_use", id: "st-1", name: "Bash", input: { description: "Run checks" } }]),
+    step("s-2", "2026-11-27T12:00:02.000Z", { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: "lots" }, [{ type: "text", text: "Still going." }]),
+  ]));
+  reader.meta("aq", { agentType: "plugin:checker", description: "Check links", toolUseId: "ag-q", spawnDepth: 2 });
+  assert.deepEqual(reader.agents(), [{
+    agentId: "aq", status: "running", type: "plugin:checker", description: "Check links", depth: 2,
+    started: Date.parse("2026-11-27T12:00:00.000Z"), last: Date.parse("2026-11-27T12:00:03.000Z"), tokens: 2, doing: "Still going.",
+  }]);
+});
+
+test("a foreground agent with no result yet is matched to its row through its meta file, and an agent known only by its meta takes its status from finished", () => {
+  const reader = createReader();
+  reader.push(jsonl([assistant("a-fg", [{ type: "tool_use", id: "ag-fg", name: "Agent", input: { description: "Inline job", subagent_type: "helper" } }], { timestamp: "2026-11-27T12:00:00.000Z" })]));
+  reader.meta("fg", { toolUseId: "ag-fg" });
+  reader.meta("lone", { agentType: "x:lone", finished: true, spawnDepth: 0 });
+  reader.meta("idle", { agentType: "x:idle" });
+  const byAgent = Object.fromEntries(reader.agents().map((agent) => [agent.agentId, agent]));
+  assert.deepEqual([byAgent.fg.status, byAgent.fg.type, byAgent.fg.description, byAgent.fg.started], ["running", "helper", "Inline job", Date.parse("2026-11-27T12:00:00.000Z")]);
+  reader.meta("fg", { toolUseId: "ag-fg", finished: true });
+  assert.equal(byId(reader.turns(), "ag-fg").status, "done");
+  assert.deepEqual([byAgent.lone.status, byAgent.lone.depth, byAgent.lone.started, byAgent.lone.tokens], ["done", 1, null, null]);
+  assert.equal(byAgent.idle.status, "running");
+});
+
+test("a resumed agent's time starts again at the resume, even when its old steps are read after it", () => {
+  const side = (uuid, at) => ({ ...user(uuid, "Work.", { timestamp: at }), isSidechain: true, agentId: "aq" });
+  const resume = [
+    assistant("a-send", [{ type: "tool_use", id: "m-r", name: "SendMessage", input: { to: "aq", message: "Again." } }]),
+    result("r-send", "m-r", "Resuming.", { resumedAgentId: "aq" }),
+  ].map((entry) => ({ ...entry, timestamp: "2026-11-27T13:00:00.000Z" }));
+  const reader = createReader();
+  reader.push(jsonl([...launch("ag-q", "aq"), user("n-1", notice("ag-q", "completed"), { origin: { kind: "task-notification" } }), ...resume]));
+  reader.push(jsonl([side("s-1", "2026-11-27T12:00:00.000Z"), side("s-2", "2026-11-27T12:15:00.000Z"), side("s-3", "2026-11-27T13:00:05.000Z")]));
+  const [agent] = reader.agents();
+  assert.deepEqual([agent.status, agent.started, agent.last], ["running", Date.parse("2026-11-27T13:00:00.000Z"), Date.parse("2026-11-27T13:00:05.000Z")]);
+  const fresh = createReader();
+  fresh.push(jsonl([...launch("ag-q", "aq"), side("s-1", "2026-11-27T12:00:00.000Z")]));
+  assert.equal(fresh.agents()[0].started, Date.parse("2026-11-27T12:00:00.000Z"));
 });

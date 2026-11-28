@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { after, alertFor, answerDoc, answerOf, beatDoc, cardKey, cardStep, chatPane, freshState, listed, ownPane, panelId, paneShown, questionsTouched, readQuestion, stopOf, stops, typed, withoutCards } from "../mods/agent-chat/card.js";
+import { NOTES_MAX, after, alertFor, answerOf, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, typed, withoutCards } from "../mods/agent-chat/card.js";
 
 const pick = { question: "Which framework?", header: "Framework", multiSelect: false, options: [{ label: "React", description: "Components" }, { label: "Vue", description: "Progressive", preview: "<App />\n  <Nav />" }] };
 const many = { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit" }] };
 
-const doc = (extra = {}) => ({ protocol: 1, id: "toolu_1", terminal: "t1", session_id: "s-1", asked_at: 100, expires_at: 10000, pid: 4, questions: [pick, many], ...extra });
-const card = readQuestion(doc(), "toolu_1.json", "t1", 500);
+const doc = (extra = {}) => ({ protocol: 1, id: "toolu_1", terminal: "t1", session_id: "s-1", asked_at: 100, questions: [pick, many], ...extra });
+const card = readQuestion(doc(), "toolu_1.json", "t1");
 
 test("a well-formed question for the panel's terminal reads as a card with every field the card shows", () => {
   assert.deepEqual(card, {
@@ -16,21 +16,25 @@ test("a well-formed question for the panel's terminal reads as a card with every
       { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit" }] },
     ],
   });
-  const bare = readQuestion(doc({ questions: [{ question: "Go?", options: [{ label: "Yes" }] }] }), "toolu_1.json", "t1", 500);
+  const bare = readQuestion(doc({ questions: [{ question: "Go?", options: [{ label: "Yes" }] }] }), "toolu_1.json", "t1");
   assert.deepEqual(bare.questions, [{ question: "Go?", header: "", multiSelect: false, options: [{ label: "Yes", description: "" }] }]);
 });
 
-test("a question for another terminal, under another file name, expired or malformed reads as no card", () => {
-  const read = (d, name = "toolu_1.json", now = 500) => readQuestion(d, name, "t1", now);
+test("a question has no deadline: an old one, or one written with the old hold's fields, still reads as a card", () => {
+  assert.deepEqual(readQuestion(doc({ asked_at: 1 }), "toolu_1.json", "t1").asked_at, 1);
+  assert.ok(readQuestion(doc({ expires_at: 2, pid: 4 }), "toolu_1.json", "t1"));
+});
+
+test("a question for another terminal, under another file name, or malformed reads as no card", () => {
+  const read = (d, name = "toolu_1.json") => readQuestion(d, name, "t1");
   assert.equal(read(doc({ terminal: "t2" })), null);
   assert.equal(read(doc(), "toolu_2.json"), null);
   assert.equal(read(doc({ id: "../x" }), "../x.json"), null);
-  assert.equal(read(doc(), "toolu_1.json", 10000), null);
   assert.equal(read(doc({ protocol: 2 })), null);
   assert.equal(read(doc({ session_id: "" })), null);
   assert.equal(read(doc({ session_id: 5 })), null);
   assert.equal(read(doc({ asked_at: "x" })), null);
-  assert.equal(read(doc({ expires_at: undefined })), null);
+  assert.equal(read(doc({ asked_at: undefined })), null);
   assert.equal(read(doc({ questions: [] })), null);
   assert.equal(read(doc({ questions: "x" })), null);
   assert.equal(read(doc({ questions: [pick, pick] })), null);
@@ -44,15 +48,16 @@ test("a question for another terminal, under another file name, expired or malfo
   assert.equal(read(null), null);
 });
 
-test("the card's stops run through each question's options and its own answer, then send and back", () => {
+test("the card's stops run through each question's options and its own answer, then send, cancel and back", () => {
   assert.deepEqual(stops(card), [
     { q: 0, option: 0 }, { q: 0, option: 1 }, { q: 0, other: true },
     { q: 1, option: 0 }, { q: 1, option: 1 }, { q: 1, option: 2 }, { q: 1, other: true },
-    { submit: true }, { back: true },
+    { submit: true }, { cancel: true }, { back: true },
   ]);
   assert.equal(stopOf(card, { q: 1, other: true }), 6);
   assert.equal(stopOf(card, { submit: true }), 7);
-  assert.equal(stopOf(card, { back: true }), 8);
+  assert.equal(stopOf(card, { cancel: true }), 8);
+  assert.equal(stopOf(card, { back: true }), 9);
   assert.equal(after(card, 0), 3);
   assert.equal(after(card, 1), 7);
 });
@@ -63,8 +68,8 @@ test("moving stays inside the card, and first and last jump to its ends", () => 
   const start = freshState(card);
   assert.equal(run(start, "prev").state.cursor, 0);
   assert.equal(run(start, "next", "next").state.cursor, 2);
-  assert.equal(run(start, "last").state.cursor, 8);
-  assert.equal(run(start, "last", "next").state.cursor, 8);
+  assert.equal(run(start, "last").state.cursor, 9);
+  assert.equal(run(start, "last", "next").state.cursor, 9);
   assert.equal(run({ ...start, cursor: 5 }, "first").state.cursor, 0);
 });
 
@@ -85,15 +90,16 @@ test("a multi-select option toggles on and off in place with Space or Enter", ()
 });
 
 test("the last question's single-select choice moves on to Send", () => {
-  const single = readQuestion(doc({ questions: [pick] }), "toolu_1.json", "t1", 500);
+  const single = readQuestion(doc({ questions: [pick] }), "toolu_1.json", "t1");
   const out = cardStep(single, freshState(single), "choose");
   assert.equal(out.state.cursor, stopOf(single, { submit: true }));
 });
 
-test("the answer stop asks for typing, back asks to send the question to the terminal, Esc and Tab ask for the chat", () => {
+test("the answer stop asks for typing, cancel asks to cancel the dialog, back asks for the terminal, Esc and Tab ask for the chat", () => {
   assert.equal(run({ ...freshState(card), cursor: 2 }, "choose").effect, "type");
   assert.equal(run({ ...freshState(card), cursor: 6 }, "toggle").effect, "type");
-  assert.equal(run({ ...freshState(card), cursor: 8 }, "choose").effect, "back");
+  assert.equal(run({ ...freshState(card), cursor: 8 }, "choose").effect, "cancel");
+  assert.equal(run({ ...freshState(card), cursor: 9 }, "choose").effect, "back");
   assert.equal(run(freshState(card), "feed").effect, "feed");
 });
 
@@ -105,6 +111,14 @@ test("Send with a question left unanswered moves to that question instead of sen
   assert.deepEqual([none.effect, none.state.cursor], [null, 0]);
   const full = cardStep(card, { ...half, picks: [[0], [1]] }, "choose");
   assert.equal(full.effect, "send");
+});
+
+test("a card that stopped typing offers only the terminal: send and cancel do nothing, back still works", () => {
+  const stopped = { ...freshState(card), picks: [[0], [1]], stopped: { ok: false, typed: false, why: "x" } };
+  assert.equal(cardStep(card, { ...stopped, cursor: 7 }, "choose").effect, null);
+  assert.equal(cardStep(card, { ...stopped, cursor: 8 }, "choose").effect, null);
+  assert.equal(cardStep(card, { ...stopped, cursor: 9 }, "choose").effect, "back");
+  assert.equal(cardStep(card, { ...stopped, cursor: 7 }, "next").state.cursor, 8);
 });
 
 test("a card that is sending ignores every action", () => {
@@ -148,9 +162,8 @@ test("card keys map j, k, arrows, Home, End, Space, Enter, Esc and Tab, and refu
   assert.equal(cardKey(null), null);
 });
 
-test("the answer document echoes the question's id, terminal and session", () => {
-  assert.deepEqual(answerDoc(card, { "Which framework?": "React" }), { protocol: 1, id: "toolu_1", terminal: "t1", session_id: "s-1", answers: { "Which framework?": "React" } });
-  assert.deepEqual(beatDoc("t1", new Set(["a", "b"]), 9), { protocol: 1, terminal: "t1", at: 9, showing: ["a", "b"] });
+test("the beat document names the terminal, the time and the cards shown", () => {
+  assert.deepEqual(beatDoc("t1", new Set(["a", "b"]), 9), { protocol: 2, terminal: "t1", at: 9, showing: ["a", "b"] });
 });
 
 const spaces = [{ active: false, tabs: [{ id: "x1", active: true }] }, { active: true, tabs: [{ id: "tab1", active: true }, { id: "tab2", active: false }] }];
@@ -175,23 +188,73 @@ test("a chat pane is on screen only in the shown tab of the shown space, and not
   assert.equal(paneShown(null, null, "chat1"), false);
 });
 
-test("a panel knows its pane only when it is the one chat pane in the shown tab, or the pane is a chat pane", () => {
-  assert.equal(ownPane(panes, spaces), "chat1");
-  assert.equal(ownPane([...panes, { pane: "chat4", mod: "agent-chat", tab: "tab1" }], spaces), null);
-  assert.equal(ownPane(panes, []), null);
+test("a panel takes the one pane recorded for its terminal, or the only chat pane when none is recorded elsewhere, and never guesses by tab", () => {
+  assert.equal(ownPane(panes, "t1", { t1: ["chat3"] }), "chat3");
+  assert.equal(ownPane(panes, "t1", { t1: ["chat1", "chat2"] }), null);
+  assert.equal(ownPane(panes, "t1", { t1: ["gone"] }), null);
+  assert.equal(ownPane(panes, "t1", {}), null);
+  assert.equal(ownPane(panes, "t1", null), null);
+  const away = [{ pane: "pA", terminal: "tA", tab: "tab1" }, { pane: "chatB", mod: "agent-chat", tab: "tab1" }, { pane: "chatA", mod: "agent-chat", tab: "tab3" }];
+  assert.equal(ownPane(away, "tA", { tB: ["chatB"], tA: ["chatA"] }), "chatA");
+  assert.equal(ownPane(away, "tA", { tB: ["chatB"] }), null);
+  assert.equal(ownPane(away, "tA", {}), null);
+  assert.equal(ownPane([panes[0], panes[2]], "t1", {}), "chat2");
+  assert.equal(ownPane([panes[0], panes[2]], "t1", { t2: ["chat2"] }), null);
+  assert.equal(ownPane([], "t1", {}), null);
+  assert.equal(ownPane(null, "t1", {}), null);
+});
+
+test("the pane record keeps only live chat panes under plain terminal names, and a pane belongs to one terminal", () => {
+  assert.deepEqual(paneRecord({ t1: ["chat1", "chat1", "p1", "gone", 7], t2: ["view"], "bad/name": ["chat2"], t3: "chat3" }, panes), { t1: ["chat1"] });
+  assert.deepEqual(paneRecord(["chat1"], panes), {});
+  assert.deepEqual(paneRecord(null, panes), {});
+  assert.deepEqual(remember({ t2: ["chat1", "chat2"] }, panes, "t1", "chat1"), { t2: ["chat2"], t1: ["chat1"] });
+  assert.deepEqual(remember({ t2: ["chat1"] }, panes, "t1", "chat1"), { t1: ["chat1"] });
+  assert.deepEqual(remember({}, panes, "t1", "p1"), {});
+  assert.deepEqual(remember({}, panes, "a/b", "chat1"), {});
+  assert.equal(foreign({ t2: ["chat1"] }, "t1", "chat1"), true);
+  assert.equal(foreign({ t1: ["chat1"] }, "t1", "chat1"), false);
+  assert.equal(newChatPane([panes[0]], panes.slice(0, 2)), "chat1");
+  assert.equal(newChatPane([panes[0]], panes), null);
+  assert.equal(newChatPane(panes, panes), null);
+});
+
+test("a hidden pane names why it is hidden", () => {
+  assert.equal(hiddenWhy(panes, spaces, "chat1"), null);
+  assert.equal(hiddenWhy(panes, spaces, null), "pane unknown");
+  assert.equal(hiddenWhy(panes, spaces, "p1"), "pane unknown");
+  assert.equal(hiddenWhy(panes, spaces, "chat2"), "tab hidden");
+  assert.equal(hiddenWhy(panes, [], "chat1"), "tab hidden");
+  assert.equal(hiddenWhy(panes.map((p) => (p.pane === "p1" ? { ...p, zoomed: true } : p)), spaces, "chat1"), "other pane zoomed");
+});
+
+test("the note document keeps the last NOTES_MAX entries and starts over from text it cannot read", () => {
+  const entry = (n) => ({ at: n, panel: "x", reason: "tab hidden" });
+  assert.deepEqual(noted(null, "t1", entry(1)), { protocol: 1, terminal: "t1", entries: [entry(1)] });
+  assert.deepEqual(noted("not json", "t1", entry(1)).entries, [entry(1)]);
+  assert.deepEqual(noted(JSON.stringify({ entries: [entry(1), null, 3] }), "t1", entry(2)).entries, [entry(1), entry(2)]);
+  let text = null;
+  for (let n = 0; n < NOTES_MAX + 5; n += 1) text = JSON.stringify(noted(text, "t1", entry(n)));
+  const kept = JSON.parse(text).entries;
+  assert.equal(kept.length, NOTES_MAX);
+  assert.equal(kept[0].at, 5);
+  assert.equal(kept.at(-1).at, NOTES_MAX + 4);
+});
+
+test("a chat pane id is a chat pane only when Herdr lists it as one", () => {
   assert.equal(chatPane(panes, "chat2"), "chat2");
   assert.equal(chatPane(panes, "p1"), null);
   assert.equal(chatPane(panes, undefined), null);
 });
 
-test("question changes are told from the chat panel's own beat and answer writes", () => {
+test("question changes are told from the chat panel's own beat and note writes", () => {
   const bridge = "/h/agent-chat";
   assert.equal(questionsTouched([`${bridge}/questions/toolu_1.json`], bridge), true);
   assert.equal(questionsTouched([`${bridge}/questions`], bridge), true);
   assert.equal(questionsTouched([bridge], bridge), true);
   assert.equal(questionsTouched(["/h"], bridge), true);
   assert.equal(questionsTouched(null, bridge), true);
-  assert.equal(questionsTouched([`${bridge}/panels/t1/p.json`, `${bridge}/answers/toolu_1.json`], bridge), false);
+  assert.equal(questionsTouched([`${bridge}/panels/t1/p.json`, `${bridge}/notes/t1.json`], bridge), false);
   assert.equal(questionsTouched([`${bridge}/questionsX/a.json`], bridge), false);
 });
 
@@ -221,4 +284,36 @@ test("withoutCards drops the transcript row of each question that has an open ca
   const cards = [{ id: "toolu_1" }, { id: "toolu_3" }, { id: "t-bash" }];
   assert.deepEqual(withoutCards(list, cards).map((r) => r.key), ["toolu_2", "t-bash"]);
   assert.deepEqual(withoutCards(list, []).map((r) => r.key), ["toolu_1", "toolu_2", "t-bash", "ag-1/toolu_3"]);
+});
+
+test("settled finds a question's transcript row once it has a result, at any depth, and never an open one", () => {
+  const q = (id, status) => ({ kind: "question", id, status });
+  const turns = [
+    { items: [q("toolu_open", "open"), { kind: "tool", id: "toolu_tool", status: "done" }, q("toolu_yes", "answered")] },
+    { items: [{ kind: "agent", id: "ag", transcript: [q("toolu_deep", "declined")] }] },
+  ];
+  assert.equal(settled(turns, "toolu_yes").status, "answered");
+  assert.equal(settled(turns, "toolu_deep").status, "declined");
+  assert.equal(settled(turns, "toolu_open"), null);
+  assert.equal(settled(turns, "toolu_tool"), null);
+  assert.equal(settled(turns, "toolu_none"), null);
+  assert.equal(settled(null, "toolu_yes"), null);
+});
+
+test("a question is orphaned when its terminal no longer runs Claude, or its session is not the terminal's current one, and never on doubt", () => {
+  const q = { terminal: "t1", session_id: "s-1" };
+  const live = [{ address: "t1", state: "live", agent: "claude-code" }];
+  const current = { protocol: 1, terminal: "t1", session_id: "s-1" };
+  assert.equal(orphaned(q, live, current), false);
+  assert.equal(orphaned(q, live, null), false);
+  assert.equal(orphaned(q, [{ address: "t2", state: "live" }], current), true);
+  assert.equal(orphaned(q, [{ address: "t1", state: "finished" }], current), true);
+  assert.equal(orphaned(q, [{ address: "t1", state: "live", agent: "zsh" }], current), true);
+  assert.equal(orphaned(q, live, { ...current, session_id: "s-2" }), true);
+  assert.equal(orphaned(q, live, { ...current, protocol: 2, session_id: "s-2" }), false);
+  assert.equal(orphaned(q, live, { ...current, terminal: "t9", session_id: "s-2" }), false);
+  assert.equal(orphaned(q, [], current), false);
+  assert.equal(orphaned(q, null, current), false);
+  assert.equal(orphaned({ terminal: "../x", session_id: "s-1" }, live, current), false);
+  assert.equal(orphaned(null, live, current), false);
 });

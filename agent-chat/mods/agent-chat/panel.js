@@ -140,9 +140,9 @@ export function clip(text, all) {
 
 export const folded = (item) => item?.display !== "expanded";
 
-const ICONS = new Map([["thinking", "🧠"], ["agent", "🤖"], ["tool", "🛠️"]]);
+const ICONS = new Map([["thinking", "brain"], ["agent", "bot"], ["tool", "wrench"], ["message", "message-square"]]);
 
-export const iconOf = (item) => ICONS.get(item?.kind) ?? null;
+export const iconOf = (item) => (ICONS.has(item?.kind) ? `mods/agent-chat/${ICONS.get(item.kind)}.svg` : null);
 
 export function rows(turns, open) {
   const out = [];
@@ -177,6 +177,20 @@ export function atEnd(scroll) {
   }
 }
 
+function topOf(scroll) {
+  try {
+    return scroll.offset().y;
+  } catch {
+    return null;
+  }
+}
+
+export function follow(stick, scroll) {
+  const y = topOf(scroll);
+  if (atEnd(scroll)) return { pinned: true, y };
+  return { pinned: stick.pinned && !(y < stick.y), y };
+}
+
 export function keyAction(event) {
   const key = event?.key;
   const mods = event?.modifiers ?? {};
@@ -191,6 +205,7 @@ export function keyAction(event) {
     "]": "next-turn", "[": "prev-turn",
     m: "more", escape: "leave",
     a: "answer", tab: "answer",
+    i: "compose",
   }[key] ?? null;
 }
 
@@ -247,4 +262,46 @@ export function step(state, action, list) {
 export function statusText(item) {
   if (item.kind === "question") return { open: "Answer in the terminal", answered: "Answered", declined: "Declined" }[item.status] ?? "";
   return { running: "running", error: "failed" }[item.status] ?? "";
+}
+
+export const DONE_MS = 60000;
+export const FAILED_MS = 300000;
+export const CREW_ROWS = 4;
+
+const RANK = { running: 0, failed: 1, done: 2 };
+const crewState = (agent) => (agent.status === "running" ? "running" : agent.status === "error" ? "failed" : "done");
+const endOf = (agent) => agent.last ?? agent.started ?? 0;
+
+export function activity(list, now) {
+  return (Array.isArray(list) ? list : [])
+    .filter((agent) => agent.status === "running" || now - endOf(agent) <= (agent.status === "error" ? FAILED_MS : DONE_MS))
+    .sort((a, b) => RANK[crewState(a)] - RANK[crewState(b)] || (a.status === "running" ? (a.started ?? 0) - (b.started ?? 0) : endOf(b) - endOf(a)));
+}
+
+export function duration(ms) {
+  if (!Number.isFinite(ms)) return "";
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return `${seconds}s`;
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+export function tokenText(count) {
+  if (!Number.isFinite(count) || count < 0) return "";
+  if (count < 1000) return `${count} tokens`;
+  if (count < 999500) return `${Math.round(count / 1000)}k tokens`;
+  return `${(count / 1000000).toFixed(1)}M tokens`;
+}
+
+export function crewLine(agent, now) {
+  const name = String(agent.type ?? "").split(":").pop() || "agent";
+  const ran = Number.isFinite(agent.started) ? duration((agent.status === "running" ? now : endOf(agent)) - agent.started) : "";
+  const what = agent.status === "running" ? agent.doing || agent.description : agent.description;
+  return { name, what, tokens: tokenText(agent.tokens), ran, status: crewState(agent) };
+}
+
+export function crewSummary(list) {
+  const parts = ["running", "failed", "done"].map((state) => [list.filter((agent) => crewState(agent) === state).length, state]).filter(([count]) => count);
+  return ["Agents", ...parts.map(([count, state]) => `${count} ${state}`)].join(" · ");
 }

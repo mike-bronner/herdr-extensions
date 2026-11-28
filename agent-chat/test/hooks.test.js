@@ -1,8 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { DEADLINE_MS } from "../plugin/hooks/bridge.mjs";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,14 +19,6 @@ function home(t) {
 }
 
 const rootOf = (h) => join(h, ".config", "herdr-app", "agent-chat");
-
-function keepBeating(t, h) {
-  mkdirSync(join(rootOf(h), "panels", "t1y"), { recursive: true });
-  const write = () => writeFileSync(join(rootOf(h), "panels", "t1y", "p1.json"), JSON.stringify({ protocol: 1, terminal: "t1y", at: Date.now(), showing: ["toolu_cli"] }));
-  write();
-  const timer = setInterval(write, 200);
-  t.after(() => clearInterval(timer));
-}
 
 function run(event, input, env, raw = false) {
   const child = spawn("/bin/sh", ["-c", commandFor(event)], {
@@ -63,92 +54,79 @@ async function questionFile(h, ms = 3000) {
 
 test("outside Herdr the AskUserQuestion hook prints nothing and exits 0, so the dialog shows", async (t) => {
   const h = home(t);
-  keepBeating(t, h);
   const { done } = run("PreToolUse", call, { HOME: h, CLAUDE_CODE_ENTRYPOINT: "cli" });
   const r = await done;
   assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
   assert.equal(existsSync(join(rootOf(h), "questions")), false);
 });
 
-test("with no panel beat the AskUserQuestion hook prints nothing and ends well within 2 seconds", async (t) => {
+test("in Herdr the AskUserQuestion hook writes the question, prints nothing and returns at once, so the dialog shows", async (t) => {
   const h = home(t);
   const { done } = run("PreToolUse", call, { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" });
   const r = await done;
   assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
   assert.ok(r.ms < 2000, `took ${r.ms}ms`);
+  const q = await questionFile(h, 0);
+  assert.deepEqual([q.id, q.terminal, q.session_id, q.questions], ["toolu_cli", "t1y", "s-cli", call.tool_input.questions]);
 });
 
-test("with a live mod the AskUserQuestion hook prints the allow decision carrying the mod's answer", async (t) => {
+test("the AskUserQuestion hook asks Claude Code for a short timeout, because it never waits", () => {
+  assert.ok(hooks.PreToolUse[0].hooks[0].timeout <= 10);
+  assert.equal(hooks.PreToolUse[0].matcher, "AskUserQuestion");
+});
+
+test("the PostToolUse hook removes the answered question and prints nothing", async (t) => {
   const h = home(t);
-  keepBeating(t, h);
-  const { done } = run("PreToolUse", call, { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" });
-  const q = await questionFile(h);
-  assert.equal(q.terminal, "t1y");
-  writeFileSync(join(rootOf(h), "answers", "toolu_cli.json"), JSON.stringify({ protocol: 1, id: q.id, terminal: q.terminal, session_id: q.session_id, answers: { "Ship it?": "Yes" } }));
-  const r = await done;
-  assert.equal(r.code, 0);
-  assert.deepEqual(JSON.parse(r.stdout), {
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "allow",
-      updatedInput: { ...call.tool_input, answers: { "Ship it?": "Yes" } },
-    },
-  });
+  const env = { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" };
+  await run("PreToolUse", call, env).done;
+  assert.equal(hooks.PostToolUse[0].matcher, "AskUserQuestion");
+  const r = await run("PostToolUse", { ...call, hook_event_name: "PostToolUse", tool_response: {} }, env).done;
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
   assert.deepEqual(readdirSync(join(rootOf(h), "questions")), []);
 });
 
-for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
-  test(`a hook stopped with ${signal} while it waits clears its question and prints nothing`, async (t) => {
-    const h = home(t);
-    keepBeating(t, h);
-    const { child, done } = run("PreToolUse", call, { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" });
-    await questionFile(h);
-    child.kill(signal);
-    const r = await done;
-    assert.deepEqual([r.code, r.stdout], [0, ""]);
-    assert.deepEqual(readdirSync(join(rootOf(h), "questions")), []);
-  });
-}
-
-test("the hook's own deadline ends before Claude Code's PreToolUse timeout", () => {
-  assert.ok(DEADLINE_MS < hooks.PreToolUse[0].hooks[0].timeout * 1000);
+test("the Stop hook clears the terminal's open questions", async (t) => {
+  const h = home(t);
+  const env = { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" };
+  await run("PreToolUse", call, env).done;
+  const r = await run("Stop", { session_id: "s-cli", last_assistant_message: "Stopped." }, env).done;
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
+  assert.deepEqual(readdirSync(join(rootOf(h), "questions")), []);
 });
 
 const start = { hook_event_name: "SessionStart", session_id: "s-cli", cwd: "/work", transcript_path: "/home/me/.claude/projects/-work/s-cli.jsonl", source: "startup" };
 
 test("a headless run in a Herdr terminal steps aside in every hook", async (t) => {
   const h = home(t);
-  keepBeating(t, h);
   const env = { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "sdk-cli" };
   const ask = await run("PreToolUse", call, env).done;
+  const settled = await run("PostToolUse", call, env).done;
   const stop = await run("Stop", { last_assistant_message: "hi" }, env).done;
   const session = await run("SessionStart", start, env).done;
-  for (const r of [ask, stop, session]) assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
-  assert.deepEqual(readdirSync(rootOf(h)), ["panels"]);
+  for (const r of [ask, settled, stop, session]) assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
+  assert.deepEqual(readdirSync(rootOf(h)), []);
 });
 
 test("with no node on the PATH every hook prints nothing and exits 0", async (t) => {
   const h = home(t);
-  keepBeating(t, h);
   const PATH = "/usr/bin:/bin";
   assert.notEqual(spawnSync("/bin/sh", ["-c", "command -v node"], { env: { PATH } }).status, 0);
   const env = { PATH, HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" };
-  for (const event of ["PreToolUse", "Stop", "SessionStart"]) {
+  for (const event of ["PreToolUse", "PostToolUse", "Stop", "SessionStart"]) {
     const r = await run(event, event === "SessionStart" ? start : call, env).done;
     assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
   }
-  assert.deepEqual(readdirSync(rootOf(h)), ["panels"]);
+  assert.deepEqual(readdirSync(rootOf(h)), []);
 });
 
 test("stdin that is not JSON gives exit 0 and no output or bridge writes, in every hook", async (t) => {
   const h = home(t);
-  keepBeating(t, h);
   const env = { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" };
-  for (const event of ["PreToolUse", "Stop", "SessionStart"]) {
+  for (const event of ["PreToolUse", "PostToolUse", "Stop", "SessionStart"]) {
     const r = await run(event, "{not json", env, true).done;
     assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
   }
-  assert.deepEqual(readdirSync(rootOf(h)), ["panels"]);
+  assert.deepEqual(readdirSync(rootOf(h)), []);
 });
 
 test("the Stop hook writes the final message for its terminal and prints nothing", async (t) => {

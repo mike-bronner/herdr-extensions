@@ -5,6 +5,9 @@ const OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr", "bash-stdou
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const asText = (value) => (typeof value === "string" ? value : "");
 const asList = (value) => (Array.isArray(value) ? value : []);
+const USAGE = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
+const MAX_DEPTH = 4;
+const usageTotal = (usage) => USAGE.reduce((sum, key) => sum + (Number.isFinite(usage[key]) ? usage[key] : 0), 0);
 
 export function oneLine(value) {
   const line = asText(value).split("\n").map((part) => part.trim()).find(Boolean) ?? "";
@@ -94,6 +97,10 @@ export function createReader() {
   const parents = new Map();
   const calls = new Map();
   const linked = new Map();
+  const stats = new Map();
+  const metas = new Map();
+  const resumes = new Map();
+  const restarts = new Map();
   let spoken = [];
   let lineCount = 0;
 
@@ -183,6 +190,15 @@ export function createReader() {
       item.detail = questionDetail(item);
       return;
     }
+    if (item.kind === "message") {
+      const agent = linked.get(asText(meta.resumedAgentId));
+      if (agent) {
+        Object.assign(agent, { status: "running", resumed: true });
+        resumes.set(item.id, agent);
+        const at = Date.parse(context.timestamp ?? "");
+        if (Number.isFinite(at)) restarts.set(agent.agentId, at);
+      }
+    }
     if (item.kind === "agent" && asText(meta.agentId)) link(item, meta.agentId, context.agentId);
     const launched = item.kind === "agent" && (meta.isAsync === true || meta.status === "async_launched");
     item.status = failed ? "error" : launched ? "running" : "done";
@@ -193,7 +209,8 @@ export function createReader() {
     const status = tag(source, "status");
     const result = tag(source, "result");
     const summary = tag(source, "summary");
-    const item = calls.get(tag(source, "tool-use-id"));
+    const call = tag(source, "tool-use-id");
+    const item = resumes.get(call) ?? calls.get(call);
     if (item?.kind === "agent") {
       item.status = /^(completed|done|success)/i.test(status) ? "done" : "error";
       item.result = result || summary;
@@ -272,6 +289,62 @@ export function createReader() {
     else add(context, 0, "hook", "folded", `Hook ${record.name || record.event || record.type}`, output || json(hook), record);
   }
 
+  function queuedEntry(context) {
+    const command = context.entry.attachment;
+    const origin = isObject(command.origin) ? command.origin : {};
+    if (typeof command.prompt !== "string" || (origin.kind !== "peer" && origin.kind !== "task-notification")) return;
+    userText({ ...context, entry: { ...context.entry, origin, isMeta: true } }, 0, command.prompt);
+  }
+
+  function track(context) {
+    if (!context.agentId) return;
+    const stat = stats.get(context.agentId) ?? { started: null, last: null, tokens: null };
+    const at = Date.parse(context.timestamp ?? "");
+    if (Number.isFinite(at)) Object.assign(stat, { started: Math.min(stat.started ?? at, at), last: Math.max(stat.last ?? at, at) });
+    const usage = context.entry.type === "assistant" && isObject(context.entry.message) ? context.entry.message.usage : null;
+    if (isObject(usage)) stat.tokens = usageTotal(usage);
+    stats.set(context.agentId, stat);
+  }
+
+  function agentItem(agentId) {
+    const call = calls.get(asText(metas.get(agentId)?.toolUseId));
+    return linked.get(agentId) ?? (call?.kind === "agent" ? call : null);
+  }
+
+  function meta(agentId, value) {
+    if (typeof agentId !== "string" || !agentId || !isObject(value)) return;
+    metas.set(agentId, value);
+    const item = agentItem(agentId);
+    if (value.finished === true && item?.status === "running" && !item.resumed) {
+      item.status = "done";
+      item.detail = callDetail(item);
+    }
+  }
+
+  function crew() {
+    const ids = new Set([...metas.keys(), ...stats.keys(), ...linked.keys()]);
+    return [...ids].map((agentId) => {
+      const info = metas.get(agentId) ?? {};
+      const item = agentItem(agentId);
+      const stat = stats.get(agentId) ?? {};
+      const steps = agents.get(agentId) ?? [];
+      const launched = Date.parse(item?.timestamp ?? "");
+      const first = stat.started ?? (Number.isFinite(launched) ? launched : null);
+      const restart = restarts.get(agentId) ?? null;
+      return {
+        agentId,
+        status: item ? item.status : info.finished === true ? "done" : "running",
+        type: asText(info.agentType) || asText(item?.agentType),
+        description: asText(info.description) || asText(item?.description),
+        depth: Number.isInteger(info.spawnDepth) && info.spawnDepth > 0 ? Math.min(info.spawnDepth, MAX_DEPTH) : 1,
+        started: restart !== null && (first === null || restart > first) ? restart : first,
+        last: stat.last ?? null,
+        tokens: stat.tokens ?? null,
+        doing: steps.length ? steps[steps.length - 1].summary : "",
+      };
+    });
+  }
+
   function systemEntry(context) {
     const entry = context.entry;
     if (entry.subtype === "stop_hook_summary") {
@@ -310,9 +383,11 @@ export function createReader() {
     if (sidechain === null && wakes(entry)) spoken = [];
     const context = { entry, uuid, line: lineCount, timestamp: asText(entry.timestamp) || null, agentId: sidechain, list: sidechain === null ? main : stream(sidechain) };
     try {
+      track(context);
       if ((entry.type === "user" || entry.type === "assistant") && isObject(entry.message)) (entry.type === "user" ? userEntry : assistantEntry)(context);
       else if (entry.type === "system") systemEntry(context);
       else if (entry.type === "attachment" && isObject(entry.attachment) && asText(entry.attachment.type).startsWith("hook_")) hookEntry(context);
+      else if (entry.type === "attachment" && isObject(entry.attachment) && entry.attachment.type === "queued_command") queuedEntry(context);
     } catch {
       return;
     }
@@ -344,5 +419,5 @@ export function createReader() {
     return result;
   }
 
-  return { push, turns };
+  return { push, turns, meta, agents: crew };
 }

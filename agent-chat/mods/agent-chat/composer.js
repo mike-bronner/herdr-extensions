@@ -1,0 +1,96 @@
+export const COMPOSE_CONTEXT = "AgentChatComposer";
+export const ENTER_ACTION = "agent_chat_compose_enter";
+export const NEWLINE_ACTION = "agent_chat_compose_newline";
+export const COMPOSE_ROWS = [1, 8];
+export const draftKey = (terminal) => `agent-chat.draft.${terminal}`;
+
+const INNER = `${COMPOSE_CONTEXT} > !AgentChatComposerNone`;
+
+export const plainBindings = () => [
+  { keystroke: "enter", action: ENTER_ACTION, context: COMPOSE_CONTEXT },
+  { keystroke: "shift-enter", action: NEWLINE_ACTION, context: COMPOSE_CONTEXT },
+];
+
+export const innerBindings = () => [
+  { keystroke: "enter", action: ENTER_ACTION, context: INNER },
+  { keystroke: "shift-enter", action: NEWLINE_ACTION, context: INNER },
+];
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+export function openFence(text) {
+  let open = null;
+  for (const line of String(text ?? "").split("\n")) {
+    const m = FENCE.exec(line);
+    if (!m) continue;
+    const mark = m[1][0];
+    if (!open && !(mark === "`" && m[2].includes("`"))) open = { mark, size: m[1].length };
+    else if (open && mark === open.mark && m[1].length >= open.size && !m[2].trim()) open = null;
+  }
+  return open !== null;
+}
+
+export function withoutNewline(prev, now, range) {
+  const at = range?.start;
+  if (typeof prev !== "string" || typeof now !== "string" || prev === now || !Number.isInteger(at) || at < 1 || at > now.length) return null;
+  const k = now.lastIndexOf("\n", at - 1);
+  if (k === -1 || !/^[ \t]*$/.test(now.slice(k + 1, at))) return null;
+  const tail = now.slice(at);
+  const end = prev.length - tail.length;
+  if (end < k || now.slice(0, k) !== prev.slice(0, k) || prev.slice(end) !== tail || prev.slice(k, end).includes("\n")) return null;
+  return { text: prev, at: k };
+}
+
+export function afterEnter(prev, now, range, shift) {
+  const undone = withoutNewline(prev, now, range);
+  const text = undone?.text ?? now;
+  const at = undone?.at ?? range?.start ?? text.length;
+  if (shift || openFence(text.slice(0, at))) return undone ? { act: "keep" } : { act: "newline" };
+  return { act: "send", text };
+}
+
+const quoted = (path) => (/[\s"]/.test(path) ? `"${path.replace(/["\\]/g, "\\$&")}"` : path);
+const usable = (path) => typeof path === "string" && path.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(path);
+
+export function pathInsert(paths, value, range) {
+  const list = (Array.isArray(paths) ? paths : []).filter(usable);
+  if (!list.length) return null;
+  const text = String(value ?? "");
+  const before = text.slice(0, range?.start ?? text.length);
+  const after = text.slice(range?.end ?? text.length);
+  return `${before && !/\s$/.test(before) ? " " : ""}${list.map(quoted).join(" ")}${/^\s/.test(after) ? "" : " "}`;
+}
+
+function docOf(result) {
+  try {
+    const doc = JSON.parse(result?.stdout ?? "");
+    return doc && typeof doc === "object" ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+export function earlyWhy(claude, cards) {
+  if (!claude) return "no Claude Code session runs in this terminal";
+  if (cards > 0) return "Claude is asking a question, so answer it first";
+  return null;
+}
+
+export function statusWhy(result) {
+  const doc = docOf(result);
+  if (result?.code !== 0 || !doc || doc.error) return "the panel could not read the terminal's state";
+  const status = doc.status;
+  if (status?.state !== "blocked") return null;
+  if (status.kind === "question") return "Claude is waiting on a question in the terminal";
+  if (status.kind === "permission") return "Claude is waiting on a permission prompt in the terminal";
+  return "Claude is waiting on you in the terminal";
+}
+
+export function sentWhy(result) {
+  const doc = docOf(result);
+  if (result?.code === 0 && doc && !doc.error && doc.started !== false) return null;
+  if (typeof doc?.error?.message === "string") return `hc refused it: ${doc.error.message}`;
+  return "hc did not confirm the send, so check the terminal before you send again";
+}
+
+export const sendArgs = (terminal, text) => ["send", "--json", terminal, "--", text];

@@ -138,7 +138,7 @@ test("a change to the transcript alone reads only the transcript", async () => {
   assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["tail", PATH]]);
 });
 
-test("a new sub-agent file is read in full when its folder changes, and an old one only from its place", async () => {
+test("a new sub-agent file is read in full when its folder changes, an old one only from its place, and a new meta file once", async () => {
   const d = disk({ [PATH]: jsonl(MAIN) });
   const feed = createFeed(PATH);
   await feed.sync(null, d.io);
@@ -149,6 +149,10 @@ test("a new sub-agent file is read in full when its folder changes, and an old o
   d.calls.length = 0;
   d.append(file, jsonl(entries.slice(1)));
   d.files.set(`${SUB}/agent-new.meta.json`, "{}");
+  await feed.sync([file], d.io);
+  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["list", SUB], ["tail", file], ["read", `${SUB}/agent-new.meta.json`]]);
+  d.calls.length = 0;
+  d.append(file, "\n");
   await feed.sync([file], d.io);
   assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["list", SUB], ["tail", file]]);
   const agent = flat(feed).find((item) => item.agentId === id);
@@ -185,16 +189,67 @@ test("syncs started together run one after another and never read a line twice",
   assert.deepEqual(texts(feed), ["One", "Two"]);
 });
 
-test("a sub-agent listing that fails or holds odd names reads only real sub-agent files", async () => {
+test("a sub-agent listing that fails or holds odd names reads only real sub-agent and meta files", async () => {
   const d = disk({ [PATH]: jsonl(MAIN) });
   const feed = createFeed(PATH);
   d.io.list = async () => ["agent-a.jsonl", "nested/x.jsonl", 7, "agent-a.meta.json"];
   d.files.set(`${SUB}/agent-a.jsonl`, jsonl(AGENTS[Object.keys(AGENTS)[0]]));
   await feed.sync(null, d.io);
-  assert.deepEqual(d.calls.filter(([kind]) => kind === "read").map(([, path]) => path), [PATH, `${SUB}/agent-a.jsonl`]);
+  assert.deepEqual(d.calls.filter(([kind]) => kind === "read").map(([, path]) => path), [PATH, `${SUB}/agent-a.jsonl`, `${SUB}/agent-a.meta.json`]);
   d.io.list = async () => "not a list";
   await feed.sync(null, d.io);
   d.io.list = async () => { throw new Error("gone"); };
   await feed.sync(null, d.io);
   assert.equal(feed.ready, true);
+});
+
+test("a meta file is read again only when its path is reported, ends its running agent, and a half-written one is tried again", async () => {
+  const d = disk({ [PATH]: jsonl(MAIN.slice(0, 19)) });
+  const meta = `${SUB}/agent-a2.meta.json`;
+  d.files.set(`${SUB}/agent-a2.jsonl`, "\n");
+  d.files.set(meta, "{\"toolUseId\":\"ag-2\"");
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  const agent = () => flat(feed).find((item) => item.id === "ag-2");
+  assert.equal(agent().status, "running");
+  const a2 = () => feed.agents().find((a) => a.agentId === "a2");
+  assert.equal(a2().type, "checker");
+  d.files.set(meta, JSON.stringify({ toolUseId: "ag-2", agentType: "x:checker" }));
+  d.calls.length = 0;
+  await feed.sync([`${SUB}/agent-a2.jsonl`], d.io);
+  assert.deepEqual(d.calls.filter(([kind]) => kind === "read").map(([, path]) => path), [meta]);
+  assert.deepEqual([a2().type, a2().status], ["x:checker", "running"]);
+  const version = feed.version;
+  d.calls.length = 0;
+  await feed.sync([`${SUB}/agent-a2.jsonl`], d.io);
+  assert.deepEqual(d.calls.filter(([kind]) => kind === "read"), []);
+  await feed.sync([meta], d.io);
+  assert.equal(feed.version, version);
+  d.files.set(meta, JSON.stringify({ toolUseId: "ag-2", agentType: "x:checker", finished: true }));
+  await feed.sync([meta], d.io);
+  assert.equal(feed.version, version + 1);
+  assert.equal(agent().status, "done");
+  assert.equal(a2().status, "done");
+});
+
+test("a broad change reads every known meta file again, and bumps the version only when one changed", async () => {
+  const d = disk({ [PATH]: jsonl(MAIN.slice(0, 19)) });
+  const meta = `${SUB}/agent-a2.meta.json`;
+  d.files.set(`${SUB}/agent-a2.jsonl`, "\n");
+  d.files.set(meta, JSON.stringify({ toolUseId: "ag-2" }));
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  const agent = () => flat(feed).find((item) => item.id === "ag-2");
+  for (const changed of [[SUB], null]) {
+    d.files.set(meta, JSON.stringify({ toolUseId: "ag-2", agentType: `x:${changed ? "sub" : "all"}` }));
+    const version = feed.version;
+    d.calls.length = 0;
+    await feed.sync(changed, d.io);
+    assert.equal(d.calls.filter(([kind, path]) => kind === "read" && path === meta).length, 1);
+    assert.equal(feed.version, version + 1);
+    assert.equal(feed.agents().find((a) => a.agentId === "a2").type, `x:${changed ? "sub" : "all"}`);
+    await feed.sync(changed, d.io);
+    assert.equal(feed.version, version + 1);
+  }
+  assert.equal(agent().status, "running");
 });
