@@ -22,7 +22,7 @@ const make = () => {
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push(String(args[0]));
         if (k === "frames") globalThis.drawn.push("spinner");
         if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "size_full", "overflow_hidden", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
-        if (k === "key_context") globalThis.styles.push([id, k, ...args]);
+        if (k === "key_context" || k === "tooltip" || k === "accessibility_label" || k === "disabled") globalThis.styles.push([id, k, ...args]);
         if (k === "on_click" || k === "on_hover" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
         return el;
       };
@@ -317,7 +317,8 @@ test("folded thinking, sub-agent, tool and message rows carry their Lucide icon,
   assert.deepEqual(before("Message from checker"), ["▸", icon("message-square")]);
   for (const summary of ["I will look.", "Hook Stop", "Note text", "Build done", "Conversation compacted"]) assert.equal(before(summary)[1], "▸", summary);
   assert.ok(!drawn.includes("Thinking"));
-  assert.equal(drawn.filter((text) => text.startsWith("svg:")).length, 8);
+  const controls = ["paperclip", "x", "arrow-up", "clock", "square"].map(icon);
+  assert.equal(drawn.filter((text) => text.startsWith("svg:") && !controls.includes(text)).length, 8);
   assert.ok(!drawn.some((text) => /\p{Extended_Pictographic}/u.test(text)), "no emoji icon is drawn");
 });
 
@@ -1943,7 +1944,7 @@ test("Cancel question presses esc in the dialog, by keyboard and by mouse, and C
   press(view, cx, "enter");
   await until(cardGone(view));
   assert.deepEqual([typedKeys(sim), sim.result.status], [["esc"], "declined"]);
-  assert.ok(draw(view).split("\n").includes("Declined"));
+  assert.ok(draw(view).split("\n").includes("Cancelled"));
   const again = terminalWith([pickQ], { id: "toolu_2" });
   asks("toolu_2");
   const second = await open();
@@ -2033,7 +2034,7 @@ test("a panel that closed types no key", async () => {
 
 const fireFeed = () => watches.filter((w) => w.dir === project() && !w.cancelled).at(-1).fire([transcript()]);
 
-for (const [how, result, row] of [["answered", { status: "answered", answers: { "Which framework?": "React" } }, "Answered"], ["cancelled", { status: "declined" }, "Declined"]]) {
+for (const [how, result, row] of [["answered", { status: "answered", answers: { "Which framework?": "React" } }, "Answered"], ["cancelled", { status: "declined" }, "Cancelled"]]) {
   test(`a question ${how} in the terminal takes its card away as the transcript shows the result, and deletes its file`, async () => {
     record("sessions", "t1", "sess-1", 10);
     writeFileSync(transcript(), jsonl([prompt("u1", "Ask me")]));
@@ -2066,6 +2067,81 @@ test("a panel clears question files whose terminal is gone or whose session ende
   cx.timers[5000](cx);
   await settle();
   assert.deepEqual(readdirSync(join(bridge(), "questions")), ["toolu_kept.json"]);
+});
+
+function askedRow(id, questions, content, meta, extra = {}) {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([
+    prompt("u1", "Ask me"),
+    assistant(`a-${id}`, [{ type: "tool_use", id, name: "AskUserQuestion", input: { questions } }]),
+    user(`r-${id}`, [{ type: "tool_result", tool_use_id: id, content, ...extra }], meta ? { toolUseResult: meta } : {}),
+  ]));
+}
+
+test("an answered question row shows one line per question with its answer, and opening it shows the full questions and options", async () => {
+  const shot = join(h, "shot.png");
+  writeFileSync(shot, "png");
+  const answers = { "Which framework?": `use Svelte ${shot}`, "Which checks?": "Lint, Tests, and docs /etc/none-such.conf" };
+  const annotations = { "Which checks?": { notes: "skip the slow ones\nand the flaky ones" } };
+  askedRow("toolu_a", [pickQ, manyQ, otherQ], "Your questions have been answered.", { questions: [pickQ, manyQ, otherQ], answers, annotations });
+  const { view, cx } = await open();
+  let shown = draw(view).split("\n");
+  for (const line of ["Answered", "▸", "Framework", "“use Svelte”", "Attached: shot.png", "Checks", "Lint · Tests", "“and docs /etc/none-such.conf”", "Note: skip the slow ones", "Target", "No answer"]) assert.ok(shown.includes(line), line);
+  for (const line of ["Which framework?", "Which checks?", "Deploy where?", "A component library with a large ecosystem", "Style rules"]) assert.ok(!shown.includes(line), line);
+  assert.ok(!shown.some((line) => line.startsWith("Answer:") || line.includes("Your questions have been answered")));
+  view.click("toolu_a", cx);
+  shown = draw(view).split("\n");
+  for (const line of ["▾", "Which framework?", "Which checks?", "Deploy where?", "A component library with a large ecosystem", "Style rules", "Unit tests", "Own answer: use Svelte", `Attached: ${shot}`, "Own answer: and docs /etc/none-such.conf", "Note: skip the slow ones", "and the flaky ones"]) assert.ok(shown.includes(line), line);
+  assert.equal(shown.filter((line) => line === "✓").length, 2);
+  assert.ok(!shown.some((line) => line.startsWith("Answer:") || line.includes("Your questions have been answered")));
+  press(view, cx, "h");
+  shown = draw(view).split("\n");
+  assert.ok(!shown.includes("Which framework?"));
+  assert.ok(shown.includes("“use Svelte”"));
+});
+
+test("an answered question row marks the chosen option and shows the selected preview when open", async () => {
+  askedRow("toolu_p", [pickQ], "answered", { questions: [pickQ], answers: { "Which framework?": "Vue" }, annotations: { "Which framework?": { preview: "<template>\n  <App />\n</template>" } } });
+  const { view, cx } = await open();
+  let shown = draw(view).split("\n");
+  assert.ok(shown.includes("Vue"));
+  assert.ok(!shown.includes("<template>\n  <App />\n</template>"));
+  view.click("toolu_p", cx);
+  shown = draw(view).split("\n");
+  for (const line of ["<template>", "  <App />", "</template>"]) assert.ok(shown.includes(line), line);
+  const marks = shown.filter((line) => line === "✓" || line === "•");
+  assert.deepEqual(marks, ["•", "✓"]);
+});
+
+test("a question cancelled to clarify reads so, and never shows Claude Code's instructions to Claude", async () => {
+  const result = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\nThe user wants to clarify these questions.\n    This means they may have additional information, context or questions for you.\n    Take their response into account and then reformulate the questions if appropriate.\n    Start by asking them what they would like to clarify.\n\n    Questions asked:\n- \"Which framework?\"\n  (No answer provided)";
+  askedRow("toolu_c", [pickQ], result, null, { is_error: true });
+  const { view, cx } = await open();
+  for (const opened of [false, true]) {
+    if (opened) view.click("toolu_c", cx);
+    const text = draw(view);
+    assert.ok(text.split("\n").includes("Cancelled to clarify"));
+    assert.ok(text.split("\n").includes("No answer"));
+    assert.ok(!text.includes("doesn't want to proceed") && !text.includes("reformulate"), `opened: ${opened}`);
+  }
+});
+
+test("a question cancelled with a note shows the note once opened, and a refused one reads as never shown", async () => {
+  askedRow("toolu_n", [pickQ], "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\nask me after the build", null, { is_error: true });
+  let { view, cx } = await open();
+  assert.ok(!draw(view).split("\n").includes("ask me after the build"));
+  view.click("toolu_n", cx);
+  let shown = draw(view).split("\n");
+  assert.ok(shown.includes("Cancelled") && shown.includes("ask me after the build"));
+  assert.ok(!shown.some((line) => line.includes("doesn't want to proceed")));
+  askedRow("toolu_r", [pickQ], "<tool_use_error>AskUserQuestion was refused: ask the commit question alone.</tool_use_error>", null, { is_error: true });
+  ({ view, cx } = await open());
+  shown = draw(view).split("\n");
+  assert.ok(shown.includes("Not shown") && shown.includes("Not asked"));
+  view.click("toolu_r", cx);
+  shown = draw(view).split("\n");
+  assert.ok(shown.includes("AskUserQuestion was refused: ask the commit question alone."));
+  assert.ok(!shown.some((line) => line.includes("tool_use_error")));
 });
 
 test("a panel that cannot see any terminal clears no question file", async () => {
@@ -2498,7 +2574,7 @@ test("the message box sits last at the bottom, outside the chat's scroll area, a
   assert.ok(!globalThis.tree.some(([parent, kid]) => ["chat-wheel", "chat-rows"].includes(parent) && kid.startsWith("chat-compose")));
 });
 
-test("the box state is made once in init, and Enter, Shift+Enter, Cmd+Shift+Backspace and Shift+Tab are bound once for every copy, inside the box's or the answer field's own key context", async () => {
+test("the box state is made once in init, and Enter, Shift+Enter, Cmd+Shift+Backspace, Cmd+O and Shift+Tab are bound once for every copy, inside the box's or the answer field's own key context", async () => {
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Start")]));
   const { view } = await open();
@@ -2510,7 +2586,7 @@ test("the box state is made once in init, and Enter, Shift+Enter, Cmd+Shift+Back
   assert.equal(globalThis.box, box);
   const bound = [
     ["enter", "agent_chat_compose_enter", "AgentChatComposer"], ["shift-enter", "agent_chat_compose_newline", "AgentChatComposer"], ["cmd-shift-backspace", "agent_chat_compose_clear", "AgentChatComposer"],
-    ["shift-tab", "agent_chat_files_focus", "AgentChatComposer"], ["shift-tab", "agent_chat_files_focus", "AgentChatAnswer"],
+    ["cmd-o", "agent_chat_compose_pick", "AgentChatComposer"], ["shift-tab", "agent_chat_files_focus", "AgentChatComposer"], ["shift-tab", "agent_chat_files_focus", "AgentChatAnswer"],
   ];
   assert.deepEqual(everBound.flat().map((b) => [b.keystroke, b.action, b.context.split(" > ")[0]]), [...bound, ...bound]);
 });
@@ -2690,7 +2766,8 @@ test("an edit made while the send is on its way stays in the box", async () => {
   draw(view);
   act("agent_chat_compose_enter", cx);
   await settle();
-  assert.match(draw(view), /Sending…/);
+  draw(view);
+  assert.equal(globalThis.styles.findLast(([id, k]) => id === "chat-compose-send" && k === "tooltip")[2], "Sending…");
   act("agent_chat_compose_enter", cx);
   typeIn("First, then more", cx);
   release();
@@ -3947,9 +4024,87 @@ function stopAt(status, during = () => {}) {
 const keysOf = (calls) => calls.filter(([cmd]) => cmd === "keys");
 const sendLabel = (view) => {
   draw(view);
-  const at = globalThis.drawn.indexOf("Clear");
-  return globalThis.drawn[at + 1];
+  return globalThis.styles.findLast(([id, k]) => id === "chat-compose-send" && k === "tooltip")[2].split(" · ")[0];
 };
+
+test("Clear shows only while the box holds text or an attachment", async () => {
+  const { view, cx } = await composing();
+  const shown = () => globalThis.handlers.some(([k, , id]) => k === "on_click" && id === "chat-compose-clear");
+  assert.ok(!shown(), "an empty box has no Clear");
+  typeIn("Draft", cx);
+  draw(view);
+  assert.ok(shown());
+  typeIn("", cx);
+  draw(view);
+  assert.ok(!shown());
+  handler("on_drop", "agent-chat")({ paths: ["/work/demo/b.png"] }, cx);
+  draw(view);
+  assert.ok(shown(), "an attachment alone shows Clear");
+  clickOn("chat-compose-clear", cx);
+  assert.deepEqual(view.files, []);
+  draw(view);
+  assert.ok(!shown());
+});
+
+test("the box's icon controls carry an accessible name, report when they are off, and draw the icon of what they do", async () => {
+  let release;
+  claudeAt(undefined, () => new Promise((r) => { release = () => r({ code: 0, stdout: JSON.stringify({ started: true }), stderr: "" }); }));
+  const { view, cx } = await composing();
+  const icons = ["paperclip", "x", "arrow-up", "clock", "square"].map((name) => `svg:mods/agent-chat/${name}.svg`);
+  const shown = () => {
+    draw(view);
+    return globalThis.drawn.filter((text) => icons.includes(text) || text === "spinner").map((text) => text.replace(/^svg:mods\/agent-chat\/(.*)\.svg$/, "$1"));
+  };
+  const last = (id, kind) => globalThis.styles.findLast(([at, k]) => at === id && k === kind)?.[2];
+  assert.deepEqual(shown(), ["paperclip", "arrow-up"]);
+  assert.equal(last("chat-compose-files", "accessibility_label"), "Attach files");
+  assert.equal(last("chat-compose-send", "accessibility_label"), "Send");
+  assert.equal(last("chat-compose-send", "disabled"), true, "Send with nothing to send is off");
+  typeIn("Draft", cx);
+  assert.deepEqual(shown(), ["paperclip", "x", "arrow-up"]);
+  assert.equal(last("chat-compose-clear", "accessibility_label"), "Clear the message");
+  assert.equal(last("chat-compose-clear", "disabled"), false);
+  assert.equal(last("chat-compose-send", "disabled"), false);
+  liveAgents = [{ address: "t1", status: "working" }];
+  const iconsOnly = () => shown().filter((name) => name !== "spinner");
+  assert.deepEqual(iconsOnly(), ["paperclip", "x", "clock"], "a working turn draws its own spinner outside the box");
+  assert.equal(last("chat-compose-send", "accessibility_label"), "Queue");
+  typeIn("", cx);
+  assert.deepEqual(iconsOnly(), ["paperclip", "square"]);
+  assert.equal(last("chat-compose-send", "accessibility_label"), "Stop");
+  liveAgents = [];
+  typeIn("Ship it", cx);
+  draw(view);
+  clickOn("chat-compose-send", cx);
+  await settle();
+  assert.deepEqual(shown(), ["paperclip", "x", "spinner"]);
+  assert.equal(last("chat-compose-send", "accessibility_label"), "Sending…");
+  assert.equal(last("chat-compose-send", "disabled"), true);
+  assert.equal(last("chat-compose-clear", "disabled"), true, "Clear is off while a send is on its way");
+  release();
+  await settle();
+});
+
+test("Cmd+O in the box picks files the way the paperclip does", async () => {
+  globalThis.host.pickFiles = async () => ["/picked.png"];
+  const { view, cx } = await composing();
+  act("agent_chat_compose_pick", cx);
+  await settle();
+  assert.deepEqual(view.files, ["/picked.png"]);
+});
+
+test("the box's hint shows only while the box holds no text", async () => {
+  const { view, cx } = await composing();
+  const hint = "Message Claude · Enter sends · Shift+Enter adds a line · drop files anywhere";
+  assert.ok(draw(view).includes(hint));
+  assert.equal(globalThis.box.options?.placeholder, undefined, "the hint is drawn by the panel, not passed to the text area");
+  typeIn("Hello", cx);
+  assert.ok(!draw(view).includes(hint));
+  handler("on_drop", "agent-chat")({ paths: ["/work/demo/b.png"] }, cx);
+  assert.ok(!draw(view).includes(hint));
+  typeIn("", cx);
+  assert.ok(draw(view).includes(hint), "an attachment alone leaves the box's text empty, so the hint returns");
+});
 
 test("Clear and Cmd+Shift+Backspace in the box empty the draft, its attachments and their stored copies", async () => {
   const { view, cx } = await composing();

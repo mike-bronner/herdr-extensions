@@ -5,13 +5,14 @@ import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/p
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
 import { FILES_ACTION, attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
+import { outcomeOf, replyOf } from "./asked.js";
 import { ACTIVITY_KEY, leadAgent, stepOf, withStep } from "./doing.js";
 import { createFeed } from "./feed.js";
 import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withFiles, withoutCards, zoomedIn } from "./card.js";
 import { call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
-import { ANSWER_CONTEXT, CLEAR_ACTION, COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, plainBindings, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
+import { ANSWER_CONTEXT, CLEAR_ACTION, COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, PICK_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, plainBindings, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
 import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
@@ -28,8 +29,15 @@ const MEASURE = 620;
 const CHIP = 64;
 const CHIP_NAME_WIDTH = 120;
 const FILE_ICON = "mods/agent-chat/file.svg";
+const PAPERCLIP_ICON = "mods/agent-chat/paperclip.svg";
+const CLEAR_ICON = "mods/agent-chat/x.svg";
+const SEND_ICONS = { Send: "mods/agent-chat/arrow-up.svg", Queue: "mods/agent-chat/clock.svg", Stop: "mods/agent-chat/square.svg" };
+const COMPOSE_HINT = "Message Claude · Enter sends · Shift+Enter adds a line · drop files anywhere";
+const SEND_TIPS = { Send: "Send · Enter", Queue: "Queue · Enter", Stop: "Stop · x in the chat" };
 
 const FOLDERS = ["questions", "permissions"];
+
+const column = () => v_flex().w_full().max_w(MEASURE).mx_auto().min_w(0);
 
 const cardFolder = (card) => (card.kind === "permission" ? "permissions" : "questions");
 
@@ -76,6 +84,8 @@ function files(cx) {
       return result.code === 0 ? result.stdout : null;
     },
     list: (dir) => readdir(dir),
+    exists: (path) => exists(path),
+    sleep: (ms) => cx.sleep(ms),
     pause: () => cx.sleep(0),
   };
 }
@@ -157,7 +167,7 @@ export default class AgentChat extends View {
     this.cardFilesFocus = cx.focus_handle();
     this.chipAt = null;
     this.hovered = null;
-    this.box = TextareaState.new({ placeholder: "Message Claude · Enter sends · Shift+Enter adds a line · drop files anywhere", value: saved });
+    this.box = TextareaState.new({ value: saved });
     this.box.set_auto_grow(...COMPOSE_ROWS);
     this.compose = { prev: saved, now: saved, sending: false, stopping: false, note: null };
     this.composing = false;
@@ -1176,7 +1186,7 @@ export default class AgentChat extends View {
       .children(item.detail ? this.markdown(t, key, item, slots) : [])
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
       .when(item.queued === true, (el) => el.child(this.queuedLine(t, key))));
-    if (item.kind === "question") return base.my(6).child(this.question(t, item));
+    if (item.kind === "question") return base.my(6).child(this.question(t, row));
     const bubble = row.depth > 0 ? v_flex().gap(8).px(10) : v_flex().gap(8).px(12).py(8).rounded(10).bg(newest.has(key) ? t.raised : t.surface);
     if (item.kind === "error") return base.my(4).child(bubble.child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(item.detail)));
     return base.my(4).child(bubble.children(this.markdown(t, key, item, slots)));
@@ -1230,25 +1240,52 @@ export default class AgentChat extends View {
         .child(`Show all, ${shown.more} more characters (m)`)));
   }
 
-  question(t, item) {
-    return v_flex().px(12).py(10).gap(8).rounded(10).border_1().border_color(t.border)
-      .child(div().text_size(11).text_color(t.dim).child(statusText(item)))
-      .children(item.questions.map((q, at) => v_flex().id(`q-${item.id}-${at}`).gap(4)
-        .when(Boolean(q.header), (el) => el.child(div().text_size(11).text_color(t.accent).child(q.header)))
-        .child(div().text_size(14).text_color(t.foreground).whitespace_normal().child(q.question))
-        .children(q.options.map((o, n) => h_flex().id(`q-${item.id}-${at}-${n}`).gap(6).text_size(13)
-          .child(div().flex_none().text_color(item.answers?.[q.question]?.split(", ").includes(o.label) ? t.accent : t.dim).child("•"))
-          .child(div().flex_none().text_color(t.foreground).child(o.label))
-          .when(Boolean(o.description), (el) => el.child(div().flex_1().min_w(0).text_color(t.dim).whitespace_normal().child(o.description)))))
-        .when(typeof item.answers?.[q.question] === "string", (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(`Answer: ${item.answers[q.question]}`)))));
+  question(t, row) {
+    const { item } = row;
+    const outcome = outcomeOf(item);
+    const asking = item.status === "open";
+    const full = row.open || asking;
+    return v_flex().px(12).py(8).gap(6).rounded(10).border_1().border_color(t.border)
+      .child(h_flex().gap(6).text_size(11).text_color(t.dim)
+        .when(!asking, (el) => el.child(div().flex_none().w(10).child(row.open ? "▾" : "▸")))
+        .child(div().flex_1().min_w(0).child(outcome.label)))
+      .children(item.questions.map((q, at) => (full ? this.askedFull : this.askedLine).call(this, t, item, q, at, replyOf(item, at), outcome.none)))
+      .when(full && Boolean(outcome.why), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(outcome.why)));
+  }
+
+  askedLine(t, item, q, at, reply, none) {
+    return h_flex().id(`q-${item.id}-${at}`).gap(8).items_start().text_size(13)
+      .child(div().flex_none().w(96).truncate().text_size(12).text_color(t.dim).child(q.header || `Question ${at + 1}`))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .when(!reply && Boolean(none), (el) => el.child(div().text_color(t.dim).child(none)))
+        .when(Boolean(reply?.picks.length), (el) => el.child(div().text_color(t.accent).whitespace_normal().child(reply.picks.join(" · "))))
+        .when(Boolean(reply?.own), (el) => el.child(div().truncate().text_color(t.foreground).child(`“${reply.own.split("\n")[0]}”`)))
+        .when(Boolean(reply?.files.length), (el) => el.child(div().truncate().text_size(12).text_color(t.muted).child(`Attached: ${reply.files.map(fileName).join(", ")}`)))
+        .when(Boolean(reply?.note), (el) => el.child(div().truncate().text_size(12).text_color(t.muted).child(`Note: ${reply.note.split("\n")[0]}`))));
+  }
+
+  askedFull(t, item, q, at, reply, none) {
+    const picked = new Set(reply?.picks ?? []);
+    return v_flex().id(`q-${item.id}-${at}`).gap(4)
+      .when(Boolean(q.header), (el) => el.child(div().text_size(11).text_color(t.accent).child(q.header)))
+      .child(div().text_size(14).text_color(t.foreground).whitespace_normal().child(q.question))
+      .children(q.options.map((o, n) => h_flex().id(`q-${item.id}-${at}-${n}`).gap(6).items_start().text_size(13)
+        .child(div().flex_none().w(12).text_color(picked.has(o.label) ? t.accent : t.dim).child(picked.has(o.label) ? "✓" : "•"))
+        .child(div().flex_none().text_color(picked.has(o.label) ? t.accent : t.foreground).child(o.label))
+        .when(Boolean(o.description), (el) => el.child(div().flex_1().min_w(0).text_color(t.dim).whitespace_normal().child(o.description)))))
+      .when(!reply && Boolean(none), (el) => el.child(div().text_size(12).text_color(t.dim).child(none)))
+      .when(Boolean(reply?.own), (el) => el.child(div().text_size(13).text_color(t.foreground).whitespace_normal().child(`Own answer: ${reply.own}`)))
+      .when(Boolean(reply?.files.length), (el) => el.children(reply.files.map((path, n) => div().id(`q-${item.id}-${at}-file-${n}`).text_size(12).text_color(t.muted).whitespace_normal().child(`Attached: ${path}`))))
+      .when(Boolean(reply?.note), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(`Note: ${reply.note}`)))
+      .when(Boolean(reply?.preview), (el) => el.child(div().px(10).py(8).rounded(6).bg(t.surface).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(reply.preview)));
   }
 
   cardList(t) {
     const active = this.activeCard();
     const keys = this.zone === "card";
-    return v_flex().id("chat-cards").flex_none().max_h_2_3().overflow_y_scroll().px(12).py(8).gap(8).border_t(1).border_color(t.border)
+    return v_flex().id("chat-cards").flex_none().max_h_2_3().overflow_y_scroll().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(8)
       .child(div().text_size(11).text_color(t.dim).child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter choose · Esc back to chat` : "Press a or Tab to answer"))
-      .children(this.visible().map((card) => (card.kind === "permission" ? this.permissionCard : this.card).call(this, t, card, keys && card.id === active?.id)));
+      .children(this.visible().map((card) => (card.kind === "permission" ? this.permissionCard : this.card).call(this, t, card, keys && card.id === active?.id))));
   }
 
   card(t, card, keyed) {
@@ -1511,39 +1548,47 @@ export default class AgentChat extends View {
     const { sending, stopping, note } = this.compose;
     const text = this.box.value();
     const send = sendButton({ sending, stopping, text: withPaths(text, this.files), working: this.working() });
-    const button = (id, label, enabled, act) => div().id(id).flex_none().px(10).py(4).rounded(6).text_size(12).cursor_pointer()
-      .border_1().border_color(t.border).text_color(enabled ? t.foreground : t.dim)
+    const button = (id, icon, name, tip, enabled, act) => div().id(id).flex_none().size(26).rounded(6).flex().items_center().justify_center().cursor_pointer()
+      .text_color(enabled ? t.foreground : t.dim)
+      .accessibility_label(name)
+      .disabled(!enabled)
+      .tooltip(tip)
       .hover((s) => s.bg(t.hover))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
+        cx.stop_propagation();
         act(cx);
         cx.notify();
       })
-      .child(label);
-    return v_flex().id("chat-composer").flex_none().px(12).py(8).gap(6).border_t(1).border_color(t.border)
+      .child(icon ? svg(icon).flex_none().size(16).text_color(enabled ? t.foreground : t.dim) : div().text_size(14).text_color(t.dim).frames(SPINNER, 90));
+    const sendIcon = sending || stopping ? null : SEND_ICONS[send.label];
+    return v_flex().id("chat-composer").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(6)
       .when(Boolean(note), (el) => el.child(div().id("chat-composer-note").text_size(12).text_color(t.blocked).whitespace_normal().child(note)))
-      .when(this.files.length > 0, (el) => el.child(this.chipRow(t, "chat-files", "box", this.files)))
-      .child(h_flex().id("chat-composer-row").gap(8).items_end()
-        .child(div().id("chat-compose-box").flex_1().min_w(0).px(8).py(6).rounded(8).border_1().border_color(this.composing ? t.accent : t.border).bg(t.background)
-          .key_context(COMPOSE_CONTEXT)
-          .on_action(ENTER_ACTION, (_e, cx) => this.enter(cx, this.box.value(), false))
-          .on_action(NEWLINE_ACTION, (_e, cx) => this.newline(cx))
-          .on_action(CLEAR_ACTION, (_e, cx) => this.clearDraft(cx))
-          .on_action(FILES_ACTION, (_e, cx) => this.focusChips("box", undefined, cx))
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click(() => this.box.focus())
-          .child(Textarea.new(this.box).id("chat-compose-input").w_full().text_size(14).text_color(t.foreground)))
-        .child(button("chat-compose-files", "Files", true, (cx) => this.pick(cx)))
-        .child(button("chat-compose-clear", "Clear", !sending && Boolean(text || this.files.length), (cx) => this.clearDraft(cx)))
-        .child(button("chat-compose-send", send.label, Boolean(send.act), (cx) => (send.act === "stop" ? this.stopTurn(cx) : this.sendNow(cx)))));
+      .child(v_flex().id("chat-compose-field").px(4).py(4).gap(6).rounded(8).border_1().border_color(this.composing ? t.accent : t.border).bg(t.background)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => this.box.focus())
+        .when(this.files.length > 0, (el) => el.child(div().px(4).pt(2).child(this.chipRow(t, "chat-files", "box", this.files))))
+        .child(h_flex().id("chat-composer-row").gap(2).items_end()
+          .child(button("chat-compose-files", PAPERCLIP_ICON, "Attach files", "Attach files · ⌘O, or drop them anywhere", true, (cx) => this.pick(cx)))
+          .child(div().id("chat-compose-box").relative().flex_1().min_w(0).px(4).py(4)
+            .key_context(COMPOSE_CONTEXT)
+            .on_action(ENTER_ACTION, (_e, cx) => this.enter(cx, this.box.value(), false))
+            .on_action(NEWLINE_ACTION, (_e, cx) => this.newline(cx))
+            .on_action(CLEAR_ACTION, (_e, cx) => this.clearDraft(cx))
+            .on_action(PICK_ACTION, (_e, cx) => this.pick(cx))
+            .on_action(FILES_ACTION, (_e, cx) => this.focusChips("box", undefined, cx))
+            .child(Textarea.new(this.box).id("chat-compose-input").w_full().text_size(14).text_color(t.foreground))
+            .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(4).left(4).right(4).truncate().text_size(14).text_color(t.dim).child(COMPOSE_HINT))))
+          .when(Boolean(text || this.files.length), (el) => el.child(button("chat-compose-clear", CLEAR_ICON, "Clear the message", "Clear · ⌘⇧⌫", !sending, (cx) => this.clearDraft(cx))))
+          .child(button("chat-compose-send", sendIcon, send.label, SEND_TIPS[send.label] ?? send.label, Boolean(send.act), (cx) => (send.act === "stop" ? this.stopTurn(cx) : this.sendNow(cx)))))));
   }
 
   strip(t, crew) {
     const now = Date.now();
     return [
-      div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(crewSummary(crew)),
+      div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(column().child(crewSummary(crew))),
       v_flex().id("chat-agents-list").flex_shrink(1).min_h(0).max_h(CREW_ROWS * CREW_ROW_HEIGHT + CREW_PAD).px(12).pb(CREW_PAD).overflow_y_scroll()
-        .children(crew.map((agent) => this.crewRow(t, agent, crewLine(agent, now)))),
+        .child(column().children(crew.map((agent) => this.crewRow(t, agent, crewLine(agent, now))))),
     ];
   }
 

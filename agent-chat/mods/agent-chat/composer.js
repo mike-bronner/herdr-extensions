@@ -5,6 +5,8 @@ export const ENTER_ACTION = "agent_chat_compose_enter";
 export const NEWLINE_ACTION = "agent_chat_compose_newline";
 export const CLEAR_ACTION = "agent_chat_compose_clear";
 export const CLEAR_KEY = "cmd-shift-backspace";
+export const PICK_ACTION = "agent_chat_compose_pick";
+export const PICK_KEY = "cmd-o";
 export const COMPOSE_ROWS = [1, 8];
 export const ANSWER_CONTEXT = "AgentChatAnswer";
 export const draftKey = (terminal) => `agent-chat.draft.${terminal}`;
@@ -16,6 +18,7 @@ export const plainBindings = () => [
   { keystroke: "enter", action: ENTER_ACTION, context: COMPOSE_CONTEXT },
   { keystroke: "shift-enter", action: NEWLINE_ACTION, context: COMPOSE_CONTEXT },
   { keystroke: CLEAR_KEY, action: CLEAR_ACTION, context: COMPOSE_CONTEXT },
+  { keystroke: PICK_KEY, action: PICK_ACTION, context: COMPOSE_CONTEXT },
   { keystroke: FILES_KEY, action: FILES_ACTION, context: COMPOSE_CONTEXT },
   { keystroke: FILES_KEY, action: FILES_ACTION, context: ANSWER_CONTEXT },
 ];
@@ -24,6 +27,7 @@ export const innerBindings = () => [
   { keystroke: "enter", action: ENTER_ACTION, context: INNER },
   { keystroke: "shift-enter", action: NEWLINE_ACTION, context: INNER },
   { keystroke: CLEAR_KEY, action: CLEAR_ACTION, context: INNER },
+  { keystroke: PICK_KEY, action: PICK_ACTION, context: INNER },
   { keystroke: FILES_KEY, action: FILES_ACTION, context: INNER },
   { keystroke: FILES_KEY, action: FILES_ACTION, context: ANSWER_INNER },
 ];

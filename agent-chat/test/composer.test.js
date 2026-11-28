@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FILES_ACTION } from "../mods/agent-chat/attach.js";
-import { ANSWER_CONTEXT, CLEAR_ACTION, COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, plainBindings, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
+import { ANSWER_CONTEXT, CLEAR_ACTION, COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, PICK_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, plainBindings, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 const json = (doc, code = 0) => ({ code, stdout: JSON.stringify(doc), stderr: "" });
@@ -135,12 +135,12 @@ test("sendNowArgs presses ctrl+enter, the key Claude Code names for sending a qu
   assert.equal(sentWhy(json({ status: "working", turn: 1 })), null);
 });
 
-test("the key bindings send on Enter, add a line on Shift+Enter, clear on Cmd+Shift+Backspace, and reach the attachments on Shift+Tab, only inside the box's or the answer field's context", () => {
+test("the key bindings send on Enter, add a line on Shift+Enter, clear on Cmd+Shift+Backspace, pick files on Cmd+O, and reach the attachments on Shift+Tab, only inside the box's or the answer field's context", () => {
   for (const list of [plainBindings(), innerBindings()]) {
-    assert.deepEqual(list.map((b) => [b.keystroke, b.action]), [["enter", ENTER_ACTION], ["shift-enter", NEWLINE_ACTION], ["cmd-shift-backspace", CLEAR_ACTION], ["shift-tab", FILES_ACTION], ["shift-tab", FILES_ACTION]]);
+    assert.deepEqual(list.map((b) => [b.keystroke, b.action]), [["enter", ENTER_ACTION], ["shift-enter", NEWLINE_ACTION], ["cmd-shift-backspace", CLEAR_ACTION], ["cmd-o", PICK_ACTION], ["shift-tab", FILES_ACTION], ["shift-tab", FILES_ACTION]]);
   }
-  assert.deepEqual(plainBindings().map((b) => b.context), [COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, ANSWER_CONTEXT]);
-  assert.deepEqual(innerBindings().map((b) => b.context.split(" > ")[0]), [COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, ANSWER_CONTEXT]);
+  assert.deepEqual(plainBindings().map((b) => b.context), [COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, ANSWER_CONTEXT]);
+  assert.deepEqual(innerBindings().map((b) => b.context.split(" > ")[0]), [COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, ANSWER_CONTEXT]);
   assert.ok(innerBindings().every((b) => b.context.includes(" > ")));
   assert.equal(draftKey("t1"), "agent-chat.draft.t1");
 });

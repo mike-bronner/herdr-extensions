@@ -354,6 +354,26 @@ test("step opens and closes a folded row, and leaves an expanded row as it is", 
   assert.equal(step(fresh({ selected: "p1" }), "open", list).open.size, 0);
 });
 
+test("step opens and closes an expanded question row, which keeps its place in the list", () => {
+  const asked = [turn("p", [item("p", "prompt", "expanded"), item("q", "question", "expanded"), item("r", "reply", "expanded")])];
+  const list = rows(asked, new Map());
+  assert.equal(list[1].open, false);
+  const opened = step(fresh({ selected: "q" }), "toggle", list);
+  assert.deepEqual([...opened.open], [["q", "open"]]);
+  const after = rows(asked, opened.open);
+  assert.deepEqual([keys(after), after[1].open], [["p", "q", "r"], true]);
+  assert.deepEqual([...step(opened, "close", after).open], []);
+  assert.deepEqual([...step(fresh({ selected: "q" }), "open", list).open], [["q", "open"]]);
+  assert.equal(step(fresh({ selected: "r" }), "toggle", list).open.size, 0);
+});
+
+test("step stores no open state on a question that is still being asked, and rows ignores one", () => {
+  const asking = [turn("p", [item("p", "prompt", "expanded"), item("q", "question", "expanded", { status: "open" })])];
+  const list = rows(asking, new Map());
+  for (const action of ["toggle", "open"]) assert.equal(step(fresh({ selected: "q" }), action, list).open.size, 0, action);
+  assert.equal(rows(asking, new Map([["q", "open"]]))[1].open, false);
+});
+
 test("step walks into an open agent's transcript and back out to the agent", () => {
   const open = new Map([["ag", "open"]]);
   const list = rows(TURNS, open);

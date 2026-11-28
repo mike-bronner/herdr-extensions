@@ -202,6 +202,8 @@ export function clip(text, all) {
 
 export const folded = (item) => item?.display !== "expanded";
 
+const opens = (item) => folded(item) || (item?.kind === "question" && item.status !== "open");
+
 const READABLE = new Set(["reply", "error"]);
 
 const readable = (item) => !folded(item) && READABLE.has(item?.kind);
@@ -221,7 +223,7 @@ export function rows(turns, open) {
   const out = [];
   const visit = (item, depth, parent, turn) => {
     const key = parent === null ? item.id : `${parent}/${item.id}`;
-    const state = folded(item) ? open.get(key) : undefined;
+    const state = opens(item) ? open.get(key) : undefined;
     out.push({ key, item, depth, turn, open: Boolean(state), all: state === "all" });
     if (state && item.kind === "agent") for (const child of Array.isArray(item.transcript) ? item.transcript : []) visit(child, depth + 1, key, turn);
   };
@@ -319,13 +321,13 @@ export function step(state, action, list) {
       const start = firstOf(row.turn);
       return select(start < here ? start : Math.max(0, firstOf(row.turn - 1)));
     }
-    case "toggle": return folded(row.item) ? setOpen(row.open ? null : "open") : select(here);
+    case "toggle": return opens(row.item) ? setOpen(row.open ? null : "open") : select(here);
     case "open":
-      if (!folded(row.item)) return select(here);
+      if (!opens(row.item)) return select(here);
       if (!row.open) return setOpen("open");
       return list[here + 1]?.depth > row.depth ? select(here + 1) : select(here);
     case "close":
-      if (folded(row.item) && row.open) return setOpen(null);
+      if (opens(row.item) && row.open) return setOpen(null);
       return row.depth > 0 ? select(indexOf(list, parentKey(row.key))) : select(here);
     case "more": return folded(row.item) && row.open && clip(row.item.detail, false).more > 0 ? setOpen("all") : select(here);
     default: return { ...state, leave: false };

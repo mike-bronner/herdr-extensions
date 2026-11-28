@@ -111,6 +111,18 @@ This folder has three parts:
   - **Answer in terminal** moves the focus to the terminal.
   - The card checks the dialog before each key. When the dialog differs from
     the card, or you touched it, the card stops and says why.
+  - Once answered, the question stays in the chat as a short row: how it
+    ended, then one line per question with its header and the chosen
+    answers.
+    - Your own text shows in quotes, and a note you added on the next line.
+      A path at the end of your text shows as an attached file, by name,
+      when that file exists.
+    - A question with no answer reads **No answer**. A cancelled call reads
+      **Cancelled**, or **Cancelled to clarify**. A call a hook refused
+      reads **Not shown**.
+    - Open the row for each full question, every option with its
+      description, ✓ on the chosen ones, the preview you picked, full paths,
+      and the reason a call was cancelled or refused.
 - Shows each permission prompt as an approval card, for Claude and for its
   sub-agents. The card shows once the prompt shows in the terminal.
   - The card reads the options from the terminal prompt, so it shows the same
@@ -128,8 +140,11 @@ This folder has three parts:
   when the Herdr window is not in front. A click on the banner brings you to
   the chat panel.
 - Has a message box that sends Markdown to Claude.
-  - Drop files anywhere on the panel, or pick them with **Files**, to
-    attach them.
+  - The controls sit inside the box as icons, each with a tooltip that
+    names its action and key: a paperclip to pick files (Cmd+O), an × to
+    clear, and the send button at the end.
+  - Drop files anywhere on the panel, or pick them with the paperclip, to
+    attach them. The attachments show inside the box, above the text.
     - While a question card is open, a drop or a pick attaches to the
       answer of the question on screen. On the card's review step, it
       attaches nothing and says why. Otherwise, it attaches to the message
@@ -140,13 +155,17 @@ This folder has three parts:
     - A send adds the attached paths after the text, quoted where needed.
       Claude Code reads them as attached files.
   - Keeps an unsent draft for each terminal, with its attachments. **Clear**
-    empties the box, its attachments and the kept draft.
-  - The send button reads **Send**, or **Queue** while Claude works. A
-    message sent while Claude works waits in Claude Code's queue.
-  - While Claude works and the box is empty, the button reads **Stop**. Stop
-    presses Esc in the terminal, which interrupts the turn. It first checks
-    that Claude works and that no question or permission prompt is open, and
-    says why when it presses nothing.
+    (the ×, or Cmd+Shift+Backspace) empties the box, its attachments and
+    the kept draft. The × shows only while the box holds text or an
+    attachment.
+  - The send button shows an up arrow for **Send**, or a clock for
+    **Queue** while Claude works. A message sent while Claude works waits
+    in Claude Code's queue.
+  - While Claude works and the box is empty, the button shows a square for
+    **Stop**, and a spinner while it stops or sends. Stop presses Esc in
+    the terminal, which interrupts the turn. It first checks that Claude
+    works and that no question or permission prompt is open, and says why
+    when it presses nothing.
   - Sends nothing while a card is open or Claude waits on you in the
     terminal, and says why. Your text stays in the box.
 - Stays at the bottom as new rows arrive. Scroll up to read, and it stops
@@ -211,8 +230,8 @@ hooks only when it starts.
 3. The panel opens in a new pane to the right of the terminal.
 
 The pane header switches between the terminal and the chat, and
-**Latest** on the chat pane jumps to the newest row. Click a folded row to
-open or close it.
+**Latest** on the chat pane jumps to the newest row. Click a folded row or
+an answered question to open or close it.
 
 ### Keys in the chat
 
@@ -279,6 +298,7 @@ type, Enter answers with the note, and Esc keeps the text and stops typing.
 | Enter | Send |
 | Shift+Enter | New line |
 | Cmd+Shift+Backspace | Clear the box |
+| Cmd+O | Pick files to attach |
 | Enter inside an open code fence | New line |
 | Shift+Tab | Move to the attachments |
 | Esc | Leave the box |

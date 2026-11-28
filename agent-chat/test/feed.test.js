@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHUNK, createFeed } from "../mods/agent-chat/feed.js";
+import { CHUNK, EXISTS_MS, createFeed } from "../mods/agent-chat/feed.js";
 import { createReader } from "../mods/agent-chat/transcript.js";
 import { MAIN, AGENTS, jsonl, user, assistant } from "./fixtures/session.js";
 
@@ -252,4 +252,68 @@ test("a broad change reads every known meta file again, and bumps the version on
     assert.equal(feed.version, version + 1);
   }
   assert.equal(agent().status, "running");
+});
+
+test("a transcript read checks an answered question's trailing paths once, and keeps only the files that exist as attachments", async () => {
+  const q = { question: "Which shot?", header: "Shot", multiSelect: false, options: [{ label: "Old", description: "" }] };
+  const answer = "compare /Users/me/old.png /Users/me/shot.png";
+  const d = disk({ [PATH]: jsonl([
+    user("u1", "Ask me", { origin: { kind: "human" } }),
+    assistant("a-q", [{ type: "tool_use", id: "q-f", name: "AskUserQuestion", input: { questions: [q] } }]),
+    user("r-q", [{ type: "tool_result", tool_use_id: "q-f", content: "answered" }], { toolUseResult: { questions: [q], answers: { "Which shot?": answer } } }),
+  ]) });
+  const asked = [];
+  d.io.exists = async (path) => {
+    asked.push(path);
+    if (path === "/Users/me/old.png") throw new Error("EACCES");
+    return path === "/Users/me/shot.png";
+  };
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  d.append(PATH, jsonl([user("u2", "Next", { origin: { kind: "human" } })]));
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(asked, ["/Users/me/old.png", "/Users/me/shot.png"]);
+  assert.deepEqual(flat(feed).find((item) => item.id === "q-f").attached, ["/Users/me/shot.png"]);
+});
+
+function askedDisk(answer) {
+  const q = { question: "Which shot?", header: "Shot", multiSelect: false, options: [{ label: "Old", description: "" }] };
+  return disk({ [PATH]: jsonl([
+    user("u1", "Ask me", { origin: { kind: "human" } }),
+    assistant("a-q", [{ type: "tool_use", id: "q-f", name: "AskUserQuestion", input: { questions: [q] } }]),
+    user("r-q", [{ type: "tool_result", tool_use_id: "q-f", content: "answered" }], { toolUseResult: { questions: [q], answers: { "Which shot?": answer } } }),
+  ]) });
+}
+
+test("the feed version goes up once a question's attachments are found, so a view that drew during the check draws again", async () => {
+  const d = askedDisk("look at /Users/me/shot.png");
+  let seen = null;
+  const feed = createFeed(PATH);
+  d.io.exists = async () => {
+    seen = feed.version;
+    return true;
+  };
+  await feed.sync(null, d.io);
+  assert.equal(seen, 1);
+  assert.equal(feed.version, 2);
+  assert.deepEqual(flat(feed).find((item) => item.id === "q-f").attached, ["/Users/me/shot.png"]);
+  const none = askedDisk("look at /Users/me/gone.png");
+  none.io.exists = async () => false;
+  const plain = createFeed(PATH);
+  await plain.sync(null, none.io);
+  assert.equal(plain.version, 1);
+});
+
+test("an exists check that never answers counts as no file after the time limit, and later reads go on", async () => {
+  const d = askedDisk("look at /Users/me/shot.png");
+  const waits = [];
+  d.io.exists = () => new Promise(() => {});
+  d.io.sleep = async (ms) => { waits.push(ms); };
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  assert.deepEqual(waits, [EXISTS_MS]);
+  assert.equal(flat(feed).find((item) => item.id === "q-f").attached, undefined);
+  d.append(PATH, jsonl([user("u2", "Next", { origin: { kind: "human" } })]));
+  await feed.sync([PATH], d.io);
+  assert.ok(flat(feed).some((item) => item.id === "u2:0" || item.detail === "Next"));
 });
