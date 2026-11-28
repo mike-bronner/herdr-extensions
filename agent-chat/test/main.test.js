@@ -760,10 +760,10 @@ test("the Latest button resumes the follow and shrinks a held window back to 150
   await grow(prompts(WINDOW + 5, WINDOW + 25));
   draw(view);
   assert.equal(windowStart(view.list.length, view.state.shown), 5);
-  handler("on_click", "chat-latest")({}, cx);
-  assert.equal(windowStart(view.list.length, view.state.shown), view.list.length - WINDOW);
+  store["agent-chat.latest"] = { pane: "chat1", at: 1 };
   scrolled = [];
   draw(view);
+  assert.equal(windowStart(view.list.length, view.state.shown), view.list.length - WINDOW);
   assert.deepEqual(scrolled, [WINDOW + 1]);
 });
 
@@ -821,7 +821,7 @@ test("scrolling up another way, by the scroll bar or a key that reveals an earli
   scrolled = [];
   draw(view);
   assert.deepEqual(scrolled, []);
-  handler("on_click", "chat-latest")({}, cx);
+  store["agent-chat.latest"] = { pane: "chat1", at: 1 };
   draw(view);
   assert.deepEqual(scrolled, [4]);
   at(400, 100, 500);
@@ -919,7 +919,7 @@ test("keys move, open, close, jump to the latest row and leave for the terminal"
   assert.equal(cx.stopped, 6);
 });
 
-test("the mouse does the same: a row click toggles it, and the header buttons jump and leave", async () => {
+test("a row click opens and closes the row", async () => {
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Go"), assistant("a1", [{ type: "thinking", thinking: "Hmm.", signature: "s" }]), reply("a2", "Done.")]));
   const { view, cx } = await open();
@@ -927,14 +927,67 @@ test("the mouse does the same: a row click toggles it, and the header buttons ju
   assert.deepEqual([view.state.selected, view.state.open.get("a1:0")], ["a1:0", "open"]);
   view.click("a1:0", cx);
   assert.equal(view.state.open.has("a1:0"), false);
-  draw(view);
-  const clicks = globalThis.handlers.filter(([kind]) => kind === "on_click").map(([, fn]) => fn);
-  const header = clicks.slice(0, 2);
+});
+
+test("the panel draws no header row of its own: the pane header carries the label, Latest and the switch", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Go"), reply("a1", "Done.")]));
+  const { view } = await open();
+  const lines = draw(view).split("\n");
+  for (const word of ["Latest", "Terminal", "Chat · t1", "Chat"]) assert.ok(!lines.includes(word), word);
+  assert.ok(!globalThis.tree.some(([, kid]) => kid === "chat-header"));
+  assert.ok(globalThis.markdown.some(([, text]) => text === "Done."));
+});
+
+test("Latest in the pane header jumps this panel to the end, once per press, and never another pane's panel", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Start"), reply("a1", "One"), reply("a2", "Two")]));
+  store["agent-chat.latest"] = { pane: "chat1", at: 5 };
+  const { view } = await open();
   view.state = { ...view.state, selected: "u1:0", follow: false };
-  header[0]({}, cx);
+  draw(view);
+  assert.deepEqual([view.state.selected, view.state.follow], ["u1:0", false], "a press made before the panel opened is not replayed");
+  store["agent-chat.latest"] = { pane: "chat-other", at: 6 };
+  draw(view);
+  assert.deepEqual([view.state.selected, view.state.follow], ["u1:0", false]);
+  store["agent-chat.latest"] = { pane: "chat1", at: "6" };
+  draw(view);
+  assert.equal(view.state.follow, false, "a press with no number for its time is ignored");
+  store["agent-chat.latest"] = { pane: "chat1", at: 7 };
+  draw(view);
   assert.deepEqual([view.state.selected, view.state.follow], ["a2:0", true]);
-  header[1]({}, cx);
-  assert.deepEqual(commands.at(-1), ["pane.focus", { terminal: "t1" }]);
+  view.state = { ...view.state, selected: "u1:0", follow: false };
+  draw(view);
+  assert.deepEqual([view.state.selected, view.state.follow], ["u1:0", false], "the same press does not jump twice");
+});
+
+test("a zoomed and focused chat pane takes the keyboard once, and again after the next zoom", async () => {
+  const { view, cx } = await open();
+  const zoom = (on, focused = on) => { livePanes = livePanes.map((p) => (p.pane === "chat1" ? { ...p, zoomed: on, focused } : p)); };
+  const tick = () => cx.timers[250](cx);
+  tick();
+  assert.equal(view.h.is_focused(), false, "a pane that is not zoomed is left alone");
+  zoom(true, false);
+  tick();
+  assert.equal(view.h.is_focused(), false, "a zoomed pane without the tab's focus is left alone");
+  zoom(true);
+  tick();
+  assert.equal(view.h.is_focused(), true);
+  view.h.focused = false;
+  tick();
+  assert.equal(view.h.is_focused(), false, "a later move of the keyboard away is kept");
+  zoom(false);
+  tick();
+  zoom(true);
+  view.composing = true;
+  tick();
+  assert.equal(view.h.is_focused(), false, "the message box keeps the keyboard");
+  view.composing = false;
+  zoom(false);
+  tick();
+  zoom(true);
+  tick();
+  assert.equal(view.h.is_focused(), true);
 });
 
 test("a long session shows its last rows first and an earlier button that grows the window", async () => {
@@ -946,7 +999,7 @@ test("a long session shows its last rows first and an earlier button that grows 
   assert.equal(globalThis.markdown[0][1], "Prompt 50");
   assert.match(text, /Show 50 earlier/);
   at(0, 100, 4100);
-  const earlier = globalThis.handlers.filter(([kind]) => kind === "on_click")[2][1];
+  const earlier = globalThis.handlers.filter(([kind]) => kind === "on_click")[0][1];
   earlier({}, cx);
   draw(view);
   assert.equal(globalThis.markdown.length, 200);
@@ -967,7 +1020,7 @@ test("during a check the panel reads nothing and starts no watch", async () => {
   record("sessions", "t1", "sess-1", 10);
   const { view } = await open();
   assert.deepEqual(watches, []);
-  assert.match(draw(view), /Chat · t1/);
+  assert.match(draw(view), /Waiting for this terminal's Claude Code session/);
 });
 
 test("when the project folder cannot be watched, the slow timer catches up and tries the watch again", async () => {
@@ -1727,6 +1780,23 @@ test("Answer in terminal moves the focus to the asking terminal and keeps the ca
   clickOn("card-toolu_1-back", cx);
   assert.equal(commands.length, 2);
   assert.match(draw(view), /Which framework\?/);
+});
+
+test("Esc and Answer in terminal switch to the terminal view while the chat is zoomed, and only focus the terminal otherwise", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  press(view, cx, "escape");
+  press(view, cx, "escape");
+  assert.deepEqual(commands.at(-1), ["pane.focus", { terminal: "t1" }]);
+  livePanes = [{ pane: "p9", terminal: "t1", tab: "tab2" }, { pane: "p1", terminal: "t1", tab: "tab1" }, { pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", zoomed: true, focused: true }];
+  press(view, cx, "escape");
+  assert.deepEqual(commands.at(-1), ["pane.zoom", { pane: "p1" }], "the terminal pane in the chat's own tab");
+  commands = [];
+  press(view, cx, "tab");
+  press(view, cx, "end");
+  press(view, cx, "enter");
+  assert.deepEqual(commands, [["pane.zoom", { pane: "p1" }]], "Answer in terminal");
+  assert.ok(existsSync(questionPath("toolu_1")));
 });
 
 test("a card whose pre-check fails types nothing, says why and leaves the question to the terminal", async () => {
@@ -2583,7 +2653,7 @@ test("the chat keeps following its newest content as the box grows, and a send b
   assert.deepEqual(scrolled, [2]);
 });
 
-test("the chat takes all the height the header and the dock leave, and the dock sits at the very bottom", async () => {
+test("the chat takes all the height the dock leaves, and the dock sits at the very bottom", async () => {
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Go")]));
   launched("top", "ag-top");
@@ -2592,14 +2662,14 @@ test("the chat takes all the height the header and the dock leave, and the dock 
   draw(view);
   const styles = (id) => globalThis.styles.filter(([at]) => at === id).map(([, ...rest]) => rest);
   const root = globalThis.tree.filter(([parent]) => parent === "agent-chat").map(([, kid]) => kid);
-  assert.deepEqual(root, ["chat-header", "chat-wheel", "chat-agents", "chat-agents-list", "chat-cards", "chat-composer"]);
+  assert.deepEqual(root, ["chat-wheel", "chat-agents", "chat-agents-list", "chat-cards", "chat-composer"]);
   const grows = root.filter((id) => styles(id).some(([k]) => k === "flex_1"));
   assert.deepEqual(grows, ["chat-wheel"], "only the chat grows, so the dock is pushed to the bottom");
   assert.deepEqual(styles("chat-wheel"), [["relative"], ["flex_1"], ["min_h", 0]]);
   assert.deepEqual(styles("chat-rows"), [["absolute"], ["inset_0"], ["overflow_y_scroll"]], "the scroll area fills the chat's box");
   assert.deepEqual(styles("scrollbar:chat-rows"), [["absolute"], ["inset_0"]]);
   assert.deepEqual(globalThis.styles.filter(([, k]) => k === "overflow_y_scrollbar"), [], "overflow_y_scrollbar wraps its element, and the wrapper drops the flex sizing");
-  for (const id of ["chat-header", "chat-agents", "chat-cards", "chat-composer"]) assert.ok(styles(id).some(([k]) => k === "flex_none"), id);
+  for (const id of ["chat-agents", "chat-cards", "chat-composer"]) assert.ok(styles(id).some(([k]) => k === "flex_none"), id);
 });
 
 test("a file dropped on a card's own-answer row goes into that answer, quoted as needed, and the card types it as the answer", async () => {
@@ -2935,4 +3005,33 @@ test("a permission file that arrives while the panel runs shows its card on the 
   watches.filter((w) => w.dir === bridge() && !w.cancelled).at(-1).fire([permissionPath("toolu_P")]);
   await until(() => view.cards.some((card) => card.id === "toolu_P") && view.answers.get("toolu_P").prompt);
   assert.ok(draw(view).includes(BASH_ROWS[1]));
+});
+
+test("a zoomed chat leaves the keyboard with a question card's answer row while it is being typed in", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  for (const key of ["j", "j", "enter"]) press(view, cx, key);
+  assert.deepEqual(view.typing, { id: "toolu_1", q: 0 }, "typing in the answer row");
+  livePanes = livePanes.map((p) => (p.pane === "chat1" ? { ...p, zoomed: true, focused: true } : p));
+  view.h.focused = false;
+  cx.timers[250](cx);
+  assert.equal(view.h.is_focused(), false);
+  assert.equal(view.composing, false, "the message box plays no part");
+});
+
+test("Esc and Answer in terminal on a permission card switch to the terminal view while the chat is zoomed", async () => {
+  promptIn();
+  asksPermission();
+  const { view, cx } = await openReady();
+  draw(view);
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", zoomed: true, focused: true }];
+  commands = [];
+  press(view, cx, "end");
+  press(view, cx, "enter");
+  assert.deepEqual(commands, [["pane.zoom", { pane: "p1" }]], "Answer in terminal");
+  assert.ok(view.cards.some((card) => card.id === "toolu_P"), "the card stays");
+  commands = [];
+  press(view, cx, "escape");
+  press(view, cx, "escape");
+  assert.deepEqual(commands, [["pane.zoom", { pane: "p1" }]], "Esc to the chat, then Esc out of it");
 });

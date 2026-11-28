@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NOTES_MAX, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, toTab, typed, withoutCards } from "../mods/agent-chat/card.js";
+import { NOTES_MAX, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withoutCards, zoomedIn } from "../mods/agent-chat/card.js";
 
 const pick = { question: "Which framework?", header: "Framework", multiSelect: false, options: [{ label: "React", description: "Components" }, { label: "Vue", description: "Progressive", preview: "<App />\n  <Nav />" }] };
 const many = { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit" }] };
@@ -272,6 +272,34 @@ test("a hidden pane names why it is hidden", () => {
   assert.equal(hiddenWhy(panes, spaces, "chat2"), "tab hidden");
   assert.equal(hiddenWhy(panes, [], "chat1"), "tab hidden");
   assert.equal(hiddenWhy(panes.map((p) => (p.pane === "p1" ? { ...p, zoomed: true } : p)), spaces, "chat1"), "other pane zoomed");
+});
+
+test("a Latest press counts only for its own pane and only with a number for its time", () => {
+  assert.equal(latestAsk({ pane: "chat1", at: 7 }, "chat1"), 7);
+  assert.equal(latestAsk({ pane: "chat2", at: 7 }, "chat1"), null);
+  assert.equal(latestAsk({ pane: "chat1", at: "7" }, "chat1"), null);
+  assert.equal(latestAsk({ pane: "chat1", at: Infinity }, "chat1"), null);
+  assert.equal(latestAsk({ pane: null, at: 7 }, null), null);
+  for (const value of [undefined, null, "x", []]) assert.equal(latestAsk(value, "chat1"), null);
+});
+
+test("leaving a zoomed chat zooms its terminal in the same tab, and leaving any other chat focuses the terminal", () => {
+  const zoomed = [{ pane: "p0", terminal: "t1", tab: "tab2" }, ...panes.map((p) => (p.pane === "chat1" ? { ...p, zoomed: true } : p))];
+  assert.deepEqual(toTerminal(zoomed, "t1", "chat1"), ["pane.zoom", { pane: "p1" }]);
+  assert.deepEqual(toTerminal(panes, "t1", "chat1"), ["pane.focus", { terminal: "t1" }]);
+  assert.deepEqual(toTerminal(zoomed, "t9", "chat1"), ["pane.focus", { terminal: "t9" }], "no pane of that terminal in the tab");
+  assert.deepEqual(toTerminal(zoomed, "t1", null), ["pane.focus", { terminal: "t1" }]);
+  assert.deepEqual(toTerminal(null, "t1", "chat1"), ["pane.focus", { terminal: "t1" }]);
+});
+
+test("a chat pane claims the keyboard only while it is zoomed and its tab's focused pane", () => {
+  const set = (extra) => panes.map((p) => (p.pane === "chat1" ? { ...p, ...extra } : p));
+  assert.equal(zoomedIn(set({ zoomed: true, focused: true }), "chat1"), true);
+  assert.equal(zoomedIn(set({ zoomed: true, focused: false }), "chat1"), false);
+  assert.equal(zoomedIn(set({ zoomed: false, focused: true }), "chat1"), false);
+  assert.equal(zoomedIn(panes.map((p) => ({ ...p, zoomed: true, focused: true })), "p1"), false, "a terminal pane is not a chat");
+  assert.equal(zoomedIn(set({ zoomed: true, focused: true }), null), false);
+  assert.equal(zoomedIn(undefined, "chat1"), false);
 });
 
 test("the note document keeps the last NOTES_MAX entries and starts over from text it cannot read", () => {

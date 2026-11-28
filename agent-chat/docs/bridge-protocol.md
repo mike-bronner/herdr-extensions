@@ -399,6 +399,11 @@ gives up at once and the terminal dialog shows.
   launcher records the pane its split made, and a panel records the pane
   it knows on each beat. Each pane
   belongs to one terminal, and panes Herdr no longer lists drop out.
+- The `agent-chat-pane` header reads `agent-chat.panes` both ways to pair a
+  terminal pane with a chat pane in the same tab. It writes one more shared
+  value, `agent-chat.latest`, as `{ "pane": "<chat pane>", "at": <ms> }`,
+  which jumps that panel to its newest row once per `at`. Only the header
+  copy of the focused pane acts on the switch key.
 - On every beat a panel checks its pane. It keeps the pane it knows while
   Herdr lists it as a chat pane and the record does not give it to another
   terminal. Otherwise it takes the one pane recorded for its terminal, or

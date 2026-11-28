@@ -5,7 +5,7 @@ import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/p
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
 import { createFeed } from "./feed.js";
-import { BEAT_MS, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, typed, withoutCards } from "./card.js";
+import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withoutCards, zoomedIn } from "./card.js";
 import { call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
 import { COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sentWhy, statusWhy } from "./composer.js";
@@ -15,6 +15,7 @@ import { CREW_ROWS, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bridgeTouch
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SYNC_MS = 5000;
 const CLOCK_MS = 1000;
+const ZOOM_MS = 250;
 const SETTLE_MS = 120;
 const CREW_ROW_HEIGHT = 22;
 const CREW_NAME_WIDTH = 140;
@@ -129,6 +130,8 @@ export default class AgentChat extends View {
     this.beatText = null;
     this.noting = Promise.resolve();
     this.pane = chatPane(panes(), p.pane) ?? ownPane(panes(), this.terminal, shared(PANES_KEY));
+    this.latestAt = shared(LATEST_KEY)?.at ?? null;
+    this.zoomed = false;
     this.input = InputState.new({ placeholder: "Type your own answer" });
     this.input.on("change", (_e, cx) => this.edited(cx));
     this.input.on("submit", (_e, cx) => this.endTyping(cx, true, true));
@@ -193,6 +196,7 @@ export default class AgentChat extends View {
       if (heal) this.recheck(cx);
     });
     cx.timer.every(BEAT_MS, (cx) => this.pulse(cx));
+    cx.timer.every(ZOOM_MS, (cx) => this.claimFocus(cx));
     cx.timer.every(SYNC_MS, (cx) => {
       if (window()?.visible === false) return;
       cx.spawn(async (cx) => {
@@ -265,6 +269,26 @@ export default class AgentChat extends View {
         return;
       }
     }
+  }
+
+  leave() {
+    run(...toTerminal(panes(), this.terminal, this.pane));
+  }
+
+  claimFocus(cx) {
+    const zoomed = zoomedIn(panes(), this.pane);
+    if (zoomed && !this.zoomed && !this.h.is_focused() && !this.composing && !this.typing) {
+      this.h.focus();
+      cx.notify();
+    }
+    this.zoomed = zoomed;
+  }
+
+  askedLatest() {
+    const at = latestAsk(shared(LATEST_KEY), this.pane);
+    if (at === null || at === this.latestAt) return;
+    this.latestAt = at;
+    this.apply("latest");
   }
 
   learnPane() {
@@ -514,7 +538,7 @@ export default class AgentChat extends View {
     if (effect === "type") this.startTyping(card, stops(card, next.tab)[next.cursor].q);
     if (effect === "send") cx.spawn(async (cx) => this.send(cx, card));
     if (effect === "cancel") cx.spawn(async (cx) => this.typeFor(cx, card, (io) => typeCancel(io, this.terminal, card)));
-    if (effect === "back") run("pane.focus", { terminal: this.terminal });
+    if (effect === "back") this.leave();
   }
 
   permissionAct(card, state, action, cx, at) {
@@ -525,7 +549,7 @@ export default class AgentChat extends View {
     this.zone = effect === "feed" ? "feed" : "card";
     if (effect === "type") this.startTyping(card, stop.amend);
     if (effect === "pick") cx.spawn(async (cx) => this.typeFor(cx, card, (io) => typePermission(io, this.terminal, card, next.prompt, { row: stop.row })));
-    if (effect === "back") run("pane.focus", { terminal: this.terminal });
+    if (effect === "back") this.leave();
   }
 
   cardClick(id, at, action, cx) {
@@ -809,7 +833,7 @@ export default class AgentChat extends View {
     this.state = step(this.state, action, this.list);
     if (this.state.leave) {
       this.state = { ...this.state, leave: false };
-      run("pane.focus", { terminal: this.terminal });
+      this.leave();
       return;
     }
     if (this.state.follow) {
@@ -1186,22 +1210,6 @@ export default class AgentChat extends View {
           : div().flex_1().min_w(0).text_size(13).whitespace_normal().text_color(state.texts[at] ? t.foreground : t.dim).child(state.texts[at] || "Type your own answer"))));
   }
 
-  header(t) {
-    const button = (id, label, act) => div().id(id).px(8).py(2).rounded(6).text_size(12).text_color(t.dim).cursor_pointer()
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        act();
-        cx.notify();
-      })
-      .child(label);
-    return h_flex().id("chat-header").h(30).flex_none().px(10).gap(4).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.terminal ? `Chat · ${this.terminal}` : "Chat"))
-      .when(Boolean(this.terminal), (el) => el
-        .child(button("chat-latest", "Latest", () => this.apply("latest")))
-        .child(button("chat-leave", "Terminal", () => this.apply("leave"))));
-  }
-
   crew() {
     return this.feed?.ready ? activity(this.feed.agents(), Date.now()) : [];
   }
@@ -1273,13 +1281,13 @@ export default class AgentChat extends View {
     if (this.launcher) return div();
     this.drawn = new Set();
     const t = theme();
+    if (this.terminal) this.askedLatest();
     this.observe();
     if (this.feed && this.feed.version !== this.seen) this.refresh();
     return v_flex().id("agent-chat").size_full().min_h(0).bg(t.background).text_color(t.foreground)
       .track_focus(this.h)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_mouse_down("left", () => this.h.focus())
-      .child(this.header(t))
       .when(Boolean(this.terminal) && !this.pane, (el) => el.child(this.lost(t)))
       .child(this.body(t))
       .children(this.dock(t));

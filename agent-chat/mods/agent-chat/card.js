@@ -260,3 +260,21 @@ export function questionsTouched(changed, bridge, folder = "questions") {
 }
 
 export const panelId = (now, random) => `${now.toString(36)}-${Math.floor(random * 2 ** 32).toString(36)}`;
+
+export const LATEST_KEY = "agent-chat.latest";
+
+export function latestAsk(value, pane) {
+  return pane && value?.pane === pane && Number.isFinite(value.at) ? value.at : null;
+}
+
+export function toTerminal(panes, terminal, pane) {
+  const list = listOf(panes);
+  const me = list.find((p) => p.pane === pane);
+  const shown = me?.zoomed ? list.find((p) => p.tab === me.tab && p.terminal === terminal && !p.mod) : null;
+  return shown ? ["pane.zoom", { pane: shown.pane }] : ["pane.focus", { terminal }];
+}
+
+export function zoomedIn(panes, pane) {
+  const me = listOf(panes).find((p) => p.pane === pane);
+  return Boolean(me?.mod === "agent-chat" && me.zoomed && me.focused);
+}

@@ -3,15 +3,28 @@
 A mod for [Herdr.app](https://herdr.dev), with a Claude Code plugin. It shows
 the Claude Code session in a terminal as a chat panel beside that terminal.
 
-This folder has two parts:
+This folder has three parts:
 
 - `mods/agent-chat`: the Herdr mod, the chat panel.
+- `mods/agent-chat-pane`: a copy of Herdr's pane header with a Terminal |
+  Chat switch. `keys.json` binds its key.
 - `plugin`: the Claude Code plugin `herdr-agent-chat`. Its hooks hand each
   question, each permission prompt, each turn's final message and each
   session's transcript location to the mod.
 
 ## What it does
 
+- Makes a terminal and its chat panel one view. **Terminal** and **Chat** in
+  the pane header show one of the pair full size and hide the other.
+  Cmd+Shift+J switches to the other one.
+  - The header marks the one shown. It shows the switch on both panes of the
+    pair.
+  - The hidden terminal keeps running. The panel still reads it and answers
+    its questions and permission prompts.
+  - The shown pane gets the keyboard.
+  - On the chat pane, the header shows the terminal's name, folder and
+    status, and **Latest**. The panel has no header row of its own.
+  - Other panes keep the header Herdr's own pane header draws.
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
 - Shows images as small thumbnails. A click on one shows the whole image in
   the panel, scaled to fit. The × button or Esc closes it. While it is
@@ -85,14 +98,15 @@ This folder has two parts:
   - Sends nothing while a card is open or Claude waits on you in the
     terminal, and says why. Your text stays in the box.
 - Stays at the bottom as new rows arrive. Scroll up to read, and it stops
-  following until you come back to the end. **Latest** in the header jumps
-  there.
+  following until you come back to the end. **Latest** in the pane header
+  jumps there.
 - Shows the last 150 rows. **Show 150 earlier** at the top loads more. With
   fewer rows left, the button names how many it loads.
 
 ## Install
 
-Both parts are needed. Install them from this repo.
+The mod and the plugin are needed. The pane header is needed for the switch
+and **Latest**. Install them from this repo.
 
 ### The mod
 
@@ -102,20 +116,29 @@ Both parts are needed. Install them from this repo.
    git clone https://github.com/mike-bronner/herdr-extensions.git
    ```
 
-2. Copy the mod. Keep the folder name, because the mod opens its panel by
-   that name.
+2. Copy both mods. Keep the folder names, because the mods find each other
+   by them.
 
    ```sh
    cp -R herdr-extensions/agent-chat/mods/agent-chat ~/.config/herdr-app/mods/agent-chat
+   cp -R herdr-extensions/agent-chat/mods/agent-chat-pane ~/.config/herdr-app/mods/agent-chat-pane
    ```
 
-3. Check it:
+3. Check them:
 
    ```sh
    herdr-app check ~/.config/herdr-app/mods/agent-chat
+   herdr-app check ~/.config/herdr-app/mods/agent-chat-pane
    ```
 
-The mod needs no change to your layout. You can also give your Herdr agent
+4. In your layout, point the pane header at the copy. Change
+   `"header": { "content": { "mod": "pane" } ... }` to
+   `"mod": "agent-chat-pane"`. A shipped layout is read-only, so clone it
+   first with `layout.clone`.
+5. Merge `agent-chat/keys.json` into `~/.config/herdr-app/keys.json`. It binds
+   Cmd+Shift+J in the `global` section. Pick another key if you use that one.
+
+You can also give your Herdr agent
 the address https://github.com/mike-bronner/herdr-extensions/tree/main/agent-chat
 and ask it to install the mod.
 
@@ -135,9 +158,9 @@ hooks only when it starts.
 2. Open the command palette and run **Agent chat**.
 3. The panel opens in a new pane to the right of the terminal.
 
-The header has two buttons: **Latest** jumps to the newest row, and
-**Terminal** moves the focus to the terminal. Click a folded row to open or
-close it.
+The pane header switches between the terminal and the chat, and
+**Latest** on the chat pane jumps to the newest row. Click a folded row to
+open or close it.
 
 ### Keys in the chat
 
@@ -156,7 +179,7 @@ close it.
 | `m` | Show all of a long open row |
 | `a` or Tab | Go to the question or approval card |
 | `i` | Go to the message box |
-| Esc | Focus the terminal |
+| Esc | Show the terminal, or focus it when both panes show |
 
 ### Keys on a question card
 
@@ -199,13 +222,16 @@ type, Enter answers with the note, and Esc keeps the text and stops typing.
 
 Every commit to `main` ships. There are no version numbers.
 
-- The mod never updates by itself. Pull the clone, then replace the folder:
+- The mods never update by themselves. Pull the clone, then replace both
+  folders:
 
   ```sh
   git -C herdr-extensions pull
-  rm -rf ~/.config/herdr-app/mods/agent-chat
+  rm -rf ~/.config/herdr-app/mods/agent-chat ~/.config/herdr-app/mods/agent-chat-pane
   cp -R herdr-extensions/agent-chat/mods/agent-chat ~/.config/herdr-app/mods/agent-chat
+  cp -R herdr-extensions/agent-chat/mods/agent-chat-pane ~/.config/herdr-app/mods/agent-chat-pane
   herdr-app check ~/.config/herdr-app/mods/agent-chat
+  herdr-app check ~/.config/herdr-app/mods/agent-chat-pane
   ```
 
 - The plugin updates to the latest `main`:
@@ -220,14 +246,16 @@ Every commit to `main` ships. There are no version numbers.
 ## Remove
 
 1. Close every chat panel.
-2. Delete the mod and its image links:
+2. Point your layout's pane header back at `"mod": "pane"`, and remove the
+   `agent-chat-pane.toggle` key from `~/.config/herdr-app/keys.json`.
+3. Delete the mods and the image links:
 
    ```sh
-   rm -rf ~/.config/herdr-app/mods/agent-chat
+   rm -rf ~/.config/herdr-app/mods/agent-chat ~/.config/herdr-app/mods/agent-chat-pane
    rm -rf ~/.config/herdr-app/mods/agent-chat-images
    ```
 
-3. Remove the plugin. Remove the marketplace too, if you use no other plugin
+4. Remove the plugin. Remove the marketplace too, if you use no other plugin
    from it.
 
    ```sh
@@ -235,7 +263,8 @@ Every commit to `main` ships. There are no version numbers.
    claude plugin marketplace remove herdr-extensions
    ```
 
-4. Delete the folder the two parts share, `~/.config/herdr-app/agent-chat`:
+5. Delete the folder the mod and the plugin share,
+   `~/.config/herdr-app/agent-chat`:
 
    ```sh
    rm -rf ~/.config/herdr-app/agent-chat
@@ -243,6 +272,12 @@ Every commit to `main` ships. There are no version numbers.
 
 ## Limits
 
+- The switch, **Latest** and Cmd+Shift+J need the `agent-chat-pane` header
+  in your layout and the key in `keys.json`. Without them the panel has no
+  header buttons. G or End still jumps to the newest row, and Esc to the
+  terminal.
+- The chat pane takes the keyboard up to a quarter second after it is
+  shown.
 - Typed text in a card is pasted into the terminal. If you press a key in the
   terminal in the moment after the card's last check, that key can mix in
   with the answer.

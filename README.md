@@ -12,7 +12,7 @@ Every commit to `main` ships. There are no tagged or versioned releases.
 | [`copy-indicator`](copy-indicator) | A small "✓ Copied" pill beside the pointer on every copy. |
 | [`notification-badge`](notification-badge) | A Dock badge and Notification Center banners when an agent needs you. macOS only. |
 | [`project-finder`](project-finder) | The app mod in `mods/project-finder`: pick git repos and worktrees from a fuzzy list and open them as spaces. |
-| [`agent-chat`](agent-chat) | A chat view of Claude Code sessions, with its Claude Code plugin. See below. |
+| [`agent-chat`](agent-chat) | A chat view of Claude Code sessions, and a pane header that switches between a terminal and its chat. Two mods, with a Claude Code plugin. See below. |
 
 To install a mod, give your Herdr agent the folder's address, such as
 https://github.com/mike-bronner/herdr-extensions/tree/main/copy-indicator. The
@@ -44,9 +44,11 @@ herdr plugin update
 
 ## agent-chat
 
-- The mod: copy `agent-chat/mods/agent-chat` to
-  `~/.config/herdr-app/mods/agent-chat`, then run `herdr-app check` on it. Open
-  it from the command palette with **Agent chat**.
+- The mods: copy `agent-chat/mods/agent-chat` and
+  `agent-chat/mods/agent-chat-pane` into `~/.config/herdr-app/mods/`, then run
+  `herdr-app check` on each. Point your layout's pane header at
+  `agent-chat-pane`, and merge `agent-chat/keys.json` into your keys. Open
+  the chat from the command palette with **Agent chat**.
 - The Claude Code plugin, `herdr-agent-chat`, hands questions, final messages
   and transcript locations to the mod. Install it from this repo's marketplace:
 
