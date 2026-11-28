@@ -1,6 +1,8 @@
 export const COMPOSE_CONTEXT = "AgentChatComposer";
 export const ENTER_ACTION = "agent_chat_compose_enter";
 export const NEWLINE_ACTION = "agent_chat_compose_newline";
+export const CLEAR_ACTION = "agent_chat_compose_clear";
+export const CLEAR_KEY = "cmd-shift-backspace";
 export const COMPOSE_ROWS = [1, 8];
 export const draftKey = (terminal) => `agent-chat.draft.${terminal}`;
 
@@ -9,11 +11,13 @@ const INNER = `${COMPOSE_CONTEXT} > !AgentChatComposerNone`;
 export const plainBindings = () => [
   { keystroke: "enter", action: ENTER_ACTION, context: COMPOSE_CONTEXT },
   { keystroke: "shift-enter", action: NEWLINE_ACTION, context: COMPOSE_CONTEXT },
+  { keystroke: CLEAR_KEY, action: CLEAR_ACTION, context: COMPOSE_CONTEXT },
 ];
 
 export const innerBindings = () => [
   { keystroke: "enter", action: ENTER_ACTION, context: INNER },
   { keystroke: "shift-enter", action: NEWLINE_ACTION, context: INNER },
+  { keystroke: CLEAR_KEY, action: CLEAR_ACTION, context: INNER },
 ];
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
@@ -87,15 +91,31 @@ export function statusWhy(result) {
   return "Claude is waiting on you in the terminal";
 }
 
-export function sentWhy(result) {
+export function stopWhy(result) {
+  const why = statusWhy(result);
+  if (why) return why;
+  return docOf(result).status?.state === "working" ? null : "Claude is not working, so there is no turn to stop";
+}
+
+export function sendButton({ sending = false, stopping = false, text = "", working = false } = {}) {
+  if (stopping) return { label: "Stopping…", act: null };
+  if (sending) return { label: "Sending…", act: null };
+  if (String(text ?? "").trim()) return { label: working ? "Queue" : "Send", act: "send" };
+  return working ? { label: "Stop", act: "stop" } : { label: "Send", act: null };
+}
+
+export function sentWhy(result, unconfirmed = "hc did not confirm the send, so check the terminal before you send again") {
   const doc = docOf(result);
   if (result?.code === 0 && doc && !doc.error && doc.started !== false) return null;
   if (typeof doc?.error?.message === "string") return `hc refused it: ${doc.error.message}`;
-  return "hc did not confirm the send, so check the terminal before you send again";
+  return unconfirmed;
 }
+
+export const stoppedWhy = (result) => sentWhy(result, "hc did not confirm the Esc, so check the terminal");
 
 export const sendArgs = (terminal, text) => ["send", "--json", terminal, "--", text];
 export const sendNowArgs = (terminal) => ["keys", "--json", terminal, "ctrl+enter"];
+export const stopArgs = (terminal) => ["keys", "--json", terminal, "esc"];
 
 const sentForm = (text) => String(text ?? "").replace(/\r\n?/g, "\n").trim();
 

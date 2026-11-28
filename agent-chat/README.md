@@ -86,9 +86,13 @@ This folder has three parts:
 - Folds thinking, tool calls and sub-agents into one line each, with a Lucide
   icon, a spinner while they run, and their status. Open a line to see its
   detail. A sub-agent opens to its own steps.
-- Shows a strip of sub-agents above the message box: name, what it does,
-  status, tokens and run time. A finished agent stays for 1 minute, and a
-  failed one for 5 minutes.
+- Lists the agents below the message box: name, what it does, status,
+  tokens and run time. A finished agent stays for 1 minute, and a failed one
+  for 5 minutes.
+  - Claude itself comes first, as **Claude**, while Herdr shows it working or
+    waiting on you. It shows its current step and the time since your
+    prompt. After the turn it shows your prompt and **done**.
+  - Its sub-agents follow.
 - Shows each `AskUserQuestion` call as a card, with every option, its
   description and its preview, single or multiple choice, and a row to type
   your own answer.
@@ -126,7 +130,14 @@ This folder has three parts:
 - Has a message box that sends Markdown to Claude.
   - Drop files on the box, or pick them with **Files**, to add their paths.
     A drop on a card's own-answer row adds the paths there.
-  - Keeps an unsent draft for each terminal.
+  - Keeps an unsent draft for each terminal. **Clear** empties the box and
+    the kept draft, with the file paths in it.
+  - The send button reads **Send**, or **Queue** while Claude works. A
+    message sent while Claude works waits in Claude Code's queue.
+  - While Claude works and the box is empty, the button reads **Stop**. Stop
+    presses Esc in the terminal, which interrupts the turn. It first checks
+    that Claude works and that no question or permission prompt is open, and
+    says why when it presses nothing.
   - Sends nothing while a card is open or Claude waits on you in the
     terminal, and says why. Your text stays in the box.
 - Stays at the bottom as new rows arrive. Scroll up to read, and it stops
@@ -210,6 +221,7 @@ open or close it.
 | `h` or Left | Close the row, or go to the row it sits in |
 | `m` | Show all of a long open row |
 | `s` | Send a queued message now |
+| `x` | Stop Claude's turn |
 | `a` or Tab | Go to the question or approval card |
 | `i` | Go to the message box |
 | Esc | Show the terminal, or focus it when both panes show |
@@ -256,6 +268,7 @@ type, Enter answers with the note, and Esc keeps the text and stops typing.
 | --- | --- |
 | Enter | Send |
 | Shift+Enter | New line |
+| Cmd+Shift+Backspace | Clear the box |
 | Enter inside an open code fence | New line |
 | Esc | Leave the box |
 
@@ -319,6 +332,9 @@ Every commit to `main` ships. There are no version numbers.
   terminal.
 - The chat pane takes the keyboard up to a quarter second after it is
   shown.
+- Stop checks the terminal just before it presses Esc. A question or
+  permission prompt that opens in the moment after that check gets the Esc,
+  which cancels it.
 - Typed text in a card is pasted into the terminal. If you press a key in the
   terminal in the moment after the card's last check, that key can mix in
   with the answer.

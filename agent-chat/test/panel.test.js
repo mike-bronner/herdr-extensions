@@ -301,11 +301,12 @@ test("follow pins at the end, keeps a pin while the content grows under it, and 
 
 test("keyAction maps the panel's keys and leaves chords to Herdr", () => {
   const press = (key, modifiers = {}) => keyAction({ key, modifiers });
-  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "escape", "a", "tab", "i"].map((k) => press(k)),
-    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "leave", "answer", "answer", "compose"]);
+  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "escape", "a", "tab", "i", "x"].map((k) => press(k)),
+    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "leave", "answer", "answer", "compose", "stop"]);
   assert.equal(press("g", { shift: true }), "latest");
   for (const modifiers of [{ control: true }, { alt: true }, { platform: true }, { function: true }, { shift: true }]) assert.equal(press("j", modifiers), null, JSON.stringify(modifiers));
-  assert.equal(press("x"), null);
+  assert.equal(press("x", { platform: true }), null);
+  assert.equal(press("q"), null);
   assert.equal(keyAction(null), null);
 });
 

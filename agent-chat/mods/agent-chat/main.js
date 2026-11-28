@@ -4,13 +4,13 @@ import { agents, appHome, checking, closeOverlay, exec, focused, hc, home, nextC
 import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
-import { ACTIVITY_KEY, stepOf, withStep } from "./doing.js";
+import { ACTIVITY_KEY, leadAgent, stepOf, withStep } from "./doing.js";
 import { createFeed } from "./feed.js";
 import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withoutCards, zoomedIn } from "./card.js";
 import { call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
-import { COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sendNowArgs, sentTexts, sentWhy, statusWhy } from "./composer.js";
+import { CLEAR_ACTION, COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
 import { CREW_ROWS, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
@@ -147,7 +147,7 @@ export default class AgentChat extends View {
     const saved = readDraft(this.draft);
     this.box = TextareaState.new({ placeholder: "Message Claude · Enter sends · Shift+Enter adds a line · drop files here", value: saved });
     this.box.set_auto_grow(...COMPOSE_ROWS);
-    this.compose = { prev: saved, now: saved, sending: false, note: null };
+    this.compose = { prev: saved, now: saved, sending: false, stopping: false, note: null };
     this.composing = false;
     this.box.on("change", (_e, cx) => {
       this.track();
@@ -709,7 +709,7 @@ export default class AgentChat extends View {
 
   sendNow(cx) {
     const text = this.box.value();
-    if (this.compose.sending || !text.trim()) return;
+    if (this.compose.sending || this.compose.stopping || !text.trim()) return;
     this.compose = { ...this.compose, sending: true, note: null };
     cx.notify();
     cx.spawn(async (cx) => {
@@ -734,6 +734,46 @@ export default class AgentChat extends View {
     if (busy) return busy;
     if (!still()) return "Claude took the queued messages already";
     return sentWhy(await hc(args).catch(() => null));
+  }
+
+  clearDraft(cx) {
+    if (this.compose.sending) return;
+    this.setDraft("");
+    this.compose = { ...this.compose, note: null };
+    cx.notify();
+  }
+
+  working() {
+    return this.agentStatus() === "working";
+  }
+
+  agentStatus() {
+    return agents().find((agent) => agent?.address === this.terminal)?.status;
+  }
+
+  stopTurn(cx) {
+    if (this.compose.sending || this.compose.stopping) return;
+    this.compose = { ...this.compose, stopping: true, note: null };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const why = await this.interrupt().catch(() => "the stop failed, so check the terminal");
+      this.compose = { ...this.compose, stopping: false, note: why ? `Not stopped: ${why}.` : null };
+      cx.notify();
+    });
+  }
+
+  async interrupt() {
+    const early = () => {
+      const shown = this.visible();
+      return earlyWhy(claudeIn(terminals(), this.terminal), shown.length, shown[0]?.kind === "permission");
+    };
+    const before = early();
+    if (before) return before;
+    const why = stopWhy(await hc(["get", "--json", this.terminal]).catch(() => null));
+    if (why) return why;
+    const after = early();
+    if (after) return after;
+    return stoppedWhy(await hc(stopArgs(this.terminal)).catch(() => null));
   }
 
   hasQueued() {
@@ -843,7 +883,7 @@ export default class AgentChat extends View {
 
   rebuild() {
     const start = windowStart(this.list.length, this.state.shown);
-    const status = agents().find((agent) => agent?.address === this.terminal)?.status;
+    const status = this.agentStatus();
     const idle = !claudeIn(terminals(), this.terminal) || status === "idle" || status === "done";
     const turns = (this.feed?.turns() ?? []).filter((turn) => !(idle && turn.prompt?.queued));
     this.list = withoutCards(rows(turns, this.state.open), this.cards);
@@ -919,10 +959,11 @@ export default class AgentChat extends View {
       return;
     }
     const action = keyAction(event);
-    if (!action || (action === "answer" && !card) || (action === "compose" && !this.box)) return;
+    if (!action || (action === "answer" && !card) || ((action === "compose" || action === "stop") && !this.box)) return;
     cx.stop_propagation();
     if (action === "answer") this.zone = "card";
     else if (action === "compose") this.box.focus();
+    else if (action === "stop") this.stopTurn(cx);
     else this.apply(action);
     cx.notify();
   }
@@ -1325,17 +1366,21 @@ export default class AgentChat extends View {
   }
 
   crew() {
-    return this.feed?.ready ? activity(this.feed.agents(), Date.now()) : [];
+    if (!this.feed?.ready) return [];
+    const now = Date.now();
+    const lead = claudeIn(terminals(), this.terminal) ? leadAgent(this.feed.turns(), this.feed.lead(), this.agentStatus()) : null;
+    return [...activity(lead ? [lead] : [], now), ...activity(this.feed.agents(), now)];
   }
 
   dock(t) {
     const crew = this.crew();
-    return [...(crew.length ? this.strip(t, crew) : []), ...(this.visible().length ? [this.cardList(t)] : []), ...(this.terminal ? [this.composer(t)] : [])];
+    return [...(this.visible().length ? [this.cardList(t)] : []), ...(this.terminal ? [this.composer(t)] : []), ...(crew.length ? this.strip(t, crew) : [])];
   }
 
   composer(t) {
-    const { sending, note } = this.compose;
-    const ready = !sending && Boolean(this.box.value().trim());
+    const { sending, stopping, note } = this.compose;
+    const text = this.box.value();
+    const send = sendButton({ sending, stopping, text, working: this.working() });
     const button = (id, label, enabled, act) => div().id(id).flex_none().px(10).py(4).rounded(6).text_size(12).cursor_pointer()
       .border_1().border_color(t.border).text_color(enabled ? t.foreground : t.dim)
       .hover((s) => s.bg(t.hover))
@@ -1353,11 +1398,13 @@ export default class AgentChat extends View {
           .key_context(COMPOSE_CONTEXT)
           .on_action(ENTER_ACTION, (_e, cx) => this.enter(cx, this.box.value(), false))
           .on_action(NEWLINE_ACTION, (_e, cx) => this.newline(cx))
+          .on_action(CLEAR_ACTION, (_e, cx) => this.clearDraft(cx))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click(() => this.box.focus())
           .child(Textarea.new(this.box).id("chat-compose-input").w_full().text_size(14).text_color(t.foreground)))
         .child(button("chat-compose-files", "Files", true, (cx) => this.pick(cx)))
-        .child(button("chat-compose-send", sending ? "Sending…" : "Send", ready, (cx) => this.sendNow(cx))));
+        .child(button("chat-compose-clear", "Clear", !sending && Boolean(text), (cx) => this.clearDraft(cx)))
+        .child(button("chat-compose-send", send.label, Boolean(send.act), (cx) => (send.act === "stop" ? this.stopTurn(cx) : this.sendNow(cx)))));
   }
 
   strip(t, crew) {

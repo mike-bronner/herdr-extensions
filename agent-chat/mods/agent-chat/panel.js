@@ -278,7 +278,7 @@ export function keyAction(event) {
     "]": "next-turn", "[": "prev-turn",
     m: "more", escape: "leave",
     a: "answer", tab: "answer",
-    i: "compose",
+    i: "compose", x: "stop",
   }[key] ?? null;
 }
 

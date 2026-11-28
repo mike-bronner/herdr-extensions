@@ -699,6 +699,20 @@ test("agents lists each sub-agent with its type, time span, latest token count a
   }]);
 });
 
+test("lead gives the main thread's last write time and latest token count, and no sub-agent's line moves them", () => {
+  const reader = createReader();
+  assert.deepEqual(reader.lead(), { last: null, tokens: null });
+  const main = (uuid, at, usage) => ({ ...assistant(uuid, [{ type: "text", text: "Working." }], { timestamp: at }), message: { id: `msg-${uuid}`, role: "assistant", content: [{ type: "text", text: "Working." }], usage } });
+  reader.push(jsonl([
+    user("u-1", "Go.", { timestamp: "2026-11-27T12:00:00.000Z" }),
+    main("m-1", "2026-11-27T12:00:04.000Z", { input_tokens: 10, cache_read_input_tokens: 30000, output_tokens: 90 }),
+    { ...main("s-1", "2026-11-27T12:00:09.000Z", { input_tokens: 1, output_tokens: 1 }), isSidechain: true, agentId: "aq" },
+    { ...main("s-2", "2026-11-27T12:00:10.000Z", { input_tokens: 1, output_tokens: 1 }), isSidechain: true },
+  ]));
+  assert.deepEqual(reader.lead(), { last: Date.parse("2026-11-27T12:00:04.000Z"), tokens: 30100 });
+  assert.equal(reader.agents().find((agent) => agent.agentId === "aq").tokens, 2);
+});
+
 test("a foreground agent with no result yet is matched to its row through its meta file, and an agent known only by its meta takes its status from finished", () => {
   const reader = createReader();
   reader.push(jsonl([assistant("a-fg", [{ type: "tool_use", id: "ag-fg", name: "Agent", input: { description: "Inline job", subagent_type: "helper" } }], { timestamp: "2026-11-27T12:00:00.000Z" })]));

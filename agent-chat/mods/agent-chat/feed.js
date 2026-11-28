@@ -86,6 +86,7 @@ export function createFeed(path, make = createReader) {
     sync,
     turns: () => reader.turns(),
     agents: () => reader.agents(),
+    lead: () => reader.lead(),
     get version() { return version; },
     get ready() { return ready; },
   };

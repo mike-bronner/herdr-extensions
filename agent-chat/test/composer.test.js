@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, pathInsert, plainBindings, sendArgs, sendNowArgs, sentWhy, statusWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
+import { CLEAR_ACTION, COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, pathInsert, plainBindings, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 const json = (doc, code = 0) => ({ code, stdout: JSON.stringify(doc), stderr: "" });
@@ -110,6 +110,40 @@ test("sentWhy passes only a confirmed send and quotes hc's own refusal", () => {
   }
 });
 
+test("stopWhy allows only a working terminal, and refuses a blocked, idle or unreadable one", () => {
+  assert.equal(stopWhy(json({ status: { state: "working" } })), null);
+  assert.match(stopWhy(json({ status: { state: "blocked", kind: "question" } })), /waiting on a question/);
+  assert.match(stopWhy(json({ status: { state: "blocked", kind: "permission" } })), /permission prompt/);
+  assert.match(stopWhy(json({ status: { state: "blocked" } })), /waiting on you/);
+  for (const state of ["idle", "done", undefined]) assert.match(stopWhy(json({ status: { state } })), /not working, so there is no turn to stop/, String(state));
+  assert.match(stopWhy(json({ status: null })), /not working/);
+  for (const bad of [null, json({ status: { state: "working" } }, 3), json({ error: { message: "x" } }), { code: 0, stdout: "not json" }]) {
+    assert.match(stopWhy(bad), /could not read/, JSON.stringify(bad));
+  }
+});
+
+test("stopArgs presses Esc, the key Claude Code interrupts a turn on", () => {
+  assert.deepEqual(stopArgs("t1"), ["keys", "--json", "t1", "esc"]);
+});
+
+test("stoppedWhy passes a confirmed Esc, quotes hc's own refusal, and names the Esc, not a send, when hc does not confirm it", () => {
+  assert.equal(stoppedWhy(json({ status: "working", turn: 1 })), null);
+  assert.equal(stoppedWhy(json({ error: { kind: "gone", message: "t1 has ended" } }, 9)), "hc refused it: t1 has ended");
+  for (const bad of [null, json({ started: false }), json({ status: "working" }, 1), { code: 0, stdout: "" }]) {
+    assert.equal(stoppedWhy(bad), "hc did not confirm the Esc, so check the terminal", JSON.stringify(bad));
+  }
+});
+
+test("sendButton sends text, queues it while Claude works, offers Stop for an empty box while Claude works, and does nothing mid-send or mid-stop", () => {
+  assert.deepEqual(sendButton({ text: "Hi" }), { label: "Send", act: "send" });
+  assert.deepEqual(sendButton({ text: "Hi", working: true }), { label: "Queue", act: "send" });
+  assert.deepEqual(sendButton({ text: " \n ", working: true }), { label: "Stop", act: "stop" });
+  assert.deepEqual(sendButton({ text: "", working: false }), { label: "Send", act: null });
+  assert.deepEqual(sendButton({ text: "Hi", working: true, sending: true }), { label: "Sending…", act: null });
+  assert.deepEqual(sendButton({ text: "", working: true, stopping: true }), { label: "Stopping…", act: null });
+  assert.deepEqual(sendButton(), { label: "Send", act: null });
+});
+
 test("sendArgs ends hc's options before the text, so a leading dash is sent as typed", () => {
   assert.deepEqual(sendArgs("t1", "-v please"), ["send", "--json", "t1", "--", "-v please"]);
 });
@@ -119,9 +153,9 @@ test("sendNowArgs presses ctrl+enter, the key Claude Code names for sending a qu
   assert.equal(sentWhy(json({ status: "working", turn: 1 })), null);
 });
 
-test("the key bindings send on Enter and add a line on Shift+Enter, only inside the composer's context", () => {
+test("the key bindings send on Enter, add a line on Shift+Enter and clear on Cmd+Shift+Backspace, only inside the composer's context", () => {
   for (const list of [plainBindings(), innerBindings()]) {
-    assert.deepEqual(list.map((b) => [b.keystroke, b.action]), [["enter", ENTER_ACTION], ["shift-enter", NEWLINE_ACTION]]);
+    assert.deepEqual(list.map((b) => [b.keystroke, b.action]), [["enter", ENTER_ACTION], ["shift-enter", NEWLINE_ACTION], ["cmd-shift-backspace", CLEAR_ACTION]]);
   }
   assert.ok(plainBindings().every((b) => b.context === COMPOSE_CONTEXT));
   assert.ok(innerBindings().every((b) => b.context.startsWith(`${COMPOSE_CONTEXT} > `)));

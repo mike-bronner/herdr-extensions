@@ -165,6 +165,7 @@ export function createReader({ sent } = {}) {
   const calls = new Map();
   const linked = new Map();
   const stats = new Map();
+  const lead = { started: null, last: null, tokens: null };
   const metas = new Map();
   const resumes = new Map();
   const restarts = new Map();
@@ -435,14 +436,17 @@ export function createReader({ sent } = {}) {
       .map((waiting) => ({ id: queuedId(waiting), kind: "prompt", display: "expanded", summary: oneLine(clean(waiting.text, false)), detail: clean(waiting.text), timestamp: waiting.timestamp, queued: true }));
   }
 
-  function track(context) {
-    if (!context.agentId) return;
-    const stat = stats.get(context.agentId) ?? { started: null, last: null, tokens: null };
+  function tally(stat, context) {
     const at = Date.parse(context.timestamp ?? "");
     if (Number.isFinite(at)) Object.assign(stat, { started: Math.min(stat.started ?? at, at), last: Math.max(stat.last ?? at, at) });
     const usage = context.entry.type === "assistant" && isObject(context.entry.message) ? context.entry.message.usage : null;
     if (isObject(usage)) stat.tokens = usageTotal(usage);
-    stats.set(context.agentId, stat);
+    return stat;
+  }
+
+  function track(context) {
+    if (context.agentId === null) return tally(lead, context);
+    if (context.agentId) stats.set(context.agentId, tally(stats.get(context.agentId) ?? { started: null, last: null, tokens: null }, context));
   }
 
   function agentItem(agentId) {
@@ -563,5 +567,5 @@ export function createReader({ sent } = {}) {
     return result;
   }
 
-  return { push, turns, meta, agents: crew };
+  return { push, turns, meta, agents: crew, lead: () => ({ last: lead.last, tokens: lead.tokens }) };
 }
