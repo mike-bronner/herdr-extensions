@@ -4,16 +4,17 @@ import { agents, appHome, checking, closeOverlay, exec, focused, hc, home, nextC
 import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
+import { FILES_ACTION, attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
 import { ACTIVITY_KEY, leadAgent, stepOf, withStep } from "./doing.js";
 import { createFeed } from "./feed.js";
 import { createReader } from "./transcript.js";
-import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withoutCards, zoomedIn } from "./card.js";
+import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withFiles, withoutCards, zoomedIn } from "./card.js";
 import { call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
-import { CLEAR_ACTION, COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
+import { ANSWER_CONTEXT, CLEAR_ACTION, COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, plainBindings, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
+import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SYNC_MS = 5000;
@@ -24,6 +25,9 @@ const CREW_ROW_HEIGHT = 22;
 const CREW_NAME_WIDTH = 140;
 const CREW_PAD = 6;
 const MEASURE = 620;
+const CHIP = 64;
+const CHIP_NAME_WIDTH = 120;
+const FILE_ICON = "mods/agent-chat/file.svg";
 
 const FOLDERS = ["questions", "permissions"];
 
@@ -38,6 +42,8 @@ const stoppedText = (result) => result.typed
 let bound = false;
 
 const imagesOf = (item) => (Array.isArray(item.images) ? item.images : []);
+
+const storage = () => (typeof localStorage === "undefined" ? null : localStorage);
 
 function readDraft(key) {
   try {
@@ -145,7 +151,13 @@ export default class AgentChat extends View {
     this.input.on("blur", (_e, cx) => this.endTyping(cx, false, false));
     this.draft = draftKey(this.terminal);
     const saved = readDraft(this.draft);
-    this.box = TextareaState.new({ placeholder: "Message Claude · Enter sends · Shift+Enter adds a line · drop files here", value: saved });
+    this.filesAt = filesKey(this.terminal);
+    this.files = savedFiles(this.filesAt, storage());
+    this.filesFocus = cx.focus_handle();
+    this.cardFilesFocus = cx.focus_handle();
+    this.chipAt = null;
+    this.hovered = null;
+    this.box = TextareaState.new({ placeholder: "Message Claude · Enter sends · Shift+Enter adds a line · drop files anywhere", value: saved });
     this.box.set_auto_grow(...COMPOSE_ROWS);
     this.compose = { prev: saved, now: saved, sending: false, stopping: false, note: null };
     this.composing = false;
@@ -540,6 +552,7 @@ export default class AgentChat extends View {
     if (card.kind === "permission") return this.permissionAct(card, state, action, cx, at);
     const { state: next, effect } = cardStep(card, at === undefined ? state : { ...state, cursor: at }, action);
     this.answers.set(id, next);
+    if (next.files !== state.files) this.hovered = null;
     this.active = id;
     this.zone = effect === "feed" ? "feed" : "card";
     if (effect === "type") this.startTyping(card, stops(card, next.tab)[next.cursor].q);
@@ -616,31 +629,37 @@ export default class AgentChat extends View {
     cx.notify();
   }
 
-  dropOnCard(card, q, paths, cx) {
+  dropAnywhere(paths, cx, from = "the drop") {
+    const card = this.activeCard();
+    const target = dropTarget(card, card && this.answers.get(card.id));
+    if (target.to === "card") this.dropOnCard(card, target.q, paths, cx, from);
+    else if (target.to === "box") this.addPaths(paths, cx, from);
+    else {
+      this.compose = { ...this.compose, note: `Nothing added: ${target.why}.` };
+      cx.notify();
+    }
+  }
+
+  dropOnCard(card, q, paths, cx, from = "the drop") {
     const state = this.answers.get(card.id);
-    if (!state || state.sending) return;
-    const here = this.typing?.id === card.id && this.typing.q === q;
-    const value = here ? this.input.value() : state.texts[q];
-    const range = here ? this.input.selected_range() : { start: value.length, end: value.length };
-    const text = pathInsert(paths, value, range);
-    if (!text) {
-      this.compose = { ...this.compose, note: "Nothing added: the drop held no file path on this computer." };
+    if (!state) return;
+    const next = state.sending ? null : attachTo(card, state, q, paths);
+    if (!next) {
+      this.compose = { ...this.compose, note: state.sending ? "Nothing added: the card is typing its answer into the terminal." : `Nothing added: ${from} held no file path on this computer.` };
       cx.notify();
       return;
     }
-    const next = value.slice(0, range.start) + text + value.slice(range.end);
-    this.answers.set(card.id, typed(card, state, q, next));
+    this.answers.set(card.id, next);
+    this.hovered = null;
     this.active = card.id;
     this.zone = "card";
-    if (here) this.input.set_value(next);
-    else this.startTyping(card, q);
     cx.notify();
   }
 
   async send(cx, card) {
     const state = this.answers.get(card.id);
     if (!state || !answerOf(card, state)) return;
-    await this.typeFor(cx, card, (io) => typeAnswer(io, this.terminal, card, state));
+    await this.typeFor(cx, card, (io) => typeAnswer(io, this.terminal, card, withFiles(card, state)));
   }
 
   dialogIo(cx) {
@@ -707,8 +726,16 @@ export default class AgentChat extends View {
     cx.notify();
   }
 
+  setFiles(list) {
+    this.files = list;
+    this.hovered = null;
+    saveFiles(this.filesAt, list, storage());
+  }
+
   sendNow(cx) {
-    const text = this.box.value();
+    const written = this.box.value();
+    const files = this.files;
+    const text = withPaths(written, files);
     if (this.compose.sending || this.compose.stopping || !text.trim()) return;
     this.compose = { ...this.compose, sending: true, note: null };
     cx.notify();
@@ -718,7 +745,8 @@ export default class AgentChat extends View {
       this.compose = { ...this.compose, sending: false, note: why ? `Not sent: ${why}. Your text stays in the box.` : null };
       if (!why) {
         const left = this.box.value();
-        if (left.startsWith(text)) this.setDraft(left.slice(text.length));
+        this.setFiles(this.files.filter((path) => !files.includes(path)));
+        if (left.startsWith(written)) this.setDraft(left.slice(written.length));
         else this.compose = { ...this.compose, note: "Sent. The box still holds the sent text and your edit." };
         this.apply("latest");
       }
@@ -739,6 +767,7 @@ export default class AgentChat extends View {
   clearDraft(cx) {
     if (this.compose.sending) return;
     this.setDraft("");
+    this.setFiles([]);
     this.compose = { ...this.compose, note: null };
     cx.notify();
   }
@@ -792,14 +821,14 @@ export default class AgentChat extends View {
   }
 
   addPaths(paths, cx, from = "the drop") {
-    const text = pathInsert(paths, this.box.value(), this.box.selected_range());
-    if (!text) {
+    const list = attach(this.files, paths);
+    if (!list) {
       this.compose = { ...this.compose, note: `Nothing added: ${from} held no file path on this computer.` };
       cx.notify();
       return;
     }
-    this.box.replace(text);
-    this.track();
+    this.setFiles(list);
+    this.compose = { ...this.compose, note: null };
     this.box.focus();
     cx.notify();
   }
@@ -814,7 +843,7 @@ export default class AgentChat extends View {
         cx.notify();
         return;
       }
-      if (paths) this.addPaths(paths, cx, "the picked files");
+      if (paths) this.dropAnywhere(paths, cx, "the picked files");
     });
   }
 
@@ -1277,7 +1306,7 @@ export default class AgentChat extends View {
     return v_flex().id(`card-${card.id}-review`).gap(6)
       .child(div().text_size(14).text_color(t.foreground).child("Review your answers"))
       .children(card.questions.map((q, n) => {
-        const value = answerFor(q, state.picks[n], state.texts[n]);
+        const value = answerFor(q, state.picks[n], ownText(state, n));
         return v_flex().id(`card-${card.id}-review-${n}`).gap(2)
           .child(div().text_size(13).text_color(t.muted).whitespace_normal().child(`● ${q.question}`))
           .child(div().ml(12).text_size(13).text_color(value ? t.foreground : t.blocked).whitespace_normal().child(value ? `→ ${value}` : "→ Not answered yet"));
@@ -1355,14 +1384,115 @@ export default class AgentChat extends View {
             .when(Boolean(o.description), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(o.description)))
             .when(typeof o.preview === "string", (el) => el.child(div().mt(4).px(8).py(6).rounded(6).bg(t.background).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(o.preview)))));
       }))
-      .child(row(other).on_drop((event, cx) => this.dropOnCard(card, at, event?.paths, cx)).child(h_flex().gap(8).items_center()
-        .child(div().flex_none().text_color(state.texts[at].trim() ? t.accent : t.dim).child("✎"))
+      .child(row(other).on_drop((event, cx) => {
+        cx.stop_propagation();
+        this.dropOnCard(card, at, event?.paths, cx);
+      }).child(h_flex().gap(8).items_center()
+        .child(div().flex_none().text_color(ownText(state, at).trim() ? t.accent : t.dim).child("✎"))
         .child(typing
           ? div().id(`card-${card.id}-input`).flex_1().min_w(0).px(6).py(2).rounded(6).border_1().border_color(t.accent).bg(t.background)
+            .key_context(ANSWER_CONTEXT)
+            .on_action(FILES_ACTION, (_e, cx) => this.focusChips({ id: card.id, q: at }, undefined, cx))
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => cx.stop_propagation())
             .child(Input.new(this.input).w_full().text_size(13).text_color(t.foreground))
-          : div().flex_1().min_w(0).text_size(13).whitespace_normal().text_color(state.texts[at] ? t.foreground : t.dim).child(state.texts[at] || "Type your own answer"))));
+          : div().flex_1().min_w(0).text_size(13).whitespace_normal().text_color(state.texts[at] ? t.foreground : t.dim).child(state.texts[at] || "Type your own answer"))))
+      .when((state.files?.[at] ?? []).length > 0, (el) => el.child(div().ml(32).child(this.chipRow(t, `card-${card.id}-files-${at}`, { id: card.id, q: at }, state.files[at]))));
+  }
+
+  chipsOf(where) {
+    if (where === "box") return this.files;
+    return this.answers.get(where.id)?.files?.[where.q] ?? [];
+  }
+
+  focusChips(where, at, cx) {
+    const list = this.chipsOf(where);
+    if (!list.length) {
+      cx.propagate();
+      return;
+    }
+    if (where !== "box" && this.typing) this.endTyping(cx, false, false);
+    if (where !== "box") {
+      this.active = where.id;
+      this.zone = "card";
+    }
+    this.chipAt = { where, at: at ?? list.length - 1 };
+    (where === "box" ? this.filesFocus : this.cardFilesFocus).focus();
+    cx.notify();
+  }
+
+  removeChip(where, at, cx) {
+    if (where === "box") this.setFiles(detach(this.files, at));
+    else {
+      const card = this.cards.find((c) => c.id === where.id);
+      const state = this.answers.get(where.id);
+      if (!card || !state || state.sending) return;
+      this.answers.set(card.id, detachFrom(card, state, where.q, at));
+      this.hovered = null;
+    }
+    cx.notify();
+  }
+
+  leaveChips(where, cx) {
+    this.chipAt = null;
+    const card = where === "box" ? null : this.cards.find((c) => c.id === where.id);
+    if (where === "box") this.box.focus();
+    else if (card && this.answers.has(card.id) && !this.answers.get(card.id).sending) this.startTyping(card, where.q);
+    else this.h.focus();
+    cx.notify();
+  }
+
+  chipKeyDown(where, event, cx) {
+    cx.stop_propagation();
+    const action = chipKey(event);
+    if (!action) return;
+    const step = chipStep(this.chipsOf(where).length, this.chipAt?.at, action);
+    if (step.remove !== undefined) this.removeChip(where, step.remove, cx);
+    if (step.back || !this.chipsOf(where).length) return this.leaveChips(where, cx);
+    this.chipAt = { where, at: step.at };
+    cx.notify();
+  }
+
+  chipRow(t, id, where, list) {
+    const focus = where === "box" ? this.filesFocus : this.cardFilesFocus;
+    const held = this.chipAt?.where;
+    const mine = held === where || (held && held !== "box" && where !== "box" && held.id === where.id && held.q === where.q);
+    const keyed = Boolean(mine) && focus.is_focused();
+    return v_flex().id(id).gap(4)
+      .when(where === "box" || Boolean(mine), (el) => el.track_focus(focus))
+      .on_key_down((e, cx) => this.chipKeyDown(where, e, cx))
+      .child(h_flex().flex_wrap().gap(6).children(list.map((path, at) => this.chip(t, `${id}-${at}`, path, keyed && this.chipAt.at === at, where, at))))
+      .when(keyed, (el) => el.child(div().text_size(11).text_color(t.dim).child("←/→ pick · Backspace removes · Esc back to typing")));
+  }
+
+  chip(t, id, path, selected, where, at) {
+    const rel = PICTURE.test(path) ? this.previews.shown(path) : null;
+    return div().id(id).relative().flex_none().h(CHIP).rounded(6).overflow_hidden().border_1().border_color(selected ? t.accent : t.border).bg(t.surface).cursor_pointer()
+      .tooltip(path)
+      .on_hover((hovered, cx) => {
+        if (hovered) this.hovered = id;
+        else if (this.hovered === id) this.hovered = null;
+        cx.notify();
+      })
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.focusChips(where, at, cx);
+      })
+      .child(rel
+        ? image(rel).size(CHIP)
+        : h_flex().h_full().px(8).gap(6).items_center()
+          .child(svg(FILE_ICON).flex_none().size(16))
+          .child(div().min_w(0).max_w(CHIP_NAME_WIDTH).truncate().text_size(12).text_color(t.foreground).child(fileName(path))))
+      .when(selected || this.hovered === id, (el) => el.child(div().id(`${id}-remove`).absolute().top(2).right(2).size(18).rounded(9).flex().items_center().justify_center()
+        .bg(t.background).border_1().border_color(t.border).text_size(12).text_color(t.foreground).cursor_pointer()
+        .tooltip("Remove")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.removeChip(where, at, cx);
+        })
+        .child("×")));
   }
 
   crew() {
@@ -1380,7 +1510,7 @@ export default class AgentChat extends View {
   composer(t) {
     const { sending, stopping, note } = this.compose;
     const text = this.box.value();
-    const send = sendButton({ sending, stopping, text, working: this.working() });
+    const send = sendButton({ sending, stopping, text: withPaths(text, this.files), working: this.working() });
     const button = (id, label, enabled, act) => div().id(id).flex_none().px(10).py(4).rounded(6).text_size(12).cursor_pointer()
       .border_1().border_color(t.border).text_color(enabled ? t.foreground : t.dim)
       .hover((s) => s.bg(t.hover))
@@ -1391,19 +1521,20 @@ export default class AgentChat extends View {
       })
       .child(label);
     return v_flex().id("chat-composer").flex_none().px(12).py(8).gap(6).border_t(1).border_color(t.border)
-      .on_drop((event, cx) => this.addPaths(event?.paths, cx))
       .when(Boolean(note), (el) => el.child(div().id("chat-composer-note").text_size(12).text_color(t.blocked).whitespace_normal().child(note)))
+      .when(this.files.length > 0, (el) => el.child(this.chipRow(t, "chat-files", "box", this.files)))
       .child(h_flex().id("chat-composer-row").gap(8).items_end()
         .child(div().id("chat-compose-box").flex_1().min_w(0).px(8).py(6).rounded(8).border_1().border_color(this.composing ? t.accent : t.border).bg(t.background)
           .key_context(COMPOSE_CONTEXT)
           .on_action(ENTER_ACTION, (_e, cx) => this.enter(cx, this.box.value(), false))
           .on_action(NEWLINE_ACTION, (_e, cx) => this.newline(cx))
           .on_action(CLEAR_ACTION, (_e, cx) => this.clearDraft(cx))
+          .on_action(FILES_ACTION, (_e, cx) => this.focusChips("box", undefined, cx))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click(() => this.box.focus())
           .child(Textarea.new(this.box).id("chat-compose-input").w_full().text_size(14).text_color(t.foreground)))
         .child(button("chat-compose-files", "Files", true, (cx) => this.pick(cx)))
-        .child(button("chat-compose-clear", "Clear", !sending && Boolean(text), (cx) => this.clearDraft(cx)))
+        .child(button("chat-compose-clear", "Clear", !sending && Boolean(text || this.files.length), (cx) => this.clearDraft(cx)))
         .child(button("chat-compose-send", send.label, Boolean(send.act), (cx) => (send.act === "stop" ? this.stopTurn(cx) : this.sendNow(cx)))));
   }
 
@@ -1449,6 +1580,7 @@ export default class AgentChat extends View {
       .track_focus(this.h)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_mouse_down("left", () => this.h.focus())
+      .when(Boolean(this.terminal), (el) => el.on_drop((event, cx) => this.dropAnywhere(event?.paths, cx)))
       .when(Boolean(this.terminal) && !this.pane, (el) => el.child(this.lost(t)))
       .child(this.body(t))
       .children(this.dock(t))

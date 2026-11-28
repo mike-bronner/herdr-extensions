@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CLEAR_ACTION, COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, pathInsert, plainBindings, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
+import { FILES_ACTION } from "../mods/agent-chat/attach.js";
+import { ANSWER_CONTEXT, CLEAR_ACTION, COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, plainBindings, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 const json = (doc, code = 0) => ({ code, stdout: JSON.stringify(doc), stderr: "" });
@@ -61,25 +62,6 @@ test("afterEnter sends outside a fence, adds or keeps a line break inside one an
   assert.deepEqual(afterEnter(closed, closed, at(closed.length), false), { act: "send", text: closed });
   assert.deepEqual(afterEnter(closed, closed, at(7), false), { act: "newline" }, "the cursor inside the fence decides, not the end of the text");
   assert.deepEqual(afterEnter("x", "x", null, false), { act: "send", text: "x" });
-});
-
-test("pathInsert writes absolute paths for the cursor, quoted when they hold a space or a quote", () => {
-  assert.equal(pathInsert(["/a/b.txt"], "", at(0)), "/a/b.txt ");
-  assert.equal(pathInsert(["/a/my file.txt"], "", at(0)), "\"/a/my file.txt\" ");
-  assert.equal(pathInsert(["/a/say \"hi\".txt"], "", at(0)), "\"/a/say \\\"hi\\\".txt\" ");
-  assert.equal(pathInsert(["/x", "/y z"], "", at(0)), "/x \"/y z\" ");
-  assert.equal(pathInsert(["/x"], "see", at(3)), " /x ", "a space from the word before");
-  assert.equal(pathInsert(["/x"], "see  now", at(4)), "/x", "no doubled space");
-  assert.equal(pathInsert(["/x"], "see now", { start: 3, end: 3 }), " /x");
-  assert.equal(pathInsert(["/x"], "ab", { start: 0, end: 2 }), "/x ", "replaces a selection");
-});
-
-test("pathInsert drops anything that is not an absolute path on this computer, and gives null when nothing is left", () => {
-  assert.equal(pathInsert(["rel/path", 7, null, "/ok", "/bad\u0007bell", "/bad\nline"], "", at(0)), "/ok ");
-  assert.equal(pathInsert(["rel"], "", at(0)), null);
-  assert.equal(pathInsert([], "", at(0)), null);
-  assert.equal(pathInsert(null, "", at(0)), null);
-  assert.equal(pathInsert("/a", "", at(0)), null);
 });
 
 test("earlyWhy refuses a terminal with no Claude and a session that has a question open", () => {
@@ -153,12 +135,13 @@ test("sendNowArgs presses ctrl+enter, the key Claude Code names for sending a qu
   assert.equal(sentWhy(json({ status: "working", turn: 1 })), null);
 });
 
-test("the key bindings send on Enter, add a line on Shift+Enter and clear on Cmd+Shift+Backspace, only inside the composer's context", () => {
+test("the key bindings send on Enter, add a line on Shift+Enter, clear on Cmd+Shift+Backspace, and reach the attachments on Shift+Tab, only inside the box's or the answer field's context", () => {
   for (const list of [plainBindings(), innerBindings()]) {
-    assert.deepEqual(list.map((b) => [b.keystroke, b.action]), [["enter", ENTER_ACTION], ["shift-enter", NEWLINE_ACTION], ["cmd-shift-backspace", CLEAR_ACTION]]);
+    assert.deepEqual(list.map((b) => [b.keystroke, b.action]), [["enter", ENTER_ACTION], ["shift-enter", NEWLINE_ACTION], ["cmd-shift-backspace", CLEAR_ACTION], ["shift-tab", FILES_ACTION], ["shift-tab", FILES_ACTION]]);
   }
-  assert.ok(plainBindings().every((b) => b.context === COMPOSE_CONTEXT));
-  assert.ok(innerBindings().every((b) => b.context.startsWith(`${COMPOSE_CONTEXT} > `)));
+  assert.deepEqual(plainBindings().map((b) => b.context), [COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, ANSWER_CONTEXT]);
+  assert.deepEqual(innerBindings().map((b) => b.context.split(" > ")[0]), [COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, COMPOSE_CONTEXT, ANSWER_CONTEXT]);
+  assert.ok(innerBindings().every((b) => b.context.includes(" > ")));
   assert.equal(draftKey("t1"), "agent-chat.draft.t1");
 });
 

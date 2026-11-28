@@ -1,23 +1,31 @@
+import { FILES_ACTION, FILES_KEY } from "./attach.js";
+
 export const COMPOSE_CONTEXT = "AgentChatComposer";
 export const ENTER_ACTION = "agent_chat_compose_enter";
 export const NEWLINE_ACTION = "agent_chat_compose_newline";
 export const CLEAR_ACTION = "agent_chat_compose_clear";
 export const CLEAR_KEY = "cmd-shift-backspace";
 export const COMPOSE_ROWS = [1, 8];
+export const ANSWER_CONTEXT = "AgentChatAnswer";
 export const draftKey = (terminal) => `agent-chat.draft.${terminal}`;
 
 const INNER = `${COMPOSE_CONTEXT} > !AgentChatComposerNone`;
+const ANSWER_INNER = `${ANSWER_CONTEXT} > !AgentChatComposerNone`;
 
 export const plainBindings = () => [
   { keystroke: "enter", action: ENTER_ACTION, context: COMPOSE_CONTEXT },
   { keystroke: "shift-enter", action: NEWLINE_ACTION, context: COMPOSE_CONTEXT },
   { keystroke: CLEAR_KEY, action: CLEAR_ACTION, context: COMPOSE_CONTEXT },
+  { keystroke: FILES_KEY, action: FILES_ACTION, context: COMPOSE_CONTEXT },
+  { keystroke: FILES_KEY, action: FILES_ACTION, context: ANSWER_CONTEXT },
 ];
 
 export const innerBindings = () => [
   { keystroke: "enter", action: ENTER_ACTION, context: INNER },
   { keystroke: "shift-enter", action: NEWLINE_ACTION, context: INNER },
   { keystroke: CLEAR_KEY, action: CLEAR_ACTION, context: INNER },
+  { keystroke: FILES_KEY, action: FILES_ACTION, context: INNER },
+  { keystroke: FILES_KEY, action: FILES_ACTION, context: ANSWER_INNER },
 ];
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
@@ -51,18 +59,6 @@ export function afterEnter(prev, now, range, shift) {
   const at = undone?.at ?? range?.start ?? text.length;
   if (shift || openFence(text.slice(0, at))) return undone ? { act: "keep" } : { act: "newline" };
   return { act: "send", text };
-}
-
-const quoted = (path) => (/[\s"]/.test(path) ? `"${path.replace(/["\\]/g, "\\$&")}"` : path);
-const usable = (path) => typeof path === "string" && path.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(path);
-
-export function pathInsert(paths, value, range) {
-  const list = (Array.isArray(paths) ? paths : []).filter(usable);
-  if (!list.length) return null;
-  const text = String(value ?? "");
-  const before = text.slice(0, range?.start ?? text.length);
-  const after = text.slice(range?.end ?? text.length);
-  return `${before && !/\s$/.test(before) ? " " : ""}${list.map(quoted).join(" ")}${/^\s/.test(after) ? "" : " "}`;
 }
 
 function docOf(result) {

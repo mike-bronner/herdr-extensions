@@ -1,4 +1,5 @@
 import { PROTOCOL, claudeIn, plainName } from "./panel.js";
+import { attach, detach, withPaths } from "./attach.js";
 
 export const BEAT_MS = 500;
 export const SWEEP_MS = 60000;
@@ -33,7 +34,7 @@ export function readQuestion(doc, name, terminal) {
   return { id: doc.id, terminal: doc.terminal, session_id: doc.session_id, asked_at: doc.asked_at, questions };
 }
 
-export const freshState = (card) => ({ tab: 0, cursor: 0, picks: card.questions.map(() => []), texts: card.questions.map(() => ""), sending: false, stopped: null });
+export const freshState = (card) => ({ tab: 0, cursor: 0, picks: card.questions.map(() => []), texts: card.questions.map(() => ""), files: card.questions.map(() => []), sending: false, stopped: null });
 
 export const tabbed = (card) => card.questions.length > 1;
 
@@ -49,10 +50,14 @@ const KINDS = ["other", "next", "submit", "cancel", "back"];
 
 export const stopOf = (card, match, tab = 0) => stops(card, tab).findIndex((s) => s.q === match.q && s.option === match.option && KINDS.every((kind) => Boolean(s[kind]) === Boolean(match[kind])));
 
+export const ownText = (state, at) => withPaths(state.texts[at], state.files?.[at]);
+
+export const withFiles = (card, state) => ({ ...state, texts: card.questions.map((_q, at) => ownText(state, at)), files: card.questions.map(() => []) });
+
 export function answerOf(card, state) {
   const answers = {};
   for (const [at, q] of card.questions.entries()) {
-    const value = answerFor(q, state.picks[at], state.texts[at]);
+    const value = answerFor(q, state.picks[at], ownText(state, at));
     if (!value) return null;
     answers[q.question] = value;
   }
@@ -66,20 +71,22 @@ export function answerFor(q, picks, text) {
   return value.trim() ? value : null;
 }
 
-export const answered = (card, state, at) => Boolean(answerFor(card.questions[at], state.picks[at], state.texts[at]));
+export const answered = (card, state, at) => Boolean(answerFor(card.questions[at], state.picks[at], ownText(state, at)));
 
 const unanswered = (card, state) => card.questions.findIndex((_q, at) => !answered(card, state, at));
 
 function pick(card, state, q, option) {
   const picks = state.picks.map((list) => [...list]);
   const texts = [...state.texts];
+  const files = card.questions.map((_q, at) => [...(state.files?.[at] ?? [])]);
   if (card.questions[q].multiSelect) {
     picks[q] = picks[q].includes(option) ? picks[q].filter((n) => n !== option) : [...picks[q], option];
   } else {
     picks[q] = [option];
     texts[q] = "";
+    files[q] = [];
   }
-  return { ...state, picks, texts };
+  return { ...state, picks, texts, files };
 }
 
 export function typed(card, state, q, text) {
@@ -88,6 +95,23 @@ export function typed(card, state, q, text) {
   const picks = state.picks.map((list) => [...list]);
   if (!card.questions[q].multiSelect && text.trim()) picks[q] = [];
   return { ...state, texts, picks };
+}
+
+export function attachTo(card, state, q, paths) {
+  const list = attach(state.files?.[q], paths);
+  if (!list) return null;
+  const files = card.questions.map((_q, at) => (at === q ? list : [...(state.files?.[at] ?? [])]));
+  const picks = state.picks.map((picked, at) => (at === q && !card.questions[q].multiSelect ? [] : [...picked]));
+  return { ...state, files, picks };
+}
+
+export const detachFrom = (card, state, q, at) => ({ ...state, files: card.questions.map((_q, n) => (n === q ? detach(state.files?.[n], at) : [...(state.files?.[n] ?? [])])) });
+
+export function dropTarget(card, state) {
+  if (!card || card.kind === "permission") return { to: "box" };
+  const tab = tabbed(card) ? state?.tab ?? 0 : 0;
+  if (tab < card.questions.length) return { to: "card", q: tab };
+  return { to: "none", why: "the card shows its review step, so open a question's tab first" };
 }
 
 export const toTab = (card, state, tab) => (tabbed(card) ? { ...state, tab: Math.max(0, Math.min(card.questions.length, tab)), cursor: 0 } : state);

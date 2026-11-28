@@ -23,7 +23,7 @@ const make = () => {
         if (k === "frames") globalThis.drawn.push("spinner");
         if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "size_full", "overflow_hidden", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "key_context") globalThis.styles.push([id, k, ...args]);
-        if (k === "on_click" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
+        if (k === "on_click" || k === "on_hover" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
         return el;
       };
     },
@@ -172,7 +172,7 @@ beforeEach((t) => {
 });
 
 function context() {
-  const cx = { tasks: [], timers: {}, notified: 0, stopped: 0, bind_keys(list) { everBound.push(list); return list.length; }, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, focus_handle: () => ({ focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } }), sleep: (ms = 0) => new Promise((r) => setTimeout(r, ms)), timer: { every: (ms, fn) => { cx.timers[ms] = fn; cx.tick = fn; } }, spawn(body) { const p = Promise.resolve().then(() => body(cx)); cx.tasks.push(p); return p; } };
+  const cx = { tasks: [], timers: {}, notified: 0, stopped: 0, propagated: 0, propagate() { cx.propagated += 1; }, bind_keys(list) { everBound.push(list); return list.length; }, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, focus_handle: () => ({ focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } }), sleep: (ms = 0) => new Promise((r) => setTimeout(r, ms)), timer: { every: (ms, fn) => { cx.timers[ms] = fn; cx.tick = fn; } }, spawn(body) { const p = Promise.resolve().then(() => body(cx)); cx.tasks.push(p); return p; } };
   return cx;
 }
 
@@ -2498,7 +2498,7 @@ test("the message box sits last at the bottom, outside the chat's scroll area, a
   assert.ok(!globalThis.tree.some(([parent, kid]) => ["chat-wheel", "chat-rows"].includes(parent) && kid.startsWith("chat-compose")));
 });
 
-test("the box state is made once in init, and Enter, Shift+Enter and Cmd+Shift+Backspace are bound once for every copy, inside the box's own key context", async () => {
+test("the box state is made once in init, and Enter, Shift+Enter, Cmd+Shift+Backspace and Shift+Tab are bound once for every copy, inside the box's or the answer field's own key context", async () => {
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Start")]));
   const { view } = await open();
@@ -2508,10 +2508,11 @@ test("the box state is made once in init, and Enter, Shift+Enter and Cmd+Shift+B
   draw(view);
   draw(view);
   assert.equal(globalThis.box, box);
-  assert.deepEqual(everBound.flat().map((b) => [b.keystroke, b.action, b.context.startsWith("AgentChatComposer")]), [
-    ["enter", "agent_chat_compose_enter", true], ["shift-enter", "agent_chat_compose_newline", true], ["cmd-shift-backspace", "agent_chat_compose_clear", true],
-    ["enter", "agent_chat_compose_enter", true], ["shift-enter", "agent_chat_compose_newline", true], ["cmd-shift-backspace", "agent_chat_compose_clear", true],
-  ]);
+  const bound = [
+    ["enter", "agent_chat_compose_enter", "AgentChatComposer"], ["shift-enter", "agent_chat_compose_newline", "AgentChatComposer"], ["cmd-shift-backspace", "agent_chat_compose_clear", "AgentChatComposer"],
+    ["shift-tab", "agent_chat_files_focus", "AgentChatComposer"], ["shift-tab", "agent_chat_files_focus", "AgentChatAnswer"],
+  ];
+  assert.deepEqual(everBound.flat().map((b) => [b.keystroke, b.action, b.context.split(" > ")[0]]), [...bound, ...bound]);
 });
 
 test("Enter sends the box's Markdown to the panel's own terminal exactly as typed, as one prompt, and empties the box", async () => {
@@ -2785,19 +2786,251 @@ test("a picker that gives no usable path changes nothing and says so in its own 
   }
 });
 
-test("dropped files go in at the cursor as absolute paths, quoted when they hold a space, and a drop with no usable path says so", async () => {
+const actOn = (id, name, cx) => globalThis.handlers.find(([k, , at, action]) => k === "on_action" && at === id && action === name)[1]({ action: name }, cx);
+const chipIds = (row) => globalThis.handlers.filter(([k, , id]) => k === "on_click" && new RegExp(`^${row}-\\d+$`).test(id)).map(([, , id]) => id);
+const storedFiles = () => JSON.parse(globalThis.localStorage.getItem("agent-chat.files.t1") ?? "null");
+
+test("a file dropped anywhere on the pane with no question open attaches to the box as a chip, leaves the text alone and is kept for the terminal", async () => {
   const { view, cx } = await composing();
   typeIn("Read and fix", cx, { start: 4, end: 4 });
   draw(view);
-  handler("on_drop", "chat-composer")({ paths: ["/Users/me/a.txt", "/Users/me/My Notes/b.md"] }, cx);
-  assert.equal(globalThis.box.text, "Read /Users/me/a.txt \"/Users/me/My Notes/b.md\" and fix");
+  assert.ok(!globalThis.handlers.some(([k, , id]) => k === "on_drop" && id === "chat-composer"), "the box has no drop of its own: the pane takes every drop");
+  handler("on_drop", "agent-chat")({ paths: ["/Users/me/a.txt", "/Users/me/My Notes/b.md"] }, cx);
+  assert.equal(globalThis.box.text, "Read and fix");
+  assert.deepEqual(view.files, ["/Users/me/a.txt", "/Users/me/My Notes/b.md"]);
+  assert.deepEqual(storedFiles(), ["/Users/me/a.txt", "/Users/me/My Notes/b.md"]);
   assert.ok(globalThis.box.focused > 0);
-  assert.equal(globalThis.localStorage.getItem("agent-chat.draft.t1"), globalThis.box.text);
-  handler("on_drop", "chat-composer")({ paths: ["relative.txt"] }, cx);
+  const text = draw(view).split("\n");
+  assert.deepEqual(chipIds("chat-files"), ["chat-files-0", "chat-files-1"]);
+  assert.ok(text.includes("a.txt") && text.includes("b.md"), "a file that is no image shows its name");
+  assert.equal(text.filter((line) => line === "svg:mods/agent-chat/file.svg").length, 2, "and a file icon");
+  assert.ok(!text.includes("×"), "the × shows only on hover");
+  handler("on_drop", "agent-chat")({ paths: ["relative.txt"] }, cx);
   assert.match(noteOf(draw(view)), /^Nothing added: the drop held no file path on this computer\.$/);
+  assert.equal(view.files.length, 2);
+  const reopened = await open();
+  assert.deepEqual(reopened.view.files, ["/Users/me/a.txt", "/Users/me/My Notes/b.md"], "a fresh copy finds the kept attachments");
 });
 
-test("the Files button inserts the picked files at the cursor, a cancel inserts nothing, and a failed picker says so", async () => {
+test("an attached image shows as its own thumbnail through a checked link, and a file that is no image is never read for one", async () => {
+  const calls = imaging();
+  const shot = join(h, "Shot 1.png");
+  const notes = join(h, "notes.txt");
+  writeFileSync(shot, png(40, 20));
+  writeFileSync(notes, "plain");
+  const { view, cx } = await composing();
+  handler("on_drop", "agent-chat")({ paths: [shot, notes] }, cx);
+  draw(view);
+  await settle();
+  const text = draw(view).split("\n");
+  assert.equal(pictures().length, 1);
+  assert.ok(pictures()[0].startsWith(`image:${FOLDER}/`));
+  assert.ok(!text.includes("Shot 1.png"), "an image shows its picture, not its name");
+  assert.ok(text.includes("notes.txt"));
+  const links = readdirSync(images()).map((name) => readlinkSync(join(images(), name)));
+  assert.deepEqual(links, [shot]);
+  assert.ok(!calls.some((call) => call.includes(notes)), "no command touches the text file");
+});
+
+test("hovering an attachment shows its ×, and the × removes only that one", async () => {
+  const { view, cx } = await composing();
+  handler("on_drop", "agent-chat")({ paths: ["/a.txt", "/b.txt", "/c.txt"] }, cx);
+  draw(view);
+  handler("on_hover", "chat-files-1")(true, cx);
+  let text = draw(view);
+  assert.equal(text.split("\n").filter((line) => line === "×").length, 1);
+  assert.ok(globalThis.handlers.some(([k, , id]) => k === "on_click" && id === "chat-files-1-remove"));
+  handler("on_hover", "chat-files-1")(false, cx);
+  text = draw(view);
+  assert.ok(!text.split("\n").includes("×"), "the × goes when the pointer leaves");
+  handler("on_hover", "chat-files-1")(true, cx);
+  draw(view);
+  clickOn("chat-files-1-remove", cx);
+  assert.deepEqual(view.files, ["/a.txt", "/c.txt"]);
+  assert.deepEqual(storedFiles(), ["/a.txt", "/c.txt"]);
+  draw(view);
+  assert.ok(!globalThis.handlers.some(([k, , id]) => k === "on_click" && id === "chat-files-1-remove"), "the chip that takes the removed one's place shows no × until it is hovered");
+  handler("on_hover", "chat-files-0")(true, cx);
+  draw(view);
+  clickOn("chat-files-0-remove", cx);
+  assert.deepEqual(view.files, ["/c.txt"]);
+  draw(view);
+  handler("on_hover", "chat-files-0")(true, cx);
+  draw(view);
+  clickOn("chat-files-0-remove", cx);
+  assert.deepEqual(view.files, []);
+  assert.equal(storedFiles(), null, "the kept copy goes with the last one");
+  draw(view);
+  assert.deepEqual(chipIds("chat-files"), []);
+});
+
+test("a removed chip's hover does not pass to a chip attached later at its place, in the box or on a card", async () => {
+  const { view, cx } = await composing();
+  handler("on_drop", "agent-chat")({ paths: ["/a.txt"] }, cx);
+  draw(view);
+  handler("on_hover", "chat-files-0")(true, cx);
+  draw(view);
+  clickOn("chat-files-0-remove", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/b.txt"] }, cx);
+  draw(view);
+  assert.deepEqual(chipIds("chat-files"), ["chat-files-0"]);
+  assert.ok(!globalThis.handlers.some(([, , id]) => id === "chat-files-0-remove"));
+  record("sessions", "t1", "sess-1", 10);
+  asks("toolu_1");
+  await view.loadCards(cx);
+  draw(view);
+  handler("on_drop", "agent-chat")({ paths: ["/c.txt"] }, cx);
+  draw(view);
+  handler("on_hover", "card-toolu_1-files-0-0")(true, cx);
+  draw(view);
+  clickOn("card-toolu_1-files-0-0-remove", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/d.txt"] }, cx);
+  draw(view);
+  assert.deepEqual(chipIds("card-toolu_1-files-0"), ["card-toolu_1-files-0-0"]);
+  assert.ok(!globalThis.handlers.some(([, , id]) => id === "card-toolu_1-files-0-0-remove"));
+});
+
+test("Shift+Tab with nothing attached passes on, in the box and in a card's answer field", async () => {
+  terminalWith([pickQ]);
+  asks("toolu_1");
+  const { view, cx } = await open();
+  draw(view);
+  actOn("chat-compose-box", "agent_chat_files_focus", cx);
+  assert.equal(cx.propagated, 1);
+  assert.equal(view.chipAt, null);
+  clickOn("card-toolu_1-stop-2", cx);
+  draw(view);
+  actOn("card-toolu_1-input", "agent_chat_files_focus", cx);
+  assert.equal(cx.propagated, 2);
+  assert.deepEqual(view.typing, { id: "toolu_1", q: 0 }, "the answer field keeps the keys");
+  handler("on_drop", "agent-chat")({ paths: ["/a.txt"] }, cx);
+  draw(view);
+  actOn("card-toolu_1-input", "agent_chat_files_focus", cx);
+  assert.equal(cx.propagated, 2, "with an attachment it moves onto it and passes nothing on");
+  assert.deepEqual(view.chipAt, { where: { id: "toolu_1", q: 0 }, at: 0 });
+});
+
+test("the Files button follows the drop: to the question its card shows, nowhere on the review step, and to the box with no question card", async () => {
+  let answer = ["/picked.png"];
+  globalThis.host.pickFiles = async () => answer;
+  terminalWith([pickQ, otherQ]);
+  asks("toolu_1", "t1", [pickQ, otherQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-tab-1", cx);
+  draw(view);
+  clickOn("chat-compose-files", cx);
+  await settle();
+  assert.deepEqual(view.answers.get("toolu_1").files, [[], ["/picked.png"]]);
+  assert.deepEqual(view.files, []);
+  answer = ["rel.png"];
+  clickOn("chat-compose-files", cx);
+  await settle();
+  assert.match(noteOf(draw(view)), /^Nothing added: the picked files held no file path on this computer\.$/);
+  answer = ["/later.png"];
+  clickOn("card-toolu_1-tab-2", cx);
+  draw(view);
+  clickOn("chat-compose-files", cx);
+  await settle();
+  assert.deepEqual(view.answers.get("toolu_1").files, [[], ["/picked.png"]]);
+  assert.deepEqual(view.files, []);
+  assert.ok(draw(view).split("\n").includes("Nothing added: the card shows its review step, so open a question's tab first."));
+  rmSync(questionPath("toolu_1"));
+  await view.loadCards(cx);
+  draw(view);
+  clickOn("chat-compose-files", cx);
+  await settle();
+  assert.deepEqual(view.files, ["/later.png"]);
+});
+
+test("Shift+Tab in the box moves the keys onto its attachments: the arrows pick, Backspace removes, and Esc or the last removal goes back to the box", async () => {
+  const { view, cx } = await composing();
+  draw(view);
+  actOn("chat-compose-box", "agent_chat_files_focus", cx);
+  assert.equal(view.chipAt, null, "with nothing attached, Shift+Tab does nothing");
+  handler("on_drop", "agent-chat")({ paths: ["/a.txt", "/b.txt", "/c.txt"] }, cx);
+  draw(view);
+  actOn("chat-compose-box", "agent_chat_files_focus", cx);
+  assert.equal(view.filesFocus.is_focused(), true);
+  assert.deepEqual(view.chipAt, { where: "box", at: 2 });
+  let text = draw(view).split("\n");
+  assert.ok(text.includes("←/→ pick · Backspace removes · Esc back to typing"));
+  assert.ok(globalThis.handlers.some(([k, , id]) => k === "on_click" && id === "chat-files-2-remove"), "the picked one shows its ×");
+  const down = handler("on_key_down", "chat-files");
+  const stopped = cx.stopped;
+  down({ key: "left", modifiers: {} }, cx);
+  assert.deepEqual(view.chipAt, { where: "box", at: 1 });
+  down({ key: "j", modifiers: {} }, cx);
+  assert.equal(cx.stopped, stopped + 2, "the row keeps every key from the chat");
+  down({ key: "backspace", modifiers: {} }, cx);
+  assert.deepEqual(view.files, ["/a.txt", "/c.txt"]);
+  assert.deepEqual(view.chipAt, { where: "box", at: 1 });
+  const focused = globalThis.box.focused;
+  down({ key: "escape", modifiers: {} }, cx);
+  assert.equal(view.chipAt, null);
+  assert.equal(globalThis.box.focused, focused + 1);
+  draw(view);
+  clickOn("chat-files-0", cx);
+  assert.deepEqual(view.chipAt, { where: "box", at: 0 }, "a click on an attachment picks it too");
+  draw(view);
+  handler("on_key_down", "chat-files")({ key: "delete", modifiers: {} }, cx);
+  handler("on_key_down", "chat-files")({ key: "delete", modifiers: {} }, cx);
+  assert.deepEqual(view.files, []);
+  assert.equal(view.chipAt, null);
+  assert.equal(globalThis.box.focused, focused + 2, "the last removal hands the keys back to the box");
+});
+
+test("a send adds the attached paths after the text, quoted as needed, and empties the box and its attachments", async () => {
+  const calls = claudeAt();
+  const { view, cx } = await composing();
+  typeIn("Look at these", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/a.png", "/My Notes/b.md"] }, cx);
+  draw(view);
+  act("agent_chat_compose_enter", cx);
+  await settle();
+  assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "Look at these /a.png \"/My Notes/b.md\""]]);
+  assert.equal(globalThis.box.text, "");
+  assert.deepEqual(view.files, []);
+  assert.equal(storedFiles(), null);
+});
+
+test("attachments alone make a message: the button reads Send and Enter sends just their paths", async () => {
+  const calls = claudeAt();
+  const { view, cx } = await composing();
+  liveAgents = [{ address: "t1", status: "working" }];
+  assert.equal(sendLabel(view), "Stop");
+  handler("on_drop", "agent-chat")({ paths: ["/a.png"] }, cx);
+  assert.equal(sendLabel(view), "Queue");
+  liveAgents = [];
+  assert.equal(sendLabel(view), "Send");
+  act("agent_chat_compose_enter", cx);
+  await settle();
+  assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "/a.png"]]);
+  assert.deepEqual(view.files, []);
+});
+
+test("a refused send keeps the attachments, and one dropped while the send was on its way stays after it", async () => {
+  claudeAt({ state: "blocked", kind: "question" });
+  const { view, cx } = await composing();
+  typeIn("Hold on", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/a.png"] }, cx);
+  draw(view);
+  act("agent_chat_compose_enter", cx);
+  await settle();
+  assert.deepEqual(view.files, ["/a.png"]);
+  assert.deepEqual(storedFiles(), ["/a.png"]);
+  let release;
+  claudeAt({ app: "claude-code", state: "idle" }, () => new Promise((r) => { release = () => r({ code: 0, stdout: JSON.stringify({ started: true }), stderr: "" }); }));
+  draw(view);
+  clickOn("chat-compose-send", cx);
+  await settle();
+  handler("on_drop", "agent-chat")({ paths: ["/later.png"] }, cx);
+  release();
+  await settle();
+  assert.deepEqual(view.files, ["/later.png"]);
+});
+
+test("the Files button attaches the picked files as chips, a cancel attaches nothing, and a failed picker says so", async () => {
   const picks = [];
   let answer = ["/tmp/one file.png"];
   globalThis.host.pickFiles = async (options) => {
@@ -2811,11 +3044,14 @@ test("the Files button inserts the picked files at the cursor, a cancel inserts 
   clickOn("chat-compose-files", cx);
   await settle();
   assert.deepEqual(picks, [{ prompt: "Add", multiple: true }]);
-  assert.equal(globalThis.box.text, "See \"/tmp/one file.png\" ");
+  assert.equal(globalThis.box.text, "See");
+  assert.deepEqual(view.files, ["/tmp/one file.png"]);
+  draw(view);
+  assert.deepEqual(chipIds("chat-files"), ["chat-files-0"]);
   answer = null;
   clickOn("chat-compose-files", cx);
   await settle();
-  assert.equal(globalThis.box.text, "See \"/tmp/one file.png\" ");
+  assert.deepEqual(view.files, ["/tmp/one file.png"]);
   assert.equal(noteOf(draw(view)), undefined);
   answer = new Error("no picker");
   clickOn("chat-compose-files", cx);
@@ -2878,39 +3114,63 @@ test("the chat takes all the height the dock leaves, and the dock sits at the ve
   for (const id of ["chat-agents", "chat-cards", "chat-composer"]) assert.ok(styles(id).some(([k]) => k === "flex_none"), id);
 });
 
-test("a file dropped on a card's own-answer row goes into that answer, quoted as needed, and the card types it as the answer", async () => {
+test("a file dropped on a card's own-answer row attaches to that answer, keeps the drop from the pane, and the card types its path as the answer", async () => {
   const sim = terminalWith([pickQ]);
   asks("toolu_1");
   const { view, cx } = await open();
   draw(view);
+  const stopped = cx.stopped;
   handler("on_drop", "card-toolu_1-stop-2")({ paths: ["/Users/me/Shot 1.png"] }, cx);
-  assert.deepEqual(view.typing, { id: "toolu_1", q: 0 });
-  assert.equal(view.answers.get("toolu_1").texts[0], "\"/Users/me/Shot 1.png\" ");
-  assert.equal(globalThis.input.text, "\"/Users/me/Shot 1.png\" ");
-  assert.ok(globalThis.input.focused > 0);
-  globalThis.input.handlers.blur({}, cx);
+  assert.equal(cx.stopped, stopped + 1, "the pane's own drop does not take it a second time");
+  assert.deepEqual(view.answers.get("toolu_1").files, [["/Users/me/Shot 1.png"]]);
+  assert.equal(view.answers.get("toolu_1").texts[0], "");
+  assert.deepEqual(view.files, []);
   draw(view);
+  assert.deepEqual(chipIds("card-toolu_1-files-0"), ["card-toolu_1-files-0-0"]);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
   assert.deepEqual(sim.result.answers, { "Which framework?": "\"/Users/me/Shot 1.png\"" });
 });
 
-test("a file dropped while the answer is being typed goes in at the field's cursor, and a drop with no usable path changes nothing", async () => {
-  terminalWith([pickQ]);
+test("a file dropped anywhere on the pane while a question card is open attaches to its answer, after the typed text, and a drop with no usable path changes nothing", async () => {
+  const sim = terminalWith([pickQ]);
   asks("toolu_1");
   const { view, cx } = await open();
   draw(view);
   clickOn("card-toolu_1-stop-2", cx);
   globalThis.input.text = "See here";
   globalThis.input.handlers.change({}, cx);
-  globalThis.input.range = { start: 4, end: 4 };
   draw(view);
-  handler("on_drop", "card-toolu_1-stop-2")({ paths: ["/tmp/a.png"] }, cx);
-  assert.equal(globalThis.input.text, "See /tmp/a.png here");
-  assert.equal(view.answers.get("toolu_1").texts[0], "See /tmp/a.png here");
-  handler("on_drop", "card-toolu_1-stop-2")({ paths: ["a.png"] }, cx);
-  assert.equal(view.answers.get("toolu_1").texts[0], "See /tmp/a.png here");
+  handler("on_drop", "agent-chat")({ paths: ["/tmp/a.png"] }, cx);
+  assert.equal(globalThis.input.text, "See here");
+  assert.deepEqual(view.answers.get("toolu_1").files, [["/tmp/a.png"]]);
+  assert.deepEqual(view.files, [], "the box gets nothing while a question is open");
+  handler("on_drop", "agent-chat")({ paths: ["a.png"] }, cx);
+  assert.deepEqual(view.answers.get("toolu_1").files, [["/tmp/a.png"]]);
   assert.ok(draw(view).split("\n").includes("Nothing added: the drop held no file path on this computer."));
+  globalThis.input.handlers.blur({}, cx);
+  draw(view);
+  clickOn("card-toolu_1-send", cx);
+  await until(cardGone(view));
+  assert.deepEqual(sim.result.answers, { "Which framework?": "See here /tmp/a.png" });
+});
+
+test("on a card with several questions a pane drop goes to the question its tab shows, and on the review step it attaches nothing and says why", async () => {
+  terminalWith([pickQ, otherQ]);
+  asks("toolu_1", "t1", [pickQ, otherQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-tab-1", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/b.png"] }, cx);
+  assert.deepEqual(view.answers.get("toolu_1").files, [[], ["/b.png"]]);
+  draw(view);
+  clickOn("card-toolu_1-tab-2", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/c.png"] }, cx);
+  assert.deepEqual(view.answers.get("toolu_1").files, [[], ["/b.png"]]);
+  assert.deepEqual(view.files, []);
+  const text = draw(view).split("\n");
+  assert.ok(text.includes("Nothing added: the card shows its review step, so open a question's tab first."));
+  assert.ok(text.includes("→ /b.png"), "the review shows the attachment as the answer");
 });
 
 const permissionPath = (id) => join(bridge(), "permissions", `${id}.json`);
@@ -2957,6 +3217,48 @@ async function openReady() {
   await opened.view.inspecting;
   return opened;
 }
+
+test("an open permission card is no question, so a pane drop attaches to the box", async () => {
+  promptIn();
+  asksPermission();
+  const { view, cx } = await openReady();
+  draw(view);
+  assert.equal(view.visible()[0]?.kind, "permission");
+  handler("on_drop", "agent-chat")({ paths: ["/a.png"] }, cx);
+  assert.deepEqual(view.files, ["/a.png"]);
+});
+
+test("a card's attachments show under its own answer, the × or the keys remove them, and Esc goes back to typing the answer", async () => {
+  const sim = terminalWith([pickQ]);
+  asks("toolu_1");
+  const { view, cx } = await open();
+  draw(view);
+  handler("on_drop", "agent-chat")({ paths: ["/a.txt", "/b.txt", "/c.txt"] }, cx);
+  draw(view);
+  handler("on_hover", "card-toolu_1-files-0-0")(true, cx);
+  draw(view);
+  clickOn("card-toolu_1-files-0-0-remove", cx);
+  assert.deepEqual(view.answers.get("toolu_1").files, [["/b.txt", "/c.txt"]]);
+  draw(view);
+  clickOn("card-toolu_1-stop-2", cx);
+  assert.deepEqual(view.typing, { id: "toolu_1", q: 0 });
+  draw(view);
+  actOn("card-toolu_1-input", "agent_chat_files_focus", cx);
+  assert.equal(view.typing, null);
+  assert.equal(view.cardFilesFocus.is_focused(), true);
+  assert.deepEqual(view.chipAt, { where: { id: "toolu_1", q: 0 }, at: 1 });
+  draw(view);
+  handler("on_key_down", "card-toolu_1-files-0")({ key: "backspace", modifiers: {} }, cx);
+  assert.deepEqual(view.answers.get("toolu_1").files, [["/b.txt"]]);
+  draw(view);
+  handler("on_key_down", "card-toolu_1-files-0")({ key: "escape", modifiers: {} }, cx);
+  assert.deepEqual(view.typing, { id: "toolu_1", q: 0 });
+  globalThis.input.handlers.blur({}, cx);
+  draw(view);
+  clickOn("card-toolu_1-send", cx);
+  await until(cardGone(view));
+  assert.deepEqual(sim.result.answers, { "Which framework?": "/b.txt" });
+});
 
 test("a permission prompt shows a card with the terminal prompt's own options, a warning on each lasting one, and the note rows", async () => {
   promptIn();
@@ -3649,14 +3951,21 @@ const sendLabel = (view) => {
   return globalThis.drawn[at + 1];
 };
 
-test("Clear and Cmd+Shift+Backspace in the box empty the draft and its stored copy, attached paths included", async () => {
+test("Clear and Cmd+Shift+Backspace in the box empty the draft, its attachments and their stored copies", async () => {
   const { view, cx } = await composing();
+  handler("on_drop", "agent-chat")({ paths: ["/work/demo/b.png"] }, cx);
   typeIn("Look at /work/demo/a.png ", cx);
   assert.equal(globalThis.localStorage.getItem("agent-chat.draft.t1"), "Look at /work/demo/a.png ");
   draw(view);
   clickOn("chat-compose-clear", cx);
   assert.equal(globalThis.box.text, "");
   assert.equal(globalThis.localStorage.getItem("agent-chat.draft.t1"), null);
+  assert.deepEqual(view.files, []);
+  assert.equal(storedFiles(), null);
+  handler("on_drop", "agent-chat")({ paths: ["/work/demo/c.png"] }, cx);
+  draw(view);
+  act("agent_chat_compose_clear", cx);
+  assert.deepEqual(view.files, [], "Clear takes attachments with an empty box too");
   typeIn("Again", cx);
   draw(view);
   act("agent_chat_compose_clear", cx);

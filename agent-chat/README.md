@@ -128,10 +128,19 @@ This folder has three parts:
   when the Herdr window is not in front. A click on the banner brings you to
   the chat panel.
 - Has a message box that sends Markdown to Claude.
-  - Drop files on the box, or pick them with **Files**, to add their paths.
-    A drop on a card's own-answer row adds the paths there.
-  - Keeps an unsent draft for each terminal. **Clear** empties the box and
-    the kept draft, with the file paths in it.
+  - Drop files anywhere on the panel, or pick them with **Files**, to
+    attach them.
+    - While a question card is open, a drop or a pick attaches to the
+      answer of the question on screen. On the card's review step, it
+      attaches nothing and says why. Otherwise, it attaches to the message
+      box.
+    - Each attachment shows as a thumbnail: a picture for an image, and an
+      icon and the name for any other file. Hover it and click its × to
+      remove it.
+    - A send adds the attached paths after the text, quoted where needed.
+      Claude Code reads them as attached files.
+  - Keeps an unsent draft for each terminal, with its attachments. **Clear**
+    empties the box, its attachments and the kept draft.
   - The send button reads **Send**, or **Queue** while Claude works. A
     message sent while Claude works waits in Claude Code's queue.
   - While Claude works and the box is empty, the button reads **Stop**. Stop
@@ -247,7 +256,8 @@ open or close it.
 
 On the row to type your own answer, Space or Enter starts typing. While you
 type, Enter keeps the text and goes to the next question, and Esc keeps the
-text and stops typing.
+text and stops typing. Shift+Tab moves to the answer's attachments, as in the
+message box.
 
 ### Keys on an approval card
 
@@ -270,7 +280,16 @@ type, Enter answers with the note, and Esc keeps the text and stops typing.
 | Shift+Enter | New line |
 | Cmd+Shift+Backspace | Clear the box |
 | Enter inside an open code fence | New line |
+| Shift+Tab | Move to the attachments |
 | Esc | Leave the box |
+
+### Keys on the attachments
+
+| Key | What it does |
+| --- | --- |
+| Left, Right, `h`, `l` | Pick the previous or next attachment |
+| Backspace or Delete | Remove the picked attachment |
+| Esc or Shift+Tab | Back to typing |
 
 ## Update
 

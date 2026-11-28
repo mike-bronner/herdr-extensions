@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NOTES_MAX, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withoutCards, zoomedIn } from "../mods/agent-chat/card.js";
+import { NOTES_MAX, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withFiles, withoutCards, zoomedIn } from "../mods/agent-chat/card.js";
 
 const pick = { question: "Which framework?", header: "Framework", multiSelect: false, options: [{ label: "React", description: "Components" }, { label: "Vue", description: "Progressive", preview: "<App />\n  <Nav />" }] };
 const many = { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit" }] };
@@ -393,4 +393,58 @@ test("a question is orphaned when its terminal no longer runs Claude, or its ses
   assert.equal(orphaned(q, null, current), false);
   assert.equal(orphaned({ terminal: "../x", session_id: "s-1" }, live, current), false);
   assert.equal(orphaned(null, live, current), false);
+});
+
+test("a fresh card holds no attachments, and attachTo adds a drop's paths to one question's answer only", () => {
+  const start = freshState(card);
+  assert.deepEqual(start.files, [[], []]);
+  const one = attachTo(card, start, 1, ["/a.png", "rel.png"]);
+  assert.deepEqual(one.files, [[], ["/a.png"]]);
+  assert.deepEqual(attachTo(card, one, 1, ["/a.png", "/b.txt"]).files, [[], ["/a.png", "/b.txt"]]);
+  assert.equal(attachTo(card, start, 0, ["rel.png"]), null, "a drop with no usable path changes nothing");
+  assert.deepEqual(start.files, [[], []], "the old state is left as it was");
+});
+
+test("an attachment replaces a single-select pick, as a typed answer does, and keeps a multi-select's picks", () => {
+  const picked = { ...freshState(card), picks: [[1], [0, 2]] };
+  const single = attachTo(card, picked, 0, ["/a.png"]);
+  assert.deepEqual(single.picks, [[], [0, 2]]);
+  const multi = attachTo(card, picked, 1, ["/a.png"]);
+  assert.deepEqual(multi.picks, [[1], [0, 2]]);
+});
+
+test("a single-select pick replaces the own answer with its attachments, and a multi-select pick keeps them", () => {
+  const held = attachTo(card, attachTo(card, freshState(card), 0, ["/a.png"]), 1, ["/b.png"]);
+  const out = cardStep(card, { ...held, cursor: 0 }, "toggle").state;
+  assert.deepEqual([out.picks[0], out.files[0], out.files[1]], [[0], [], ["/b.png"]]);
+  const many = cardStep(card, { ...held, tab: 1, cursor: 0 }, "toggle").state;
+  assert.deepEqual([many.picks[1], many.files[1]], [[0], ["/b.png"]]);
+});
+
+test("detachFrom takes one attachment out of one question's answer", () => {
+  const held = attachTo(card, freshState(card), 1, ["/a", "/b", "/c"]);
+  assert.deepEqual(detachFrom(card, held, 1, 1).files, [[], ["/a", "/c"]]);
+  assert.deepEqual(detachFrom(card, held, 0, 0).files, [[], ["/a", "/b", "/c"]]);
+});
+
+test("an answer counts its attachments: they make the own answer, after any typed text, and withFiles hands the dialog that text", () => {
+  const files = attachTo(card, freshState(card), 0, ["/Shot 1.png"]);
+  assert.equal(ownText(files, 0), "\"/Shot 1.png\"");
+  assert.equal(answered(card, files, 0), true, "an attachment alone answers the question");
+  const both = attachTo(card, { ...typed(card, files, 1, "See"), picks: [[], [0]] }, 1, ["/b.md"]);
+  assert.deepEqual(answerOf(card, both), { "Which framework?": "\"/Shot 1.png\"", "Which checks?": "Lint, See /b.md" });
+  const sent = withFiles(card, both);
+  assert.deepEqual([sent.texts, sent.files, sent.picks], [["\"/Shot 1.png\"", "See /b.md"], [[], []], [[], [0]]]);
+  assert.deepEqual(answerOf(card, sent), answerOf(card, both), "the dialog's text gives the same answer the card showed");
+  assert.equal(ownText({ texts: ["plain"] }, 0), "plain", "a state from before attachments still reads");
+});
+
+test("a drop goes to the open question card's shown question, to the box when no question card is open, and nowhere on the review step", () => {
+  assert.deepEqual(dropTarget(null, null), { to: "box" });
+  assert.deepEqual(dropTarget({ kind: "permission", id: "p" }, {}), { to: "box" });
+  assert.deepEqual(dropTarget(single, freshState(single)), { to: "card", q: 0 });
+  assert.deepEqual(dropTarget(single, { ...freshState(single), tab: 3 }), { to: "card", q: 0 }, "a single question has no tabs");
+  assert.deepEqual(dropTarget(card, { ...freshState(card), tab: 1 }), { to: "card", q: 1 });
+  assert.deepEqual(dropTarget(card, undefined), { to: "card", q: 0 });
+  assert.deepEqual(dropTarget(card, { ...freshState(card), tab: 2 }), { to: "none", why: "the card shows its review step, so open a question's tab first" });
 });

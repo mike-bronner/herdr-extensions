@@ -133,7 +133,7 @@ export function inert(markdown) {
   }).join("\n");
 }
 
-const PICTURE = /\.(png|jpe?g|gif|webp|svg)$/i;
+export const PICTURE = /\.(png|jpe?g|gif|webp|svg)$/i;
 const IMAGE_LINE = /^ {0,3}!\[[^\]]*\]\((?:<([^<>\n]+)>|([^\s()<>]+))(?:\s+"[^"\n]*")?\)\s*$/;
 
 const absolute = (dir) => (typeof dir === "string" && dir.startsWith("/") ? dir.replace(/\/+$/, "") : null);
