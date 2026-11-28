@@ -17,8 +17,7 @@ Every commit to `main` ships. There are no tagged or versioned releases.
 To install a mod, give your Herdr agent the folder's address, such as
 https://github.com/mike-bronner/herdr-extensions/tree/main/copy-indicator. The
 agent copies the folder's mods into `~/.config/herdr-app/mods/` and runs
-`herdr-app check`. The manual steps are in each folder's README, and for
-agent-chat in [its section below](#agent-chat).
+`herdr-app check`. The manual steps are in each folder's README.
 
 - Herdr's mod gallery lists each folder that has a `RECIPE.md` and a
   `preview.png` as its own card.

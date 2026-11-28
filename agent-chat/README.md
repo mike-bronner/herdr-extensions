@@ -1,0 +1,223 @@
+# agent-chat
+
+A mod for [Herdr.app](https://herdr.dev), with a Claude Code plugin. It shows
+the Claude Code session in a terminal as a chat panel beside that terminal.
+
+This folder has two parts:
+
+- `mods/agent-chat`: the Herdr mod, the chat panel.
+- `plugin`: the Claude Code plugin `herdr-agent-chat`. Its hooks hand each
+  question, each turn's final message and each session's transcript location
+  to the mod.
+
+## What it does
+
+- Shows your prompts and Claude's replies in full, rendered as Markdown.
+- Folds thinking, tool calls and sub-agents into one line each, with a Lucide
+  icon, a spinner while they run, and their status. Open a line to see its
+  detail. A sub-agent opens to its own steps.
+- Shows a strip of sub-agents above the message box: name, what it does,
+  status, tokens and run time. A finished agent stays for 1 minute, and a
+  failed one for 5 minutes.
+- Shows each `AskUserQuestion` call as a card, with every option, its
+  description and its preview, single or multiple choice, and a row to type
+  your own answer.
+  - **Send answer** types the answer into the terminal dialog. The dialog
+    always shows, so you can also answer there.
+  - **Cancel question** presses Esc in the dialog.
+  - **Answer in terminal** moves the focus to the terminal.
+  - The card checks the dialog before each key. When the dialog differs from
+    the card, or you touched it, the card stops and says why.
+- Alerts you to a new card when Herdr does not already show the agent as
+  waiting. It plays the blocked sound, and shows a "Claude is asking" banner
+  when the Herdr window is not in front. A click on the banner brings you to
+  the chat panel.
+- Has a message box that sends Markdown to Claude.
+  - Drop files on the box, or pick them with **Files**, to add their paths.
+    A drop on a card's own-answer row adds the paths there.
+  - Keeps an unsent draft for each terminal.
+  - Sends nothing while a card is open or Claude waits on you in the
+    terminal, and says why. Your text stays in the box.
+- Stays at the bottom as new rows arrive. Scroll up to read, and it stops
+  following until you come back to the end. **Latest** in the header jumps
+  there.
+- Shows the last 150 rows. **Show 150 earlier** at the top loads more. With
+  fewer rows left, the button names how many it loads.
+
+## Install
+
+Both parts are needed. Install them from this repo.
+
+### The mod
+
+1. Clone the repo:
+
+   ```sh
+   git clone https://github.com/mike-bronner/herdr-extensions.git
+   ```
+
+2. Copy the mod. Keep the folder name, because the mod opens its panel by
+   that name.
+
+   ```sh
+   cp -R herdr-extensions/agent-chat/mods/agent-chat ~/.config/herdr-app/mods/agent-chat
+   ```
+
+3. Check it:
+
+   ```sh
+   herdr-app check ~/.config/herdr-app/mods/agent-chat
+   ```
+
+The mod needs no change to your layout. You can also give your Herdr agent
+the address https://github.com/mike-bronner/herdr-extensions/tree/main/agent-chat
+and ask it to install the mod.
+
+### The plugin
+
+```sh
+claude plugin marketplace add mike-bronner/herdr-extensions
+claude plugin install herdr-agent-chat@herdr-extensions
+```
+
+Restart each Claude Code session that runs in Herdr. A session loads the
+hooks only when it starts.
+
+## Use
+
+1. Focus a terminal on this computer that runs Claude Code.
+2. Open the command palette and run **Agent chat**.
+3. The panel opens in a new pane to the right of the terminal.
+
+The header has two buttons: **Latest** jumps to the newest row, and
+**Terminal** moves the focus to the terminal. Click a folded row to open or
+close it.
+
+### Keys in the chat
+
+| Key | What it does |
+| --- | --- |
+| `j` or Down | Next row |
+| `k` or Up | Previous row |
+| Page Down, Page Up | 10 rows down or up |
+| `g` or Home | First row shown |
+| Shift+`G` or End | Latest row |
+| `]` | Next turn |
+| `[` | Start of this turn, or the previous turn |
+| Enter or Space | Open or close the row |
+| `l` or Right | Open the row, or go to its first inner row when it is open |
+| `h` or Left | Close the row, or go to the row it sits in |
+| `m` | Show all of a long open row |
+| `a` or Tab | Go to the question card |
+| `i` | Go to the message box |
+| Esc | Focus the terminal |
+
+### Keys on a question card
+
+| Key | What it does |
+| --- | --- |
+| `j` or Down | Next option or button |
+| `k` or Up | Previous option or button |
+| Home, End | First option, last button |
+| Space | Pick the option, or press the button |
+| Enter | The same as Space. On a single-choice question, it also goes to the next question |
+| Esc or Tab | Back to the chat |
+
+On the row to type your own answer, Space or Enter starts typing. While you
+type, Enter keeps the text and goes to the next question, and Esc keeps the
+text and stops typing.
+
+### Keys in the message box
+
+| Key | What it does |
+| --- | --- |
+| Enter | Send |
+| Shift+Enter | New line |
+| Enter inside an open code fence | New line |
+| Esc | Leave the box |
+
+## Update
+
+Every commit to `main` ships. There are no version numbers.
+
+- The mod never updates by itself. Pull the clone, then replace the folder:
+
+  ```sh
+  git -C herdr-extensions pull
+  rm -rf ~/.config/herdr-app/mods/agent-chat
+  cp -R herdr-extensions/agent-chat/mods/agent-chat ~/.config/herdr-app/mods/agent-chat
+  herdr-app check ~/.config/herdr-app/mods/agent-chat
+  ```
+
+- The plugin updates to the latest `main`:
+
+  ```sh
+  claude plugin marketplace update herdr-extensions
+  claude plugin update herdr-agent-chat@herdr-extensions
+  ```
+
+  Restart each Claude Code session in Herdr afterwards.
+
+## Remove
+
+1. Close every chat panel.
+2. Delete the mod:
+
+   ```sh
+   rm -rf ~/.config/herdr-app/mods/agent-chat
+   ```
+
+3. Remove the plugin. Remove the marketplace too, if you use no other plugin
+   from it.
+
+   ```sh
+   claude plugin uninstall herdr-agent-chat@herdr-extensions
+   claude plugin marketplace remove herdr-extensions
+   ```
+
+4. Delete the folder the two parts share, `~/.config/herdr-app/agent-chat`:
+
+   ```sh
+   rm -rf ~/.config/herdr-app/agent-chat
+   ```
+
+## Limits
+
+- Typed text in a card is pasted into the terminal. If you press a key in the
+  terminal in the moment after the card's last check, that key can mix in
+  with the answer.
+- The **Files** picker browses this Mac only.
+- Herdr's own alert for a waiting agent can fire before the card answers.
+- A session started before the current hooks were installed gets no card
+  until it restarts.
+- The card does not type an answer that holds a line break or starts with a
+  dash, or a question with more than 8 options. Answer those in the terminal.
+- The panel works only for a terminal on this computer.
+
+## Requirements
+
+- Herdr.app and Claude Code. The card was measured on Claude Code 2.1.332.
+- Node.js on the `PATH` of Claude Code's hooks. Without it, the hooks do
+  nothing and the dialog shows as usual.
+
+## How it works
+
+The plugin and the mod talk through files in `~/.config/herdr-app/agent-chat`.
+Those files hold each open question and each terminal's last final message
+as plain, unencrypted JSON.
+[docs/bridge-protocol.md](docs/bridge-protocol.md) is that contract.
+[docs/HANDOFF.md](docs/HANDOFF.md) is the first design brief.
+
+## Tests
+
+The tests stub Herdr's modules, so they need Node.js but not Herdr.
+
+```sh
+npm test
+```
+
+## License
+
+- MIT, copyright 2026 Mike Bronner. See [`LICENSE`](../LICENSE).
+- The Lucide icons keep their own license in
+  `mods/agent-chat/LICENSE-Lucide.txt`.
