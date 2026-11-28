@@ -1274,11 +1274,88 @@ test("clicking Show all stops the click there, so the row stays open and shows a
   const { view, cx } = await open();
   view.click("t-big", cx);
   assert.equal(view.state.open.get("t-big"), "open");
-  draw(view);
+  const bounded = draw(view);
+  assert.doesNotMatch(bounded, /y{4001}/);
+  assert.match(bounded, /Show all, 26001 more characters \(m\)/);
   const clickOf = (id) => globalThis.handlers.find(([kind, , at]) => kind === "on_click" && at === id)[1];
   dispatch([clickOf("more-t-big"), clickOf("row-t-big")], cx);
   assert.equal(view.state.open.get("t-big"), "all");
   assert.match(draw(view), /y{30000}/);
+});
+
+test("an open tool row shows its call in readable form, and v or a click switches it to JSON in a code block and back", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  const input = { command: "git status --short", description: "Show working tree status" };
+  writeFileSync(transcript(), jsonl([prompt("u1", "Go"), assistant("a1", [{ type: "tool_use", id: "t-git", name: "Bash", input }]), user("r1", [{ type: "tool_result", tool_use_id: "t-git", content: "M README.md" }])]));
+  const { view, cx } = await open();
+  const json = () => globalThis.markdown.filter(([id]) => id.startsWith("detail-md-t-git")).map(([, text]) => text).filter((text) => text.startsWith("```json"));
+  const closed = draw(view);
+  assert.ok(!closed.includes("Command") && !closed.includes("JSON (v)"), "a folded row stays closed");
+  view.click("t-git", cx);
+  let drawn = draw(view).split("\n");
+  for (const text of ["Command", "git status --short", "Output", "M README.md", "JSON (v)"]) assert.ok(drawn.includes(text), text);
+  assert.deepEqual(json(), []);
+  assert.ok(!drawn.some((text) => text.includes("\"command\"")));
+  const before = cx.notified;
+  view.key({ key: "v", modifiers: {} }, cx);
+  assert.equal(cx.notified, before + 1);
+  drawn = draw(view).split("\n");
+  assert.deepEqual(json(), [`\`\`\`json\n${JSON.stringify({ input, result: "M README.md" }, null, 2)}\n\`\`\``]);
+  assert.ok(drawn.includes("Readable view (v)") && !drawn.includes("Command"));
+  view.click("t-git", cx);
+  view.click("t-git", cx);
+  draw(view);
+  assert.equal(json().length, 1, "the row keeps its JSON view after it closes and opens again");
+  const clickOf = (id) => globalThis.handlers.find(([kind, , at]) => kind === "on_click" && at === id)[1];
+  dispatch([clickOf("raw-t-git"), clickOf("row-t-git")], cx);
+  assert.equal(view.state.open.get("t-git"), "open", "the switch's click stays on the switch");
+  drawn = draw(view).split("\n");
+  assert.deepEqual(json(), []);
+  assert.ok(drawn.includes("Command") && drawn.includes("JSON (v)"));
+});
+
+test("the JSON view of a long result is capped until m shows all of it", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  const output = Array.from({ length: 1000 }, (_, i) => `row ${i}`).join("\n");
+  writeFileSync(transcript(), jsonl([prompt("u1", "Go"), assistant("a1", [{ type: "tool_use", id: "t-long", name: "Bash", input: { command: "seq" } }]), user("r1", [{ type: "tool_result", tool_use_id: "t-long", content: output }])]));
+  const { view, cx } = await open();
+  const full = `\`\`\`json\n${JSON.stringify({ input: { command: "seq" }, result: output }, null, 2)}\n\`\`\``;
+  const json = () => globalThis.markdown.map(([, text]) => text).find((text) => text.startsWith("```json"));
+  view.click("t-long", cx);
+  view.key({ key: "v", modifiers: {} }, cx);
+  const capped = draw(view);
+  assert.ok(json().length < full.length && full.startsWith(json().slice(0, -4)), "the capped JSON is the start of the full JSON");
+  assert.match(capped, /Show all, \d+ more characters \(m\)/);
+  view.key({ key: "m", modifiers: {} }, cx);
+  assert.doesNotMatch(draw(view), /Show all/);
+  assert.equal(json(), full);
+});
+
+test("a sub-agent's result renders inert, and a tool image keeps its thumbnail in both views", async () => {
+  imaging();
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([
+    prompt("u1", "Go"),
+    assistant("a1", [{ type: "tool_use", id: "ag-1", name: "Agent", input: { subagent_type: "watson", description: "Check", prompt: "Check it." } }]),
+    user("r1", [{ type: "tool_result", tool_use_id: "ag-1", content: [{ type: "text", text: "Done ![x](https://example.com/x.png) <img src=\"https://example.com/y.png\">" }] }]),
+    assistant("a2", [{ type: "tool_use", id: "t-shot", name: "Read", input: { file_path: join(h, "tool.png") } }]),
+    user("r2", [{ type: "tool_result", tool_use_id: "t-shot", content: [pasted(png(7, 7, "tool"))] }]),
+  ]));
+  const { view, cx } = await open();
+  view.click("ag-1", cx);
+  draw(view);
+  const result = globalThis.markdown.find(([, text]) => text.startsWith("Done"));
+  assert.equal(result[1], "Done !\\[x](https://example.com/x.png) <img src=\"https://example.com/y.png\">");
+  assert.ok(globalThis.drawn.includes("watson") && globalThis.markdown.some(([, text]) => text === "Check it."));
+  view.click("t-shot", cx);
+  draw(view);
+  await settle();
+  draw(view);
+  assert.equal(pictures().length, 1);
+  view.key({ key: "v", modifiers: {} }, cx);
+  draw(view);
+  assert.equal(pictures().length, 1);
+  assert.ok(globalThis.markdown.some(([, text]) => text.startsWith("```json") && text.includes("<4")), "the JSON view leaves the image data out");
 });
 
 test("a write made while a sync runs shows by the next timer tick, with no further watch event", async () => {

@@ -92,7 +92,7 @@ test("a tool call is folded with its input, result, status and hooks", () => {
     kind: "tool", display: "folded", name: "Bash", summary: "Bash: Read the changelog", status: "done", result: "## 1.0.0\n- First release",
   });
   assert.deepEqual(bash.input, { command: "cat CHANGELOG.md", description: "Read the changelog" });
-  assert.ok(bash.detail.includes("cat CHANGELOG.md") && bash.detail.includes("- First release"));
+  assert.deepEqual([bash.detail, bash.output], ["", "## 1.0.0\n- First release"]);
   assert.deepEqual(bash.hooks, [{ event: "PostToolUse", name: "PostToolUse:Bash", type: "hook_success", output: "hook ok", exitCode: 0 }]);
   const missing = byId(turns, "t-read");
   assert.deepEqual([missing.summary, missing.status, missing.result], ["Read: /work/demo/MISSING.md", "error", "File does not exist."]);
@@ -142,7 +142,7 @@ test("a background agent runs until its task notification carries the result", (
   const turns = read();
   const agent = byId(turns, "ag-2");
   assert.deepEqual([agent.status, agent.result, agent.agentId], ["done", "All 12 links resolve.", "a2"]);
-  assert.ok(agent.detail.includes("All 12 links resolve."));
+  assert.deepEqual([agent.input.prompt, agent.output], ["Check every link.", [{ type: "text", text: "Async agent launched successfully." }]]);
   assert.deepEqual(items(turns).filter((item) => item.kind === "notification").map((item) => item.id), ["u-note-2:0", "u-note-7:0"]);
 });
 
@@ -491,7 +491,7 @@ test("every folded branch of the fixture comes out as its own row", () => {
   assert.deepEqual([row("s-away:0").kind, row("s-away:0").display, row("s-away:0").summary], ["note", "folded", "While you were away: notes drafted."]);
   assert.deepEqual([row("h-stderr:0").kind, row("h-stderr:0").summary, row("h-stderr:0").detail, row("h-stderr:0").exitCode], ["hook", "Hook PreToolUse:Write", "lint warning", 1]);
   const empty = row("h-empty:0");
-  assert.deepEqual([empty.summary, JSON.parse(empty.detail)], ["Hook hook_cancelled", { type: "hook_cancelled", hookName: "", toolUseID: "t-unknown", hookEvent: "" }]);
+  assert.deepEqual([empty.summary, empty.detail, empty.raw], ["Hook hook_cancelled", "", { type: "hook_cancelled", hookName: "", toolUseID: "t-unknown", hookEvent: "" }]);
 });
 
 test("a background agent launched without isAsync runs until notified", () => {
@@ -1044,4 +1044,21 @@ test("a fenced paste takes its summary and its queue key from the paste's first 
   const turns = reader.turns();
   assert.deepEqual([byId(turns, "fq-1:0").summary, byId(turns, "fq-1:0").was], ["FAILED Tests\\Feature\\SecondTest", waiting[1].id]);
   assert.deepEqual(prompts(turns).filter(([, queuedRow]) => queuedRow), []);
+});
+
+test("an MCP call read from the transcript shows its JSON text result as key/value text", async () => {
+  const { detailView } = await import("../mods/agent-chat/panel.js");
+  const text = JSON.stringify({ path: "progress/2026-11-26-herdr-agent-chat.md", title: "herdr-agent-chat", frontmatter: { date: "2026-11-26", tags: ["herdr", "agent-chat"] } });
+  const reader = createReader();
+  reader.push(jsonl([
+    assistant("a-mcp", [{ type: "tool_use", id: "t-mcp", name: "mcp__plugin_workbench-core_memory__read", input: { path: "progress/2026-11-26-herdr-agent-chat.md" } }]),
+    result("r-mcp", "t-mcp", [{ type: "text", text }]),
+  ]));
+  const item = reader.turns().flatMap((turn) => turn.items).find((entry) => entry.id === "t-mcp");
+  const blocks = detailView(item);
+  assert.deepEqual(blocks[0], { pairs: [["Path", "progress/2026-11-26-herdr-agent-chat.md"]] });
+  const shown = blocks.find((block) => block.label === "Result").text;
+  assert.equal(shown, "path: progress/2026-11-26-herdr-agent-chat.md\ntitle: herdr-agent-chat\nfrontmatter:\n  date: 2026-11-26\n  tags:\n    - herdr\n    - agent-chat");
+  assert.ok(!blocks.some((block) => (block.text ?? "").includes("{\"")));
+  assert.deepEqual(JSON.parse(detailView(item, true)[0].text), { input: { path: "progress/2026-11-26-herdr-agent-chat.md" }, result: [{ type: "text", text }] });
 });

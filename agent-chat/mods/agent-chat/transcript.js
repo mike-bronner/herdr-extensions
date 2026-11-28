@@ -88,14 +88,6 @@ function tag(source, name) {
   return open === -1 || close < open ? "" : source.slice(open + name.length + 2, close).trim();
 }
 
-function json(value) {
-  try {
-    return JSON.stringify(value, null, 2) ?? "";
-  } catch {
-    return "";
-  }
-}
-
 function inputLine(input) {
   for (const key of ["description", "command", "file_path", "pattern", "path", "url", "query", "skill", "prompt"]) {
     const line = oneLine(input[key]);
@@ -131,11 +123,6 @@ function questionDetail(item) {
     ].join("\n"))
     .concat((item.status === "declined" || !item.answers) && item.result ? [item.result] : [])
     .join("\n\n");
-}
-
-function callDetail(item) {
-  const head = item.kind === "agent" ? item.prompt : item.kind === "message" ? item.text : json(item.input);
-  return item.result ? `${head}\n\n${item.result}` : head;
 }
 
 function unwrapPeer(source) {
@@ -214,7 +201,7 @@ export function createReader({ sent } = {}) {
     const id = asText(block.id);
     const name = asText(block.name) || "tool";
     const input = isObject(block.input) ? block.input : {};
-    const base = { id, name, status: "running", result: null };
+    const base = { id, name, status: "running", result: null, input };
     let item;
     if (name === "AskUserQuestion") {
       item = add(context, index, "question", "expanded", "", "", { ...base, status: "open", questions: questions(input), answers: null });
@@ -234,9 +221,8 @@ export function createReader({ sent } = {}) {
       });
     } else {
       const line = inputLine(input);
-      item = add(context, index, "tool", "folded", line ? `${name}: ${line}` : name, "", { ...base, input });
+      item = add(context, index, "tool", "folded", line ? `${name}: ${line}` : name, "", base);
     }
-    if (item.kind !== "question") item.detail = callDetail(item);
     if (id) calls.set(id, item);
   }
 
@@ -255,6 +241,7 @@ export function createReader({ sent } = {}) {
     const failed = block.is_error === true;
     const images = [];
     item.result = blocksText(block.content, images);
+    item.output = block.content;
     if (images.length) item.images = images;
     const decision = isObject(context.entry.permissionDecision) ? asText(context.entry.permissionDecision.decision) : "";
     if (decision) item.decision = decision;
@@ -277,7 +264,6 @@ export function createReader({ sent } = {}) {
     if (item.kind === "agent" && asText(meta.agentId)) link(item, meta.agentId, context.agentId);
     const launched = item.kind === "agent" && (meta.isAsync === true || meta.status === "async_launched");
     item.status = failed ? "error" : launched ? "running" : "done";
-    item.detail = callDetail(item);
   }
 
   function notification(context, index, source) {
@@ -289,7 +275,6 @@ export function createReader({ sent } = {}) {
     if (item?.kind === "agent") {
       item.status = /^(completed|done|success)/i.test(status) ? "done" : "error";
       item.result = result || summary;
-      item.detail = callDetail(item);
       return;
     }
     add(context, index, "notification", "folded", summary || "Background task finished", source, { status, result });
@@ -305,10 +290,7 @@ export function createReader({ sent } = {}) {
       const peer = asText(origin.name) || asText(origin.from) || peerSender(trimmed);
       const text = asText(origin.body) || unwrapPeer(trimmed);
       const agent = origin.handback === true ? linked.get(asText(origin.from)) : undefined;
-      if (agent) {
-        Object.assign(agent, { status: "done", result: asText(origin.handbackReportText) || text });
-        agent.detail = callDetail(agent);
-      }
+      if (agent) Object.assign(agent, { status: "done", result: asText(origin.handbackReportText) || text });
       return add(context, index, "message", "folded", `Message from ${peer || "agent"}: ${oneLine(text)}`, text, { direction: "in", peer, text, ...pics });
     }
     if (trimmed.startsWith("<local-command-caveat>")) return;
@@ -405,7 +387,7 @@ export function createReader({ sent } = {}) {
     const record = { event: asText(hook.hookEvent), name: asText(hook.hookName), type: asText(hook.type), output, exitCode: typeof hook.exitCode === "number" ? hook.exitCode : null };
     const owner = calls.get(asText(hook.toolUseID));
     if (owner) (owner.hooks ??= []).push(record);
-    else add(context, 0, "hook", "folded", `Hook ${record.name || record.event || record.type}`, output || json(hook), record);
+    else add(context, 0, "hook", "folded", `Hook ${record.name || record.event || record.type}`, output, { ...record, raw: hook });
   }
 
   function queuedEntry(context) {
@@ -458,10 +440,7 @@ export function createReader({ sent } = {}) {
     if (typeof agentId !== "string" || !agentId || !isObject(value)) return;
     metas.set(agentId, value);
     const item = agentItem(agentId);
-    if (value.finished === true && item?.status === "running" && !item.resumed) {
-      item.status = "done";
-      item.detail = callDetail(item);
-    }
+    if (value.finished === true && item?.status === "running" && !item.resumed) item.status = "done";
   }
 
   function crew() {

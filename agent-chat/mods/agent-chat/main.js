@@ -15,7 +15,7 @@ import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, ca
 import { ANSWER_CONTEXT, CLEAR_ACTION, COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, PICK_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, plainBindings, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
+import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bounded, bridgeTouched, claudeIn, crewLine, codeFence, crewSummary, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rawOf, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SYNC_MS = 5000;
@@ -112,7 +112,7 @@ export default class AgentChat extends View {
     this.terminal = terminalOf(p);
     this.h = cx.focus_handle();
     this.scroll = ScrollHandle.new();
-    this.state = { selected: null, follow: true, shown: WINDOW, open: new Map(), leave: false };
+    this.state = { selected: null, follow: true, shown: WINDOW, open: new Map(), raw: new Set(), leave: false };
     this.feed = null;
     this.sent = sentTexts(this.terminal);
     this.list = [];
@@ -133,6 +133,7 @@ export default class AgentChat extends View {
     this.loading = Promise.resolve();
     if (!this.terminal) return;
     this.parts = new WeakMap();
+    this.views = new WeakMap();
     this.previews = createPreviews({
       root: `${appHome()}/${FOLDER}`,
       exec: (command, args, options) => exec(command, args, options),
@@ -880,7 +881,7 @@ export default class AgentChat extends View {
     if (this.viewer) this.closeViewer();
     this.list = [];
     this.seen = -1;
-    this.state = { selected: null, follow: true, shown: WINDOW, open: new Map(), leave: false };
+    this.state = { selected: null, follow: true, shown: WINDOW, open: new Map(), raw: new Set(), leave: false };
     this.reveal = null;
     this.stick = { pinned: true, y: null };
     cx.notify();
@@ -1142,6 +1143,14 @@ export default class AgentChat extends View {
     return parts;
   }
 
+  viewOf(item, raw) {
+    const cached = this.views.get(item);
+    if (cached?.raw === raw && cached.result === item.result && cached.status === item.status && cached.detail === item.detail) return cached.blocks;
+    const blocks = detailView(item, raw);
+    this.views.set(item, { raw, result: item.result, status: item.status, detail: item.detail, blocks });
+    return blocks;
+  }
+
   previewCount(row) {
     const { item } = row;
     const images = imagesOf(item).length;
@@ -1226,18 +1235,40 @@ export default class AgentChat extends View {
       .child(div().flex_1().min_w(0).truncate().child(item.summary))
       .when(Boolean(status) && item.status !== "running", (el) => el.child(div().flex_none().text_color(item.status === "error" ? t.blocked : t.dim).child(status)));
     if (!row.open) return line;
-    const shown = clip(item.detail, row.all);
+    const raw = this.state.raw?.has(row.key) === true;
+    const shown = bounded(this.viewOf(item, raw), row.all);
+    const link = (id, action, text) => div().id(`${id}-${row.key}`).flex_none().text_size(12).text_color(t.accent).cursor_pointer()
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.state = { ...this.state, selected: row.key };
+        this.apply(action);
+        cx.notify();
+      })
+      .child(text);
+    const links = [
+      ...(rawOf(item) ? [link("raw", "raw", raw ? "Readable view (v)" : "JSON (v)")] : []),
+      ...(shown.more > 0 ? [link("more", "more", `Show all, ${shown.more} more characters (m)`)] : []),
+    ];
     return v_flex().child(line)
-      .when(Boolean(shown.text), (el) => el.child(div().ml(24).mr(8).mb(6).px(10).py(8).rounded(6).bg(t.surface).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(shown.text)))
+      .when(shown.blocks.length > 0, (el) => el.child(v_flex().id(`detail-${row.key}`).ml(24).mr(8).mb(6).px(10).py(8).gap(8).rounded(6).bg(t.surface).text_size(12).text_color(t.muted)
+        .children(shown.blocks.map((block, at) => this.detailBlock(t, `${row.key}-${at}`, block)))))
       .when(imagesOf(item).length > 0, (el) => el.child(div().ml(24).mr(8).mb(6).child(this.thumbs(t, row.key, imagesOf(item), slots))))
-      .when(shown.more > 0, (el) => el.child(div().id(`more-${row.key}`).ml(24).mb(6).text_size(12).text_color(t.accent).cursor_pointer()
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          this.state = { ...this.state, selected: row.key };
-          this.apply("more");
-          cx.notify();
-        })
-        .child(`Show all, ${shown.more} more characters (m)`)));
+      .when(links.length > 0, (el) => el.child(h_flex().ml(24).mb(6).gap(12).children(links)));
+  }
+
+  detailBlock(t, id, block) {
+    if (block.pairs) {
+      return v_flex().id(`pairs-${id}`).gap(2).children(block.pairs.map(([name, value], n) => h_flex().id(`pair-${id}-${n}`).gap(8).items_start()
+        .child(div().flex_none().w(96).truncate().text_color(t.dim).child(name))
+        .child(div().flex_1().min_w(0).text_color(t.foreground).whitespace_normal().child(value))));
+    }
+    const body = block.json || block.markdown
+      ? TextView.markdown(`detail-md-${id}`, inert(block.json ? codeFence(block.text, "json") : block.text)).raw_html(false).on_link_click(() => {})
+        .text_size(12).w_full().min_w(0).scrollable(false).selectable(true)
+      : div().font_family("monospace").whitespace_normal().child(block.text);
+    return v_flex().gap(2)
+      .when(Boolean(block.label), (el) => el.child(div().text_size(11).text_color(t.dim).child(block.label)))
+      .child(body);
   }
 
   question(t, row) {

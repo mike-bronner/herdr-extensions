@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, clip, complete, iconOf, indexOf, inert, keyAction, latest, pickSession, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LINES, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, complete, iconOf, indexOf, inert, keyAction, latest, pickSession, rawOf, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, detailView, bounded, codeFence, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 const PATH = `${HOME}/.claude/projects/-work-demo/sess-1.jsonl`;
@@ -140,6 +140,17 @@ test("inert turns Markdown images into text and leaves code alone", () => {
   assert.equal(inert(null), "");
 });
 
+test("inert treats a backslash-escaped backtick as a literal, so it opens no code span", () => {
+  assert.equal(inert("\\`![x](https://e/a.png)`"), "\\`!\\[x](https://e/a.png)`");
+  assert.equal(inert("\\\\![x](https://e/a.png)"), "\\\\!\\[x](https://e/a.png)");
+  assert.equal(inert("\\![x](https://e/a.png)"), "\\![x](https://e/a.png)", "an escaped ! starts no image");
+});
+
+test("inert opens no backtick fence whose info string holds a backtick", () => {
+  assert.equal(inert("```x`\n![x](https://e/a.png)"), "```x`\n!\\[x](https://e/a.png)");
+  assert.equal(inert("~~~x`\n![x](y)\n~~~"), "~~~x`\n![x](y)\n~~~", "a tilde fence may hold a backtick");
+});
+
 test("localImage takes only an absolute, file or home path to a picture file, and never a URL", () => {
   assert.equal(localImage("/shots/a.png", HOME), "/shots/a.png");
   assert.equal(localImage("/shots/My%20Shot.JPG", HOME), "/shots/My Shot.JPG");
@@ -210,14 +221,6 @@ test("allot hands the preview budget to the newest rows first", () => {
   assert.deepEqual(allot([2, 0, 3, 1], 3), [0, 0, 2, 1]);
   assert.deepEqual(allot([2, 3], 0), [0, 0]);
   assert.deepEqual(allot([], 5), []);
-});
-
-test("clip caps long detail until all of it is asked for", () => {
-  const long = "x".repeat(DETAIL_LIMIT + 5);
-  assert.deepEqual(clip(long, false), { text: "x".repeat(DETAIL_LIMIT), more: 5 });
-  assert.deepEqual(clip(long, true), { text: long, more: 0 });
-  assert.deepEqual(clip("x".repeat(DETAIL_LIMIT), false), { text: "x".repeat(DETAIL_LIMIT), more: 0 });
-  assert.deepEqual(clip(undefined, false), { text: "", more: 0 });
 });
 
 test("rows lists every item of every turn, and an open agent row nests its own transcript", () => {
@@ -301,8 +304,8 @@ test("follow pins at the end, keeps a pin while the content grows under it, and 
 
 test("keyAction maps the panel's keys and leaves chords to Herdr", () => {
   const press = (key, modifiers = {}) => keyAction({ key, modifiers });
-  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "escape", "a", "tab", "i", "x"].map((k) => press(k)),
-    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "leave", "answer", "answer", "compose", "stop"]);
+  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "v", "escape", "a", "tab", "i", "x"].map((k) => press(k)),
+    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "raw", "leave", "answer", "answer", "compose", "stop"]);
   assert.equal(press("g", { shift: true }), "latest");
   for (const modifiers of [{ control: true }, { alt: true }, { platform: true }, { function: true }, { shift: true }]) assert.equal(press("j", modifiers), null, JSON.stringify(modifiers));
   assert.equal(press("x", { platform: true }), null);
@@ -477,4 +480,198 @@ test("crewLine names the agent by its type, shows its step while running and its
 test("crewSummary counts running, failed and done agents and leaves out the empty counts", () => {
   assert.equal(crewSummary([crew("a", "running"), crew("b", "running"), crew("c", "done"), crew("d", "error")]), "Agents · 2 running · 1 failed · 1 done");
   assert.equal(crewSummary([crew("c", "done")]), "Agents · 1 done");
+});
+
+const call = (name, input, result = null, extra = {}) => ({ id: `t-${name}`, kind: "tool", display: "folded", name, summary: name, detail: "", status: result === null ? "running" : "done", input, result, output: result, ...extra });
+const texts = (blocks) => blocks.flatMap((block) => (block.pairs ? block.pairs.map(([, value]) => value) : [block.text]));
+const pairsOf = (blocks) => blocks.flatMap((block) => block.pairs ?? []);
+const labelled = (blocks, label) => blocks.find((block) => block.label === label);
+const noJson = (blocks) => {
+  for (const text of texts(blocks)) assert.doesNotMatch(text, /^\s*[[{]\s*"|"\s*:\s*[[{"\d]/m, text);
+};
+
+test("detailView shows a Bash call as its description, its command and its output", () => {
+  const blocks = detailView(call("Bash", { command: "git status --short", description: "Show working tree status", timeout: 120000 }, "M agent-chat/README.md"));
+  assert.deepEqual(blocks[0], { text: "Show working tree status", markdown: true });
+  assert.deepEqual(labelled(blocks, "Command"), { label: "Command", text: "git status --short", code: true });
+  assert.deepEqual(pairsOf(blocks), [["Timeout", "120000"]]);
+  assert.deepEqual(labelled(blocks, "Output"), { label: "Output", text: "M agent-chat/README.md", code: true, result: true });
+  noJson(blocks);
+});
+
+test("detailView shows a Read, a Write and an Edit by file, with the content or a diff", () => {
+  const read = detailView(call("Read", { file_path: "/work/keys.json", offset: 10, limit: 2 }, "10\t{\n11\t  \"global\": {"));
+  assert.deepEqual(pairsOf(read), [["File", "/work/keys.json"], ["Offset", "10"], ["Limit", "2"]]);
+  assert.equal(labelled(read, "Content").text, "10\t{\n11\t  \"global\": {");
+  const write = detailView(call("Write", { file_path: "/work/notes.txt", content: "one\ntwo" }, "File created successfully at: /work/notes.txt"));
+  assert.deepEqual(pairsOf(write), [["File", "/work/notes.txt"]]);
+  assert.deepEqual([labelled(write, "Content").text, labelled(write, "Result").text], ["one\ntwo", "File created successfully at: /work/notes.txt"]);
+  const edit = detailView(call("Edit", { replace_all: false, file_path: "/work/keys.json", old_string: "a\nb", new_string: "c" }, "The file /work/keys.json has been updated successfully."));
+  assert.deepEqual(labelled(edit, "Change"), { label: "Change", text: "- a\n- b\n+ c", code: true });
+  assert.deepEqual(pairsOf(edit), [["File", "/work/keys.json"], ["Replace all", "no"]]);
+  assert.ok(!texts(edit).some((text) => text.includes("old_string")));
+  const multi = detailView(call("MultiEdit", { file_path: "/work/a.js", edits: [{ old_string: "x", new_string: "y" }, { old_string: "p", new_string: "q", replace_all: true }] }));
+  assert.deepEqual(multi.filter((block) => block.label?.startsWith("Change")).map((block) => [block.label, block.text]), [["Change 1", "- x\n+ y"], ["Change 2", "- p\n+ q"]]);
+});
+
+test("detailView shows Grep and Glob by pattern and path, with their matches", () => {
+  const grep = detailView(call("Grep", { pattern: "VariableAnalysis", path: "/work/src", output_mode: "content", "-n": "true" }, "src/a.php:3:VariableAnalysis"));
+  assert.deepEqual(pairsOf(grep), [["Pattern", "VariableAnalysis"], ["Path", "/work/src"], ["Output mode", "content"], ["-n", "true"]]);
+  assert.equal(labelled(grep, "Matches").text, "src/a.php:3:VariableAnalysis");
+  const glob = detailView(call("Glob", { pattern: "/work/hooks/**" }, "/work/hooks/a.sh\n/work/hooks/b.sh"));
+  assert.deepEqual([pairsOf(glob), labelled(glob, "Matches").text], [[["Pattern", "/work/hooks/**"]], "/work/hooks/a.sh\n/work/hooks/b.sh"]);
+});
+
+test("detailView shows a sub-agent by type and description, with its prompt and result as Markdown", () => {
+  const agent = { ...call("Agent", { subagent_type: "workbench-dev-team:watson", description: "Write agent-chat README", run_in_background: true, prompt: "Workdir: /work\nGoal: a README" }, "Done. **Two** files changed."), kind: "agent" };
+  const blocks = detailView(agent);
+  assert.deepEqual(pairsOf(blocks), [["Type", "workbench-dev-team:watson"], ["Description", "Write agent-chat README"], ["Run in background", "yes"]]);
+  assert.deepEqual(labelled(blocks, "Prompt"), { label: "Prompt", text: "Workdir: /work\nGoal: a README", markdown: true });
+  assert.deepEqual(labelled(blocks, "Result"), { label: "Result", text: "Done. **Two** files changed.", markdown: true, result: true });
+  const message = detailView({ ...call("SendMessage", { to: "watson", summary: "Fix the test", message: "Rerun **panel** tests." }, "Message sent."), kind: "message" });
+  assert.deepEqual(pairsOf(message), [["To", "watson"], ["Summary", "Fix the test"]]);
+  assert.equal(labelled(message, "Message").text, "Rerun **panel** tests.");
+});
+
+test("detailView lists todos with their state", () => {
+  const blocks = detailView(call("TodoWrite", { todos: [{ content: "Survey", status: "completed" }, { content: "Build", status: "in_progress" }, { content: "Test", status: "pending" }, { content: "Odd", status: "constructor" }] }, "Todos have been modified"));
+  assert.equal(labelled(blocks, "Todos").text, "☑ Survey\n◐ Build\n☐ Test\n☐ Odd");
+});
+
+test("detailView shows an unknown or MCP tool as key/value text and never as raw JSON", () => {
+  const input = { repo: "mike/herdr", number: 12, draft: false, labels: ["bug", "ui"], filter: { state: "open", owner: { login: "mike" } }, body: "line one\nline two", empty: "" };
+  const result = JSON.stringify({ result: [{ path: "a.md", score: 0.5 }], total: 1 });
+  const blocks = detailView(call("mcp__the-index__find_item", input, result));
+  assert.deepEqual(pairsOf(blocks), [["Repo", "mike/herdr"], ["Number", "12"], ["Draft", "no"]]);
+  assert.equal(labelled(blocks, "Labels").text, "- bug\n- ui");
+  assert.equal(labelled(blocks, "Filter").text, "state: open\nowner:\n  login: mike");
+  assert.equal(labelled(blocks, "Body").text, "line one\nline two");
+  assert.equal(labelled(blocks, "Result").text, "result:\n  -\n    path: a.md\n    score: 0.5\ntotal: 1");
+  assert.equal(labelled(blocks, "Empty"), undefined);
+  noJson(blocks);
+  assert.equal(labelled(detailView(call("mcp__x__y", {}, "{not json")), "Result").text, "{not json");
+  assert.equal(labelled(detailView(call("Bash", { command: "gh api x" }, "{\"a\":1}")), "Output").text, "{\"a\":1}", "a known tool shows its output as it came");
+  assert.deepEqual(detailView(call("constructor", { a: 1 })), [{ pairs: [["A", "1"]] }]);
+  let deep = { leaf: "bottom" };
+  for (let n = 0; n < 5000; n += 1) deep = { a: deep };
+  const nested = labelled(detailView(call("mcp__x__y", { deep })), "Deep").text;
+  assert.ok(nested.endsWith("…") && !nested.includes("bottom") && nested.split("\n").length < 20, "deep nesting stops at a fixed depth");
+});
+
+test("detailView labels a failed call's result as an error, in plain text", () => {
+  const blocks = detailView(call("Agent", { prompt: "Go" }, "Agent crashed", { kind: "agent", status: "error" }));
+  assert.deepEqual(labelled(blocks, "Error"), { label: "Error", text: "Agent crashed", code: true, result: true });
+  assert.equal(detailView(call("Bash", { command: "ls" })).some((block) => block.label === "Output"), false, "a running call shows no result yet");
+});
+
+test("detailView shows a hook by its fields and output, and other rows by their detail", () => {
+  const hook = { id: "h", kind: "hook", display: "folded", event: "PreToolUse", name: "PreToolUse:Write", type: "hook_error", output: "lint warning", exitCode: 1, raw: { type: "hook_error", hookEvent: "PreToolUse" }, detail: "lint warning" };
+  assert.deepEqual(detailView(hook), [{ pairs: [["Event", "PreToolUse"], ["Name", "PreToolUse:Write"], ["Type", "hook_error"], ["Exit code", "1"]] }, { label: "Output", text: "lint warning", code: true, result: true }]);
+  assert.deepEqual(detailView({ kind: "thinking", detail: "Ponder." }), [{ text: "Ponder.", code: true }]);
+  assert.deepEqual(detailView({ kind: "note", detail: "" }), []);
+  assert.deepEqual(detailView({ kind: "thinking", detail: "Ponder." }, true), [{ text: "Ponder.", code: true }]);
+});
+
+test("rawOf and the JSON view hold the original input and result, with image data left out", () => {
+  const output = [{ type: "text", text: "Shot" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "QUJD" } }];
+  const item = call("Read", { file_path: "/work/a.png" }, "Shot", { output });
+  const [block, ...rest] = detailView(item, true);
+  assert.deepEqual([block.json, rest], [true, []]);
+  assert.deepEqual(JSON.parse(block.text), { input: { file_path: "/work/a.png" }, result: [output[0], { type: "image", source: { type: "base64", media_type: "image/png", data: "<4 base64 characters>" } }] });
+  assert.match(block.text, /^\{\n {2}"input": \{\n {4}"file_path"/);
+  assert.equal(output[1].source.data, "QUJD", "the item keeps its image");
+  assert.deepEqual(rawOf(call("Bash", { command: "ls" })), { input: { command: "ls" }, result: null });
+  assert.deepEqual(rawOf({ kind: "hook", raw: { type: "hook_success" } }), { type: "hook_success" });
+  for (const item of [{ kind: "thinking", detail: "x" }, { kind: "hook" }, { kind: "message", direction: "in", text: "hi" }, null]) assert.equal(rawOf(item), null);
+});
+
+test("bounded caps a detail by lines and characters across its blocks, and all shows every character", () => {
+  const long = Array.from({ length: DETAIL_LINES + 10 }, (_, i) => `line ${i}`).join("\n");
+  const pairs = { pairs: [["File", "/a"], ["Limit", "2"]] };
+  const cut = bounded([pairs, { label: "Output", text: long, code: true }, { label: "After", text: "tail", code: true }]);
+  assert.deepEqual(cut.blocks[0], pairs);
+  assert.equal(cut.blocks[1].text.split("\n").length, DETAIL_LINES - 2);
+  assert.equal(cut.blocks[1].label, "Output");
+  assert.equal(cut.blocks.length, 2);
+  assert.equal(cut.more, long.length - cut.blocks[1].text.length + "tail".length);
+  const wide = bounded([{ text: "x".repeat(DETAIL_LIMIT + 7), code: true }]);
+  assert.deepEqual([wide.blocks[0].text.length, wide.more], [DETAIL_LIMIT, 7]);
+  const exact = [{ text: "x".repeat(DETAIL_LIMIT), code: true }];
+  assert.deepEqual(bounded(exact), { blocks: exact, more: 0 });
+  const all = [{ text: long, code: true }];
+  assert.deepEqual(bounded(all, true), { blocks: all, more: 0 });
+  const split = bounded([{ text: "a\n".repeat(DETAIL_LINES - 1), code: true }, { text: "b\nc\nd", code: true }]);
+  assert.deepEqual([split.blocks.length, split.more], [1, "b\nc\nd".length]);
+});
+
+test("codeFence picks a fence longer than any backtick run in the text", () => {
+  assert.equal(codeFence("{}", "json"), "```json\n{}\n```");
+  assert.equal(codeFence('{"a": "````"}', "json"), '`````json\n{"a": "````"}\n`````');
+});
+
+test("step switches an open folded row between readable and JSON, by row, and keeps the pick after it closes", () => {
+  const tool = item("tl", "tool", "folded", { input: { command: "ls" }, result: "a" });
+  const turns = [turn("p", [item("p", "prompt", "expanded"), tool, item("th", "thinking")])];
+  const open = new Map([["tl", "open"], ["th", "open"]]);
+  const list = rows(turns, open);
+  const on = step(fresh({ selected: "tl", open }), "raw", list);
+  assert.deepEqual([[...on.raw], on.selected, on.follow], [["tl"], "tl", false]);
+  assert.deepEqual([...step(on, "raw", list).raw], []);
+  const closed = step(on, "close", list);
+  assert.deepEqual([...closed.raw], ["tl"]);
+  assert.equal(step(closed, "raw", rows(turns, closed.open)).raw.has("tl"), true, "a closed row does not switch");
+  assert.equal(step(fresh({ selected: "th", open }), "raw", list).raw, undefined, "a row with no call has no JSON view");
+  assert.equal(step(fresh({ selected: "p", open }), "raw", list).raw, undefined);
+});
+
+test("step shows all of a row clipped in the view it shows", () => {
+  const short = item("tl", "tool", "folded", { input: { command: "x".repeat(DETAIL_LIMIT - 20) }, result: "ok" });
+  const turns = [turn("p", [item("p", "prompt", "expanded"), short])];
+  const open = new Map([["tl", "open"]]);
+  const list = rows(turns, open);
+  assert.equal(step(fresh({ selected: "tl", open }), "more", list).open.get("tl"), "open");
+  assert.equal(step(fresh({ selected: "tl", open, raw: new Set(["tl"]) }), "more", list).open.get("tl"), "all");
+});
+
+test("bounded keeps room for the result after a long input", () => {
+  const prompt = Array.from({ length: 60 }, (_, i) => `Step ${i}`).join("\n");
+  const agent = { ...call("Agent", { subagent_type: "watson", description: "Build", prompt }, "Done."), kind: "agent" };
+  const cut = bounded(detailView(agent));
+  assert.deepEqual(cut.blocks.at(-1), { label: "Result", text: "Done.", result: true, markdown: true });
+  assert.ok(cut.blocks.find((block) => block.label === "Prompt").text.split("\n").length < 60);
+  assert.ok(cut.more > 0);
+  const heredoc = `cat <<'EOF'\n${"line\n".repeat(80)}EOF`;
+  const output = Array.from({ length: 30 }, (_, i) => `out ${i}`).join("\n");
+  const bash = bounded(detailView(call("Bash", { command: heredoc }, output)));
+  const shown = bash.blocks.find((block) => block.label === "Output").text.split("\n");
+  assert.deepEqual(shown.slice(0, 2), ["out 0", "out 1"]);
+  assert.ok(shown.length >= RESULT_LINES);
+  assert.ok(bash.blocks.reduce((sum, block) => sum + (block.pairs ? block.pairs.length : block.text.split("\n").length), 0) <= DETAIL_LINES);
+  const write = bounded(detailView(call("Write", { file_path: "/a", content: "x".repeat(DETAIL_LIMIT * 2) }, "File created successfully at: /a")));
+  assert.equal(write.blocks.at(-1).text, "File created successfully at: /a");
+  assert.ok(write.blocks.reduce((sum, block) => sum + (block.text?.length ?? 0), 0) <= DETAIL_LIMIT);
+});
+
+test("detailView shows WebFetch and WebSearch by URL and query, with the prompt and result", () => {
+  const fetch = detailView(call("WebFetch", { url: "https://docs.example.com/rtsp", prompt: "Which UDP ports does the RTSP server use?" }, "The server uses **ports 6000-6100**."));
+  assert.deepEqual(pairsOf(fetch), [["URL", "https://docs.example.com/rtsp"]]);
+  assert.deepEqual(labelled(fetch, "Prompt"), { label: "Prompt", text: "Which UDP ports does the RTSP server use?", markdown: true });
+  assert.deepEqual(labelled(fetch, "Result"), { label: "Result", text: "The server uses **ports 6000-6100**.", result: true, markdown: true });
+  const search = detailView(call("WebSearch", { query: "Fourthwall webhook secret" }, "1. Fourthwall docs: webhooks"));
+  assert.deepEqual(pairsOf(search), [["Query", "Fourthwall webhook secret"]]);
+  assert.equal(labelled(search, "Result").text, "1. Fourthwall docs: webhooks");
+  noJson(fetch);
+  noJson(search);
+});
+
+test("step switches the JSON view on an open hook, agent or outgoing message row, and not on an incoming message", () => {
+  const hook = item("hk", "hook", "folded", { event: "Stop", raw: { type: "hook_success" } });
+  const agent = item("ag", "agent", "folded", { input: { prompt: "Go" }, result: "Done", transcript: [] });
+  const out = item("mo", "message", "folded", { direction: "out", input: { to: "watson", message: "Hi" } });
+  const back = item("mi", "message", "folded", { direction: "in", text: "Hi" });
+  const turns = [turn("p", [item("p", "prompt", "expanded"), hook, agent, out, back])];
+  const open = new Map(["hk", "ag", "mo", "mi"].map((key) => [key, "open"]));
+  const list = rows(turns, open);
+  for (const key of ["hk", "ag", "mo"]) assert.deepEqual([...step(fresh({ selected: key, open }), "raw", list).raw], [key], key);
+  assert.equal(step(fresh({ selected: "mi", open }), "raw", list).raw, undefined);
 });

@@ -86,6 +86,20 @@ This folder has three parts:
 - Folds thinking, tool calls and sub-agents into one line each, with a Lucide
   icon, a spinner while they run, and their status. Open a line to see its
   detail. A sub-agent opens to its own steps.
+  - An open call shows its input and its result in readable form:
+    - Bash shows its description, the command and the output.
+    - Read, Write and Edit show the file, with the content or the change as
+      `-` and `+` lines.
+    - Grep and Glob show the pattern, the path and the matches.
+    - A sub-agent shows its type, description, prompt and result.
+    - Any other tool, MCP tools included, shows its input as names and
+      values. A result that is JSON shows the same way.
+  - **JSON** under an open call or hook, or `v`, shows its input and result
+    as JSON in a code block. **Readable view**, or `v` again, goes back. Each
+    row keeps its pick while the panel is open.
+  - An open row shows its first 40 lines or 4000 characters. A long input
+    still leaves room for the first 10 lines of the result. **Show all**, or
+    `m`, shows the rest.
 - Lists the agents below the message box: name, what it does, status,
   tokens and run time. A finished agent stays for 1 minute, and a failed one
   for 5 minutes.
@@ -248,6 +262,7 @@ an answered question to open or close it.
 | `l` or Right | Open the row, or go to its first inner row when it is open |
 | `h` or Left | Close the row, or go to the row it sits in |
 | `m` | Show all of a long open row |
+| `v` | Switch an open call between the readable view and JSON |
 | `s` | Send a queued message now |
 | `x` | Stop Claude's turn |
 | `a` or Tab | Go to the question or approval card |

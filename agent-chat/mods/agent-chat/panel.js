@@ -1,7 +1,6 @@
 export const PROTOCOL = 1;
 export const WINDOW = 150;
 export const PAGE = 10;
-export const DETAIL_LIMIT = 20000;
 export const PREVIEWS = 48;
 export const THUMB = 96;
 
@@ -94,7 +93,10 @@ function escapeImages(text) {
   let out = "";
   let at = 0;
   while (at < text.length) {
-    if (text[at] === "`") {
+    if (text[at] === "\\" && at + 1 < text.length) {
+      out += text.slice(at, at + 2);
+      at += 2;
+    } else if (text[at] === "`") {
       const run = ticksAt(text, at);
       let close = -1;
       for (let scan = text.indexOf("`", at + run); scan !== -1; scan = text.indexOf("`", scan + ticksAt(text, scan))) {
@@ -120,7 +122,8 @@ function escapeImages(text) {
 function fenceAt(fence, line) {
   const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
   if (fence) return { code: true, fence: open && open[1][0] === fence[0] && open[1].length >= fence.length && !line.slice(open[0].length).trim() ? null : fence };
-  return { code: Boolean(open), fence: open ? open[1] : null };
+  const fenced = open && !(open[1][0] === "`" && line.slice(open[0].length).includes("`"));
+  return { code: Boolean(fenced), fence: fenced ? open[1] : null };
 }
 
 export function inert(markdown) {
@@ -194,10 +197,199 @@ export function allot(counts, total) {
   return out;
 }
 
-export function clip(text, all) {
-  const value = typeof text === "string" ? text : "";
-  if (all || value.length <= DETAIL_LIMIT) return { text: value, more: 0 };
-  return { text: value.slice(0, DETAIL_LIMIT), more: value.length - DETAIL_LIMIT };
+export const DETAIL_LIMIT = 4000;
+export const DETAIL_LINES = 40;
+export const RESULT_LINES = 10;
+export const RESULT_LIMIT = 1000;
+const PAIR_LENGTH = 160;
+const PLAIN_DEPTH = 12;
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+const filled = (value) => typeof value === "string" && value.trim() !== "";
+
+const LABELS = { file_path: "File", notebook_path: "Notebook", url: "URL", subagent_type: "Type", old_string: "Old", new_string: "New", to: "To" };
+
+function label(key) {
+  if (Object.hasOwn(LABELS, key)) return LABELS[key];
+  if (key.startsWith("-")) return key;
+  const words = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim().toLowerCase();
+  return words ? words[0].toUpperCase() + words.slice(1) : key;
+}
+
+const scalar = (value) => value === null || ["string", "number", "boolean"].includes(typeof value);
+
+function short(value) {
+  if (value === null) return "none";
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  return String(value);
+}
+
+const pairable = (value) => scalar(value) && !(typeof value === "string" && (value.includes("\n") || value.length > PAIR_LENGTH));
+
+function plain(value, pad = "") {
+  const line = (text) => short(text).split("\n").join(`\n${pad}  `);
+  if (pad.length >= PLAIN_DEPTH * 2 && !scalar(value)) return `${pad}…`;
+  if (Array.isArray(value)) {
+    if (!value.length) return `${pad}(empty)`;
+    return value.map((entry) => (scalar(entry) ? `${pad}- ${line(entry)}` : `${pad}-\n${plain(entry, `${pad}  `)}`)).join("\n");
+  }
+  if (isObject(value)) {
+    const entries = Object.entries(value);
+    if (!entries.length) return `${pad}(empty)`;
+    return entries.map(([key, entry]) => (scalar(entry) ? `${pad}${key}: ${line(entry)}` : `${pad}${key}:\n${plain(entry, `${pad}  `)}`)).join("\n");
+  }
+  return `${pad}${line(value)}`;
+}
+
+function fields(input, skip = new Set()) {
+  const rest = Object.entries(input).filter(([key, value]) => !skip.has(key) && value !== undefined && value !== "");
+  const pairs = rest.filter(([, value]) => pairable(value)).map(([key, value]) => [label(key), short(value)]);
+  const blocks = rest.filter(([, value]) => !pairable(value)).map(([key, value]) => ({ label: label(key), text: typeof value === "string" ? value : plain(value), code: true }));
+  return [...(pairs.length ? [{ pairs }] : []), ...blocks];
+}
+
+const diff = (title, before, after) => ({
+  label: title,
+  text: [...String(before ?? "").split("\n").map((row) => `- ${row}`), ...String(after ?? "").split("\n").map((row) => `+ ${row}`)].join("\n"),
+  code: true,
+});
+
+const TODO = { completed: "☑", in_progress: "◐" };
+
+const SPECS = {
+  Bash: { prose: ["description"], code: ["command"], result: "Output" },
+  Read: { pairs: ["file_path"], result: "Content" },
+  Write: { pairs: ["file_path"], code: ["content"] },
+  Edit: { pairs: ["file_path"], extra: (input) => [diff("Change", input.old_string, input.new_string)], skip: ["old_string", "new_string"] },
+  MultiEdit: {
+    pairs: ["file_path"],
+    extra: (input) => (Array.isArray(input.edits) ? input.edits : []).filter(isObject).map((edit, at, all) => diff(all.length > 1 ? `Change ${at + 1}` : "Change", edit.old_string, edit.new_string)),
+    skip: ["edits"],
+  },
+  Grep: { pairs: ["pattern", "path"], result: "Matches" },
+  Glob: { pairs: ["pattern", "path"], result: "Matches" },
+  WebFetch: { pairs: ["url"], prose: ["prompt"], proseResult: true },
+  WebSearch: { pairs: ["query"] },
+  TodoWrite: {
+    extra: (input) => [{ label: "Todos", text: (Array.isArray(input.todos) ? input.todos : []).filter(isObject).map((todo) => `${Object.hasOwn(TODO, todo.status) ? TODO[todo.status] : "☐"} ${short(todo.content ?? "")}`).join("\n"), code: true }],
+    skip: ["todos"],
+  },
+  Agent: { pairs: ["subagent_type", "description"], prose: ["prompt"], proseResult: true },
+  Task: { pairs: ["subagent_type", "description"], prose: ["prompt"], proseResult: true },
+  SendMessage: { pairs: ["to", "recipient", "summary"], prose: ["message", "content"], proseResult: true },
+};
+
+function parsed(text) {
+  if (typeof text !== "string" || !/^\s*[[{]/.test(text)) return null;
+  try {
+    const value = JSON.parse(text);
+    return value !== null && typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function callView(item) {
+  const input = item.input;
+  const spec = Object.hasOwn(SPECS, item.name) ? SPECS[item.name] : {};
+  const used = new Set(spec.skip ?? []);
+  const take = (keys, ok) => (keys ?? []).filter((key) => ok(input[key]) && used.add(key));
+  const blocks = [];
+  for (const key of take(spec.prose, filled)) blocks.push({ text: input[key], markdown: true, ...(key === "description" ? {} : { label: label(key) }) });
+  const pairs = take(spec.pairs, (value) => pairable(value) && value !== "").map((key) => [label(key), short(input[key])]);
+  if (pairs.length) blocks.push({ pairs });
+  for (const key of take(spec.code, filled)) blocks.push({ label: label(key), text: input[key], code: true });
+  if (spec.extra) blocks.push(...spec.extra(input).filter((block) => block.text));
+  blocks.push(...fields(input, used));
+  const data = Object.hasOwn(SPECS, item.name) ? null : parsed(item.result);
+  if (filled(item.result)) blocks.push({ label: item.status === "error" ? "Error" : spec.result ?? "Result", text: data ? plain(data) : item.result, result: true, ...(spec.proseResult && item.status !== "error" ? { markdown: true } : { code: true }) });
+  return blocks;
+}
+
+function hookView(item) {
+  const pairs = [["Event", item.event], ["Name", item.name], ["Type", item.type], ["Exit code", item.exitCode]].filter(([, value]) => value !== null && value !== undefined && value !== "").map(([key, value]) => [key, short(value)]);
+  return [...(pairs.length ? [{ pairs }] : []), ...(filled(item.output) ? [{ label: "Output", text: item.output, code: true, result: true }] : [])];
+}
+
+function scrub(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map((block) => {
+    const source = isObject(block) && block.type === "image" && isObject(block.source) ? block.source : null;
+    return source && typeof source.data === "string" ? { ...block, source: { ...source, data: `<${source.data.length} base64 characters>` } } : block;
+  });
+}
+
+export function rawOf(item) {
+  if (isObject(item?.input)) return { input: item.input, result: scrub(item.output ?? item.result ?? null) };
+  if (item?.kind === "hook" && isObject(item.raw)) return item.raw;
+  return null;
+}
+
+function pretty(value) {
+  try {
+    return JSON.stringify(value, null, 2) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function detailView(item, raw = false) {
+  if (raw) {
+    const source = rawOf(item);
+    if (source) return [{ text: pretty(source), json: true }];
+  }
+  if (isObject(item?.input)) return callView(item);
+  if (item?.kind === "hook") return hookView(item);
+  return filled(item?.detail) ? [{ text: item.detail, code: true }] : [];
+}
+
+function cutAt(text, lines, chars) {
+  let end = Math.min(text.length, chars);
+  let at = -1;
+  for (let n = 0; n < lines; n += 1) {
+    at = text.indexOf("\n", at + 1);
+    if (at === -1 || at >= end) return end;
+  }
+  return at;
+}
+
+export function bounded(blocks, all = false) {
+  if (all) return { blocks, more: 0 };
+  const tail = blocks.find((block) => block.result);
+  const keep = tail ? { lines: tail.text.slice(0, cutAt(tail.text, RESULT_LINES, RESULT_LIMIT)).split("\n").length, chars: Math.min(RESULT_LIMIT, tail.text.length) } : { lines: 0, chars: 0 };
+  let lines = DETAIL_LINES - keep.lines;
+  let chars = DETAIL_LIMIT - keep.chars;
+  let more = 0;
+  const out = [];
+  for (const block of blocks) {
+    if (block === tail) {
+      lines = Math.max(lines, 0) + keep.lines;
+      chars = Math.max(chars, 0) + keep.chars;
+    }
+    if (block.pairs) {
+      out.push(block);
+      lines -= block.pairs.length;
+      continue;
+    }
+    if (lines <= 0 || chars <= 0) {
+      more += block.text.length;
+      continue;
+    }
+    const end = cutAt(block.text, lines, chars);
+    out.push(end < block.text.length ? { ...block, text: block.text.slice(0, end) } : block);
+    more += block.text.length - end;
+    lines -= block.text.slice(0, end).split("\n").length;
+    chars -= end;
+  }
+  return { blocks: out, more };
+}
+
+export function codeFence(text, info = "") {
+  let longest = 0;
+  for (const run of text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
+  const mark = "`".repeat(Math.max(3, longest + 1));
+  return `${mark}${info}\n${text}\n${mark}`;
 }
 
 export const folded = (item) => item?.display !== "expanded";
@@ -278,7 +470,7 @@ export function keyAction(event) {
     right: "open", l: "open", left: "close", h: "close",
     end: "latest", home: "first", g: "first",
     "]": "next-turn", "[": "prev-turn",
-    m: "more", escape: "leave",
+    m: "more", v: "raw", escape: "leave",
     a: "answer", tab: "answer",
     i: "compose", x: "stop",
   }[key] ?? null;
@@ -329,7 +521,13 @@ export function step(state, action, list) {
     case "close":
       if (opens(row.item) && row.open) return setOpen(null);
       return row.depth > 0 ? select(indexOf(list, parentKey(row.key))) : select(here);
-    case "more": return folded(row.item) && row.open && clip(row.item.detail, false).more > 0 ? setOpen("all") : select(here);
+    case "more": return folded(row.item) && row.open && bounded(detailView(row.item, Boolean(state.raw?.has(row.key)))).more > 0 ? setOpen("all") : select(here);
+    case "raw": {
+      if (!folded(row.item) || !row.open || !rawOf(row.item)) return select(here);
+      const raw = new Set(state.raw ?? []);
+      if (!raw.delete(row.key)) raw.add(row.key);
+      return { ...state, selected: row.key, raw, follow: false, leave: false };
+    }
     default: return { ...state, leave: false };
   }
 }
