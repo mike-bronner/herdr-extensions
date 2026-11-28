@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NOTES_MAX, after, alertFor, answerOf, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, typed, withoutCards } from "../mods/agent-chat/card.js";
+import { NOTES_MAX, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, toTab, typed, withoutCards } from "../mods/agent-chat/card.js";
 
 const pick = { question: "Which framework?", header: "Framework", multiSelect: false, options: [{ label: "React", description: "Components" }, { label: "Vue", description: "Progressive", preview: "<App />\n  <Nav />" }] };
 const many = { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit" }] };
@@ -48,82 +48,128 @@ test("a question for another terminal, under another file name, or malformed rea
   assert.equal(read(null), null);
 });
 
-test("the card's stops run through each question's options and its own answer, then send, cancel and back", () => {
-  assert.deepEqual(stops(card), [
-    { q: 0, option: 0 }, { q: 0, option: 1 }, { q: 0, other: true },
-    { q: 1, option: 0 }, { q: 1, option: 1 }, { q: 1, option: 2 }, { q: 1, other: true },
-    { submit: true }, { cancel: true }, { back: true },
-  ]);
-  assert.equal(stopOf(card, { q: 1, other: true }), 6);
-  assert.equal(stopOf(card, { submit: true }), 7);
-  assert.equal(stopOf(card, { cancel: true }), 8);
-  assert.equal(stopOf(card, { back: true }), 9);
-  assert.equal(after(card, 0), 3);
-  assert.equal(after(card, 1), 7);
+const single = readQuestion(doc({ questions: [pick] }), "toolu_1.json", "t1");
+const lone = readQuestion(doc({ questions: [many] }), "toolu_1.json", "t1");
+
+test("a one-question card keeps one page of stops: its options, its own answer, then send, cancel and back", () => {
+  assert.equal(tabbed(single), false);
+  assert.deepEqual(stops(single), [{ q: 0, option: 0 }, { q: 0, option: 1 }, { q: 0, other: true }, { submit: true }, { cancel: true }, { back: true }]);
+  assert.deepEqual(stops(lone).map((s) => Object.keys(s).filter((k) => k !== "q" && k !== "option").join() || "option"), ["option", "option", "option", "other", "submit", "cancel", "back"]);
+  assert.equal(stopOf(single, { submit: true }), 3);
+  assert.deepEqual(after(single, freshState(single), 0), { ...freshState(single), cursor: 3 });
+  assert.deepEqual(cardStep(single, freshState(single), "right"), { state: freshState(single), effect: null });
+  assert.deepEqual(cardStep(single, freshState(single), "left"), { state: freshState(single), effect: null });
+});
+
+test("a several-question card has one tab per question and a Submit tab; a multi-select tab adds Next", () => {
+  assert.equal(tabbed(card), true);
+  assert.deepEqual(freshState(card).tab, 0);
+  assert.deepEqual(stops(card, 0), [{ q: 0, option: 0 }, { q: 0, option: 1 }, { q: 0, other: true }, { cancel: true }, { back: true }]);
+  assert.deepEqual(stops(card, 1), [{ q: 1, option: 0 }, { q: 1, option: 1 }, { q: 1, option: 2 }, { q: 1, other: true }, { q: 1, next: true }, { cancel: true }, { back: true }]);
+  assert.deepEqual(stops(card, 2), [{ submit: true }, { cancel: true }, { back: true }]);
+  assert.equal(stopOf(card, { q: 1, next: true }, 1), 4);
+  assert.equal(stopOf(card, { q: 1, other: true }, 1), 3);
+  assert.equal(stopOf(card, { submit: true }, 2), 0);
+  assert.equal(stopOf(card, { submit: true }, 0), -1);
+  assert.equal(stopOf(card, { q: 0, next: true }, 0), -1);
 });
 
 const run = (state, ...actions) => actions.reduce((acc, action) => cardStep(card, acc.state, action), { state, effect: null });
 
-test("moving stays inside the card, and first and last jump to its ends", () => {
+test("right and left move one tab at a time, stop at the first tab and at Submit, and put the cursor on the tab's first row", () => {
+  const start = freshState(card);
+  assert.deepEqual([run(start, "left").state.tab, run(start, "left").state.cursor], [0, 0]);
+  const moved = run({ ...start, cursor: 2 }, "right").state;
+  assert.deepEqual([moved.tab, moved.cursor], [1, 0]);
+  assert.equal(run(start, "right", "right", "right", "right").state.tab, 2);
+  assert.equal(run(start, "right", "right", "left").state.tab, 1);
+  assert.deepEqual(toTab(card, { ...start, cursor: 3 }, 9), { ...start, tab: 2, cursor: 0 });
+  assert.deepEqual(toTab(card, start, -1), { ...start, tab: 0, cursor: 0 });
+});
+
+test("moving stays inside the shown tab, and first and last jump to its ends", () => {
   const start = freshState(card);
   assert.equal(run(start, "prev").state.cursor, 0);
   assert.equal(run(start, "next", "next").state.cursor, 2);
-  assert.equal(run(start, "last").state.cursor, 9);
-  assert.equal(run(start, "last", "next").state.cursor, 9);
-  assert.equal(run({ ...start, cursor: 5 }, "first").state.cursor, 0);
+  assert.equal(run(start, "last").state.cursor, 4);
+  assert.equal(run(start, "last", "next").state.cursor, 4);
+  assert.equal(run({ ...start, tab: 1 }, "last").state.cursor, 6);
+  assert.equal(run({ ...start, tab: 2 }, "last", "next").state.cursor, 2);
+  assert.equal(run({ ...start, cursor: 3 }, "first").state.cursor, 0);
 });
 
-test("Enter on a single-select option picks it and moves to the next question; Space picks it in place", () => {
+test("Enter on a single-select option picks it and moves to the next tab; Space picks it in place", () => {
   const chosen = run({ ...freshState(card), cursor: 1 }, "choose").state;
-  assert.deepEqual([chosen.picks[0], chosen.cursor], [[1], 3]);
+  assert.deepEqual([chosen.picks[0], chosen.tab, chosen.cursor], [[1], 1, 0]);
   const spaced = run({ ...freshState(card), cursor: 1 }, "toggle").state;
-  assert.deepEqual([spaced.picks[0], spaced.cursor], [[1], 1]);
-  const switched = run({ ...chosen, cursor: 0 }, "toggle").state;
+  assert.deepEqual([spaced.picks[0], spaced.tab, spaced.cursor], [[1], 0, 1]);
+  const switched = run({ ...chosen, tab: 0, cursor: 0 }, "toggle").state;
   assert.deepEqual(switched.picks[0], [0]);
 });
 
-test("a multi-select option toggles on and off in place with Space or Enter", () => {
-  const on = run({ ...freshState(card), cursor: 5 }, "toggle", "prev", "prev", "choose").state;
-  assert.deepEqual([on.picks[1], on.cursor], [[2, 0], 3]);
-  const off = run(on, "toggle").state;
-  assert.deepEqual(off.picks[1], [2]);
+test("the last question's single-select choice moves on to the Submit tab", () => {
+  const last = readQuestion(doc({ questions: [many, pick] }), "toolu_1.json", "t1");
+  const out = cardStep(last, { ...freshState(last), tab: 1 }, "choose");
+  assert.deepEqual([out.state.tab, out.state.cursor, out.state.picks[1]], [2, 0, [0]]);
 });
 
-test("the last question's single-select choice moves on to Send", () => {
-  const single = readQuestion(doc({ questions: [pick] }), "toolu_1.json", "t1");
+test("a multi-select option toggles on and off in place with Space or Enter, and Next moves to the next tab", () => {
+  const on = run({ ...freshState(card), tab: 1, cursor: 2 }, "toggle", "prev", "prev", "choose").state;
+  assert.deepEqual([on.picks[1], on.tab, on.cursor], [[2, 0], 1, 0]);
+  const off = run(on, "toggle").state;
+  assert.deepEqual(off.picks[1], [2]);
+  const next = run({ ...on, cursor: 4 }, "choose");
+  assert.deepEqual([next.effect, next.state.tab, next.state.cursor, next.state.picks[1]], [null, 2, 0, [2, 0]]);
+  assert.equal(run({ ...on, cursor: 4 }, "toggle").state.tab, 2);
+});
+
+test("the one-question card's single-select choice moves on to Send", () => {
   const out = cardStep(single, freshState(single), "choose");
   assert.equal(out.state.cursor, stopOf(single, { submit: true }));
 });
 
 test("the answer stop asks for typing, cancel asks to cancel the dialog, back asks for the terminal, Esc and Tab ask for the chat", () => {
   assert.equal(run({ ...freshState(card), cursor: 2 }, "choose").effect, "type");
-  assert.equal(run({ ...freshState(card), cursor: 6 }, "toggle").effect, "type");
-  assert.equal(run({ ...freshState(card), cursor: 8 }, "choose").effect, "cancel");
-  assert.equal(run({ ...freshState(card), cursor: 9 }, "choose").effect, "back");
+  assert.equal(run({ ...freshState(card), tab: 1, cursor: 3 }, "toggle").effect, "type");
+  assert.equal(run({ ...freshState(card), cursor: 3 }, "choose").effect, "cancel");
+  assert.equal(run({ ...freshState(card), cursor: 4 }, "choose").effect, "back");
+  assert.equal(run({ ...freshState(card), tab: 2, cursor: 1 }, "choose").effect, "cancel");
+  assert.equal(run({ ...freshState(card), tab: 2, cursor: 2 }, "choose").effect, "back");
   assert.equal(run(freshState(card), "feed").effect, "feed");
 });
 
-test("Send with a question left unanswered moves to that question instead of sending", () => {
-  const half = { ...freshState(card), picks: [[0], []], cursor: 7 };
+test("Submit with a question left unanswered moves to that question's tab instead of sending", () => {
+  const half = { ...freshState(card), picks: [[0], []], tab: 2, cursor: 0 };
   const out = cardStep(card, half, "choose");
-  assert.deepEqual([out.effect, out.state.cursor], [null, 3]);
-  const none = cardStep(card, { ...freshState(card), cursor: 7 }, "choose");
-  assert.deepEqual([none.effect, none.state.cursor], [null, 0]);
+  assert.deepEqual([out.effect, out.state.tab, out.state.cursor], [null, 1, 0]);
+  const none = cardStep(card, { ...freshState(card), tab: 2 }, "choose");
+  assert.deepEqual([none.effect, none.state.tab], [null, 0]);
   const full = cardStep(card, { ...half, picks: [[0], [1]] }, "choose");
-  assert.equal(full.effect, "send");
+  assert.deepEqual([full.effect, full.state.tab], ["send", 2]);
+  const lonely = cardStep(single, { ...freshState(single), cursor: 3 }, "choose");
+  assert.deepEqual([lonely.effect, lonely.state.cursor], [null, 0]);
+});
+
+test("a tab counts as answered once its question has a pick or a typed answer", () => {
+  const state = { ...freshState(card), picks: [[1], []], texts: ["", "  "] };
+  assert.deepEqual([answered(card, state, 0), answered(card, state, 1)], [true, false]);
+  assert.equal(answered(card, { ...state, texts: ["", "Smoke"] }, 1), true);
+  assert.equal(answerFor(many, [2, 0], "More"), "Lint, Tests, More");
+  assert.equal(answerFor(pick, [], " "), null);
 });
 
 test("a card that stopped typing offers only the terminal: send and cancel do nothing, back still works", () => {
-  const stopped = { ...freshState(card), picks: [[0], [1]], stopped: { ok: false, typed: false, why: "x" } };
-  assert.equal(cardStep(card, { ...stopped, cursor: 7 }, "choose").effect, null);
-  assert.equal(cardStep(card, { ...stopped, cursor: 8 }, "choose").effect, null);
-  assert.equal(cardStep(card, { ...stopped, cursor: 9 }, "choose").effect, "back");
-  assert.equal(cardStep(card, { ...stopped, cursor: 7 }, "next").state.cursor, 8);
+  const stopped = { ...freshState(card), picks: [[0], [1]], tab: 2, stopped: { ok: false, typed: false, why: "x" } };
+  assert.equal(cardStep(card, { ...stopped, cursor: 0 }, "choose").effect, null);
+  assert.equal(cardStep(card, { ...stopped, cursor: 1 }, "choose").effect, null);
+  assert.equal(cardStep(card, { ...stopped, cursor: 2 }, "choose").effect, "back");
+  assert.equal(cardStep(card, { ...stopped, tab: 0, cursor: 3 }, "choose").effect, null);
+  assert.equal(cardStep(card, { ...stopped, cursor: 0 }, "next").state.cursor, 1);
 });
 
 test("a card that is sending ignores every action", () => {
-  const sending = { ...freshState(card), sending: true, cursor: 7, picks: [[0], [1]] };
-  for (const action of ["next", "choose", "toggle", "feed"]) assert.deepEqual(cardStep(card, sending, action), { state: sending, effect: null });
+  const sending = { ...freshState(card), sending: true, tab: 2, cursor: 0, picks: [[0], [1]] };
+  for (const action of ["next", "choose", "toggle", "feed", "left", "right"]) assert.deepEqual(cardStep(card, sending, action), { state: sending, effect: null });
 });
 
 test("answers hold each question's exact text: a label, labels in option order joined by comma and space, or the typed text", () => {
@@ -156,9 +202,9 @@ test("typing a single-select answer clears its pick, and picking clears the type
 
 test("card keys map j, k, arrows, Home, End, Space, Enter, Esc and Tab, and refuse modified keys", () => {
   const key = (k, modifiers = {}) => cardKey({ key: k, modifiers });
-  assert.deepEqual(["j", "down", "k", "up", "home", "end", "space", "enter", "escape", "tab"].map((k) => key(k)), ["next", "next", "prev", "prev", "first", "last", "toggle", "choose", "feed", "feed"]);
+  assert.deepEqual(["j", "down", "k", "up", "left", "right", "home", "end", "space", "enter", "escape", "tab"].map((k) => key(k)), ["next", "next", "prev", "prev", "left", "right", "first", "last", "toggle", "choose", "feed", "feed"]);
   assert.equal(key("x"), null);
-  for (const mod of ["control", "alt", "platform", "function", "shift"]) assert.equal(key("enter", { [mod]: true }), null);
+  for (const mod of ["control", "alt", "platform", "function", "shift"]) assert.deepEqual([key("enter", { [mod]: true }), key("right", { [mod]: true })], [null, null]);
   assert.equal(cardKey(null), null);
 });
 

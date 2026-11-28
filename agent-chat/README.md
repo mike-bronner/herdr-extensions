@@ -47,7 +47,16 @@ This folder has two parts:
 - Shows each `AskUserQuestion` call as a card, with every option, its
   description and its preview, single or multiple choice, and a row to type
   your own answer.
-  - **Send answer** types the answer into the terminal dialog. The dialog
+  - A call with several questions shows them as the terminal dialog does:
+    one question at a time, under a row of tabs that names each question's
+    header and ends in **Submit**. A tab shows ☒ once its question has an
+    answer. The left and right arrows, or a click on a tab, move between
+    tabs. A single-select pick moves on to the next tab, and **Next** does
+    so for a multi-select question.
+  - The **Submit** tab lists each question with its answer. **Submit
+    answers** types every answer into the terminal dialog in one run, and
+    **Cancel** cancels the call.
+  - **Send answer** does the same for a card with one question. The dialog
     always shows, so you can also answer there.
   - **Cancel question** presses Esc in the dialog.
   - **Answer in terminal** moves the focus to the terminal.
@@ -254,6 +263,10 @@ Every commit to `main` ships. There are no version numbers.
   They keep the permissions of other new files in `~/.config/herdr-app`.
 - A new thumbnail can take several seconds to draw. It shows "Loading" until
   then.
+- An SVG file named in a reply can pass the panel's checks and still make
+  the panel slow while it draws, through a filter or marker that a style
+  block applies to many elements, a mid marker on a path with many points,
+  or a filter with heavy settings.
 
 ## Requirements
 

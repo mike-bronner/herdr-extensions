@@ -33,35 +33,42 @@ export function readQuestion(doc, name, terminal) {
   return { id: doc.id, terminal: doc.terminal, session_id: doc.session_id, asked_at: doc.asked_at, questions };
 }
 
-export const freshState = (card) => ({ cursor: 0, picks: card.questions.map(() => []), texts: card.questions.map(() => ""), sending: false, stopped: null });
+export const freshState = (card) => ({ tab: 0, cursor: 0, picks: card.questions.map(() => []), texts: card.questions.map(() => ""), sending: false, stopped: null });
 
-export function stops(card) {
-  const out = [];
-  card.questions.forEach((q, at) => {
-    q.options.forEach((_o, option) => out.push({ q: at, option }));
-    out.push({ q: at, other: true });
-  });
-  out.push({ submit: true }, { cancel: true }, { back: true });
-  return out;
+export const tabbed = (card) => card.questions.length > 1;
+
+const optionStops = (card, q) => card.questions[q].options.map((_o, option) => ({ q, option }));
+
+export function stops(card, tab = 0) {
+  if (!tabbed(card)) return [...optionStops(card, 0), { q: 0, other: true }, { submit: true }, { cancel: true }, { back: true }];
+  if (tab >= card.questions.length) return [{ submit: true }, { cancel: true }, { back: true }];
+  return [...optionStops(card, tab), { q: tab, other: true }, ...(card.questions[tab].multiSelect ? [{ q: tab, next: true }] : []), { cancel: true }, { back: true }];
 }
 
-export const stopOf = (card, match) => stops(card).findIndex((s) => s.q === match.q && s.option === match.option && Boolean(s.other) === Boolean(match.other) && Boolean(s.submit) === Boolean(match.submit) && Boolean(s.cancel) === Boolean(match.cancel) && Boolean(s.back) === Boolean(match.back));
+const KINDS = ["other", "next", "submit", "cancel", "back"];
 
-const firstOf = (card, q) => stops(card).findIndex((s) => s.q === q);
+export const stopOf = (card, match, tab = 0) => stops(card, tab).findIndex((s) => s.q === match.q && s.option === match.option && KINDS.every((kind) => Boolean(s[kind]) === Boolean(match[kind])));
 
 export function answerOf(card, state) {
   const answers = {};
   for (const [at, q] of card.questions.entries()) {
-    const labels = q.options.filter((_o, n) => state.picks[at].includes(n)).map((o) => o.label);
-    const text = state.texts[at].trim() ? state.texts[at] : "";
-    const value = q.multiSelect ? [...labels, text].filter(Boolean).join(", ") : text || labels[0] || "";
-    if (!value.trim()) return null;
+    const value = answerFor(q, state.picks[at], state.texts[at]);
+    if (!value) return null;
     answers[q.question] = value;
   }
   return answers;
 }
 
-const unanswered = (card, state) => card.questions.findIndex((q, at) => !answerOf({ questions: [q] }, { picks: [state.picks[at]], texts: [state.texts[at]] }));
+export function answerFor(q, picks, text) {
+  const labels = q.options.filter((_o, n) => picks.includes(n)).map((o) => o.label);
+  const own = text.trim() ? text : "";
+  const value = q.multiSelect ? [...labels, own].filter(Boolean).join(", ") : own || labels[0] || "";
+  return value.trim() ? value : null;
+}
+
+export const answered = (card, state, at) => Boolean(answerFor(card.questions[at], state.picks[at], state.texts[at]));
+
+const unanswered = (card, state) => card.questions.findIndex((_q, at) => !answered(card, state, at));
 
 function pick(card, state, q, option) {
   const picks = state.picks.map((list) => [...list]);
@@ -83,13 +90,13 @@ export function typed(card, state, q, text) {
   return { ...state, texts, picks };
 }
 
-export function after(card, q) {
-  const next = firstOf(card, q + 1);
-  return next === -1 ? stopOf(card, { submit: true }) : next;
-}
+export const toTab = (card, state, tab) => (tabbed(card) ? { ...state, tab: Math.max(0, Math.min(card.questions.length, tab)), cursor: 0 } : state);
+
+export const after = (card, state, q) => (tabbed(card) ? toTab(card, state, q + 1) : { ...state, cursor: stopOf(card, { submit: true }) });
 
 export function cardStep(card, state, action) {
-  const list = stops(card);
+  const tab = state.tab ?? 0;
+  const list = stops(card, tab);
   const here = Math.max(0, Math.min(list.length - 1, state.cursor));
   const stop = list[here];
   const move = (cursor) => ({ state: { ...state, cursor: Math.max(0, Math.min(list.length - 1, cursor)) }, effect: null });
@@ -99,20 +106,24 @@ export function cardStep(card, state, action) {
     case "prev": return move(here - 1);
     case "first": return move(0);
     case "last": return move(list.length - 1);
+    case "right": return { state: toTab(card, state, tab + 1), effect: null };
+    case "left": return { state: toTab(card, state, tab - 1), effect: null };
     case "feed": return { state, effect: "feed" };
     case "toggle":
     case "choose": {
-      if (stop.other) return { state: { ...state, cursor: here }, effect: "type" };
-      if (stop.back) return { state: { ...state, cursor: here }, effect: "back" };
-      if (state.stopped && (stop.submit || stop.cancel)) return { state: { ...state, cursor: here }, effect: null };
-      if (stop.cancel) return { state: { ...state, cursor: here }, effect: "cancel" };
+      const at = { ...state, cursor: here };
+      if (stop.other) return { state: at, effect: "type" };
+      if (stop.back) return { state: at, effect: "back" };
+      if (stop.next) return { state: after(card, at, stop.q), effect: null };
+      if (state.stopped && (stop.submit || stop.cancel)) return { state: at, effect: null };
+      if (stop.cancel) return { state: at, effect: "cancel" };
       if (stop.submit) {
         const missing = unanswered(card, state);
-        return missing === -1 ? { state: { ...state, cursor: here }, effect: "send" } : move(firstOf(card, missing));
+        if (missing === -1) return { state: at, effect: "send" };
+        return { state: tabbed(card) ? toTab(card, state, missing) : { ...state, cursor: 0 }, effect: null };
       }
       const next = { ...pick(card, state, stop.q, stop.option), cursor: here };
-      if (action === "choose" && !card.questions[stop.q].multiSelect) next.cursor = after(card, stop.q);
-      return { state: next, effect: null };
+      return { state: action === "choose" && !card.questions[stop.q].multiSelect ? after(card, next, stop.q) : next, effect: null };
     }
     default: return { state, effect: null };
   }
@@ -123,6 +134,7 @@ export function cardKey(event) {
   if (mods.control || mods.alt || mods.platform || mods.function || mods.shift) return null;
   return {
     down: "next", j: "next", up: "prev", k: "prev",
+    left: "left", right: "right",
     home: "first", end: "last",
     space: "toggle", enter: "choose",
     escape: "feed", tab: "feed",

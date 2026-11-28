@@ -138,6 +138,11 @@ an open panel reads the transcript, or else at the terminal's next `Stop` or
 ## Answering from the card
 
 The card offers "Send answer", "Cancel question" and "Answer in terminal".
+A card with several questions shows one question per tab, as the dialog does,
+and its last tab, "Submit", lists the answers and offers "Submit answers" and
+"Cancel" in place of the first two. Moving between the card's tabs types
+nothing. The card types every answer in one run when Mike submits, so the
+dialog is still untouched at the pre-check below.
 "Answer in terminal" only moves the focus to the terminal, and the card stays
 until the dialog is answered there.
 

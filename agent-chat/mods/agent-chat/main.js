@@ -5,7 +5,7 @@ import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/p
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
 import { createFeed } from "./feed.js";
-import { BEAT_MS, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerOf, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, typed, withoutCards } from "./card.js";
+import { BEAT_MS, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, typed, withoutCards } from "./card.js";
 import { call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
 import { COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sentWhy, statusWhy } from "./composer.js";
@@ -511,7 +511,7 @@ export default class AgentChat extends View {
     this.answers.set(id, next);
     this.active = id;
     this.zone = effect === "feed" ? "feed" : "card";
-    if (effect === "type") this.startTyping(card, stops(card)[next.cursor].q);
+    if (effect === "type") this.startTyping(card, stops(card, next.tab)[next.cursor].q);
     if (effect === "send") cx.spawn(async (cx) => this.send(cx, card));
     if (effect === "cancel") cx.spawn(async (cx) => this.typeFor(cx, card, (io) => typeCancel(io, this.terminal, card)));
     if (effect === "back") run("pane.focus", { terminal: this.terminal });
@@ -531,6 +531,18 @@ export default class AgentChat extends View {
   cardClick(id, at, action, cx) {
     this.h.focus();
     this.cardAct(id, action, cx, at);
+    cx.notify();
+  }
+
+  tabClick(id, tab, cx) {
+    this.h.focus();
+    const card = this.cards.find((c) => c.id === id);
+    const state = this.answers.get(id);
+    if (card && state && !state.sending) {
+      this.answers.set(id, toTab(card, state, tab));
+      this.active = id;
+      this.zone = "card";
+    }
     cx.notify();
   }
 
@@ -564,7 +576,7 @@ export default class AgentChat extends View {
       if (advance && next.texts[q].trim() && !next.stopped) cx.spawn(async (cx) => this.typeFor(cx, card, (io) => typePermission(io, this.terminal, card, next.prompt, { row, amend: q, text: next.texts[q] })));
     } else if (card && this.answers.has(id)) {
       const next = typed(card, this.answers.get(id), q, this.input.value());
-      this.answers.set(id, advance ? { ...next, cursor: after(card, q) } : next);
+      this.answers.set(id, advance ? after(card, next, q) : next);
     }
     if (refocus) {
       this.input.blur();
@@ -832,7 +844,7 @@ export default class AgentChat extends View {
     const card = this.activeCard();
     if (card && this.zone === "card") {
       const action = cardKey(event);
-      if (!action) return;
+      if (!action || ((action === "left" || action === "right") && !(card.kind !== "permission" && tabbed(card)))) return;
       cx.stop_propagation();
       this.cardAct(card.id, action, cx);
       cx.notify();
@@ -1027,30 +1039,73 @@ export default class AgentChat extends View {
     const active = this.activeCard();
     const keys = this.zone === "card";
     return v_flex().id("chat-cards").flex_none().max_h_2_3().overflow_y_scroll().px(12).py(8).gap(8).border_t(1).border_color(t.border)
-      .child(div().text_size(11).text_color(t.dim).child(keys ? "j/k move · Space pick · Enter choose · Esc back to chat" : "Press a or Tab to answer"))
+      .child(div().text_size(11).text_color(t.dim).child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter choose · Esc back to chat` : "Press a or Tab to answer"))
       .children(this.visible().map((card) => (card.kind === "permission" ? this.permissionCard : this.card).call(this, t, card, keys && card.id === active?.id)));
   }
 
   card(t, card, keyed) {
     this.drawn.add(card.id);
     const state = this.answers.get(card.id) ?? freshState(card);
+    const tab = tabbed(card) ? state.tab ?? 0 : 0;
     const here = (n) => keyed && state.cursor === n;
     const done = Boolean(answerOf(card, state));
+    const at = (match) => stopOf(card, match, tab);
     const button = (n, id, label, enabled) => div().id(`card-${card.id}-${id}`).px(10).py(4).rounded(6).text_size(12).cursor_pointer()
       .border_1().border_color(here(n) ? t.accent : t.border)
       .text_color(enabled ? t.foreground : t.dim)
       .hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.cardClick(card.id, n, "choose", cx))
       .child(label);
+    const reviewing = tabbed(card) && tab === card.questions.length;
+    const body = !tabbed(card)
+      ? [this.cardQuestion(t, card, state, card.questions[0], 0, here)]
+      : [this.cardTabs(t, card, state, tab), reviewing ? this.cardReview(t, card, state, here, done) : this.cardQuestion(t, card, state, card.questions[tab], tab, here)];
     return v_flex().id(`card-${card.id}`).px(12).py(10).gap(10).rounded(10).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
-      .child(div().text_size(11).text_color(t.dim).child(state.sending ? "Typing into the terminal…" : card.questions.length > 1 ? `Claude asks ${card.questions.length} questions` : "Claude asks"))
-      .children(card.questions.map((q, at) => this.cardQuestion(t, card, state, q, at, here)))
+      .child(div().text_size(11).text_color(t.dim).child(state.sending ? "Typing into the terminal…" : tabbed(card) ? `Claude asks ${card.questions.length} questions` : "Claude asks"))
+      .children(body)
       .when(Boolean(state.stopped), (el) => el.child(div().id(`card-${card.id}-stopped`).text_size(12).text_color(t.blocked).whitespace_normal().child(stoppedText(state.stopped))))
       .when(!state.sending, (el) => el.child(h_flex().gap(8)
-        .when(!state.stopped, (row) => row
-          .child(button(stopOf(card, { submit: true }), "send", "Send answer", done))
-          .child(button(stopOf(card, { cancel: true }), "cancel", "Cancel question", true)))
-        .child(button(stopOf(card, { back: true }), "back", "Answer in terminal", true))));
+        .when(!state.stopped && !tabbed(card), (row) => row
+          .child(button(at({ submit: true }), "send", "Send answer", done))
+          .child(button(at({ cancel: true }), "cancel", "Cancel question", true)))
+        .when(at({ q: tab, next: true }) !== -1, (row) => row.child(button(at({ q: tab, next: true }), "next", "Next", true)))
+        .when(!state.stopped && tabbed(card) && !reviewing, (row) => row.child(button(at({ cancel: true }), "cancel", "Cancel question", true)))
+        .child(button(at({ back: true }), "back", "Answer in terminal", true))));
+  }
+
+  cardTabs(t, card, state, tab) {
+    const chip = (n, id, label) => div().id(`card-${card.id}-${id}`).px(8).py(2).rounded(6).text_size(12).cursor_pointer()
+      .border_1().border_color(n === tab ? t.accent : t.border)
+      .text_color(n === tab ? t.foreground : t.muted)
+      .when(n === tab, (el) => el.bg(t.selected))
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.tabClick(card.id, n, cx))
+      .child(label);
+    return h_flex().id(`card-${card.id}-tabs`).gap(6).flex_wrap().items_center()
+      .child(div().text_size(12).text_color(t.dim).child("←"))
+      .children(card.questions.map((q, n) => chip(n, `tab-${n}`, `${answered(card, state, n) ? "☒" : "☐"} ${q.header || `Question ${n + 1}`}`)))
+      .child(chip(card.questions.length, `tab-${card.questions.length}`, "✔ Submit"))
+      .child(div().text_size(12).text_color(t.dim).child("→"));
+  }
+
+  cardReview(t, card, state, here, done) {
+    const row = (n, id, label, enabled) => div().id(`card-${card.id}-${id}`).px(8).py(4).rounded(6).cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .when(here(n), (el) => el.bg(t.selected))
+      .on_click((_e, cx) => this.cardClick(card.id, n, "choose", cx))
+      .child(div().text_size(13).text_color(enabled ? t.foreground : t.dim).child(label));
+    const tab = card.questions.length;
+    return v_flex().id(`card-${card.id}-review`).gap(6)
+      .child(div().text_size(14).text_color(t.foreground).child("Review your answers"))
+      .children(card.questions.map((q, n) => {
+        const value = answerFor(q, state.picks[n], state.texts[n]);
+        return v_flex().id(`card-${card.id}-review-${n}`).gap(2)
+          .child(div().text_size(13).text_color(t.muted).whitespace_normal().child(`● ${q.question}`))
+          .child(div().ml(12).text_size(13).text_color(value ? t.foreground : t.blocked).whitespace_normal().child(value ? `→ ${value}` : "→ Not answered yet"));
+      }))
+      .when(!state.stopped && !state.sending, (el) => el
+        .child(row(stopOf(card, { submit: true }, tab), "send", "1. Submit answers", done))
+        .child(row(stopOf(card, { cancel: true }, tab), "cancel", "2. Cancel", true)));
   }
 
   permissionCard(t, card, keyed) {
@@ -1102,7 +1157,7 @@ export default class AgentChat extends View {
   }
 
   cardQuestion(t, card, state, q, at, here) {
-    const other = stopOf(card, { q: at, other: true });
+    const other = stopOf(card, { q: at, other: true }, at);
     const typing = this.typing?.id === card.id && this.typing.q === at;
     const row = (n) => div().id(`card-${card.id}-stop-${n}`).px(8).py(4).rounded(6).cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -1114,7 +1169,7 @@ export default class AgentChat extends View {
       .child(div().text_size(11).text_color(t.dim).child(q.multiSelect ? "Choose any" : "Choose one"))
       .children(q.options.map((o, n) => {
         const picked = state.picks[at].includes(n);
-        return row(stopOf(card, { q: at, option: n })).child(h_flex().gap(8).items_start()
+        return row(stopOf(card, { q: at, option: n }, at)).child(h_flex().gap(8).items_start()
           .child(div().flex_none().text_color(picked ? t.accent : t.dim).child(q.multiSelect ? (picked ? "☑" : "☐") : (picked ? "●" : "○")))
           .child(v_flex().flex_1().min_w(0).gap(2)
             .child(div().text_size(13).text_color(t.foreground).whitespace_normal().child(o.label))

@@ -1123,15 +1123,77 @@ function clickOn(id, cx) {
 const press = (view, cx, key, modifiers = {}) => view.key({ key, modifiers }, cx);
 
 test("a question from the panel's own terminal shows as a card with header, full descriptions, preview and select marks; another terminal's never shows", async () => {
-  asks("toolu_1", "t1", [pickQ, manyQ]);
+  asks("toolu_1", "t1", [pickQ]);
   asks("toolu_9", "t2", [otherQ]);
   const { view } = await open();
   const text = draw(view);
-  for (const part of ["Claude asks 2 questions", "Framework", "Which framework?", "Choose one", "React", "A component library with a large ecosystem", "Vue", "A progressive framework", "<template>\n  <App />\n</template>", "Checks", "Which checks?", "Choose any", "Lint", "Style rules", "Tests", "Unit tests", "Type your own answer", "Send answer", "Answer in terminal"]) assert.ok(text.includes(part), part);
+  for (const part of ["Claude asks", "Framework", "Which framework?", "Choose one", "React", "A component library with a large ecosystem", "Vue", "A progressive framework", "<template>\n  <App />\n</template>", "Type your own answer", "Send answer", "Cancel question", "Answer in terminal"]) assert.ok(text.includes(part), part);
   assert.equal(text.split("\n").filter((line) => line === "○").length, 2);
-  assert.equal(text.split("\n").filter((line) => line === "☐").length, 3);
-  assert.ok(!text.includes("Deploy where?"));
+  assert.ok(!text.includes("Deploy where?") && !text.includes("✔ Submit") && !text.includes("Review your answers"));
   assert.match(text, /Waiting for this terminal's Claude Code session/);
+});
+
+test("a card with several questions shows a tab row and one question at a time, and the arrows and the tabs move between them", async () => {
+  asks("toolu_1", "t1", [pickQ, manyQ]);
+  const { view, cx } = await open();
+  let text = draw(view).split("\n");
+  for (const part of ["Claude asks 2 questions", "☐ Framework", "☐ Checks", "✔ Submit", "Which framework?", "Choose one", "React", "Vue", "Type your own answer", "Cancel question", "Answer in terminal"]) assert.ok(text.includes(part), part);
+  assert.ok(!text.includes("Which checks?") && !text.includes("Send answer") && !text.includes("Next"));
+  assert.match(text.join("\n"), /←/);
+  press(view, cx, "right");
+  text = draw(view).split("\n");
+  for (const part of ["Which checks?", "Choose any", "Lint", "Style rules", "Tests", "Unit tests", "Next"]) assert.ok(text.includes(part), part);
+  assert.ok(!text.includes("Which framework?"));
+  assert.equal(text.filter((line) => line === "☐").length, 3);
+  press(view, cx, "right");
+  text = draw(view).split("\n");
+  for (const part of ["Review your answers", "● Which framework?", "● Which checks?", "1. Submit answers", "2. Cancel", "Answer in terminal"]) assert.ok(text.includes(part), part);
+  assert.equal(text.filter((line) => line === "→ Not answered yet").length, 2);
+  assert.ok(!text.includes("Cancel question") && !text.includes("Choose any"));
+  press(view, cx, "left");
+  assert.equal(view.answers.get("toolu_1").tab, 1);
+  draw(view);
+  clickOn("card-toolu_1-tab-0", cx);
+  assert.deepEqual([view.answers.get("toolu_1").tab, view.zone], [0, "card"]);
+  assert.ok(draw(view).split("\n").includes("Which framework?"));
+  clickOn("card-toolu_1-tab-2", cx);
+  assert.ok(draw(view).split("\n").includes("Review your answers"));
+});
+
+test("left and right pass through on a one-question card, and leave its state alone", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  draw(view);
+  press(view, cx, "j");
+  assert.deepEqual([cx.stopped, view.zone, view.answers.get("toolu_1").cursor], [1, "card", 1]);
+  const before = { ...view.answers.get("toolu_1") };
+  const stopped = cx.stopped;
+  press(view, cx, "left");
+  press(view, cx, "right");
+  assert.equal(cx.stopped, stopped);
+  assert.deepEqual(view.answers.get("toolu_1"), before);
+});
+
+test("the key hint names ←/→ only for a card with several questions", async () => {
+  asks("toolu_1", "t1", [pickQ, manyQ]);
+  const { view } = await open();
+  assert.ok(draw(view).split("\n").some((line) => line.startsWith("j/k move") && line.includes("←/→ question")));
+  rmSync(questionPath("toolu_1"));
+  asks("toolu_2");
+  const lone = await open();
+  const hint = draw(lone.view).split("\n").find((line) => line.startsWith("j/k move"));
+  assert.ok(hint && !hint.includes("←/→"), hint);
+});
+
+test("a typed answer on a tab's own-answer row marks that tab answered", async () => {
+  asks("toolu_1", "t1", [pickQ, manyQ]);
+  const { view, cx } = await open();
+  assert.ok(draw(view).split("\n").includes("☐ Framework"));
+  for (const key of ["j", "j", "enter"]) press(view, cx, key);
+  globalThis.input.text = "Svelte";
+  globalThis.input.handlers.change({}, cx);
+  const text = draw(view).split("\n");
+  assert.ok(text.includes("☒ Framework") && text.includes("☐ Checks"));
 });
 
 test("the multi-select marks and the single pick show what is chosen", async () => {
@@ -1140,10 +1202,19 @@ test("the multi-select marks and the single pick show what is chosen", async () 
   draw(view);
   press(view, cx, "j");
   press(view, cx, "enter");
+  let text = draw(view).split("\n");
+  assert.ok(text.includes("☒ Framework") && text.includes("☐ Checks"));
   press(view, cx, "space");
-  const text = draw(view).split("\n");
-  assert.deepEqual([text.filter((l) => l === "●").length, text.filter((l) => l === "○").length], [1, 1]);
+  text = draw(view).split("\n");
   assert.deepEqual([text.filter((l) => l === "☑").length, text.filter((l) => l === "☐").length], [1, 2]);
+  assert.ok(text.includes("☒ Checks"));
+  press(view, cx, "left");
+  text = draw(view).split("\n");
+  assert.deepEqual([text.filter((l) => l === "●").length, text.filter((l) => l === "○").length], [1, 1]);
+  press(view, cx, "right");
+  press(view, cx, "right");
+  text = draw(view).split("\n");
+  assert.ok(text.includes("→ Vue") && text.includes("→ Lint"));
 });
 
 test("while its pane is on screen the panel beats for its terminal and lists only the cards it has drawn", async () => {
@@ -1500,8 +1571,48 @@ test("the keyboard answers several questions in one call, with multi-select labe
   const { view, cx } = await open();
   draw(view);
   for (const key of ["enter", "j", "j", "space", "k", "k", "enter", "j", "j", "j", "j", "enter"]) press(view, cx, key);
+  assert.deepEqual([view.answers.get("toolu_1").tab, view.answers.get("toolu_1").cursor], [2, 0]);
+  assert.deepEqual(typedKeys(sim), []);
+  const review = draw(view).split("\n");
+  assert.ok(review.includes("→ React") && review.includes("→ Lint, Tests"));
+  press(view, cx, "enter");
   await until(cardGone(view));
+  assert.deepEqual(typedKeys(sim), ["1", "1", "3", "down", "down", "enter", "1"]);
   assert.deepEqual(sim.result.answers, { "Which framework?": "React", "Which checks?": "Lint, Tests" });
+});
+
+test("own answers typed on several tabs reach the dialog as written, single-select and multi-select alike", async () => {
+  const sim = terminalWith([pickQ, manyQ]);
+  asks("toolu_1", "t1", [pickQ, manyQ]);
+  const { view, cx } = await open();
+  draw(view);
+  for (const key of ["j", "j", "enter"]) press(view, cx, key);
+  assert.deepEqual(view.typing, { id: "toolu_1", q: 0 });
+  globalThis.input.text = "Svelte";
+  globalThis.input.handlers.change({}, cx);
+  globalThis.input.handlers.submit({}, cx);
+  assert.deepEqual([view.answers.get("toolu_1").tab, view.answers.get("toolu_1").cursor], [1, 0]);
+  for (const key of ["j", "space", "j", "j", "enter"]) press(view, cx, key);
+  assert.deepEqual(view.typing, { id: "toolu_1", q: 1 });
+  globalThis.input.text = "Smoke";
+  globalThis.input.handlers.change({}, cx);
+  globalThis.input.handlers.submit({}, cx);
+  assert.equal(view.answers.get("toolu_1").tab, 2);
+  const review = draw(view).split("\n");
+  assert.ok(review.includes("→ Svelte") && review.includes("→ Types, Smoke"));
+  press(view, cx, "enter");
+  await until(cardGone(view));
+  assert.deepEqual(sim.result.answers, { "Which framework?": "Svelte", "Which checks?": "Types, Smoke" });
+  assert.ok(typedKeys(sim).includes("send:Svelte") && typedKeys(sim).includes("send:Smoke"));
+});
+
+test("Cancel on the Submit tab presses esc in the dialog, and Claude receives a cancel", async () => {
+  const sim = terminalWith([pickQ, manyQ]);
+  asks("toolu_1", "t1", [pickQ, manyQ]);
+  const { view, cx } = await open();
+  for (const key of ["enter", "space", "right", "j", "enter"]) press(view, cx, key);
+  await until(cardGone(view));
+  assert.deepEqual([typedKeys(sim), sim.result.status], [["esc"], "declined"]);
 });
 
 test("Send with a question unanswered types nothing and moves to that question", async () => {
@@ -1509,10 +1620,10 @@ test("Send with a question unanswered types nothing and moves to that question",
   const calls = [];
   globalThis.host.hc = async (args) => { calls.push(args); return { code: 1, stdout: "", stderr: "" }; };
   const { view, cx } = await open();
-  for (const key of ["enter", "j", "j", "j", "j", "enter"]) press(view, cx, key);
+  for (const key of ["enter", "right", "enter"]) press(view, cx, key);
   await settle();
   assert.deepEqual(calls, []);
-  assert.equal(view.answers.get("toolu_1").cursor, 3);
+  assert.deepEqual([view.answers.get("toolu_1").tab, view.answers.get("toolu_1").cursor], [1, 0]);
 });
 
 test("a typed answer goes in through the text field and is pasted into the dialog as written", async () => {
@@ -1563,15 +1674,22 @@ test("the mouse picks, toggles, types and sends", async () => {
   const { view, cx } = await open();
   draw(view);
   clickOn("card-toolu_1-stop-1", cx);
+  assert.equal(view.answers.get("toolu_1").tab, 0);
+  draw(view);
+  clickOn("card-toolu_1-tab-1", cx);
+  draw(view);
+  clickOn("card-toolu_1-stop-0", cx);
+  clickOn("card-toolu_1-stop-2", cx);
+  clickOn("card-toolu_1-stop-1", cx);
+  clickOn("card-toolu_1-stop-1", cx);
   clickOn("card-toolu_1-stop-3", cx);
-  clickOn("card-toolu_1-stop-5", cx);
-  clickOn("card-toolu_1-stop-4", cx);
-  clickOn("card-toolu_1-stop-4", cx);
-  clickOn("card-toolu_1-stop-6", cx);
   assert.deepEqual(view.typing, { id: "toolu_1", q: 1 });
   globalThis.input.text = "and the smoke run";
   globalThis.input.handlers.change({}, cx);
   globalThis.input.handlers.blur({}, cx);
+  draw(view);
+  clickOn("card-toolu_1-next", cx);
+  assert.equal(view.answers.get("toolu_1").tab, 2);
   draw(view);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
@@ -1849,8 +1967,8 @@ test("end to end: the hook writes the call and returns at once, the open panel s
   assert.equal(hookAsk(hookCall([pickQ, manyQ]), hookEnv()), true);
   watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_live")]);
   await settle();
-  assert.match(draw(view), /Which checks\?/);
-  for (const key of ["j", "enter", "space", "end", "k", "k", "enter"]) press(view, cx, key);
+  assert.match(draw(view), /☐ Checks/);
+  for (const key of ["j", "enter", "space", "right", "enter"]) press(view, cx, key);
   await until(() => sim.result);
   assert.deepEqual(sim.result.answers, { "Which framework?": "Vue", "Which checks?": "Lint" });
   hookSettle({ tool_name: "AskUserQuestion", tool_use_id: "toolu_live" }, hookEnv());
@@ -2633,6 +2751,21 @@ test("a card that is typing is not counted away, however long its prompt is gone
   await tick(view, cx, 3);
   assert.ok(existsSync(permissionPath("toolu_P")));
   assert.equal(view.answers.get("toolu_P").away, 0);
+});
+
+test("left and right pass through on a permission card, and leave its state alone", async () => {
+  promptIn();
+  asksPermission();
+  const { view, cx } = await openReady();
+  draw(view);
+  press(view, cx, "j");
+  assert.deepEqual([cx.stopped, view.zone, view.answers.get("toolu_P").cursor], [1, "card", 1]);
+  const before = { ...view.answers.get("toolu_P") };
+  const stopped = cx.stopped;
+  press(view, cx, "left");
+  press(view, cx, "right");
+  assert.equal(cx.stopped, stopped);
+  assert.deepEqual(view.answers.get("toolu_P"), before);
 });
 
 for (const leave of ["Esc", "blur"]) {
