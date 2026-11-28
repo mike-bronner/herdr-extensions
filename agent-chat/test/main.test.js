@@ -21,9 +21,9 @@ const make = () => {
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push(String(args[0]));
         if (k === "frames") globalThis.drawn.push("spinner");
-        if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
+        if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "size_full", "overflow_hidden", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "key_context") globalThis.styles.push([id, k, ...args]);
-        if (k === "on_click" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
+        if (k === "on_click" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
         return el;
       };
     },
@@ -42,7 +42,7 @@ const stubs = {
     export const ScrollHandle = { new: () => globalThis.scroll };
     export const Scrollbar = { vertical: (name) => { const el = make(); el.id("scrollbar:" + name); return el; } };
     export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
-  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "nextCommand", "notify", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
+  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "nextCommand", "notify", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
   "fs/promises": `export * from "node:fs/promises"; import { access } from "node:fs/promises";
     export const exists = (path) => access(path).then(() => true, () => false);`,
@@ -129,6 +129,7 @@ beforeEach((t) => {
     shared: (key) => store[key],
     setShared: (key, value) => { store[key] = value; return null; },
     agents: () => liveAgents,
+    settings: () => ({ zoom: 1 }),
     playSound: (sound) => { sounds.push(sound); return null; },
     panes: () => livePanes,
     spaces: () => liveSpaces,
@@ -453,10 +454,10 @@ test("while the full view is open it takes every key, and a session switch or a 
   assert.ok(cx.notified > 0);
 });
 
-test("a full view whose image is refused at a recheck closes and gives the focus back", async () => {
+async function viewerOf(width, height) {
   imaging();
   const shot = join(h, "shot.png");
-  writeFileSync(shot, png(20, 10));
+  writeFileSync(shot, png(width, height));
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "One"), reply("a1", `![shot](${shot})`)]));
   const { view } = await open();
@@ -464,6 +465,183 @@ test("a full view whose image is refused at a recheck closes and gives the focus
   await settle();
   draw(view);
   globalThis.handlers.find(([k, , id]) => k === "on_click" && id === "img-a1:0#0")[1](null, context());
+  draw(view);
+  return view;
+}
+
+const on = (kind, id) => globalThis.handlers.find(([k, , at]) => k === kind && at === id)?.[1];
+const picked = (k) => globalThis.styles.filter(([id, name]) => id === null && name === k).map(([, , ...args]) => args);
+const measureBox = (view, width, height) => {
+  const cx = context();
+  on("on_size_change", "viewer-image")({ width, height }, cx);
+  draw(view);
+  return cx;
+};
+
+test("a full view of an image larger than the panel zooms to full size on a click, scrolls by wheel and arrows, and fits again on a second click", async () => {
+  const view = await viewerOf(2000, 1000);
+  assert.equal(on("on_click", "viewer-image"), undefined, "no zoom before the box is measured");
+  globalThis.host.settings = () => ({ zoom: 2 });
+  const measured = measureBox(view, 800, 600);
+  assert.equal(measured.notified, 1);
+  assert.deepEqual(view.viewBox, { width: 400, height: 300 }, "the box is kept in script pixels");
+  assert.equal(measureBox(view, 800, 600).notified, 0, "an unchanged size asks for no redraw");
+  assert.ok(globalThis.drawn.includes("Click or Z for full size · Esc closes"));
+  assert.deepEqual(picked("w"), [], "the fit image has no size of its own");
+  const zoomIn = context();
+  on("on_click", "viewer-image")(null, zoomIn);
+  assert.equal(zoomIn.stopped, 1);
+  assert.ok(zoomIn.notified > 0);
+  draw(view);
+  assert.deepEqual([picked("w"), picked("h"), picked("left"), picked("top")], [[[2000]], [[1000]], [[-800]], [[-350]]], "full size, centered");
+  assert.ok(globalThis.styles.some(([id, k]) => id === "viewer-image" && k === "overflow_hidden"));
+  assert.ok(globalThis.drawn.includes("Click or Z to fit · Scroll or arrows to move · Esc closes"));
+  for (const key of ["right", "down"]) view.key({ key, modifiers: {} }, context());
+  draw(view);
+  assert.deepEqual([picked("left"), picked("top")], [[[-840]], [[-390]]]);
+  const wheel = context();
+  on("on_scroll_wheel", "viewer")({ delta: { x: 100, y: -2000 } }, wheel);
+  assert.equal(wheel.stopped, 1, "the chat behind does not see the wheel");
+  draw(view);
+  assert.deepEqual([picked("left"), picked("top")], [[[-790]], [[-700]]], "the wheel moves in script pixels and stops at the bottom edge");
+  for (const key of ["left", "up"]) view.key({ key, modifiers: {} }, context());
+  draw(view);
+  assert.deepEqual([picked("left"), picked("top")], [[[-750]], [[-660]]]);
+  on("on_click", "viewer-image")(null, context());
+  draw(view);
+  assert.deepEqual(picked("w"), [], "a second click fits it again");
+  assert.deepEqual(view.view, { zoomed: false, x: 0, y: 0 });
+  view.key({ key: "down", modifiers: {} }, context());
+  assert.deepEqual(view.view, { zoomed: false, x: 0, y: 0 }, "the arrows do not move a fit image");
+});
+
+test("Z toggles zoom like the click, and Esc closes a zoomed view and starts the next one fit", async () => {
+  const view = await viewerOf(2000, 1000);
+  measureBox(view, 400, 300);
+  const zed = context();
+  view.key({ key: "z", modifiers: {} }, zed);
+  assert.equal(zed.stopped, 1);
+  draw(view);
+  assert.deepEqual(picked("w"), [[2000]]);
+  view.key({ key: "z", modifiers: {} }, context());
+  draw(view);
+  assert.deepEqual(picked("w"), []);
+  view.key({ key: "space", modifiers: {} }, context());
+  assert.equal(view.view.zoomed, true);
+  const esc = context();
+  view.key({ key: "escape", modifiers: {} }, esc);
+  assert.equal(esc.stopped, 1);
+  assert.equal(view.viewer, null);
+  assert.deepEqual(view.view, { zoomed: false, x: 0, y: 0 });
+  draw(view);
+  assert.deepEqual(pictures().length, 1, "only the thumbnail is left");
+  globalThis.handlers.find(([k, , id]) => k === "on_click" && id === "img-a1:0#0")[1](null, context());
+  draw(view);
+  assert.deepEqual(picked("w"), [], "the view opens fit");
+  assert.ok(globalThis.drawn.includes("Click or Z for full size · Esc closes"));
+});
+
+test("a full view of an image that already fits offers no zoom, and its keys and wheel do nothing", async () => {
+  const view = await viewerOf(20, 10);
+  measureBox(view, 400, 300);
+  assert.equal(on("on_click", "viewer-image"), undefined);
+  assert.ok(globalThis.drawn.includes("Esc closes"));
+  assert.ok(!globalThis.drawn.some((text) => text.includes("Z ")));
+  assert.equal(view.stick.pinned, true);
+  const wheel = context();
+  on("on_scroll_wheel", "viewer")({ delta: { x: 0, y: 50 } }, wheel);
+  assert.equal(wheel.stopped, 1, "the chat behind does not see the wheel");
+  assert.equal(view.stick.pinned, true, "the chat keeps following new messages");
+  for (const key of ["z", "space", "down", "right"]) {
+    const keyed = context();
+    view.key({ key, modifiers: {} }, keyed);
+    assert.equal(keyed.stopped, 1, key);
+  }
+  assert.deepEqual(view.view, { zoomed: false, x: 0, y: 0 });
+  draw(view);
+  assert.deepEqual(picked("w"), []);
+  assert.equal(pictures().length, 2, "the view is still open");
+});
+
+test("a zoomed view whose box grows past the image draws it fit again", async () => {
+  const view = await viewerOf(2000, 1000);
+  measureBox(view, 400, 300);
+  view.key({ key: "z", modifiers: {} }, context());
+  measureBox(view, 2400, 1200);
+  assert.deepEqual(picked("w"), []);
+  assert.ok(globalThis.drawn.includes("Esc closes"));
+  assert.equal(on("on_click", "viewer-image"), undefined);
+});
+
+test("a wheel over a fit view of a zoomable image is stopped, leaves the chat following, and does not zoom or move", async () => {
+  const view = await viewerOf(2000, 1000);
+  measureBox(view, 400, 300);
+  assert.equal(view.stick.pinned, true);
+  const wheel = context();
+  on("on_scroll_wheel", "viewer")({ delta: { x: 0, y: 50 } }, wheel);
+  assert.equal(wheel.stopped, 1);
+  assert.equal(view.stick.pinned, true);
+  assert.deepEqual(view.view, { zoomed: false, x: 0, y: 0 });
+});
+
+test("a box change clamps a zoomed view at once, and a box the image fits resets it to fit for good", async () => {
+  const view = await viewerOf(2000, 1000);
+  measureBox(view, 400, 300);
+  view.key({ key: "z", modifiers: {} }, context());
+  on("on_scroll_wheel", "viewer")({ delta: { x: -5000, y: -5000 } }, context());
+  assert.deepEqual(view.view, { zoomed: true, x: 1600, y: 700 });
+  measureBox(view, 1000, 500);
+  assert.deepEqual(view.view, { zoomed: true, x: 1000, y: 500 }, "the offset is clamped to the larger box");
+  view.key({ key: "left", modifiers: {} }, context());
+  draw(view);
+  assert.deepEqual(picked("left"), [[-960]], "the first left press moves the image");
+  measureBox(view, 2400, 1200);
+  assert.deepEqual(view.view, { zoomed: false, x: 0, y: 0 });
+  measureBox(view, 400, 300);
+  assert.deepEqual(view.view, { zoomed: false, x: 0, y: 0 }, "a smaller box again does not zoom by itself");
+  assert.deepEqual(picked("w"), []);
+});
+
+test("a full view whose image size is unknown offers no zoom", async () => {
+  const view = await viewerOf(2000, 1000);
+  view.previews.size = () => null;
+  measureBox(view, 400, 300);
+  assert.equal(on("on_click", "viewer-image"), undefined);
+  assert.ok(globalThis.drawn.includes("Esc closes"));
+  assert.ok(!globalThis.drawn.some((text) => text.includes("Z ")));
+  view.key({ key: "z", modifiers: {} }, context());
+  assert.deepEqual(view.view, { zoomed: false, x: 0, y: 0 });
+  const wheel = context();
+  on("on_scroll_wheel", "viewer")({ delta: { x: 0, y: 50 } }, wheel);
+  assert.equal(wheel.stopped, 1);
+  assert.equal(view.stick.pinned, true);
+});
+
+test("the X button closes a zoomed view and resets its zoom", async () => {
+  const view = await viewerOf(2000, 1000);
+  measureBox(view, 400, 300);
+  view.key({ key: "z", modifiers: {} }, context());
+  assert.equal(view.view.zoomed, true);
+  on("on_click", "viewer-close")(null, context());
+  assert.equal(view.viewer, null);
+  assert.deepEqual(view.view, { zoomed: false, x: 0, y: 0 });
+});
+
+test("a full view whose image is refused at a recheck closes, resets its zoom and gives the focus back", async () => {
+  imaging();
+  const shot = join(h, "shot.png");
+  writeFileSync(shot, png(2000, 1000));
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "One"), reply("a1", `![shot](${shot})`)]));
+  const { view } = await open();
+  draw(view);
+  await settle();
+  draw(view);
+  globalThis.handlers.find(([k, , id]) => k === "on_click" && id === "img-a1:0#0")[1](null, context());
+  draw(view);
+  measureBox(view, 400, 300);
+  view.key({ key: "z", modifiers: {} }, context());
+  assert.equal(view.view.zoomed, true);
   view.h.focused = false;
   writeFileSync(shot, png(60000, 60000, "grown"));
   view.previews.shown(shot);
@@ -477,6 +655,7 @@ test("a full view whose image is refused at a recheck closes and gives the focus
   }
   draw(view);
   assert.equal(view.viewer, null);
+  assert.deepEqual(view.view, { zoomed: false, x: 0, y: 0 });
   assert.ok(!globalThis.drawn.includes("×"));
   assert.equal(view.h.is_focused(), true);
 });
@@ -3034,4 +3213,218 @@ test("Esc and Answer in terminal on a permission card switch to the terminal vie
   press(view, cx, "escape");
   press(view, cx, "escape");
   assert.deepEqual(commands, [["pane.zoom", { pane: "p1" }]], "Esc to the chat, then Esc out of it");
+});
+
+const queueOp = (operation, content, extra = {}) => ({ type: "queue-operation", operation, timestamp: "2026-11-28T15:47:13.334Z", sessionId: "sess-1", ...(content === undefined ? {} : { content }), ...extra });
+const absorbed = (uuid, text) => hook(uuid, { type: "queued_command", prompt: text, source_uuid: `src-${uuid}`, delivery_id: `del-${uuid}`, commandMode: "prompt", origin: { kind: "human" }, timestamp: "2026-11-28T15:47:13.285Z", humanTurn: true });
+const queuedRows = (view) => view.list.filter((row) => row.item.queued).map((row) => row.item.detail);
+
+function hcFor(keys) {
+  const calls = [];
+  globalThis.host.hc = async (args) => {
+    calls.push(args);
+    if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ address: "t1", status: { app: "claude-code", state: "working" } }), stderr: "" };
+    if (args[0] === "keys") return keys(args);
+    return { code: 1, stdout: "", stderr: "unexpected" };
+  };
+  return calls;
+}
+
+async function queuedChat(extra = []) {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Run the checks."), assistant("a1", [{ type: "tool_use", id: "t-run", name: "Bash", input: { command: "npm test" } }]), queueOp("enqueue", "Also check images."), ...extra]));
+  const opened = await open();
+  draw(opened.view);
+  return opened;
+}
+
+test("a queued prompt row shows Queued, a Send now button with its key, that it sends every queued message and what happens to a running tool, and a sent prompt shows none of them", async () => {
+  const { view } = await queuedChat();
+  assert.deepEqual(queuedRows(view), ["Also check images."]);
+  const text = draw(view);
+  const key = view.list.find((row) => row.item.queued).key;
+  assert.ok(text.includes("Queued") && text.includes("Send now (s)") && text.includes("Sends every queued message, not only this one. A tool running in the foreground moves to the background."));
+  assert.ok(globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === `send-now-${key}`));
+  assert.deepEqual(globalThis.markdown.map(([, md]) => md), ["Run the checks.", "Also check images."]);
+  assert.ok(!globalThis.tree.some(([, kid]) => kid === "queued-line-u1:0"));
+  assert.equal(text.split("\n").filter((line) => line === "Queued").length, 1);
+});
+
+test("Send now checks the terminal, then presses ctrl+enter in it, and a click on it does not toggle the row", async () => {
+  const { view, cx } = await queuedChat();
+  const calls = hcFor(() => ({ code: 0, stdout: JSON.stringify({ status: "working", turn: 1 }), stderr: "" }));
+  const key = view.list.find((row) => row.item.queued).key;
+  draw(view);
+  const clickOf = (id) => globalThis.handlers.find(([kind, , at]) => kind === "on_click" && at === id)[1];
+  dispatch([clickOf(`send-now-${key}`), clickOf(`row-${key}`)], cx);
+  await settle();
+  assert.deepEqual(calls, [["get", "--json", "t1"], ["keys", "--json", "t1", "ctrl+enter"]]);
+  assert.equal(view.state.selected, key);
+  assert.equal(view.compose.note, null);
+  assert.equal(view.compose.sending, false);
+});
+
+test("Send now shows hc's refusal, or Claude waiting on you, in the note under the message box and presses no key then", async () => {
+  const { view, cx } = await queuedChat();
+  hcFor(() => ({ code: 9, stdout: JSON.stringify({ error: { kind: "gone", message: "t1 has ended" } }), stderr: "" }));
+  view.sendQueued(cx);
+  await settle();
+  assert.equal(view.compose.note, "Not sent now: hc refused it: t1 has ended. The message stays queued.");
+  assert.ok(draw(view).includes("Not sent now: hc refused it: t1 has ended. The message stays queued."));
+  const calls = [];
+  globalThis.host.hc = async (args) => {
+    calls.push(args);
+    return { code: 0, stdout: JSON.stringify({ address: "t1", status: { app: "claude-code", state: "blocked", kind: "permission" } }), stderr: "" };
+  };
+  view.sendQueued(cx);
+  await settle();
+  assert.deepEqual(calls, [["get", "--json", "t1"]]);
+  assert.equal(view.compose.note, "Not sent now: Claude is waiting on a permission prompt in the terminal. The message stays queued.");
+});
+
+test("s on a selected queued row sends it now, and s on any other row does nothing", async () => {
+  const { view, cx } = await queuedChat();
+  const calls = hcFor(() => ({ code: 0, stdout: JSON.stringify({ status: "working", turn: 1 }), stderr: "" }));
+  press(view, cx, "home");
+  const stopped = cx.stopped;
+  press(view, cx, "s");
+  press(view, cx, "s", { control: true });
+  await settle();
+  assert.deepEqual([calls, cx.stopped], [[], stopped]);
+  press(view, cx, "end");
+  assert.equal(view.list.find((row) => row.key === view.state.selected).item.queued, true);
+  press(view, cx, "s", { platform: true });
+  await settle();
+  assert.deepEqual(calls, []);
+  press(view, cx, "s");
+  await settle();
+  assert.deepEqual(calls, [["get", "--json", "t1"], ["keys", "--json", "t1", "ctrl+enter"]]);
+  assert.equal(cx.stopped, stopped + 2);
+});
+
+test("a selection on a queued row stays on the same message when Claude takes it and its row becomes the real prompt", async () => {
+  const { view, cx } = await queuedChat([queueOp("enqueue", "Then run lint.")]);
+  assert.deepEqual(queuedRows(view), ["Also check images.", "Then run lint."]);
+  const first = view.list.find((row) => row.item.detail === "Also check images.").key;
+  view.click(first, cx);
+  assert.equal(view.state.follow, false);
+  appendFileSync(transcript(), jsonl([queueOp("remove", "Also check images.", { reason: "absorbed_mid_turn" }), absorbed("q-1", "Also check images.")]));
+  fireFeed();
+  await settle();
+  assert.deepEqual(queuedRows(view), ["Then run lint."]);
+  assert.equal(view.state.selected, "q-1:0");
+  appendFileSync(transcript(), jsonl([reply("a2", "Images are fine.")]));
+  const second = view.list.find((row) => row.item.detail === "Then run lint.").key;
+  view.state = { ...view.state, selected: second, follow: false };
+  fireFeed();
+  await settle();
+  appendFileSync(transcript(), jsonl([queueOp("dequeue"), user("u2", [{ type: "text", text: "Then run lint." }], { origin: { kind: "human" } })]));
+  fireFeed();
+  await settle();
+  assert.deepEqual(queuedRows(view), []);
+  assert.equal(view.state.selected, "u2:text");
+});
+
+test("Send now presses no key when Claude takes the message while the terminal check is still out", async () => {
+  const { view, cx } = await queuedChat();
+  const calls = [];
+  globalThis.host.hc = async (args) => {
+    calls.push(args);
+    if (args[0] !== "get") return { code: 0, stdout: JSON.stringify({ status: "working", turn: 1 }), stderr: "" };
+    appendFileSync(transcript(), jsonl([queueOp("remove", "Also check images.", { reason: "absorbed_mid_turn" }), absorbed("q-2", "Also check images.")]));
+    fireFeed();
+    await settle();
+    return { code: 0, stdout: JSON.stringify({ address: "t1", status: { app: "claude-code", state: "working" } }), stderr: "" };
+  };
+  view.sendQueued(cx);
+  await settle();
+  await settle();
+  assert.deepEqual(calls, [["get", "--json", "t1"]]);
+  assert.deepEqual(queuedRows(view), []);
+  assert.equal(view.compose.note, "Not sent now: Claude took the queued messages already.");
+});
+
+test("with a question or permission card open, Send now and s call no hc and say why under the message box", async () => {
+  const calls = [];
+  const watch = () => {
+    const inner = globalThis.host.hc;
+    globalThis.host.hc = async (args) => { calls.push(args); return inner(args); };
+  };
+  asks("toolu_1");
+  const asked = await queuedChat();
+  watch();
+  asked.view.sendQueued(asked.cx);
+  await settle();
+  assert.ok(draw(asked.view).includes("Not sent now: Claude is asking a question, so answer it first. The message stays queued."));
+  asked.view.compose = { ...asked.view.compose, note: null };
+  assert.equal(asked.view.zone, "card");
+  press(asked.view, asked.cx, "s");
+  await settle();
+  assert.equal(asked.view.compose.note, null);
+  asked.view.zone = "feed";
+  press(asked.view, asked.cx, "end");
+  press(asked.view, asked.cx, "s");
+  await settle();
+  assert.equal(asked.view.compose.note, "Not sent now: Claude is asking a question, so answer it first. The message stays queued.");
+  assert.deepEqual(calls, []);
+
+  rmSync(join(bridge(), "questions"), { recursive: true, force: true });
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Run curl"), queueOp("enqueue", "Also check images.")]));
+  promptIn();
+  asksPermission();
+  const permitted = await openReady();
+  watch();
+  permitted.view.sendQueued(permitted.cx);
+  await settle();
+  assert.ok(draw(permitted.view).includes("Not sent now: Claude is asking for permission, so answer the card first. The message stays queued."));
+  assert.deepEqual(calls.filter(([cmd]) => cmd === "keys" || cmd === "get"), []);
+});
+
+test("with no Claude in the terminal, queued rows hide, s finds none, and Send now calls no hc", async () => {
+  const { view, cx } = await queuedChat();
+  const calls = hcFor(() => ({ code: 0, stdout: "{}", stderr: "" }));
+  live = [{ address: "t1", state: "finished", agent: "claude-code" }];
+  view.rebuild();
+  assert.deepEqual(queuedRows(view), []);
+  press(view, cx, "end");
+  press(view, cx, "s");
+  view.sendQueued(cx);
+  await settle();
+  assert.deepEqual(calls, []);
+  assert.equal(view.compose.note, "Not sent now: no Claude Code session runs in this terminal.");
+});
+
+test("a Claude that Herdr shows idle or done has nothing queued, so its stale queued rows hide, and a working or blocked one keeps them", async () => {
+  const { view } = await queuedChat();
+  for (const [status, shown] of [["idle", []], ["done", []], ["working", ["Also check images."]], ["blocked", ["Also check images."]]]) {
+    liveAgents = [{ address: "t1", status }];
+    view.rebuild();
+    assert.deepEqual(queuedRows(view), shown, status);
+  }
+  liveAgents = [{ address: "t2", status: "idle" }];
+  view.rebuild();
+  assert.deepEqual(queuedRows(view), ["Also check images."]);
+});
+
+test("s with control, alt, shift or command on the queued row sends nothing", async () => {
+  const { view, cx } = await queuedChat();
+  const calls = hcFor(() => ({ code: 0, stdout: JSON.stringify({ status: "working", turn: 1 }), stderr: "" }));
+  press(view, cx, "end");
+  assert.equal(view.list.find((row) => row.key === view.state.selected).item.queued, true);
+  for (const modifier of ["control", "alt", "shift", "platform"]) press(view, cx, "s", { [modifier]: true });
+  await settle();
+  assert.deepEqual(calls, []);
+});
+
+test("a reveal on a queued row moves to the real prompt when Claude takes the message", async () => {
+  const { view } = await queuedChat([queueOp("enqueue", "Then run lint.")]);
+  const first = view.list.find((row) => row.item.detail === "Also check images.").key;
+  view.reveal = first;
+  view.state = { ...view.state, selected: null, follow: false };
+  view.stick = { ...view.stick, pinned: false };
+  appendFileSync(transcript(), jsonl([queueOp("remove", "Also check images.", { reason: "absorbed_mid_turn" }), absorbed("q-3", "Also check images.")]));
+  fireFeed();
+  await settle();
+  assert.equal(view.reveal, "q-3:0");
 });

@@ -550,18 +550,99 @@ test("a task notification queued as an attachment ends its background agent", ()
   assert.equal(byId(failed.turns(), "ag-q").status, "error");
 });
 
-test("a hand-back queued as an attachment ends its agent and shows as a message, and a queued prompt from Mike adds nothing", () => {
+test("a hand-back queued as an attachment ends its agent and shows as a message", () => {
   const reader = createReader();
   reader.push(jsonl([
     ...launch("ag-q", "aq"),
     queued("q-2", { kind: "peer", from: "aq", name: "checker", body: "All fine.", handback: true, handbackReportText: "All links fine." }, "<agent-message from=\"aq\">\nAll fine.\n</agent-message>"),
-    queued("q-3", { kind: "human" }, "Also check images."),
   ]));
   const turns = reader.turns();
   assert.deepEqual([byId(turns, "ag-q").status, byId(turns, "ag-q").result], ["done", "All links fine."]);
   assert.deepEqual([byId(turns, "q-2:0").kind, byId(turns, "q-2:0").direction, byId(turns, "q-2:0").peer], ["message", "in", "checker"]);
-  assert.equal(byId(turns, "q-3:0"), undefined);
-  assert.ok(!items(turns).some((item) => item.detail?.includes("Also check images.")));
+});
+
+const queueOp = (operation, content, extra = {}) => ({ type: "queue-operation", operation, timestamp: "2026-11-28T15:47:13.334Z", sessionId: "sess-0001", ...(content === undefined ? {} : { content }), ...extra });
+const absorbed = (uuid, prompt) => hook(uuid, { type: "queued_command", prompt, source_uuid: `src-${uuid}`, delivery_id: `del-${uuid}`, commandMode: "prompt", origin: { kind: "human" }, timestamp: "2026-11-28T15:47:13.285Z", humanTurn: true });
+const busy = [
+  user("qb-1", "Run the checks.", { origin: { kind: "human" }, promptId: "qp-1" }),
+  assistant("qb-a", [{ type: "tool_use", id: "qb-t", name: "Bash", input: { command: "npm test" } }]),
+];
+const prompts = (turns) => items(turns).filter((item) => item.kind === "prompt").map((item) => [item.detail, item.queued === true, item.display]);
+
+test("a message Mike sent mid-turn, which Claude Code records only as a queued_command attachment, is an expanded prompt that opens its own turn", () => {
+  const reader = createReader();
+  reader.push(jsonl([...busy, queueOp("enqueue", "Also check images."), queueOp("remove", "Also check images.", { reason: "absorbed_mid_turn", commandUuid: "src-q-3" }), absorbed("q-3", "Also check images."), result("qb-r", "qb-t", "ok"), assistant("qb-b", [{ type: "text", text: "Images are fine." }])]));
+  const turns = reader.turns();
+  assert.deepEqual(prompts(turns), [["Run the checks.", false, "expanded"], ["Also check images.", false, "expanded"]]);
+  assert.deepEqual(turns.map((turn) => [turn.id, turn.items.map((item) => item.kind)]), [["qb-1:0", ["prompt", "tool"]], ["q-3:0", ["prompt", "reply"]]]);
+  assert.equal(byId(turns, "q-3:0").cwd, "/work/demo");
+});
+
+test("a queued_command from Mike in another mode, or with no text, adds no row", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    hook("q-4", { type: "queued_command", prompt: "ls", commandMode: "bash", origin: { kind: "human" } }),
+    hook("q-5", { type: "queued_command", prompt: ["Also check images."], commandMode: "prompt", origin: { kind: "human" } }),
+    hook("q-6", { type: "queued_command", prompt: "Also check images.", commandMode: "prompt", origin: { kind: "other" } }),
+  ]));
+  assert.deepEqual(items(reader.turns()), []);
+});
+
+test("a message waiting in Claude Code's queue is a queued prompt after every turn, and its real prompt replaces it once the queue lets it go", () => {
+  const reader = createReader();
+  reader.push(jsonl([...busy, queueOp("enqueue", "the meta data header should be folded [Image #3]")]));
+  const waiting = reader.turns();
+  assert.deepEqual(prompts(waiting), [["Run the checks.", false, "expanded"], ["the meta data header should be folded [Image #3]", true, "expanded"]]);
+  const last = waiting[waiting.length - 1];
+  assert.deepEqual([last.id, last.prompt, last.items], [last.prompt.id, last.items[0], [last.prompt]]);
+  assert.deepEqual([last.prompt.kind, last.prompt.summary, last.prompt.timestamp], ["prompt", "the meta data header should be folded [Image #3]", "2026-11-28T15:47:13.334Z"]);
+  reader.push(jsonl([result("qb-r", "qb-t", "ok"), assistant("qb-b", [{ type: "text", text: "Checks pass." }])]));
+  const still = reader.turns();
+  assert.deepEqual(still.map((turn) => turn.items.map((item) => item.kind)), [["prompt", "tool", "reply"], ["prompt"]]);
+  assert.equal(still[1].prompt.queued, true);
+  reader.push(jsonl([queueOp("dequeue"), user("qb-2", [{ type: "text", text: "the meta data header should be folded [Image #3]" }], { origin: { kind: "human" } })]));
+  assert.deepEqual(prompts(reader.turns()), [["Run the checks.", false, "expanded"], ["the meta data header should be folded [Image #3]", false, "expanded"]]);
+});
+
+test("a queued message absorbed mid-turn leaves the queue and shows once, as its real prompt", () => {
+  const reader = createReader();
+  reader.push(jsonl([...busy, queueOp("enqueue", "first"), queueOp("enqueue", "second")]));
+  assert.deepEqual(prompts(reader.turns()).map(([text, queuedRow]) => [text, queuedRow]), [["Run the checks.", false], ["first", true], ["second", true]]);
+  reader.push(jsonl([queueOp("remove", "second", { reason: "absorbed_mid_turn" }), absorbed("q-7", "second")]));
+  assert.deepEqual(prompts(reader.turns()).map(([text, queuedRow]) => [text, queuedRow]), [["Run the checks.", false], ["second", false], ["first", true]]);
+});
+
+test("the queue shows only text Mike typed, and a dequeue takes the oldest entry that is not a task notification, as Claude Code does", () => {
+  const notice = (id) => `<task-notification>\n<task-id>${id}</task-id>\n</task-notification>`;
+  const reader = createReader();
+  reader.push(jsonl([
+    queueOp("enqueue", notice("n1")),
+    queueOp("enqueue", notice("n2")),
+    queueOp("enqueue"),
+    queueOp("enqueue", "<agent-message from=\"a1\">\nHi.\n</agent-message>"),
+    queueOp("enqueue", "   "),
+    queueOp("enqueue", "<system-reminder>\nA hook said this.\n</system-reminder>"),
+    queueOp("enqueue", "<scheduled-task name=\"nightly\">Run.</scheduled-task>"),
+    queueOp("enqueue", "<ci-monitor-event>\nCI passed.\n</ci-monitor-event>"),
+    queueOp("enqueue", "typed while busy"),
+  ]));
+  assert.deepEqual(prompts(reader.turns()), [["typed while busy", true, "expanded"]]);
+  reader.push(jsonl([queueOp("dequeue"), queueOp("dequeue"), queueOp("dequeue"), queueOp("dequeue"), queueOp("dequeue"), queueOp("dequeue")]));
+  assert.deepEqual(prompts(reader.turns()), [["typed while busy", true, "expanded"]]);
+  reader.push(jsonl([queueOp("remove", notice("n2")), queueOp("remove", "<cross-session-message from=\"s1\">Hi.</cross-session-message>")]));
+  assert.deepEqual(prompts(reader.turns()), [["typed while busy", true, "expanded"]]);
+  reader.push(jsonl([queueOp("dequeue")]));
+  assert.deepEqual(prompts(reader.turns()), []);
+  reader.push(jsonl([queueOp("enqueue", "typed later"), queueOp("dequeue"), queueOp("dequeue"), queueOp("enqueue", "typed last")]));
+  assert.deepEqual(prompts(reader.turns()), [["typed last", true, "expanded"]]);
+});
+
+test("a queue operation in a sub-agent's stream does not touch the main queue", () => {
+  const reader = createReader();
+  reader.push(jsonl([queueOp("enqueue", "agent side", { agentId: "aq" }), queueOp("enqueue", "agent side", { isSidechain: true })]));
+  reader.push(jsonl([queueOp("enqueue", "main side")]));
+  reader.push(jsonl([queueOp("dequeue", undefined, { agentId: "aq" })]));
+  assert.deepEqual(prompts(reader.turns()), [["main side", true, "expanded"]]);
 });
 
 test("a SendMessage that resumes a finished agent marks it running again until it ends once more", () => {
@@ -660,4 +741,63 @@ test("a tool call keeps the permission decision Claude Code wrote with its resul
   const turns = reader.turns();
   assert.deepEqual([byId(turns, "toolu_ok").decision, byId(turns, "toolu_no").decision, byId(turns, "toolu_free").decision], ["accept", "reject", undefined]);
   assert.deepEqual([byId(turns, "toolu_ok").status, byId(turns, "toolu_no").status], ["done", "error"]);
+});
+
+test("a real prompt names the queued row it replaces when their first lines are equal, across the bash, slash command and pasted image forms", () => {
+  const reader = createReader();
+  reader.push(jsonl([...busy, queueOp("enqueue", "herdr-app check"), queueOp("enqueue", "/review 42"), queueOp("enqueue", "look [Image #2]\nsecond line")]));
+  const ids = reader.turns().filter((turn) => turn.prompt?.queued).map((turn) => turn.id);
+  reader.push(jsonl([
+    queueOp("dequeue"),
+    user("qb-3", "<bash-input>herdr-app check</bash-input>"),
+    queueOp("dequeue"),
+    user("qb-5", "<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>42</command-args>"),
+    queueOp("remove", "look [Image #2]\nsecond line", { reason: "absorbed_mid_turn" }),
+    absorbed("q-8", "look [Image #2]\nsecond line"),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual([byId(turns, "qb-3:0").was, byId(turns, "qb-5:0").was, byId(turns, "q-8:0").was, byId(turns, "qb-1:0").was], [...ids, undefined]);
+  assert.deepEqual(prompts(turns).filter(([, queuedRow]) => queuedRow), []);
+});
+
+test("a released message with no text of its own, or one that is only the start of a later prompt, names no row", () => {
+  const reader = createReader();
+  reader.push(jsonl([...busy, queueOp("enqueue", "[Image #1]"), queueOp("dequeue"), user("qb-6", "Something else.", { origin: { kind: "human" } })]));
+  assert.equal(byId(reader.turns(), "qb-6:0").was, undefined);
+  reader.push(jsonl([queueOp("enqueue", "ok"), queueOp("dequeue"), user("qb-7", "ok, now ship it", { origin: { kind: "human" } })]));
+  assert.equal(byId(reader.turns(), "qb-7:0").was, undefined);
+});
+
+test("released messages older than the prompt that claims one are dropped, and a prompt that claims none drops them all", () => {
+  const reader = createReader();
+  reader.push(jsonl([...busy, queueOp("enqueue", "first"), queueOp("enqueue", "second"), queueOp("remove", "first"), queueOp("remove", "second"), absorbed("q-9", "second"), absorbed("q-10", "first")]));
+  const turns = reader.turns();
+  assert.deepEqual([byId(turns, "q-9:0").was.startsWith("queued-"), byId(turns, "q-10:0").was], [true, undefined]);
+  reader.push(jsonl([queueOp("enqueue", "third"), queueOp("dequeue"), user("qb-8", "Unrelated.", { origin: { kind: "human" } }), user("qb-9", "third", { origin: { kind: "human" } })]));
+  assert.equal(byId(reader.turns(), "qb-9:0").was, undefined);
+});
+
+test("a message left queued when Claude Code was killed clears at the first prompt after the restart", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    ...busy,
+    queueOp("enqueue", "orphan: say kiwi"),
+    result("qb-r", "qb-t", "Exit code 137", undefined, { is_error: true }),
+    { type: "tools-used", sessionId: "sess-0001" },
+  ]));
+  assert.deepEqual(prompts(reader.turns()).filter(([, queuedRow]) => queuedRow), [["orphan: say kiwi", true, "expanded"]]);
+  reader.push(jsonl([user("qb-10", "Are you there?", { origin: { kind: "human" } })]));
+  assert.deepEqual(prompts(reader.turns()), [["Run the checks.", false, "expanded"], ["Are you there?", false, "expanded"]]);
+});
+
+test("an image-only prompt taken from the queue leaves the messages still queued behind it", () => {
+  const png = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } };
+  const reader = createReader();
+  reader.push(jsonl([...busy, queueOp("enqueue", "[Image #1]"), queueOp("enqueue", "second text")]));
+  reader.push(jsonl([queueOp("dequeue"), user("qb-11", [{ type: "text", text: "[Image #1]" }, png], { origin: { kind: "human" }, imagePasteIds: [1] })]));
+  const turns = reader.turns();
+  assert.deepEqual([byId(turns, "qb-11:text").detail, byId(turns, "qb-11:text").images.length], ["", 1]);
+  assert.deepEqual(prompts(turns).filter(([, queuedRow]) => queuedRow), [["second text", true, "expanded"]]);
+  reader.push(jsonl([queueOp("dequeue"), user("qb-12", "second text", { origin: { kind: "human" } })]));
+  assert.ok(byId(reader.turns(), "qb-12:0").was.startsWith("queued-"));
 });

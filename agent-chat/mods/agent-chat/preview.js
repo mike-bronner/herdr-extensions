@@ -170,6 +170,11 @@ export function createPreviews(io) {
     return entry?.name ? `${FOLDER}/${entry.name}` : null;
   }
 
+  function size(source) {
+    const entry = known(source).get(source);
+    return entry?.name && entry.width > 0 && entry.height > 0 ? { width: entry.width, height: entry.height } : null;
+  }
+
   const run = async (command, args) => {
     try {
       return await io.exec(command, args, { timeout: TIMEOUT_MS }) ?? null;
@@ -205,7 +210,7 @@ export function createPreviews(io) {
     const name = `${io.hash(bytes)}.svg`;
     if (await io.exists(at(name))) await run("touch", [at(name)]);
     else await io.write(at(name), wrapper(info, source.data));
-    return { kind: "ready", name };
+    return { kind: "ready", name, width: info.width, height: info.height };
   }
 
   async function file(path, prev, sleep) {
@@ -219,7 +224,7 @@ export function createPreviews(io) {
     const name = `${io.hash(`${path}|${found.stamp}`)}.${info.ext}`;
     if (await io.exists(at(name))) await run("touch", ["-h", at(name)]);
     else await run("ln", ["-s", path, at(name)]);
-    return await io.exists(at(name)) ? { kind: "ready", name, stamp: found.stamp } : MISSED;
+    return await io.exists(at(name)) ? { kind: "ready", name, stamp: found.stamp, width: info.width, height: info.height } : MISSED;
   }
 
   function settle(source, prev, outcome) {
@@ -254,5 +259,5 @@ export function createPreviews(io) {
     }
   }
 
-  return { shown, serve };
+  return { shown, size, serve };
 }

@@ -576,3 +576,31 @@ test("a source asked for while it is being prepared is prepared once", async () 
   assert.equal(calls.filter(([command]) => command === "stat").length, 1);
   assert.equal(calls.filter(([command]) => command === "ln").length, 1);
 });
+
+test("a prepared image reports the size it draws at: a wrapper its capped canvas, a local file its declared size", async () => {
+  const path = "/shots/wide.png";
+  const { io } = fake({ files: { [path]: regular(png(1970, 220)) } });
+  const small = picture(png(640, 480));
+  const huge = picture(png(60000, 30000));
+  const { previews } = await start(io);
+  for (const source of [small, huge, path]) assert.equal(previews.size(source), null, "no size before it is prepared");
+  await ask(previews, [small, huge, path]);
+  assert.deepEqual(previews.size(small), { width: 640, height: 480 });
+  assert.deepEqual(previews.size(huge), { width: MAX_WRAPPER_SIDE, height: MAX_WRAPPER_SIDE / 2 });
+  assert.deepEqual(previews.size(path), { width: 1970, height: 220 });
+});
+
+test("a local image keeps its size across an unchanged recheck and reports none once it is refused", async () => {
+  const path = "/shots/a.png";
+  const { io, state } = fake({ files: { [path]: regular(png(20, 10), "100|1") } });
+  const { previews } = await start(io);
+  await ask(previews, [path]);
+  assert.deepEqual(previews.size(path), { width: 20, height: 10 });
+  state.now += RECHECK_MS;
+  await ask(previews, [path]);
+  assert.deepEqual(previews.size(path), { width: 20, height: 10 }, "an unchanged file keeps its size");
+  state.files[path] = regular(png(60000, 60000), "100|2");
+  state.now += RECHECK_MS;
+  await ask(previews, [path]);
+  assert.equal(previews.size(path), null);
+});

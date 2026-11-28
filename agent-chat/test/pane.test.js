@@ -60,7 +60,7 @@ beforeEach(() => {
     home: () => "/home/me",
     layout: () => ({ type: "row", children: [{ type: "block", content: { tab: "active", pane: { header: { position } } } }] }),
     nextCommand: () => new Promise((resolve) => waiting.push(resolve)),
-    panes: () => livePanes,
+    panes: () => livePanes.map((p) => ({ ...p })),
     props: () => shownProps,
     run: (name, args) => { commands.push([name, args]); return null; },
     setShared: (key, value) => { store[key] = value; return null; },
@@ -223,6 +223,29 @@ test("the chat pane's header carries its terminal's label and status, Latest and
   store["agent-chat.panes"] = {};
   const lost = draw("chat1");
   assert.deepEqual(lost.texts, ["agent-chat", ""], "a chat whose terminal is unknown shows its own title and no switch");
+});
+
+test("the chat pane's header shows its terminal's agent activity in every state, as the terminal's own header does, and follows each change", () => {
+  const activity = (pane) => {
+    const { texts, icons } = draw(pane);
+    return {
+      texts: texts.filter((text) => !["Latest", "Terminal", "Chat"].includes(text)),
+      icons,
+      dot: globalThis.styles.some(([, k, color]) => k === "bg" && color === "done"),
+    };
+  };
+  const expected = {
+    working: { texts: ["Claude Code", "~/work"], icons: ["icons/claude.svg", "mods/workspace-chrome/spinner.svg"], dot: false },
+    blocked: { texts: ["Claude Code", "~/work", "Needs you"], icons: ["icons/claude.svg"], dot: false },
+    done: { texts: ["Claude Code", "~/work"], icons: ["icons/claude.svg"], dot: true },
+    idle: { texts: ["Claude Code", "~/work"], icons: ["icons/claude.svg"], dot: false },
+    null: { texts: ["Claude Code", "~/work"], icons: ["icons/claude.svg"], dot: false },
+  };
+  for (const status of ["working", "blocked", "done", "idle", null, "working"]) {
+    livePanes = [term({ status }), chat({ zoomed: true, focused: true }), plain()];
+    assert.deepEqual(activity("chat1"), expected[status], `chat header, ${status}`);
+    assert.deepEqual(activity("p1"), expected[status], `terminal header, ${status}`);
+  }
 });
 
 function copy(pane) {

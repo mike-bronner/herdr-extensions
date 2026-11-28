@@ -95,3 +95,4 @@ export function sentWhy(result) {
 }
 
 export const sendArgs = (terminal, text) => ["send", "--json", terminal, "--", text];
+export const sendNowArgs = (terminal) => ["keys", "--json", terminal, "ctrl+enter"];

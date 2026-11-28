@@ -1,5 +1,9 @@
 const SUMMARY_LENGTH = 120;
 const PEER_TAGS = ["<agent-message", "<cross-session-message"];
+const NOTICE = "<task-notification";
+const NOT_TYPED = [NOTICE, "<scheduled-task", "<ci-monitor-event>", "<system-reminder", ...PEER_TAGS];
+const typedText = (text) => Boolean(text?.trim()) && !NOT_TYPED.some((open) => text.trimStart().startsWith(open));
+const firstLine = (text) => text.replace(/\[Image #\d+\]/g, "").trim().split("\n")[0].trim();
 const OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"];
 const MEDIA = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 
@@ -116,6 +120,8 @@ export function createReader() {
   const metas = new Map();
   const resumes = new Map();
   const restarts = new Map();
+  const queue = [];
+  const released = [];
   let spoken = [];
   let lineCount = 0;
 
@@ -267,7 +273,21 @@ export function createReader() {
     const shell = trimmed.startsWith("<bash-input>") ? tag(trimmed, "bash-input") : "";
     const said = command ? [command, tag(trimmed, "command-args")].filter(Boolean).join(" ") : shell ? `! ${shell}` : trimmed;
     const text = pasted.reduce((rest, placeholder) => rest.replace(placeholder, ""), said).trim();
-    add(context, index, "prompt", "expanded", text || "Image", text, { ...pics, ...cwdOf(context) });
+    const item = add(context, index, "prompt", "expanded", text || "Image", text, { ...pics, ...cwdOf(context) });
+    if (context.agentId === null) claim(item);
+  }
+
+  function claim(item) {
+    const said = firstLine(item.detail.replace(/^! /, ""));
+    if (!said) return;
+    const at = released.findIndex((waiting) => firstLine(waiting.text) === said);
+    if (at !== -1) {
+      item.was = queuedId(released[at]);
+      released.splice(0, at + 1);
+      return;
+    }
+    released.length = 0;
+    for (let i = queue.length - 1; i >= 0; i -= 1) if (typedText(queue[i].text)) queue.splice(i, 1);
   }
 
   function userEntry(context) {
@@ -325,8 +345,29 @@ export function createReader() {
   function queuedEntry(context) {
     const command = context.entry.attachment;
     const origin = isObject(command.origin) ? command.origin : {};
-    if (typeof command.prompt !== "string" || (origin.kind !== "peer" && origin.kind !== "task-notification")) return;
-    userText({ ...context, entry: { ...context.entry, origin, isMeta: true } }, 0, command.prompt);
+    const typed = origin.kind === "human" && command.commandMode === "prompt";
+    if (typeof command.prompt !== "string" || (!typed && origin.kind !== "peer" && origin.kind !== "task-notification")) return;
+    userText({ ...context, entry: { ...context.entry, origin, isMeta: !typed } }, 0, command.prompt);
+  }
+
+  function queueEntry(context) {
+    const { operation, content } = context.entry;
+    const text = typeof content === "string" ? content : null;
+    if (operation === "enqueue") return queue.push({ text, line: context.line, timestamp: context.timestamp });
+    const next = queue.findIndex((waiting) => !waiting.text?.trimStart().startsWith(NOTICE));
+    let at = operation === "dequeue" ? Math.max(next, 0) : -1;
+    if (operation === "remove") at = queue.findIndex((waiting) => waiting.text === text);
+    if (operation === "remove" && at === -1) at = queue.findIndex((waiting) => waiting.text === null);
+    const [gone] = at === -1 ? [] : queue.splice(at, 1);
+    if (gone && typedText(gone.text)) released.push(gone);
+  }
+
+  const queuedId = (waiting) => `queued-${waiting.line}`;
+
+  function queued() {
+    return queue
+      .filter(({ text }) => typedText(text))
+      .map((waiting) => ({ id: queuedId(waiting), kind: "prompt", display: "expanded", summary: oneLine(waiting.text), detail: waiting.text.trim(), timestamp: waiting.timestamp, queued: true }));
   }
 
   function track(context) {
@@ -421,6 +462,7 @@ export function createReader() {
       else if (entry.type === "system") systemEntry(context);
       else if (entry.type === "attachment" && isObject(entry.attachment) && asText(entry.attachment.type).startsWith("hook_")) hookEntry(context);
       else if (entry.type === "attachment" && isObject(entry.attachment) && entry.attachment.type === "queued_command") queuedEntry(context);
+      else if (entry.type === "queue-operation" && sidechain === null) queueEntry(context);
     } catch {
       return;
     }
@@ -449,6 +491,7 @@ export function createReader() {
       if (opens || !result.length) result.push({ id: opens ? item.id : "start", prompt: opens ? item : null, items: [] });
       result[result.length - 1].items.push(item);
     }
+    for (const item of queued()) result.push({ id: item.id, prompt: item, items: [item] });
     return result;
   }
 

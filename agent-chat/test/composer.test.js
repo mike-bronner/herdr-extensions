@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, pathInsert, plainBindings, sendArgs, sentWhy, statusWhy, withoutNewline } from "../mods/agent-chat/composer.js";
+import { COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, pathInsert, plainBindings, sendArgs, sendNowArgs, sentWhy, statusWhy, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 const json = (doc, code = 0) => ({ code, stdout: JSON.stringify(doc), stderr: "" });
@@ -112,6 +112,11 @@ test("sentWhy passes only a confirmed send and quotes hc's own refusal", () => {
 
 test("sendArgs ends hc's options before the text, so a leading dash is sent as typed", () => {
   assert.deepEqual(sendArgs("t1", "-v please"), ["send", "--json", "t1", "--", "-v please"]);
+});
+
+test("sendNowArgs presses ctrl+enter, the key Claude Code names for sending a queued message now, and sentWhy accepts what hc keys reports", () => {
+  assert.deepEqual(sendNowArgs("t1"), ["keys", "--json", "t1", "ctrl+enter"]);
+  assert.equal(sentWhy(json({ status: "working", turn: 1 })), null);
 });
 
 test("the key bindings send on Enter and add a line on Shift+Enter, only inside the composer's context", () => {

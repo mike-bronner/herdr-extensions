@@ -26,9 +26,25 @@ This folder has three parts:
     status, and **Latest**. The panel has no header row of its own.
   - Other panes keep the header Herdr's own pane header draws.
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
+  - A message you send while Claude works, from the box or the terminal,
+    waits in Claude Code's queue. The chat shows it at the end at once,
+    marked **Queued**. When Claude takes it, during the turn or after it, it
+    moves into place as a prompt, and a selection on it stays on it.
+  - **Send now** on a queued row, or `s`, presses ctrl+enter in the
+    terminal, as Claude Code's own queue offers. It sends every queued
+    message, not only that one, and a tool running in the foreground moves
+    to the background. It sends nothing while a card is open, while Claude
+    waits on you, or once Claude has taken the messages, and says why.
+  - Queued rows hide while Herdr shows Claude idle or no Claude runs in the
+    terminal, because Claude Code then holds no queue. A message left
+    queued when Claude Code was killed clears at your next prompt.
 - Shows images as small thumbnails. A click on one shows the whole image in
   the panel, scaled to fit. The × button or Esc closes it. While it is
   open, the keys go to it and not to the chat.
+  - When the panel scales an image down, a click on it or `z` shows it at
+    its full size, and the wheel, the trackpad or the arrow keys scroll it.
+    Another click or `z` fits it again. The line above the image says so.
+  - An image that already fits the panel has no zoom.
   - An image you paste or drop into a prompt shows in that prompt's row.
   - An image in a tool result or a sub-agent's step shows when you open its
     row.
@@ -177,9 +193,18 @@ open or close it.
 | `l` or Right | Open the row, or go to its first inner row when it is open |
 | `h` or Left | Close the row, or go to the row it sits in |
 | `m` | Show all of a long open row |
+| `s` | Send a queued message now |
 | `a` or Tab | Go to the question or approval card |
 | `i` | Go to the message box |
 | Esc | Show the terminal, or focus it when both panes show |
+
+### Keys in the full image view
+
+| Key | What it does |
+| --- | --- |
+| `z` or Space | Full size, or fit again |
+| Arrow keys | Scroll a full-size image |
+| Esc | Close the view |
 
 ### Keys on a question card
 

@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, TextareaState, TextView } from "gpui-base";
-import { agents, appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, panes, pickFiles, playSound, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { agents, appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, panes, pickFiles, playSound, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
@@ -8,8 +8,9 @@ import { createFeed } from "./feed.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withoutCards, zoomedIn } from "./card.js";
 import { call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
-import { COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sentWhy, statusWhy } from "./composer.js";
+import { COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sendNowArgs, sentWhy, statusWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
+import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
 import { CREW_ROWS, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, pickSession, pieces, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -132,6 +133,8 @@ export default class AgentChat extends View {
     this.pane = chatPane(panes(), p.pane) ?? ownPane(panes(), this.terminal, shared(PANES_KEY));
     this.latestAt = shared(LATEST_KEY)?.at ?? null;
     this.zoomed = false;
+    this.view = FIT;
+    this.viewBox = null;
     this.input = InputState.new({ placeholder: "Type your own answer" });
     this.input.on("change", (_e, cx) => this.edited(cx));
     this.input.on("submit", (_e, cx) => this.endTyping(cx, true, true));
@@ -706,7 +709,7 @@ export default class AgentChat extends View {
     this.compose = { ...this.compose, sending: true, note: null };
     cx.notify();
     cx.spawn(async (cx) => {
-      const why = await this.deliver(text).catch(() => "the send failed, so check the terminal before you send again");
+      const why = await this.deliver(sendArgs(this.terminal, text)).catch(() => "the send failed, so check the terminal before you send again");
       this.compose = { ...this.compose, sending: false, note: why ? `Not sent: ${why}. Your text stays in the box.` : null };
       if (!why) {
         const left = this.box.value();
@@ -718,13 +721,29 @@ export default class AgentChat extends View {
     });
   }
 
-  async deliver(text) {
+  async deliver(args, still = () => true) {
     const shown = this.visible();
     const early = earlyWhy(claudeIn(terminals(), this.terminal), shown.length, shown[0]?.kind === "permission");
     if (early) return early;
     const busy = statusWhy(await hc(["get", "--json", this.terminal]).catch(() => null));
     if (busy) return busy;
-    return sentWhy(await hc(sendArgs(this.terminal, text)).catch(() => null));
+    if (!still()) return "Claude took the queued messages already";
+    return sentWhy(await hc(args).catch(() => null));
+  }
+
+  hasQueued() {
+    return this.list.some((row) => row.item.queued === true);
+  }
+
+  sendQueued(cx) {
+    if (this.compose.sending) return;
+    this.compose = { ...this.compose, sending: true, note: null };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const why = await this.deliver(sendNowArgs(this.terminal), () => this.hasQueued()).catch(() => "the send failed, so check the terminal");
+      this.compose = { ...this.compose, sending: false, note: why ? `Not sent now: ${why}.${this.hasQueued() ? " The message stays queued." : ""}` : null };
+      cx.notify();
+    });
   }
 
   addPaths(paths, cx, from = "the drop") {
@@ -813,7 +832,13 @@ export default class AgentChat extends View {
 
   rebuild() {
     const start = windowStart(this.list.length, this.state.shown);
-    this.list = withoutCards(rows(this.feed?.turns() ?? [], this.state.open), this.cards);
+    const status = agents().find((agent) => agent?.address === this.terminal)?.status;
+    const idle = !claudeIn(terminals(), this.terminal) || status === "idle" || status === "done";
+    const turns = (this.feed?.turns() ?? []).filter((turn) => !(idle && turn.prompt?.queued));
+    this.list = withoutCards(rows(turns, this.state.open), this.cards);
+    const stay = (key) => (key === null || indexOf(this.list, key) !== -1 ? key : this.list.find((row) => row.item.was === key)?.key ?? key);
+    this.state = { ...this.state, selected: stay(this.state.selected) };
+    this.reveal = this.reveal === null ? null : stay(this.reveal);
     if (!this.stick.pinned) this.state = { ...this.state, shown: Math.max(this.state.shown, this.list.length - start) };
   }
 
@@ -848,7 +873,10 @@ export default class AgentChat extends View {
     this.learnPane();
     if (this.viewer) {
       cx.stop_propagation();
-      if (event?.key === "escape") this.closeViewer(cx);
+      const action = viewerKey(event);
+      if (action?.close) this.closeViewer(cx);
+      else if (action?.zoom) this.zoomViewer(cx);
+      else if (action) this.panViewer(action.dx, action.dy, cx);
       return;
     }
     if (this.composing) {
@@ -874,6 +902,11 @@ export default class AgentChat extends View {
       cx.notify();
       return;
     }
+    if (event?.key === "s" && !Object.values(event.modifiers ?? {}).some(Boolean) && this.selectedRow()?.item.queued) {
+      cx.stop_propagation();
+      this.sendQueued(cx);
+      return;
+    }
     const action = keyAction(event);
     if (!action || (action === "answer" && !card) || (action === "compose" && !this.box)) return;
     cx.stop_propagation();
@@ -881,6 +914,11 @@ export default class AgentChat extends View {
     else if (action === "compose") this.box.focus();
     else this.apply(action);
     cx.notify();
+  }
+
+  selectedRow() {
+    const at = indexOf(this.list, this.state.selected);
+    return this.list[at === -1 ? this.list.length - 1 : at];
   }
 
   click(key, cx) {
@@ -932,21 +970,69 @@ export default class AgentChat extends View {
       this.closeViewer();
       return div();
     }
+    const size = this.previews.size(this.viewer);
+    const box = this.viewBox;
+    const can = zoomable(size, box);
+    const at = can && this.view.zoomed ? placed(this.view, size, box) : null;
+    const picture = at ? image(rel).absolute().left(at.left).top(at.top).w(size.width).h(size.height) : image(rel).absolute().inset_0().size_full();
     return v_flex().id("viewer").absolute().inset_0().bg(t.background).p(8).gap(6)
       .on_click((_e, cx) => cx.stop_propagation())
-      .child(h_flex().justify_end().child(div().id("viewer-close").px(8).py(2).rounded(6).text_size(16).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_scroll_wheel((e, cx) => {
+        cx.stop_propagation();
+        const moved = wheelStep(e, this.uiZoom());
+        this.panViewer(moved.x, moved.y, cx);
+      })
+      .child(h_flex().items_center().justify_between().gap(8)
+        .child(div().id("viewer-hint").text_size(12).text_color(t.dim).truncate().child(viewerHint(size, box, this.view)))
+        .child(div().id("viewer-close").px(8).py(2).rounded(6).text_size(16).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
         .on_click((_e, cx) => {
           cx.stop_propagation();
           this.closeViewer(cx);
         })
         .child("×")))
-      .child(div().id("viewer-image").relative().flex_1().min_h(0).w_full()
+      .child(div().id("viewer-image").relative().flex_1().min_h(0).w_full().overflow_hidden()
+        .on_size_change((measured, cx) => this.measureViewer(measured, cx))
+        .when(can, (el) => el.cursor_pointer()
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.zoomViewer(cx);
+          }))
         .child(div().absolute().inset_0().flex().items_center().justify_center().text_size(12).text_color(t.dim).child("Loading"))
-        .child(image(rel).absolute().inset_0().size_full()));
+        .child(picture));
+  }
+
+  uiZoom() {
+    const value = Number(settings()?.zoom);
+    return Number.isFinite(value) && value > 0 ? value : 1;
+  }
+
+  measureViewer(measured, cx) {
+    const zoom = this.uiZoom();
+    const box = { width: measured.width / zoom, height: measured.height / zoom };
+    if (box.width === this.viewBox?.width && box.height === this.viewBox?.height) return;
+    this.viewBox = box;
+    if (this.view.zoomed) {
+      const size = this.previews.size(this.viewer);
+      this.view = zoomable(size, box) ? pan(this.view, 0, 0, size, box) : FIT;
+    }
+    cx?.notify();
+  }
+
+  zoomViewer(cx) {
+    this.view = toggle(this.view, this.previews.size(this.viewer), this.viewBox);
+    cx?.notify();
+  }
+
+  panViewer(dx, dy, cx) {
+    const size = this.previews.size(this.viewer);
+    if (!this.view.zoomed || !zoomable(size, this.viewBox)) return;
+    this.view = pan(this.view, dx, dy, size, this.viewBox);
+    cx?.notify();
   }
 
   closeViewer(cx) {
     this.viewer = null;
+    this.view = FIT;
     this.h.focus();
     cx?.notify();
   }
@@ -1006,10 +1092,25 @@ export default class AgentChat extends View {
     if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
     if (item.kind === "prompt") return base.mt(14).mb(6).child(v_flex().gap(8).px(12).py(8).rounded(10).bg(t.raised)
       .children(item.detail ? this.markdown(t, key, item, slots) : [])
-      .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots))));
+      .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
+      .when(item.queued === true, (el) => el.child(this.queuedLine(t, key))));
     if (item.kind === "question") return base.my(6).child(this.question(t, item));
     if (item.kind === "error") return base.my(4).px(10).child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(item.detail));
     return base.my(4).px(10).child(v_flex().gap(8).children(this.markdown(t, key, item, slots)));
+  }
+
+  queuedLine(t, key) {
+    return h_flex().id(`queued-line-${key}`).gap(8).items_center().flex_wrap().text_size(12)
+      .child(div().flex_none().text_color(t.dim).child("Queued"))
+      .child(div().id(`send-now-${key}`).flex_none().text_color(t.accent).cursor_pointer()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.state = { ...this.state, selected: key };
+          this.sendQueued(cx);
+        })
+        .child("Send now (s)"))
+      .child(div().min_w(0).text_color(t.dim).whitespace_normal().child("Sends every queued message, not only this one. A tool running in the foreground moves to the background."));
   }
 
   markdown(t, key, item, slots) {

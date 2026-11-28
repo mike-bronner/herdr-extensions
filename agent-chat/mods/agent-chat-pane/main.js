@@ -108,7 +108,7 @@ export default class Pane extends View {
     if (!p) return div();
     const pane = p.pane;
     const pair = pairOf(panes(), shared(PANES_KEY), pane);
-    const chat = pair?.chat === p;
+    const chat = pair?.chat.pane === pane;
     const shown = chat ? pair.terminal : p;
     const name = shown.name || ((shown.program?.agent || shown.program?.shell) && shown.program.name) || shown.title || shown.program?.name || "shell";
     const pic = icon(shown.program, 14, t.dim);
