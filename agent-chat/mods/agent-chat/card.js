@@ -241,9 +241,9 @@ export function noted(text, terminal, entry) {
   return { protocol: PROTOCOL, terminal, entries: [...entries, entry].slice(-NOTES_MAX) };
 }
 
-export function questionsTouched(changed, bridge) {
+export function questionsTouched(changed, bridge, folder = "questions") {
   if (!Array.isArray(changed)) return true;
-  const dir = `${bridge}/questions`;
+  const dir = `${bridge}/${folder}`;
   return changed.some((path) => path === dir || path.startsWith(`${dir}/`) || dir.startsWith(`${path}/`));
 }
 

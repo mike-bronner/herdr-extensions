@@ -577,3 +577,17 @@ test("a resumed agent's time starts again at the resume, even when its old steps
   fresh.push(jsonl([...launch("ag-q", "aq"), side("s-1", "2026-11-27T12:00:00.000Z")]));
   assert.equal(fresh.agents()[0].started, Date.parse("2026-11-27T12:00:00.000Z"));
 });
+
+test("a tool call keeps the permission decision Claude Code wrote with its result, and a call with none keeps no decision", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("p1", "Run it", { origin: { kind: "human" } }),
+    assistant("a1", [{ type: "tool_use", id: "toolu_ok", name: "Bash", input: { command: "touch a" } }, { type: "tool_use", id: "toolu_no", name: "Bash", input: { command: "touch b" } }, { type: "tool_use", id: "toolu_free", name: "Read", input: { file_path: "/x" } }]),
+    { ...result("r1", "toolu_ok", "done"), permissionDecision: { decision: "accept", source: "user_temporary", grantScope: "once" } },
+    { ...result("r2", "toolu_no", "The user doesn't want to proceed with this tool use.", undefined, { is_error: true }), permissionDecision: { decision: "reject", source: "user_reject" } },
+    { ...result("r3", "toolu_free", "text"), permissionDecision: "accept" },
+  ]), "session.jsonl");
+  const turns = reader.turns();
+  assert.deepEqual([byId(turns, "toolu_ok").decision, byId(turns, "toolu_no").decision, byId(turns, "toolu_free").decision], ["accept", "reject", undefined]);
+  assert.deepEqual([byId(turns, "toolu_ok").status, byId(turns, "toolu_no").status], ["done", "error"]);
+});

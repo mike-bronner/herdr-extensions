@@ -1,10 +1,11 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, TextareaState, TextView } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, panes, pickFiles, playSound, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { mkdir, readFile, readdir, unlink } from "fs/promises";
+import { mkdir, readFile, readdir, rmdir, unlink } from "fs/promises";
 import { createFeed } from "./feed.js";
 import { BEAT_MS, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerOf, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, typed, withoutCards } from "./card.js";
-import { typeAnswer, typeCancel } from "./dialog.js";
+import { call, typeAnswer, typeCancel } from "./dialog.js";
+import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
 import { COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sentWhy, statusWhy } from "./composer.js";
 import { CREW_ROWS, WINDOW, activity, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, pickSession, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
@@ -15,6 +16,12 @@ const SETTLE_MS = 120;
 const CREW_ROW_HEIGHT = 22;
 const CREW_NAME_WIDTH = 140;
 const CREW_PAD = 6;
+
+const FOLDERS = ["questions", "permissions"];
+
+const cardFolder = (card) => (card.kind === "permission" ? "permissions" : "questions");
+
+const cardDone = (turns, card) => (card.kind === "permission" ? callDone(turns, card.id) : Boolean(settled(turns, card.id)));
 
 const stoppedText = (result) => result.typed
   ? `Stopped typing: ${result.why}. The terminal dialog may hold part of the answer, so finish it there.`
@@ -159,6 +166,7 @@ export default class AgentChat extends View {
       this.watchBridge(cx);
     });
     cx.timer.every(CLOCK_MS, (cx) => {
+      cx.spawn(async (cx) => this.inspect(cx));
       if (window()?.visible === false) return;
       this.observe();
       const heal = this.stick.pinned && this.list.length && !atEnd(this.scroll);
@@ -184,12 +192,16 @@ export default class AgentChat extends View {
     if (this.bridgeWatched) return;
     this.bridgeWatched = true;
     cx.spawn(async (cx) => {
-      await this.watch("bridge", this.bridge, (changed) => bridgeTouched(changed, this.bridge, this.terminal) || questionsTouched(changed, this.bridge), async (changed) => {
-        if (questionsTouched(changed, this.bridge)) await this.loadCards(cx);
+      await this.watch("bridge", this.bridge, (changed) => bridgeTouched(changed, this.bridge, this.terminal) || this.cardsTouched(changed), async (changed) => {
+        if (this.cardsTouched(changed)) await this.loadCards(cx);
         if (bridgeTouched(changed, this.bridge, this.terminal)) await this.locate(cx);
       });
       this.bridgeWatched = false;
     });
+  }
+
+  cardsTouched(changed) {
+    return FOLDERS.some((folder) => questionsTouched(changed, this.bridge, folder));
   }
 
   watchFeed(cx, feed) {
@@ -295,7 +307,7 @@ export default class AgentChat extends View {
           const loaded = await Promise.race([this.loadCards(cx).then(() => true), cx.sleep(LOAD_MS).then(() => false)]);
           if (!loaded && !this.slow) this.log("cards slow");
           this.slow = !loaded;
-          const showing = listed(this.cards, this.drawn, win);
+          const showing = listed(this.visible(), this.drawn, win);
           this.note(await this.beat(showing) ? "beating" : "write failed");
           this.alert(showing, win);
         } else {
@@ -314,7 +326,9 @@ export default class AgentChat extends View {
       this.alerted.add(card.id);
       const plan = alertFor(card, agents(), win);
       if (plan.sound) playSound("blocked");
-      if (plan.toast) notify({ title: "Claude is asking", body: card.questions[0].question, level: "warning", action: { name: "pane.focus", args: { pane: this.pane } } });
+      const permission = card.kind === "permission";
+      const body = permission ? `${card.tool_name}: ${callText(card)}` : card.questions[0].question;
+      if (plan.toast) notify({ title: permission ? "Claude asks for permission" : "Claude is asking", body, level: "warning", action: { name: "pane.focus", args: { pane: this.pane } } });
     }
   }
 
@@ -353,7 +367,24 @@ export default class AgentChat extends View {
   }
 
   async sweepQuestions() {
-    const dir = `${this.bridge}/questions`;
+    for (const folder of FOLDERS) await this.sweepFolder(`${this.bridge}/${folder}`);
+    await this.sweepCalls();
+  }
+
+  async sweepCalls() {
+    const root = `${this.bridge}/calls`;
+    let dirs = [];
+    try { dirs = await readdir(root); } catch {}
+    for (const terminal of dirs.filter(plainName)) {
+      const dir = `${root}/${terminal}`;
+      await this.sweepFolder(dir);
+      let left = null;
+      try { left = await readdir(dir); } catch {}
+      if (Array.isArray(left) && left.length === 0) await rmdir(dir).catch(() => {});
+    }
+  }
+
+  async sweepFolder(dir) {
     let names = [];
     try { names = await readdir(dir); } catch {}
     const live = terminals();
@@ -372,20 +403,23 @@ export default class AgentChat extends View {
   }
 
   async readCards(cx) {
-    const dir = `${this.bridge}/questions`;
-    let names = [];
-    try { names = await readdir(dir); } catch {}
     const found = [];
     const turns = this.feed?.turns() ?? [];
-    for (const name of names.filter((n) => typeof n === "string" && n.endsWith(".json"))) {
-      const card = readQuestion(await readJson(`${dir}/${name}`), name, this.terminal);
-      if (card && settled(turns, card.id)) await unlink(`${dir}/${name}`).catch(() => {});
-      else if (card) found.push(card);
+    for (const folder of FOLDERS) {
+      const dir = `${this.bridge}/${folder}`;
+      const read = folder === "permissions" ? readPermission : readQuestion;
+      let names = [];
+      try { names = await readdir(dir); } catch {}
+      for (const name of names.filter((n) => typeof n === "string" && n.endsWith(".json"))) {
+        const card = read(await readJson(`${dir}/${name}`), name, this.terminal);
+        if (card && cardDone(turns, card)) await unlink(`${dir}/${name}`).catch(() => {});
+        else if (card) found.push(card);
+      }
     }
     found.sort((a, b) => a.asked_at - b.asked_at || (a.id < b.id ? -1 : 1));
     if (found.map((c) => c.id).join(" ") === this.cards.map((c) => c.id).join(" ")) return;
     const arrived = found.some((card) => !this.answers.has(card.id));
-    for (const card of found) if (!this.answers.has(card.id)) this.answers.set(card.id, freshState(card));
+    for (const card of found) if (!this.answers.has(card.id)) this.answers.set(card.id, card.kind === "permission" ? freshPermission() : freshState(card));
     for (const id of [...this.answers.keys()]) if (!found.some((card) => card.id === id)) this.answers.delete(id);
     this.cards = found;
     this.rebuild();
@@ -398,16 +432,62 @@ export default class AgentChat extends View {
     if (arrived) this.zone = "card";
     if (!found.length) this.zone = "feed";
     cx.notify();
+    if (arrived && found.some((card) => card.kind === "permission")) cx.spawn(async (cx) => this.inspect(cx));
+  }
+
+  inspect(cx) {
+    if (!this.inspecting) this.inspecting = this.inspectNow(cx).catch(() => {}).finally(() => { this.inspecting = null; });
+    return this.inspecting;
+  }
+
+  async inspectNow(cx) {
+    if (!this.cards.some((card) => card.kind === "permission")) return;
+    const io = this.dialogIo(cx);
+    const got = await call(io, ["get", this.terminal]);
+    let text = null;
+    let gone = false;
+    let shown = false;
+    for (const card of this.cards.filter((c) => c.kind === "permission")) {
+      let prompt = this.answers.get(card.id)?.prompt;
+      if (!prompt && !blockedOn(card, got)) {
+        text ??= (await call(io, ["read", this.terminal]))?.text ?? "";
+        const found = promptOf(card, got, text);
+        if (found.prompt) prompt = { rows: found.prompt.rows, amend: found.prompt.amend };
+      }
+      const state = this.answers.get(card.id);
+      if (!state || state.sending) continue;
+      const seen = state.seen || showsNow(card, got);
+      if (seen && !state.seen) shown = true;
+      const now = { ...state, seen, prompt: state.prompt ?? prompt ?? null };
+      const away = awayNow(card, now, got, Date.now()) ? state.away + 1 : 0;
+      this.answers.set(card.id, { ...now, away });
+      if (away >= AWAY_TICKS) {
+        await unlink(`${this.bridge}/permissions/${card.id}.json`).catch(() => {});
+        gone = true;
+      }
+    }
+    if (shown) {
+      this.zone = "card";
+      if (!this.visible().some((card) => card.id === this.active)) this.active = this.visible()[0]?.id ?? null;
+    }
+    if (gone) await this.loadCards(cx);
+    cx.notify();
+  }
+
+  visible() {
+    return this.cards.filter((card) => card.kind !== "permission" || this.answers.get(card.id)?.seen);
   }
 
   activeCard() {
-    return this.cards.find((card) => card.id === this.active) ?? this.cards[0] ?? null;
+    const shown = this.visible();
+    return shown.find((card) => card.id === this.active) ?? shown[0] ?? null;
   }
 
   cardAct(id, action, cx, at) {
     const card = this.cards.find((c) => c.id === id);
     const state = this.answers.get(id);
     if (!card || !state) return;
+    if (card.kind === "permission") return this.permissionAct(card, state, action, cx, at);
     const { state: next, effect } = cardStep(card, at === undefined ? state : { ...state, cursor: at }, action);
     this.answers.set(id, next);
     this.active = id;
@@ -415,6 +495,17 @@ export default class AgentChat extends View {
     if (effect === "type") this.startTyping(card, stops(card)[next.cursor].q);
     if (effect === "send") cx.spawn(async (cx) => this.send(cx, card));
     if (effect === "cancel") cx.spawn(async (cx) => this.typeFor(cx, card, (io) => typeCancel(io, this.terminal, card)));
+    if (effect === "back") run("pane.focus", { terminal: this.terminal });
+  }
+
+  permissionAct(card, state, action, cx, at) {
+    const { state: next, effect } = permissionStep(at === undefined ? state : { ...state, cursor: at }, action);
+    const stop = permissionStops(next.prompt)[next.cursor];
+    this.answers.set(card.id, next);
+    this.active = card.id;
+    this.zone = effect === "feed" ? "feed" : "card";
+    if (effect === "type") this.startTyping(card, stop.amend);
+    if (effect === "pick") cx.spawn(async (cx) => this.typeFor(cx, card, (io) => typePermission(io, this.terminal, card, next.prompt, { row: stop.row })));
     if (effect === "back") run("pane.focus", { terminal: this.terminal });
   }
 
@@ -430,11 +521,15 @@ export default class AgentChat extends View {
     this.input.focus();
   }
 
+  noted(card, state, q) {
+    return card.kind === "permission" ? { ...state, texts: { ...state.texts, [q]: this.input.value() } } : typed(card, state, q, this.input.value());
+  }
+
   edited(cx) {
     const { id, q } = this.typing ?? {};
     const card = this.cards.find((c) => c.id === id);
     if (!card || !this.answers.has(id)) return;
-    this.answers.set(id, typed(card, this.answers.get(id), q, this.input.value()));
+    this.answers.set(id, this.noted(card, this.answers.get(id), q));
     cx.notify();
   }
 
@@ -443,7 +538,12 @@ export default class AgentChat extends View {
     const { id, q } = this.typing;
     this.typing = null;
     const card = this.cards.find((c) => c.id === id);
-    if (card && this.answers.has(id)) {
+    if (card?.kind === "permission" && this.answers.has(id)) {
+      const next = this.noted(card, this.answers.get(id), q);
+      this.answers.set(id, next);
+      const row = q === "yes" ? 1 : next.prompt?.rows.length;
+      if (advance && next.texts[q].trim() && !next.stopped) cx.spawn(async (cx) => this.typeFor(cx, card, (io) => typePermission(io, this.terminal, card, next.prompt, { row, amend: q, text: next.texts[q] })));
+    } else if (card && this.answers.has(id)) {
       const next = typed(card, this.answers.get(id), q, this.input.value());
       this.answers.set(id, advance ? { ...next, cursor: after(card, q) } : next);
     }
@@ -492,6 +592,11 @@ export default class AgentChat extends View {
         if (feed) await feed.sync([feed.files.main], files(cx));
         return settled(this.feed?.turns(), id);
       },
+      call: async (card) => {
+        const feed = this.feed;
+        if (feed) await feed.sync([feed.files.main, ...(card.agent_id ? [`${feed.files.subagents}/agent-${card.agent_id}.jsonl`] : [])], files(cx));
+        return callItem(this.feed?.turns(), card.id);
+      },
     };
   }
 
@@ -502,7 +607,7 @@ export default class AgentChat extends View {
     cx.notify();
     const result = await act(this.dialogIo(cx)).catch(() => ({ ok: false, typed: true, why: "the typing failed" }));
     if (result.ok) {
-      await unlink(`${this.bridge}/questions/${card.id}.json`).catch(() => {});
+      await unlink(`${this.bridge}/${cardFolder(card)}/${card.id}.json`).catch(() => {});
       await this.loadCards(cx);
       return;
     }
@@ -559,7 +664,8 @@ export default class AgentChat extends View {
   }
 
   async deliver(text) {
-    const early = earlyWhy(claudeIn(terminals(), this.terminal), this.cards.length);
+    const shown = this.visible();
+    const early = earlyWhy(claudeIn(terminals(), this.terminal), shown.length, shown[0]?.kind === "permission");
     if (early) return early;
     const busy = statusWhy(await hc(["get", "--json", this.terminal]).catch(() => null));
     if (busy) return busy;
@@ -631,7 +737,7 @@ export default class AgentChat extends View {
     if (this.feed !== feed || feed.version === this.seen) return;
     this.observe();
     this.refresh();
-    if (this.cards.some((card) => settled(feed.turns(), card.id))) await this.loadCards(cx);
+    if (this.cards.some((card) => cardDone(feed.turns(), card))) await this.loadCards(cx);
     if (this.stick.pinned && this.state.follow && this.list.length) this.state = { ...this.state, selected: this.list[this.list.length - 1].key };
     cx.notify();
     if (this.stick.pinned) this.recheck(cx);
@@ -823,7 +929,7 @@ export default class AgentChat extends View {
     const keys = this.zone === "card";
     return v_flex().id("chat-cards").flex_none().max_h_2_3().overflow_y_scroll().px(12).py(8).gap(8).border_t(1).border_color(t.border)
       .child(div().text_size(11).text_color(t.dim).child(keys ? "j/k move · Space pick · Enter choose · Esc back to chat" : "Press a or Tab to answer"))
-      .children(this.cards.map((card) => this.card(t, card, keys && card.id === active?.id)));
+      .children(this.visible().map((card) => (card.kind === "permission" ? this.permissionCard : this.card).call(this, t, card, keys && card.id === active?.id)));
   }
 
   card(t, card, keyed) {
@@ -846,6 +952,54 @@ export default class AgentChat extends View {
           .child(button(stopOf(card, { submit: true }), "send", "Send answer", done))
           .child(button(stopOf(card, { cancel: true }), "cancel", "Cancel question", true)))
         .child(button(stopOf(card, { back: true }), "back", "Answer in terminal", true))));
+  }
+
+  permissionCard(t, card, keyed) {
+    this.drawn.add(card.id);
+    const state = this.answers.get(card.id) ?? freshPermission();
+    const here = (n) => keyed && state.cursor === n;
+    const row = (n, id) => div().id(`card-${card.id}-${id}`).px(8).py(4).rounded(6).cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .when(here(n), (el) => el.bg(t.selected))
+      .on_click((_e, cx) => this.cardClick(card.id, n, "choose", cx));
+    const who = card.agent_id ? `The ${card.agent_type || "sub"} agent asks for permission` : "Claude asks for permission";
+    const shown = state.prompt && !state.sending && !state.stopped;
+    const stops = permissionStops(state.prompt);
+    return v_flex().id(`card-${card.id}`).px(12).py(10).gap(8).rounded(10).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
+      .child(div().text_size(11).text_color(t.dim).child(state.sending ? "Typing into the terminal…" : who))
+      .child(div().text_size(14).text_color(t.foreground).child(card.tool_name))
+      .child(div().px(8).py(6).rounded(6).bg(t.background).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(callText(card)))
+      .when(!state.prompt && !state.sending && !state.stopped, (el) => el.child(div().id(`card-${card.id}-waiting`).text_size(12).text_color(t.dim).whitespace_normal().child(headline(card.tool_name, card.tool_input) ? "Reading the prompt in the terminal." : "The card cannot check this prompt, so answer it in the terminal.")))
+      .when(Boolean(shown), (el) => el.children(stops.flatMap((stop, n) => {
+        if (stop.back) return [];
+        if (stop.amend) {
+          const typing = this.typing?.id === card.id && this.typing.q === stop.amend;
+          const text = state.texts[stop.amend];
+          return [row(n, `amend-${stop.amend}`).child(h_flex().gap(8).items_center()
+            .child(div().flex_none().text_color(text.trim() ? t.accent : t.dim).child("✎"))
+            .child(typing
+              ? div().id(`card-${card.id}-input`).flex_1().min_w(0).px(6).py(2).rounded(6).border_1().border_color(t.accent).bg(t.background)
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_click((_e, cx) => cx.stop_propagation())
+                .child(Input.new(this.input).w_full().text_size(13).text_color(t.foreground))
+              : div().flex_1().min_w(0).text_size(13).whitespace_normal().text_color(text ? t.foreground : t.dim).child(text || `${AMEND[stop.amend]}…`)))];
+        }
+        const label = state.prompt.rows[stop.row - 1].label;
+        const warning = lasting(label);
+        return [row(n, `row-${stop.row}`).child(v_flex().gap(2)
+          .child(h_flex().gap(8).items_start()
+            .child(div().flex_none().text_color(t.dim).child(`${stop.row}.`))
+            .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).whitespace_normal().child(label)))
+          .when(Boolean(warning), (w) => w.child(div().id(`card-${card.id}-warn-${stop.row}`).text_size(12).text_color(t.blocked).whitespace_normal().child(`⚠ ${warning}`))))];
+      })))
+      .when(Boolean(state.stopped), (el) => el.child(div().id(`card-${card.id}-stopped`).text_size(12).text_color(t.blocked).whitespace_normal().child(stoppedText(state.stopped))))
+      .when(!state.sending, (el) => el.child(h_flex().gap(8)
+        .child(div().id(`card-${card.id}-back`).px(10).py(4).rounded(6).text_size(12).cursor_pointer()
+          .border_1().border_color(here(stops.length - 1) ? t.accent : t.border)
+          .text_color(t.foreground)
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => this.cardClick(card.id, stops.length - 1, "choose", cx))
+          .child("Answer in terminal"))));
   }
 
   cardQuestion(t, card, state, q, at, here) {
@@ -900,7 +1054,7 @@ export default class AgentChat extends View {
 
   dock(t) {
     const crew = this.crew();
-    return [...(crew.length ? this.strip(t, crew) : []), ...(this.cards.length ? [this.cardList(t)] : []), ...(this.terminal ? [this.composer(t)] : [])];
+    return [...(crew.length ? this.strip(t, crew) : []), ...(this.visible().length ? [this.cardList(t)] : []), ...(this.terminal ? [this.composer(t)] : [])];
   }
 
   composer(t) {

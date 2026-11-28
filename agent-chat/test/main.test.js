@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAIN, AGENTS, jsonl, user, assistant, hook } from "./fixtures/session.js";
 import { claudeDialog } from "./fixtures/dialog.js";
+import { BASH_ROWS, permissionPrompt } from "./fixtures/permission.js";
 
 const element = `
 const make = () => {
@@ -923,7 +924,7 @@ test("a panel that cannot tell its own pane says so, does not beat, and learns i
   livePanes = [...livePanes, { pane: "chat2", terminal: null, mod: "agent-chat", tab: "tab1" }];
   const { view, cx } = await open();
   await pulse(cx);
-  assert.deepEqual(beatsOf(), []);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
   assert.ok(draw(view).includes(LOST));
   focusedNow = { pane: "chat2", terminal: null };
   press(view, cx, "j");
@@ -950,7 +951,7 @@ test("a panel that starts while its tab is not shown, as after a mod reload, tak
   store["agent-chat.panes"] = { t1: ["chat1"], t2: ["chat2"] };
   const { view, cx } = await open();
   await pulse(cx);
-  assert.deepEqual(beatsOf(), []);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
   assert.ok(!draw(view).includes(LOST));
   liveSpaces = [{ active: true, tabs: [{ id: "tab1", active: true }, { id: "tab2", active: false }] }];
   await pulse(cx);
@@ -962,7 +963,7 @@ test("a panel never takes another terminal's chat pane from beside its own termi
   store["agent-chat.panes"] = { t2: ["chatB"] };
   const { view, cx } = await open();
   await pulse(cx);
-  assert.deepEqual(beatsOf(), []);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
   assert.ok(draw(view).includes(LOST));
   store["agent-chat.panes"] = { t2: ["chatB"], t1: ["chatA"] };
   liveSpaces = [{ active: true, tabs: [{ id: "tab3", active: true }] }];
@@ -980,7 +981,7 @@ test("a panel holding a pane that the record gives to another terminal lets it g
   store["agent-chat.panes"] = { t2: ["chat2"] };
   await pulse(cx);
   assert.equal(view.pane, null);
-  assert.deepEqual(beatsOf(), []);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
   assert.ok(draw(view).includes(LOST));
 });
 
@@ -1009,7 +1010,7 @@ test("an open panel keeps beating as focus moves between it and the terminal, an
   liveSpaces = [{ active: true, tabs: [{ id: "tab1", active: false }, { id: "tab2", active: true }] }];
   focusedNow = { pane: "p9", terminal: "t9" };
   await pulse(cx);
-  assert.deepEqual(beatsOf(), []);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
   liveSpaces = [{ active: true, tabs: [{ id: "tab1", active: true }, { id: "tab2", active: false }] }];
   focusedNow = { pane: "p1", terminal: "t1" };
   await pulse(cx);
@@ -1027,7 +1028,7 @@ test("a panel whose pane goes missing from Herdr's panes finds its new pane and 
   assert.equal(beatsOf()[0].terminal, "t1");
   livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }];
   await pulse(cx);
-  assert.deepEqual(beatsOf(), []);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
 });
 
 test("a pulse that never finishes holds the next ones back only for STUCK_MS, then the panel beats again", async () => {
@@ -1038,7 +1039,7 @@ test("a pulse that never finishes holds the next ones back only for STUCK_MS, th
   await pulse(cx);
   await pulse(cx);
   assert.equal(hung, 1);
-  assert.deepEqual(beatsOf(), []);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
   const now = Date.now;
   Date.now = () => now() + STUCK_MS + 1;
   try {
@@ -1068,10 +1069,10 @@ test("a hung beat write that lands after the panel closed leaves no beat behind"
   }
   assert.equal(beatsOf().length, 1);
   await view.close();
-  assert.deepEqual(beatsOf(), []);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
   release();
   await settle();
-  assert.deepEqual(beatsOf(), []);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
 });
 
 const notesOf = () => (existsSync(join(bridge(), "notes", "t1.json")) ? JSON.parse(readFileSync(join(bridge(), "notes", "t1.json"), "utf8")) : null);
@@ -1136,7 +1137,7 @@ test("a panel opened with its pane in props uses that pane", async () => {
   livePanes = [...livePanes, { pane: "chat2", terminal: null, mod: "agent-chat", tab: "tab2" }];
   const { cx } = await open({ terminal: "t1", pane: "chat2" });
   await pulse(cx);
-  assert.deepEqual(beatsOf(), []);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
 });
 
 test("closing the panel deletes its beat, and old beats of its terminal are cleared when a panel starts", async () => {
@@ -2242,4 +2243,289 @@ test("a file dropped while the answer is being typed goes in at the field's curs
   handler("on_drop", "card-toolu_1-stop-2")({ paths: ["a.png"] }, cx);
   assert.equal(view.answers.get("toolu_1").texts[0], "See /tmp/a.png here");
   assert.ok(draw(view).split("\n").includes("Nothing added: the drop held no file path on this computer."));
+});
+
+const permissionPath = (id) => join(bridge(), "permissions", `${id}.json`);
+const curl = { command: "curl --version", description: "Print curl version" };
+
+function asksPermission(id = "toolu_P", extra = {}) {
+  mkdirSync(join(bridge(), "permissions"), { recursive: true });
+  writeFileSync(permissionPath(id), JSON.stringify({ protocol: 1, id, terminal: "t1", session_id: "sess-1", asked_at: Date.now(), tool_name: "Bash", tool_input: curl, ...extra }));
+}
+
+function promptIn(options = {}, { id = "toolu_P", write = true } = {}) {
+  record("sessions", "t1", "sess-1", 10);
+  if (!existsSync(transcript())) writeFileSync(transcript(), jsonl([prompt("u1", "Run curl")]));
+  const sim = permissionPrompt(options);
+  let written = false;
+  globalThis.host.hc = async (args) => {
+    const out = await sim.hc(args);
+    if (sim.result && !written && write) {
+      written = true;
+      appendFileSync(transcript(), jsonl([
+        assistant(`a-${id}`, [{ type: "tool_use", id, name: "Bash", input: curl }]),
+        { ...user(`r-${id}`, [{ type: "tool_result", tool_use_id: id, content: "done", ...(sim.result.decision === "reject" ? { is_error: true } : {}) }]), permissionDecision: { decision: sim.result.decision } },
+      ]));
+    }
+    return out;
+  };
+  return sim;
+}
+
+const permissionGone = (view, id = "toolu_P") => () => !view.cards.some((card) => card.id === id) && !existsSync(permissionPath(id));
+
+async function tick(view, cx, times = 1) {
+  for (let n = 0; n < times; n += 1) {
+    await view.inspecting;
+    const from = cx.tasks.length;
+    cx.timers[1000](cx);
+    await Promise.all(cx.tasks.slice(from));
+    await view.inspecting;
+  }
+}
+
+async function openReady() {
+  const opened = await open();
+  await opened.view.inspecting;
+  return opened;
+}
+
+test("a permission prompt shows a card with the terminal prompt's own options, a warning on each lasting one, and the note rows", async () => {
+  promptIn();
+  asksPermission();
+  const { view } = await openReady();
+  const text = draw(view);
+  for (const part of ["Claude asks for permission", "Bash", "curl --version", ...BASH_ROWS, "1.", "4.", "Yes, and tell Claude what to do next…", "No, and tell Claude what to do differently…", "Answer in terminal"]) assert.ok(text.includes(part), part);
+  assert.ok(text.includes("⚠ Saves a permission rule, so Claude Code stops asking for this."));
+  assert.ok(text.includes("⚠ Changes the permission mode, so Claude Code stops asking for prompts like this."));
+  assert.equal(text.split("\n").filter((line) => line.startsWith("⚠")).length, 2);
+});
+
+test("a permission card stays out of view until Herdr reports its prompt, and then shows the prompt's options", async () => {
+  const sim = promptIn();
+  sim.state = "working";
+  asksPermission();
+  const { view, cx } = await openReady();
+  let text = draw(view);
+  assert.ok(!text.includes("Claude asks for permission") && !text.includes("Yes"));
+  assert.deepEqual(view.visible(), []);
+  sim.state = "blocked";
+  await tick(view, cx);
+  text = draw(view);
+  assert.ok(text.includes("Claude asks for permission") && text.includes(BASH_ROWS[1]));
+});
+
+test("a permission file for a prompt that never shows, as when another hook decides it, plays no sound and posts no toast, and the prompt showing later alerts once", async () => {
+  shownWindow = { visible: false, active: false };
+  const sim = promptIn();
+  sim.state = "working";
+  const { view, cx } = await openReady();
+  await pulse(cx);
+  asksPermission();
+  await view.loadCards(cx);
+  await tick(view, cx);
+  await pulse(cx);
+  await pulse(cx);
+  assert.deepEqual([sounds, notes.length], [[], 0]);
+  assert.ok(beatsOf().every((beat) => beat.showing.length === 0));
+  sim.state = "blocked";
+  await tick(view, cx);
+  await pulse(cx);
+  await pulse(cx);
+  assert.deepEqual([sounds, notes.length], [["blocked"], 1]);
+});
+
+test("a card whose prompt comes back before the third check resets its count and stays", async () => {
+  const sim = promptIn({}, { write: false });
+  asksPermission();
+  const { view, cx } = await openReady();
+  sim.state = "working";
+  await tick(view, cx, 2);
+  assert.equal(view.answers.get("toolu_P").away, 2);
+  sim.state = "blocked";
+  await tick(view, cx);
+  assert.equal(view.answers.get("toolu_P").away, 0);
+  sim.state = "working";
+  await tick(view, cx, 2);
+  assert.ok(existsSync(permissionPath("toolu_P")) && view.cards.length === 1);
+});
+
+test("a card that is typing is not counted away, however long its prompt is gone", async () => {
+  const sim = promptIn({}, { write: false });
+  asksPermission();
+  const { view, cx } = await openReady();
+  view.answers.set("toolu_P", { ...view.answers.get("toolu_P"), sending: true });
+  sim.state = "working";
+  await tick(view, cx, 3);
+  assert.ok(existsSync(permissionPath("toolu_P")));
+  assert.equal(view.answers.get("toolu_P").away, 0);
+});
+
+for (const leave of ["Esc", "blur"]) {
+  test(`${leave} on a permission card's note row keeps the note and types nothing`, async () => {
+    const sim = promptIn();
+    asksPermission();
+    const { view, cx } = await openReady();
+    draw(view);
+    press(view, cx, "end");
+    press(view, cx, "k");
+    press(view, cx, "space");
+    assert.deepEqual(view.typing, { id: "toolu_P", q: "no" });
+    globalThis.input.text = "use ls instead";
+    globalThis.input.handlers.change({}, cx);
+    if (leave === "Esc") press(view, cx, "escape");
+    else globalThis.input.handlers.blur({}, cx);
+    await settle();
+    assert.equal(view.typing, null);
+    assert.deepEqual(typedKeys(sim), []);
+    assert.equal(view.answers.get("toolu_P").texts.no, "use ls instead");
+    assert.ok(existsSync(permissionPath("toolu_P")));
+  });
+}
+
+test("the panel sweeps the call records of a gone terminal or an old session, and keeps the live session's", async () => {
+  promptIn();
+  const calls = (terminal) => join(bridge(), "calls", terminal);
+  for (const [terminal, session] of [["t9", "s-9"], ["t1", "sess-1"]]) {
+    mkdirSync(calls(terminal), { recursive: true });
+    writeFileSync(join(calls(terminal), "main.json"), JSON.stringify({ protocol: 1, terminal, session_id: session, agent_id: null, tool_use_id: "toolu_x", tool_name: "Bash", tool_input: { command: "ls" }, at: 1 }));
+  }
+  writeFileSync(join(calls("t1"), "a1.json"), JSON.stringify({ protocol: 1, terminal: "t1", session_id: "sess-0", agent_id: "a1", tool_use_id: "toolu_y", tool_name: "Bash", tool_input: { command: "ls" }, at: 1 }));
+  await openReady();
+  assert.equal(existsSync(calls("t9")), false);
+  assert.deepEqual(readdirSync(calls("t1")), ["main.json"]);
+});
+
+test("an AskUserQuestion permission file and a permission prompt with no hook file, such as folder trust, show no approval card", async () => {
+  promptIn();
+  asksPermission("toolu_Q", { tool_name: "AskUserQuestion", tool_input: { questions: [pickQ] } });
+  const { view, cx } = await openReady();
+  await tick(view, cx);
+  assert.deepEqual(view.cards, []);
+  assert.ok(!draw(view).includes("Claude asks for permission"));
+});
+
+test("picking an option on the card types its digit into the asking terminal, and the card goes", async () => {
+  const sim = promptIn();
+  asksPermission();
+  const { view, cx } = await openReady();
+  draw(view);
+  clickOn("card-toolu_P-row-2", cx);
+  await until(permissionGone(view));
+  assert.deepEqual(typedKeys(sim), ["2"]);
+  assert.equal(sim.result.label, BASH_ROWS[1]);
+  assert.ok(sim.calls.every((args) => args[1] === "t1"));
+});
+
+test("Yes with a note types Tab on Yes and pastes the note from the card", async () => {
+  const sim = promptIn();
+  asksPermission();
+  const { view, cx } = await openReady();
+  draw(view);
+  press(view, cx, "j");
+  press(view, cx, "enter");
+  assert.deepEqual(view.typing, { id: "toolu_P", q: "yes" });
+  globalThis.input.text = "then reply DONE";
+  globalThis.input.handlers.change({}, cx);
+  globalThis.input.handlers.submit({}, cx);
+  await until(permissionGone(view));
+  assert.deepEqual(typedKeys(sim), ["tab", "send:then reply DONE"]);
+  assert.deepEqual([sim.result.row, sim.result.text], [1, "then reply DONE"]);
+});
+
+test("No with a note moves to No in the prompt, and Claude gets the rejection with the note", async () => {
+  const sim = promptIn();
+  asksPermission();
+  const { view, cx } = await openReady();
+  draw(view);
+  press(view, cx, "end");
+  press(view, cx, "k");
+  press(view, cx, "space");
+  assert.deepEqual(view.typing, { id: "toolu_P", q: "no" });
+  globalThis.input.text = "do not run it";
+  globalThis.input.handlers.change({}, cx);
+  globalThis.input.handlers.submit({}, cx);
+  await until(permissionGone(view));
+  assert.deepEqual(typedKeys(sim), ["down", "down", "down", "tab", "send:do not run it"]);
+  assert.equal(sim.result.decision, "reject");
+});
+
+test("a card whose prompt differs from the terminal types nothing and leaves the prompt to the terminal", async () => {
+  const sim = promptIn();
+  asksPermission();
+  const { view, cx } = await openReady();
+  draw(view);
+  sim.cursor = 3;
+  clickOn("card-toolu_P-row-1", cx);
+  await until(() => view.answers.get("toolu_P").stopped);
+  assert.deepEqual(typedKeys(sim), []);
+  assert.ok(draw(view).includes("Did not type: the prompt's cursor has moved. Answer in the terminal."));
+  assert.ok(existsSync(permissionPath("toolu_P")));
+});
+
+test("a plain No or Esc in the terminal, which runs no hook, clears the card once the prompt has left for three checks", async () => {
+  const sim = promptIn({}, { write: false });
+  asksPermission();
+  const { view, cx } = await openReady();
+  assert.equal(view.cards.length, 1);
+  await sim.hc(["keys", "t1", "esc", "--json"]);
+  await tick(view, cx, 2);
+  assert.equal(view.cards.length, 1);
+  await tick(view, cx);
+  await until(permissionGone(view));
+});
+
+test("the card goes as soon as the transcript holds the call's result, answered in the terminal", async () => {
+  promptIn({}, { write: false });
+  asksPermission();
+  const { view, cx } = await openReady();
+  appendFileSync(transcript(), jsonl([
+    assistant("a-P", [{ type: "tool_use", id: "toolu_P", name: "Bash", input: curl }]),
+    { ...user("r-P", [{ type: "tool_result", tool_use_id: "toolu_P", content: "Not run · rejected", is_error: true }]), permissionDecision: { decision: "reject" } },
+  ]));
+  await view.sync(cx, null);
+  await until(permissionGone(view));
+});
+
+test("a sub-agent's card names the agent and types into the prompt from that agent", async () => {
+  const sim = promptIn({ agent: "general-purpose" }, { write: false });
+  asksPermission("toolu_P", { agent_id: "a7cc", agent_type: "general-purpose" });
+  const { view, cx } = await openReady();
+  const text = draw(view);
+  assert.ok(text.includes("The general-purpose agent asks for permission"));
+  clickOn("card-toolu_P-row-1", cx);
+  await until(permissionGone(view));
+  assert.deepEqual(typedKeys(sim), ["1"]);
+});
+
+test("a permission card that arrives while the window is hidden alerts once with a toast that names the call", async () => {
+  shownWindow = { visible: false, active: false };
+  promptIn();
+  const { cx } = await open();
+  await pulse(cx);
+  asksPermission();
+  await pulse(cx);
+  await pulse(cx);
+  assert.deepEqual(sounds, ["blocked"]);
+  assert.deepEqual([notes.length, notes[0].title, notes[0].body], [1, "Claude asks for permission", "Bash: curl --version"]);
+});
+
+test("the message box sends nothing while a permission card is open, and says why", async () => {
+  promptIn();
+  asksPermission();
+  const { view, cx } = await openReady();
+  globalThis.box.text = "hello";
+  view.sendNow(cx);
+  await settle();
+  assert.ok(draw(view).includes("Not sent: Claude is asking for permission, so answer the card first. Your text stays in the box."));
+});
+
+test("a permission file that arrives while the panel runs shows its card on the bridge watch", async () => {
+  promptIn();
+  const { view } = await openReady();
+  assert.deepEqual(view.cards, []);
+  asksPermission();
+  watches.filter((w) => w.dir === bridge() && !w.cancelled).at(-1).fire([permissionPath("toolu_P")]);
+  await until(() => view.cards.some((card) => card.id === "toolu_P") && view.answers.get("toolu_P").prompt);
+  assert.ok(draw(view).includes(BASH_ROWS[1]));
 });

@@ -13,6 +13,8 @@ another version.
 ```
 ~/.config/herdr-app/agent-chat/
   questions/<id>.json             written by the hook
+  permissions/<id>.json           written by the hook
+  calls/<terminal>/<agent>.json   written by the hook, read by the hook
   messages/<terminal>.json        written by the hook
   sessions/<terminal>.json        written by the hook
   panels/<terminal>/<panel>.json  written by the mod, read by people
@@ -22,12 +24,15 @@ another version.
 - The folder sits under `~/.config/herdr-app`, the one place a mod can write.
   It is not `data/` or `shared.json`, which Herdr owns. It is not inside
   `mods/`, because Herdr reloads a mod when a file in its folder changes.
-- The hooks make `questions/`, `messages/` and `sessions/` when they write to
-  them. They never make `~/.config/herdr-app` itself. When that folder is
+- The hooks make `questions/`, `permissions/`, `calls/`, `messages/` and
+  `sessions/` when they write to them. They never make `~/.config/herdr-app` itself. When that folder is
   missing, Herdr is not installed, and the hooks do nothing. The mod makes
   `agent-chat/`, `panels/<terminal>/` and `notes/` before it writes there.
-- `<id>` is the `tool_use_id` of the `AskUserQuestion` call, such as
-  `toolu_01AbC`. It is unique per call.
+- `<id>` is the `tool_use_id` of the `AskUserQuestion` call, or of the call
+  that waits on a permission prompt, such as `toolu_01AbC`. It is unique per
+  call.
+- `<agent>` is the sub-agent's `agent_id`, or `main` for the session's own
+  calls.
 - `<terminal>` is the Herdr terminal address from `HC_TERMINAL_ID`, such as
   `t1y`.
 - `<panel>` names one running copy of the chat panel. The copy picks it when
@@ -194,6 +199,168 @@ The gap is one `hc` round trip: about 40 ms for `hc keys` measured from a
 shell. Through `herdr.hc` it was not measured.
 A digit or a named key that arrives late is checked by the reply in guard 3.
 
+## How a permission prompt flows
+
+1. Claude Code is about to call a tool. The `PreToolUse` hook for every tool
+   replaces `calls/<terminal>/<agent>.json` with the call: its `tool_use_id`,
+   `tool_name` and `tool_input`. Each agent runs its calls one at a time, so
+   this file holds the agent's call in progress.
+2. When Claude Code is about to show a permission prompt for the call, the
+   `PermissionRequest` hook runs. Its input carries no `tool_use_id`. The hook
+   matches it to the call record of its agent: the same session, the same
+   `agent_id`, the same `tool_name` and the same `tool_input`, compared key by
+   key. On a match it writes `permissions/<id>.json` and exits at once. On no
+   match it writes nothing.
+3. The hook prints nothing, so it never allows, denies or holds the call.
+   Claude Code shows its prompt as it does without the plugin. A closed or
+   broken panel leaves the prompt as it is.
+4. A chat panel for the terminal reads the file. It shows an approval card
+   only once Herdr reports the terminal blocked on this prompt, because
+   another `PermissionRequest` hook can decide the request, and then no
+   prompt shows. It reads the option labels from the terminal screen,
+   because the labels differ by tool and by rule, and the hook input does not
+   hold them.
+5. Mike answers in the terminal or on the card. The card goes when the
+   prompt is answered or rejected in either place.
+
+`PermissionRequest` fires only when a prompt will show, about 50 ms after
+`PreToolUse`. It also fires for `AskUserQuestion`, which has its own card, so
+neither hook writes anything for `AskUserQuestion`. Claude Code's folder-trust
+dialog also makes Herdr report a permission, but no hook runs for it, so it
+gets no card. All of this was measured on Claude Code 2.1.332.
+
+## Call
+
+```json
+{
+  "protocol": 1,
+  "terminal": "t1y",
+  "session_id": "5f0c…",
+  "agent_id": null,
+  "tool_use_id": "toolu_01AbC",
+  "tool_name": "Bash",
+  "tool_input": { "command": "npm publish", "description": "Publish" },
+  "at": 1795430400000
+}
+```
+
+- `agent_id` is `null` for the session's own calls.
+- The hooks write it, and the permission file, with mode `0600`, because
+  both hold the call's full input.
+- Only the hooks use the record. The mod reads it only to sweep it.
+- When the hook replaces an agent's call record, it removes the permission
+  file of the call before, because that call is past its prompt.
+- The `Stop` hook removes `calls/<terminal>/` when its input lists no
+  `background_tasks`, by the same rule as for questions. The `SessionStart`
+  hook removes it too.
+- The chat panel sweeps the records of a gone terminal or an old session,
+  as it sweeps questions, and removes a terminal's folder once it is empty.
+
+## Permission
+
+```json
+{
+  "protocol": 1,
+  "id": "toolu_01AbC",
+  "terminal": "t1y",
+  "session_id": "5f0c…",
+  "agent_id": "a7cc4e959ec4f3d1f",
+  "agent_type": "general-purpose",
+  "cwd": "/Users/you/Developer/project",
+  "transcript_path": "/Users/you/.claude/projects/…/5f0c….jsonl",
+  "asked_at": 1795430400000,
+  "tool_name": "Bash",
+  "tool_input": { "command": "npm publish", "description": "Publish" }
+}
+```
+
+- `agent_id` and `agent_type` are there only for a sub-agent's call.
+- `cwd` and `transcript_path` are optional, as in a question.
+- `tool_input` is the tool's own input, unchanged.
+- The file holds no option labels. Claude Code's `permission_suggestions` do
+  not match the options on screen, so the hook does not copy them.
+
+### When the permission file goes
+
+- The `PreToolUse` hook of the agent's next call, as above.
+- The `Stop` hook and the `SessionStart` hook, by the same rules as for
+  questions. `SessionStart` also removes the terminal's call records.
+- The chat panel, once the transcript holds the call's `tool_result`. A
+  sub-agent's result is in `subagents/agent-<agent_id>.jsonl` beside the
+  session transcript.
+- The chat panel, when the prompt has left the terminal for 3 checks in a
+  row, 1 s apart. Once the card has read its prompt, the prompt has left when
+  the terminal is no longer blocked on a permission with the card's `msg`.
+  Before that, it has left when the terminal is not blocked at all and the
+  file is more than 5 s old. An unreadable status counts as not left.
+- The chat panel's sweep for gone terminals and sessions, as for questions.
+
+A plain No or Esc in the terminal runs no hook at all, so the last three
+paths clear that card.
+
+## Answering a permission from the card
+
+The card shows each option of the prompt with its number and label, as the
+screen shows them. A label that wraps onto a second line is read as one
+label. An option that saves a permission rule ("don't ask again", "always
+allow") or switches the permission mode carries a warning on the card.
+
+When the prompt shows "Tab to amend", the card adds a row to type a note to
+Claude after the first option when it reads exactly `Yes`, and after the last
+option when it reads exactly `No`.
+
+| Answer | Keys |
+|---|---|
+| An option | Its digit, which picks the row at once |
+| Yes with a note | `tab` on row 1, then `hc send <t> <text> --force` |
+| No with a note | `down` to the No row, one row at a time, then `tab`, then `hc send <t> <text> --force` |
+
+After `tab`, the row reads "Yes, and tell Claude what to do next" or "No,
+and tell Claude what to do differently". The card waits for that row under
+the cursor before it sends the text. Esc and plain No both reject the call.
+
+The card runs these guards, and stops at the first one that fails:
+
+1. **Pre-check.** `hc get` shows the status `blocked`, kind `permission`,
+   with the `msg` Herdr builds from the call, and a finite turn. The card
+   records the turn. The `msg` is checked for these tools:
+
+   | Tool | `msg` | On screen |
+   |---|---|---|
+   | `Bash` | `approve Bash: <command lines, trimmed, joined by a space>` | The command, with spaces and `│` removed on both sides |
+   | `Write` | `approve Write: <file_path>` | The file name |
+   | `Edit` | `approve Update: <file_path>` | The file name |
+   | `mcp__<server>__<tool>` | `approve <server> - <tool> (MCP)` | Each `key: <JSON value>` of the input |
+
+   For any other tool the card shows the call and offers only "Answer in
+   terminal". `hc read` shows the prompt: the block from the last `─` rule
+   to "Esc to cancel", with a "Do you want" line and the call's input above
+   it. The title line says "· from the <agent_type> agent" for a sub-agent's
+   prompt and nothing like it for the session's own. The options are numbered
+   1 to n, with n from 2 to 9, and their labels match the card's. The cursor
+   is on option 1, and no option reads "and tell Claude what to do".
+2. **Before each key.** The `f12` barrier, then the screen, which must
+   match the screen last read, then the status, which must still be
+   `blocked` on a permission with the same `msg` and turn. Only then does the
+   card send the key.
+3. **After each key.** The reply must show the status `blocked` with the
+   same turn, except after the key that ends the prompt.
+4. **Post-check.** Within 15 s, either the transcript holds the call's
+   `tool_result` with a `permissionDecision` of `accept` for a Yes or
+   `reject` for a No, or the terminal is no longer blocked on this prompt. A
+   plain No writes its `tool_result` with no `permissionDecision`. An
+   approved call writes its `tool_result` only when the tool ends, so the
+   prompt leaving the terminal also counts.
+
+A note to Claude that is empty, holds a line break or starts with a dash is
+not typed. When a guard fails, the card says what it typed, as a question
+card does, and offers only "Answer in terminal".
+
+**Remaining risk.** Two sub-agents of the same type that ask for the same
+call with the same input show the same prompt, and the card cannot tell them
+apart. The paste gap described for questions applies to a note to Claude
+too.
+
 ## Panel beat
 
 The beat is a record of which panels show which terminal, and what each
@@ -212,9 +379,10 @@ gives up at once and the terminal dialog shows.
 - A panel copy writes `panels/<terminal>/<panel>.json` every **500 ms**
   while its pane is on screen, with `at` set to `Date.now()`. `terminal` is
   the terminal the panel shows. `showing` lists the `id` of every question
-  card the panel has drawn and still shows. While the Herdr window is hidden
-  (`window().visible` is false), `showing` lists every open question of the
-  terminal that the panel has read, drawn or not.
+  and approval card the panel has drawn and still shows. While the Herdr
+  window is hidden (`window().visible` is false), `showing` lists every open
+  question and permission of the terminal that the panel has read, drawn or
+  not.
 - On screen means all of these hold: Herdr has a window, the panel's pane is
   in the shown tab of the shown space, and no other pane of that tab is
   zoomed. A panel that does not know its own pane counts as off screen, and
@@ -248,7 +416,9 @@ gives up at once and the terminal dialog shows.
 - When a panel starts, it deletes each beat file of its terminal whose `at`
   is more than 60 seconds old, so stopped copies leave nothing behind.
 
-The first time a panel lists a question, it alerts Mike once for that card.
+The first time a panel lists a card, it alerts Mike once for that card. A
+panel lists an approval card only once Herdr has reported its prompt, so a
+request that another hook decided alerts nothing.
 It plays Herdr's `blocked` sound. It also posts a toast whose click focuses
 the panel's pane, unless the window is both visible and active. When Herdr
 already shows the terminal's agent as `blocked`, Herdr has alerted for it,
@@ -320,7 +490,8 @@ that the terminal still runs Claude Code before you show it.
 ## When the hooks do nothing
 
 In each case below, every hook prints nothing, writes nothing and exits at
-once. The `AskUserQuestion` call goes on to the terminal dialog as usual.
+once. The `AskUserQuestion` call goes on to the terminal dialog, and a
+permission prompt to the terminal, as usual.
 
 - `HC_TERMINAL_ID` is not set, as outside Herdr, or is not a plain name.
 - `CLAUDE_CODE_ENTRYPOINT` is not `cli`. An interactive session gets `cli`. A
@@ -337,11 +508,20 @@ The `AskUserQuestion` hook also writes nothing for a call that is not a
 well-formed `AskUserQuestion`: no `tool_use_id`, no `session_id`, no
 questions, or a repeated or empty question text.
 
+The call hook and the `PermissionRequest` hook write nothing for
+`AskUserQuestion`, for a call with no `session_id`, a `tool_input` that is not
+an object, or an `agent_id` or `tool_use_id` that is not a plain name. The
+`PermissionRequest` hook also writes nothing when the request matches no call
+record.
+
 ## Timing
 
 | What | Value |
 |---|---|
-| `PreToolUse`, `PostToolUse`, `Stop` and `SessionStart` timeout in `hooks.json` | 10 s |
+| `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop` and `SessionStart` timeout in `hooks.json` | 10 s |
+| Panel checks an approval card's prompt | 1 s |
+| Approval card goes after the prompt has left for | 3 checks |
+| An unread approval card counts as left only after | 5 s |
 | Panel beat interval (mod) | 500 ms |
 | Old beat files removed after | 60 s |
 | `hc keys` holds a key after Mike's last keystroke | 3 s |
@@ -352,7 +532,7 @@ questions, or a repeated or empty question text.
 ## Watching for changes
 
 `watchFolder` on the absolute path of `agent-chat` tells the mod when a file
-in `questions`, `messages` or `sessions` arrives or goes. Ignore changes under
+in `questions`, `permissions`, `messages` or `sessions` arrives or goes. Ignore changes under
 `panels` and `notes`, which the mod writes itself. Read the folder once when the watch starts,
 and again on each change. Keep a slow timer as a fallback, because Herdr can
 reclaim an idle watch.

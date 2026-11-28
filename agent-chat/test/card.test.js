@@ -256,6 +256,9 @@ test("question changes are told from the chat panel's own beat and note writes",
   assert.equal(questionsTouched(null, bridge), true);
   assert.equal(questionsTouched([`${bridge}/panels/t1/p.json`, `${bridge}/notes/t1.json`], bridge), false);
   assert.equal(questionsTouched([`${bridge}/questionsX/a.json`], bridge), false);
+  assert.equal(questionsTouched([`${bridge}/permissions/toolu_1.json`], bridge, "permissions"), true);
+  assert.equal(questionsTouched([`${bridge}/permissions/toolu_1.json`], bridge), false);
+  assert.equal(questionsTouched([`${bridge}/questions/toolu_1.json`], bridge, "permissions"), false);
 });
 
 test("a panel id is a plain name", () => {

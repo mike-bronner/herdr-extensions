@@ -86,6 +86,8 @@ test("earlyWhy refuses a terminal with no Claude and a session that has a questi
   assert.equal(earlyWhy(true, 0), null);
   assert.match(earlyWhy(false, 0), /no Claude Code session/);
   assert.match(earlyWhy(true, 1), /asking a question/);
+  assert.match(earlyWhy(true, 1, true), /asking for permission, so answer the card first/);
+  assert.equal(earlyWhy(true, 0, true), null);
 });
 
 test("statusWhy refuses a blocked terminal and any state it cannot read", () => {

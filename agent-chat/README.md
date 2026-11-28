@@ -7,8 +7,8 @@ This folder has two parts:
 
 - `mods/agent-chat`: the Herdr mod, the chat panel.
 - `plugin`: the Claude Code plugin `herdr-agent-chat`. Its hooks hand each
-  question, each turn's final message and each session's transcript location
-  to the mod.
+  question, each permission prompt, each turn's final message and each
+  session's transcript location to the mod.
 
 ## What it does
 
@@ -28,6 +28,18 @@ This folder has two parts:
   - **Answer in terminal** moves the focus to the terminal.
   - The card checks the dialog before each key. When the dialog differs from
     the card, or you touched it, the card stops and says why.
+- Shows each permission prompt as an approval card, for Claude and for its
+  sub-agents. The card shows once the prompt shows in the terminal.
+  - The card reads the options from the terminal prompt, so it shows the same
+    options with the same labels.
+  - An option that saves a permission rule or switches the permission mode
+    carries a warning.
+  - Picking an option types its number into the terminal prompt. The rows
+    under Yes and No let you add a note to Claude, as Tab does in the
+    terminal.
+  - The prompt always shows in the terminal, so you can also answer there.
+    The card goes when the prompt is answered or rejected in either place.
+  - The card checks the prompt before each key, as a question card does.
 - Alerts you to a new card when Herdr does not already show the agent as
   waiting. It plays the blocked sound, and shows a "Claude is asking" banner
   when the Herdr window is not in front. A click on the banner brings you to
@@ -108,7 +120,7 @@ close it.
 | `l` or Right | Open the row, or go to its first inner row when it is open |
 | `h` or Left | Close the row, or go to the row it sits in |
 | `m` | Show all of a long open row |
-| `a` or Tab | Go to the question card |
+| `a` or Tab | Go to the question or approval card |
 | `i` | Go to the message box |
 | Esc | Focus the terminal |
 
@@ -126,6 +138,19 @@ close it.
 On the row to type your own answer, Space or Enter starts typing. While you
 type, Enter keeps the text and goes to the next question, and Esc keeps the
 text and stops typing.
+
+### Keys on an approval card
+
+| Key | What it does |
+| --- | --- |
+| `j` or Down | Next option or row |
+| `k` or Up | Previous option or row |
+| Home, End | First option, the terminal button |
+| Space or Enter | Answer with the option, or press the button |
+| Esc or Tab | Back to the chat |
+
+On a row to add a note to Claude, Space or Enter starts typing. While you
+type, Enter answers with the note, and Esc keeps the text and stops typing.
 
 ### Keys in the message box
 
@@ -192,19 +217,29 @@ Every commit to `main` ships. There are no version numbers.
   until it restarts.
 - The card does not type an answer that holds a line break or starts with a
   dash, or a question with more than 8 options. Answer those in the terminal.
+- The approval card checks prompts of `Bash`, `Write`, `Edit` and MCP tools.
+  For any other tool it shows the call and leaves the prompt to the terminal.
+- Two sub-agents of the same type that ask for the same call show the same
+  prompt, and the approval card cannot tell them apart.
+- The plugin runs a hook before every tool call, to match a permission
+  prompt to its call. It adds a Node.js start to each tool call in Herdr.
 - The panel works only for a terminal on this computer.
 
 ## Requirements
 
-- Herdr.app and Claude Code. The card was measured on Claude Code 2.1.332.
+- Herdr.app and Claude Code. The cards were measured on Claude Code 2.1.332.
 - Node.js on the `PATH` of Claude Code's hooks. Without it, the hooks do
   nothing and the dialog shows as usual.
 
 ## How it works
 
 The plugin and the mod talk through files in `~/.config/herdr-app/agent-chat`.
-Those files hold each open question and each terminal's last final message
-as plain, unencrypted JSON.
+Those files hold each open question, each open permission prompt, each
+agent's current tool call, and each terminal's last final message as plain,
+unencrypted JSON. A permission prompt and a tool call carry the call's full
+input, such as a Bash command or a file's new content. Those two files are
+readable by your user only. A turn's end, a new session and the panel's sweep
+remove them.
 [docs/bridge-protocol.md](docs/bridge-protocol.md) is that contract.
 [docs/HANDOFF.md](docs/HANDOFF.md) is the first design brief.
 

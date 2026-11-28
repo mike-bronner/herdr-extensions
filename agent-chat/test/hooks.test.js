@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const plugin = fileURLToPath(new URL("../plugin", import.meta.url));
 const hooks = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")).hooks;
-const commandFor = (event) => hooks[event][0].hooks[0].command;
+const commandFor = (event, at = 0) => hooks[event][at].hooks[0].command;
 
 function home(t) {
   const dir = mkdtempSync(join(tmpdir(), "agent-chat-"));
@@ -20,8 +20,8 @@ function home(t) {
 
 const rootOf = (h) => join(h, ".config", "herdr-app", "agent-chat");
 
-function run(event, input, env, raw = false) {
-  const child = spawn("/bin/sh", ["-c", commandFor(event)], {
+function run(event, input, env, raw = false, at = 0) {
+  const child = spawn("/bin/sh", ["-c", commandFor(event, at)], {
     env: { PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: plugin, ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -94,6 +94,31 @@ test("the Stop hook clears the terminal's open questions", async (t) => {
   assert.deepEqual(readdirSync(join(rootOf(h), "questions")), []);
 });
 
+const tool = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "toolu_bash", session_id: "s-cli", cwd: "/work", tool_input: { command: "rm -rf build", description: "Clean" } };
+const asked = { hook_event_name: "PermissionRequest", tool_name: "Bash", session_id: "s-cli", cwd: "/work", tool_input: { command: "rm -rf build", description: "Clean" }, permission_suggestions: [] };
+
+test("the call hook runs for every tool, and the PermissionRequest hook writes the prompt under the call's id and prints no decision", async (t) => {
+  const h = home(t);
+  const env = { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" };
+  assert.equal(hooks.PreToolUse[1].matcher, undefined);
+  assert.equal(hooks.PermissionRequest[0].matcher, undefined);
+  assert.ok(hooks.PreToolUse[1].hooks[0].timeout <= 10 && hooks.PermissionRequest[0].hooks[0].timeout <= 10);
+  const pre = await run("PreToolUse", tool, env, false, 1).done;
+  const r = await run("PermissionRequest", asked, env).done;
+  for (const out of [pre, r]) assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
+  const doc = JSON.parse(readFileSync(join(rootOf(h), "permissions", "toolu_bash.json"), "utf8"));
+  assert.deepEqual([doc.id, doc.terminal, doc.tool_name, doc.tool_input], ["toolu_bash", "t1y", "Bash", asked.tool_input]);
+});
+
+test("outside Herdr the call and PermissionRequest hooks write nothing and print nothing", async (t) => {
+  const h = home(t);
+  const env = { HOME: h, CLAUDE_CODE_ENTRYPOINT: "cli" };
+  const pre = await run("PreToolUse", tool, env, false, 1).done;
+  const r = await run("PermissionRequest", asked, env).done;
+  for (const out of [pre, r]) assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
+  assert.deepEqual(readdirSync(rootOf(h)), []);
+});
+
 const start = { hook_event_name: "SessionStart", session_id: "s-cli", cwd: "/work", transcript_path: "/home/me/.claude/projects/-work/s-cli.jsonl", source: "startup" };
 
 test("a headless run in a Herdr terminal steps aside in every hook", async (t) => {
@@ -116,14 +141,18 @@ test("with no node on the PATH every hook prints nothing and exits 0", async (t)
     const r = await run(event, event === "SessionStart" ? start : call, env).done;
     assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
   }
+  for (const [event, at] of [["PreToolUse", 1], ["PermissionRequest", 0]]) {
+    const r = await run(event, event === "PreToolUse" ? tool : asked, env, false, at).done;
+    assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
+  }
   assert.deepEqual(readdirSync(rootOf(h)), []);
 });
 
 test("stdin that is not JSON gives exit 0 and no output or bridge writes, in every hook", async (t) => {
   const h = home(t);
   const env = { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" };
-  for (const event of ["PreToolUse", "PostToolUse", "Stop", "SessionStart"]) {
-    const r = await run(event, "{not json", env, true).done;
+  for (const [event, at] of [["PreToolUse", 0], ["PreToolUse", 1], ["PermissionRequest", 0], ["PostToolUse", 0], ["Stop", 0], ["SessionStart", 0]]) {
+    const r = await run(event, "{not json", env, true, at).done;
     assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
   }
   assert.deepEqual(readdirSync(rootOf(h)), []);
@@ -160,4 +189,14 @@ test("outside Herdr the SessionStart hook writes nothing", async (t) => {
   const r = await run("SessionStart", start, { HOME: h, CLAUDE_CODE_ENTRYPOINT: "cli" }).done;
   assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
   assert.equal(existsSync(join(rootOf(h), "sessions")), false);
+});
+
+test("with no ~/.config/herdr-app folder the call and PermissionRequest hooks create nothing and print nothing", async (t) => {
+  const h = mkdtempSync(join(tmpdir(), "agent-chat-bare-"));
+  t.after(() => rmSync(h, { recursive: true, force: true }));
+  const env = { HOME: h, HC_TERMINAL_ID: "t1y", CLAUDE_CODE_ENTRYPOINT: "cli" };
+  const pre = await run("PreToolUse", tool, env, false, 1).done;
+  const r = await run("PermissionRequest", asked, env).done;
+  for (const out of [pre, r]) assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
+  assert.deepEqual(readdirSync(h), []);
 });

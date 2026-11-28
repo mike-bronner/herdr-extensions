@@ -111,7 +111,7 @@ class Stop extends Error {}
 
 const stop = (why) => { throw new Stop(why); };
 
-async function call(io, args) {
+export async function call(io, args) {
   let result;
   try {
     result = await io.hc([...args, "--json"]);

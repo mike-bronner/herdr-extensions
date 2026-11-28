@@ -70,8 +70,9 @@ function docOf(result) {
   }
 }
 
-export function earlyWhy(claude, cards) {
+export function earlyWhy(claude, cards, permission = false) {
   if (!claude) return "no Claude Code session runs in this terminal";
+  if (cards > 0 && permission) return "Claude is asking for permission, so answer the card first";
   if (cards > 0) return "Claude is asking a question, so answer it first";
   return null;
 }

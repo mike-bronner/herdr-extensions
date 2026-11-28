@@ -183,6 +183,8 @@ export function createReader() {
     const meta = isObject(context.entry.toolUseResult) ? context.entry.toolUseResult : {};
     const failed = block.is_error === true;
     item.result = blocksText(block.content);
+    const decision = isObject(context.entry.permissionDecision) ? asText(context.entry.permissionDecision.decision) : "";
+    if (decision) item.decision = decision;
     if (item.kind === "question") {
       item.answers = answers(meta.answers);
       item.status = failed ? "declined" : "answered";

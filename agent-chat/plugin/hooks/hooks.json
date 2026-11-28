@@ -10,6 +10,26 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"$HC_TERMINAL_ID\" ] && [ \"$CLAUDE_CODE_ENTRYPOINT\" = cli ] && command -v node >/dev/null 2>&1; then exec node \"${CLAUDE_PLUGIN_ROOT}/hooks/call.mjs\"; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"$HC_TERMINAL_ID\" ] && [ \"$CLAUDE_CODE_ENTRYPOINT\" = cli ] && command -v node >/dev/null 2>&1; then exec node \"${CLAUDE_PLUGIN_ROOT}/hooks/permission.mjs\"; fi",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [

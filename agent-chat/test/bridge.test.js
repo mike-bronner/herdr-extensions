@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ask, bridgeRoot, clearQuestions, pending, recordSession, recordStop, settle } from "../plugin/hooks/bridge.mjs";
+import { ask, bridgeRoot, clearQuestions, pending, recordCall, recordPermission, recordSession, recordStop, settle } from "../plugin/hooks/bridge.mjs";
 
 function home(t, { app = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "agent-chat-"));
@@ -258,4 +258,110 @@ test("the SessionStart hook writes nothing without a terminal, a Herdr config fo
   const bare = home(t, { app: false });
   assert.equal(recordSession(started("s-a"), envFor(bare)), false);
   assert.equal(existsSync(join(bare, ".config")), false);
+});
+
+const bash = (command = "npm publish") => ({ command, description: "Publish" });
+const pre = (id = "toolu_P1", extra = {}) => ({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: id, session_id: "s-1", cwd: "/work", transcript_path: "/work/t.jsonl", tool_input: bash(), ...extra });
+const asking = (extra = {}) => ({ hook_event_name: "PermissionRequest", tool_name: "Bash", session_id: "s-1", cwd: "/work", transcript_path: "/work/t.jsonl", tool_input: bash(), permission_suggestions: [], ...extra });
+const permissionPath = (h, id) => join(rootOf(h), "permissions", `${id}.json`);
+const permissionNames = (h) => (existsSync(join(rootOf(h), "permissions")) ? readdirSync(join(rootOf(h), "permissions")).sort() : []);
+
+test("a permission request is matched to its agent's last call and written under that call's id, with no decision", (t) => {
+  const h = home(t);
+  assert.equal(recordCall(pre(), envFor(h), 100), true);
+  assert.equal(recordPermission(asking({ tool_input: { description: "Publish", command: "npm publish" } }), envFor(h), 150), true);
+  assert.deepEqual(JSON.parse(readFileSync(permissionPath(h, "toolu_P1"), "utf8")), {
+    protocol: 1, id: "toolu_P1", terminal: "t1y", session_id: "s-1", cwd: "/work", transcript_path: "/work/t.jsonl",
+    asked_at: 150, tool_name: "Bash", tool_input: bash(),
+  });
+});
+
+test("a sub-agent's request is matched to that agent's call, and names the agent", (t) => {
+  const h = home(t);
+  recordCall(pre("toolu_M"), envFor(h));
+  recordCall(pre("toolu_S", { agent_id: "a7cc4e9", agent_type: "general-purpose" }), envFor(h));
+  assert.equal(recordPermission(asking({ agent_id: "a7cc4e9", agent_type: "general-purpose" }), envFor(h), 7), true);
+  const doc = JSON.parse(readFileSync(permissionPath(h, "toolu_S"), "utf8"));
+  assert.deepEqual([doc.agent_id, doc.agent_type], ["a7cc4e9", "general-purpose"]);
+  assert.equal(recordPermission(asking(), envFor(h), 8), true);
+  assert.deepEqual(permissionNames(h), ["toolu_M.json", "toolu_S.json"]);
+});
+
+test("a request that does not match the last call exactly writes nothing", (t) => {
+  for (const extra of [{ tool_input: bash("npm ci") }, { tool_name: "Write" }, { session_id: "s-2" }, { agent_id: "a1" }]) {
+    const h = home(t);
+    recordCall(pre(), envFor(h));
+    assert.equal(recordPermission(asking(extra), envFor(h)), false, JSON.stringify(extra));
+    assert.deepEqual(permissionNames(h), []);
+  }
+  const h = home(t);
+  assert.equal(recordPermission(asking(), envFor(h)), false);
+  recordCall(pre(), envFor(h, "t2"));
+  assert.equal(recordPermission(asking(), envFor(h)), false);
+  assert.deepEqual(permissionNames(h), []);
+});
+
+test("AskUserQuestion, a headless run, a bad id and input that is not an object record no call and no permission", (t) => {
+  const h = home(t);
+  assert.equal(recordCall(pre("toolu_Q", { tool_name: "AskUserQuestion" }), envFor(h)), false);
+  assert.equal(recordPermission(asking({ tool_name: "AskUserQuestion" }), envFor(h)), false);
+  assert.equal(recordCall(pre(), envFor(h, "t1y", "sdk-cli")), false);
+  assert.equal(recordCall(pre("../x"), envFor(h)), false);
+  assert.equal(recordCall(pre("toolu_A", { agent_id: "../x" }), envFor(h)), false);
+  assert.equal(recordCall(pre("toolu_A", { tool_input: "ls" }), envFor(h)), false);
+  assert.equal(recordCall(null, envFor(h)), false);
+  assert.equal(recordPermission(null, envFor(h)), false);
+  assert.equal(recordCall(pre(), envFor(h, null)), false);
+  assert.equal(existsSync(rootOf(h)), false);
+});
+
+test("an agent's next call removes the permission file of its call before, which has left its prompt", (t) => {
+  const h = home(t);
+  recordCall(pre("toolu_1"), envFor(h));
+  recordPermission(asking(), envFor(h));
+  recordCall(pre("toolu_S", { agent_id: "a1" }), envFor(h));
+  assert.deepEqual(permissionNames(h), ["toolu_1.json"]);
+  recordCall(pre("toolu_2", { tool_input: bash("ls") }), envFor(h));
+  assert.deepEqual(permissionNames(h), []);
+});
+
+test("the end of a turn and a new session clear the terminal's permissions, and a Stop with background tasks keeps them", (t) => {
+  const h = home(t);
+  recordCall(pre("toolu_1"), envFor(h));
+  recordPermission(asking(), envFor(h));
+  recordCall(pre("toolu_9"), envFor(h, "t2"));
+  recordPermission(asking(), envFor(h, "t2"));
+  recordStop({ session_id: "s-1", last_assistant_message: "OK", background_tasks: [{ id: "b1", type: "agent", status: "running" }] }, envFor(h));
+  assert.deepEqual(permissionNames(h), ["toolu_1.json", "toolu_9.json"]);
+  recordStop({ session_id: "s-1", last_assistant_message: "OK", background_tasks: [] }, envFor(h));
+  assert.deepEqual(permissionNames(h), ["toolu_9.json"]);
+  recordSession({ session_id: "s-2", transcript_path: "/x.jsonl" }, envFor(h, "t2"));
+  assert.deepEqual(permissionNames(h), []);
+  assert.deepEqual(readdirSync(join(rootOf(h), "calls")), []);
+});
+
+test("with permissions/ taken by a plain file the request hook returns false and throws nothing", (t) => {
+  const h = home(t);
+  recordCall(pre(), envFor(h));
+  writeFileSync(join(rootOf(h), "permissions"), "x");
+  assert.equal(recordPermission(asking(), envFor(h)), false);
+});
+
+test("the call record and the permission file are readable by their owner only", (t) => {
+  const h = home(t);
+  recordCall(pre(), envFor(h));
+  recordPermission(asking(), envFor(h));
+  assert.equal(statSync(join(rootOf(h), "calls", "t1y", "main.json")).mode & 0o777, 0o600);
+  assert.equal(statSync(permissionPath(h, "toolu_P1")).mode & 0o777, 0o600);
+});
+
+test("a finished sub-agent's call record goes at the next Stop with no background tasks, and stays while tasks run", (t) => {
+  const h = home(t);
+  recordCall(pre("toolu_S", { agent_id: "a7cc4e9" }), envFor(h));
+  recordCall(pre("toolu_M"), envFor(h));
+  const calls = join(rootOf(h), "calls", "t1y");
+  recordStop({ session_id: "s-1", last_assistant_message: "OK", background_tasks: [{ id: "b1", type: "agent", status: "running" }] }, envFor(h));
+  assert.deepEqual(readdirSync(calls).sort(), ["a7cc4e9.json", "main.json"]);
+  recordStop({ session_id: "s-1", last_assistant_message: "OK", background_tasks: [] }, envFor(h));
+  assert.equal(existsSync(calls), false);
 });
