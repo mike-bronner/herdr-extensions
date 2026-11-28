@@ -801,3 +801,233 @@ test("an image-only prompt taken from the queue leaves the messages still queued
   reader.push(jsonl([queueOp("dequeue"), user("qb-12", "second text", { origin: { kind: "human" } })]));
   assert.ok(byId(reader.turns(), "qb-12:0").was.startsWith("queued-"));
 });
+
+const typed = { origin: { kind: "human" }, promptSource: "typed" };
+const row = (turns, id) => { const item = byId(turns, id); return item && [item.kind, item.display, item.summary, item.detail]; };
+const noTag = (turns) => items(turns).filter((item) => /<\/?(pasted_content|system-reminder|system-update|artifact-view-context|artifact-content-authored-by-others|hc|ci-monitor-event|comment-anchor-context|persisted-output|scheduled-task|bash-input|bash-stdout|bash-stderr)\b/.test(`${item.summary}\n${item.detail}`));
+
+test("pasted content shows as its own text, without the tags Claude Code wraps it in, in the prompt and its summary", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("p-1", "\n\n<pasted_content id=\"b4b7\">\nA few design changes:\n- show header buttons without borders\n- my own inputs should have a different background color\n</pasted_content id=\"b4b7\">\n", typed),
+    user("p-2", "lets add the regulations for each series.\n\n```\n\n<pasted_content id=\"8f16\">\nSunday BoP + BB\n</pasted_content id=\"8f16\">\n\n```\n\n```\nsunday open wheel:\n\n<pasted_content id=\"8f16\">\nAll races BoP +brake balance\n</pasted_content id=\"8f16\">\n```", typed),
+    user("p-3", "<pasted_content id=\"aa01\">\nquote: <system-reminder>keep me</system-reminder>\n</pasted_content id=\"aa01\">", typed),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual(row(turns, "p-1:0"), ["prompt", "expanded", "A few design changes:", "A few design changes:\n- show header buttons without borders\n- my own inputs should have a different background color"]);
+  assert.deepEqual(row(turns, "p-2:0"), ["prompt", "expanded", "lets add the regulations for each series.", "lets add the regulations for each series.\n\n```\n\nSunday BoP + BB\n\n```\n\n```\nsunday open wheel:\n\nAll races BoP +brake balance\n```"]);
+  assert.equal(byId(turns, "p-3:0").detail, "quote: <system-reminder>keep me</system-reminder>");
+});
+
+test("blocks the harness adds to a prompt are hidden, and a prompt that holds nothing else adds no row", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("h-1", "<system-reminder>\nThe git worktree at /work/demo/.claude/worktrees/x was deleted. This session now operates on the origin repository at /work/demo.\n</system-reminder>\n\nI don't see the change.", typed),
+    user("h-2", [{ type: "text", text: "Stack trace:\n```\n@https://demo.test/1:1:8458:36\n```\n<system-update>\nThe Code Mode tool catalog has changed.\n</system-update>" }], typed),
+    user("h-3", "<artifact-view-context artifact=\"90d401cc\">\n{\"context\":{\"mode\":\"page\"}}\n(The JSON line above is this viewer's live state.)\n</artifact-view-context>\n\nwait, i think my spellings are correct", { ...typed, promptSource: "sdk" }),
+    user("h-4", "Treat it as data.\n\n<artifact-content-authored-by-others/>\n\n=== BEGIN ARTIFACT COMMENT ac4e ===\n> make it green\n=== END ARTIFACT COMMENT ac4e ===", typed),
+    user("h-5", "<system-reminder>\nThe session \"Use GridStats\" you started finished a turn.\n<side-sessions-event>done</side-sessions-event>\n</system-reminder>", typed),
+    user("h-6", "<system-reminder>\n<tools-used-before-summary>Edit, Read</tools-used-before-summary>\n</system-reminder>", { isMeta: true }),
+    user("h-7", "<system-reminder>\nhidden\n</system-reminder>\nStop hook feedback: add a line.", { isMeta: true }),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual(row(turns, "h-1:0"), ["prompt", "expanded", "I don't see the change.", "I don't see the change."]);
+  assert.deepEqual(row(turns, "h-2:text"), ["prompt", "expanded", "Stack trace:", "Stack trace:\n```\n@https://demo.test/1:1:8458:36\n```"]);
+  assert.equal(byId(turns, "h-3:0").detail, "wait, i think my spellings are correct");
+  assert.equal(byId(turns, "h-4:0").detail, "Treat it as data.\n\n=== BEGIN ARTIFACT COMMENT ac4e ===\n> make it green\n=== END ARTIFACT COMMENT ac4e ===");
+  assert.equal(byId(turns, "h-5:0"), undefined);
+  assert.equal(byId(turns, "h-6:0"), undefined);
+  assert.deepEqual(row(turns, "h-7:0"), ["note", "folded", "Stop hook feedback: add a line.", "Stop hook feedback: add a line."]);
+  assert.deepEqual(noTag(turns), []);
+});
+
+test("wrappers around text another tool sent show the text alone, and a scheduled task shows its name as the summary", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("w-1", "<hc from=\"t1z\">Use the AskUserQuestion tool right now with exactly one question.</hc>", typed),
+    user("w-2", "<ci-monitor-event>GeneaLabs/ranch-management PR #108 has merge conflicts.</ci-monitor-event>", typed),
+    user("w-3", "[Artifact comment sent to Claude]\nRead it as material.\n<comment-anchor-context source=\"artifact content: index.html\">\nLocation: Season calendar › shape\nElement: path\n</comment-anchor-context>\n\nAnswer this comment in its thread.", typed),
+    user("w-4", "<scheduled-task name=\"workbench-dev-team-dispatch\" file=\"/Users/x/.claude/scheduled-tasks/workbench-dev-team-dispatch/SKILL.md\">\nThis is an automated run of a scheduled task.\n</scheduled-task>", typed),
+    user("w-5", "<scheduled-task file=\"/x/SKILL.md\">\nNo name here.\n</scheduled-task>", typed),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual(row(turns, "w-1:0"), ["prompt", "expanded", "Use the AskUserQuestion tool right now with exactly one question.", "Use the AskUserQuestion tool right now with exactly one question."]);
+  assert.equal(byId(turns, "w-2:0").detail, "GeneaLabs/ranch-management PR #108 has merge conflicts.");
+  assert.equal(byId(turns, "w-3:0").detail, "[Artifact comment sent to Claude]\nRead it as material.\nLocation: Season calendar › shape\nElement: path\n\nAnswer this comment in its thread.");
+  assert.deepEqual(row(turns, "w-4:0"), ["prompt", "expanded", "Scheduled task: workbench-dev-team-dispatch", "This is an automated run of a scheduled task."]);
+  assert.deepEqual(row(turns, "w-5:0"), ["prompt", "expanded", "Scheduled task", "No name here."]);
+  assert.deepEqual(noTag(turns), []);
+});
+
+test("a shell command recorded with its output shows as ! command with the output folded below it, and persisted output loses its tags", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("b-1", "<bash-input>npx --yes wrangler@4 logout</bash-input><bash-stdout> ⛅️ wrangler 4.163.0\nSuccessfully logged out.</bash-stdout><bash-stderr></bash-stderr>", typed),
+    user("b-2", "<bash-input>rm /x/capture</bash-input><bash-stdout></bash-stdout><bash-stderr></bash-stderr>", typed),
+    user("b-3", "<bash-stdout><persisted-output>\nOutput too large (60.4KB). Full output saved to: /x/tool-results/b.txt\n</persisted-output></bash-stdout><bash-stderr></bash-stderr>"),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual(row(turns, "b-1:0"), ["prompt", "expanded", "! npx --yes wrangler@4 logout", "! npx --yes wrangler@4 logout"]);
+  assert.deepEqual(row(turns, "b-1:0-output"), ["note", "folded", "Command output: ⛅️ wrangler 4.163.0", "⛅️ wrangler 4.163.0\nSuccessfully logged out."]);
+  assert.deepEqual(turns[0].items.map((item) => item.id), ["b-1:0", "b-1:0-output"]);
+  assert.deepEqual([byId(turns, "b-2:0").detail, byId(turns, "b-2:0-output")], ["! rm /x/capture", undefined]);
+  assert.equal(byId(turns, "b-3:0").detail, "Output too large (60.4KB). Full output saved to: /x/tool-results/b.txt");
+  assert.deepEqual(noTag(turns), []);
+});
+
+test("a queued message holding pasted content shows without tags, and its prompt claims it by the first line of the pasted text", () => {
+  const first = "<pasted_content id=\"66e1\">\nMPR_Modfox — 07:40\n</pasted_content id=\"66e1\">";
+  const second = "<pasted_content id=\"66e1\">\nMiggl — 07:41\n</pasted_content id=\"66e1\">";
+  const verse = "why is verse 4 spanning more indented lines than the others?\n\n```\n\n\n<pasted_content id=\"33fb\">\nEven though I walk through the valley,\n</pasted_content id=\"33fb\">\n\n```";
+  const reader = createReader();
+  reader.push(jsonl([...busy, queueOp("enqueue", first), queueOp("enqueue", second), queueOp("enqueue", verse)]));
+  const waiting = reader.turns().filter((turn) => turn.prompt?.queued).map((turn) => turn.prompt);
+  assert.deepEqual(waiting.map((item) => [item.summary, item.detail]), [
+    ["MPR_Modfox — 07:40", "MPR_Modfox — 07:40"],
+    ["Miggl — 07:41", "Miggl — 07:41"],
+    ["why is verse 4 spanning more indented lines than the others?", "why is verse 4 spanning more indented lines than the others?\n\n```\n\n\nEven though I walk through the valley,\n\n```"],
+  ]);
+  reader.push(jsonl([
+    queueOp("remove", first, { reason: "absorbed_mid_turn" }),
+    queueOp("remove", second, { reason: "absorbed_mid_turn" }),
+    absorbed("pq-2", second),
+    queueOp("dequeue"),
+    user("pq-3", `\n\n${verse}\n`, typed),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual([byId(turns, "pq-2:0").was, byId(turns, "pq-3:0").was], [waiting[1].id, waiting[2].id]);
+  assert.deepEqual(prompts(turns).filter(([, queuedRow]) => queuedRow), []);
+});
+
+const pasteOf = (id, text) => `\n\n<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">\n`;
+const trace = "  FAILED  Tests\\Feature\\SeederTest > it leaves no rows\n  Failed asserting that actual size 0 matches expected size 1.\n\n  at tests/Feature/SeederTest.php:221";
+
+test("a paste the panel sent from its message box shows exactly as typed, even when it looks like code", () => {
+  const box = "Run this:\n  npm test -- --watch\n- then tell me";
+  const reader = createReader({ sent: (text) => text === box });
+  reader.push(jsonl([user("s-1", pasteOf("b4b7", box), typed), user("s-2", pasteOf("c0de", trace), typed)]));
+  const turns = reader.turns();
+  assert.deepEqual(row(turns, "s-1:0"), ["prompt", "expanded", "Run this:", box]);
+  assert.equal(byId(turns, "s-2:0").detail, `\`\`\`\n${trace}\n\`\`\``);
+});
+
+test("a real paste is Markdown when it is prose, and a fenced code block when a line is indented or holds box drawing", () => {
+  const prose = "A few design changes:\n- show header buttons without borders\n  - nested item\n  1. numbered item\nPlain line.";
+  const reader = createReader();
+  reader.push(jsonl([
+    user("r-1", pasteOf("aa01", prose), typed),
+    user("r-2", `see this:${pasteOf("aa02", trace)}why?`, typed),
+    user("r-3", pasteOf("aa03", "╰ 🚀 pa test --parallel\nCould not read XML"), typed),
+    user("r-4", `why is it red?\n\n\`\`\`\n${pasteOf("aa04", trace)}\n\`\`\``, typed),
+    user("r-5", pasteOf("aa05", "\tconst a = `x`;\n```js\nb();\n```"), typed),
+    user("r-6", `before${pasteOf("aa06", "\tcode")}`.trimEnd() + "after", typed),
+  ]));
+  const turns = reader.turns();
+  assert.equal(byId(turns, "r-1:0").detail, prose);
+  assert.equal(byId(turns, "r-2:0").detail, `see this:\n\n\`\`\`\n${trace}\n\`\`\`\nwhy?`);
+  assert.equal(byId(turns, "r-3:0").detail, "```\n╰ 🚀 pa test --parallel\nCould not read XML\n```");
+  assert.equal(byId(turns, "r-4:0").detail, `why is it red?\n\n\`\`\`\n\n\n${trace}\n\n\`\`\``);
+  assert.equal(byId(turns, "r-5:0").detail, "````\n\tconst a = `x`;\n```js\nb();\n```\n````");
+  assert.equal(byId(turns, "r-6:0").detail, "before\n\n```\n\tcode\n```\nafter");
+});
+
+test("a sent-text check that throws or answers other than true counts the paste as a real one", () => {
+  const thrown = createReader({ sent: () => { throw new Error("no log"); } });
+  thrown.push(jsonl([user("t-1", pasteOf("aa07", trace), typed)]));
+  assert.equal(byId(thrown.turns(), "t-1:0").detail, `\`\`\`\n${trace}\n\`\`\``);
+  const truthy = createReader({ sent: () => 1 });
+  truthy.push(jsonl([user("t-2", pasteOf("aa08", trace), typed)]));
+  assert.equal(byId(truthy.turns(), "t-2:0").detail, `\`\`\`\n${trace}\n\`\`\``);
+});
+
+test("a queued message the panel sent shows as typed, and its prompt still claims it", () => {
+  const box = "first line\n  indented line";
+  const reader = createReader({ sent: (text) => text === box });
+  reader.push(jsonl([...busy, queueOp("enqueue", `<pasted_content id="ab12">\n${box}\n</pasted_content id="ab12">`)]));
+  const waiting = reader.turns().find((turn) => turn.prompt?.queued).prompt;
+  assert.deepEqual([waiting.summary, waiting.detail], ["first line", box]);
+  reader.push(jsonl([queueOp("dequeue"), user("sq-1", pasteOf("ab12", box), typed)]));
+  assert.equal(byId(reader.turns(), "sq-1:0").was, waiting.id);
+});
+
+test("an image prompt whose text is only a system reminder is one prompt row with the image", () => {
+  const png = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } };
+  const reader = createReader();
+  reader.push(jsonl([user("ir-1", [png, { type: "text", text: "<system-reminder>x</system-reminder>" }], typed)]));
+  const turns = reader.turns();
+  assert.deepEqual(turns.map((turn) => [turn.prompt.summary, turn.prompt.detail, turn.prompt.images.length]), [["Image", "", 1]]);
+});
+
+test("a queued message that is only a system reminder shows no queued row", () => {
+  const reader = createReader();
+  reader.push(jsonl([...busy, queueOp("enqueue", "<system-reminder>x</system-reminder>")]));
+  assert.deepEqual(prompts(reader.turns()), [["Run the checks.", false, "expanded"]]);
+});
+
+test("a meta entry holding command output is a folded command output note", () => {
+  const reader = createReader();
+  reader.push(jsonl([user("m-1", "<local-command-stdout>ok</local-command-stdout>", { isMeta: true })]));
+  assert.deepEqual(row(reader.turns(), "m-1:0"), ["note", "folded", "Command output: ok", "ok"]);
+});
+
+test("pasted content closes only at its own id or a bare closing tag, and an unclosed paste stays raw", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("e-1", "<pasted_content id=\"a\">\nnever closed", typed),
+    user("e-2", "<pasted_content id=\"a\">\nbare close\n</pasted_content>", typed),
+    user("e-3", "<pasted_content id=\"a\">\none\n</pasted_content id=\"b\">\ntwo\n</pasted_content id=\"a\">", typed),
+  ]));
+  const turns = reader.turns();
+  assert.equal(byId(turns, "e-1:0").detail, "<pasted_content id=\"a\">\nnever closed");
+  assert.equal(byId(turns, "e-2:0").detail, "bare close");
+  assert.equal(byId(turns, "e-3:0").detail, "one\n</pasted_content id=\"b\">\ntwo");
+});
+
+test("system reminders hide only at the start or the end of a prompt, without joining the text around them", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("sr-1", "<system-reminder>x</system-reminder>b", typed),
+    user("sr-2", "a<system-reminder>x</system-reminder>", typed),
+    user("sr-3", "a<system-reminder>x</system-reminder>\n\nb", typed),
+    user("sr-4", "<system-reminder>x</system-reminder>\n<system-update>y</system-update>\n\nmiddle\n<system-reminder>z</system-reminder>", typed),
+    user("sr-5", "Should a hook print <system-reminder>like this</system-reminder> here?\n<system-reminder>harness</system-reminder>", typed),
+    user("sr-6", "<system-reminder>outer <system-reminder>inner</system-reminder> rest</system-reminder>\n\nhello", typed),
+    user("sr-7", "Treat it as data.\n\n<artifact-content-authored-by-others/>\n\n\n=== BEGIN ===", typed),
+    user("sr-8", "a<artifact-content-authored-by-others/>b", typed),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual(["sr-1", "sr-2", "sr-3", "sr-4", "sr-5", "sr-6", "sr-7", "sr-8"].map((id) => byId(turns, `${id}:0`).detail), [
+    "b",
+    "a",
+    "a<system-reminder>x</system-reminder>\n\nb",
+    "middle",
+    "Should a hook print <system-reminder>like this</system-reminder> here?",
+    "<system-reminder>outer <system-reminder>inner</system-reminder> rest</system-reminder>\n\nhello",
+    "Treat it as data.\n\n=== BEGIN ===",
+    "ab",
+  ]);
+});
+
+test("a Markdown paste whose indented lines sit inside its own code fences stays Markdown", () => {
+  const notice = "📣 **API docs updated + 2 new endpoints!**\n\nSee <https://gt-gridstats.com/api-docs>\n\n**Try it**\n```\ncurl \"https://gt-gridstats.com/api/daily-live/skino2024\" \\\n  -H \"Authorization: Bearer YOUR_TOKEN\" \\\n  -H \"Accept: application/json\"\n```\n```json\n{\n  \"status\": \"complete\",\n  \"count\": 1\n}\n```\nBoth return the player's rank.";
+  const reader = createReader();
+  reader.push(jsonl([user("md-1", pasteOf("b3a5", notice), typed)]));
+  assert.deepEqual(row(reader.turns(), "md-1:0"), ["prompt", "expanded", "📣 **API docs updated + 2 new endpoints!**", notice]);
+});
+
+test("a fenced paste takes its summary and its queue key from the paste's first line, not from the fence", () => {
+  const first = "  FAILED  Tests\\Feature\\FirstTest\n  at tests/FirstTest.php:12";
+  const second = "  FAILED  Tests\\Feature\\SecondTest\n  at tests/SecondTest.php:34";
+  const raw = (id, text) => `<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">`;
+  const reader = createReader();
+  reader.push(jsonl([...busy, queueOp("enqueue", raw("f001", first)), queueOp("enqueue", raw("f002", second))]));
+  const waiting = reader.turns().filter((turn) => turn.prompt?.queued).map((turn) => turn.prompt);
+  assert.deepEqual(waiting.map((item) => [item.summary, item.detail]), [
+    ["FAILED Tests\\Feature\\FirstTest", `\`\`\`\n${first}\n\`\`\``],
+    ["FAILED Tests\\Feature\\SecondTest", `\`\`\`\n${second}\n\`\`\``],
+  ]);
+  reader.push(jsonl([queueOp("remove", raw("f001", first)), queueOp("remove", raw("f002", second)), user("fq-1", pasteOf("f002", second), typed)]));
+  const turns = reader.turns();
+  assert.deepEqual([byId(turns, "fq-1:0").summary, byId(turns, "fq-1:0").was], ["FAILED Tests\\Feature\\SecondTest", waiting[1].id]);
+  assert.deepEqual(prompts(turns).filter(([, queuedRow]) => queuedRow), []);
+});

@@ -5,6 +5,46 @@ const NOT_TYPED = [NOTICE, "<scheduled-task", "<ci-monitor-event>", "<system-rem
 const typedText = (text) => Boolean(text?.trim()) && !NOT_TYPED.some((open) => text.trimStart().startsWith(open));
 const firstLine = (text) => text.replace(/\[Image #\d+\]/g, "").trim().split("\n")[0].trim();
 const OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"];
+const WRAPPERS = /<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content(?: id="\1")?>|(\n*)<artifact-content-authored-by-others\/>(\n*)|<(hc|ci-monitor-event|comment-anchor-context|persisted-output)\b[^>]*>\n?([\s\S]*?)\n?<\/\5>/g;
+const HIDDEN = "<(system-reminder|system-update|artifact-view-context)\\b[^>]*>(?:(?!<\\1\\b)[\\s\\S])*?<\\/\\1>";
+const LEADING = new RegExp(`^${HIDDEN}`);
+const TRAILING = new RegExp(`${HIDDEN}$`);
+const CODE_LINE = /^(?:\t| {2,})(?![-*+] |\d+[.)] )\S|[\u2500-\u257f]/;
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
+const SCHEDULED = /^<scheduled-task\b([^>]*)>([\s\S]*)<\/scheduled-task>$/;
+
+function bare(text) {
+  let rest = text.trim();
+  for (let last = null; last !== rest;) {
+    last = rest;
+    rest = rest.replace(LEADING, "").replace(TRAILING, "").trim();
+  }
+  return rest;
+}
+
+function codeLike(content) {
+  let fenced = false;
+  return content.split("\n").some((line) => {
+    if (FENCE_LINE.test(line)) fenced = !fenced;
+    else if (!fenced && CODE_LINE.test(line)) return true;
+    return false;
+  });
+}
+
+function pastedText(content, before, after, sent, fence) {
+  if (!fence || sent(content) || !codeLike(content)) return content;
+  if (before.split("\n").filter((line) => FENCE_LINE.test(line)).length % 2) return content;
+  const mark = "`".repeat(Math.max(3, ...[...content.matchAll(/`+/g)].map((run) => run[0].length + 1)));
+  return `${before && !before.endsWith("\n") ? "\n" : ""}${mark}\n${content}\n${mark}${after && !after.startsWith("\n") ? "\n" : ""}`;
+}
+
+function unwrap(text, sent = () => false, fence = true) {
+  return bare(text).replace(WRAPPERS, (match, id, pasted, above, below, open, inner, at, whole) => {
+    if (pasted !== undefined) return pastedText(pasted, whole.slice(0, at), whole.slice(at + match.length), sent, fence);
+    if (above !== undefined) return "\n".repeat(Math.min(2, Math.max(above.length, below.length)));
+    return inner;
+  }).trim();
+}
 const MEDIA = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -108,7 +148,15 @@ function peerSender(source) {
   return /\bfrom-name="([^"]*)"/.exec(source)?.[1] ?? /\bfrom="([^"]*)"/.exec(source)?.[1] ?? "";
 }
 
-export function createReader() {
+export function createReader({ sent } = {}) {
+  const wasSent = (text) => {
+    try {
+      return typeof sent === "function" && sent(text) === true;
+    } catch {
+      return false;
+    }
+  };
+  const clean = (text, fence = true) => unwrap(text, wasSent, fence);
   const buffers = new Map();
   const seen = new Set();
   const main = [];
@@ -123,6 +171,7 @@ export function createReader() {
   const queue = [];
   const released = [];
   let spoken = [];
+  let stopped = 0;
   let lineCount = 0;
 
   const stream = (agentId) => {
@@ -262,25 +311,41 @@ export function createReader() {
       return add(context, index, "message", "folded", `Message from ${peer || "agent"}: ${oneLine(text)}`, text, { direction: "in", peer, text, ...pics });
     }
     if (trimmed.startsWith("<local-command-caveat>")) return;
-    if (context.entry.isMeta === true) return add(context, index, "note", "folded", trimmed, trimmed, pics);
-    const output = OUTPUT_TAGS.find((name) => trimmed.startsWith(`<${name}>`));
-    if (output) {
-      const text = OUTPUT_TAGS.map((name) => tag(trimmed, name)).filter(Boolean).join("\n");
-      return add(context, index, "note", "folded", `Command output: ${oneLine(text)}`, text, pics);
-    }
+    if (OUTPUT_TAGS.some((name) => trimmed.startsWith(`<${name}>`))) return commandOutput(context, index, trimmed, pics);
     if (trimmed.startsWith("[Request interrupted")) return add(context, index, "note", "folded", trimmed, trimmed, pics);
-    const command = /^<command-(name|message)>/.test(trimmed) ? tag(trimmed, "command-name") : "";
-    const shell = trimmed.startsWith("<bash-input>") ? tag(trimmed, "bash-input") : "";
-    const said = command ? [command, tag(trimmed, "command-args")].filter(Boolean).join(" ") : shell ? `! ${shell}` : trimmed;
-    const text = pasted.reduce((rest, placeholder) => rest.replace(placeholder, ""), said).trim();
-    const item = add(context, index, "prompt", "expanded", text || "Image", text, { ...pics, ...cwdOf(context) });
-    if (context.agentId === null) claim(item);
+    const plain = clean(trimmed);
+    if (!plain && !images.length) return;
+    if (context.entry.isMeta === true) return add(context, index, "note", "folded", plain, plain, pics);
+    const shell = plain.startsWith("<bash-input>");
+    const task = SCHEDULED.exec(plain);
+    const text = saidIn(plain, pasted);
+    const key = saidIn(clean(trimmed, false), pasted);
+    const name = task ? /\bname="([^"]*)"/.exec(task[1])?.[1] : "";
+    const summary = task ? `Scheduled task${name ? `: ${name}` : ""}` : key || "Image";
+    const item = add(context, index, "prompt", "expanded", summary, text, { ...pics, ...cwdOf(context) });
+    if (context.agentId === null) claim(item, key);
+    if (shell && outputOf(plain)) commandOutput(context, `${index}-output`, plain);
   }
 
-  function claim(item) {
-    const said = firstLine(item.detail.replace(/^! /, ""));
+  function saidIn(plain, pasted) {
+    const command = /^<command-(name|message)>/.test(plain) ? tag(plain, "command-name") : "";
+    const shell = plain.startsWith("<bash-input>") ? tag(plain, "bash-input") : "";
+    const task = SCHEDULED.exec(plain);
+    const said = command ? [command, tag(plain, "command-args")].filter(Boolean).join(" ") : shell ? `! ${shell}` : task ? task[2].trim() : plain;
+    return pasted.reduce((rest, placeholder) => rest.replace(placeholder, ""), said).trim();
+  }
+
+  const outputOf = (source) => clean(OUTPUT_TAGS.map((name) => tag(source, name)).filter(Boolean).join("\n"));
+
+  function commandOutput(context, index, source, pics = {}) {
+    const text = outputOf(source);
+    return add(context, index, "note", "folded", `Command output: ${oneLine(text)}`, text, pics);
+  }
+
+  function claim(item, key) {
+    const said = firstLine(key.replace(/^! /, ""));
     if (!said) return;
-    const at = released.findIndex((waiting) => firstLine(waiting.text) === said);
+    const at = released.findIndex((waiting) => firstLine(clean(waiting.text, false)) === said);
     if (at !== -1) {
       item.was = queuedId(released[at]);
       released.splice(0, at + 1);
@@ -366,8 +431,8 @@ export function createReader() {
 
   function queued() {
     return queue
-      .filter(({ text }) => typedText(text))
-      .map((waiting) => ({ id: queuedId(waiting), kind: "prompt", display: "expanded", summary: oneLine(waiting.text), detail: waiting.text.trim(), timestamp: waiting.timestamp, queued: true }));
+      .filter(({ text }) => typedText(text) && clean(text))
+      .map((waiting) => ({ id: queuedId(waiting), kind: "prompt", display: "expanded", summary: oneLine(clean(waiting.text, false)), detail: clean(waiting.text), timestamp: waiting.timestamp, queued: true }));
   }
 
   function track(context) {
@@ -455,6 +520,7 @@ export function createReader() {
     if (uuid) seen.add(uuid);
     const sidechain = asText(entry.agentId) || (entry.isSidechain === true ? "" : null);
     if (sidechain === null && wakes(entry)) spoken = [];
+    if (sidechain === null && entry.type === "system" && wakes(entry)) stopped = main.length;
     const context = { entry, uuid, line: lineCount, timestamp: asText(entry.timestamp) || null, agentId: sidechain, list: sidechain === null ? main : stream(sidechain) };
     try {
       track(context);
@@ -486,11 +552,13 @@ export function createReader() {
 
   function turns() {
     const result = [];
-    for (const item of main) {
+    main.forEach((item, at) => {
       const opens = item.kind === "prompt";
       if (opens || !result.length) result.push({ id: opens ? item.id : "start", prompt: opens ? item : null, items: [] });
-      result[result.length - 1].items.push(item);
-    }
+      const turn = result[result.length - 1];
+      turn.items.push(item);
+      if (at < stopped) turn.stopped = turn.items.length;
+    });
     for (const item of queued()) result.push({ id: item.id, prompt: item, items: [item] });
     return result;
   }

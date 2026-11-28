@@ -24,8 +24,23 @@ This folder has three parts:
   - The shown pane gets the keyboard.
   - On the chat pane, the header shows the terminal's name, folder and
     status, and **Latest**. The panel has no header row of its own.
+  - On both panes, while Claude works or waits for you, the header shows
+    what it does now, such as `Bash: run the tests`.
   - Other panes keep the header Herdr's own pane header draws.
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
+  - Your prompts have a background of their own. Claude's replies and its
+    errors have a muted background, and the newest reply is brighter.
+    Folded rows, question rows and cards have no reply background.
+  - The chat is about 80 characters wide at most, centered in a wide panel.
+  - A prompt never shows the tags Claude Code adds to it. A message sent
+    from the box shows exactly as you typed it, also after a restart, for
+    the newest 200 for each terminal. Text you paste into the terminal shows
+    as Markdown, or as a code block when a line outside its own code fences
+    is indented or holds box-drawing characters. A shell command shows as
+    `! command`, with its output in a folded row below it. A slash command
+    shows as `/name args`. A scheduled task shows its name on the summary
+    line. Blocks that Claude Code adds for Claude alone, such as system
+    reminders, do not show at the start or the end of a prompt.
   - A message you send while Claude works, from the box or the terminal,
     waits in Claude Code's queue. The chat shows it at the end at once,
     marked **Queued**. When Claude takes it, during the turn or after it, it
@@ -38,9 +53,10 @@ This folder has three parts:
   - Queued rows hide while Herdr shows Claude idle or no Claude runs in the
     terminal, because Claude Code then holds no queue. A message left
     queued when Claude Code was killed clears at your next prompt.
-- Shows images as small thumbnails. A click on one shows the whole image in
-  the panel, scaled to fit. The × button or Esc closes it. While it is
-  open, the keys go to it and not to the chat.
+- Shows images as small thumbnails. A click on one shows the whole image
+  over the whole panel, the message box included, scaled to fit. The ×
+  button or Esc closes it. While it is open, the keys go to it and not to
+  the chat.
   - When the panel scales an image down, a click on it or `z` shows it at
     its full size, and the wheel, the trackpad or the arrow keys scroll it.
     Another click or `z` fits it again. The line above the image says so.
@@ -319,6 +335,9 @@ Every commit to `main` ships. There are no version numbers.
 - The plugin runs a hook before every tool call, to match a permission
   prompt to its call. It adds a Node.js start to each tool call in Herdr.
 - The panel works only for a terminal on this computer.
+- The panel keeps the last 200 messages sent from the box for each
+  terminal in Herdr's local storage, so it can tell them from pastes. That
+  storage is an unencrypted file.
 - The SVG files for pasted and tool images hold copies of those images.
   They keep the permissions of other new files in `~/.config/herdr-app`.
 - A new thumbnail can take several seconds to draw. It shows "Loading" until

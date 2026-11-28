@@ -404,6 +404,26 @@ gives up at once and the terminal dialog shows.
   value, `agent-chat.latest`, as `{ "pane": "<chat pane>", "at": <ms> }`,
   which jumps that panel to its newest row once per `at`. Only the header
   copy of the focused pane acts on the switch key.
+- The header reads the shared value `agent-chat.activity`, as
+  `{ "<terminal>": "<step>" }`, where the step is one line of what the
+  terminal's agent does now. Both panes of a pair show the step while the
+  terminal's status is `working` or `blocked`, and show nothing otherwise.
+  A value that is not a string shows nothing. Panes outside a pair ignore
+  the value.
+- The panel writes its terminal's entry in `agent-chat.activity` each time
+  its transcript changes, also while its pane is hidden. The step is the
+  summary of the last running call in the newest turn, such as
+  `Bash: run the tests`, else the turn's open question. While nothing
+  runs, the last call or question the agent made stays the step until the
+  next one starts. A call that finished before the turn's newest stop
+  (`turn_duration` or `stop_hook_summary`) does not stay, so a wake with no
+  prompt starts with no step. An incoming message is never the step. A
+  queued prompt starts no turn. The text loses control, format and
+  surrogate characters, bidi marks included, but keeps the zero-width
+  joiner and non-joiner inside text, and is cut to 80 characters. With no step, the panel removes its entry, so a new turn
+  starts with none, and so does a terminal whose session record names no
+  session. It writes only when its entry changes, and keeps every other
+  terminal's entry.
 - On every beat a panel checks its pane. It keeps the pane it knows while
   Herdr lists it as a chat pane and the record does not give it to another
   terminal. Otherwise it takes the one pane recorded for its terminal, or

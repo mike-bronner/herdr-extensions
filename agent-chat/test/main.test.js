@@ -399,7 +399,13 @@ test("an image pasted into a prompt is drawn from its transcript data, and a cli
   draw(view);
   assert.deepEqual(pictures(), [shown, shown], "the full view draws through the same wrapper");
   assert.ok(globalThis.drawn.includes("×"));
-  assert.ok(globalThis.tree.some(([parent, kid]) => parent === "chat-wheel" && kid === "viewer"));
+  assert.equal(globalThis.tree.filter(([parent]) => parent === "agent-chat").at(-1)[1], "viewer", "the full view covers the whole panel, above the rows and the dock");
+  assert.ok(!globalThis.tree.some(([parent, kid]) => parent === "chat-wheel" && kid === "viewer"));
+  assert.ok(globalThis.styles.some(([id, k]) => id === "viewer" && k === "inset_0"));
+  assert.ok(globalThis.styles.some(([id, k]) => id === "agent-chat" && k === "relative"));
+  const pressed = context();
+  globalThis.handlers.find(([k, , at]) => k === "on_mouse_down" && at === "viewer")[1](null, pressed);
+  assert.equal(pressed.stopped, 1, "a press on the full view never reaches the message box under it");
   handler("viewer-close")(null, context());
   draw(view);
   assert.deepEqual(pictures(), [shown]);
@@ -2594,6 +2600,27 @@ test("the Send button sends, and an empty or blank box sends nothing", async () 
   assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "Run the tests"]]);
 });
 
+test("a code-looking text sent from the box comes back as a paste and shows exactly as typed, while a real paste of the same shape is fenced", async () => {
+  const calls = claudeAt();
+  const { view, cx } = await composing();
+  const typedText = "Run this:\n  npm test -- --watch\n\tthen tell me";
+  const pastedText = "Got this:\n  FAILED  Tests\\Feature\\SeederTest\n\tat tests/SeederTest.php:221";
+  typeIn(typedText, cx);
+  draw(view);
+  act("agent_chat_compose_enter", cx);
+  await settle();
+  assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", typedText]]);
+  const paste = (id, text) => `\n\n<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">\n`;
+  appendFileSync(transcript(), jsonl([prompt("u2", paste("b4b7", typedText)), prompt("u3", paste("c0de", pastedText))]));
+  watches.find((w) => w.dir === project()).fire([transcript()]);
+  await settle();
+  draw(view);
+  assert.deepEqual(globalThis.markdown.map(([, md]) => md).slice(-2), [typedText, `\`\`\`\n${pastedText}\n\`\`\``]);
+  const reopened = await open();
+  draw(reopened.view);
+  assert.deepEqual(globalThis.markdown.map(([, md]) => md).slice(-2), [typedText, `\`\`\`\n${pastedText}\n\`\`\``], "a new panel copy reading the transcript again still knows the sent text");
+});
+
 test("while a question card is open the box sends nothing, says why and keeps the draft", async () => {
   const calls = claudeAt();
   asks("toolu_1");
@@ -3427,4 +3454,176 @@ test("a reveal on a queued row moves to the real prompt when Claude takes the me
   fireFeed();
   await settle();
   assert.equal(view.reveal, "q-3:0");
+});
+
+const { ACTIVITY_KEY, STEP_LENGTH, cleanStep, stepOf, withStep } = await import("../mods/agent-chat/doing.js");
+
+const doingTurn = (items, prompt = { kind: "prompt" }) => ({ prompt, items });
+const doingTool = (uuid, id, name, input) => assistant(uuid, [{ type: "tool_use", id, name, input }]);
+const doingDone = (uuid, id) => user(uuid, [{ tool_use_id: id, type: "tool_result", content: "ok" }]);
+
+test("the step is the last running main-thread item of the newest turn, else its open question, else its last finished step, else nothing", () => {
+  const bash = { kind: "tool", status: "running", summary: "Bash: run the tests" };
+  const agent = { kind: "agent", status: "running", summary: "Agent (watson): build it" };
+  const ask = { kind: "question", status: "open", summary: "Which tone?" };
+  assert.equal(stepOf([doingTurn([bash, agent, { kind: "tool", status: "done", summary: "Read: a.js" }])]), "Agent (watson): build it");
+  assert.equal(stepOf([doingTurn([ask, bash])]), "Bash: run the tests", "a running item wins over an open question");
+  assert.equal(stepOf([doingTurn([{ ...ask, status: "answered" }, ask, { kind: "tool", status: "error", summary: "Bash: x" }])]), "Which tone?");
+  assert.equal(stepOf([doingTurn([{ kind: "message", direction: "out", status: "running", summary: "Message to a2: hi" }])]), "Message to a2: hi");
+  assert.equal(stepOf([doingTurn([{ kind: "notification", status: "running", summary: "Note" }, { kind: "reply", summary: "Done." }])]), "", "only calls count as steps");
+  assert.equal(stepOf([doingTurn([{ ...bash, status: "done" }, { kind: "tool", status: "error", summary: "Read: a.js" }, { kind: "reply", summary: "Next I will edit." }])]), "Read: a.js", "with nothing running, the last finished call stays the step");
+  assert.equal(stepOf([doingTurn([{ ...ask, status: "answered" }, { kind: "reply", summary: "Thanks." }])]), "Which tone?", "an answered question stays the step until the next one starts");
+  assert.equal(stepOf([doingTurn([{ ...ask, status: "answered" }, bash])]), "Bash: run the tests");
+  const done = { kind: "tool", status: "done", summary: "Bash: done before the stop" };
+  const stopped = (items, count) => ({ ...doingTurn(items), stopped: count });
+  assert.equal(stepOf([stopped([done, { kind: "reply", summary: "Done." }, { kind: "notification", status: "completed", summary: "Build docs completed" }], 2)]), "", "a finished call does not cross a stop");
+  assert.equal(stepOf([stopped([bash, { kind: "reply", summary: "Done." }, { kind: "notification", summary: "Woke" }], 2)]), "Bash: run the tests", "a call still running crosses a stop");
+  assert.equal(stepOf([stopped([ask, { kind: "notification", summary: "Woke" }], 1)]), "Which tone?", "an open question crosses a stop");
+  assert.equal(stepOf([stopped([done, { kind: "tool", status: "done", summary: "Read: after the wake" }], 1)]), "Read: after the wake", "a call after the stop is held again");
+  assert.equal(stepOf([doingTurn([done, { kind: "message", direction: "in", peer: "a2", summary: "Message from a2: hi" }])]), "Bash: done before the stop", "an incoming message is never the agent's step");
+  assert.equal(stepOf([doingTurn([{ kind: "message", direction: "out", status: "done", summary: "Message to a2: hi" }])]), "Message to a2: hi");
+  assert.equal(stepOf([doingTurn([{ kind: "message", direction: "in", status: "done", summary: "Message from a2: hi" }])]), "", "only outgoing messages are the agent's calls");
+  assert.equal(stepOf([doingTurn([bash]), doingTurn([{ kind: "reply", summary: "Hi" }])]), "", "a new turn drops the last turn's step");
+  assert.equal(stepOf([doingTurn([bash]), doingTurn([{ kind: "prompt", queued: true }], { kind: "prompt", queued: true })]), "Bash: run the tests", "a queued prompt starts no turn");
+  assert.equal(stepOf(undefined), "");
+  assert.equal(stepOf([]), "");
+});
+
+test("the step text is one line with no control, bidi or other invisible characters, capped at its length", () => {
+  assert.equal(cleanStep("Bash:\u001b[31m red\u0007\u202e evil\u2066 \u200f x\u0085y\u061c"), "Bash: [31m red evil x y");
+  assert.equal(cleanStep("  a\n\tb  "), "a b");
+  assert.equal(cleanStep(42), "");
+  assert.equal(cleanStep("a\u200bb"), "ab", "a zero-width space is stripped");
+  assert.equal(cleanStep("a\u{e0041}b"), "ab", "a tag character is stripped");
+  assert.equal(cleanStep("a\ud800b"), "ab", "a lone surrogate is stripped");
+  assert.equal(cleanStep("a\u00adb\u2060c\u2064"), "abc");
+  assert.equal(cleanStep("Read: \u{1f468}\u200d\u{1f469}\u200d\u{1f467}"), "Read: \u{1f468}\u200d\u{1f469}\u200d\u{1f467}", "a zero-width joiner keeps an emoji sequence whole");
+  assert.equal(cleanStep("Read: \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"), "Read: \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "a zero-width non-joiner stays in Persian text");
+  assert.equal(cleanStep("\u200d\u200c \u200d"), "", "a step of joiners only gives nothing");
+  assert.equal(cleanStep("\u200b\u{e0041}\udc00\u2063"), "", "a step of invisible characters only gives nothing");
+  const long = cleanStep(`${"😀".repeat(STEP_LENGTH)}tail`);
+  assert.equal(Array.from(long).length, STEP_LENGTH);
+  assert.ok(long.endsWith("…"));
+  assert.equal(long, `${"\u{1f600}".repeat(STEP_LENGTH - 1)}\u2026`, "the cap counts characters, so no emoji is cut in half");
+  assert.equal(cleanStep("x".repeat(STEP_LENGTH)), "x".repeat(STEP_LENGTH), "a step at the cap is kept whole");
+});
+
+test("the record gains only this terminal's change, keeps every other entry, and is not rewritten when nothing changed", () => {
+  const other = { t2: "Bash: theirs", t3: 7 };
+  assert.deepEqual(withStep(other, "t1", "Read: a.js"), { t2: "Bash: theirs", t3: 7, t1: "Read: a.js" });
+  assert.equal(withStep({ ...other, t1: "Read: a.js" }, "t1", "Read: a.js"), null);
+  assert.deepEqual(withStep({ ...other, t1: "Read: a.js" }, "t1", ""), other, "an empty step clears the entry");
+  assert.equal(withStep(other, "t1", ""), null);
+  assert.deepEqual(withStep({ t1: 5 }, "t1", "Read: a.js"), { t1: "Read: a.js" });
+  for (const bad of [undefined, null, "x", ["t1"]]) assert.deepEqual(withStep(bad, "t1", "Read: a.js"), { t1: "Read: a.js" });
+  assert.deepEqual(withStep({}, "__proto__", "Read: a.js"), JSON.parse('{"__proto__":"Read: a.js"}'));
+});
+
+test("the panel publishes its terminal's step as it changes, writes only on a change, keeps it while hidden, and clears it on a new turn", async () => {
+  const written = [];
+  const set = globalThis.host.setShared;
+  globalThis.host.setShared = (key, value) => {
+    if (key === ACTIVITY_KEY) written.push(value);
+    return set(key, value);
+  };
+  store[ACTIVITY_KEY] = { t2: "Bash: other terminal" };
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Ship it"), doingTool("a1", "c1", "Bash", { command: "npm test", description: "Run the tests" })]));
+  const { view } = await open();
+  assert.deepEqual(store[ACTIVITY_KEY], { t2: "Bash: other terminal", t1: "Bash: Run the tests" });
+  assert.equal(written.length, 1);
+
+  appendFileSync(transcript(), jsonl([reply("a2", "Still running.")]));
+  fireFeed();
+  await settle();
+  assert.notEqual(view.seen, -1);
+  assert.equal(written.length, 1, "a new line with the same step writes nothing");
+
+  livePanes = livePanes.map((p) => (p.pane === "p1" ? { ...p, zoomed: true } : p));
+  shownWindow = { visible: false };
+  appendFileSync(transcript(), jsonl([doingDone("r1", "c1"), doingTool("a3", "c2", "Agent", { description: "Review it", subagent_type: "holmes", prompt: "Review." })]));
+  fireFeed();
+  await settle();
+  assert.equal(store[ACTIVITY_KEY].t1, "Agent (holmes): Review it", "the hidden panel still publishes");
+  assert.equal(written.length, 2);
+
+  appendFileSync(transcript(), jsonl([prompt("u2", "Next task")]));
+  fireFeed();
+  await settle();
+  assert.deepEqual(store[ACTIVITY_KEY], { t2: "Bash: other terminal" }, "a new turn clears the last turn's step");
+  assert.equal(written.length, 3);
+});
+
+test("a finished step stays the terminal's step while nothing runs, until the next step starts", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Ship it"), doingTool("a1", "c1", "Bash", { command: "npm test", description: "Run the tests" })]));
+  await open();
+  assert.equal(store[ACTIVITY_KEY].t1, "Bash: Run the tests");
+  appendFileSync(transcript(), jsonl([doingDone("r1", "c1"), reply("a2", "The tests pass. Next I will edit.")]));
+  fireFeed();
+  await settle();
+  assert.equal(store[ACTIVITY_KEY].t1, "Bash: Run the tests", "the gap between calls keeps the last step");
+  appendFileSync(transcript(), jsonl([doingTool("a3", "c2", "Edit", { file_path: "/work/demo/a.js", old_string: "a", new_string: "b" })]));
+  fireFeed();
+  await settle();
+  assert.equal(store[ACTIVITY_KEY].t1, "Edit: /work/demo/a.js");
+});
+
+test("a wake after the turn stopped, with no prompt, does not bring the finished call back as the step", async () => {
+  store[ACTIVITY_KEY] = { t2: "Bash: other terminal" };
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Ship it"), doingTool("a1", "c1", "Bash", { command: "npm test", description: "Run the tests" })]));
+  const { view } = await open();
+  assert.equal(store[ACTIVITY_KEY].t1, "Bash: Run the tests");
+  appendFileSync(transcript(), jsonl([
+    doingDone("r1", "c1"),
+    reply("a2", "The tests pass."),
+    { type: "system", subtype: "turn_duration", uuid: "s-dur", isSidechain: false, sessionId: "sess-0001", timestamp: "2026-01-01T00:00:59.000Z", durationMs: 1000, messageCount: 4 },
+    user("u-note", "<task-notification>\n<task-id>b9</task-id>\n<tool-use-id>t-gone</tool-use-id>\n<status>completed</status>\n<summary>Background command \"Build docs\" completed (exit code 0)</summary>\n</task-notification>", { origin: { kind: "task-notification" } }),
+  ]));
+  fireFeed();
+  await settle();
+  assert.equal(view.feed.turns().length, 1, "the wake opened no new turn");
+  assert.equal(view.feed.turns()[0].stopped, 3);
+  assert.deepEqual(store[ACTIVITY_KEY], { t2: "Bash: other terminal" });
+});
+
+test("an incoming peer message after the agent's own message call leaves that call as the step", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([
+    prompt("u1", "Coordinate"),
+    doingTool("a1", "m1", "SendMessage", { to: "a2", summary: "Check images", message: "Please check images." }),
+    user("r1", [{ tool_use_id: "m1", type: "tool_result", content: "Message sent to a2." }], { toolUseResult: { success: true } }),
+  ]));
+  const { view } = await open();
+  assert.equal(store[ACTIVITY_KEY].t1, "Message to a2: Check images");
+  appendFileSync(transcript(), jsonl([user("u-peer", "<agent-message from=\"a2\">\nImages look fine.\n</agent-message>", { isMeta: true, origin: { kind: "peer", from: "a2", name: "checker", body: "Images look fine." } })]));
+  fireFeed();
+  await settle();
+  assert.deepEqual([view.feed.turns().length, view.feed.turns()[0].items.at(-1).kind, view.feed.turns()[0].items.at(-1).direction], [1, "message", "in"]);
+  assert.equal(store[ACTIVITY_KEY].t1, "Message to a2: Check images");
+});
+
+test("a running sub-agent's own calls never become the terminal's step: only the main thread counts", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  const side = (entry) => ({ ...entry, isSidechain: true, agentId: "a9" });
+  writeFileSync(transcript(), jsonl([
+    prompt("u1", "Review the change"),
+    doingTool("a1", "c1", "Agent", { description: "Review it", subagent_type: "holmes", prompt: "Review." }),
+    side(doingTool("s1", "c9", "Bash", { command: "npm test", description: "Run the sub-agent's tests" })),
+  ]));
+  await open();
+  assert.equal(store[ACTIVITY_KEY].t1, "Agent (holmes): Review it");
+});
+
+test("a terminal whose session record names no session any more loses its step, and other terminals keep theirs", async () => {
+  store[ACTIVITY_KEY] = { t2: "Bash: other terminal" };
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Ship it"), doingTool("a1", "c1", "Bash", { command: "npm test", description: "Run the tests" })]));
+  const { view, cx } = await open();
+  assert.equal(store[ACTIVITY_KEY].t1, "Bash: Run the tests");
+  rmSync(join(bridge(), "sessions", "t1.json"));
+  await view.locate(cx);
+  assert.equal(view.feed, null);
+  assert.deepEqual(store[ACTIVITY_KEY], { t2: "Bash: other terminal" });
 });

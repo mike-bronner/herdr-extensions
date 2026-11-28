@@ -96,3 +96,34 @@ export function sentWhy(result) {
 
 export const sendArgs = (terminal, text) => ["send", "--json", terminal, "--", text];
 export const sendNowArgs = (terminal) => ["keys", "--json", terminal, "ctrl+enter"];
+
+const sentForm = (text) => String(text ?? "").replace(/\r\n?/g, "\n").trim();
+
+export const sentKey = (terminal) => `agent-chat.sent.${terminal}`;
+
+export function sentTexts(terminal, limit = 200, store = null) {
+  const key = terminal ? sentKey(terminal) : null;
+  const storage = () => store ?? (typeof localStorage === "undefined" ? null : localStorage);
+  let texts = [];
+  const load = () => {
+    try {
+      const list = key ? JSON.parse(storage()?.getItem(key) ?? "null") : null;
+      if (Array.isArray(list)) texts = list.filter((text) => typeof text === "string").slice(-limit);
+    } catch {}
+    return texts;
+  };
+  return {
+    add(text) {
+      const form = sentForm(text);
+      if (!form) return;
+      texts = [...load(), form].slice(-limit);
+      try {
+        if (key) storage()?.setItem(key, JSON.stringify(texts));
+      } catch {}
+    },
+    has(text) {
+      const form = sentForm(text);
+      return Boolean(form) && load().includes(form);
+    },
+  };
+}

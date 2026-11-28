@@ -4,14 +4,16 @@ import { agents, appHome, checking, closeOverlay, exec, focused, hc, home, nextC
 import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
+import { ACTIVITY_KEY, stepOf, withStep } from "./doing.js";
 import { createFeed } from "./feed.js";
+import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, beatDoc, cardKey, cardStep, chatPane, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, withoutCards, zoomedIn } from "./card.js";
 import { call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
-import { COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sendNowArgs, sentWhy, statusWhy } from "./composer.js";
+import { COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, pathInsert, plainBindings, sendArgs, sendNowArgs, sentTexts, sentWhy, statusWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, pickSession, pieces, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
+import { CREW_ROWS, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bridgeTouched, claudeIn, clip, crewLine, crewSummary, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SYNC_MS = 5000;
@@ -21,6 +23,7 @@ const SETTLE_MS = 120;
 const CREW_ROW_HEIGHT = 22;
 const CREW_NAME_WIDTH = 140;
 const CREW_PAD = 6;
+const MEASURE = 620;
 
 const FOLDERS = ["questions", "permissions"];
 
@@ -95,6 +98,7 @@ export default class AgentChat extends View {
     this.scroll = ScrollHandle.new();
     this.state = { selected: null, follow: true, shown: WINDOW, open: new Map(), leave: false };
     this.feed = null;
+    this.sent = sentTexts(this.terminal);
     this.list = [];
     this.seen = -1;
     this.reveal = null;
@@ -709,6 +713,7 @@ export default class AgentChat extends View {
     this.compose = { ...this.compose, sending: true, note: null };
     cx.notify();
     cx.spawn(async (cx) => {
+      this.sent.add(text);
       const why = await this.deliver(sendArgs(this.terminal, text)).catch(() => "the send failed, so check the terminal before you send again");
       this.compose = { ...this.compose, sending: false, note: why ? `Not sent: ${why}. Your text stays in the box.` : null };
       if (!why) {
@@ -791,7 +796,7 @@ export default class AgentChat extends View {
       return;
     }
     this.slots.feed?.cancel();
-    const feed = found ? createFeed(found.path) : null;
+    const feed = found ? createFeed(found.path, () => createReader({ sent: (text) => this.sent.has(text) })) : null;
     this.feed = feed;
     if (this.viewer) this.closeViewer();
     this.list = [];
@@ -800,7 +805,7 @@ export default class AgentChat extends View {
     this.reveal = null;
     this.stick = { pinned: true, y: null };
     cx.notify();
-    if (!feed) return;
+    if (!feed) return this.publish();
     this.watchFeed(cx, feed);
     await this.sync(cx, null);
   }
@@ -828,6 +833,12 @@ export default class AgentChat extends View {
   refresh() {
     this.seen = this.feed?.version ?? -1;
     this.rebuild();
+    this.publish();
+  }
+
+  publish() {
+    const next = withStep(shared(ACTIVITY_KEY), this.terminal, stepOf(this.feed?.turns()));
+    if (next) setShared(ACTIVITY_KEY, next);
   }
 
   rebuild() {
@@ -960,8 +971,7 @@ export default class AgentChat extends View {
         .child(`Show ${Math.min(WINDOW, start)} earlier`)))
       .children(this.rowsOf(t, shown, start, selected))
       .child(div().id("chat-end").h(12)))
-      .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
-      .when(Boolean(this.viewer), (el) => el.child(this.viewing(t)));
+      .child(Scrollbar.vertical("chat-rows").absolute().inset_0());
   }
 
   viewing(t) {
@@ -976,6 +986,7 @@ export default class AgentChat extends View {
     const at = can && this.view.zoomed ? placed(this.view, size, box) : null;
     const picture = at ? image(rel).absolute().left(at.left).top(at.top).w(size.width).h(size.height) : image(rel).absolute().inset_0().size_full();
     return v_flex().id("viewer").absolute().inset_0().bg(t.background).p(8).gap(6)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => cx.stop_propagation())
       .on_scroll_wheel((e, cx) => {
         cx.stop_propagation();
@@ -1039,7 +1050,8 @@ export default class AgentChat extends View {
 
   rowsOf(t, shown, start, selected) {
     const slots = allot(shown.map((row) => this.previewCount(row)), PREVIEWS);
-    return shown.map((row, at) => this.row(t, row, start + at === selected, { left: slots[at] }));
+    const newest = latest(this.list);
+    return shown.map((row, at) => this.row(t, row, start + at === selected, { left: slots[at] }, newest));
   }
 
   partsOf(item) {
@@ -1083,20 +1095,21 @@ export default class AgentChat extends View {
       .child(div().text_size(13).text_color(t.dim).text_center().child(text));
   }
 
-  row(t, row, selected, slots = { left: 0 }) {
+  row(t, row, selected, slots = { left: 0 }, newest = new Set()) {
     const { item, key } = row;
     const focus = selected && this.h.is_focused();
-    const base = div().id(`row-${key}`).w_full().min_w(0).pl(row.depth * 16).rounded(6).border_l(2)
+    const base = div().id(`row-${key}`).w_full().max_w(MEASURE).mx_auto().min_w(0).pl(row.depth * 16).rounded(6).border_l(2)
       .border_color(selected ? (focus ? t.accent : t.border) : "#00000000")
       .on_click((_e, cx) => this.click(key, cx));
     if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
-    if (item.kind === "prompt") return base.mt(14).mb(6).child(v_flex().gap(8).px(12).py(8).rounded(10).bg(t.raised)
+    if (item.kind === "prompt") return base.mt(14).mb(6).child(v_flex().gap(8).px(12).py(8).rounded(10).bg(t.selection)
       .children(item.detail ? this.markdown(t, key, item, slots) : [])
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
       .when(item.queued === true, (el) => el.child(this.queuedLine(t, key))));
     if (item.kind === "question") return base.my(6).child(this.question(t, item));
-    if (item.kind === "error") return base.my(4).px(10).child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(item.detail));
-    return base.my(4).px(10).child(v_flex().gap(8).children(this.markdown(t, key, item, slots)));
+    const bubble = row.depth > 0 ? v_flex().gap(8).px(10) : v_flex().gap(8).px(12).py(8).rounded(10).bg(newest.has(key) ? t.raised : t.surface);
+    if (item.kind === "error") return base.my(4).child(bubble.child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(item.detail)));
+    return base.my(4).child(bubble.children(this.markdown(t, key, item, slots)));
   }
 
   queuedLine(t, key) {
@@ -1385,12 +1398,13 @@ export default class AgentChat extends View {
     if (this.terminal) this.askedLatest();
     this.observe();
     if (this.feed && this.feed.version !== this.seen) this.refresh();
-    return v_flex().id("agent-chat").size_full().min_h(0).bg(t.background).text_color(t.foreground)
+    return v_flex().id("agent-chat").relative().size_full().min_h(0).bg(t.background).text_color(t.foreground)
       .track_focus(this.h)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_mouse_down("left", () => this.h.focus())
       .when(Boolean(this.terminal) && !this.pane, (el) => el.child(this.lost(t)))
       .child(this.body(t))
-      .children(this.dock(t));
+      .children(this.dock(t))
+      .when(Boolean(this.viewer), (el) => el.child(this.viewing(t)));
   }
 }

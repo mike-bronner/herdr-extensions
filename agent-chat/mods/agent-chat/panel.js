@@ -202,6 +202,17 @@ export function clip(text, all) {
 
 export const folded = (item) => item?.display !== "expanded";
 
+const READABLE = new Set(["reply", "error"]);
+
+const readable = (item) => !folded(item) && READABLE.has(item?.kind);
+
+export function latest(list) {
+  const keys = new Set();
+  let at = list.findLastIndex((row) => row.depth === 0 && readable(row.item));
+  for (; at >= 0 && list[at].depth === 0 && readable(list[at].item); at -= 1) keys.add(list[at].key);
+  return keys;
+}
+
 const ICONS = new Map([["thinking", "brain"], ["agent", "bot"], ["tool", "wrench"], ["message", "message-square"]]);
 
 export const iconOf = (item) => (ICONS.has(item?.kind) ? `mods/agent-chat/${ICONS.get(item.kind)}.svg` : null);

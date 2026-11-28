@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, clip, complete, iconOf, indexOf, inert, keyAction, pickSession, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, clip, complete, iconOf, indexOf, inert, keyAction, latest, pickSession, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 const PATH = `${HOME}/.claude/projects/-work-demo/sess-1.jsonl`;
@@ -236,6 +236,33 @@ test("rows ignores an open mark on an expanded item and a closed parent hides it
   assert.equal(list[0].open, false);
   assert.deepEqual(keys(list), ["p1", "th", "ag", "r1", "p2", "tl", "r2"]);
   assert.deepEqual(rows(null, new Map()), []);
+});
+
+test("latest marks the newest reply, and leaves every older one out", () => {
+  assert.deepEqual([...latest(rows(TURNS, new Map()))], ["r2"]);
+});
+
+test("latest keeps the newest reply while a prompt, a question, a tool or a sub-agent comes after it", () => {
+  const after = [...TURNS, turn("p3", [item("p3", "prompt", "expanded"), item("q", "question", "expanded"), item("tl3", "tool"), item("ag3", "agent", "folded", { transcript: [item("s9", "reply", "expanded")] })])];
+  assert.deepEqual([...latest(rows(after, new Map([["ag3", "open"]])))], ["r2"]);
+});
+
+test("latest takes every reply and error in a row at the end, and stops at the first other row", () => {
+  const run = [turn("p1", [item("p1", "prompt", "expanded"), item("r0", "reply", "expanded"), item("q", "question", "expanded"), item("ra", "reply", "expanded"), item("e", "error", "expanded"), item("rb", "reply", "expanded")])];
+  assert.deepEqual([...latest(rows(run, new Map()))].sort(), ["e", "ra", "rb"]);
+});
+
+test("latest stops at a row inside an opened agent, and never takes it", () => {
+  const nested = [turn("p1", [item("p1", "prompt", "expanded"), item("r0", "reply", "expanded"), item("ag", "agent", "folded", { transcript: [item("s1", "reply", "expanded")] }), item("ra", "reply", "expanded")])];
+  const list = rows(nested, new Map([["ag", "open"]]));
+  assert.deepEqual(keys(list), ["p1", "r0", "ag", "ag/s1", "ra"]);
+  assert.deepEqual([...latest(list)], ["ra"]);
+});
+
+test("latest marks nothing without a reply or an error, and never a folded narration or a question", () => {
+  const none = [turn("p1", [item("p1", "prompt", "expanded"), item("n", "narration"), item("q", "question", "expanded"), item("tl", "tool")])];
+  assert.deepEqual([...latest(rows(none, new Map()))], []);
+  assert.deepEqual([...latest([])], []);
 });
 
 test("indexOf falls back to the nearest listed parent of a key that went away", () => {

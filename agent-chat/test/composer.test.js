@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, pathInsert, plainBindings, sendArgs, sendNowArgs, sentWhy, statusWhy, withoutNewline } from "../mods/agent-chat/composer.js";
+import { COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, draftKey, earlyWhy, innerBindings, openFence, pathInsert, plainBindings, sendArgs, sendNowArgs, sentWhy, statusWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 const json = (doc, code = 0) => ({ code, stdout: JSON.stringify(doc), stderr: "" });
@@ -126,4 +126,43 @@ test("the key bindings send on Enter and add a line on Shift+Enter, only inside 
   assert.ok(plainBindings().every((b) => b.context === COMPOSE_CONTEXT));
   assert.ok(innerBindings().every((b) => b.context.startsWith(`${COMPOSE_CONTEXT} > `)));
   assert.equal(draftKey("t1"), "agent-chat.draft.t1");
+});
+
+test("the sent-text log knows each text the box sent, whatever its line endings or edge space, and keeps only the newest ones", () => {
+  const log = sentTexts(null, 2);
+  log.add("first\r\nline\n");
+  log.add("  ");
+  assert.deepEqual([log.has("first\nline"), log.has(" first\r\nline "), log.has("first"), log.has(""), log.has(undefined)], [true, true, false, false, false]);
+  log.add("second");
+  log.add("third");
+  assert.deepEqual([log.has("first\nline"), log.has("second"), log.has("third")], [false, true, true]);
+});
+
+const storeOf = (saved = new Map()) => ({ saved, getItem: (k) => (saved.has(k) ? saved.get(k) : null), setItem: (k, v) => saved.set(k, String(v)) });
+
+test("the sent-text log is kept per terminal in storage, so a new log for the same terminal after a reload still knows the texts", () => {
+  const store = storeOf();
+  sentTexts("t1", 2, store).add("Run this:\n  npm test");
+  const later = sentTexts("t1", 2, store);
+  assert.deepEqual([later.has("Run this:\n  npm test"), sentTexts("t2", 2, store).has("Run this:\n  npm test")], [true, false]);
+  later.add("b");
+  later.add("c");
+  assert.deepEqual(JSON.parse(store.saved.get("agent-chat.sent.t1")), ["b", "c"]);
+  const other = sentTexts("t1", 2, store);
+  later.add("d");
+  assert.equal(other.has("d"), true);
+});
+
+test("a sent-text log whose storage holds junk or throws still works for this panel's own sends", () => {
+  const junk = storeOf(new Map([["agent-chat.sent.t1", "{not json"], ["agent-chat.sent.t2", JSON.stringify({ a: 1 })], ["agent-chat.sent.t3", JSON.stringify(["ok", 5, null])]]));
+  const one = sentTexts("t1", 5, junk);
+  assert.equal(one.has("x"), false);
+  one.add("x");
+  assert.equal(one.has("x"), true);
+  assert.equal(sentTexts("t2", 5, junk).has("[object Object]"), false);
+  assert.deepEqual([sentTexts("t3", 5, junk).has("ok"), sentTexts("t3", 5, junk).has("5")], [true, false]);
+  const broken = { getItem: () => { throw new Error("no disk"); }, setItem: () => { throw new Error("no disk"); } };
+  const log = sentTexts("t1", 5, broken);
+  log.add("kept in memory");
+  assert.equal(log.has("kept in memory"), true);
 });

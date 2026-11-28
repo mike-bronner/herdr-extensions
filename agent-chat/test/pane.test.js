@@ -36,7 +36,7 @@ export async function resolve(specifier, context, next) {
 }`)}`);
 
 const { default: Pane, toggle } = await import("../mods/agent-chat-pane/main.js");
-const { nextView, pairOf, shownOf, switchCommand } = await import("../mods/agent-chat-pane/pair.js");
+const { activityOf, nextView, pairOf, shownOf, switchCommand } = await import("../mods/agent-chat-pane/pair.js");
 
 const claude = { name: "Claude Code", agent: true, icon: "icons/claude.svg", tint: false };
 const term = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "tab1", title: "claude", name: null, cwd: "/home/me/work", status: "working", program: claude, focused: false, zoomed: false, ...extra });
@@ -246,6 +246,44 @@ test("the chat pane's header shows its terminal's agent activity in every state,
     assert.deepEqual(activity("chat1"), expected[status], `chat header, ${status}`);
     assert.deepEqual(activity("p1"), expected[status], `terminal header, ${status}`);
   }
+});
+
+test("the activity text is the panel's published step for that terminal while it works or waits, and nothing once it stops", () => {
+  const record = { t1: "  Bash:\n run the tests  ", t2: "Read: main.js" };
+  assert.equal(activityOf(record, "t1", "working"), "Bash: run the tests");
+  assert.equal(activityOf(record, "t1", "blocked"), "Bash: run the tests");
+  for (const status of ["done", "idle", null, undefined, "other"]) assert.equal(activityOf(record, "t1", status), "", String(status));
+  assert.equal(activityOf(record, "t9", "working"), "", "another terminal's step is not shown");
+  assert.equal(activityOf({ t1: "" }, "t1", "working"), "");
+  for (const bad of [undefined, null, "Bash", ["Bash"], { t1: 7 }, { t1: { text: "Bash" } }, Object.create({ t1: "inherited" })]) {
+    assert.equal(activityOf(bad, "t1", "working"), "", JSON.stringify(bad));
+  }
+});
+
+test("both headers of a pair show the terminal's activity next to its status, follow each step, and clear it when the agent stops", () => {
+  const row = (pane) => draw(pane).drawn.find(([id]) => id === `ph-doing-${pane}`)?.[1] ?? null;
+  store["agent-chat.activity"] = { t1: "Bash: run the tests", t2: "stale" };
+  for (const [status, shown] of [["working", "Bash: run the tests"], ["blocked", "Bash: run the tests"], ["done", null], ["idle", null], [null, null]]) {
+    livePanes = [term({ status }), chat(), plain()];
+    assert.equal(row("p1"), shown, `terminal header, ${status}`);
+    assert.equal(row("chat1"), shown, `chat header, ${status}`);
+  }
+  livePanes = [term({ status: "blocked" }), chat({ zoomed: true }), plain()];
+  assert.deepEqual(draw("chat1").texts.slice(0, 4), ["Claude Code", "~/work", "Bash: run the tests", "Needs you"]);
+  livePanes = [term(), chat(), plain()];
+  store["agent-chat.activity"] = { t1: "Edit: main.js" };
+  assert.equal(row("p1"), "Edit: main.js");
+  assert.equal(row("chat1"), "Edit: main.js");
+  delete store["agent-chat.activity"];
+  assert.equal(row("p1"), null, "no published step shows no text");
+});
+
+test("an ordinary pane shows no activity text, even when a step is recorded for its terminal", () => {
+  store["agent-chat.activity"] = { t2: "Bash: run the tests" };
+  livePanes = [term(), chat(), plain({ status: "working" })];
+  const { texts, drawn } = draw("p2");
+  assert.deepEqual(texts, ["zsh", "~"]);
+  assert.ok(!drawn.some(([id]) => id === "ph-doing-p2"));
 });
 
 function copy(pane) {
