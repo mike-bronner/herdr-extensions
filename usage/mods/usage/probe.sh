@@ -4,6 +4,12 @@ export LC_ALL
 
 USAGE_URL=https://api.anthropic.com/api/oauth/usage
 CODEX_USAGE_URL=https://chatgpt.com/backend-api/wham/usage
+OPENCODE_USAGE_URL=https://opencode.ai/inference/go/v1/usage
+CURSOR_USAGE_URL=https://cursor.com/api/usage-summary
+PROFILE_URL=https://api.anthropic.com/api/oauth/profile
+COPILOT_USAGE_URL=https://api.github.com/copilot_internal/user
+GROK_USAGE_URL=https://cli-chat-proxy.grok.com/v1/billing?format=credits
+KIMI_USAGE_URL=https://api.kimi.com/coding/v1/usages
 NL='
 '
 
@@ -190,7 +196,7 @@ claude_limits() {
   if [ "$best_exp" -gt 0 ] && [ "$best_exp" -le "$now_ms" ]; then
     best_token=
     printf '{"ok":false,"error":"idle","message":%s,"expiredAt":%s}' \
-      "$(json_str "The sign-in token expired, so this account has been idle since. Claude Code refreshes it on next use.")" "$best_exp"
+      "$(json_str "The sign-in token expired, so this account has been idle since. ${refresher:-Claude Code} refreshes it on next use.")" "$best_exp"
     return 0
   fi
   if ! command -v curl >/dev/null 2>&1; then
@@ -449,12 +455,17 @@ codex_limits() {
     fi
     return 0
   fi
+  account_id=$(printf '%s' "$auth" | string_field account_id)
+  codex_fetch
+}
+
+codex_fetch() {
   exp=$(jwt_claims "$token" | number_field exp)
   exp=${exp%%.*}
   if [ -n "$exp" ] && [ "$exp" -le "$(date +%s)" ]; then
     token=
     limits=$(printf '{"ok":false,"error":"idle","message":%s,"expiredAt":%s}' \
-      "$(json_str "The Codex sign-in token expired, so this account has been idle since. Codex refreshes it on next use.")" "$((exp * 1000))")
+      "$(json_str "The Codex sign-in token expired, so this account has been idle since. ${refresher:-Codex} refreshes it on next use.")" "$((exp * 1000))")
     return 0
   fi
   if ! command -v curl >/dev/null 2>&1; then
@@ -462,7 +473,6 @@ codex_limits() {
     limits=$(fail no-curl "curl is not installed on this machine.")
     return 0
   fi
-  account_id=$(printf '%s' "$auth" | string_field account_id)
   resp=$({
     printf 'Authorization: Bearer %s\n' "$token"
     [ -n "$account_id" ] && printf 'chatgpt-account-id: %s\n' "$account_id"
@@ -488,7 +498,7 @@ codex_limits() {
     '') limits=$(fail bad-response "The usage answer had no HTTP status line."); return 0 ;;
     *) limits=$(fail http-error "The usage request returned HTTP $code."); return 0 ;;
   esac
-  out=$(printf '%s' "$body" | tr -d '\n' | awk "$JSON_AWK$CODEX_AWK")
+  out=$(printf '%s' "$body" | tr -d '\n' | awk "$JSON_AWK$ISO_AWK$CODEX_AWK")
   if [ -z "$out" ]; then
     limits=$(fail bad-response "The usage answer had no readable rate limits.")
     return 0
@@ -498,7 +508,7 @@ codex_limits() {
   limits=${out#*"$NL"}
 }
 
-CODEX_AWK='
+ISO_AWK='
 function iso(t,   s, z, era, doe, yoe, y, doy, mp, d, m) {
   t = int(t); s = t % 86400; z = (t - s) / 86400 + 719468
   era = int(z / 146097); doe = z - era * 146097
@@ -508,6 +518,9 @@ function iso(t,   s, z, era, doe, yoe, y, doy, mp, d, m) {
   m = mp < 10 ? mp + 3 : mp - 9; y = yoe + era * 400 + (m <= 2)
   return sprintf("\"%04d-%02d-%02dT%02d:%02d:%02dZ\"", y, m, d, int(s / 3600), int(s % 3600 / 60), s % 60)
 }
+'
+
+CODEX_AWK='
 function epoch(p) {
   if (!(p in T) || T[p] == "null") return "null"
   if (T[p] != "n" || V[p] !~ /^[0-9]+(\.[0-9]+)?$/) { bad = 1; return "null" }
@@ -571,6 +584,145 @@ codex_account() {
     "$(json_str_or_null "$email")" "$(json_str_or_null "$plan")" "$(json_str_or_null "$(lower "$codex_plan")")" "$limits"
 }
 
+OPENCODE_CREDS_AWK='
+function clean(v) { gsub(/[\037\n]/, " ", v); return v }
+{
+  s = $0; n = length(s); pos = 1; bad = 0
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "a") { print "unreadable"; exit }
+  for (i = 0; i < N[""]; i++) {
+    p = "." i
+    if (V[p ".integrationID"] != "opencode" || V[p ".value.type"] != "oauth" || T[p ".value.access"] != "s" || V[p ".value.access"] == "") continue
+    m = p ".value.metadata"
+    id = V[m ".accountID"] "/" V[m ".orgID"]
+    ends = T[p ".value.expires"] == "n" ? V[p ".value.expires"] : 0
+    rank = (T[p ".active"] == "b" && V[p ".active"] == "true") ? 1 : 0
+    if (id in best && (rank < R[id] || (rank == R[id] && ends + 0 <= E[id] + 0))) continue
+    if (!(id in best)) order[++count] = id
+    best[id] = p; R[id] = rank; E[id] = ends
+  }
+  for (k = 1; k <= count; k++) {
+    p = best[order[k]]; m = p ".value.metadata"
+    printf "%s\037%s\037%s\037%s\037%s\n", clean(order[k]), clean(V[m ".email"]), clean(V[m ".orgName"]), E[order[k]], V[p ".value.access"]
+  }
+}
+'
+
+OPENCODE_AWK='
+function stamp(p) {
+  if (!(p in T) || T[p] == "null") return "null"
+  if (T[p] != "s" || V[p] !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+(Z|[-+][0-9][0-9]:[0-9][0-9])$/) { bad = 1; return "null" }
+  return q(p)
+}
+function window(name, kind,   p, pct) {
+  p = ".usage." name
+  if (!(p in T) || T[p] == "null") return
+  if (T[p] != "o" || T[p ".percent"] != "n") { bad = 1; return }
+  pct = (T[p ".status"] == "s" && V[p ".status"] == "rate-limited") ? 100 : V[p ".percent"]
+  out = out (out == "" ? "" : ",") sprintf("{\"kind\":\"%s\",\"usedPercent\":%s,\"resetsAt\":%s}", kind, pct, stamp(p ".resetsAt"))
+}
+{
+  s = $0; n = length(s); pos = 1; bad = 0; out = ""
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "o" || T[".usage"] != "o") exit
+  window("rolling", "rolling")
+  window("weekly", "weekly")
+  window("monthly", "monthly")
+  if (bad) exit
+  if (out == "") printf "{\"ok\":false,\"error\":\"no-data\",\"message\":\"OpenCode reports no Go usage windows for this key.\"}"
+  else printf "{\"ok\":true,\"limits\":[%s]}", out
+}
+'
+
+find_cli() {
+  if command -v "$1" >/dev/null 2>&1; then command -v "$1"; return 0; fi
+  for d in "$HOME/.opencode/bin" "$HOME/.local/bin" "$HOME/.bun/bin" /opt/homebrew/bin /usr/local/bin; do
+    [ -x "$d/$1" ] && { printf '%s\n' "$d/$1"; return 0; }
+  done
+  return 1
+}
+
+opencode_limits() {
+  now_ms=$(($(date +%s) * 1000))
+  if [ "${expires:-0}" -gt 0 ] 2>/dev/null && [ "$expires" -le "$now_ms" ]; then
+    printf '{"ok":false,"error":"idle","message":%s,"expiredAt":%s}' \
+      "$(json_str "The OpenCode sign-in expired, so this account has been idle since. OpenCode refreshes it on next use.")" "$expires"
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    fail no-curl "curl is not installed on this machine."
+    return 0
+  fi
+  resp=$(printf 'Authorization: Bearer %s\n' "$token" | curl -sS -i --suppress-connect-headers --connect-timeout 5 -m 10 -H @- -H 'Accept: application/json' "$OPENCODE_USAGE_URL" 2>&1)
+  rc=$?
+  token=
+  if [ "$rc" -ne 0 ]; then
+    fail network "The usage request failed: $(printf '%s' "$resp" | tail -n 1)"
+    return 0
+  fi
+  split_response
+  case $code in
+    200) ;;
+    401) fail token-rejected "OpenCode rejected the sign-in (HTTP 401). Sign in again with opencode auth login."; return 0 ;;
+    402|403)
+      if printf '%s' "$body" | grep -q 'EntitlementError'; then
+        fail no-go-plan "This OpenCode account has no Go subscription."
+      else
+        fail http-error "The usage request returned HTTP $code."
+      fi
+      return 0 ;;
+    429) rate_limited OpenCode; return 0 ;;
+    '') fail bad-response "The usage answer had no HTTP status line."; return 0 ;;
+    *) fail http-error "The usage request returned HTTP $code."; return 0 ;;
+  esac
+  out=$(printf '%s' "$body" | tr -d '\n' | awk "$JSON_AWK$OPENCODE_AWK")
+  if [ -n "$out" ]; then printf '%s' "$out"; else fail bad-response "The usage answer had no readable Go usage windows."; fi
+}
+
+opencode_account() {
+  key_id=$(sha8 "$id")
+  label=$org
+  [ -n "$label" ] || label=${email%%@*}
+  [ -n "$label" ] || label="OpenCode Go"
+  limits=$(opencode_limits)
+  token=
+  printf '{"agent":"opencode","name":"opencode","folder":%s,"label":%s,"email":%s,"organization":%s,"keyId":%s,"plan":"Go","planType":"go","usage":%s}' \
+    "$(json_str "opencode/$key_id")" "$(json_str "$label")" "$(json_str_or_null "$email")" "$(json_str_or_null "$org")" "$(json_str "$key_id")" "$limits"
+}
+
+opencode_accounts() {
+  bin=$(find_cli opencode) || return 0
+  creds=$("$bin" auth export --log-level error 2>/dev/null)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    creds=
+    printf '{"agent":"opencode","name":"opencode","folder":"opencode","label":"OpenCode Go","email":null,"organization":null,"keyId":null,"plan":"Go","planType":"go","usage":%s}' \
+      "$(fail credentials-unreadable "OpenCode could not list its stored sign-ins (exit $rc).")"
+    return 0
+  fi
+  list=$(printf '%s' "$creds" | tr -d '\n\r' | awk "$JSON_AWK$OPENCODE_CREDS_AWK")
+  creds=
+  if [ "$list" = unreadable ]; then
+    list=
+    printf '{"agent":"opencode","name":"opencode","folder":"opencode","label":"OpenCode Go","email":null,"organization":null,"keyId":null,"plan":"Go","planType":"go","usage":%s}' \
+      "$(fail credentials-unreadable "OpenCode's stored sign-ins are in a form the probe does not know.")"
+    return 0
+  fi
+  printf '%s\n' "$list" | {
+    sep=
+    us=$(printf '\037')
+    while IFS=$us read -r id email org expires token; do
+      [ -n "$id" ] || continue
+      printf '%s%s' "$sep" "$(opencode_account)"
+      token=
+      sep=,
+    done
+  }
+  list=
+}
+
 accounts=
 while IFS= read -r dir; do
   [ -n "$dir" ] || continue
@@ -586,6 +738,798 @@ while IFS= read -r dir; do
 done <<EOF
 $(codex_dirs)
 EOF
+
+CURSOR_AWK='
+function stamp(p) {
+  if (!(p in T) || T[p] == "null") return "null"
+  if (T[p] != "s" || V[p] !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+(Z|[-+][0-9][0-9]:[0-9][0-9])$/) { bad = 1; return "null" }
+  return q(p)
+}
+function bucket(field, kind,   p) {
+  p = ".individualUsage.plan." field
+  if (!(p in T) || T[p] == "null") return
+  if (T[p] != "n") { bad = 1; return }
+  out = out (out == "" ? "" : ",") sprintf("{\"kind\":\"%s\",\"usedPercent\":%s,\"resetsAt\":%s}", kind, V[p], reset)
+}
+{
+  s = $0; n = length(s); pos = 1; bad = 0; out = ""
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "o") exit
+  reset = stamp(".billingCycleEnd")
+  if (T[".individualUsage.plan"] == "o") {
+    bucket("totalPercentUsed", "plan")
+    bucket("apiPercentUsed", "api")
+  }
+  if (bad) exit
+  printf "%s\n", (T[".membershipType"] == "s" ? V[".membershipType"] : "")
+  if (out == "") printf "{\"ok\":false,\"error\":\"no-data\",\"message\":\"Cursor reports no plan usage for this account.\"}"
+  else printf "{\"ok\":true,\"limits\":[%s]}", out
+}
+'
+
+cursor_token() {
+  token=
+  locked=
+  if [ "$(uname -s)" = Darwin ] && command -v security >/dev/null 2>&1; then
+    token=$(security find-generic-password -a cursor-user -s cursor-access-token -w 2>/dev/null)
+    rc=$?
+    [ "$rc" -ne 0 ] && token=
+    [ "$rc" -ne 0 ] && [ "$rc" -ne 44 ] && locked=$rc
+    file=$HOME/.cursor/auth.json
+  else
+    data=${XDG_CONFIG_HOME%/}
+    [ -n "$data" ] || data=$HOME/.config
+    file=$data/cursor/auth.json
+  fi
+  if [ -z "$token" ] && [ -f "$file" ]; then
+    token=$(tr -d '\n\r' < "$file" 2>/dev/null | string_field accessToken)
+  fi
+}
+
+cursor_plan() {
+  case $1 in
+    '') ;;
+    pro_plus|pro-plus) printf 'Pro+' ;;
+    *) plan_label "$(printf '%s' "$1" | tr '_-' '  ')" ;;
+  esac
+}
+
+cursor_limits() {
+  if [ -z "$token" ]; then
+    if [ -n "$locked" ]; then
+      fail keychain-locked "The login keychain is locked or refused access (security exit $locked). Unlock it on this machine."
+    else
+      fail not-signed-in "The Cursor CLI is not signed in on this machine. Sign in with cursor-agent login."
+    fi
+    return 0
+  fi
+  if [ -z "$sub" ]; then
+    token=
+    fail credentials-unreadable "The stored Cursor sign-in is in a form the probe does not know."
+    return 0
+  fi
+  if [ -n "$exp" ] && [ "$exp" -le "$(date +%s)" ]; then
+    token=
+    printf '{"ok":false,"error":"idle","message":%s,"expiredAt":%s}' \
+      "$(json_str "The Cursor sign-in token expired, so this account has been idle since. The Cursor CLI refreshes it on next use.")" "$((exp * 1000))"
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    token=
+    fail no-curl "curl is not installed on this machine."
+    return 0
+  fi
+  resp=$(printf 'Cookie: WorkosCursorSessionToken=%s%%3A%%3A%s\n' "${sub##*|}" "$token" | curl -sS -i --suppress-connect-headers --connect-timeout 5 -m 10 -H @- -H 'Accept: application/json' "$CURSOR_USAGE_URL" 2>&1)
+  rc=$?
+  token=
+  if [ "$rc" -ne 0 ]; then
+    fail network "The usage request failed: $(printf '%s' "$resp" | tail -n 1)"
+    return 0
+  fi
+  split_response
+  case $code in
+    200) ;;
+    401|403) fail token-rejected "Cursor rejected the sign-in (HTTP $code). Sign in again with cursor-agent login."; return 0 ;;
+    429) rate_limited Cursor; return 0 ;;
+    '') fail bad-response "The usage answer had no HTTP status line."; return 0 ;;
+    *) fail http-error "The usage request returned HTTP $code."; return 0 ;;
+  esac
+  out=$(printf '%s' "$body" | tr -d '\n' | awk "$JSON_AWK$CURSOR_AWK")
+  if [ -z "$out" ]; then
+    fail bad-response "The usage answer had no readable plan usage."
+    return 0
+  fi
+  plan_type=${out%%"$NL"*}
+  printf '%s\n%s' "$plan_type" "${out#*"$NL"}"
+}
+
+cursor_account() {
+  find_cli cursor-agent >/dev/null || return 0
+  cursor_token
+  claims=
+  [ -n "$token" ] && claims=$(jwt_claims "$token")
+  sub=$(printf '%s' "$claims" | string_field sub)
+  exp=$(printf '%s' "$claims" | number_field exp)
+  exp=${exp%%.*}
+  claims=
+  key_id=
+  [ -n "$sub" ] && key_id=$(sha8 "$sub")
+  out=$(cursor_limits)
+  token=
+  case $out in
+    *"$NL"*) plan_type=${out%%"$NL"*}; limits=${out#*"$NL"} ;;
+    *) plan_type=; limits=$out ;;
+  esac
+  printf '{"agent":"cursor","name":"cursor","folder":%s,"label":"Cursor","email":null,"organization":null,"keyId":%s,"plan":%s,"planType":%s,"usage":%s}' \
+    "$(json_str "cursor/${key_id:-none}")" "$(json_str_or_null "$key_id")" "$(json_str_or_null "$(cursor_plan "$plan_type")")" "$(json_str_or_null "$(lower "$plan_type")")" "$limits"
+}
+
+PI_AWK='
+function rec(k,   p) {
+  p = "." k
+  if (T[p] != "o" || V[p ".type"] != "oauth" || T[p ".access"] != "s" || V[p ".access"] == "") return
+  printf "%s\037%s\037%s\037%s\n", k, (T[p ".expires"] == "n" ? V[p ".expires"] : 0), (T[p ".accountId"] == "s" ? V[p ".accountId"] : ""), V[p ".access"]
+}
+{
+  s = $0; n = length(s); pos = 1; bad = 0
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "o") { print "unreadable"; exit }
+  rec("anthropic")
+  rec("openai-codex")
+}
+'
+
+PROFILE_AWK='
+function line(p) { v = T[p] == "s" ? V[p] : ""; gsub(/\n/, " ", v); print v }
+{
+  s = $0; n = length(s); pos = 1; bad = 0
+  pvalue("")
+  if (bad || T[""] != "o") exit
+  line(".account.email")
+  line(".organization.name")
+  line(".organization.organization_type")
+  line(".organization.plan_display_name")
+}
+'
+
+pi_dir() {
+  d=${PI_CODING_AGENT_DIR%/}
+  [ -n "$d" ] || d=$HOME/.pi/agent
+  [ -f "$d/auth.json" ] && printf '%s\n' "$d"
+}
+
+pi_profile() {
+  meta=
+  now_ms=$(($(date +%s) * 1000))
+  [ "${expires:-0}" -gt 0 ] 2>/dev/null && [ "$expires" -le "$now_ms" ] && return 0
+  command -v curl >/dev/null 2>&1 || return 0
+  resp=$(printf 'Authorization: Bearer %s\n' "$token" | curl -sS -i --suppress-connect-headers --connect-timeout 5 -m 10 -H @- -H 'anthropic-beta: oauth-2025-04-20' -H 'Accept: application/json' "$PROFILE_URL" 2>&1) || return 0
+  split_response
+  [ "$code" = 200 ] || return 0
+  meta=$(printf '%s' "$body" | tr -d '\n' | awk "$JSON_AWK$PROFILE_AWK")
+}
+
+pi_claude() {
+  refresher=Pi
+  pi_profile
+  email=$(printf '%s\n' "$meta" | sed -n 1p)
+  org=$(printf '%s\n' "$meta" | sed -n 2p)
+  kind=$(printf '%s\n' "$meta" | sed -n 3p)
+  shown=$(printf '%s\n' "$meta" | sed -n 4p)
+  sub=
+  case $kind in claude_?*) sub=${kind#claude_} ;; esac
+  best_token=$token
+  best_exp=${expires:-0}
+  best_sub=$sub
+  locked=
+  malformed=
+  limits=$(claude_limits)
+  best_token=
+  token=
+  label=Claude
+  [ -n "$email" ] && label=$(account_label "$email" "$org")
+  printf '{"agent":"claude","source":"pi","name":"pi","folder":%s,"label":%s,"email":%s,"organization":%s,"plan":%s,"planType":%s,"usage":%s}' \
+    "$(json_str "$pidir#anthropic")" "$(json_str "$label")" "$(json_str_or_null "$email")" "$(json_str_or_null "$org")" \
+    "$(json_str_or_null "$(claude_plan "$sub" "$shown" "")")" "$(json_str_or_null "$(lower "$sub")")" "$limits"
+}
+
+pi_codex() {
+  refresher=Pi
+  claims=$(jwt_claims "$token")
+  email=$(printf '%s' "$claims" | string_field email)
+  codex_plan=$(printf '%s' "$claims" | string_field chatgpt_plan_type)
+  claims=
+  limits=
+  codex_fetch
+  token=
+  [ -n "$limits" ] || limits=$(fail probe-error "The probe could not read this account's limits.")
+  plan=$(plan_label "$codex_plan")
+  label=${email%%@*}
+  [ -n "$label" ] || label=${plan:-Codex}
+  printf '{"agent":"codex","source":"pi","name":"pi","folder":%s,"label":%s,"email":%s,"organization":null,"plan":%s,"planType":%s,"usage":%s}' \
+    "$(json_str "$pidir#openai-codex")" "$(json_str "$label")" "$(json_str_or_null "$email")" "$(json_str_or_null "$plan")" "$(json_str_or_null "$(lower "$codex_plan")")" "$limits"
+}
+
+pi_accounts() {
+  pidir=$(pi_dir) || return 0
+  list=$(tr -d '\n\r' < "$pidir/auth.json" 2>/dev/null | awk "$JSON_AWK$PI_AWK")
+  [ "$list" = unreadable ] && list=
+  printf '%s\n' "$list" | {
+    sep=
+    us=$(printf '\037')
+    while IFS=$us read -r provider expires account_id token; do
+      case $provider in
+        anthropic) printf '%s%s' "$sep" "$(pi_claude)" ;;
+        openai-codex) printf '%s%s' "$sep" "$(pi_codex)" ;;
+        *) continue ;;
+      esac
+      token=
+      sep=,
+    done
+  }
+  list=
+}
+
+COPILOT_USERS_AWK='
+{
+  s = $0; n = length(s); pos = 1; bad = 0
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "o") { print "unreadable"; exit }
+  p = ".loggedInUsers"
+  if (T[p] != "a") exit
+  for (i = 0; i < N[p]; i++) {
+    h = V[p "." i ".host"]; l = V[p "." i ".login"]
+    if (T[p "." i ".host"] != "s" || T[p "." i ".login"] != "s" || l == "" || (h SUBSEP l) in seen) continue
+    seen[h SUBSEP l] = 1
+    printf "%s\037%s\n", h, l
+  }
+}
+'
+
+COPILOT_AWK='
+function num(p) { return T[p] == "n" ? V[p] + 0 : "" }
+{
+  s = $0; n = length(s); pos = 1; bad = 0
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "o") exit
+  printf "%s\n", (T[".copilot_plan"] == "s" ? V[".copilot_plan"] : "")
+  qs = ".quota_snapshots.premium_interactions"
+  if (T[qs] != "o") { printf "{\"ok\":false,\"error\":\"no-data\",\"message\":\"GitHub reports no Copilot allowance for this account.\"}"; exit }
+  credits = T[".token_based_billing"] == "b" && V[".token_based_billing"] == "true"
+  kind = credits ? "ai_credits" : "premium_requests"
+  label = credits ? "Credits" : "Premium"
+  if (T[qs ".unlimited"] == "b" && V[qs ".unlimited"] == "true") {
+    printf "{\"ok\":true,\"limits\":[],\"credits\":{\"label\":\"%s\",\"unlimited\":true}}", label
+    exit
+  }
+  left = num(qs ".percent_remaining")
+  if (left != "") used = 100 - left
+  else {
+    total = num(qs ".entitlement"); rest = num(qs ".remaining")
+    if (total == "" || rest == "" || total <= 0) exit
+    used = (total - rest) * 100 / total
+  }
+  if (used < 0) used = 0
+  if (used > 100) used = 100
+  if (T[".quota_reset_date_utc"] == "s" && V[".quota_reset_date_utc"] ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+(Z|[-+][0-9][0-9]:[0-9][0-9])$/) reset = q(".quota_reset_date_utc")
+  else if (T[".quota_reset_date"] == "s" && V[".quota_reset_date"] ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) reset = "\"" V[".quota_reset_date"] "T00:00:00Z\""
+  else reset = "null"
+  printf "{\"ok\":true,\"limits\":[{\"kind\":\"%s\",\"usedPercent\":%s,\"resetsAt\":%s}],\"credits\":null}", kind, used, reset
+}
+'
+
+copilot_plan() {
+  case $1 in
+    '') ;;
+    individual) printf 'Pro' ;;
+    individual_pro) printf 'Pro+' ;;
+    *) plan_label "$(printf '%s' "$1" | tr '_-' '  ')" ;;
+  esac
+}
+
+copilot_limits() {
+  if [ "$(uname -s)" != Darwin ]; then
+    fail unsupported-store "The probe reads Copilot CLI sign-ins only from the macOS keychain."
+    return 0
+  fi
+  if [ "$host" != https://github.com ]; then
+    fail unsupported-host "The probe reads Copilot usage only for github.com sign-ins."
+    return 0
+  fi
+  token=$(security find-generic-password -s copilot-cli -a "$host:$login:github" -w 2>/dev/null)
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$token" ]; then
+    token=
+    if [ "$rc" -eq 44 ] || [ "$rc" -eq 0 ]; then
+      fail not-signed-in "The Copilot CLI has no stored sign-in for $login. Sign in with copilot login."
+    else
+      fail keychain-locked "The login keychain is locked or refused access (security exit $rc). Unlock it on this machine."
+    fi
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    token=
+    fail no-curl "curl is not installed on this machine."
+    return 0
+  fi
+  resp=$(printf 'Authorization: token %s\n' "$token" | curl -sS -i --suppress-connect-headers --connect-timeout 5 -m 10 -H @- -H 'Accept: application/json' -H 'User-Agent: herdr-usage-mod' -H 'X-GitHub-Api-Version: 2025-04-01' "$COPILOT_USAGE_URL" 2>&1)
+  rc=$?
+  token=
+  if [ "$rc" -ne 0 ]; then
+    fail network "The usage request failed: $(printf '%s' "$resp" | tail -n 1)"
+    return 0
+  fi
+  split_response
+  case $code in
+    200) ;;
+    401) fail token-rejected "GitHub rejected the Copilot sign-in (HTTP 401). Sign in again with copilot login."; return 0 ;;
+    403|404) fail no-copilot "GitHub says this account has no Copilot access (HTTP $code)."; return 0 ;;
+    429) rate_limited GitHub; return 0 ;;
+    '') fail bad-response "The usage answer had no HTTP status line."; return 0 ;;
+    *) fail http-error "The usage request returned HTTP $code."; return 0 ;;
+  esac
+  out=$(printf '%s' "$body" | tr -d '\n' | awk "$JSON_AWK$COPILOT_AWK")
+  case $out in
+    *"$NL"?*) printf '%s' "$out" ;;
+    *) fail bad-response "The usage answer had no readable Copilot allowance." ;;
+  esac
+}
+
+copilot_account() {
+  key_id=$(sha8 "$host:$login")
+  out=$(copilot_limits)
+  case $out in
+    *"$NL"*) plan_type=${out%%"$NL"*}; limits=${out#*"$NL"} ;;
+    *) plan_type=; limits=$out ;;
+  esac
+  printf '{"agent":"copilot","name":"copilot","folder":%s,"label":%s,"email":null,"organization":null,"keyId":%s,"plan":%s,"planType":%s,"usage":%s}' \
+    "$(json_str "copilot/$key_id")" "$(json_str "$login")" "$(json_str "$key_id")" "$(json_str_or_null "$(copilot_plan "$plan_type")")" "$(json_str_or_null "$(lower "$plan_type")")" "$limits"
+}
+
+copilot_accounts() {
+  find_cli copilot >/dev/null || return 0
+  config=$HOME/.copilot/config.json
+  users=
+  [ -f "$config" ] && users=$(grep -v '^[[:space:]]*//' "$config" | tr -d '\n\r' | awk "$JSON_AWK$COPILOT_USERS_AWK")
+  if [ -z "$users" ] || [ "$users" = unreadable ]; then
+    printf '{"agent":"copilot","name":"copilot","folder":"copilot","label":"Copilot","email":null,"organization":null,"keyId":null,"plan":null,"planType":null,"usage":%s}' \
+      "$(fail not-signed-in "The Copilot CLI is not signed in on this machine. Sign in with copilot login.")"
+    return 0
+  fi
+  printf '%s\n' "$users" | {
+    sep=
+    us=$(printf '\037')
+    while IFS=$us read -r host login; do
+      [ -n "$login" ] || continue
+      printf '%s%s' "$sep" "$(copilot_account)"
+      sep=,
+    done
+  }
+}
+
+GROK_AUTH_AWK='
+function pick(k,   p) {
+  p = "." k
+  if (T[p] != "o" || T[p ".key"] != "s" || V[p ".key"] == "") return 0
+  printf "%s\037%s\037%s\037%s\037%s\n", (index(k, "https://auth.x.ai::") == 1 ? "supergrok" : "legacy"), (T[p ".expires_at"] == "n" ? V[p ".expires_at"] : ""), (T[p ".email"] == "s" ? V[p ".email"] : ""), (T[p ".user_id"] == "s" ? V[p ".user_id"] : ""), V[p ".key"]
+  return 1
+}
+{
+  s = $0; n = length(s); pos = 1; bad = 0
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "o") { print "unreadable"; exit }
+  for (k in T) if (k ~ /\.key$/) {
+    name = substr(k, 2, length(k) - 5)
+    if (index(name, "https://auth.x.ai::") == 1 && pick(name)) exit
+  }
+  for (k in T) if (k ~ /\.key$/) {
+    name = substr(k, 2, length(k) - 5)
+    if (name == "https://accounts.x.ai/sign-in" && pick(name)) exit
+  }
+}
+'
+
+GROK_AWK='
+function stamp(p) {
+  if (T[p] != "s" || V[p] !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+(Z|[-+][0-9][0-9]:[0-9][0-9])$/) return "null"
+  return q(p)
+}
+function cents(p) {
+  if (T[p] == "o") p = p ".val"
+  return (T[p] == "n" && V[p] ~ /^[0-9]+$/) ? V[p] + 0 : ""
+}
+function add(kind, used, reset) {
+  if (used > 100) used = 100
+  out = out (out == "" ? "" : ",") sprintf("{\"kind\":\"%s\",\"usedPercent\":%s,\"resetsAt\":%s}", kind, used, reset)
+}
+{
+  s = $0; n = length(s); pos = 1; bad = 0; out = ""
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "o") exit
+  printf "%s\n", (T[".subscriptionTier"] == "s" ? V[".subscriptionTier"] : "")
+  c = ".config"
+  if (T[c] != "o") { printf "{\"ok\":false,\"error\":\"no-data\",\"message\":\"Grok reports no plan usage for this account.\"}"; exit }
+  bare = !((c ".creditUsagePercent") in T) && !((c ".used") in T) && !((c ".monthlyLimit") in T)
+  weekly = toupper(V[c ".currentPeriod.type"]) ~ /WEEK/
+  used = ""
+  pct = V[c ".creditUsagePercent"] + 0
+  if (T[c ".creditUsagePercent"] == "n" && pct >= 0 && pct <= 100) used = pct
+  else if (weekly && cents(c ".used") != "" && cents(c ".monthlyLimit") > 0) used = cents(c ".used") * 100 / cents(c ".monthlyLimit")
+  else if (weekly && bare) used = 0
+  if (used != "") add("weekly", used, stamp(c ".currentPeriod.end") != "null" ? stamp(c ".currentPeriod.end") : stamp(c ".billingPeriodEnd"))
+  else if (!weekly && cents(c ".used") != "" && cents(c ".monthlyLimit") > 0) add("monthly", cents(c ".used") * 100 / cents(c ".monthlyLimit"), stamp(c ".billingPeriodEnd") != "null" ? stamp(c ".billingPeriodEnd") : stamp(c ".currentPeriod.end"))
+  if (out == "") printf "{\"ok\":false,\"error\":\"no-data\",\"message\":\"Grok reports no plan usage for this account.\"}"
+  else printf "{\"ok\":true,\"limits\":[%s]}", out
+}
+'
+
+grok_limits() {
+  if [ -z "$token" ]; then
+    fail not-signed-in "The Grok CLI is not signed in on this machine. Sign in with grok login."
+    return 0
+  fi
+  if [ -n "$expires" ]; then
+    exp=${expires%%.*}
+    [ "$exp" -gt 100000000000 ] 2>/dev/null && exp=$((exp / 1000))
+    if [ "$exp" -le "$(date +%s)" ] 2>/dev/null; then
+      token=
+      printf '{"ok":false,"error":"idle","message":%s,"expiredAt":%s}' \
+        "$(json_str "The Grok sign-in token expired, so this account has been idle since. The Grok CLI refreshes it on next use.")" "$((exp * 1000))"
+      return 0
+    fi
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    token=
+    fail no-curl "curl is not installed on this machine."
+    return 0
+  fi
+  resp=$(printf 'Authorization: Bearer %s\n' "$token" | curl -sS -i --suppress-connect-headers --connect-timeout 5 -m 10 -H @- -H 'x-xai-token-auth: xai-grok-cli' -H 'Accept: application/json' "$GROK_USAGE_URL" 2>&1)
+  rc=$?
+  token=
+  if [ "$rc" -ne 0 ]; then
+    fail network "The usage request failed: $(printf '%s' "$resp" | tail -n 1)"
+    return 0
+  fi
+  split_response
+  case $code in
+    200) ;;
+    401|403) fail token-rejected "xAI rejected the Grok sign-in (HTTP $code). Sign in again with grok login."; return 0 ;;
+    429) rate_limited xAI; return 0 ;;
+    '') fail bad-response "The usage answer had no HTTP status line."; return 0 ;;
+    *) fail http-error "The usage request returned HTTP $code."; return 0 ;;
+  esac
+  out=$(printf '%s' "$body" | tr -d '\n' | awk "$JSON_AWK$GROK_AWK")
+  case $out in
+    *"$NL"?*) printf '%s' "$out" ;;
+    *) fail bad-response "The usage answer had no readable Grok usage." ;;
+  esac
+}
+
+grok_account() {
+  find_cli grok >/dev/null || return 0
+  dir=${GROK_HOME%/}
+  [ -n "$dir" ] || dir=$HOME/.grok
+  found=
+  [ -f "$dir/auth.json" ] && found=$(tr -d '\n\r' < "$dir/auth.json" 2>/dev/null | awk "$JSON_AWK$GROK_AUTH_AWK")
+  if [ "$found" = unreadable ]; then
+    found=
+    printf '{"agent":"grok","name":"grok","folder":%s,"label":"Grok","email":null,"organization":null,"keyId":null,"plan":null,"planType":null,"usage":%s}' \
+      "$(json_str "$dir")" "$(fail credentials-unreadable "The stored Grok sign-in is in a form the probe does not know.")"
+    return 0
+  fi
+  us=$(printf '\037')
+  printf '%s\n' "$found" | {
+    IFS=$us read -r entry expires email user_id token
+    case $token in xai-*) exit 0 ;; esac
+    key_id=
+    [ -n "$user_id$email" ] && key_id=$(sha8 "${user_id:-$email}")
+    out=$(grok_limits)
+    token=
+    case $out in
+      *"$NL"*) plan_type=${out%%"$NL"*}; limits=${out#*"$NL"} ;;
+      *) plan_type=; limits=$out ;;
+    esac
+    plan=$plan_type
+    [ -n "$plan" ] || { [ "$entry" = supergrok ] && plan=SuperGrok; }
+    label=${email%%@*}
+    [ -n "$label" ] || label=Grok
+    printf '{"agent":"grok","name":"grok","folder":%s,"label":%s,"email":%s,"organization":null,"keyId":%s,"plan":%s,"planType":%s,"usage":%s}' \
+      "$(json_str "$dir")" "$(json_str "$label")" "$(json_str_or_null "$email")" "$(json_str_or_null "$key_id")" "$(json_str_or_null "$plan")" "$(json_str_or_null "$(lower "$plan_type" | tr ' ' '_')")" "$limits"
+  }
+  found=
+}
+
+KIRO_AWK='
+function num(p) { return T[p] == "n" ? V[p] + 0 : "" }
+{
+  s = $0; n = length(s); pos = 1; bad = 0
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "o" || T[".usageBreakdownList"] != "a") exit
+  found = ""
+  for (i = 0; i < N[".usageBreakdownList"]; i++) {
+    p = ".usageBreakdownList." i
+    if (V[p ".resourceType"] != "CREDIT") continue
+    if (found != "") { print "several"; exit }
+    found = p
+  }
+  if (found == "") { print "none"; exit }
+  p = found
+  limit = num(p ".usageLimitWithPrecision")
+  total = num(p ".currentUsageWithPrecision")
+  over = (p ".currentOveragesWithPrecision") in T ? num(p ".currentOveragesWithPrecision") : 0
+  if (limit == "" || total == "" || over == "" || limit < 0 || total < 0 || over < 0 || over > total) { print "bad"; exit }
+  if (T[p ".bonuses"] == "a" && N[p ".bonuses"] > 0) { print "bonus"; exit }
+  if (limit == 0) { print "none"; exit }
+  used = total - over
+  if (used > limit) { print "bad"; exit }
+  reset = (p ".nextDateReset") in T ? num(p ".nextDateReset") : num(".nextDateReset")
+  if (reset == "" || reset < 1000000000 || reset > 4102444800) { print "bad"; exit }
+  printf "ok\n%s\n%d\n", used * 100 / limit, reset
+}
+'
+
+kiro_db() {
+  if [ -n "$KIRO_DATA_DIR" ]; then printf '%s\n' "${KIRO_DATA_DIR%/}/data.sqlite3"
+  elif [ "$(uname -s)" = Darwin ]; then printf '%s\n' "$HOME/Library/Application Support/kiro-cli/data.sqlite3"
+  else
+    d=${XDG_DATA_HOME%/}
+    [ -n "$d" ] || d=$HOME/.local/share
+    printf '%s\n' "$d/kiro-cli/data.sqlite3"
+  fi
+}
+
+kiro_limits() {
+  if [ ! -f "$db" ]; then
+    fail not-signed-in "The Kiro CLI is not signed in on this machine. Sign in with kiro-cli login."
+    return 0
+  fi
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    fail no-sqlite3 "sqlite3 is not installed, so the probe cannot read the Kiro CLI's sign-in."
+    return 0
+  fi
+  token=$(sqlite3 -readonly "$db" "SELECT value FROM auth_kv WHERE key = 'kirocli:odic:token'" 2>/dev/null | tr -d '\n\r' | string_field access_token)
+  if [ -z "$token" ]; then
+    fail not-signed-in "The Kiro CLI has no stored sign-in on this machine. Sign in with kiro-cli login."
+    return 0
+  fi
+  profile=$(sqlite3 -readonly "$db" "SELECT value FROM state WHERE key = 'api.codewhisperer.profile'" 2>/dev/null | tr -d '\n\r')
+  arn=
+  if [ -n "$profile" ]; then
+    arn=$(printf '%s' "$profile" | string_field arn)
+    case $arn in
+      arn:aws:codewhisperer:*:*:profile/?*) ;;
+      *) token=; fail unsupported-region "The Kiro CLI's profile is in a form the probe does not know."; return 0 ;;
+    esac
+  fi
+  region=us-east-1
+  [ -n "$arn" ] && region=$(printf '%s' "$arn" | cut -d: -f4)
+  case $region in
+    us-east-1) url=https://codewhisperer.us-east-1.amazonaws.com/ ;;
+    eu-central-1) url=https://q.eu-central-1.amazonaws.com/ ;;
+    *) token=; fail unsupported-region "The probe reads Kiro usage only for the us-east-1 and eu-central-1 profiles."; return 0 ;;
+  esac
+  if ! command -v curl >/dev/null 2>&1; then
+    token=
+    fail no-curl "curl is not installed on this machine."
+    return 0
+  fi
+  data='{}'
+  [ -n "$arn" ] && data=$(printf '{"profileArn":%s}' "$(json_str "$arn")")
+  resp=$(printf 'Authorization: Bearer %s\n' "$token" | curl -sS -i --suppress-connect-headers --connect-timeout 5 -m 10 -H @- -H 'Content-Type: application/x-amz-json-1.0' -H 'X-Amz-Target: AmazonCodeWhispererService.GetUsageLimits' --data "$data" "$url" 2>&1)
+  rc=$?
+  token=
+  if [ "$rc" -ne 0 ]; then
+    fail network "The usage request failed: $(printf '%s' "$resp" | tail -n 1)"
+    return 0
+  fi
+  split_response
+  case $code in
+    200) ;;
+    401|403)
+      if printf '%s' "$body" | grep -qi expired; then
+        printf '{"ok":false,"error":"idle","message":%s,"expiredAt":null}' \
+          "$(json_str "The Kiro CLI's sign-in token expired, so this account is idle. The Kiro CLI refreshes it on next use.")"
+      else
+        fail token-rejected "Kiro rejected the sign-in (HTTP $code). Sign in again with kiro-cli login."
+      fi
+      return 0 ;;
+    429) rate_limited Kiro; return 0 ;;
+    '') fail bad-response "The usage answer had no HTTP status line."; return 0 ;;
+    *) fail http-error "The usage request returned HTTP $code."; return 0 ;;
+  esac
+  out=$(printf '%s' "$body" | tr -d '\n' | awk "$JSON_AWK$KIRO_AWK")
+  case $(printf '%s\n' "$out" | sed -n 1p) in
+    ok)
+      pct=$(printf '%s\n' "$out" | sed -n 2p)
+      reset=$(printf '%s\n' "$out" | sed -n 3p)
+      printf '{"ok":true,"limits":[{"kind":"monthly_credits","usedPercent":%s,"resetsAt":%s}]}' "$pct" "$(awk -v t="$reset" "$ISO_AWK"'BEGIN { print iso(t) }')" ;;
+    none) fail no-data "Kiro reports no monthly credits for this account." ;;
+    several) fail bad-response "Kiro reported several credit balances for this account." ;;
+    bonus) fail bonus-credits "Kiro counts bonus credits into this account's usage, so the plan's share cannot be read." ;;
+    *) fail bad-response "The usage answer had no readable monthly credits." ;;
+  esac
+}
+
+kiro_account() {
+  find_cli kiro-cli >/dev/null || return 0
+  db=$(kiro_db)
+  limits=$(kiro_limits)
+  token=
+  printf '{"agent":"kiro","name":"kiro","folder":%s,"label":"Kiro","email":null,"organization":null,"keyId":null,"plan":null,"planType":null,"usage":%s}' \
+    "$(json_str "$db")" "$limits"
+}
+
+KIMI_AUTH_AWK='
+{
+  s = $0; n = length(s); pos = 1; bad = 0
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "o") { print "unreadable"; exit }
+  e = ""
+  if (T[".expires_at"] == "n" || (T[".expires_at"] == "s" && V[".expires_at"] ~ /^[0-9]+(\.[0-9]+)?$/)) e = int(V[".expires_at"])
+  printf "%s\037%s\n", e, (T[".access_token"] == "s" ? V[".access_token"] : "")
+}
+'
+
+KIMI_AWK='
+function num(p) {
+  if (T[p] == "n" || (T[p] == "s" && V[p] ~ /^-?[0-9]+(\.[0-9]+)?$/)) return V[p] + 0
+  return ""
+}
+function stamp(p) {
+  if (T[p] != "s" || V[p] !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+(Z|[-+][0-9][0-9]:[0-9][0-9])$/) return "null"
+  return q(p)
+}
+function counted(p,   limit, used, rest) {
+  limit = num(p ".limit")
+  if (limit == "" || limit <= 0) return ""
+  if ((p ".used") in T) used = num(p ".used")
+  else { rest = num(p ".remaining"); used = rest == "" ? "" : limit - rest }
+  if (used == "" || used < 0) return ""
+  return used * 100 / limit
+}
+function countReset(p) {
+  if (stamp(p ".resetTime") != "null") return stamp(p ".resetTime")
+  if (stamp(p ".reset_time") != "null") return stamp(p ".reset_time")
+  if (stamp(p ".resetAt") != "null") return stamp(p ".resetAt")
+  return stamp(p ".reset_at")
+}
+function pool(key, kind, cp,   p, r, pct, reset, c) {
+  p = ".usages." key
+  pct = ""
+  if (T[p] == "o") {
+    r = num(p ".used_ratio")
+    if (r != "" && r >= 0 && r <= 1) { pct = r * 100; reset = stamp(p ".reset_time") }
+  }
+  if (cp != "" && T[cp] == "o") {
+    c = counted(cp)
+    if (c != "" && (pct == "" || (substr(countReset(cp), 1, 20) == substr(reset, 1, 20) && c > pct))) {
+      if (pct == "" && T[p] == "o") return
+      pct = c; reset = countReset(cp)
+    }
+  }
+  if (pct == "") return
+  out = out (out == "" ? "" : ",") sprintf("{\"kind\":\"%s\",\"usedPercent\":%s,\"resetsAt\":%s}", kind, pct, reset)
+}
+{
+  s = $0; n = length(s); pos = 1; bad = 0; out = ""
+  pvalue("")
+  ws()
+  if (bad || pos <= n || T[""] != "o") exit
+  level = V[".user.membership.level"]
+  sub(/^LEVEL_/, "", level)
+  printf "%s\n", level
+  rolling = ""
+  if (T[".limits"] == "a")
+    for (i = 0; i < N[".limits"]; i++)
+      if (num(".limits." i ".window.duration") == 300 && V[".limits." i ".window.timeUnit"] == "TIME_UNIT_MINUTE") { rolling = ".limits." i ".detail"; break }
+  pool("limit_5h", "rolling", rolling)
+  pool("limit_7d", "weekly", ".usage")
+  pool("limit_month_total", "monthly", "")
+  if (out == "") printf "{\"ok\":false,\"error\":\"no-data\",\"message\":\"Kimi reports no usage windows for this account.\"}"
+  else printf "{\"ok\":true,\"limits\":[%s]}", out
+}
+'
+
+kimi_plan() {
+  [ -n "$1" ] || return 0
+  plan_label "$(lower "$1" | tr '_' ' ')"
+}
+
+kimi_limits() {
+  if [ -z "$token" ]; then
+    fail not-signed-in "The Kimi CLI is not signed in on this machine. Sign in with kimi."
+    return 0
+  fi
+  if [ -n "$expires" ] && [ "$expires" -le $(($(date +%s) + 60)) ]; then
+    token=
+    printf '{"ok":false,"error":"idle","message":%s,"expiredAt":%s}' \
+      "$(json_str "The Kimi CLI's sign-in lasts about 15 minutes and has expired. The Kimi CLI renews it the next time it runs.")" "$((expires * 1000))"
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    token=
+    fail no-curl "curl is not installed on this machine."
+    return 0
+  fi
+  device=
+  [ -f "$home/device_id" ] && device=$(tr -d '\n\r' < "$home/device_id" | tr -cd 'A-Za-z0-9-')
+  platform=Linux
+  [ "$(uname -s)" = Darwin ] && platform=macOS
+  resp=$({
+    printf 'Authorization: Bearer %s\n' "$token"
+    [ -n "$device" ] && printf 'X-Msh-Device-Id: %s\n' "$device"
+  } | curl -sS -i --suppress-connect-headers --connect-timeout 5 -m 10 -H @- -H 'Accept: application/json' -H 'User-Agent: herdr-usage-mod' -H "X-Msh-Platform: $platform" "$KIMI_USAGE_URL" 2>&1)
+  rc=$?
+  token=
+  if [ "$rc" -ne 0 ]; then
+    fail network "The usage request failed: $(printf '%s' "$resp" | tail -n 1)"
+    return 0
+  fi
+  split_response
+  case $code in
+    200) ;;
+    401|403) fail token-rejected "Kimi rejected the sign-in (HTTP $code). Run kimi to renew it, or sign in again."; return 0 ;;
+    429) rate_limited Kimi; return 0 ;;
+    '') fail bad-response "The usage answer had no HTTP status line."; return 0 ;;
+    *) fail http-error "The usage request returned HTTP $code."; return 0 ;;
+  esac
+  out=$(printf '%s' "$body" | tr -d '\n' | awk "$JSON_AWK$KIMI_AWK")
+  case $out in
+    *"$NL"?*) printf '%s' "$out" ;;
+    *) fail bad-response "The usage answer had no readable Kimi usage." ;;
+  esac
+}
+
+kimi_account() {
+  find_cli kimi >/dev/null || return 0
+  home=${KIMI_CODE_HOME%/}
+  [ -n "$home" ] || home=$HOME/.kimi-code
+  file=$home/credentials/kimi-code.json
+  found=
+  [ -f "$file" ] && found=$(tr -d '\n\r' < "$file" 2>/dev/null | awk "$JSON_AWK$KIMI_AUTH_AWK")
+  if [ "$found" = unreadable ]; then
+    found=
+    printf '{"agent":"kimi","name":"kimi","folder":%s,"label":"Kimi","email":null,"organization":null,"keyId":null,"plan":null,"planType":null,"usage":%s}' \
+      "$(json_str "$home")" "$(fail credentials-unreadable "The stored Kimi sign-in is in a form the probe does not know.")"
+    return 0
+  fi
+  us=$(printf '\037')
+  printf '%s\n' "$found" | {
+    IFS=$us read -r expires token
+    out=$(kimi_limits)
+    token=
+    case $out in
+      *"$NL"*) plan_type=${out%%"$NL"*}; limits=${out#*"$NL"} ;;
+      *) plan_type=; limits=$out ;;
+    esac
+    printf '{"agent":"kimi","name":"kimi","folder":%s,"label":"Kimi","email":null,"organization":null,"keyId":null,"plan":%s,"planType":%s,"usage":%s}' \
+      "$(json_str "$home")" "$(json_str_or_null "$(kimi_plan "$plan_type")")" "$(json_str_or_null "$(lower "$plan_type")")" "$limits"
+  }
+  found=
+}
+
+account=$(opencode_accounts)
+[ -n "$account" ] && accounts="$accounts${accounts:+,}$account"
+account=$(cursor_account)
+[ -n "$account" ] && accounts="$accounts${accounts:+,}$account"
+account=$(copilot_accounts)
+[ -n "$account" ] && accounts="$accounts${accounts:+,}$account"
+account=$(grok_account)
+[ -n "$account" ] && accounts="$accounts${accounts:+,}$account"
+account=$(kiro_account)
+[ -n "$account" ] && accounts="$accounts${accounts:+,}$account"
+account=$(kimi_account)
+[ -n "$account" ] && accounts="$accounts${accounts:+,}$account"
+account=$(pi_accounts)
+[ -n "$account" ] && accounts="$accounts${accounts:+,}$account"
 
 printf '{"version":1,"machine":{"host":%s,"os":%s},"generatedAt":"%s","accounts":[%s]}\n' \
   "$(json_str "$(uname -n)")" "$(json_str "$(uname -s)")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$accounts"

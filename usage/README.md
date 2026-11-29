@@ -1,8 +1,9 @@
 # usage
 
 A mod for [Herdr.app](https://herdr.dev). It shows plan usage for every Claude
-Code and Codex account on this computer and on every connected remote machine,
-in the sidebar under the agents list.
+Code and Codex account, every OpenCode Go subscription, and every Cursor,
+GitHub Copilot, Grok, Kiro and Kimi CLI sign-in, on this computer and on every
+connected remote machine, in the sidebar under the agents list.
 
 ![Usage](./preview.png)
 
@@ -15,6 +16,29 @@ figures.
   - **Claude Code:** each `~/.claude` and `~/.claude-*` folder that is signed
     in, plus `CLAUDE_CONFIG_DIR`.
   - **Codex:** `~/.codex`, each `~/.codex-*` folder, and `CODEX_HOME`.
+  - **OpenCode Go:** each OpenCode account that `opencode auth login`
+    signed in, read with `opencode auth export`. One account and workspace
+    shows once. An account without a Go subscription says so, greyed.
+    OpenCode's other provider sign-ins are not shown.
+  - **Cursor:** the account the Cursor CLI (`cursor-agent`) is signed in to.
+    The Cursor desktop app's own sign-in is not read.
+  - **GitHub Copilot:** each GitHub user the Copilot CLI (`copilot`) is
+    signed in as, on macOS. Its token is read from the login keychain.
+  - **Grok (unverified):** the account the Grok CLI (`grok login`) is signed
+    in to, in `~/.grok/auth.json` or `GROK_HOME`. An xAI API key has no plan
+    quota and is skipped. This support is built from public write-ups and
+    has not been checked against a live Grok account.
+  - **Kiro (unverified):** the account `kiro-cli` is signed in to, read from
+    the CLI's own database with `sqlite3`. A machine without `sqlite3` says
+    so. Built from public sources and not checked against a live account.
+  - **Kimi (unverified):** the account the Kimi Code CLI (`kimi`) is signed
+    in to, in `~/.kimi-code/credentials/kimi-code.json` or under
+    `KIMI_CODE_HOME`. Its sign-in lasts about 15 minutes, so the account is
+    often idle: it then shows its last figures dimmed and asks you to open
+    Kimi. Built from public sources and not checked against a live account.
+  - **Pi:** each Claude (Pro, Max or Team) and ChatGPT (Codex) plan that Pi
+    is signed in to, in `~/.pi/agent/auth.json`, or `PI_CODING_AGENT_DIR`.
+    Pi's API keys and other providers are skipped.
 - Asks each machine with a small shell probe that Herdr runs there through its
   `exec`. Nothing is installed on a remote. The probe needs only `curl` and
   stock tools.
@@ -22,9 +46,24 @@ figures.
   - Claude accounts read Anthropic's usage endpoint, as Claude Code's `/usage`
     does.
   - Codex accounts read the endpoint Codex itself calls.
+  - OpenCode Go reads OpenCode's Go usage API.
+  - Cursor reads the usage summary that cursor.com's dashboard shows. Cursor
+    does not document it, so it can change without notice.
+  - Copilot reads the allowance that the Copilot CLI's own `/usage` shows.
+    GitHub does not document this endpoint either.
+  - Grok reads the billing endpoint the Grok CLI uses, as described by
+    CodexBar and pi-subscription-usage. It is not documented by xAI.
+  - Kiro reads the usage limits the Kiro CLI itself reads, as CodexBar
+    describes. It is not documented by Kiro. The probe never runs `kiro-cli`,
+    so a check starts no chat and spends no credits.
+  - Kimi reads the Kimi Code usage endpoint, as CodexBar and Hermes describe.
+  - Pi's sign-ins read the same Claude and Codex endpoints as above. A Pi
+    Claude sign-in is named by Anthropic's profile endpoint, which Claude
+    Code uses for its own account details.
 - Keeps sign-in tokens safe:
-  - A token goes from the keychain or the sign-in file to `curl` on its input,
-    and nowhere else. It is never in a process argument, a log or a file.
+  - A token goes from the keychain, the sign-in file or `opencode auth export`
+    to `curl` on its input, and nowhere else. It is never in a process
+    argument, a log or a file.
   - It never refreshes a token. A refresh would sign the agent out.
 - Asks each machine every 15 minutes, and later when a vendor rate-limits it.
   The refresh button in the header asks every machine at once. While the
@@ -37,26 +76,50 @@ figures.
 The block starts folded. Click the "Usage" header or any mascot to unfold it,
 and click the header again to fold it. The block remembers the choice.
 
+The block sets its own height. Folded, it is as tall as its header and its
+rows of marks, and the lists above it take the rest of the sidebar. Unfolded,
+it grows to 360 px, room for about two cards and the head of a third, and the
+cards scroll inside it. On the narrow rail it is as tall as its rows.
+
 One account signed in on several machines is one account here: the mod
 matches the agent, the email address and the organization, and shows the
 figures from the newest check. When the same account fails on another
 machine, that machine's reason still shows on the card and on hover.
 
+A Pi sign-in to the same Claude or ChatGPT account as Claude Code or Codex
+folds into that account, and its card says "also via Pi". A Pi sign-in to
+another account is its own mark, and its card says "via Pi".
+
 - **Folded:** one mark per account, in one row. Claude Code accounts come
-  first, then Codex. Each mark shows the account's tightest limit:
-  - **Claude Code:** a pixel mascot traced from Claude Code's own mark. It
-    fills column by column, from left to right, in that limit's color as the
-    limit is used.
-  - **Codex:** Codex's own logo, unaltered. A tint in that limit's color
-    covers it from the left as the limit is used, and a small face in the
-    corner carries the mood. The logo is Herdr's own Codex icon, from
+  first, then Codex, OpenCode Go, Cursor, Copilot, Grok, Kiro and Kimi. Each
+  mark shows the account's tightest limit:
+  - **Claude Code:** a pixel mascot traced from Claude Code's own mark. The
+    whole mascot takes that limit's color, so it turns from green to red as
+    the limit is used.
+  - **Codex:** the Codex logo shape alone, as tall as the Claude mascot,
+    with no square behind it and no face. The whole logo takes that limit's
+    color, so it turns from green to red as the limit is used. It is grey
+    when the account is idle, and in the alert color when it has an error.
+    The shape comes from Herdr's own Codex icon, from LobeHub's icon set
+    (MIT).
+  - **OpenCode Go:** the OpenCode logo shape, drawn the same way as the
+    Codex logo. The shape comes from Herdr's own OpenCode icon, from
     LobeHub's icon set (MIT).
-  - **Mood:** calm below 50%, squinting below 75%, sweating below 90%, panic
-    from 90%. A limit the vendor flags as a warning is at least sweating.
-    Asleep, in grey, is an idle account with no figures. Knocked out, with
-    crossed eyes, is an account with an error. An account that shows kept
-    figures keeps its last mood, dimmed.
-  - The account nearest its limit has a tinted background.
+  - **Cursor:** the Cursor logo shape, drawn the same way. The shape comes
+    from Herdr's own Cursor icon, from LobeHub's icon set (MIT).
+  - **GitHub Copilot:** the Copilot logo shape, drawn the same way, from
+    Herdr's own Copilot icon, from LobeHub's icon set (MIT).
+  - **Grok:** the Grok logo shape, drawn the same way, from Herdr's own Grok
+    icon, from LobeHub's icon set (MIT).
+  - **Kiro:** the Kiro ghost without its purple square, drawn the same way,
+    from Herdr's own Kiro icon.
+  - **Kimi:** the Kimi logo shape in one color, drawn the same way, from
+    Herdr's own Kimi icon, from LobeHub's icon set (MIT).
+  - **Mood**, for the Claude mascot: calm below 50%, squinting below 75%,
+    sweating below 90%, panic from 90%. A limit the vendor flags as a warning
+    is at least sweating. Asleep, in grey, is an idle account with no figures.
+    Knocked out, with crossed eyes and in the alert color, is an account with
+    an error. An account that shows kept figures keeps its last look, dimmed.
   - Hover a mark for the account, its plan, its machines, every limit with its
     percent and reset, its credits, and the reason when it failed.
   - A machine that cannot be read, or is still being checked, is a small chip
@@ -88,9 +151,27 @@ machine, that machine's reason still shows on the card and on hover.
     - One row per limit window, named by its length, such as 5-hour, Weekly
       or 30-day. A named limit, such as Code review, gets a small heading.
     - **Credits:** the balance, "available" or "unlimited".
-- **Colors:** green below 50%, yellow below 75%, the theme's warning color
-  below 90%, red from 90%. A limit the vendor flags takes the warning color or
-  red sooner.
+  - **OpenCode Go rows:** 5-hour, Weekly and Monthly, each with its share of
+    the Go allowance used and when it resets. A window OpenCode reports as
+    rate limited shows full.
+  - **Cursor rows:** Plan, the share of the plan's included usage, and API,
+    the share of the separate API bucket. Both reset at the end of the
+    monthly billing cycle, shown as a date.
+  - **GitHub Copilot row:** Credits when GitHub bills the plan in AI credits,
+    or Premium for premium requests: the share of the monthly allowance used,
+    and when it resets. An unlimited plan shows "unlimited" instead.
+  - **Grok rows (unverified):** Weekly, the share of the SuperGrok weekly
+    pool used and when it resets. An account billed only monthly shows a
+    Monthly row instead.
+  - **Kiro row (unverified):** Credits, the share of the month's plan credits
+    used, not counting overage, and the date they reset.
+  - **Kimi rows (unverified):** 5-hour, Weekly and Monthly, as the account
+    has them. Plans bought after Kimi's new plans have no Weekly row.
+- **Colors:** each mark, bar and percent blends smoothly by its own percent,
+  from bright green at 0% through yellow at 50%, orange at 75% and bright red
+  at 90%, to burgundy at 100%. A limit the vendor flags as a warning takes at
+  least the 75% color, and any stronger flag at least the 90% color. Light
+  themes get a darker blend of the same colors, so yellow stays readable.
 - **Narrow rail:** below 160 px wide the block shows one number per account:
   its tightest percent. An account in error shows its kept percent, dimmed,
   or "!" when it has no kept figures. "×" or "…" marks a machine that cannot
@@ -113,6 +194,23 @@ still shows.
 | The login keychain is locked | Unlock the keychain on that machine. |
 | Sign-in rejected, sign in again | Run `/login` in Claude Code, or `codex login`. |
 | Not signed in, or no sign-in found | Sign in to that agent on that machine. |
+| OpenCode rejected the sign-in | Run `opencode auth login` again. |
+| This OpenCode account has no Go subscription | Nothing to do, or subscribe to Go in OpenCode Console. |
+| OpenCode could not list its stored sign-ins | Run `opencode auth list` on that machine to see why. |
+| The Cursor CLI is not signed in | Run `cursor-agent login` on that machine. |
+| Cursor rejected the sign-in | Run `cursor-agent login` again. |
+| The Copilot CLI is not signed in | Run `copilot login` on that machine. |
+| GitHub rejected the Copilot sign-in | Run `copilot login` again. |
+| This account has no Copilot access | Nothing to do. The mark stays grey. |
+| Copilot sign-ins are read only on macOS, or only for github.com | The probe cannot read this sign-in yet. |
+| The Grok CLI is not signed in | Run `grok login` on that machine. |
+| xAI rejected the Grok sign-in | Run `grok login` again. |
+| The Kiro CLI is not signed in | Run `kiro-cli login` on that machine. |
+| sqlite3 is not installed | Install `sqlite3` on that machine to see its Kiro account. |
+| Kiro counts bonus credits into this account's usage | The plan's share cannot be read while bonus credits are in use. |
+| The Kimi CLI is not signed in | Run `kimi` on that machine and sign in. |
+| Idle, open Kimi to refresh | Kimi's sign-in expires after about 15 minutes. Run `kimi` to renew it. |
+| Idle since a time, open Pi to refresh | Pi's sign-in token expired. Use Pi once. |
 | Codex keeps the sign-in in the keyring | The probe reads only `auth.json`. Use the file store to see this account. |
 | API key, or no plan limits | Nothing to do. That account has no plan limits. |
 | The sign-in is in a form the probe does not know | Sign in to that agent again. |
@@ -140,8 +238,13 @@ https://github.com/mike-bronner/herdr-extensions/tree/main/usage.
    the `agents` block:
 
    ```json
-   { "id": "usage", "type": "block", "content": { "mod": "usage" }, "size": { "px": 560 }, "min": 120 }
+   { "id": "usage", "type": "block", "content": { "mod": "usage" }, "size": { "px": 70 } }
    ```
+
+   Give the block a `px` size and no `min`, because the mod resizes it with
+   `layout.resize` as it folds and unfolds. A `min` above the folded height
+   leaves empty space under the marks. The other blocks in the column need a
+   `weight` size, so they take the space the block frees.
 
 4. Make sure the layout loads: no `layout.error` appears, and
    `herdr-app status` lists no errors.

@@ -1,5 +1,10 @@
-export const CLAUDE_ORANGE = "#D97757";
-export const CODEX_LOGO = "icons/codex.svg";
+export const CODEX_LOGO = "mods/usage/codex.svg";
+export const OPENCODE_LOGO = "mods/usage/opencode.svg";
+export const CURSOR_LOGO = "mods/usage/cursor.svg";
+export const COPILOT_LOGO = "mods/usage/copilot.svg";
+export const GROK_LOGO = "mods/usage/grok.svg";
+export const KIRO_LOGO = "mods/usage/kiro.svg";
+export const KIMI_LOGO = "mods/usage/kimi.svg";
 export const MOODS = ["calm", "squint", "sweat", "panic", "sleep", "ko"];
 
 const CLAUDE = [
@@ -14,15 +19,6 @@ const CLAUDE = [
   "...#.#....#.#...",
   "...#.#....#.#...",
 ];
-
-const FACES = {
-  calm: [".......", ".#...#.", ".......", ".#...#.", "..###.."],
-  squint: [".......", "##...##", ".......", "..###..", "......."],
-  sweat: ["......w", ".#...#w", ".......", "..###..", "......."],
-  panic: [".#...#.", ".#...#.", ".......", "..###..", "..#.#.."],
-  sleep: [".......", "##...##", ".......", "...#...", "......."],
-  ko: ["#.#.#.#", ".#...#.", "#.#.#.#", ".......", "..###.."],
-};
 
 function edit(grid, changes) {
   const g = grid.map((line) => [...line]);
@@ -52,8 +48,8 @@ function claudeMood(mood) {
 
 const known = (mood) => (MOODS.includes(mood) ? mood : "calm");
 
-export function gridOf(kind, mood) {
-  return kind === "face" ? FACES[known(mood)] : claudeMood(known(mood));
+export function gridOf(mood) {
+  return claudeMood(known(mood));
 }
 
 export function rectsOf(grid) {
@@ -84,31 +80,13 @@ export function rectsOf(grid) {
   return rects;
 }
 
-const SHEET = Object.fromEntries(["claude", "face"].flatMap((kind) => MOODS.map((mood) => {
-  const grid = gridOf(kind, mood);
-  return [`${kind}:${mood}`, { cols: grid[0].length, rows: grid.length, rects: rectsOf(grid) }];
-})));
+const SHEET = Object.fromEntries(MOODS.map((mood) => {
+  const grid = gridOf(mood);
+  return [mood, { cols: grid[0].length, rows: grid.length, rects: rectsOf(grid) }];
+}));
 
-export const sprite = (kind, mood) => SHEET[`${kind === "face" ? "face" : "claude"}:${known(mood)}`];
+export const sprite = (mood) => SHEET[known(mood)];
 
 export function moodOf(lv) {
   return { low: "calm", medium: "squint", high: "sweat", critical: "panic", idle: "sleep", error: "ko" }[lv] ?? "calm";
-}
-
-export function drainedColumns(percent, cols) {
-  const p = Number.isFinite(percent) ? Math.min(Math.max(percent, 0), 100) : 0;
-  return Math.round((p / 100) * cols);
-}
-
-export function pieces(s, used) {
-  const out = [];
-  for (const rect of s.rects) {
-    if (rect.ch !== "#" || used <= rect.c || used >= rect.c + rect.w) {
-      out.push({ ...rect, drained: rect.ch === "#" && used >= rect.c + rect.w });
-      continue;
-    }
-    out.push({ ...rect, w: used - rect.c, drained: true });
-    out.push({ ...rect, c: used, w: rect.c + rect.w - used, drained: false });
-  }
-  return out;
 }
