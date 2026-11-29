@@ -20,6 +20,7 @@ import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bo
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SYNC_MS = 5000;
+export const CATCH_UP_MS = 60000;
 const CLOCK_MS = 1000;
 const ZOOM_MS = 250;
 const SETTLE_MS = 120;
@@ -173,6 +174,7 @@ export default class AgentChat extends View {
     this.beatText = null;
     this.noting = Promise.resolve();
     this.runningKey = rowsKey([]);
+    this.caughtUp = Date.now();
     this.pane = chatPane(panes(), p.pane) ?? ownPane(panes(), this.terminal, shared(PANES_KEY));
     this.latestAt = shared(LATEST_KEY)?.at ?? null;
     this.zoomed = false;
@@ -254,9 +256,15 @@ export default class AgentChat extends View {
         this.watchBridge(cx);
         await this.locate(cx);
         const feed = this.feed;
-        if (!feed || this.watching === feed) return;
-        this.watchFeed(cx, feed);
-        await this.sync(cx, null);
+        if (!feed) return;
+        if (this.watching !== feed) {
+          this.watchFeed(cx, feed);
+          await this.sync(cx, null);
+          return;
+        }
+        if (Date.now() - this.caughtUp < CATCH_UP_MS) return;
+        this.caughtUp = Date.now();
+        await this.sync(cx, null, true);
       });
     });
   }
@@ -792,12 +800,12 @@ export default class AgentChat extends View {
       alive: () => !this.closed,
       settled: async (id) => {
         const feed = this.feed;
-        if (feed) await feed.sync([feed.files.main], files(cx));
+        if (feed) await feed.sync([feed.files.main], this.feedIo(cx));
         return settled(this.feed?.turns(), id);
       },
       call: async (card) => {
         const feed = this.feed;
-        if (feed) await feed.sync([feed.files.main, ...(card.agent_id ? [`${feed.files.subagents}/agent-${card.agent_id}.jsonl`] : [])], files(cx));
+        if (feed) await feed.sync([feed.files.main, ...(card.agent_id ? [`${feed.files.subagents}/agent-${card.agent_id}.jsonl`] : [])], this.feedIo(cx));
         return callItem(this.feed?.turns(), card.id);
       },
     };
@@ -1020,10 +1028,14 @@ export default class AgentChat extends View {
     await this.sync(cx, null);
   }
 
-  async sync(cx, changed) {
+  feedIo(cx) {
+    return { ...files(cx), failed: (file, error) => this.log("feed read failed", { terminal: this.terminal, file, error: String(error?.message ?? error) }) };
+  }
+
+  async sync(cx, changed, pending = false) {
     const feed = this.feed;
     if (!feed) return;
-    await feed.sync(changed, files(cx));
+    await (pending ? feed.catchUp(this.feedIo(cx)) : feed.sync(changed, this.feedIo(cx)));
     if (this.feed !== feed || feed.version === this.seen) return;
     this.observe();
     this.refresh();

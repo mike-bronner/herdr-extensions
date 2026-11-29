@@ -30,6 +30,9 @@ export function createFeed(path, make = createReader) {
   const metas = new Map();
   let version = 0;
   let ready = false;
+  let incomplete = true;
+  const missed = new Set();
+  const throws = new Map();
   let chain = Promise.resolve();
   const checked = new WeakSet();
 
@@ -45,7 +48,17 @@ export function createFeed(path, make = createReader) {
     return started;
   }
 
-  async function bounded(io, key, call) {
+  const absent = (error) => error?.code === "ENOENT" || /ENOENT/.test(String(error?.message ?? error));
+
+  const capped = (file) => (throws.get(file) ?? 0) >= FILE_TRIES;
+
+  function fail(io, file, error) {
+    if (capped(file)) return;
+    throws.set(file, (throws.get(file) ?? 0) + 1);
+    if (typeof io.failed === "function") io.failed(file, error);
+  }
+
+  async function bounded(io, key, call, file) {
     const LATE = Symbol("late");
     const started = once(key, call);
     try {
@@ -55,7 +68,8 @@ export function createFeed(path, make = createReader) {
       started.misses += 1;
       if (started.misses >= FILE_TRIES && pending.get(key) === started) pending.delete(key);
       return null;
-    } catch {
+    } catch (error) {
+      if (!absent(error)) fail(io, file, error);
       return null;
     }
   }
@@ -85,51 +99,105 @@ export function createFeed(path, make = createReader) {
 
   async function grow(file, io) {
     const done = bytes.get(file) ?? 0;
-    const text = await bounded(io, `${file}\n${done}`, () => (done === 0 ? io.read(file) : io.tail(file, done)));
-    if (typeof text !== "string") return false;
+    const text = await bounded(io, `${file}\n${done}`, () => (done === 0 ? io.read(file) : io.tail(file, done)), file);
+    if (typeof text !== "string") return null;
     if (file === files.main) ready = true;
     const whole = complete(text);
     if (!whole) return false;
     let consumed = done;
-    for (const piece of chunks(whole, CHUNK)) {
-      reader.push(piece, file);
-      consumed += utf8Length(piece);
-      bytes.set(file, consumed);
-      if (whole.length > CHUNK) await io.pause();
+    let failure = null;
+    try {
+      for (const piece of chunks(whole, CHUNK)) {
+        try {
+          reader.push(piece, file);
+        } catch (error) {
+          failure ??= error;
+        } finally {
+          consumed += utf8Length(piece);
+          bytes.set(file, consumed);
+        }
+        if (whole.length > CHUNK) await io.pause();
+      }
+    } finally {
+      version += 1;
     }
-    version += 1;
+    if (failure) throw failure;
     return true;
   }
 
   async function names(io) {
-    const found = await bounded(io, `${files.subagents}\nlist`, () => io.list(files.subagents));
-    return (Array.isArray(found) ? found : []).filter((name) => typeof name === "string" && !name.includes("/")).sort();
+    const found = await bounded(io, `${files.subagents}\nlist`, () => io.list(files.subagents), files.subagents);
+    return Array.isArray(found) ? found.filter((name) => typeof name === "string" && !name.includes("/")).sort() : null;
   }
 
   async function note(name, io) {
     const file = `${files.subagents}/${name}`;
-    const text = await bounded(io, `${file}\n0`, () => io.read(file));
-    if (typeof text !== "string" || text === metas.get(file)) return;
+    const text = await bounded(io, `${file}\n0`, () => io.read(file), file);
+    if (typeof text !== "string") return false;
+    if (text === metas.get(file)) return true;
     let value;
     try {
       value = JSON.parse(text);
-    } catch {
-      return;
+    } catch (error) {
+      fail(io, file, error);
+      return false;
     }
-    metas.set(file, text);
     reader.meta(META.exec(name)[1], value);
+    metas.set(file, text);
     version += 1;
+    return true;
   }
+
+  async function guard(file, io, call) {
+    try {
+      return await call();
+    } catch (error) {
+      fail(io, file, error);
+      return null;
+    }
+  }
+
+  async function attempt(file, io, call) {
+    if ((await guard(file, io, call)) !== true) return missed.add(file);
+    missed.delete(file);
+    throws.delete(file);
+  }
+
+  const due = (file) => missed.has(file) && !capped(file);
+  const unread = (file, seen) => !seen.has(file) && !capped(file);
+
+  async function crewStep(io, wants, fresh) {
+    incomplete = true;
+    const listed = await names(io);
+    const paths = new Map((listed ?? []).map((name) => [name, `${files.subagents}/${name}`]));
+    for (const [name, file] of paths) if (META.test(name) && fresh(file)) await attempt(file, io, () => note(name, io));
+    for (const [name, file] of paths) if (name.endsWith(".jsonl") && wants(file)) await attempt(file, io, async () => (await grow(file, io)) !== null && bytes.has(file));
+    if (listed !== null) {
+      throws.delete(files.subagents);
+      for (const file of missed) if (!paths.has(file.slice(files.subagents.length + 1))) missed.delete(file);
+    }
+    incomplete = (listed === null && !capped(files.subagents)) || [...missed].some(due);
+  }
+
+  const ancestor = (p) => p === files.subagents || files.subagents.startsWith(`${p}/`) || files.main.startsWith(`${p}/`);
+  const inside = (p) => p.startsWith(`${files.session}/`);
 
   async function run(changed, io) {
     if (!touches(changed, files)) return;
-    const broad = !Array.isArray(changed) || changed.some((p) => p === files.project || p === files.subagents || files.main.startsWith(`${p}/`));
-    const wants = (file) => broad || changed.includes(file) || !bytes.has(file);
-    if (wants(files.main) && await grow(files.main, io)) await attachments(io);
-    if (!broad && !changed.some((p) => p.startsWith(`${files.subagents}/`))) return;
-    const listed = await names(io);
-    for (const name of listed) if (name.endsWith(".jsonl") && wants(`${files.subagents}/${name}`)) await grow(`${files.subagents}/${name}`, io);
-    for (const name of listed) if (META.test(name) && (broad || changed.includes(`${files.subagents}/${name}`) || !metas.has(`${files.subagents}/${name}`))) await note(name, io);
+    const broad = !Array.isArray(changed) || changed.some(ancestor);
+    const named = (file) => broad || changed.includes(file) || due(file);
+    if (named(files.main) || !bytes.has(files.main)) await guard(files.main, io, async () => {
+      const grew = await grow(files.main, io);
+      if (grew !== null) throws.delete(files.main);
+      if (grew) await attachments(io);
+    });
+    if (!broad && !incomplete && !changed.some(inside)) return;
+    await crewStep(io, (file) => named(file) || unread(file, bytes), (file) => named(file) || unread(file, metas));
+  }
+
+  function catchUp(io) {
+    chain = chain.then(() => crewStep(io, (file) => due(file) || unread(file, bytes), (file) => due(file) || unread(file, metas))).catch(() => {});
+    return chain;
   }
 
   function sync(changed, io) {
@@ -140,10 +208,12 @@ export function createFeed(path, make = createReader) {
   return {
     files,
     sync,
+    catchUp,
     turns: () => reader.turns(),
     agents: () => reader.agents(),
     lead: () => reader.lead(),
     get version() { return version; },
     get ready() { return ready; },
+    get incomplete() { return incomplete; },
   };
 }

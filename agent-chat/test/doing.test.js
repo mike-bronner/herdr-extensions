@@ -50,11 +50,12 @@ test("leadAgent marks the main agent done with no step and no wait once Herdr sh
   }
 });
 
-test("crewHeading counts a waiting agent as waiting, never as running", () => {
+test("crewHeading counts a waiting agent as waiting, never as running, and leaves out an agent of unknown status", () => {
   const agent = (agentId, status, waiting = null) => ({ agentId, status, waiting });
   assert.equal(crewHeading([agent("main", "running", "asking a question"), agent("a", "running"), agent("b", "done")]), "Agents · 1 waiting · 1 running · 1 done");
   assert.equal(crewHeading([agent("main", "running", "waiting for you")]), "Agents · 1 waiting");
   assert.equal(crewHeading([agent("main", "running"), agent("a", "error")]), "Agents · 1 running · 1 failed");
+  assert.equal(crewHeading([agent("main", "running"), agent("a", "unknown"), agent("b", "done")]), "Agents · 1 running · 1 done");
 });
 
 test("leadAgent skips queued prompts, takes no entry without a turn, and leaves times and tokens it cannot read empty", () => {
@@ -89,13 +90,14 @@ test("leadAgent counts its time from Mike's prompt, or from when Claude last wok
   assert.equal(leadAgent([turn(asked, [bash])], { ...stat, woke }, "idle").started, woke);
 });
 
-test("the running rows name each running agent's id, type, description, and whether it is the lead or waiting, and leave out stopped agents", () => {
+test("the running rows name each running agent's id, type, description, and whether it is the lead or waiting, and leave out stopped agents and agents of unknown status", () => {
   const crew = [
     { agentId: LEAD_ID, status: "running", type: "Claude", description: "Fix the build", waiting: "waiting for you" },
     { agentId: "a1", status: "running", type: "plugin:checker", description: "Check links" },
     { agentId: "a2", status: "done", type: "plugin:writer", description: "Draft" },
     { agentId: "a3", status: "error", type: "plugin:writer", description: "Draft" },
     { agentId: "a4", status: "running" },
+    { agentId: "a5", status: "unknown", type: "", description: "" },
   ];
   assert.deepEqual(runningRows(crew), [
     { id: LEAD_ID, type: "Claude", description: "Fix the build", lead: true, waiting: "waiting for you" },

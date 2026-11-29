@@ -157,6 +157,15 @@ This folder has three parts:
       change, so one stuck read does not stop the list. Later changes wait
       on the same read rather than start another. After four tries, the
       next change starts a new read from the same place.
+    - An agent known only from its own steps, with no meta file and no
+      launch read yet, is left out of the list until one of them is read.
+    - While a read failed or threw, or the sub-agent folder could not be
+      listed, every later change reads what was missed, even a change to
+      the main transcript alone. A file whose read fails four times waits
+      for a change that names it, and is not noted again until it reads. A line that cannot be handled costs only
+      that line.
+    - While the window shows, the panel also lists the sub-agent folder
+      about once a minute and reads each file it has not read yet.
 - Shows each `AskUserQuestion` call as a card, with every option, its
   description and its preview, single or multiple choice, and a row to type
   your own answer.
@@ -194,6 +203,8 @@ This folder has three parts:
     how it ended, in `~/.config/herdr-app/agent-chat/notes/<terminal>.json`.
     It also notes which agents its agents list shows as running, each time
     that set changes, with the session file the pane follows.
+    It also notes each transcript, meta or sub-agent read that fails,
+    with the file. A missing file is not noted.
   - Once answered, the question stays in the chat as a short row: how it
     ended, then one line per question with its header and the chosen
     answers.

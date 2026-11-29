@@ -466,6 +466,18 @@ gives up at once and the terminal dialog shows.
   When the pane follows a new session after it noted running rows, the
   next draw writes an entry with the new `transcript`, even when the rows
   match.
+- The panel notes `feed read failed` each time a read of the session
+  transcript, a sub-agent transcript or a meta file fails or throws, a meta
+  file holds JSON that does not parse, or the sub-agent folder listing
+  fails. The entry carries `terminal`, `file` (the path it read) and
+  `error` (the error's message). A missing file or folder is not noted,
+  and neither is a read that runs out of time.
+  - A sub-agent file, a meta file or the listing that fails is tried again
+    on each later change, four times at most. After that it is tried only
+    on a change that names it, and it is not noted again until a read of
+    it works.
+  - A line whose handling throws costs only that line. The rest of the
+    file is still read.
 - When the panel goes off screen, or closes, it deletes its own beat file.
   A copy that stops without closing, such as after a reload or a crash,
   leaves a file that goes stale.

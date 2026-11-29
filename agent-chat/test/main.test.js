@@ -60,7 +60,7 @@ export async function resolve(specifier, context, next) {
 }`;
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
-const { default: AgentChat } = await import("../mods/agent-chat/main.js");
+const { default: AgentChat, CATCH_UP_MS } = await import("../mods/agent-chat/main.js");
 const { LOAD_MS, READ_MS, STUCK_MS, stops } = await import("../mods/agent-chat/card.js");
 const { TYPE_MS } = await import("../mods/agent-chat/dialog.js");
 const { permissionStops } = await import("../mods/agent-chat/permission.js");
@@ -5548,4 +5548,88 @@ test("question reads that each take longer than the read limit still update the 
     clearInterval(beats);
   }
   assert.deepEqual(view.cards.map((card) => card.id), ["toolu_2"]);
+});
+
+test("a sub-agent known only from its own lines shows no running row and no running note, and shows once its meta arrives", async (t) => {
+  frozen(t, NOW);
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Go")]));
+  mkdirSync(subagents(), { recursive: true });
+  writeFileSync(agentFile("ghost"), jsonl([sideUser("ghost", "g-u", NOW - 5000)]));
+  liveAgents = [{ address: "t1", status: "idle" }];
+  const { view } = await open();
+  draw(view);
+  assert.equal(view.feed.agents().find((agent) => agent.agentId === "ghost").status, "unknown");
+  assert.ok(!globalThis.drawn.some((text) => /\brunning\b/.test(String(text))), "nothing is drawn as running");
+  assert.deepEqual(await runningNotes(view), []);
+  writeFileSync(metaFile("ghost"), JSON.stringify({ agentType: "plugin:checker", description: "Check links" }));
+  await fire([metaFile("ghost")]);
+  draw(view);
+  assert.ok(globalThis.drawn.includes("Agents · 1 running"));
+  assert.deepEqual((await runningNotes(view)).at(-1).rows, [{ id: "ghost", type: "plugin:checker", description: "Check links", lead: false, waiting: null }]);
+});
+
+test("while the feed watch is set, the slow timer reads sub-agent files no watch reported once its catch-up time has passed, and reads no sub-agent file when none is new", async (t) => {
+  const later = frozen(t, NOW);
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Go")]));
+  mkdirSync(subagents(), { recursive: true });
+  writeFileSync(agentFile("old"), jsonl([sideUser("old", "o-u", NOW - 5000)]));
+  writeFileSync(metaFile("old"), JSON.stringify({ agentType: "plugin:old", finished: true }));
+  const { view, cx } = await open();
+  const exec = globalThis.host.exec;
+  const tails = [];
+  globalThis.host.exec = async (command, args) => { tails.push(args[2]); return exec(command, args); };
+  writeFileSync(metaFile("quiet"), JSON.stringify({ agentType: "plugin:checker", description: "Check links" }));
+  writeFileSync(agentFile("quiet"), jsonl([sideUser("quiet", "q-u", NOW)]));
+  appendFileSync(agentFile("old"), jsonl([sideUser("old", "o-2", NOW)]));
+  later(CATCH_UP_MS / 2);
+  cx.tick(cx);
+  await settle();
+  assert.equal(view.feed.agents().some((agent) => agent.agentId === "quiet"), false, "no pass before the catch-up time");
+  later(CATCH_UP_MS / 2);
+  cx.tick(cx);
+  await settle();
+  assert.equal(view.feed.agents().find((agent) => agent.agentId === "quiet").status, "running");
+  assert.deepEqual(tails.filter((path) => path !== transcript()), [], "the pass reads only new files");
+  const version = view.feed.version;
+  later(CATCH_UP_MS);
+  cx.tick(cx);
+  await settle();
+  assert.equal(view.feed.version, version);
+  assert.deepEqual(tails.filter((path) => path !== transcript()), []);
+  shownWindow = { visible: false };
+  writeFileSync(metaFile("hidden"), JSON.stringify({ agentType: "plugin:hidden" }));
+  later(CATCH_UP_MS);
+  cx.tick(cx);
+  await settle();
+  assert.equal(view.feed.agents().some((agent) => agent.agentId === "hidden"), false, "no pass while the window is hidden");
+});
+
+test("a sub-agent read that throws notes the file as a feed read failure, and a later main transcript change reads the rest of it once", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Go")]));
+  mkdirSync(subagents(), { recursive: true });
+  writeFileSync(metaFile("big"), JSON.stringify({ agentType: "plugin:big", finished: true }));
+  const { view, cx } = await open();
+  const steps = Array.from({ length: 400 }, (_, at) => sideUser("big", `b-${at}`, NOW + at));
+  writeFileSync(agentFile("big"), jsonl(steps).replace(/Do the work\./g, () => `Do the work. ${"x".repeat(1000)}`));
+  const sleep = cx.sleep;
+  cx.sleep = (ms = 0) => (ms === 0 ? Promise.reject(new Error("paused out")) : sleep(ms));
+  await fire([agentFile("big")]);
+  cx.sleep = sleep;
+  await view.noting;
+  const failed = (notesOf()?.entries ?? []).filter((e) => e.reason === "feed read failed");
+  assert.deepEqual(failed.map((e) => [e.terminal, e.file, e.error]), [["t1", agentFile("big"), "paused out"]]);
+  assert.equal(view.feed.incomplete, true);
+  const exec = globalThis.host.exec;
+  const tails = [];
+  globalThis.host.exec = async (command, args) => { tails.push([args[2], Number(args[1].slice(1)) - 1]); return exec(command, args); };
+  appendFileSync(transcript(), jsonl([reply("a1", "Still here.")]));
+  await fire([transcript()]);
+  assert.equal(view.feed.incomplete, false);
+  const [[file, from]] = tails.filter(([path]) => path === agentFile("big"));
+  assert.equal(file, agentFile("big"));
+  assert.ok(from > 0 && from < statSync(agentFile("big")).size, "the read goes on from its place");
+  assert.deepEqual([view.feed.agents().find((agent) => agent.agentId === "big").last, view.feed.agents().find((agent) => agent.agentId === "big").status], [NOW + 399, "done"]);
 });

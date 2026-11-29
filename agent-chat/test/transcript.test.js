@@ -744,6 +744,20 @@ test("agents lists each sub-agent with its type, time span, latest token count a
   }]);
 });
 
+test("an agent known only from its own lines is unknown with no type, and takes its type and status once its meta or launch link arrives", () => {
+  const side = (uuid, agentId) => ({ ...user(uuid, "Work.", { timestamp: "2026-11-28T09:00:00.000Z" }), isSidechain: true, agentId });
+  const reader = createReader();
+  reader.push(jsonl([side("s-1", "solo"), side("s-2", "late"), side("s-3", "open")]));
+  const byAgent = () => Object.fromEntries(reader.agents().map((agent) => [agent.agentId, agent]));
+  assert.deepEqual(["solo", "late", "open"].map((id) => [byAgent()[id].status, byAgent()[id].type]), [["unknown", ""], ["unknown", ""], ["unknown", ""]]);
+  reader.meta("solo", { agentType: "x:helper", finished: true });
+  reader.meta("open", { agentType: "x:open" });
+  reader.push(jsonl(launch("ag-late", "late")));
+  assert.deepEqual(["solo", "late", "open"].map((id) => [byAgent()[id].status, byAgent()[id].type]), [["done", "x:helper"], ["running", "plugin:checker"], ["running", "x:open"]]);
+  reader.push(jsonl([user("n-late", notice("ag-late", "completed"), { origin: { kind: "task-notification" } })]));
+  assert.equal(byAgent().late.status, "done");
+});
+
 test("lead gives the main thread's last write time and latest token count, and no sub-agent's line moves them", () => {
   const reader = createReader();
   assert.deepEqual(reader.lead(), { last: null, tokens: null, woke: null });

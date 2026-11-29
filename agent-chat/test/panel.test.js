@@ -76,8 +76,8 @@ test("claudeIn says a terminal runs Claude Code only while herdr-core lists it l
   assert.equal(claudeIn(null, "t1"), false);
 });
 
-test("sessionFiles names the transcript, its project folder and its sub-agent folder", () => {
-  assert.deepEqual(sessionFiles(PATH), { main: PATH, project: `${HOME}/.claude/projects/-work-demo`, subagents: `${HOME}/.claude/projects/-work-demo/sess-1/subagents` });
+test("sessionFiles names the transcript, its project folder, its session folder and its sub-agent folder", () => {
+  assert.deepEqual(sessionFiles(PATH), { main: PATH, project: `${HOME}/.claude/projects/-work-demo`, session: `${HOME}/.claude/projects/-work-demo/sess-1`, subagents: `${HOME}/.claude/projects/-work-demo/sess-1/subagents` });
 });
 
 test("touches keeps only changes to this session's files", () => {
@@ -88,7 +88,10 @@ test("touches keeps only changes to this session's files", () => {
   assert.equal(touches([files.project], files), true);
   assert.equal(touches([`${HOME}/.claude`], files), true);
   assert.equal(touches([`${files.project}/other-session.jsonl`, `${files.project}/sess-10.jsonl`], files), false);
-  assert.equal(touches([`${files.project}/sess-1/subagents-x/a.jsonl`], files), false);
+  assert.equal(touches([files.session], files), true);
+  assert.equal(touches([`${files.session}/tool-results/r.txt`], files), true);
+  assert.equal(touches([`${files.project}/sess-1/subagents-x/a.jsonl`], files), true);
+  assert.equal(touches([`${files.project}/sess-10/subagents/a.jsonl`, `${files.project}/sess-1x`], files), false);
   assert.equal(touches([], files), false);
 });
 
@@ -444,7 +447,7 @@ test("the panel logic imports nothing and runs without Node globals", () => {
 
 const crew = (agentId, status, started, last, extra = {}) => ({ agentId, status, type: "plugin:worker", description: `${agentId} job`, depth: 1, started, last, tokens: null, doing: "", ...extra });
 
-test("activity keeps running agents, finished ones for DONE_MS and failed ones for FAILED_MS after their last write, running first", () => {
+test("activity keeps running agents, finished ones for DONE_MS and failed ones for FAILED_MS after their last write, running first, and drops an agent of unknown status", () => {
   const now = 10_000_000;
   const list = [
     crew("old-done", "done", 0, now - DONE_MS - 1),
@@ -455,6 +458,7 @@ test("activity keeps running agents, finished ones for DONE_MS and failed ones f
     crew("run-new", "running", now - 10, null),
     crew("run-old", "running", 5, 0),
     crew("no-times", "done", null, null),
+    crew("unknown-now", "unknown", now - 10, now - 10),
   ];
   assert.deepEqual(activity(list, now).map((agent) => agent.agentId), ["run-old", "run-new", "fail-edge", "done-late", "done-edge"]);
   assert.deepEqual(activity(null, now), []);

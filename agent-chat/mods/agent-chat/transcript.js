@@ -498,7 +498,7 @@ export function createReader({ sent, attached } = {}) {
       const restart = restarts.get(agentId) ?? null;
       return {
         agentId,
-        status: item ? item.status : info.finished === true ? "done" : "running",
+        status: item ? item.status : !metas.has(agentId) ? "unknown" : info.finished === true ? "done" : "running",
         type: asText(info.agentType) || asText(item?.agentType),
         description: asText(info.description) || asText(item?.description),
         depth: Number.isInteger(info.spawnDepth) && info.spawnDepth > 0 ? Math.min(info.spawnDepth, MAX_DEPTH) : 1,
@@ -573,14 +573,20 @@ export function createReader({ sent, attached } = {}) {
     if (!buffers.has(key)) buffers.set(key, []);
     const parts = buffers.get(key);
     let start = 0;
+    let failure = null;
     for (let at = chunk.indexOf("\n"); at !== -1; at = chunk.indexOf("\n", start)) {
       parts.push(chunk.slice(start, at));
       const line = parts.join("");
       parts.length = 0;
       start = at + 1;
-      take(line);
+      try {
+        take(line);
+      } catch (error) {
+        failure ??= error;
+      }
     }
     if (start < chunk.length) parts.push(chunk.slice(start));
+    if (failure) throw failure;
   }
 
   function turns() {

@@ -151,7 +151,7 @@ test("a new sub-agent file is read in full when its folder changes, an old one o
   d.append(file, jsonl(entries.slice(1)));
   d.files.set(`${SUB}/agent-new.meta.json`, "{}");
   await feed.sync([file], d.io);
-  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["list", SUB], ["tail", file], ["read", `${SUB}/agent-new.meta.json`]]);
+  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["list", SUB], ["read", `${SUB}/agent-new.meta.json`], ["tail", file]]);
   d.calls.length = 0;
   d.append(file, "\n");
   await feed.sync([file], d.io);
@@ -196,7 +196,7 @@ test("a sub-agent listing that fails or holds odd names reads only real sub-agen
   d.io.list = async () => ["agent-a.jsonl", "nested/x.jsonl", 7, "agent-a.meta.json"];
   d.files.set(`${SUB}/agent-a.jsonl`, jsonl(AGENTS[Object.keys(AGENTS)[0]]));
   await feed.sync(null, d.io);
-  assert.deepEqual(d.calls.filter(([kind]) => kind === "read").map(([, path]) => path), [PATH, `${SUB}/agent-a.jsonl`, `${SUB}/agent-a.meta.json`]);
+  assert.deepEqual(d.calls.filter(([kind]) => kind === "read").map(([, path]) => path), [PATH, `${SUB}/agent-a.meta.json`, `${SUB}/agent-a.jsonl`]);
   d.io.list = async () => "not a list";
   await feed.sync(null, d.io);
   d.io.list = async () => { throw new Error("gone"); };
@@ -470,4 +470,306 @@ test("syncs while a read or tail is still out wait on that same call, and start 
   assert.deepEqual([d.calls.filter(([kind]) => kind === "tail").length, texts(feed)], [0, ["First"]]);
   await feed.sync([PATH], d.io);
   assert.deepEqual([d.calls.filter(([kind]) => kind === "tail").length, texts(feed)], [1, ["First", "Second"]]);
+});
+
+const side = (agentId, count) => jsonl(Array.from({ length: count }, (_, at) => user(`${agentId}-${at}`, `Step ${at} of ${agentId}`, { isSidechain: true, agentId })));
+
+function crewDisk() {
+  const start = { [PATH]: jsonl(MAIN.slice(0, 3)) };
+  for (const id of ["a", "b", "c"]) {
+    start[`${SUB}/agent-${id}.jsonl`] = side(id, 3);
+    start[`${SUB}/agent-${id}.meta.json`] = JSON.stringify({ agentType: `x:${id}`, finished: true });
+  }
+  return disk(start);
+}
+
+function throwing(bad, times = 1) {
+  const pushed = [];
+  let left = times;
+  const make = () => {
+    const reader = createReader();
+    return {
+      ...reader,
+      push(chunk, source) {
+        pushed.push([source, chunk]);
+        reader.push(chunk, source);
+        if (source === bad && left > 0) {
+          left -= 1;
+          throw new Error("out of memory");
+        }
+      },
+    };
+  };
+  return { make, pushed, text: (source) => pushed.filter(([from]) => from === source).map(([, chunk]) => chunk).join("") };
+}
+
+test("a read that throws on one sub-agent file reads every meta file first and the other files after it, and notes the file that failed", async () => {
+  const d = crewDisk();
+  const bad = `${SUB}/agent-b.jsonl`;
+  const failed = [];
+  d.io.failed = (file, error) => failed.push([file, error.message]);
+  const { make, text } = throwing(bad);
+  const feed = createFeed(PATH, make);
+  await feed.sync(null, d.io);
+  const reads = d.calls.filter(([kind]) => kind === "read").map(([, path]) => path.slice(SUB.length + 1));
+  assert.deepEqual(reads.slice(1), ["agent-a.meta.json", "agent-b.meta.json", "agent-c.meta.json", "agent-a.jsonl", "agent-b.jsonl", "agent-c.jsonl"]);
+  assert.deepEqual(failed, [[bad, "out of memory"]]);
+  assert.equal(text(`${SUB}/agent-c.jsonl`), d.files.get(`${SUB}/agent-c.jsonl`));
+  assert.deepEqual(feed.agents().map((agent) => [agent.agentId, agent.type, agent.status]).sort(), [["a", "x:a", "done"], ["b", "x:b", "done"], ["c", "x:c", "done"]]);
+  assert.equal(feed.incomplete, true);
+});
+
+test("after a read throws, a sync that names only the main transcript reads the missed file on from its place and never pushes a line twice", async () => {
+  const d = crewDisk();
+  const bad = `${SUB}/agent-b.jsonl`;
+  d.io.failed = () => {};
+  const { make, text } = throwing(bad);
+  const feed = createFeed(PATH, make);
+  await feed.sync(null, d.io);
+  d.append(bad, side("b2", 2));
+  d.calls.length = 0;
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["tail", PATH], ["list", SUB], ["tail", bad]]);
+  assert.equal(text(bad), d.files.get(bad));
+  assert.equal(feed.incomplete, false);
+  d.calls.length = 0;
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["tail", PATH]]);
+});
+
+test("a file that throws on every read is tried a few times, then waits for a change that names it, and stops holding the feed incomplete", async () => {
+  const d = crewDisk();
+  const bad = `${SUB}/agent-b.jsonl`;
+  const failed = [];
+  d.io.failed = (file) => failed.push(file);
+  d.io.pause = async () => {};
+  const { make } = throwing(bad, Infinity);
+  const feed = createFeed(PATH, make);
+  await feed.sync(null, d.io);
+  for (let at = 1; at < FILE_TRIES; at += 1) {
+    d.append(bad, side(`b${at}`, 1));
+    await feed.sync([PATH], d.io);
+  }
+  assert.deepEqual([failed.length, feed.incomplete], [FILE_TRIES, false]);
+  d.calls.length = 0;
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["tail", PATH]]);
+  d.append(bad, side("b-late", 1));
+  d.calls.length = 0;
+  await feed.sync([bad], d.io);
+  assert.deepEqual([d.calls.some(([kind, path]) => kind === "tail" && path === bad), failed.length], [true, FILE_TRIES]);
+});
+
+test("a listing or a sub-agent read that fails leaves the feed incomplete, and the next sync that names only the main transcript reads what it missed", async () => {
+  const d = crewDisk();
+  const list = d.io.list;
+  d.io.list = async () => { throw new Error("busy"); };
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  assert.deepEqual([feed.incomplete, feed.agents()], [true, []]);
+  d.io.list = list;
+  const read = d.io.read;
+  d.io.read = async (path) => (path.endsWith("agent-c.meta.json") || path.endsWith("agent-a.jsonl") ? null : read(path));
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(feed.agents().map((agent) => [agent.agentId, agent.status]).sort(), [["a", "done"], ["b", "done"], ["c", "unknown"]]);
+  assert.equal(feed.incomplete, true);
+  d.io.read = read;
+  d.calls.length = 0;
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path.slice(SUB.length + 1)]).slice(1), [["list", ""], ["read", "agent-c.meta.json"], ["read", "agent-a.jsonl"]]);
+  assert.deepEqual(feed.agents().map((agent) => [agent.agentId, agent.status]).sort(), [["a", "done"], ["b", "done"], ["c", "done"]]);
+  assert.equal(feed.incomplete, false);
+});
+
+test("a change to the session folder or a path under it outside the sub-agent folder runs the sub-agent step", async () => {
+  const d = crewDisk();
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  const session = SUB.slice(0, -"/subagents".length);
+  for (const [changed, id] of [[[`${session}/tool-results/r.txt`], "d"], [[session], "e"]]) {
+    d.files.set(`${SUB}/agent-${id}.jsonl`, side(id, 2));
+    await feed.sync(changed, d.io);
+    assert.ok(feed.agents().some((agent) => agent.agentId === id), id);
+  }
+  d.calls.length = 0;
+  await feed.sync([`${session}-other/subagents/agent-z.jsonl`], d.io);
+  assert.deepEqual(d.calls, []);
+});
+
+test("a catch-up reads only sub-agent and meta files not read yet, and with nothing pending it lists the folder and reads nothing", async () => {
+  const d = crewDisk();
+  const { make, text } = throwing(null, 0);
+  const feed = createFeed(PATH, make);
+  await feed.sync(null, d.io);
+  const version = feed.version;
+  d.calls.length = 0;
+  await feed.catchUp(d.io);
+  assert.deepEqual([d.calls, feed.version], [[["list", SUB]], version]);
+  d.files.set(`${SUB}/agent-n.jsonl`, side("n", 2));
+  d.files.set(`${SUB}/agent-n.meta.json`, JSON.stringify({ agentType: "x:n" }));
+  d.append(`${SUB}/agent-a.jsonl`, side("a2", 1));
+  d.calls.length = 0;
+  await feed.catchUp(d.io);
+  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path.slice(SUB.length + 1)]), [["list", ""], ["read", "agent-n.meta.json"], ["read", "agent-n.jsonl"]]);
+  assert.deepEqual(feed.agents().find((agent) => agent.agentId === "n").type, "x:n");
+  await feed.sync([`${SUB}/agent-a.jsonl`], d.io);
+  for (const [path, body] of d.files) if (path.endsWith(".jsonl")) assert.equal(text(path), body, path);
+});
+
+test("a meta read whose handling throws is tried again, and the agent gets its type and status on a later main-only sync", async () => {
+  const d = crewDisk();
+  const failed = [];
+  d.io.failed = (file, error) => failed.push([file, error.message]);
+  let left = 1;
+  const make = () => {
+    const reader = createReader();
+    return { ...reader, meta(id, value) { if (id === "b" && left > 0) { left -= 1; throw new Error("meta broke"); } reader.meta(id, value); } };
+  };
+  const feed = createFeed(PATH, make);
+  await feed.sync(null, d.io);
+  const status = () => Object.fromEntries(feed.agents().map((agent) => [agent.agentId, [agent.type, agent.status]]));
+  assert.deepEqual(failed, [[`${SUB}/agent-b.meta.json`, "meta broke"]]);
+  assert.deepEqual(status(), { a: ["x:a", "done"], b: ["", "unknown"], c: ["x:c", "done"] });
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(status().b, ["x:b", "done"]);
+  assert.equal(feed.incomplete, false);
+});
+
+test("a partly read file stays missed through a listing that fails, and is read on from its place once the listing heals", async () => {
+  const d = crewDisk();
+  const file = `${SUB}/agent-a.jsonl`;
+  const { make, text } = throwing(null, 0);
+  const feed = createFeed(PATH, make);
+  await feed.sync(null, d.io);
+  d.append(file, side("a2", 2));
+  const tail = d.io.tail;
+  d.io.tail = async (path, bytes) => (path === file ? null : tail(path, bytes));
+  await feed.sync([file], d.io);
+  assert.notEqual(text(file), d.files.get(file));
+  d.io.tail = tail;
+  const list = d.io.list;
+  d.io.list = async () => "not a list";
+  await feed.sync([PATH], d.io);
+  assert.equal(feed.incomplete, true);
+  d.io.list = list;
+  await feed.sync([PATH], d.io);
+  assert.equal(text(file), d.files.get(file));
+  assert.equal(feed.incomplete, false);
+});
+
+test("a new sub-agent file first read with no whole line is read again in full by a later main-only sync or catch-up", async () => {
+  for (const later of [(feed, d) => feed.sync([PATH], d.io), (feed, d) => feed.catchUp(d.io)]) {
+    const d = crewDisk();
+    const file = `${SUB}/agent-n.jsonl`;
+    const { make, text } = throwing(null, 0);
+    const feed = createFeed(PATH, make);
+    await feed.sync(null, d.io);
+    const whole = side("n", 2);
+    d.files.set(file, whole.slice(0, 10));
+    await feed.sync([file], d.io);
+    assert.equal(text(file), "");
+    d.files.set(file, whole);
+    await later(feed, d);
+    assert.equal(text(file), whole);
+  }
+});
+
+test("a line whose handling throws inside a large transcript costs only that line, every other line arrives once, and the file is noted", async (t) => {
+  const many = Array.from({ length: 600 }, (_, i) => user(`u${i}`, `Prompt ${i} ${"x".repeat(1000)}`, { origin: { kind: "human" } }));
+  const body = jsonl(many);
+  assert.ok(body.length > 2 * CHUNK);
+  const d = disk({ [PATH]: body });
+  const failed = [];
+  d.io.failed = (file, error) => failed.push([file, error.message]);
+  const add = Set.prototype.add;
+  Set.prototype.add = function (value) { if (value === "u3") throw new Error("line broke"); return add.call(this, value); };
+  t.after(() => { Set.prototype.add = add; });
+  const { make, text } = throwing(null, 0);
+  const feed = createFeed(PATH, make);
+  await feed.sync(null, d.io);
+  Set.prototype.add = add;
+  assert.deepEqual(failed, [[PATH, "line broke"]]);
+  assert.equal(text(PATH), body);
+  const prompts = texts(feed).map((detail) => detail.split(" ").slice(0, 2).join(" "));
+  assert.deepEqual(prompts, many.map((_, i) => `Prompt ${i}`).filter((p) => p !== "Prompt 3"));
+  await feed.sync([PATH], d.io);
+  assert.equal(text(PATH), body);
+});
+
+test("a read, listing or meta parse that fails is noted and counts as a try, and a missing sub-agent folder is never noted", async () => {
+  const d = crewDisk();
+  const bad = `${SUB}/agent-b.jsonl`;
+  const failed = [];
+  d.io.failed = (file, error) => failed.push([file, error.message]);
+  const read = d.io.read;
+  d.io.read = async (path) => (path === bad ? Promise.reject(new Error("EACCES")) : read(path));
+  d.files.set(`${SUB}/agent-c.meta.json`, "{ half");
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  assert.deepEqual(failed.map(([file]) => file).sort(), [`${SUB}/agent-c.meta.json`, bad].sort());
+  for (let at = 1; at < FILE_TRIES; at += 1) await feed.sync([PATH], d.io);
+  assert.equal(failed.filter(([file]) => file === bad).length, FILE_TRIES);
+  assert.equal(feed.incomplete, false);
+  d.calls.length = 0;
+  await feed.sync([PATH], d.io);
+  assert.deepEqual(d.calls.map(([kind, path]) => [kind, path]), [["tail", PATH]]);
+  const list = d.io.list;
+  d.io.list = async () => { throw new Error("EIO"); };
+  for (let at = 0; at < FILE_TRIES; at += 1) await feed.sync([`${SUB}/agent-a.jsonl`], d.io);
+  assert.equal(failed.filter(([file]) => file === SUB).length, FILE_TRIES);
+  d.io.list = list;
+  const lone = disk({ [PATH]: jsonl(MAIN.slice(0, 3)) });
+  const quiet = [];
+  lone.io.failed = (file) => quiet.push(file);
+  const solo = createFeed(PATH);
+  for (let at = 0; at < FILE_TRIES + 2; at += 1) await solo.sync([PATH], lone.io);
+  assert.deepEqual(quiet, []);
+});
+
+test("a sub-agent file and a meta file that fail until the cap are read again only on a change that names them, and are not noted past the cap", async () => {
+  const d = crewDisk();
+  const bad = `${SUB}/agent-b.jsonl`;
+  const meta = `${SUB}/agent-c.meta.json`;
+  const failed = [];
+  d.io.failed = (file) => failed.push(file);
+  const read = d.io.read;
+  d.io.read = async (path) => (path === bad ? (d.calls.push(["read", path]), Promise.reject(new Error("EACCES"))) : read(path));
+  d.files.set(meta, "{ never");
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  for (let at = 1; at < FILE_TRIES; at += 1) await feed.sync([PATH], d.io);
+  const count = (file) => failed.filter((one) => one === file).length;
+  assert.deepEqual([count(bad), count(meta), feed.incomplete], [FILE_TRIES, FILE_TRIES, false]);
+  const reads = () => d.calls.filter(([kind, path]) => (kind === "read" || kind === "tail") && (path === bad || path === meta));
+  d.calls.length = 0;
+  await feed.sync([`${SUB}/agent-a.jsonl`], d.io);
+  await feed.sync([`${SUB.slice(0, -"/subagents".length)}/tool-results/r.txt`], d.io);
+  await feed.catchUp(d.io);
+  assert.deepEqual([reads(), count(bad), count(meta)], [[], FILE_TRIES, FILE_TRIES]);
+  await feed.sync([bad], d.io);
+  await feed.sync([meta], d.io);
+  assert.deepEqual(reads().map(([, path]) => path), [bad, meta]);
+  assert.deepEqual([count(bad), count(meta)], [FILE_TRIES, FILE_TRIES]);
+  d.io.read = read;
+  d.files.set(meta, JSON.stringify({ agentType: "x:c", finished: true }));
+  await feed.sync([bad, meta], d.io);
+  assert.deepEqual(Object.fromEntries(feed.agents().map((agent) => [agent.agentId, agent.type])), { a: "x:a", b: "x:b", c: "x:c" });
+});
+
+test("a main transcript failure is still noted after more than four failures when good reads came between them", async () => {
+  const d = disk({ [PATH]: jsonl([user("u0", "Start", { origin: { kind: "human" } })]) });
+  const failed = [];
+  d.io.failed = (file, error) => failed.push([file, error.message]);
+  const feed = createFeed(PATH);
+  await feed.sync(null, d.io);
+  const tail = d.io.tail;
+  for (let at = 1; at <= FILE_TRIES + 1; at += 1) {
+    d.append(PATH, jsonl([user(`u${at}`, `Line ${at}`, { origin: { kind: "human" } })]));
+    d.io.tail = async () => { throw new Error(`tail ${at}`); };
+    await feed.sync([PATH], d.io);
+    d.io.tail = tail;
+    await feed.sync([PATH], d.io);
+  }
+  assert.deepEqual(failed.filter(([file]) => file === PATH).map(([, message]) => message), Array.from({ length: FILE_TRIES + 1 }, (_, at) => `tail ${at + 1}`));
+  assert.deepEqual(texts(feed), ["Start", ...Array.from({ length: FILE_TRIES + 1 }, (_, at) => `Line ${at + 1}`)]);
 });

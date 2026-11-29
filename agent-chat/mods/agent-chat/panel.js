@@ -39,12 +39,12 @@ export function claudeIn(terminals, terminal) {
 
 export function sessionFiles(path) {
   const base = path.slice(0, -".jsonl".length);
-  return { main: path, project: path.slice(0, path.lastIndexOf("/")), subagents: `${base}/subagents` };
+  return { main: path, project: path.slice(0, path.lastIndexOf("/")), session: base, subagents: `${base}/subagents` };
 }
 
 export function touches(changed, files) {
   if (!Array.isArray(changed)) return true;
-  return changed.some((path) => path === files.main || path === files.project || path === files.subagents || path.startsWith(`${files.subagents}/`) || files.main.startsWith(`${path}/`));
+  return changed.some((path) => path === files.main || path === files.project || path === files.session || path.startsWith(`${files.session}/`) || files.main.startsWith(`${path}/`));
 }
 
 export function bridgeTouched(changed, bridge, terminal) {
@@ -542,12 +542,12 @@ export const FAILED_MS = 300000;
 export const CREW_ROWS = 4;
 
 const RANK = { running: 0, failed: 1, done: 2 };
-const crewState = (agent) => (agent.status === "running" ? "running" : agent.status === "error" ? "failed" : "done");
+const crewState = (agent) => (agent.status === "unknown" ? null : agent.status === "running" ? "running" : agent.status === "error" ? "failed" : "done");
 const endOf = (agent) => agent.last ?? agent.started ?? 0;
 
 export function activity(list, now) {
   return (Array.isArray(list) ? list : [])
-    .filter((agent) => agent.status === "running" || now - endOf(agent) <= (agent.status === "error" ? FAILED_MS : DONE_MS))
+    .filter((agent) => agent.status === "running" || (agent.status !== "unknown" && now - endOf(agent) <= (agent.status === "error" ? FAILED_MS : DONE_MS)))
     .sort((a, b) => RANK[crewState(a)] - RANK[crewState(b)] || (a.status === "running" ? (a.started ?? 0) - (b.started ?? 0) : endOf(b) - endOf(a)));
 }
 
