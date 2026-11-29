@@ -5,6 +5,7 @@ import {
   REFRESH_MS, machineList, parseProbe, merge, waitMs, isDue, level, worst, limitLabel, countdown, clock, dayClock,
   resetText, formatMoney, creditsDetail, notice, windowLabel, limitName, groupHeading, windowReset, monthDay, codexCreditsText,
   groupName, creditsAmount, since, CAPPED, creditsReset, sonnetOnly, showsSonnet, accountKey, heat, heatPercent, isLight,
+  accountName, planName, ownLabel, usedBy, appOf, isProvider,
 } from "../mods/usage/usage.js";
 import { MOODS, CODEX_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO, sprite, gridOf, moodOf, rectsOf } from "../mods/usage/mascot.js";
 
@@ -808,3 +809,42 @@ test("pixel rows merge into rectangles, each covering only one kind of pixel", (
   assert.deepEqual(rectsOf(["#.#", "###"]).map(({ r, c, w, h }) => [r, c, w, h]), [[0, 0, 1, 1], [0, 2, 1, 1], [1, 0, 3, 1]]);
 });
 
+
+test("model-provider plans are named by their provider, and app plans by their app", () => {
+  const names = ["claude", "codex", "opencode", "cursor", "copilot", "grok", "kiro", "kimi"].map((agent) => accountName({ agent, label: "own" }));
+  assert.deepEqual(names, ["Anthropic", "OpenAI", "OpenCode", "Cursor", "GitHub Copilot", "Grok", "Kiro", "Kimi"]);
+  assert.equal(accountName({ agent: "gemini", label: "gem" }), "gem");
+  assert.deepEqual(["claude", "codex", "opencode", "gemini"].map((agent) => isProvider({ agent })), [true, true, false, false]);
+});
+
+test("a ChatGPT plan reads as ChatGPT and its tier, and every other plan reads as it came", () => {
+  assert.equal(planName({ agent: "codex" }, "Go"), "ChatGPT Go");
+  assert.equal(planName({ agent: "claude" }, "Max (20x)"), "Max (20x)");
+  assert.equal(planName({ agent: "cursor" }, "Pro"), "Pro");
+  assert.equal(planName({ agent: "codex" }, null), null);
+  assert.equal(planName({ agent: "claude" }, undefined), null);
+});
+
+test("an account's own label shows unless it is the probe's stand-in or the plan itself", () => {
+  assert.equal(ownLabel({ agent: "claude", label: "Acme Inc" }, "Max (20x)"), "Acme Inc");
+  assert.equal(ownLabel({ agent: "claude", label: "Claude" }, "Max (20x)"), null);
+  assert.equal(ownLabel({ agent: "codex", label: "Codex" }, null), null);
+  assert.equal(ownLabel({ agent: "codex", label: "Plus" }, "Plus"), null);
+  assert.equal(ownLabel({ agent: "codex", label: ".codex" }, null), ".codex");
+  assert.equal(ownLabel({ agent: "opencode", label: "OpenCode Go" }, "Go"), null);
+  assert.equal(ownLabel({ agent: "copilot", label: "Copilot" }, null), null);
+  assert.equal(ownLabel({ agent: "copilot", label: "octo-cat" }, "Pro"), "octo-cat");
+  assert.equal(ownLabel({ agent: "gemini", label: "gem" }, null), null);
+});
+
+test("the used-by line lists each app once, the provider's own app before Pi, and only for provider plans", () => {
+  const code = { agent: "claude", source: null };
+  const pi = { agent: "claude", source: "pi" };
+  assert.equal(usedBy([code]), "used by Claude Code");
+  assert.equal(usedBy([pi]), "used by Pi");
+  assert.equal(usedBy([pi, code, pi, code]), "used by Claude Code · Pi");
+  assert.equal(usedBy([{ agent: "codex", source: "pi" }, { agent: "codex", source: null }]), "used by Codex · Pi");
+  assert.equal(usedBy([{ agent: "opencode", source: null }]), null);
+  assert.equal(usedBy([]), null);
+  assert.deepEqual([appOf(code), appOf(pi), appOf({ agent: "kiro" }), appOf({})], ["Claude Code", "Pi", "the Kiro CLI", "Claude Code"]);
+});

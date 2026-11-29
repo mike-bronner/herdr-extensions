@@ -86,9 +86,17 @@ matches the agent, the email address and the organization, and shows the
 figures from the newest check. When the same account fails on another
 machine, that machine's reason still shows on the card and on hover.
 
-A Pi sign-in to the same Claude or ChatGPT account as Claude Code or Codex
-folds into that account, and its card says "also via Pi". A Pi sign-in to
-another account is its own mark, and its card says "via Pi".
+Each account is named by what its plan is:
+
+- **Model-provider plans:** a Claude account is titled `Anthropic` and a
+  ChatGPT account `OpenAI`, with the plan, such as `Anthropic · Max` or
+  `OpenAI · ChatGPT Go`. A line under the machines names every app the
+  account was found through, such as "used by Claude Code · Pi". A Pi
+  sign-in to the same account as Claude Code or Codex folds into it.
+- **App plans** keep their app's name: OpenCode Go, Cursor, GitHub Copilot,
+  Grok, Kiro and Kimi, with no used-by line.
+- The account's own label, such as the organization or the email's local
+  part, shows beside the title, so two accounts of one provider stay apart.
 
 - **Folded:** one mark per account, in one row. Claude Code accounts come
   first, then Codex, OpenCode Go, Cursor, Copilot, Grok, Kiro and Kimi. Each
@@ -120,19 +128,22 @@ another account is its own mark, and its card says "via Pi".
     is at least sweating. Asleep, in grey, is an idle account with no figures.
     Knocked out, with crossed eyes and in the alert color, is an account with
     an error. An account that shows kept figures keeps its last look, dimmed.
-  - Hover a mark for the account, its plan, its machines, every limit with its
-    percent and reset, its credits, and the reason when it failed.
+  - Hover a mark for the account's title, plan, label and machines, the apps
+    that use it, every limit with its percent and reset, its credits, and the
+    reason when it failed.
   - A machine that cannot be read, or is still being checked, is a small chip
     after the marks. Hover it for the machine and the reason.
 - **Unfolded:** a line for each machine that cannot be read, then one card per
   account.
-  - **Card head:** the account's mark, its label and the plan name in a pill,
-    as the agent itself names the plan. The label comes from the email address
-    or the organization. Hover it to see the email address.
+  - **Card head:** the account's mark, its title, the plan name in a pill, and
+    its label. The label comes from the email address or the organization.
+    Hover it to see the email address.
   - **Machines:** a muted line naming every machine the account is signed in
     on. A machine where it failed is marked with "!", unless the reason is
     quiet, such as idle. Its reason shows on its own line, such as "studio:
     The login keychain is locked".
+  - **Used by:** for an Anthropic or OpenAI account, a line naming the apps
+    that spend it, such as "used by Codex · Pi".
   - **One row per limit:** the name, a short bar in the limit's color, the
     used percent and the reset.
   - **Claude Code rows:**
@@ -262,7 +273,9 @@ To remove it, delete the block and the folder.
 ## Tests
 
 The tests stub Herdr's modules, so they need Node.js but not Herdr. They
-passed on Node.js 24.20.0.
+passed on Node.js 24.20.0. They never read your keychain, your sign-in files
+or an agent CLI you installed: the probe tests use stand-ins, and on macOS a
+sandbox refuses the real ones.
 
 ```sh
 npm test

@@ -4,7 +4,7 @@ import { exec, readTextFile, appHome, machines, checking, settings, theme, windo
 import {
   REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, keyOf, machineList, parseProbe, merge, waitMs, isDue, worst,
   limitLabel, percent, resetText, clock, creditsAmount, creditsDetail, notice, windowLabel, groupName, groupHeading, windowReset, codexCreditsText,
-  CAPPED, creditsReset, accountKey, heat, isLight,
+  CAPPED, creditsReset, accountKey, heat, isLight, accountName, planName, ownLabel, usedBy,
 } from "./usage.js";
 import { sprite, moodOf, CODEX_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./mascot.js";
 
@@ -179,7 +179,7 @@ export default class Usage extends View {
         ctx: g.best.ctx,
         machines: [...new Set(g.copies.map((c) => c.machine))].map((name) => ({ name, n: failed.find((f) => f.machine === name)?.n ?? null })),
         others: failed.filter((f) => !f.best && f.n),
-        pi: g.copies.some((c) => c.a.source === "pi") ? (g.copies.every((c) => c.a.source === "pi") ? "via Pi" : "also via Pi") : null,
+        apps: usedBy(g.copies.map((c) => c.a)),
         top: figures ? worst(figures.limits, now) : null,
       };
     });
@@ -276,19 +276,22 @@ export default class Usage extends View {
 
   card(t, e) {
     const { a, id, ctx } = e;
+    const plan = planName(a, a.plan ?? a.kept?.plan);
+    const label = ownLabel(a, a.plan ?? a.kept?.plan);
     const head = h_flex().id(`${id}-head`).h(18).gap(6).items_center()
       .when(known(a), (el) => el.child(div().flex_none().w(16).flex().items_center().justify_center().child(this.face(t, `${id}-face`, a, ctx, 12))))
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(a.label))
-      .when(Boolean(a.plan ?? a.kept?.plan), (el) => el.child(div().flex_none().px(6).h(15).rounded_full().bg(t.ansi5 + "26").text_size(10).font_semibold().text_color(t.ansi5).flex().items_center().child(a.plan ?? a.kept?.plan)))
+      .child(div().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(accountName(a)))
+      .when(Boolean(plan), (el) => el.child(div().flex_none().px(6).h(15).rounded_full().bg(t.ansi5 + "26").text_size(10).font_semibold().text_color(t.ansi5).flex().items_center().child(plan)))
+      .when(Boolean(label), (el) => el.child(div().id(`${id}-label`).flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(label)))
       .when(Boolean(a.email), (el) => el.tooltip(a.email));
     const machinesLine = h_flex().id(`${id}-machines`).gap(4).overflow_hidden().text_size(10.5)
       .children(e.machines.flatMap((m, k) => {
         const mark = m.n && m.n.tone !== "quiet";
         const name = div().flex_none().text_color(m.n ? tones(t)[m.n.tone] : t.dim).when(Boolean(m.n), (el) => el.tooltip(m.n.text)).child(mark ? `${m.name} !` : m.name);
         return k ? [div().flex_none().text_color(t.dim).child("·"), name] : [name];
-      }))
-      .when(Boolean(e.pi), (el) => el.child(div().flex_none().text_color(t.dim).child("·")).child(div().id(`${id}-pi`).flex_none().text_color(t.dim).child(e.pi)));
-    const card = v_flex().id(id).px(7).pt(5).pb(6).gap(1).rounded(8).border(1).border_color(t.border).bg(t.foreground + "05").child(head).child(machinesLine);
+      }));
+    const card = v_flex().id(id).px(7).pt(5).pb(6).gap(1).rounded(8).border(1).border_color(t.border).bg(t.foreground + "05").child(head).child(machinesLine)
+      .when(Boolean(e.apps), (el) => el.child(div().id(`${id}-apps`).truncate().text_size(10.5).text_color(t.dim).child(e.apps)));
     if (!known(a)) return card.child(this.line(t, `${id}-notice`, { tone: "quiet", text: `This mod cannot show ${a.agent} accounts yet` }));
     const figures = figuresOf(a);
     const n = notice(a, ctx.next, ctx.now);
@@ -302,7 +305,9 @@ export default class Usage extends View {
 
   summary(e) {
     const { a, ctx } = e;
-    const lines = [[a.label, a.plan ?? a.kept?.plan, e.machines.map((m) => m.name).join(", "), e.pi].filter(Boolean).join(" · ")];
+    const plan = a.plan ?? a.kept?.plan;
+    const lines = [[accountName(a), planName(a, plan), ownLabel(a, plan), e.machines.map((m) => m.name).join(", ")].filter(Boolean).join(" · ")];
+    if (e.apps) lines.push(e.apps);
     if (!known(a)) return [...lines, `This mod cannot show ${a.agent} accounts yet`].join("\n");
     const figures = figuresOf(a);
     const n = notice(a, ctx.next, ctx.now);

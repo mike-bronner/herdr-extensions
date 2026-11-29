@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -215,20 +215,56 @@ cat "$STUB_DIR/opencode-export"
 `;
 
 const SYSTEM_BINS = ["/opt/homebrew/bin", "/usr/local/bin"];
-const HIDE_SYSTEM_BINS = `(version 1)(allow default)${SYSTEM_BINS.map((d) => `(deny file-read* (subpath "${d}"))`).join("")}`;
+const AGENT_CLIS = ["opencode", "cursor-agent", "copilot", "grok", "kiro-cli", "kimi"];
+const REAL_SECURITY = "/usr/bin/security";
+const REAL_HOME = process.platform === "darwin" ? realpathSync(userInfo().homedir) : "";
+const TMP = realpathSync(tmpdir());
+const KEYCHAINS = process.platform === "darwin" ? [join(REAL_HOME, "Library", "Keychains"), "/Library/Keychains"] : [];
+const listed = (dirs) => dirs.map((d) => `ls ${JSON.stringify(d)} >/dev/null 2>&1 && echo "read ${d}"`).join("; ");
 
-function sandboxed(shell, script = PROBE) {
-  if (process.platform === "darwin") return ["/usr/bin/sandbox-exec", ["-p", HIDE_SYSTEM_BINS, shell, "-c", script, "probe"]];
-  const real = SYSTEM_BINS.flatMap((d) => ["opencode", "cursor-agent", "copilot", "grok", "kiro-cli", "kimi"].map((cli) => join(d, cli))).filter(existsSync);
-  assert.deepEqual(real, [], "a real CLI in a system folder would reach the probe, and this machine cannot hide it");
+function sandboxProfile(home, tmp) {
+  return [
+    "(version 1)(allow default)",
+    ...SYSTEM_BINS.map((d) => `(deny file-read* (subpath ${JSON.stringify(d)}))`),
+    `(deny process-exec (literal ${JSON.stringify(REAL_SECURITY)}))`,
+    `(deny file-read* file-write* (subpath ${JSON.stringify(home)}) (subpath "/Library/Keychains"))`,
+    tmp.startsWith(`${home}/`) ? `(allow file-read* file-write* (subpath ${JSON.stringify(tmp)}))` : "",
+  ].join("");
+}
+
+function sandboxed(shell, script = PROBE, profile = sandboxProfile(REAL_HOME, TMP)) {
+  if (process.platform === "darwin") return ["/usr/bin/sandbox-exec", ["-p", profile, shell, "-c", script, "probe"]];
+  const real = [...SYSTEM_BINS, "/usr/bin", "/bin"].flatMap((d) => [...AGENT_CLIS, "security"].map((cli) => join(d, cli))).filter(existsSync);
+  assert.deepEqual(real, [], "a real CLI or security tool in a system folder would reach the probe, and this machine cannot hide it");
   return [shell, ["-c", script, "probe"]];
 }
 
-test("the probe's sandbox hides the system folders, so no real CLI there can reach it", () => {
-  for (const dir of SYSTEM_BINS) {
-    const r = spawnSync(...sandboxed("/bin/sh", `for f in ${dir}/opencode ${dir}/cursor-agent ${dir}/copilot ${dir}/grok ${dir}/kiro-cli ${dir}/kimi; do [ -x "$f" ] && echo "$f"; done; echo checked`), { encoding: "utf8" });
-    assert.equal(r.stdout, "checked\n", dir);
-  }
+const darwinOnly = { skip: process.platform !== "darwin" && "only macOS runs the probe tests in a sandbox" };
+
+test("the probe's sandbox hides the system folders, so no real CLI there can reach it", darwinOnly, () => {
+  const r = spawnSync(...sandboxed("/bin/sh", `${listed(SYSTEM_BINS.filter(existsSync))}; echo checked`), { cwd: TMP, encoding: "utf8" });
+  assert.equal(r.stdout, "checked\n");
+});
+
+test("the probe's sandbox still opens a temp folder inside the home folder it refuses", darwinOnly, () => {
+  const home = realpathSync(mkdtempSync(join(TMP, "usage-home-")));
+  const tmp = join(home, "tmp");
+  mkdirSync(tmp);
+  const r = spawnSync(...sandboxed("/bin/sh", `${listed([tmp, home])}; echo checked`, sandboxProfile(home, tmp)), { cwd: tmp, encoding: "utf8" });
+  assert.equal(r.stdout, `read ${tmp}\nchecked\n`);
+  rmSync(home, { recursive: true });
+});
+
+test("the probe's sandbox refuses the real security tool, the real keychain files and the real home folder", darwinOnly, () => {
+  assert.ok(existsSync(REAL_SECURITY), "the real security tool is there to be refused");
+  for (const d of [REAL_HOME, ...KEYCHAINS]) assert.ok(existsSync(d), `${d} is there to be refused`);
+  const reached = listed([REAL_HOME, ...KEYCHAINS]);
+  const r = spawnSync(...sandboxed("/bin/sh", `command -v security; security help >/dev/null 2>&1; echo "security $?"; ${reached}; echo checked`), {
+    cwd: TMP,
+    env: { HOME: TMP, PATH: "/usr/bin:/bin" },
+    encoding: "utf8",
+  });
+  assert.equal(r.stdout, `${REAL_SECURITY}\nsecurity 126\nchecked\n`);
 });
 
 function machine({ os = "Darwin", body = USAGE_OK, code = "200", headers, codexBody = CODEX_OK, codexCode = "200", codexHeaders, goBody = GO_OK, goCode = "200", goHeaders, cursorBody = CURSOR_OK, cursorCode = "200", cursorHeaders, profileBody = PROFILE_OK, profileCode = "200", copilotBody = COPILOT_OK, copilotCode = "200", grokBody = GROK_OK, grokCode = "200", kiroBody = KIRO_OK, kiroCode = "200", kimiBody = KIMI_OK, kimiCode = "200" } = {}) {
@@ -376,10 +412,10 @@ exec /bin/date "$@"
       return existsSync(p) ? readFileSync(p, "utf8") : "";
     },
     run({ shell = "/bin/sh", env = {} } = {}) {
-      const r = spawnSync(...sandboxed(shell), {
-        env: { HOME: home, USER: "tester", PATH: `${bin}:/usr/bin:/bin`, STUB_DIR: stub, ...env },
-        encoding: "utf8",
-      });
+      const full = { HOME: home, USER: "tester", PATH: `${bin}:/usr/bin:/bin`, STUB_DIR: stub, ...env };
+      const security = full.PATH.split(":").map((d) => join(d, "security")).find(existsSync);
+      assert.ok(security === undefined || security === join(bin, "security"), `the probe's security is the stand-in, not ${security}`);
+      const r = spawnSync(...sandboxed(shell), { cwd: root, env: full, encoding: "utf8" });
       for (const secret of SECRETS) {
         assert.ok(!r.stdout.includes(secret), "the result never carries a token");
         assert.ok(!r.stderr.includes(secret), "stderr never carries a token");

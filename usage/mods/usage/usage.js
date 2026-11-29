@@ -9,6 +9,8 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const LEVELS = ["idle", "low", "medium", "high", "critical"];
 const DAY_S = 86400;
 const OWNERS = { claude: { app: "Claude Code", vendor: "Anthropic" }, codex: { app: "Codex", vendor: "OpenAI" }, opencode: { app: "OpenCode", vendor: "OpenCode" }, cursor: { app: "cursor-agent", vendor: "Cursor" }, copilot: { app: "the Copilot CLI", vendor: "GitHub" }, grok: { app: "the Grok CLI", vendor: "xAI" }, kiro: { app: "the Kiro CLI", vendor: "Kiro" }, kimi: { app: "Kimi", vendor: "Kimi" } };
+const NAMES = { claude: "Anthropic", codex: "OpenAI", opencode: "OpenCode", cursor: "Cursor", copilot: "GitHub Copilot", grok: "Grok", kiro: "Kiro", kimi: "Kimi" };
+const PLACEHOLDERS = { claude: "Claude", codex: "Codex", opencode: "OpenCode Go", cursor: "Cursor", copilot: "Copilot", grok: "Grok", kiro: "Kiro", kimi: "Kimi" };
 const QUIET = new Set(["no-data", "api-key", "no-go-plan", "no-copilot", "bonus-credits"]);
 const CYCLES = new Set(["monthly", "plan", "api", "premium_requests", "ai_credits", "monthly_credits"]);
 
@@ -362,11 +364,26 @@ export function since(at, now) {
   return today - at < 6 * DAY_S * 1000 ? dayClock(at) : `${monthDay(at)} ${clock(at)}`;
 }
 
+export const appOf = (a) => (a.source === "pi" ? "Pi" : (OWNERS[a.agent] ?? OWNERS.claude).app);
+
+export const isProvider = (a) => a.agent === "claude" || a.agent === "codex";
+
+export const accountName = (a) => NAMES[a.agent] ?? a.label;
+
+export const planName = (a, plan) => (plan && a.agent === "codex" ? `ChatGPT ${plan}` : plan ?? null);
+
+export const ownLabel = (a, plan) => (Object.hasOwn(NAMES, a.agent) && a.label !== PLACEHOLDERS[a.agent] && a.label !== plan ? a.label : null);
+
+export function usedBy(accounts) {
+  const apps = [...new Set(accounts.filter(isProvider).map(appOf))].sort((x, y) => (x === "Pi") - (y === "Pi"));
+  return apps.length ? `used by ${apps.join(" · ")}` : null;
+}
+
 export function notice(a, next, now) {
   const u = a.usage;
   if (u.ok) return null;
   const { vendor } = OWNERS[a.agent] ?? OWNERS.claude;
-  const app = a.source === "pi" ? "Pi" : (OWNERS[a.agent] ?? OWNERS.claude).app;
+  const app = appOf(a);
   if (u.error === "idle") {
     const when = u.expiredAt ? ` since ${since(u.expiredAt, now)}` : "";
     return { tone: "quiet", text: `Idle${when} · open ${app} to refresh` };
