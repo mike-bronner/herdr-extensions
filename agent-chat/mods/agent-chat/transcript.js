@@ -5,11 +5,11 @@ const NOT_TYPED = [NOTICE, "<scheduled-task", "<ci-monitor-event>", "<system-rem
 const typedText = (text) => Boolean(text?.trim()) && !NOT_TYPED.some((open) => text.trimStart().startsWith(open));
 const firstLine = (text) => text.replace(/\[Image #\d+\]/g, "").trim().split("\n")[0].trim();
 const OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"];
-const WRAPPERS = /<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content(?: id="\1")?>|(\n*)<artifact-content-authored-by-others\/>(\n*)|<(hc|ci-monitor-event|comment-anchor-context|persisted-output)\b[^>]*>\n?([\s\S]*?)\n?<\/\5>/g;
+const WRAPPERS = /(\n?)<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content(?: id="\2")?>|(\n*)<artifact-content-authored-by-others\/>(\n*)|<(hc|ci-monitor-event|comment-anchor-context|persisted-output)\b[^>]*>\n?([\s\S]*?)\n?<\/\6>/g;
+const PASTES = /<pasted_content id="([^"]*)">[\s\S]*?<\/pasted_content(?: id="\1")?>/g;
 const HIDDEN = "<(system-reminder|system-update|artifact-view-context)\\b[^>]*>(?:(?!<\\1\\b)[\\s\\S])*?<\\/\\1>";
 const LEADING = new RegExp(`^${HIDDEN}`);
 const TRAILING = new RegExp(`${HIDDEN}$`);
-const CODE_LINE = /^(?:\t| {2,})(?![-*+] |\d+[.)] )\S|[\u2500-\u257f]/;
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
 const SCHEDULED = /^<scheduled-task\b([^>]*)>([\s\S]*)<\/scheduled-task>$/;
 
@@ -22,25 +22,36 @@ function bare(text) {
   return rest;
 }
 
-function codeLike(content) {
-  let fenced = false;
-  return content.split("\n").some((line) => {
-    if (FENCE_LINE.test(line)) fenced = !fenced;
-    else if (!fenced && CODE_LINE.test(line)) return true;
-    return false;
-  });
+const PUNCTUATION = /[!-/:-@[-`{-~]/g;
+const SPACE = "&nbsp;";
+
+function literal(content) {
+  return content.split("\n").map((line) => {
+    const lead = /^[ \t]*/.exec(line)[0];
+    const pad = [...lead].map((space) => SPACE.repeat(space === "\t" ? 4 : 1)).join("");
+    return pad + line.slice(lead.length).replace(PUNCTUATION, "\\$&") || SPACE;
+  }).join("\\\n");
 }
 
-function pastedText(content, before, after, sent, fence) {
-  if (!fence || sent(content) || !codeLike(content)) return content;
-  if (before.split("\n").filter((line) => FENCE_LINE.test(line)).length % 2) return content;
-  const mark = "`".repeat(Math.max(3, ...[...content.matchAll(/`+/g)].map((run) => run[0].length + 1)));
-  return `${before && !before.endsWith("\n") ? "\n" : ""}${mark}\n${content}\n${mark}${after && !after.startsWith("\n") ? "\n" : ""}`;
+const ENDS_BLOCK = /^ {0,3}(?:#{1,6}(?:\s|$)|`{3,}|~{3,}|([-*_])(?: *\1){2,} *$)/;
+const NO_BREAK = /^(?: {4}|\t)|\\$/;
+const UNDERLINE = /^ {0,3}(?:=+|-+) *$/;
+const STARTS_BLOCK = /^ {0,3}(?:#{1,6}(?:\s|$)|`{3,}|~{3,}|>|[-*+]\s+\S|1[.)]\s+\S|<|([-*_])(?: *\1){2,} *$)/;
+
+function pastedText(content, lead, before, after, sent, shown) {
+  if (!shown || sent(content)) return lead + content;
+  const typed = before.replace(PASTES, "");
+  if (typed.split("\n").filter((line) => FENCE_LINE.test(line)).length % 2) return lead + content;
+  const above = before.slice(before.lastIndexOf("\n") + 1);
+  const next = after.startsWith("\n") ? after.slice(1).split("\n")[0] : "";
+  const head = lead && above.trim() && !ENDS_BLOCK.test(above) && !NO_BREAK.test(above) ? "\\\n" : lead;
+  const tail = UNDERLINE.test(next) ? "\n" : next.trim() && !next.startsWith("<pasted_content ") && !STARTS_BLOCK.test(next) ? "\\" : "";
+  return head + literal(content) + tail;
 }
 
-function unwrap(text, sent = () => false, fence = true) {
-  return bare(text).replace(WRAPPERS, (match, id, pasted, above, below, open, inner, at, whole) => {
-    if (pasted !== undefined) return pastedText(pasted, whole.slice(0, at), whole.slice(at + match.length), sent, fence);
+function unwrap(text, sent = () => false, shown = true) {
+  return bare(text).replace(WRAPPERS, (match, lead, id, pasted, above, below, open, inner, at, whole) => {
+    if (pasted !== undefined) return pastedText(pasted, lead, whole.slice(0, at), whole.slice(at + match.length), sent, shown);
     if (above !== undefined) return "\n".repeat(Math.min(2, Math.max(above.length, below.length)));
     return inner;
   }).trim();
@@ -52,6 +63,7 @@ const asText = (value) => (typeof value === "string" ? value : "");
 const asList = (value) => (Array.isArray(value) ? value : []);
 const USAGE = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
 const MAX_DEPTH = 4;
+const routine = (hook) => (hook.type === "hook_success" && hook.exitCode === 0) || hook.type === "hook_additional_context" || (hook.type === "hook_permission_decision" && hook.decision === "allow");
 const usageTotal = (usage) => USAGE.reduce((sum, key) => sum + (Number.isFinite(usage[key]) ? usage[key] : 0), 0);
 
 export function oneLine(value) {
@@ -135,7 +147,7 @@ function peerSender(source) {
   return /\bfrom-name="([^"]*)"/.exec(source)?.[1] ?? /\bfrom="([^"]*)"/.exec(source)?.[1] ?? "";
 }
 
-export function createReader({ sent } = {}) {
+export function createReader({ sent, attached } = {}) {
   const wasSent = (text) => {
     try {
       return typeof sent === "function" && sent(text) === true;
@@ -143,7 +155,15 @@ export function createReader({ sent } = {}) {
       return false;
     }
   };
-  const clean = (text, fence = true) => unwrap(text, wasSent, fence);
+  const attachedTo = (text) => {
+    try {
+      const list = typeof attached === "function" ? attached(text) : null;
+      return Array.isArray(list) ? list.filter((path) => typeof path === "string") : [];
+    } catch {
+      return [];
+    }
+  };
+  const clean = (text, shown = true) => unwrap(text, wasSent, shown);
   const buffers = new Map();
   const seen = new Set();
   const main = [];
@@ -305,7 +325,8 @@ export function createReader({ sent } = {}) {
     const key = saidIn(clean(trimmed, false), pasted);
     const name = task ? /\bname="([^"]*)"/.exec(task[1])?.[1] : "";
     const summary = task ? `Scheduled task${name ? `: ${name}` : ""}` : key || "Image";
-    const item = add(context, index, "prompt", "expanded", summary, text, { ...pics, ...cwdOf(context) });
+    const paths = attachedTo(text);
+    const item = add(context, index, "prompt", "expanded", summary, text, { ...pics, ...cwdOf(context), ...(paths.length ? { paths } : {}) });
     if (context.agentId === null) claim(item, key);
     if (shell && outputOf(plain)) commandOutput(context, `${index}-output`, plain);
   }
@@ -382,12 +403,13 @@ export function createReader({ sent } = {}) {
 
   function hookEntry(context) {
     const hook = context.entry.attachment;
-    const output = [asText(hook.content) || asList(hook.content).filter((part) => typeof part === "string").join("\n"), asText(hook.stdout), asText(hook.stderr)]
+    const blocked = isObject(hook.blockingError) ? asText(hook.blockingError.blockingError) : asText(hook.blockingError);
+    const output = [asText(hook.content) || asList(hook.content).filter((part) => typeof part === "string").join("\n"), blocked, asText(hook.stdout), asText(hook.stderr)]
       .filter(Boolean).join("\n");
     const record = { event: asText(hook.hookEvent), name: asText(hook.hookName), type: asText(hook.type), output, exitCode: typeof hook.exitCode === "number" ? hook.exitCode : null };
     const owner = calls.get(asText(hook.toolUseID));
     if (owner) (owner.hooks ??= []).push(record);
-    else add(context, 0, "hook", "folded", `Hook ${record.name || record.event || record.type}`, output, { ...record, raw: hook });
+    if (!routine(hook)) add(context, 0, "hook", "folded", `Hook ${record.name || record.event || record.type}`, output, { ...record, raw: hook });
   }
 
   function queuedEntry(context) {

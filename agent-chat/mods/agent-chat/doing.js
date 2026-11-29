@@ -1,4 +1,3 @@
-export const ACTIVITY_KEY = "agent-chat.activity";
 export const STEP_LENGTH = 80;
 
 const RUNS = new Set(["tool", "agent", "message", "question"]);
@@ -22,14 +21,6 @@ export function stepOf(turns) {
   const asking = items.findLast((item) => item?.kind === "question" && item.status === "open");
   const last = items.slice(turn?.stopped ?? 0).findLast(made);
   return cleanStep((running ?? asking ?? last)?.summary);
-}
-
-export function withStep(record, terminal, text) {
-  const base = record && typeof record === "object" && !Array.isArray(record) ? record : {};
-  const had = Object.hasOwn(base, terminal);
-  if (text ? had && base[terminal] === text : !had) return null;
-  const { [terminal]: _gone, ...rest } = base;
-  return text ? { ...rest, [terminal]: text } : rest;
 }
 
 export const LEAD_ID = "main";

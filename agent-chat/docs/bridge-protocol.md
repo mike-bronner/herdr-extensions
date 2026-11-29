@@ -404,26 +404,6 @@ gives up at once and the terminal dialog shows.
   value, `agent-chat.latest`, as `{ "pane": "<chat pane>", "at": <ms> }`,
   which jumps that panel to its newest row once per `at`. Only the header
   copy of the focused pane acts on the switch key.
-- The header reads the shared value `agent-chat.activity`, as
-  `{ "<terminal>": "<step>" }`, where the step is one line of what the
-  terminal's agent does now. Both panes of a pair show the step while the
-  terminal's status is `working` or `blocked`, and show nothing otherwise.
-  A value that is not a string shows nothing. Panes outside a pair ignore
-  the value.
-- The panel writes its terminal's entry in `agent-chat.activity` each time
-  its transcript changes, also while its pane is hidden. The step is the
-  summary of the last running call in the newest turn, such as
-  `Bash: run the tests`, else the turn's open question. While nothing
-  runs, the last call or question the agent made stays the step until the
-  next one starts. A call that finished before the turn's newest stop
-  (`turn_duration` or `stop_hook_summary`) does not stay, so a wake with no
-  prompt starts with no step. An incoming message is never the step. A
-  queued prompt starts no turn. The text loses control, format and
-  surrogate characters, bidi marks included, but keeps the zero-width
-  joiner and non-joiner inside text, and is cut to 80 characters. With no step, the panel removes its entry, so a new turn
-  starts with none, and so does a terminal whose session record names no
-  session. It writes only when its entry changes, and keeps every other
-  terminal's entry.
 - On every beat a panel checks its pane. It keeps the pane it knows while
   Herdr lists it as a chat pane and the record does not give it to another
   terminal. Otherwise it takes the one pane recorded for its terminal, or
@@ -436,12 +416,26 @@ gives up at once and the terminal dialog shows.
   most.
 - Each panel notes why it beats or stops in `notes/<terminal>.json`:
   `{ "protocol": 1, "terminal": "t1y", "entries": [{ "at": 1795430400000,
-  "panel": "mwz1n78p-1hm3v75", "reason": "tab hidden" }] }`. It writes an
-  entry only when the reason changes, and the file keeps the last 100
-  entries. The reasons are `beating`, `no window`, `pane unknown`,
-  `tab hidden`, `other pane zoomed`, `pulse stuck` (a beat ran longer than
-  5 s), `cards slow` (the question read took longer than 1 s), `write
-  failed` and `closed`.
+  "panel": "mwz1n78p-1hm3v75", "reason": "tab hidden" }] }`. The file keeps
+  the last 100 entries. The beat reasons are `beating`, `no window`,
+  `pane unknown`, `tab hidden`, `other pane zoomed`, `pulse stuck` (a beat
+  ran longer than 5 s), `cards slow` (the question read took longer than
+  1 s), `write failed` and `closed`.
+- Only the beat reasons are written once per change. `cards slow` is
+  written once each time the question read turns slow. The press reasons
+  below are written on every press.
+- The panel also notes each press of a card's **Send answer** or **Submit
+  answers**. These entries carry three more fields: `card` (the call's
+  id), `how` and `outcome`. A field of the entry never replaces `at`,
+  `panel` or `reason`.
+  - `send press`: the press itself. `how` is `click` or `key`. `outcome`
+    is `sending`, `unanswered` (a question has no answer yet), `busy` (the
+    card is typing already) or `stopped earlier` (the card stopped on an
+    earlier try).
+  - `send result`: how the send ended, with no `how`. `outcome` is `sent`,
+    `stopped: <why>`, `still typing`, `not typed` or `unanswered`.
+  - `card press`: a press on a card the panel no longer holds. `how` is
+    `click`, `key` or `send`, and `outcome` is `no open card`.
 - When the panel goes off screen, or closes, it deletes its own beat file.
   A copy that stops without closing, such as after a reload or a crash,
   leaves a file that goes stale.

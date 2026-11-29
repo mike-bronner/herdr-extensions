@@ -2790,7 +2790,7 @@ test("the Send button sends, and an empty or blank box sends nothing", async () 
   assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "Run the tests"]]);
 });
 
-test("a code-looking text sent from the box comes back as a paste and shows exactly as typed, while a real paste of the same shape is fenced", async () => {
+test("a code-looking text sent from the box comes back as a paste and shows exactly as typed, while a real paste of the same shape shows as escaped plain text", async () => {
   const calls = claudeAt();
   const { view, cx } = await composing();
   const typedText = "Run this:\n  npm test -- --watch\n\tthen tell me";
@@ -2805,10 +2805,60 @@ test("a code-looking text sent from the box comes back as a paste and shows exac
   watches.find((w) => w.dir === project()).fire([transcript()]);
   await settle();
   draw(view);
-  assert.deepEqual(globalThis.markdown.map(([, md]) => md).slice(-2), [typedText, `\`\`\`\n${pastedText}\n\`\`\``]);
+  const plain = [String.raw`Got this\:`, String.raw`&nbsp;&nbsp;FAILED  Tests\\Feature\\SeederTest`, String.raw`&nbsp;&nbsp;&nbsp;&nbsp;at tests\/SeederTest\.php\:221`].join("\\\n");
+  assert.deepEqual(globalThis.markdown.map(([, md]) => md).slice(-2), [typedText, plain]);
   const reopened = await open();
   draw(reopened.view);
-  assert.deepEqual(globalThis.markdown.map(([, md]) => md).slice(-2), [typedText, `\`\`\`\n${pastedText}\n\`\`\``], "a new panel copy reading the transcript again still knows the sent text");
+  assert.deepEqual(globalThis.markdown.map(([, md]) => md).slice(-2), [typedText, plain], "a new panel copy reading the transcript again still knows the sent text");
+});
+
+const sentWith = async (file) => {
+  const text = `The header is wrong here. "${file}"`;
+  globalThis.localStorage.setItem("agent-chat.sent.t1", JSON.stringify([{ text, files: [file] }]));
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", text)]));
+  const { view } = await open();
+  draw(view);
+  await settle();
+  draw(view);
+  return view;
+};
+
+test("a send from the box records its attached paths with the text in the sent log", async () => {
+  const calls = claudeAt();
+  const { view, cx } = await composing();
+  typeIn("Look at this", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/Users/me/Shot 1.png"] }, cx);
+  draw(view);
+  act("agent_chat_compose_enter", cx);
+  await settle();
+  assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "Look at this \"/Users/me/Shot 1.png\""]]);
+  assert.deepEqual(JSON.parse(globalThis.localStorage.getItem("agent-chat.sent.t1")), [{ text: "Look at this \"/Users/me/Shot 1.png\"", files: ["/Users/me/Shot 1.png"] }]);
+});
+
+test("a prompt sent from the box with an attached image shows the image as a thumbnail and not its path", async () => {
+  imaging();
+  const shot = join(h, "Screen Shot 1.png");
+  writeFileSync(shot, png(20, 10));
+  const view = await sentWith(shot);
+  await settle();
+  draw(view);
+  assert.deepEqual(globalThis.markdown.map(([, md]) => md.trim()), ["The header is wrong here."]);
+  assert.equal(pictures().length, 1);
+  assert.ok(globalThis.handlers.some(([k, , id]) => k === "on_click" && id === "img-u1:0#1"), "the thumbnail opens the full view on a click");
+  assert.ok(!globalThis.drawn.some((text) => String(text).includes("Screen Shot 1")), "no path text and no file chip");
+});
+
+test("a prompt sent from the box with an attached file that is not an image shows the box's file chip and not its path", async () => {
+  const notes = join(h, "release notes.pdf");
+  writeFileSync(notes, "%PDF-1.4");
+  await sentWith(notes);
+  assert.deepEqual(globalThis.markdown.map(([, md]) => md), ["The header is wrong here."]);
+  const at = globalThis.drawn.indexOf("svg:mods/agent-chat/file.svg");
+  assert.ok(at !== -1, "the file icon is drawn");
+  assert.equal(globalThis.drawn[at + 1], "release notes.pdf");
+  assert.ok(!globalThis.drawn.some((text) => String(text).includes(notes) && text !== notes), "the path shows only as the chip's tooltip, if at all");
+  assert.ok(!globalThis.markdown.some(([, md]) => md.includes(notes)));
 });
 
 test("while a question card is open the box sends nothing, says why and keeps the draft", async () => {
@@ -2821,7 +2871,7 @@ test("while a question card is open the box sends nothing, says why and keeps th
   await settle();
   assert.deepEqual(calls, []);
   assert.equal(globalThis.box.text, "Never mind that");
-  assert.match(noteOf(draw(view)), /^Not sent: Claude is asking a question, so answer it first\. Your text stays in the box\.$/);
+  assert.match(noteOf(draw(view)), /^Not sent: Claude is asking a question, so answer the card first\. Your text stays in the box\.$/);
   assert.equal(globalThis.localStorage.getItem("agent-chat.draft.t1"), "Never mind that");
 });
 
@@ -3545,6 +3595,191 @@ test("a multi-select answer with a pick, own text holding a comma and an attache
   assert.deepEqual(sim.result.answers, { "Which checks?": "Lint, \"Types did not run, the hint is off \\\"/Users/me/Screen Shot 1.png\\\"\"" });
 });
 
+const liveQ = { question: "After the restart, which of these checks worked? Tick each one that behaved as described, and add a note under Other for anything that did not.", header: "Live checks", multiSelect: true, options: [{ label: "Multi-select sends", description: "A multi-select card sent with picks, your own text and an attachment, and Claude got the answer." }, { label: "Cmd+O and Clear", description: "Cmd+O in the message box opened the file picker with no 'o' typed, and Cmd+Shift+Backspace cleared the text and attachments." }, { label: "Option+Tab", description: "Option+Tab moved to an attachment in the box and in a card's own-answer field, and did nothing with no attachment. Tab and Shift+Tab acted as the text box's own keys." }, { label: "Hint and Enter", description: "The light hint sat where the first letter appears, 8 lines grew the box with none cut off, Enter sent and Shift+Enter added a line." }] };
+const sendNotes = async (view) => {
+  await view.noting;
+  return (notesOf()?.entries ?? []).filter((e) => e.reason.startsWith("send") || e.reason === "card press").map(({ reason, card, how, outcome }) => ({ reason, card, how, outcome }));
+};
+
+test("Send answer clicked on a one-question multi-select card with four options, own text and an attachment submits it, and the notes file records the press and its result", async () => {
+  const sim = terminalWith([liveQ]);
+  asks("toolu_1", "t1", [liveQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-stop-0", cx);
+  draw(view);
+  clickOn("card-toolu_1-stop-2", cx);
+  draw(view);
+  clickOn("card-toolu_1-stop-4", cx);
+  globalThis.input.text = "Send does nothing";
+  globalThis.input.handlers.change({}, cx);
+  globalThis.input.handlers.blur({}, cx);
+  draw(view);
+  handler("on_drop", "agent-chat")({ paths: ["/Users/me/Shot.png"] }, cx);
+  draw(view);
+  clickOn("card-toolu_1-send", cx);
+  await until(cardGone(view));
+  assert.deepEqual(sim.result.answers, { [liveQ.question]: "Multi-select sends, Option+Tab, Send does nothing /Users/me/Shot.png" });
+  assert.deepEqual(await sendNotes(view), [
+    { reason: "send press", card: "toolu_1", how: "click", outcome: "sending" },
+    { reason: "send result", card: "toolu_1", how: undefined, outcome: "sent" },
+  ]);
+});
+
+test("Enter on Send answer of a one-question multi-select card submits the options ticked with Space, and the notes file records a key press", async () => {
+  const sim = terminalWith([liveQ]);
+  asks("toolu_1", "t1", [liveQ]);
+  const { view, cx } = await open();
+  draw(view);
+  for (const key of ["space", "j", "j", "space", "j", "j", "j"]) press(view, cx, key);
+  assert.equal(view.answers.get("toolu_1").cursor, 5);
+  press(view, cx, "enter");
+  await until(cardGone(view));
+  assert.deepEqual(sim.result.answers, { [liveQ.question]: "Multi-select sends, Option+Tab" });
+  assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.how, e.outcome]), [["send press", "key", "sending"], ["send result", undefined, "sent"]]);
+});
+
+test("while the message box holds the keyboard the card does not claim the keys, Enter reaches the box instead of Send, and after Esc Enter on Send submits", async () => {
+  const sim = terminalWith([liveQ]);
+  asks("toolu_1", "t1", [liveQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-stop-1", cx);
+  view.cardAct("toolu_1", "last", cx);
+  view.cardAct("toolu_1", "prev", cx);
+  view.cardAct("toolu_1", "prev", cx);
+  globalThis.box.handlers.focus({}, cx);
+  const lines = draw(view).split("\n");
+  assert.ok(lines.includes("Press Esc to leave the message box, then a or Tab to answer"), "the hint says how to reach the card");
+  assert.ok(!lines.some((line) => line.startsWith("j/k move")), "the card does not show its key hint while the box has the keys");
+  press(view, cx, "enter");
+  await settle();
+  assert.deepEqual(await sendNotes(view), [], "Enter in the box is not a press of Send");
+  press(view, cx, "escape");
+  globalThis.box.handlers.blur({}, cx);
+  assert.ok(draw(view).split("\n").some((line) => line.startsWith("j/k move")));
+  press(view, cx, "enter");
+  await until(cardGone(view));
+  assert.deepEqual(sim.result.answers, { [liveQ.question]: "Cmd+O and Clear" });
+});
+
+test("while a card's attachments hold the keyboard the card does not show its key hint", async () => {
+  asks("toolu_1", "t1", [liveQ]);
+  const { view, cx } = await open();
+  draw(view);
+  handler("on_drop", "card-toolu_1-stop-4")({ paths: ["/a.png"] }, cx);
+  draw(view);
+  clickOn("card-toolu_1-files-0-0", cx);
+  const lines = draw(view).split("\n");
+  assert.ok(lines.includes("←/→ pick · Backspace removes · Esc back to typing"));
+  assert.ok(!lines.some((line) => line.startsWith("j/k move")));
+});
+
+test("a click on Send answer of a card this panel no longer holds says so under the box and notes the press, instead of doing nothing", async () => {
+  terminalWith([liveQ]);
+  asks("toolu_1", "t1", [liveQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-stop-0", cx);
+  draw(view);
+  rmSync(questionPath("toolu_1"));
+  await view.loadCards(cx);
+  clickOn("card-toolu_1-send", cx);
+  assert.ok(draw(view).split("\n").includes("That question is no longer open in this panel. If the terminal still asks it, answer it there."));
+  assert.deepEqual(await sendNotes(view), [{ reason: "card press", card: "toolu_1", how: "click", outcome: "no open card" }]);
+});
+
+test("Send answer with nothing ticked notes the press as unanswered, and a send the terminal refuses notes why it stopped, as the card shows", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Ask me")]));
+  asks("toolu_1", "t1", [liveQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-send", cx);
+  assert.ok(draw(view).split("\n").includes("Not sent: pick an option or type your own answer first."));
+  clickOn("card-toolu_1-stop-3", cx);
+  draw(view);
+  clickOn("card-toolu_1-send", cx);
+  await until(() => Boolean(view.answers.get("toolu_1")?.stopped));
+  await settle();
+  assert.ok(draw(view).split("\n").includes("Did not type: the terminal is not waiting on a question. Answer in the terminal."));
+  assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.how, e.outcome]), [
+    ["send press", "click", "unanswered"],
+    ["send press", "click", "sending"],
+    ["send result", undefined, "stopped: the terminal is not waiting on a question"],
+  ]);
+  assert.ok(!draw(view).split("\n").includes("Send answer"), "a stopped card shows no Send answer button, so only the keys reach its Send stop");
+  view.cardAct("toolu_1", "last", cx);
+  view.cardAct("toolu_1", "prev", cx);
+  view.cardAct("toolu_1", "prev", cx);
+  view.cardAct("toolu_1", "choose", cx);
+  await settle();
+  assert.deepEqual((await sendNotes(view)).at(-1), { reason: "send press", card: "toolu_1", how: "key", outcome: "stopped earlier" });
+  assert.ok(draw(view).split("\n").includes("Did not type: the terminal is not waiting on a question. Answer in the terminal."), "the stop stays on the card");
+});
+
+test("a second press of Send answer while the card types its first answer is noted as busy, and the first send still goes through", async () => {
+  const sim = terminalWith([liveQ]);
+  asks("toolu_1", "t1", [liveQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-stop-1", cx);
+  draw(view);
+  const typing = globalThis.host.hc;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  globalThis.host.hc = async (args) => { await held; return typing(args); };
+  clickOn("card-toolu_1-send", cx);
+  await until(() => view.answers.get("toolu_1")?.sending === true);
+  clickOn("card-toolu_1-send", cx);
+  release();
+  await until(cardGone(view));
+  assert.deepEqual(sim.result.answers, { [liveQ.question]: "Cmd+O and Clear" });
+  assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.how, e.outcome]), [
+    ["send press", "click", "sending"],
+    ["send press", "click", "busy"],
+    ["send result", undefined, "sent"],
+  ]);
+});
+
+for (const how of ["key", "click"]) {
+  test(`Submit answers on the review tab of a card with two questions, pressed by ${how}, sends both answers and notes the press and its result`, async () => {
+    const sim = terminalWith([pickQ, manyQ]);
+    asks("toolu_1", "t1", [pickQ, manyQ]);
+    const { view, cx } = await open();
+    draw(view);
+    clickOn("card-toolu_1-stop-0", cx);
+    draw(view);
+    clickOn("card-toolu_1-tab-1", cx);
+    draw(view);
+    clickOn("card-toolu_1-stop-0", cx);
+    draw(view);
+    clickOn("card-toolu_1-tab-2", cx);
+    assert.ok(draw(view).split("\n").includes("Review your answers"));
+    if (how === "key") press(view, cx, "enter");
+    else clickOn("card-toolu_1-send", cx);
+    await until(cardGone(view));
+    assert.deepEqual(sim.result.answers, { "Which framework?": "React", "Which checks?": "Lint" });
+    assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.how, e.outcome]), [["send press", how, "sending"], ["send result", undefined, "sent"]]);
+  });
+}
+
+test("while the box's own attachments hold the keyboard with a card open, the card shows no key hint and Enter there is no press of Send", async () => {
+  terminalWith([liveQ]);
+  asks("toolu_1", "t1", [liveQ]);
+  const { view, cx } = await open();
+  view.setFiles(["/a.txt"]);
+  draw(view);
+  boxKeyDown("alt-tab", cx);
+  assert.equal(view.filesFocus.is_focused(), true);
+  const lines = draw(view).split("\n");
+  assert.ok(!lines.some((line) => line.startsWith("j/k move")), "the card does not claim the keys");
+  keyOn("chat-files", "enter", cx);
+  await settle();
+  assert.deepEqual(await sendNotes(view), []);
+  assert.ok(view.cards.some((card) => card.id === "toolu_1"));
+});
+
 test("a file dropped anywhere on the pane while a question card is open attaches to its answer, after the typed text, and a drop with no usable path changes nothing", async () => {
   const sim = terminalWith([pickQ]);
   asks("toolu_1");
@@ -4097,7 +4332,7 @@ test("with a question or permission card open, Send now and s call no hc and say
   watch();
   asked.view.sendQueued(asked.cx);
   await settle();
-  assert.ok(draw(asked.view).includes("Not sent now: Claude is asking a question, so answer it first. The message stays queued."));
+  assert.ok(draw(asked.view).includes("Not sent now: Claude is asking a question, so answer the card first. The message stays queued."));
   asked.view.compose = { ...asked.view.compose, note: null };
   assert.equal(asked.view.zone, "card");
   press(asked.view, asked.cx, "s");
@@ -4107,7 +4342,7 @@ test("with a question or permission card open, Send now and s call no hc and say
   press(asked.view, asked.cx, "end");
   press(asked.view, asked.cx, "s");
   await settle();
-  assert.equal(asked.view.compose.note, "Not sent now: Claude is asking a question, so answer it first. The message stays queued.");
+  assert.equal(asked.view.compose.note, "Not sent now: Claude is asking a question, so answer the card first. The message stays queued.");
   assert.deepEqual(calls, []);
 
   rmSync(join(bridge(), "questions"), { recursive: true, force: true });
@@ -4171,11 +4406,12 @@ test("a reveal on a queued row moves to the real prompt when Claude takes the me
   assert.equal(view.reveal, "q-3:0");
 });
 
-const { ACTIVITY_KEY, STEP_LENGTH, cleanStep, stepOf, withStep } = await import("../mods/agent-chat/doing.js");
+const { LEAD_ID, STEP_LENGTH, cleanStep, stepOf } = await import("../mods/agent-chat/doing.js");
 
 const doingTurn = (items, prompt = { kind: "prompt" }) => ({ prompt, items });
 const doingTool = (uuid, id, name, input) => assistant(uuid, [{ type: "tool_use", id, name, input }]);
 const doingDone = (uuid, id) => user(uuid, [{ tool_use_id: id, type: "tool_result", content: "ok" }]);
+const leadStep = (view) => view.crew().find((agent) => agent.agentId === LEAD_ID)?.doing;
 
 test("the step is the last running main-thread item of the newest turn, else its open question, else its last finished step, else nothing", () => {
   const bash = { kind: "tool", status: "running", summary: "Bash: run the tests" };
@@ -4223,73 +4459,53 @@ test("the step text is one line with no control, bidi or other invisible charact
   assert.equal(cleanStep("x".repeat(STEP_LENGTH)), "x".repeat(STEP_LENGTH), "a step at the cap is kept whole");
 });
 
-test("the record gains only this terminal's change, keeps every other entry, and is not rewritten when nothing changed", () => {
-  const other = { t2: "Bash: theirs", t3: 7 };
-  assert.deepEqual(withStep(other, "t1", "Read: a.js"), { t2: "Bash: theirs", t3: 7, t1: "Read: a.js" });
-  assert.equal(withStep({ ...other, t1: "Read: a.js" }, "t1", "Read: a.js"), null);
-  assert.deepEqual(withStep({ ...other, t1: "Read: a.js" }, "t1", ""), other, "an empty step clears the entry");
-  assert.equal(withStep(other, "t1", ""), null);
-  assert.deepEqual(withStep({ t1: 5 }, "t1", "Read: a.js"), { t1: "Read: a.js" });
-  for (const bad of [undefined, null, "x", ["t1"]]) assert.deepEqual(withStep(bad, "t1", "Read: a.js"), { t1: "Read: a.js" });
-  assert.deepEqual(withStep({}, "__proto__", "Read: a.js"), JSON.parse('{"__proto__":"Read: a.js"}'));
-});
-
-test("the panel publishes its terminal's step as it changes, writes only on a change, keeps it while hidden, and clears it on a new turn", async () => {
-  const written = [];
+test("the panel writes no agent-chat.activity value while it reads, hides, starts a new turn or loses its session", async () => {
+  const keys = [];
   const set = globalThis.host.setShared;
   globalThis.host.setShared = (key, value) => {
-    if (key === ACTIVITY_KEY) written.push(value);
+    keys.push(key);
     return set(key, value);
   };
-  store[ACTIVITY_KEY] = { t2: "Bash: other terminal" };
+  liveAgents = [{ address: "t1", status: "working" }];
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Ship it"), doingTool("a1", "c1", "Bash", { command: "npm test", description: "Run the tests" })]));
+  const { view, cx } = await open();
+  assert.equal(leadStep(view), "Bash: Run the tests", "the panel read the step");
+  livePanes = livePanes.map((p) => (p.pane === "p1" ? { ...p, zoomed: true } : p));
+  shownWindow = { visible: false };
+  appendFileSync(transcript(), jsonl([doingDone("r1", "c1"), prompt("u2", "Next task")]));
+  fireFeed();
+  await settle();
+  assert.equal(view.feed.turns().length, 2);
+  rmSync(join(bridge(), "sessions", "t1.json"));
+  await view.locate(cx);
+  assert.equal(view.feed, null);
+  assert.ok(!keys.includes("agent-chat.activity"), keys.join(", "));
+  assert.ok(!Object.hasOwn(store, "agent-chat.activity"));
+});
+
+test("a finished step stays the main agent's step while nothing runs, until the next step starts", async () => {
+  liveAgents = [{ address: "t1", status: "working" }];
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Ship it"), doingTool("a1", "c1", "Bash", { command: "npm test", description: "Run the tests" })]));
   const { view } = await open();
-  assert.deepEqual(store[ACTIVITY_KEY], { t2: "Bash: other terminal", t1: "Bash: Run the tests" });
-  assert.equal(written.length, 1);
-
-  appendFileSync(transcript(), jsonl([reply("a2", "Still running.")]));
-  fireFeed();
-  await settle();
-  assert.notEqual(view.seen, -1);
-  assert.equal(written.length, 1, "a new line with the same step writes nothing");
-
-  livePanes = livePanes.map((p) => (p.pane === "p1" ? { ...p, zoomed: true } : p));
-  shownWindow = { visible: false };
-  appendFileSync(transcript(), jsonl([doingDone("r1", "c1"), doingTool("a3", "c2", "Agent", { description: "Review it", subagent_type: "holmes", prompt: "Review." })]));
-  fireFeed();
-  await settle();
-  assert.equal(store[ACTIVITY_KEY].t1, "Agent (holmes): Review it", "the hidden panel still publishes");
-  assert.equal(written.length, 2);
-
-  appendFileSync(transcript(), jsonl([prompt("u2", "Next task")]));
-  fireFeed();
-  await settle();
-  assert.deepEqual(store[ACTIVITY_KEY], { t2: "Bash: other terminal" }, "a new turn clears the last turn's step");
-  assert.equal(written.length, 3);
-});
-
-test("a finished step stays the terminal's step while nothing runs, until the next step starts", async () => {
-  record("sessions", "t1", "sess-1", 10);
-  writeFileSync(transcript(), jsonl([prompt("u1", "Ship it"), doingTool("a1", "c1", "Bash", { command: "npm test", description: "Run the tests" })]));
-  await open();
-  assert.equal(store[ACTIVITY_KEY].t1, "Bash: Run the tests");
+  assert.equal(leadStep(view), "Bash: Run the tests");
   appendFileSync(transcript(), jsonl([doingDone("r1", "c1"), reply("a2", "The tests pass. Next I will edit.")]));
   fireFeed();
   await settle();
-  assert.equal(store[ACTIVITY_KEY].t1, "Bash: Run the tests", "the gap between calls keeps the last step");
+  assert.equal(leadStep(view), "Bash: Run the tests", "the gap between calls keeps the last step");
   appendFileSync(transcript(), jsonl([doingTool("a3", "c2", "Edit", { file_path: "/work/demo/a.js", old_string: "a", new_string: "b" })]));
   fireFeed();
   await settle();
-  assert.equal(store[ACTIVITY_KEY].t1, "Edit: /work/demo/a.js");
+  assert.equal(leadStep(view), "Edit: /work/demo/a.js");
 });
 
 test("a wake after the turn stopped, with no prompt, does not bring the finished call back as the step", async () => {
-  store[ACTIVITY_KEY] = { t2: "Bash: other terminal" };
+  liveAgents = [{ address: "t1", status: "working" }];
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Ship it"), doingTool("a1", "c1", "Bash", { command: "npm test", description: "Run the tests" })]));
   const { view } = await open();
-  assert.equal(store[ACTIVITY_KEY].t1, "Bash: Run the tests");
+  assert.equal(leadStep(view), "Bash: Run the tests");
   appendFileSync(transcript(), jsonl([
     doingDone("r1", "c1"),
     reply("a2", "The tests pass."),
@@ -4300,10 +4516,11 @@ test("a wake after the turn stopped, with no prompt, does not bring the finished
   await settle();
   assert.equal(view.feed.turns().length, 1, "the wake opened no new turn");
   assert.equal(view.feed.turns()[0].stopped, 3);
-  assert.deepEqual(store[ACTIVITY_KEY], { t2: "Bash: other terminal" });
+  assert.equal(leadStep(view), "");
 });
 
 test("an incoming peer message after the agent's own message call leaves that call as the step", async () => {
+  liveAgents = [{ address: "t1", status: "working" }];
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([
     prompt("u1", "Coordinate"),
@@ -4311,15 +4528,16 @@ test("an incoming peer message after the agent's own message call leaves that ca
     user("r1", [{ tool_use_id: "m1", type: "tool_result", content: "Message sent to a2." }], { toolUseResult: { success: true } }),
   ]));
   const { view } = await open();
-  assert.equal(store[ACTIVITY_KEY].t1, "Message to a2: Check images");
+  assert.equal(leadStep(view), "Message to a2: Check images");
   appendFileSync(transcript(), jsonl([user("u-peer", "<agent-message from=\"a2\">\nImages look fine.\n</agent-message>", { isMeta: true, origin: { kind: "peer", from: "a2", name: "checker", body: "Images look fine." } })]));
   fireFeed();
   await settle();
   assert.deepEqual([view.feed.turns().length, view.feed.turns()[0].items.at(-1).kind, view.feed.turns()[0].items.at(-1).direction], [1, "message", "in"]);
-  assert.equal(store[ACTIVITY_KEY].t1, "Message to a2: Check images");
+  assert.equal(leadStep(view), "Message to a2: Check images");
 });
 
-test("a running sub-agent's own calls never become the terminal's step: only the main thread counts", async () => {
+test("a running sub-agent's own calls never become the main agent's step: only the main thread counts", async () => {
+  liveAgents = [{ address: "t1", status: "working" }];
   record("sessions", "t1", "sess-1", 10);
   const side = (entry) => ({ ...entry, isSidechain: true, agentId: "a9" });
   writeFileSync(transcript(), jsonl([
@@ -4327,20 +4545,8 @@ test("a running sub-agent's own calls never become the terminal's step: only the
     doingTool("a1", "c1", "Agent", { description: "Review it", subagent_type: "holmes", prompt: "Review." }),
     side(doingTool("s1", "c9", "Bash", { command: "npm test", description: "Run the sub-agent's tests" })),
   ]));
-  await open();
-  assert.equal(store[ACTIVITY_KEY].t1, "Agent (holmes): Review it");
-});
-
-test("a terminal whose session record names no session any more loses its step, and other terminals keep theirs", async () => {
-  store[ACTIVITY_KEY] = { t2: "Bash: other terminal" };
-  record("sessions", "t1", "sess-1", 10);
-  writeFileSync(transcript(), jsonl([prompt("u1", "Ship it"), doingTool("a1", "c1", "Bash", { command: "npm test", description: "Run the tests" })]));
-  const { view, cx } = await open();
-  assert.equal(store[ACTIVITY_KEY].t1, "Bash: Run the tests");
-  rmSync(join(bridge(), "sessions", "t1.json"));
-  await view.locate(cx);
-  assert.equal(view.feed, null);
-  assert.deepEqual(store[ACTIVITY_KEY], { t2: "Bash: other terminal" });
+  const { view } = await open();
+  assert.equal(leadStep(view), "Agent (holmes): Review it");
 });
 
 function stopAt(status, during = () => {}) {
@@ -4571,7 +4777,7 @@ test("with a question or permission card open, Stop calls no hc and says why", a
   asked.view.stopTurn(asked.cx);
   await settle();
   assert.deepEqual(calls, []);
-  assert.equal(asked.view.compose.note, "Not stopped: Claude is asking a question, so answer it first.");
+  assert.equal(asked.view.compose.note, "Not stopped: Claude is asking a question, so answer the card first.");
   rmSync(join(bridge(), "questions"), { recursive: true, force: true });
   promptIn();
   asksPermission();

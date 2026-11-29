@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHUNK, EXISTS_MS, createFeed } from "../mods/agent-chat/feed.js";
+import { CHUNK, EXISTS_MS, createFeed, fileChips, withPictures } from "../mods/agent-chat/feed.js";
+import { pieces } from "../mods/agent-chat/panel.js";
 import { createReader } from "../mods/agent-chat/transcript.js";
 import { MAIN, AGENTS, jsonl, user, assistant } from "./fixtures/session.js";
 
@@ -316,4 +317,82 @@ test("an exists check that never answers counts as no file after the time limit,
   d.append(PATH, jsonl([user("u2", "Next", { origin: { kind: "human" } })]));
   await feed.sync([PATH], d.io);
   assert.ok(flat(feed).some((item) => item.id === "u2:0" || item.detail === "Next"));
+});
+
+const SHOT = "/Users/me/Downloads/Screenshot 2026-11-28 at 5.29.48 PM.png";
+const SENT = `The panel header should not be showing the agent details. "${SHOT}" /Users/me/notes.pdf /Users/me/50%.png`;
+
+function sentFeed(text, log, existing) {
+  const d = disk({ [PATH]: jsonl([user("s1", text, { origin: { kind: "human" }, promptSource: "typed" })]) });
+  const asked = [];
+  d.io.exists = async (path) => {
+    asked.push(path);
+    return existing.includes(path);
+  };
+  const feed = createFeed(PATH, () => createReader({ sent: (said) => log.has(said), attached: (said) => log.get(said) }));
+  return { d, asked, feed, prompt: () => flat(feed).find((item) => item.id === "s1:0") };
+}
+
+const FILES = [SHOT, "/Users/me/notes.pdf", "/Users/me/50%.png"];
+
+test("a prompt sent from the box shows its attached images as image lines and its other attached files as chips, in place of their paths", async () => {
+  const { d, asked, feed, prompt } = sentFeed(SENT, new Map([[SENT, FILES]]), FILES);
+  await feed.sync(null, d.io);
+  assert.deepEqual(asked, FILES);
+  assert.equal(feed.version, 2);
+  assert.deepEqual(prompt().attached, FILES);
+  assert.equal(prompt().detail, `The panel header should not be showing the agent details.\n\n![](<${SHOT}>)\n![](</Users/me/50%25.png>)`);
+  assert.deepEqual(fileChips(prompt()), ["/Users/me/notes.pdf"]);
+  assert.deepEqual(pieces(prompt().detail, "/Users/me", "/w").filter((part) => part.path).map((part) => part.path), [SHOT, "/Users/me/50%.png"]);
+  assert.ok(prompt().summary.startsWith("The panel header should not be showing the agent details. \"/Users/me/Downloads/Screenshot"), prompt().summary);
+  d.append(PATH, jsonl([user("s2", "Next", { origin: { kind: "human" } })]));
+  await feed.sync([PATH], d.io);
+  assert.equal(asked.length, 3);
+});
+
+test("only paths the box recorded as attachments are checked: a path typed at the end of the text stays text, and so does one with a control character", async () => {
+  const bad = "/Users/me/bad\u0007.png";
+  const text = `Look at /Users/me/typed.png ${bad} /Users/me/notes.pdf`;
+  const { d, asked, feed, prompt } = sentFeed(text, new Map([[text, [bad, "/Users/me/notes.pdf"]]]), ["/Users/me/typed.png", bad, "/Users/me/notes.pdf"]);
+  await feed.sync(null, d.io);
+  assert.deepEqual(asked, ["/Users/me/notes.pdf"]);
+  assert.equal(prompt().detail, `Look at /Users/me/typed.png ${bad}`);
+  assert.deepEqual(fileChips(prompt()), ["/Users/me/notes.pdf"]);
+});
+
+test("a sent prompt whose attached image is gone keeps its path as text, and a prompt with no recorded attachments is not checked", async () => {
+  const gone = sentFeed(SENT, new Map([[SENT, FILES]]), []);
+  await gone.feed.sync(null, gone.d.io);
+  assert.deepEqual([gone.prompt().detail, gone.prompt().attached, gone.feed.version], [SENT, undefined, 1]);
+  const typedHere = sentFeed(SENT, new Map(), FILES);
+  await typedHere.feed.sync(null, typedHere.d.io);
+  assert.deepEqual([typedHere.asked, typedHere.prompt().detail, typedHere.prompt().paths], [[], SENT, undefined]);
+  const plain = sentFeed(SENT, new Map([[SENT, []]]), FILES);
+  await plain.feed.sync(null, plain.d.io);
+  assert.deepEqual([plain.asked, plain.prompt().detail, plain.prompt().paths], [[], SENT, undefined]);
+  const thrown = createReader({ sent: () => true, attached: () => { throw new Error("no log"); } });
+  thrown.push(jsonl([user("s1", SENT, { origin: { kind: "human" } })]));
+  assert.equal(thrown.turns()[0].prompt.paths, undefined);
+});
+
+test("a sent prompt whose exists check never answers waits the time limit once for each path and keeps its paths as text", async () => {
+  const { d, feed, prompt } = sentFeed(SENT, new Map([[SENT, FILES]]), []);
+  const waits = [];
+  d.io.exists = () => new Promise(() => {});
+  d.io.sleep = async (ms) => { waits.push(ms); };
+  await feed.sync(null, d.io);
+  assert.deepEqual(waits, [EXISTS_MS, EXISTS_MS, EXISTS_MS]);
+  assert.deepEqual([prompt().detail, prompt().attached, feed.version], [SENT, undefined, 1]);
+  d.append(PATH, jsonl([user("s2", "Next", { origin: { kind: "human" } })]));
+  await feed.sync([PATH], d.io);
+  assert.equal(waits.length, 3);
+});
+
+test("an attached picture whose path an image line cannot hold becomes a file chip, and a path that is not attached stays as text", () => {
+  assert.equal(withPictures("see /Users/me/a>b.png", ["/Users/me/a>b.png"]), "see");
+  assert.deepEqual(fileChips({ kind: "prompt", attached: ["/Users/me/a>b.png", "/Users/me/ok.png"] }), ["/Users/me/a>b.png"]);
+  assert.equal(withPictures("/Users/me/only.png", ["/Users/me/only.png"]), "![](</Users/me/only.png>)");
+  assert.equal(withPictures("see /Users/me/gone.pdf /Users/me/here.pdf", ["/Users/me/here.pdf"]), "see /Users/me/gone.pdf");
+  assert.equal(withPictures("see /Users/me/gone.pdf", ["/Users/me/other.pdf"]), "see /Users/me/gone.pdf");
+  assert.deepEqual([fileChips({ kind: "question", attached: ["/Users/me/x.pdf"] }), fileChips({ kind: "prompt" })], [[], []]);
 });

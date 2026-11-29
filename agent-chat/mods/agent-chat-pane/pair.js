@@ -1,13 +1,5 @@
 export const PANES_KEY = "agent-chat.panes";
 export const LATEST_KEY = "agent-chat.latest";
-export const ACTIVITY_KEY = "agent-chat.activity";
-
-export function activityOf(record, terminal, status) {
-  if (status !== "working" && status !== "blocked") return "";
-  if (!record || typeof record !== "object" || Array.isArray(record) || !Object.hasOwn(record, terminal)) return "";
-  const text = record[terminal];
-  return typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
-}
 
 const listOf = (panes) => (Array.isArray(panes) ? panes : []).filter((p) => p && typeof p === "object");
 

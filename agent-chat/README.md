@@ -24,8 +24,6 @@ This folder has three parts:
   - The shown pane gets the keyboard.
   - On the chat pane, the header shows the terminal's name, folder and
     status, and **Latest**. The panel has no header row of its own.
-  - On both panes, while Claude works or waits for you, the header shows
-    what it does now, such as `Bash: run the tests`.
   - Other panes keep the header Herdr's own pane header draws.
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
   - Your prompts have a background of their own. Claude's replies and its
@@ -35,8 +33,10 @@ This folder has three parts:
   - A prompt never shows the tags Claude Code adds to it. A message sent
     from the box shows exactly as you typed it, also after a restart, for
     the newest 200 for each terminal. Text you paste into the terminal shows
-    as Markdown, or as a code block when a line outside its own code fences
-    is indented or holds box-drawing characters. A shell command shows as
+    as plain text, as Claude Code shows it: its line breaks, leading spaces
+    and blank lines stay, and Markdown marks in it show as typed. A paste
+    inside a code fence you typed yourself stays in that fence. A shell
+    command shows as
     `! command`, with its output in a folded row below it. A slash command
     shows as `/name args`. A scheduled task shows its name on the summary
     line. Blocks that Claude Code adds for Claude alone, such as system
@@ -62,6 +62,12 @@ This folder has three parts:
     Another click or `z` fits it again. The line above the image says so.
   - An image that already fits the panel has no zoom.
   - An image you paste or drop into a prompt shows in that prompt's row.
+  - An image you attach in the box shows as a thumbnail in the prompt row
+    of the message you sent, and its path no longer shows in the text. Any
+    other attached file shows as a chip with the file icon and its name, as
+    in the box. Only paths the box attached count. A path you type at the
+    end of a message stays text. The panel checks once that each file still
+    exists, and a missing file stays as its path text.
   - An image in a tool result or a sub-agent's step shows when you open its
     row.
   - A Markdown image on a line of its own shows when it points at a PNG,
@@ -87,6 +93,11 @@ This folder has three parts:
 - Folds thinking, tool calls and sub-agents into one line each, with a Lucide
   icon, a spinner while they run, and their status. Open a line to see its
   detail. A sub-agent opens to its own steps.
+  - Routine hooks show no row: a hook that succeeds with exit code 0, a
+    hook that only adds context for Claude, such as on each prompt, and a
+    permission hook that allows the call. A hook that fails, blocks, exits
+    with another code, denies a call or shows a message to you still shows
+    its row and its output, also when it ran for a tool call.
   - An open call shows its input and its result in readable form:
     - Bash shows its description, the command and the output.
     - Read, Write and Edit show the file, with the content or the change as
@@ -107,6 +118,11 @@ This folder has three parts:
   - Claude itself comes first, as **Claude**, while Herdr shows it working or
     waiting on you. It shows its current step and the time since your
     prompt. After the turn it shows your prompt and **done**.
+    - The step is the call that runs now, such as `Bash: run the tests`,
+      else the open question. While nothing runs, the last call or question
+      stays the step until the next one starts, but not past the turn's
+      newest stop. A sub-agent's calls and incoming messages are never the
+      step.
   - Its sub-agents follow.
 - Shows each `AskUserQuestion` call as a card, with every option, its
   description and its preview, single or multiple choice, and a row to type
@@ -132,6 +148,10 @@ This folder has three parts:
     space or a quote, such as the quotes around an attached path.
   - When a question has no answer yet, **Send answer** and **Submit
     answers** send nothing, and the card says which question needs one.
+  - A press on a card that the panel no longer holds sends nothing, and the
+    note under the message box says so.
+  - The panel notes each press of **Send answer** or **Submit answers**, and
+    how it ended, in `~/.config/herdr-app/agent-chat/notes/<terminal>.json`.
   - Once answered, the question stays in the chat as a short row: how it
     ended, then one line per question with its header and the chosen
     answers.
@@ -316,6 +336,10 @@ On the row to type your own answer, Space or Enter starts typing. While you
 type, Enter keeps the text and goes to the next question, and Esc keeps the
 text and stops typing. Option+Tab moves to the answer's attachments.
 
+While the message box or a row of attachments holds the keyboard, these keys
+go there and not to the card, and the card does not show its key hint. Press
+Esc to leave the message box.
+
 ### Keys on an approval card
 
 | Key | What it does |
@@ -429,7 +453,8 @@ Every commit to `main` ships. There are no version numbers.
   prompt to its call. It adds a Node.js start to each tool call in Herdr.
 - The panel works only for a terminal on this computer.
 - The panel keeps the last 200 messages sent from the box for each
-  terminal in Herdr's local storage, so it can tell them from pastes. That
+  terminal in Herdr's local storage, with the paths attached to each, so it
+  can tell them from pastes and show their attachments. That
   storage is an unencrypted file.
 - The SVG files for pasted and tool images hold copies of those images,
   and a dropped screenshot thumbnail is kept as a copy. They keep the

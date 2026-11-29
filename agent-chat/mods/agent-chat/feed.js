@@ -1,10 +1,25 @@
-import { pathsOf } from "./asked.js";
+import { filesOf, pathsOf } from "./asked.js";
+import { usable, withPaths } from "./attach.js";
 import { createReader } from "./transcript.js";
-import { chunks, complete, sessionFiles, touches, utf8Length } from "./panel.js";
+import { PICTURE, chunks, complete, sessionFiles, touches, utf8Length } from "./panel.js";
 
 export const CHUNK = 262144;
 export const EXISTS_MS = 1000;
 const META = /^agent-([A-Za-z0-9_-]{1,128})\.meta\.json$/;
+
+const lined = (path) => PICTURE.test(path) && !/[<>]/.test(path);
+
+export const fileChips = (item) => (item.kind === "prompt" && Array.isArray(item.attached) ? item.attached.filter((path) => !lined(path)) : []);
+
+export function withPictures(text, attached, sent = attached) {
+  const { rest, files } = filesOf(text, (path) => sent.includes(path));
+  if (!files.some((path) => attached.includes(path))) return text;
+  const left = withPaths(rest, files.filter((path) => !attached.includes(path))).trim();
+  const shown = files.filter((path) => attached.includes(path) && lined(path));
+  return [left, shown.map((path) => `![](<${path.replaceAll("%", "%25")}>)`).join("\n")].filter(Boolean).join("\n\n");
+}
+
+const sentPaths = (item) => (item.kind === "prompt" && Array.isArray(item.paths) && typeof item.detail === "string" ? filesOf(item.detail, (path) => usable(path) && item.paths.includes(path)).files : null);
 
 export function createFeed(path, make = createReader) {
   const files = sessionFiles(path);
@@ -27,14 +42,15 @@ export function createFeed(path, make = createReader) {
 
   async function attachments(io) {
     for (const turn of reader.turns()) for (const item of turn.items) {
-      if (item.kind !== "question" || !item.answers || checked.has(item)) continue;
+      const paths = item.kind === "question" && item.answers ? pathsOf(item) : sentPaths(item);
+      if (!Array.isArray(paths) || checked.has(item)) continue;
       checked.add(item);
       const found = [];
-      for (const path of pathsOf(item)) if (await present(path, io)) found.push(path);
-      if (found.length) {
-        item.attached = found;
-        version += 1;
-      }
+      for (const path of paths) if (await present(path, io)) found.push(path);
+      if (!found.length) continue;
+      item.attached = found;
+      if (item.kind === "prompt") item.detail = withPictures(item.detail, found, paths);
+      version += 1;
     }
   }
 

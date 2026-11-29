@@ -66,7 +66,7 @@ function docOf(result) {
 export function earlyWhy(claude, cards, permission = false) {
   if (!claude) return "no Claude Code session runs in this terminal";
   if (cards > 0 && permission) return "Claude is asking for permission, so answer the card first";
-  if (cards > 0) return "Claude is asking a question, so answer it first";
+  if (cards > 0) return "Claude is asking a question, so answer the card first";
   return null;
 }
 
@@ -114,25 +114,30 @@ export function sentTexts(terminal, limit = 200, store = null) {
   const key = terminal ? sentKey(terminal) : null;
   const storage = () => store ?? (typeof localStorage === "undefined" ? null : localStorage);
   let texts = [];
+  const textOf = (entry) => (typeof entry === "string" ? entry : entry?.text);
+  const kept = (entry) => typeof entry === "string" || (typeof entry?.text === "string" && Array.isArray(entry.files) && entry.files.every((path) => typeof path === "string"));
   const load = () => {
     try {
       const list = key ? JSON.parse(storage()?.getItem(key) ?? "null") : null;
-      if (Array.isArray(list)) texts = list.filter((text) => typeof text === "string").slice(-limit);
+      if (Array.isArray(list)) texts = list.filter(kept).slice(-limit);
     } catch {}
     return texts;
   };
+  const last = (text) => {
+    const form = sentForm(text);
+    return form ? load().findLast((entry) => textOf(entry) === form) : undefined;
+  };
   return {
-    add(text) {
+    add(text, files = []) {
       const form = sentForm(text);
       if (!form) return;
-      texts = [...load(), form].slice(-limit);
+      const paths = Array.isArray(files) ? files.filter((path) => typeof path === "string") : [];
+      texts = [...load(), paths.length ? { text: form, files: paths } : form].slice(-limit);
       try {
         if (key) storage()?.setItem(key, JSON.stringify(texts));
       } catch {}
     },
-    has(text) {
-      const form = sentForm(text);
-      return Boolean(form) && load().includes(form);
-    },
+    has: (text) => last(text) !== undefined,
+    files: (text) => [...(last(text)?.files ?? [])],
   };
 }

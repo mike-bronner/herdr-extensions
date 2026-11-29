@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { createReader, oneLine } from "../mods/agent-chat/transcript.js";
+import { inert, pieces } from "../mods/agent-chat/panel.js";
 import { MAIN, AGENTS, QUESTIONS, jsonl, user, assistant, result, hook } from "./fixtures/session.js";
 
 const SOURCE = readFileSync(new URL("../mods/agent-chat/transcript.js", import.meta.url), "utf8");
@@ -184,8 +185,7 @@ test("messages between agents are folded in both directions", () => {
 test("hooks, notes, command output and compaction are folded", () => {
   const turns = read();
   const rows = (id) => { const item = byId(turns, id); return [item.kind, item.display, item.summary]; };
-  assert.deepEqual(rows("h-prompt:0"), ["hook", "folded", "Hook UserPromptSubmit"]);
-  assert.equal(byId(turns, "h-prompt:0").detail, "Prompt context added.");
+  assert.equal(byId(turns, "h-prompt:0"), undefined);
   assert.deepEqual(rows("s-stop-1:0"), ["hook", "folded", "Stop hook error: Stop hook said: add a summary line."]);
   assert.equal(byId(turns, "s-stop-2:0"), undefined);
   assert.deepEqual(rows("u-meta:0"), ["note", "folded", "Stop hook feedback:"]);
@@ -259,7 +259,7 @@ test("streams buffer their partial lines apart", () => {
 test("windows line endings parse", () => {
   const reader = createReader();
   reader.push(jsonl(MAIN.slice(3, 8)).replaceAll("\n", "\r\n"));
-  assert.deepEqual(reader.turns()[0].items.map((item) => item.id), ["u1:0", "h-prompt:0", "a-think-2:0", "a-text-1:0"]);
+  assert.deepEqual(reader.turns()[0].items.map((item) => item.id), ["u1:0", "a-think-2:0", "a-text-1:0"]);
 });
 
 test("malformed and unknown entries are skipped and never throw", () => {
@@ -492,6 +492,51 @@ test("every folded branch of the fixture comes out as its own row", () => {
   assert.deepEqual([row("h-stderr:0").kind, row("h-stderr:0").summary, row("h-stderr:0").detail, row("h-stderr:0").exitCode], ["hook", "Hook PreToolUse:Write", "lint warning", 1]);
   const empty = row("h-empty:0");
   assert.deepEqual([empty.summary, empty.detail, empty.raw], ["Hook hook_cancelled", "", { type: "hook_cancelled", hookName: "", toolUseID: "t-unknown", hookEvent: "" }]);
+});
+
+test("routine hooks that succeed or only add context show no row, and a hook that fails, blocks, denies or speaks to the user still does", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("hr-u", "Run the checks.", { origin: { kind: "human" } }),
+    hook("hr-start", { type: "hook_success", hookName: "SessionStart:startup", toolUseID: "51928924-9cc7", hookEvent: "SessionStart", content: "", stdout: "", stderr: "memory-server-up: already serving (probe: UP); nothing to do\n", exitCode: 0, command: "bash memory-server-up.sh", durationMs: 1333 }),
+    hook("hr-start-ctx", { type: "hook_additional_context", content: ["# Provisioning ledger leftovers"], hookName: "SessionStart", toolUseID: "SessionStart", hookEvent: "SessionStart", hookKinds: ["command"] }),
+    hook("hr-submit", { type: "hook_additional_context", content: ["Prompt context added."], hookName: "UserPromptSubmit", toolUseID: "e1f2", hookEvent: "UserPromptSubmit", hookKinds: ["command"] }),
+    hook("hr-post", { type: "hook_additional_context", content: ["Lint is clean."], hookName: "PostToolUse:Edit", toolUseID: "toolu_gone", hookEvent: "PostToolUse", hookKinds: ["command"] }),
+    hook("hr-allow", { type: "hook_permission_decision", decision: "allow", toolUseID: "toolu_gone", hookEvent: "PermissionRequest" }),
+    hook("hr-stop-ctx", { type: "hook_additional_context", content: ["Turn summary noted."], hookName: "Stop", toolUseID: "b51e", hookEvent: "Stop", hookKinds: ["command"] }),
+    hook("hr-deny", { type: "hook_permission_decision", decision: "deny", toolUseID: "toolu_gone", hookEvent: "PermissionRequest" }),
+    hook("hr-fail", { type: "hook_non_blocking_error", hookName: "Stop", toolUseID: "b51e", hookEvent: "Stop", stderr: "Failed to run: Plugin directory does not exist", stdout: "", exitCode: 1, command: "notify.sh", durationMs: 12 }),
+    hook("hr-block", { type: "hook_blocking_error", hookName: "Stop", toolUseID: "4b67", hookEvent: "Stop", blockingError: { blockingError: "Memory capture checkpoint: write it now.", command: "capture.sh" } }),
+    hook("hr-block-text", { type: "hook_blocking_error", hookName: "PreToolUse", toolUseID: "4b68", hookEvent: "PreToolUse", blockingError: "Refused by the guard." }),
+    hook("hr-say", { type: "hook_system_message", content: "STALE-BUNDLE GUARD: read the current body first." }),
+    hook("hr-exit", { type: "hook_success", hookName: "SessionStart:resume", toolUseID: "c3", hookEvent: "SessionStart", content: "", stdout: "", stderr: "warned", exitCode: 2 }),
+    hook("hr-bare", { type: "hook_success", hookName: "Stop", hookEvent: "Stop", toolUseID: "none", content: "", stdout: "ok" }),
+  ]));
+  const turns = reader.turns();
+  const hooks = items(turns).filter((item) => item.kind === "hook").map((item) => [item.id, item.summary, item.detail]);
+  assert.deepEqual(hooks, [
+    ["hr-deny:0", "Hook PermissionRequest", ""],
+    ["hr-fail:0", "Hook Stop", "Failed to run: Plugin directory does not exist"],
+    ["hr-block:0", "Hook Stop", "Memory capture checkpoint: write it now."],
+    ["hr-block-text:0", "Hook PreToolUse", "Refused by the guard."],
+    ["hr-say:0", "Hook hook_system_message", "STALE-BUNDLE GUARD: read the current body first."],
+    ["hr-exit:0", "Hook SessionStart:resume", "warned"],
+    ["hr-bare:0", "Hook Stop", "ok"],
+  ]);
+});
+
+test("every hook on a tool call is kept on the call, and only a failing one also shows its own row", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    assistant("ht-a", [{ type: "tool_use", id: "toolu_e1", name: "Edit", input: { file_path: "/w/a.js" } }]),
+    hook("ht-allow", { type: "hook_permission_decision", decision: "allow", toolUseID: "toolu_e1", hookEvent: "PermissionRequest" }),
+    hook("ht-pre", { type: "hook_success", hookName: "PreToolUse:Edit", toolUseID: "toolu_e1", hookEvent: "PreToolUse", content: "", stdout: "", stderr: "", exitCode: 0 }),
+    hook("ht-ctx", { type: "hook_additional_context", content: ["Lint is clean."], hookName: "PostToolUse:Edit", toolUseID: "toolu_e1", hookEvent: "PostToolUse" }),
+    hook("ht-fail", { type: "hook_non_blocking_error", hookName: "PreToolUse:Edit", toolUseID: "toolu_e1", hookEvent: "PreToolUse", stderr: "guard crashed", stdout: "", exitCode: 1 }),
+  ]));
+  const call = byId(reader.turns(), "toolu_e1");
+  assert.deepEqual(call.hooks.map((record) => [record.type, record.output]), [["hook_permission_decision", ""], ["hook_success", ""], ["hook_additional_context", "Lint is clean."], ["hook_non_blocking_error", "guard crashed"]]);
+  assert.deepEqual(items(reader.turns()).filter((item) => item.kind === "hook").map((item) => [item.id, item.detail, item.exitCode]), [["ht-fail:0", "guard crashed", 1]]);
 });
 
 test("a background agent launched without isAsync runs until notified", () => {
@@ -828,9 +873,9 @@ test("pasted content shows as its own text, without the tags Claude Code wraps i
     user("p-3", "<pasted_content id=\"aa01\">\nquote: <system-reminder>keep me</system-reminder>\n</pasted_content id=\"aa01\">", typed),
   ]));
   const turns = reader.turns();
-  assert.deepEqual(row(turns, "p-1:0"), ["prompt", "expanded", "A few design changes:", "A few design changes:\n- show header buttons without borders\n- my own inputs should have a different background color"]);
+  assert.deepEqual(row(turns, "p-1:0"), ["prompt", "expanded", "A few design changes:", "A few design changes\\:\\\n\\- show header buttons without borders\\\n\\- my own inputs should have a different background color"]);
   assert.deepEqual(row(turns, "p-2:0"), ["prompt", "expanded", "lets add the regulations for each series.", "lets add the regulations for each series.\n\n```\n\nSunday BoP + BB\n\n```\n\n```\nsunday open wheel:\n\nAll races BoP +brake balance\n```"]);
-  assert.equal(byId(turns, "p-3:0").detail, "quote: <system-reminder>keep me</system-reminder>");
+  assert.equal(byId(turns, "p-3:0").detail, "quote\\: \\<system\\-reminder\\>keep me\\<\\/system\\-reminder\\>");
 });
 
 test("blocks the harness adds to a prompt are hidden, and a prompt that holds nothing else adds no row", () => {
@@ -897,8 +942,8 @@ test("a queued message holding pasted content shows without tags, and its prompt
   reader.push(jsonl([...busy, queueOp("enqueue", first), queueOp("enqueue", second), queueOp("enqueue", verse)]));
   const waiting = reader.turns().filter((turn) => turn.prompt?.queued).map((turn) => turn.prompt);
   assert.deepEqual(waiting.map((item) => [item.summary, item.detail]), [
-    ["MPR_Modfox — 07:40", "MPR_Modfox — 07:40"],
-    ["Miggl — 07:41", "Miggl — 07:41"],
+    ["MPR_Modfox — 07:40", "MPR\\_Modfox — 07\\:40"],
+    ["Miggl — 07:41", "Miggl — 07\\:41"],
     ["why is verse 4 spanning more indented lines than the others?", "why is verse 4 spanning more indented lines than the others?\n\n```\n\n\nEven though I walk through the valley,\n\n```"],
   ]);
   reader.push(jsonl([
@@ -915,43 +960,113 @@ test("a queued message holding pasted content shows without tags, and its prompt
 
 const pasteOf = (id, text) => `\n\n<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">\n`;
 const trace = "  FAILED  Tests\\Feature\\SeederTest > it leaves no rows\n  Failed asserting that actual size 0 matches expected size 1.\n\n  at tests/Feature/SeederTest.php:221";
+const TRACE_SHOWN = [
+  String.raw`&nbsp;&nbsp;FAILED  Tests\\Feature\\SeederTest \> it leaves no rows`,
+  String.raw`&nbsp;&nbsp;Failed asserting that actual size 0 matches expected size 1\.`,
+  "&nbsp;",
+  String.raw`&nbsp;&nbsp;at tests\/Feature\/SeederTest\.php\:221`,
+].join("\\\n");
+const ASCII_MARK = /[!-/:-@[-`{-~]/;
+const unmarked = (shown) => shown.replace(/&nbsp;/g, "").replace(/\\\n/g, "\n").replace(/\\[!-/:-@[-`{-~]/g, "");
+const asTyped = (shown) => shown.split("\\\n").map((line) => (line === "&nbsp;" ? "" : line.replace(/^(?:&nbsp;)+/, (pad) => " ".repeat(pad.length / 6)).replace(/\\([!-/:-@[-`{-~])/g, "$1"))).join("\n");
 
-test("a paste the panel sent from its message box shows exactly as typed, even when it looks like code", () => {
+test("a paste the panel sent from its message box shows exactly as typed, and a real paste of code shows as plain text", () => {
   const box = "Run this:\n  npm test -- --watch\n- then tell me";
   const reader = createReader({ sent: (text) => text === box });
   reader.push(jsonl([user("s-1", pasteOf("b4b7", box), typed), user("s-2", pasteOf("c0de", trace), typed)]));
   const turns = reader.turns();
   assert.deepEqual(row(turns, "s-1:0"), ["prompt", "expanded", "Run this:", box]);
-  assert.equal(byId(turns, "s-2:0").detail, `\`\`\`\n${trace}\n\`\`\``);
+  assert.equal(byId(turns, "s-2:0").detail, TRACE_SHOWN);
 });
 
-test("a real paste is Markdown when it is prose, and a fenced code block when a line is indented or holds box drawing", () => {
-  const prose = "A few design changes:\n- show header buttons without borders\n  - nested item\n  1. numbered item\nPlain line.";
+test("a real paste shows as plain text: every Markdown mark escaped, each line break kept as a hard break, and leading spaces and blank lines kept", () => {
+  const prose = "A few design changes:\n- show header buttons without borders\n  - nested item\n  1. numbered item\n# not a heading\n> not a quote\n| a | b |\n***\nPlain *line* with **bold**, `code`, [link](https://x.test) and <b>html</b> &amp; ![img](/x.png).";
+  const box = "╰ 🚀 pa test --parallel\n\n\n   PHPUnit\\TextUI\\ConfigurationCannotBeBuiltException\n  ─────────────\n   FAILED  Tests\\Feature\\RenameTest > it leaves no rows";
   const reader = createReader();
   reader.push(jsonl([
     user("r-1", pasteOf("aa01", prose), typed),
     user("r-2", `see this:${pasteOf("aa02", trace)}why?`, typed),
-    user("r-3", pasteOf("aa03", "╰ 🚀 pa test --parallel\nCould not read XML"), typed),
+    user("r-3", pasteOf("aa03", box), typed),
     user("r-4", `why is it red?\n\n\`\`\`\n${pasteOf("aa04", trace)}\n\`\`\``, typed),
     user("r-5", pasteOf("aa05", "\tconst a = `x`;\n```js\nb();\n```"), typed),
     user("r-6", `before${pasteOf("aa06", "\tcode")}`.trimEnd() + "after", typed),
   ]));
   const turns = reader.turns();
-  assert.equal(byId(turns, "r-1:0").detail, prose);
-  assert.equal(byId(turns, "r-2:0").detail, `see this:\n\n\`\`\`\n${trace}\n\`\`\`\nwhy?`);
-  assert.equal(byId(turns, "r-3:0").detail, "```\n╰ 🚀 pa test --parallel\nCould not read XML\n```");
+  const r1 = byId(turns, "r-1:0").detail;
+  assert.equal(asTyped(r1), prose);
+  assert.ok(!ASCII_MARK.test(unmarked(r1)), r1);
+  assert.equal(r1.split("\n").length, prose.split("\n").length);
+  assert.ok(r1.split("\n").slice(0, -1).every((line) => line.endsWith("\\")), r1);
+  assert.equal(inert(r1), r1);
+  assert.deepEqual(pieces(r1, "/Users/me", "/x"), [{ text: r1 }]);
+  assert.equal(byId(turns, "r-2:0").detail, `see this:\n\n${TRACE_SHOWN}\\\nwhy?`);
+  const r3 = byId(turns, "r-3:0").detail;
+  assert.equal(asTyped(r3), box);
+  assert.ok(r3.startsWith("╰ 🚀 pa test \\-\\-parallel\\\n&nbsp;\\\n&nbsp;\\\n&nbsp;&nbsp;&nbsp;PHPUnit\\\\TextUI"), r3);
+  assert.ok(!r3.includes("```"));
   assert.equal(byId(turns, "r-4:0").detail, `why is it red?\n\n\`\`\`\n\n\n${trace}\n\n\`\`\``);
-  assert.equal(byId(turns, "r-5:0").detail, "````\n\tconst a = `x`;\n```js\nb();\n```\n````");
-  assert.equal(byId(turns, "r-6:0").detail, "before\n\n```\n\tcode\n```\nafter");
+  assert.equal(byId(turns, "r-5:0").detail, "&nbsp;&nbsp;&nbsp;&nbsp;const a \\= \\`x\\`\\;\\\n\\`\\`\\`js\\\nb\\(\\)\\;\\\n\\`\\`\\`");
+  assert.equal(byId(turns, "r-6:0").detail, "before\n\n&nbsp;&nbsp;&nbsp;&nbsp;codeafter");
+});
+
+test("a paste keeps its own lines apart from the typed lines next to it, with a hard break where they would join", () => {
+  const raw = (id, text) => `<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">`;
+  const reader = createReader();
+  reader.push(jsonl([
+    user("j-1", `see this:\n${raw("b1", "one\ntwo")}\nwhy?`, typed),
+    user("j-2", `# Title\n${raw("b2", "one")}\n- a list item`, typed),
+    user("j-3", `${raw("b3", "first")}\n${raw("b4", "second")}`, typed),
+    user("j-4", `inline ${raw("b5", "x")} rest`, typed),
+  ]));
+  const turns = reader.turns();
+  assert.equal(byId(turns, "j-1:0").detail, "see this:\\\none\\\ntwo\\\nwhy?");
+  assert.equal(byId(turns, "j-2:0").detail, "# Title\none\n- a list item");
+  assert.equal(byId(turns, "j-3:0").detail, "first\\\nsecond");
+  assert.equal(byId(turns, "j-4:0").detail, "inline x rest");
+});
+
+test("a typed setext underline below a paste does not turn the paste into a heading, and a typed line where a backslash would show gets no break above a paste", () => {
+  const raw = (id, text) => `<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">`;
+  const reader = createReader();
+  reader.push(jsonl([
+    user("u-1", `${raw("e1", "one\ntwo")}\n---`, typed),
+    user("u-2", `${raw("e2", "one")}\n===`, typed),
+    user("u-3", `${raw("e3", "one")}\n  - - -`, typed),
+    user("u-4", `look:\n    indented code\n${raw("e4", "one")}`, typed),
+    user("u-5", `look:\n\tindented code\n${raw("e5", "one")}`, typed),
+    user("u-6", `ends in a break\\\n${raw("e6", "one")}`, typed),
+  ]));
+  const turns = reader.turns();
+  assert.equal(byId(turns, "u-1:0").detail, "one\\\ntwo\n\n---");
+  assert.equal(byId(turns, "u-2:0").detail, "one\n\n===");
+  assert.equal(byId(turns, "u-3:0").detail, "one\n  - - -");
+  assert.equal(byId(turns, "u-4:0").detail, "look:\n    indented code\none");
+  assert.equal(byId(turns, "u-5:0").detail, "look:\n\tindented code\none");
+  assert.equal(byId(turns, "u-6:0").detail, "ends in a break\\\none");
+});
+
+test("an earlier paste that holds a fence does not turn a later paste back into Markdown", () => {
+  const reader = createReader();
+  reader.push(jsonl([user("k-1", `${pasteOf("c1", "```js\ncode")}and then${pasteOf("c2", "# H\n- x")}`, typed)]));
+  const detail = byId(reader.turns(), "k-1:0").detail;
+  assert.equal(detail, "\\`\\`\\`js\\\ncode\\\nand then\n\n\\# H\\\n\\- x");
+});
+
+test("a paste line that ends in a backslash keeps the backslash as text and still breaks the line", () => {
+  const reader = createReader();
+  reader.push(jsonl([user("bs-1", pasteOf("d1", "curl x \\\n  -H y"), typed)]));
+  const detail = byId(reader.turns(), "bs-1:0").detail;
+  assert.equal(detail, "curl x \\\\\\\n&nbsp;&nbsp;\\-H y");
+  assert.equal(asTyped(detail), "curl x \\\n  -H y");
 });
 
 test("a sent-text check that throws or answers other than true counts the paste as a real one", () => {
   const thrown = createReader({ sent: () => { throw new Error("no log"); } });
   thrown.push(jsonl([user("t-1", pasteOf("aa07", trace), typed)]));
-  assert.equal(byId(thrown.turns(), "t-1:0").detail, `\`\`\`\n${trace}\n\`\`\``);
+  assert.equal(byId(thrown.turns(), "t-1:0").detail, TRACE_SHOWN);
   const truthy = createReader({ sent: () => 1 });
   truthy.push(jsonl([user("t-2", pasteOf("aa08", trace), typed)]));
-  assert.equal(byId(truthy.turns(), "t-2:0").detail, `\`\`\`\n${trace}\n\`\`\``);
+  assert.equal(byId(truthy.turns(), "t-2:0").detail, TRACE_SHOWN);
 });
 
 test("a queued message the panel sent shows as typed, and its prompt still claims it", () => {
@@ -994,7 +1109,7 @@ test("pasted content closes only at its own id or a bare closing tag, and an unc
   const turns = reader.turns();
   assert.equal(byId(turns, "e-1:0").detail, "<pasted_content id=\"a\">\nnever closed");
   assert.equal(byId(turns, "e-2:0").detail, "bare close");
-  assert.equal(byId(turns, "e-3:0").detail, "one\n</pasted_content id=\"b\">\ntwo");
+  assert.equal(byId(turns, "e-3:0").detail, "one\\\n\\<\\/pasted\\_content id\\=\\\"b\\\"\\>\\\ntwo");
 });
 
 test("system reminders hide only at the start or the end of a prompt, without joining the text around them", () => {
@@ -1022,14 +1137,18 @@ test("system reminders hide only at the start or the end of a prompt, without jo
   ]);
 });
 
-test("a Markdown paste whose indented lines sit inside its own code fences stays Markdown", () => {
+test("a Markdown paste with its own code fences shows as its plain text, fences and marks included, and its summary keeps its first line", () => {
   const notice = "📣 **API docs updated + 2 new endpoints!**\n\nSee <https://gt-gridstats.com/api-docs>\n\n**Try it**\n```\ncurl \"https://gt-gridstats.com/api/daily-live/skino2024\" \\\n  -H \"Authorization: Bearer YOUR_TOKEN\" \\\n  -H \"Accept: application/json\"\n```\n```json\n{\n  \"status\": \"complete\",\n  \"count\": 1\n}\n```\nBoth return the player's rank.";
   const reader = createReader();
   reader.push(jsonl([user("md-1", pasteOf("b3a5", notice), typed)]));
-  assert.deepEqual(row(reader.turns(), "md-1:0"), ["prompt", "expanded", "📣 **API docs updated + 2 new endpoints!**", notice]);
+  const [kind, display, summary, detail] = row(reader.turns(), "md-1:0");
+  assert.deepEqual([kind, display, summary], ["prompt", "expanded", "📣 **API docs updated + 2 new endpoints!**"]);
+  assert.equal(asTyped(detail), notice);
+  assert.ok(!ASCII_MARK.test(unmarked(detail)), detail);
+  assert.ok(!detail.split("\n").some((line) => /^ {0,3}(`{3,}|~{3,})/.test(line)), detail);
 });
 
-test("a fenced paste takes its summary and its queue key from the paste's first line, not from the fence", () => {
+test("a paste of code takes its summary and its queue key from the paste's first line, not from its escaped text", () => {
   const first = "  FAILED  Tests\\Feature\\FirstTest\n  at tests/FirstTest.php:12";
   const second = "  FAILED  Tests\\Feature\\SecondTest\n  at tests/SecondTest.php:34";
   const raw = (id, text) => `<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">`;
@@ -1037,8 +1156,10 @@ test("a fenced paste takes its summary and its queue key from the paste's first 
   reader.push(jsonl([...busy, queueOp("enqueue", raw("f001", first)), queueOp("enqueue", raw("f002", second))]));
   const waiting = reader.turns().filter((turn) => turn.prompt?.queued).map((turn) => turn.prompt);
   assert.deepEqual(waiting.map((item) => [item.summary, item.detail]), [
-    ["FAILED Tests\\Feature\\FirstTest", `\`\`\`\n${first}\n\`\`\``],
-    ["FAILED Tests\\Feature\\SecondTest", `\`\`\`\n${second}\n\`\`\``],
+    ["FAILED Tests\\Feature\\FirstTest", String.raw`&nbsp;&nbsp;FAILED  Tests\\Feature\\FirstTest\
+&nbsp;&nbsp;at tests\/FirstTest\.php\:12`],
+    ["FAILED Tests\\Feature\\SecondTest", String.raw`&nbsp;&nbsp;FAILED  Tests\\Feature\\SecondTest\
+&nbsp;&nbsp;at tests\/SecondTest\.php\:34`],
   ]);
   reader.push(jsonl([queueOp("remove", raw("f001", first)), queueOp("remove", raw("f002", second)), user("fq-1", pasteOf("f002", second), typed)]));
   const turns = reader.turns();

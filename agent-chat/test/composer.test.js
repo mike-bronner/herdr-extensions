@@ -66,7 +66,7 @@ test("afterEnter sends outside a fence, adds or keeps a line break inside one an
 test("earlyWhy refuses a terminal with no Claude and a session that has a question open", () => {
   assert.equal(earlyWhy(true, 0), null);
   assert.match(earlyWhy(false, 0), /no Claude Code session/);
-  assert.match(earlyWhy(true, 1), /asking a question/);
+  assert.match(earlyWhy(true, 1), /asking a question, so answer the card first/);
   assert.match(earlyWhy(true, 1, true), /asking for permission, so answer the card first/);
   assert.equal(earlyWhy(true, 0, true), null);
 });
@@ -176,6 +176,21 @@ test("the sent-text log is kept per terminal in storage, so a new log for the sa
   const other = sentTexts("t1", 2, store);
   later.add("d");
   assert.equal(other.has("d"), true);
+});
+
+test("the sent-text log keeps the attached paths with each text, and gives the newest send's paths for a text", () => {
+  const store = storeOf();
+  const log = sentTexts("t1", 5, store);
+  log.add("Look \"/Users/me/Shot 1.png\"", ["/Users/me/Shot 1.png", 7]);
+  log.add("plain", []);
+  assert.deepEqual(JSON.parse(store.saved.get("agent-chat.sent.t1")), [{ text: "Look \"/Users/me/Shot 1.png\"", files: ["/Users/me/Shot 1.png"] }, "plain"]);
+  const later = sentTexts("t1", 5, store);
+  assert.deepEqual([later.has("Look \"/Users/me/Shot 1.png\""), later.files("Look \"/Users/me/Shot 1.png\""), later.files("plain"), later.files("never sent")], [true, ["/Users/me/Shot 1.png"], [], []]);
+  later.add("plain", ["/Users/me/a.pdf"]);
+  assert.deepEqual(later.files("plain"), ["/Users/me/a.pdf"]);
+  const junk = storeOf(new Map([["agent-chat.sent.t2", JSON.stringify([{ text: "x", files: [1] }, { text: 2, files: [] }, { text: "y" }, { text: "z", files: ["/a"] }])]]));
+  const read = sentTexts("t2", 5, junk);
+  assert.deepEqual([read.has("x"), read.has("y"), read.has("z"), read.files("z")], [false, false, true, ["/a"]]);
 });
 
 test("a sent-text log whose storage holds junk or throws still works for this panel's own sends", () => {

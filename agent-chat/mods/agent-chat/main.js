@@ -6,8 +6,8 @@ import { Buffer } from "buffer";
 import { createHash } from "crypto";
 import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
 import { outcomeOf, replyOf } from "./asked.js";
-import { ACTIVITY_KEY, leadAgent, stepOf, withStep } from "./doing.js";
-import { createFeed } from "./feed.js";
+import { leadAgent } from "./doing.js";
+import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, unsentWhy, withFiles, withoutCards, zoomedIn } from "./card.js";
 import { call, typeAnswer, typeCancel } from "./dialog.js";
@@ -365,11 +365,11 @@ export default class AgentChat extends View {
     this.log(reason);
   }
 
-  log(reason) {
+  log(reason, extra = {}) {
     if (!this.terminal || checking()) return;
     const dir = `${this.bridge}/notes`;
     const path = `${dir}/${this.terminal}.json`;
-    const entry = { at: Date.now(), panel: this.panel, reason };
+    const entry = { ...extra, at: Date.now(), panel: this.panel, reason };
     this.noting = this.noting.then(async () => {
       for (let tries = 0; tries < 2; tries += 1) {
         const text = await readTextFile(path).catch(() => null);
@@ -574,12 +574,16 @@ export default class AgentChat extends View {
     return shown.find((card) => card.id === this.active) ?? shown[0] ?? null;
   }
 
-  cardAct(id, action, cx, at) {
+  cardAct(id, action, cx, at, how = "key") {
     const card = this.cards.find((c) => c.id === id);
     const state = this.answers.get(id);
-    if (!card || !state) return;
+    if (!card || !state) return this.cardGone(id, how);
     if (card.kind === "permission") return this.permissionAct(card, state, action, cx, at);
     const { state: next, effect } = cardStep(card, at === undefined ? state : { ...state, cursor: at }, action);
+    const list = stops(card, state.tab ?? 0);
+    if ((action === "choose" || action === "toggle") && list[Math.max(0, Math.min(list.length - 1, at ?? state.cursor))]?.submit) {
+      this.log("send press", { card: id, how, outcome: state.sending ? "busy" : state.stopped ? "stopped earlier" : effect === "send" ? "sending" : "unanswered" });
+    }
     this.answers.set(id, next);
     if (next.files !== state.files) this.hovered = null;
     this.active = id;
@@ -601,9 +605,14 @@ export default class AgentChat extends View {
     if (effect === "back") this.leave();
   }
 
+  cardGone(id, how) {
+    this.log("card press", { card: id, how, outcome: "no open card" });
+    this.compose = { ...this.compose, note: "That question is no longer open in this panel. If the terminal still asks it, answer it there." };
+  }
+
   cardClick(id, at, action, cx) {
     this.h.focus();
-    this.cardAct(id, action, cx, at);
+    this.cardAct(id, action, cx, at, "click");
     cx.notify();
   }
 
@@ -712,14 +721,21 @@ export default class AgentChat extends View {
 
   async send(cx, card) {
     const state = this.answers.get(card.id);
-    if (!state) return;
+    if (!state) {
+      this.cardGone(card.id, "send");
+      cx.notify();
+      return;
+    }
     const note = unsentWhy(card, state);
     if (note) {
+      this.log("send result", { card: card.id, outcome: "unanswered" });
       this.answers.set(card.id, { ...state, note });
       cx.notify();
       return;
     }
     await this.typeFor(cx, card, (io) => typeAnswer(io, this.terminal, card, withFiles(card, state)));
+    const now = this.answers.get(card.id);
+    this.log("send result", { card: card.id, outcome: !now ? "sent" : now.stopped ? `stopped: ${now.stopped.why}` : now.sending ? "still typing" : "not typed" });
   }
 
   dialogIo(cx) {
@@ -800,7 +816,7 @@ export default class AgentChat extends View {
     this.compose = { ...this.compose, sending: true, note: null };
     cx.notify();
     cx.spawn(async (cx) => {
-      this.sent.add(text);
+      this.sent.add(text, files);
       const why = await this.deliver(sendArgs(this.terminal, text)).catch(() => "the send failed, so check the terminal before you send again");
       this.compose = { ...this.compose, sending: false, note: why ? `Not sent: ${why}. Your text stays in the box.` : null };
       if (!why) {
@@ -925,7 +941,7 @@ export default class AgentChat extends View {
       return;
     }
     this.slots.feed?.cancel();
-    const feed = found ? createFeed(found.path, () => createReader({ sent: (text) => this.sent.has(text) })) : null;
+    const feed = found ? createFeed(found.path, () => createReader({ sent: (text) => this.sent.has(text), attached: (text) => this.sent.files(text) })) : null;
     this.feed = feed;
     if (this.viewer) this.closeViewer();
     this.list = [];
@@ -934,7 +950,7 @@ export default class AgentChat extends View {
     this.reveal = null;
     this.stick = { pinned: true, y: null };
     cx.notify();
-    if (!feed) return this.publish();
+    if (!feed) return;
     this.watchFeed(cx, feed);
     await this.sync(cx, null);
   }
@@ -962,12 +978,6 @@ export default class AgentChat extends View {
   refresh() {
     this.seen = this.feed?.version ?? -1;
     this.rebuild();
-    this.publish();
-  }
-
-  publish() {
-    const next = withStep(shared(ACTIVITY_KEY), this.terminal, stepOf(this.feed?.turns()));
-    if (next) setShared(ACTIVITY_KEY, next);
   }
 
   rebuild() {
@@ -1243,11 +1253,19 @@ export default class AgentChat extends View {
     if (item.kind === "prompt") return base.mt(14).mb(6).child(v_flex().gap(8).px(12).py(8).rounded(10).bg(t.selection)
       .children(item.detail ? this.markdown(t, key, item, slots) : [])
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
+      .when(fileChips(item).length > 0, (el) => el.child(h_flex().flex_wrap().gap(6).children(fileChips(item).map((path, at) => this.sentFile(t, `sent-file-${key}-${at}`, path)))))
       .when(item.queued === true, (el) => el.child(this.queuedLine(t, key))));
     if (item.kind === "question") return base.my(6).child(this.question(t, row));
     const bubble = row.depth > 0 ? v_flex().gap(8).px(10) : v_flex().gap(8).px(12).py(8).rounded(10).bg(newest.has(key) ? t.raised : t.surface);
     if (item.kind === "error") return base.my(4).child(bubble.child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(item.detail)));
     return base.my(4).child(bubble.children(this.markdown(t, key, item, slots)));
+  }
+
+  sentFile(t, id, path) {
+    return div().id(id).flex_none().h(CHIP).rounded(6).overflow_hidden().border_1().border_color(t.border).bg(t.surface).tooltip(path)
+      .child(h_flex().h_full().px(8).gap(6).items_center()
+        .child(svg(FILE_ICON).flex_none().size(16))
+        .child(div().min_w(0).max_w(CHIP_NAME_WIDTH).truncate().text_size(12).text_color(t.foreground).child(fileName(path))));
   }
 
   queuedLine(t, key) {
@@ -1362,9 +1380,9 @@ export default class AgentChat extends View {
 
   cardList(t) {
     const active = this.activeCard();
-    const keys = this.zone === "card";
+    const keys = this.zone === "card" && !this.composing && !this.filesFocus.is_focused() && !this.cardFilesFocus.is_focused();
     return v_flex().id("chat-cards").flex_none().max_h_2_3().overflow_y_scroll().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(8)
-      .child(div().text_size(11).text_color(t.dim).child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter choose · Esc back to chat` : "Press a or Tab to answer"))
+      .child(div().text_size(11).text_color(t.dim).child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter choose · Esc back to chat` : this.composing ? "Press Esc to leave the message box, then a or Tab to answer" : "Press a or Tab to answer"))
       .children(this.visible().map((card) => (card.kind === "permission" ? this.permissionCard : this.card).call(this, t, card, keys && card.id === active?.id))));
   }
 

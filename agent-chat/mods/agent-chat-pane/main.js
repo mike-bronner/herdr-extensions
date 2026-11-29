@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { checking, focused, nextCommand, panes, props, run, setShared, shared, theme, home, layout } from "herdr";
-import { ACTIVITY_KEY, LATEST_KEY, PANES_KEY, activityOf, nextView, pairOf, shownOf, switchCommand } from "./pair.js";
+import { LATEST_KEY, PANES_KEY, nextView, pairOf, shownOf, switchCommand } from "./pair.js";
 
 function paneFrame(node) {
   if (!node || node.hidden) return null;
@@ -111,7 +111,6 @@ export default class Pane extends View {
     const name = shown.name || ((shown.program?.agent || shown.program?.shell) && shown.program.name) || shown.title || shown.program?.name || "shell";
     const pic = icon(shown.program, 14, t.dim);
     const st = shown.status;
-    const doing = pair ? activityOf(shared(ACTIVITY_KEY), pair.terminal.terminal, st) : "";
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     return h_flex()
       .id(`pane-head-${pane}`)
@@ -129,7 +128,6 @@ export default class Pane extends View {
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(shown.cwd)))
-      .when(Boolean(doing), el => el.child(div().id(`ph-doing-${pane}`).flex_shrink(1).min_w(0).max_w(360).truncate().text_color(t.foreground).child(doing)))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
