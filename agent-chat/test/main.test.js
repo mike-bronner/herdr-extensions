@@ -1,4 +1,4 @@
-import { test, beforeEach } from "node:test";
+import { after, test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { copyFileSync, existsSync, lstatSync, lutimesSync, readlinkSync, symlinkSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { MAIN, AGENTS, jsonl, user, assistant, hook } from "./fixtures/session.js";
 import { claudeDialog } from "./fixtures/dialog.js";
+import { NOTES_MAX } from "../mods/agent-chat/card.js";
 import { BASH_ROWS, permissionPrompt } from "./fixtures/permission.js";
 
 const element = `
@@ -68,6 +69,9 @@ const { FOLDER, KEEP_DAYS } = await import("../mods/agent-chat/preview.js");
 const { REFRESH_MS } = await import("../mods/agent-chat/keep.js");
 
 const everBound = [];
+const views = [];
+const made = new Map();
+const clock = performance.now.bind(performance);
 let saved, store, h, commands, notes, closed, live, watches, focusedNow, scrolled, livePanes, liveSpaces, shownWindow, writes, sounds, liveAgents;
 
 const project = () => join(h, ".claude", "projects", "-work-demo");
@@ -79,9 +83,18 @@ function record(dir, terminal, name, at) {
   writeFileSync(join(bridge(), dir, `${terminal}.json`), JSON.stringify({ protocol: 1, terminal, session_id: name, transcript_path: transcript(name), at }));
 }
 
+after(() => assert.deepEqual([...made].filter(([dir]) => existsSync(dir)).map(([, name]) => name), [], "no test leaves its temp folder behind"));
+
 beforeEach((t) => {
   h = mkdtempSync(join(tmpdir(), "agent-chat-main-"));
-  t.after(() => rmSync(h, { recursive: true, force: true }));
+  t.after(async () => {
+    for (const view of views.splice(0)) {
+      await view.close().catch(() => {});
+      await view.noting;
+    }
+    rmSync(h, { recursive: true, force: true, maxRetries: 5 });
+  });
+  made.set(h, t.name);
   mkdirSync(project(), { recursive: true });
   commands = [];
   store = {};
@@ -193,9 +206,11 @@ const settle = async () => { for (let i = 0; i < 10; i += 1) await new Promise((
 async function open(props = { terminal: "t1" }) {
   globalThis.shownProps = props;
   const view = new AgentChat();
+  views.push(view);
   const cx = context();
   view.init(props, cx);
   await settle();
+  if (view.terminal && !globalThis.host.checking()) await until(() => view.bridgeWatched);
   return { view, cx };
 }
 
@@ -1854,9 +1869,9 @@ function answeredInTerminal(id, questions, result) {
 const typedKeys = (sim) => sim.calls.filter(([cmd, , key]) => cmd === "send" || (cmd === "keys" && key !== "f12")).map(([cmd, , ...rest]) => (cmd === "send" ? `send:${rest[0]}` : rest[0]));
 
 async function until(test, ms = 3000) {
-  const end = Date.now() + ms;
+  const end = clock() + ms;
   while (!(await test())) {
-    if (Date.now() > end) assert.fail("timed out");
+    if (clock() > end) assert.fail("timed out");
     await new Promise((r) => setTimeout(r, 10));
   }
 }
@@ -1872,6 +1887,7 @@ test("Enter picks a single-select option and moves to Send, and Enter there type
   press(view, cx, "enter");
   press(view, cx, "enter");
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual(typedKeys(sim), ["2"]);
   assert.deepEqual(sim.result.answers, { "Which framework?": "Vue" });
   assert.ok(sim.calls.every((args) => args[1] === "t1"));
@@ -1885,12 +1901,15 @@ test("while the card types, it says so and offers no buttons", async () => {
   globalThis.host.hc = () => new Promise(() => {});
   asks("toolu_1");
   const { view, cx } = await open();
+  const late = fastBounds(cx, READ_MS);
   press(view, cx, "enter");
   press(view, cx, "enter");
   await settle();
   const text = draw(view);
   assert.match(text, /Typing into the terminal…/);
   assert.ok(!text.includes("Send answer") && !text.includes("Cancel question") && !text.includes("Answer in terminal"));
+  late();
+  await until(() => resultNote(view, "toolu_1"));
 });
 
 test("the keyboard answers several questions in one call, with multi-select labels toggled in the dialog", async () => {
@@ -1905,6 +1924,7 @@ test("the keyboard answers several questions in one call, with multi-select labe
   assert.ok(review.includes("→ React") && review.includes("→ Lint, Tests"));
   press(view, cx, "enter");
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual(typedKeys(sim), ["1", "1", "3", "down", "down", "enter", "1"]);
   assert.deepEqual(sim.result.answers, { "Which framework?": "React", "Which checks?": "Lint, Tests" });
 });
@@ -1930,6 +1950,7 @@ test("own answers typed on several tabs reach the dialog as written, single-sele
   assert.ok(review.includes("→ Svelte") && review.includes("→ Types, Smoke"));
   press(view, cx, "enter");
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual(sim.result.answers, { "Which framework?": "Svelte", "Which checks?": "Types, Smoke" });
   assert.ok(typedKeys(sim).includes("send:Svelte") && typedKeys(sim).includes("send:Smoke"));
 });
@@ -1940,6 +1961,7 @@ test("Cancel on the Submit tab presses esc in the dialog, and Claude receives a 
   const { view, cx } = await open();
   for (const key of ["enter", "space", "right", "j", "enter"]) press(view, cx, key);
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual([typedKeys(sim), sim.result.status], [["esc"], "declined"]);
 });
 
@@ -2004,6 +2026,7 @@ test("a typed answer goes in through the text field and is pasted into the dialo
   assert.equal(view.answers.get("toolu_1").cursor, 3);
   press(view, cx, "enter");
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual(typedKeys(sim), ["3", "send:Explain the trade-offs first"]);
   assert.deepEqual(sim.result.answers, { "Which framework?": "Explain the trade-offs first" });
 });
@@ -2047,6 +2070,7 @@ test("the mouse picks, toggles, types and sends", async () => {
   draw(view);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual(sim.result.answers, { "Which framework?": "Vue", "Which checks?": "Lint, Tests, and the smoke run" });
 });
 
@@ -2058,6 +2082,7 @@ test("Cancel question presses esc in the dialog, by keyboard and by mouse, and C
   press(view, cx, "k");
   press(view, cx, "enter");
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual([typedKeys(sim), sim.result.status], [["esc"], "declined"]);
   assert.ok(draw(view).split("\n").includes("Cancelled"));
   const again = terminalWith([pickQ], { id: "toolu_2" });
@@ -2066,6 +2091,7 @@ test("Cancel question presses esc in the dialog, by keyboard and by mouse, and C
   draw(second.view);
   clickOn("card-toolu_2-cancel", second.cx);
   await until(cardGone(second.view, "toolu_2"));
+  await until(() => resultNote(second.view, "toolu_2"));
   assert.equal(again.result.status, "declined");
 });
 
@@ -2318,6 +2344,7 @@ test("a card that arrives later takes the keys, and one the hook removes leaves 
   asks("toolu_1");
   watches.find((w) => w.dir === bridge()).fire([questionPath("toolu_1")]);
   await settle();
+  await until(() => view.cards.some((card) => card.id === "toolu_1"));
   assert.match(draw(view), /Which framework\?/);
   assert.equal(view.zone, "card");
   await pulse(cx);
@@ -2325,6 +2352,7 @@ test("a card that arrives later takes the keys, and one the hook removes leaves 
   rmSync(questionPath("toolu_1"));
   watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_1")]);
   await settle();
+  await until(() => !view.cards.some((card) => card.id === "toolu_1"));
   assert.ok(!draw(view).includes("Which framework?"));
   assert.equal(view.zone, "feed");
   await pulse(cx);
@@ -2353,6 +2381,7 @@ test("an open question shows once, as its card, and its transcript row comes bac
   rmSync(questionPath("toolu_1"));
   watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_1")]);
   await settle();
+  await until(() => !view.cards.some((card) => card.id === "toolu_1"));
   shown = lines();
   assert.equal(shown.filter((l) => l === "Which framework?").length, 1);
   assert.ok(!shown.includes("Send answer"));
@@ -2370,6 +2399,7 @@ test("a card that arrives after its transcript row hides the row, and opening an
   asks("toolu_1");
   watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_1")]);
   await settle();
+  await until(() => view.cards.some((card) => card.id === "toolu_1"));
   const once = () => {
     shown = aboveStrip(draw(view));
     assert.ok(!view.list.some((row) => row.item.id === "toolu_1"));
@@ -2404,6 +2434,7 @@ test("answering one terminal's card types only into that terminal", async () => 
   press(view, cx, "enter");
   press(view, cx, "enter");
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.ok(sim.calls.length > 0);
   assert.ok(sim.calls.every((args) => args[1] === "t1"));
   assert.ok(existsSync(questionPath("toolu_2")));
@@ -2419,12 +2450,14 @@ test("end to end: the hook writes the call and returns at once, the open panel s
   assert.equal(hookAsk(hookCall([pickQ, manyQ]), hookEnv()), true);
   watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_live")]);
   await settle();
+  await until(() => view.cards.some((card) => card.id === "toolu_live"));
   assert.match(draw(view), /☐ Checks/);
   for (const key of ["j", "enter", "space", "right", "enter"]) press(view, cx, key);
   await until(() => sim.result);
   assert.deepEqual(sim.result.answers, { "Which framework?": "Vue", "Which checks?": "Lint" });
   hookSettle({ tool_name: "AskUserQuestion", tool_use_id: "toolu_live" }, hookEnv());
   await until(cardGone(view, "toolu_live"));
+  await until(() => resultNote(view, "toolu_live"));
   assert.deepEqual(readdirSync(join(bridge(), "questions")), []);
   assert.equal(existsSync(join(bridge(), "answers")), false);
 });
@@ -3600,6 +3633,7 @@ test("a file dropped on a card's own-answer row attaches to that answer, keeps t
   assert.deepEqual(chipIds("card-toolu_1-files-0"), ["card-toolu_1-files-0-0"]);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual(sim.result.answers, { "Which framework?": "\"/Users/me/Shot 1.png\"" });
 });
 
@@ -3619,6 +3653,7 @@ test("a multi-select answer with a pick, own text holding a comma and an attache
   draw(view);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual(sim.result.answers, { "Which checks?": "Lint, \"Types did not run, the hint is off \\\"/Users/me/Screen Shot 1.png\\\"\"" });
 });
 
@@ -3627,6 +3662,7 @@ const sendNotes = async (view) => {
   await view.noting;
   return (notesOf()?.entries ?? []).filter((e) => e.reason.startsWith("send") || e.reason === "card press").map(({ reason, card, how, outcome }) => ({ reason, card, how, outcome }));
 };
+const resultNote = async (view, card) => (await sendNotes(view)).some((e) => e.reason === "send result" && (!card || e.card === card));
 
 test("Send answer clicked on a one-question multi-select card with four options, own text and an attachment submits it, and the notes file records the press and its result", async () => {
   const sim = terminalWith([liveQ]);
@@ -3646,6 +3682,7 @@ test("Send answer clicked on a one-question multi-select card with four options,
   draw(view);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
+  await until(() => resultNote(view));
   assert.deepEqual(sim.result.answers, { [liveQ.question]: "Multi-select sends, Option+Tab, Send does nothing /Users/me/Shot.png" });
   assert.deepEqual(await sendNotes(view), [
     { reason: "send press", card: "toolu_1", how: "click", outcome: "sending" },
@@ -3662,6 +3699,7 @@ test("Enter on Send answer of a one-question multi-select card submits the optio
   assert.equal(view.answers.get("toolu_1").cursor, 5);
   press(view, cx, "enter");
   await until(cardGone(view));
+  await until(() => resultNote(view));
   assert.deepEqual(sim.result.answers, { [liveQ.question]: "Multi-select sends, Option+Tab" });
   assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.how, e.outcome]), [["send press", "key", "sending"], ["send result", undefined, "sent"]]);
 });
@@ -3687,6 +3725,7 @@ test("while the message box holds the keyboard the card does not claim the keys,
   assert.ok(draw(view).split("\n").some((line) => line.startsWith("j/k move")));
   press(view, cx, "enter");
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual(sim.result.answers, { [liveQ.question]: "Cmd+O and Clear" });
 });
 
@@ -3824,6 +3863,7 @@ test("a second press of Send answer while the card types its first answer is not
   clickOn("card-toolu_1-send", cx);
   release();
   await until(cardGone(view));
+  await until(() => resultNote(view));
   assert.deepEqual(sim.result.answers, { [liveQ.question]: "Cmd+O and Clear" });
   assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.how, e.outcome]), [
     ["send press", "click", "sending"],
@@ -3849,6 +3889,7 @@ for (const how of ["key", "click"]) {
     if (how === "key") press(view, cx, "enter");
     else clickOn("card-toolu_1-send", cx);
     await until(cardGone(view));
+    await until(() => resultNote(view));
     assert.deepEqual(sim.result.answers, { "Which framework?": "React", "Which checks?": "Lint" });
     assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.how, e.outcome]), [["send press", how, "sending"], ["send result", undefined, "sent"]]);
   });
@@ -3890,6 +3931,7 @@ test("a file dropped anywhere on the pane while a question card is open attaches
   draw(view);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual(sim.result.answers, { "Which framework?": "See here /tmp/a.png" });
 });
 
@@ -3995,6 +4037,7 @@ test("a card's attachments show under its own answer, the × or the keys remove 
   draw(view);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
+  await until(() => resultNote(view, "toolu_1"));
   assert.deepEqual(sim.result.answers, { "Which framework?": "/b.txt" });
 });
 
@@ -4135,6 +4178,7 @@ test("picking an option on the card types its digit into the asking terminal, an
   draw(view);
   clickOn("card-toolu_P-row-2", cx);
   await until(permissionGone(view));
+  await until(() => resultNote(view, "toolu_P"));
   assert.deepEqual(typedKeys(sim), ["2"]);
   assert.equal(sim.result.label, BASH_ROWS[1]);
   assert.ok(sim.calls.every((args) => args[1] === "t1"));
@@ -4152,6 +4196,7 @@ test("Yes with a note types Tab on Yes and pastes the note from the card", async
   globalThis.input.handlers.change({}, cx);
   globalThis.input.handlers.submit({}, cx);
   await until(permissionGone(view));
+  await until(() => resultNote(view, "toolu_P"));
   assert.deepEqual(typedKeys(sim), ["tab", "send:then reply DONE"]);
   assert.deepEqual([sim.result.row, sim.result.text], [1, "then reply DONE"]);
 });
@@ -4169,6 +4214,7 @@ test("No with a note moves to No in the prompt, and Claude gets the rejection wi
   globalThis.input.handlers.change({}, cx);
   globalThis.input.handlers.submit({}, cx);
   await until(permissionGone(view));
+  await until(() => resultNote(view, "toolu_P"));
   assert.deepEqual(typedKeys(sim), ["down", "down", "down", "tab", "send:do not run it"]);
   assert.equal(sim.result.decision, "reject");
 });
@@ -4244,6 +4290,7 @@ test("a sub-agent's card names the agent and types into the prompt from that age
   assert.ok(text.includes("The general-purpose agent asks for permission"));
   clickOn("card-toolu_P-row-1", cx);
   await until(permissionGone(view));
+  await until(() => resultNote(view, "toolu_P"));
   assert.deepEqual(typedKeys(sim), ["1"]);
 });
 
@@ -4263,6 +4310,7 @@ test("the message box sends nothing while a permission card is open, and says wh
   promptIn();
   asksPermission();
   const { view, cx } = await openReady();
+  await until(() => view.visible()[0]?.kind === "permission");
   globalThis.box.text = "hello";
   view.sendNow(cx);
   await settle();
@@ -4986,6 +5034,7 @@ test("the agents list shows the main agent waiting, with no spinner and not coun
   asks("toolu_1");
   watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_1")]);
   await settle();
+  await until(() => view.cards.some((card) => card.id === "toolu_1"));
   text = draw(view);
   assert.ok(text.includes("Claude asks"), "the question card is open");
   assert.equal(row()[0], "?", "an open card beats Herdr's working");
@@ -5015,6 +5064,135 @@ test("the main agent takes no entry while Herdr shows no Claude in the terminal"
   draw(view);
   assert.ok(!globalThis.drawn.includes("Claude"));
   assert.deepEqual(view.crew(), []);
+});
+
+const runningNotes = async (view) => {
+  await view.noting;
+  return (notesOf()?.entries ?? []).filter((e) => e.reason === "agents running");
+};
+
+test("a change in the agents list's running rows notes them once, with the time, the panel, the terminal and the transcript the pane follows", async (t) => {
+  const later = frozen(t, NOW);
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([user("u1", "Fix the build", { origin: { kind: "human" }, timestamp: iso(NOW - 10000) })]));
+  launched("live1", "ag-live");
+  liveAgents = [{ address: "t1", status: "working" }];
+  const { view } = await open();
+  draw(view);
+  let notes = await runningNotes(view);
+  assert.equal(notes.length, 1);
+  assert.deepEqual(notes[0], {
+    terminal: "t1",
+    transcript: transcript(),
+    rows: [
+      { id: "main", type: "Claude", description: "Fix the build", lead: true, waiting: null },
+      { id: "live1", type: "plugin:checker", description: "Check links", lead: false, waiting: null },
+    ],
+    at: NOW,
+    panel: view.panel,
+    reason: "agents running",
+  });
+  later(1000);
+  liveAgents = [{ address: "t1", status: "blocked" }];
+  draw(view);
+  notes = await runningNotes(view);
+  assert.equal(notes.length, 2);
+  assert.equal(notes[1].at, NOW + 1000);
+  assert.deepEqual(notes[1].rows.map((row) => [row.id, row.lead, row.waiting]), [["main", true, "waiting for you"], ["live1", false, null]]);
+  liveAgents = [{ address: "t1", status: "idle" }];
+  writeFileSync(metaFile("live1"), JSON.stringify({ agentType: "plugin:checker", description: "Check links", toolUseId: "ag-live", finished: true }));
+  await fire([metaFile("live1")]);
+  draw(view);
+  notes = await runningNotes(view);
+  assert.equal(notes.length, 3);
+  assert.deepEqual(notes[2].rows, [], "the list emptying of running rows is a change too");
+});
+
+test("redraws with the same running rows add no note, and a panel with no running rows notes nothing", async (t) => {
+  const later = frozen(t, NOW);
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Go")]));
+  liveAgents = [{ address: "t1", status: "idle" }];
+  const { view } = await open();
+  draw(view);
+  assert.deepEqual(await runningNotes(view), []);
+  launched("live1", "ag-live");
+  await fire([transcript(), metaFile("live1")]);
+  for (let n = 0; n < 20; n += 1) {
+    later(1000);
+    draw(view);
+  }
+  const notes = await runningNotes(view);
+  assert.equal(notes.length, 1);
+  assert.deepEqual(notes[0].rows.map((row) => row.id), ["live1"]);
+});
+
+test("a session switch notes the running rows again with the new transcript, even when the rows match, and notes an empty list after running rows", async (t) => {
+  frozen(t, NOW);
+  const asked = jsonl([user("u1", "Fix the build", { origin: { kind: "human" }, timestamp: iso(NOW - 10000) })]);
+  record("sessions", "t1", "sess-1", 10);
+  for (const name of ["sess-1", "sess-2", "sess-3"]) writeFileSync(transcript(name), asked);
+  liveAgents = [{ address: "t1", status: "working" }];
+  const { view } = await open();
+  const switchTo = async (name, at) => {
+    record("sessions", "t1", name, at);
+    watches.filter((w) => w.dir === bridge()).at(-1).fire([join(bridge(), "sessions", "t1.json")]);
+    await settle();
+  };
+  draw(view);
+  await switchTo("sess-2", 20);
+  draw(view);
+  let notes = await runningNotes(view);
+  assert.deepEqual(notes.map((e) => [e.transcript, e.rows.map((row) => row.id)]), [[transcript("sess-1"), ["main"]], [transcript("sess-2"), ["main"]]]);
+  liveAgents = [{ address: "t1", status: "idle" }];
+  await switchTo("sess-3", 30);
+  draw(view);
+  notes = await runningNotes(view);
+  assert.equal(notes.length, 3);
+  assert.deepEqual([notes[2].transcript, notes[2].rows], [transcript("sess-3"), []]);
+});
+
+test("an idle pane that switches session writes no running-row note", async (t) => {
+  frozen(t, NOW);
+  const asked = jsonl([user("u1", "Fix the build", { origin: { kind: "human" }, timestamp: iso(NOW - 10000) })]);
+  record("sessions", "t1", "sess-1", 10);
+  for (const name of ["sess-1", "sess-2"]) writeFileSync(transcript(name), asked);
+  liveAgents = [{ address: "t1", status: "idle" }];
+  const { view } = await open();
+  draw(view);
+  record("sessions", "t1", "sess-2", 20);
+  watches.filter((w) => w.dir === bridge()).at(-1).fire([join(bridge(), "sessions", "t1.json")]);
+  await settle();
+  draw(view);
+  assert.equal(view.feed.files.main, transcript("sess-2"), "the pane follows the second session");
+  assert.deepEqual(await runningNotes(view), []);
+});
+
+test("running-row notes keep the notes file within its bound, and the agents list draws as it did", async (t) => {
+  frozen(t, NOW);
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([user("u1", "Fix the build", { origin: { kind: "human" }, timestamp: iso(NOW - 10000) })]));
+  const { view } = await open();
+  const strip = () => {
+    const drawn = globalThis.drawn;
+    return drawn.slice(drawn.indexOf("Claude") - 2);
+  };
+  liveAgents = [{ address: "t1", status: "working" }];
+  draw(view);
+  const working = strip();
+  liveAgents = [{ address: "t1", status: "idle" }];
+  draw(view);
+  const idle = strip();
+  for (let n = 0; n < NOTES_MAX + 10; n += 1) {
+    liveAgents = [{ address: "t1", status: n % 2 ? "idle" : "working" }];
+    draw(view);
+    assert.deepEqual(strip(), n % 2 ? idle : working);
+  }
+  await view.noting;
+  const entries = notesOf().entries;
+  assert.equal(entries.length, NOTES_MAX);
+  assert.ok(entries.every((e) => e.reason === "agents running"));
+  assert.deepEqual(entries.at(-1).rows, []);
 });
 
 test("an Esc that hc fails or refuses leaves a Not stopped note and ends the stop", async () => {
@@ -5136,7 +5314,6 @@ function fastBounds(cx, read = 20) {
 const hangTyping = () => { globalThis.host.hc = () => new Promise(() => {}); };
 const QUESTIONS = join("agent-chat", "questions");
 const fireBridge = (path) => watches.filter((w) => w.dir === bridge()).at(-1).fire([path]);
-const resultNote = async (view) => (await sendNotes(view)).some((e) => e.reason === "send result");
 
 function gated() {
   let release;

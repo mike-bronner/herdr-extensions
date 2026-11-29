@@ -438,9 +438,9 @@ gives up at once and the terminal dialog shows.
   1 s), `write failed` and `closed`. The panel also writes `cards held` once
   for each read that holds a load back, as described in "When the question
   file goes".
-- Only the beat reasons are written once per change. `cards slow` is
-  written once each time the question read turns slow. The press reasons
-  below are written on every press.
+- Only the beat reasons and `agents running` are written once per change.
+  `cards slow` is written once each time the question read turns slow. The
+  press reasons below are written on every press.
 - The panel also notes each press of a card's **Send answer** or **Submit
   answers**, and how each typing run ended. These entries carry three more
   fields: `card` (the call's id), `how` and `outcome`. A field of the entry
@@ -456,6 +456,16 @@ gives up at once and the terminal dialog shows.
     `still typing`, `not typed` or `unanswered`.
   - `card press`: a press on a card the panel no longer holds. `how` is
     `click`, `key` or `send`, and `outcome` is `no open card`.
+- The panel notes `agents running` each time the set of running rows in
+  its agents list changes, and not on a redraw that leaves the set as it
+  was. The entry carries `terminal`, `transcript` (the session file the
+  pane follows, or `null`) and `rows`. Each row holds `id`, `type`,
+  `description`, `lead` (`true` for the Claude entry) and `waiting` (why
+  the Claude entry waits, or `null`). A list that stops running anything
+  writes an entry with no rows.
+  When the pane follows a new session after it noted running rows, the
+  next draw writes an entry with the new `transcript`, even when the rows
+  match.
 - When the panel goes off screen, or closes, it deletes its own beat file.
   A copy that stops without closing, such as after a reload or a crash,
   leaves a file that goes stale.

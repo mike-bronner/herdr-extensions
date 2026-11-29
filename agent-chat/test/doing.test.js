@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEAD_ID, crewHeading, leadAgent } from "../mods/agent-chat/doing.js";
+import { LEAD_ID, crewHeading, leadAgent, rowsKey, runningRows } from "../mods/agent-chat/doing.js";
 
 const turn = (prompt, items) => ({ id: prompt?.id ?? "start", prompt, items: prompt ? [prompt, ...items] : items });
 const ask = (id, summary, timestamp, extra = {}) => ({ id, kind: "prompt", summary, timestamp, ...extra });
@@ -87,4 +87,31 @@ test("leadAgent counts its time from Mike's prompt, or from when Claude last wok
   assert.equal(leadAgent([turn(null, [bash])], { ...stat, woke }, "working").started, woke);
   assert.equal(leadAgent([turn(null, [bash])], { ...stat, woke: "soon" }, "working").started, null);
   assert.equal(leadAgent([turn(asked, [bash])], { ...stat, woke }, "idle").started, woke);
+});
+
+test("the running rows name each running agent's id, type, description, and whether it is the lead or waiting, and leave out stopped agents", () => {
+  const crew = [
+    { agentId: LEAD_ID, status: "running", type: "Claude", description: "Fix the build", waiting: "waiting for you" },
+    { agentId: "a1", status: "running", type: "plugin:checker", description: "Check links" },
+    { agentId: "a2", status: "done", type: "plugin:writer", description: "Draft" },
+    { agentId: "a3", status: "error", type: "plugin:writer", description: "Draft" },
+    { agentId: "a4", status: "running" },
+  ];
+  assert.deepEqual(runningRows(crew), [
+    { id: LEAD_ID, type: "Claude", description: "Fix the build", lead: true, waiting: "waiting for you" },
+    { id: "a1", type: "plugin:checker", description: "Check links", lead: false, waiting: null },
+    { id: "a4", type: "", description: "", lead: false, waiting: null },
+  ]);
+  assert.deepEqual(runningRows(null), []);
+});
+
+test("the running rows key ignores row order and changes with any row's content", () => {
+  const a = { id: "a1", type: "x", description: "d", lead: false, waiting: null };
+  const b = { id: "a2", type: "y", description: "e", lead: false, waiting: null };
+  assert.equal(rowsKey([a, b]), rowsKey([b, a]));
+  assert.notEqual(rowsKey([a, b]), rowsKey([a]));
+  assert.notEqual(rowsKey([a]), rowsKey([{ ...a, waiting: "asking a question" }]));
+  assert.notEqual(rowsKey([a]), rowsKey([]));
+  assert.notEqual(rowsKey([a]), rowsKey([{ ...a, description: "other" }]));
+  assert.notEqual(rowsKey([a]), rowsKey([{ ...a, type: "other" }]));
 });

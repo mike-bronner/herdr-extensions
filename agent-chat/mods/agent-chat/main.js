@@ -6,7 +6,7 @@ import { Buffer } from "buffer";
 import { createHash } from "crypto";
 import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
 import { outcomeOf, replyOf } from "./asked.js";
-import { crewHeading, leadAgent } from "./doing.js";
+import { crewHeading, leadAgent, rowsKey, runningRows } from "./doing.js";
 import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
@@ -172,6 +172,7 @@ export default class AgentChat extends View {
     this.beatPath = `${this.beats}/${this.panel}.json`;
     this.beatText = null;
     this.noting = Promise.resolve();
+    this.runningKey = rowsKey([]);
     this.pane = chatPane(panes(), p.pane) ?? ownPane(panes(), this.terminal, shared(PANES_KEY));
     this.latestAt = shared(LATEST_KEY)?.at ?? null;
     this.zoomed = false;
@@ -1006,6 +1007,7 @@ export default class AgentChat extends View {
     this.slots.feed?.cancel();
     const feed = found ? createFeed(found.path, () => createReader({ sent: (text) => this.sent.has(text), attached: (text) => this.sent.files(text) })) : null;
     this.feed = feed;
+    if (this.runningKey !== rowsKey([])) this.runningKey = null;
     if (this.viewer) this.closeViewer();
     this.list = [];
     this.seen = -1;
@@ -1701,8 +1703,17 @@ export default class AgentChat extends View {
     return [...activity(lead ? [lead] : [], now), ...activity(this.feed.agents(), now)];
   }
 
+  noteRunning(crew) {
+    const rows = runningRows(crew);
+    const key = rowsKey(rows);
+    if (key === this.runningKey) return;
+    this.runningKey = key;
+    this.log("agents running", { terminal: this.terminal, transcript: this.feed?.files.main ?? null, rows });
+  }
+
   dock(t) {
     const crew = this.crew();
+    this.noteRunning(crew);
     return [...(this.visible().length ? [this.cardList(t)] : []), ...(this.terminal ? [this.composer(t)] : []), ...(crew.length ? this.strip(t, crew) : [])];
   }
 

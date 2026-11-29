@@ -192,6 +192,8 @@ This folder has three parts:
     note under the message box says so.
   - The panel notes each press of **Send answer** or **Submit answers**, and
     how it ended, in `~/.config/herdr-app/agent-chat/notes/<terminal>.json`.
+    It also notes which agents its agents list shows as running, each time
+    that set changes, with the session file the pane follows.
   - Once answered, the question stays in the chat as a short row: how it
     ended, then one line per question with its header and the chosen
     answers.
