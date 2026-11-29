@@ -289,6 +289,20 @@ test("a panel that closes stops the card before its next key", async () => {
   noKeys(sim);
 });
 
+test("a run that ends while a guard check waits sends no key once that check returns", async () => {
+  const sim = claudeDialog([fruit]);
+  let live = true;
+  const hc = async (args) => {
+    const out = await sim.hc(args);
+    if (args[0] === "get" && sim.calls.some(([cmd, , key]) => cmd === "keys" && key === "f12")) live = false;
+    return out;
+  };
+  const out = await typeAnswer(ioFor(sim, { hc, alive: () => live }), "t1", cardOf([fruit]), stateOf([[0]]));
+  assert.deepEqual([out.ok, out.typed, out.why], [false, false, "the panel closed"]);
+  assert.deepEqual(sim.calls.map((args) => args.slice(0, 3).join(" ")), ["get t1 --json", "read t1 --json", "keys t1 f12", "read t1 --json", "get t1 --json"]);
+  assert.deepEqual(keysSent(sim), []);
+});
+
 test("an answer the keys cannot type is refused before any call: a line break or a leading dash in the text, no options, too many options, or no pick", async () => {
   const sim = claudeDialog([fruit]);
   assert.equal((await typeAnswer(ioFor(sim), "t1", cardOf([fruit]), stateOf([[]], ["two\nlines"]))).why, "a typed answer holds a line break");

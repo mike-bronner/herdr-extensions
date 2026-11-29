@@ -46,9 +46,11 @@ const stubs = {
     export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
   herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "nextCommand", "notify", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
-  "fs/promises": `export * from "node:fs/promises"; import { access, readFile as nodeReadFile } from "node:fs/promises";
+  "fs/promises": `export * from "node:fs/promises"; import { access, readFile as nodeReadFile, readdir as nodeReaddir, unlink as nodeUnlink } from "node:fs/promises";
     export const exists = (path) => access(path).then(() => true, () => false);
-    export const readFile = (path, ...rest) => nodeReadFile(globalThis.mapPath ? globalThis.mapPath(path) : path, ...rest);`,
+    export const readFile = async (path, ...rest) => { const text = await nodeReadFile(globalThis.mapPath ? globalThis.mapPath(path) : path, ...rest); await globalThis.readHold?.(path); return text; };
+    export const readdir = async (path, ...rest) => { globalThis.listed?.push(path); await globalThis.readHold?.(path); return nodeReaddir(path, ...rest); };
+    export const unlink = async (path) => { await globalThis.unlinkHold?.(path); return nodeUnlink(path); };`,
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
 export async function resolve(specifier, context, next) {
@@ -58,7 +60,8 @@ export async function resolve(specifier, context, next) {
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const { default: AgentChat } = await import("../mods/agent-chat/main.js");
-const { LOAD_MS, STUCK_MS, stops } = await import("../mods/agent-chat/card.js");
+const { LOAD_MS, READ_MS, STUCK_MS, stops } = await import("../mods/agent-chat/card.js");
+const { TYPE_MS } = await import("../mods/agent-chat/dialog.js");
 const { permissionStops } = await import("../mods/agent-chat/permission.js");
 const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-chat/panel.js");
 const { FOLDER, KEEP_DAYS } = await import("../mods/agent-chat/preview.js");
@@ -104,6 +107,9 @@ beforeEach((t) => {
   globalThis.handlers = [];
   globalThis.markdown = [];
   globalThis.mapPath = undefined;
+  globalThis.readHold = undefined;
+  globalThis.unlinkHold = undefined;
+  globalThis.listed = [];
   globalThis.scroll = { at: { y: 0, view: 0, content: 0 }, offset() { return { x: 0, y: this.at.y }; }, viewport_size() { return { width: 0, height: this.at.view }; }, content_size() { return { width: 0, height: this.at.content }; }, scroll_to_item: (i) => scrolled.push(i) };
   globalThis.host = {
     appHome: () => join(h, ".config", "herdr-app"),
@@ -178,7 +184,7 @@ beforeEach((t) => {
 });
 
 function context() {
-  const cx = { tasks: [], timers: {}, notified: 0, stopped: 0, propagated: 0, propagate() { cx.propagated += 1; }, bind_keys(list) { everBound.push(list); return list.length; }, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, focus_handle: () => ({ focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } }), sleep: (ms = 0) => new Promise((r) => setTimeout(r, ms)), timer: { every: (ms, fn) => { cx.timers[ms] = fn; cx.tick = fn; } }, spawn(body) { const p = Promise.resolve().then(() => body(cx)); cx.tasks.push(p); return p; } };
+  const cx = { tasks: [], timers: {}, notified: 0, stopped: 0, propagated: 0, propagate() { cx.propagated += 1; }, bind_keys(list) { everBound.push(list); return list.length; }, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, focus_handle: () => ({ focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } }), sleep: (ms = 0) => new Promise((r) => { const at = setTimeout(r, ms); if (ms >= READ_MS) at.unref(); }), timer: { every: (ms, fn) => { cx.timers[ms] = fn; cx.tick = fn; } }, spawn(body) { const p = Promise.resolve().then(() => body(cx)); cx.tasks.push(p); return p; } };
   return cx;
 }
 
@@ -1786,7 +1792,7 @@ test("the panel notes a stuck pulse, a slow card read and a failed beat write", 
   globalThis.host.writeTextFile = (...a) => (a[0].startsWith(beatDir()) ? Promise.reject(new Error("disk")) : write(...a));
   await pulse(cx);
   globalThis.host.writeTextFile = write;
-  view.loading = new Promise(() => {});
+  view.loading = { late: false, held: false, done: new Promise(() => {}) };
   cx.timers[500](cx);
   await new Promise((r) => setTimeout(r, LOAD_MS + 200));
   assert.deepEqual(reasons(), ["pulse stuck", "beating", "write failed", "cards slow", "beating"]);
@@ -1794,7 +1800,7 @@ test("the panel notes a stuck pulse, a slow card read and a failed beat write", 
 
 test("a card read that never finishes delays the beat by LOAD_MS at most", async () => {
   const { view, cx } = await open();
-  view.loading = new Promise(() => {});
+  view.loading = { late: false, held: false, done: new Promise(() => {}) };
   cx.timers[500](cx);
   await new Promise((r) => setTimeout(r, LOAD_MS + 200));
   assert.equal(beatsOf().length, 1);
@@ -5067,4 +5073,252 @@ test("x typed in the message box, in a card's own-answer row or on a card goes t
   press(view, cx, "x");
   await settle();
   assert.deepEqual([onCard, view.compose.stopping], [[], false]);
+});
+
+function fastBounds(cx, read = 20) {
+  const sleep = cx.sleep;
+  let late;
+  const deadline = new Promise((r) => { late = r; });
+  cx.sleep = (ms) => (ms === TYPE_MS ? deadline : sleep(ms === READ_MS ? read : ms));
+  return late;
+}
+
+const hangTyping = () => { globalThis.host.hc = () => new Promise(() => {}); };
+const QUESTIONS = join("agent-chat", "questions");
+const fireBridge = (path) => watches.filter((w) => w.dir === bridge()).at(-1).fire([path]);
+const resultNote = async (view) => (await sendNotes(view)).some((e) => e.reason === "send result");
+
+function gated() {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const real = globalThis.host.hc;
+  globalThis.host.hc = (args) => gate.then(() => real(args));
+  return release;
+}
+
+async function sendsFromBox(view, cx) {
+  const calls = claudeAt();
+  typeIn("Next step", cx);
+  draw(view);
+  pressEnter(cx);
+  await until(() => sends(calls).length === 1);
+  assert.equal(noteOf(draw(view)), undefined);
+}
+
+test("a card the hook removes closes and frees the message box while its typing run hangs, also when a card read was still running", async () => {
+  asks("toolu_1");
+  const { view, cx } = await composing();
+  const late = fastBounds(cx, READ_MS);
+  hangTyping();
+  press(view, cx, "enter");
+  press(view, cx, "enter");
+  await settle();
+  assert.match(draw(view), /Typing into the terminal…/);
+  let release;
+  let reached = false;
+  const held = new Promise((r) => { release = r; });
+  globalThis.readHold = (path) => (path === questionPath("toolu_1") ? (reached = true, held) : undefined);
+  view.loadCards(cx);
+  await until(() => reached);
+  rmSync(questionPath("toolu_1"));
+  fireBridge(questionPath("toolu_1"));
+  await settle();
+  assert.equal(view.cards.length, 1);
+  release();
+  await until(() => view.cards.length === 0);
+  const text = draw(view);
+  assert.ok(!text.includes("Typing into the terminal…") && !text.includes("Which framework?"));
+  await sendsFromBox(view, cx);
+  late();
+  await until(() => resultNote(view));
+  assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.outcome]), [["send press", "sending"], ["send result", "closed: the typing did not finish in time"]]);
+});
+
+test("question reads that never end leave at most two in flight, however many loads come, and the panel notes that it held a load back", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  fastBounds(cx);
+  const dir = join(bridge(), "questions");
+  globalThis.listed = [];
+  globalThis.readHold = (path) => (path === dir ? new Promise(() => {}) : undefined);
+  for (let n = 0; n < 10; n += 1) await view.loadCards(cx);
+  await pulse(cx);
+  await pulse(cx);
+  assert.equal(globalThis.listed.filter((path) => path === dir).length, 2);
+  await view.noting;
+  assert.equal(reasons().filter((reason) => reason === "cards held").length, 1);
+});
+
+test("a question read that never ends gives way to a new read, so a question asked later still gets its card", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  fastBounds(cx);
+  const dir = join(bridge(), "questions");
+  globalThis.listed = [];
+  let hung = false;
+  globalThis.readHold = (path) => (path === dir && !hung ? (hung = true, new Promise(() => {})) : undefined);
+  view.loadCards(cx);
+  await until(() => hung);
+  asks("toolu_2", "t1", [otherQ]);
+  fireBridge(questionPath("toolu_2"));
+  await until(async () => {
+    await pulse(cx);
+    return view.cards.some((card) => card.id === "toolu_2");
+  }, 2000);
+  assert.ok(draw(view).includes("Deploy where?"));
+  assert.ok(globalThis.listed.filter((path) => path === dir).length <= 2);
+});
+for (const [how, result, row] of [["answered", { status: "answered", answers: { "Which framework?": "React" } }, "Answered"], ["cancelled", { status: "declined" }, "Cancelled"]]) {
+  test(`a card closes as soon as the transcript holds its ${how} tool_result, while its typing run and every card read hang, and the box then sends`, async () => {
+    record("sessions", "t1", "sess-1", 10);
+    writeFileSync(transcript(), jsonl([prompt("u1", "Ask me")]));
+    asks("toolu_1");
+    const { view, cx } = await open();
+    fastBounds(cx);
+    hangTyping();
+    press(view, cx, "enter");
+    press(view, cx, "enter");
+    await settle();
+    assert.match(draw(view), /Typing into the terminal…/);
+    globalThis.readHold = (path) => (path.includes(QUESTIONS) ? new Promise(() => {}) : undefined);
+    answeredInTerminal("toolu_1", [pickQ], result);
+    fireFeed();
+    await until(() => view.cards.length === 0);
+    const shown = draw(view).split("\n");
+    assert.ok(!shown.includes("Typing into the terminal…") && !shown.includes("Send answer"));
+    assert.ok(shown.includes(row));
+    await sendsFromBox(view, cx);
+  });
+}
+
+test("a typing run that never resolves stops at its deadline with the reason on the card and in the notes, and types nothing when its hung call returns", async () => {
+  const sim = terminalWith([pickQ]);
+  asks("toolu_1");
+  const { view, cx } = await open();
+  const late = fastBounds(cx);
+  const release = gated();
+  press(view, cx, "enter");
+  press(view, cx, "enter");
+  await settle();
+  assert.match(draw(view), /Typing into the terminal…/);
+  late();
+  await until(() => Boolean(view.answers.get("toolu_1")?.stopped));
+  const text = draw(view);
+  assert.ok(!text.includes("Typing into the terminal…"));
+  assert.ok(text.includes("Stopped typing: the typing did not finish in time. The terminal dialog may hold part of the answer, so finish it there."));
+  assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.outcome]), [["send press", "sending"], ["send result", "stopped: the typing did not finish in time"]]);
+  release();
+  await settle();
+  assert.ok(sim.calls.length > 0, "the hung call returned");
+  assert.deepEqual(typedKeys(sim), []);
+  assert.deepEqual(view.cards.map((card) => card.id), ["toolu_1"]);
+});
+
+test("a run whose card has gone sends no key and no barrier once its hung call returns", async () => {
+  const sim = terminalWith([pickQ]);
+  asks("toolu_1");
+  const { view, cx } = await open();
+  fastBounds(cx);
+  const release = gated();
+  press(view, cx, "enter");
+  press(view, cx, "enter");
+  await settle();
+  rmSync(questionPath("toolu_1"));
+  fireBridge(questionPath("toolu_1"));
+  await until(() => view.cards.length === 0);
+  release();
+  await until(() => resultNote(view));
+  assert.ok(sim.calls.length > 0, "the hung call returned");
+  assert.deepEqual(sim.calls.filter(([cmd]) => cmd === "keys" || cmd === "send"), []);
+  assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.outcome]), [["send press", "sending"], ["send result", "closed: the card closed"]]);
+});
+
+test("a cancel run that never resolves stops at its deadline with the reason on the card and a send result note", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  const late = fastBounds(cx);
+  hangTyping();
+  draw(view);
+  clickOn("card-toolu_1-cancel", cx);
+  await settle();
+  assert.match(draw(view), /Typing into the terminal…/);
+  late();
+  await until(() => Boolean(view.answers.get("toolu_1")?.stopped));
+  const text = draw(view);
+  assert.ok(!text.includes("Typing into the terminal…"));
+  assert.ok(text.includes("Stopped typing: the typing did not finish in time. The terminal dialog may hold part of the answer, so finish it there."));
+  assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.card, e.outcome]), [["send result", "toolu_1", "stopped: the typing did not finish in time"]]);
+});
+
+test("an approval pick that never resolves stops at its deadline with the reason on the card and a send result note", async () => {
+  promptIn();
+  asksPermission();
+  const { view, cx } = await openReady();
+  const late = fastBounds(cx);
+  hangTyping();
+  draw(view);
+  clickOn("card-toolu_P-row-2", cx);
+  await settle();
+  assert.match(draw(view), /Typing into the terminal…/);
+  late();
+  await until(() => Boolean(view.answers.get("toolu_P")?.stopped));
+  const text = draw(view);
+  assert.ok(!text.includes("Typing into the terminal…"));
+  assert.ok(text.includes("Stopped typing: the typing did not finish in time. The terminal dialog may hold part of the answer, so finish it there."));
+  assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.card, e.outcome]), [["send result", "toolu_P", "stopped: the typing did not finish in time"]]);
+});
+
+test("an approval the card confirmed stays gone while the delete of its file hangs, and the note reads sent", async () => {
+  promptIn({}, { write: false });
+  asksPermission();
+  const { view, cx } = await openReady();
+  fastBounds(cx);
+  globalThis.unlinkHold = (path) => (path === permissionPath("toolu_P") ? new Promise(() => {}) : undefined);
+  draw(view);
+  clickOn("card-toolu_P-row-2", cx);
+  await until(() => resultNote(view));
+  assert.deepEqual(view.cards, []);
+  assert.ok(existsSync(permissionPath("toolu_P")));
+  await view.loadCards(cx);
+  await pulse(cx);
+  await tick(view, cx);
+  assert.deepEqual(view.cards, []);
+  assert.deepEqual((await sendNotes(view)).map((e) => [e.reason, e.outcome]), [["send result", "sent"]]);
+});
+
+test("a read that listed a card before dropCards changes no card when it ends, so the dropped card stays gone", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  fastBounds(cx);
+  let release;
+  let reached = false;
+  const held = new Promise((r) => { release = r; });
+  globalThis.readHold = (path) => (path === questionPath("toolu_1") ? (reached = true, held) : undefined);
+  view.loadCards(cx);
+  await until(() => reached);
+  view.dropCards((card) => card.id === "toolu_1", cx);
+  assert.deepEqual(view.cards, []);
+  release();
+  await settle();
+  assert.deepEqual(view.cards, []);
+});
+
+test("question reads that each take longer than the read limit still update the cards while pulses keep starting new reads", async () => {
+  asks("toolu_1");
+  const { view, cx } = await open();
+  fastBounds(cx);
+  const dir = join(bridge(), "questions");
+  globalThis.readHold = (path) => (path === dir ? new Promise((r) => setTimeout(r, 30)) : undefined);
+  const beats = setInterval(() => cx.timers[500](cx), 10);
+  try {
+    asks("toolu_2", "t1", [otherQ]);
+    fireBridge(questionPath("toolu_2"));
+    await until(() => view.cards.some((card) => card.id === "toolu_2"), 300);
+    rmSync(questionPath("toolu_1"));
+    fireBridge(questionPath("toolu_1"));
+    await until(() => !view.cards.some((card) => card.id === "toolu_1"), 300);
+  } finally {
+    clearInterval(beats);
+  }
+  assert.deepEqual(view.cards.map((card) => card.id), ["toolu_2"]);
 });

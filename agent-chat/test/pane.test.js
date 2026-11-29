@@ -10,11 +10,12 @@ const make = () => {
     get: (_t, k) => {
       if (k === "then") return undefined;
       return (...args) => {
-        if (k === "id") id = args[0];
+        if (k === "id") { id = args[0]; globalThis.ids.push(id); }
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push([id, String(args[0])]);
         if (k === "on_click") globalThis.clicks.set(id, args[0]);
-        if (["bg", "font_medium", "border_t", "border_b"].includes(k)) globalThis.styles.push([id, k, ...args]);
+        if (k === "on_hover") globalThis.hovers.set(id, args[0]);
+        if (["bg", "font_medium", "border_t", "border_b", "invisible", "hover", "tab_index", "tab_stop", "tooltip", "accessibility_label", "role", "aria_selected"].includes(k)) globalThis.styles.push([id, k, ...args]);
         return el;
       };
     },
@@ -79,15 +80,18 @@ function draw(pane, { hovered = false } = {}) {
   globalThis.drawn = [];
   globalThis.styles = [];
   globalThis.icons = [];
+  globalThis.ids = [];
   globalThis.clicks = new Map();
+  globalThis.hovers = new Map();
   const view = new Pane();
   view.init(shownProps, context());
   view.hovered = hovered;
   view.render(context());
-  return { texts: globalThis.drawn.map(([, text]) => text), drawn: globalThis.drawn, clicks: globalThis.clicks, icons: globalThis.icons, view };
+  return { texts: globalThis.drawn.map(([, text]) => text), drawn: globalThis.drawn, clicks: globalThis.clicks, icons: globalThis.icons, ids: globalThis.ids, styles: globalThis.styles, view };
 }
 
-const marked = (id) => globalThis.styles.some(([at, k]) => at === id && k === "font_medium");
+const marked = (id) => globalThis.styles.some(([at, k, value]) => at === id && k === "aria_selected" && value === true);
+const said = (id, kind) => globalThis.styles.filter(([at, k]) => at === id && k === kind).map(([, , value]) => value);
 const click = (clicks, id) => {
   const cx = context();
   clicks.get(id)({}, cx);
@@ -157,7 +161,7 @@ test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status
   livePanes = [term(), plain({ status: "blocked" })];
   const { texts, clicks, icons } = draw("p2");
   assert.deepEqual(texts, ["zsh", "~", "Needs you"]);
-  assert.deepEqual(icons, []);
+  assert.deepEqual(marks(icons), []);
   click(clicks, "pane-head-p2");
   assert.deepEqual(commands, [["pane.focus", { pane: "p2" }]]);
   const hover = draw("p2", { hovered: true });
@@ -165,7 +169,7 @@ test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status
   commands = [];
   for (const id of ["ph-r-p2", "ph-d-p2", "ph-z-p2", "ph-x-p2"]) assert.equal(click(hover.clicks, id).stopped, 1, id);
   assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p2" }], ["pane.split", { direction: "down", pane: "p2" }], ["pane.zoom", { pane: "p2" }], ["pane.close", { pane: "p2" }]]);
-  assert.ok(!hover.texts.includes("Terminal") && !hover.texts.includes("Chat") && !hover.texts.includes("Latest"));
+  assert.ok(!["ph-views-p2", "ph-terminal-p2", "ph-chat-p2", "ph-latest-p2"].some((id) => hover.ids.includes(id)), "no switch and no Latest");
   livePanes = [plain({ zoomed: true, status: "done", name: "build" })];
   const zoomed = draw("p2", { hovered: true });
   assert.deepEqual(zoomed.texts, ["build", "~"]);
@@ -173,18 +177,109 @@ test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status
   assert.deepEqual(draw("gone").texts, [], "a pane the app no longer lists draws nothing");
 });
 
+const TOOLS = ["r", "d", "z", "x"];
+const marks = (icons) => icons.filter((path) => !path.startsWith("mods/agent-chat-pane/"));
+const hidden = (styles, id) => styles.some(([at, k]) => at === id && k === "invisible");
+
+const CONTROLS = { p1: ["views", "terminal", "chat", ...TOOLS], chat1: ["latest", "views", "terminal", "chat", ...TOOLS], p2: TOOLS };
+const controls = (pane) => CONTROLS[pane].map((k) => `ph-${k}-${pane}`);
+
+test("the hover controls keep their place while the header is not hovered, so hovering moves nothing", () => {
+  for (const pane of ["p1", "chat1", "p2"]) {
+    const rest = draw(pane);
+    const hover = draw(pane, { hovered: true });
+    assert.deepEqual(rest.ids, hover.ids, `${pane}: the same elements in the same order`);
+    assert.deepEqual(rest.drawn, hover.drawn, `${pane}: the same texts`);
+    assert.deepEqual(rest.icons, hover.icons, `${pane}: the same icons`);
+    const order = controls(pane).map((id) => rest.ids.indexOf(id));
+    assert.ok(order.every((at, i) => at > rest.ids.indexOf(`ph-tools-${pane}`) && (i === 0 || at > order[i - 1])), `${pane}: Latest, the switch, then split, zoom and close, all in the one group`);
+  }
+});
+
+test("while the header is not hovered every hover control is invisible, takes no click, has no tooltip, announces nothing and is no tab stop", () => {
+  for (const pane of ["p1", "chat1", "p2"]) {
+    const rest = draw(pane);
+    assert.ok(hidden(rest.styles, `ph-tools-${pane}`), `${pane}: hidden at rest`);
+    for (const id of controls(pane)) {
+      assert.ok(rest.ids.includes(id), id);
+      assert.equal(rest.clicks.has(id), false, `${id} takes no click at rest`);
+      for (const kind of ["tooltip", "accessibility_label", "role", "aria_selected"]) assert.deepEqual(said(id, kind), [], `${id}: no ${kind} at rest`);
+    }
+    assert.ok(!rest.styles.some(([, k]) => k === "tab_index" || k === "tab_stop"), `${pane}: no tab stop`);
+  }
+});
+
+test("on hover the controls show and act: split, zoom and close run their command, the switch shows the chosen pane, Latest jumps", () => {
+  for (const pane of ["p1", "chat1", "p2"]) {
+    const hover = draw(pane, { hovered: true });
+    assert.equal(hidden(hover.styles, `ph-tools-${pane}`), false, `${pane}: shown on hover`);
+    commands = [];
+    for (const id of TOOLS.map((k) => `ph-${k}-${pane}`)) assert.equal(click(hover.clicks, id).stopped, 1, id);
+    assert.deepEqual(commands.map(([name]) => name), ["pane.split", "pane.split", "pane.zoom", "pane.close"], pane);
+    assert.ok(commands.every(([, args]) => args.pane === pane), pane);
+  }
+  const chatHover = draw("chat1", { hovered: true });
+  delete store["agent-chat.latest"];
+  assert.equal(click(chatHover.clicks, "ph-latest-chat1").stopped, 1);
+  assert.equal(store["agent-chat.latest"].pane, "chat1");
+});
+
+test("the switch and Latest are icons with a tooltip and an accessible name, and the switch announces which pane is shown", () => {
+  livePanes = [term({ zoomed: true, focused: true }), chat(), plain()];
+  const terminal = draw("p1", { hovered: true });
+  assert.ok(terminal.icons.includes("mods/agent-chat-pane/terminal.svg") && terminal.icons.includes("mods/agent-chat-pane/message-square.svg"));
+  for (const [id, name] of [["ph-terminal-p1", "Show terminal"], ["ph-chat-p1", "Show chat"]]) {
+    assert.deepEqual(said(id, "tooltip"), [name], id);
+    assert.deepEqual(said(id, "accessibility_label"), [name], id);
+    assert.deepEqual(said(id, "role"), ["tab"], id);
+  }
+  assert.deepEqual(said("ph-views-p1", "role"), ["tab_list"]);
+  assert.ok(marked("ph-terminal-p1") && !marked("ph-chat-p1"), "the shown terminal is the current one");
+  const chatHead = draw("chat1", { hovered: true });
+  assert.ok(chatHead.icons.includes("mods/agent-chat-pane/arrow-down.svg"));
+  assert.deepEqual(said("ph-latest-chat1", "tooltip"), ["Jump to latest"]);
+  assert.deepEqual(said("ph-latest-chat1", "accessibility_label"), ["Jump to latest"]);
+  assert.deepEqual(said("ph-latest-chat1", "role"), ["button"]);
+  for (const icon of ["terminal", "message-square", "arrow-down"]) {
+    assert.match(readFileSync(new URL(`../mods/agent-chat-pane/${icon}.svg`, import.meta.url), "utf8"), /^<svg /, `${icon} ships with the mod`);
+  }
+  assert.match(readFileSync(new URL("../mods/agent-chat-pane/LICENSE-Lucide.txt", import.meta.url), "utf8"), /^ISC License/);
+});
+
+test("the toggle key switches the view while the header is not hovered and its controls are hidden", () => {
+  const { view, styles } = draw("p1");
+  assert.equal(view.hovered, false);
+  assert.ok(hidden(styles, "ph-tools-p1"));
+  toggle();
+  assert.deepEqual(commands, [["pane.zoom", { pane: "chat1" }]]);
+});
+
+test("hovering and leaving the header redraws it with the buttons shown, then hidden again", () => {
+  const { view } = draw("p1");
+  const onHover = globalThis.hovers.get("pane-head-p1");
+  const cx = context();
+  onHover(true, cx);
+  assert.equal(cx.notified, 1);
+  assert.equal(draw("p1", { hovered: view.hovered }).clicks.has("ph-x-p1"), true, "shown after the pointer enters");
+  onHover(false, cx);
+  assert.equal(cx.notified, 2);
+  const left = draw("p1", { hovered: view.hovered });
+  assert.ok(hidden(left.styles, "ph-tools-p1"), "hidden after the pointer leaves");
+  assert.equal(left.clicks.has("ph-x-p1"), false);
+});
+
 test("the copied header keeps Herdr's divider side and status marks: bottom position, spinner while working, dot when done", () => {
   livePanes = [plain({ status: "working" })];
   draw("p2");
   assert.ok(globalThis.styles.some(([at, k]) => at === "pane-head-p2" && k === "border_b"));
   assert.ok(!globalThis.styles.some(([at, k]) => at === "pane-head-p2" && k === "border_t"));
-  assert.deepEqual(globalThis.icons, ["mods/workspace-chrome/spinner.svg"]);
+  assert.deepEqual(marks(globalThis.icons), ["mods/workspace-chrome/spinner.svg"]);
   position = "bottom";
   livePanes = [plain({ status: "done" })];
   const { texts } = draw("p2");
   assert.ok(globalThis.styles.some(([at, k]) => at === "pane-head-p2" && k === "border_t"));
   assert.ok(!globalThis.styles.some(([at, k]) => at === "pane-head-p2" && k === "border_b"));
-  assert.deepEqual(globalThis.icons, []);
+  assert.deepEqual(marks(globalThis.icons), []);
   assert.ok(globalThis.styles.some(([, k, color]) => k === "bg" && color === "done"), "the done dot");
   assert.deepEqual(texts, ["zsh", "~"]);
   livePanes = [plain({ status: "idle" })];
@@ -192,16 +287,16 @@ test("the copied header keeps Herdr's divider side and status marks: bottom posi
   assert.ok(!globalThis.styles.some(([, k, color]) => k === "bg" && color === "done"));
 });
 
-test("a terminal with a chat shows Terminal and Chat, marks the zoomed one, and a click shows the chosen pane", () => {
-  const { texts, clicks, icons } = draw("p1");
-  assert.deepEqual(texts, ["Claude Code", "~/work", "Terminal", "Chat"]);
+test("a terminal with a chat shows the Terminal and Chat icons, marks the zoomed one, and a click shows the chosen pane", () => {
+  const { texts, clicks, icons } = draw("p1", { hovered: true });
+  assert.deepEqual(texts, ["Claude Code", "~/work"]);
   assert.ok(icons.includes("icons/claude.svg") && icons.includes("mods/workspace-chrome/spinner.svg"));
   assert.ok(!marked("ph-terminal-p1") && !marked("ph-chat-p1"), "neither fills the tab yet");
   assert.equal(click(clicks, "ph-chat-p1").stopped, 1);
   assert.deepEqual(commands, [["pane.zoom", { pane: "chat1" }]]);
   livePanes = [term({ zoomed: true, focused: true }), chat(), plain()];
   commands = [];
-  const zoomed = draw("p1");
+  const zoomed = draw("p1", { hovered: true });
   assert.ok(marked("ph-terminal-p1") && !marked("ph-chat-p1"));
   click(zoomed.clicks, "ph-terminal-p1");
   click(zoomed.clicks, "ph-chat-p1");
@@ -210,8 +305,8 @@ test("a terminal with a chat shows Terminal and Chat, marks the zoomed one, and 
 
 test("the chat pane's header carries its terminal's label and status, Latest and the switch, with Chat marked while it is zoomed", () => {
   livePanes = [term({ status: "blocked" }), chat({ zoomed: true, focused: true }), plain()];
-  const { texts, clicks, icons } = draw("chat1");
-  assert.deepEqual(texts, ["Claude Code", "~/work", "Needs you", "Latest", "Terminal", "Chat"]);
+  const { texts, clicks, icons } = draw("chat1", { hovered: true });
+  assert.deepEqual(texts, ["Claude Code", "~/work", "Needs you"]);
   assert.ok(icons.includes("icons/claude.svg"));
   assert.ok(marked("ph-chat-chat1") && !marked("ph-terminal-chat1"));
   assert.equal(click(clicks, "ph-latest-chat1").stopped, 1);
@@ -221,16 +316,17 @@ test("the chat pane's header carries its terminal's label and status, Latest and
   click(clicks, "ph-terminal-chat1");
   assert.deepEqual(commands, [["pane.zoom", { pane: "p1" }]]);
   store["agent-chat.panes"] = {};
-  const lost = draw("chat1");
-  assert.deepEqual(lost.texts, ["agent-chat", ""], "a chat whose terminal is unknown shows its own title and no switch");
+  const lost = draw("chat1", { hovered: true });
+  assert.deepEqual(lost.texts, ["agent-chat", ""], "a chat whose terminal is unknown shows its own title");
+  assert.ok(!lost.ids.includes("ph-views-chat1") && !lost.ids.includes("ph-latest-chat1"), "and no switch and no Latest");
 });
 
 test("the chat pane's header shows its terminal's agent status in every state, as the terminal's own header does, and follows each change", () => {
   const activity = (pane) => {
     const { texts, icons } = draw(pane);
     return {
-      texts: texts.filter((text) => !["Latest", "Terminal", "Chat"].includes(text)),
-      icons,
+      texts,
+      icons: marks(icons),
       dot: globalThis.styles.some(([, k, color]) => k === "bg" && color === "done"),
     };
   };
@@ -252,8 +348,8 @@ test("no header shows a step text, even with an old agent-chat.activity value le
   store["agent-chat.activity"] = { t1: "Bash: run the tests", t2: "Read: main.js" };
   for (const [status, mark] of [["working", []], ["blocked", ["Needs you"]], ["done", []]]) {
     livePanes = [term({ status }), chat(), plain({ status: "working" })];
-    assert.deepEqual(draw("p1").texts, ["Claude Code", "~/work", ...mark, "Terminal", "Chat"], `terminal header, ${status}`);
-    assert.deepEqual(draw("chat1").texts, ["Claude Code", "~/work", ...mark, "Latest", "Terminal", "Chat"], `chat header, ${status}`);
+    assert.deepEqual(draw("p1").texts, ["Claude Code", "~/work", ...mark], `terminal header, ${status}`);
+    assert.deepEqual(draw("chat1").texts, ["Claude Code", "~/work", ...mark], `chat header, ${status}`);
     assert.deepEqual(draw("p2").texts, ["zsh", "~"], `ordinary header, ${status}`);
   }
 });

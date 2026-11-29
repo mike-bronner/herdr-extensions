@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHUNK, EXISTS_MS, createFeed, fileChips, withPictures } from "../mods/agent-chat/feed.js";
+import { CHUNK, EXISTS_MS, FILE_MS, FILE_TRIES, createFeed, fileChips, withPictures } from "../mods/agent-chat/feed.js";
 import { pieces } from "../mods/agent-chat/panel.js";
 import { createReader } from "../mods/agent-chat/transcript.js";
 import { MAIN, AGENTS, jsonl, user, assistant } from "./fixtures/session.js";
@@ -309,7 +309,7 @@ test("an exists check that never answers counts as no file after the time limit,
   const d = askedDisk("look at /Users/me/shot.png");
   const waits = [];
   d.io.exists = () => new Promise(() => {});
-  d.io.sleep = async (ms) => { waits.push(ms); };
+  d.io.sleep = (ms) => (ms === FILE_MS ? new Promise(() => {}) : (waits.push(ms), Promise.resolve()));
   const feed = createFeed(PATH);
   await feed.sync(null, d.io);
   assert.deepEqual(waits, [EXISTS_MS]);
@@ -379,7 +379,7 @@ test("a sent prompt whose exists check never answers waits the time limit once f
   const { d, feed, prompt } = sentFeed(SENT, new Map([[SENT, FILES]]), []);
   const waits = [];
   d.io.exists = () => new Promise(() => {});
-  d.io.sleep = async (ms) => { waits.push(ms); };
+  d.io.sleep = (ms) => (ms === FILE_MS ? new Promise(() => {}) : (waits.push(ms), Promise.resolve()));
   await feed.sync(null, d.io);
   assert.deepEqual(waits, [EXISTS_MS, EXISTS_MS, EXISTS_MS]);
   assert.deepEqual([prompt().detail, prompt().attached, feed.version], [SENT, undefined, 1]);
@@ -395,4 +395,79 @@ test("an attached picture whose path an image line cannot hold becomes a file ch
   assert.equal(withPictures("see /Users/me/gone.pdf /Users/me/here.pdf", ["/Users/me/here.pdf"]), "see /Users/me/gone.pdf");
   assert.equal(withPictures("see /Users/me/gone.pdf", ["/Users/me/other.pdf"]), "see /Users/me/gone.pdf");
   assert.deepEqual([fileChips({ kind: "question", attached: ["/Users/me/x.pdf"] }), fileChips({ kind: "prompt" })], [[], []]);
+});
+
+function hanging(start) {
+  const d = disk(start);
+  const hang = new Set();
+  const waits = [];
+  for (const kind of ["read", "tail", "list"]) {
+    const call = d.io[kind];
+    d.io[kind] = (path, ...rest) => (hang.has(kind) || hang.has(path) ? (hang.delete(kind), hang.delete(path), new Promise(() => {})) : call(path, ...rest));
+  }
+  d.io.sleep = (ms) => {
+    waits.push(ms);
+    return new Promise((done) => setTimeout(done, 0));
+  };
+  return { ...d, hang, waits };
+}
+
+test("a transcript, listing, tail or meta read that never answers is given up after the time limit, and a sync after the last try reads on from the same place", async () => {
+  const [id, entries] = Object.entries(AGENTS)[0];
+  const file = `${SUB}/agent-${id}.jsonl`;
+  const meta = `${SUB}/agent-lone.meta.json`;
+  const d = hanging({ [PATH]: jsonl(MAIN), [`${SUB}/agent-other.jsonl`]: "" });
+  const feed = createFeed(PATH);
+  const tries = async (changed) => {
+    for (let at = 0; at < FILE_TRIES; at += 1) await feed.sync(changed, d.io);
+  };
+  d.hang.add(PATH);
+  await tries(null);
+  assert.deepEqual([feed.ready, feed.turns().length, d.waits.includes(FILE_MS), d.calls.some(([kind]) => kind === "list")], [false, 0, true, true]);
+  await feed.sync(null, d.io);
+  assert.equal(feed.ready, true);
+  d.files.set(file, jsonl(entries));
+  d.hang.add("list");
+  await tries([file]);
+  assert.equal(flat(feed).find((item) => item.agentId === id).transcript.length, 0);
+  await feed.sync([file], d.io);
+  const steps = flat(feed).find((item) => item.agentId === id).transcript.length;
+  assert.ok(steps > 0);
+  d.append(PATH, jsonl([user("u-late", "Later", { origin: { kind: "human" } })]));
+  d.hang.add("tail");
+  await tries([PATH]);
+  assert.equal(texts(feed).includes("Later"), false);
+  await feed.sync([PATH], d.io);
+  assert.equal(texts(feed).filter((text) => text === "Later").length, 1);
+  d.files.set(meta, JSON.stringify({ agentType: "x:lone", finished: true }));
+  d.hang.add(meta);
+  await tries([meta]);
+  assert.equal(feed.agents().some((agent) => agent.agentId === "lone"), false);
+  await feed.sync([meta], d.io);
+  assert.equal(feed.agents().find((agent) => agent.agentId === "lone").status, "done");
+  assert.equal(flat(feed).find((item) => item.agentId === id).transcript.length, steps);
+  assert.ok(d.waits.every((ms) => ms === FILE_MS));
+});
+
+test("syncs while a read or tail is still out wait on that same call, and start a new one only after its last try", async () => {
+  const d = hanging({ [PATH]: jsonl([user("u1", "First", { origin: { kind: "human" } })]) });
+  const feed = createFeed(PATH);
+  let answer;
+  let starts = 0;
+  const read = d.io.read;
+  d.io.read = (path) => {
+    starts += 1;
+    return path === PATH && !answer ? new Promise((done) => { answer = () => done(read(path)); }) : read(path);
+  };
+  for (let at = 0; at < FILE_TRIES - 1; at += 1) await feed.sync([PATH], d.io);
+  assert.deepEqual([starts, feed.ready], [1, false]);
+  answer();
+  await feed.sync([PATH], d.io);
+  assert.deepEqual([feed.ready, texts(feed)], [true, ["First"]]);
+  d.append(PATH, jsonl([user("u2", "Second", { origin: { kind: "human" } })]));
+  d.hang.add("tail");
+  for (let at = 0; at < FILE_TRIES; at += 1) await feed.sync([PATH], d.io);
+  assert.deepEqual([d.calls.filter(([kind]) => kind === "tail").length, texts(feed)], [0, ["First"]]);
+  await feed.sync([PATH], d.io);
+  assert.deepEqual([d.calls.filter(([kind]) => kind === "tail").length, texts(feed)], [1, ["First", "Second"]]);
 });

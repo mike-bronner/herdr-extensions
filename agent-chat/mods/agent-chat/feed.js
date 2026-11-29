@@ -5,6 +5,8 @@ import { PICTURE, chunks, complete, sessionFiles, touches, utf8Length } from "./
 
 export const CHUNK = 262144;
 export const EXISTS_MS = 1000;
+export const FILE_MS = 15000;
+export const FILE_TRIES = 4;
 const META = /^agent-([A-Za-z0-9_-]{1,128})\.meta\.json$/;
 
 const lined = (path) => PICTURE.test(path) && !/[<>]/.test(path);
@@ -31,6 +33,33 @@ export function createFeed(path, make = createReader) {
   let chain = Promise.resolve();
   const checked = new WeakSet();
 
+  const pending = new Map();
+
+  function once(key, call) {
+    const known = pending.get(key);
+    if (known) return known;
+    const started = { call: Promise.resolve().then(call), misses: 0 };
+    pending.set(key, started);
+    const drop = () => pending.get(key) === started && pending.delete(key);
+    started.call.then(drop, drop);
+    return started;
+  }
+
+  async function bounded(io, key, call) {
+    const LATE = Symbol("late");
+    const started = once(key, call);
+    try {
+      const late = typeof io.sleep === "function" ? [io.sleep(FILE_MS).then(() => LATE)] : [];
+      const value = await Promise.race([started.call, ...late]);
+      if (value !== LATE) return value;
+      started.misses += 1;
+      if (started.misses >= FILE_TRIES && pending.get(key) === started) pending.delete(key);
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async function present(path, io) {
     try {
       const late = typeof io.sleep === "function" ? [io.sleep(EXISTS_MS).then(() => false)] : [];
@@ -56,12 +85,7 @@ export function createFeed(path, make = createReader) {
 
   async function grow(file, io) {
     const done = bytes.get(file) ?? 0;
-    let text = null;
-    try {
-      text = done === 0 ? await io.read(file) : await io.tail(file, done);
-    } catch {
-      text = null;
-    }
+    const text = await bounded(io, `${file}\n${done}`, () => (done === 0 ? io.read(file) : io.tail(file, done)));
     if (typeof text !== "string") return false;
     if (file === files.main) ready = true;
     const whole = complete(text);
@@ -78,22 +102,13 @@ export function createFeed(path, make = createReader) {
   }
 
   async function names(io) {
-    try {
-      const found = await io.list(files.subagents);
-      return (Array.isArray(found) ? found : []).filter((name) => typeof name === "string" && !name.includes("/")).sort();
-    } catch {
-      return [];
-    }
+    const found = await bounded(io, `${files.subagents}\nlist`, () => io.list(files.subagents));
+    return (Array.isArray(found) ? found : []).filter((name) => typeof name === "string" && !name.includes("/")).sort();
   }
 
   async function note(name, io) {
     const file = `${files.subagents}/${name}`;
-    let text = null;
-    try {
-      text = await io.read(file);
-    } catch {
-      return;
-    }
+    const text = await bounded(io, `${file}\n0`, () => io.read(file));
     if (typeof text !== "string" || text === metas.get(file)) return;
     let value;
     try {

@@ -33,3 +33,26 @@ test("leadAgent skips queued prompts, takes no entry without a turn, and leaves 
   assert.deepEqual([bare.started, bare.last, bare.tokens, bare.description, bare.doing], [null, null, null, "", "Bash: run the tests"]);
   assert.deepEqual([leadAgent([turn(null, [])], null, "idle").last, leadAgent([turn(null, [])], undefined, "idle").tokens], [null, null]);
 });
+
+test("leadAgent never takes a background agent's launch as the step, before or after a stop", () => {
+  const launch = { kind: "agent", status: "running", background: true, summary: "Agent (workbench-dev-team:holmes): Final suite run herdr-extensions" };
+  const answered = { kind: "question", status: "answered", summary: "Who runs the full test suite before the push?" };
+  const asked = ask("p1", "When I submit images", "2026-11-29T00:30:51.000Z");
+  assert.equal(leadAgent([turn(asked, [answered, launch])], stat, "working").doing, "Who runs the full test suite before the push?");
+  assert.equal(leadAgent([turn(asked, [launch])], stat, "working").doing, "");
+  assert.equal(leadAgent([{ ...turn(asked, [answered, launch]), stopped: 3 }], stat, "working").doing, "");
+  assert.equal(leadAgent([{ ...turn(asked, [bash, launch]), stopped: 3 }], stat, "working").doing, "Bash: run the tests");
+  const foreground = { ...launch, background: undefined, summary: "Agent (helper): Inline job" };
+  assert.equal(leadAgent([turn(asked, [answered, foreground])], stat, "working").doing, "Agent (helper): Inline job");
+});
+
+test("leadAgent counts its time from Mike's prompt, or from when Claude last woke if that came later", () => {
+  const asked = ask("p1", "When I submit images", "2026-11-29T00:30:51.000Z");
+  const woke = Date.parse("2026-11-29T11:42:53.000Z");
+  assert.equal(leadAgent([turn(asked, [bash])], { ...stat, woke }, "working").started, woke);
+  assert.equal(leadAgent([turn(asked, [bash])], { ...stat, woke: Date.parse("2026-11-29T00:00:00.000Z") }, "working").started, Date.parse("2026-11-29T00:30:51.000Z"));
+  assert.equal(leadAgent([turn(asked, [bash])], stat, "working").started, Date.parse("2026-11-29T00:30:51.000Z"));
+  assert.equal(leadAgent([turn(null, [bash])], { ...stat, woke }, "working").started, woke);
+  assert.equal(leadAgent([turn(null, [bash])], { ...stat, woke: "soon" }, "working").started, null);
+  assert.equal(leadAgent([turn(asked, [bash])], { ...stat, woke }, "idle").started, woke);
+});

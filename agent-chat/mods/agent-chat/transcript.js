@@ -172,14 +172,16 @@ export function createReader({ sent, attached } = {}) {
   const calls = new Map();
   const linked = new Map();
   const stats = new Map();
-  const lead = { started: null, last: null, tokens: null };
+  const lead = { started: null, last: null, tokens: null, woke: null };
   const metas = new Map();
   const resumes = new Map();
+  const early = new Map();
   const restarts = new Map();
   const queue = [];
   const released = [];
   let spoken = [];
   let stopped = 0;
+  let asleep = true;
   let lineCount = 0;
 
   const stream = (agentId) => {
@@ -231,7 +233,7 @@ export function createReader({ sent, attached } = {}) {
       const type = asText(input.subagent_type);
       const description = asText(input.description);
       item = add(context, index, "agent", "folded", `Agent${type ? ` (${type})` : ""}: ${description || oneLine(input.prompt)}`, "", {
-        ...base, agentType: type, description, prompt: asText(input.prompt), agentId: null, transcript: [],
+        ...base, agentType: type, description, prompt: asText(input.prompt), agentId: null, transcript: [], run: id,
       });
     } else if (name === "SendMessage") {
       const to = asText(input.to) || asText(input.recipient);
@@ -270,20 +272,39 @@ export function createReader({ sent, attached } = {}) {
       item.status = failed ? "declined" : "answered";
       if (isObject(meta.annotations)) item.annotations = meta.annotations;
       item.detail = questionDetail(item);
+      const at = Date.parse(context.timestamp ?? "");
+      if (context.agentId === null && Number.isFinite(at)) lead.woke = Math.max(lead.woke ?? at, at);
       return;
     }
     if (item.kind === "message") {
       const agent = linked.get(asText(meta.resumedAgentId));
       if (agent) {
-        Object.assign(agent, { status: "running", resumed: true });
+        Object.assign(agent, { status: "running", resumed: true, run: item.id });
         resumes.set(item.id, agent);
         const at = Date.parse(context.timestamp ?? "");
         if (Number.isFinite(at)) restarts.set(agent.agentId, at);
+        ended(agent, item.id);
       }
     }
     if (item.kind === "agent" && asText(meta.agentId)) link(item, meta.agentId, context.agentId);
     const launched = item.kind === "agent" && (meta.isAsync === true || meta.status === "async_launched");
     item.status = failed ? "error" : launched ? "running" : "done";
+    if (launched && !failed) {
+      item.background = true;
+      ended(item, item.id);
+    }
+  }
+
+  function finish(item, status, result) {
+    item.status = /^(completed|done|success)/i.test(status) ? "done" : "error";
+    item.result = result;
+  }
+
+  function ended(item, call) {
+    const note = early.get(call);
+    if (!note) return;
+    early.delete(call);
+    finish(item, note.status, note.result);
   }
 
   function notification(context, index, source) {
@@ -293,10 +314,10 @@ export function createReader({ sent, attached } = {}) {
     const call = tag(source, "tool-use-id");
     const item = resumes.get(call) ?? calls.get(call);
     if (item?.kind === "agent") {
-      item.status = /^(completed|done|success)/i.test(status) ? "done" : "error";
-      item.result = result || summary;
+      if (call === item.run) finish(item, status, result || summary);
       return;
     }
+    if (!item && call) early.set(call, { status, result: result || summary });
     add(context, index, "notification", "folded", summary || "Background task finished", source, { status, result });
   }
 
@@ -525,7 +546,14 @@ export function createReader({ sent, attached } = {}) {
     if (uuid) seen.add(uuid);
     const sidechain = asText(entry.agentId) || (entry.isSidechain === true ? "" : null);
     if (sidechain === null && wakes(entry)) spoken = [];
-    if (sidechain === null && entry.type === "system" && wakes(entry)) stopped = main.length;
+    if (sidechain === null && entry.type === "system" && wakes(entry)) {
+      stopped = main.length;
+      asleep = true;
+    }
+    if (sidechain === null && asleep && (entry.type === "user" || entry.type === "assistant")) {
+      const at = Date.parse(asText(entry.timestamp));
+      if (Number.isFinite(at)) [lead.woke, asleep] = [at, false];
+    }
     const context = { entry, uuid, line: lineCount, timestamp: asText(entry.timestamp) || null, agentId: sidechain, list: sidechain === null ? main : stream(sidechain) };
     try {
       track(context);
@@ -568,5 +596,5 @@ export function createReader({ sent, attached } = {}) {
     return result;
   }
 
-  return { push, turns, meta, agents: crew, lead: () => ({ last: lead.last, tokens: lead.tokens }) };
+  return { push, turns, meta, agents: crew, lead: () => ({ last: lead.last, tokens: lead.tokens, woke: lead.woke }) };
 }

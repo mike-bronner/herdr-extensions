@@ -1,6 +1,7 @@
 export const WAIT_MS = 4000;
 export const CONFIRM_MS = 15000;
 export const POLL_MS = 150;
+export const TYPE_MS = 90000;
 
 const RULE = "─".repeat(20);
 const ROW = /^(❯|\s)\s?(\d+)\.\s(\[(.)\]\s)?(.*)$/u;
@@ -147,6 +148,7 @@ function driver(io, terminal) {
   }
 
   async function landed(args, final) {
+    if (!io.alive()) stop("the panel closed");
     const result = await call(io, args);
     run.typed = true;
     if (!result) stop("the terminal refused a key");

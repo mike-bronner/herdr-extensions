@@ -14,17 +14,23 @@ This folder has three parts:
 
 ## What it does
 
-- Makes a terminal and its chat panel one view. **Terminal** and **Chat** in
-  the pane header show one of the pair full size and hide the other.
-  Cmd+Shift+J switches to the other one.
-  - The header marks the one shown. It shows the switch on both panes of the
-    pair.
+- Makes a terminal and its chat panel one view. In the pane header, the
+  terminal icon (**Show terminal**) and the chat icon (**Show chat**) show
+  one of the pair full size and hide the other. Cmd+Shift+J switches to the
+  other one, with or without the pointer on the header.
+  - The switch marks the one shown. It is on both panes of the pair.
   - The hidden terminal keeps running. The panel still reads it and answers
     its questions and permission prompts.
   - The shown pane gets the keyboard.
   - On the chat pane, the header shows the terminal's name, folder and
-    status, and **Latest**. The panel has no header row of its own.
-  - Other panes keep the header Herdr's own pane header draws.
+    status, and the down-arrow icon (**Jump to latest**). The panel has no
+    header row of its own.
+  - The switch, **Jump to latest**, and split, zoom and close show only
+    while the pointer is on the header. Their space stays reserved, so
+    nothing in the header moves when they appear. Hidden, they take no
+    click.
+  - Other panes keep the header Herdr's own pane header draws, apart from
+    that reserved space.
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
   - Your prompts have a background of their own. Claude's replies and its
     errors have a muted background, and the newest reply is brighter.
@@ -117,13 +123,24 @@ This folder has three parts:
   for 5 minutes.
   - Claude itself comes first, as **Claude**, while Herdr shows it working or
     waiting on you. It shows its current step and the time since your
-    prompt. After the turn it shows your prompt and **done**.
+    prompt, or since Claude last woke if that is later. Claude wakes at the
+    first entry after a stop, such as an agent's hand-back, and when you
+    answer its question. After the turn it shows your prompt and **done**.
     - The step is the call that runs now, such as `Bash: run the tests`,
       else the open question. While nothing runs, the last call or question
       stays the step until the next one starts, but not past the turn's
-      newest stop. A sub-agent's calls and incoming messages are never the
-      step.
+      newest stop. A sub-agent's calls, a background agent's launch and
+      incoming messages are never the step.
   - Its sub-agents follow.
+    - A background agent runs until the notification for its latest run.
+      A SendMessage that resumes it starts a new run, so a late notification
+      from an earlier run does not end it. A notification read before its
+      agent's launch, as for a nested agent's on a first read, ends the
+      agent once the launch is read.
+    - A file read that does not answer in 15 seconds is given up for that
+      change, so one stuck read does not stop the list. Later changes wait
+      on the same read rather than start another. After four tries, the
+      next change starts a new read from the same place.
 - Shows each `AskUserQuestion` call as a card, with every option, its
   description and its preview, single or multiple choice, and a row to type
   your own answer.
@@ -144,6 +161,11 @@ This folder has three parts:
     the card, or you touched it, the card stops and says why. A stopped card
     hides its Send and Cancel buttons, and an approval card also hides its
     options, so the keys move only between the controls it still shows.
+  - A typing run that has not ended after 90 seconds stops, types no more
+    keys, and says that the typing did not finish in time.
+  - The card goes as soon as its question file goes or the transcript holds
+    Claude's answer, even while its typing run is still going. The message
+    box then sends again.
   - Before it submits a multi-select answer, the card checks the dialog's
     review against the answer as Claude Code writes it. Claude Code puts
     each pick, and your own text, in quotes when it holds a comma and a
@@ -229,15 +251,15 @@ This folder has three parts:
   - Sends nothing while a card is open or Claude waits on you in the
     terminal, and says why. Your text stays in the box.
 - Stays at the bottom as new rows arrive. Scroll up to read, and it stops
-  following until you come back to the end. **Latest** in the pane header
-  jumps there.
+  following until you come back to the end. **Jump to latest** in the pane
+  header jumps there.
 - Shows the last 150 rows. **Show 150 earlier** at the top loads more. With
   fewer rows left, the button names how many it loads.
 
 ## Install
 
 The mod and the plugin are needed. The pane header is needed for the switch
-and **Latest**. Install them from this repo.
+and **Jump to latest**. Install them from this repo.
 
 ### The mod
 
@@ -290,8 +312,8 @@ hooks only when it starts.
 3. The panel opens in a new pane to the right of the terminal.
 
 The pane header switches between the terminal and the chat, and
-**Latest** on the chat pane jumps to the newest row. Click a folded row or
-an answered question to open or close it.
+**Jump to latest** on the chat pane jumps to the newest row. Click a folded
+row or an answered question to open or close it.
 
 ### Keys in the chat
 
@@ -429,10 +451,10 @@ Every commit to `main` ships. There are no version numbers.
 
 ## Limits
 
-- The switch, **Latest** and Cmd+Shift+J need the `agent-chat-pane` header
-  in your layout and the key in `keys.json`. Without them the panel has no
-  header buttons. G or End still jumps to the newest row, and Esc to the
-  terminal.
+- The switch, **Jump to latest** and Cmd+Shift+J need the
+  `agent-chat-pane` header in your layout and the key in `keys.json`.
+  Without them the panel has no header buttons. G or End still jumps to the
+  newest row, and Esc to the terminal.
 - The chat pane takes the keyboard up to a quarter second after it is
   shown.
 - Stop checks the terminal just before it presses Esc. A question or
@@ -498,4 +520,5 @@ npm test
 
 - MIT, copyright 2026 Mike Bronner. See [`LICENSE`](../LICENSE).
 - The Lucide icons keep their own license in
-  `mods/agent-chat/LICENSE-Lucide.txt`.
+  `mods/agent-chat/LICENSE-Lucide.txt` and
+  `mods/agent-chat-pane/LICENSE-Lucide.txt`.

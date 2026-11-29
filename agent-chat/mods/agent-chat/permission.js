@@ -211,6 +211,7 @@ export async function typePermission(io, terminal, card, shown, plan) {
 
   async function send(args, final) {
     await guard();
+    if (!io.alive()) stop("the panel closed");
     const result = await call(io, args);
     run.typed = true;
     if (!result) stop("the terminal refused a key");

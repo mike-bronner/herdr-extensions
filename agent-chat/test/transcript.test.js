@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { createReader, oneLine } from "../mods/agent-chat/transcript.js";
 import { inert, pieces } from "../mods/agent-chat/panel.js";
-import { MAIN, AGENTS, QUESTIONS, jsonl, user, assistant, result, hook } from "./fixtures/session.js";
+import { MAIN, AGENTS, QUESTIONS, base, jsonl, user, assistant, result, hook } from "./fixtures/session.js";
 
 const SOURCE = readFileSync(new URL("../mods/agent-chat/transcript.js", import.meta.url), "utf8");
 
@@ -746,7 +746,7 @@ test("agents lists each sub-agent with its type, time span, latest token count a
 
 test("lead gives the main thread's last write time and latest token count, and no sub-agent's line moves them", () => {
   const reader = createReader();
-  assert.deepEqual(reader.lead(), { last: null, tokens: null });
+  assert.deepEqual(reader.lead(), { last: null, tokens: null, woke: null });
   const main = (uuid, at, usage) => ({ ...assistant(uuid, [{ type: "text", text: "Working." }], { timestamp: at }), message: { id: `msg-${uuid}`, role: "assistant", content: [{ type: "text", text: "Working." }], usage } });
   reader.push(jsonl([
     user("u-1", "Go.", { timestamp: "2026-11-27T12:00:00.000Z" }),
@@ -754,7 +754,7 @@ test("lead gives the main thread's last write time and latest token count, and n
     { ...main("s-1", "2026-11-27T12:00:09.000Z", { input_tokens: 1, output_tokens: 1 }), isSidechain: true, agentId: "aq" },
     { ...main("s-2", "2026-11-27T12:00:10.000Z", { input_tokens: 1, output_tokens: 1 }), isSidechain: true },
   ]));
-  assert.deepEqual(reader.lead(), { last: Date.parse("2026-11-27T12:00:04.000Z"), tokens: 30100 });
+  assert.deepEqual(reader.lead(), { last: Date.parse("2026-11-27T12:00:04.000Z"), tokens: 30100, woke: Date.parse("2026-11-27T12:00:00.000Z") });
   assert.equal(reader.agents().find((agent) => agent.agentId === "aq").tokens, 2);
 });
 
@@ -1182,4 +1182,143 @@ test("an MCP call read from the transcript shows its JSON text result as key/val
   assert.equal(shown, "path: progress/2026-11-26-herdr-agent-chat.md\ntitle: herdr-agent-chat\nfrontmatter:\n  date: 2026-11-26\n  tags:\n    - herdr\n    - agent-chat");
   assert.ok(!blocks.some((block) => (block.text ?? "").includes("{\"")));
   assert.deepEqual(JSON.parse(detailView(item, true)[0].text), { input: { path: "progress/2026-11-26-herdr-agent-chat.md" }, result: [{ type: "text", text }] });
+});
+
+const AT = (clock) => `2026-11-29T${clock}.000Z`;
+const realNotice = (id, call, status, name) => `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>${call}</tool-use-id>\n<output-file>/private/tmp/claude-503/proj/sess/tasks/${id}.output</output-file>\n<status>${status}</status>\n<summary>Agent "${name}" finished</summary>\n<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>\n<result>This agent's report was delivered to you as a message from "${id}" (its SubagentHandback call). Read it there; it is not repeated here.</result>\n</task-notification>`;
+const realLaunch = (call, id, name, clock) => [
+  assistant(`a-${call}`, [{ type: "tool_use", id: call, name: "Agent", input: { subagent_type: "workbench-dev-team:watson", description: name, run_in_background: true, prompt: "Workdir: /work" } }], { timestamp: AT(clock) }),
+  result(`r-${call}`, call, [{ type: "text", text: `Async agent launched successfully.\nagentId: ${id}` }], { isAsync: true, status: "async_launched", agentId: id, description: name, resolvedModel: "claude-opus-5-5", prompt: "Workdir: /work" }, {}),
+].map((entry) => ({ ...entry, timestamp: AT(clock) }));
+const realHandback = (uuid, id, clock) => user(uuid, `Another Claude session sent a message:\n<agent-message from="${id}">\n[Subagent hand-back] The report follows:\n  Done.\n</agent-message>`, {
+  isMeta: true, timestamp: AT(clock), promptSource: "system", turnOrigin: "peer",
+  origin: { kind: "peer", from: id, senderTaskId: id, body: "[Subagent hand-back] The report follows:\n  Done.", handback: true, handbackReportText: "Done.", name: "workbench-dev-team:watson-direct", handbackToolUseId: "toolu_handback" },
+});
+const realQueued = (uuid, text, clock) => ({ ...hook(uuid, { type: "queued_command", prompt: text, source_uuid: `src-${uuid}`, delivery_id: `del-${uuid}`, commandMode: "task-notification", origin: { kind: "task-notification", producer: "session-task" }, rowSource: "recorded", runId: "run-1", timestamp: AT(clock) }), timestamp: AT(clock) });
+const realOp = (operation, text, clock) => ({ type: "queue-operation", operation, timestamp: AT(clock), sessionId: "sess", ...(text === undefined ? {} : { content: text }) });
+const realResume = (call, id, clock) => [
+  assistant(`a-${call}`, [{ type: "tool_use", id: call, name: "SendMessage", input: { to: id, summary: "Fix the docs line too", message: "Your brief now covers the docs." } }], { timestamp: AT(clock) }),
+  result(`r-${call}`, call, [{ type: "text", text: `{"success":true,"message":"Resuming agent ${id.slice(0, 7)}","resumedAgentId":"${id}"}` }], { success: true, message: `Resuming agent ${id.slice(0, 7)}`, resumedAgentId: id, revivedAgentId: id, pin: { id, name: id, ref: "e9f1c5" } }),
+].map((entry) => ({ ...entry, timestamp: AT(clock) }));
+const realStop = (uuid, clock) => [
+  base({ type: "system", subtype: "stop_hook_summary", uuid: `${uuid}-hooks`, hookCount: 2, hookErrors: [], preventedContinuation: false, stopReason: "", hasOutput: false, level: "suggestion", timestamp: AT(clock) }),
+  base({ type: "system", subtype: "turn_duration", uuid, durationMs: 16409, messageCount: 1947, pendingBackgroundAgentCount: 1, isMeta: false, timestamp: AT(clock) }),
+];
+const realStep = (id, uuid, clock, name) => ({ ...assistant(uuid, [{ type: "tool_use", id: `t-${uuid}`, name: "Bash", input: { command: "node --test", description: name } }], { timestamp: AT(clock) }), isSidechain: true, agentId: id });
+
+test("a resumed agent stays running with its current step when its first run's notification is written after the resume, and ends at the notification for the resume", () => {
+  const first = realNotice("a5b8", "toolu_launch", "completed", "Keyboard cleanup");
+  const reader = createReader();
+  reader.push(jsonl([
+    ...realLaunch("toolu_launch", "a5b8", "Keyboard cleanup", "01:14:50"),
+    ...realStop("stop-1", "01:15:01"),
+    realOp("enqueue", undefined, "01:24:58"),
+    realOp("dequeue", undefined, "01:24:58"),
+    realHandback("hb-1", "a5b8", "01:24:58"),
+    realOp("enqueue", first, "01:24:58"),
+    ...realResume("toolu_send", "a5b8", "01:25:07"),
+    realOp("remove", first, "01:25:07"),
+    realQueued("q-first", first, "01:24:58"),
+    ...realStop("stop-2", "01:25:15"),
+  ]), "main");
+  reader.push(jsonl([realStep("a5b8", "s-old", "01:20:00", "Run the old tests"), realStep("a5b8", "s-new", "01:25:40", "Rerun main.test.js")]), "agent-a5b8.jsonl");
+  const [agent] = reader.agents();
+  assert.deepEqual([agent.status, agent.doing, agent.started], ["running", "Bash: Rerun main.test.js", Date.parse(AT("01:25:07"))]);
+  assert.equal(byId(reader.turns(), "toolu_launch").status, "running");
+  const second = realNotice("a5b8", "toolu_send", "completed", "Keyboard cleanup");
+  reader.push(jsonl([realHandback("hb-2", "a5b8", "01:26:36"), realOp("enqueue", second, "01:26:36"), realQueued("q-second", second, "01:26:36")]), "main");
+  assert.deepEqual([reader.agents()[0].status, byId(reader.turns(), "toolu_launch").status], ["done", "done"]);
+  const late = createReader();
+  late.push(jsonl([...realLaunch("toolu_launch", "a5b8", "Keyboard cleanup", "01:14:50"), ...realResume("toolu_send", "a5b8", "01:25:07"), realQueued("q-second", second, "01:26:36")]), "main");
+  assert.equal(late.agents()[0].status, "done");
+});
+
+test("a resumed agent ends at its resume's notification even when no hand-back comes, and a failed one shows as an error", () => {
+  for (const [status, shown] of [["completed", "done"], ["killed", "error"]]) {
+    const reader = createReader();
+    reader.push(jsonl([
+      ...realLaunch("toolu_launch", "a5b8", "Keyboard cleanup", "01:14:50"),
+      realQueued("q-first", realNotice("a5b8", "toolu_launch", "completed", "Keyboard cleanup"), "01:24:58"),
+      ...realResume("toolu_send", "a5b8", "01:25:07"),
+    ]), "main");
+    assert.equal(reader.agents()[0].status, "running", status);
+    reader.push(jsonl([realQueued("q-second", realNotice("a5b8", "toolu_send", status, "Keyboard cleanup"), "01:26:36")]), "main");
+    assert.equal(reader.agents()[0].status, shown, status);
+  }
+});
+
+test("a nested agent whose notification is read before its launch, as on a first read of the main file, ends once the launch is read", () => {
+  const lens = (entry) => ({ ...entry, isSidechain: true, agentId: "af57" });
+  const reader = createReader();
+  reader.push(jsonl([realOp("enqueue", realNotice("a657", "toolu_lens", "completed", "R2 security lens"), "13:45:52"), realQueued("q-lens", realNotice("a657", "toolu_lens", "completed", "R2 security lens"), "13:45:52")]), "main");
+  reader.push(jsonl(realLaunch("toolu_lens", "a657", "R2 security lens", "13:44:58").map(lens)), "agent-af57.jsonl");
+  const agent = reader.agents().find((one) => one.agentId === "a657");
+  assert.equal(agent.status, "done");
+  assert.ok(items(reader.turns()).some((item) => item.kind === "notification"));
+  const failed = createReader();
+  failed.push(jsonl([realQueued("q-lens", realNotice("a657", "toolu_lens", "killed", "R2 security lens"), "13:45:52")]), "main");
+  failed.push(jsonl(realLaunch("toolu_lens", "a657", "R2 security lens", "13:44:58").map(lens)), "agent-af57.jsonl");
+  assert.equal(failed.agents().find((one) => one.agentId === "a657").status, "error");
+  const waiting = createReader();
+  waiting.push(jsonl([realQueued("q-other", realNotice("zz", "toolu_other", "completed", "Other"), "13:45:52")]), "main");
+  waiting.push(jsonl(realLaunch("toolu_lens", "a657", "R2 security lens", "13:44:58").map(lens)), "agent-af57.jsonl");
+  assert.equal(waiting.agents().find((one) => one.agentId === "a657").status, "running");
+});
+
+test("a resume's notification read before the resume, as for a nested agent's on a first read, ends the agent once the resume is read", () => {
+  const nested = (entry) => ({ ...entry, isSidechain: true, agentId: "af57" });
+  for (const [call, status, shown] of [["toolu_send", "completed", "done"], ["toolu_send", "killed", "error"], ["toolu_other", "completed", "running"]]) {
+    const reader = createReader();
+    reader.push(jsonl([realQueued("q-send", realNotice("a5b8", call, status, "Keyboard cleanup"), "01:26:36")]), "main");
+    reader.push(jsonl([...realLaunch("toolu_launch", "a5b8", "Keyboard cleanup", "01:14:50"), ...realResume("toolu_send", "a5b8", "01:25:07")].map(nested)), "agent-af57.jsonl");
+    assert.equal(reader.agents().find((one) => one.agentId === "a5b8").status, shown, `${call} ${status}`);
+  }
+});
+
+test("a background launch is marked as one, and a foreground agent call is not", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    ...realLaunch("toolu_bg", "abg", "Final suite run", "11:43:31"),
+    assistant("a-fg", [{ type: "tool_use", id: "toolu_fg", name: "Agent", input: { description: "Inline", subagent_type: "helper", prompt: "Go." } }]),
+    assistant("a-bad", [{ type: "tool_use", id: "toolu_bad", name: "Agent", input: { description: "Bad", subagent_type: "helper", prompt: "Go.", run_in_background: true } }]),
+    result("r-bad", "toolu_bad", "Launch failed.", { isAsync: true, status: "async_launched", agentId: "abad" }, { is_error: true }),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual(["toolu_bg", "toolu_fg", "toolu_bad"].map((id) => [byId(turns, id).status, byId(turns, id).background === true]), [["running", true], ["running", false], ["error", false]]);
+});
+
+test("lead gives when Claude last woke: the first main entry after a stop, or Mike's answer to a question, and nothing else moves it", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("u-1", "Fix the images.", { origin: { kind: "human" }, timestamp: AT("00:30:51") }),
+    ...realStop("stop-1", "00:40:00"),
+    realOp("enqueue", undefined, "01:37:14"),
+    realHandback("hb-1", "a6ee", "01:37:14"),
+    assistant("a-ask", [{ type: "tool_use", id: "toolu_ask", name: "AskUserQuestion", input: { questions: QUESTIONS } }], { timestamp: AT("01:37:39") }),
+  ]), "main");
+  assert.equal(reader.lead().woke, Date.parse(AT("01:37:14")));
+  reader.push(jsonl([{ ...user("s-1", "Side.", { timestamp: AT("02:00:00") }), isSidechain: true, agentId: "a6ee" }]), "agent-a6ee.jsonl");
+  assert.equal(reader.lead().woke, Date.parse(AT("01:37:14")));
+  reader.push(jsonl([
+    { ...result("r-ask", "toolu_ask", "Your questions have been answered.", { questions: QUESTIONS, answers: { [QUESTIONS[0].question]: "Plain" } }), timestamp: AT("11:42:53") },
+    ...realLaunch("toolu_bg", "addecf", "Final suite run", "11:43:31"),
+  ]), "main");
+  assert.equal(reader.lead().woke, Date.parse(AT("11:42:53")));
+  reader.push(jsonl([...realStop("stop-2", "11:43:35"), realOp("enqueue", "<task-notification>", "11:48:00"), realQueued("q-late", realNotice("x", "toolu_x", "completed", "X"), "11:30:00")]), "main");
+  assert.equal(reader.lead().woke, Date.parse(AT("11:42:53")));
+  reader.push(jsonl([user("u-2", "after submitting a choice", { origin: { kind: "human" }, timestamp: AT("11:44:31") })]), "main");
+  assert.equal(reader.lead().woke, Date.parse(AT("11:44:31")));
+  reader.push(jsonl([
+    ...realStop("stop-3", "11:45:00"),
+    realQueued("q-wake", realNotice("addecf", "toolu_bg", "completed", "Final suite run"), "11:46:00"),
+    assistant("a-wake", [{ type: "text", text: "The suite passed." }], { timestamp: AT("11:48:44") }),
+    assistant("a-next", [{ type: "text", text: "Next." }], { timestamp: AT("11:49:00") }),
+  ]), "main");
+  assert.equal(reader.lead().woke, Date.parse(AT("11:48:44")));
+  const side = createReader();
+  side.push(jsonl([
+    assistant("a-side", [{ type: "tool_use", id: "toolu_side", name: "AskUserQuestion", input: { questions: QUESTIONS } }], { timestamp: AT("11:59:00") }),
+    result("r-side", "toolu_side", "answered", { questions: QUESTIONS, answers: { [QUESTIONS[0].question]: "Plain" } }),
+  ].map((entry) => ({ ...entry, timestamp: AT("12:00:00"), isSidechain: true, agentId: "s" }))), "agent-s.jsonl");
+  assert.equal(side.lead().woke, null);
 });

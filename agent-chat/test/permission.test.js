@@ -152,6 +152,29 @@ test("an option is its digit, sent right after the barrier, the screen and the s
   assert.ok(sim.calls.every((args) => args[1] === "t1"));
 });
 
+test("a run that ends while the guard's status check waits sends no key once that check returns", async () => {
+  const sim = permissionPrompt();
+  let live = true;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const hc = async (args) => {
+    if (args[0] === "get" && sim.calls.some(([cmd, , key]) => cmd === "keys" && key === "f12")) {
+      const out = sim.hc(args);
+      await gate;
+      return out;
+    }
+    return sim.hc(args);
+  };
+  const running = typePermission(ioFor(sim, { hc, alive: () => live }), "t1", cardOf(), shownOf(sim), { row: 2 });
+  await new Promise((r) => setTimeout(r, 20));
+  live = false;
+  release();
+  const out = await running;
+  assert.deepEqual([out.ok, out.typed, out.why], [false, false, "the panel closed"]);
+  assert.deepEqual(sim.calls.map((args) => args.slice(0, 3).join(" ")), ["get t1 --json", "read t1 --json", "keys t1 f12", "read t1 --json", "get t1 --json"]);
+  assert.deepEqual(keysSent(sim), []);
+});
+
 test("Yes with a note presses Tab on Yes, waits for the note row, and pastes the note with send --force", async () => {
   const sim = permissionPrompt();
   const out = await typePermission(ioFor(sim), "t1", cardOf(), shownOf(sim), { row: 1, amend: "yes", text: "then reply DONE" });

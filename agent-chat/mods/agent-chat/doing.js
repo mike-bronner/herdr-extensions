@@ -12,7 +12,7 @@ export function cleanStep(text) {
   return chars.length > STEP_LENGTH ? `${chars.slice(0, STEP_LENGTH - 1).join("").trimEnd()}…` : flat;
 }
 
-const made = (item) => RUNS.has(item?.kind) && typeof item.status === "string" && (item.kind !== "message" || item.direction === "out");
+const made = (item) => RUNS.has(item?.kind) && typeof item.status === "string" && !item.background && (item.kind !== "message" || item.direction === "out");
 
 export function stepOf(turns) {
   const turn = (Array.isArray(turns) ? turns : []).filter((one) => !one?.prompt?.queued).at(-1);
@@ -29,7 +29,9 @@ export function leadAgent(turns, stat, status) {
   const turn = (Array.isArray(turns) ? turns : []).filter((one) => !one?.prompt?.queued).at(-1);
   if (!turn) return null;
   const working = status === "working" || status === "blocked";
-  const started = Date.parse(turn.prompt?.timestamp ?? "");
+  const asked = Date.parse(turn.prompt?.timestamp ?? "");
+  const woke = Number.isFinite(stat?.woke) ? stat.woke : null;
+  const started = Number.isFinite(asked) ? Math.max(asked, woke ?? asked) : woke;
   const last = Number.isFinite(stat?.last) ? stat.last : null;
   return {
     agentId: LEAD_ID,
@@ -37,7 +39,7 @@ export function leadAgent(turns, stat, status) {
     type: "Claude",
     description: cleanStep(turn.prompt?.summary),
     depth: 1,
-    started: Number.isFinite(started) ? started : null,
+    started,
     last,
     tokens: Number.isFinite(stat?.tokens) ? stat.tokens : null,
     doing: working ? stepOf(turns) : "",

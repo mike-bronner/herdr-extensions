@@ -5,6 +5,9 @@ export const BEAT_MS = 500;
 export const SWEEP_MS = 60000;
 export const STUCK_MS = 5000;
 export const LOAD_MS = 1000;
+export const READ_MS = 5000;
+
+export const within = (work, ms, sleep, late) => Promise.race([work, sleep(ms).then(() => late)]);
 
 const isText = (value) => typeof value === "string";
 

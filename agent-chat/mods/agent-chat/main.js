@@ -9,8 +9,8 @@ import { outcomeOf, replyOf } from "./asked.js";
 import { leadAgent } from "./doing.js";
 import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
-import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, unsentWhy, withFiles, withoutCards, zoomedIn } from "./card.js";
-import { call, typeAnswer, typeCancel } from "./dialog.js";
+import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
+import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
 import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, earlyWhy, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
@@ -51,6 +51,9 @@ const cardDone = (turns, card) => (card.kind === "permission" ? callDone(turns, 
 const stoppedText = (result) => result.typed
   ? `Stopped typing: ${result.why}. The terminal dialog may hold part of the answer, so finish it there.`
   : `Did not type: ${result.why}. Answer in the terminal.`;
+
+const ABANDONED = 1;
+const LATE = { ok: false, typed: true, why: "the typing did not finish in time" };
 
 const imagesOf = (item) => (Array.isArray(item.images) ? item.images : []);
 
@@ -133,7 +136,13 @@ export default class AgentChat extends View {
     this.typing = null;
     this.drawn = new Set();
     this.alerted = new Set();
-    this.loading = Promise.resolve();
+    this.loading = null;
+    this.abandoned = 0;
+    this.again = false;
+    this.reads = 0;
+    this.applied = 0;
+    this.dropped = 0;
+    this.confirmed = new Map();
     if (!this.terminal) return;
     this.parts = new WeakMap();
     this.views = new WeakMap();
@@ -481,25 +490,71 @@ export default class AgentChat extends View {
   }
 
   loadCards(cx) {
-    this.loading = this.loading.then(() => this.readCards(cx)).catch(() => {});
-    return this.loading;
+    const now = this.loading;
+    if (!now) this.startRead(cx);
+    else if (!now.late) this.again = true;
+    else if (this.abandoned < ABANDONED) {
+      this.abandoned += 1;
+      this.startRead(cx);
+    } else {
+      this.again = true;
+      if (!now.held) this.log("cards held");
+      now.held = true;
+    }
+    return within(this.loading.done, READ_MS, (ms) => cx.sleep(ms));
+  }
+
+  startRead(cx) {
+    const run = { late: false, held: false };
+    this.loading = run;
+    this.again = false;
+    cx.sleep(READ_MS).then(() => { run.late = true; });
+    run.done = Promise.resolve().then(async () => {
+      try {
+        do {
+          this.again = false;
+          await this.readCards(cx);
+        } while (this.again && this.loading === run);
+      } catch {} finally {
+        if (this.loading === run) this.loading = null;
+        else this.abandoned -= 1;
+      }
+    });
   }
 
   async readCards(cx) {
+    const run = ++this.reads;
     const found = [];
     const turns = this.feed?.turns() ?? [];
     for (const folder of FOLDERS) {
       const dir = `${this.bridge}/${folder}`;
       const read = folder === "permissions" ? readPermission : readQuestion;
-      let names = [];
+      let names = null;
       try { names = await readdir(dir); } catch {}
-      for (const name of names.filter((n) => typeof n === "string" && n.endsWith(".json"))) {
+      const seen = new Set();
+      for (const name of (Array.isArray(names) ? names : []).filter((n) => typeof n === "string" && n.endsWith(".json"))) {
         const card = read(await readJson(`${dir}/${name}`), name, this.terminal);
-        if (card && cardDone(turns, card)) await unlink(`${dir}/${name}`).catch(() => {});
-        else if (card) found.push(card);
+        if (!card) continue;
+        seen.add(card.id);
+        if (cardDone(turns, card)) {
+          this.confirmed.delete(card.id);
+          await unlink(`${dir}/${name}`).catch(() => {});
+        } else if (!this.confirmed.has(card.id)) found.push(card);
       }
+      if (Array.isArray(names)) for (const [id, at] of [...this.confirmed]) if (at === folder && !seen.has(id)) this.confirmed.delete(id);
     }
     found.sort((a, b) => a.asked_at - b.asked_at || (a.id < b.id ? -1 : 1));
+    if (run <= this.applied || run <= this.dropped) return;
+    this.applied = run;
+    this.setCards(found, cx);
+  }
+
+  dropCards(gone, cx) {
+    this.dropped = this.reads;
+    this.setCards(this.cards.filter((card) => !gone(card)), cx);
+  }
+
+  setCards(found, cx) {
     if (found.map((c) => c.id).join(" ") === this.cards.map((c) => c.id).join(" ")) return;
     const arrived = found.some((card) => !this.answers.has(card.id));
     for (const card of found) if (!this.answers.has(card.id)) this.answers.set(card.id, card.kind === "permission" ? freshPermission() : freshState(card));
@@ -726,8 +781,6 @@ export default class AgentChat extends View {
       return;
     }
     await this.typeFor(cx, card, (io) => typeAnswer(io, this.terminal, card, withFiles(card, state)));
-    const now = this.answers.get(card.id);
-    this.log("send result", { card: card.id, outcome: !now ? "sent" : now.stopped ? `stopped: ${now.stopped.why}` : now.sending ? "still typing" : "not typed" });
   }
 
   dialogIo(cx) {
@@ -750,15 +803,29 @@ export default class AgentChat extends View {
   }
 
   async typeFor(cx, card, act) {
+    const result = await this.typeRun(cx, card, act);
+    const now = this.answers.get(card.id);
+    const closed = result && !result.ok ? `closed: ${result.why}` : "sent";
+    this.log("send result", { card: card.id, outcome: !now ? closed : now.stopped ? `stopped: ${now.stopped.why}` : now.sending ? "still typing" : "not typed" });
+  }
+
+  async typeRun(cx, card, act) {
     const state = this.answers.get(card.id);
     if (!state || state.sending || state.stopped) return;
     this.answers.set(card.id, { ...state, sending: true });
     cx.notify();
-    const result = await act(this.dialogIo(cx)).catch(() => ({ ok: false, typed: true, why: "the typing failed" }));
+    const sleep = (ms) => cx.sleep(ms);
+    const run = { live: true };
+    const io = { ...this.dialogIo(cx), alive: () => run.live && !this.closed && this.cards.some((c) => c.id === card.id) };
+    let result = await within(act(io).catch(() => ({ ok: false, typed: true, why: "the typing failed" })), TYPE_MS, sleep, LATE);
+    run.live = false;
+    if (!result.ok && result.why === "the panel closed" && !this.closed && !this.cards.some((c) => c.id === card.id)) result = { ...result, why: "the card closed" };
     if (result.ok) {
-      await unlink(`${this.bridge}/${cardFolder(card)}/${card.id}.json`).catch(() => {});
+      this.confirmed.set(card.id, cardFolder(card));
+      await within(unlink(`${this.bridge}/${cardFolder(card)}/${card.id}.json`).catch(() => {}), READ_MS, sleep);
+      this.dropCards((c) => c.id === card.id, cx);
       await this.loadCards(cx);
-      return;
+      return result;
     }
     const now = this.answers.get(card.id);
     if (now) {
@@ -766,6 +833,7 @@ export default class AgentChat extends View {
       this.answers.set(card.id, { ...now, sending: false, stopped: result, cursor: Math.min(now.cursor, left.length - 1) });
     }
     cx.notify();
+    return result;
   }
 
   track() {
@@ -957,7 +1025,11 @@ export default class AgentChat extends View {
     if (this.feed !== feed || feed.version === this.seen) return;
     this.observe();
     this.refresh();
-    if (this.cards.some((card) => cardDone(feed.turns(), card))) await this.loadCards(cx);
+    const turns = feed.turns();
+    if (this.cards.some((card) => cardDone(turns, card))) {
+      this.dropCards((card) => cardDone(turns, card), cx);
+      await this.loadCards(cx);
+    }
     if (this.stick.pinned && this.state.follow && this.list.length) this.state = { ...this.state, selected: this.list[this.list.length - 1].key };
     cx.notify();
     if (this.stick.pinned) this.recheck(cx);

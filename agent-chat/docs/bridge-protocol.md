@@ -129,6 +129,18 @@ A question file that disappears is no longer open. These remove it:
   killed, while its dialog was open. When `terminals()` is empty, or the
   session record is missing or unreadable, the panel removes nothing.
 
+The panel drops a card as soon as its file goes or the transcript holds the
+call's `tool_result`, also while the card's typing run is still going.
+Normally one read of the question files runs at a time. A load that comes
+while one runs makes that read run once more when it ends, and its caller
+waits 5 s at most. A read still running after 5 s is left to finish on its
+own, and the next load starts a new read. At most one read is left that way.
+While it and the new read both run, a load starts nothing, and the panel
+notes `cards held`. A late read still updates the cards, unless a newer
+read already did or the panel dropped a card after it started. A card whose answer the card itself confirmed stays dropped until
+its file goes or the transcript holds its result, even when the delete of
+its file hangs.
+
 A cancel with Esc runs no hook at all: neither `PostToolUse`,
 `PostToolUseFailure` nor `Stop`. An answer runs `PostToolUse` and then `Stop`.
 Both were measured on Claude Code 2.1.332. So a cancelled question goes when
@@ -187,6 +199,9 @@ The card runs these guards, and stops at the first one that fails:
 5. **Post-check.** The transcript must hold the call's `tool_result` within
    15 s: its `toolUseResult.answers` match the card's answers, or it is an
    error for a cancel.
+6. **Deadline.** A run of any card, question or approval, that has not ended
+   after 90 s stops with "the typing did not finish in time". If a call of
+   that run returns later, the run sends no further key.
 
 When a guard fails before the first key, the card says it typed nothing and
 leaves the question to the terminal. When one fails later, the card says the
@@ -420,20 +435,25 @@ gives up at once and the terminal dialog shows.
   the last 100 entries. The beat reasons are `beating`, `no window`,
   `pane unknown`, `tab hidden`, `other pane zoomed`, `pulse stuck` (a beat
   ran longer than 5 s), `cards slow` (the question read took longer than
-  1 s), `write failed` and `closed`.
+  1 s), `write failed` and `closed`. The panel also writes `cards held` once
+  for each read that holds a load back, as described in "When the question
+  file goes".
 - Only the beat reasons are written once per change. `cards slow` is
   written once each time the question read turns slow. The press reasons
   below are written on every press.
 - The panel also notes each press of a card's **Send answer** or **Submit
-  answers**. These entries carry three more fields: `card` (the call's
-  id), `how` and `outcome`. A field of the entry never replaces `at`,
-  `panel` or `reason`.
+  answers**, and how each typing run ended. These entries carry three more
+  fields: `card` (the call's id), `how` and `outcome`. A field of the entry
+  never replaces `at`, `panel` or `reason`.
   - `send press`: the press itself. `how` is `click` or `key`. `outcome`
     is `sending`, `unanswered` (a question has no answer yet) or `busy` (the
     card is typing already). A stopped card shows no Send stop, so it
     notes no press.
-  - `send result`: how the send ended, with no `how`. `outcome` is `sent`,
-    `stopped: <why>`, `still typing`, `not typed` or `unanswered`.
+  - `send result`: how a typing run ended, with no `how`. Every run writes
+    one: an answer, a cancel, and an approval pick or note. `outcome` is `sent`,
+    `stopped: <why>`, `closed: <why>` (the card went while its run failed or
+    ran out of time, with `the card closed` when the card went first),
+    `still typing`, `not typed` or `unanswered`.
   - `card press`: a press on a card the panel no longer holds. `how` is
     `click`, `key` or `send`, and `outcome` is `no open card`.
 - When the panel goes off screen, or closes, it deletes its own beat file.
@@ -553,6 +573,8 @@ record.
 | `hc keys` holds a key after Mike's last keystroke | 3 s |
 | Card waits for the dialog to show each step | 4 s |
 | Card waits for Claude's result after the last key | 15 s |
+| A card's typing run stops after | 90 s |
+| A caller waits for a question read for at most | 5 s |
 | Card polls the screen and the transcript | 150 ms |
 
 ## Watching for changes

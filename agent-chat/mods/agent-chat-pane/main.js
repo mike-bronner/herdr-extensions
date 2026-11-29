@@ -52,52 +52,53 @@ export default class Pane extends View {
     return panes().find((p) => p.pane === props()?.pane);
   }
 
-  button(t, id, icon, command, args) {
-    return div()
-      .id(id)
-      .p(3)
-      .rounded(4)
-      .text_color(t.dim)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        run(command, args);
-      })
-      .child(svg(`mods/agent-chat-pane/${icon}.svg`).size(14));
-  }
-
-  label(t, id, text, marked, act) {
+  button(t, id, icon, act, shown, { marked = false, tip = null, tab = false } = {}) {
     return div()
       .id(id)
       .flex_none()
-      .px(8)
-      .h(20)
-      .flex()
-      .items_center()
-      .rounded(5)
-      .text_size(12)
-      .cursor_pointer()
-      .when(marked, el => el.bg(t.hover).text_color(t.foreground).font_medium())
+      .p(3)
+      .rounded(4)
+      .when(marked, el => el.bg(t.hover).text_color(t.foreground))
       .when(!marked, el => el.text_color(t.dim))
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        act();
-      })
-      .child(text);
+      .when(shown, el => el
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .when(Boolean(tip), el => el.role(tab ? "tab" : "button").accessibility_label(tip).tooltip(tip))
+        .when(tab, el => el.aria_selected(marked))
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          act();
+        }))
+      .child(svg(`mods/agent-chat-pane/${icon}.svg`).size(14));
   }
 
-  switcher(t, pair, pane) {
+  switcher(t, pair, pane, hovered) {
     const shown = shownOf(pair);
     const show = (view) => () => run(...switchCommand(pair, view));
     return h_flex()
       .id(`ph-views-${pane}`)
       .flex_none()
-      .p(2)
       .gap(2)
-      .rounded(6)
-      .child(this.label(t, `ph-terminal-${pane}`, "Terminal", shown === "terminal", show("terminal")))
-      .child(this.label(t, `ph-chat-${pane}`, "Chat", shown === "chat", show("chat")));
+      .when(hovered, el => el.role("tab_list"))
+      .child(this.button(t, `ph-terminal-${pane}`, "terminal", show("terminal"), hovered, { marked: shown === "terminal", tip: "Show terminal", tab: true }))
+      .child(this.button(t, `ph-chat-${pane}`, "message-square", show("chat"), hovered, { marked: shown === "chat", tip: "Show chat", tab: true }));
+  }
+
+  tools(t, p, pair, chat, hovered) {
+    const pane = p.pane;
+    const command = (name, args) => () => run(name, args);
+    return h_flex()
+      .id(`ph-tools-${pane}`)
+      .flex_none()
+      .gap(8)
+      .items_center()
+      .when(!hovered, el => el.invisible())
+      .when(chat, el => el.child(this.button(t, `ph-latest-${pane}`, "arrow-down", () => setShared(LATEST_KEY, { pane, at: Date.now() }), hovered, { tip: "Jump to latest" })))
+      .when(Boolean(pair), el => el.child(this.switcher(t, pair, pane, hovered)))
+      .child(this.button(t, `ph-r-${pane}`, "split-right", command("pane.split", { direction: "right", pane }), hovered))
+      .child(this.button(t, `ph-d-${pane}`, "split-down", command("pane.split", { direction: "down", pane }), hovered))
+      .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", command("pane.zoom", { pane }), hovered))
+      .child(this.button(t, `ph-x-${pane}`, "close", command("pane.close", { pane }), hovered));
   }
 
   render(cx) {
@@ -131,12 +132,6 @@ export default class Pane extends View {
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
-      .when(chat, el => el.child(this.label(t, `ph-latest-${pane}`, "Latest", false, () => setShared(LATEST_KEY, { pane, at: Date.now() }))))
-      .when(Boolean(pair), el => el.child(this.switcher(t, pair, pane)))
-      .when(this.hovered, el => el
-        .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
-        .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
-        .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })));
+      .child(this.tools(t, p, pair, chat, this.hovered));
   }
 }
