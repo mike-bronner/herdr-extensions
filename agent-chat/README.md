@@ -29,8 +29,15 @@ This folder has three parts:
     while the pointer is on the header. Their space stays reserved, so
     nothing in the header moves when they appear. Hidden, they take no
     click.
+  - The status mark (**Needs you**, the spinner or the done dot) sits at
+    the right edge of the header, after the reserved space. Its slot always
+    lays out a hidden **Needs you**, so it fits at any font size. The slot
+    stays when there is no status, so nothing moves when the status
+    changes.
+  - On a narrow pane the folder gives way first, then the name, so the
+    controls and the status mark stay whole.
   - Other panes keep the header Herdr's own pane header draws, apart from
-    that reserved space.
+    that reserved space and the place of the status mark.
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
   - Your prompts have a background of their own. Claude's replies and its
     errors have a muted background, and the newest reply is brighter.
@@ -126,6 +133,17 @@ This folder has three parts:
     prompt, or since Claude last woke if that is later. Claude wakes at the
     first entry after a stop, such as an agent's hand-back, and when you
     answer its question. After the turn it shows your prompt and **done**.
+    - While Claude waits on you, it shows no spinner. It shows a `?`, its
+      step, and **asking a question**, **waiting for approval** or
+      **waiting for you**, and the count says **waiting**, not
+      **running**. Claude waits while the panel shows a question or
+      approval card, while Herdr shows it blocked, and while the latest
+      turn has an open question and Herdr shows it working or blocked. An
+      open card wins over Herdr's working, because Herdr can read a
+      waiting dialog as working.
+    - Claude shows the spinner only while Herdr shows it working and none
+      of those holds. While Herdr shows it idle or done, with no open card,
+      it shows **done**.
     - The step is the call that runs now, such as `Bash: run the tests`,
       else the open question. While nothing runs, the last call or question
       stays the step until the next one starts, but not past the turn's

@@ -6,13 +6,16 @@ import { readFileSync } from "node:fs";
 const element = `
 const make = () => {
   let id = null;
+  const seen = { hidden: false };
   const el = new Proxy(function () {}, {
     get: (_t, k) => {
       if (k === "then") return undefined;
       return (...args) => {
         if (k === "id") { id = args[0]; globalThis.ids.push(id); }
         if (k === "when") return args[0] ? args[1](el) : el;
-        if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push([id, String(args[0])]);
+        if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push([id, String(args[0]), seen]);
+        if (k === "invisible") seen.hidden = true;
+        if (["w", "h", "px", "size", "min_w", "max_w", "flex_none", "flex_1", "relative", "absolute", "top_0", "bottom_0", "right_0", "text_size", "font_semibold", "truncate"].includes(k)) globalThis.sizes.push([id, k, ...args]);
         if (k === "on_click") globalThis.clicks.set(id, args[0]);
         if (k === "on_hover") globalThis.hovers.set(id, args[0]);
         if (["bg", "font_medium", "border_t", "border_b", "invisible", "hover", "tab_index", "tab_stop", "tooltip", "accessibility_label", "role", "aria_selected"].includes(k)) globalThis.styles.push([id, k, ...args]);
@@ -78,6 +81,7 @@ function context() {
 function draw(pane, { hovered = false } = {}) {
   shownProps = { pane };
   globalThis.drawn = [];
+  globalThis.sizes = [];
   globalThis.styles = [];
   globalThis.icons = [];
   globalThis.ids = [];
@@ -87,7 +91,7 @@ function draw(pane, { hovered = false } = {}) {
   view.init(shownProps, context());
   view.hovered = hovered;
   view.render(context());
-  return { texts: globalThis.drawn.map(([, text]) => text), drawn: globalThis.drawn, clicks: globalThis.clicks, icons: globalThis.icons, ids: globalThis.ids, styles: globalThis.styles, view };
+  return { texts: globalThis.drawn.filter(([, , seen]) => !seen.hidden).map(([, text]) => text), drawn: globalThis.drawn, sizes: globalThis.sizes, clicks: globalThis.clicks, icons: globalThis.icons, ids: globalThis.ids, styles: globalThis.styles, view };
 }
 
 const marked = (id) => globalThis.styles.some(([at, k, value]) => at === id && k === "aria_selected" && value === true);
@@ -193,6 +197,72 @@ test("the hover controls keep their place while the header is not hovered, so ho
     assert.deepEqual(rest.icons, hover.icons, `${pane}: the same icons`);
     const order = controls(pane).map((id) => rest.ids.indexOf(id));
     assert.ok(order.every((at, i) => at > rest.ids.indexOf(`ph-tools-${pane}`) && (i === 0 || at > order[i - 1])), `${pane}: Latest, the switch, then split, zoom and close, all in the one group`);
+  }
+});
+
+const STATUSES = ["working", "blocked", "done", "idle", null];
+const slotIds = (pane, ids) => ids.slice(ids.indexOf(`ph-mark-${pane}`));
+const sizing = (sizes, id) => sizes.filter(([at]) => at === id).map(([, ...call]) => call);
+
+test("the status mark comes last in every header, after the hidden controls, and hovering leaves it in place", () => {
+  for (const status of ["working", "blocked", "done"]) {
+    livePanes = [term({ status }), chat(), plain({ status })];
+    for (const pane of ["p1", "chat1", "p2"]) {
+      const rest = draw(pane);
+      const hover = draw(pane, { hovered: true });
+      assert.deepEqual(rest.ids, hover.ids, `${pane}, ${status}: hovering adds, drops and moves nothing`);
+      assert.ok(hidden(rest.styles, `ph-tools-${pane}`), `${pane}, ${status}: controls hidden at rest`);
+      const mark = `ph-mark-${pane}`;
+      assert.equal(rest.ids.filter((id) => id === mark).length, 1, `${pane}, ${status}: one mark`);
+      assert.ok(slotIds(pane, rest.ids).every((id) => ["ph-mark", "ph-fit", "ph-live"].map((k) => `${k}-${pane}`).includes(id)), `${pane}, ${status}: only the slot's own parts follow the mark`);
+      assert.ok([`ph-name-${pane}`, `ph-tools-${pane}`, ...controls(pane)].every((id) => rest.ids.indexOf(id) < rest.ids.indexOf(mark)), `${pane}, ${status}: the name and every control sit before the mark`);
+    }
+  }
+});
+
+test("the mark's slot is there in every status, so a status change leaves everything before it in place", () => {
+  for (const pane of ["p1", "chat1", "p2"]) {
+    const before = [];
+    for (const status of STATUSES) {
+      livePanes = [term({ status }), chat(), plain({ status })];
+      for (const hovered of [false, true]) {
+        const { ids } = draw(pane, { hovered });
+        assert.ok(ids.includes(`ph-mark-${pane}`), `${pane}, ${status}: the slot is there`);
+        before.push([`${status}, hovered ${hovered}`, ids.slice(0, ids.indexOf(`ph-mark-${pane}`))]);
+      }
+    }
+    for (const [label, ids] of before) assert.deepEqual(ids, before[0][1], `${pane}, ${label}: the same elements in the same order as while working`);
+  }
+});
+
+test("the slot is sized by the same always-laid-out Needs you badge in every status, and the live mark takes no space of its own", () => {
+  for (const pane of ["p1", "chat1", "p2"]) {
+    const seen = STATUSES.map((status) => {
+      livePanes = [term({ status }), chat(), plain({ status })];
+      const { sizes, styles, drawn, texts, ids } = draw(pane);
+      const fit = `ph-fit-${pane}`;
+      assert.deepEqual(drawn.filter(([at]) => at === fit).map(([, text]) => text), ["Needs you"], `${pane}, ${status}: the badge is always laid out`);
+      assert.equal(hidden(styles, fit), status !== "blocked", `${pane}, ${status}: the badge shows only when blocked`);
+      assert.equal(texts.includes("Needs you"), status === "blocked", `${pane}, ${status}: Needs you reads only when blocked`);
+      for (const kind of ["role", "accessibility_label", "tooltip"]) assert.deepEqual(said(fit, kind), [], `${pane}, ${status}: the badge announces nothing`);
+      const live = `ph-live-${pane}`;
+      assert.equal(ids.includes(live), status === "working" || status === "done", `${pane}, ${status}: a live mark for the spinner and the dot`);
+      assert.ok(sizing(sizes, `ph-mark-${pane}`).some(([k]) => k === "relative"), `${pane}, ${status}: the slot anchors the live mark`);
+      if (ids.includes(live)) assert.ok(sizing(sizes, live).some(([k]) => k === "absolute"), `${pane}, ${status}: the live mark is drawn over the slot`);
+      return { mark: sizing(sizes, `ph-mark-${pane}`), fit: sizing(sizes, fit) };
+    });
+    for (const [i, one] of seen.entries()) assert.deepEqual(one, seen[0], `${pane}, ${STATUSES[i]}: the slot and its badge size the same as while working`);
+  }
+});
+
+test("on a narrow pane the name shrinks and truncates, while the controls and the status slot keep their size", () => {
+  for (const pane of ["p1", "chat1", "p2"]) {
+    const { sizes } = draw(pane);
+    const name = sizing(sizes, `ph-name-${pane}`);
+    assert.ok(!name.some(([k]) => k === "flex_none"), `${pane}: the name may shrink`);
+    assert.ok(name.some(([k, v]) => k === "min_w" && v === 0), `${pane}: down to nothing`);
+    assert.ok(name.some(([k]) => k === "truncate"), `${pane}: with an ellipsis`);
+    for (const id of [`ph-tools-${pane}`, `ph-mark-${pane}`]) assert.ok(sizing(sizes, id).some(([k]) => k === "flex_none"), `${id} keeps its size`);
   }
 });
 

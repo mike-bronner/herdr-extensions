@@ -6,7 +6,7 @@ import { Buffer } from "buffer";
 import { createHash } from "crypto";
 import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
 import { outcomeOf, replyOf } from "./asked.js";
-import { leadAgent } from "./doing.js";
+import { crewHeading, leadAgent } from "./doing.js";
 import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
@@ -16,7 +16,7 @@ import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, earlyWhy, sendArgs, sendBut
 import { FOLDER, createPreviews } from "./preview.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bounded, bridgeTouched, claudeIn, crewLine, codeFence, crewSummary, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rawOf, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
+import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bounded, bridgeTouched, claudeIn, crewLine, codeFence, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rawOf, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SYNC_MS = 5000;
@@ -1697,7 +1697,7 @@ export default class AgentChat extends View {
   crew() {
     if (!this.feed?.ready) return [];
     const now = Date.now();
-    const lead = claudeIn(terminals(), this.terminal) ? leadAgent(this.feed.turns(), this.feed.lead(), this.agentStatus()) : null;
+    const lead = claudeIn(terminals(), this.terminal) ? leadAgent(this.feed.turns(), this.feed.lead(), this.agentStatus(), this.visible()[0]) : null;
     return [...activity(lead ? [lead] : [], now), ...activity(this.feed.agents(), now)];
   }
 
@@ -1758,20 +1758,20 @@ export default class AgentChat extends View {
   strip(t, crew) {
     const now = Date.now();
     return [
-      div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(column().child(crewSummary(crew))),
+      div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(column().child(crewHeading(crew))),
       v_flex().id("chat-agents-list").flex_shrink(1).min_h(0).max_h(CREW_ROWS * CREW_ROW_HEIGHT + CREW_PAD).px(12).pb(CREW_PAD).overflow_y_scroll()
-        .child(column().children(crew.map((agent) => this.crewRow(t, agent, crewLine(agent, now))))),
+        .child(column().children(crew.map((agent) => this.crewRow(t, agent, agent.waiting ? { ...crewLine(agent, now), status: "waiting", note: agent.waiting } : crewLine(agent, now))))),
     ];
   }
 
   crewRow(t, agent, line) {
     const mark = div().flex_none().w(10);
     return h_flex().id(`agent-${agent.agentId}`).flex_none().h(CREW_ROW_HEIGHT).pl((agent.depth - 1) * 12).gap(6).items_center().text_size(12).text_color(t.dim)
-      .child(line.status === "running" ? mark.text_color(t.working).frames(SPINNER, 90) : mark.text_color(line.status === "failed" ? t.blocked : t.dim).child(line.status === "failed" ? "✕" : "✓"))
+      .child(line.status === "running" ? mark.text_color(t.working).frames(SPINNER, 90) : mark.text_color(line.status === "done" ? t.dim : t.blocked).child({ failed: "✕", waiting: "?" }[line.status] ?? "✓"))
       .child(svg(iconOf({ kind: "agent" })).flex_none().size(12))
       .child(div().id(`agent-${agent.agentId}-name`).flex_none().max_w(CREW_NAME_WIDTH).min_w(0).truncate().text_color(t.foreground).child(line.name))
       .child(div().flex_1().min_w(0).truncate().child(line.what))
-      .when(line.status !== "running", (el) => el.child(div().flex_none().text_color(line.status === "failed" ? t.blocked : t.dim).child(line.status)))
+      .when(line.status !== "running", (el) => el.child(div().flex_none().text_color(line.status === "done" ? t.dim : t.blocked).child(line.note ?? line.status)))
       .when(Boolean(line.tokens), (el) => el.child(div().flex_none().child(line.tokens)))
       .when(Boolean(line.ran), (el) => el.child(div().flex_none().child(line.ran)));
   }

@@ -127,11 +127,36 @@ export default class Pane extends View {
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
-      .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
+      .child(div().id(`ph-name-${pane}`).min_w(0).truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(shown.cwd)))
-      .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-      .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
-      .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
-      .child(this.tools(t, p, pair, chat, this.hovered));
+      .child(this.tools(t, p, pair, chat, this.hovered))
+      .child(this.mark(t, pane, st));
+  }
+
+  mark(t, pane, st) {
+    const live = st === "working" ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)
+      : st === "done" ? div().size(7).flex_none().rounded(4).bg(t.done)
+      : null;
+    return div()
+      .id(`ph-mark-${pane}`)
+      .relative()
+      .flex_none()
+      .flex()
+      .items_center()
+      .child(div()
+        .id(`ph-fit-${pane}`)
+        .when(st !== "blocked", el => el.invisible())
+        .flex_none()
+        .px(6)
+        .h(18)
+        .flex()
+        .items_center()
+        .rounded(5)
+        .bg(t.blocked + "26")
+        .text_size(10.5)
+        .font_semibold()
+        .text_color(t.blocked)
+        .child("Needs you"))
+      .when(Boolean(live), el => el.child(div().id(`ph-live-${pane}`).absolute().top_0().bottom_0().right_0().flex().items_center().child(live)));
   }
 }

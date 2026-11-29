@@ -2331,12 +2331,18 @@ test("a card that arrives later takes the keys, and one the hook removes leaves 
   assert.deepEqual(beatsOf()[0].showing, []);
 });
 
+const aboveStrip = (text) => {
+  const lines = text.split("\n");
+  const at = lines.findIndex((line) => line.startsWith("Agents ·"));
+  return at === -1 ? lines : lines.slice(0, at);
+};
+
 test("an open question shows once, as its card, and its transcript row comes back pointing to the terminal once the card goes", async () => {
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Ask me"), assistant("a-ask", [{ type: "tool_use", id: "toolu_1", name: "AskUserQuestion", input: { questions: [pickQ] } }])]));
   asks("toolu_1");
   const { view, cx } = await open();
-  const lines = () => draw(view).split("\n");
+  const lines = () => aboveStrip(draw(view));
   let shown = lines();
   assert.equal(shown.filter((l) => l === "Which framework?").length, 1);
   assert.ok(shown.includes("Send answer"));
@@ -2365,7 +2371,7 @@ test("a card that arrives after its transcript row hides the row, and opening an
   watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_1")]);
   await settle();
   const once = () => {
-    shown = draw(view).split("\n");
+    shown = aboveStrip(draw(view));
     assert.ok(!view.list.some((row) => row.item.id === "toolu_1"));
     assert.equal(shown.filter((l) => l === "Which framework?").length, 1);
     assert.ok(shown.includes("Send answer"));
@@ -2609,10 +2615,10 @@ test("the strip sits below the message box, with the question card above the box
   asks("toolu_1");
   const { view } = await open();
   const text = draw(view);
-  assert.ok(text.includes("Agents · 12 running"));
+  assert.ok(text.includes("Agents · 1 waiting · 12 running"), "Claude waits on the open card");
   for (let n = 0; n < 12; n += 1) assert.ok(text.includes(`Job ${n}`), `Job ${n}`);
-  assert.ok(text.indexOf("Agent (plugin:checker): Job 11") < text.indexOf("Agents · 12 running"));
-  assert.ok(text.indexOf("Claude asks") < text.indexOf("Agents · 12 running"));
+  assert.ok(text.indexOf("Agent (plugin:checker): Job 11") < text.indexOf("Agents · 1 waiting"));
+  assert.ok(text.indexOf("Claude asks") < text.indexOf("Agents · 1 waiting"));
   const styles = (id) => globalThis.styles.filter(([at]) => at === id).map(([, ...rest]) => rest);
   assert.deepEqual(styles("chat-agents"), [["flex_none"]]);
   assert.deepEqual(styles("chat-agents-list"), [["flex_shrink", 1], ["min_h", 0], ["max_h", 94], ["overflow_y_scroll"]]);
@@ -4954,6 +4960,50 @@ test("the agents list shows the main agent first, beside its sub-agents, with it
   liveAgents = [{ address: "t1", status: "working" }];
   draw(view);
   assert.ok(globalThis.drawn.includes("Claude"), "it comes back when it works again");
+});
+
+test("the agents list shows the main agent waiting, with no spinner and not counted as running, while Herdr shows it blocked or a question card is open", async (t) => {
+  const later = frozen(t, NOW);
+  record("sessions", "t1", "sess-1", 10);
+  const lead = { ...assistant("m-1", bash("m-1", "Run the tests"), { timestamp: iso(NOW - 2000) }), message: { model: "model-x", id: "msg-m-1", type: "message", role: "assistant", content: bash("m-1", "Run the tests"), usage: { input_tokens: 100, cache_read_input_tokens: 11900, output_tokens: 0 } } };
+  writeFileSync(transcript(), jsonl([user("u1", "Fix the build", { origin: { kind: "human" }, timestamp: iso(NOW - 10000) }), lead]));
+  liveAgents = [{ address: "t1", status: "blocked" }];
+  const { view } = await open();
+  const row = () => {
+    const drawn = globalThis.drawn;
+    const at = drawn.indexOf("Claude");
+    return drawn.slice(at - 2, at + 6);
+  };
+  let text = draw(view);
+  assert.equal(row()[0], "?");
+  assert.deepEqual(row().slice(1), ["svg:mods/agent-chat/bot.svg", "Claude", "Bash: Run the tests", "waiting for you", "12k tokens", "10s"]);
+  assert.ok(text.includes("Agents · 1 waiting"));
+  assert.ok(!text.includes("running"));
+  later(120000);
+  draw(view);
+  assert.equal(row()[6], "2m 10s", "a waiting main agent stays listed and its time keeps the running rule");
+  liveAgents = [{ address: "t1", status: "working" }];
+  asks("toolu_1");
+  watches.filter((w) => w.dir === bridge()).at(-1).fire([questionPath("toolu_1")]);
+  await settle();
+  text = draw(view);
+  assert.ok(text.includes("Claude asks"), "the question card is open");
+  assert.equal(row()[0], "?", "an open card beats Herdr's working");
+  assert.equal(row()[4], "asking a question");
+  assert.ok(text.includes("Agents · 1 waiting"));
+});
+
+test("the agents list shows the main agent done, with no spinner, once Herdr shows it idle and no card is open", async (t) => {
+  frozen(t, NOW);
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([user("u1", "Fix the build", { origin: { kind: "human" }, timestamp: iso(NOW - 10000) })]));
+  liveAgents = [{ address: "t1", status: "idle" }];
+  const { view } = await open();
+  const text = draw(view);
+  const at = globalThis.drawn.indexOf("Claude");
+  assert.deepEqual(globalThis.drawn.slice(at - 2, at + 3), ["✓", "svg:mods/agent-chat/bot.svg", "Claude", "Fix the build", "done"]);
+  assert.ok(!globalThis.drawn.includes("spinner"));
+  assert.ok(text.includes("Agents · 1 done"));
 });
 
 test("the main agent takes no entry while Herdr shows no Claude in the terminal", async () => {
