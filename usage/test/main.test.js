@@ -36,7 +36,7 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const { default: Usage } = await import("../mods/usage/main.js");
 const { REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, clock, heat } = await import("../mods/usage/usage.js");
-const { CLAUDE_ORANGE, sprite, pieces } = await import("../mods/usage/mascot.js");
+const { sprite } = await import("../mods/usage/mascot.js");
 
 const SCRIPT = "#!/bin/sh\necho probe\n";
 const START = Date.parse("2026-11-29T12:00:00Z");
@@ -746,7 +746,7 @@ test("the block starts folded: one mascot per account in one row, Claude first, 
   const { view } = await start({ expanded: false });
   assert.equal(byId(view, "usage-local:a0"), null);
   assert.deepEqual(cells(view).map((c) => c.id), ["usage-local:a1-cell", "usage-m:studio:a0-cell", "usage-local:a0-cell"]);
-  assert.ok(byId(view, "usage-sep-2"));
+  assert.deepEqual(byId(view, "usage-row").kids.map((k) => k.id), ["usage-local:a1-cell", "usage-m:studio:a0-cell", "usage-local:a0-cell"]);
   assert.deepEqual(call(byId(view, "usage-local:a1-cell-face"), "w"), ["w", 32]);
   assert.deepEqual(call(byId(view, "usage-local:a1-cell-face"), "h"), ["h", 20]);
   assert.deepEqual(mark(view, "usage-local:a0-cell-face").size, 20);
@@ -801,13 +801,11 @@ const mark = (view, id) => {
 const boxes = (node) => node.kids.map((k) => [call(k, "left")[1], call(k, "top")[1], call(k, "w")[1], call(k, "h")[1], call(k, "bg")[1]]);
 
 for (const [pct, severity, mood, color] of MOOD_TABLE) {
-  test(`a Claude account at ${pct}% (${severity}) folds to the ${mood} mascot, drained ${pct}% in the blend for that percent`, async () => {
+  test(`a Claude account at ${pct}% (${severity}) folds to the ${mood} mascot, its whole body in the blend for that percent`, async () => {
     colors = { ansi1: "#crit", ansi2: "#low", ansi3: "#mid", blocked: "#high", ansi4: "#drop", muted: "#muted" };
     replies[""] = answer([claude({ usage: oneLimit(pct, severity) })]);
     const { view } = await start({ expanded: false });
-    const used = Math.round((pct / 100) * 16);
-    const want = pieces(sprite(mood), used).map((p) => [p.c * 2, p.r * 2, p.w * 2, p.h * 2,
-      p.ch === "#" ? (p.drained ? color : `${CLAUDE_ORANGE}59`) : p.ch === "w" ? "#drop" : "#muted"]);
+    const want = sprite(mood).rects.map((p) => [p.c * 2, p.r * 2, p.w * 2, p.h * 2, p.ch === "#" ? color : p.ch === "w" ? "#drop" : "#muted"]);
     assert.deepEqual(boxes(byId(view, "usage-local:a0-cell-face")), want);
   });
 
@@ -1024,7 +1022,7 @@ test("a saved fold state that is not readable starts folded", async () => {
 test("the card's own mascot wears its tightest limit's mood, at one pixel a cell", async () => {
   colors = { blocked: "#high", ansi4: "#drop", muted: "#muted" };
   const { view } = await start();
-  const want = pieces(sprite("sweat"), Math.round(0.86 * 16)).map((p) => [p.c, p.r, p.w, p.h, p.ch === "#" ? (p.drained ? heat(86, "warning") : `${CLAUDE_ORANGE}59`) : p.ch === "w" ? "#drop" : "#muted"]);
+  const want = sprite("sweat").rects.map((p) => [p.c, p.r, p.w, p.h, p.ch === "#" ? heat(86, "warning") : p.ch === "w" ? "#drop" : "#muted"]);
   assert.deepEqual(boxes(byId(view, "usage-local:a0-face")), want);
 });
 
@@ -1071,6 +1069,14 @@ test("a Codex account in error is the whole logo in the alert color, like the kn
   const { view } = await start({ expanded: false });
   assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/codex.svg", logoSize: 20, color: "#alert", parts: 1, inner: 0, plain: true });
   assert.deepEqual([...new Set(fills(byId(view, "usage-local:a1-cell-face")))], ["#alert"]);
+});
+
+test("a Claude account with figures but no open limit is the calm mascot, whole, at the 0% color", async () => {
+  colors = { ansi4: "#drop", muted: "#muted" };
+  replies[""] = answer([claude({ usage: { ...claude().usage, limits: [{ kind: "session", model: null, usedPercent: 40, resetsAt: new Date(START - 60_000).toISOString(), severity: "normal", active: true }] } })]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(boxes(byId(view, "usage-local:a0-cell-face")), sprite("calm").rects.map((p) => [p.c * 2, p.r * 2, p.w * 2, p.h * 2, p.ch === "#" ? heat(0, null) : "#muted"]));
+  assert.ok(!fills(byId(view, "usage-local:a0-cell-face")).some((c) => /d97757/i.test(c)));
 });
 
 test("a Codex account with figures but no open limit is the logo at the 0% color", async () => {

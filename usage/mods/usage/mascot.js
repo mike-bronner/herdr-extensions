@@ -1,4 +1,3 @@
-export const CLAUDE_ORANGE = "#D97757";
 export const CODEX_LOGO = "mods/usage/codex.svg";
 export const MOODS = ["calm", "squint", "sweat", "panic", "sleep", "ko"];
 
@@ -84,22 +83,4 @@ export const sprite = (mood) => SHEET[known(mood)];
 
 export function moodOf(lv) {
   return { low: "calm", medium: "squint", high: "sweat", critical: "panic", idle: "sleep", error: "ko" }[lv] ?? "calm";
-}
-
-export function drainedColumns(percent, cols) {
-  const p = Number.isFinite(percent) ? Math.min(Math.max(percent, 0), 100) : 0;
-  return Math.round((p / 100) * cols);
-}
-
-export function pieces(s, used) {
-  const out = [];
-  for (const rect of s.rects) {
-    if (rect.ch !== "#" || used <= rect.c || used >= rect.c + rect.w) {
-      out.push({ ...rect, drained: rect.ch === "#" && used >= rect.c + rect.w });
-      continue;
-    }
-    out.push({ ...rect, w: used - rect.c, drained: true });
-    out.push({ ...rect, c: used, w: rect.c + rect.w - used, drained: false });
-  }
-  return out;
 }

@@ -6,7 +6,7 @@ import {
   resetText, formatMoney, creditsDetail, notice, windowLabel, limitName, groupHeading, windowReset, monthDay, codexCreditsText,
   groupName, creditsAmount, since, CAPPED, creditsReset, sonnetOnly, showsSonnet, accountKey, heat, heatPercent, isLight,
 } from "../mods/usage/usage.js";
-import { MOODS, CODEX_LOGO, sprite, gridOf, moodOf, rectsOf, drainedColumns, pieces } from "../mods/usage/mascot.js";
+import { MOODS, CODEX_LOGO, sprite, gridOf, moodOf, rectsOf } from "../mods/usage/mascot.js";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
 
@@ -561,13 +561,3 @@ test("pixel rows merge into rectangles, each covering only one kind of pixel", (
   assert.deepEqual(rectsOf(["#.#", "###"]).map(({ r, c, w, h }) => [r, c, w, h]), [[0, 0, 1, 1], [0, 2, 1, 1], [1, 0, 3, 1]]);
 });
 
-test("the drained columns follow the percent, held between none and all", () => {
-  assert.deepEqual([0, 50, 100, 150, -5, Number.NaN].map((p) => drainedColumns(p, 16)), [0, 8, 16, 16, 0, 0]);
-});
-
-test("a rectangle crossing the drain line splits, and only body pixels drain", () => {
-  const s = { rects: [{ r: 0, c: 0, w: 4, h: 1, ch: "#" }, { r: 1, c: 0, w: 4, h: 1, ch: "w" }, { r: 2, c: 3, w: 1, h: 1, ch: "#" }] };
-  assert.deepEqual(pieces(s, 2).map(({ c, w, ch, drained }) => [c, w, ch, drained]), [[0, 2, "#", true], [2, 2, "#", false], [0, 4, "w", false], [3, 1, "#", false]]);
-  assert.deepEqual(pieces(s, 4).map((p) => p.drained), [true, false, true]);
-  assert.deepEqual(pieces(s, 0).map((p) => p.drained), [false, false, false]);
-});

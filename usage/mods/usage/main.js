@@ -6,7 +6,7 @@ import {
   limitLabel, percent, resetText, clock, creditsAmount, creditsDetail, notice, windowLabel, groupName, groupHeading, windowReset, codexCreditsText,
   CAPPED, creditsReset, accountKey, heat, isLight,
 } from "./usage.js";
-import { sprite, pieces, drainedColumns, moodOf, CLAUDE_ORANGE, CODEX_LOGO } from "./mascot.js";
+import { sprite, moodOf, CODEX_LOGO } from "./mascot.js";
 
 const STORE = "machines";
 const VIEW = "view";
@@ -190,17 +190,14 @@ export default class Usage extends View {
     return div().id(id).truncate().text_size(11).text_color(tones(t)[n.tone]).tooltip(n.text).child(n.text);
   }
 
-  claude(t, id, mood, pct, drain, u) {
+  claude(t, id, mood, color, u) {
     const s = sprite(mood);
-    const used = drain ? drainedColumns(pct, s.cols) : 0;
-    const body = (p) => (mood === "sleep" ? t.dim : mood === "ko" ? tones(t).alert : p.drained ? drain : `${CLAUDE_ORANGE}59`);
-    const paint = (p) => (p.ch === "#" ? body(p) : p.ch === "w" ? t.ansi4 : t.muted);
+    const paint = (p) => (p.ch === "#" ? color : p.ch === "w" ? t.ansi4 : t.muted);
     return div().id(id).relative().flex_none().w(s.cols * u).h(s.rows * u)
-      .children(pieces(s, used).map((p) => div().absolute().left(p.c * u).top(p.r * u).w(p.w * u).h(p.h * u).bg(paint(p))));
+      .children(s.rects.map((p) => div().absolute().left(p.c * u).top(p.r * u).w(p.w * u).h(p.h * u).bg(paint(p))));
   }
 
-  codex(t, id, mood, drain, size) {
-    const color = mood === "sleep" ? t.dim : mood === "ko" ? tones(t).alert : drain ?? heat(0, null, isLight(t.chrome));
+  codex(id, color, size) {
     return div().id(id).flex_none().size(size).child(svg(CODEX_LOGO).size(size).text_color(color));
   }
 
@@ -209,10 +206,9 @@ export default class Usage extends View {
     const top = figures ? worst(figures.limits, ctx.now) : null;
     const n = notice(a, ctx.next, ctx.now);
     const mood = top ? moodOf(top.level) : figures ? "calm" : n?.tone === "alert" ? "ko" : "sleep";
-    const pct = top ? top.limit.usedPercent : 0;
-    const drain = top ? heatOf(t, top.limit) : null;
+    const color = mood === "sleep" ? t.dim : mood === "ko" ? tones(t).alert : top ? heatOf(t, top.limit) : heat(0, null, isLight(t.chrome));
     const u = Math.max(1, Math.round(size / 10));
-    return a.agent === "codex" ? this.codex(t, id, mood, drain, sprite(mood).rows * u) : this.claude(t, id, mood, pct, drain, u);
+    return a.agent === "codex" ? this.codex(id, color, sprite(mood).rows * u) : this.claude(t, id, mood, color, u);
   }
 
   bar(t, id, pct, color) {
@@ -317,8 +313,7 @@ export default class Usage extends View {
 
   collapsed(t, v) {
     const cells = [];
-    v.accounts.forEach((e, i) => {
-      if (i > 0 && v.accounts[i - 1].a.agent !== e.a.agent) cells.push(div().id(`usage-sep-${i}`).flex_none().w(1).h(18).mt(4).bg(t.border));
+    v.accounts.forEach((e) => {
       cells.push(div().id(`${e.id}-cell`).flex_none().px(1).py(3).cursor_pointer()
         .tooltip(this.summary(e))
         .opacity((!e.a.usage.ok && figuresOf(e.a)) || e.ctx.stale ? 0.5 : 1)

@@ -49,9 +49,9 @@ machine, that machine's reason still shows on the card and on hover.
 
 - **Folded:** one mark per account, in one row. Claude Code accounts come
   first, then Codex. Each mark shows the account's tightest limit:
-  - **Claude Code:** a pixel mascot traced from Claude Code's own mark. It
-    fills column by column, from left to right, in that limit's color as the
-    limit is used.
+  - **Claude Code:** a pixel mascot traced from Claude Code's own mark. The
+    whole mascot takes that limit's color, so it turns from green to red as
+    the limit is used.
   - **Codex:** the Codex logo shape alone, as tall as the Claude mascot,
     with no square behind it and no face. The whole logo takes that limit's
     color, so it turns from green to red as the limit is used. It is grey
