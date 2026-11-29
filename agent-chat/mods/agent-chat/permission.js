@@ -126,7 +126,8 @@ export function lasting(label) {
 
 export const freshPermission = () => ({ cursor: 0, seen: false, prompt: null, texts: { yes: "", no: "" }, sending: false, stopped: null, away: 0 });
 
-export function permissionStops(prompt) {
+export function permissionStops(prompt, stopped = false) {
+  if (stopped) return [{ back: true }];
   const out = [];
   const last = prompt?.rows.length ?? 0;
   for (const row of prompt?.rows ?? []) {
@@ -139,7 +140,7 @@ export function permissionStops(prompt) {
 }
 
 export function permissionStep(state, action) {
-  const list = permissionStops(state.prompt);
+  const list = permissionStops(state.prompt, state.stopped);
   const here = Math.max(0, Math.min(list.length - 1, state.cursor));
   const stop = list[here];
   const move = (cursor) => ({ state: { ...state, cursor: Math.max(0, Math.min(list.length - 1, cursor)) }, effect: null });
@@ -154,7 +155,6 @@ export function permissionStep(state, action) {
     case "toggle":
     case "choose":
       if (stop.back) return at("back");
-      if (state.stopped) return at(null);
       return at(stop.amend ? "type" : "pick");
     default: return { state, effect: null };
   }

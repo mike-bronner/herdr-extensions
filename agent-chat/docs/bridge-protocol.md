@@ -429,9 +429,9 @@ gives up at once and the terminal dialog shows.
   id), `how` and `outcome`. A field of the entry never replaces `at`,
   `panel` or `reason`.
   - `send press`: the press itself. `how` is `click` or `key`. `outcome`
-    is `sending`, `unanswered` (a question has no answer yet), `busy` (the
-    card is typing already) or `stopped earlier` (the card stopped on an
-    earlier try).
+    is `sending`, `unanswered` (a question has no answer yet) or `busy` (the
+    card is typing already). A stopped card shows no Send stop, so it
+    notes no press.
   - `send result`: how the send ended, with no `how`. `outcome` is `sent`,
     `stopped: <why>`, `still typing`, `not typed` or `unanswered`.
   - `card press`: a press on a card the panel no longer holds. `how` is

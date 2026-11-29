@@ -40,15 +40,17 @@ export const tabbed = (card) => card.questions.length > 1;
 
 const optionStops = (card, q) => card.questions[q].options.map((_o, option) => ({ q, option }));
 
-export function stops(card, tab = 0) {
-  if (!tabbed(card)) return [...optionStops(card, 0), { q: 0, other: true }, { submit: true }, { cancel: true }, { back: true }];
-  if (tab >= card.questions.length) return [{ submit: true }, { cancel: true }, { back: true }];
-  return [...optionStops(card, tab), { q: tab, other: true }, ...(card.questions[tab].multiSelect ? [{ q: tab, next: true }] : []), { cancel: true }, { back: true }];
+export function stops(card, tab = 0, stopped = false) {
+  const send = stopped ? [] : [{ submit: true }];
+  const ends = stopped ? [{ back: true }] : [{ cancel: true }, { back: true }];
+  if (!tabbed(card)) return [...optionStops(card, 0), { q: 0, other: true }, ...send, ...ends];
+  if (tab >= card.questions.length) return [...send, ...ends];
+  return [...optionStops(card, tab), { q: tab, other: true }, ...(card.questions[tab].multiSelect ? [{ q: tab, next: true }] : []), ...ends];
 }
 
 const KINDS = ["other", "next", "submit", "cancel", "back"];
 
-export const stopOf = (card, match, tab = 0) => stops(card, tab).findIndex((s) => s.q === match.q && s.option === match.option && KINDS.every((kind) => Boolean(s[kind]) === Boolean(match[kind])));
+export const stopOf = (card, match, tab = 0, stopped = false) => stops(card, tab, stopped).findIndex((s) => s.q === match.q && s.option === match.option && KINDS.every((kind) => Boolean(s[kind]) === Boolean(match[kind])));
 
 export const ownText = (state, at) => withPaths(state.texts[at], state.files?.[at]);
 
@@ -123,11 +125,11 @@ export function dropTarget(card, state) {
 
 export const toTab = (card, state, tab) => (tabbed(card) ? { ...state, tab: Math.max(0, Math.min(card.questions.length, tab)), cursor: 0 } : state);
 
-export const after = (card, state, q) => (tabbed(card) ? toTab(card, state, q + 1) : { ...state, cursor: stopOf(card, { submit: true }) });
+export const after = (card, state, q) => (tabbed(card) ? toTab(card, state, q + 1) : { ...state, cursor: stops(card, 0, state.stopped).findIndex((s) => s.submit || s.back) });
 
 export function cardStep(card, state, action) {
   const tab = state.tab ?? 0;
-  const list = stops(card, tab);
+  const list = stops(card, tab, state.stopped);
   const here = Math.max(0, Math.min(list.length - 1, state.cursor));
   const stop = list[here];
   const move = (cursor) => ({ state: { ...state, cursor: Math.max(0, Math.min(list.length - 1, cursor)) }, effect: null });
@@ -146,7 +148,6 @@ export function cardStep(card, state, action) {
       if (stop.other) return { state: at, effect: "type" };
       if (stop.back) return { state: at, effect: "back" };
       if (stop.next) return { state: after(card, at, stop.q), effect: null };
-      if (state.stopped && (stop.submit || stop.cancel)) return { state: at, effect: null };
       if (stop.cancel) return { state: at, effect: "cancel" };
       if (stop.submit) {
         const missing = unanswered(card, state);

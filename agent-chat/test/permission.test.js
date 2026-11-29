@@ -135,8 +135,11 @@ test("permissionStep picks an option, types a note, leaves for the terminal, and
   assert.equal(permissionStep(state, "last").state.cursor, 4);
   assert.equal(permissionStep(state, "feed").effect, "feed");
   assert.equal(permissionStep({ ...state, sending: true }, "choose").effect, null);
-  assert.equal(permissionStep({ ...state, stopped: { typed: false, why: "x" } }, "choose").effect, null);
-  assert.equal(permissionStep({ ...state, stopped: { typed: false, why: "x" }, cursor: 4 }, "choose").effect, "back");
+  const stopped = { ...state, stopped: { typed: false, why: "x" } };
+  assert.deepEqual(permissionStops(prompt, stopped.stopped), [{ back: true }], "a stopped card hides its rows, so only Answer in terminal is a stop");
+  for (const action of ["next", "prev", "first", "last"]) assert.equal(permissionStep(stopped, action).state.cursor, 0);
+  assert.equal(permissionStep(stopped, "choose").effect, "back");
+  assert.equal(permissionStep({ ...stopped, cursor: 4 }, "choose").effect, "back");
 });
 
 test("an option is its digit, sent right after the barrier, the screen and the status, and Claude receives it", async () => {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COMPOSE_CONTEXT, ENTER_ACTION, NEWLINE_ACTION, afterEnter, boxKey, draftKey, earlyWhy, innerBindings, openFence, plainBindings, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
+import { afterEnter, boxKey, draftKey, earlyWhy, openFence, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 const json = (doc, code = 0) => ({ code, stdout: JSON.stringify(doc), stderr: "" });
@@ -134,13 +134,7 @@ test("sendNowArgs presses ctrl+enter, the key Claude Code names for sending a qu
   assert.equal(sentWhy(json({ status: "working", turn: 1 })), null);
 });
 
-test("the keymap keeps only Enter and Shift+Enter, in the box's context", () => {
-  for (const list of [plainBindings(), innerBindings()]) {
-    assert.deepEqual(list.map((b) => [b.keystroke, b.action]), [["enter", ENTER_ACTION], ["shift-enter", NEWLINE_ACTION]]);
-  }
-  assert.deepEqual(plainBindings().map((b) => b.context), [COMPOSE_CONTEXT, COMPOSE_CONTEXT]);
-  assert.deepEqual(innerBindings().map((b) => b.context.split(" > ")[0]), [COMPOSE_CONTEXT, COMPOSE_CONTEXT]);
-  assert.ok(innerBindings().every((b) => b.context.includes(" > ")));
+test("the draft is kept per terminal", () => {
   assert.equal(draftKey("t1"), "agent-chat.draft.t1");
 });
 

@@ -58,7 +58,8 @@ export async function resolve(specifier, context, next) {
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const { default: AgentChat } = await import("../mods/agent-chat/main.js");
-const { LOAD_MS, STUCK_MS } = await import("../mods/agent-chat/card.js");
+const { LOAD_MS, STUCK_MS, stops } = await import("../mods/agent-chat/card.js");
+const { permissionStops } = await import("../mods/agent-chat/permission.js");
 const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-chat/panel.js");
 const { FOLDER, KEEP_DAYS } = await import("../mods/agent-chat/preview.js");
 const { REFRESH_MS } = await import("../mods/agent-chat/keep.js");
@@ -2654,7 +2655,20 @@ function claudeAt(status = { app: "claude-code", state: "idle" }, sent = () => (
 }
 
 const sends = (calls) => calls.filter(([cmd]) => cmd === "send");
-const act = (name, cx) => globalThis.handlers.find(([k, , , action]) => k === "on_action" && action === name)[1]({ action: name }, cx);
+const shownStops = (view, id, cx) => {
+  draw(view);
+  const shown = new Set();
+  const click = view.cardClick;
+  view.cardClick = (_id, n) => shown.add(n);
+  for (const [k, fn, at] of globalThis.handlers) if (k === "on_click" && new RegExp(`^card-${id}-(stop-\\d+|row-\\d+|amend-\\w+|send|cancel|next|back)$`).test(at)) fn({}, cx);
+  view.cardClick = click;
+  return shown;
+};
+const pressEnter = (cx, event = {}) => {
+  globalThis.box.replace("\n");
+  globalThis.box.handlers.change({}, cx);
+  globalThis.box.handlers.submit(event, cx);
+};
 const keyOn = (id, keystroke, cx) => {
   const parts = keystroke.split("-");
   const modifiers = { platform: parts.includes("cmd"), shift: parts.includes("shift"), alt: parts.includes("alt"), control: parts.includes("ctrl") };
@@ -2683,12 +2697,11 @@ test("the message box sits last at the bottom, outside the chat's scroll area, a
   assert.equal(root.at(-1), "chat-composer");
   assert.deepEqual(globalThis.box.rows, [1, 8]);
   assert.ok(globalThis.textareas.length > 0 && globalThis.textareas.every((state) => state === globalThis.box));
-  assert.deepEqual(globalThis.styles.filter(([id, k]) => id === "chat-compose-box" && k === "key_context"), [["chat-compose-box", "key_context", "AgentChatComposer"]]);
   assert.deepEqual(globalThis.styles.filter(([id]) => id === "chat-composer").map(([, ...rest]) => rest), [["flex_none"]]);
   assert.ok(!globalThis.tree.some(([parent, kid]) => ["chat-wheel", "chat-rows"].includes(parent) && kid.startsWith("chat-compose")));
 });
 
-test("the box state is made once in init, and only Enter and Shift+Enter are bound, once for every copy, inside the box's own key context", async () => {
+test("the box state is made once in init, and the panel binds no keys and puts no key context or action on the box", async () => {
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Start")]));
   const { view } = await open();
@@ -2698,10 +2711,9 @@ test("the box state is made once in init, and only Enter and Shift+Enter are bou
   draw(view);
   draw(view);
   assert.equal(globalThis.box, box);
-  const bound = [
-    ["enter", "agent_chat_compose_enter", "AgentChatComposer"], ["shift-enter", "agent_chat_compose_newline", "AgentChatComposer"],
-  ];
-  assert.deepEqual(everBound.flat().map((b) => [b.keystroke, b.action, b.context.split(" > ")[0]]), [...bound, ...bound]);
+  assert.deepEqual(everBound, []);
+  assert.ok(!globalThis.styles.some(([id, k]) => id === "chat-compose-box" && k === "key_context"));
+  assert.ok(!globalThis.handlers.some(([k, , id]) => k === "on_action" && id === "chat-compose-box"));
 });
 
 test("Enter sends the box's Markdown to the panel's own terminal exactly as typed, as one prompt, and empties the box", async () => {
@@ -2709,7 +2721,7 @@ test("Enter sends the box's Markdown to the panel's own terminal exactly as type
   const { view, cx } = await composing();
   typeIn(MARKDOWN, cx);
   draw(view);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", MARKDOWN]]);
   assert.ok(calls.every((args) => args.includes("t1") && !args.includes("--force")));
@@ -2723,18 +2735,20 @@ test("Shift+Enter and Enter inside an open ``` fence add a line break and send n
   const { view, cx } = await composing();
   typeIn("Look:", cx);
   draw(view);
-  act("agent_chat_compose_newline", cx);
+  pressEnter(cx, { shift: true });
+  await settle();
   assert.equal(globalThis.box.text, "Look:\n");
   typeIn("Look:\n```js", cx);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
+  await settle();
   assert.equal(globalThis.box.text, "Look:\n```js\n");
   typeIn("Look:\n```js\nx()\n```", cx, { start: 12, end: 12 });
-  act("agent_chat_compose_enter", cx);
-  assert.equal(globalThis.box.text, "Look:\n```js\n\nx()\n```", "the cursor inside the fence decides");
+  pressEnter(cx);
   await settle();
+  assert.equal(globalThis.box.text, "Look:\n```js\n\nx()\n```", "the cursor inside the fence decides");
   assert.deepEqual(sends(calls), []);
   globalThis.box.range = null;
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "Look:\n```js\n\nx()\n```"]], "after the closing fence Enter sends");
 });
@@ -2797,7 +2811,7 @@ test("a code-looking text sent from the box comes back as a paste and shows exac
   const pastedText = "Got this:\n  FAILED  Tests\\Feature\\SeederTest\n\tat tests/SeederTest.php:221";
   typeIn(typedText, cx);
   draw(view);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", typedText]]);
   const paste = (id, text) => `\n\n<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">\n`;
@@ -2830,7 +2844,7 @@ test("a send from the box records its attached paths with the text in the sent l
   typeIn("Look at this", cx);
   handler("on_drop", "agent-chat")({ paths: ["/Users/me/Shot 1.png"] }, cx);
   draw(view);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "Look at this \"/Users/me/Shot 1.png\""]]);
   assert.deepEqual(JSON.parse(globalThis.localStorage.getItem("agent-chat.sent.t1")), [{ text: "Look at this \"/Users/me/Shot 1.png\"", files: ["/Users/me/Shot 1.png"] }]);
@@ -2867,7 +2881,7 @@ test("while a question card is open the box sends nothing, says why and keeps th
   const { view, cx } = await composing();
   typeIn("Never mind that", cx);
   draw(view);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(calls, []);
   assert.equal(globalThis.box.text, "Never mind that");
@@ -2887,7 +2901,7 @@ test("a terminal blocked on a dialog, a refused send or an unreadable state send
     const { view, cx } = await composing();
     typeIn("Keep me", cx);
     draw(view);
-    act("agent_chat_compose_enter", cx);
+    pressEnter(cx);
     await settle();
     assert.equal(sends(calls).length, sent ? 1 : 0);
     assert.equal(globalThis.box.text, "Keep me");
@@ -2903,7 +2917,7 @@ test("a terminal with no Claude session gets no send", async () => {
   live = [{ address: "t1", state: "live", agent: "codex" }];
   typeIn("Hello", cx);
   draw(view);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(calls, []);
   assert.match(noteOf(draw(view)), /no Claude Code session runs in this terminal/);
@@ -2927,11 +2941,12 @@ test("an edit made while the send is on its way stays in the box", async () => {
   const { view, cx } = await composing();
   typeIn("First", cx);
   draw(view);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   draw(view);
   assert.equal(globalThis.styles.findLast(([id, k]) => id === "chat-compose-send" && k === "tooltip")[2], "Sending…");
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
+  await settle();
   typeIn("First, then more", cx);
   release();
   await settle();
@@ -2946,7 +2961,7 @@ test("an edit during the send that changed the sent text keeps the box as it is 
   const { view, cx } = await composing();
   typeIn("First", cx);
   draw(view);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   typeIn("Fist", cx);
   release();
@@ -2974,7 +2989,7 @@ test("an hc get that fails or rejects sends nothing, says why and keeps the draf
     const { view, cx } = await composing();
     typeIn("Keep me", cx);
     draw(view);
-    act("agent_chat_compose_enter", cx);
+    pressEnter(cx);
     await settle();
     assert.deepEqual(sends(calls), []);
     assert.equal(globalThis.box.text, "Keep me");
@@ -2990,7 +3005,7 @@ test("a localStorage that throws still mounts the box, keeps what is typed and s
   typeIn("Still here", cx);
   draw(view);
   assert.equal(globalThis.box.text, "Still here");
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "Still here"]]);
   assert.equal(globalThis.box.text, "");
@@ -3004,7 +3019,7 @@ test("a refused send leaves a scrolled-up chat where it was", async () => {
   draw(view);
   handler("on_scroll_wheel", "chat-wheel")({ delta: { x: 0, y: 30 } }, cx);
   assert.equal(view.stick.pinned, false);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.equal(view.stick.pinned, false);
   scrolled = [];
@@ -3138,7 +3153,7 @@ test("a screenshot dropped from a temporary folder is copied at the drop, attach
   assert.ok(!text.includes("Screenshot 1.png"));
   assert.equal(noteOf(text.join("\n")), undefined);
   assert.ok(!calls.some(([command]) => command === "cp"), "the in-process read was enough");
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(sends(hc), [["send", "--json", "t1", "--", `"${copy}" ${notes}`]]);
 });
@@ -3155,7 +3170,7 @@ test("a screenshot that cannot be read is not attached, the dock says why and ho
   assert.ok(calls.some(([command, ...args]) => command === "stat" && args.at(-1) === shot), "the child process was tried after the in-process read failed");
   const note = draw(view).split("\n").find((line) => line.startsWith("Not added"));
   assert.equal(note, "Not added: Screenshot 2.png could not be read, because macOS keeps a screenshot thumbnail's file in a private temporary folder and deletes it soon. Let the thumbnail save to the Desktop first, then drop the saved file.");
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(sends(hc), [["send", "--json", "t1", "--", "Look /Users/me/a.txt"]]);
   assert.ok(!JSON.stringify(sends(hc)).includes("Screenshot 2"));
@@ -3430,7 +3445,7 @@ test("a send adds the attached paths after the text, quoted as needed, and empti
   typeIn("Look at these", cx);
   handler("on_drop", "agent-chat")({ paths: ["/a.png", "/My Notes/b.md"] }, cx);
   draw(view);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "Look at these /a.png \"/My Notes/b.md\""]]);
   assert.equal(globalThis.box.text, "");
@@ -3447,7 +3462,7 @@ test("attachments alone make a message: the button reads Send and Enter sends ju
   assert.equal(sendLabel(view), "Queue");
   liveAgents = [];
   assert.equal(sendLabel(view), "Send");
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "/a.png"]]);
   assert.deepEqual(view.files, []);
@@ -3459,7 +3474,7 @@ test("a refused send keeps the attachments, and one dropped while the send was o
   typeIn("Hold on", cx);
   handler("on_drop", "agent-chat")({ paths: ["/a.png"] }, cx);
   draw(view);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(view.files, ["/a.png"]);
   assert.deepEqual(storedFiles(), ["/a.png"]);
@@ -3532,7 +3547,7 @@ test("the chat keeps following its newest content as the box grows, and a send b
   scrolled = [];
   draw(view);
   assert.deepEqual(scrolled, []);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.equal(view.stick.pinned, true);
   draw(view);
@@ -3708,14 +3723,77 @@ test("Send answer with nothing ticked notes the press as unanswered, and a send 
     ["send press", "click", "sending"],
     ["send result", undefined, "stopped: the terminal is not waiting on a question"],
   ]);
-  assert.ok(!draw(view).split("\n").includes("Send answer"), "a stopped card shows no Send answer button, so only the keys reach its Send stop");
-  view.cardAct("toolu_1", "last", cx);
-  view.cardAct("toolu_1", "prev", cx);
-  view.cardAct("toolu_1", "prev", cx);
-  view.cardAct("toolu_1", "choose", cx);
+  assert.ok(!draw(view).split("\n").includes("Send answer"), "a stopped card shows no Send answer button");
+  const shown = shownStops(view, "toolu_1", cx);
+  assert.deepEqual([...shown].sort(), [0, 1, 2, 3, 4, 5], "the options, the own-answer row and Answer in terminal are drawn");
+  assert.equal(view.answers.get("toolu_1").cursor, 5, "the cursor that sat on Send moved to Answer in terminal");
+  const reached = new Set();
+  for (const key of ["j", "j", "j", "j", "j", "j", "j", "k", "k", "k", "k", "k", "k", "k", "end", "home"]) {
+    press(view, cx, key);
+    reached.add(view.answers.get("toolu_1").cursor);
+  }
+  press(view, cx, "tab");
+  press(view, cx, "tab");
+  reached.add(view.answers.get("toolu_1").cursor);
+  assert.deepEqual([...reached].sort(), [...shown].sort(), "j, k and Tab reach every shown control and no hidden one");
+  press(view, cx, "end");
+  press(view, cx, "enter");
+  assert.deepEqual(commands.at(-1), ["pane.focus", { terminal: "t1" }], "Answer in terminal still works by key");
   await settle();
-  assert.deepEqual((await sendNotes(view)).at(-1), { reason: "send press", card: "toolu_1", how: "key", outcome: "stopped earlier" });
+  assert.equal((await sendNotes(view)).length, 3, "no key reaches a Send stop on a stopped card");
   assert.ok(draw(view).split("\n").includes("Did not type: the terminal is not waiting on a question. Answer in the terminal."), "the stop stays on the card");
+});
+
+test("a stopped card with two questions draws and reaches only its shown stops on a question tab, and only Answer in terminal on the review tab", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Ask me")]));
+  asks("toolu_1", "t1", [manyQ, otherQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-cancel", cx);
+  await until(() => Boolean(view.answers.get("toolu_1")?.stopped));
+  const card = view.cards.find((c) => c.id === "toolu_1");
+  const state = view.answers.get("toolu_1");
+  assert.equal(state.tab, 0);
+  const list = stops(card, 0, state.stopped);
+  assert.deepEqual(list, [{ q: 0, option: 0 }, { q: 0, option: 1 }, { q: 0, option: 2 }, { q: 0, other: true }, { q: 0, next: true }, { back: true }]);
+  const drawn = draw(view);
+  assert.ok(!globalThis.tree.some(([, kid]) => kid === "card-toolu_1-cancel"), "no Cancel question button");
+  assert.ok(drawn.split("\n").includes("Answer in terminal") && drawn.split("\n").includes("Next"));
+  const shown = shownStops(view, "toolu_1", cx);
+  assert.deepEqual([...shown].sort(), list.map((_s, n) => n));
+  const reached = new Set();
+  for (const key of ["home", "j", "j", "j", "j", "j", "j", "k", "k", "k", "k", "k", "k", "end", "home"]) {
+    press(view, cx, key);
+    reached.add(view.answers.get("toolu_1").cursor);
+  }
+  press(view, cx, "tab");
+  press(view, cx, "tab");
+  reached.add(view.answers.get("toolu_1").cursor);
+  assert.deepEqual([...reached].sort(), [...shown].sort());
+  press(view, cx, "right");
+  press(view, cx, "right");
+  assert.equal(view.answers.get("toolu_1").tab, 2);
+  draw(view);
+  for (const id of ["card-toolu_1-send", "card-toolu_1-cancel"]) assert.ok(!globalThis.tree.some(([, kid]) => kid === id), `${id} is not drawn`);
+  assert.deepEqual([...shownStops(view, "toolu_1", cx)], [0]);
+  assert.deepEqual(stops(card, 2, view.answers.get("toolu_1").stopped)[view.answers.get("toolu_1").cursor], { back: true });
+  press(view, cx, "j");
+  assert.equal(view.answers.get("toolu_1").cursor, 0);
+});
+
+test("a Cancel that stops typing leaves the cursor on Answer in terminal, the last stop the stopped card shows", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([prompt("u1", "Ask me")]));
+  asks("toolu_1", "t1", [liveQ]);
+  const { view, cx } = await open();
+  draw(view);
+  clickOn("card-toolu_1-cancel", cx);
+  await until(() => Boolean(view.answers.get("toolu_1")?.stopped));
+  assert.ok(!shownStops(view, "toolu_1", cx).has(6));
+  assert.equal(view.answers.get("toolu_1").cursor, 5);
+  press(view, cx, "enter");
+  assert.deepEqual(commands.at(-1), ["pane.focus", { terminal: "t1" }]);
 });
 
 test("a second press of Send answer while the card types its first answer is noted as busy, and the first send still goes through", async () => {
@@ -4094,6 +4172,32 @@ test("a card whose prompt differs from the terminal types nothing and leaves the
   assert.deepEqual(typedKeys(sim), []);
   assert.ok(draw(view).includes("Did not type: the prompt's cursor has moved. Answer in the terminal."));
   assert.ok(existsSync(permissionPath("toolu_P")));
+  assert.deepEqual([...shownStops(view, "toolu_P", cx)], [0], "the stopped card draws only Answer in terminal");
+  for (const key of ["j", "j", "k", "end", "home"]) {
+    press(view, cx, key);
+    assert.equal(view.answers.get("toolu_P").cursor, 0, `${key} keeps the cursor on Answer in terminal`);
+  }
+  press(view, cx, "enter");
+  assert.deepEqual(commands.at(-1), ["pane.focus", { terminal: "t1" }]);
+  assert.deepEqual(typedKeys(sim), []);
+});
+
+test("a permission card that stops on a later row pulls the cursor back to Answer in terminal before any key", async () => {
+  const sim = promptIn();
+  asksPermission();
+  const { view, cx } = await openReady();
+  draw(view);
+  press(view, cx, "a");
+  const rows = permissionStops(view.answers.get("toolu_P").prompt);
+  const second = rows.findIndex((stop) => stop.row === 2 && !stop.amend);
+  assert.ok(second > 0);
+  for (let n = 0; n < second; n += 1) press(view, cx, "j");
+  assert.equal(view.answers.get("toolu_P").cursor, second);
+  sim.cursor = 3;
+  press(view, cx, "enter");
+  await until(() => view.answers.get("toolu_P").stopped);
+  assert.equal(view.answers.get("toolu_P").cursor, 0);
+  assert.deepEqual(typedKeys(sim), []);
 });
 
 test("a plain No or Esc in the terminal, which runs no hook, clears the card once the prompt has left for three checks", async () => {
@@ -4931,7 +5035,7 @@ test("Send while a stop is on its way sends nothing and keeps the text", async (
   typeIn("Then do this", cx);
   draw(view);
   clickOn("chat-compose-send", cx);
-  act("agent_chat_compose_enter", cx);
+  pressEnter(cx);
   await settle();
   assert.deepEqual(sends(held.calls), []);
   assert.equal(globalThis.box.text, "Then do this");

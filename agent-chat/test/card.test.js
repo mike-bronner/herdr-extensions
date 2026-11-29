@@ -171,13 +171,27 @@ test("a tab counts as answered once its question has a pick or a typed answer", 
   assert.equal(answerFor(pick, [], " "), null);
 });
 
-test("a card that stopped typing offers only the terminal: send and cancel do nothing, back still works", () => {
-  const stopped = { ...freshState(card), picks: [[0], [1]], tab: 2, stopped: { ok: false, typed: false, why: "x" } };
-  assert.equal(cardStep(card, { ...stopped, cursor: 0 }, "choose").effect, null);
-  assert.equal(cardStep(card, { ...stopped, cursor: 1 }, "choose").effect, null);
-  assert.equal(cardStep(card, { ...stopped, cursor: 2 }, "choose").effect, "back");
-  assert.equal(cardStep(card, { ...stopped, tab: 0, cursor: 3 }, "choose").effect, null);
-  assert.equal(cardStep(card, { ...stopped, cursor: 0 }, "next").state.cursor, 1);
+test("a stopped card's stops leave out Send and Cancel, which it hides, and keep its options, own answer, Next and Answer in terminal", () => {
+  const why = { ok: false, typed: false, why: "x" };
+  assert.deepEqual(stops(single, 0, why), [{ q: 0, option: 0 }, { q: 0, option: 1 }, { q: 0, other: true }, { back: true }]);
+  assert.deepEqual(stops(card, 0, why), [{ q: 0, option: 0 }, { q: 0, option: 1 }, { q: 0, other: true }, { back: true }]);
+  assert.deepEqual(stops(card, 1, why), [{ q: 1, option: 0 }, { q: 1, option: 1 }, { q: 1, option: 2 }, { q: 1, other: true }, { q: 1, next: true }, { back: true }]);
+  assert.deepEqual(stops(card, 2, why), [{ back: true }]);
+  assert.equal(stopOf(single, { submit: true }, 0, why), -1);
+  assert.equal(stopOf(single, { back: true }, 0, why), 3);
+});
+
+test("on a stopped card the keys reach only the stops it shows: back still works, and a single-select pick moves to Answer in terminal", () => {
+  const stopped = { ...freshState(card), picks: [[0], [1]], tab: 2, cursor: 0, stopped: { ok: false, typed: false, why: "x" } };
+  assert.equal(cardStep(card, stopped, "choose").effect, "back");
+  assert.equal(cardStep(card, stopped, "next").state.cursor, 0);
+  assert.equal(cardStep(card, { ...stopped, tab: 0 }, "last").state.cursor, 3);
+  assert.equal(cardStep(card, { ...stopped, tab: 0, cursor: 3 }, "choose").effect, "back");
+  assert.equal(cardStep(card, { ...stopped, tab: 0, cursor: 2 }, "choose").effect, "type");
+  const lone = { ...freshState(single), stopped: stopped.stopped };
+  const picked = cardStep(single, lone, "choose").state;
+  assert.deepEqual([picked.picks[0], stops(single, 0, picked.stopped)[picked.cursor]], [[0], { back: true }]);
+  assert.equal(cardStep(single, freshState(single), "choose").state.cursor, stopOf(single, { submit: true }));
 });
 
 test("a card that is sending ignores every action", () => {

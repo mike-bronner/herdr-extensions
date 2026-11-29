@@ -12,7 +12,7 @@ import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, unsentWhy, withFiles, withoutCards, zoomedIn } from "./card.js";
 import { call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
-import { COMPOSE_CONTEXT, COMPOSE_ROWS, ENTER_ACTION, NEWLINE_ACTION, afterEnter, boxKey, draftKey, earlyWhy, innerBindings, plainBindings, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
+import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, earlyWhy, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
@@ -51,8 +51,6 @@ const cardDone = (turns, card) => (card.kind === "permission" ? callDone(turns, 
 const stoppedText = (result) => result.typed
   ? `Stopped typing: ${result.why}. The terminal dialog may hold part of the answer, so finish it there.`
   : `Did not type: ${result.why}. Answer in the terminal.`;
-
-let bound = false;
 
 const imagesOf = (item) => (Array.isArray(item.images) ? item.images : []);
 
@@ -206,12 +204,6 @@ export default class AgentChat extends View {
       this.composing = false;
       cx.notify();
     });
-    if (!bound) {
-      bound = true;
-      for (const bindings of [plainBindings(), innerBindings()]) {
-        try { cx.bind_keys(bindings); } catch {}
-      }
-    }
     if (checking()) return;
     cx.spawn(async (cx) => {
       await this.refreshKept(cx);
@@ -580,15 +572,15 @@ export default class AgentChat extends View {
     if (!card || !state) return this.cardGone(id, how);
     if (card.kind === "permission") return this.permissionAct(card, state, action, cx, at);
     const { state: next, effect } = cardStep(card, at === undefined ? state : { ...state, cursor: at }, action);
-    const list = stops(card, state.tab ?? 0);
+    const list = stops(card, state.tab ?? 0, state.stopped);
     if ((action === "choose" || action === "toggle") && list[Math.max(0, Math.min(list.length - 1, at ?? state.cursor))]?.submit) {
-      this.log("send press", { card: id, how, outcome: state.sending ? "busy" : state.stopped ? "stopped earlier" : effect === "send" ? "sending" : "unanswered" });
+      this.log("send press", { card: id, how, outcome: state.sending ? "busy" : effect === "send" ? "sending" : "unanswered" });
     }
     this.answers.set(id, next);
     if (next.files !== state.files) this.hovered = null;
     this.active = id;
     this.zone = effect === "feed" ? "feed" : "card";
-    if (effect === "type") this.startTyping(card, stops(card, next.tab)[next.cursor].q);
+    if (effect === "type") this.startTyping(card, stops(card, next.tab, next.stopped)[next.cursor].q);
     if (effect === "send") cx.spawn(async (cx) => this.send(cx, card));
     if (effect === "cancel") cx.spawn(async (cx) => this.typeFor(cx, card, (io) => typeCancel(io, this.terminal, card)));
     if (effect === "back") this.leave();
@@ -596,7 +588,7 @@ export default class AgentChat extends View {
 
   permissionAct(card, state, action, cx, at) {
     const { state: next, effect } = permissionStep(at === undefined ? state : { ...state, cursor: at }, action);
-    const stop = permissionStops(next.prompt)[next.cursor];
+    const stop = permissionStops(next.prompt, next.stopped)[next.cursor];
     this.answers.set(card.id, next);
     this.active = card.id;
     this.zone = effect === "feed" ? "feed" : "card";
@@ -769,7 +761,10 @@ export default class AgentChat extends View {
       return;
     }
     const now = this.answers.get(card.id);
-    if (now) this.answers.set(card.id, { ...now, sending: false, stopped: result });
+    if (now) {
+      const left = card.kind === "permission" ? permissionStops(now.prompt, true) : stops(card, now.tab ?? 0, true);
+      this.answers.set(card.id, { ...now, sending: false, stopped: result, cursor: Math.min(now.cursor, left.length - 1) });
+    }
     cx.notify();
   }
 
@@ -1392,7 +1387,7 @@ export default class AgentChat extends View {
     const tab = tabbed(card) ? state.tab ?? 0 : 0;
     const here = (n) => keyed && state.cursor === n;
     const done = Boolean(answerOf(card, state));
-    const at = (match) => stopOf(card, match, tab);
+    const at = (match) => stopOf(card, match, tab, state.stopped);
     const button = (n, id, label, enabled) => div().id(`card-${card.id}-${id}`).px(10).py(4).rounded(6).text_size(12).cursor_pointer()
       .border_1().border_color(here(n) ? t.accent : t.border)
       .text_color(enabled ? t.foreground : t.dim)
@@ -1462,7 +1457,7 @@ export default class AgentChat extends View {
       .on_click((_e, cx) => this.cardClick(card.id, n, "choose", cx));
     const who = card.agent_id ? `The ${card.agent_type || "sub"} agent asks for permission` : "Claude asks for permission";
     const shown = state.prompt && !state.sending && !state.stopped;
-    const stops = permissionStops(state.prompt);
+    const stops = permissionStops(state.prompt, state.stopped);
     return v_flex().id(`card-${card.id}`).px(12).py(10).gap(8).rounded(10).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
       .child(div().text_size(11).text_color(t.dim).child(state.sending ? "Typing into the terminal…" : who))
       .child(div().text_size(14).text_color(t.foreground).child(card.tool_name))
@@ -1543,10 +1538,6 @@ export default class AgentChat extends View {
 
   focusChips(where, at, cx) {
     const list = this.chipsOf(where);
-    if (!list.length) {
-      cx.propagate();
-      return;
-    }
     if (where !== "box" && this.typing) this.endTyping(cx, false, false);
     if (where !== "box") {
       this.active = where.id;
@@ -1685,9 +1676,6 @@ export default class AgentChat extends View {
         .child(h_flex().id("chat-composer-row").gap(2).items_end()
           .child(button("chat-compose-files", PAPERCLIP_ICON, "Attach files", "Attach files · ⌘O, or drop them anywhere · ⌥⇥ moves to them", true, (cx) => this.pick(cx)))
           .child(div().id("chat-compose-box").relative().flex_1().min_w(0).p(COMPOSE_PAD)
-            .key_context(COMPOSE_CONTEXT)
-            .on_action(ENTER_ACTION, (_e, cx) => this.enter(cx, this.box.value(), false))
-            .on_action(NEWLINE_ACTION, (_e, cx) => this.newline(cx))
             .on_key_down((e, cx) => this.composeKey(e, cx))
             .child(Textarea.new(this.box).id("chat-compose-input").w_full().p(0).text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.foreground))
             .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(COMPOSE_PAD).left(COMPOSE_PAD).right(COMPOSE_PAD).truncate().text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.dim).child(COMPOSE_HINT))))

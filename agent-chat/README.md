@@ -141,7 +141,9 @@ This folder has three parts:
   - **Cancel question** presses Esc in the dialog.
   - **Answer in terminal** moves the focus to the terminal.
   - The card checks the dialog before each key. When the dialog differs from
-    the card, or you touched it, the card stops and says why.
+    the card, or you touched it, the card stops and says why. A stopped card
+    hides its Send and Cancel buttons, and an approval card also hides its
+    options, so the keys move only between the controls it still shows.
   - Before it submits a multi-select answer, the card checks the dialog's
     review against the answer as Claude Code writes it. Claude Code puts
     each pick, and your own text, in quotes when it holds a comma and a

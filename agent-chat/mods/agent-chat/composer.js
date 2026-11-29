@@ -1,23 +1,8 @@
-export const COMPOSE_CONTEXT = "AgentChatComposer";
-export const ENTER_ACTION = "agent_chat_compose_enter";
-export const NEWLINE_ACTION = "agent_chat_compose_newline";
 export const CLEAR_KEY = "cmd-shift-backspace";
 export const PICK_KEY = "cmd-o";
 export const BOX_FILES_KEY = "alt-tab";
 export const COMPOSE_ROWS = [1, 8];
 export const draftKey = (terminal) => `agent-chat.draft.${terminal}`;
-
-const INNER = `${COMPOSE_CONTEXT} > !AgentChatComposerNone`;
-
-export const plainBindings = () => [
-  { keystroke: "enter", action: ENTER_ACTION, context: COMPOSE_CONTEXT },
-  { keystroke: "shift-enter", action: NEWLINE_ACTION, context: COMPOSE_CONTEXT },
-];
-
-export const innerBindings = () => [
-  { keystroke: "enter", action: ENTER_ACTION, context: INNER },
-  { keystroke: "shift-enter", action: NEWLINE_ACTION, context: INNER },
-];
 
 export const boxKey = (event) => ({ [PICK_KEY]: "pick", [CLEAR_KEY]: "clear", [BOX_FILES_KEY]: "files" })[event?.keystroke] ?? null;
 
