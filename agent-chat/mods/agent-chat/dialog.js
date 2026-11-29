@@ -186,7 +186,8 @@ function driver(io, terminal) {
     const got = await call(io, ["get", terminal]);
     const bad = blockedOn(got, undefined);
     if (bad) stop(bad);
-    if (!squash(got.status.msg).includes(squash(card.questions[0].question))) stop("the terminal is waiting on another question");
+    const msg = String(got.status.msg ?? "");
+    if (/^\s*answer:/i.test(msg) && !squash(msg).includes(squash(card.questions[0].question))) stop("the terminal is waiting on another question");
     if (!Number.isFinite(got.turn)) stop("the terminal reports no turn");
     run.turn = got.turn;
     const block = dialogBlock(await screen());

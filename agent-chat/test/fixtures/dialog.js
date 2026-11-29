@@ -12,9 +12,9 @@ function wrap(text, width) {
   return [...out, line];
 }
 
-export function claudeDialog(questions, { terminal = "t1", turn = 7, width = 200 } = {}) {
+export function claudeDialog(questions, { terminal = "t1", turn = 7, width = 200, msg } = {}) {
   const sim = {
-    terminal, turn, width, questions,
+    terminal, turn, width, questions, msg,
     state: "blocked",
     tab: 0,
     cursor: questions.map(() => 1),
@@ -159,7 +159,7 @@ export function claudeDialog(questions, { terminal = "t1", turn = 7, width = 200
       return reply({
         address: sim.terminal, turn: sim.turn,
         status: sim.state === "blocked"
-          ? { app: "claude-code", kind: "question", msg: `answer: ${questions[0].question} (${questions[0].options.map((o) => o.label).join(" · ")})`, state: "blocked" }
+          ? { app: "claude-code", kind: "question", msg: sim.msg ?? `answer: ${questions[0].question} (${questions[0].options.map((o) => o.label).join(" · ")})`, state: "blocked" }
           : { app: "claude-code", state: sim.state },
       });
     }

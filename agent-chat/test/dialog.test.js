@@ -175,6 +175,42 @@ test("the pre-check types nothing when the status names another question or repo
   noKeys(late);
 });
 
+test("a generic status message lets the answer and the cancel type once the screen shows the card's question", async () => {
+  const sim = claudeDialog([fruit], { msg: "input needed" });
+  assert.deepEqual(await typeAnswer(ioFor(sim), "t1", cardOf([fruit]), stateOf([[1]])), { ok: true });
+  assert.deepEqual(keysSent(sim), ["2"]);
+  assert.deepEqual(sim.result.answers, { "Which fruit do you want?": "Banana" });
+  const cancel = claudeDialog([fruit], { msg: "input needed" });
+  assert.deepEqual(await typeCancel(ioFor(cancel), "t1", cardOf([fruit])), { ok: true });
+  assert.deepEqual(keysSent(cancel), ["esc"]);
+  assert.equal(cancel.result.status, "declined");
+});
+
+test("a status message that names another question stops the answer and the cancel, though the screen shows the card's question", async () => {
+  const msg = "answer: Size? (Small · Large)";
+  const sim = claudeDialog([fruit], { msg });
+  assert.deepEqual(await typeAnswer(ioFor(sim), "t1", cardOf([fruit]), stateOf([[0]])), { ok: false, typed: false, why: "the terminal is waiting on another question" });
+  noKeys(sim);
+  const cancel = claudeDialog([fruit], { msg });
+  assert.deepEqual(await typeCancel(ioFor(cancel), "t1", cardOf([fruit])), { ok: false, typed: false, why: "the terminal is waiting on another question" });
+  noKeys(cancel);
+});
+
+test("a screen that asks another question stops the answer and the cancel, whatever the status message says", async () => {
+  for (const msg of ["input needed", "answer: Which fruit do you want? (Apple · Banana · Cherry)", ""]) {
+    const sim = claudeDialog([size], { msg });
+    const out = await typeAnswer(ioFor(sim), "t1", cardOf([fruit]), stateOf([[0]]));
+    assert.equal(out.typed, false);
+    assert.equal(out.ok, false);
+    noKeys(sim);
+    const cancel = claudeDialog([size], { msg });
+    assert.equal((await typeCancel(ioFor(cancel), "t1", cardOf([fruit]))).ok, false);
+    noKeys(cancel);
+  }
+  const named = claudeDialog([size], { msg: "input needed" });
+  assert.equal((await typeAnswer(ioFor(named), "t1", cardOf([fruit]), stateOf([[0]]))).why, 'the dialog on screen does not ask "Which fruit do you want?"');
+});
+
 test("the pre-check types nothing when the screen shows other options than the card", async () => {
   const sim = claudeDialog([{ ...fruit, options: [...fruit.options.slice(0, 2), { label: "Durian", description: "d" }] }]);
   const out = await typeAnswer(ioFor(sim), "t1", cardOf([fruit]), stateOf([[0]]));
