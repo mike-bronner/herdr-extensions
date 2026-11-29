@@ -6,14 +6,14 @@ import {
   limitLabel, percent, resetText, clock, creditsAmount, creditsDetail, notice, windowLabel, groupName, groupHeading, windowReset, codexCreditsText,
   CAPPED, creditsReset, accountKey, heat, isLight,
 } from "./usage.js";
-import { sprite, moodOf, CODEX_LOGO } from "./mascot.js";
+import { sprite, moodOf, CODEX_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./mascot.js";
 
 const STORE = "machines";
 const VIEW = "view";
 const NARROW = 160;
 const HEAD_PX = 34;
 const OPEN_PX = 360;
-const ORDER = { claude: 0, codex: 1 };
+const ORDER = { claude: 0, codex: 1, opencode: 2, cursor: 3, copilot: 4, grok: 5, kiro: 6, kimi: 7 };
 
 function load() {
   try {
@@ -36,7 +36,7 @@ function loadExpanded() {
 const heatOf = (t, l) => heat(l.usedPercent, l.severity, isLight(t.chrome));
 const tones = (t) => ({ low: t.ansi2, medium: t.ansi3, high: t.blocked ?? t.ansi3, critical: t.ansi1, quiet: t.dim, warn: t.ansi3, alert: t.blocked ?? t.ansi1 });
 const figuresOf = (a) => (a.usage.ok ? a.usage : a.kept?.usage);
-const known = (a) => a.agent === "claude" || a.agent === "codex";
+const known = (a) => Object.hasOwn(ORDER, a.agent);
 const limitName = (a, figures, l, i) => {
   if (a.agent !== "codex") return limitLabel(l);
   const group = groupName(figures.limits, i);
@@ -145,7 +145,7 @@ export default class Usage extends View {
     if (s?.error) return { tone: "alert", text: s.error };
     if (!s?.at && s?.busy) return { tone: "quiet", text: "Checking…" };
     if (!s?.at && !s?.accounts?.length) return { tone: "quiet", text: "Not checked yet" };
-    if (s?.at && !s.accounts.length) return { tone: "quiet", text: "No Claude Code or Codex sign-ins found" };
+    if (s?.at && !s.accounts.length) return { tone: "quiet", text: "No sign-ins found for any supported agent" };
     return null;
   }
 
@@ -179,10 +179,11 @@ export default class Usage extends View {
         ctx: g.best.ctx,
         machines: [...new Set(g.copies.map((c) => c.machine))].map((name) => ({ name, n: failed.find((f) => f.machine === name)?.n ?? null })),
         others: failed.filter((f) => !f.best && f.n),
+        pi: g.copies.some((c) => c.a.source === "pi") ? (g.copies.every((c) => c.a.source === "pi") ? "via Pi" : "also via Pi") : null,
         top: figures ? worst(figures.limits, now) : null,
       };
     });
-    accounts.sort((x, y) => (ORDER[x.a.agent] ?? 2) - (ORDER[y.a.agent] ?? 2));
+    accounts.sort((x, y) => (ORDER[x.a.agent] ?? 8) - (ORDER[y.a.agent] ?? 8));
     return { notices, accounts, many: list.length > 1 };
   }
 
@@ -197,8 +198,8 @@ export default class Usage extends View {
       .children(s.rects.map((p) => div().absolute().left(p.c * u).top(p.r * u).w(p.w * u).h(p.h * u).bg(paint(p))));
   }
 
-  codex(id, color, size) {
-    return div().id(id).flex_none().size(size).child(svg(CODEX_LOGO).size(size).text_color(color));
+  logo(id, path, color, w, h) {
+    return div().id(id).flex_none().w(w).h(h).child(svg(path).w(w).h(h).text_color(color));
   }
 
   face(t, id, a, ctx, size) {
@@ -208,7 +209,15 @@ export default class Usage extends View {
     const mood = top ? moodOf(top.level) : figures ? "calm" : n?.tone === "alert" ? "ko" : "sleep";
     const color = mood === "sleep" ? t.dim : mood === "ko" ? tones(t).alert : top ? heatOf(t, top.limit) : heat(0, null, isLight(t.chrome));
     const u = Math.max(1, Math.round(size / 10));
-    return a.agent === "codex" ? this.codex(id, color, sprite(mood).rows * u) : this.claude(t, id, mood, color, u);
+    const h = sprite(mood).rows * u;
+    if (a.agent === "codex") return this.logo(id, CODEX_LOGO, color, h, h);
+    if (a.agent === "opencode") return this.logo(id, OPENCODE_LOGO, color, h * 0.8, h);
+    if (a.agent === "cursor") return this.logo(id, CURSOR_LOGO, color, Math.round(h * 0.8775 * 2) / 2, h);
+    if (a.agent === "copilot") return this.logo(id, COPILOT_LOGO, color, Math.round((h * 24) / 19 * 2) / 2, h);
+    if (a.agent === "grok") return this.logo(id, GROK_LOGO, color, Math.round((h * 24) / 23.04 * 2) / 2, h);
+    if (a.agent === "kiro") return this.logo(id, KIRO_LOGO, color, Math.round((h * 666) / 800 * 2) / 2, h);
+    if (a.agent === "kimi") return this.logo(id, KIMI_LOGO, color, Math.round((h * 20.77) / 20 * 2) / 2, h);
+    return this.claude(t, id, mood, color, u);
   }
 
   bar(t, id, pct, color) {
@@ -250,6 +259,7 @@ export default class Usage extends View {
   }
 
   creditsRows(t, a, id, c) {
+    if (a.agent === "copilot") return [this.plain(t, id, c.label, "unlimited")];
     if (a.agent === "codex") {
       const text = codexCreditsText(c);
       return text ? [this.plain(t, id, "Credits", text)] : [];
@@ -276,7 +286,8 @@ export default class Usage extends View {
         const mark = m.n && m.n.tone !== "quiet";
         const name = div().flex_none().text_color(m.n ? tones(t)[m.n.tone] : t.dim).when(Boolean(m.n), (el) => el.tooltip(m.n.text)).child(mark ? `${m.name} !` : m.name);
         return k ? [div().flex_none().text_color(t.dim).child("·"), name] : [name];
-      }));
+      }))
+      .when(Boolean(e.pi), (el) => el.child(div().flex_none().text_color(t.dim).child("·")).child(div().id(`${id}-pi`).flex_none().text_color(t.dim).child(e.pi)));
     const card = v_flex().id(id).px(7).pt(5).pb(6).gap(1).rounded(8).border(1).border_color(t.border).bg(t.foreground + "05").child(head).child(machinesLine);
     if (!known(a)) return card.child(this.line(t, `${id}-notice`, { tone: "quiet", text: `This mod cannot show ${a.agent} accounts yet` }));
     const figures = figuresOf(a);
@@ -291,7 +302,7 @@ export default class Usage extends View {
 
   summary(e) {
     const { a, ctx } = e;
-    const lines = [[a.label, a.plan ?? a.kept?.plan, e.machines.map((m) => m.name).join(", ")].filter(Boolean).join(" · ")];
+    const lines = [[a.label, a.plan ?? a.kept?.plan, e.machines.map((m) => m.name).join(", "), e.pi].filter(Boolean).join(" · ")];
     if (!known(a)) return [...lines, `This mod cannot show ${a.agent} accounts yet`].join("\n");
     const figures = figuresOf(a);
     const n = notice(a, ctx.next, ctx.now);
@@ -300,7 +311,8 @@ export default class Usage extends View {
     if (figures) {
       figures.limits.forEach((l, i) => lines.push(`${limitName(a, figures, l, i)} ${percent(l.usedPercent)} · ${limitReset(a, l, ctx.now)}`));
       const c = figures.credits;
-      if (c && a.agent === "codex") {
+      if (c && a.agent === "copilot") lines.push(`${c.label} unlimited`);
+      else if (c && a.agent === "codex") {
         const text = codexCreditsText(c);
         if (text) lines.push(`Credits ${text}`);
       } else if (c) {

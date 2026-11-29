@@ -99,6 +99,72 @@ const codex = (overrides = {}) => ({
   ...overrides,
 });
 
+const opencode = (overrides = {}) => ({
+  agent: "opencode",
+  name: "opencode",
+  folder: "opencode/ab12cd34",
+  label: "Acme Go",
+  email: "go@example.com",
+  organization: "Acme Go",
+  keyId: "ab12cd34",
+  plan: "Go",
+  planType: "go",
+  usage: {
+    ok: true,
+    limits: [
+      { kind: "rolling", usedPercent: 30, resetsAt: new Date(START + 2 * 3600_000).toISOString() },
+      { kind: "weekly", usedPercent: 64, resetsAt: new Date(2026, 11, 2, 9, 0).toISOString() },
+      { kind: "monthly", usedPercent: 50, resetsAt: new Date(2026, 11, 20).toISOString() },
+    ],
+  },
+  ...overrides,
+});
+
+const cursor = (overrides = {}) => ({
+  agent: "cursor",
+  name: "cursor",
+  folder: "cursor/cd34ef56",
+  label: "Cursor",
+  email: null,
+  organization: null,
+  keyId: "cd34ef56",
+  plan: "Pro",
+  planType: "pro",
+  usage: { ok: true, limits: [
+    { kind: "plan", usedPercent: 42.5, resetsAt: new Date(2026, 11, 29, 12, 30).toISOString() },
+    { kind: "api", usedPercent: 7, resetsAt: new Date(2026, 11, 29, 12, 30).toISOString() },
+  ] },
+  ...overrides,
+});
+
+const copilot = (overrides = {}) => ({
+  agent: "copilot",
+  name: "copilot",
+  folder: "copilot/ab12cd34",
+  label: "octo-cat",
+  email: null,
+  organization: null,
+  keyId: "ab12cd34",
+  plan: "Business",
+  planType: "business",
+  usage: { ok: true, limits: [{ kind: "ai_credits", usedPercent: 62.5, resetsAt: new Date(2026, 11, 20).toISOString() }], credits: null },
+  ...overrides,
+});
+
+const grok = (overrides = {}) => ({
+  agent: "grok",
+  name: "grok",
+  folder: "/Users/m/.grok",
+  label: "grok",
+  email: "grok@example.com",
+  organization: null,
+  keyId: "aa11bb22",
+  plan: "SuperGrok",
+  planType: "supergrok",
+  usage: { ok: true, limits: [{ kind: "weekly", usedPercent: 41.5, resetsAt: new Date(2026, 11, 2, 9, 0).toISOString() }] },
+  ...overrides,
+});
+
 const answer = (accounts) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", os: "Darwin" }, generatedAt: "x", accounts }) });
 
 let now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized;
@@ -317,7 +383,7 @@ test("a remote whose probe cannot start, fails or times out shows its reason in 
 test("a machine with no sign-ins says so", async () => {
   replies[""] = answer([]);
   const { view } = await start();
-  assert.match(shown(view), /No Claude Code or Codex sign-ins found/);
+  assert.match(shown(view), /No sign-ins found for any supported agent/);
 });
 
 test("each account fails on its own row with its reason, and the others still show", async () => {
@@ -750,6 +816,7 @@ test("the block starts folded: one mascot per account in one row, Claude first, 
   assert.deepEqual(call(byId(view, "usage-local:a1-cell-face"), "w"), ["w", 32]);
   assert.deepEqual(call(byId(view, "usage-local:a1-cell-face"), "h"), ["h", 20]);
   assert.deepEqual(mark(view, "usage-local:a0-cell-face").size, 20);
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face"), "w"), ["w", 20]);
   assert.deepEqual(mark(view, "usage-local:a0-cell-face").icon, "mods/usage/codex.svg");
   assert.doesNotMatch(shown(view), /%|This computer|studio/);
   assert.deepEqual(flat(byId(view, "usage-toggle")), ["Usage", "▸"]);
@@ -796,7 +863,7 @@ const oneLimit = (usedPercent, severity, kind = "session") => ({ ok: true, limit
 const mark = (view, id) => {
   const box = byId(view, id);
   const logo = box.kids[0];
-  return { size: call(box, "size")[1], icon: call(logo, "icon")?.[1], logoSize: call(logo, "size")?.[1], color: call(logo, "text_color")?.[1], parts: box.kids.length, inner: logo.kids.length, plain: !box.calls.some(([k]) => ["bg", "rounded", "border", "overflow_hidden"].includes(k)) };
+  return { size: call(box, "h")[1], icon: call(logo, "icon")?.[1], logoSize: call(logo, "h")?.[1], color: call(logo, "text_color")?.[1], parts: box.kids.length, inner: logo.kids.length, plain: !box.calls.some(([k]) => ["bg", "rounded", "border", "overflow_hidden"].includes(k)) };
 };
 const boxes = (node) => node.kids.map((k) => [call(k, "left")[1], call(k, "top")[1], call(k, "w")[1], call(k, "h")[1], call(k, "bg")[1]]);
 
@@ -1150,4 +1217,199 @@ test("element ids keep a machine named like another machine's account apart", as
   const { view } = await start();
   assert.match(flat(byId(view, "usage-m:x:a0-head")).join(" "), /On X/);
   assert.match(flat(byId(view, "usage-m:x%3Aa0:a0-head")).join(" "), /On Odd/);
+});
+
+test("folded, the row is Claude, then Codex, then OpenCode", async () => {
+  replies[""] = answer([opencode(), codex(), claude()]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(cells(view).map((c) => c.id), ["usage-local:a2-cell", "usage-local:a1-cell", "usage-local:a0-cell"]);
+});
+
+test("an OpenCode Go account folds to the bare OpenCode logo, as tall as the mascots, in its tightest window's blend", async () => {
+  replies[""] = answer([opencode()]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/opencode.svg", logoSize: 20, color: heat(64, "normal"), parts: 1, inner: 0, plain: true });
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face"), "w"), ["w", 16]);
+  assert.equal(tip(byId(view, "usage-local:a0-cell")), [
+    "Acme Go · Go · This computer",
+    "5-hour 30% · in 2h 0m",
+    "Weekly 64% · Wed 9am",
+    "Monthly 50% · Dec 20",
+  ].join("\n"));
+});
+
+test("an OpenCode Go account in error is the logo in the alert color, idle is grey, and the reason shows", async () => {
+  colors = { blocked: "#alert", dim: "#dim" };
+  replies[""] = answer([
+    opencode({ folder: "opencode/a1", keyId: "a1", email: "a@example.com", usage: { ok: false, error: "token-rejected", message: "OpenCode rejected the sign-in (HTTP 401). Sign in again with opencode auth login." } }),
+    opencode({ folder: "opencode/b2", keyId: "b2", email: "b@example.com", usage: { ok: false, error: "no-go-plan", message: "This OpenCode account has no Go subscription." } }),
+  ]);
+  const { view } = await start({ expanded: false });
+  assert.equal(mark(view, "usage-local:a0-cell-face").color, "#alert");
+  assert.equal(mark(view, "usage-local:a1-cell-face").color, "#dim");
+  assert.match(tip(byId(view, "usage-local:a0-cell")), /Sign in again with opencode auth login\.$/);
+  assert.match(tip(byId(view, "usage-local:a1-cell")), /has no Go subscription\.$/);
+});
+
+test("unfolded, an OpenCode Go card has the logo, the Go pill, and 5-hour, Weekly and Monthly rows in the blend", async () => {
+  replies[""] = answer([opencode()]);
+  const { view } = await start();
+  const card = byId(view, "usage-local:a0");
+  assert.deepEqual(card.kids.map((k) => k.id), ["usage-local:a0-head", "usage-local:a0-machines", "usage-local:a0-figures"]);
+  assert.deepEqual(mark(view, "usage-local:a0-face"), { size: 10, icon: "mods/usage/opencode.svg", logoSize: 10, color: heat(64, "normal"), parts: 1, inner: 0, plain: true });
+  assert.ok(flat(byId(view, "usage-local:a0-head")).includes("Go"));
+  assert.deepEqual(byId(view, "usage-local:a0-figures").kids.map((k) => k.id), ["usage-local:a0-l0", "usage-local:a0-l1", "usage-local:a0-l2"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a0-l0")), ["5-hour", "30%", "in 2h 0m"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a0-l1")), ["Weekly", "64%", "Wed 9am"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a0-l2")), ["Monthly", "50%", "Dec 20"]);
+  assert.deepEqual(call(barFill(view, "usage-local:a0-l2"), "bg"), ["bg", heat(50, "normal")]);
+});
+
+test("one OpenCode account on two machines is one account naming both, and another account is its own", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies[""] = answer([opencode()]);
+  replies.studio = answer([opencode(), opencode({ folder: "opencode/ffff0000", keyId: "ffff0000", email: "other@example.com" })]);
+  const { view } = await start({ expanded: false });
+  assert.equal(cells(view).length, 2);
+  assert.match(tip(byId(view, "usage-local:a0-cell")), /^Acme Go · Go · This computer, studio\n/);
+});
+
+test("folded, the row is Claude, Codex, OpenCode, then Cursor", async () => {
+  replies[""] = answer([cursor(), opencode(), codex(), claude()]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(cells(view).map((c) => c.id), ["usage-local:a3-cell", "usage-local:a2-cell", "usage-local:a1-cell", "usage-local:a0-cell"]);
+});
+
+test("a Cursor account folds to the bare Cursor logo, as tall as the mascots, in its tightest bucket's blend", async () => {
+  replies[""] = answer([cursor()]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/cursor.svg", logoSize: 20, color: heat(42.5, "normal"), parts: 1, inner: 0, plain: true });
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face"), "w"), ["w", 17.5]);
+  assert.equal(tip(byId(view, "usage-local:a0-cell")), ["Cursor · Pro · This computer", "Plan 43% · Dec 29", "API 7% · Dec 29"].join("\n"));
+});
+
+test("unfolded, a Cursor card has the logo, the plan pill and Plan and API rows in the blend", async () => {
+  replies[""] = answer([cursor()]);
+  const { view } = await start();
+  assert.deepEqual(mark(view, "usage-local:a0-face"), { size: 10, icon: "mods/usage/cursor.svg", logoSize: 10, color: heat(42.5, "normal"), parts: 1, inner: 0, plain: true });
+  assert.ok(flat(byId(view, "usage-local:a0-head")).includes("Pro"));
+  assert.deepEqual(flat(byId(view, "usage-local:a0-l0")), ["Plan", "43%", "Dec 29"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a0-l1")), ["API", "7%", "Dec 29"]);
+  assert.deepEqual(call(barFill(view, "usage-local:a0-l1"), "bg"), ["bg", heat(7, "normal")]);
+});
+
+test("a Cursor account that is not signed in shows the reason in the alert color", async () => {
+  colors = { blocked: "#alert" };
+  replies[""] = answer([cursor({ keyId: null, folder: "cursor/none", plan: null, planType: null, usage: { ok: false, error: "not-signed-in", message: "The Cursor CLI is not signed in on this machine. Sign in with cursor-agent login." } })]);
+  const { view } = await start({ expanded: false });
+  assert.equal(mark(view, "usage-local:a0-cell-face").color, "#alert");
+  assert.match(tip(byId(view, "usage-local:a0-cell")), /Sign in with cursor-agent login\.$/);
+});
+
+test("a Pi sign-in to the same Claude account folds into the Claude Code account, whose card says it is also via Pi", async () => {
+  replies[""] = answer([claude(), claude({ source: "pi", name: "pi", folder: "/Users/m/.pi/agent#anthropic", email: "m@example.com" })]);
+  const { view } = await start();
+  assert.equal(byId(view, "usage-local:a1"), null);
+  assert.deepEqual(flat(byId(view, "usage-local:a0-machines")), ["This computer", "·", "also via Pi"]);
+  store.set("view", JSON.stringify({ expanded: false }));
+  const folded = await start({ expanded: false });
+  assert.deepEqual(cells(folded.view).map((c) => c.id), ["usage-local:a0-cell"]);
+  assert.match(tip(byId(folded.view, "usage-local:a0-cell")), /^Acme Inc · Max \(20x\) · This computer · also via Pi\n/);
+});
+
+test("a Pi sign-in to another Claude account is its own mascot, and its card says via Pi", async () => {
+  replies[""] = answer([claude(), claude({ source: "pi", name: "pi", folder: "/p#anthropic", label: "Other Org", email: "other@example.com", organization: "Other Org" })]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(cells(view).map((c) => c.id), ["usage-local:a0-cell", "usage-local:a1-cell"]);
+  assert.match(tip(byId(view, "usage-local:a1-cell")), /^Other Org · Max \(20x\) · This computer · via Pi\n/);
+  const open = await start();
+  assert.deepEqual(flat(byId(open.view, "usage-local:a1-machines")), ["This computer", "·", "via Pi"]);
+  assert.equal(byId(open.view, "usage-local:a0-pi"), null);
+});
+
+test("a Pi sign-in to the same Codex account folds into the Codex account", async () => {
+  replies[""] = answer([codex(), codex({ source: "pi", name: "pi", folder: "/p#openai-codex", email: "coder@example.com" })]);
+  const { view } = await start({ expanded: false });
+  assert.equal(cells(view).length, 1);
+  assert.match(tip(byId(view, "usage-local:a0-cell")), /^coder · Pro · This computer · also via Pi\n/);
+});
+
+test("an idle account found only through Pi asks to open Pi", async () => {
+  replies[""] = answer([claude({ source: "pi", email: null, label: "Claude", usage: { ok: false, error: "idle", message: "m", expiredAt: null } })]);
+  const { view } = await start();
+  assert.match(shown(view), /open Pi to refresh/);
+});
+
+test("folded, Copilot comes after Cursor", async () => {
+  replies[""] = answer([copilot(), cursor(), claude()]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(cells(view).map((c) => c.id), ["usage-local:a2-cell", "usage-local:a1-cell", "usage-local:a0-cell"]);
+});
+
+test("a Copilot account folds to the bare Copilot logo, as tall as the mascots, in its allowance's blend", async () => {
+  replies[""] = answer([copilot()]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/copilot.svg", logoSize: 20, color: heat(62.5, "normal"), parts: 1, inner: 0, plain: true });
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face"), "w"), ["w", 25.5]);
+  assert.equal(tip(byId(view, "usage-local:a0-cell")), ["octo-cat · Business · This computer", "Credits 63% · Dec 20"].join("\n"));
+});
+
+test("unfolded, a Copilot card has one allowance row, or an unlimited row for an unlimited plan", async () => {
+  replies[""] = answer([copilot(), copilot({ folder: "copilot/ff", keyId: "ff", label: "octo-dog", usage: { ok: true, limits: [], credits: { label: "Credits", unlimited: true } } })]);
+  const { view } = await start();
+  assert.deepEqual(flat(byId(view, "usage-local:a0-l0")), ["Credits", "63%", "Dec 20"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a1-credits")), ["Credits", "unlimited"]);
+  assert.equal(mark(view, "usage-local:a1-face").color, heat(0, null));
+  store.set("view", JSON.stringify({ expanded: false }));
+  const folded = await start({ expanded: false });
+  assert.match(tip(byId(folded.view, "usage-local:a1-cell")), /\nCredits unlimited$/);
+});
+
+test("folded, Grok comes after Copilot, as the bare Grok logo in its weekly blend", async () => {
+  replies[""] = answer([grok(), copilot(), claude()]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(cells(view).map((c) => c.id), ["usage-local:a2-cell", "usage-local:a1-cell", "usage-local:a0-cell"]);
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/grok.svg", logoSize: 20, color: heat(41.5, "normal"), parts: 1, inner: 0, plain: true });
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face"), "w"), ["w", 21]);
+  assert.equal(tip(byId(view, "usage-local:a0-cell")), ["grok · SuperGrok · This computer", "Weekly 42% · Wed 9am"].join("\n"));
+});
+
+test("unfolded, a Grok card has its weekly row", async () => {
+  replies[""] = answer([grok()]);
+  const { view } = await start();
+  assert.deepEqual(flat(byId(view, "usage-local:a0-l0")), ["Weekly", "42%", "Wed 9am"]);
+  assert.ok(flat(byId(view, "usage-local:a0-head")).includes("SuperGrok"));
+});
+
+test("folded, Kiro comes after Grok, as the bare Kiro logo in its credits' blend, with a Credits card row", async () => {
+  const kiro = { agent: "kiro", name: "kiro", folder: "/Users/m/kiro/data.sqlite3", label: "Kiro", email: null, organization: null, keyId: null, plan: null, planType: null,
+    usage: { ok: true, limits: [{ kind: "monthly_credits", usedPercent: 12.5, resetsAt: new Date(2026, 11, 20).toISOString() }] } };
+  replies[""] = answer([kiro, grok()]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(cells(view).map((c) => c.id), ["usage-local:a1-cell", "usage-local:a0-cell"]);
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/kiro.svg", logoSize: 20, color: heat(12.5, "normal"), parts: 1, inner: 0, plain: true });
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face"), "w"), ["w", 16.5]);
+  assert.equal(tip(byId(view, "usage-local:a0-cell")), ["Kiro · This computer", "Credits 13% · Dec 20"].join("\n"));
+  store.set("view", JSON.stringify({ expanded: true }));
+  const open = await start();
+  assert.deepEqual(flat(byId(open.view, "usage-local:a0-l0")), ["Credits", "13%", "Dec 20"]);
+});
+
+test("folded, Kimi comes after Kiro, as the bare Kimi logo in its tightest window's blend, with its rows unfolded", async () => {
+  const kimi = { agent: "kimi", name: "kimi", folder: "/Users/m/.kimi-code", label: "Kimi", email: null, organization: null, keyId: null, plan: "Advanced", planType: "advanced",
+    usage: { ok: true, limits: [
+      { kind: "rolling", usedPercent: 69.5, resetsAt: new Date(START + 2 * 3600_000).toISOString() },
+      { kind: "monthly", usedPercent: 25, resetsAt: new Date(2026, 11, 20).toISOString() },
+    ] } };
+  const kiro = { agent: "kiro", name: "kiro", folder: "/Users/m/kiro/data.sqlite3", label: "Kiro", email: null, organization: null, keyId: null, plan: null, planType: null,
+    usage: { ok: true, limits: [{ kind: "monthly_credits", usedPercent: 12.5, resetsAt: new Date(2026, 11, 20).toISOString() }] } };
+  replies[""] = answer([kimi, kiro]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(cells(view).map((c) => c.id), ["usage-local:a1-cell", "usage-local:a0-cell"]);
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/kimi.svg", logoSize: 20, color: heat(69.5, "normal"), parts: 1, inner: 0, plain: true });
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face"), "w"), ["w", 21]);
+  store.set("view", JSON.stringify({ expanded: true }));
+  const open = await start();
+  assert.deepEqual(flat(byId(open.view, "usage-local:a0-l0")), ["5-hour", "70%", "in 2h 0m"]);
+  assert.deepEqual(flat(byId(open.view, "usage-local:a0-l1")), ["Monthly", "25%", "Dec 20"]);
 });

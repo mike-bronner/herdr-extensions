@@ -6,7 +6,7 @@ import {
   resetText, formatMoney, creditsDetail, notice, windowLabel, limitName, groupHeading, windowReset, monthDay, codexCreditsText,
   groupName, creditsAmount, since, CAPPED, creditsReset, sonnetOnly, showsSonnet, accountKey, heat, heatPercent, isLight,
 } from "../mods/usage/usage.js";
-import { MOODS, CODEX_LOGO, sprite, gridOf, moodOf, rectsOf } from "../mods/usage/mascot.js";
+import { MOODS, CODEX_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO, sprite, gridOf, moodOf, rectsOf } from "../mods/usage/mascot.js";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
 
@@ -509,6 +509,243 @@ test("an account keeps its organization, and its key joins agent, email in any c
   assert.equal(accountKey({ ...a, email: null }), null);
 });
 
+const GO = {
+  agent: "opencode", name: "opencode", folder: "opencode/ab12cd34", label: "Acme Go", email: null, organization: null, keyId: "ab12cd34", plan: "Go", planType: "go",
+  usage: { ok: true, limits: [
+    { kind: "rolling", usedPercent: 30, resetsAt: "2026-11-29T14:00:00.000Z" },
+    { kind: "weekly", usedPercent: 100, resetsAt: "2026-12-01T00:00:00.000Z" },
+    { kind: "monthly", usedPercent: 50, resetsAt: "2026-12-20T00:00:00.000Z" },
+  ] },
+};
+
+test("an OpenCode Go account keeps its key id, plan and three windows, with no credits", () => {
+  const [a] = parseProbe(probe([GO])).accounts;
+  assert.deepEqual([a.agent, a.label, a.keyId, a.plan, a.planType], ["opencode", "Acme Go", "ab12cd34", "Go", "go"]);
+  assert.deepEqual(a.usage, { ok: true, credits: null, limits: [
+    { kind: "rolling", model: null, usedPercent: 30, resetsAt: Date.parse("2026-11-29T14:00:00.000Z"), severity: "normal" },
+    { kind: "weekly", model: null, usedPercent: 100, resetsAt: Date.parse("2026-12-01T00:00:00.000Z"), severity: "normal" },
+    { kind: "monthly", model: null, usedPercent: 50, resetsAt: Date.parse("2026-12-20T00:00:00.000Z"), severity: "normal" },
+  ] });
+});
+
+test("an OpenCode window of an unknown kind, or without a percent, makes the account unreadable, and no windows is no-data", () => {
+  const usage = (limits) => parseProbe(probe([{ ...GO, usage: { ok: true, limits } }])).accounts[0].usage;
+  assert.equal(usage([{ kind: "daily", usedPercent: 1, resetsAt: null }]).error, "unreadable");
+  assert.equal(usage([{ kind: "weekly", usedPercent: "1", resetsAt: null }]).error, "unreadable");
+  assert.equal(usage([{ kind: "weekly", usedPercent: 1, resetsAt: "soon" }]).error, "unreadable");
+  assert.equal(usage([]).error, "no-data");
+  assert.equal(notice(parseProbe(probe([{ ...GO, usage: { ok: true, limits: [] } }])).accounts[0], null, NOW).tone, "quiet");
+});
+
+test("OpenCode windows read 5-hour, Weekly and Monthly, with a countdown, a day, or a date", () => {
+  const [a] = parseProbe(probe([GO])).accounts;
+  assert.deepEqual(a.usage.limits.map(limitLabel), ["5-hour", "Weekly", "Monthly"]);
+  const [rolling, weekly, monthly] = a.usage.limits;
+  assert.equal(resetText(rolling, NOW), "in 2h 0m");
+  assert.match(resetText(weekly, NOW), /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) /);
+  assert.equal(resetText(monthly, NOW), monthDay(monthly.resetsAt));
+  assert.match(resetText({ ...monthly, resetsAt: NOW + 2 * 86400_000 }, NOW), /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) /);
+  assert.equal(resetText({ ...rolling, resetsAt: null }, NOW), "not started");
+});
+
+test("two copies of one Go key share an account key, and another key or another agent does not", () => {
+  const [a] = parseProbe(probe([GO])).accounts;
+  assert.equal(accountKey(a), "opencode\nkey\nab12cd34");
+  assert.notEqual(accountKey({ ...a, keyId: "ffff0000" }), accountKey(a));
+  assert.equal(accountKey({ ...a, keyId: null }), null);
+  assert.equal(accountKey({ ...a, email: "m@example.com" }), "opencode\nm@example.com\n");
+});
+
+test("OpenCode reasons name OpenCode", () => {
+  const a = parseProbe(probe([{ ...GO, usage: { ok: false, error: "rate-limited", message: "m", retryAfter: 60 } }])).accounts[0];
+  assert.match(notice(a, NOW + 60_000, NOW).text, /^Rate limited by OpenCode/);
+  const b = parseProbe(probe([{ ...GO, usage: { ok: false, error: "no-go-plan", message: "This OpenCode account has no Go subscription." } }])).accounts[0];
+  assert.deepEqual(notice(b, null, NOW), { tone: "quiet", text: "This OpenCode account has no Go subscription." });
+  const c = parseProbe(probe([{ ...GO, usage: { ok: false, error: "idle", message: "m", expiredAt: NOW - 60_000 } }])).accounts[0];
+  assert.match(notice(c, null, NOW).text, /open OpenCode to refresh$/);
+});
+
+const CURSOR = {
+  agent: "cursor", name: "cursor", folder: "cursor/ab12cd34", label: "Cursor", email: null, organization: null, keyId: "cd34ef56", plan: "Pro", planType: "pro",
+  usage: { ok: true, limits: [
+    { kind: "plan", usedPercent: 42.5, resetsAt: "2026-12-29T19:30:49.134Z" },
+    { kind: "api", usedPercent: 7, resetsAt: "2026-12-29T19:30:49.134Z" },
+  ] },
+};
+
+test("a Cursor account keeps its key id, plan and its Plan and API buckets, read with the cycle's reset", () => {
+  const [a] = parseProbe(probe([CURSOR])).accounts;
+  assert.deepEqual([a.agent, a.keyId, a.plan, a.planType], ["cursor", "cd34ef56", "Pro", "pro"]);
+  assert.deepEqual(a.usage.limits.map(limitLabel), ["Plan", "API"]);
+  assert.equal(resetText(a.usage.limits[0], NOW), "Dec 29");
+  assert.match(resetText({ ...a.usage.limits[1], resetsAt: NOW + 86400_000 }, NOW), /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) /);
+  assert.equal(accountKey(a), "cursor\nkey\ncd34ef56");
+  assert.equal(parseProbe(probe([{ ...CURSOR, usage: { ok: true, limits: [{ kind: "rolling", usedPercent: 1, resetsAt: null }] } }])).accounts[0].usage.error, "unreadable");
+  assert.equal(parseProbe(probe([{ ...CURSOR, usage: { ok: true, limits: [] } }])).accounts[0].usage.error, "no-data");
+});
+
+test("Cursor reasons name Cursor and its CLI", () => {
+  const a = parseProbe(probe([{ ...CURSOR, usage: { ok: false, error: "rate-limited", message: "m", retryAfter: 30 } }])).accounts[0];
+  assert.match(notice(a, NOW + 60_000, NOW).text, /^Rate limited by Cursor/);
+  const b = parseProbe(probe([{ ...CURSOR, usage: { ok: false, error: "idle", message: "m", expiredAt: NOW - 60_000 } }])).accounts[0];
+  assert.match(notice(b, null, NOW).text, /open cursor-agent to refresh$/);
+});
+
+test("the Cursor logo file is Herdr's Cursor shape alone, cropped to its bounds, in the text color", () => {
+  assert.equal(CURSOR_LOGO, "mods/usage/cursor.svg");
+  const file = readFileSync(new URL("../mods/usage/cursor.svg", import.meta.url), "utf8");
+  assert.equal(file.match(/<path /g).length, 1);
+  assert.match(file, /d="M22\.106 5\.68L12\.5\.135/);
+  assert.match(file, /fill="currentColor"/);
+  assert.match(file, /viewBox="1\.47 0 21\.06 24"/);
+});
+
+test("an account keeps a Pi source, and nothing else counts as one", () => {
+  const accounts = parseProbe(probe([{ ...CLAUDE, source: "pi" }, { ...CLAUDE, source: "other" }, CLAUDE])).accounts;
+  assert.deepEqual(accounts.map((a) => a.source), ["pi", null, null]);
+  assert.equal(accountKey(accounts[0]), accountKey(accounts[2]));
+});
+
+const COPILOT = {
+  agent: "copilot", name: "copilot", folder: "copilot/ab12cd34", label: "octo-cat", email: null, organization: null, keyId: "ab12cd34", plan: "Business", planType: "business",
+  usage: { ok: true, limits: [{ kind: "ai_credits", usedPercent: 62.5, resetsAt: "2026-12-20T00:00:00.000Z" }], credits: null },
+};
+
+test("a Copilot account keeps its allowance, read as Credits or Premium with a date reset", () => {
+  const [a] = parseProbe(probe([COPILOT])).accounts;
+  assert.deepEqual([a.agent, a.label, a.keyId, a.plan, a.planType], ["copilot", "octo-cat", "ab12cd34", "Business", "business"]);
+  assert.equal(limitLabel(a.usage.limits[0]), "Credits");
+  assert.equal(limitLabel({ ...a.usage.limits[0], kind: "premium_requests" }), "Premium");
+  assert.equal(resetText(a.usage.limits[0], NOW), monthDay(a.usage.limits[0].resetsAt));
+  assert.equal(accountKey(a), "copilot\nkey\nab12cd34");
+});
+
+test("an unlimited Copilot plan has no limit and says unlimited, and an odd credits field is unreadable", () => {
+  const [a] = parseProbe(probe([{ ...COPILOT, usage: { ok: true, limits: [], credits: { label: "Credits", unlimited: true } } }])).accounts;
+  assert.deepEqual(a.usage, { ok: true, limits: [], credits: { label: "Credits", unlimited: true } });
+  assert.equal(worst(a.usage.limits, NOW), null);
+  for (const credits of [{ label: "Credits", unlimited: false }, { unlimited: true }, "unlimited"]) {
+    assert.equal(parseProbe(probe([{ ...COPILOT, usage: { ok: true, limits: [], credits } }])).accounts[0].usage.error, "unreadable");
+  }
+});
+
+test("Copilot reasons name GitHub, and no Copilot access is quiet", () => {
+  const a = parseProbe(probe([{ ...COPILOT, usage: { ok: false, error: "rate-limited", message: "m", retryAfter: 30 } }])).accounts[0];
+  assert.match(notice(a, NOW + 60_000, NOW).text, /^Rate limited by GitHub/);
+  const b = parseProbe(probe([{ ...COPILOT, usage: { ok: false, error: "no-copilot", message: "GitHub says this account has no Copilot access (HTTP 404)." } }])).accounts[0];
+  assert.equal(notice(b, null, NOW).tone, "quiet");
+});
+
+test("the Copilot logo file is Herdr's Copilot shape alone, cropped to its bounds, in the text color", () => {
+  assert.equal(COPILOT_LOGO, "mods/usage/copilot.svg");
+  const file = readFileSync(new URL("../mods/usage/copilot.svg", import.meta.url), "utf8");
+  assert.equal(file.match(/<path /g).length, 1);
+  assert.match(file, /d="M19\.245 5\.364/);
+  assert.match(file, /fill="currentColor"/);
+  assert.match(file, /viewBox="0 2\.5 24 19"/);
+});
+
+const GROK = {
+  agent: "grok", name: "grok", folder: "/u/.grok", label: "grok", email: "grok@example.com", organization: null, keyId: "aa11bb22", plan: "SuperGrok", planType: "supergrok",
+  usage: { ok: true, limits: [{ kind: "weekly", usedPercent: 41.5, resetsAt: "2026-12-02T00:00:00Z" }, { kind: "monthly", usedPercent: 30, resetsAt: "2026-12-20T00:00:00Z" }] },
+};
+
+test("a Grok account keeps its weekly and monthly windows, named and reset like the others", () => {
+  const [a] = parseProbe(probe([GROK])).accounts;
+  assert.deepEqual([a.agent, a.label, a.email, a.plan, a.planType], ["grok", "grok", "grok@example.com", "SuperGrok", "supergrok"]);
+  assert.deepEqual(a.usage.limits.map(limitLabel), ["Weekly", "Monthly"]);
+  assert.match(resetText(a.usage.limits[0], NOW), /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) /);
+  assert.equal(resetText(a.usage.limits[1], NOW), monthDay(a.usage.limits[1].resetsAt));
+  assert.equal(accountKey(a), "grok\ngrok@example.com\n");
+  assert.equal(parseProbe(probe([{ ...GROK, usage: { ok: true, limits: [] } }])).accounts[0].usage.error, "no-data");
+  assert.equal(parseProbe(probe([{ ...GROK, usage: { ok: true, limits: [{ kind: "rolling", usedPercent: 1, resetsAt: null }] } }])).accounts[0].usage.error, "unreadable");
+});
+
+test("Grok reasons name xAI and the Grok CLI", () => {
+  const a = parseProbe(probe([{ ...GROK, usage: { ok: false, error: "rate-limited", message: "m", retryAfter: 30 } }])).accounts[0];
+  assert.match(notice(a, NOW + 60_000, NOW).text, /^Rate limited by xAI/);
+  const b = parseProbe(probe([{ ...GROK, usage: { ok: false, error: "idle", message: "m", expiredAt: NOW - 60_000 } }])).accounts[0];
+  assert.match(notice(b, null, NOW).text, /open the Grok CLI to refresh$/);
+});
+
+test("the Grok logo file is Herdr's Grok shape alone, cropped to its bounds, in the text color", () => {
+  assert.equal(GROK_LOGO, "mods/usage/grok.svg");
+  const file = readFileSync(new URL("../mods/usage/grok.svg", import.meta.url), "utf8");
+  assert.equal(file.match(/<path /g).length, 1);
+  assert.match(file, /d="M9\.27 15\.29l7\.978-5\.897/);
+  assert.match(file, /fill="currentColor"/);
+  assert.match(file, /viewBox="0 0\.5 24 23\.04"/);
+});
+
+const KIRO = {
+  agent: "kiro", name: "kiro", folder: "/u/kiro/data.sqlite3", label: "Kiro", email: null, organization: null, keyId: null, plan: null, planType: null,
+  usage: { ok: true, limits: [{ kind: "monthly_credits", usedPercent: 12.5, resetsAt: "2026-12-20T00:00:00Z" }] },
+};
+
+test("a Kiro account keeps its monthly credits, read as Credits with a date reset", () => {
+  const [a] = parseProbe(probe([KIRO])).accounts;
+  assert.deepEqual([a.agent, a.label, a.plan], ["kiro", "Kiro", null]);
+  assert.equal(limitLabel(a.usage.limits[0]), "Credits");
+  assert.equal(resetText(a.usage.limits[0], NOW), monthDay(a.usage.limits[0].resetsAt));
+  assert.equal(accountKey(a), null);
+  assert.equal(parseProbe(probe([{ ...KIRO, usage: { ok: true, limits: [] } }])).accounts[0].usage.error, "no-data");
+  assert.equal(parseProbe(probe([{ ...KIRO, usage: { ok: true, limits: [{ kind: "weekly", usedPercent: 1, resetsAt: null }] } }])).accounts[0].usage.error, "unreadable");
+});
+
+test("Kiro reasons name Kiro and its CLI, and bonus credits are a quiet reason", () => {
+  const a = parseProbe(probe([{ ...KIRO, usage: { ok: false, error: "idle", message: "m", expiredAt: null } }])).accounts[0];
+  assert.match(notice(a, null, NOW).text, /open the Kiro CLI to refresh$/);
+  const b = parseProbe(probe([{ ...KIRO, usage: { ok: false, error: "bonus-credits", message: "m" } }])).accounts[0];
+  assert.equal(notice(b, null, NOW).tone, "quiet");
+});
+
+test("the Kiro logo file is the ghost alone, without the purple square, with its eyes cut out", () => {
+  assert.equal(KIRO_LOGO, "mods/usage/kiro.svg");
+  const file = readFileSync(new URL("../mods/usage/kiro.svg", import.meta.url), "utf8");
+  assert.equal(file.match(/<path /g).length, 1);
+  assert.equal(file.match(/M/g).length, 3);
+  assert.doesNotMatch(file, /rect|9046FF|mask|fill="(white|black)"/i);
+  assert.match(file, /fill="currentColor"/);
+  assert.match(file, /fill-rule="evenodd"/);
+  assert.match(file, /viewBox="262 200 666 800"/);
+});
+
+const KIMI = {
+  agent: "kimi", name: "kimi", folder: "/u/.kimi-code", label: "Kimi", email: null, organization: null, keyId: null, plan: "Advanced", planType: "advanced",
+  usage: { ok: true, limits: [
+    { kind: "rolling", usedPercent: 69.5, resetsAt: "2026-11-29T14:00:00Z" },
+    { kind: "weekly", usedPercent: 10, resetsAt: "2026-12-02T00:00:00Z" },
+    { kind: "monthly", usedPercent: 25, resetsAt: "2026-12-20T00:00:00Z" },
+  ] },
+};
+
+test("a Kimi account keeps its 5-hour, weekly and monthly windows, labelled and reset like the others", () => {
+  const [a] = parseProbe(probe([KIMI])).accounts;
+  assert.deepEqual([a.agent, a.label, a.plan, a.planType], ["kimi", "Kimi", "Advanced", "advanced"]);
+  assert.deepEqual(a.usage.limits.map(limitLabel), ["5-hour", "Weekly", "Monthly"]);
+  assert.equal(resetText(a.usage.limits[0], NOW), "in 2h 0m");
+  assert.equal(resetText(a.usage.limits[2], NOW), monthDay(a.usage.limits[2].resetsAt));
+  assert.equal(parseProbe(probe([{ ...KIMI, usage: { ok: true, limits: [] } }])).accounts[0].usage.error, "no-data");
+});
+
+test("an idle Kimi account asks to open Kimi, and keeps its last figures", () => {
+  const idle = { ...KIMI, usage: { ok: false, error: "idle", message: "m", expiredAt: NOW - 60_000 } };
+  const [a] = parseProbe(probe([idle])).accounts;
+  assert.match(notice(a, null, NOW).text, /open Kimi to refresh$/);
+  const [first] = merge([], parseProbe(probe([KIMI])).accounts, NOW - 3600_000);
+  const [kept] = merge([first], [a], NOW);
+  assert.deepEqual(kept.kept.usage.limits.map((l) => l.kind), ["rolling", "weekly", "monthly"]);
+});
+
+test("the Kimi logo file is Herdr's Kimi shape in one color, cropped to its bounds", () => {
+  assert.equal(KIMI_LOGO, "mods/usage/kimi.svg");
+  const file = readFileSync(new URL("../mods/usage/kimi.svg", import.meta.url), "utf8");
+  assert.equal(file.match(/<path /g).length, 1);
+  assert.doesNotMatch(file, /#1783FF|#fff/i);
+  assert.match(file, /fill="currentColor"/);
+  assert.match(file, /viewBox="3 0 20\.77 20"/);
+});
+
 test("only a Sonnet-scoped weekly limit counts as Sonnet-only, and Codex limits are never dropped", () => {
   assert.equal(sonnetOnly({ kind: "weekly_scoped", model: "Sonnet" }), true);
   assert.equal(sonnetOnly({ kind: "weekly_scoped", model: "Fable" }), false);
@@ -525,6 +762,16 @@ test("each mood is its own drawing of the Claude mascot, and the Codex mark is t
   assert.ok(sprite("sleep").rects.some((r) => r.ch === "z"));
   assert.ok(!sprite("calm").rects.some((r) => r.ch === "w" || r.ch === "z"));
   assert.equal(CODEX_LOGO, "mods/usage/codex.svg");
+});
+
+test("the OpenCode logo file is Herdr's OpenCode shape alone, cropped to its bounds, in the text color", () => {
+  assert.equal(OPENCODE_LOGO, "mods/usage/opencode.svg");
+  const file = readFileSync(new URL("../mods/usage/opencode.svg", import.meta.url), "utf8");
+  assert.equal(file.match(/<path /g).length, 1);
+  assert.match(file, /d="M16 6H8v12h8V6zm4 16H4V2h16v20z"/);
+  assert.match(file, /fill="currentColor"/);
+  assert.match(file, /fill-rule="evenodd"/);
+  assert.match(file, /viewBox="4 2 16 20"/);
 });
 
 test("the Codex logo file is the cloud alone: one path in the text color, with no square behind it", () => {

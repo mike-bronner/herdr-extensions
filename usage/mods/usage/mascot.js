@@ -1,4 +1,10 @@
 export const CODEX_LOGO = "mods/usage/codex.svg";
+export const OPENCODE_LOGO = "mods/usage/opencode.svg";
+export const CURSOR_LOGO = "mods/usage/cursor.svg";
+export const COPILOT_LOGO = "mods/usage/copilot.svg";
+export const GROK_LOGO = "mods/usage/grok.svg";
+export const KIRO_LOGO = "mods/usage/kiro.svg";
+export const KIMI_LOGO = "mods/usage/kimi.svg";
 export const MOODS = ["calm", "squint", "sweat", "panic", "sleep", "ko"];
 
 const CLAUDE = [

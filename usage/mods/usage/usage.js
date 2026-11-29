@@ -8,8 +8,9 @@ const SYMBOLS = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", CAD: "CA$", AUD: "
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const LEVELS = ["idle", "low", "medium", "high", "critical"];
 const DAY_S = 86400;
-const OWNERS = { claude: { app: "Claude Code", vendor: "Anthropic" }, codex: { app: "Codex", vendor: "OpenAI" } };
-const QUIET = new Set(["no-data", "api-key"]);
+const OWNERS = { claude: { app: "Claude Code", vendor: "Anthropic" }, codex: { app: "Codex", vendor: "OpenAI" }, opencode: { app: "OpenCode", vendor: "OpenCode" }, cursor: { app: "cursor-agent", vendor: "Cursor" }, copilot: { app: "the Copilot CLI", vendor: "GitHub" }, grok: { app: "the Grok CLI", vendor: "xAI" }, kiro: { app: "the Kiro CLI", vendor: "Kiro" }, kimi: { app: "Kimi", vendor: "Kimi" } };
+const QUIET = new Set(["no-data", "api-key", "no-go-plan", "no-copilot", "bonus-credits"]);
+const CYCLES = new Set(["monthly", "plan", "api", "premium_requests", "ai_credits", "monthly_credits"]);
 
 const text = (v) => (typeof v === "string" ? v : null);
 const number = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -87,12 +88,31 @@ function codexCredits(v) {
   return balance === undefined ? undefined : { hasCredits: v.hasCredits, unlimited: v.unlimited, balance };
 }
 
+const windowOf = (kinds) => (v) => {
+  const kind = text(v?.kind);
+  const usedPercent = number(v?.usedPercent);
+  const resets = stamp(v?.resetsAt);
+  if (!kinds.includes(kind) || usedPercent === null || !resets.ok) return null;
+  return { kind, model: null, usedPercent, resetsAt: resets.value, severity: "normal" };
+};
+
+function copilotCredits(v) {
+  if (v === null || v === undefined) return null;
+  return v?.unlimited === true && text(v.label) ? { label: v.label, unlimited: true } : undefined;
+}
+
 const UNREADABLE = { ok: false, error: "unreadable", message: "The probe's answer for this account could not be read." };
 const NO_DATA = { ok: false, error: "no-data", message: "Codex reports no plan limits for this account." };
 
 const READERS = {
   claude: { limit, credits, empty: null },
   codex: { limit: codexLimit, credits: codexCredits, empty: NO_DATA },
+  opencode: { limit: windowOf(["rolling", "weekly", "monthly"]), credits: () => null, empty: { ok: false, error: "no-data", message: "OpenCode reports no Go usage windows for this key." } },
+  copilot: { limit: windowOf(["premium_requests", "ai_credits"]), credits: copilotCredits, empty: null },
+  kimi: { limit: windowOf(["rolling", "weekly", "monthly"]), credits: () => null, empty: { ok: false, error: "no-data", message: "Kimi reports no usage windows for this account." } },
+  kiro: { limit: windowOf(["monthly_credits"]), credits: () => null, empty: { ok: false, error: "no-data", message: "Kiro reports no monthly credits for this account." } },
+  grok: { limit: windowOf(["weekly", "monthly"]), credits: () => null, empty: { ok: false, error: "no-data", message: "Grok reports no plan usage for this account." } },
+  cursor: { limit: windowOf(["plan", "api"]), credits: () => null, empty: { ok: false, error: "no-data", message: "Cursor reports no plan usage for this account." } },
 };
 
 function usage(v, read) {
@@ -131,6 +151,8 @@ function account(v) {
     label: text(v.label) ?? text(v.email) ?? text(v.name) ?? agent,
     email: text(v.email),
     organization: text(v.organization),
+    keyId: text(v.keyId),
+    source: v.source === "pi" ? "pi" : null,
     plan: text(v.plan),
     planType,
     usage: agent === "claude" && u.ok && !showsSonnet(planType) ? { ...u, limits: u.limits.filter((l) => !sonnetOnly(l)) } : u,
@@ -217,7 +239,13 @@ export function worst(limits, now) {
 }
 
 export function limitLabel(l) {
-  if (l.kind === "session") return "5-hour";
+  if (l.kind === "session" || l.kind === "rolling") return "5-hour";
+  if (l.kind === "weekly") return "Weekly";
+  if (l.kind === "monthly") return "Monthly";
+  if (l.kind === "plan") return "Plan";
+  if (l.kind === "api") return "API";
+  if (l.kind === "premium_requests") return "Premium";
+  if (l.kind === "ai_credits" || l.kind === "monthly_credits") return "Credits";
   if (l.kind === "weekly_all") return "Weekly";
   if (l.kind === "weekly_scoped") return l.model ?? "Weekly scoped";
   return l.model ?? l.kind.replace(/_/g, " ");
@@ -247,7 +275,8 @@ export const dayClock = (at) => `${DAYS[new Date(at).getDay()]} ${clock(at)}`;
 export function resetText(l, now) {
   if (l.resetsAt === null) return "not started";
   if (l.resetsAt <= now) return "reset";
-  return l.kind === "session" ? `in ${countdown(l.resetsAt, now)}` : dayClock(l.resetsAt);
+  if (l.kind === "session" || l.kind === "rolling") return `in ${countdown(l.resetsAt, now)}`;
+  return CYCLES.has(l.kind) && l.resetsAt - now >= 6 * DAY_S * 1000 ? monthDay(l.resetsAt) : dayClock(l.resetsAt);
 }
 
 export function windowLabel(l) {
@@ -320,7 +349,10 @@ export function creditsDetail(c) {
 
 export const CAPPED = "You've hit your monthly spend limit";
 
-export const accountKey = (a) => (a.email ? [a.agent, a.email.toLowerCase(), a.organization ?? ""].join("\n") : null);
+export function accountKey(a) {
+  if (a.email) return [a.agent, a.email.toLowerCase(), a.organization ?? ""].join("\n");
+  return a.keyId ? [a.agent, "key", a.keyId].join("\n") : null;
+}
 
 export const creditsReset = (c) => (c.resetsAt === null ? null : `Resets ${monthDay(c.resetsAt)}`);
 
@@ -333,7 +365,8 @@ export function since(at, now) {
 export function notice(a, next, now) {
   const u = a.usage;
   if (u.ok) return null;
-  const { app, vendor } = OWNERS[a.agent] ?? OWNERS.claude;
+  const { vendor } = OWNERS[a.agent] ?? OWNERS.claude;
+  const app = a.source === "pi" ? "Pi" : (OWNERS[a.agent] ?? OWNERS.claude).app;
   if (u.error === "idle") {
     const when = u.expiredAt ? ` since ${since(u.expiredAt, now)}` : "";
     return { tone: "quiet", text: `Idle${when} · open ${app} to refresh` };
