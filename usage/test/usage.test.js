@@ -1,9 +1,10 @@
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   REFRESH_MS, machineList, parseProbe, merge, waitMs, isDue, level, worst, limitLabel, countdown, clock, dayClock,
   resetText, formatMoney, creditsDetail, notice, windowLabel, limitName, groupHeading, windowReset, monthDay, codexCreditsText,
-  groupName, creditsAmount, since, CAPPED, creditsReset, sonnetOnly, showsSonnet, accountKey,
+  groupName, creditsAmount, since, CAPPED, creditsReset, sonnetOnly, showsSonnet, accountKey, heat, heatPercent, isLight,
 } from "../mods/usage/usage.js";
 import { MOODS, CODEX_LOGO, sprite, gridOf, moodOf, rectsOf, drainedColumns, pieces } from "../mods/usage/mascot.js";
 
@@ -146,6 +147,32 @@ test("severity follows the usage bar: the percent, raised by a warning, and crit
   assert.equal(level(10, "warning"), "high");
   assert.equal(level(95, "warning"), "critical");
   assert.equal(level(10, "exceeded"), "critical");
+});
+
+test("the color blends from bright green at 0% through yellow, orange and red to burgundy at 100%", () => {
+  assert.deepEqual([0, 50, 75, 90, 100].map((p) => heat(p, "normal")), ["#4ade80", "#facc15", "#fb923c", "#ef4444", "#be123c"]);
+  assert.deepEqual([0, 50, 75, 90, 100].map((p) => heat(p, "normal", true)), ["#16a34a", "#ca8a04", "#ea580c", "#dc2626", "#9f1239"]);
+  assert.equal(heat(25, "normal"), "#a2d54b");
+  assert.equal(heat(95, "normal"), "#d72b40");
+  assert.notEqual(heat(51, "normal"), heat(52, "normal"));
+});
+
+test("a warning raises the color to at least the 75% point, any other flag to the 90% point, and odd percents clamp", () => {
+  assert.equal(heatPercent(30, "warning"), 75);
+  assert.equal(heatPercent(86, "warning"), 86);
+  assert.equal(heatPercent(10, "exceeded"), 90);
+  assert.equal(heatPercent(10, null), 10);
+  assert.equal(heat(30, "warning"), heat(75, "normal"));
+  assert.equal(heat(-5, "normal"), "#4ade80");
+  assert.equal(heat(150, "normal"), "#be123c");
+  assert.equal(heat(NaN, "normal"), "#4ade80");
+});
+
+test("a light chrome color picks the light blend, and anything unreadable counts as dark", () => {
+  assert.equal(isLight("#f2f1ec"), true);
+  assert.equal(isLight("#ffffffcc"), true);
+  assert.equal(isLight("#16181d"), false);
+  for (const c of [undefined, null, "", "white", "#fff", 7]) assert.equal(isLight(c), false, String(c));
 });
 
 test("the tightest open limit decides an account's level, and a passed reset does not count", () => {
@@ -490,35 +517,38 @@ test("only a Sonnet-scoped weekly limit counts as Sonnet-only, and Codex limits 
   assert.equal(parseProbe(probe([codex])).accounts[0].usage.limits.length, 1);
 });
 
-test("each mood is its own drawing, for the Claude mascot and for the Codex badge face", () => {
-  for (const kind of ["claude", "face"]) {
-    assert.equal(new Set(MOODS.map((m) => JSON.stringify(sprite(kind, m).rects))).size, MOODS.length, kind);
-    for (const m of MOODS) assert.deepEqual([sprite(kind, m).cols, sprite(kind, m).rows], kind === "claude" ? [16, 10] : [7, 5]);
-    assert.deepEqual(sprite(kind, "unknown"), sprite(kind, "calm"));
-  }
-  assert.ok(sprite("claude", "sweat").rects.some((r) => r.ch === "w"));
-  assert.ok(sprite("face", "sweat").rects.some((r) => r.ch === "w"));
-  assert.ok(sprite("claude", "sleep").rects.some((r) => r.ch === "z"));
-  assert.ok(!sprite("claude", "calm").rects.some((r) => r.ch === "w" || r.ch === "z"));
-  assert.equal(CODEX_LOGO, "icons/codex.svg");
+test("each mood is its own drawing of the Claude mascot, and the Codex mark is the mod's own logo file", () => {
+  assert.equal(new Set(MOODS.map((m) => JSON.stringify(sprite(m).rects))).size, MOODS.length);
+  for (const m of MOODS) assert.deepEqual([sprite(m).cols, sprite(m).rows], [16, 10]);
+  assert.deepEqual(sprite("unknown"), sprite("calm"));
+  assert.ok(sprite("sweat").rects.some((r) => r.ch === "w"));
+  assert.ok(sprite("sleep").rects.some((r) => r.ch === "z"));
+  assert.ok(!sprite("calm").rects.some((r) => r.ch === "w" || r.ch === "z"));
+  assert.equal(CODEX_LOGO, "mods/usage/codex.svg");
 });
 
-for (const kind of ["claude", "face"]) {
-  for (const mood of MOODS) {
-    test(`the prebuilt ${kind} ${mood} rectangles cover every drawn cell of its grid once, with that cell's own kind, and no empty cell`, () => {
-      const grid = gridOf(kind, mood);
-      const seen = grid.map((line) => [...line].map(() => 0));
-      for (const r of sprite(kind, mood).rects) {
-        for (let y = r.r; y < r.r + r.h; y++) {
-          for (let x = r.c; x < r.c + r.w; x++) {
-            assert.equal(grid[y][x], r.ch, `${kind} ${mood} cell ${y},${x}`);
-            seen[y][x]++;
-          }
+test("the Codex logo file is the cloud alone: one path in the text color, with no square behind it", () => {
+  const file = readFileSync(new URL("../mods/usage/codex.svg", import.meta.url), "utf8");
+  assert.equal(file.match(/<path /g).length, 1);
+  assert.match(file, /fill="currentColor"/);
+  assert.doesNotMatch(file, /#fff|<rect|linearGradient/i);
+  assert.match(file, /viewBox="2\.7 2\.7 18\.6 18\.6"/);
+});
+
+for (const mood of MOODS) {
+  test(`the prebuilt ${mood} rectangles cover every drawn cell of its grid once, with that cell's own kind, and no empty cell`, () => {
+    const grid = gridOf(mood);
+    const seen = grid.map((line) => [...line].map(() => 0));
+    for (const r of sprite(mood).rects) {
+      for (let y = r.r; y < r.r + r.h; y++) {
+        for (let x = r.c; x < r.c + r.w; x++) {
+          assert.equal(grid[y][x], r.ch, `${mood} cell ${y},${x}`);
+          seen[y][x]++;
         }
       }
-      grid.forEach((line, y) => [...line].forEach((ch, x) => assert.equal(seen[y][x], ch === "." ? 0 : 1, `${kind} ${mood} cell ${y},${x}`)));
-    });
-  }
+    }
+    grid.forEach((line, y) => [...line].forEach((ch, x) => assert.equal(seen[y][x], ch === "." ? 0 : 1, `${mood} cell ${y},${x}`)));
+  });
 }
 
 test("each level and failure picks its mood", () => {

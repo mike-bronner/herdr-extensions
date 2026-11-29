@@ -1,5 +1,5 @@
 export const CLAUDE_ORANGE = "#D97757";
-export const CODEX_LOGO = "icons/codex.svg";
+export const CODEX_LOGO = "mods/usage/codex.svg";
 export const MOODS = ["calm", "squint", "sweat", "panic", "sleep", "ko"];
 
 const CLAUDE = [
@@ -14,15 +14,6 @@ const CLAUDE = [
   "...#.#....#.#...",
   "...#.#....#.#...",
 ];
-
-const FACES = {
-  calm: [".......", ".#...#.", ".......", ".#...#.", "..###.."],
-  squint: [".......", "##...##", ".......", "..###..", "......."],
-  sweat: ["......w", ".#...#w", ".......", "..###..", "......."],
-  panic: [".#...#.", ".#...#.", ".......", "..###..", "..#.#.."],
-  sleep: [".......", "##...##", ".......", "...#...", "......."],
-  ko: ["#.#.#.#", ".#...#.", "#.#.#.#", ".......", "..###.."],
-};
 
 function edit(grid, changes) {
   const g = grid.map((line) => [...line]);
@@ -52,8 +43,8 @@ function claudeMood(mood) {
 
 const known = (mood) => (MOODS.includes(mood) ? mood : "calm");
 
-export function gridOf(kind, mood) {
-  return kind === "face" ? FACES[known(mood)] : claudeMood(known(mood));
+export function gridOf(mood) {
+  return claudeMood(known(mood));
 }
 
 export function rectsOf(grid) {
@@ -84,12 +75,12 @@ export function rectsOf(grid) {
   return rects;
 }
 
-const SHEET = Object.fromEntries(["claude", "face"].flatMap((kind) => MOODS.map((mood) => {
-  const grid = gridOf(kind, mood);
-  return [`${kind}:${mood}`, { cols: grid[0].length, rows: grid.length, rects: rectsOf(grid) }];
-})));
+const SHEET = Object.fromEntries(MOODS.map((mood) => {
+  const grid = gridOf(mood);
+  return [mood, { cols: grid[0].length, rows: grid.length, rects: rectsOf(grid) }];
+}));
 
-export const sprite = (kind, mood) => SHEET[`${kind === "face" ? "face" : "claude"}:${known(mood)}`];
+export const sprite = (mood) => SHEET[known(mood)];
 
 export function moodOf(lv) {
   return { low: "calm", medium: "squint", high: "sweat", critical: "panic", idle: "sleep", error: "ko" }[lv] ?? "calm";

@@ -22,9 +22,9 @@ const make = () => {
   return el;
 };`;
 const stubs = {
-  "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { const el = make(); el.icon(path); return el; }; export const image = (path) => { const el = make(); el.icon(path); return el; };`,
+  "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { const el = make(); el.icon(path); return el; };`,
   "gpui-base": `${element} export const v_flex = () => make(); export const h_flex = () => make();`,
-  herdr: ["exec", "readTextFile", "appHome", "machines", "checking", "settings", "theme", "window"]
+  herdr: ["exec", "readTextFile", "appHome", "machines", "checking", "settings", "theme", "window", "run", "layout"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -35,7 +35,7 @@ export async function resolve(specifier, context, next) {
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const { default: Usage } = await import("../mods/usage/main.js");
-const { REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, clock } = await import("../mods/usage/usage.js");
+const { REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, clock, heat } = await import("../mods/usage/usage.js");
 const { CLAUDE_ORANGE, sprite, pieces } = await import("../mods/usage/mascot.js");
 
 const SCRIPT = "#!/bin/sh\necho probe\n";
@@ -101,7 +101,7 @@ const codex = (overrides = {}) => ({
 
 const answer = (accounts) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", os: "Darwin" }, generatedAt: "x", accounts }) });
 
-let now, listed, calls, replies, store, isChecking, visible, realNow, look, colors;
+let now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized;
 
 function deferred() {
   let resolve, reject;
@@ -121,6 +121,8 @@ beforeEach(() => {
   visible = true;
   look = { zoom: 1 };
   colors = {};
+  tree = sidebar("usage");
+  resized = [];
   globalThis.localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -139,12 +141,26 @@ beforeEach(() => {
     settings: () => look,
     theme: () => colors,
     window: () => ({ visible }),
+    run: (name, args) => { resized.push({ name, args }); return null; },
+    layout: () => tree,
   };
 });
 
 afterEach(() => {
   Date.now = realNow;
 });
+
+function sidebar(id) {
+  return {
+    id: "root", type: "row", children: [
+      { id: "sidebar-lists", type: "column", children: [
+        { id: "agents", type: "block", content: { mod: "agents" } },
+        { id, type: "block", content: { mod: "usage" }, size: { px: 70 } },
+      ] },
+      { id: "main", type: "block", content: { tab: "active" } },
+    ],
+  };
+}
 
 function context() {
   const cx = {
@@ -701,7 +717,6 @@ test("an unnamed extra limit after the code review limit gets its own heading", 
 });
 
 test("unfolded, each account is one card: its mascot, name and plan, its machines, then one row per limit with a short bar", async () => {
-  colors = { ansi2: "#low", blocked: "#high" };
   replies[""] = answer([claude(), codex()]);
   const { view } = await start();
   for (const [i, rows] of [[0, ["l0", "l1", "l2", "credits", "credits-detail"]], [1, ["l0", "l1", "g2", "l2", "g3", "l3", "credits"]]]) {
@@ -714,9 +729,11 @@ test("unfolded, each account is one card: its mascot, name and plan, its machine
     for (const row of figures.kids.filter((k) => /-l\d+$/.test(k.id))) assert.ok(find(row, `${row.id}-bar`), `${row.id} has no bar`);
   }
   assert.deepEqual(call(barFill(view, "usage-local:a0-l0"), "w"), ["w", "42.5%"]);
-  assert.deepEqual(call(barFill(view, "usage-local:a0-l0"), "bg"), ["bg", "#low"]);
-  assert.deepEqual(call(barFill(view, "usage-local:a0-l1"), "bg"), ["bg", "#high"]);
-  assert.deepEqual(call(byId(view, "usage-local:a0-l1-pct"), "text_color"), ["text_color", "#high"]);
+  assert.deepEqual(call(barFill(view, "usage-local:a0-l0"), "bg"), ["bg", heat(42.5, "normal")]);
+  assert.deepEqual(call(barFill(view, "usage-local:a0-l1"), "bg"), ["bg", heat(86, "warning")]);
+  assert.deepEqual(call(byId(view, "usage-local:a0-l1-pct"), "text_color"), ["text_color", heat(86, "warning")]);
+  assert.deepEqual(call(barFill(view, "usage-local:a1-l1"), "bg"), ["bg", heat(91, "normal")]);
+  assert.deepEqual(call(barFill(view, "usage-local:a1-l3"), "bg"), ["bg", heat(60, "normal")]);
 });
 
 const cells = (view) => byId(view, "usage-row").kids.filter((k) => k.id?.endsWith("-cell"));
@@ -731,8 +748,9 @@ test("the block starts folded: one mascot per account in one row, Claude first, 
   assert.deepEqual(cells(view).map((c) => c.id), ["usage-local:a1-cell", "usage-m:studio:a0-cell", "usage-local:a0-cell"]);
   assert.ok(byId(view, "usage-sep-2"));
   assert.deepEqual(call(byId(view, "usage-local:a1-cell-face"), "w"), ["w", 32]);
-  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face"), "size"), ["size", 20]);
-  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face-logo").kids[0], "icon"), ["icon", "icons/codex.svg"]);
+  assert.deepEqual(call(byId(view, "usage-local:a1-cell-face"), "h"), ["h", 20]);
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face").size, 20);
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face").icon, "mods/usage/codex.svg");
   assert.doesNotMatch(shown(view), /%|This computer|studio/);
   assert.deepEqual(flat(byId(view, "usage-toggle")), ["Usage", "▸"]);
 });
@@ -773,65 +791,164 @@ test("hover names capped credits, credits that are off, and a failed account's r
   assert.equal(tip(byId(view, "usage-local:a2-cell")), "Locked · This computer\nThe keychain is locked.");
 });
 
-const MOOD_TABLE = [[49, "normal", "calm", "#low"], [50, "normal", "squint", "#mid"], [74, "normal", "squint", "#mid"], [75, "normal", "sweat", "#high"], [89, "normal", "sweat", "#high"], [90, "normal", "panic", "#crit"], [30, "warning", "sweat", "#high"]];
+const MOOD_TABLE = [[0, "normal", "calm"], [49, "normal", "calm"], [50, "normal", "squint"], [74, "normal", "squint"], [75, "normal", "sweat"], [89, "normal", "sweat"], [90, "normal", "panic"], [100, "normal", "panic"], [30, "warning", "sweat"]].map(([p, s, m]) => [p, s, m, heat(p, s)]);
 const oneLimit = (usedPercent, severity, kind = "session") => ({ ok: true, limits: [{ kind, model: null, usedPercent, resetsAt: new Date(START + 3600_000).toISOString(), severity, active: true }], credits: null });
+const mark = (view, id) => {
+  const box = byId(view, id);
+  const logo = box.kids[0];
+  return { size: call(box, "size")[1], icon: call(logo, "icon")?.[1], logoSize: call(logo, "size")?.[1], color: call(logo, "text_color")?.[1], parts: box.kids.length, inner: logo.kids.length, plain: !box.calls.some(([k]) => ["bg", "rounded", "border", "overflow_hidden"].includes(k)) };
+};
 const boxes = (node) => node.kids.map((k) => [call(k, "left")[1], call(k, "top")[1], call(k, "w")[1], call(k, "h")[1], call(k, "bg")[1]]);
 
 for (const [pct, severity, mood, color] of MOOD_TABLE) {
-  test(`a Claude account at ${pct}% (${severity}) folds to the ${mood} mascot, drained ${pct}% in its level's color`, async () => {
+  test(`a Claude account at ${pct}% (${severity}) folds to the ${mood} mascot, drained ${pct}% in the blend for that percent`, async () => {
     colors = { ansi1: "#crit", ansi2: "#low", ansi3: "#mid", blocked: "#high", ansi4: "#drop", muted: "#muted" };
     replies[""] = answer([claude({ usage: oneLimit(pct, severity) })]);
     const { view } = await start({ expanded: false });
     const used = Math.round((pct / 100) * 16);
-    const want = pieces(sprite("claude", mood), used).map((p) => [p.c * 2, p.r * 2, p.w * 2, p.h * 2,
+    const want = pieces(sprite(mood), used).map((p) => [p.c * 2, p.r * 2, p.w * 2, p.h * 2,
       p.ch === "#" ? (p.drained ? color : `${CLAUDE_ORANGE}59`) : p.ch === "w" ? "#drop" : "#muted"]);
     assert.deepEqual(boxes(byId(view, "usage-local:a0-cell-face")), want);
   });
 
-  if (severity === "normal") test(`a Codex account at ${pct}% keeps the logo, tints ${pct}% of it, and wears the ${mood} badge`, async () => {
-    colors = { ansi1: "#crit", ansi2: "#low", ansi3: "#mid", blocked: "#high", ansi4: "#drop", chrome: "#chrome" };
+  if (severity === "normal") test(`a Codex account at ${pct}% is the bare logo, as tall as the mascots, in the blend for that percent`, async () => {
+    colors = { chrome: "#16181d", dim: "#dim", blocked: "#alert" };
     replies[""] = answer([codex({ usage: { ...oneLimit(pct, severity, "primary"), limits: [{ kind: "primary", name: null, usedPercent: pct, windowSeconds: 18000, resetsAt: new Date(START + 3600_000).toISOString() }] } })]);
     const { view } = await start({ expanded: false });
-    const id = "usage-local:a0-cell-face";
-    assert.deepEqual(call(byId(view, `${id}-logo`).kids[0], "icon"), ["icon", "icons/codex.svg"]);
-    assert.deepEqual(call(byId(view, `${id}-tint`), "w"), ["w", `${pct}%`]);
-    assert.deepEqual(call(byId(view, `${id}-tint`), "bg"), ["bg", `${color}59`]);
-    const badge = byId(view, `${id}-mood`);
-    assert.deepEqual(call(badge, "bg"), ["bg", color]);
-    assert.deepEqual(boxes(badge.kids[0]), sprite("face", mood).rects.map((r) => [r.c, r.r, r.w, r.h, r.ch === "w" ? "#drop" : "#chrome"]));
+    assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/codex.svg", logoSize: 20, color, parts: 1, inner: 0, plain: true });
   });
 }
 
-test("the account nearest its limit is highlighted, and only that one", async () => {
-  colors = { ansi1: "#crit" };
-  replies[""] = answer([claude({ folder: "/a" }), codex()]);
+test("on a light theme, the marks and bars take the light blend", async () => {
+  colors = { chrome: "#f2f1ec" };
+  replies[""] = answer([claude({ usage: oneLimit(100, "normal") }), codex()]);
   const { view } = await start({ expanded: false });
-  assert.deepEqual(call(byId(view, "usage-local:a1-cell"), "bg"), ["bg", "#crit26"]);
-  assert.equal(call(byId(view, "usage-local:a0-cell"), "bg"), undefined);
+  assert.equal(heat(100, "normal", true), "#9f1239");
+  assert.ok(fills(byId(view, "usage-local:a0-cell-face")).includes("#9f1239"));
+  assert.equal(mark(view, "usage-local:a1-cell-face").color, heat(91, "normal", true));
+  call(byId(view, "usage-toggle"), "on_click")[1]({}, context());
+  assert.deepEqual(call(barFill(view, "usage-local:a1-l0"), "bg"), ["bg", heat(12.5, "normal", true)]);
 });
 
-test("with no accounts nothing is highlighted and the row still draws", async () => {
+test("on the narrow rail, each percent takes the blend for its tightest limit", async () => {
+  const { view, cx } = await start();
+  call(view.render().node, "on_size_change")[1]({ width: 76, height: 300 }, cx);
+  assert.deepEqual(call(byId(view, "usage-local:a0"), "text_color"), ["text_color", heat(86, "warning")]);
+});
+
+test("folded, no mark has a box behind it, not even the one nearest its limit", async () => {
+  colors = { ansi1: "#crit", blocked: "#high" };
+  replies[""] = answer([claude({ folder: "/a" }), codex()]);
+  const { view } = await start({ expanded: false });
+  assert.equal(cells(view).length, 2);
+  for (const c of cells(view)) {
+    assert.equal(call(c, "bg"), undefined, c.id);
+    assert.equal(call(c, "rounded"), undefined, c.id);
+    assert.equal(call(c, "border"), undefined, c.id);
+  }
+  assert.equal(mark(view, "usage-local:a1-cell-face").color, heat(91, "normal"));
+  assert.equal(mark(view, "usage-local:a1-cell-face").plain, true);
+});
+
+test("with no accounts the row still draws", async () => {
   replies[""] = answer([]);
   const { view } = await start({ expanded: false });
   assert.deepEqual(cells(view), []);
   assert.deepEqual(flat(byId(view, "usage-local:chip")), ["…", "This computer"]);
 });
 
-test("when every account failed with no figures, nothing is highlighted", async () => {
-  replies[""] = answer([
-    claude({ folder: "/a", usage: { ok: false, error: "keychain-locked", message: "m" } }),
-    codex({ folder: "/b", usage: { ok: false, error: "idle", message: "m", expiredAt: null } }),
-  ]);
+const layoutSize = (view, cx, width = 268) => call(view.render().node, "on_size_change")[1]({ width: width * (Number(look.zoom) || 1), height: 500 }, cx);
+const rowSize = (view, height, id = "usage-row") => call(byId(view, id), "on_size_change")[1]({ width: 240, height }, context());
+const asked = () => resized.map((r) => [r.name, r.args.id, r.args.px]);
+
+test("folded, the block resizes to the header and its mark rows", async () => {
   const { view } = await start({ expanded: false });
-  for (const c of cells(view)) assert.equal(call(c, "bg"), undefined, c.id);
+  rowSize(view, 34.4);
+  assert.deepEqual(asked(), [["layout.resize", "usage", 70]]);
+  rowSize(view, 64);
+  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 99]);
 });
 
-test("two accounts tied on level and percent: the first in the row is the one highlighted", async () => {
-  colors = { blocked: "#high" };
-  replies[""] = answer([claude({ folder: "/a" }), claude({ folder: "/b" })]);
+test("folded at zoom 2, the mark rows' window px count at zoom 1", async () => {
+  look = { zoom: 2 };
   const { view } = await start({ expanded: false });
-  assert.deepEqual(call(byId(view, "usage-local:a0-cell"), "bg"), ["bg", "#high26"]);
-  assert.equal(call(byId(view, "usage-local:a1-cell"), "bg"), undefined);
+  rowSize(view, 120);
+  assert.deepEqual(asked(), [["layout.resize", "usage", 95]]);
+});
+
+test("unfolded, the block grows to 360 px, and folding returns it to the folded height", async () => {
+  const { view, cx } = await start();
+  layoutSize(view, cx);
+  assert.deepEqual(asked(), [["layout.resize", "usage", 360]]);
+  call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
+  assert.equal(resized.length, 1);
+  rowSize(view, 30);
+  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 65]);
+  call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
+  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 360]);
+  call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
+  assert.deepEqual(asked(), [["layout.resize", "usage", 360], ["layout.resize", "usage", 65], ["layout.resize", "usage", 360], ["layout.resize", "usage", 65]]);
+});
+
+test("unfolded, the cards scroll inside the block", async () => {
+  const { view } = await start();
+  const list = byId(view, "usage-list");
+  assert.ok(call(list, "overflow_y_scrollbar"));
+  assert.ok(call(list, "flex_1"));
+  assert.deepEqual(call(list, "min_h"), ["min_h", 0]);
+  assert.ok(find(list, "usage-local:a0"));
+});
+
+test("a height already asked for is not asked again", async () => {
+  const { view, cx } = await start({ expanded: false });
+  rowSize(view, 30);
+  rowSize(view, 30);
+  layoutSize(view, cx);
+  assert.deepEqual(asked(), [["layout.resize", "usage", 65]]);
+});
+
+test("the resize names the layout's usage block by its own id", async () => {
+  tree = sidebar("meter");
+  const { view } = await start({ expanded: false });
+  rowSize(view, 30);
+  assert.deepEqual(asked(), [["layout.resize", "meter", 65]]);
+});
+
+for (const [name, block] of [["a number for an id", { id: 42 }], ["no id", {}]]) {
+  test(`a usage block with ${name} is not resized`, async () => {
+    tree = { id: "root", type: "column", children: [{ ...block, type: "block", content: { mod: "usage" } }, { id: "usage", type: "block", content: { mod: "agents" } }] };
+    const { view } = await start({ expanded: false });
+    rowSize(view, 30);
+    assert.deepEqual(resized, []);
+  });
+}
+
+test("with no usage block in the layout, nothing is resized", async () => {
+  tree = { id: "root", type: "column", children: [{ id: "agents", type: "block", content: { mod: "agents" } }, { id: "usage", type: "block", content: { mod: "usage-other" } }] };
+  const { view, cx } = await start();
+  layoutSize(view, cx);
+  assert.deepEqual(resized, []);
+  tree = null;
+  call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
+  rowSize(view, 30);
+  assert.deepEqual(resized, []);
+});
+
+test("during herdr-app check nothing is resized", async () => {
+  isChecking = true;
+  const { view, cx } = await start();
+  layoutSize(view, cx);
+  assert.deepEqual(resized, []);
+});
+
+test("on the narrow rail, the block fits its rows, folded or not", async () => {
+  const { view, cx } = await start();
+  layoutSize(view, cx, 76);
+  assert.deepEqual(resized, []);
+  rowSize(view, 66, "usage-rail");
+  assert.deepEqual(asked(), [["layout.resize", "usage", 67]]);
+  layoutSize(view, cx, 268);
+  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 360]);
 });
 
 test("folded, an error shows the knocked-out mascot, an idle account sleeps, and kept figures are dimmed", async () => {
@@ -907,7 +1024,7 @@ test("a saved fold state that is not readable starts folded", async () => {
 test("the card's own mascot wears its tightest limit's mood, at one pixel a cell", async () => {
   colors = { blocked: "#high", ansi4: "#drop", muted: "#muted" };
   const { view } = await start();
-  const want = pieces(sprite("claude", "sweat"), Math.round(0.86 * 16)).map((p) => [p.c, p.r, p.w, p.h, p.ch === "#" ? (p.drained ? "#high" : `${CLAUDE_ORANGE}59`) : p.ch === "w" ? "#drop" : "#muted"]);
+  const want = pieces(sprite("sweat"), Math.round(0.86 * 16)).map((p) => [p.c, p.r, p.w, p.h, p.ch === "#" ? (p.drained ? heat(86, "warning") : `${CLAUDE_ORANGE}59`) : p.ch === "w" ? "#drop" : "#muted"]);
   assert.deepEqual(boxes(byId(view, "usage-local:a0-face")), want);
 });
 
@@ -945,25 +1062,28 @@ test("only an error knocks the mascot out: a rate-limited or quiet account with 
   const used = new Set(fills(byId(view, "usage-local:a0-cell-face")));
   assert.ok(used.has("#dim"));
   assert.ok(!used.has("#alert"));
-  assert.deepEqual(call(byId(view, "usage-local:a1-cell-face-mood"), "bg"), ["bg", "#dim"]);
-  assert.deepEqual(boxes(byId(view, "usage-local:a1-cell-face-mood").kids[0]).map((b) => b.slice(0, 4)), sprite("face", "sleep").rects.map((r) => [r.c, r.r, r.w, r.h]));
+  assert.equal(mark(view, "usage-local:a1-cell-face").color, "#dim");
 });
 
-test("a Codex account in error shows the whole logo covered in the alert color and the knocked-out badge", async () => {
+test("a Codex account in error is the whole logo in the alert color, like the knocked-out mascot, with no badge", async () => {
   colors = { blocked: "#alert" };
-  replies[""] = answer([codex({ usage: { ok: false, error: "keyring-store", message: "m" } })]);
+  replies[""] = answer([codex({ usage: { ok: false, error: "keyring-store", message: "m" } }), claude({ usage: { ok: false, error: "keychain-locked", message: "m" } })]);
   const { view } = await start({ expanded: false });
-  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face-tint"), "w"), ["w", "100%"]);
-  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face-tint"), "bg"), ["bg", "#alert59"]);
-  assert.deepEqual(boxes(byId(view, "usage-local:a0-cell-face-mood").kids[0]).map((b) => b.slice(0, 4)), sprite("face", "ko").rects.map((r) => [r.c, r.r, r.w, r.h]));
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/codex.svg", logoSize: 20, color: "#alert", parts: 1, inner: 0, plain: true });
+  assert.deepEqual([...new Set(fills(byId(view, "usage-local:a1-cell-face")))], ["#alert"]);
 });
 
-test("the card head's small Codex logo has no badge, and its tint still shows the tightest limit", async () => {
-  replies[""] = answer([codex()]);
+test("a Codex account with figures but no open limit is the logo at the 0% color", async () => {
+  replies[""] = answer([codex({ usage: { ...codex().usage, limits: [{ kind: "primary", name: null, usedPercent: 40, windowSeconds: 18000, resetsAt: new Date(START - 60_000).toISOString() }] } })]);
+  const { view } = await start({ expanded: false });
+  assert.equal(mark(view, "usage-local:a0-cell-face").color, heat(0, null));
+});
+
+test("the card head's Codex logo is the bare logo, as tall as the card head's mascot, in its tightest limit's blend", async () => {
+  replies[""] = answer([codex(), claude()]);
   const { view } = await start();
-  assert.deepEqual(call(byId(view, "usage-local:a0-face"), "size"), ["size", 12]);
-  assert.equal(byId(view, "usage-local:a0-face-mood"), null);
-  assert.deepEqual(call(byId(view, "usage-local:a0-face-tint"), "w"), ["w", "91%"]);
+  assert.deepEqual(mark(view, "usage-local:a0-face"), { size: 10, icon: "mods/usage/codex.svg", logoSize: 10, color: heat(91, "normal"), parts: 1, inner: 0, plain: true });
+  assert.deepEqual(call(byId(view, "usage-local:a1-face"), "h"), ["h", 10]);
 });
 
 test("a copy that fails on another machine shows its reason on the card and on hover, and marks that machine", async () => {

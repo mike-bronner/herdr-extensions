@@ -37,6 +37,11 @@ figures.
 The block starts folded. Click the "Usage" header or any mascot to unfold it,
 and click the header again to fold it. The block remembers the choice.
 
+The block sets its own height. Folded, it is as tall as its header and its
+rows of marks, and the lists above it take the rest of the sidebar. Unfolded,
+it grows to 360 px, room for about two cards and the head of a third, and the
+cards scroll inside it. On the narrow rail it is as tall as its rows.
+
 One account signed in on several machines is one account here: the mod
 matches the agent, the email address and the organization, and shows the
 figures from the newest check. When the same account fails on another
@@ -47,16 +52,17 @@ machine, that machine's reason still shows on the card and on hover.
   - **Claude Code:** a pixel mascot traced from Claude Code's own mark. It
     fills column by column, from left to right, in that limit's color as the
     limit is used.
-  - **Codex:** Codex's own logo, unaltered. A tint in that limit's color
-    covers it from the left as the limit is used, and a small face in the
-    corner carries the mood. The logo is Herdr's own Codex icon, from
-    LobeHub's icon set (MIT).
-  - **Mood:** calm below 50%, squinting below 75%, sweating below 90%, panic
-    from 90%. A limit the vendor flags as a warning is at least sweating.
-    Asleep, in grey, is an idle account with no figures. Knocked out, with
-    crossed eyes, is an account with an error. An account that shows kept
-    figures keeps its last mood, dimmed.
-  - The account nearest its limit has a tinted background.
+  - **Codex:** the Codex logo shape alone, as tall as the Claude mascot,
+    with no square behind it and no face. The whole logo takes that limit's
+    color, so it turns from green to red as the limit is used. It is grey
+    when the account is idle, and in the alert color when it has an error.
+    The shape comes from Herdr's own Codex icon, from LobeHub's icon set
+    (MIT).
+  - **Mood**, for the Claude mascot: calm below 50%, squinting below 75%,
+    sweating below 90%, panic from 90%. A limit the vendor flags as a warning
+    is at least sweating. Asleep, in grey, is an idle account with no figures.
+    Knocked out, with crossed eyes and in the alert color, is an account with
+    an error. An account that shows kept figures keeps its last look, dimmed.
   - Hover a mark for the account, its plan, its machines, every limit with its
     percent and reset, its credits, and the reason when it failed.
   - A machine that cannot be read, or is still being checked, is a small chip
@@ -88,9 +94,11 @@ machine, that machine's reason still shows on the card and on hover.
     - One row per limit window, named by its length, such as 5-hour, Weekly
       or 30-day. A named limit, such as Code review, gets a small heading.
     - **Credits:** the balance, "available" or "unlimited".
-- **Colors:** green below 50%, yellow below 75%, the theme's warning color
-  below 90%, red from 90%. A limit the vendor flags takes the warning color or
-  red sooner.
+- **Colors:** each mark, bar and percent blends smoothly by its own percent,
+  from bright green at 0% through yellow at 50%, orange at 75% and bright red
+  at 90%, to burgundy at 100%. A limit the vendor flags as a warning takes at
+  least the 75% color, and any stronger flag at least the 90% color. Light
+  themes get a darker blend of the same colors, so yellow stays readable.
 - **Narrow rail:** below 160 px wide the block shows one number per account:
   its tightest percent. An account in error shows its kept percent, dimmed,
   or "!" when it has no kept figures. "×" or "…" marks a machine that cannot
@@ -140,8 +148,13 @@ https://github.com/mike-bronner/herdr-extensions/tree/main/usage.
    the `agents` block:
 
    ```json
-   { "id": "usage", "type": "block", "content": { "mod": "usage" }, "size": { "px": 560 }, "min": 120 }
+   { "id": "usage", "type": "block", "content": { "mod": "usage" }, "size": { "px": 70 } }
    ```
+
+   Give the block a `px` size and no `min`, because the mod resizes it with
+   `layout.resize` as it folds and unfolds. A `min` above the folded height
+   leaves empty space under the marks. The other blocks in the column need a
+   `weight` size, so they take the space the block frees.
 
 4. Make sure the layout loads: no `layout.error` appears, and
    `herdr-app status` lists no errors.

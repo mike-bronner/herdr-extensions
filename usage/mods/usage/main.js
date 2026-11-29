@@ -1,17 +1,18 @@
-import { View, div, svg, image } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, appHome, machines, checking, settings, theme, window } from "herdr";
+import { exec, readTextFile, appHome, machines, checking, settings, theme, window, run, layout } from "herdr";
 import {
-  REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, keyOf, machineList, parseProbe, merge, waitMs, isDue, level, worst,
+  REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, keyOf, machineList, parseProbe, merge, waitMs, isDue, worst,
   limitLabel, percent, resetText, clock, creditsAmount, creditsDetail, notice, windowLabel, groupName, groupHeading, windowReset, codexCreditsText,
-  CAPPED, creditsReset, accountKey,
+  CAPPED, creditsReset, accountKey, heat, isLight,
 } from "./usage.js";
 import { sprite, pieces, drainedColumns, moodOf, CLAUDE_ORANGE, CODEX_LOGO } from "./mascot.js";
 
 const STORE = "machines";
 const VIEW = "view";
 const NARROW = 160;
-const LEVELS = ["idle", "low", "medium", "high", "critical"];
+const HEAD_PX = 34;
+const OPEN_PX = 360;
 const ORDER = { claude: 0, codex: 1 };
 
 function load() {
@@ -32,6 +33,7 @@ function loadExpanded() {
   }
 }
 
+const heatOf = (t, l) => heat(l.usedPercent, l.severity, isLight(t.chrome));
 const tones = (t) => ({ low: t.ansi2, medium: t.ansi3, high: t.blocked ?? t.ansi3, critical: t.ansi1, quiet: t.dim, warn: t.ansi3, alert: t.blocked ?? t.ansi1 });
 const figuresOf = (a) => (a.usage.ok ? a.usage : a.kept?.usage);
 const known = (a) => a.agent === "claude" || a.agent === "codex";
@@ -46,6 +48,9 @@ const freshness = (a) => (a.usage.ok ? a.fetchedAt ?? 0 : a.kept?.at ?? -1);
 export default class Usage extends View {
   init(_props, cx) {
     this.width = null;
+    this.rowHeight = null;
+    this.railHeight = null;
+    this.asked = null;
     this.state = load();
     this.expanded = loadExpanded();
     if (checking()) return;
@@ -60,7 +65,34 @@ export default class Usage extends View {
   toggle(cx) {
     this.expanded = !this.expanded;
     localStorage.setItem(VIEW, JSON.stringify({ expanded: this.expanded }));
+    this.fit();
     cx.notify();
+  }
+
+  blockId() {
+    const find = (n) => {
+      if (!n || typeof n !== "object") return null;
+      if (n.type === "block" && n.content?.mod === "usage") return typeof n.id === "string" ? n.id : null;
+      return (Array.isArray(n.children) ? n.children : []).map(find).find(Boolean) ?? null;
+    };
+    return find(layout());
+  }
+
+  fit() {
+    if (checking()) return;
+    const narrow = this.narrow();
+    const content = narrow ? this.railHeight : this.rowHeight;
+    const px = !narrow && this.expanded ? OPEN_PX : content === null ? null : Math.ceil(content + (narrow ? 1 : HEAD_PX + 1));
+    if (px === null || px === this.asked) return;
+    const id = this.blockId();
+    if (!id) return;
+    this.asked = px;
+    run("layout.resize", { id, px });
+  }
+
+  measured(key, size) {
+    this[key] = size.height / (Number(settings()?.zoom) || 1);
+    this.fit();
   }
 
   tick(cx, force = false) {
@@ -151,9 +183,7 @@ export default class Usage extends View {
       };
     });
     accounts.sort((x, y) => (ORDER[x.a.agent] ?? 2) - (ORDER[y.a.agent] ?? 2));
-    const rank = (e) => (e.top ? LEVELS.indexOf(e.top.level) * 1000 + e.top.limit.usedPercent : -1);
-    const nearest = accounts.reduce((best, e) => (e.top && (!best || rank(e) > rank(best)) ? e : best), null);
-    return { notices, accounts, nearest, many: list.length > 1 };
+    return { notices, accounts, many: list.length > 1 };
   }
 
   line(t, id, n) {
@@ -161,7 +191,7 @@ export default class Usage extends View {
   }
 
   claude(t, id, mood, pct, drain, u) {
-    const s = sprite("claude", mood);
+    const s = sprite(mood);
     const used = drain ? drainedColumns(pct, s.cols) : 0;
     const body = (p) => (mood === "sleep" ? t.dim : mood === "ko" ? tones(t).alert : p.drained ? drain : `${CLAUDE_ORANGE}59`);
     const paint = (p) => (p.ch === "#" ? body(p) : p.ch === "w" ? t.ansi4 : t.muted);
@@ -169,22 +199,9 @@ export default class Usage extends View {
       .children(pieces(s, used).map((p) => div().absolute().left(p.c * u).top(p.r * u).w(p.w * u).h(p.h * u).bg(paint(p))));
   }
 
-  badge(t, id, mood, tone) {
-    const s = sprite("face", mood);
-    return div().id(id).absolute().right(-3).bottom(-3).p(1).rounded(3).bg(tone)
-      .child(div().relative().w(s.cols).h(s.rows)
-        .children(s.rects.map((p) => div().absolute().left(p.c).top(p.r).w(p.w).h(p.h).bg(p.ch === "w" ? t.ansi4 : t.chrome))));
-  }
-
-  codex(t, id, mood, pct, drain, size) {
-    const cover = mood === "sleep" ? t.chrome : mood === "ko" ? tones(t).alert : drain;
-    const width = mood === "sleep" || mood === "ko" ? 100 : Math.min(Math.max(pct, 0), 100);
-    const badgeTone = mood === "sleep" ? t.dim : mood === "ko" ? tones(t).alert : drain ?? t.dim;
-    return div().id(id).relative().flex_none().size(size)
-      .child(div().id(`${id}-logo`).absolute().inset_0().rounded(size * 0.22).overflow_hidden()
-        .child(image(CODEX_LOGO).absolute().inset_0().size(size))
-        .when(width > 0, (el) => el.child(div().id(`${id}-tint`).absolute().left(0).top(0).bottom(0).w(`${width}%`).bg(`${cover}59`))))
-      .when(size >= 16, (el) => el.child(this.badge(t, `${id}-mood`, mood, badgeTone)));
+  codex(t, id, mood, drain, size) {
+    const color = mood === "sleep" ? t.dim : mood === "ko" ? tones(t).alert : drain ?? heat(0, null, isLight(t.chrome));
+    return div().id(id).flex_none().size(size).child(svg(CODEX_LOGO).size(size).text_color(color));
   }
 
   face(t, id, a, ctx, size) {
@@ -193,8 +210,9 @@ export default class Usage extends View {
     const n = notice(a, ctx.next, ctx.now);
     const mood = top ? moodOf(top.level) : figures ? "calm" : n?.tone === "alert" ? "ko" : "sleep";
     const pct = top ? top.limit.usedPercent : 0;
-    const drain = top ? tones(t)[top.level] : null;
-    return a.agent === "codex" ? this.codex(t, id, mood, pct, drain, size) : this.claude(t, id, mood, pct, drain, Math.max(1, Math.round(size / 10)));
+    const drain = top ? heatOf(t, top.limit) : null;
+    const u = Math.max(1, Math.round(size / 10));
+    return a.agent === "codex" ? this.codex(t, id, mood, drain, sprite(mood).rows * u) : this.claude(t, id, mood, pct, drain, u);
   }
 
   bar(t, id, pct, color) {
@@ -222,10 +240,9 @@ export default class Usage extends View {
 
   limitRows(t, a, id, figures, now) {
     return figures.limits.flatMap((l, i) => {
-      const lv = level(l.usedPercent, l.severity);
       const heading = a.agent === "codex" ? groupHeading(figures.limits, i) : null;
       const label = a.agent === "codex" ? windowLabel(l) : limitLabel(l);
-      const row = this.row(t, `${id}-l${i}`, label, l.usedPercent, tones(t)[lv], limitReset(a, l, now))
+      const row = this.row(t, `${id}-l${i}`, label, l.usedPercent, heatOf(t, l), limitReset(a, l, now))
         .tooltip(`${limitName(a, figures, l, i)} · ${percent(l.usedPercent)} used · ${limitReset(a, l, now)}`);
       return heading ? [div().id(`${id}-g${i}`).pt(2).truncate().text_size(11).text_color(t.muted).child(heading), row] : [row];
     });
@@ -302,9 +319,8 @@ export default class Usage extends View {
     const cells = [];
     v.accounts.forEach((e, i) => {
       if (i > 0 && v.accounts[i - 1].a.agent !== e.a.agent) cells.push(div().id(`usage-sep-${i}`).flex_none().w(1).h(18).mt(4).bg(t.border));
-      cells.push(div().id(`${e.id}-cell`).flex_none().px(1).py(3).rounded(5).cursor_pointer()
+      cells.push(div().id(`${e.id}-cell`).flex_none().px(1).py(3).cursor_pointer()
         .tooltip(this.summary(e))
-        .when(e === v.nearest, (el) => el.bg(tones(t)[e.top?.level] + "26"))
         .opacity((!e.a.usage.ok && figuresOf(e.a)) || e.ctx.stale ? 0.5 : 1)
         .on_click((_e, cx) => this.toggle(cx))
         .child(known(e.a) ? this.face(t, `${e.id}-cell-face`, e.a, e.ctx, 20) : div().h(20).px(4).flex().items_center().text_size(10).text_color(t.dim).child(e.a.label)));
@@ -316,7 +332,7 @@ export default class Usage extends View {
         .child(div().text_size(9).font_bold().text_color(color).child(x.n.tone === "alert" ? "×" : "…"))
         .child(div().truncate().text_size(10).text_color(color).child(x.machine)));
     }
-    return h_flex().id("usage-row").flex_wrap().gap_x(2).gap_y(4).px(10).pb(8).items_start().children(cells);
+    return h_flex().id("usage-row").on_size_change((size) => this.measured("rowHeight", size)).flex_wrap().gap_x(2).gap_y(4).px(10).pb(8).items_start().children(cells);
   }
 
   expandedList(t, v) {
@@ -332,7 +348,7 @@ export default class Usage extends View {
     const rows = v.accounts.map((e) => {
       const figures = figuresOf(e.a);
       return div().id(e.id).h(22).px(4).text_size(11.5).text_center().tooltip(this.summary(e))
-        .text_color(e.top ? tones(t)[e.top.level] : figures || !known(e.a) ? t.dim : tones(t)[notice(e.a, e.ctx.next, e.ctx.now)?.tone ?? "quiet"])
+        .text_color(e.top ? heatOf(t, e.top.limit) : figures || !known(e.a) ? t.dim : tones(t)[notice(e.a, e.ctx.next, e.ctx.now)?.tone ?? "quiet"])
         .opacity(e.a.usage.ok ? 1 : 0.5)
         .child(e.top ? percent(e.top.limit.usedPercent) : figures || !known(e.a) || notice(e.a, e.ctx.next, e.ctx.now)?.tone !== "alert" ? "–" : "!");
     });
@@ -362,7 +378,8 @@ export default class Usage extends View {
     const v = this.gather(list, now);
 
     const body = narrow
-      ? v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scrollbar().children(this.narrowList(t, v))
+      ? v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scrollbar()
+        .child(v_flex().id("usage-rail").flex_none().on_size_change((size) => this.measured("railHeight", size)).children(this.narrowList(t, v)))
       : this.expanded
         ? v_flex().id("usage-list").flex_1().min_h(0).px(10).pb(8).gap(6).overflow_y_scrollbar().children(this.expandedList(t, v))
         : v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scrollbar().child(this.collapsed(t, v));
@@ -379,8 +396,9 @@ export default class Usage extends View {
         const was = this.narrow();
         this.width = size.width / (Number(settings()?.zoom) || 1);
         if (this.narrow() !== was) cx.notify();
+        this.fit();
       })
-      .when(!narrow, (el) => el.child(h_flex().id("usage-head").px(16).h(34).pt(10).pb(4).flex_none().items_center().justify_between()
+      .when(!narrow, (el) => el.child(h_flex().id("usage-head").px(16).h(HEAD_PX).pt(10).pb(4).flex_none().items_center().justify_between()
         .child(h_flex().id("usage-toggle").gap(4).items_center().cursor_pointer()
           .tooltip(this.expanded ? "Fold to one mascot per account" : "Show every account's limits")
           .on_click((_e, cx) => this.toggle(cx))

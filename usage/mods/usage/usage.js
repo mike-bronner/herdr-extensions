@@ -171,6 +171,35 @@ export function waitMs(accounts) {
 
 export const isDue = (state, now) => !state?.busy && (state?.attempt == null || now - state.attempt >= (state.wait ?? REFRESH_MS));
 
+const HEAT = {
+  dark: [[0, "#4ade80"], [50, "#facc15"], [75, "#fb923c"], [90, "#ef4444"], [100, "#be123c"]],
+  light: [[0, "#16a34a"], [50, "#ca8a04"], [75, "#ea580c"], [90, "#dc2626"], [100, "#9f1239"]],
+};
+
+const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+export function heatPercent(percent, severity) {
+  const p = Number.isFinite(percent) ? Math.min(Math.max(percent, 0), 100) : 0;
+  if (severity == null || severity === "normal") return p;
+  return Math.max(p, severity === "warning" ? 75 : 90);
+}
+
+export function heat(percent, severity, light = false) {
+  const p = heatPercent(percent, severity);
+  const stops = HEAT[light ? "light" : "dark"];
+  const i = Math.max(1, stops.findIndex(([at]) => at >= p));
+  const [[a, from], [b, to]] = [stops[i - 1], stops[i]];
+  const k = (p - a) / (b - a);
+  const [x, y] = [rgb(from), rgb(to)];
+  return `#${x.map((c, j) => Math.round(c + (y[j] - c) * k).toString(16).padStart(2, "0")).join("")}`;
+}
+
+export function isLight(color) {
+  if (typeof color !== "string" || !/^#[0-9a-f]{6}/i.test(color)) return false;
+  const [r, g, b] = rgb(color).map((c) => c / 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5;
+}
+
 export function level(percent, severity) {
   const byPercent = percent < 50 ? "low" : percent < 75 ? "medium" : percent < 90 ? "high" : "critical";
   if (severity == null || severity === "normal") return byPercent;
