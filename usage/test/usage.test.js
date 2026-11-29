@@ -1,0 +1,543 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  REFRESH_MS, machineList, parseProbe, merge, waitMs, isDue, level, worst, limitLabel, countdown, clock, dayClock,
+  resetText, formatMoney, creditsDetail, notice, windowLabel, limitName, groupHeading, windowReset, monthDay, codexCreditsText,
+  groupName, creditsAmount, since, CAPPED, creditsReset, sonnetOnly, showsSonnet, accountKey,
+} from "../mods/usage/usage.js";
+import { MOODS, CODEX_LOGO, sprite, gridOf, moodOf, rectsOf, drainedColumns, pieces } from "../mods/usage/mascot.js";
+
+const NOW = Date.parse("2026-11-29T12:00:00Z");
+
+const CLAUDE = {
+  agent: "claude",
+  name: ".claude",
+  folder: "/Users/m/.claude",
+  label: "Acme Inc",
+  email: "m@example.com",
+  organization: "Acme Inc",
+  plan: "Max (20x)",
+  usage: {
+    ok: true,
+    limits: [
+      { kind: "session", model: null, usedPercent: 42.5, resetsAt: "2026-11-29T15:00:00.123+00:00", severity: "normal", active: true },
+      { kind: "weekly_all", model: null, usedPercent: 86, resetsAt: "2026-12-02T09:00:00.247204+00:00", severity: "warning", active: true },
+      { kind: "weekly_scoped", model: "Sonnet", usedPercent: 3, resetsAt: null, severity: "normal", active: false },
+    ],
+    credits: {
+      enabled: true,
+      usedPercent: 4,
+      used: { amountMinor: 1250, currency: "USD", exponent: 2 },
+      limit: { amountMinor: 30000, currency: "USD", exponent: 2 },
+      balance: null,
+      autoReload: true,
+      canPurchase: true,
+      disabledReason: null,
+      severity: "normal",
+    },
+  },
+};
+
+const probe = (accounts, extra = {}) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", os: "Darwin" }, generatedAt: "x", accounts, ...extra }) });
+const failed = (usage) => ({ ...CLAUDE, usage });
+
+test("the local machine always comes first, and the remotes follow in Herdr's order", () => {
+  assert.deepEqual(machineList([]), [{ name: null, layout: "ready" }]);
+  assert.deepEqual(machineList([{ name: "vps", layout: "loading" }, { name: null, layout: "unavailable" }, { name: "workshop", layout: "ready" }]), [
+    { name: null, layout: "unavailable" },
+    { name: "vps", layout: "loading" },
+    { name: "workshop", layout: "ready" },
+  ]);
+});
+
+test("a probe answer becomes accounts with parsed reset times and credits", () => {
+  const r = parseProbe(probe([CLAUDE]));
+  assert.equal(r.ok, true);
+  assert.equal(r.host, "box");
+  const [a] = r.accounts;
+  assert.equal(a.agent, "claude");
+  assert.equal(a.folder, "/Users/m/.claude");
+  assert.equal(a.label, "Acme Inc");
+  assert.equal(a.plan, "Max (20x)");
+  assert.deepEqual(a.usage.limits.map((l) => [l.kind, l.model, l.usedPercent, l.resetsAt, l.severity]), [
+    ["session", null, 42.5, Date.parse("2026-11-29T15:00:00.123Z"), "normal"],
+    ["weekly_all", null, 86, Date.parse("2026-12-02T09:00:00.247Z"), "warning"],
+    ["weekly_scoped", "Sonnet", 3, null, "normal"],
+  ]);
+  assert.equal(a.usage.credits.used.amountMinor, 1250);
+  assert.equal(a.usage.credits.autoReload, true);
+});
+
+test("an account the probe could not read keeps its stated reason", () => {
+  const r = parseProbe(probe([failed({ ok: false, error: "keychain-locked", message: "The login keychain is locked." })]));
+  assert.deepEqual(r.accounts[0].usage, { ok: false, error: "keychain-locked", message: "The login keychain is locked.", retryAfter: null, expiredAt: null });
+});
+
+for (const [label, usage] of [
+  ["no limits list", { ok: true, credits: null }],
+  ["a limit without a percent", { ok: true, limits: [{ kind: "session", resetsAt: null }], credits: null }],
+  ["a limit with an unreadable reset", { ok: true, limits: [{ kind: "session", usedPercent: 1, resetsAt: "soon" }], credits: null }],
+  ["credits without an enabled flag", { ok: true, limits: [], credits: { usedPercent: 1 } }],
+  ["credits with a half-filled amount", { ok: true, limits: [], credits: { enabled: true, used: { amountMinor: 1 } } }],
+  ["no ok flag", { limits: [] }],
+]) {
+  test(`an account answer with ${label} is shown as unreadable, not as figures`, () => {
+    const r = parseProbe(probe([failed(usage)]));
+    assert.equal(r.ok, true);
+    assert.equal(r.accounts[0].usage.ok, false);
+    assert.equal(r.accounts[0].usage.error, "unreadable");
+  });
+}
+
+test("an entry with no agent kind is dropped, and the others still show", () => {
+  const r = parseProbe(probe([{ label: "x" }, CLAUDE]));
+  assert.equal(r.accounts.length, 1);
+});
+
+for (const [label, result, pattern] of [
+  ["a non-zero exit", { code: 2, stdout: "", stderr: "first\nsh: xxd: not found\n" }, /code 2: sh: xxd: not found$/],
+  ["a non-zero exit with no stderr", { code: 1, stdout: "", stderr: "" }, /code 1\.$/],
+  ["output that is not JSON", { code: 0, stdout: "<html>", stderr: "" }, /not readable/],
+  ["an unknown version", { code: 0, stdout: JSON.stringify({ version: 2, accounts: [] }), stderr: "" }, /not in a form/],
+  ["no accounts list", { code: 0, stdout: JSON.stringify({ version: 1 }), stderr: "" }, /not in a form/],
+]) {
+  test(`${label} fails the whole machine with a stated reason`, () => {
+    const r = parseProbe(result);
+    assert.equal(r.ok, false);
+    assert.match(r.error, pattern);
+  });
+}
+
+test("a failed account keeps its last good figures and plan, and a good one replaces them", () => {
+  const good = merge([], parseProbe(probe([CLAUDE])).accounts, 1000);
+  assert.equal(good[0].fetchedAt, 1000);
+  const limited = merge(good, parseProbe(probe([{ ...failed({ ok: false, error: "rate-limited", message: "m", retryAfter: 60 }), plan: null }])).accounts, 2000);
+  assert.equal(limited[0].usage.ok, false);
+  assert.equal(limited[0].kept.at, 1000);
+  assert.equal(limited[0].kept.plan, "Max (20x)");
+  assert.equal(limited[0].kept.usage.limits[0].usedPercent, 42.5);
+  const again = merge(limited, parseProbe(probe([failed({ ok: false, error: "idle", message: "m" })])).accounts, 3000);
+  assert.equal(again[0].kept.at, 1000);
+  const back = merge(again, parseProbe(probe([CLAUDE])).accounts, 4000);
+  assert.equal(back[0].kept, null);
+  assert.equal(back[0].fetchedAt, 4000);
+});
+
+test("figures are kept only for the same agent and folder", () => {
+  const good = merge([], parseProbe(probe([CLAUDE])).accounts, 1000);
+  const other = merge(good, parseProbe(probe([{ ...failed({ ok: false, error: "idle", message: "m" }), folder: "/Users/m/.claude-b" }])).accounts, 2000);
+  assert.equal(other[0].kept, null);
+});
+
+test("a machine is due every 15 minutes, never while a probe runs, and later when Anthropic asks", () => {
+  assert.equal(isDue(undefined, NOW), true);
+  assert.equal(isDue({ attempt: NOW - REFRESH_MS + 1 }, NOW), false);
+  assert.equal(isDue({ attempt: NOW - REFRESH_MS }, NOW), true);
+  assert.equal(isDue({ attempt: null, busy: true }, NOW), false);
+  const accounts = parseProbe(probe([failed({ ok: false, error: "rate-limited", message: "m", retryAfter: 3600 }), CLAUDE])).accounts;
+  assert.equal(waitMs(accounts), 3600_000);
+  assert.equal(waitMs(parseProbe(probe([failed({ ok: false, error: "rate-limited", message: "m", retryAfter: 30 })])).accounts), REFRESH_MS);
+  assert.equal(isDue({ attempt: NOW - REFRESH_MS, wait: 3600_000 }, NOW), false);
+});
+
+test("severity follows the usage bar: the percent, raised by a warning, and critical for anything else", () => {
+  assert.deepEqual([0, 49.9, 50, 74.9, 75, 89.9, 90, 100].map((p) => level(p, "normal")), ["low", "low", "medium", "medium", "high", "high", "critical", "critical"]);
+  assert.equal(level(10, null), "low");
+  assert.equal(level(10, "warning"), "high");
+  assert.equal(level(95, "warning"), "critical");
+  assert.equal(level(10, "exceeded"), "critical");
+});
+
+test("the tightest open limit decides an account's level, and a passed reset does not count", () => {
+  const limits = [
+    { kind: "session", usedPercent: 95, resetsAt: NOW - 1, severity: "normal" },
+    { kind: "weekly_all", usedPercent: 60, resetsAt: NOW + 1, severity: "normal" },
+    { kind: "weekly_scoped", usedPercent: 70, resetsAt: null, severity: "normal" },
+  ];
+  assert.deepEqual(worst(limits, NOW), { limit: limits[2], level: "medium" });
+  assert.equal(worst([limits[0]], NOW), null);
+});
+
+test("limits read as 5-hour, Weekly and the model's name", () => {
+  assert.equal(limitLabel({ kind: "session" }), "5-hour");
+  assert.equal(limitLabel({ kind: "weekly_all" }), "Weekly");
+  assert.equal(limitLabel({ kind: "weekly_scoped", model: "Opus" }), "Opus");
+  assert.equal(limitLabel({ kind: "weekly_scoped", model: null }), "Weekly scoped");
+  assert.equal(limitLabel({ kind: "monthly_extra", model: null }), "monthly extra");
+});
+
+test("the 5-hour reset counts down, and the weekly ones give the day and time", () => {
+  assert.equal(countdown(NOW + 42 * 60_000, NOW), "42m");
+  assert.equal(countdown(NOW + 20_000, NOW), "1m");
+  assert.equal(countdown(NOW + (2 * 60 + 15) * 60_000, NOW), "2h 15m");
+  assert.equal(countdown(NOW + (3 * 24 + 4) * 3600_000, NOW), "3d 4h");
+  assert.equal(countdown(NOW, NOW), "now");
+  const at = new Date(2026, 11, 2, 9, 0).getTime();
+  assert.equal(clock(at), "9am");
+  assert.equal(clock(new Date(2026, 11, 2, 14, 5).getTime()), "2:05pm");
+  assert.equal(clock(new Date(2026, 11, 2, 0, 30).getTime()), "12:30am");
+  assert.equal(dayClock(at), "Wed 9am");
+  assert.equal(resetText({ kind: "session", resetsAt: NOW + 42 * 60_000 }, NOW), "in 42m");
+  assert.equal(resetText({ kind: "weekly_all", resetsAt: at }, NOW), "Wed 9am");
+  assert.equal(resetText({ kind: "weekly_scoped", resetsAt: null }, NOW), "not started");
+  assert.equal(resetText({ kind: "weekly_all", resetsAt: NOW - 1 }, NOW), "reset");
+});
+
+test("money reads in its currency's minor units", () => {
+  assert.equal(formatMoney({ amountMinor: 1250, currency: "USD", exponent: 2 }), "$12.50");
+  assert.equal(formatMoney({ amountMinor: 500, currency: "JPY", exponent: 0 }), "¥500");
+  assert.equal(formatMoney({ amountMinor: 1999, currency: "CHF", exponent: 2 }), "19.99 CHF");
+  assert.equal(formatMoney(null), null);
+});
+
+test("the credits line gives what is used, the cap, the balance and auto-reload when known", () => {
+  const c = parseProbe(probe([CLAUDE])).accounts[0].usage.credits;
+  assert.equal(creditsDetail(c), "$12.50 used of $300.00 · auto-reload on");
+  assert.equal(creditsDetail({ ...c, balance: { amountMinor: 700, currency: "USD", exponent: 2 }, autoReload: null }), "$12.50 used of $300.00 · balance $7.00");
+});
+
+test("each failure reason reads as its own notice", () => {
+  const at = new Date(2026, 10, 29, 15, 12).getTime();
+  assert.equal(notice({ usage: { ok: true } }), null);
+  assert.deepEqual(notice({ usage: { ok: false, error: "idle", expiredAt: at } }, null, at), { tone: "quiet", text: "Idle since 3:12pm · open Claude Code to refresh" });
+  assert.deepEqual(notice({ usage: { ok: false, error: "idle", expiredAt: null } }), { tone: "quiet", text: "Idle · open Claude Code to refresh" });
+  assert.deepEqual(notice({ usage: { ok: false, error: "rate-limited" } }, at), { tone: "warn", text: "Rate limited by Anthropic · retrying 3:12pm" });
+  assert.deepEqual(notice({ usage: { ok: false, error: "keychain-locked", message: "The login keychain is locked." } }), { tone: "alert", text: "The login keychain is locked." });
+});
+
+test("noon and the half hour after it read as pm", () => {
+  assert.equal(clock(new Date(2026, 11, 2, 12, 0).getTime()), "12pm");
+  assert.equal(clock(new Date(2026, 11, 2, 12, 30).getTime()), "12:30pm");
+  assert.equal(clock(new Date(2026, 11, 2, 11, 59).getTime()), "11:59am");
+});
+
+test("the countdown counts whole minutes, rounding the seconds first", () => {
+  assert.equal(countdown(NOW + 59 * 60_000 + 30_000, NOW), "59m");
+  assert.equal(countdown(NOW + 59 * 60_000 + 59_600, NOW), "1h 0m");
+  assert.equal(countdown(NOW + 3600_000, NOW), "1h 0m");
+});
+
+for (const exponent of [-1, 7]) {
+  test(`an amount with exponent ${exponent} makes the account unreadable`, () => {
+    const c = CLAUDE.usage.credits;
+    const r = parseProbe(probe([failed({ ...CLAUDE.usage, credits: { ...c, used: { ...c.used, exponent } } })]));
+    assert.equal(r.accounts[0].usage.error, "unreadable");
+  });
+}
+
+test("amounts with exponent 0 and 6 are read", () => {
+  const c = CLAUDE.usage.credits;
+  for (const exponent of [0, 6]) {
+    const r = parseProbe(probe([failed({ ...CLAUDE.usage, credits: { ...c, used: { ...c.used, exponent } } })]));
+    assert.equal(r.accounts[0].usage.ok, true);
+  }
+});
+
+const CODEX = {
+  agent: "codex",
+  name: ".codex",
+  folder: "/Users/m/.codex",
+  label: "coder",
+  email: "coder@example.com",
+  organization: null,
+  plan: "Pro",
+  usage: {
+    ok: true,
+    limitReached: true,
+    limits: [
+      { kind: "primary", name: null, usedPercent: 12.5, windowSeconds: 18000, resetsAt: "2026-12-29T13:16:02Z" },
+      { kind: "secondary", name: null, usedPercent: 40, windowSeconds: 604800, resetsAt: "2026-12-30T00:00:00Z" },
+      { kind: "primary", name: "GPT-5-Codex-Spark", usedPercent: 100, windowSeconds: 18000, resetsAt: null },
+    ],
+    credits: { hasCredits: true, unlimited: false, balance: "12.50" },
+  },
+};
+const codexWith = (usage) => ({ ...CODEX, usage: { ...CODEX.usage, ...usage } });
+
+test("a Codex account in the probe's shape is read with its windows, names and credits", () => {
+  const [a] = parseProbe(probe([CODEX])).accounts;
+  assert.equal(a.agent, "codex");
+  assert.equal(a.plan, "Pro");
+  assert.deepEqual(a.usage, {
+    ok: true,
+    limits: [
+      { kind: "primary", name: null, windowSeconds: 18000, usedPercent: 12.5, resetsAt: Date.parse("2026-12-29T13:16:02Z"), severity: "normal" },
+      { kind: "secondary", name: null, windowSeconds: 604800, usedPercent: 40, resetsAt: Date.parse("2026-12-30T00:00:00Z"), severity: "normal" },
+      { kind: "primary", name: "GPT-5-Codex-Spark", windowSeconds: 18000, usedPercent: 100, resetsAt: null, severity: "normal" },
+    ],
+    credits: { hasCredits: true, unlimited: false, balance: "12.50" },
+  });
+});
+
+test("the live Go plan answer, with one 30-day window and no credits, is read", () => {
+  const go = { ...CODEX, plan: "Go", usage: { ok: true, limitReached: false, limits: [{ kind: "primary", name: null, usedPercent: 0, windowSeconds: 2592000, resetsAt: "2026-12-29T13:16:02Z" }], credits: { hasCredits: false, unlimited: false, balance: null } } };
+  const [a] = parseProbe(probe([go])).accounts;
+  assert.equal(a.usage.ok, true);
+  assert.equal(windowLabel(a.usage.limits[0]), "30-day");
+  assert.deepEqual(a.usage.credits, { hasCredits: false, unlimited: false, balance: null });
+});
+
+test("a Codex window with no length and credits left out are still read", () => {
+  const [a] = parseProbe(probe([codexWith({ limits: [{ kind: "secondary", name: "code_review", usedPercent: 3, windowSeconds: null, resetsAt: null }], credits: null })])).accounts;
+  assert.deepEqual(a.usage.limits[0], { kind: "secondary", name: "code_review", windowSeconds: null, usedPercent: 3, resetsAt: null, severity: "normal" });
+  assert.equal(a.usage.credits, null);
+});
+
+test("a Codex answer with no limits reads as no data", () => {
+  const [a] = parseProbe(probe([codexWith({ limits: [] })])).accounts;
+  assert.deepEqual([a.usage.ok, a.usage.error], [false, "no-data"]);
+  assert.match(a.usage.message, /no plan limits/);
+});
+
+test("a Codex failure keeps its reason, wait and expiry", () => {
+  const [a] = parseProbe(probe([{ ...CODEX, usage: { ok: false, error: "rate-limited", message: "m", retryAfter: 60 } }])).accounts;
+  assert.deepEqual(a.usage, { ok: false, error: "rate-limited", message: "m", retryAfter: 60, expiredAt: null });
+  assert.equal(waitMs([a]), REFRESH_MS);
+});
+
+const codexWindow = (over) => ({ ...CODEX.usage.limits[0], ...over });
+for (const [label, usage] of [
+  ["a window of another kind", { limits: [codexWindow({ kind: "session" })] }],
+  ["a window without a percent", { limits: [codexWindow({ usedPercent: "12" })] }],
+  ["a window with a numeric name", { limits: [codexWindow({ name: 3 })] }],
+  ["a window with no name field", { limits: [{ kind: "primary", usedPercent: 1, windowSeconds: 60, resetsAt: null }] }],
+  ["a window with a text length", { limits: [codexWindow({ windowSeconds: "18000" })] }],
+  ["a window with no length field", { limits: [{ kind: "primary", name: null, usedPercent: 1, resetsAt: null }] }],
+  ["a window with an unreadable reset", { limits: [codexWindow({ resetsAt: "soon" })] }],
+  ["credits in Claude's shape", { credits: { enabled: true, usedPercent: 1, used: null, limit: null, balance: null } }],
+  ["credits without an unlimited flag", { credits: { hasCredits: true, balance: "1" } }],
+  ["credits with a numeric balance", { credits: { hasCredits: true, unlimited: false, balance: 1 } }],
+  ["credits with no balance field", { credits: { hasCredits: true, unlimited: false } }],
+  ["credits that are text", { credits: "none" }],
+]) {
+  test(`a Codex answer with ${label} is shown as unreadable`, () => {
+    const [a] = parseProbe(probe([codexWith(usage)])).accounts;
+    assert.deepEqual([a.usage.ok, a.usage.error], [false, "unreadable"]);
+  });
+}
+
+test("Codex windows read by their length, never as primary or secondary when the length is known", () => {
+  const w = (windowSeconds, kind = "primary") => windowLabel({ kind, windowSeconds });
+  assert.equal(w(18000), "5-hour");
+  assert.equal(w(604800, "secondary"), "Weekly");
+  assert.equal(w(2592000), "30-day");
+  assert.equal(w(86400), "1-day");
+  assert.equal(w(1209600), "14-day");
+  assert.equal(w(3600), "1-hour");
+  assert.equal(w(900), "15-minute");
+  assert.equal(w(20), "1-minute");
+  assert.equal(w(null), "Primary");
+  assert.equal(w(null, "secondary"), "Secondary");
+});
+
+test("the code review limit reads as Code review, and other names as they are", () => {
+  assert.equal(limitName("code_review"), "Code review");
+  assert.equal(limitName("GPT-5-Codex-Spark"), "GPT-5-Codex-Spark");
+  assert.equal(limitName(null), "Other limit");
+});
+
+test("a Codex reset counts down for short windows, gives the day within the week, and the date beyond it", () => {
+  const at = (ms, windowSeconds) => windowReset({ windowSeconds, resetsAt: NOW + ms }, NOW);
+  assert.equal(windowReset({ windowSeconds: 18000, resetsAt: null }, NOW), "not started");
+  assert.equal(at(-1, 18000), "reset");
+  assert.equal(at(0, 18000), "reset");
+  assert.equal(at(42 * 60_000, 18000), "in 42m");
+  assert.equal(at(20 * 3600_000, 86400), "in 20h 0m");
+  assert.equal(at(5 * 3600_000, 604800), dayClock(NOW + 5 * 3600_000));
+  assert.equal(at(6 * 86400_000 - 1, 2592000), dayClock(NOW + 6 * 86400_000 - 1));
+  assert.equal(at(6 * 86400_000, 2592000), monthDay(NOW + 6 * 86400_000));
+  assert.equal(at(5 * 3600_000, null), "in 5h 0m");
+  assert.equal(at(2 * 86400_000, null), dayClock(NOW + 2 * 86400_000));
+  assert.equal(monthDay(new Date(2026, 11, 29, 13, 16).getTime()), "Dec 29");
+  assert.equal(monthDay(new Date(2027, 0, 3).getTime()), "Jan 3");
+});
+
+test("Codex credits read as unlimited, the balance, available, or nothing when the plan has none", () => {
+  assert.equal(codexCreditsText({ hasCredits: true, unlimited: true, balance: "5" }), "unlimited");
+  assert.equal(codexCreditsText({ hasCredits: false, unlimited: true, balance: null }), "unlimited");
+  assert.equal(codexCreditsText({ hasCredits: true, unlimited: false, balance: "12.50" }), "balance 12.50");
+  assert.equal(codexCreditsText({ hasCredits: true, unlimited: false, balance: null }), "available");
+  assert.equal(codexCreditsText({ hasCredits: false, unlimited: false, balance: "0" }), null);
+});
+
+test("Codex notices name Codex and OpenAI, and the no-limits reasons read quietly", () => {
+  const at = new Date(2026, 10, 29, 15, 12).getTime();
+  const codexNotice = (usage, next) => notice({ agent: "codex", usage: { ok: false, ...usage } }, next);
+  assert.deepEqual(notice({ agent: "codex", usage: { ok: false, error: "idle", expiredAt: at } }, null, at), { tone: "quiet", text: "Idle since 3:12pm · open Codex to refresh" });
+  assert.deepEqual(codexNotice({ error: "rate-limited" }, at), { tone: "warn", text: "Rate limited by OpenAI · retrying 3:12pm" });
+  assert.deepEqual(codexNotice({ error: "no-data", message: "none" }), { tone: "quiet", text: "none" });
+  assert.deepEqual(codexNotice({ error: "api-key", message: "key" }), { tone: "quiet", text: "key" });
+  for (const error of ["not-signed-in", "keyring-store", "credentials-unreadable", "token-rejected", "network", "http-error", "bad-response", "no-curl"]) {
+    assert.deepEqual(codexNotice({ error, message: error }), { tone: "alert", text: error });
+  }
+  assert.deepEqual(notice({ agent: "claude", usage: { ok: false, error: "rate-limited" } }, at), { tone: "warn", text: "Rate limited by Anthropic · retrying 3:12pm" });
+});
+
+test("a failed Codex account keeps its last good figures", () => {
+  const good = merge([], parseProbe(probe([CODEX])).accounts, 1000);
+  const idle = merge(good, parseProbe(probe([{ ...CODEX, usage: { ok: false, error: "idle", message: "m", expiredAt: null } }])).accounts, 2000);
+  assert.equal(idle[0].kept.usage.limits[1].usedPercent, 40);
+  assert.equal(idle[0].kept.plan, "Pro");
+});
+
+test("a Codex window of length 0 reads as an unknown length, not as an unreadable account", () => {
+  const [a] = parseProbe(probe([codexWith({ limits: [codexWindow({ windowSeconds: 0 })] })])).accounts;
+  assert.equal(a.usage.ok, true);
+  assert.equal(a.usage.limits[0].windowSeconds, null);
+  assert.equal(windowLabel(a.usage.limits[0]), "Primary");
+});
+
+test("an empty Codex balance reads as no balance", () => {
+  const [a] = parseProbe(probe([codexWith({ credits: { hasCredits: true, unlimited: false, balance: "" } })])).accounts;
+  assert.equal(a.usage.credits.balance, null);
+  assert.equal(codexCreditsText(a.usage.credits), "available");
+});
+
+test("each Codex limit group after the first gets its own heading, an unnamed one included", () => {
+  const l = (kind, name) => ({ kind, name });
+  const headings = (limits) => limits.map((_, i) => groupHeading(limits, i));
+  assert.deepEqual(headings([l("primary", null), l("secondary", null), l("primary", "code_review"), l("secondary", "code_review"), l("primary", null), l("primary", "Spark")]), [null, null, "Code review", null, "Other limit", "Spark"]);
+  assert.deepEqual(headings([l("primary", null), l("secondary", null), l("primary", null), l("secondary", null)]), [null, null, "Other limit", null]);
+  assert.deepEqual(headings([l("secondary", null), l("secondary", null)]), [null, "Other limit"]);
+  assert.deepEqual(headings([l("primary", "code_review"), l("primary", null)]), ["Code review", "Other limit"]);
+});
+
+test("a time from today reads as a clock, one from the six days before as day and clock, and older with its date", () => {
+  const now = new Date(2026, 10, 29, 9, 0).getTime();
+  assert.equal(since(new Date(2026, 10, 29, 0, 0).getTime(), now), "12am");
+  assert.equal(since(new Date(2026, 10, 28, 23, 59).getTime(), now), "Sat 11:59pm");
+  assert.equal(since(new Date(2026, 10, 27, 14, 46).getTime(), now), "Fri 2:46pm");
+  assert.equal(since(new Date(2026, 10, 23, 0, 1).getTime(), now), "Mon 12:01am");
+  assert.equal(since(new Date(2026, 10, 22, 23, 59).getTime(), now), "Nov 22 11:59pm");
+  assert.deepEqual(notice({ usage: { ok: false, error: "idle", expiredAt: new Date(2026, 10, 27, 14, 46).getTime() } }, null, now), { tone: "quiet", text: "Idle since Fri 2:46pm · open Claude Code to refresh" });
+});
+
+test("each Codex limit carries its group's name, the second window of a group included", () => {
+  const l = (kind, name) => ({ kind, name });
+  const names = (limits) => limits.map((_, i) => groupName(limits, i));
+  assert.deepEqual(names([l("primary", null), l("secondary", null), l("primary", "code_review"), l("secondary", "code_review"), l("primary", null), l("secondary", null), l("primary", "Spark")]), [null, null, "Code review", "Code review", "Other limit", "Other limit", "Spark"]);
+});
+
+test("the credits amount gives used of cap, else used, else the balance", () => {
+  const m = (cents) => ({ amountMinor: cents, currency: "USD", exponent: 2 });
+  assert.equal(creditsAmount({ used: m(1250), limit: m(30000), balance: m(700) }), "$12.50 of $300.00");
+  assert.equal(creditsAmount({ used: m(1250), limit: null, balance: m(700) }), "$12.50 used");
+  assert.equal(creditsAmount({ used: null, limit: m(30000), balance: m(700) }), "balance $7.00");
+  assert.equal(creditsAmount({ used: null, limit: null, balance: null }), null);
+});
+
+test("credits carry the cap flag and their reset time from the probe", () => {
+  const credits = { ...CLAUDE.usage.credits, enabled: false, capped: true, resetsAt: "2026-12-01T00:00:00+00:00" };
+  const [a] = parseProbe(probe([{ ...CLAUDE, usage: { ...CLAUDE.usage, credits } }])).accounts;
+  assert.equal(a.usage.credits.capped, true);
+  assert.equal(a.usage.credits.usedPercent, 100);
+  assert.equal(a.usage.credits.resetsAt, Date.parse("2026-12-01T00:00:00+00:00"));
+  const [z] = parseProbe(probe([{ ...CLAUDE, usage: { ...CLAUDE.usage, credits: { ...credits, usedPercent: 0 } } }])).accounts;
+  assert.equal(z.usage.credits.usedPercent, 100);
+  const [b] = parseProbe(probe([CLAUDE])).accounts;
+  assert.equal(b.usage.credits.capped, false);
+  assert.equal(b.usage.credits.resetsAt, null);
+});
+
+for (const [what, patch] of [["a cap flag that is not true or false", { capped: "yes" }], ["a reset time that is not a date", { resetsAt: "soon" }]]) {
+  test(`credits with ${what} make the account unreadable`, () => {
+    const [a] = parseProbe(probe([{ ...CLAUDE, usage: { ...CLAUDE.usage, credits: { ...CLAUDE.usage.credits, ...patch } } }])).accounts;
+    assert.equal(a.usage.ok, false);
+    assert.equal(a.usage.error, "unreadable");
+  });
+}
+
+test("the credits reset reads as /usage says it, and a capped account gets /usage's line", () => {
+  assert.equal(creditsReset({ resetsAt: new Date(2026, 11, 1).getTime() }), "Resets Dec 1");
+  assert.equal(creditsReset({ resetsAt: null }), null);
+  assert.equal(CAPPED, "You've hit your monthly spend limit");
+});
+
+for (const [planType, shown] of [["max", true], ["MAX", true], ["team", true], [null, true], ["pro", false], ["enterprise", false], ["free", false]]) {
+  test(`the Sonnet-only weekly limit ${shown ? "shows" : "is left out"} for plan type ${planType}, as /usage does, whatever the shown plan name`, () => {
+    const [a] = parseProbe(probe([{ ...CLAUDE, plan: "Max (20x)", planType }])).accounts;
+    assert.equal(a.planType, planType?.toLowerCase() ?? null);
+    assert.equal(a.usage.limits.some((l) => l.model === "Sonnet"), shown);
+    assert.equal(a.usage.limits.length, shown ? 3 : 2);
+  });
+}
+
+test("the plan rule reads the plan type, not the plan's display name", () => {
+  assert.deepEqual(["max", "team", null, "pro", "enterprise", "Max"].map(showsSonnet), [true, true, true, false, false, false]);
+  const [a] = parseProbe(probe([{ ...CLAUDE, plan: "Pro", planType: "team" }])).accounts;
+  assert.equal(a.usage.limits.length, 3);
+  const [b] = parseProbe(probe([{ ...CLAUDE, plan: "Max", planType: "pro" }])).accounts;
+  assert.equal(b.usage.limits.length, 2);
+  const [c] = parseProbe(probe([{ ...CLAUDE, planType: 7 }])).accounts;
+  assert.equal(c.planType, null);
+});
+
+test("an account keeps its organization, and its key joins agent, email in any case, and organization", () => {
+  const [a] = parseProbe(probe([CLAUDE])).accounts;
+  assert.equal(a.organization, "Acme Inc");
+  assert.equal(accountKey(a), "claude\nm@example.com\nAcme Inc");
+  assert.equal(accountKey({ ...a, email: "M@Example.com" }), accountKey(a));
+  assert.notEqual(accountKey({ ...a, organization: null }), accountKey(a));
+  assert.notEqual(accountKey({ ...a, agent: "codex" }), accountKey(a));
+  assert.equal(accountKey({ ...a, email: null }), null);
+});
+
+test("only a Sonnet-scoped weekly limit counts as Sonnet-only, and Codex limits are never dropped", () => {
+  assert.equal(sonnetOnly({ kind: "weekly_scoped", model: "Sonnet" }), true);
+  assert.equal(sonnetOnly({ kind: "weekly_scoped", model: "Fable" }), false);
+  assert.equal(sonnetOnly({ kind: "weekly_all", model: null }), false);
+  const codex = { agent: "codex", folder: "/c", label: "c", plan: "Pro", usage: { ok: true, limits: [{ kind: "primary", name: null, usedPercent: 1, windowSeconds: 18000, resetsAt: null }], credits: null } };
+  assert.equal(parseProbe(probe([codex])).accounts[0].usage.limits.length, 1);
+});
+
+test("each mood is its own drawing, for the Claude mascot and for the Codex badge face", () => {
+  for (const kind of ["claude", "face"]) {
+    assert.equal(new Set(MOODS.map((m) => JSON.stringify(sprite(kind, m).rects))).size, MOODS.length, kind);
+    for (const m of MOODS) assert.deepEqual([sprite(kind, m).cols, sprite(kind, m).rows], kind === "claude" ? [16, 10] : [7, 5]);
+    assert.deepEqual(sprite(kind, "unknown"), sprite(kind, "calm"));
+  }
+  assert.ok(sprite("claude", "sweat").rects.some((r) => r.ch === "w"));
+  assert.ok(sprite("face", "sweat").rects.some((r) => r.ch === "w"));
+  assert.ok(sprite("claude", "sleep").rects.some((r) => r.ch === "z"));
+  assert.ok(!sprite("claude", "calm").rects.some((r) => r.ch === "w" || r.ch === "z"));
+  assert.equal(CODEX_LOGO, "icons/codex.svg");
+});
+
+for (const kind of ["claude", "face"]) {
+  for (const mood of MOODS) {
+    test(`the prebuilt ${kind} ${mood} rectangles cover every drawn cell of its grid once, with that cell's own kind, and no empty cell`, () => {
+      const grid = gridOf(kind, mood);
+      const seen = grid.map((line) => [...line].map(() => 0));
+      for (const r of sprite(kind, mood).rects) {
+        for (let y = r.r; y < r.r + r.h; y++) {
+          for (let x = r.c; x < r.c + r.w; x++) {
+            assert.equal(grid[y][x], r.ch, `${kind} ${mood} cell ${y},${x}`);
+            seen[y][x]++;
+          }
+        }
+      }
+      grid.forEach((line, y) => [...line].forEach((ch, x) => assert.equal(seen[y][x], ch === "." ? 0 : 1, `${kind} ${mood} cell ${y},${x}`)));
+    });
+  }
+}
+
+test("each level and failure picks its mood", () => {
+  assert.deepEqual(["low", "medium", "high", "critical", "idle", "error", "other"].map(moodOf), ["calm", "squint", "sweat", "panic", "sleep", "ko", "calm"]);
+});
+
+test("pixel rows merge into rectangles, each covering only one kind of pixel", () => {
+  const rects = rectsOf(["##..", "##..", "..#w", "..#w"]);
+  assert.deepEqual(rects.map(({ r, c, w, h, ch }) => [r, c, w, h, ch]), [[0, 0, 2, 2, "#"], [2, 2, 1, 2, "#"], [2, 3, 1, 2, "w"]]);
+  assert.deepEqual(rectsOf(["#.#", "###"]).map(({ r, c, w, h }) => [r, c, w, h]), [[0, 0, 1, 1], [0, 2, 1, 1], [1, 0, 3, 1]]);
+});
+
+test("the drained columns follow the percent, held between none and all", () => {
+  assert.deepEqual([0, 50, 100, 150, -5, Number.NaN].map((p) => drainedColumns(p, 16)), [0, 8, 16, 16, 0, 0]);
+});
+
+test("a rectangle crossing the drain line splits, and only body pixels drain", () => {
+  const s = { rects: [{ r: 0, c: 0, w: 4, h: 1, ch: "#" }, { r: 1, c: 0, w: 4, h: 1, ch: "w" }, { r: 2, c: 3, w: 1, h: 1, ch: "#" }] };
+  assert.deepEqual(pieces(s, 2).map(({ c, w, ch, drained }) => [c, w, ch, drained]), [[0, 2, "#", true], [2, 2, "#", false], [0, 4, "w", false], [3, 1, "#", false]]);
+  assert.deepEqual(pieces(s, 4).map((p) => p.drained), [true, false, true]);
+  assert.deepEqual(pieces(s, 0).map((p) => p.drained), [false, false, false]);
+});

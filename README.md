@@ -12,6 +12,7 @@ Every commit to `main` ships. There are no tagged or versioned releases.
 | [`copy-indicator`](copy-indicator) | A small "✓ Copied" pill beside the pointer on every copy. |
 | [`notification-badge`](notification-badge) | A Dock badge and Notification Center banners when an agent needs you. macOS only. |
 | [`project-finder`](project-finder) | The app mod in `mods/project-finder`: pick git repos and worktrees from a fuzzy list and open them as spaces. |
+| [`usage`](usage) | Plan usage for every Claude Code and Codex account on this computer and every connected remote, in the sidebar under the agents list. |
 | [`agent-chat`](agent-chat) | A chat view of Claude Code sessions, and a pane header that switches between a terminal and its chat. Two mods, with a Claude Code plugin. See below. |
 
 To install a mod, give your Herdr agent the folder's address, such as
