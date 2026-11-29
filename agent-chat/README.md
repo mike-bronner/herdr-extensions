@@ -26,18 +26,16 @@ This folder has three parts:
     status, and the down-arrow icon (**Jump to latest**). The panel has no
     header row of its own.
   - The switch, **Jump to latest**, and split, zoom and close show only
-    while the pointer is on the header. Their space stays reserved, so
-    nothing in the header moves when they appear. Hidden, they take no
-    click.
-  - The status mark (**Needs you**, the spinner or the done dot) sits at
-    the right edge of the header, after the reserved space. Its slot always
-    lays out a hidden **Needs you**, so it fits at any font size. The slot
-    stays when there is no status, so nothing moves when the status
-    changes.
+    while the pointer is on the header. They appear at the right edge of
+    the header, always in the same place. Hidden, they take no space and
+    no click.
+  - The status mark (**Needs you**, the spinner or the done dot) rests at
+    the right edge of the header. When the controls appear, it slides left
+    to make room for them, and it slides back when they hide.
   - On a narrow pane the folder gives way first, then the name, so the
     controls and the status mark stay whole.
   - Other panes keep the header Herdr's own pane header draws, apart from
-    that reserved space and the place of the status mark.
+    the sliding status mark.
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
   - Your prompts have a background of their own. Claude's replies and its
     errors have a muted background, and the newest reply is brighter.

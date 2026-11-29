@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, focused, nextCommand, panes, props, run, setShared, shared, theme, home, layout } from "herdr";
+import { checking, focused, nextCommand, panes, props, run, setShared, settings, shared, theme, home, layout } from "herdr";
 import { LATEST_KEY, PANES_KEY, nextView, pairOf, shownOf, switchCommand } from "./pair.js";
 
 function paneFrame(node) {
@@ -29,6 +29,11 @@ function folder(cwd) {
   return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
 }
 
+function uiZoom() {
+  const value = Number(settings()?.zoom);
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
 export function toggle() {
   const pane = focused()?.pane;
   if (!pane || pane !== props()?.pane) return;
@@ -39,6 +44,7 @@ export function toggle() {
 export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
+    this.toolsWidth = 0;
     if (checking()) return;
     cx.spawn(async (cx) => {
       for (;;) {
@@ -89,10 +95,19 @@ export default class Pane extends View {
     const command = (name, args) => () => run(name, args);
     return h_flex()
       .id(`ph-tools-${pane}`)
-      .flex_none()
+      .absolute()
+      .top_0()
+      .bottom_0()
+      .right_0()
+      .pl(8)
       .gap(8)
       .items_center()
-      .when(!hovered, el => el.invisible())
+      .on_size_change((measured, cx) => {
+        const width = measured.width / uiZoom();
+        if (width === this.toolsWidth) return;
+        this.toolsWidth = width;
+        cx.notify();
+      })
       .when(chat, el => el.child(this.button(t, `ph-latest-${pane}`, "arrow-down", () => setShared(LATEST_KEY, { pane, at: Date.now() }), hovered, { tip: "Jump to latest" })))
       .when(Boolean(pair), el => el.child(this.switcher(t, pair, pane, hovered)))
       .child(this.button(t, `ph-r-${pane}`, "split-right", command("pane.split", { direction: "right", pane }), hovered))
@@ -111,7 +126,6 @@ export default class Pane extends View {
     const shown = chat ? pair.terminal : p;
     const name = shown.name || ((shown.program?.agent || shown.program?.shell) && shown.program.name) || shown.title || shown.program?.name || "shell";
     const pic = icon(shown.program, 14, t.dim);
-    const st = shown.status;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     return h_flex()
       .id(`pane-head-${pane}`)
@@ -129,34 +143,38 @@ export default class Pane extends View {
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().id(`ph-name-${pane}`).min_w(0).truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(shown.cwd)))
-      .child(this.tools(t, p, pair, chat, this.hovered))
-      .child(this.mark(t, pane, st));
+      .child(h_flex()
+        .id(`ph-end-${pane}`)
+        .flex_none()
+        .h_full()
+        .items_center()
+        .when(["working", "blocked", "done"].includes(shown.status), el => el.child(this.mark(t, pane, shown.status)))
+        .child(div()
+          .id(`ph-reveal-${pane}`)
+          .relative()
+          .flex_none()
+          .h_full()
+          .overflow_hidden()
+          .w(this.hovered ? this.toolsWidth : 0)
+          .transition("width", { duration: 160, easing: "ease-out" })
+          .child(this.tools(t, p, pair, chat, this.hovered))));
   }
 
   mark(t, pane, st) {
-    const live = st === "working" ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)
-      : st === "done" ? div().size(7).flex_none().rounded(4).bg(t.done)
-      : null;
+    if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
+    if (st === "done") return div().id(`ph-dot-${pane}`).size(7).flex_none().rounded(4).bg(t.done);
     return div()
-      .id(`ph-mark-${pane}`)
-      .relative()
+      .id(`ph-badge-${pane}`)
       .flex_none()
+      .px(6)
+      .h(18)
       .flex()
       .items_center()
-      .child(div()
-        .id(`ph-fit-${pane}`)
-        .when(st !== "blocked", el => el.invisible())
-        .flex_none()
-        .px(6)
-        .h(18)
-        .flex()
-        .items_center()
-        .rounded(5)
-        .bg(t.blocked + "26")
-        .text_size(10.5)
-        .font_semibold()
-        .text_color(t.blocked)
-        .child("Needs you"))
-      .when(Boolean(live), el => el.child(div().id(`ph-live-${pane}`).absolute().top_0().bottom_0().right_0().flex().items_center().child(live)));
+      .rounded(5)
+      .bg(t.blocked + "26")
+      .text_size(10.5)
+      .font_semibold()
+      .text_color(t.blocked)
+      .child("Needs you");
   }
 }

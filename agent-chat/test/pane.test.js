@@ -15,9 +15,11 @@ const make = () => {
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push([id, String(args[0]), seen]);
         if (k === "invisible") seen.hidden = true;
-        if (["w", "h", "px", "size", "min_w", "max_w", "flex_none", "flex_1", "relative", "absolute", "top_0", "bottom_0", "right_0", "text_size", "font_semibold", "truncate"].includes(k)) globalThis.sizes.push([id, k, ...args]);
+        if (["w", "h", "px", "size", "min_w", "max_w", "flex_none", "flex_1", "h_full", "overflow_hidden", "relative", "absolute", "top_0", "bottom_0", "right_0", "text_size", "font_semibold", "truncate"].includes(k)) globalThis.sizes.push([id, k, ...args]);
         if (k === "on_click") globalThis.clicks.set(id, args[0]);
         if (k === "on_hover") globalThis.hovers.set(id, args[0]);
+        if (k === "on_size_change") globalThis.sizers.set(id, args[0]);
+        if (k === "transition") globalThis.motion.push([id, ...args]);
         if (["bg", "font_medium", "border_t", "border_b", "invisible", "hover", "tab_index", "tab_stop", "tooltip", "accessibility_label", "role", "aria_selected"].includes(k)) globalThis.styles.push([id, k, ...args]);
         return el;
       };
@@ -30,7 +32,7 @@ const make = () => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make();`,
-  herdr: ["checking", "focused", "home", "layout", "nextCommand", "panes", "props", "run", "setShared", "shared", "theme"]
+  herdr: ["checking", "focused", "home", "layout", "nextCommand", "panes", "props", "run", "setShared", "settings", "shared", "theme"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -47,7 +49,7 @@ const term = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "tab1", title: 
 const chat = (extra = {}) => ({ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", title: "agent-chat", name: null, focused: false, zoomed: false, ...extra });
 const plain = (extra = {}) => ({ pane: "p2", terminal: "t2", tab: "tab1", title: "zsh", name: null, cwd: "/home/me", status: null, program: { name: "zsh", shell: true }, focused: false, zoomed: false, ...extra });
 
-let livePanes, store, commands, focusedNow, shownProps, waiting, checkingNow, position;
+let livePanes, store, commands, focusedNow, shownProps, waiting, checkingNow, position, appSettings;
 
 beforeEach(() => {
   livePanes = [term(), chat(), plain()];
@@ -58,6 +60,7 @@ beforeEach(() => {
   waiting = [];
   checkingNow = false;
   position = "top";
+  appSettings = {};
   globalThis.host = {
     checking: () => checkingNow,
     focused: () => focusedNow,
@@ -66,6 +69,7 @@ beforeEach(() => {
     nextCommand: () => new Promise((resolve) => waiting.push(resolve)),
     panes: () => livePanes.map((p) => ({ ...p })),
     props: () => shownProps,
+    settings: () => appSettings,
     run: (name, args) => { commands.push([name, args]); return null; },
     setShared: (key, value) => { store[key] = value; return null; },
     shared: (key) => store[key],
@@ -78,20 +82,30 @@ function context() {
   return cx;
 }
 
-function draw(pane, { hovered = false } = {}) {
+function paint(view, pane) {
   shownProps = { pane };
   globalThis.drawn = [];
   globalThis.sizes = [];
   globalThis.styles = [];
   globalThis.icons = [];
   globalThis.ids = [];
+  globalThis.motion = [];
   globalThis.clicks = new Map();
   globalThis.hovers = new Map();
+  globalThis.sizers = new Map();
+  view.render(context());
+  return { texts: globalThis.drawn.filter(([, , seen]) => !seen.hidden).map(([, text]) => text), drawn: globalThis.drawn, sizes: globalThis.sizes, clicks: globalThis.clicks, icons: globalThis.icons, ids: globalThis.ids, styles: globalThis.styles, motion: globalThis.motion, sizers: globalThis.sizers, view };
+}
+
+function draw(pane, { hovered = false, measured = null } = {}) {
+  shownProps = { pane };
   const view = new Pane();
   view.init(shownProps, context());
   view.hovered = hovered;
-  view.render(context());
-  return { texts: globalThis.drawn.filter(([, , seen]) => !seen.hidden).map(([, text]) => text), drawn: globalThis.drawn, sizes: globalThis.sizes, clicks: globalThis.clicks, icons: globalThis.icons, ids: globalThis.ids, styles: globalThis.styles, view };
+  const first = paint(view, pane);
+  if (measured === null) return first;
+  first.sizers.get(`ph-tools-${pane}`)({ width: measured, height: 20 }, context());
+  return paint(view, pane);
 }
 
 const marked = (id) => globalThis.styles.some(([at, k, value]) => at === id && k === "aria_selected" && value === true);
@@ -184,14 +198,31 @@ test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status
 const TOOLS = ["r", "d", "z", "x"];
 const marks = (icons) => icons.filter((path) => !path.startsWith("mods/agent-chat-pane/"));
 const hidden = (styles, id) => styles.some(([at, k]) => at === id && k === "invisible");
+const inert = (pane) => {
+  for (const id of controls(pane)) {
+    assert.equal(globalThis.clicks.has(id), false, `${id} takes no click while closed`);
+    for (const kind of ["tooltip", "accessibility_label", "role", "aria_selected", "hover"]) assert.deepEqual(said(id, kind), [], `${id}: no ${kind} while closed`);
+  }
+};
 
 const CONTROLS = { p1: ["views", "terminal", "chat", ...TOOLS], chat1: ["latest", "views", "terminal", "chat", ...TOOLS], p2: TOOLS };
 const controls = (pane) => CONTROLS[pane].map((k) => `ph-${k}-${pane}`);
+const PANES = ["p1", "chat1", "p2"];
+const STATUSES = ["working", "blocked", "done", "idle", null];
+const sizing = (sizes, id) => sizes.filter(([at]) => at === id).map(([, ...call]) => call);
+const width = (sizes, id) => sizing(sizes, id).filter(([k]) => k === "w").map(([, value]) => value);
+const has = (sizes, id, kind) => sizing(sizes, id).some(([k]) => k === kind);
+const MARK = { working: "spinner", blocked: "badge", done: "dot" };
+const markOf = (pane, { ids, icons }) => [
+  ...(marks(icons).includes("mods/workspace-chrome/spinner.svg") ? ["spinner"] : []),
+  ...(ids.includes(`ph-badge-${pane}`) ? ["badge"] : []),
+  ...(ids.includes(`ph-dot-${pane}`) ? ["dot"] : []),
+];
 
-test("the hover controls keep their place while the header is not hovered, so hovering moves nothing", () => {
-  for (const pane of ["p1", "chat1", "p2"]) {
-    const rest = draw(pane);
-    const hover = draw(pane, { hovered: true });
+test("the hover controls are the same elements in the same order whether or not the header is hovered", () => {
+  for (const pane of PANES) {
+    const rest = draw(pane, { measured: 120 });
+    const hover = draw(pane, { hovered: true, measured: 120 });
     assert.deepEqual(rest.ids, hover.ids, `${pane}: the same elements in the same order`);
     assert.deepEqual(rest.drawn, hover.drawn, `${pane}: the same texts`);
     assert.deepEqual(rest.icons, hover.icons, `${pane}: the same icons`);
@@ -200,76 +231,139 @@ test("the hover controls keep their place while the header is not hovered, so ho
   }
 });
 
-const STATUSES = ["working", "blocked", "done", "idle", null];
-const slotIds = (pane, ids) => ids.slice(ids.indexOf(`ph-mark-${pane}`));
-const sizing = (sizes, id) => sizes.filter(([at]) => at === id).map(([, ...call]) => call);
-
-test("the status mark comes last in every header, after the hidden controls, and hovering leaves it in place", () => {
+test("the status mark sits before the controls' reveal at the end of every header, and the controls come last", () => {
   for (const status of ["working", "blocked", "done"]) {
     livePanes = [term({ status }), chat(), plain({ status })];
-    for (const pane of ["p1", "chat1", "p2"]) {
-      const rest = draw(pane);
-      const hover = draw(pane, { hovered: true });
-      assert.deepEqual(rest.ids, hover.ids, `${pane}, ${status}: hovering adds, drops and moves nothing`);
-      assert.ok(hidden(rest.styles, `ph-tools-${pane}`), `${pane}, ${status}: controls hidden at rest`);
-      const mark = `ph-mark-${pane}`;
-      assert.equal(rest.ids.filter((id) => id === mark).length, 1, `${pane}, ${status}: one mark`);
-      assert.ok(slotIds(pane, rest.ids).every((id) => ["ph-mark", "ph-fit", "ph-live"].map((k) => `${k}-${pane}`).includes(id)), `${pane}, ${status}: only the slot's own parts follow the mark`);
-      assert.ok([`ph-name-${pane}`, `ph-tools-${pane}`, ...controls(pane)].every((id) => rest.ids.indexOf(id) < rest.ids.indexOf(mark)), `${pane}, ${status}: the name and every control sit before the mark`);
+    for (const pane of PANES) {
+      const { ids, icons } = draw(pane);
+      const end = ids.indexOf(`ph-end-${pane}`);
+      const reveal = ids.indexOf(`ph-reveal-${pane}`);
+      assert.ok(ids.indexOf(`ph-name-${pane}`) < end, `${pane}, ${status}: the name before the end group`);
+      assert.deepEqual(markOf(pane, { ids, icons }), [MARK[status]], `${pane}, ${status}: one mark`);
+      if (status !== "working") {
+        const at = ids.indexOf(`ph-${MARK[status]}-${pane}`);
+        assert.ok(end < at && at < reveal, `${pane}, ${status}: the mark is in the end group, before the reveal`);
+      }
+      assert.equal(ids[reveal + 1], `ph-tools-${pane}`, `${pane}, ${status}: the controls group comes straight after the reveal`);
+      assert.ok(controls(pane).every((id) => ids.indexOf(id) > reveal), `${pane}, ${status}: every control comes after the mark, last in the header`);
+    }
+  }
+  livePanes = [plain({ status: "working" })];
+  const working = draw("p2");
+  assert.ok(working.icons.indexOf("mods/workspace-chrome/spinner.svg") < working.icons.indexOf("mods/agent-chat-pane/split-right.svg"), "the spinner comes before the controls");
+});
+
+test("with the pointer off the header the reveal takes no width, so the status mark rests at the right edge", () => {
+  for (const status of STATUSES) {
+    livePanes = [term({ status }), chat(), plain({ status })];
+    for (const pane of PANES) {
+      const { sizes, styles } = draw(pane, { measured: 120 });
+      assert.deepEqual(width(sizes, `ph-reveal-${pane}`), [0], `${pane}, ${status}: no width at rest`);
+      assert.ok(has(sizes, `ph-reveal-${pane}`, "overflow_hidden"), `${pane}, ${status}: the reveal clips the controls it hides`);
+      assert.equal(hidden(styles, `ph-tools-${pane}`), false, `${pane}, ${status}: the clip alone hides the controls, so they stay measured`);
+      inert(pane);
     }
   }
 });
 
-test("the mark's slot is there in every status, so a status change leaves everything before it in place", () => {
-  for (const pane of ["p1", "chat1", "p2"]) {
-    const before = [];
+test("on hover the reveal opens to the controls' measured width through a native width transition, and closes the same way", () => {
+  for (const pane of PANES) {
+    const rest = draw(pane, { measured: 120 });
+    const hover = draw(pane, { hovered: true, measured: 120 });
+    assert.deepEqual(width(hover.sizes, `ph-reveal-${pane}`), [120], `${pane}: as wide as the controls on hover`);
+    for (const [label, drawn] of [["at rest", rest], ["on hover", hover]]) {
+      const motion = drawn.motion.filter(([id]) => id === `ph-reveal-${pane}`);
+      assert.deepEqual(motion.map(([, property]) => property), ["width"], `${pane}, ${label}: the reveal's width moves natively`);
+      assert.ok(motion.every(([, , policy]) => policy !== undefined), `${pane}, ${label}: with a policy`);
+    }
+  }
+  const view = draw("p1", { measured: 120 }).view;
+  view.hovered = true;
+  assert.deepEqual(width(paint(view, "p1").sizes, "ph-reveal-p1"), [120], "the pointer enters: open");
+  view.hovered = false;
+  assert.deepEqual(width(paint(view, "p1").sizes, "ph-reveal-p1"), [0], "the pointer leaves: closed again");
+});
+
+test("the reveal opens to the controls' width in script pixels, so it fits them at any app zoom", () => {
+  appSettings = { zoom: 2 };
+  assert.deepEqual(width(draw("p1", { hovered: true, measured: 200 }).sizes, "ph-reveal-p1"), [100], "zoom 2");
+  appSettings = { zoom: 0.5 };
+  assert.deepEqual(width(draw("p1", { hovered: true, measured: 200 }).sizes, "ph-reveal-p1"), [400], "zoom 0.5");
+  for (const unset of [{}, null, { zoom: "big" }, { zoom: 0 }]) {
+    appSettings = unset;
+    assert.deepEqual(width(draw("p1", { hovered: true, measured: 200 }).sizes, "ph-reveal-p1"), [200], `zoom unset: ${JSON.stringify(unset)}`);
+  }
+});
+
+test("the reveal follows the controls' measured width, redraws only when it changes, and opens to nothing before it is measured", () => {
+  const first = draw("p1", { hovered: true });
+  assert.deepEqual(width(first.sizes, "ph-reveal-p1"), [0], "nothing measured yet");
+  const measure = first.sizers.get("ph-tools-p1");
+  const cx = context();
+  measure({ width: 90, height: 20 }, cx);
+  assert.equal(cx.notified, 1, "a new width redraws");
+  measure({ width: 90, height: 20 }, cx);
+  assert.equal(cx.notified, 1, "the same width does not");
+  assert.deepEqual(width(paint(first.view, "p1").sizes, "ph-reveal-p1"), [90]);
+  measure({ width: 140, height: 20 }, cx);
+  assert.equal(cx.notified, 2);
+  assert.deepEqual(width(paint(first.view, "p1").sizes, "ph-reveal-p1"), [140]);
+});
+
+test("the controls are anchored to the right edge inside the reveal, the same way in every status, so only the mark moves", () => {
+  for (const pane of PANES) {
+    const seen = STATUSES.flatMap((status) => {
+      livePanes = [term({ status }), chat(), plain({ status })];
+      return [false, true].map((hovered) => {
+        const { sizes, ids } = draw(pane, { hovered, measured: 120 });
+        const tools = sizing(sizes, `ph-tools-${pane}`);
+        assert.ok(["absolute", "right_0"].every((k) => tools.some(([at]) => at === k)), `${pane}, ${status}: pinned to the reveal's right edge`);
+        assert.ok(has(sizes, `ph-reveal-${pane}`, "relative"), `${pane}, ${status}: the reveal anchors them`);
+        return { tools, reveal: width(sizes, `ph-reveal-${pane}`), from: ids.slice(ids.indexOf(`ph-reveal-${pane}`)), hovered };
+      });
+    });
+    for (const one of seen) {
+      const same = seen.find((other) => other.hovered === one.hovered);
+      assert.deepEqual(one, same, `${pane}: the controls and the reveal do not depend on the status`);
+    }
+  }
+});
+
+test("each status draws its own mark, and no status draws a hidden one", () => {
+  for (const pane of PANES) {
     for (const status of STATUSES) {
       livePanes = [term({ status }), chat(), plain({ status })];
-      for (const hovered of [false, true]) {
-        const { ids } = draw(pane, { hovered });
-        assert.ok(ids.includes(`ph-mark-${pane}`), `${pane}, ${status}: the slot is there`);
-        before.push([`${status}, hovered ${hovered}`, ids.slice(0, ids.indexOf(`ph-mark-${pane}`))]);
-      }
-    }
-    for (const [label, ids] of before) assert.deepEqual(ids, before[0][1], `${pane}, ${label}: the same elements in the same order as while working`);
-  }
-});
-
-test("the slot is sized by the same always-laid-out Needs you badge in every status, and the live mark takes no space of its own", () => {
-  for (const pane of ["p1", "chat1", "p2"]) {
-    const seen = STATUSES.map((status) => {
-      livePanes = [term({ status }), chat(), plain({ status })];
-      const { sizes, styles, drawn, texts, ids } = draw(pane);
-      const fit = `ph-fit-${pane}`;
-      assert.deepEqual(drawn.filter(([at]) => at === fit).map(([, text]) => text), ["Needs you"], `${pane}, ${status}: the badge is always laid out`);
-      assert.equal(hidden(styles, fit), status !== "blocked", `${pane}, ${status}: the badge shows only when blocked`);
+      const { ids, icons, texts, drawn, styles } = draw(pane);
+      assert.deepEqual(markOf(pane, { ids, icons }), MARK[status] ? [MARK[status]] : [], `${pane}, ${status}`);
       assert.equal(texts.includes("Needs you"), status === "blocked", `${pane}, ${status}: Needs you reads only when blocked`);
-      for (const kind of ["role", "accessibility_label", "tooltip"]) assert.deepEqual(said(fit, kind), [], `${pane}, ${status}: the badge announces nothing`);
-      const live = `ph-live-${pane}`;
-      assert.equal(ids.includes(live), status === "working" || status === "done", `${pane}, ${status}: a live mark for the spinner and the dot`);
-      assert.ok(sizing(sizes, `ph-mark-${pane}`).some(([k]) => k === "relative"), `${pane}, ${status}: the slot anchors the live mark`);
-      if (ids.includes(live)) assert.ok(sizing(sizes, live).some(([k]) => k === "absolute"), `${pane}, ${status}: the live mark is drawn over the slot`);
-      return { mark: sizing(sizes, `ph-mark-${pane}`), fit: sizing(sizes, fit) };
-    });
-    for (const [i, one] of seen.entries()) assert.deepEqual(one, seen[0], `${pane}, ${STATUSES[i]}: the slot and its badge size the same as while working`);
+      assert.equal(drawn.some(([, text]) => text === "Needs you"), status === "blocked", `${pane}, ${status}: no hidden badge`);
+      assert.equal(hidden(styles, `ph-badge-${pane}`), false, `${pane}, ${status}`);
+      for (const kind of ["role", "accessibility_label", "tooltip"]) assert.deepEqual(said(`ph-badge-${pane}`, kind), [], `${pane}, ${status}: the badge announces nothing`);
+    }
   }
 });
 
-test("on a narrow pane the name shrinks and truncates, while the controls and the status slot keep their size", () => {
-  for (const pane of ["p1", "chat1", "p2"]) {
-    const { sizes } = draw(pane);
+test("on a narrow pane the folder gives way first, then the name, while the mark and the shown controls keep their size", () => {
+  for (const pane of PANES) {
+    const { sizes, ids } = draw(pane, { hovered: true, measured: 120 });
     const name = sizing(sizes, `ph-name-${pane}`);
     assert.ok(!name.some(([k]) => k === "flex_none"), `${pane}: the name may shrink`);
     assert.ok(name.some(([k, v]) => k === "min_w" && v === 0), `${pane}: down to nothing`);
     assert.ok(name.some(([k]) => k === "truncate"), `${pane}: with an ellipsis`);
-    for (const id of [`ph-tools-${pane}`, `ph-mark-${pane}`]) assert.ok(sizing(sizes, id).some(([k]) => k === "flex_none"), `${id} keeps its size`);
+    const folder = sizing(sizes, null);
+    assert.ok(["flex_1", "truncate"].every((kind) => folder.some(([k]) => k === kind)), `${pane}: the folder takes only what is left, with an ellipsis`);
+    assert.ok(!name.some(([k]) => k === "flex_1"), `${pane}: the name does not grow into the folder's space`);
+    for (const id of [`ph-end-${pane}`, `ph-reveal-${pane}`]) assert.ok(has(sizes, id, "flex_none"), `${id} keeps its size`);
+    assert.ok(ids.indexOf(`ph-end-${pane}`) > ids.indexOf(`ph-name-${pane}`));
   }
+  livePanes = [term({ status: "blocked" }), chat(), plain({ status: "blocked" })];
+  for (const pane of PANES) assert.ok(has(draw(pane).sizes, `ph-badge-${pane}`, "flex_none"), `${pane}: the badge keeps its size`);
 });
 
-test("while the header is not hovered every hover control is invisible, takes no click, has no tooltip, announces nothing and is no tab stop", () => {
+test("while the header is not hovered every hover control is clipped to no width, takes no click, has no tooltip, announces nothing and is no tab stop", () => {
   for (const pane of ["p1", "chat1", "p2"]) {
-    const rest = draw(pane);
-    assert.ok(hidden(rest.styles, `ph-tools-${pane}`), `${pane}: hidden at rest`);
+    const rest = draw(pane, { measured: 120 });
+    assert.deepEqual(width(rest.sizes, `ph-reveal-${pane}`), [0], `${pane}: no width at rest`);
     for (const id of controls(pane)) {
       assert.ok(rest.ids.includes(id), id);
       assert.equal(rest.clicks.has(id), false, `${id} takes no click at rest`);
@@ -281,8 +375,8 @@ test("while the header is not hovered every hover control is invisible, takes no
 
 test("on hover the controls show and act: split, zoom and close run their command, the switch shows the chosen pane, Latest jumps", () => {
   for (const pane of ["p1", "chat1", "p2"]) {
-    const hover = draw(pane, { hovered: true });
-    assert.equal(hidden(hover.styles, `ph-tools-${pane}`), false, `${pane}: shown on hover`);
+    const hover = draw(pane, { hovered: true, measured: 120 });
+    assert.deepEqual(width(hover.sizes, `ph-reveal-${pane}`), [120], `${pane}: shown on hover`);
     commands = [];
     for (const id of TOOLS.map((k) => `ph-${k}-${pane}`)) assert.equal(click(hover.clicks, id).stopped, 1, id);
     assert.deepEqual(commands.map(([name]) => name), ["pane.split", "pane.split", "pane.zoom", "pane.close"], pane);
@@ -317,9 +411,10 @@ test("the switch and Latest are icons with a tooltip and an accessible name, and
 });
 
 test("the toggle key switches the view while the header is not hovered and its controls are hidden", () => {
-  const { view, styles } = draw("p1");
+  const { view, sizes } = draw("p1", { measured: 120 });
   assert.equal(view.hovered, false);
-  assert.ok(hidden(styles, "ph-tools-p1"));
+  assert.deepEqual(width(sizes, "ph-reveal-p1"), [0]);
+  inert("p1");
   toggle();
   assert.deepEqual(commands, [["pane.zoom", { pane: "chat1" }]]);
 });
@@ -333,8 +428,8 @@ test("hovering and leaving the header redraws it with the buttons shown, then hi
   assert.equal(draw("p1", { hovered: view.hovered }).clicks.has("ph-x-p1"), true, "shown after the pointer enters");
   onHover(false, cx);
   assert.equal(cx.notified, 2);
-  const left = draw("p1", { hovered: view.hovered });
-  assert.ok(hidden(left.styles, "ph-tools-p1"), "hidden after the pointer leaves");
+  const left = draw("p1", { hovered: view.hovered, measured: 120 });
+  assert.deepEqual(width(left.sizes, "ph-reveal-p1"), [0], "closed after the pointer leaves");
   assert.equal(left.clicks.has("ph-x-p1"), false);
 });
 
