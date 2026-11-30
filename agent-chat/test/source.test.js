@@ -1,0 +1,697 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { ATTACH_BYTES, BACKOFF_MS, BEAT_MS, HOST_PROTOCOL, INIT_BYTES, LIVE_BYTES, RECHECK_MS, SEGMENT_BYTES, STALE_MS, STATE_BYTES, TAIL_TIMEOUT_MS, TAIL_WAIT_MS, createSource, segmentName, startOf, streamSink } from "../mods/agent-chat/source.js";
+import { createStream } from "../mods/agent-chat/stream.js";
+
+const ROOT = "/home/me/.config/herdr-app/agent-chat";
+const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
+const DIR = `${ROOT}/hosts/${ID}`;
+const HOST = ".config/herdr-app/agent-chat/host/1.0.0/host.mjs";
+const MACHINE = "vps";
+
+setFlagsFromString("--expose-gc");
+const collect = runInNewContext("gc");
+const settle = async () => {
+  for (let at = 0; at < 30; at += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+const note = (seq, text = `line ${seq}`) => ({ seq, at: 1, kind: "notice", level: "info", source: "host", text });
+const jsonl = (lines) => lines.map((line) => `${JSON.stringify(line)}\n`).join("");
+const bytes = (text) => Buffer.byteLength(text, "utf8");
+const segmentPath = (first) => `${DIR}/log/${segmentName(first)}`;
+
+function hostFolder({ run = 1, segments = [[note(1)]], ...rest } = {}) {
+  const files = new Map();
+  const host = {
+    files,
+    state: { protocol: HOST_PROTOCOL, version: "1.0.0", id: ID, run, beat_at: 0, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, ended: null, ...rest },
+    write() {
+      const firsts = [...files.keys()].filter((path) => path.startsWith(`${DIR}/log/`)).map((path) => Number(path.slice(-18, -6))).sort((a, b) => a - b);
+      host.state.segments = firsts.map((first) => ({ first, bytes: bytes(files.get(segmentPath(first))) }));
+      files.set(`${DIR}/state.json`, JSON.stringify(host.state));
+    },
+    newest: () => host.state.segments.at(-1).first,
+    append(text) {
+      const path = segmentPath(host.newest());
+      files.set(path, files.get(path) + text);
+      host.write();
+    },
+    cut(lines) {
+      files.set(segmentPath(lines[0].seq), jsonl(lines));
+      host.write();
+    },
+    patch(fields) {
+      Object.assign(host.state, fields);
+      host.write();
+    },
+    live(file) {
+      files.set(`${DIR}/live.json`, JSON.stringify({ protocol: HOST_PROTOCOL, run: host.state.run, ...file }));
+    },
+  };
+  for (const lines of segments) files.set(segmentPath(lines[0].seq), jsonl(lines));
+  host.write();
+  return host;
+}
+
+function localIo(host) {
+  const io = {
+    reads: [],
+    open: 0,
+    most: 0,
+    clock: 0,
+    watches: [],
+    sleeps: [],
+    async read(path) {
+      io.reads.push(path);
+      io.open += 1;
+      io.most = Math.max(io.most, io.open);
+      await new Promise((resolve) => setImmediate(resolve));
+      io.open -= 1;
+      return host.files.has(path) ? host.files.get(path) : null;
+    },
+    watch(path) {
+      const handle = { path, cancelled: false };
+      const promise = new Promise((resolve, reject) => Object.assign(handle, { resolve, reject }));
+      promise.cancel = () => {
+        handle.cancelled = true;
+        handle.resolve([]);
+      };
+      io.watches.push(handle);
+      return promise;
+    },
+    sleep: (ms) => new Promise((wake) => io.sleeps.push({ ms, wake })),
+    now: () => io.clock,
+    exec: async () => assert.fail("a local source runs no program"),
+  };
+  return io;
+}
+
+function recorder() {
+  const events = [];
+  const sink = new Proxy({}, { get: (_, name) => (...args) => events.push([name, ...args]) });
+  return {
+    sink,
+    events,
+    seqs: () => events.filter(([name]) => name === "line").map(([, line]) => line.seq),
+    named: (name) => events.filter(([event]) => event === name).map(([, ...args]) => args),
+  };
+}
+
+async function started(host, extra = {}) {
+  const io = localIo(host);
+  const record = recorder();
+  const source = createSource({ id: ID, root: ROOT, sink: record.sink, io, ...extra });
+  source.start();
+  await settle();
+  return { io, record, source };
+}
+
+test("attaching reads state, init and the newest segments that fit the attach read, then live.json", async () => {
+  const pad = (seq) => note(seq, "x".repeat(ATTACH_BYTES / 5));
+  const host = hostFolder({ segments: [1, 2, 3, 4, 5, 6].map((seq) => [pad(seq)]) });
+  host.files.set(`${DIR}/init.json`, JSON.stringify({ commands: [] }));
+  host.live({ rev: 4, message: null });
+  assert.ok(host.state.segments.every((segment) => segment.bytes > ATTACH_BYTES / 5 && segment.bytes <= SEGMENT_BYTES));
+  const { io, record } = await started(host);
+  assert.deepEqual(record.seqs(), [3, 4, 5, 6]);
+  assert.ok(!io.reads.includes(segmentPath(1)) && !io.reads.includes(segmentPath(2)));
+  assert.deepEqual(record.named("init"), [[{ commands: [] }]]);
+  assert.equal(record.named("live").at(-1)[0].rev, 4);
+  assert.equal(record.named("state").at(-1)[0].run, 1);
+  assert.deepEqual(io.watches.map((watch) => watch.path), [DIR]);
+});
+
+test("startOf picks the oldest segment whose span to the newest fits, and never less than the newest", () => {
+  assert.equal(startOf([{ first: 1, bytes: 10 }, { first: 5, bytes: 10 }, { first: 9, bytes: 10 }], 25), 5);
+  assert.equal(startOf([{ first: 9, bytes: 10 }, { first: 1, bytes: 10 }], 20), 1);
+  assert.equal(startOf([{ first: 1, bytes: 10 }, { first: 5, bytes: 40 }], 25), 5);
+  assert.equal(startOf([], 25), null);
+});
+
+test("a line without its newline waits, and a batch hands on only lines not read before", async () => {
+  const whole = jsonl([note(1, "Héllo 😀")]);
+  const second = JSON.stringify(note(2, "Réponse ✓"));
+  const host = hostFolder({ segments: [] });
+  host.files.set(segmentPath(1), whole + second.slice(0, 15));
+  host.write();
+  const { io, record, source } = await started(host);
+  assert.deepEqual(record.seqs(), [1]);
+  host.files.set(segmentPath(1), `${whole}${second}\n`);
+  host.append(jsonl([note(3)]));
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+  assert.equal(source.position().bytes, bytes(host.files.get(segmentPath(1))));
+  assert.equal(record.named("line")[1][0].text, "Réponse ✓");
+});
+
+test("a batch that names a newer segment finishes the current one and moves on", async () => {
+  const host = hostFolder({ segments: [[note(1), note(2)]] });
+  const { io, record, source } = await started(host);
+  host.append(jsonl([note(3)]));
+  host.cut([note(4), note(5)]);
+  io.watches.at(-1).resolve([segmentPath(4)]);
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2, 3, 4, 5]);
+  assert.equal(source.position().first, 4);
+});
+
+test("the timer reads the log when state.json shows more bytes or a newer segment than were read", async () => {
+  const host = hostFolder();
+  const { record, source } = await started(host);
+  host.append(jsonl([note(2)]));
+  await source.tick();
+  host.cut([note(3)]);
+  await source.tick();
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+});
+
+test("the timer reads live.json while the session runs, and not while it is idle", async () => {
+  const host = hostFolder();
+  host.live({ rev: 1, message: null });
+  const { io, record, source } = await started(host);
+  const liveReads = () => io.reads.filter((path) => path === `${DIR}/live.json`).length;
+  const before = liveReads();
+  await source.tick();
+  assert.equal(liveReads(), before);
+  host.patch({ session_state: "running" });
+  host.live({ rev: 2, message: null });
+  await source.tick();
+  assert.equal(liveReads(), before + 1);
+  assert.equal(record.named("live").at(-1)[0].rev, 2);
+});
+
+test("the beat loop ticks every beat without any watch batch", async () => {
+  const host = hostFolder();
+  const { io, record } = await started(host);
+  host.append(jsonl([note(2)]));
+  const beat = io.sleeps.find((sleep) => sleep.ms === BEAT_MS);
+  beat.wake();
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2]);
+});
+
+test("a watch that resolves empty starts a new watch and reloads state, the segment and live.json", async () => {
+  const host = hostFolder();
+  host.live({ rev: 1, message: null });
+  const { io, record } = await started(host);
+  host.append(jsonl([note(2)]));
+  host.live({ rev: 2, message: null });
+  const count = io.reads.length;
+  io.watches.at(-1).resolve([]);
+  await settle();
+  assert.equal(io.watches.length, 2);
+  assert.deepEqual(io.reads.slice(count).sort(), [`${DIR}/live.json`, segmentPath(1), `${DIR}/state.json`].sort());
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.equal(record.named("live").at(-1)[0].rev, 2);
+});
+
+test("a watch that rejects waits a beat, then starts again with a full reload", async () => {
+  const host = hostFolder();
+  const { io, record } = await started(host);
+  host.append(jsonl([note(2)]));
+  io.watches.at(-1).reject(new Error("too many folders"));
+  await settle();
+  assert.equal(io.watches.length, 1);
+  io.sleeps.filter((sleep) => sleep.ms === BEAT_MS).at(-1).wake();
+  await settle();
+  assert.equal(io.watches.length, 2);
+  assert.deepEqual(record.seqs(), [1, 2]);
+});
+
+test("a batch that holds the folder itself reloads state, log and live.json", async () => {
+  const host = hostFolder();
+  const { io, record } = await started(host);
+  host.append(jsonl([note(2)]));
+  host.live({ rev: 9, message: null });
+  io.watches.at(-1).resolve([DIR]);
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.equal(record.named("live").at(-1)[0].rev, 9);
+});
+
+test("an initialize line makes the reader read init.json once", async () => {
+  const host = hostFolder();
+  const { io, record } = await started(host);
+  host.files.set(`${DIR}/init.json`, JSON.stringify({ commands: [{ name: "clear" }] }));
+  host.append(jsonl([{ seq: 2, at: 1, kind: "initialize", claude_code_version: "2.1.332" }]));
+  const count = io.reads.filter((path) => path.endsWith("/init.json")).length;
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  assert.equal(io.reads.filter((path) => path.endsWith("/init.json")).length, count + 1);
+  assert.deepEqual(record.named("init").at(-1), [{ commands: [{ name: "clear" }] }]);
+});
+
+test("files over their size limits are reported and never parsed", async () => {
+  const cases = [
+    [`${DIR}/state.json`, STATE_BYTES],
+    [`${DIR}/live.json`, LIVE_BYTES],
+    [`${DIR}/init.json`, INIT_BYTES],
+    [segmentPath(1), SEGMENT_BYTES],
+  ];
+  for (const [path, limit] of cases) {
+    const host = hostFolder();
+    host.live({ rev: 1, message: null });
+    host.files.set(`${DIR}/init.json`, "{}");
+    host.files.set(path, `${path.endsWith(".jsonl") ? jsonl([note(1)]) : "{}"}${" ".repeat(limit)}`);
+    const { record } = await started(host);
+    assert.deepEqual(record.named("error").map(([error]) => [error.path, error.reason]), [[path, "too-large"]], path);
+    assert.equal(record.named("missing").length, 0);
+    if (path.endsWith(".jsonl")) assert.deepEqual(record.seqs(), []);
+    if (path.endsWith("state.json")) assert.deepEqual(record.named("state"), []);
+    if (path.endsWith("live.json")) assert.deepEqual(record.named("live"), []);
+    if (path.endsWith("init.json")) assert.deepEqual(record.named("init"), []);
+  }
+});
+
+test("a file exactly at its size limit is read", async () => {
+  const host = hostFolder();
+  const text = jsonl([note(1)]);
+  host.files.set(segmentPath(1), text + " ".repeat(SEGMENT_BYTES - bytes(text)));
+  const { record } = await started(host);
+  assert.deepEqual([record.seqs(), record.named("error")], [[1], []]);
+});
+
+test("a new run drops the rows and attaches again from its first segment", async () => {
+  const host = hostFolder({ segments: [[note(1), note(2), note(3)]] });
+  const { record, source } = await started(host);
+  host.files.delete(segmentPath(1));
+  host.files.set(segmentPath(1), jsonl([note(1, "new run")]));
+  host.patch({ run: 2 });
+  await source.tick();
+  assert.deepEqual(record.seqs(), [1, 2, 3, 1]);
+  assert.equal(record.events.findIndex(([name]) => name === "reset") > record.events.findIndex(([name, line]) => name === "line" && line.seq === 3), true);
+  assert.equal(source.position().run, 2);
+});
+
+test("a log pruned past the place the reader reached is a gap, and the reader attaches again", async () => {
+  const host = hostFolder({ segments: [[note(1)]] });
+  const { record, source } = await started(host);
+  host.files.delete(segmentPath(1));
+  host.cut([note(5)]);
+  host.patch({ first_seq: 5 });
+  await source.tick();
+  assert.deepEqual(record.named("reset"), [[]]);
+  assert.deepEqual(record.seqs(), [1, 5]);
+});
+
+test("the timer and the watch never read two files at once", async () => {
+  const host = hostFolder();
+  host.live({ rev: 1, message: null });
+  host.patch({ session_state: "running" });
+  const { io, source } = await started(host);
+  host.append(jsonl([note(2)]));
+  io.watches.at(-1).resolve([DIR]);
+  source.tick();
+  source.tick();
+  await settle();
+  assert.equal(io.most, 1);
+});
+
+test("a folder with no state.json reports the session missing and stops", async () => {
+  const host = hostFolder();
+  host.files.delete(`${DIR}/state.json`);
+  const { io, record } = await started(host);
+  assert.deepEqual(record.named("missing"), [[{ id: ID, machine: null }]]);
+  assert.equal(io.watches.at(-1).cancelled, true);
+});
+
+test("another protocol in state.json is reported and nothing is read from the log", async () => {
+  const host = hostFolder();
+  host.patch({ protocol: HOST_PROTOCOL + 1 });
+  const { record } = await started(host);
+  assert.deepEqual(record.named("mismatch"), [[HOST_PROTOCOL + 1]]);
+  assert.deepEqual(record.seqs(), []);
+});
+
+test("an exit line ends the session with its reason, code and unsent items, and stops the watch", async () => {
+  const host = hostFolder();
+  const { io, record } = await started(host);
+  const unsent = [{ qid: "q", text: "Then run the tests.", paths: [] }];
+  host.append(jsonl([{ seq: 2, at: 1, kind: "exit", code: 0, signal: null, reason: "claude-exited", error: null, unsent }]));
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  assert.deepEqual(record.named("ended"), [[{ reason: "claude-exited", code: 0, unsent }]]);
+  assert.equal(io.watches.at(-1).cancelled, true);
+});
+
+test("state.json with ended set ends the session on the timer", async () => {
+  const host = hostFolder();
+  const { record, source } = await started(host);
+  host.patch({ ended: { at: 1, code: 1, reason: "claude-failed", unsent: [] } });
+  await source.tick();
+  assert.deepEqual(record.named("ended"), [[{ reason: "claude-failed", code: 1, unsent: [] }]]);
+});
+
+test("a stale heartbeat ends the session as lost only on two stale reads at least the recheck time apart", async () => {
+  const items = [{ qid: "q", text: "Left over", paths: [], at: 1 }];
+  const host = hostFolder({ beat_at: 1000, queue: { paused: false, items } });
+  const { io, record, source } = await started(host);
+  io.clock = 1000 + STALE_MS;
+  await source.tick();
+  io.clock = 1000 + STALE_MS + 1;
+  await source.tick();
+  io.clock += RECHECK_MS - 2;
+  await source.tick();
+  assert.deepEqual(record.named("ended"), []);
+  io.clock = 1001 + STALE_MS + RECHECK_MS;
+  await source.tick();
+  assert.deepEqual(record.named("ended"), [[{ reason: "lost", code: null, unsent: items }]]);
+});
+
+test("a fresh heartbeat between two stale reads keeps the session alive", async () => {
+  const host = hostFolder({ beat_at: 0 });
+  const { io, record, source } = await started(host);
+  io.clock = STALE_MS + 1;
+  await source.tick();
+  host.patch({ beat_at: io.clock });
+  io.clock += RECHECK_MS;
+  await source.tick();
+  host.patch({ beat_at: 0 });
+  io.clock += RECHECK_MS - 1;
+  await source.tick();
+  assert.deepEqual(record.named("ended"), []);
+});
+
+test("no line object is kept once it is handed on", async () => {
+  const host = hostFolder({ segments: [Array.from({ length: 50 }, (_, at) => note(at + 1, "y".repeat(1000)))] });
+  const refs = [];
+  const io = localIo(host);
+  const source = createSource({ id: ID, root: ROOT, io, sink: { line: (line) => refs.push(new WeakRef(line)) } });
+  source.start();
+  await settle();
+  assert.equal(refs.length, 50);
+  source.close();
+  await settle();
+  collect();
+  await settle();
+  assert.deepEqual(refs.filter((ref) => ref.deref() !== undefined), []);
+});
+
+test("the stream sink hands sdk and history lines to the normalizer, and a reset starts a new one", async () => {
+  const user = { type: "user", uuid: "u1", parent_tool_use_id: null, session_id: ID, message: { role: "user", content: "Run the tests." } };
+  const reply = { type: "assistant", uuid: "a1", parent_tool_use_id: null, session_id: ID, message: { id: "m1", role: "assistant", content: [{ type: "text", text: "Done." }] } };
+  const host = hostFolder({ segments: [[{ seq: 1, at: 1, kind: "history", msg: user }, { seq: 2, at: 1, kind: "notice", msg: { ...reply, uuid: "n1", message: { id: "m0", role: "assistant", content: [{ type: "text", text: "Never shown." }] } } }, { seq: 3, at: 1, kind: "sdk", msg: reply }]] });
+  const resets = [];
+  const sink = streamSink(createStream, { reset: () => resets.push(true) });
+  const io = localIo(host);
+  createSource({ id: ID, root: ROOT, io, sink }).start();
+  await settle();
+  const first = sink.stream();
+  const details = first.turns().flatMap((turn) => turn.items).map((item) => item.detail);
+  assert.deepEqual(details, ["Run the tests.", "Done."]);
+  assert.ok(!JSON.stringify(first.turns()).includes("Never shown."));
+  sink.reset();
+  assert.notEqual(sink.stream(), first);
+  assert.deepEqual([sink.stream().turns(), resets], [[], [true]]);
+});
+
+test("the stream sink shows live text until the reader has read the block's line", async () => {
+  const host = hostFolder();
+  host.patch({ session_state: "running" });
+  host.live({ rev: 1, message: { api_message_id: "m1", parent_tool_use_id: null, blocks: [{ index: 0, type: "text", text: "Typing", cut: 0, seq: 2 }] } });
+  const sink = streamSink();
+  const io = localIo(host);
+  const source = createSource({ id: ID, root: ROOT, io, sink });
+  source.start();
+  await settle();
+  assert.equal(sink.stream().turns().at(-1).live.text, "Typing");
+  host.append(jsonl([{ seq: 2, at: 1, kind: "sdk", msg: { type: "assistant", uuid: "a1", parent_tool_use_id: null, message: { id: "m1", role: "assistant", content: [{ type: "text", text: "Typing done" }] } } }]));
+  await source.tick();
+  assert.equal(sink.stream().turns().at(-1).live, undefined);
+});
+
+function remoteIo(replies) {
+  const io = {
+    calls: [],
+    sleeps: [],
+    exec(command, args, options) {
+      io.calls.push({ command, args, options });
+      const next = replies.shift();
+      if (next === undefined) return new Promise(() => {});
+      if (next instanceof Error) return Promise.reject(next);
+      if (typeof next === "function") return next();
+      return Promise.resolve("code" in next && !("protocol" in next) ? next : { code: 0, stdout: JSON.stringify(next), stderr: "" });
+    },
+    sleep: async (ms) => {
+      io.sleeps.push(ms);
+    },
+    read: async () => assert.fail("a remote source reads no file"),
+    watch: () => assert.fail("a remote source watches no folder"),
+    now: () => 0,
+  };
+  return io;
+}
+
+const remoteState = (fields = {}) => ({ protocol: HOST_PROTOCOL, run: 1, first_seq: 1, segments: [{ first: 1, bytes: 100 }, { first: 40, bytes: 100 }], session_state: "running", queue: { paused: false, items: [] }, ended: null, ...fields });
+const latest = (fields = {}) => ({ protocol: HOST_PROTOCOL, run: 1, from: 60, next: 60, gap: false, lines: [], live: null, state: remoteState(), alive: true, init: { commands: [] }, ...fields });
+const page = (lines, fields = {}) => ({ protocol: HOST_PROTOCOL, run: 1, from: lines[0]?.seq ?? 0, next: (lines.at(-1)?.seq ?? 0) + 1, gap: false, lines, live: null, state: remoteState(), alive: true, init: null, ...fields });
+
+async function remote(replies) {
+  const io = remoteIo(replies);
+  const record = recorder();
+  const source = createSource({ id: ID, machine: MACHINE, root: "~/.config/herdr-app/agent-chat", host: HOST, sink: record.sink, io });
+  source.start();
+  await settle();
+  return { io, record, source };
+}
+
+test("remotely the reader attaches with tail --from latest --with-init, then long-polls from its place by seq", async () => {
+  const live = { protocol: HOST_PROTOCOL, run: 1, rev: 7, message: null };
+  const { io, record } = await remote([latest(), page([note(1), note(2)], { live }), page([note(3)])]);
+  const options = { on: MACHINE, timeout: TAIL_TIMEOUT_MS };
+  const wait = ["--wait", String(TAIL_WAIT_MS)];
+  assert.deepEqual(io.calls.slice(0, 4), [
+    { command: "node", args: [HOST, "tail", "--id", ID, "--from", "latest", "--with-init"], options },
+    { command: "node", args: [HOST, "tail", "--id", ID, "--from", "1", ...wait], options },
+    { command: "node", args: [HOST, "tail", "--id", ID, "--from", "3", ...wait, "--live-rev", "7"], options },
+    { command: "node", args: [HOST, "tail", "--id", ID, "--from", "4", ...wait, "--live-rev", "7"], options },
+  ]);
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+  assert.deepEqual(record.named("init"), [[{ commands: [] }]]);
+  assert.equal(record.named("live").at(-1)[0].rev, 7);
+});
+
+test("remotely the reader starts from the newest segments that fit the attach read", async () => {
+  const state = remoteState({ segments: [{ first: 1, bytes: ATTACH_BYTES }, { first: 40, bytes: 100 }] });
+  const { io } = await remote([latest({ state })]);
+  assert.deepEqual(io.calls[1].args.slice(4, 6), ["--from", "40"]);
+});
+
+test("a dropped link backs off, retries from the last seq, never ends the session, and reports the link back", async () => {
+  const drops = Array.from({ length: BACKOFF_MS.length + 1 }, () => new Error("machine unreachable"));
+  const { io, record } = await remote([latest(), page([note(1)]), ...drops, { code: 255, stdout: "", stderr: "ssh: lost" }, { code: 0, stdout: "not json", stderr: "" }, page([note(2)])]);
+  assert.deepEqual(io.sleeps, [...BACKOFF_MS, ...Array(3).fill(BACKOFF_MS.at(-1))]);
+  assert.deepEqual(io.calls.slice(2, -1).map((call) => call.args[5]), Array(drops.length + 3).fill("2"));
+  assert.deepEqual(record.named("link"), [[false], [true]]);
+  assert.deepEqual([record.named("ended"), record.named("reset")], [[], []]);
+  assert.deepEqual(record.seqs(), [1, 2]);
+});
+
+test("a drop while attaching retries the attach", async () => {
+  const { io, record } = await remote([new Error("down"), latest(), page([note(1)])]);
+  assert.deepEqual(io.calls.slice(0, 3).map((call) => call.args[5]), ["latest", "latest", "1"]);
+  assert.deepEqual(record.seqs(), [1]);
+});
+
+test("a gap or another run in a tail reply drops the rows and attaches again", async () => {
+  for (const fields of [{ gap: true }, { run: 2, state: remoteState({ run: 2 }) }]) {
+    const { io, record } = await remote([latest(), page([note(1)]), page([note(9)], fields)]);
+    assert.deepEqual(record.named("reset"), [[]]);
+    assert.deepEqual(record.seqs(), [1]);
+    assert.equal(io.calls[3].args[5], "latest");
+  }
+});
+
+test("a missing host folder, bad arguments and another protocol stop the remote reader", async () => {
+  const missing = await remote([{ code: 3, stdout: '{"error": "no-host"}', stderr: "" }]);
+  assert.deepEqual([missing.record.named("missing"), missing.io.calls.length], [[[{ id: ID, machine: MACHINE }]], 1]);
+  const refused = await remote([{ code: 2, stdout: "", stderr: "bad --from" }]);
+  assert.deepEqual([refused.record.named("error"), refused.io.calls.length], [[[{ reason: "refused", message: "bad --from" }]], 1]);
+  const mismatch = await remote([{ protocol: HOST_PROTOCOL, mismatch: HOST_PROTOCOL + 1, state: {} }]);
+  assert.deepEqual([mismatch.record.named("mismatch"), mismatch.io.calls.length, mismatch.record.seqs()], [[[HOST_PROTOCOL + 1]], 1, []]);
+});
+
+test("tail reporting alive false ends the session as lost, or with the reason state.json gives", async () => {
+  const items = [{ qid: "q", text: "Left over", paths: [], at: 1 }];
+  const lost = await remote([latest(), page([], { alive: false, state: remoteState({ queue: { paused: false, items } }) })]);
+  assert.deepEqual(lost.record.named("ended"), [[{ reason: "lost", code: null, unsent: items }]]);
+  assert.equal(lost.io.calls.length, 2);
+  const ended = { at: 1, code: 0, reason: "stopped", unsent: [] };
+  const stopped = await remote([latest(), page([], { alive: false, state: remoteState({ ended }) })]);
+  assert.deepEqual(stopped.record.named("ended"), [[{ reason: "stopped", code: 0, unsent: [] }]]);
+});
+
+test("an initialize line asks the next tail for init.json", async () => {
+  const { io, record } = await remote([latest({ init: null }), page([{ seq: 1, at: 1, kind: "initialize" }]), page([note(2)], { init: { commands: [{ name: "clear" }] } })]);
+  assert.ok(io.calls[2].args.includes("--with-init"));
+  assert.ok(!io.calls[3].args.includes("--with-init"));
+  assert.deepEqual(record.named("init"), [[{ commands: [{ name: "clear" }] }]]);
+});
+
+test("a tail reply without a run counts as a dropped link, not as a new run", async () => {
+  const { io, record } = await remote([latest(), page([note(1)]), { ...page([note(2)]), run: undefined }, page([note(2)])]);
+  assert.deepEqual([record.named("reset"), record.named("link"), io.sleeps], [[], [[false], [true]], [BACKOFF_MS[0]]]);
+  assert.deepEqual(record.seqs(), [1, 2]);
+});
+
+test("closing the reader stops the watch and the remote poll", async () => {
+  const host = hostFolder();
+  const local = await started(host);
+  local.source.close();
+  assert.equal(local.io.watches.at(-1).cancelled, true);
+  let answer;
+  const far = await remote([latest(), () => new Promise((resolve) => { answer = resolve; }), page([note(2)])]);
+  far.source.close();
+  answer({ code: 0, stdout: JSON.stringify(page([note(1)])), stderr: "" });
+  await settle();
+  assert.deepEqual([far.io.calls.length, far.record.seqs()], [2, []]);
+});
+
+test("a batch before a good attach attaches, and the watch loop goes on", async () => {
+  const host = hostFolder({ segments: [[note(1)]] });
+  const good = host.files.get(`${DIR}/state.json`);
+  host.files.set(`${DIR}/state.json`, good.slice(0, 20));
+  const io = localIo(host);
+  const record = recorder();
+  const source = createSource({ id: ID, root: ROOT, sink: record.sink, io });
+  let failure = null;
+  source.start().catch((error) => { failure = error; });
+  await settle();
+  assert.equal(source.position(), null);
+  host.files.set(`${DIR}/state.json`, good);
+  io.watches.at(-1).resolve([`${DIR}/state.json`]);
+  await settle();
+  host.append(jsonl([note(2)]));
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  assert.deepEqual([record.seqs(), failure, record.named("missing")], [[1, 2], null, []]);
+  assert.equal(io.watches.length, 3);
+});
+
+test("a dead host on the first remote reply still has its log read before it ends", async () => {
+  const ended = { at: 1, code: 0, reason: "claude-exited", unsent: [] };
+  const state = remoteState({ ended, segments: [{ first: 1, bytes: 100 }] });
+  const { io, record } = await remote([latest({ alive: false, state }), page([note(1), note(2)], { alive: false, state }), page([], { alive: false, state })]);
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.deepEqual(record.named("ended"), [[{ reason: "claude-exited", code: 0, unsent: [] }]]);
+  assert.ok(record.events.findIndex(([name]) => name === "ended") > record.events.findIndex(([name]) => name === "line"));
+  assert.equal(io.calls.length, 3);
+});
+
+test("an alive false reply with lines left takes one more tail before the session ends", async () => {
+  const { io, record } = await remote([latest(), page([note(1)], { alive: false }), page([note(2)], { alive: false }), page([], { alive: false })]);
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.deepEqual(io.calls.map((call) => call.args[5]), ["latest", "1", "2", "3"]);
+  assert.deepEqual(record.named("ended"), [[{ reason: "lost", code: null, unsent: [] }]]);
+});
+
+test("a remote exit line ends the session with its reason, code and unsent items, and stops the poll", async () => {
+  const unsent = [{ qid: "q", text: "Later", paths: [] }];
+  const exit = { seq: 2, at: 1, kind: "exit", code: 1, signal: null, reason: "claude-failed", error: "boom", unsent };
+  const { io, record } = await remote([latest(), page([note(1), exit]), page([note(3)])]);
+  assert.deepEqual(record.named("ended"), [[{ reason: "claude-failed", code: 1, unsent }]]);
+  assert.equal(io.calls.length, 2);
+});
+
+test("a batch naming live.json hands on a new rev", async () => {
+  const host = hostFolder();
+  host.live({ rev: 1, message: null });
+  const { io, record } = await started(host);
+  host.live({ rev: 2, message: null });
+  io.watches.at(-1).resolve([`${DIR}/live.json`]);
+  await settle();
+  assert.deepEqual(record.named("live").map(([file]) => file.rev), [1, 2]);
+});
+
+test("a batch naming state.json after a run change attaches again", async () => {
+  const host = hostFolder({ segments: [[note(1), note(2)]] });
+  const { io, record, source } = await started(host);
+  host.files.set(segmentPath(1), jsonl([note(1, "new run")]));
+  host.patch({ run: 2 });
+  io.watches.at(-1).resolve([`${DIR}/state.json`]);
+  await settle();
+  assert.deepEqual([record.named("reset"), record.seqs(), source.position().run], [[[]], [1, 2, 1], 2]);
+});
+
+test("a batch naming only state.json after the host ended reads the exit line first", async () => {
+  const host = hostFolder();
+  const { io, record } = await started(host);
+  host.append(jsonl([{ seq: 2, at: 1, kind: "exit", code: 0, signal: null, reason: "stopped", error: null, unsent: [] }]));
+  host.patch({ ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  io.watches.at(-1).resolve([`${DIR}/state.json`]);
+  await settle();
+  assert.deepEqual([record.seqs(), record.named("ended")], [[1, 2], [[{ reason: "stopped", code: 0, unsent: [] }]]]);
+});
+
+test("a read that rejects is reported as unreadable", async () => {
+  const host = hostFolder();
+  const io = localIo(host);
+  const failure = new Error("EACCES");
+  io.read = async () => { throw failure; };
+  const record = recorder();
+  createSource({ id: ID, root: ROOT, sink: record.sink, io }).start();
+  await settle();
+  assert.deepEqual(record.named("error"), [[{ path: `${DIR}/state.json`, reason: "unreadable", error: failure }]]);
+  assert.deepEqual(record.named("missing"), []);
+});
+
+test("a line that is not JSON is reported and the lines after it still go on", async () => {
+  const host = hostFolder({ segments: [] });
+  host.files.set(segmentPath(1), `${JSON.stringify(note(1))}\n{"seq": 2, broken\n${JSON.stringify(note(3))}\n`);
+  host.write();
+  const { record } = await started(host);
+  assert.deepEqual(record.named("error").map(([error]) => [error.path, error.reason]), [[segmentPath(1), "bad-line"]]);
+  assert.deepEqual(record.seqs(), [1, 3]);
+});
+
+test("a live.json of another run is ignored, and a repeated rev is shown once", async () => {
+  const host = hostFolder();
+  host.patch({ session_state: "running" });
+  host.files.set(`${DIR}/live.json`, JSON.stringify({ protocol: HOST_PROTOCOL, run: 9, rev: 1, message: null }));
+  const { record, source } = await started(host);
+  assert.deepEqual(record.named("live"), []);
+  host.live({ rev: 3, message: null });
+  await source.tick();
+  await source.tick();
+  assert.deepEqual(record.named("live").map(([file]) => file.rev), [3]);
+});
+
+test("after a recovery, a second outage backs off from the start and reports the link down again", async () => {
+  const { io, record } = await remote([latest(), new Error("down"), new Error("down"), page([note(1)]), new Error("down"), page([note(2)])]);
+  assert.deepEqual(io.sleeps, [BACKOFF_MS[0], BACKOFF_MS[1], BACKOFF_MS[0]]);
+  assert.deepEqual(record.named("link"), [[false], [true], [false], [true]]);
+});
+
+test("ticks with an unchanged state.json read no segment again", async () => {
+  const host = hostFolder();
+  const { io, source } = await started(host);
+  const segmentReads = () => io.reads.filter((path) => path === segmentPath(1)).length;
+  const before = segmentReads();
+  await source.tick();
+  await source.tick();
+  assert.equal(segmentReads(), before);
+});
+
+test("the stale check runs on the last good state.json when the file turns unreadable", async () => {
+  const host = hostFolder({ beat_at: 0 });
+  const { io, record, source } = await started(host);
+  host.files.set(`${DIR}/state.json`, "{\"protocol\":");
+  io.clock = STALE_MS + 1;
+  await source.tick();
+  io.clock += RECHECK_MS;
+  await source.tick();
+  assert.deepEqual(record.named("ended"), [[{ reason: "lost", code: null, unsent: [] }]]);
+});
+
+test("after a reply shows the host dead, the next tail does not wait", async () => {
+  const state = remoteState({ segments: [{ first: 1, bytes: 100 }] });
+  const { io, record } = await remote([latest({ alive: false, state }), page([note(1)], { alive: false, state }), page([], { alive: false, state })]);
+  assert.deepEqual(io.calls.map((call) => call.args.includes("--wait")), [false, false, false]);
+  assert.deepEqual(record.seqs(), [1]);
+  assert.equal(record.named("ended").length, 1);
+  const alive = await remote([latest(), page([note(1)])]);
+  assert.ok(alive.io.calls.slice(1).every((call) => call.args.includes("--wait")));
+});

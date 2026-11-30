@@ -77,6 +77,13 @@ export function createStream({ sent, attached, liveLimit = LIVE_LIMIT, taskLimit
     live.text = whole.length > liveLimit ? whole.slice(whole.length - liveLimit) : whole;
   }
 
+  function fromFile(file, read) {
+    const message = isObject(file) && isObject(file.message) && !asText(file.message.parent_tool_use_id) ? file.message : null;
+    const block = asList(message?.blocks).findLast((item) => isObject(item) && item.type === "text" && !(Number.isInteger(item.seq) && item.seq <= read));
+    live = block ? { index: block.index, text: "", cut: Number(block.cut) > 0 } : null;
+    if (block) grow(asText(block.text));
+  }
+
   function metaOf(task, finished) {
     return { agentType: task.agentType, description: task.description, toolUseId: task.toolUseId, spawnDepth: task.depth, finished };
   }
@@ -192,6 +199,7 @@ export function createStream({ sent, attached, liveLimit = LIVE_LIMIT, taskLimit
 
   return {
     take,
+    live: fromFile,
     history: (chunk, source) => reader.push(chunk, source),
     turns,
     agents: () => reader.agents(),

@@ -51,6 +51,11 @@ jobs:
         with:
           node-version: 24.20.0
 
+      - name: Install the agent-chat host's SDK
+        if: matrix.folder == 'agent-chat'
+        working-directory: agent-chat/mods/agent-chat/host
+        run: npm ci --omit=optional --no-audit --no-fund
+
       - name: Run the tests
         working-directory: ${{ matrix.folder }}
         env:

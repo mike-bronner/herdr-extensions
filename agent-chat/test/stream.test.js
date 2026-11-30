@@ -628,3 +628,28 @@ test("a row limit one under the total, nested rows included, cuts exactly the ol
   for (const message of wire("subagent")) stream.take(message);
   assert.deepEqual(bare(rows(stream.turns())), bare(all.slice(1)));
 });
+
+test("live.json shows its newest text block that the reader has not read yet", () => {
+  const stream = createStream();
+  const file = (blocks, parent = null) => ({ protocol: 1, run: 1, rev: 1, message: { api_message_id: "m1", parent_tool_use_id: parent, blocks } });
+  const blocks = [{ index: 0, type: "thinking", text: "Hmm", cut: 0, seq: null }, { index: 1, type: "text", text: "First", cut: 0, seq: 4 }, { index: 2, type: "text", text: "Second", cut: 3, seq: null }];
+  stream.live(file(blocks), 3);
+  assert.deepEqual(lastTurn(stream).live, { text: "Second", cut: true });
+  stream.live(file(blocks.slice(0, 2)), 3);
+  assert.deepEqual(lastTurn(stream).live, { text: "First", cut: false });
+  stream.live(file(blocks.slice(0, 2)), 4);
+  assert.equal(lastTurn(stream), undefined);
+  stream.live(file(blocks), 3);
+  stream.live(file(blocks, "toolu_1"), 3);
+  assert.equal(lastTurn(stream), undefined);
+  stream.live(file(blocks), 3);
+  stream.live({ protocol: 1, run: 1, rev: 2, message: null }, 3);
+  assert.equal(lastTurn(stream), undefined);
+});
+
+test("live.json text keeps only the newest characters up to the live limit", () => {
+  const limit = 8;
+  const stream = createStream({ liveLimit: limit });
+  stream.live({ message: { parent_tool_use_id: null, blocks: [{ index: 0, type: "text", text: "abcdefghijkl", cut: 0, seq: null }] } }, 0);
+  assert.deepEqual(lastTurn(stream).live, { text: "efghijkl", cut: true });
+});

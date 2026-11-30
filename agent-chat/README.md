@@ -5,7 +5,9 @@ the Claude Code session in a terminal as a chat panel beside that terminal.
 
 This folder has three parts:
 
-- `mods/agent-chat`: the Herdr mod, the chat panel.
+- `mods/agent-chat`: the Herdr mod, the chat panel. Its `host` folder holds
+  the host, which runs Claude Code through the Agent SDK. Nothing starts the
+  host yet. [docs/host-protocol.md](docs/host-protocol.md) is its contract.
 - `mods/agent-chat-pane`: a copy of Herdr's pane header with a Terminal |
   Chat switch. `keys.json` binds its key.
 - `plugin`: the Claude Code plugin `herdr-agent-chat`. Its hooks hand each
@@ -569,9 +571,13 @@ remove them.
 
 ## Tests
 
-The tests stub Herdr's modules, so they need Node.js but not Herdr.
+The tests stub Herdr's modules, so they need Node.js but not Herdr. The host
+tests run `mods/agent-chat/host/host.mjs` against a fake `claude` that
+replays the recorded sessions in `test/fixtures/stream/`, so they need the
+host's SDK installed first.
 
 ```sh
+(cd mods/agent-chat/host && npm ci --omit=optional)
 npm test
 ```
 

@@ -1,0 +1,393 @@
+import { complete, utf8Length } from "./panel.js";
+import { createStream } from "./stream.js";
+
+export const HOST_PROTOCOL = 1;
+export const BEAT_MS = 2000;
+export const STALE_MS = 15000;
+export const RECHECK_MS = 5000;
+export const SEGMENT_BYTES = 262144;
+export const STATE_BYTES = 524288;
+export const INIT_BYTES = 524288;
+export const LIVE_BYTES = 262144;
+export const ATTACH_BYTES = 1048576;
+export const TAIL_WAIT_MS = 20000;
+export const TAIL_TIMEOUT_MS = 30000;
+export const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000];
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const asList = (value) => (Array.isArray(value) ? value : []);
+const SEGMENT = /\/log\/(\d{12})\.jsonl$/;
+
+export const segmentName = (first) => `${String(first).padStart(12, "0")}.jsonl`;
+
+export function startOf(segments, budget = ATTACH_BYTES) {
+  const list = asList(segments).filter((segment) => isObject(segment) && Number.isInteger(segment.first) && segment.first > 0 && Number.isFinite(segment.bytes)).sort((a, b) => a.first - b.first);
+  let total = 0;
+  let first = null;
+  for (let at = list.length - 1; at >= 0; at -= 1) {
+    total += list[at].bytes;
+    if (total > budget && first !== null) break;
+    first = list[at].first;
+  }
+  return first;
+}
+
+export function streamSink(make = createStream, rest = {}) {
+  let stream = make();
+  return {
+    ...rest,
+    stream: () => stream,
+    line: (line) => (line.kind === "sdk" || line.kind === "history") && stream.take(line.msg),
+    live: (file, read) => stream.live(file, read),
+    reset: () => {
+      stream = make();
+      rest.reset?.();
+    },
+  };
+}
+
+export function createSource({ id, machine = null, root, host, sink = {}, io }) {
+  const dir = `${root}/hosts/${id}`;
+  const remote = typeof machine === "string" && machine !== "";
+  const report = (name, ...args) => (typeof sink[name] === "function" ? sink[name](...args) : undefined);
+  let pos = null;
+  let state = null;
+  let live = null;
+  let staleAt = null;
+  let heard = new Set();
+  let wantInit = false;
+  let exited = null;
+  let dying = false;
+  let over = false;
+  let watch = null;
+  let chain = Promise.resolve();
+
+  const fresh = (run, first) => ({ run, first, offset: 0, bytes: 0, seq: first - 1 });
+
+  function serial(call) {
+    const next = chain.then(() => (over ? undefined : call()));
+    chain = next.catch(() => {});
+    return next;
+  }
+
+  function finish(name, value) {
+    if (over) return;
+    over = true;
+    watch?.cancel();
+    report(name, value);
+  }
+
+  async function whole(path, limit) {
+    let text;
+    try {
+      text = await io.read(path);
+    } catch (error) {
+      report("error", { path, reason: "unreadable", error });
+      return false;
+    }
+    if (typeof text !== "string") return null;
+    if (utf8Length(text) > limit) {
+      report("error", { path, reason: "too-large" });
+      return false;
+    }
+    return text;
+  }
+
+  async function object(name, limit) {
+    const text = await whole(`${dir}/${name}`, limit);
+    if (typeof text !== "string") return text;
+    try {
+      const value = JSON.parse(text);
+      return isObject(value) ? value : false;
+    } catch {
+      return false;
+    }
+  }
+
+  function hand(line) {
+    if (!isObject(line) || !Number.isInteger(line.seq) || line.seq <= pos.seq) return false;
+    pos.seq = line.seq;
+    if (line.kind === "initialize") wantInit = true;
+    if (line.kind === "exit") exited = { reason: line.reason ?? null, code: line.code ?? null, unsent: asList(line.unsent) };
+    report("line", line);
+    return true;
+  }
+
+  function showLive() {
+    if (live) report("live", live, pos.seq);
+  }
+
+  function takeLive(file) {
+    if (!isObject(file) || file.run !== pos.run || file.rev === live?.rev) return;
+    live = file;
+    showLive();
+  }
+
+  function takeState(next) {
+    if (next.protocol !== HOST_PROTOCOL) {
+      finish("mismatch", next.protocol ?? null);
+      return false;
+    }
+    if (pos && next.run !== pos.run) return null;
+    state = next;
+    report("state", next);
+    return true;
+  }
+
+  function reset() {
+    report("reset");
+    pos = null;
+    state = null;
+    live = null;
+    staleAt = null;
+    heard = new Set();
+    wantInit = false;
+    exited = null;
+    dying = false;
+  }
+
+  function settle() {
+    if (exited) return finish("ended", exited);
+    if (isObject(state?.ended)) finish("ended", { reason: state.ended.reason ?? null, code: state.ended.code ?? null, unsent: asList(state.ended.unsent) });
+  }
+
+  const lost = () => finish("ended", { reason: "lost", code: null, unsent: asList(state?.queue?.items) });
+
+  function newer() {
+    const firsts = [...heard, ...asList(state?.segments).map((segment) => segment?.first)].filter((first) => Number.isInteger(first) && first > pos.first);
+    return firsts.length ? Math.min(...firsts) : null;
+  }
+
+  function behind() {
+    if (newer() !== null) return true;
+    const segment = asList(state?.segments).find((item) => item?.first === pos.first);
+    return Number.isFinite(segment?.bytes) && segment.bytes > pos.bytes;
+  }
+
+  async function readSegment() {
+    const text = await whole(`${dir}/log/${segmentName(pos.first)}`, SEGMENT_BYTES);
+    if (typeof text !== "string") return false;
+    const done = complete(text.slice(pos.offset));
+    pos.offset += done.length;
+    pos.bytes += utf8Length(done);
+    let moved = false;
+    for (const raw of done.split("\n")) {
+      if (!raw) continue;
+      let line;
+      try {
+        line = JSON.parse(raw);
+      } catch {
+        report("error", { path: `${dir}/log/${segmentName(pos.first)}`, reason: "bad-line" });
+        continue;
+      }
+      moved = hand(line) || moved;
+    }
+    if (moved) showLive();
+    return true;
+  }
+
+  async function readLog() {
+    for (;;) {
+      if (!(await readSegment())) return;
+      const next = newer();
+      if (next === null || exited) return;
+      heard.delete(next);
+      Object.assign(pos, { first: next, offset: 0, bytes: 0 });
+    }
+  }
+
+  async function readInit() {
+    if (!wantInit) return;
+    wantInit = false;
+    const init = await object("init.json", INIT_BYTES);
+    if (init) report("init", init);
+  }
+
+  async function readLive() {
+    takeLive(await object("live.json", LIVE_BYTES));
+  }
+
+  async function useState() {
+    const next = await object("state.json", STATE_BYTES);
+    if (!next) return false;
+    const taken = takeState(next);
+    if (taken === null) {
+      reset();
+      await attach();
+      return false;
+    }
+    if (taken && Number.isInteger(next.first_seq) && next.first_seq > pos.seq + 1) {
+      reset();
+      await attach();
+      return false;
+    }
+    return taken;
+  }
+
+  async function attach() {
+    const next = await object("state.json", STATE_BYTES);
+    if (next === null) return finish("missing", { id, machine });
+    if (!next) return;
+    if (!takeState(next)) return;
+    const first = startOf(next.segments) ?? (Number.isInteger(next.first_seq) ? next.first_seq : 1);
+    pos = fresh(next.run, first);
+    wantInit = true;
+    await readLog();
+    await readLive();
+    await readInit();
+    settle();
+  }
+
+  const reload = () => (pos ? full() : attach());
+
+  async function full() {
+    if (!(await useState())) return;
+    await readLog();
+    await readLive();
+    await readInit();
+    settle();
+  }
+
+  async function batch(paths) {
+    if (!pos) return attach();
+    if (paths.some((path) => path === dir || !path.startsWith(`${dir}/`))) return full();
+    for (const path of paths) {
+      const found = SEGMENT.exec(path);
+      if (found && path.startsWith(`${dir}/log/`) && Number(found[1]) > pos.first) heard.add(Number(found[1]));
+    }
+    const has = (name) => paths.includes(`${dir}/${name}`);
+    if (has("state.json") && !(await useState())) return;
+    if (has("log") || isObject(state?.ended) || paths.some((path) => path.startsWith(`${dir}/log/`))) await readLog();
+    if (has("live.json")) await readLive();
+    await readInit();
+    settle();
+  }
+
+  function check(now) {
+    if (over || !Number.isFinite(state?.beat_at) || now - state.beat_at <= STALE_MS) {
+      staleAt = null;
+      return;
+    }
+    if (staleAt === null) staleAt = now;
+    else if (now - staleAt >= RECHECK_MS) lost();
+  }
+
+  function tick() {
+    if (remote) return Promise.resolve();
+    return serial(async () => {
+      if (!pos) return attach();
+      if (await useState()) {
+        if (behind() || isObject(state.ended)) await readLog();
+        if (state.session_state === "running") await readLive();
+        await readInit();
+        settle();
+      }
+      check(io.now());
+    });
+  }
+
+  async function follow() {
+    let restart = true;
+    while (!over) {
+      watch = io.watch(dir);
+      if (restart) await serial(reload);
+      let paths;
+      try {
+        paths = await watch;
+      } catch {
+        paths = null;
+      }
+      if (over) return;
+      restart = !paths?.length;
+      if (paths === null) await io.sleep(BEAT_MS);
+      else if (paths.length) await serial(() => batch(paths));
+    }
+  }
+
+  async function beat() {
+    while (!over) {
+      await io.sleep(BEAT_MS);
+      await tick();
+    }
+  }
+
+  function tailArgs(from) {
+    return [
+      host, "tail", "--id", id, "--from", String(from),
+      ...(from === "latest" || dying ? [] : ["--wait", String(TAIL_WAIT_MS)]),
+      ...(from !== "latest" && live ? ["--live-rev", String(live.rev)] : []),
+      ...(from === "latest" || wantInit ? ["--with-init"] : []),
+    ];
+  }
+
+  async function call(from) {
+    const result = await io.exec("node", tailArgs(from), { on: machine, timeout: TAIL_TIMEOUT_MS });
+    if (result?.code === 3) return { missing: true };
+    if (result?.code === 2) return { refused: result.stderr || result.stdout || "" };
+    if (result?.code !== 0) throw new Error(`tail exited with ${result?.code}`);
+    const reply = JSON.parse(result.stdout);
+    if (!isObject(reply) || (reply.mismatch === undefined && !Number.isInteger(reply.run))) throw new Error("tail printed no reply");
+    return reply;
+  }
+
+  async function receive(reply) {
+    dying = reply.alive === false || isObject(reply.state?.ended);
+    if (!pos) {
+      if (!isObject(reply.state) || !takeState(reply.state)) return;
+      const first = startOf(reply.state.segments) ?? (Number.isInteger(reply.state.first_seq) ? reply.state.first_seq : 1);
+      pos = fresh(reply.state.run, first);
+      if (isObject(reply.init)) report("init", reply.init);
+      return;
+    }
+    if (reply.run !== pos.run || reply.gap === true) return reset();
+    if (isObject(reply.init)) {
+      wantInit = false;
+      report("init", reply.init);
+    }
+    const lines = asList(reply.lines);
+    let moved = false;
+    for (const line of lines) moved = hand(line) || moved;
+    if (isObject(reply.state)) {
+      const taken = takeState(reply.state);
+      if (taken === null) return reset();
+      if (!taken) return;
+    }
+    if (isObject(reply.live)) takeLive(reply.live);
+    else if (moved) showLive();
+    if (!exited && lines.length) return;
+    settle();
+    if (!over && reply.alive === false) lost();
+  }
+
+  async function poll() {
+    let misses = 0;
+    while (!over) {
+      let reply;
+      try {
+        reply = await call(pos ? pos.seq + 1 : "latest");
+      } catch {
+        if (misses === 0) report("link", false);
+        await io.sleep(BACKOFF_MS[Math.min(misses, BACKOFF_MS.length - 1)]);
+        misses += 1;
+        continue;
+      }
+      if (over) return;
+      if (misses) report("link", true);
+      misses = 0;
+      if (reply.missing) return finish("missing", { id, machine });
+      if (reply.refused !== undefined) return finish("error", { reason: "refused", message: reply.refused });
+      if (reply.mismatch !== undefined) return finish("mismatch", reply.mismatch);
+      await receive(reply);
+    }
+  }
+
+  return {
+    start: () => (remote ? poll() : Promise.all([follow(), beat()])),
+    tick,
+    close() {
+      over = true;
+      watch?.cancel();
+    },
+    position: () => (pos ? { ...pos } : null),
+  };
+}
