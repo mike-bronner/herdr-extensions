@@ -134,6 +134,41 @@ EOF
   fi
 }
 
+console_key() {
+  if [ "$(uname -s)" = Darwin ] && command -v security >/dev/null 2>&1; then
+    services="Claude Code-$(sha8 "$dir")"
+    [ "$dir" = "$HOME/.claude" ] && services="Claude Code$NL$services"
+    who=${USER:-$(id -un)}
+    while IFS= read -r svc; do
+      security find-generic-password -a "$who" -s "$svc" >/dev/null 2>&1 && return 0
+    done <<EOF
+$services
+EOF
+  fi
+  files="$dir/.claude.json"
+  [ "$dir" = "$HOME/.claude" ] && files="$files$NL$HOME/.claude.json"
+  while IFS= read -r f; do
+    [ -f "$f" ] && grep -q '"primaryApiKey"[[:space:]]*:[[:space:]]*"[^"]' "$f" && return 0
+  done <<EOF
+$files
+EOF
+  return 1
+}
+
+console_profile() {
+  base=${ANTHROPIC_CONFIG_DIR:-${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/anthropic}}
+  base=${base:-$HOME/.config/anthropic}
+  name=$ANTHROPIC_PROFILE
+  [ -n "$name" ] || name=$(tr -d ' \t\r\n' < "$base/active_config" 2>/dev/null)
+  name=${name:-default}
+  case $name in *[!A-Za-z0-9._-]*|.*) return 1 ;; esac
+  config="$base/configs/$name.json"
+  [ -f "$config" ] && tr -d '\n\r' < "$config" | grep -q '"type"[[:space:]]*:[[:space:]]*"user_oauth"' || return 1
+  cred=$(tr -d '\n\r' < "$config" | string_field credentials_path)
+  cred=${cred:-$base/credentials/$name.json}
+  [ -f "$cred" ] && grep -q '[^[:space:]]' "$cred"
+}
+
 consider_blob() {
   seg=$(printf '%s' "$1" | object_body claudeAiOauth)
   if [ -z "$seg" ]; then
@@ -404,7 +439,11 @@ claude_account() {
   shown=$(printf '%s\n' "$meta" | sed -n 3p)
   pick_token "$dir"
   found=${best_token:+1}
-  limits=$(claude_limits)
+  if [ -z "$best_token$locked" ] && { console_key || console_profile; }; then
+    limits=$(fail api-key "This Claude Code folder signs in through the Claude Console, which has no plan limits.")
+  else
+    limits=$(claude_limits)
+  fi
   best_token=
   [ -n "$limits" ] || limits=$(fail probe-error "The probe could not read this account's limits.")
   printf '{"agent":"claude","name":%s,"folder":%s,"label":%s,"email":%s,"organization":%s,"plan":%s,"planType":%s,"usage":%s}' \

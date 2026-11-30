@@ -4,9 +4,9 @@ import { exec, readTextFile, appHome, machines, checking, settings, theme, windo
 import {
   REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, keyOf, machineList, parseProbe, merge, waitMs, isDue, worst,
   limitLabel, percent, resetText, clock, creditsAmount, creditsDetail, notice, windowLabel, groupName, groupHeading, windowReset, codexCreditsText,
-  CAPPED, creditsReset, accountKey, heat, isLight, accountName, planName, ownLabel, usedBy,
+  CAPPED, creditsReset, accountKey, heat, isLight, accountName, ownLabel, usedBy,
 } from "./usage.js";
-import { sprite, moodOf, CODEX_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./mascot.js";
+import { sprite, moodOf, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./mascot.js";
 
 const STORE = "machines";
 const VIEW = "view";
@@ -210,13 +210,14 @@ export default class Usage extends View {
     const color = mood === "sleep" ? t.dim : mood === "ko" ? tones(t).alert : top ? heatOf(t, top.limit) : heat(0, null, isLight(t.chrome));
     const u = Math.max(1, Math.round(size / 10));
     const h = sprite(mood).rows * u;
-    if (a.agent === "codex") return this.logo(id, CODEX_LOGO, color, h, h);
+    if (a.agent === "codex") return this.logo(id, OPENAI_LOGO, color, h, h);
     if (a.agent === "opencode") return this.logo(id, OPENCODE_LOGO, color, h * 0.8, h);
     if (a.agent === "cursor") return this.logo(id, CURSOR_LOGO, color, Math.round(h * 0.8775 * 2) / 2, h);
     if (a.agent === "copilot") return this.logo(id, COPILOT_LOGO, color, Math.round((h * 24) / 19 * 2) / 2, h);
     if (a.agent === "grok") return this.logo(id, GROK_LOGO, color, Math.round((h * 24) / 23.04 * 2) / 2, h);
     if (a.agent === "kiro") return this.logo(id, KIRO_LOGO, color, Math.round((h * 666) / 800 * 2) / 2, h);
     if (a.agent === "kimi") return this.logo(id, KIMI_LOGO, color, Math.round((h * 20.77) / 20 * 2) / 2, h);
+    if (a.usage.error === "api-key") return this.logo(id, ANTHROPIC_LOGO, color, Math.round((h * 24) / 16.48 * 2) / 2, h);
     return this.claude(t, id, mood, color, u);
   }
 
@@ -276,8 +277,8 @@ export default class Usage extends View {
 
   card(t, e) {
     const { a, id, ctx } = e;
-    const plan = planName(a, a.plan ?? a.kept?.plan);
-    const label = ownLabel(a, a.plan ?? a.kept?.plan);
+    const plan = a.plan ?? a.kept?.plan;
+    const label = ownLabel(a, plan);
     const head = h_flex().id(`${id}-head`).h(18).gap(6).items_center()
       .when(known(a), (el) => el.child(div().flex_none().w(16).flex().items_center().justify_center().child(this.face(t, `${id}-face`, a, ctx, 12))))
       .child(div().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(accountName(a)))
@@ -306,7 +307,7 @@ export default class Usage extends View {
   summary(e) {
     const { a, ctx } = e;
     const plan = a.plan ?? a.kept?.plan;
-    const lines = [[accountName(a), planName(a, plan), ownLabel(a, plan), e.machines.map((m) => m.name).join(", ")].filter(Boolean).join(" · ")];
+    const lines = [[accountName(a), plan, ownLabel(a, plan), e.machines.map((m) => m.name).join(", ")].filter(Boolean).join(" · ")];
     if (e.apps) lines.push(e.apps);
     if (!known(a)) return [...lines, `This mod cannot show ${a.agent} accounts yet`].join("\n");
     const figures = figuresOf(a);

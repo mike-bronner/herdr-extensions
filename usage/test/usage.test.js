@@ -5,9 +5,9 @@ import {
   REFRESH_MS, machineList, parseProbe, merge, waitMs, isDue, level, worst, limitLabel, countdown, clock, dayClock,
   resetText, formatMoney, creditsDetail, notice, windowLabel, limitName, groupHeading, windowReset, monthDay, codexCreditsText,
   groupName, creditsAmount, since, CAPPED, creditsReset, sonnetOnly, showsSonnet, accountKey, heat, heatPercent, isLight,
-  accountName, planName, ownLabel, usedBy, appOf, isProvider,
+  accountName, ownLabel, usedBy, appOf, isProvider,
 } from "../mods/usage/usage.js";
-import { MOODS, CODEX_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO, sprite, gridOf, moodOf, rectsOf } from "../mods/usage/mascot.js";
+import { MOODS, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO, sprite, gridOf, moodOf, rectsOf } from "../mods/usage/mascot.js";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
 
@@ -408,6 +408,17 @@ test("a failed Codex account keeps its last good figures", () => {
   assert.equal(idle[0].kept.plan, "Pro");
 });
 
+for (const base of [CLAUDE, CODEX]) {
+  test(`a ${base.agent} folder that answered ok and then answers api-key keeps no figures and no plan`, () => {
+    const keyed = { ...base, plan: null, usage: { ok: false, error: "api-key", message: "m" } };
+    const good = merge([], parseProbe(probe([base])).accounts, 1000);
+    assert.equal(merge(good, parseProbe(probe([keyed])).accounts, 2000)[0].kept, null);
+    const limited = merge(good, parseProbe(probe([{ ...base, usage: { ok: false, error: "rate-limited", message: "m", retryAfter: 60 } }])).accounts, 2000);
+    assert.equal(limited[0].kept.plan, base.plan);
+    assert.equal(merge(limited, parseProbe(probe([keyed])).accounts, 3000)[0].kept, null);
+  });
+}
+
 test("a Codex window of length 0 reads as an unknown length, not as an unreadable account", () => {
   const [a] = parseProbe(probe([codexWith({ limits: [codexWindow({ windowSeconds: 0 })] })])).accounts;
   assert.equal(a.usage.ok, true);
@@ -755,14 +766,14 @@ test("only a Sonnet-scoped weekly limit counts as Sonnet-only, and Codex limits 
   assert.equal(parseProbe(probe([codex])).accounts[0].usage.limits.length, 1);
 });
 
-test("each mood is its own drawing of the Claude mascot, and the Codex mark is the mod's own logo file", () => {
+test("each mood is its own drawing of the Claude mascot, and the OpenAI mark is the mod's own logo file", () => {
   assert.equal(new Set(MOODS.map((m) => JSON.stringify(sprite(m).rects))).size, MOODS.length);
   for (const m of MOODS) assert.deepEqual([sprite(m).cols, sprite(m).rows], [16, 10]);
   assert.deepEqual(sprite("unknown"), sprite("calm"));
   assert.ok(sprite("sweat").rects.some((r) => r.ch === "w"));
   assert.ok(sprite("sleep").rects.some((r) => r.ch === "z"));
   assert.ok(!sprite("calm").rects.some((r) => r.ch === "w" || r.ch === "z"));
-  assert.equal(CODEX_LOGO, "mods/usage/codex.svg");
+  assert.equal(OPENAI_LOGO, "mods/usage/openai.svg");
 });
 
 test("the OpenCode logo file is Herdr's OpenCode shape alone, cropped to its bounds, in the text color", () => {
@@ -775,12 +786,24 @@ test("the OpenCode logo file is Herdr's OpenCode shape alone, cropped to its bou
   assert.match(file, /viewBox="4 2 16 20"/);
 });
 
-test("the Codex logo file is the cloud alone: one path in the text color, with no square behind it", () => {
-  const file = readFileSync(new URL("../mods/usage/codex.svg", import.meta.url), "utf8");
+test("the OpenAI logo file is LobeHub's blossom alone: one path in the text color, with no square behind it", () => {
+  const file = readFileSync(new URL("../mods/usage/openai.svg", import.meta.url), "utf8");
   assert.equal(file.match(/<path /g).length, 1);
+  assert.match(file, /d="M9\.205 8\.658v-2\.26c/);
   assert.match(file, /fill="currentColor"/);
+  assert.match(file, /fill-rule="evenodd"/);
   assert.doesNotMatch(file, /#fff|<rect|linearGradient/i);
-  assert.match(file, /viewBox="2\.7 2\.7 18\.6 18\.6"/);
+  assert.match(file, /viewBox="0 0 24 24"/);
+});
+
+test("the Anthropic logo file is LobeHub's Anthropic mark alone, cropped to its bounds, in the text color", () => {
+  assert.equal(ANTHROPIC_LOGO, "mods/usage/anthropic.svg");
+  const file = readFileSync(new URL("../mods/usage/anthropic.svg", import.meta.url), "utf8");
+  assert.equal(file.match(/<path /g).length, 1);
+  assert.match(file, /d="M13\.827 3\.52h3\.603L24 20h-3\.603l-6\.57-16\.48z/);
+  assert.match(file, /fill="currentColor"/);
+  assert.doesNotMatch(file, /#[0-9a-f]{3,6}|<rect|<title|linearGradient/i);
+  assert.match(file, /viewBox="0 3\.52 24 16\.48"/);
 });
 
 for (const mood of MOODS) {
@@ -811,18 +834,19 @@ test("pixel rows merge into rectangles, each covering only one kind of pixel", (
 
 
 test("model-provider plans are named by their provider, and app plans by their app", () => {
-  const names = ["claude", "codex", "opencode", "cursor", "copilot", "grok", "kiro", "kimi"].map((agent) => accountName({ agent, label: "own" }));
-  assert.deepEqual(names, ["Anthropic", "OpenAI", "OpenCode", "Cursor", "GitHub Copilot", "Grok", "Kiro", "Kimi"]);
-  assert.equal(accountName({ agent: "gemini", label: "gem" }), "gem");
+  const names = ["claude", "codex", "opencode", "cursor", "copilot", "grok", "kiro", "kimi"].map((agent) => accountName({ agent, label: "own", usage: { ok: true } }));
+  assert.deepEqual(names, ["Claude", "ChatGPT", "OpenCode", "Cursor", "GitHub Copilot", "Grok", "Kiro", "Kimi"]);
+  assert.equal(accountName({ agent: "gemini", label: "gem", usage: { ok: true } }), "gem");
   assert.deepEqual(["claude", "codex", "opencode", "gemini"].map((agent) => isProvider({ agent })), [true, true, false, false]);
 });
 
-test("a ChatGPT plan reads as ChatGPT and its tier, and every other plan reads as it came", () => {
-  assert.equal(planName({ agent: "codex" }, "Go"), "ChatGPT Go");
-  assert.equal(planName({ agent: "claude" }, "Max (20x)"), "Max (20x)");
-  assert.equal(planName({ agent: "cursor" }, "Pro"), "Pro");
-  assert.equal(planName({ agent: "codex" }, null), null);
-  assert.equal(planName({ agent: "claude" }, undefined), null);
+test("an API-key or Console folder is named by its provider, Anthropic or OpenAI, and every other failure keeps the plan's own name", () => {
+  const named = (agent, error) => accountName({ agent, label: "own", usage: { ok: false, error, message: "m" } });
+  assert.deepEqual([named("claude", "api-key"), named("codex", "api-key")], ["Anthropic", "OpenAI"]);
+  const others = ["rate-limited", "idle", "keyring-store", "keychain-locked", "no-token", "no-data", "token-rejected"];
+  assert.deepEqual(others.map((e) => named("codex", e)), others.map(() => "ChatGPT"));
+  assert.deepEqual(others.map((e) => named("claude", e)), others.map(() => "Claude"));
+  assert.deepEqual(["cursor", "opencode", "kimi"].map((agent) => named(agent, "api-key")), ["Cursor", "OpenCode", "Kimi"]);
 });
 
 test("an account's own label shows unless it is the probe's stand-in or the plan itself", () => {

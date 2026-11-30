@@ -14,7 +14,10 @@ figures.
 
 - Finds every account by itself. You configure nothing.
   - **Claude Code:** each `~/.claude` and `~/.claude-*` folder that is signed
-    in, plus `CLAUDE_CONFIG_DIR`.
+    in, plus `CLAUDE_CONFIG_DIR`. A folder signed in through the Claude
+    Console, with a saved API key or a keyless Anthropic profile, shows as
+    an account with no plan limits. The probe only checks that the key or
+    profile is there, and never reads it out or sends it.
   - **Codex:** `~/.codex`, each `~/.codex-*` folder, and `CODEX_HOME`.
   - **OpenCode Go:** each OpenCode account that `opencode auth login`
     signed in, read with `opencode auth export`. One account and workspace
@@ -88,11 +91,16 @@ machine, that machine's reason still shows on the card and on hover.
 
 Each account is named by what its plan is:
 
-- **Model-provider plans:** a Claude account is titled `Anthropic` and a
-  ChatGPT account `OpenAI`, with the plan, such as `Anthropic · Max` or
-  `OpenAI · ChatGPT Go`. A line under the machines names every app the
-  account was found through, such as "used by Claude Code · Pi". A Pi
-  sign-in to the same account as Claude Code or Codex folds into it.
+- **Model-provider plans:** a Claude account signed in with a claude.ai
+  subscription is titled `Claude` and a Codex account signed in with ChatGPT
+  is titled `ChatGPT`, with the plan alone in the pill, such as
+  `Claude · Max` or `ChatGPT · Plus`. A Claude Code folder signed in through
+  the Claude Console is billed through the Claude API and has no plan
+  limits, so it is titled `Anthropic`. A Codex folder that signs in with an
+  API key is billed through the OpenAI Platform and has no plan limits, so it
+  is titled `OpenAI`. A line under the machines names every
+  app the account was found through, such as "used by Claude Code · Pi". A
+  Pi sign-in to the same account as Claude Code or Codex folds into it.
 - **App plans** keep their app's name: OpenCode Go, Cursor, GitHub Copilot,
   Grok, Kiro and Kimi, with no used-by line.
 - The account's own label, such as the organization or the email's local
@@ -101,17 +109,23 @@ Each account is named by what its plan is:
 - **Folded:** one mark per account, in one row. Claude Code accounts come
   first, then Codex, OpenCode Go, Cursor, Copilot, Grok, Kiro and Kimi. Each
   mark shows the account's tightest limit:
-  - **Claude Code:** a pixel mascot traced from Claude Code's own mark. The
+  - **Claude:** a pixel mascot traced from Claude Code's own mark. The
     whole mascot takes that limit's color, so it turns from green to red as
     the limit is used.
-  - **Codex:** the Codex logo shape alone, as tall as the Claude mascot,
-    with no square behind it and no face. The whole logo takes that limit's
-    color, so it turns from green to red as the limit is used. It is grey
-    when the account is idle, and in the alert color when it has an error.
-    The shape comes from Herdr's own Codex icon, from LobeHub's icon set
-    (MIT).
+  - **Anthropic:** a Claude Console folder is the Anthropic logo alone, as
+    tall as the Claude mascot, in grey, because it has no plan limits. The
+    shape is the Anthropic icon from LobeHub's icon set (MIT), cropped to
+    its bounds, because Herdr has no Anthropic icon of its own.
+  - **ChatGPT and OpenAI:** the OpenAI blossom alone, as tall as the Claude
+    mascot, with no square behind it and no face. ChatGPT's own logo is this
+    blossom, so a ChatGPT sign-in and an API-key folder share the mark and
+    differ by their title. The whole logo takes that limit's color, so it
+    turns from green to red as the limit is used. It is grey when the
+    account is idle or has no plan limits, as an API-key folder has, and in
+    the alert color when it has an error. The shape is the OpenAI icon from
+    LobeHub's icon set (MIT), because Herdr has no OpenAI icon of its own.
   - **OpenCode Go:** the OpenCode logo shape, drawn the same way as the
-    Codex logo. The shape comes from Herdr's own OpenCode icon, from
+    OpenAI logo. The shape comes from Herdr's own OpenCode icon, from
     LobeHub's icon set (MIT).
   - **Cursor:** the Cursor logo shape, drawn the same way. The shape comes
     from Herdr's own Cursor icon, from LobeHub's icon set (MIT).
@@ -142,8 +156,8 @@ Each account is named by what its plan is:
     on. A machine where it failed is marked with "!", unless the reason is
     quiet, such as idle. Its reason shows on its own line, such as "studio:
     The login keychain is locked".
-  - **Used by:** for an Anthropic or OpenAI account, a line naming the apps
-    that spend it, such as "used by Codex · Pi".
+  - **Used by:** for a Claude, Anthropic, ChatGPT or OpenAI account, a line
+    naming the apps that spend it, such as "used by Codex · Pi".
   - **One row per limit:** the name, a short bar in the limit's color, the
     used percent and the reset.
   - **Claude Code rows:**
@@ -223,7 +237,7 @@ still shows.
 | Idle, open Kimi to refresh | Kimi's sign-in expires after about 15 minutes. Run `kimi` to renew it. |
 | Idle since a time, open Pi to refresh | Pi's sign-in token expired. Use Pi once. |
 | Codex keeps the sign-in in the keyring | The probe reads only `auth.json`. Use the file store to see this account. |
-| API key, or no plan limits | Nothing to do. That account has no plan limits. |
+| API key, Claude Console, or no plan limits | Nothing to do. That account has no plan limits. |
 | The sign-in is in a form the probe does not know | Sign in to that agent again. |
 | The usage request failed, or returned an HTTP error | A network or vendor problem. The next refresh tries again. |
 | curl is not installed | Install `curl` on that machine. |

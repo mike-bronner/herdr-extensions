@@ -1,4 +1,5 @@
-export const CODEX_LOGO = "mods/usage/codex.svg";
+export const ANTHROPIC_LOGO = "mods/usage/anthropic.svg";
+export const OPENAI_LOGO = "mods/usage/openai.svg";
 export const OPENCODE_LOGO = "mods/usage/opencode.svg";
 export const CURSOR_LOGO = "mods/usage/cursor.svg";
 export const COPILOT_LOGO = "mods/usage/copilot.svg";
