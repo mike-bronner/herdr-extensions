@@ -13,17 +13,28 @@ function find(node, id) {
 }
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
-const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+const clean = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+
+const text = (v) => (typeof v === "string" && v.trim() ? v : null);
+
+const INK = ["foreground", "muted", "dim", "working", "blocked", "done"];
+const PAPER = ["chrome", "raised", "hover", "selected", "border"];
+
+export function palette(theme) {
+  const color = (key) => (typeof theme?.[key] === "string" && theme[key].startsWith("#") ? theme[key] : null);
+  const ink = color("foreground") ?? "#808080", paper = color("chrome") ?? color("background") ?? "#00000000";
+  return Object.fromEntries([...INK.map((key) => [key, color(key) ?? ink]), ...PAPER.map((key) => [key, color(key) ?? paper])]);
+}
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
-function label(tab, lead) {
-  const prog = lead?.program?.name;
-  const base = tab.named ? tab.name : prog ?? "Terminal";
+export function label(tab, lead) {
+  const prog = text(lead?.program?.name);
+  const base = (tab.named ? text(tab.name) : null) ?? prog ?? "Terminal";
   if (!lead?.program?.agent) return base;
   const live = clean(lead.title);
   // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
-  const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const path = /^[~/]|^[A-Za-z]:\\/.test(String(lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
   const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
@@ -89,8 +100,9 @@ export default class Tabs extends View {
   }
 
   render() {
-    const t = theme();
-    const space = spaces().find(p => p.active);
+    const t = palette(theme());
+    const space = (spaces() ?? []).find(p => p?.active);
+    const all = panes() ?? [];
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
@@ -103,7 +115,7 @@ export default class Tabs extends View {
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
     const item = (c, i) => {
-      const lead = panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
+      const lead = all.find(p => p?.tab === c.id && p.program?.agent) ?? all.find(p => p?.tab === c.id);
       const program = lead?.program;
       const name = label(c, lead);
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
@@ -126,11 +138,14 @@ export default class Tabs extends View {
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
     // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
-    const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
-      ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
+    const zoom = Number(settings()?.zoom) || 1;
+    const lights = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
+      ? Math.max(10, (Number(root.traffic_lights[0]) + 64) / zoom - (sidebar?.hidden ? 0 : Number(sidebar?.size?.px) || 0))
       : 10;
+    const lightsPadding = Number.isFinite(lights) ? lights : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    const picked = shared("workspace.panels");
+    const enabled = Array.isArray(picked) ? picked : ["files", "changes"];
     const panels = panelIds(enabled, body);
     this.syncPanel(space, panel, body, panels);
     const panelButton = (id, label, icon) => {

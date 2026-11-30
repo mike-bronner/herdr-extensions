@@ -23,7 +23,7 @@ test("panelIds lists browser once when it is picked and present", () => {
 });
 
 test("panelIds shows no browser without a panel-body stack", () => {
-  for (const body of [null, undefined, { id: "panel-body", type: "column", children: [{ id: "browser" }] }, { id: "panel-body", type: "stack" }]) {
+  for (const body of [null, undefined, { id: "panel-body", type: "column", children: [{ id: "browser" }] }, { id: "panel-body", type: "stack" }, { id: "panel-body", type: "stack", children: null }, { id: "panel-body", type: "stack", children: "browser" }]) {
     assert.deepEqual(panelIds(["files", "changes"], body), ["files", "changes"]);
   }
 });

@@ -281,6 +281,12 @@ Herdr's shipped `tabs` mod with these changes only:
   holds it.
 - `main.js` imports it, passes its list to `syncPanel`, and adds the Browser
   button after Changes.
+- `main.js` never draws a null value. A named tab with no usable name shows
+  its program name, else "Terminal". A missing theme color falls back to
+  `foreground` for text and to `chrome` or `background` for fills. A missing
+  zoom reads as 1, and a padding it cannot work out is 10. A null `spaces`,
+  `panes` or `theme`, and a `workspace.panels` that is not a list, read as
+  empty or as the default.
 - Its window-button icons point at `mods/tabs-browser/`, which holds copies of
   `win-min.svg`, `win-max.svg`, `win-restore.svg` and `win-close.svg`, plus
   `browser.svg`.
