@@ -72,7 +72,7 @@ const everBound = [];
 const views = [];
 const made = new Map();
 const clock = performance.now.bind(performance);
-let saved, store, h, commands, notes, closed, live, watches, focusedNow, scrolled, livePanes, liveSpaces, shownWindow, writes, sounds, liveAgents;
+let saved, store, h, commands, notes, closed, live, watches, focusedNow, scrolled, livePanes, liveSpaces, shownWindow, writes, sounds, liveAgents, bindRefusal;
 
 const project = () => join(h, ".claude", "projects", "-work-demo");
 const transcript = (name = "sess-1") => join(project(), `${name}.jsonl`);
@@ -108,6 +108,8 @@ beforeEach((t) => {
   liveSpaces = [{ active: true, tabs: [{ id: "tab1", active: true }, { id: "tab2", active: false }] }];
   shownWindow = { visible: true };
   writes = [];
+  bindRefusal = null;
+  everBound.length = 0;
   sounds = [];
   liveAgents = [];
   globalThis.inputs = [];
@@ -181,7 +183,7 @@ beforeEach((t) => {
     },
     pickFiles: async () => null,
     textarea: (options) => {
-      const state = { options, text: options?.value ?? "", range: null, rows: null, focused: 0, blurred: 0, handlers: {},
+      const state = { options, text: options?.value ?? "", range: null, rows: null, focused: 0, blurred: 0, moves: [], handlers: {},
         on(event, fn) { this.handlers[event] = fn; return true; },
         value() { return this.text; },
         set_value(text) { this.text = text; this.range = null; },
@@ -198,7 +200,7 @@ beforeEach((t) => {
 });
 
 function context() {
-  const cx = { tasks: [], timers: {}, notified: 0, stopped: 0, propagated: 0, propagate() { cx.propagated += 1; }, bind_keys(list) { everBound.push(list); return list.length; }, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, focus_handle: () => ({ focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } }), sleep: (ms = 0) => new Promise((r) => { const at = setTimeout(r, ms); if (ms >= READ_MS) at.unref(); }), timer: { every: (ms, fn) => { cx.timers[ms] = fn; cx.tick = fn; } }, spawn(body) { const p = Promise.resolve().then(() => body(cx)); cx.tasks.push(p); return p; } };
+  const cx = { tasks: [], timers: {}, notified: 0, stopped: 0, propagated: 0, propagate() { cx.propagated += 1; }, bind_keys(list) { if (bindRefusal) throw bindRefusal; everBound.push(list); return list.length; }, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, focus_handle: () => ({ focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } }), sleep: (ms = 0) => new Promise((r) => { const at = setTimeout(r, ms); if (ms >= READ_MS) at.unref(); }), timer: { every: (ms, fn) => { cx.timers[ms] = fn; cx.tick = fn; } }, spawn(body) { const p = Promise.resolve().then(() => body(cx)); cx.tasks.push(p); return p; } };
   return cx;
 }
 
@@ -2770,7 +2772,7 @@ test("the message box sits last at the bottom, outside the chat's scroll area, a
   assert.ok(!globalThis.tree.some(([parent, kid]) => ["chat-wheel", "chat-rows"].includes(parent) && kid.startsWith("chat-compose")));
 });
 
-test("the box state is made once in init, and the panel binds no keys and puts no key context or action on the box", async () => {
+test("the box state is made once in init, and the box carries no key context or action while no command list is open", async () => {
   record("sessions", "t1", "sess-1", 10);
   writeFileSync(transcript(), jsonl([prompt("u1", "Start")]));
   const { view } = await open();
@@ -2780,7 +2782,6 @@ test("the box state is made once in init, and the panel binds no keys and puts n
   draw(view);
   draw(view);
   assert.equal(globalThis.box, box);
-  assert.deepEqual(everBound, []);
   assert.ok(!globalThis.styles.some(([id, k]) => id === "chat-compose-box" && k === "key_context"));
   assert.ok(!globalThis.handlers.some(([k, , id]) => k === "on_action" && id === "chat-compose-box"));
 });
@@ -5689,11 +5690,44 @@ async function commandBox() {
 const listed = (view) => {
   draw(view);
   const rows = globalThis.tree.filter(([parent, kid]) => parent === "chat-commands" && kid.startsWith("chat-command-")).map(([, kid]) => kid);
-  return rows.map((id) => globalThis.handlers.find(([k, , at]) => k === "on_click" && at === id) && id);
+  return rows.map((id) => globalThis.handlers.find(([k, , at, button]) => k === "on_mouse_down" && at === id && button === "left") && id);
+};
+const mouseClick = (view, id, cx) => {
+  const press = globalThis.handlers.filter(([k, , at, button]) => k === "on_mouse_down" && at === id && button === "left");
+  assert.ok(press.length, `no press handler on ${id}`);
+  globalThis.box.handlers.blur({}, cx);
+  press.at(-1)[1]({ button: "left", click_count: 1, position: { x: 0, y: 0 } }, cx);
+  draw(view);
 };
 const listText = (view) => {
   const text = draw(view);
   return globalThis.tree.some(([, kid]) => kid === "chat-commands") ? text : null;
+};
+const textareaKeys = {
+  up: () => globalThis.box.moves.push("up"),
+  down: () => globalThis.box.moves.push("down"),
+  tab: (cx) => {
+    globalThis.box.replace("  ");
+    globalThis.box.handlers.change({}, cx);
+  },
+  enter: (cx) => pressEnter(cx),
+  escape: () => {},
+};
+const keyPress = (keystroke, cx) => {
+  const context = globalThis.styles.findLast(([id, k]) => id === "chat-compose-box" && k === "key_context")?.[2];
+  const binding = context && everBound.flat().findLast((b) => b.keystroke === keystroke && b.context === `${context} > Input`);
+  const action = binding && globalThis.handlers.findLast(([k, , at, name]) => k === "on_action" && at === "chat-compose-box" && name === binding.action);
+  if (action) {
+    const propagated = cx.propagated;
+    action[1]({ action: binding.action }, cx);
+    if (cx.propagated === propagated) return "list";
+  }
+  if (textareaKeys[keystroke]) {
+    textareaKeys[keystroke](cx);
+    return "textarea";
+  }
+  boxKeyDown(keystroke, cx);
+  return "key down";
 };
 
 test("typing / at the start of the box lists built-ins, user and project skills and commands, and enabled plugin skills, each with its description", async () => {
@@ -5726,65 +5760,223 @@ test("the command list narrows as Mike types and closes once the text is no lone
   }
 });
 
-test("Down, Up, Ctrl+N and Ctrl+P move the highlight and wrap, and Tab puts the highlighted command in the box", async () => {
+test("with the list open, Down, Up, Ctrl+N and Ctrl+P reach the list through its key bindings, move the highlight and wrap, and Tab picks it", async () => {
   const { view, cx } = await commandBox();
   typeIn("/", cx);
   await settle();
   typeIn("/fluid", cx);
   draw(view);
-  boxKeyDown("down", cx);
-  boxKeyDown("tab", cx);
+  assert.equal(keyPress("down", cx), "list");
+  assert.equal(globalThis.box.text, "/fluidnotes");
+  draw(view);
+  assert.equal(keyPress("tab", cx), "list");
   assert.equal(globalThis.box.text, "/fluidnotes ");
   assert.deepEqual(globalThis.box.selected_range(), { start: 12, end: 12 });
   assert.equal(listText(view), null);
   typeIn("/fluid", cx);
   draw(view);
-  boxKeyDown("up", cx);
-  boxKeyDown("tab", cx);
+  keyPress("up", cx);
+  keyPress("tab", cx);
   assert.equal(globalThis.box.text, "/fluidnotes ", "Up from the first entry wraps to the last");
   typeIn("/fluid", cx);
   draw(view);
-  boxKeyDown("ctrl-n", cx);
-  boxKeyDown("ctrl-p", cx);
-  boxKeyDown("tab", cx);
+  keyPress("ctrl-n", cx);
+  draw(view);
+  keyPress("ctrl-p", cx);
+  draw(view);
+  keyPress("tab", cx);
   assert.equal(globalThis.box.text, "/fluidmeet ");
   typeIn("/fluid", cx);
   draw(view);
-  boxKeyDown("down", cx);
+  keyPress("down", cx);
   typeIn("/fluidm", cx);
   draw(view);
-  boxKeyDown("tab", cx);
+  keyPress("tab", cx);
   assert.equal(globalThis.box.text, "/fluidmeet ", "a new query starts at the top again");
+  assert.deepEqual(globalThis.box.moves, [], "the text area's own Up and Down never ran");
 });
 
-test("a click on a listed command puts it in the box and keeps the keyboard there", async () => {
+test("each move puts the highlighted command in the box with the cursor at the end, and the list stays filtered by what Mike typed", async () => {
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  const shown = () => {
+    const text = listText(view);
+    assert.ok(text, "the list stays open");
+    return text.split("\n").filter((line) => line.startsWith("/"));
+  };
+  const before = shown();
+  assert.deepEqual(before, ["/fluidmeet", "/fluidnotes"]);
+  for (const [key, text] of [["down", "/fluidnotes"], ["down", "/fluidmeet"], ["up", "/fluidnotes"], ["ctrl-p", "/fluidmeet"], ["ctrl-n", "/fluidnotes"]]) {
+    keyPress(key, cx);
+    assert.equal(globalThis.box.text, text, key);
+    assert.deepEqual(globalThis.box.selected_range(), { start: text.length, end: text.length }, key);
+    assert.equal(view.compose.now, text, key);
+    assert.deepEqual(shown(), before, key);
+  }
+  globalThis.box.handlers.change({}, cx);
+  assert.deepEqual(shown(), before, "a change event for the filled text keeps the list and its highlight");
+  assert.equal(keyPress("tab", cx), "list");
+  assert.equal(globalThis.box.text, "/fluidnotes ");
+});
+
+test("Esc after moving puts back what Mike typed, with the cursor at the end, and closes the list", async () => {
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  draw(view);
+  keyPress("down", cx);
+  draw(view);
+  keyPress("up", cx);
+  draw(view);
+  assert.equal(keyPress("escape", cx), "list");
+  assert.equal(globalThis.box.text, "/fluid");
+  assert.deepEqual(globalThis.box.selected_range(), { start: 6, end: 6 });
+  assert.equal(view.compose.now, "/fluid");
+  assert.equal(listText(view), null);
+  typeIn("/fluidn", cx);
+  assert.ok(listText(view).includes("/fluidnotes"));
+});
+
+test("typing after a move filters by the new text again", async () => {
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  draw(view);
+  keyPress("down", cx);
+  typeIn("/fluidm", cx);
+  const text = listText(view).split("\n");
+  assert.ok(text.includes("/fluidmeet") && !text.includes("/fluidnotes"));
+});
+
+test("with the list closed, Up, Down, Tab and Esc are the text area's own keys", async () => {
+  const { view, cx } = await commandBox();
+  typeIn("Hello", cx);
+  draw(view);
+  assert.ok(!globalThis.styles.some(([id, k]) => id === "chat-compose-box" && k === "key_context"));
+  for (const keystroke of ["up", "down", "tab", "escape"]) assert.equal(keyPress(keystroke, cx), "textarea", keystroke);
+  assert.deepEqual(globalThis.box.moves, ["up", "down"]);
+  assert.equal(globalThis.box.text, "Hello  ");
+});
+
+test("a list key pressed after the list closed but before it redraws goes on to the text area", async () => {
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  draw(view);
+  typeIn("/fluid more", cx);
+  assert.equal(keyPress("down", cx), "textarea");
+  assert.deepEqual(globalThis.box.moves, ["down"]);
+  assert.equal(keyPress("tab", cx), "textarea");
+  assert.equal(globalThis.box.text, "/fluid more  ");
+});
+
+test("a new panel binds the six list keys once, each to its action in the list's context over the text area", async () => {
+  await commandBox();
+  assert.deepEqual(everBound, [[
+    { keystroke: "up", action: "agent_chat_menu_up", context: "AgentChatCommands > Input" },
+    { keystroke: "ctrl-p", action: "agent_chat_menu_up", context: "AgentChatCommands > Input" },
+    { keystroke: "down", action: "agent_chat_menu_down", context: "AgentChatCommands > Input" },
+    { keystroke: "ctrl-n", action: "agent_chat_menu_down", context: "AgentChatCommands > Input" },
+    { keystroke: "tab", action: "agent_chat_menu_pick", context: "AgentChatCommands > Input" },
+    { keystroke: "escape", action: "agent_chat_menu_close", context: "AgentChatCommands > Input" },
+  ]]);
+});
+
+test("a refused key binding is noted, the panel still opens, and the list keys stay the text area's", async () => {
+  bindRefusal = new Error("bad context");
+  const { view, cx } = await commandBox();
+  await view.noting;
+  assert.deepEqual((notesOf()?.entries ?? []).filter((e) => e.reason === "keys").map((e) => e.error), ["bad context"]);
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  draw(view);
+  for (const keystroke of ["up", "down", "tab", "escape"]) assert.equal(keyPress(keystroke, cx), "textarea", keystroke);
+  assert.deepEqual(globalThis.box.moves, ["up", "down"]);
+  assert.equal(view.menu.at, 0, "the highlight stays put");
+  assert.equal(view.menu.fill ?? null, null);
+});
+
+test("after a move and Tab, Backspace back to the whole name filters by that name, and Enter sends it", async () => {
+  const calls = claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 0, stdout: JSON.stringify({ started: true, status: "idle", turn: 1 }), stderr: "" }));
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  draw(view);
+  keyPress("down", cx);
+  draw(view);
+  keyPress("tab", cx);
+  assert.equal(globalThis.box.text, "/fluidnotes ");
+  typeIn("/fluidnotes", cx);
+  const shown = listText(view).split("\n").filter((line) => line.startsWith("/"));
+  assert.deepEqual(shown, ["/fluidnotes"]);
+  keyPress("enter", cx);
+  await settle();
+  assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "/fluidnotes"]]);
+});
+
+test("after a filled command is sent, or the box is cleared, typing that name by hand filters by it, and Enter sends it", async () => {
+  const calls = claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 0, stdout: JSON.stringify({ started: true, status: "idle", turn: 1 }), stderr: "" }));
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  for (const [how, end] of [["send", (cx) => keyPress("enter", cx)], ["clear", (cx) => boxKeyDown("cmd-shift-backspace", cx)]]) {
+    typeIn("/fluid", cx);
+    draw(view);
+    keyPress("down", cx);
+    draw(view);
+    end(cx);
+    await settle();
+    assert.equal(globalThis.box.text, "", how);
+    typeIn("/fluidnotes", cx);
+    assert.deepEqual(listText(view).split("\n").filter((line) => line.startsWith("/")), ["/fluidnotes"], how);
+    keyPress("enter", cx);
+    await settle();
+    assert.deepEqual(sends(calls).at(-1), ["send", "--json", "t1", "--", "/fluidnotes"], how);
+  }
+  assert.equal(sends(calls).length, 3);
+});
+
+test("a mouse click on a listed command picks it on the press, keeps the keyboard in the box and sends nothing", async () => {
+  const calls = claudeAt();
   const { view, cx } = await commandBox();
   typeIn("/", cx);
   await settle();
   typeIn("/fluid", cx);
   const focused = globalThis.box.focused;
+  const stopped = cx.stopped;
   const [, second] = listed(view);
-  clickOn(second, cx);
+  mouseClick(view, second, cx);
   assert.equal(globalThis.box.text, "/fluidnotes ");
+  assert.deepEqual(globalThis.box.selected_range(), { start: 12, end: 12 });
   assert.ok(globalThis.box.focused > focused);
+  assert.equal(cx.stopped, stopped + 1);
   assert.equal(listText(view), null);
+  await settle();
+  assert.deepEqual(sends(calls), []);
+  typeIn("/fluid", cx);
+  assert.equal(listed(view).length, 2);
+  assert.ok(!globalThis.handlers.some(([k, , at]) => k === "on_click" && /^chat-command-\d+$/.test(at)), "a listed command has no click handler");
 });
 
-test("Esc closes the command list without leaving the box, and typing on opens it again", async () => {
+test("Esc closes the command list through its key binding without leaving the box, and typing on opens it again", async () => {
   const { view, cx } = await commandBox();
   typeIn("/", cx);
   await settle();
   typeIn("/fluid", cx);
   draw(view);
   const blurred = globalThis.box.blurred;
-  const stopped = cx.stopped;
-  boxKeyDown("escape", cx);
-  assert.equal(cx.stopped, stopped + 1);
+  assert.equal(keyPress("escape", cx), "list");
   assert.equal(globalThis.box.blurred, blurred);
   assert.equal(globalThis.box.text, "/fluid");
   assert.equal(listText(view), null);
-  boxKeyDown("down", cx);
-  assert.equal(cx.stopped, stopped + 1, "with the list closed the arrow keys are the box's");
+  assert.equal(keyPress("down", cx), "textarea", "with the list closed the arrow keys are the box's");
   typeIn("/fluidn", cx);
   assert.ok(listText(view).includes("/fluidnotes"));
 });
@@ -5796,7 +5988,7 @@ test("Enter on a partial command picks the highlighted one and sends nothing; En
   await settle();
   typeIn("/fluid", cx);
   draw(view);
-  pressEnter(cx);
+  assert.equal(keyPress("enter", cx), "textarea", "Enter is the text area's own key and reaches the list through its submit event");
   await settle();
   assert.equal(globalThis.box.text, "/fluidmeet ");
   assert.deepEqual(sends(calls), []);
@@ -5810,7 +6002,8 @@ test("Enter on a partial command picks the highlighted one and sends nothing; En
   assert.deepEqual(sends(calls).at(-1), ["send", "--json", "t1", "--", "/fluidnotes"], "a whole name with the list open sends at once");
   typeIn("/fluid", cx);
   draw(view);
-  boxKeyDown("escape", cx);
+  keyPress("escape", cx);
+  draw(view);
   pressEnter(cx);
   await settle();
   assert.deepEqual(sends(calls).at(-1), ["send", "--json", "t1", "--", "/fluid"], "with the list closed Enter sends what is typed");
@@ -5910,20 +6103,56 @@ test("a menu command with an argument, or a command that opens no menu, shows no
   assert.equal(sends(calls).length, 6);
 });
 
-test("Down or Ctrl+N then Enter picks the highlighted command and sends nothing", async () => {
-  const calls = claudeAt();
+test("Down or Ctrl+N through the list's key binding, then Enter through the text area's submit event, runs the command the box now shows", async () => {
+  const calls = claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 0, stdout: JSON.stringify({ started: true, status: "idle", turn: 1 }), stderr: "" }));
   const { view, cx } = await commandBox();
   typeIn("/", cx);
   await settle();
   for (const key of ["down", "ctrl-n"]) {
     typeIn("/fluid", cx);
     draw(view);
-    boxKeyDown(key, cx);
-    pressEnter(cx);
+    assert.equal(keyPress(key, cx), "list", key);
+    assert.equal(globalThis.box.text, "/fluidnotes", key);
+    draw(view);
+    assert.equal(keyPress("enter", cx), "textarea", key);
     await settle();
-    assert.equal(globalThis.box.text, "/fluidnotes ", key);
+    assert.deepEqual(sends(calls).at(-1), ["send", "--json", "t1", "--", "/fluidnotes"], key);
   }
-  assert.deepEqual(sends(calls), []);
+  assert.equal(sends(calls).length, 2);
+});
+
+test("Enter after Down or Up onto a name that starts another name sends the name the box shows, not the longer one", async () => {
+  const calls = claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 0, stdout: JSON.stringify({ started: true, status: "idle", turn: 1 }), stderr: "" }));
+  commandWorld();
+  for (const name of ["hello", "helper"]) {
+    mkdirSync(join(h, ".claude", "skills", name), { recursive: true });
+    writeFileSync(join(h, ".claude", "skills", name, "SKILL.md"), `---\ndescription: ${name}.\n---\n`);
+  }
+  const { view, cx } = await open();
+  draw(view);
+  typeIn("/", cx);
+  await settle();
+  for (const keys of [["down"], ["up", "up"]]) {
+    typeIn("/hel", cx);
+    assert.deepEqual(listText(view).split("\n").filter((line) => line.startsWith("/")), ["/hello", "/help", "/helper"]);
+    for (const key of keys) {
+      keyPress(key, cx);
+      draw(view);
+    }
+    assert.equal(globalThis.box.text, "/help", keys.join(" "));
+    const shown = [];
+    const change = globalThis.box.handlers.change;
+    globalThis.box.handlers.change = (e, cx) => {
+      shown.push(globalThis.box.text);
+      change(e, cx);
+    };
+    keyPress("enter", cx);
+    globalThis.box.handlers.change = change;
+    await settle();
+    assert.deepEqual(sends(calls).at(-1), ["send", "--json", "t1", "--", "/help"], keys.join(" "));
+    assert.ok(globalThis.box.text !== "/helper " && !shown.includes("/helper "), keys.join(" "));
+  }
+  assert.equal(sends(calls).length, 2);
 });
 
 test("Enter on an exact name or alias runs it, even when another entry starts with the same letters", async () => {

@@ -478,6 +478,10 @@ gives up at once and the terminal dialog shows.
     it works.
   - A line whose handling throws costs only that line. The rest of the
     file is still read.
+- The panel notes `keys` once when it opens if Herdr refuses the command
+  list's key bindings. The entry carries `error` (the refusal's message).
+  The panel still opens, but Up, Down, Tab and Esc then stay the text
+  area's own keys while the list is open.
 - When the panel goes off screen, or closes, it deletes its own beat file.
   A copy that stops without closing, such as after a reload or a crash,
   leaves a file that goes stale.

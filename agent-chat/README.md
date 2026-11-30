@@ -290,9 +290,12 @@ This folder has three parts:
       skills and commands in `~/.claude` and in the project's `.claude`
       folder, and the skills and commands of enabled plugins, named
       `plugin:name`. The list narrows as you type.
-    - Up and Down, or Ctrl+P and Ctrl+N, move through the list. Tab, Enter
-      or a click puts the command in the box. Enter on a whole command name
-      sends it. Esc closes the list.
+    - Up and Down, or Ctrl+P and Ctrl+N, move through the list, and the box
+      shows the highlighted command as you move. The list stays narrowed to
+      what you typed. Tab, Enter or a click puts the command in the box.
+      Enter on a whole command name sends it, so Enter after a move sends
+      the highlighted command. Esc closes the list and puts back what you
+      typed.
     - A command that opens a menu, such as `/model`, `/config` or
       `/plugin` with no argument, opens it in the terminal. The chat says
       so, and **Show terminal** switches to the terminal view to answer it.
@@ -429,9 +432,9 @@ type, Enter answers with the note, and Esc keeps the text and stops typing.
 | --- | --- |
 | Enter | Send |
 | `/` at the start | List the commands |
-| Up, Down, Ctrl+P, Ctrl+N | Move through the command list |
+| Up, Down, Ctrl+P, Ctrl+N | Move through the command list, showing the highlighted command in the box |
 | Tab, or Enter on part of a name | Put the picked command in the box |
-| Esc with the command list open | Close the list |
+| Esc with the command list open | Close the list and put back what you typed |
 | Shift+Enter | New line |
 | Cmd+Shift+Backspace | Clear the box |
 | Cmd+O | Pick files to attach |
