@@ -13,6 +13,7 @@ const VIEW = "view";
 const NARROW = 160;
 const HEAD_PX = 34;
 const INSET = 16;
+const GUTTER = 10;
 const OPEN_PX = 360;
 const ORDER = { claude: 0, codex: 1, opencode: 2, cursor: 3, copilot: 4, grok: 5, kiro: 6, kimi: 7 };
 
@@ -340,10 +341,10 @@ export default class Usage extends View {
 
   expandedList(t, v) {
     const notices = v.notices.map((x) => (v.many
-      ? h_flex().id(`${x.id}:notice`).gap(6).px(2).items_center().text_size(11).tooltip(x.n.text)
+      ? h_flex().id(`${x.id}:notice`).gap(6).px(INSET - GUTTER).items_center().text_size(11).tooltip(x.n.text)
         .child(div().flex_none().font_medium().text_color(t.dim).child(x.machine))
         .child(div().flex_1().min_w(0).truncate().text_color(tones(t)[x.n.tone]).child(x.n.text))
-      : this.line(t, `${x.id}:notice`, x.n).px(2)));
+      : this.line(t, `${x.id}:notice`, x.n).px(INSET - GUTTER)));
     return [...notices, ...v.accounts.map((e) => this.card(t, e))];
   }
 
@@ -384,7 +385,7 @@ export default class Usage extends View {
       ? v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scrollbar()
         .child(v_flex().id("usage-rail").flex_none().on_size_change((size) => this.measured("railHeight", size)).children(this.narrowList(t, v)))
       : this.expanded
-        ? v_flex().id("usage-list").flex_1().min_h(0).px(10).pb(8).gap(6).overflow_y_scrollbar().children(this.expandedList(t, v))
+        ? v_flex().id("usage-list").flex_1().min_h(0).px(GUTTER).pb(8).gap(6).overflow_y_scrollbar().children(this.expandedList(t, v))
         : v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scrollbar().child(this.collapsed(t, v));
 
     return v_flex()

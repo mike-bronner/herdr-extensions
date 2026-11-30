@@ -921,6 +921,23 @@ test("with no accounts, a machine's chip starts at the heading's left edge, and 
   assert.equal(value(row, "pr") + value(chip, "mx"), head + button);
 });
 
+test("unfolded, a machine's notice line starts at the heading's left edge, with one machine or several", async () => {
+  const value = (node, name) => call(node, name)[1];
+  globalThis.host.readTextFile = async () => null;
+  const one = (await start()).view;
+  const single = byId(one, "usage-local:notice");
+  assert.deepEqual(single.kids, ["Could not run the probe: the probe script is missing from the mod's folder"]);
+  assert.equal(value(byId(one, "usage-list"), "px") + value(single, "px"), value(byId(one, "usage-head"), "px"));
+
+  listed = [{ name: null, layout: "ready" }, { name: "down", layout: "unavailable" }];
+  const { view } = await start();
+  const list = byId(view, "usage-list");
+  const notice = find(list, "usage-m:down:notice");
+  assert.ok(list.kids.includes(notice));
+  assert.deepEqual(flat(notice.kids[0]), ["down"]);
+  assert.equal(value(list, "px") + value(notice, "px"), value(byId(view, "usage-head"), "px"));
+});
+
 test("hovering a folded logo gives the account, plan, machine, every limit with its reset, and credits", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
   const credits = { ...claude().usage.credits, resetsAt: new Date(2026, 11, 1).toISOString() };
