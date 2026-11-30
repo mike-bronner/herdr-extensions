@@ -7,7 +7,7 @@ import {
   groupName, creditsAmount, since, CAPPED, creditsReset, sonnetOnly, showsSonnet, accountKey, heat, heatPercent, isLight,
   accountName, ownLabel, usedBy, appOf, isProvider,
 } from "../mods/usage/usage.js";
-import { MOODS, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO, sprite, gridOf, moodOf, rectsOf } from "../mods/usage/mascot.js";
+import { CLAUDE_LOGO, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "../mods/usage/logos.js";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
 
@@ -766,13 +766,15 @@ test("only a Sonnet-scoped weekly limit counts as Sonnet-only, and Codex limits 
   assert.equal(parseProbe(probe([codex])).accounts[0].usage.limits.length, 1);
 });
 
-test("each mood is its own drawing of the Claude mascot, and the OpenAI mark is the mod's own logo file", () => {
-  assert.equal(new Set(MOODS.map((m) => JSON.stringify(sprite(m).rects))).size, MOODS.length);
-  for (const m of MOODS) assert.deepEqual([sprite(m).cols, sprite(m).rows], [16, 10]);
-  assert.deepEqual(sprite("unknown"), sprite("calm"));
-  assert.ok(sprite("sweat").rects.some((r) => r.ch === "w"));
-  assert.ok(sprite("sleep").rects.some((r) => r.ch === "z"));
-  assert.ok(!sprite("calm").rects.some((r) => r.ch === "w" || r.ch === "z"));
+test("the Claude logo file is LobeHub's starburst alone: one square path in the text color, with no fill color", () => {
+  assert.equal(CLAUDE_LOGO, "mods/usage/claude.svg");
+  const file = readFileSync(new URL("../mods/usage/claude.svg", import.meta.url), "utf8");
+  assert.equal(file.match(/<path /g).length, 1);
+  assert.match(file, /d="M4\.709 15\.955l4\.72-2\.647/);
+  assert.match(file, /fill="currentColor"/);
+  assert.match(file, /fill-rule="evenodd"/);
+  assert.doesNotMatch(file, /#[0-9a-f]{3,6}|<rect|<title|linearGradient/i);
+  assert.match(file, /viewBox="0 0 24 24"/);
   assert.equal(OPENAI_LOGO, "mods/usage/openai.svg");
 });
 
@@ -806,32 +808,6 @@ test("the Anthropic logo file is LobeHub's Anthropic mark alone, cropped to its 
   assert.match(file, /viewBox="0 3\.52 24 16\.48"/);
 });
 
-for (const mood of MOODS) {
-  test(`the prebuilt ${mood} rectangles cover every drawn cell of its grid once, with that cell's own kind, and no empty cell`, () => {
-    const grid = gridOf(mood);
-    const seen = grid.map((line) => [...line].map(() => 0));
-    for (const r of sprite(mood).rects) {
-      for (let y = r.r; y < r.r + r.h; y++) {
-        for (let x = r.c; x < r.c + r.w; x++) {
-          assert.equal(grid[y][x], r.ch, `${mood} cell ${y},${x}`);
-          seen[y][x]++;
-        }
-      }
-    }
-    grid.forEach((line, y) => [...line].forEach((ch, x) => assert.equal(seen[y][x], ch === "." ? 0 : 1, `${mood} cell ${y},${x}`)));
-  });
-}
-
-test("each level and failure picks its mood", () => {
-  assert.deepEqual(["low", "medium", "high", "critical", "idle", "error", "other"].map(moodOf), ["calm", "squint", "sweat", "panic", "sleep", "ko", "calm"]);
-});
-
-test("pixel rows merge into rectangles, each covering only one kind of pixel", () => {
-  const rects = rectsOf(["##..", "##..", "..#w", "..#w"]);
-  assert.deepEqual(rects.map(({ r, c, w, h, ch }) => [r, c, w, h, ch]), [[0, 0, 2, 2, "#"], [2, 2, 1, 2, "#"], [2, 3, 1, 2, "w"]]);
-  assert.deepEqual(rectsOf(["#.#", "###"]).map(({ r, c, w, h }) => [r, c, w, h]), [[0, 0, 1, 1], [0, 2, 1, 1], [1, 0, 3, 1]]);
-});
-
 
 test("model-provider plans are named by their provider, and app plans by their app", () => {
   const names = ["claude", "codex", "opencode", "cursor", "copilot", "grok", "kiro", "kimi"].map((agent) => accountName({ agent, label: "own", usage: { ok: true } }));
@@ -840,9 +816,9 @@ test("model-provider plans are named by their provider, and app plans by their a
   assert.deepEqual(["claude", "codex", "opencode", "gemini"].map((agent) => isProvider({ agent })), [true, true, false, false]);
 });
 
-test("an API-key or Console folder is named by its provider, Anthropic or OpenAI, and every other failure keeps the plan's own name", () => {
+test("an API-key or Console folder is named by its provider with API, Anthropic API or OpenAI API, and every other failure keeps the plan's own name", () => {
   const named = (agent, error) => accountName({ agent, label: "own", usage: { ok: false, error, message: "m" } });
-  assert.deepEqual([named("claude", "api-key"), named("codex", "api-key")], ["Anthropic", "OpenAI"]);
+  assert.deepEqual([named("claude", "api-key"), named("codex", "api-key")], ["Anthropic API", "OpenAI API"]);
   const others = ["rate-limited", "idle", "keyring-store", "keychain-locked", "no-token", "no-data", "token-rejected"];
   assert.deepEqual(others.map((e) => named("codex", e)), others.map(() => "ChatGPT"));
   assert.deepEqual(others.map((e) => named("claude", e)), others.map(() => "Claude"));

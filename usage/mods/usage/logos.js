@@ -1,0 +1,9 @@
+export const CLAUDE_LOGO = "mods/usage/claude.svg";
+export const ANTHROPIC_LOGO = "mods/usage/anthropic.svg";
+export const OPENAI_LOGO = "mods/usage/openai.svg";
+export const OPENCODE_LOGO = "mods/usage/opencode.svg";
+export const CURSOR_LOGO = "mods/usage/cursor.svg";
+export const COPILOT_LOGO = "mods/usage/copilot.svg";
+export const GROK_LOGO = "mods/usage/grok.svg";
+export const KIRO_LOGO = "mods/usage/kiro.svg";
+export const KIMI_LOGO = "mods/usage/kimi.svg";

@@ -368,7 +368,7 @@ export const appOf = (a) => (a.source === "pi" ? "Pi" : (OWNERS[a.agent] ?? OWNE
 
 export const isProvider = (a) => a.agent === "claude" || a.agent === "codex";
 
-export const accountName = (a) => (isProvider(a) && a.usage.error === "api-key" ? OWNERS[a.agent].vendor : NAMES[a.agent] ?? a.label);
+export const accountName = (a) => (isProvider(a) && a.usage.error === "api-key" ? `${OWNERS[a.agent].vendor} API` : NAMES[a.agent] ?? a.label);
 
 export const ownLabel = (a, plan) => (Object.hasOwn(NAMES, a.agent) && a.label !== PLACEHOLDERS[a.agent] && a.label !== plan ? a.label : null);
 

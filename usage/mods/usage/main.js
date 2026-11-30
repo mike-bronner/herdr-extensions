@@ -6,7 +6,7 @@ import {
   limitLabel, percent, resetText, clock, creditsAmount, creditsDetail, notice, windowLabel, groupName, groupHeading, windowReset, codexCreditsText,
   CAPPED, creditsReset, accountKey, heat, isLight, accountName, ownLabel, usedBy,
 } from "./usage.js";
-import { sprite, moodOf, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./mascot.js";
+import { CLAUDE_LOGO, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./logos.js";
 
 const STORE = "machines";
 const VIEW = "view";
@@ -191,25 +191,14 @@ export default class Usage extends View {
     return div().id(id).truncate().text_size(11).text_color(tones(t)[n.tone]).tooltip(n.text).child(n.text);
   }
 
-  claude(t, id, mood, color, u) {
-    const s = sprite(mood);
-    const paint = (p) => (p.ch === "#" ? color : p.ch === "w" ? t.ansi4 : t.muted);
-    return div().id(id).relative().flex_none().w(s.cols * u).h(s.rows * u)
-      .children(s.rects.map((p) => div().absolute().left(p.c * u).top(p.r * u).w(p.w * u).h(p.h * u).bg(paint(p))));
-  }
-
   logo(id, path, color, w, h) {
     return div().id(id).flex_none().w(w).h(h).child(svg(path).w(w).h(h).text_color(color));
   }
 
-  face(t, id, a, ctx, size) {
+  face(t, id, a, ctx, h) {
     const figures = figuresOf(a);
     const top = figures ? worst(figures.limits, ctx.now) : null;
-    const n = notice(a, ctx.next, ctx.now);
-    const mood = top ? moodOf(top.level) : figures ? "calm" : n?.tone === "alert" ? "ko" : "sleep";
-    const color = mood === "sleep" ? t.dim : mood === "ko" ? tones(t).alert : top ? heatOf(t, top.limit) : heat(0, null, isLight(t.chrome));
-    const u = Math.max(1, Math.round(size / 10));
-    const h = sprite(mood).rows * u;
+    const color = top ? heatOf(t, top.limit) : figures ? heat(0, null, isLight(t.chrome)) : notice(a, ctx.next, ctx.now)?.tone === "alert" ? tones(t).alert : t.dim;
     if (a.agent === "codex") return this.logo(id, OPENAI_LOGO, color, h, h);
     if (a.agent === "opencode") return this.logo(id, OPENCODE_LOGO, color, h * 0.8, h);
     if (a.agent === "cursor") return this.logo(id, CURSOR_LOGO, color, Math.round(h * 0.8775 * 2) / 2, h);
@@ -218,7 +207,7 @@ export default class Usage extends View {
     if (a.agent === "kiro") return this.logo(id, KIRO_LOGO, color, Math.round((h * 666) / 800 * 2) / 2, h);
     if (a.agent === "kimi") return this.logo(id, KIMI_LOGO, color, Math.round((h * 20.77) / 20 * 2) / 2, h);
     if (a.usage.error === "api-key") return this.logo(id, ANTHROPIC_LOGO, color, Math.round((h * 24) / 16.48 * 2) / 2, h);
-    return this.claude(t, id, mood, color, u);
+    return this.logo(id, CLAUDE_LOGO, color, h, h);
   }
 
   bar(t, id, pct, color) {
@@ -280,7 +269,7 @@ export default class Usage extends View {
     const plan = a.plan ?? a.kept?.plan;
     const label = ownLabel(a, plan);
     const head = h_flex().id(`${id}-head`).h(18).gap(6).items_center()
-      .when(known(a), (el) => el.child(div().flex_none().w(16).flex().items_center().justify_center().child(this.face(t, `${id}-face`, a, ctx, 12))))
+      .when(known(a), (el) => el.child(div().flex_none().w(16).flex().items_center().justify_center().child(this.face(t, `${id}-face`, a, ctx, 10))))
       .child(div().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(accountName(a)))
       .when(Boolean(plan), (el) => el.child(div().flex_none().px(6).h(15).rounded_full().bg(t.ansi5 + "26").text_size(10).font_semibold().text_color(t.ansi5).flex().items_center().child(plan)))
       .when(Boolean(label), (el) => el.child(div().id(`${id}-label`).flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(label)))
@@ -413,7 +402,7 @@ export default class Usage extends View {
       })
       .when(!narrow, (el) => el.child(h_flex().id("usage-head").px(16).h(HEAD_PX).pt(10).pb(4).flex_none().items_center().justify_between()
         .child(h_flex().id("usage-toggle").gap(4).items_center().cursor_pointer()
-          .tooltip(this.expanded ? "Fold to one mascot per account" : "Show every account's limits")
+          .tooltip(this.expanded ? "Fold to one logo per account" : "Show every account's limits")
           .on_click((_e, cx) => this.toggle(cx))
           .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Usage"))
           .child(div().text_size(9).text_color(t.dim).child(this.expanded ? "▾" : "▸")))

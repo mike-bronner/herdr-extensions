@@ -76,7 +76,7 @@ figures.
 
 ## What each row means
 
-The block starts folded. Click the "Usage" header or any mascot to unfold it,
+The block starts folded. Click the "Usage" header or any mark to unfold it,
 and click the header again to fold it. The block remembers the choice.
 
 The block sets its own height. Folded, it is as tall as its header and its
@@ -96,9 +96,10 @@ Each account is named by what its plan is:
   is titled `ChatGPT`, with the plan alone in the pill, such as
   `Claude · Max` or `ChatGPT · Plus`. A Claude Code folder signed in through
   the Claude Console is billed through the Claude API and has no plan
-  limits, so it is titled `Anthropic`. A Codex folder that signs in with an
+  limits, so it is titled `Anthropic API`, whether it signs in with a saved
+  API key or a keyless Anthropic profile. A Codex folder that signs in with an
   API key is billed through the OpenAI Platform and has no plan limits, so it
-  is titled `OpenAI`. A line under the machines names every
+  is titled `OpenAI API`. A line under the machines names every
   app the account was found through, such as "used by Claude Code · Pi". A
   Pi sign-in to the same account as Claude Code or Codex folds into it.
 - **App plans** keep their app's name: OpenCode Go, Cursor, GitHub Copilot,
@@ -109,15 +110,18 @@ Each account is named by what its plan is:
 - **Folded:** one mark per account, in one row. Claude Code accounts come
   first, then Codex, OpenCode Go, Cursor, Copilot, Grok, Kiro and Kimi. Each
   mark shows the account's tightest limit:
-  - **Claude:** a pixel mascot traced from Claude Code's own mark. The
-    whole mascot takes that limit's color, so it turns from green to red as
-    the limit is used.
-  - **Anthropic:** a Claude Console folder is the Anthropic logo alone, as
-    tall as the Claude mascot, in grey, because it has no plan limits. The
+  - **Claude:** the Claude starburst alone, square. The whole logo takes
+    that limit's color, so it turns from green to red as the limit is used.
+    It is grey when the account is idle with no figures, and in the alert
+    color when it has an error. The shape is the Claude icon from LobeHub's
+    icon set (MIT), because Herdr's own Claude icon is the Claude Code
+    mascot.
+  - **Anthropic API:** a Claude Console folder is the Anthropic logo alone, as
+    tall as the Claude logo, in grey, because it has no plan limits. The
     shape is the Anthropic icon from LobeHub's icon set (MIT), cropped to
     its bounds, because Herdr has no Anthropic icon of its own.
-  - **ChatGPT and OpenAI:** the OpenAI blossom alone, as tall as the Claude
-    mascot, with no square behind it and no face. ChatGPT's own logo is this
+  - **ChatGPT and OpenAI API:** the OpenAI blossom alone, as tall as the
+    Claude logo, with no square behind it. ChatGPT's own logo is this
     blossom, so a ChatGPT sign-in and an API-key folder share the mark and
     differ by their title. The whole logo takes that limit's color, so it
     turns from green to red as the limit is used. It is grey when the
@@ -137,11 +141,7 @@ Each account is named by what its plan is:
     from Herdr's own Kiro icon.
   - **Kimi:** the Kimi logo shape in one color, drawn the same way, from
     Herdr's own Kimi icon, from LobeHub's icon set (MIT).
-  - **Mood**, for the Claude mascot: calm below 50%, squinting below 75%,
-    sweating below 90%, panic from 90%. A limit the vendor flags as a warning
-    is at least sweating. Asleep, in grey, is an idle account with no figures.
-    Knocked out, with crossed eyes and in the alert color, is an account with
-    an error. An account that shows kept figures keeps its last look, dimmed.
+  - An account that shows kept figures keeps its last color, dimmed.
   - Hover a mark for the account's title, plan, label and machines, the apps
     that use it, every limit with its percent and reset, its credits, and the
     reason when it failed.
@@ -156,8 +156,8 @@ Each account is named by what its plan is:
     on. A machine where it failed is marked with "!", unless the reason is
     quiet, such as idle. Its reason shows on its own line, such as "studio:
     The login keychain is locked".
-  - **Used by:** for a Claude, Anthropic, ChatGPT or OpenAI account, a line
-    naming the apps that spend it, such as "used by Codex · Pi".
+  - **Used by:** for a Claude, Anthropic API, ChatGPT or OpenAI API account, a
+    line naming the apps that spend it, such as "used by Codex · Pi".
   - **One row per limit:** the name, a short bar in the limit's color, the
     used percent and the reset.
   - **Claude Code rows:**
