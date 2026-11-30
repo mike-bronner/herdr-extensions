@@ -361,8 +361,8 @@ starts Claude Code again by itself (D6).
 1. Write `cancelled` for every open request, with reason `host-ended`.
 2. Write `exit`, then `state.json` with `ended` set. In that same write,
    `ended.unsent` takes the held items and `queue.items` becomes empty, so
-   `state.json` never holds the queue twice. Then clear the status (see
-   "Status in Herdr").
+   `state.json` never holds the queue twice. The status was already
+   cleared when the run began to end (see "Status in Herdr").
 3. Delete `lock` and exit.
 
 On `stop`, the host closes Claude Code's input, waits up to **stop**, then
@@ -1300,18 +1300,28 @@ history row is never live, and it has no request.
 
 ## Status in Herdr
 
-The host reports its status on its own terminal with OSC 7501, as Claude
-Code does:
+The host reports its status on its own terminal (its stdout) with OSC 7501,
+in the format Claude Code uses:
 
 ```
-ESC ] 7501 ; state=<state>:app=agent-chat[:kind=<kind>] ESC \
+ESC ] 7501 ; state=<state>:app=agent-chat[:kind=<kind>][:title=<base64>][:msg=<base64>] ESC \
 ESC ] 7501 ; state=clear ESC \
 ```
 
-- Fields are joined with `:`. Fields joined with `;` are not read.
-- The host sends no `title`, which is optional.
-- The host sends no `msg`: Herdr drops a plain-text one, and it is not
-  needed.
+- Fields are joined with `:`, in this order. Fields joined with `;` are
+  not read.
+- `title` and `msg` are base64 of UTF-8. Herdr drops a plain-text `msg`.
+  Before encoding, the host turns each run of white space into one space,
+  trims the ends, and cuts a title to 192 characters and a message to 2048,
+  as Claude Code does. A field that is empty after that is left out.
+- `title` is the text, with its paths, of the first message with non-blank
+  text that the host sends in this run. Until then it is the last part of
+  the session's folder. A later message does not change it.
+- `msg` is sent only with `state=blocked` and an open request. For a
+  question it is the first question's text. For a permission request it is
+  the tool's display name, then `: ` and the first of the input's
+  `command`, the input's `file_path` and the request's `description` that
+  is a non-blank string. With none of them it is the display name alone.
 - Each report has no `id`, so it replaces the root record whole.
 
 | From | Report |
@@ -1320,12 +1330,29 @@ ESC ] 7501 ; state=clear ESC \
 | `running` | `state=working` |
 | `requires_action` with an open question | `state=blocked:kind=question` |
 | `requires_action` with an open permission request | `state=blocked:kind=permission` |
+| `requires_action` with no open request | `state=blocked` |
 | `idle` | `state=idle` |
-| exit | `state=clear` |
+| any other `session_state` | no report |
+| the run begins to end | `state=clear` |
 
-When a permission request and a question are open together, `question`
-wins. Herdr's agent list shows the host's terminal only when the terminal
-has a pane (the `herdr.space` and `herdr.tab` labels) or a parent in a tab.
+The host checks the report each time `state.json` changes in memory, and
+writes it only when it differs from the last report it wrote, `title` and
+`msg` included. When a permission request and a question are open
+together, `question` wins, and the oldest open request of the winning type
+gives `msg`.
+
+The run begins to end when its outcome is known: Claude Code exited or
+failed, a `stop` command, the first signal, a host error, or a lost lock.
+The host then writes `state=clear` once, before it ends Claude Code, and
+writes no report after it. So no report shows the requests that the end
+cancels. A host that a startup check refuses (codes 2, 3 and 4) writes no
+report. A host killed with `SIGKILL` cannot clear its status.
+
+The readable lines go to the same stdout, and the reports sit between them
+with no line end of their own. A terminal shows the lines only.
+
+Herdr's agent list shows the host's terminal only when the terminal has a
+pane (the `herdr.space` and `herdr.tab` labels) or a parent in a tab.
 The mod's own status strip reads `state.json` and does not depend on this.
 
 ## Versions, install and update
@@ -1636,6 +1663,8 @@ The unit named records a fixture and corrects this page if it differs.
 - Whether a replay keeps the `uuid` the host gave its message. The text
   match covers it either way (unit 4).
 - The `herdr.space` and `herdr.tab` labels on the host's terminal (unit 10).
+- Whether Herdr drops a terminal's OSC 7501 status when its process ends
+  without `state=clear`, such as after `SIGKILL` (unit 17).
 - The transcript folder name for paths with characters other than `/`
   (unit 7).
 - The `still_queued` entries of an interrupt's answer when a mid-turn

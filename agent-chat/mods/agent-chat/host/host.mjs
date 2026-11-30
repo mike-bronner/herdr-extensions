@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const KIB = 1024;
@@ -43,6 +43,8 @@ const LIMITS = {
   tailBytesMax: MIB,
   tailSettle: 100,
   tailPoll: 250,
+  statusTitle: 192,
+  statusMessage: 2048,
 };
 
 const STDERR_KEPT = 8 * KIB;
@@ -64,6 +66,7 @@ const COMMAND_FILE = /^\d{13}-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 const DENIED = "The user denied this in agent chat.";
 const ANNOTATION_FIELDS = ["notes", "preview"];
 const STRIPPED_ENV = /^(HC_|HERDR_)|^(CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT)$/;
+const HERDR_STATES = { idle: "idle", running: "working", requires_action: "blocked" };
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const bytes = (text) => Buffer.byteLength(text);
@@ -395,6 +398,47 @@ function createLog(dir, state, wrote) {
   };
 }
 
+function statusField(name, text, max) {
+  const value = typeof text === "string" ? [...text.replace(/\s+/g, " ").trim()].slice(0, max).join("") : "";
+  return value ? `:${name}=${Buffer.from(value).toString("base64")}` : "";
+}
+
+function requestText(request) {
+  if (request.type === "question") return Array.isArray(request.input?.questions) ? request.input.questions[0]?.question : undefined;
+  const detail = [request.input?.command, request.input?.file_path, request.description].find((text) => typeof text === "string" && text.trim());
+  return [request.display_name, detail].filter((text) => typeof text === "string" && text.trim()).join(": ");
+}
+
+function createStatus(cwd) {
+  let title = statusField("title", basename(cwd), LIMITS.statusTitle);
+  let prompted = false;
+  let last = null;
+  let done = false;
+  const report = (fields) => process.stdout.write(`\u001b]7501;${fields}\u001b\\`);
+  return {
+    named(text) {
+      if (prompted || !text.trim()) return;
+      prompted = true;
+      title = statusField("title", text, LIMITS.statusTitle);
+    },
+    update(state) {
+      const herdr = HERDR_STATES[state.session_state];
+      if (done || !herdr) return;
+      const open = state.requests.find((request) => request.type === "question") ?? state.requests[0];
+      const blocked = herdr === "blocked" && open;
+      const fields = `state=${herdr}:app=agent-chat${blocked ? `:kind=${open.type}` : ""}${title}${blocked ? statusField("msg", requestText(open), LIMITS.statusMessage) : ""}`;
+      if (fields === last) return;
+      last = fields;
+      report(fields);
+    },
+    clear() {
+      if (done) return;
+      done = true;
+      report("state=clear");
+    },
+  };
+}
+
 function createNotices(log) {
   let start = 0;
   let count = 0;
@@ -688,7 +732,7 @@ function createInbox(folder, { apply, stop, write, notices }) {
   };
 }
 
-function createTalk({ state, write, changed, push, query, cwd, env }) {
+function createTalk({ state, write, changed, push, query, cwd, env, named }) {
   const queue = state.queue;
   const sent = [];
   const retired = [];
@@ -722,6 +766,7 @@ function createTalk({ state, write, changed, push, query, cwd, env }) {
     const context = held.splice(0);
     state.pending_context = 0;
     const text = items.map((item) => withPaths(item.text, item.paths)).join("\n\n");
+    named(text);
     const content = context.length ? [...context.map((result) => ({ type: "text", text: bashBlock(result) })), { type: "text", text }] : text;
     push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "", uuid });
     sent.push({ uuid, qids: items.map((item) => item.qid), items, context, text: plainText(content) });
@@ -1151,7 +1196,9 @@ async function run(args) {
     }
     writeJson(dir, "state.json", doc);
   };
+  const status = createStatus(state.cwd);
   const changed = () => {
+    status.update(state);
     if (!pending && !state.ended && !lost) pending = setImmediate(saveState);
   };
   saveState();
@@ -1198,7 +1245,7 @@ async function run(args) {
   };
   let stopped, onStop;
   const stopping = new Promise((resolve) => (onStop = resolve));
-  talk = createTalk({ state, write, changed, push, query: () => q, cwd: state.cwd, env: childEnv() });
+  talk = createTalk({ state, write, changed, push, query: () => q, cwd: state.cwd, env: childEnv(), named: status.named });
   inbox = createInbox(join(dir, "in"), { apply: (command) => talk.apply(command, version.protocol), stop: () => (talk.halt(), onStop((stopped ??= { code: 0, reason: "stopped" }))), write, notices });
 
   let q;
@@ -1288,6 +1335,7 @@ async function run(args) {
   };
 
   const outcome = claude ? await Promise.race([converse(), lockLost, caught, stopping]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
+  status.clear();
   talk.halt();
   if (outcome === signalled || outcome === stopped) {
     if (!ours()) lose();

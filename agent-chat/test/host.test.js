@@ -30,6 +30,8 @@ const LIMITS = {
   taskDescription: KIB,
   text: 2 * KIB,
   notices: 50,
+  statusTitle: 192,
+  statusMessage: 2048,
 };
 const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const OTHER = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
@@ -100,7 +102,7 @@ function start(ctx, args, { wire: path = join(STREAM, "plain.wire.jsonl"), hold 
   child.stdout.on("data", (data) => (stdout += data));
   child.stderr.on("data", (data) => (stderr += data));
   const done = new Promise((resolve) => child.on("close", (code) => resolve({ code, stdout, stderr })));
-  const run = { child, done, record: () => (existsSync(record) ? parseLines(readFileSync(record, "utf8")) : []) };
+  const run = { child, done, stdout: () => stdout, record: () => (existsSync(record) ? parseLines(readFileSync(record, "utf8")) : []) };
   ctx.running.push(run);
   return run;
 }
@@ -117,6 +119,12 @@ const segments = (ctx, id = ID) => readdirSync(join(folder(ctx, id), "log")).sor
 const log = (ctx, id = ID) => segments(ctx, id).flatMap((name) => parseLines(readFileSync(join(folder(ctx, id), "log", name), "utf8")));
 const mode = (path) => statSync(path).mode & 0o777;
 const kinds = (lines, kind) => lines.filter((line) => line.kind === kind);
+const OSC = /\u001b\]7501;([^\u001b]*)\u001b\\/g;
+const reports = (stdout) => [...stdout.matchAll(OSC)].map((match) => match[1]);
+const readable = (stdout) => stdout.replace(OSC, "").split("\n").filter(Boolean);
+const base64 = (text) => Buffer.from(text).toString("base64");
+const report = (state, { kind, title = "project", msg } = {}) => `state=${state}:app=agent-chat${kind ? `:kind=${kind}` : ""}${title ? `:title=${base64(title)}` : ""}${msg ? `:msg=${base64(msg)}` : ""}`;
+const CLEAR = "state=clear";
 
 async function waitFor(check, ms = 10000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(25)) {
@@ -494,6 +502,7 @@ test("a failing Claude Code ends the run as claude-failed with its error", async
   assert.ok(typeof exit.error === "string" && exit.error.length > 0 && bytes(exit.error) <= LIMITS.text);
   assert.deepEqual([state(ctx).ended.code, state(ctx).ended.reason], [1, "claude-failed"]);
   assert.equal(existsSync(join(folder(ctx), "lock")), false);
+  assert.equal(reports(result.stdout).at(-1), CLEAR);
 });
 
 test("a Claude Code ended by a signal names the signal in the exit line", async (t) => {
@@ -531,6 +540,7 @@ test("with no claude program the run writes start and exit claude-not-found, and
   assert.deepEqual([state(ctx).ended.code, state(ctx).ended.reason], [5, "claude-not-found"]);
   assert.equal(existsSync(join(folder(ctx), "lock")), false);
   assert.deepEqual(result.record, []);
+  assert.deepEqual(reports(result.stdout), [report("idle"), CLEAR]);
 });
 
 test("a --claude path that does not exist counts as no claude program", async (t) => {
@@ -742,6 +752,7 @@ test("a host whose lock no longer names it stops at the next beat and writes not
   assert.equal(result.code, 1);
   assert.match(result.stderr, /lock/);
   assert.match(result.stdout, /exit lock-lost/);
+  assert.deepEqual(reports(result.stdout), [report("idle"), CLEAR]);
   assert.equal(readFileSync(join(folder(ctx), "lock"), "utf8"), taken);
   assert.equal(readFileSync(join(folder(ctx), "log", segments(ctx)[0]), "utf8"), before.log);
   assert.equal(state(ctx).ended, null);
@@ -766,6 +777,7 @@ test("a host whose lock is taken while it waits on a sibling refuses with code 3
   assert.equal(state(ctx).run, 7);
   assert.equal(readFileSync(join(folder(ctx), "log", "000000000001.jsonl"), "utf8"), '{"seq":1,"kind":"old"}\n');
   assert.deepEqual(run.record(), []);
+  assert.deepEqual(reports(result.stdout), []);
 });
 
 test("a host refused for its session after its lock was taken leaves the new owner's lock and folder alone", async (t) => {
@@ -795,6 +807,7 @@ test("a host whose lock is taken just before Claude Code exits takes the lock-lo
   const result = await run.done;
   assert.equal(result.code, 1);
   assert.match(result.stdout, /exit lock-lost/);
+  assert.equal(reports(result.stdout).at(-1), CLEAR);
   assert.deepEqual(kinds(log(ctx), "exit"), []);
   assert.equal(state(ctx).ended, null);
   assert.equal(readFileSync(join(folder(ctx), "lock"), "utf8"), taken);
@@ -819,6 +832,7 @@ for (const name of ["SIGTERM", "SIGHUP", "SIGINT"]) {
     assert.deepEqual({ ...exit, at: 0, seq: 0 }, { seq: 0, at: 0, kind: "exit", code: 0, signal: name, reason: "signal", error: null, unsent: [] });
     assert.deepEqual({ ...state(ctx).ended, at: 0 }, { at: 0, code: 0, reason: "signal", unsent: [] });
     assert.equal(existsSync(join(folder(ctx), "lock")), false);
+    assert.deepEqual(reports(result.stdout), [report("idle"), CLEAR]);
   });
 }
 
@@ -835,6 +849,7 @@ test("a signal after the lock names another host takes the lock-lost path, ends 
   assert.equal(alive(claude), false);
   assert.equal(result.code, 1);
   assert.match(result.stdout, /exit lock-lost/);
+  assert.deepEqual(reports(result.stdout), [report("idle"), CLEAR]);
   assert.equal(readFileSync(join(folder(ctx), "lock"), "utf8"), taken);
   assert.equal(readFileSync(join(folder(ctx), "log", segments(ctx)[0]), "utf8"), before.log);
   assert.equal(readFileSync(join(folder(ctx), "state.json"), "utf8"), before.state);
@@ -889,6 +904,7 @@ test("an error in the host itself mid-turn ends the run as host-error", async (t
   assert.ok(exit.error.length > 0 && bytes(exit.error) <= LIMITS.text);
   assert.deepEqual([state(ctx).ended.code, state(ctx).ended.reason], [1, "host-error"]);
   assert.equal(existsSync(join(folder(ctx), "lock")), false);
+  assert.equal(reports(result.stdout).at(-1), CLEAR);
 });
 
 test("live.json is written at most once per live rate, and the newest text lands", async (t) => {
@@ -997,7 +1013,7 @@ test("state.json keeps the newest tasks within the tasks bound, each description
 test("the host prints one readable line per log line on its terminal", async (t) => {
   const ctx = setup(t);
   const result = await host(ctx, ["run", "--id", ID]);
-  const printed = result.stdout.split("\n").filter(Boolean);
+  const printed = readable(result.stdout);
   const lines = log(ctx);
   assert.equal(printed.length, lines.length);
   printed.forEach((text, index) => assert.match(text, new RegExp(`^\\d\\d:\\d\\d:\\d\\d ${lines[index].kind}\\b`)));
@@ -1008,6 +1024,38 @@ const TEST_PATH = `${NODE_DIR}:/bin:/usr/bin`;
 const turn = () => ({ type: "system", subtype: "init", session_id: SESSION, model: "claude-opus-5-5", permissionMode: "default", uuid: randomUUID() });
 const ended = () => ({ type: "result", subtype: "success", is_error: false, session_id: SESSION, uuid: randomUUID() });
 const out = (msg) => ({ dir: "out", msg });
+
+const blockedBy = (request) => (request.tool_name === "AskUserQuestion" ? report("blocked", { kind: "question", msg: request.input.questions[0].question }) : report("blocked", { kind: "permission", msg: `${request.display_name}: ${request.input.command}` }));
+
+function recordedReports(name) {
+  const expected = [report("idle")];
+  for (const line of fixture(name)) {
+    const next = line.dir !== "out" ? [] : line.msg.subtype === "init" ? [report("working")] : line.msg.type === "result" ? [report("idle")] : isRequest(line) ? [blockedBy(line.msg.request), report("working")] : [];
+    for (const item of next) if (item !== expected.at(-1)) expected.push(item);
+  }
+  return [...expected, CLEAR];
+}
+
+for (const name of ["plain", "tool", "ask", "bash", "subagent"]) {
+  test(`the host reports the recorded ${name} session to Herdr with OSC 7501 at each change of state, once each, and clears it at the end`, async (t) => {
+    const ctx = setup(t);
+    const result = await host(ctx, ["run", "--id", ID], { wire: wire(ctx, withdrawn(fixture(name))) });
+    assert.equal(result.code, 0);
+    assert.deepEqual(reports(result.stdout), recordedReports(name));
+    const printed = readable(result.stdout);
+    const lines = log(ctx);
+    assert.equal(printed.length, lines.length);
+    printed.forEach((text, index) => assert.match(text, new RegExp(`^\\d\\d:\\d\\d:\\d\\d ${lines[index].kind}\\b`)));
+  });
+}
+
+test("a session state Herdr has no state for writes no report, and requires_action with no open request reports blocked with no kind", async (t) => {
+  const ctx = setup(t);
+  const changed = (value) => ({ type: "system", subtype: "session_state_changed", state: value, uuid: randomUUID(), session_id: SESSION });
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [turn(), changed("requires_action"), changed("compacting"), ended()]) });
+  assert.deepEqual(reports(result.stdout), [report("idle"), report("working"), report("blocked"), report("idle"), CLEAR]);
+});
+
 const expectUser = { dir: "expect", msg: { type: "user" } };
 const gate = (ctx, name) => join(ctx.base, `gate-${name}`);
 const awaitGate = (ctx, name) => ({ dir: "await", msg: gate(ctx, name) });
@@ -1682,6 +1730,7 @@ test("stop ends the run with no ack, cancels open requests, lists the held items
   assert.deepEqual(state(ctx).ended.unsent, exit.unsent);
   assert.deepEqual(state(ctx).queue.items, []);
   assert.deepEqual(readdirSync(join(folder(ctx), "in")), []);
+  assert.equal(reports(result.stdout).at(-1), CLEAR);
 });
 
 test("an open request at the end of the run is cancelled with host-ended before the exit line", async (t) => {
@@ -1689,10 +1738,11 @@ test("an open request at the end of the run is cancelled with host-ended before 
   const { ctx, run } = await session(t, [out(turn()), out(request)]);
   await opened(ctx);
   command(ctx, { cmd: "stop" });
-  await run.done;
+  const result = await run.done;
   const lines = log(ctx);
   assert.deepEqual(lines.slice(-2).map((line) => [line.kind, line.request_id ?? null, line.reason]), [["cancelled", request.request_id, "host-ended"], ["exit", null, "stopped"]]);
   assert.deepEqual(state(ctx).requests, []);
+  assert.deepEqual(reports(result.stdout).slice(-2), [report("blocked", { kind: "permission", msg: `Bash: ${PERMISSION.request.input.command}` }), CLEAR]);
 });
 
 test("set_model sends Claude Code's set_model and acks the model it reports, which state.json takes", async (t) => {
@@ -1759,4 +1809,67 @@ test("send refuses bad arguments and commands with code 2, a missing host with 3
   writeFileSync(join(ctx.hosts, ID, "state.json"), JSON.stringify({ ended: { at: 1, code: 0, reason: "stopped", unsent: [] } }));
   assert.deepEqual(sendCommand(ctx, ["--id", ID, '{"cmd":"interrupt"}']), { code: 4, out: { ok: false, error: "ended" } });
   assert.deepEqual(readdirSync(join(ctx.hosts, ID, "in")), []);
+});
+
+test("the first prompt becomes the report's title, an open question wins over a permission, each blocked report carries its request, and lines that change nothing write no report", async (t) => {
+  const prompt = `Fix the\n  login bug ${"x".repeat(LIMITS.statusTitle)}`;
+  const long = `touch ${"y".repeat(LIMITS.statusMessage)}`;
+  const permission = requestOf(PERMISSION, { input: { ...PERMISSION.request.input, command: long } });
+  const question = requestOf(QUESTION);
+  const status = { type: "system", subtype: "status", status: null, permissionMode: "acceptEdits", uuid: randomUUID(), session_id: SESSION };
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turn()), { dir: "replay" }, out(assistant("one")), out(status), out(assistant("two")), { ...out(permission), open: true }, out(question), awaitGate(ctx, "end"), out(ended())]);
+  const title = `Fix the login bug ${"x".repeat(LIMITS.statusTitle)}`.slice(0, LIMITS.statusTitle);
+  const working = report("working", { title });
+  const onPermission = report("blocked", { kind: "permission", title, msg: `Bash: ${long}`.slice(0, LIMITS.statusMessage) });
+  const onQuestion = report("blocked", { kind: "question", title, msg: QUESTION.request.input.questions[0].question });
+  await ask(ctx, { cmd: "user", text: prompt, paths: [], now: false });
+  await waitFor(() => reports(run.stdout()).at(-1) === onQuestion);
+  await ask(ctx, { cmd: "answer", request_id: question.request_id, answers: { [QUESTION.request.input.questions[0].question]: "Red" } });
+  await waitFor(() => reports(run.stdout()).at(-1) === onPermission);
+  await ask(ctx, { cmd: "answer", request_id: permission.request_id, behavior: "allow" });
+  await waitFor(() => reports(run.stdout()).at(-1) === working);
+  openGate(ctx, "end");
+  await waitFor(() => state(ctx).session_state === "idle");
+  await ask(ctx, { cmd: "user", text: "A second prompt", paths: [], now: true });
+  command(ctx, { cmd: "stop" });
+  const result = await run.done;
+  assert.deepEqual(reports(result.stdout), [report("idle"), working, onPermission, onQuestion, onPermission, working, report("idle", { title }), working, CLEAR]);
+  assert.equal(readable(result.stdout).length, log(ctx).length);
+});
+
+test("a blocked report's message names the tool with its command, else its file, else its description, and a question with no questions carries no message", async (t) => {
+  const ctx = setup(t);
+  const asking = (request) => ({ ...out(requestOf(PERMISSION, request)), withdraw: true });
+  const requests = [
+    asking({ tool_name: "Edit", display_name: "Edit", input: { file_path: "/work/a.txt", old_string: "a", new_string: "b" }, description: "Change a to b" }),
+    asking({ tool_name: "WebFetch", display_name: "Fetch", input: { url: "https://example.com" }, description: "Fetch the page" }),
+    asking({ tool_name: "Read", display_name: "Read", input: {}, description: null }),
+    { ...out(requestOf(QUESTION, { input: {} })), withdraw: true },
+  ];
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [turn(), ...requests, ended()]) });
+  const working = report("working");
+  assert.deepEqual(reports(result.stdout), [report("idle"), working, report("blocked", { kind: "permission", msg: "Edit: /work/a.txt" }), working, report("blocked", { kind: "permission", msg: "Fetch: Fetch the page" }), working, report("blocked", { kind: "permission", msg: "Read" }), working, report("blocked", { kind: "question" }), working, report("idle"), CLEAR]);
+});
+
+test("a blank first prompt keeps the folder as the title, and the next prompt with text names it", async (t) => {
+  const { ctx, run } = await session(t, [expectUser, out(turn()), out(ended()), expectUser, out(turn())]);
+  await ask(ctx, { cmd: "user", text: "  \n ", paths: [], now: false });
+  await waitFor(() => state(ctx).session_state === "idle" && kinds(log(ctx), "sdk").length === 2);
+  await ask(ctx, { cmd: "user", text: "Real work", paths: [], now: false });
+  await waitFor(() => reports(run.stdout()).at(-1) === report("working", { title: "Real work" }));
+  assert.deepEqual(reports(run.stdout()), [report("idle"), report("working"), report("idle"), report("working", { title: "Real work" })]);
+});
+
+test("the title and message are cut by code points, so a character outside the BMP at the bound stays whole", async (t) => {
+  const prompt = `${"x".repeat(LIMITS.statusTitle - 1)}😀 and more`;
+  const long = `${"y".repeat(LIMITS.statusMessage - "Bash: ".length - 1)}😀 and more`;
+  const permission = requestOf(PERMISSION, { input: { ...PERMISSION.request.input, command: long } });
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turn()), { ...out(permission), open: true }, awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: prompt, paths: [], now: false });
+  const title = [...prompt].slice(0, LIMITS.statusTitle).join("");
+  const msg = [...`Bash: ${long}`].slice(0, LIMITS.statusMessage).join("");
+  assert.ok(title.endsWith("😀") && msg.endsWith("😀"));
+  const blocked = report("blocked", { kind: "permission", title, msg });
+  await waitFor(() => reports(run.stdout()).at(-1) === blocked);
+  assert.deepEqual(reports(run.stdout()), [report("idle"), report("working", { title }), blocked]);
 });
