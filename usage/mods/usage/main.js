@@ -12,6 +12,7 @@ const STORE = "machines";
 const VIEW = "view";
 const NARROW = 160;
 const HEAD_PX = 34;
+const INSET = 16;
 const OPEN_PX = 360;
 const ORDER = { claude: 0, codex: 1, opencode: 2, cursor: 3, copilot: 4, grok: 5, kiro: 6, kimi: 7 };
 
@@ -329,12 +330,12 @@ export default class Usage extends View {
     });
     for (const x of v.notices) {
       const color = tones(t)[x.n.tone];
-      cells.push(h_flex().id(`${x.id}:chip`).flex_none().max_w(150).h(18).mt(3).px(6).gap(3).rounded_full().items_center()
+      cells.push(h_flex().id(`${x.id}:chip`).flex_none().max_w(150).h(18).mt(3).mx(1).px(6).gap(3).rounded_full().items_center()
         .bg(color + "1f").tooltip(`${x.machine}\n${x.n.text}`)
         .child(div().text_size(9).font_bold().text_color(color).child(x.n.tone === "alert" ? "×" : "…"))
         .child(div().truncate().text_size(10).text_color(color).child(x.machine)));
     }
-    return h_flex().id("usage-row").on_size_change((size) => this.measured("rowHeight", size)).flex_wrap().gap_x(2).gap_y(4).px(10).pb(8).items_start().children(cells);
+    return h_flex().id("usage-row").on_size_change((size) => this.measured("rowHeight", size)).flex_wrap().gap_x(2).gap_y(4).pl(INSET - 1).pr(INSET + 1).pb(8).items_start().children(cells);
   }
 
   expandedList(t, v) {
@@ -400,7 +401,7 @@ export default class Usage extends View {
         if (this.narrow() !== was) cx.notify();
         this.fit();
       })
-      .when(!narrow, (el) => el.child(h_flex().id("usage-head").px(16).h(HEAD_PX).pt(10).pb(4).flex_none().items_center().justify_between()
+      .when(!narrow, (el) => el.child(h_flex().id("usage-head").px(INSET).h(HEAD_PX).pt(10).pb(4).flex_none().items_center().justify_between()
         .child(h_flex().id("usage-toggle").gap(4).items_center().cursor_pointer()
           .tooltip(this.expanded ? "Fold to one logo per account" : "Show every account's limits")
           .on_click((_e, cx) => this.toggle(cx))

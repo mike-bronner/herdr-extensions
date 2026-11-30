@@ -893,6 +893,34 @@ test("the block starts folded: one logo per account in one row, Claude first, an
   assert.deepEqual(flat(byId(view, "usage-toggle")), ["Usage", "▸"]);
 });
 
+test("the folded row's first mark starts at the heading's left edge, and the row ends at the refresh icon's right edge", async () => {
+  replies[""] = answer([codex(), claude()]);
+  const { view } = await start({ expanded: false });
+  const value = (node, name) => call(node, name)[1];
+  const head = value(byId(view, "usage-head"), "px");
+  const row = byId(view, "usage-row");
+  const button = value(byId(view, "usage-refresh"), "p");
+  assert.equal(call(row, "px"), undefined);
+  assert.equal(cells(view).length, 2);
+  for (const cell of cells(view)) {
+    assert.equal(value(row, "pl") + value(cell, "px"), head);
+    assert.equal(value(row, "pr") + value(cell, "px"), head + button);
+  }
+});
+
+test("with no accounts, a machine's chip starts at the heading's left edge, and the row ends at the refresh icon's right edge", async () => {
+  replies[""] = answer([]);
+  const { view } = await start({ expanded: false });
+  const value = (node, name) => call(node, name)[1];
+  const head = value(byId(view, "usage-head"), "px");
+  const row = byId(view, "usage-row");
+  const button = value(byId(view, "usage-refresh"), "p");
+  const chip = byId(view, "usage-local:chip");
+  assert.deepEqual(row.kids.map((k) => k.id), [chip.id]);
+  assert.equal(value(row, "pl") + value(chip, "mx"), head);
+  assert.equal(value(row, "pr") + value(chip, "mx"), head + button);
+});
+
 test("hovering a folded logo gives the account, plan, machine, every limit with its reset, and credits", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
   const credits = { ...claude().usage.credits, resetsAt: new Date(2026, 11, 1).toISOString() };
