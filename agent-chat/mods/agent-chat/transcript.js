@@ -1,3 +1,6 @@
+export const WINDOW_ROWS = 300;
+export const WINDOW_BYTES = 2 * 1024 * 1024;
+export const SEEN_LIMIT = 4000;
 const SUMMARY_LENGTH = 120;
 const PEER_TAGS = ["<agent-message", "<cross-session-message"];
 const NOTICE = "<task-notification";
@@ -154,7 +157,22 @@ function peerSender(source) {
   return /\bfrom-name="([^"]*)"/.exec(source)?.[1] ?? /\bfrom="([^"]*)"/.exec(source)?.[1] ?? "";
 }
 
-export function createReader({ sent, attached } = {}) {
+function utf8Length(text) {
+  let size = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    size += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return size;
+}
+
+function measure(value, count) {
+  if (typeof value === "string") return count(value);
+  if (value === null || typeof value !== "object") return 0;
+  return Object.entries(value).reduce((sum, [key, field]) => sum + (key === "transcript" ? 0 : measure(field, count)), 0);
+}
+
+export function createReader({ sent, attached, rows = Infinity, bytes = Infinity, remembered = Infinity } = {}) {
   const wasSent = (text) => {
     try {
       return typeof sent === "function" && sent(text) === true;
@@ -177,12 +195,14 @@ export function createReader({ sent, attached } = {}) {
   const agents = new Map();
   const parents = new Map();
   const calls = new Map();
+  const owners = new Map();
   const linked = new Map();
   const stats = new Map();
   const lead = { started: null, last: null, tokens: null, woke: null };
   const metas = new Map();
   const resumes = new Map();
   const early = new Map();
+  const gone = new Set();
   const restarts = new Map();
   const queue = [];
   const released = [];
@@ -191,6 +211,66 @@ export function createReader({ sent, attached } = {}) {
   let stopped = 0;
   let asleep = true;
   let lineCount = 0;
+  const sizes = new WeakMap();
+
+  function bytesOf(item) {
+    const chars = measure(item, (text) => text.length);
+    const known = sizes.get(item);
+    if (known?.chars === chars) return known.bytes;
+    const size = { chars, bytes: measure(item, utf8Length) };
+    sizes.set(item, size);
+    return size.bytes;
+  }
+
+  function weigh(list) {
+    return list.reduce((sum, item) => {
+      const nested = Array.isArray(item.transcript) ? weigh(item.transcript) : { rows: 0, bytes: 0 };
+      return { rows: sum.rows + 1 + nested.rows, bytes: sum.bytes + bytesOf(item) + nested.bytes };
+    }, { rows: 0, bytes: 0 });
+  }
+
+  function cut(list) {
+    let { rows: count, bytes: total } = weigh(list);
+    let dropped = 0;
+    while (list.length > 1 && (count > rows || total > bytes)) {
+      const [oldest] = list.splice(0, 1);
+      const weight = weigh([oldest]);
+      count -= weight.rows;
+      total -= weight.bytes;
+      dropped += 1;
+      forget(oldest);
+    }
+    return dropped;
+  }
+
+  function forget(item) {
+    if (calls.get(item.id) === item) for (const map of [calls, owners, early]) map.delete(item.id);
+    for (const [key, agent] of resumes) if (key === item.id || agent === item) resumes.delete(key);
+    if (item.kind === "agent" && item.agentId && linked.get(item.agentId) === item) drop(item.agentId);
+  }
+
+  function drop(agentId) {
+    const item = linked.get(agentId);
+    if (item) item.transcript = [];
+    for (const map of [linked, parents, stats, metas, restarts]) map.delete(agentId);
+    for (const step of agents.get(agentId) ?? []) forget(step);
+    agents.delete(agentId);
+    gone.add(agentId);
+    cap(gone);
+  }
+
+  function trim() {
+    if (rows === Infinity && bytes === Infinity) return;
+    for (const list of agents.values()) cut(list);
+    stopped = Math.max(0, stopped - cut(main));
+  }
+
+  function cap(store) {
+    for (const key of store.keys()) {
+      if (store.size <= remembered) break;
+      store.delete(key);
+    }
+  }
 
   const stream = (agentId) => {
     if (!agents.has(agentId)) agents.set(agentId, []);
@@ -256,10 +336,13 @@ export function createReader({ sent, attached } = {}) {
       const line = inputLine(input);
       item = add(context, index, "tool", "folded", line ? `${name}: ${line}` : name, "", base);
     }
-    if (id) calls.set(id, item);
+    if (!id) return;
+    calls.set(id, item);
+    owners.set(id, context.agentId);
   }
 
   function link(item, agentId, owner) {
+    if (gone.has(agentId)) return;
     for (let at = owner; at !== null; at = parents.get(at) ?? null) if (at === agentId) return;
     parents.set(agentId, owner);
     linked.set(agentId, item);
@@ -328,7 +411,10 @@ export function createReader({ sent, attached } = {}) {
       if (call === item.run) finish(item, status, result || summary);
       return;
     }
-    if (!item && call) early.set(call, { status, result: result || summary });
+    if (!item && call) {
+      early.set(call, { status, result: result || summary });
+      cap(early);
+    }
     add(context, index, "notification", "folded", summary || "Background task finished", source, { status, result });
   }
 
@@ -499,7 +585,7 @@ export function createReader({ sent, attached } = {}) {
   }
 
   function meta(agentId, value) {
-    if (typeof agentId !== "string" || !agentId || !isObject(value)) return;
+    if (typeof agentId !== "string" || !agentId || !isObject(value) || gone.has(agentId)) return;
     metas.set(agentId, value);
     const item = agentItem(agentId);
     if (value.finished === true && item?.status === "running" && !item.resumed) item.status = "done";
@@ -551,20 +637,33 @@ export function createReader({ sent, attached } = {}) {
   }
 
   function take(line) {
-    lineCount += 1;
     const trimmed = line.trim();
-    if (!trimmed) return;
-    let entry;
+    let entry = null;
     try {
-      entry = JSON.parse(trimmed);
+      entry = trimmed ? JSON.parse(trimmed) : null;
     } catch {
-      return;
+      entry = null;
     }
+    accept(entry);
+  }
+
+  function nest(agentId, call) {
+    const item = calls.get(call);
+    if (item?.kind === "agent" && item.agentId === null && !linked.has(agentId)) link(item, agentId, owners.get(call) ?? null);
+  }
+
+  function accept(entry) {
+    lineCount += 1;
     if (!isObject(entry)) return;
     const uuid = asText(entry.uuid);
     if (uuid && seen.has(uuid)) return;
-    if (uuid) seen.add(uuid);
+    if (uuid) {
+      seen.add(uuid);
+      cap(seen);
+    }
     const sidechain = asText(entry.agentId) || (entry.isSidechain === true ? "" : null);
+    if (sidechain && gone.has(sidechain)) return;
+    if (sidechain) nest(sidechain, asText(entry.parent_tool_use_id));
     if (sidechain === null && wakes(entry)) spoken = [];
     if (sidechain === null && entry.type === "system" && wakes(entry)) {
       stopped = main.length;
@@ -584,6 +683,8 @@ export function createReader({ sent, attached } = {}) {
       else if (entry.type === "queue-operation" && sidechain === null) queueEntry(context);
     } catch {
       return;
+    } finally {
+      trim();
     }
   }
 
@@ -622,5 +723,5 @@ export function createReader({ sent, attached } = {}) {
     return result;
   }
 
-  return { push, turns, meta, agents: crew, lead: () => ({ last: lead.last, tokens: lead.tokens, woke: lead.woke }) };
+  return { push, accept, known: (uuid) => seen.has(uuid), drop, turns, meta, agents: crew, lead: () => ({ last: lead.last, tokens: lead.tokens, woke: lead.woke }) };
 }

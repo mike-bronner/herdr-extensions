@@ -1487,3 +1487,57 @@ test("lead gives when Claude last woke: the first main entry after a stop, or Mi
   ].map((entry) => ({ ...entry, timestamp: AT("12:00:00"), isSidechain: true, agentId: "s" }))), "agent-s.jsonl");
   assert.equal(side.lead().woke, null);
 });
+
+test("an entry taken as an object gives the same rows as its JSON line", () => {
+  const lines = createReader();
+  lines.push(jsonl(MAIN));
+  const objects = createReader();
+  for (const entry of MAIN) objects.accept(JSON.parse(JSON.stringify(entry)));
+  assert.deepEqual(objects.turns(), lines.turns());
+  assert.deepEqual(objects.lead(), lines.lead());
+});
+
+test("a sub-agent entry nests under the Agent call its parent_tool_use_id names, before the call returns", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("n-prompt", "Plan it.", { origin: { kind: "human" } }),
+    assistant("n-agent", [{ type: "tool_use", id: "n-call", name: "Agent", input: { description: "Plan", subagent_type: "planner" } }]),
+    user("n-sub", "Write the plan.", { agentId: "n1", isSidechain: true, parent_tool_use_id: "n-call" }),
+    assistant("n-step", [{ type: "tool_use", id: "n-read", name: "Read", input: { file_path: "/plan.md" } }], { agentId: "n1", isSidechain: true, parent_tool_use_id: "n-call" }),
+  ]));
+  const agent = byId(reader.turns(), "n-call");
+  assert.deepEqual([agent.agentId, agent.status], ["n1", "running"]);
+  assert.deepEqual(agent.transcript.map((item) => [item.id, item.kind]), [["n-sub:0", "prompt"], ["n-read", "tool"]]);
+  assert.equal(byId(reader.turns(), "n-sub:0"), undefined);
+});
+
+test("parent_tool_use_id links only an Agent call, only once, and never an agent into itself", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    assistant("o-bash", [{ type: "tool_use", id: "o-shell", name: "Bash", input: { command: "ls" } }]),
+    user("o-stray", "Not an agent.", { agentId: "o0", isSidechain: true, parent_tool_use_id: "o-shell" }),
+    assistant("o-agent", [{ type: "tool_use", id: "o-call", name: "Agent", input: { description: "One" } }]),
+    user("o-first", "First.", { agentId: "o1", isSidechain: true, parent_tool_use_id: "o-call" }),
+    user("o-second", "Second.", { agentId: "o2", isSidechain: true, parent_tool_use_id: "o-call" }),
+    assistant("o-self", [{ type: "tool_use", id: "o-inner", name: "Agent", input: { description: "Self" } }], { agentId: "o1", isSidechain: true, parent_tool_use_id: "o-call" }),
+    user("o-loop", "Loop.", { agentId: "o1", isSidechain: true, parent_tool_use_id: "o-inner" }),
+  ]));
+  assert.equal(byId(reader.turns(), "o-shell").agentId, undefined);
+  const agent = byId(reader.turns(), "o-call");
+  assert.equal(agent.agentId, "o1");
+  assert.deepEqual(agent.transcript.map((item) => item.id), ["o-first:0", "o-inner", "o-loop:0"]);
+  assert.deepEqual([agent.transcript[1].agentId, agent.transcript[1].transcript], [null, []]);
+});
+
+test("notifications read before their launch are kept only up to the remembered limit, oldest dropped first", () => {
+  const nested = (entry) => ({ ...entry, isSidechain: true, agentId: "af57" });
+  const reader = createReader({ remembered: 1 });
+  reader.push(jsonl([realQueued("q-old", realNotice("aold", "toolu_old", "completed", "Old"), "13:45:50"), realQueued("q-new", realNotice("anew", "toolu_new", "completed", "New"), "13:45:52")]), "main");
+  reader.push(jsonl([...realLaunch("toolu_old", "aold", "Old", "13:44:58"), ...realLaunch("toolu_new", "anew", "New", "13:44:59")].map(nested)), "agent-af57.jsonl");
+  const status = (id) => reader.agents().find((one) => one.agentId === id).status;
+  assert.deepEqual([status("aold"), status("anew")], ["running", "done"]);
+  const unbounded = createReader();
+  unbounded.push(jsonl([realQueued("q-old", realNotice("aold", "toolu_old", "completed", "Old"), "13:45:50"), realQueued("q-new", realNotice("anew", "toolu_new", "completed", "New"), "13:45:52")]), "main");
+  unbounded.push(jsonl([...realLaunch("toolu_old", "aold", "Old", "13:44:58"), ...realLaunch("toolu_new", "anew", "New", "13:44:59")].map(nested)), "agent-af57.jsonl");
+  assert.equal(unbounded.agents().find((one) => one.agentId === "aold").status, "done");
+});
