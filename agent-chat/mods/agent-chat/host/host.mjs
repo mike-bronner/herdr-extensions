@@ -1,5 +1,6 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, chmodSync, constants, linkSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,16 @@ const LIMITS = {
   notices: 50,
   noticeWindow: 60000,
   stop: 5000,
+  message: 64 * KIB,
+  pendingItems: 20,
+  pendingText: 96 * KIB,
+  bangCommand: 16 * KIB,
+  bangChars: 30000,
+  bangOutput: 24 * KIB,
+  bangTime: 120000,
+  denyMessage: 8 * KIB,
+  retry: 200,
+  unreadable: 5000,
 };
 
 const STDERR_KEPT = 8 * KIB;
@@ -42,11 +53,33 @@ const UNCUT = { queue: /^items\.\d+\.text$/, exit: /^unsent\.\d+\.text$/ };
 const STATE_UNCUT = /^(queue\.items|ended\.unsent)\.\d+\.text$/;
 const ENDED_TASK = new Set(["completed", "failed", "killed"]);
 const SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"];
+const COMMAND_FILE = /^\d{13}-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
+const DENIED = "The user denied this in agent chat.";
+const ANNOTATION_FIELDS = ["notes", "preview"];
 const STRIPPED_ENV = /^(HC_|HERDR_)|^(CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT)$/;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const bytes = (text) => Buffer.byteLength(text);
 const size = (value) => bytes(JSON.stringify(value));
+const escaped = (text) => size(text) - 2;
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const usable = (path) => typeof path === "string" && path.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(path);
+const quoted = (path) => (/[\s"]/.test(path) ? `"${path.replace(/["\\]/g, "\\$&")}"` : path);
+const withPaths = (text, paths) => (paths.length ? [text.trimEnd(), ...paths.map(quoted)].filter(Boolean).join(" ") : text);
+const plainText = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.filter((block) => block?.type === "text").map((block) => block.text).join("\n") : "");
+const bashBlock = ({ command, stdout, stderr }) => `<bash-input>${command}</bash-input>\n<bash-stdout>${stdout}</bash-stdout><bash-stderr>${stderr}</bash-stderr>`;
+const ruleText = (rule) => (typeof rule.ruleContent === "string" ? `${rule.toolName}(${rule.ruleContent})` : String(rule.toolName));
+
+class Refused extends Error {
+  constructor(error, extra = {}) {
+    super(error);
+    this.reply = { error, ...extra };
+  }
+}
+
+function must(ok, error = "bad-command", extra) {
+  if (!ok) throw new Refused(error, extra);
+}
 
 function readJson(path) {
   try {
@@ -286,8 +319,18 @@ function describe(line) {
     initialize: () => `Claude Code ${line.claude_code_version}`,
     notice: () => `${line.level} ${line.text}`,
     exit: () => `${line.reason} ${line.code}${line.error ? ` ${line.error}` : ""}`,
+    request: () => `${line.tool_name}: ${line.input?.command ?? line.description ?? ""}`,
+    answered: () => `${line.request_id} ${line.behavior}`,
+    cancelled: () => `${line.request_id} ${line.reason}`,
+    ack: () => `${line.cmd} ${line.ok ? "ok" : line.error}`,
+    queue: () => `${line.items?.length} held${line.paused ? ", paused" : ""}`,
+    sent: () => line.qids?.join(" "),
+    taken: () => line.qids?.join(" "),
+    withdrawn: () => line.qids?.join(" "),
+    bang: () => line.command,
+    bang_result: () => `${line.code ?? line.signal}`,
   }[line.kind];
-  return `${clock(line.at)} ${line.kind} ${(detail?.() ?? "").replace(/\s+/g, " ")}`.slice(0, 200).trimEnd();
+  return `${clock(line.at)} ${line.kind} ${String(detail?.() ?? "").replace(/\s+/g, " ")}`.slice(0, 200).trimEnd();
 }
 
 function createLog(dir, state, wrote) {
@@ -450,6 +493,553 @@ function observe(state, msg) {
   else if (msg.subtype?.startsWith("task_")) trackTask(state.tasks, msg);
 }
 
+function keptOutput(stream) {
+  let start = 0;
+  while (start < stream.kept.length && (stream.kept[start] & 0xc0) === 0x80) start++;
+  const chars = [...stream.kept.subarray(start).toString()];
+  const text = tail(chars.slice(-LIMITS.bangChars).join(""), LIMITS.bangOutput);
+  return { text, cut: Math.max(0, stream.total - bytes(text)) };
+}
+
+function runBang(command, cwd, env, done) {
+  const started = Date.now();
+  const keep = LIMITS.bangChars * 4;
+  const streams = { stdout: { kept: Buffer.alloc(0), total: 0 }, stderr: { kept: Buffer.alloc(0), total: 0 } };
+  let timedOut = false;
+  let finished = false;
+  const child = spawn(process.env.SHELL || "/bin/sh", ["-c", command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const stop = () => {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {}
+  };
+  const timer = setTimeout(() => {
+    timedOut = true;
+    stop();
+  }, LIMITS.bangTime);
+  for (const name of ["stdout", "stderr"]) {
+    child[name].on("data", (data) => {
+      const stream = streams[name];
+      stream.total += data.length;
+      stream.kept = Buffer.concat([stream.kept, data]);
+      if (stream.kept.length > 2 * keep) stream.kept = stream.kept.subarray(stream.kept.length - keep);
+    });
+  }
+  const finish = (code, signal, error) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    const [stdout, stderr] = [keptOutput(streams.stdout), keptOutput(streams.stderr)];
+    done({ code, signal, stdout: stdout.text, stderr: error ? head(error.message, LIMITS.bangOutput) : stderr.text, stdout_cut: stdout.cut, stderr_cut: stderr.cut, timed_out: timedOut, duration_ms: Date.now() - started });
+  };
+  child.on("error", (error) => finish(null, null, error));
+  child.on("close", (code, signal) => finish(code, signal));
+  return { stop };
+}
+
+function createInbox(folder, { apply, stop, write, notices }) {
+  const seen = new Map();
+  const uid = process.getuid();
+  let busy = null;
+  let again = false;
+  let closed = false;
+  let watcher = null;
+  let poll = null;
+  let retry = null;
+  const ack = (envelope, reply) => {
+    if (closed) return;
+    write({ kind: "ack", ...envelope, ...("error" in reply ? { ok: false, error: reply.error, message: reply.message ?? null, paths: reply.paths ?? null } : { ok: true, result: reply.result }) });
+  };
+  const parse = (text) => {
+    try {
+      return { command: JSON.parse(text) };
+    } catch (error) {
+      return { error };
+    }
+  };
+  const envelopeOf = (command) => ({ cmd_id: typeof command?.id === "string" ? command.id : null, cmd: typeof command?.cmd === "string" ? command.cmd : null, from: typeof command?.from === "string" ? command.from : null });
+  const bad = (path) => renameSync(path, `${path}.bad`);
+  const take = async (name) => {
+    const path = join(folder, name);
+    let info;
+    try {
+      info = lstatSync(path);
+    } catch {
+      return;
+    }
+    if (info.isDirectory()) return;
+    if (!info.isFile() || info.uid !== uid) {
+      bad(path);
+      return void notices.write("error", "host", `Left out the inbox file ${name}, because it is not a file of this host's user.`);
+    }
+    const text = readText(path);
+    if (text === undefined) return;
+    const match = COMMAND_FILE.exec(name);
+    const { command, error } = parse(text);
+    if (match && error) {
+      const first = seen.get(name) ?? Date.now();
+      seen.set(name, first);
+      if (Date.now() - first < LIMITS.unreadable) return "wait";
+      seen.delete(name);
+      bad(path);
+      return void ack(envelopeOf(null), { error: "unreadable", message: head(error.message, LIMITS.text) });
+    }
+    seen.delete(name);
+    if (!match || !isObject(command) || command.id !== match[1]) {
+      bad(path);
+      return void ack(envelopeOf(command), { error: "bad-command" });
+    }
+    if (command.cmd === "stop") {
+      rmSync(path, { force: true });
+      return void stop();
+    }
+    ack(envelopeOf(command), await apply(command));
+    rmSync(path, { force: true });
+  };
+  const sweep = async () => {
+    let names;
+    try {
+      names = readdirSync(folder).filter((name) => !name.startsWith(".") && name.endsWith(".json")).sort();
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (closed) return;
+      let outcome;
+      try {
+        outcome = await take(name);
+      } catch (error) {
+        notices.write("error", "host", `Left out the inbox file ${name}: ${error.message}`);
+        rmSync(join(folder, name), { force: true });
+        continue;
+      }
+      if (outcome !== "wait") continue;
+      clearTimeout(retry);
+      retry = setTimeout(drain, LIMITS.retry);
+      return;
+    }
+  };
+  const drain = () => {
+    if (closed) return busy;
+    if (busy) {
+      again = true;
+      return busy;
+    }
+    busy = (async () => {
+      do {
+        again = false;
+        await sweep();
+      } while (again && !closed);
+      busy = null;
+    })();
+    return busy;
+  };
+  return {
+    start() {
+      watcher = watch(folder, () => drain());
+      watcher.on("error", () => {});
+      poll = setInterval(drain, LIMITS.beat);
+      drain();
+    },
+    async finish() {
+      await Promise.race([busy, sleep(LIMITS.stop)]);
+      if (!busy) await drain();
+      this.close();
+    },
+    close() {
+      closed = true;
+      watcher?.close();
+      clearInterval(poll);
+      clearTimeout(retry);
+    },
+  };
+}
+
+function createTalk({ state, write, changed, push, query, cwd, env }) {
+  const queue = state.queue;
+  const sent = [];
+  const retired = [];
+  const fate = new Map();
+  const held = [];
+  const spent = new WeakSet();
+  const requests = new Map();
+  const closed = new Map();
+  const tools = new Map();
+  const bangs = [];
+  let bang = null;
+  let doomed = null;
+  let interrupting = null;
+  let ended = false;
+
+  const writeQueue = () => {
+    write({ kind: "queue", paused: queue.paused, items: queue.items });
+    changed();
+  };
+  const holdContext = (list, front = false) => {
+    if (front) held.unshift(...list);
+    else held.push(...list);
+    state.pending_context = held.length;
+  };
+  const pendingFits = (extra, replacing) => {
+    const all = [...queue.items.filter((item) => item.qid !== replacing), ...sent.flatMap((message) => message.items), ...extra];
+    return all.length <= LIMITS.pendingItems && all.reduce((sum, item) => sum + escaped(item.text), 0) <= LIMITS.pendingText;
+  };
+  const dispatch = (items, now) => {
+    const uuid = randomUUID();
+    const context = held.splice(0);
+    state.pending_context = 0;
+    const text = items.map((item) => withPaths(item.text, item.paths)).join("\n\n");
+    const content = context.length ? [...context.map((result) => ({ type: "text", text: bashBlock(result) })), { type: "text", text }] : text;
+    push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "", uuid });
+    sent.push({ uuid, qids: items.map((item) => item.qid), items, context, text: plainText(content) });
+    for (const item of items) fate.set(item.qid, "sent");
+    if (state.session_state === "idle") state.session_state = "running";
+    write({ kind: "sent", qids: items.map((item) => item.qid), uuid, now, context: context.length });
+    changed();
+  };
+  const withdraw = (list, kept = (message) => message.items) => {
+    if (!list.length) return;
+    const back = [];
+    const results = [];
+    for (const message of list) {
+      sent.splice(sent.indexOf(message), 1);
+      retired.push(message);
+      const returned = kept(message).filter((item) => fate.get(item.qid) !== "taken");
+      const context = message.context.filter((result) => !spent.has(result));
+      back.push(...returned);
+      results.push(...context);
+      write({ kind: "withdrawn", qids: message.qids, uuid: message.uuid, requeued: returned.length > 0, context: context.length });
+    }
+    retired.splice(0, Math.max(0, retired.length - LIMITS.pendingItems));
+    for (const item of back) fate.delete(item.qid);
+    queue.items.unshift(...back);
+    holdContext(results, true);
+    if (back.length) writeQueue();
+    changed();
+  };
+  const taken = (msg) => {
+    const text = plainText(msg.message?.content);
+    const byUuid = (list) => list.find((message) => message.uuid === msg.uuid);
+    const byText = (list) => list.find((message) => message.text === text);
+    const message = byUuid(sent) ?? byUuid(retired) ?? byText(sent) ?? byText(retired);
+    if (!message) return;
+    write({ kind: "taken", qids: message.qids, uuid: message.uuid, replay_uuid: msg.uuid ?? null });
+    for (const qid of message.qids) fate.set(qid, "taken");
+    for (const result of message.context) spent.add(result);
+    if (sent.includes(message)) sent.splice(sent.indexOf(message), 1);
+    else {
+      retired.splice(retired.indexOf(message), 1);
+      const before = queue.items.length;
+      queue.items.splice(0, queue.items.length, ...queue.items.filter((item) => !message.qids.includes(item.qid)));
+      if (queue.items.length !== before) writeQueue();
+      const left = held.filter((result) => !message.context.includes(result));
+      held.splice(0, held.length, ...left);
+      state.pending_context = held.length;
+      for (const again of sent.filter((entry) => entry.qids.some((qid) => message.qids.includes(qid)) || entry.context.some((result) => message.context.includes(result)))) recall(again);
+    }
+    changed();
+  };
+  const recall = async (again) => {
+    let cancelled = false;
+    try {
+      cancelled = await query().cancelAsyncMessage(again.uuid);
+    } catch {}
+    if (cancelled === true && sent.includes(again)) withdraw([again]);
+  };
+  const flush = () => {
+    if (state.session_state !== "idle" || !queue.items.length || queue.paused) return;
+    const items = queue.items.splice(0);
+    writeQueue();
+    dispatch(items, false);
+  };
+
+  const control = async (call) => {
+    try {
+      return await call();
+    } catch (error) {
+      throw new Refused("claude", { message: head(String(error?.message ?? error), LIMITS.text) });
+    }
+  };
+  const shaped = (command) => must(typeof command.text === "string" && Array.isArray(command.paths) && command.paths.every(usable));
+  const checked = (command) => {
+    must(escaped(command.text) <= LIMITS.message, "too-long");
+    const missing = command.paths.filter((path) => !existsSync(path));
+    must(!missing.length, "missing-path", { paths: missing });
+    return { text: command.text, paths: command.paths };
+  };
+  const qidOf = (command) => {
+    must(typeof command.qid === "string" && UUID.test(command.qid));
+    return command.qid;
+  };
+  const gone = (qid, left) => {
+    const where = fate.get(qid);
+    return where === "sent" || where === "taken" ? left : "unknown-qid";
+  };
+
+  const startBang = () => {
+    const job = bangs.shift();
+    if (!job || ended) return;
+    write({ kind: "bang", qid: job.qid, command: job.command });
+    state.bangs = [{ qid: job.qid, command: job.command, at: Date.now() }];
+    changed();
+    bang = runBang(job.command, cwd, env, (result) => {
+      bang = null;
+      state.bangs = [];
+      if (!ended) {
+        write({ kind: "bang_result", qid: job.qid, ...result });
+        holdContext([{ command: job.command, stdout: result.stdout, stderr: result.stderr }]);
+      }
+      changed();
+      startBang();
+    });
+  };
+
+  const close = (id, how) => {
+    requests.delete(id);
+    closed.set(id, how);
+    state.requests = state.requests.filter((entry) => entry.request_id !== id);
+    if (!requests.size && state.session_state === "requires_action") state.session_state = "running";
+    changed();
+  };
+  const denial = (answer) => {
+    must(answer.message === undefined || (typeof answer.message === "string" && bytes(answer.message) <= LIMITS.denyMessage), "bad-answer");
+    must(answer.interrupt === undefined || typeof answer.interrupt === "boolean", "bad-answer");
+    return { behavior: "deny", message: answer.message || DENIED, ...(answer.interrupt ? { interrupt: true } : {}) };
+  };
+  const decide = (open, answer) => {
+    const has = (key) => answer[key] !== undefined;
+    if (open.entry.type === "question") {
+      must(!has("always"), "bad-answer");
+      if (!has("answers")) {
+        must(!has("annotations") && answer.behavior === "deny", "bad-answer");
+        return denial(answer);
+      }
+      must(!has("behavior") && !has("message") && !has("interrupt"), "bad-answer");
+      const questions = (Array.isArray(open.input.questions) ? open.input.questions : []).map((question) => question?.question);
+      const answers = answer.answers;
+      must(isObject(answers) && Object.keys(answers).length === questions.length && questions.every((question) => Object.hasOwn(answers, question) && typeof answers[question] === "string" && answers[question] !== ""), "bad-answer");
+      const notes = answer.annotations;
+      must(!has("annotations") || (isObject(notes) && Object.entries(notes).every(([question, note]) => questions.includes(question) && isObject(note) && Object.entries(note).every(([key, value]) => ANNOTATION_FIELDS.includes(key) && typeof value === "string"))), "bad-answer");
+      return { behavior: "allow", updatedInput: { questions: open.input.questions, answers, ...(has("annotations") ? { annotations: notes } : {}) } };
+    }
+    must(!has("answers") && !has("annotations"), "bad-answer");
+    if (answer.behavior === "deny") {
+      must(!has("always") || answer.always === false, "bad-answer");
+      return denial(answer);
+    }
+    must(answer.behavior === "allow" && !has("message") && !has("interrupt") && (!has("always") || typeof answer.always === "boolean"), "bad-answer");
+    if (!answer.always) return { behavior: "allow", updatedInput: open.input };
+    const rules = (Array.isArray(open.suggestions) ? open.suggestions : []).filter((suggestion) => suggestion?.type === "addRules" && suggestion.behavior === "allow");
+    must(rules.length > 0, "no-rule");
+    return { behavior: "allow", updatedInput: open.input, updatedPermissions: rules.map((suggestion) => ({ ...suggestion, destination: "localSettings" })) };
+  };
+
+  const commands = {
+    user(command) {
+      shaped(command);
+      must(typeof command.now === "boolean");
+      const item = { qid: command.id, ...checked(command), at: Date.now() };
+      must(pendingFits([item]), "queue-full");
+      if (command.now) {
+        dispatch([item], true);
+        return { state: "sent" };
+      }
+      if (state.session_state === "idle") {
+        const changes = queue.items.length > 0 || queue.paused;
+        const items = queue.items.splice(0);
+        queue.paused = false;
+        if (changes) writeQueue();
+        dispatch([...items, item], false);
+        return { state: "sent" };
+      }
+      queue.paused = false;
+      queue.items.push(item);
+      writeQueue();
+      return { state: "queued" };
+    },
+    edit(command) {
+      const qid = qidOf(command);
+      shaped(command);
+      const item = queue.items.find((entry) => entry.qid === qid);
+      must(item, gone(qid, "already-sent"));
+      const next = checked(command);
+      must(pendingFits([{ ...item, ...next }], qid), "queue-full");
+      Object.assign(item, next);
+      writeQueue();
+      return {};
+    },
+    async unqueue(command) {
+      const qid = qidOf(command);
+      const index = queue.items.findIndex((entry) => entry.qid === qid);
+      if (index >= 0) {
+        queue.items.splice(index, 1);
+        fate.set(qid, "removed");
+        writeQueue();
+        return { state: "removed" };
+      }
+      const message = sent.find((entry) => entry.qids.includes(qid));
+      must(message, gone(qid, "already-taken"));
+      const cancelled = await control(() => query().cancelAsyncMessage(message.uuid));
+      const back = queue.items.findIndex((entry) => entry.qid === qid);
+      if (back >= 0) {
+        queue.items.splice(back, 1);
+        fate.set(qid, "removed");
+        writeQueue();
+        return { state: "removed" };
+      }
+      must(cancelled === true && sent.includes(message), "already-taken");
+      withdraw([message], (entry) => entry.items.filter((item) => item.qid !== qid));
+      fate.set(qid, "removed");
+      return { state: "withdrawn" };
+    },
+    send_now(command) {
+      const qid = qidOf(command);
+      const index = queue.items.findIndex((entry) => entry.qid === qid);
+      must(index >= 0, gone(qid, "already-sent"));
+      const [item] = queue.items.splice(index, 1);
+      writeQueue();
+      dispatch([item], true);
+      return { state: "sent" };
+    },
+    bang(command) {
+      must(typeof command.command === "string");
+      must(bytes(command.command) <= LIMITS.bangCommand, "too-long");
+      bangs.push({ qid: command.id, command: command.command });
+      if (bang) return { state: "waiting" };
+      startBang();
+      return { state: "running" };
+    },
+    answer(command) {
+      must(typeof command.request_id === "string");
+      const id = command.request_id;
+      const open = requests.get(id);
+      must(open, { answered: "already-answered", withdrawn: "withdrawn" }[closed.get(id)] ?? "unknown-request");
+      const decision = decide(open, command);
+      write({ kind: "answered", request_id: id, behavior: decision.behavior, always: Boolean(decision.updatedPermissions), rules: (decision.updatedPermissions ?? []).flatMap((suggestion) => (Array.isArray(suggestion.rules) ? suggestion.rules.map(ruleText) : [])), interrupt: decision.interrupt === true, by: command.id });
+      close(id, "answered");
+      open.resolve(decision);
+      return {};
+    },
+    async interrupt() {
+      if (!queue.paused) {
+        queue.paused = true;
+        writeQueue();
+      }
+      bang?.stop();
+      const watch = { result: false };
+      interrupting = watch;
+      let receipt;
+      try {
+        receipt = await control(() => query().interrupt());
+      } finally {
+        interrupting = null;
+      }
+      const still = Array.isArray(receipt?.still_queued) ? receipt.still_queued : [];
+      const lost = sent.filter((message) => !still.includes(message.uuid));
+      if (watch.result) withdraw(lost);
+      else doomed = [...new Set([...(doomed ?? []), ...lost])];
+      return { still_queued: still };
+    },
+    async set_model(command) {
+      must(Object.hasOwn(command, "model") && (command.model === null || typeof command.model === "string"));
+      const response = await control(() => query().request({ subtype: "set_model", model: command.model ?? undefined }));
+      const model = typeof response?.response?.model === "string" ? response.response.model : null;
+      if (model) state.model = model;
+      changed();
+      return { model };
+    },
+    async set_permission_mode(command) {
+      must(MODES.includes(command.mode));
+      const response = await control(() => query().setPermissionMode(command.mode));
+      const mode = typeof response?.mode === "string" ? response.mode : null;
+      if (mode) state.permission_mode = mode;
+      changed();
+      return { mode };
+    },
+    async set_max_thinking_tokens(command) {
+      must(Object.hasOwn(command, "tokens") && (command.tokens === null || (Number.isInteger(command.tokens) && command.tokens >= 0)));
+      await control(() => query().setMaxThinkingTokens(command.tokens));
+      return {};
+    },
+  };
+
+  return {
+    async apply(command, protocol) {
+      try {
+        must(command.from === undefined || typeof command.from === "string");
+        must(command.at === undefined || typeof command.at === "number");
+        must(command.protocol === protocol, "protocol");
+        must(!ended, "ended");
+        must(Object.hasOwn(commands, command.cmd));
+        return { result: await commands[command.cmd](command) };
+      } catch (error) {
+        if (error instanceof Refused) return error.reply;
+        throw error;
+      }
+    },
+    request(toolName, input, options) {
+      const known = tools.get(options.toolUseID);
+      const entry = {
+        request_id: typeof options.requestId === "string" ? options.requestId : randomUUID(),
+        type: toolName === "AskUserQuestion" ? "question" : "permission",
+        tool_name: toolName,
+        display_name: options.displayName ?? toolName,
+        input,
+        description: options.description ?? null,
+        suggestions: options.suggestions ?? null,
+        blocked_path: options.blockedPath ?? null,
+        tool_use_id: options.toolUseID ?? null,
+        parent_tool_use_id: known?.parent_tool_use_id ?? null,
+        agent_id: options.agentID ?? known?.agent_id ?? null,
+        decision_reason_type: options.decisionReasonType ?? null,
+      };
+      if (ended) return Promise.resolve({ behavior: "deny", message: "The host is ending." });
+      return new Promise((resolve) => {
+        const line = write({ kind: "request", ...entry });
+        const { kind, ...logged } = line ?? entry;
+        requests.set(entry.request_id, { entry, input, suggestions: options.suggestions, resolve });
+        state.requests.push(logged);
+        state.session_state = "requires_action";
+        changed();
+        const withdrawn = () => {
+          if (!requests.has(entry.request_id)) return;
+          write({ kind: "cancelled", request_id: entry.request_id, reason: ended ? "host-ended" : "withdrawn" });
+          close(entry.request_id, "withdrawn");
+          resolve({ behavior: "deny", message: "The request was withdrawn." });
+        };
+        if (options.signal.aborted) withdrawn();
+        else options.signal.addEventListener("abort", withdrawn, { once: true });
+      });
+    },
+    observe(msg) {
+      if (msg.type === "assistant") {
+        for (const block of Array.isArray(msg.message?.content) ? msg.message.content : []) if (block?.type === "tool_use" && typeof block.id === "string") tools.set(block.id, { agent_id: msg.agent_id ?? null, parent_tool_use_id: msg.parent_tool_use_id ?? null });
+      } else if (msg.type === "user" && msg.isReplay === true) taken(msg);
+      else if (msg.type === "result") {
+        tools.clear();
+        if (interrupting) interrupting.result = true;
+        if (doomed) withdraw(doomed.filter((message) => sent.includes(message)));
+        doomed = null;
+        flush();
+      }
+    },
+    end() {
+      this.halt();
+      for (const [id, open] of requests) {
+        write({ kind: "cancelled", request_id: id, reason: "host-ended" });
+        close(id, "withdrawn");
+        open.resolve({ behavior: "deny", message: "The host is ending." });
+      }
+      return queue.items.map(({ qid, text, paths }) => ({ qid, text, paths }));
+    },
+    halt() {
+      ended = true;
+      bangs.length = 0;
+      bang?.stop();
+    },
+  };
+}
+
 function failure(error, stderr) {
   const message = head(String(error?.message ?? error), LIMITS.text);
   const text = `${message}\n${stderr}`;
@@ -519,7 +1109,14 @@ async function run(args) {
     clearImmediate(pending);
     pending = null;
     state.beat_at = Date.now();
-    writeJson(dir, "state.json", cutStrings(state, LIMITS.string, [], (path) => STATE_UNCUT.test(path)));
+    const doc = cutStrings(state, LIMITS.string, [], (path) => STATE_UNCUT.test(path));
+    const largest = doc.requests.map((request, index) => [size(request), index]).sort((a, b) => b[0] - a[0]);
+    for (const [, index] of largest) {
+      if (size(doc) <= LIMITS.state) break;
+      const { request_id, type, tool_name, tool_use_id, agent_id, seq } = doc.requests[index];
+      doc.requests[index] = { request_id, type, tool_name, tool_use_id, agent_id, seq, stub: true };
+    }
+    writeJson(dir, "state.json", doc);
   };
   const changed = () => {
     if (!pending && !state.ended && !lost) pending = setImmediate(saveState);
@@ -532,8 +1129,12 @@ async function run(args) {
   log({ kind: "start", protocol: version.protocol, version: version.version, run: runNumber, id: opts.id, session_id: session, resume: opts.resume, cwd: state.cwd, claude, sdk: version.sdk, node: process.version });
   let loseLock;
   const lockLost = new Promise((resolve) => (loseLock = resolve));
+  let inbox = null;
+  let talk = null;
   const lose = () => {
     lost = true;
+    inbox?.close();
+    talk?.halt();
     clearInterval(beat);
     clearImmediate(pending);
     live.stop();
@@ -555,28 +1156,28 @@ async function run(args) {
     for (const line of lines) if (line.trim()) notices.write("warn", "claude-stderr", line);
   };
 
-  let open = 0;
-  const holdRequest = (signal) =>
-    new Promise((resolve) => {
-      const close = () => {
-        open--;
-        if (!open && state.session_state === "requires_action") state.session_state = "running";
-        changed();
-        resolve({ behavior: "deny", message: "The request was withdrawn." });
-      };
-      open++;
-      state.session_state = "requires_action";
-      changed();
-      if (signal.aborted) close();
-      else signal.addEventListener("abort", close, { once: true });
-    });
+  const write = (entry) => (lost ? null : log(entry));
+  const input = [];
+  let wake = null;
+  const push = (msg) => {
+    input.push(msg);
+    wake?.();
+  };
+  let stopped, onStop;
+  const stopping = new Promise((resolve) => (onStop = resolve));
+  talk = createTalk({ state, write, changed, push, query: () => q, cwd: state.cwd, env: childEnv() });
+  inbox = createInbox(join(dir, "in"), { apply: (command) => talk.apply(command, version.protocol), stop: () => (talk.halt(), onStop((stopped ??= { code: 0, reason: "stopped" }))), write, notices });
 
   let q;
   const converse = async () => {
     try {
       q = sdk.query({
         prompt: (async function* () {
-          await new Promise(() => {});
+          for (;;) {
+            while (input.length) yield input.shift();
+            await new Promise((resolve) => (wake = resolve));
+            wake = null;
+          }
         })(),
         options: {
           pathToClaudeCodeExecutable: claude,
@@ -588,7 +1189,7 @@ async function run(args) {
           includePartialMessages: true,
           thinking: { type: "adaptive", display: "summarized" },
           extraArgs: { "replay-user-messages": null },
-          canUseTool: (_tool, _input, { signal }) => holdRequest(signal),
+          canUseTool: (toolName, toolInput, options) => talk.request(toolName, toolInput, options),
           stderr: takeStderr,
           env: childEnv(),
         },
@@ -602,6 +1203,7 @@ async function run(args) {
       writeJson(dir, "init.json", fitInit(response));
       log({ kind: "initialize", claude_code_version: response.claude_code_version ?? null });
       if (response.claude_code_version && claudeCodeVersion && older(response.claude_code_version, claudeCodeVersion)) notices.write("warn", "host", `Claude Code ${response.claude_code_version} is older than ${claudeCodeVersion}, the version this host's SDK was built for.`);
+      inbox.start();
       const messages = q[Symbol.asyncIterator]();
       for (;;) {
         let next;
@@ -620,6 +1222,7 @@ async function run(args) {
           if (msg.type === "assistant") live.assistant(msg, line.seq);
           if (msg.type === "result") live.turnEnded();
           observe(state, msg);
+          talk.observe(msg);
           changed();
         }
       }
@@ -651,8 +1254,9 @@ async function run(args) {
     await Promise.race([ended, sleep(LIMITS.stop)]);
   };
 
-  const outcome = claude ? await Promise.race([converse(), lockLost, caught]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
-  if (outcome === signalled) {
+  const outcome = claude ? await Promise.race([converse(), lockLost, caught, stopping]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
+  talk.halt();
+  if (outcome === signalled || outcome === stopped) {
     if (!ours()) lose();
     await endClaude();
   }
@@ -662,19 +1266,56 @@ async function run(args) {
     process.stdout.write(`${clock(Date.now())} exit lock-lost 1\n`);
     return refuse(1, `the lock for ${opts.id} no longer names this host, so it stopped without writing more`);
   }
+  await inbox.finish();
+  const unsent = talk.end();
   if (partial.trim()) notices.write("warn", "claude-stderr", partial);
   notices.flush();
-  log({ kind: "exit", code: outcome.code, signal: outcome.signal ?? null, reason: outcome.reason, error: outcome.error ?? null, unsent: [] });
+  log({ kind: "exit", code: outcome.code, signal: outcome.signal ?? null, reason: outcome.reason, error: outcome.error ?? null, unsent });
   clearInterval(beat);
   live.close();
-  state.queue = { ...state.queue, items: [] };
-  state.ended = { at: Date.now(), code: outcome.code, reason: outcome.reason, unsent: [] };
+  state.queue.items = [];
+  state.ended = { at: Date.now(), code: outcome.code, reason: outcome.reason, unsent };
   saveState();
   rmSync(lock, { force: true });
   return outcome.code;
 }
 
-const COMMANDS = { run };
+function send(args) {
+  const reply = (code, value) => {
+    process.stdout.write(`${JSON.stringify(value)}\n`);
+    return code;
+  };
+  const bad = () => reply(2, { ok: false, error: "bad-command" });
+  if (args[0] !== "--id" || !UUID.test(args[1] ?? "") || args.length < 3) return bad();
+  let command;
+  try {
+    command = JSON.parse(args.slice(2).join(""));
+  } catch {
+    return bad();
+  }
+  if (!isObject(command) || typeof command.cmd !== "string" || (command.id !== undefined && !(typeof command.id === "string" && UUID.test(command.id)))) return bad();
+  const dir = join(ROOT, "hosts", args[1]);
+  let folder;
+  try {
+    folder = statSync(dir).isDirectory();
+  } catch {
+    folder = false;
+  }
+  if (!folder) return reply(3, { ok: false, error: "no-host" });
+  if (readJson(join(dir, "state.json"))?.ended) return reply(4, { ok: false, error: "ended" });
+  const at = Date.now();
+  const protocol = JSON.parse(readFileSync(join(HERE, "version.json"), "utf8")).protocol;
+  const full = { ...command, id: command.id ?? randomUUID(), at: command.at ?? at, protocol: command.protocol ?? protocol };
+  const inbox = join(dir, "in");
+  const name = `${String(at).padStart(13, "0")}-${full.id}.json`;
+  const tmp = join(inbox, `.${name}.tmp`);
+  mkdirSync(inbox, { recursive: true, mode: FOLDER });
+  writeFileSync(tmp, JSON.stringify(full), { mode: PRIVATE });
+  renameSync(tmp, join(inbox, name));
+  return reply(0, { ok: true, id: full.id });
+}
+
+const COMMANDS = { run, send };
 
 async function main([name, ...args]) {
   const command = COMMANDS[name];

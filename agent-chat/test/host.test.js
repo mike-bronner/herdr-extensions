@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -149,8 +149,11 @@ for (const name of ["plain", "think", "tool", "subagent", "bash", "interrupt"]) 
     assert.equal(result.code, 0);
     assert.deepEqual(lines.map((line) => line.seq), lines.map((_, index) => index + 1));
     assert.ok(lines.every((line, index) => Number.isInteger(line.at) && (index === 0 || line.at >= lines[index - 1].at)));
-    assert.deepEqual(lines.map((line) => line.kind), ["start", "initialize", ...logged(name).map(() => "sdk"), "exit"]);
+    const asked = fixture(name).filter(isRequest).map((line) => line.msg.request_id);
+    assert.deepEqual(lines.filter((line) => !["request", "cancelled"].includes(line.kind)).map((line) => line.kind), ["start", "initialize", ...logged(name).map(() => "sdk"), "exit"]);
     assert.deepEqual(kinds(lines, "sdk").map((line) => line.msg), logged(name));
+    assert.deepEqual(kinds(lines, "request").map((line) => line.request_id), asked);
+    assert.deepEqual(kinds(lines, "cancelled").map((line) => [line.request_id, line.reason]), asked.map((id) => [id, "withdrawn"]));
     assert.ok(lines.every((line) => !("cut" in line) && !("dropped" in line)));
     assert.deepEqual(state(ctx).tasks, []);
     assert.equal(state(ctx).session_state, "idle");
@@ -989,4 +992,762 @@ test("the host prints one readable line per log line on its terminal", async (t)
   const lines = log(ctx);
   assert.equal(printed.length, lines.length);
   printed.forEach((text, index) => assert.match(text, new RegExp(`^\\d\\d:\\d\\d:\\d\\d ${lines[index].kind}\\b`)));
+});
+
+let stamp = Date.now();
+const TEST_PATH = `${NODE_DIR}:/bin:/usr/bin`;
+const turn = () => ({ type: "system", subtype: "init", session_id: SESSION, model: "claude-opus-5-5", permissionMode: "default", uuid: randomUUID() });
+const ended = () => ({ type: "result", subtype: "success", is_error: false, session_id: SESSION, uuid: randomUUID() });
+const out = (msg) => ({ dir: "out", msg });
+const expectUser = { dir: "expect", msg: { type: "user" } };
+const gate = (ctx, name) => join(ctx.base, `gate-${name}`);
+const awaitGate = (ctx, name) => ({ dir: "await", msg: gate(ctx, name) });
+const openGate = (ctx, name) => writeFileSync(gate(ctx, name), "");
+const strip = (line) => ({ ...line, seq: 0, at: 0 });
+
+function command(ctx, body, { id = randomUUID(), name, text } = {}) {
+  stamp = Math.max(stamp + 1, Date.now());
+  writeFileSync(join(folder(ctx), "in", name ?? `${String(stamp).padStart(13, "0")}-${id}.json`), text ?? JSON.stringify({ protocol: 1, id, from: "test-copy", at: stamp, ...body }));
+  return id;
+}
+const acked = (ctx, id) => waitFor(() => log(ctx).find((line) => line.kind === "ack" && line.cmd_id === id));
+const ask = (ctx, body, options) => acked(ctx, command(ctx, body, options));
+const okAck = (id, cmd, result) => ({ seq: 0, at: 0, kind: "ack", cmd_id: id, cmd, from: "test-copy", ok: true, result });
+const errorAck = (id, cmd, error, message = null, paths = null) => ({ seq: 0, at: 0, kind: "ack", cmd_id: id, cmd, from: "test-copy", ok: false, error, message, paths });
+const userSent = (run) => run.record().filter((entry) => entry.in?.type === "user").map((entry) => entry.in);
+const controlsSent = (run, subtype) => run.record().filter((entry) => entry.in?.type === "control_request" && entry.in.request?.subtype === subtype).map((entry) => entry.in.request);
+const decisions = (run) => run.record().filter((entry) => entry.in?.type === "control_response").map((entry) => entry.in.response);
+const decided = (run, count) => waitFor(() => decisions(run).length === count && decisions(run));
+const lastQueue = (ctx) => kinds(log(ctx), "queue").at(-1);
+
+async function session(t, script, options = {}) {
+  const ctx = setup(t);
+  const run = start(ctx, ["run", "--id", ID], { wire: custom(ctx, typeof script === "function" ? script(ctx) : script), hold: true, ...options });
+  await waitFor(() => kinds(log(ctx), "initialize").length === 1);
+  return { ctx, run };
+}
+
+const busy = (ctx) => [expectUser, out(turn()), { dir: "replay" }, awaitGate(ctx, "busy")];
+
+test("a user message at idle goes out at once with its paths, its own uuid and an empty session id, and its replay marks it taken", async (t) => {
+  const { ctx, run } = await session(t, [expectUser, out(turn()), { dir: "replay" }]);
+  const spaced = join(ctx.project, 'my "notes" file.txt');
+  writeFileSync(spaced, "");
+  const plain = join(ctx.project, "plain.txt");
+  writeFileSync(plain, "");
+  const id = command(ctx, { cmd: "user", text: "Read these.  ", paths: [plain, spaced], now: false });
+  assert.deepEqual(strip(await acked(ctx, id)), okAck(id, "user", { state: "sent" }));
+  const taken = await waitFor(() => kinds(log(ctx), "taken")[0]);
+  const [message] = userSent(run);
+  const sentLine = kinds(log(ctx), "sent")[0];
+  assert.deepEqual(message, { type: "user", message: { role: "user", content: `Read these. ${plain} "${ctx.project}/my \\"notes\\" file.txt"` }, parent_tool_use_id: null, session_id: "", uuid: message.uuid });
+  assert.deepEqual(strip(sentLine), { seq: 0, at: 0, kind: "sent", qids: [id], uuid: message.uuid, now: false, context: 0 });
+  assert.deepEqual(strip(taken), { seq: 0, at: 0, kind: "taken", qids: [id], uuid: message.uuid, replay_uuid: message.uuid });
+  assert.ok(sentLine.seq < kinds(log(ctx), "ack")[0].seq);
+  assert.equal(existsSync(join(folder(ctx), "in", `${String(stamp).padStart(13, "0")}-${id}.json`)), false);
+  assert.equal(state(ctx).session_state, "running");
+});
+
+test("a replay with another uuid is matched to its message by text, in send order", async (t) => {
+  const { ctx, run } = await session(t, [expectUser, expectUser, { dir: "replay", nth: 1, uuid: "replayed-elsewhere" }]);
+  const first = await ask(ctx, { cmd: "user", text: "Match me by text.", paths: [], now: false });
+  const second = await ask(ctx, { cmd: "user", text: "Match me by text.", paths: [], now: true });
+  assert.deepEqual([first.result, second.result], [{ state: "sent" }, { state: "sent" }]);
+  const taken = await waitFor(() => kinds(log(ctx), "taken")[0]);
+  assert.deepEqual(strip(taken), { seq: 0, at: 0, kind: "taken", qids: [first.cmd_id], uuid: userSent(run)[0].uuid, replay_uuid: "replayed-elsewhere" });
+  await sleep(200);
+  assert.equal(kinds(log(ctx), "taken").length, 1);
+});
+
+test("the inbox applies files in name order, deletes each after its ack, and skips dot files and other extensions", async (t) => {
+  const { ctx } = await session(t, [expectUser, out(turn()), { dir: "replay" }, expectUser]);
+  const inbox = join(folder(ctx), "in");
+  writeFileSync(join(inbox, ".hidden.json"), "{}");
+  writeFileSync(join(inbox, "notes.txt"), "{}");
+  const gateId = randomUUID();
+  const gateName = `0000000000000-${gateId}.json`;
+  const whole = JSON.stringify({ protocol: 1, id: gateId, cmd: "set_max_thinking_tokens", from: "test-copy", tokens: 1 });
+  command(ctx, {}, { name: gateName, text: whole.slice(0, 10) });
+  await sleep(300);
+  const late = randomUUID();
+  const early = randomUUID();
+  command(ctx, { cmd: "user", text: "second", paths: [], now: false }, { id: late, name: `0000000000002-${late}.json` });
+  command(ctx, { cmd: "user", text: "first", paths: [], now: false }, { id: early, name: `0000000000001-${early}.json` });
+  await sleep(300);
+  assert.deepEqual(kinds(log(ctx), "ack"), []);
+  command(ctx, {}, { name: gateName, text: whole });
+  await acked(ctx, late);
+  assert.deepEqual(kinds(log(ctx), "ack").map((line) => line.cmd_id), [gateId, early, late]);
+  assert.deepEqual(kinds(log(ctx), "ack").slice(1).map((line) => line.result.state), ["sent", "queued"]);
+  assert.deepEqual(readdirSync(inbox).sort(), [".hidden.json", "notes.txt"]);
+});
+
+test("a file with a bad name or an id that differs from its name is renamed .bad and acked bad-command", async (t) => {
+  const { ctx } = await session(t, []);
+  const inbox = join(folder(ctx), "in");
+  const id = randomUUID();
+  command(ctx, { cmd: "user", text: "x", paths: [], now: false }, { id, name: `soon-${id}.json` });
+  const other = randomUUID();
+  command(ctx, { cmd: "user", text: "x", paths: [], now: false }, { id: other, name: `0000000000003-${randomUUID()}.json` });
+  await waitFor(() => kinds(log(ctx), "ack").length === 2);
+  assert.deepEqual(kinds(log(ctx), "ack").map(strip), [errorAck(other, "user", "bad-command"), errorAck(id, "user", "bad-command")]);
+  assert.deepEqual(readdirSync(inbox).filter((name) => name.endsWith(".json")), []);
+  assert.equal(readdirSync(inbox).filter((name) => name.endsWith(".json.bad")).length, 2);
+});
+
+test("a half-written file is tried again and applied once it is whole", async (t) => {
+  const { ctx } = await session(t, []);
+  const id = randomUUID();
+  const name = `${String(Date.now()).padStart(13, "0")}-${id}.json`;
+  const whole = JSON.stringify({ protocol: 1, id, cmd: "set_max_thinking_tokens", from: "test-copy", tokens: 1024 });
+  command(ctx, {}, { name, text: whole.slice(0, 20) });
+  await sleep(600);
+  assert.deepEqual(kinds(log(ctx), "ack"), []);
+  command(ctx, {}, { name, text: whole });
+  assert.deepEqual(strip(await acked(ctx, id)), okAck(id, "set_max_thinking_tokens", {}));
+});
+
+test("a file that never parses is renamed .bad after 5 s and acked unreadable with the parse error", async (t) => {
+  const { ctx } = await session(t, []);
+  const id = randomUUID();
+  const name = `${String(Date.now()).padStart(13, "0")}-${id}.json`;
+  command(ctx, {}, { name, text: '{"protocol": 1, "id": ' });
+  await sleep(4000);
+  assert.deepEqual(kinds(log(ctx), "ack"), []);
+  const ack = await waitFor(() => kinds(log(ctx), "ack")[0], 4000);
+  assert.deepEqual({ ...strip(ack), message: typeof ack.message }, { seq: 0, at: 0, kind: "ack", cmd_id: null, cmd: null, from: null, ok: false, error: "unreadable", message: "string", paths: null });
+  assert.ok(ack.message.length > 0);
+  assert.deepEqual(readdirSync(join(folder(ctx), "in")), [`${name}.bad`]);
+});
+
+test("an inbox entry that is not a file of the host's user is renamed .bad with an error notice and never applied", async (t) => {
+  const { ctx, run } = await session(t, []);
+  const id = randomUUID();
+  const target = join(ctx.base, "elsewhere.json");
+  writeFileSync(target, JSON.stringify({ protocol: 1, id, cmd: "user", text: "x", paths: [], now: false }));
+  const name = `${String(Date.now()).padStart(13, "0")}-${id}.json`;
+  symlinkSync(target, join(folder(ctx), "in", name));
+  const notice = await waitFor(() => kinds(log(ctx), "notice").find((line) => line.level === "error"));
+  assert.equal(notice.source, "host");
+  assert.ok(notice.text.includes(name));
+  await sleep(300);
+  assert.deepEqual(kinds(log(ctx), "ack"), []);
+  assert.deepEqual(userSent(run), []);
+  assert.deepEqual(readdirSync(join(folder(ctx), "in")), [`${name}.bad`]);
+});
+
+test("a command of another protocol, an unknown cmd or a field of the wrong type is refused and changes nothing", async (t) => {
+  const { ctx, run } = await session(t, []);
+  const cases = [
+    [{ cmd: "user", text: "x", paths: [], now: false, protocol: 2 }, "protocol"],
+    [{ cmd: "dance" }, "bad-command"],
+    [{ cmd: "user", text: "x", paths: [] }, "bad-command"],
+    [{ cmd: "user", text: "x", paths: ["relative.txt"], now: false }, "bad-command"],
+    [{ cmd: "user", text: "x", paths: ["/tmp/a\nb"], now: false }, "bad-command"],
+    [{ cmd: "user", text: 7, paths: [], now: false }, "bad-command"],
+    [{ cmd: "user", text: "x", paths: [], now: false, from: 3 }, "bad-command"],
+    [{ cmd: "set_permission_mode", mode: "yolo" }, "bad-command"],
+    [{ cmd: "set_model" }, "bad-command"],
+    [{ cmd: "set_max_thinking_tokens", tokens: -1 }, "bad-command"],
+    [{ cmd: "bang", command: 5 }, "bad-command"],
+    [{ cmd: "edit", qid: "not-a-uuid", text: "x", paths: [] }, "bad-command"],
+    [{ cmd: "answer" }, "bad-command"],
+  ];
+  for (const [body, error] of cases) {
+    const ack = await ask(ctx, body);
+    assert.equal(ack.ok, false, JSON.stringify(body));
+    assert.equal(ack.error, error, JSON.stringify(body));
+  }
+  assert.deepEqual(userSent(run), []);
+  assert.deepEqual(kinds(log(ctx), "queue"), []);
+});
+
+test("text over the message bound, measured escaped, is too-long, and a missing path is missing-path with the paths", async (t) => {
+  const { ctx, run } = await session(t, [expectUser]);
+  const quotes = '"'.repeat(32 * KIB + 1);
+  const long = await ask(ctx, { cmd: "user", text: quotes, paths: [], now: false });
+  assert.deepEqual(strip(long), errorAck(long.cmd_id, "user", "too-long"));
+  const gone = join(ctx.project, "gone.txt");
+  const here = join(ctx.project, "here.txt");
+  writeFileSync(here, "");
+  const missing = await ask(ctx, { cmd: "user", text: "x", paths: [here, gone], now: false });
+  assert.deepEqual(strip(missing), errorAck(missing.cmd_id, "user", "missing-path", null, [gone]));
+  const full = await ask(ctx, { cmd: "user", text: "a".repeat(64 * KIB), paths: [], now: false });
+  assert.equal(full.result.state, "sent");
+  await waitFor(() => userSent(run).length === 1);
+  assert.equal(userSent(run)[0].message.content.length, 64 * KIB);
+  assert.equal(kinds(log(ctx), "sdk").length, 0);
+  await waitFor(() => state(ctx).session_state === "running");
+});
+
+test("a user message while a turn runs is queued, and the result sends every held item as one message joined by a blank line", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), out(ended()), expectUser]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const one = await ask(ctx, { cmd: "user", text: "then this", paths: [], now: false });
+  const two = await ask(ctx, { cmd: "user", text: "and this", paths: [], now: false });
+  assert.deepEqual([one.result, two.result], [{ state: "queued" }, { state: "queued" }]);
+  const queued = lastQueue(ctx);
+  assert.deepEqual({ ...strip(queued), items: queued.items.map(({ at, ...item }) => [item, Number.isInteger(at)]) }, { seq: 0, at: 0, kind: "queue", paused: false, items: [[{ qid: one.cmd_id, text: "then this", paths: [] }, true], [{ qid: two.cmd_id, text: "and this", paths: [] }, true]] });
+  await waitFor(() => JSON.stringify(state(ctx).queue) === JSON.stringify({ paused: queued.paused, items: queued.items }));
+  openGate(ctx, "busy");
+  await waitFor(() => userSent(run).length === 2);
+  const sent = await waitFor(() => kinds(log(ctx), "sent")[1]);
+  assert.deepEqual({ ...strip(sent), uuid: typeof sent.uuid }, { seq: 0, at: 0, kind: "sent", qids: [one.cmd_id, two.cmd_id], uuid: "string", now: false, context: 0 });
+  assert.equal(userSent(run)[1].message.content, "then this\n\nand this");
+  assert.deepEqual(lastQueue(ctx).items, []);
+  assert.ok(lastQueue(ctx).seq < sent.seq);
+});
+
+test("pending counts held items and sent ones not yet taken, and refuses a message past 20 items with queue-full", async (t) => {
+  const { ctx } = await session(t, (ctx) => [expectUser, out(turn()), awaitGate(ctx, "never")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  for (let index = 0; index < 19; index++) assert.equal((await ask(ctx, { cmd: "user", text: `item ${index}`, paths: [], now: false })).result.state, "queued");
+  const full = await ask(ctx, { cmd: "user", text: "one more", paths: [], now: false });
+  assert.deepEqual(strip(full), errorAck(full.cmd_id, "user", "queue-full"));
+  const now = await ask(ctx, { cmd: "user", text: "one more now", paths: [], now: true });
+  assert.equal(now.error, "queue-full");
+  assert.equal(lastQueue(ctx).items.length, 19);
+});
+
+test("pending text is measured escaped, a message that fills it exactly fits, and one byte more is queue-full", async (t) => {
+  const { ctx } = await session(t, (ctx) => [expectUser, out(turn()), awaitGate(ctx, "never")]);
+  await ask(ctx, { cmd: "user", text: "go", paths: [], now: false });
+  assert.equal((await ask(ctx, { cmd: "user", text: "a".repeat(64 * KIB), paths: [], now: false })).result.state, "queued");
+  assert.equal((await ask(ctx, { cmd: "user", text: '"'.repeat(20000), paths: [], now: false })).error, "queue-full");
+  assert.equal((await ask(ctx, { cmd: "user", text: "b".repeat(96 * KIB - 64 * KIB - 2), paths: [], now: false })).result.state, "queued");
+  assert.equal((await ask(ctx, { cmd: "user", text: "x", paths: [], now: false })).error, "queue-full");
+  assert.equal((await ask(ctx, { cmd: "user", text: "x", paths: [], now: true })).error, "queue-full");
+});
+
+test("edit replaces a held item's text and paths, counts its new text in place of the old, and refuses sent and unknown items", async (t) => {
+  const { ctx } = await session(t, (ctx) => [expectUser, out(turn()), awaitGate(ctx, "never")]);
+  const first = await ask(ctx, { cmd: "user", text: "go", paths: [], now: false });
+  const other = await ask(ctx, { cmd: "user", text: "a".repeat(60000), paths: [], now: false });
+  const held = await ask(ctx, { cmd: "user", text: "a".repeat(30000), paths: [], now: false });
+  const file = join(ctx.project, "edit.txt");
+  writeFileSync(file, "");
+  const edit = (text, paths = []) => ask(ctx, { cmd: "edit", qid: held.cmd_id, text, paths });
+  const room = 96 * KIB - 2 - 60000;
+  const fits = await edit("b".repeat(room), [file]);
+  assert.deepEqual(strip(fits), okAck(fits.cmd_id, "edit", {}));
+  assert.deepEqual(lastQueue(ctx).items.map(({ qid, text, paths }) => [qid, text.length, paths]), [[other.cmd_id, 60000, []], [held.cmd_id, room, [file]]]);
+  assert.equal((await edit("c".repeat(room + 1))).error, "queue-full");
+  assert.equal((await edit("d".repeat(64 * KIB + 1))).error, "too-long");
+  assert.deepEqual((await edit("x", [join(ctx.project, "nope")])).paths, [join(ctx.project, "nope")]);
+  assert.equal((await ask(ctx, { cmd: "edit", qid: first.cmd_id, text: "x", paths: [] })).error, "already-sent");
+  assert.equal((await ask(ctx, { cmd: "edit", qid: randomUUID(), text: "x", paths: [] })).error, "unknown-qid");
+  assert.equal(lastQueue(ctx).items[1].text.length, room);
+});
+
+test("unqueue removes a held item, and refuses a taken or unknown one", async (t) => {
+  const { ctx } = await session(t, (ctx) => busy(ctx));
+  const first = await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const held = await ask(ctx, { cmd: "user", text: "held", paths: [], now: false });
+  const kept = await ask(ctx, { cmd: "user", text: "kept", paths: [], now: false });
+  const removed = await ask(ctx, { cmd: "unqueue", qid: held.cmd_id });
+  assert.deepEqual(strip(removed), okAck(removed.cmd_id, "unqueue", { state: "removed" }));
+  assert.deepEqual(lastQueue(ctx).items.map((item) => item.qid), [kept.cmd_id]);
+  assert.equal((await ask(ctx, { cmd: "unqueue", qid: first.cmd_id })).error, "already-taken");
+  assert.equal((await ask(ctx, { cmd: "unqueue", qid: randomUUID() })).error, "unknown-qid");
+  assert.equal((await ask(ctx, { cmd: "unqueue", qid: held.cmd_id })).error, "unknown-qid");
+});
+
+test("unqueue of a sent message calls cancel_async_message, writes withdrawn when Claude Code drops it, and already-taken when it does not", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), { dir: "reply", subtype: "cancel_async_message", response: { cancelled: true } }, { dir: "reply", subtype: "cancel_async_message", response: { cancelled: false } }]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const dropped = await ask(ctx, { cmd: "user", text: "drop me", paths: [], now: true });
+  const kept = await ask(ctx, { cmd: "user", text: "keep me", paths: [], now: true });
+  const [, droppedMessage, keptMessage] = await waitFor(() => userSent(run).length === 3 && userSent(run));
+  const withdrawnAck = await ask(ctx, { cmd: "unqueue", qid: dropped.cmd_id });
+  assert.deepEqual(strip(withdrawnAck), okAck(withdrawnAck.cmd_id, "unqueue", { state: "withdrawn" }));
+  assert.deepEqual(strip(kinds(log(ctx), "withdrawn")[0]), { seq: 0, at: 0, kind: "withdrawn", qids: [dropped.cmd_id], uuid: droppedMessage.uuid, requeued: false, context: 0 });
+  const takenAck = await ask(ctx, { cmd: "unqueue", qid: kept.cmd_id });
+  assert.equal(takenAck.error, "already-taken");
+  assert.deepEqual(controlsSent(run, "cancel_async_message"), [{ subtype: "cancel_async_message", message_uuid: droppedMessage.uuid }, { subtype: "cancel_async_message", message_uuid: keptMessage.uuid }]);
+  assert.equal(kinds(log(ctx), "withdrawn").length, 1);
+});
+
+test("unqueue of one item of a message that carries several puts the other items back at the head of the queue", async (t) => {
+  const { ctx } = await session(t, (ctx) => [...busy(ctx), out(ended()), awaitGate(ctx, "after"), { dir: "reply", subtype: "cancel_async_message", response: { cancelled: true } }]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const one = await ask(ctx, { cmd: "user", text: "one", paths: [], now: false });
+  const two = await ask(ctx, { cmd: "user", text: "two", paths: [], now: false });
+  openGate(ctx, "busy");
+  await waitFor(() => kinds(log(ctx), "sent").length === 2);
+  const later = await ask(ctx, { cmd: "user", text: "later", paths: [], now: false });
+  await ask(ctx, { cmd: "unqueue", qid: one.cmd_id });
+  const withdrawn = kinds(log(ctx), "withdrawn")[0];
+  assert.deepEqual([withdrawn.qids, withdrawn.requeued], [[one.cmd_id, two.cmd_id], true]);
+  assert.deepEqual(lastQueue(ctx).items.map((item) => item.qid), [two.cmd_id, later.cmd_id]);
+});
+
+test("send_now and now: true send one item at once mid-turn and leave the other held items and paused as they were", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => busy(ctx));
+  const first = await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const held = await ask(ctx, { cmd: "user", text: "held", paths: [], now: false });
+  const pushed = await ask(ctx, { cmd: "user", text: "pushed", paths: [], now: false });
+  const nowAck = await ask(ctx, { cmd: "send_now", qid: pushed.cmd_id });
+  assert.deepEqual(strip(nowAck), okAck(nowAck.cmd_id, "send_now", { state: "sent" }));
+  const direct = await ask(ctx, { cmd: "user", text: "direct", paths: [], now: true });
+  assert.deepEqual(direct.result, { state: "sent" });
+  assert.deepEqual(kinds(log(ctx), "sent").slice(1).map((line) => [line.qids, line.now]), [[[pushed.cmd_id], true], [[direct.cmd_id], true]]);
+  await waitFor(() => userSent(run).length === 3);
+  assert.deepEqual(userSent(run).slice(1).map((msg) => msg.message.content), ["pushed", "direct"]);
+  assert.deepEqual(lastQueue(ctx).items.map((item) => item.qid), [held.cmd_id]);
+  assert.equal(lastQueue(ctx).paused, false);
+  assert.equal((await ask(ctx, { cmd: "send_now", qid: pushed.cmd_id })).error, "already-sent");
+  assert.equal((await ask(ctx, { cmd: "send_now", qid: first.cmd_id })).error, "already-sent");
+  assert.equal((await ask(ctx, { cmd: "send_now", qid: randomUUID() })).error, "unknown-qid");
+});
+
+test("interrupt pauses the queue, keeps a message Claude Code still holds, and at the result returns the others to the head of the queue", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), { dir: "reply", subtype: "interrupt", keep: [2] }, { dir: "expect", msg: { subtype: "interrupt" } }, out(assistant("partial")), out(ended()), expectUser, { dir: "replay" }, { dir: "replay", nth: 2 }]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const lost = await ask(ctx, { cmd: "user", text: "mid lost", paths: [], now: true });
+  const kept = await ask(ctx, { cmd: "user", text: "mid kept", paths: [], now: true });
+  const held = await ask(ctx, { cmd: "user", text: "held", paths: [], now: false });
+  const [, lostMessage, keptMessage] = await waitFor(() => userSent(run).length === 3 && userSent(run));
+  openGate(ctx, "busy");
+  const stop = await ask(ctx, { cmd: "interrupt" });
+  assert.deepEqual(strip(stop), okAck(stop.cmd_id, "interrupt", { still_queued: [keptMessage.uuid] }));
+  assert.deepEqual(controlsSent(run, "interrupt"), [{ subtype: "interrupt" }]);
+  const withdrawn = await waitFor(() => kinds(log(ctx), "withdrawn")[0]);
+  assert.deepEqual(strip(withdrawn), { seq: 0, at: 0, kind: "withdrawn", qids: [lost.cmd_id], uuid: lostMessage.uuid, requeued: true, context: 0 });
+  await waitFor(() => state(ctx).session_state === "idle");
+  assert.deepEqual([lastQueue(ctx).paused, lastQueue(ctx).items.map((item) => item.qid)], [true, [lost.cmd_id, held.cmd_id]]);
+  assert.equal(kinds(log(ctx), "sent").length, 3);
+  const next = await ask(ctx, { cmd: "user", text: "next", paths: [], now: false });
+  assert.deepEqual(next.result, { state: "sent" });
+  await waitFor(() => kinds(log(ctx), "taken").length === 3);
+  assert.deepEqual(kinds(log(ctx), "sent")[3].qids, [lost.cmd_id, held.cmd_id, next.cmd_id]);
+  assert.equal(userSent(run)[3].message.content, "mid lost\n\nheld\n\nnext");
+  assert.deepEqual(kinds(log(ctx), "taken").slice(1).map((line) => line.qids), [[lost.cmd_id, held.cmd_id, next.cmd_id], [kept.cmd_id]]);
+  assert.deepEqual([lastQueue(ctx).paused, lastQueue(ctx).items], [false, []]);
+});
+
+test("an interrupt whose turn result comes before Claude Code's answer still returns the lost message to the queue", async (t) => {
+  const { ctx } = await session(t, (ctx) => [...busy(ctx), { dir: "reply", subtype: "interrupt", delay: 300 }, { dir: "expect", msg: { subtype: "interrupt" } }, out(ended())]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const lost = await ask(ctx, { cmd: "user", text: "lost", paths: [], now: true });
+  openGate(ctx, "busy");
+  const stop = await ask(ctx, { cmd: "interrupt" });
+  const result = kinds(log(ctx), "sdk").findLast((line) => line.msg.type === "result");
+  const withdrawn = await waitFor(() => kinds(log(ctx), "withdrawn")[0]);
+  assert.ok(result.seq < stop.seq);
+  assert.deepEqual([withdrawn.qids, withdrawn.requeued], [[lost.cmd_id], true]);
+  assert.deepEqual([lastQueue(ctx).paused, lastQueue(ctx).items.map((item) => item.qid)], [true, [lost.cmd_id]]);
+});
+
+test("a user message after an interrupt, while the turn still runs, is queued and clears paused", async (t) => {
+  const { ctx } = await session(t, (ctx) => busy(ctx));
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  await ask(ctx, { cmd: "interrupt" });
+  assert.equal(lastQueue(ctx).paused, true);
+  const next = await ask(ctx, { cmd: "user", text: "next", paths: [], now: false });
+  assert.deepEqual(next.result, { state: "queued" });
+  assert.deepEqual([lastQueue(ctx).paused, lastQueue(ctx).items.map((item) => item.qid)], [false, [next.cmd_id]]);
+});
+
+test("a late replay of a withdrawn message recalls the message that sent its items and ! results again, so each reaches Claude Code once", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), { dir: "expect", msg: { subtype: "interrupt" } }, out(ended()), expectUser, awaitGate(ctx, "late"), { dir: "replay", nth: 1 }, { dir: "reply", subtype: "cancel_async_message", response: { cancelled: true } }], { env: { PATH: TEST_PATH } });
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  await ask(ctx, { cmd: "bang", command: "printf ctx" });
+  await waitFor(() => state(ctx).pending_context === 1);
+  const item = await ask(ctx, { cmd: "user", text: "item", paths: [], now: true });
+  openGate(ctx, "busy");
+  await ask(ctx, { cmd: "interrupt" });
+  await waitFor(() => kinds(log(ctx), "withdrawn").length === 1);
+  const other = await ask(ctx, { cmd: "user", text: "other", paths: [], now: false });
+  await waitFor(() => userSent(run).length === 3);
+  const [, firstCopy, secondCopy] = userSent(run);
+  assert.deepEqual(kinds(log(ctx), "sent")[2].qids, [item.cmd_id, other.cmd_id]);
+  assert.equal(kinds(log(ctx), "sent")[2].context, 1);
+  openGate(ctx, "late");
+  const recalled = await waitFor(() => kinds(log(ctx), "withdrawn")[1]);
+  assert.deepEqual(strip(kinds(log(ctx), "taken")[1]), { seq: 0, at: 0, kind: "taken", qids: [item.cmd_id], uuid: firstCopy.uuid, replay_uuid: firstCopy.uuid });
+  assert.deepEqual(controlsSent(run, "cancel_async_message"), [{ subtype: "cancel_async_message", message_uuid: secondCopy.uuid }]);
+  assert.deepEqual(strip(recalled), { seq: 0, at: 0, kind: "withdrawn", qids: [item.cmd_id, other.cmd_id], uuid: secondCopy.uuid, requeued: true, context: 0 });
+  assert.deepEqual(lastQueue(ctx).items.map((entry) => entry.qid), [other.cmd_id]);
+  await waitFor(() => state(ctx).pending_context === 0);
+});
+
+test("a message a second interrupt withdraws while a late replay recalls it never puts the taken item back in the queue", async (t) => {
+  const interrupted = { dir: "expect", msg: { subtype: "interrupt" } };
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), interrupted, out(ended()), expectUser, interrupted, awaitGate(ctx, "late"), { dir: "replay", nth: 1 }, { dir: "reply", subtype: "cancel_async_message", response: { cancelled: true }, delay: 300 }, { dir: "expect", msg: { subtype: "cancel_async_message" } }, out(ended()), expectUser]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const x = await ask(ctx, { cmd: "user", text: "X", paths: [], now: true });
+  openGate(ctx, "busy");
+  await ask(ctx, { cmd: "interrupt" });
+  await waitFor(() => kinds(log(ctx), "withdrawn").length === 1);
+  const y = await ask(ctx, { cmd: "user", text: "Y", paths: [], now: false });
+  await waitFor(() => userSent(run).length === 3);
+  assert.deepEqual(kinds(log(ctx), "sent")[2].qids, [x.cmd_id, y.cmd_id]);
+  await ask(ctx, { cmd: "interrupt" });
+  openGate(ctx, "late");
+  const second = await waitFor(() => kinds(log(ctx), "withdrawn")[1]);
+  await waitFor(() => controlsSent(run, "cancel_async_message").length === 1);
+  await sleep(500);
+  assert.deepEqual(kinds(log(ctx), "taken")[1].qids, [x.cmd_id]);
+  assert.ok(kinds(log(ctx), "taken")[1].seq < second.seq);
+  assert.deepEqual([second.qids, second.requeued], [[x.cmd_id, y.cmd_id], true]);
+  assert.equal(kinds(log(ctx), "withdrawn").length, 2);
+  assert.deepEqual(lastQueue(ctx).items.map((item) => item.qid), [y.cmd_id]);
+  const z = await ask(ctx, { cmd: "user", text: "Z", paths: [], now: false });
+  await waitFor(() => userSent(run).length === 4);
+  assert.deepEqual(kinds(log(ctx), "sent")[3].qids, [y.cmd_id, z.cmd_id]);
+  assert.equal(userSent(run)[3].message.content, "Y\n\nZ");
+});
+
+test("unqueue of a message an interrupt's result withdraws while Claude Code answers the cancel removes the item and does not requeue it", async (t) => {
+  const { ctx } = await session(t, (ctx) => [...busy(ctx), { dir: "expect", msg: { subtype: "interrupt" } }, { dir: "reply", subtype: "cancel_async_message", response: { cancelled: true }, delay: 300 }, { dir: "expect", msg: { subtype: "cancel_async_message" } }, out(ended())]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const drop = await ask(ctx, { cmd: "user", text: "drop", paths: [], now: true });
+  openGate(ctx, "busy");
+  await ask(ctx, { cmd: "interrupt" });
+  const ack = await ask(ctx, { cmd: "unqueue", qid: drop.cmd_id });
+  const withdrawn = kinds(log(ctx), "withdrawn")[0];
+  assert.ok(withdrawn.seq < ack.seq);
+  assert.deepEqual(strip(ack), okAck(ack.cmd_id, "unqueue", { state: "removed" }));
+  assert.deepEqual(lastQueue(ctx).items, []);
+  assert.equal((await ask(ctx, { cmd: "send_now", qid: drop.cmd_id })).error, "unknown-qid");
+});
+
+test("an error while handling one inbox file writes an error notice, deletes the file, and the next command is still applied", async (t) => {
+  const { ctx } = await session(t, []);
+  const inbox = join(folder(ctx), "in");
+  const id = randomUUID();
+  const name = `0000000000001-soon-${id}.json`;
+  mkdirSync(join(inbox, `${name}.bad`));
+  command(ctx, { cmd: "interrupt" }, { id, name });
+  const next = await ask(ctx, { cmd: "set_max_thinking_tokens", tokens: 1 });
+  assert.equal(next.ok, true);
+  const notice = kinds(log(ctx), "notice").find((line) => line.level === "error");
+  assert.deepEqual([notice.source, notice.text.includes(name)], ["host", true]);
+  assert.deepEqual(readdirSync(inbox), [`${name}.bad`]);
+});
+
+test("a file with a bad name that does not parse goes to .bad at once with bad-command", async (t) => {
+  const { ctx } = await session(t, []);
+  const name = `later-${randomUUID()}.json`;
+  const begun = Date.now();
+  command(ctx, {}, { name, text: "{half" });
+  const ack = await waitFor(() => kinds(log(ctx), "ack")[0]);
+  assert.ok(Date.now() - begun < 2000);
+  assert.deepEqual(strip(ack), { seq: 0, at: 0, kind: "ack", cmd_id: null, cmd: null, from: null, ok: false, error: "bad-command", message: null, paths: null });
+  assert.deepEqual(readdirSync(join(folder(ctx), "in")), [`${name}.bad`]);
+});
+
+test("a ! result rides the next message as context, comes back on withdrawn, and leaves the held context when a late replay takes its message", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), { dir: "expect", msg: { subtype: "interrupt" } }, out(ended()), awaitGate(ctx, "late"), { dir: "replay", nth: 1 }, expectUser], { env: { PATH: TEST_PATH } });
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  await ask(ctx, { cmd: "bang", command: "printf out; printf err >&2" });
+  await waitFor(() => state(ctx).pending_context === 1);
+  const mid = await ask(ctx, { cmd: "user", text: "mid", paths: [], now: true });
+  await waitFor(() => userSent(run).length === 2);
+  assert.deepEqual(userSent(run)[1].message.content, [{ type: "text", text: "<bash-input>printf out; printf err >&2</bash-input>\n<bash-stdout>out</bash-stdout><bash-stderr>err</bash-stderr>" }, { type: "text", text: "mid" }]);
+  assert.equal(kinds(log(ctx), "sent")[1].context, 1);
+  assert.equal(state(ctx).pending_context, 0);
+  openGate(ctx, "busy");
+  await ask(ctx, { cmd: "interrupt" });
+  const withdrawn = await waitFor(() => kinds(log(ctx), "withdrawn")[0]);
+  assert.deepEqual([withdrawn.qids, withdrawn.requeued, withdrawn.context], [[mid.cmd_id], true, 1]);
+  await waitFor(() => state(ctx).pending_context === 1);
+  openGate(ctx, "late");
+  const late = await waitFor(() => kinds(log(ctx), "taken")[1]);
+  assert.deepEqual([late.qids, late.uuid], [[mid.cmd_id], userSent(run)[1].uuid]);
+  await waitFor(() => state(ctx).pending_context === 0);
+  assert.deepEqual(lastQueue(ctx).items, []);
+  await ask(ctx, { cmd: "user", text: "after", paths: [], now: false });
+  await waitFor(() => userSent(run).length === 3);
+  assert.equal(userSent(run)[2].message.content, "after");
+  assert.equal(kinds(log(ctx), "sent")[2].context, 0);
+});
+
+test("a ! line runs in the session's folder with the child environment, keeps the newest output within its bound, and holds a second line until the first ends", async (t) => {
+  const { ctx } = await session(t, [], { env: { PATH: TEST_PATH, HC_TERMINAL_ID: "leak" } });
+  const script = 'sleep 1; pwd; echo "${HC_TERMINAL_ID:-none}"; i=0; while [ $i -lt 3000 ]; do printf aaaaaaaaaa >&2; i=$((i+1)); done; exit 3';
+  const first = await ask(ctx, { cmd: "bang", command: script });
+  const second = await ask(ctx, { cmd: "bang", command: "printf second" });
+  assert.deepEqual([strip(first), strip(second)], [okAck(first.cmd_id, "bang", { state: "running" }), okAck(second.cmd_id, "bang", { state: "waiting" })]);
+  const results = await waitFor(() => kinds(log(ctx), "bang_result").length === 2 && kinds(log(ctx), "bang_result"));
+  assert.deepEqual(kinds(log(ctx), "bang").map(strip), [{ seq: 0, at: 0, kind: "bang", qid: first.cmd_id, command: script }, { seq: 0, at: 0, kind: "bang", qid: second.cmd_id, command: "printf second" }]);
+  const [one, two] = results;
+  assert.deepEqual({ ...strip(one), duration_ms: typeof one.duration_ms, stderr: one.stderr.length }, { seq: 0, at: 0, kind: "bang_result", qid: first.cmd_id, code: 3, signal: null, stdout: `${ctx.project}\nnone\n`, stderr: 24 * KIB, stdout_cut: 0, stderr_cut: 30000 - 24 * KIB, timed_out: false, duration_ms: "number" });
+  assert.deepEqual([two.stdout, two.code], ["second", 0]);
+  assert.ok(kinds(log(ctx), "bang")[1].seq > one.seq);
+  assert.equal(state(ctx).pending_context, 2);
+  assert.deepEqual(state(ctx).bangs, []);
+  assert.equal((await ask(ctx, { cmd: "bang", command: "x".repeat(16 * KIB + 1) })).error, "too-long");
+});
+
+test("interrupt stops a running ! line, and state.json lists the line while it runs", async (t) => {
+  const { ctx, run } = await session(t, [], { env: { PATH: TEST_PATH } });
+  const bang = await ask(ctx, { cmd: "bang", command: "sleep 30" });
+  const running = await waitFor(() => state(ctx).bangs[0]);
+  assert.deepEqual({ ...running, at: typeof running.at }, { qid: bang.cmd_id, command: "sleep 30", at: "number" });
+  await ask(ctx, { cmd: "interrupt" });
+  const result = await waitFor(() => kinds(log(ctx), "bang_result")[0]);
+  assert.deepEqual([result.code, result.signal, result.timed_out], [null, "SIGKILL", false]);
+  assert.deepEqual(controlsSent(run, "interrupt").length, 1);
+  assert.deepEqual(lastQueue(ctx).paused, true);
+});
+
+const PERMISSION = fixture("bash").filter(isRequest)[0].msg;
+const QUESTION = fixture("ask").find(isRequest).msg;
+const requestOf = (base, request = {}) => ({ ...base, request_id: randomUUID(), request: { ...base.request, ...request } });
+const opened = (ctx) => waitFor(() => kinds(log(ctx), "request").at(-1));
+
+test("a permission request is logged with its fields, listed in state.json, and blocks the session until answered", async (t) => {
+  const request = requestOf(PERMISSION);
+  const { ctx } = await session(t, [out(turn()), out(request), out(assistant("after"))]);
+  const line = await opened(ctx);
+  const raw = request.request;
+  assert.deepEqual(strip(line), { seq: 0, at: 0, kind: "request", request_id: request.request_id, type: "permission", tool_name: "Bash", display_name: "Bash", input: raw.input, description: raw.description, suggestions: raw.permission_suggestions, blocked_path: raw.blocked_path, tool_use_id: raw.tool_use_id, parent_tool_use_id: null, agent_id: null, decision_reason_type: null });
+  await waitFor(() => state(ctx).session_state === "requires_action");
+  const { kind, ...listed } = line;
+  assert.deepEqual(state(ctx).requests, [listed]);
+});
+
+test("a sub-agent's request names its agent and the Agent call it runs under", async (t) => {
+  const lines = fixture("subagent").filter((line) => line.dir !== "exit");
+  const index = lines.findIndex(isRequest);
+  const ctx = setup(t);
+  start(ctx, ["run", "--id", ID], { wire: wire(ctx, lines.slice(0, index + 1)), hold: true });
+  const line = await opened(ctx);
+  const caller = lines.slice(0, index).findLast((entry) => entry.msg?.type === "assistant" && entry.msg.message.content.some((block) => block.id === line.tool_use_id)).msg;
+  assert.deepEqual([line.agent_id, line.parent_tool_use_id, line.decision_reason_type], [lines[index].msg.request.agent_id, caller.parent_tool_use_id, "subcommandResults"]);
+  assert.notEqual(line.parent_tool_use_id, null);
+});
+
+test("allow returns the request's input, writes answered, closes the request, and a second answer gets already-answered", async (t) => {
+  const request = requestOf(PERMISSION);
+  const { ctx, run } = await session(t, [out(turn()), out(request), out(assistant("after"))]);
+  await opened(ctx);
+  const first = await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow" });
+  const second = await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "deny" });
+  assert.deepEqual(strip(first), okAck(first.cmd_id, "answer", {}));
+  assert.deepEqual(strip(second), errorAck(second.cmd_id, "answer", "already-answered"));
+  assert.deepEqual(strip(kinds(log(ctx), "answered")[0]), { seq: 0, at: 0, kind: "answered", request_id: request.request_id, behavior: "allow", always: false, rules: [], interrupt: false, by: first.cmd_id });
+  const [decision] = await decided(run, 1);
+  await sleep(200);
+  assert.equal(decisions(run).length, 1);
+  assert.deepEqual([decision.request_id, decision.response.behavior, decision.response.updatedInput, "updatedPermissions" in decision.response], [request.request_id, "allow", request.request.input, false]);
+  await waitFor(() => state(ctx).session_state === "running");
+  assert.deepEqual(state(ctx).requests, []);
+});
+
+test("always allow sends only the allow rules, each set to the project's local settings, and lists them in answered", async (t) => {
+  const suggestions = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "touch always.txt" }], behavior: "allow", destination: "userSettings" }, { type: "addRules", rules: [{ toolName: "Read" }], behavior: "allow", destination: "session" }, { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm -rf" }], behavior: "deny", destination: "localSettings" }, { type: "addDirectories", directories: ["/elsewhere"], destination: "session" }, { type: "setMode", mode: "acceptEdits", destination: "session" }];
+  const request = requestOf(PERMISSION, { permission_suggestions: suggestions });
+  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  await opened(ctx);
+  const ack = await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow", always: true });
+  assert.equal(ack.ok, true);
+  const [decision] = await decided(run, 1);
+  assert.deepEqual(decision.response.updatedPermissions, [{ ...suggestions[0], destination: "localSettings" }, { ...suggestions[1], destination: "localSettings" }]);
+  assert.deepEqual(decision.response.updatedInput, request.request.input);
+  const answered = kinds(log(ctx), "answered")[0];
+  assert.deepEqual([answered.always, answered.rules], [true, ["Bash(touch always.txt)", "Read"]]);
+  assert.deepEqual(readdirSync(ctx.home), []);
+  assert.deepEqual(readdirSync(ctx.project), []);
+});
+
+test("always allow on a request with no allow rule gets no-rule, and the request stays open for a deny", async (t) => {
+  const request = requestOf(PERMISSION, { permission_suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }] });
+  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  await opened(ctx);
+  assert.equal((await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow", always: true })).error, "no-rule");
+  assert.deepEqual(decisions(run), []);
+  await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "deny" });
+  assert.deepEqual((await decided(run, 1))[0].response, { behavior: "deny", message: "The user denied this in agent chat.", toolUseID: request.request.tool_use_id });
+});
+
+test("deny passes the user's message, and deny with interrupt asks Claude Code to end the turn", async (t) => {
+  const first = requestOf(PERMISSION);
+  const second = requestOf(PERMISSION);
+  const { ctx, run } = await session(t, [out(turn()), out(first), out(second)]);
+  await opened(ctx);
+  await ask(ctx, { cmd: "answer", request_id: first.request_id, behavior: "deny", message: "Not that file." });
+  await waitFor(() => kinds(log(ctx), "request").length === 2);
+  const stop = await ask(ctx, { cmd: "answer", request_id: second.request_id, behavior: "deny", message: "", interrupt: true });
+  assert.deepEqual((await decided(run, 2)).map((response) => response.response), [{ behavior: "deny", message: "Not that file.", toolUseID: first.request.tool_use_id }, { behavior: "deny", message: "The user denied this in agent chat.", interrupt: true, toolUseID: second.request.tool_use_id }]);
+  assert.deepEqual(kinds(log(ctx), "answered").map((line) => [line.behavior, line.interrupt, line.by]), [["deny", false, kinds(log(ctx), "ack")[0].cmd_id], ["deny", true, stop.cmd_id]]);
+});
+
+test("a malformed answer to a permission gets bad-answer and leaves the request open", async (t) => {
+  const request = requestOf(PERMISSION);
+  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  await opened(ctx);
+  const id = request.request_id;
+  for (const body of [{ behavior: "allow", answers: {} }, { behavior: "maybe" }, {}, { behavior: "allow", message: "no" }, { behavior: "allow", interrupt: true }, { behavior: "deny", always: true }, { behavior: "deny", message: "x".repeat(8 * KIB + 1) }, { behavior: "deny", interrupt: "yes" }, { behavior: "allow", always: "yes" }]) {
+    const ack = await ask(ctx, { cmd: "answer", request_id: id, ...body });
+    assert.deepEqual(strip(ack), errorAck(ack.cmd_id, "answer", "bad-answer"), JSON.stringify(body));
+  }
+  assert.deepEqual(decisions(run), []);
+  assert.equal(state(ctx).requests.length, 1);
+  assert.equal((await ask(ctx, { cmd: "answer", request_id: id, behavior: "deny", message: "x".repeat(8 * KIB) })).ok, true);
+});
+
+test("a question's answers become updatedInput with the questions, and annotations when given", async (t) => {
+  const request = requestOf(QUESTION);
+  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  const line = await opened(ctx);
+  assert.deepEqual([line.type, line.suggestions, line.description, line.blocked_path], ["question", null, null, null]);
+  const text = QUESTION.request.input.questions[0].question;
+  const ack = await ask(ctx, { cmd: "answer", request_id: request.request_id, answers: { [text]: "Blue" }, annotations: { [text]: { notes: "Deep blue." } } });
+  assert.equal(ack.ok, true);
+  assert.deepEqual((await decided(run, 1))[0].response, { behavior: "allow", updatedInput: { questions: QUESTION.request.input.questions, answers: { [text]: "Blue" }, annotations: { [text]: { notes: "Deep blue." } } }, toolUseID: QUESTION.request.tool_use_id });
+  assert.deepEqual(strip(kinds(log(ctx), "answered")[0]), { seq: 0, at: 0, kind: "answered", request_id: request.request_id, behavior: "allow", always: false, rules: [], interrupt: false, by: ack.cmd_id });
+});
+
+test("a question denied with a message and interrupt passes both on", async (t) => {
+  const request = requestOf(QUESTION);
+  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  await opened(ctx);
+  const ack = await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "deny", message: "Stop asking.", interrupt: true });
+  assert.equal(ack.ok, true);
+  assert.deepEqual((await decided(run, 1))[0].response, { behavior: "deny", message: "Stop asking.", interrupt: true, toolUseID: QUESTION.request.tool_use_id });
+  assert.deepEqual([kinds(log(ctx), "answered")[0].behavior, kinds(log(ctx), "answered")[0].interrupt], ["deny", true]);
+});
+
+test("a malformed answer to a question gets bad-answer, and a cancel denies it", async (t) => {
+  const request = requestOf(QUESTION);
+  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  await opened(ctx);
+  const text = QUESTION.request.input.questions[0].question;
+  for (const body of [{ answers: { [text]: "Blue" }, always: true }, { behavior: "allow" }, {}, { answers: {} }, { answers: { [text]: "" } }, { answers: { [text]: "Blue", Extra: "x" } }, { answers: { [text]: "Blue" }, behavior: "allow" }, { answers: { [text]: "Blue" }, annotations: { Other: { notes: "x" } } }, { answers: { [text]: "Blue" }, annotations: { [text]: { color: "x" } } }, { behavior: "deny", annotations: { [text]: { notes: "x" } } }]) {
+    assert.equal((await ask(ctx, { cmd: "answer", request_id: request.request_id, ...body })).error, "bad-answer", JSON.stringify(body));
+  }
+  assert.deepEqual(decisions(run), []);
+  await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "deny" });
+  assert.deepEqual((await decided(run, 1))[0].response, { behavior: "deny", message: "The user denied this in agent chat.", toolUseID: QUESTION.request.tool_use_id });
+});
+
+test("an answer to a withdrawn request gets withdrawn, and one to an id never seen gets unknown-request", async (t) => {
+  const request = requestOf(PERMISSION);
+  const { ctx } = await session(t, [out(turn()), { ...out(request), withdraw: true }]);
+  const cancelled = await waitFor(() => kinds(log(ctx), "cancelled")[0]);
+  assert.deepEqual(strip(cancelled), { seq: 0, at: 0, kind: "cancelled", request_id: request.request_id, reason: "withdrawn" });
+  assert.equal((await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow" })).error, "withdrawn");
+  assert.equal((await ask(ctx, { cmd: "answer", request_id: randomUUID(), behavior: "allow" })).error, "unknown-request");
+});
+
+test("open requests that would pass the state bound are listed as stubs, the largest first, until state.json fits", async (t) => {
+  const inputOf = (size) => Object.fromEntries(Array.from({ length: 4 }, (_, index) => [`part${index}`, "x".repeat(size)]));
+  const requests = [30, 30, 31, 30, 30].map((size, index) => requestOf(PERMISSION, { input: inputOf(size * KIB), tool_use_id: `toolu_${index}` }));
+  const { ctx } = await session(t, [out(turn()), ...requests.map((request) => ({ ...out(request), open: true }))]);
+  await waitFor(() => state(ctx).requests.length === 5);
+  const listed = state(ctx).requests;
+  const large = kinds(log(ctx), "request").find((line) => line.request_id === requests[2].request_id);
+  assert.deepEqual(listed[2], { request_id: requests[2].request_id, type: "permission", tool_name: "Bash", tool_use_id: "toolu_2", agent_id: null, seq: large.seq, stub: true });
+  assert.deepEqual(listed.filter((request) => request.stub).length, 1);
+  assert.ok(kinds(log(ctx), "request").every((line) => !line.dropped));
+  assert.ok(bytes(readFileSync(join(folder(ctx), "state.json"), "utf8")) <= LIMITS.state);
+});
+
+test("stop ends the run with no ack, cancels open requests, lists the held items as unsent, and a command behind it gets ended", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx)]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  const held = await ask(ctx, { cmd: "user", text: "held", paths: ["/"], now: false });
+  const stopId = command(ctx, { cmd: "stop", protocol: 99 });
+  const behind = command(ctx, { cmd: "user", text: "too late", paths: [], now: false });
+  const result = await run.done;
+  const lines = log(ctx);
+  assert.equal(result.code, 0);
+  assert.deepEqual(strip(kinds(lines, "ack").find((line) => line.cmd_id === behind)), errorAck(behind, "user", "ended"));
+  assert.equal(kinds(lines, "ack").some((line) => line.cmd_id === stopId), false);
+  const exit = lines.at(-1);
+  assert.deepEqual([exit.kind, exit.reason, exit.code, exit.unsent], ["exit", "stopped", 0, [{ qid: held.cmd_id, text: "held", paths: ["/"] }]]);
+  assert.deepEqual(state(ctx).ended.unsent, exit.unsent);
+  assert.deepEqual(state(ctx).queue.items, []);
+  assert.deepEqual(readdirSync(join(folder(ctx), "in")), []);
+});
+
+test("an open request at the end of the run is cancelled with host-ended before the exit line", async (t) => {
+  const request = requestOf(PERMISSION);
+  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  await opened(ctx);
+  command(ctx, { cmd: "stop" });
+  await run.done;
+  const lines = log(ctx);
+  assert.deepEqual(lines.slice(-2).map((line) => [line.kind, line.request_id ?? null, line.reason]), [["cancelled", request.request_id, "host-ended"], ["exit", null, "stopped"]]);
+  assert.deepEqual(state(ctx).requests, []);
+});
+
+test("set_model sends Claude Code's set_model and acks the model it reports, which state.json takes", async (t) => {
+  const { ctx, run } = await session(t, [{ dir: "reply", subtype: "set_model", response: { model: "claude-haiku-5-5" } }, { dir: "reply", subtype: "set_model", error: "Unknown model: nope" }]);
+  const ack = await ask(ctx, { cmd: "set_model", model: "haiku" });
+  assert.deepEqual(strip(ack), okAck(ack.cmd_id, "set_model", { model: "claude-haiku-5-5" }));
+  await waitFor(() => state(ctx).model === "claude-haiku-5-5");
+  const failed = await ask(ctx, { cmd: "set_model", model: null });
+  assert.deepEqual({ ...strip(failed), message: failed.message.includes("Unknown model: nope") }, { ...errorAck(failed.cmd_id, "set_model", "claude"), message: true });
+  assert.deepEqual(controlsSent(run, "set_model"), [{ subtype: "set_model", model: "haiku" }, { subtype: "set_model" }]);
+});
+
+test("set_permission_mode and set_max_thinking_tokens call Claude Code's controls and ack their results", async (t) => {
+  const { ctx, run } = await session(t, [{ dir: "reply", subtype: "set_permission_mode", response: { mode: "acceptEdits" } }]);
+  const mode = await ask(ctx, { cmd: "set_permission_mode", mode: "acceptEdits" });
+  assert.deepEqual(strip(mode), okAck(mode.cmd_id, "set_permission_mode", { mode: "acceptEdits" }));
+  await waitFor(() => state(ctx).permission_mode === "acceptEdits");
+  const tokens = await ask(ctx, { cmd: "set_max_thinking_tokens", tokens: 2048 });
+  const none = await ask(ctx, { cmd: "set_max_thinking_tokens", tokens: null });
+  assert.deepEqual([tokens.result, none.result], [{}, {}]);
+  assert.deepEqual(controlsSent(run, "set_max_thinking_tokens").map((request) => request.max_thinking_tokens), [2048, null]);
+  assert.deepEqual(controlsSent(run, "set_permission_mode").map((request) => request.mode), ["acceptEdits"]);
+});
+
+function sendCommand(ctx, args) {
+  const result = spawnSync(process.execPath, [ctx.host, "send", ...args], { env: { PATH: NODE_DIR, HOME: ctx.home }, encoding: "utf8" });
+  return { code: result.status, out: JSON.parse(result.stdout) };
+}
+
+test("send writes the command into the inbox, adding id, at and protocol, and the host applies it", async (t) => {
+  const { ctx } = await session(t, [expectUser]);
+  const text = JSON.stringify({ cmd: "user", text: "über the wire", paths: [], now: false, from: "remote-copy" });
+  const cut = text.indexOf("über") + 1;
+  const sent = sendCommand(ctx, ["--id", ID, text.slice(0, cut), text.slice(cut)]);
+  assert.equal(sent.code, 0);
+  assert.deepEqual(Object.keys(sent.out), ["ok", "id"]);
+  assert.match(sent.out.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  const ack = await acked(ctx, sent.out.id);
+  assert.deepEqual([ack.cmd, ack.from, ack.ok, ack.result], ["user", "remote-copy", true, { state: "sent" }]);
+});
+
+test("send keeps a given id, names the file after it, and writes it private", async (t) => {
+  const ctx = setup(t);
+  const inbox = join(ctx.hosts, ID, "in");
+  mkdirSync(inbox, { recursive: true });
+  const id = randomUUID();
+  const sent = sendCommand(ctx, ["--id", ID, JSON.stringify({ cmd: "interrupt", id })]);
+  assert.deepEqual(sent, { code: 0, out: { ok: true, id } });
+  const [name, ...rest] = readdirSync(inbox);
+  assert.deepEqual(rest, []);
+  assert.match(name, new RegExp(`^\\d{13}-${id}\\.json$`));
+  const written = readJson(join(inbox, name));
+  assert.deepEqual({ ...written, at: typeof written.at }, { cmd: "interrupt", id, at: "number", protocol: 1 });
+  assert.equal(String(written.at).padStart(13, "0"), name.slice(0, 13));
+  assert.equal(mode(join(inbox, name)), 0o600);
+});
+
+test("send refuses bad arguments and commands with code 2, a missing host with 3, and an ended host with 4, writing nothing", async (t) => {
+  const ctx = setup(t);
+  const bad = { code: 2, out: { ok: false, error: "bad-command" } };
+  for (const args of [[], ["--id", ID], ["--id", "ABC", '{"cmd":"interrupt"}'], [ID, '{"cmd":"interrupt"}'], ["--id", ID, "{not json"], ["--id", ID, '{"text":"x"}'], ["--id", ID, '["cmd"]'], ["--id", ID, '{"cmd":"user","id":"nope"}'], ["--id", ID, '{"cmd":7}']]) assert.deepEqual(sendCommand(ctx, args), bad, JSON.stringify(args));
+  assert.deepEqual(sendCommand(ctx, ["--id", ID, '{"cmd":"interrupt"}']), { code: 3, out: { ok: false, error: "no-host" } });
+  mkdirSync(join(ctx.hosts, ID, "in"), { recursive: true });
+  writeFileSync(join(ctx.hosts, ID, "state.json"), JSON.stringify({ ended: { at: 1, code: 0, reason: "stopped", unsent: [] } }));
+  assert.deepEqual(sendCommand(ctx, ["--id", ID, '{"cmd":"interrupt"}']), { code: 4, out: { ok: false, error: "ended" } });
+  assert.deepEqual(readdirSync(join(ctx.hosts, ID, "in")), []);
 });
