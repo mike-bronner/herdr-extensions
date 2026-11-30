@@ -3400,12 +3400,12 @@ test("a removed chip's hover does not pass to a chip attached later at its place
   asks("toolu_1");
   await view.loadCards(cx);
   draw(view);
-  handler("on_drop", "agent-chat")({ paths: ["/c.txt"] }, cx);
+  handler("on_drop", "card-toolu_1-stop-2")({ paths: ["/c.txt"] }, cx);
   draw(view);
   handler("on_hover", "card-toolu_1-files-0-0")(true, cx);
   draw(view);
   clickOn("card-toolu_1-files-0-0-remove", cx);
-  handler("on_drop", "agent-chat")({ paths: ["/d.txt"] }, cx);
+  handler("on_drop", "card-toolu_1-stop-2")({ paths: ["/d.txt"] }, cx);
   draw(view);
   assert.deepEqual(chipIds("card-toolu_1-files-0"), ["card-toolu_1-files-0-0"]);
   assert.ok(!globalThis.handlers.some(([, , id]) => id === "card-toolu_1-files-0-0-remove"));
@@ -3424,17 +3424,18 @@ test("Option+Tab in a card's answer field passes on with nothing attached, moves
   assert.deepEqual(view.typing, { id: "toolu_1", q: 0 }, "the answer field keeps the keys");
   assert.ok(!globalThis.handlers.some(([k, , id]) => k === "on_action" && id === "card-toolu_1-input"), "no keymap action is left on the answer field");
   assert.ok(globalThis.styles.findLast(([at, k]) => at === "card-toolu_1-input" && k === "tooltip")[2].includes("⌥⇥"), "the field's tooltip names the key");
-  handler("on_drop", "agent-chat")({ paths: ["/a.txt"] }, cx);
+  handler("on_drop", "card-toolu_1-stop-2")({ paths: ["/a.txt"] }, cx);
   draw(view);
+  const dropped = cx.stopped;
   for (const keystroke of ["shift-tab", "tab", "cmd-o", "cmd-shift-backspace", "enter"]) keyOn("card-toolu_1-input", keystroke, cx);
-  assert.equal(cx.stopped, before, "Shift+Tab and the box's chords stay the field's own");
+  assert.equal(cx.stopped, dropped, "Shift+Tab and the box's chords stay the field's own");
   assert.equal(view.chipAt, null);
   keyOn("card-toolu_1-input", "alt-tab", cx);
-  assert.equal(cx.stopped, before + 1, "with an attachment it moves onto it and stops the key there");
+  assert.equal(cx.stopped, dropped + 1, "with an attachment it moves onto it and stops the key there");
   assert.deepEqual(view.chipAt, { where: { id: "toolu_1", q: 0 }, at: 0 });
 });
 
-test("the Files button follows the drop: to the question its card shows, nowhere on the review step, and to the box with no question card", async () => {
+test("the Files button attaches to the message box while a question card shows a question or its review step, and with no card open", async () => {
   let answer = ["/picked.png"];
   globalThis.host.pickFiles = async () => answer;
   terminalWith([pickQ, otherQ]);
@@ -3443,28 +3444,30 @@ test("the Files button follows the drop: to the question its card shows, nowhere
   draw(view);
   clickOn("card-toolu_1-tab-1", cx);
   draw(view);
+  assert.equal(view.activeCard()?.id, "toolu_1");
   clickOn("chat-compose-files", cx);
   await settle();
-  assert.deepEqual(view.answers.get("toolu_1").files, [[], ["/picked.png"]]);
-  assert.deepEqual(view.files, []);
+  assert.deepEqual(view.files, ["/picked.png"]);
+  assert.deepEqual(view.answers.get("toolu_1").files, [[], []]);
   answer = ["rel.png"];
   clickOn("chat-compose-files", cx);
   await settle();
   assert.match(noteOf(draw(view)), /^Nothing added: the picked files held no file path on this computer\.$/);
-  answer = ["/later.png"];
+  answer = ["/review.png"];
   clickOn("card-toolu_1-tab-2", cx);
   draw(view);
   clickOn("chat-compose-files", cx);
   await settle();
-  assert.deepEqual(view.answers.get("toolu_1").files, [[], ["/picked.png"]]);
-  assert.deepEqual(view.files, []);
-  assert.ok(draw(view).split("\n").includes("Nothing added: the card shows its review step, so open a question's tab first."));
+  assert.deepEqual(view.files, ["/picked.png", "/review.png"]);
+  assert.deepEqual(view.answers.get("toolu_1").files, [[], []]);
+  assert.equal(noteOf(draw(view)), undefined);
   rmSync(questionPath("toolu_1"));
   await view.loadCards(cx);
   draw(view);
+  answer = ["/later.png"];
   clickOn("chat-compose-files", cx);
   await settle();
-  assert.deepEqual(view.files, ["/later.png"]);
+  assert.deepEqual(view.files, ["/picked.png", "/review.png", "/later.png"]);
 });
 
 test("Option+Tab in the box moves the keys onto its attachments: the arrows pick, Backspace removes, and Esc or the last removal goes back to the box", async () => {
@@ -3674,7 +3677,7 @@ test("a multi-select answer with a pick, own text holding a comma and an attache
   globalThis.input.handlers.change({}, cx);
   globalThis.input.handlers.blur({}, cx);
   draw(view);
-  handler("on_drop", "agent-chat")({ paths: ["/Users/me/Screen Shot 1.png"] }, cx);
+  handler("on_drop", "card-toolu_1-stop-3")({ paths: ["/Users/me/Screen Shot 1.png"] }, cx);
   draw(view);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
@@ -3703,7 +3706,7 @@ test("Send answer clicked on a one-question multi-select card with four options,
   globalThis.input.handlers.change({}, cx);
   globalThis.input.handlers.blur({}, cx);
   draw(view);
-  handler("on_drop", "agent-chat")({ paths: ["/Users/me/Shot.png"] }, cx);
+  handler("on_drop", "card-toolu_1-stop-4")({ paths: ["/Users/me/Shot.png"] }, cx);
   draw(view);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
@@ -3936,7 +3939,7 @@ test("while the box's own attachments hold the keyboard with a card open, the ca
   assert.ok(view.cards.some((card) => card.id === "toolu_1"));
 });
 
-test("a file dropped anywhere on the pane while a question card is open attaches to its answer, after the typed text, and a drop with no usable path changes nothing", async () => {
+test("a file dropped anywhere on the pane while a question card is open attaches to the message box, leaves the card's answer alone, and a drop with no usable path changes nothing", async () => {
   const sim = terminalWith([pickQ]);
   asks("toolu_1");
   const { view, cx } = await open();
@@ -3945,37 +3948,38 @@ test("a file dropped anywhere on the pane while a question card is open attaches
   globalThis.input.text = "See here";
   globalThis.input.handlers.change({}, cx);
   draw(view);
+  assert.equal(view.activeCard()?.id, "toolu_1");
   handler("on_drop", "agent-chat")({ paths: ["/tmp/a.png"] }, cx);
   assert.equal(globalThis.input.text, "See here");
-  assert.deepEqual(view.answers.get("toolu_1").files, [["/tmp/a.png"]]);
-  assert.deepEqual(view.files, [], "the box gets nothing while a question is open");
+  assert.deepEqual(view.files, ["/tmp/a.png"]);
+  assert.deepEqual(view.answers.get("toolu_1").files, [[]], "the card's answer gets nothing");
   handler("on_drop", "agent-chat")({ paths: ["a.png"] }, cx);
-  assert.deepEqual(view.answers.get("toolu_1").files, [["/tmp/a.png"]]);
+  assert.deepEqual(view.files, ["/tmp/a.png"]);
   assert.ok(draw(view).split("\n").includes("Nothing added: the drop held no file path on this computer."));
   globalThis.input.handlers.blur({}, cx);
   draw(view);
   clickOn("card-toolu_1-send", cx);
   await until(cardGone(view));
   await until(() => resultNote(view, "toolu_1"));
-  assert.deepEqual(sim.result.answers, { "Which framework?": "See here /tmp/a.png" });
+  assert.deepEqual(sim.result.answers, { "Which framework?": "See here" });
 });
 
-test("on a card with several questions a pane drop goes to the question its tab shows, and on the review step it attaches nothing and says why", async () => {
+test("on a card with several questions a pane drop attaches to the message box on a question's tab and on the review step", async () => {
   terminalWith([pickQ, otherQ]);
   asks("toolu_1", "t1", [pickQ, otherQ]);
   const { view, cx } = await open();
   draw(view);
   clickOn("card-toolu_1-tab-1", cx);
   handler("on_drop", "agent-chat")({ paths: ["/b.png"] }, cx);
-  assert.deepEqual(view.answers.get("toolu_1").files, [[], ["/b.png"]]);
+  assert.deepEqual(view.files, ["/b.png"]);
   draw(view);
   clickOn("card-toolu_1-tab-2", cx);
   handler("on_drop", "agent-chat")({ paths: ["/c.png"] }, cx);
-  assert.deepEqual(view.answers.get("toolu_1").files, [[], ["/b.png"]]);
-  assert.deepEqual(view.files, []);
+  assert.deepEqual(view.files, ["/b.png", "/c.png"]);
+  assert.deepEqual(view.answers.get("toolu_1").files, [[], []]);
   const text = draw(view).split("\n");
-  assert.ok(text.includes("Nothing added: the card shows its review step, so open a question's tab first."));
-  assert.ok(text.includes("→ /b.png"), "the review shows the attachment as the answer");
+  assert.equal(noteOf(text.join("\n")), undefined);
+  assert.ok(text.includes("→ Not answered yet"), "the review shows no attachment as an answer");
 });
 
 const permissionPath = (id) => join(bridge(), "permissions", `${id}.json`);
@@ -4023,7 +4027,8 @@ async function openReady() {
   return opened;
 }
 
-test("an open permission card is no question, so a pane drop attaches to the box", async () => {
+test("while a permission card is open, a pane drop and the Files button attach to the box", async () => {
+  globalThis.host.pickFiles = async () => ["/b.png"];
   promptIn();
   asksPermission();
   const { view, cx } = await openReady();
@@ -4031,6 +4036,9 @@ test("an open permission card is no question, so a pane drop attaches to the box
   assert.equal(view.visible()[0]?.kind, "permission");
   handler("on_drop", "agent-chat")({ paths: ["/a.png"] }, cx);
   assert.deepEqual(view.files, ["/a.png"]);
+  clickOn("chat-compose-files", cx);
+  await settle();
+  assert.deepEqual(view.files, ["/a.png", "/b.png"]);
 });
 
 test("a card's attachments show under its own answer, the × or the keys remove them, and Esc goes back to typing the answer", async () => {
@@ -4038,7 +4046,7 @@ test("a card's attachments show under its own answer, the × or the keys remove 
   asks("toolu_1");
   const { view, cx } = await open();
   draw(view);
-  handler("on_drop", "agent-chat")({ paths: ["/a.txt", "/b.txt", "/c.txt"] }, cx);
+  handler("on_drop", "card-toolu_1-stop-2")({ paths: ["/a.txt", "/b.txt", "/c.txt"] }, cx);
   draw(view);
   handler("on_hover", "card-toolu_1-files-0-0")(true, cx);
   draw(view);

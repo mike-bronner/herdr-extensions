@@ -9,6 +9,17 @@ const SEGMENT = /^(?!\.\.?$)[^/\0]+$/;
 
 export const plainName = (value) => typeof value === "string" && NAME.test(value);
 
+const INK = ["foreground", "muted", "dim", "accent", "working", "blocked"];
+const PAPER = ["background", "surface", "raised", "selection", "selected", "hover", "border"];
+
+export function palette(theme) {
+  const color = (key) => (typeof theme?.[key] === "string" && theme[key].startsWith("#") ? theme[key] : null);
+  const ink = color("foreground") ?? "#808080", paper = color("background") ?? "#00000000";
+  return Object.fromEntries([...INK.map((key) => [key, color(key) ?? ink]), ...PAPER.map((key) => [key, color(key) ?? paper])]);
+}
+
+export const say = (value) => (typeof value === "string" ? value : typeof value === "number" && Number.isFinite(value) ? String(value) : "");
+
 export const terminalOf = (props) => (plainName(props?.terminal) ? props.terminal : null);
 
 export function transcriptPath(value, home) {
@@ -424,9 +435,9 @@ export function rows(turns, open) {
     const key = parent === null ? item.id : `${parent}/${item.id}`;
     const state = opens(item) || ranWith(item) ? open.get(key) : undefined;
     out.push({ key, item, depth, turn, open: Boolean(state), all: state === "all" });
-    if (state && item.kind === "agent") for (const child of Array.isArray(item.transcript) ? item.transcript : []) visit(child, depth + 1, key, turn);
+    if (state && item.kind === "agent") for (const child of Array.isArray(item.transcript) ? item.transcript.filter(isObject) : []) visit(child, depth + 1, key, turn);
   };
-  (Array.isArray(turns) ? turns : []).forEach((turn, index) => turn.items.forEach((item) => visit(item, 0, null, index)));
+  (Array.isArray(turns) ? turns : []).forEach((turn, index) => (Array.isArray(turn?.items) ? turn.items : []).filter(isObject).forEach((item) => visit(item, 0, null, index)));
   return out;
 }
 
@@ -553,7 +564,7 @@ const crewState = (agent) => (agent.status === "unknown" ? null : agent.status =
 const endOf = (agent) => agent.last ?? agent.started ?? 0;
 
 export function activity(list, now) {
-  return (Array.isArray(list) ? list : [])
+  return (Array.isArray(list) ? list : []).filter(isObject)
     .filter((agent) => agent.status === "running" || (agent.status !== "unknown" && now - endOf(agent) <= (agent.status === "error" ? FAILED_MS : DONE_MS)))
     .sort((a, b) => RANK[crewState(a)] - RANK[crewState(b)] || (a.status === "running" ? (a.started ?? 0) - (b.started ?? 0) : endOf(b) - endOf(a)));
 }

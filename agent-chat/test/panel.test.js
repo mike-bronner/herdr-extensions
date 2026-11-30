@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, complete, iconOf, indexOf, inert, keyAction, latest, pickSession, rawOf, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, palette, say, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, complete, iconOf, indexOf, inert, keyAction, latest, pickSession, rawOf, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 const PATH = `${HOME}/.claude/projects/-work-demo/sess-1.jsonl`;
@@ -707,4 +707,31 @@ test("step switches the JSON view on an open hook, agent or outgoing message row
   const list = rows(turns, open);
   for (const key of ["hk", "ag", "mo"]) assert.deepEqual([...step(fresh({ selected: key, open }), "raw", list).raw], [key], key);
   assert.equal(step(fresh({ selected: "mi", open }), "raw", list).raw, undefined);
+});
+
+const COLORS = ["background", "foreground", "muted", "dim", "accent", "border", "surface", "raised", "selection", "selected", "hover", "working", "blocked"];
+
+test("palette gives a color for every key the panel reads when the theme is null, empty or holds null or unusable fields", () => {
+  for (const theme of [null, undefined, {}, Object.fromEntries(COLORS.map((key) => [key, null])), { foreground: 3, background: "red" }]) {
+    const t = palette(theme);
+    for (const key of COLORS) assert.match(t[key], /^#[0-9a-fA-F]+$/, `${key} of ${JSON.stringify(theme)}`);
+  }
+});
+
+test("palette keeps the theme's own colors", () => {
+  const theme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i).padStart(6, "0")}`]));
+  assert.deepEqual(palette(theme), theme);
+});
+
+test("say keeps a string and a finite number as text, and turns every other value into empty text", () => {
+  assert.equal(say("Done"), "Done");
+  assert.equal(say(42), "42");
+  for (const value of [null, undefined, NaN, Infinity, {}, ["a"], true]) assert.equal(say(value), "", String(value));
+});
+
+test("rows and activity skip null turns, items, sub-agent entries and crew members", () => {
+  const agent = item("g", "agent", "folded", { transcript: [null, item("g1", "reply", "expanded")] });
+  const list = rows([null, { items: null }, { items: [null, agent] }], new Map([["g", true]]));
+  assert.deepEqual(list.map((row) => row.key), ["g", "g/g1"]);
+  assert.deepEqual(activity([null, { agentId: "x", status: "running" }], 0).map((a) => a.agentId), ["x"]);
 });

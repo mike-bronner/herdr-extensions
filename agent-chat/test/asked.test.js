@@ -145,3 +145,10 @@ test("a question a hook refused was never shown, and the refusal is its reason w
     label: "Not shown", why: "AskUserQuestion was refused: its commit question also names a push, a merge or a release.", none: "Not asked",
   });
 });
+
+test("replyOf gives no reply for a missing or null question, and picksOf reads no label from a null option list or option", () => {
+  assert.equal(replyOf({ questions: null, answers: { Go: "Yes" } }, 0), null);
+  assert.equal(replyOf({ questions: [null], answers: { Go: "Yes" } }, 0), null);
+  assert.deepEqual(picksOf({ question: "Go", options: null }, "Yes"), { picks: [], own: "Yes" });
+  assert.deepEqual(picksOf({ question: "Go", options: [null, { label: null }, { label: "Yes" }] }, "Yes"), { picks: ["Yes"], own: "" });
+});

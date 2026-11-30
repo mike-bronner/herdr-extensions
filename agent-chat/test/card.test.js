@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NOTES_MAX, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, toTab, unsentWhy, toTerminal, typed, withFiles, within, withoutCards, zoomedIn } from "../mods/agent-chat/card.js";
+import { NOTES_MAX, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, toTab, unsentWhy, toTerminal, typed, withFiles, within, withoutCards, zoomedIn } from "../mods/agent-chat/card.js";
 
 const pick = { question: "Which framework?", header: "Framework", multiSelect: false, options: [{ label: "React", description: "Components" }, { label: "Vue", description: "Progressive", preview: "<App />\n  <Nav />" }] };
 const many = { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit" }] };
@@ -464,16 +464,6 @@ test("an answer counts its attachments: they make the own answer, after any type
   assert.deepEqual([sent.texts, sent.files, sent.picks], [["\"/Shot 1.png\"", "See /b.md"], [[], []], [[], [0]]]);
   assert.deepEqual(answerOf(card, sent), answerOf(card, both), "the dialog's text gives the same answer the card showed");
   assert.equal(ownText({ texts: ["plain"] }, 0), "plain", "a state from before attachments still reads");
-});
-
-test("a drop goes to the open question card's shown question, to the box when no question card is open, and nowhere on the review step", () => {
-  assert.deepEqual(dropTarget(null, null), { to: "box" });
-  assert.deepEqual(dropTarget({ kind: "permission", id: "p" }, {}), { to: "box" });
-  assert.deepEqual(dropTarget(single, freshState(single)), { to: "card", q: 0 });
-  assert.deepEqual(dropTarget(single, { ...freshState(single), tab: 3 }), { to: "card", q: 0 }, "a single question has no tabs");
-  assert.deepEqual(dropTarget(card, { ...freshState(card), tab: 1 }), { to: "card", q: 1 });
-  assert.deepEqual(dropTarget(card, undefined), { to: "card", q: 0 });
-  assert.deepEqual(dropTarget(card, { ...freshState(card), tab: 2 }), { to: "none", why: "the card shows its review step, so open a question's tab first" });
 });
 
 test("within gives the work's result when it settles first, and the late value when the wait ends first", async () => {

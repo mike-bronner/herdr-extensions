@@ -9,7 +9,7 @@ import { outcomeOf, replyOf } from "./asked.js";
 import { crewHeading, leadAgent, rowsKey, runningRows } from "./doing.js";
 import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
-import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
+import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
 import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
 import { BUILT_IN, isCommand, matching, menuOf, menuQuery, menuShown, readCommands } from "./commands.js";
@@ -17,7 +17,7 @@ import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, earlyWhy, ranWhy, sendArgs,
 import { FOLDER, createPreviews } from "./preview.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bounded, bridgeTouched, claudeIn, crewLine, codeFence, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, pickSession, pieces, plainName, ranWith, rawOf, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
+import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bounded, bridgeTouched, claudeIn, crewLine, codeFence, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, palette, pickSession, pieces, plainName, ranWith, rawOf, rows, say, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SYNC_MS = 5000;
@@ -61,7 +61,7 @@ const stoppedText = (result) => result.typed
 const ABANDONED = 1;
 const LATE = { ok: false, typed: true, why: "the typing did not finish in time" };
 
-const imagesOf = (item) => (Array.isArray(item.images) ? item.images : []);
+const imagesOf = (item) => (Array.isArray(item.images) ? item.images.filter(Boolean) : []);
 
 const storage = () => (typeof localStorage === "undefined" ? null : localStorage);
 
@@ -755,18 +755,7 @@ export default class AgentChat extends View {
   }
 
   dropAnywhere(paths, cx, from = "the drop") {
-    this.keepDropped(paths, cx, (list, cx) => this.placeDrop(list, cx, from));
-  }
-
-  placeDrop(paths, cx, from) {
-    const card = this.activeCard();
-    const target = dropTarget(card, card && this.answers.get(card.id));
-    if (target.to === "card") this.dropOnCard(card, target.q, paths, cx, from);
-    else if (target.to === "box") this.addPaths(paths, cx, from);
-    else {
-      this.compose = { ...this.compose, note: `Nothing added: ${target.why}.` };
-      cx.notify();
-    }
+    this.keepDropped(paths, cx, (list, cx) => this.addPaths(list, cx, from));
   }
 
   dropOnCard(card, q, paths, cx, from = "the drop") {
@@ -1023,7 +1012,8 @@ export default class AgentChat extends View {
   }
 
   agentStatus() {
-    return agents().find((agent) => agent?.address === this.terminal)?.status;
+    const list = agents();
+    return (Array.isArray(list) ? list : []).find((agent) => agent?.address === this.terminal)?.status;
   }
 
   stopTurn(cx) {
@@ -1376,7 +1366,7 @@ export default class AgentChat extends View {
 
   partsOf(item) {
     const cached = this.parts.get(item);
-    if (cached?.text === item.detail) return cached.parts;
+    if (cached && cached.text === item.detail) return cached.parts;
     const parts = pieces(item.detail, this.home, item.cwd);
     this.parts.set(item, { text: item.detail, parts });
     return parts;
@@ -1438,7 +1428,7 @@ export default class AgentChat extends View {
       .when(item.queued === true, (el) => el.child(this.queuedLine(t, key))));
     if (item.kind === "question") return base.my(6).child(this.question(t, row));
     const bubble = row.depth > 0 ? v_flex().gap(8).px(10) : v_flex().gap(8).px(12).py(8).rounded(10).bg(newest.has(key) ? t.raised : t.surface);
-    if (item.kind === "error") return base.my(4).child(bubble.child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(item.detail)));
+    if (item.kind === "error") return base.my(4).child(bubble.child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(say(item.detail))));
     return base.my(4).child(bubble.children(this.markdown(t, key, item, slots)));
   }
 
@@ -1495,7 +1485,7 @@ export default class AgentChat extends View {
       .child(div().flex_none().w(10).child(row.open ? "▾" : "▸"))
       .when(item.status === "running", (el) => el.child(div().flex_none().text_color(t.working).frames(SPINNER, 90)))
       .when(Boolean(icon), (el) => el.child(svg(icon).flex_none().size(12)))
-      .child(div().flex_1().min_w(0).truncate().child(item.summary))
+      .child(div().flex_1().min_w(0).truncate().child(say(item.summary)))
       .when(Boolean(status) && item.status !== "running", (el) => el.child(div().flex_none().text_color(item.status === "error" ? t.blocked : t.dim).child(status)));
     if (!row.open) return line;
     const raw = this.state.raw?.has(row.key) === true;
@@ -1522,15 +1512,15 @@ export default class AgentChat extends View {
   detailBlock(t, id, block) {
     if (block.pairs) {
       return v_flex().id(`pairs-${id}`).gap(2).children(block.pairs.map(([name, value], n) => h_flex().id(`pair-${id}-${n}`).gap(8).items_start()
-        .child(div().flex_none().w(96).truncate().text_color(t.dim).child(name))
-        .child(div().flex_1().min_w(0).text_color(t.foreground).whitespace_normal().child(value))));
+        .child(div().flex_none().w(96).truncate().text_color(t.dim).child(say(name)))
+        .child(div().flex_1().min_w(0).text_color(t.foreground).whitespace_normal().child(say(value)))));
     }
     const body = block.json || block.markdown
       ? TextView.markdown(`detail-md-${id}`, inert(block.json ? codeFence(block.text, "json") : block.text)).raw_html(false).on_link_click(() => {})
         .text_size(12).w_full().min_w(0).scrollable(false).selectable(true)
-      : div().font_family("monospace").whitespace_normal().child(block.text);
+      : div().font_family("monospace").whitespace_normal().child(say(block.text));
     return v_flex().gap(2)
-      .when(Boolean(block.label), (el) => el.child(div().text_size(11).text_color(t.dim).child(block.label)))
+      .when(Boolean(say(block.label)), (el) => el.child(div().text_size(11).text_color(t.dim).child(say(block.label))))
       .child(body);
   }
 
@@ -1543,13 +1533,13 @@ export default class AgentChat extends View {
       .child(h_flex().gap(6).text_size(11).text_color(t.dim)
         .when(!asking, (el) => el.child(div().flex_none().w(10).child(row.open ? "▾" : "▸")))
         .child(div().flex_1().min_w(0).child(outcome.label)))
-      .children(item.questions.map((q, at) => (full ? this.askedFull : this.askedLine).call(this, t, item, q, at, replyOf(item, at), outcome.none)))
+      .children((Array.isArray(item.questions) ? item.questions : []).flatMap((q, at) => (q && typeof q === "object" ? [(full ? this.askedFull : this.askedLine).call(this, t, item, q, at, replyOf(item, at), outcome.none)] : [])))
       .when(full && Boolean(outcome.why), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(outcome.why)));
   }
 
   askedLine(t, item, q, at, reply, none) {
     return h_flex().id(`q-${item.id}-${at}`).gap(8).items_start().text_size(13)
-      .child(div().flex_none().w(96).truncate().text_size(12).text_color(t.dim).child(q.header || `Question ${at + 1}`))
+      .child(div().flex_none().w(96).truncate().text_size(12).text_color(t.dim).child(say(q.header) || `Question ${at + 1}`))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .when(!reply && Boolean(none), (el) => el.child(div().text_color(t.dim).child(none)))
         .when(Boolean(reply?.picks.length), (el) => el.child(div().text_color(t.accent).whitespace_normal().child(reply.picks.join(" · "))))
@@ -1561,12 +1551,12 @@ export default class AgentChat extends View {
   askedFull(t, item, q, at, reply, none) {
     const picked = new Set(reply?.picks ?? []);
     return v_flex().id(`q-${item.id}-${at}`).gap(4)
-      .when(Boolean(q.header), (el) => el.child(div().text_size(11).text_color(t.accent).child(q.header)))
-      .child(div().text_size(14).text_color(t.foreground).whitespace_normal().child(q.question))
-      .children(q.options.map((o, n) => h_flex().id(`q-${item.id}-${at}-${n}`).gap(6).items_start().text_size(13)
-        .child(div().flex_none().w(12).text_color(picked.has(o.label) ? t.accent : t.dim).child(picked.has(o.label) ? "✓" : "•"))
-        .child(div().flex_none().text_color(picked.has(o.label) ? t.accent : t.foreground).child(o.label))
-        .when(Boolean(o.description), (el) => el.child(div().flex_1().min_w(0).text_color(t.dim).whitespace_normal().child(o.description)))))
+      .when(Boolean(say(q.header)), (el) => el.child(div().text_size(11).text_color(t.accent).child(say(q.header))))
+      .child(div().text_size(14).text_color(t.foreground).whitespace_normal().child(say(q.question)))
+      .children((Array.isArray(q.options) ? q.options : []).map((o, n) => h_flex().id(`q-${item.id}-${at}-${n}`).gap(6).items_start().text_size(13)
+        .child(div().flex_none().w(12).text_color(picked.has(o?.label) ? t.accent : t.dim).child(picked.has(o?.label) ? "✓" : "•"))
+        .child(div().flex_none().text_color(picked.has(o?.label) ? t.accent : t.foreground).child(say(o?.label)))
+        .when(Boolean(say(o?.description)), (el) => el.child(div().flex_1().min_w(0).text_color(t.dim).whitespace_normal().child(say(o.description))))))
       .when(!reply && Boolean(none), (el) => el.child(div().text_size(12).text_color(t.dim).child(none)))
       .when(Boolean(reply?.own), (el) => el.child(div().text_size(13).text_color(t.foreground).whitespace_normal().child(`Own answer: ${reply.own}`)))
       .when(Boolean(reply?.files.length), (el) => el.children(reply.files.map((path, n) => div().id(`q-${item.id}-${at}-file-${n}`).text_size(12).text_color(t.muted).whitespace_normal().child(`Attached: ${path}`))))
@@ -1683,7 +1673,7 @@ export default class AgentChat extends View {
         return [row(n, `row-${stop.row}`).child(v_flex().gap(2)
           .child(h_flex().gap(8).items_start()
             .child(div().flex_none().text_color(t.dim).child(`${stop.row}.`))
-            .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).whitespace_normal().child(label)))
+            .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).whitespace_normal().child(say(label))))
           .when(Boolean(warning), (w) => w.child(div().id(`card-${card.id}-warn-${stop.row}`).text_size(12).text_color(t.blocked).whitespace_normal().child(`⚠ ${warning}`))))];
       })))
       .when(Boolean(state.stopped), (el) => el.child(div().id(`card-${card.id}-stopped`).text_size(12).text_color(t.blocked).whitespace_normal().child(stoppedText(state.stopped))))
@@ -1939,11 +1929,11 @@ export default class AgentChat extends View {
 
   crewRow(t, agent, line) {
     const mark = div().flex_none().w(10);
-    return h_flex().id(`agent-${agent.agentId}`).flex_none().h(CREW_ROW_HEIGHT).pl((agent.depth - 1) * 12).gap(6).items_center().text_size(12).text_color(t.dim)
+    return h_flex().id(`agent-${agent.agentId}`).flex_none().h(CREW_ROW_HEIGHT).pl(Number.isFinite(agent.depth) ? Math.max(0, agent.depth - 1) * 12 : 0).gap(6).items_center().text_size(12).text_color(t.dim)
       .child(line.status === "running" ? mark.text_color(t.working).frames(SPINNER, 90) : mark.text_color(line.status === "done" ? t.dim : t.blocked).child({ failed: "✕", waiting: "?" }[line.status] ?? "✓"))
       .child(svg(iconOf({ kind: "agent" })).flex_none().size(12))
       .child(div().id(`agent-${agent.agentId}-name`).flex_none().max_w(CREW_NAME_WIDTH).min_w(0).truncate().text_color(t.foreground).child(line.name))
-      .child(div().flex_1().min_w(0).truncate().child(line.what))
+      .child(div().flex_1().min_w(0).truncate().child(say(line.what)))
       .when(line.status !== "running", (el) => el.child(div().flex_none().text_color(line.status === "done" ? t.dim : t.blocked).child(line.note ?? line.status)))
       .when(Boolean(line.tokens), (el) => el.child(div().flex_none().child(line.tokens)))
       .when(Boolean(line.ran), (el) => el.child(div().flex_none().child(line.ran)));
@@ -1962,7 +1952,7 @@ export default class AgentChat extends View {
   render() {
     if (this.launcher) return div();
     this.drawn = new Set();
-    const t = theme();
+    const t = palette(theme());
     if (this.terminal) this.askedLatest();
     this.observe();
     if (this.feed && this.feed.version !== this.seen) this.refresh();

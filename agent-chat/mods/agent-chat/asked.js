@@ -20,7 +20,7 @@ export function filesOf(value, attached = () => false) {
 }
 
 export function picksOf(question, answer) {
-  const labels = question.options.map((option) => option.label).filter(Boolean);
+  const labels = (Array.isArray(question.options) ? question.options : []).map((option) => text(option?.label)).filter(Boolean);
   if (!question.multiSelect) return labels.includes(answer) ? { picks: [answer], own: "" } : { picks: [], own: answer };
   const forms = labels.flatMap((label) => [[label, label], [label, `"${label}"`]]).sort((a, b) => b[1].length - a[1].length);
   const picks = [];
@@ -45,8 +45,8 @@ const ownOf = (item, question) => {
 export const pathsOf = (item) => item.questions.flatMap((question) => filesOf(ownOf(item, question)?.own ?? "", () => true).files);
 
 export function replyOf(item, at) {
-  const question = item.questions[at];
-  const chosen = ownOf(item, question);
+  const question = Array.isArray(item.questions) ? item.questions[at] : null;
+  const chosen = question && typeof question === "object" ? ownOf(item, question) : null;
   if (!chosen) return null;
   const note = entry(item.annotations, question.question);
   const attached = Array.isArray(item.attached) ? item.attached : [];

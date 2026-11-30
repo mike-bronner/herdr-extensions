@@ -243,10 +243,9 @@ This folder has three parts:
     attachments.
   - Drop files anywhere on the panel, or pick them with the paperclip, to
     attach them. The attachments show inside the box, above the text.
-    - While a question card is open, a drop or a pick attaches to the
-      answer of the question on screen. On the card's review step, it
-      attaches nothing and says why. Otherwise, it attaches to the message
-      box.
+    - A drop or a pick attaches to the message box, also while a question
+      or approval card is open. To attach a file to a question's own
+      answer, drop it on the card's row to type your own answer.
     - Each attachment shows as a thumbnail: a picture for an image, and an
       icon and the name for any other file. Hover it and click its × to
       remove it.

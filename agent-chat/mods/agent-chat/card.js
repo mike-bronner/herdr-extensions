@@ -119,13 +119,6 @@ export function attachTo(card, state, q, paths) {
 
 export const detachFrom = (card, state, q, at) => ({ ...state, files: card.questions.map((_q, n) => (n === q ? detach(state.files?.[n], at) : [...(state.files?.[n] ?? [])])) });
 
-export function dropTarget(card, state) {
-  if (!card || card.kind === "permission") return { to: "box" };
-  const tab = tabbed(card) ? state?.tab ?? 0 : 0;
-  if (tab < card.questions.length) return { to: "card", q: tab };
-  return { to: "none", why: "the card shows its review step, so open a question's tab first" };
-}
-
 export const toTab = (card, state, tab) => (tabbed(card) ? { ...state, tab: Math.max(0, Math.min(card.questions.length, tab)), cursor: 0 } : state);
 
 export const after = (card, state, q) => (tabbed(card) ? toTab(card, state, q + 1) : { ...state, cursor: stops(card, 0, state.stopped).findIndex((s) => s.submit || s.back) });

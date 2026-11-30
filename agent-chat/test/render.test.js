@@ -1,0 +1,208 @@
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { register } from "node:module";
+
+const element = `const record = globalThis.chatRecord = globalThis.chatRecord ?? { calls: [] };
+const el = (kind, ...arg) => {
+  const node = { kind, ids: [], kids: [] };
+  record.calls.push([kind, ...arg]);
+  const e = new Proxy(node, { get(t, name) {
+    if (name in t) return t[name];
+    if (name === "then") return undefined;
+    return (...a) => {
+      record.calls.push([name, ...a]);
+      if (name === "id") t.ids.push(a[0]);
+      if (name === "child") t.kids.push(a[0]);
+      if (name === "children") t.kids.push(...(Array.isArray(a[0]) ? a[0] : [a[0]]));
+      if (name === "when") return a[0] ? a[1](e) : e;
+      if (name === "hover") a[0](el("style"));
+      return e;
+    };
+  } });
+  return e;
+};`;
+const herdr = ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "nextCommand", "notify", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"];
+const stubs = {
+  "gpui-kit": `${element} export class View {} export const div = () => el("div"); export const svg = (path) => el("svg", path); export const image = (path) => el("image", path);`,
+  "gpui-base": `${element} export const v_flex = () => el("v_flex"); export const h_flex = () => el("h_flex");
+    export const Input = { new: (state) => el("Input", state) };
+    export const InputState = { new: (options) => globalThis.host.state(options) };
+    export const Textarea = { new: (state) => el("Textarea", state) };
+    export const TextareaState = { new: (options) => globalThis.host.state(options) };
+    export const ScrollHandle = { new: () => ({ offset: () => ({ x: 0, y: 0 }), viewport_size: () => ({ width: 0, height: 0 }), content_size: () => ({ width: 0, height: 0 }), scroll_to_item() {} }) };
+    export const Scrollbar = { vertical: (name) => el("Scrollbar", name) };
+    export const TextView = { markdown: (id, text) => el("markdown", id, text) };`,
+  herdr: herdr.map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
+  "fs/promises": `export * from "node:fs/promises"; export const exists = async () => false;`,
+};
+const hooks = `const stubs = ${JSON.stringify(stubs)};
+export async function resolve(specifier, context, next) {
+  if (Object.hasOwn(stubs, specifier)) return { url: "data:text/javascript," + encodeURIComponent(stubs[specifier]), shortCircuit: true };
+  return next(specifier, context);
+}`;
+register(`data:text/javascript,${encodeURIComponent(hooks)}`);
+
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.chatRecord = { calls: [] };
+const { default: AgentChat } = await import("../mods/agent-chat/main.js");
+const { freshState, readQuestion } = await import("../mods/agent-chat/card.js");
+const { readPermission } = await import("../mods/agent-chat/permission.js");
+const { FIT } = await import("../mods/agent-chat/viewer.js");
+
+const COLORS = ["background", "foreground", "muted", "dim", "accent", "border", "surface", "raised", "selection", "selected", "hover", "working", "blocked"];
+const fullTheme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i).padStart(6, "0")}`]));
+const now = Date.now();
+
+function state(options) {
+  return { options, text: options?.value ?? "", on() { return true; }, value() { return this.text; }, set_value(text) { this.text = text; }, selected_range: () => ({ start: 0, end: 0 }), set_auto_grow() {}, focus() {}, blur() {} };
+}
+
+let host;
+function reset(fields = {}) {
+  globalThis.chatRecord.calls = [];
+  host = {
+    agents: () => [{ address: "t1", status: "working" }],
+    appHome: () => "/nowhere/herdr-app",
+    checking: () => true,
+    home: () => "/nowhere",
+    panes: () => [{ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1" }],
+    props: () => ({ terminal: "t1", pane: "chat1" }),
+    settings: () => ({ zoom: 1 }),
+    shared: () => null,
+    spaces: () => [],
+    terminals: () => [{ address: "t1", state: "live", agent: "claude-code" }],
+    theme: () => fullTheme,
+    window: () => ({ visible: true }),
+    focused: () => null,
+    state,
+    ...fields,
+  };
+  globalThis.host = host;
+}
+beforeEach(() => reset());
+
+function context() {
+  return { notify() {}, spawn() {}, sleep: async () => {}, focus_handle: () => ({ focused: false, focus() {}, is_focused() { return this.focused; } }), timer: { every() {} }, bind_keys: () => 0 };
+}
+
+const question = (extra = {}) => ({ question: "Which one?", header: "Pick", options: [{ label: "A", description: "First", preview: "a" }, { label: "B" }], ...extra });
+const ask = (id, questions) => readQuestion({ protocol: 1, id, terminal: "t1", session_id: "s-1", asked_at: 1, questions }, `${id}.json`, "t1");
+const approval = (extra = {}) => readPermission({ protocol: 1, id: "toolu_p", terminal: "t1", session_id: "s-1", asked_at: 1, tool_name: "Bash", tool_input: { command: "ls" }, ...extra }, "toolu_p.json", "t1");
+
+function items() {
+  return [
+    { id: "u1", kind: "prompt", display: "expanded", summary: "Go", detail: "Look at ![shot](/a.png)", images: ["/b.png"], attached: ["/c.txt"], output: { text: "out", error: "err" }, queued: true, timestamp: new Date(now).toISOString() },
+    { id: "a1", kind: "reply", display: "expanded", summary: "Done", detail: "Here" },
+    { id: "e1", kind: "error", display: "expanded", summary: "Bad", detail: "Broke" },
+    { id: "k1", kind: "thinking", display: "folded", summary: "Think", detail: "Hmm", status: "done" },
+    { id: "b1", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls", description: "List" }, result: "a\nb", status: "error", images: ["/d.png"] },
+    { id: "r1", kind: "tool", display: "folded", name: "Bash", summary: "Bash: run", input: { command: "sleep 1" }, status: "running" },
+    { id: "h1", kind: "hook", display: "folded", summary: "Hook", event: "Stop", name: "Stop", type: "command", exitCode: 0, output: "ok" },
+    { id: "g1", kind: "agent", display: "folded", summary: "Agent", detail: "Draft", transcript: [{ id: "g1a", kind: "reply", display: "expanded", summary: "Inner", detail: "Inner reply" }] },
+    { id: "q1", kind: "question", display: "expanded", status: "answered", summary: "Asked", questions: [question()], answers: { "Which one?": "A" }, annotations: { "Which one?": { notes: "Note", preview: "pre" } }, attached: [] },
+    { id: "q2", kind: "question", display: "expanded", status: "declined", summary: "Asked", questions: [question({ header: "" })], result: "the user said:\nno" },
+  ];
+}
+
+function feed(turns, crew = [], lead = { woke: now - 5000, last: now, tokens: 1200 }) {
+  return { ready: true, version: 1, turns: () => turns, agents: () => crew, lead: () => lead, files: { main: "/nowhere/s.jsonl" } };
+}
+
+const crew = () => [
+  { agentId: "x1", type: "plugin:writer", description: "Draft", doing: "Typing", status: "running", started: now - 4000, last: now, tokens: 1500, depth: 2 },
+  { agentId: "x2", type: "checker", description: "Check", status: "error", started: now - 9000, last: now - 1000, tokens: 20, depth: 1 },
+];
+
+const previews = (shown = (path) => `previews/${path.slice(1)}`, size = () => ({ width: 4000, height: 3000 })) => ({ shown, size, serve: async () => {} });
+
+function open(setup = {}) {
+  const view = new AgentChat();
+  const cx = context();
+  view.init(host.props(), cx);
+  view.feed = setup.feed ?? feed([{ prompt: items()[0], items: items() }], crew());
+  view.state = { ...view.state, open: new Map(items().map((item) => [item.id, "all"])), raw: new Set() };
+  view.previews = setup.previews ?? previews();
+  view.files = setup.files ?? ["/a.png", "/notes.txt"];
+  view.cards = setup.cards ?? [ask("toolu_1", [question()]), ask("toolu_2", [question(), question({ question: "Second?", header: undefined, multiSelect: true })]), approval()];
+  view.answers = setup.answers ?? new Map([["toolu_1", { tab: 0, cursor: 0, picks: [[0]], texts: ["Mine"], files: [["/e.png"]], sending: false, stopped: null, note: "Card note" }], ["toolu_2", { tab: 2, cursor: 0, picks: [[0], []], texts: ["", ""], files: [[], []], sending: false, stopped: null }], ["toolu_p", { cursor: 0, seen: true, prompt: { rows: [{ n: 1, label: "Yes" }, { n: 2, label: "Yes, and don't ask again" }, { n: 3, label: "No" }], amend: true }, texts: { yes: "", no: "" }, sending: false, stopped: null, away: 0 }]]);
+  view.compose = { ...view.compose, note: "A note", menu: "model" };
+  view.box.set_value(setup.text ?? "");
+  view.viewer = setup.viewer === undefined ? "/a.png" : setup.viewer;
+  view.viewBox = setup.viewBox === undefined ? { width: 400, height: 300 } : setup.viewBox;
+  view.view = setup.zoomed ? { ...FIT, zoomed: true } : FIT;
+  Object.assign(view, setup.extra ?? {});
+  return { view, cx };
+}
+
+function render(setup) {
+  const { view } = open(setup);
+  globalThis.chatRecord.calls = [];
+  view.render();
+  return view;
+}
+
+const bad = (value) => value === null || value === undefined || (typeof value === "number" && !Number.isFinite(value));
+const badCalls = () => globalThis.chatRecord.calls.filter(([name, ...args]) => name !== "when" && args.some(bad));
+const called = (name) => globalThis.chatRecord.calls.some(([n]) => n === name);
+const childTexts = () => globalThis.chatRecord.calls.filter(([name, arg]) => name === "child" && typeof arg === "string").map(([, arg]) => arg);
+
+test("the full panel renders every part with no null value, so the null cases below reach the same calls", () => {
+  render({ zoomed: true, text: "/", extra: { typing: { id: "toolu_1", q: 0 } } });
+  for (const name of ["markdown", "image", "svg", "Input", "Textarea", "Scrollbar", "frames", "tooltip", "bg", "border_color", "text_color", "pl", "w", "h", "left", "top"]) assert.ok(called(name), name);
+  const texts = childTexts();
+  for (const text of ["Claude asks", "Claude asks 2 questions", "Claude asks for permission", "Review your answers", "No answer", "A note"]) assert.ok(texts.some((t) => t.includes(text)), `${text} in ${JSON.stringify(texts)}`);
+  assert.deepEqual(badCalls(), []);
+});
+
+test("the panel passes no null value when every Herdr read returns null", () => {
+  reset({ theme: () => null, settings: () => null, terminals: () => null, agents: () => null, panes: () => null, shared: () => null, window: () => null, spaces: () => null });
+  render({ zoomed: true });
+  assert.ok(called("bg"));
+  assert.deepEqual(badCalls(), []);
+});
+
+test("the panel passes no null value when Herdr's reads hold null or missing fields", () => {
+  const cases = [
+    { theme: () => ({}), settings: () => ({}), agents: () => [null, { address: "t1", status: null }] },
+    { theme: () => Object.fromEntries(COLORS.map((key) => [key, null])), settings: () => ({ zoom: null }), terminals: () => [null, { address: "t1", state: null, agent: null }] },
+    { theme: () => ({ background: 3, foreground: "red" }), settings: () => ({ zoom: 0 }), agents: () => [{ address: "t1" }], shared: () => ({ at: null }) },
+  ];
+  for (const fields of cases) {
+    reset(fields);
+    render({ zoomed: true });
+    assert.deepEqual(badCalls(), [], JSON.stringify(Object.keys(fields)));
+  }
+});
+
+test("the panel passes no null value when the feed's turns, items and crew hold null or missing fields", () => {
+  const blank = (item) => Object.fromEntries(Object.entries(item).map(([key, value]) => [key, ["id", "kind", "display"].includes(key) ? value : null]));
+  const shapes = [
+    feed(null, null, null),
+    feed([null, { prompt: null, items: null }, { items: [null, ...items().map(blank)] }], [null, { agentId: null, status: "running", depth: null, type: null, description: null, doing: null, tokens: null, started: null }], { woke: null, last: null, tokens: null }),
+    feed([{ prompt: { timestamp: null, summary: null }, items: items().map((item) => ({ ...item, summary: undefined, detail: undefined, status: undefined })) }], [{ agentId: "y", status: "done", last: now, depth: undefined }]),
+    feed([{ items: [{ id: "q", kind: "question", display: "expanded", status: "open", questions: [{ question: null, header: null, options: null }] }, { id: "q3", kind: "question", display: "expanded", status: "answered", questions: null }] }]),
+    feed([{ items: [{ id: "z", kind: "tool", display: "folded", input: { command: null }, result: null, output: null }, { id: "p", kind: "prompt", display: "expanded", detail: null, images: [null], attached: [null], output: { text: null, error: null } }] }]),
+  ];
+  for (const shape of shapes) {
+    const { view } = open({ feed: shape });
+    view.state = { ...view.state, open: new Map(["z", "p", "q", "q3", ...items().map((item) => item.id)].map((id) => [id, "all"])) };
+    globalThis.chatRecord.calls = [];
+    view.render();
+    assert.deepEqual(badCalls(), []);
+  }
+});
+
+test("the panel passes no null value when cards, card answers, previews and attachments hold null or missing fields", () => {
+  const cases = [
+    { cards: [ask("toolu_1", [question({ header: undefined, options: [{ label: "A" }] })]), approval({ agent_id: "sub1", agent_type: null })], answers: new Map([["toolu_1", { ...freshState(ask("toolu_1", [question()])), tab: undefined, cursor: undefined, files: undefined, note: null }], ["toolu_p", { cursor: undefined, seen: true, prompt: { rows: [{ n: 1, label: null }, { n: 2 }], amend: true }, texts: { yes: "", no: "" }, sending: false, stopped: null }]]) },
+    { cards: [ask("toolu_2", [question(), question({ question: "Second?" })])], answers: new Map([["toolu_2", { ...freshState(ask("toolu_2", [question(), question({ question: "Second?" })])), tab: 2, files: [[], undefined], stopped: { ok: false, typed: true, why: "the terminal closed" } }]]) },
+    { previews: previews(() => null, () => null), viewBox: null, zoomed: true },
+    { previews: previews(() => "previews/a.png", () => ({ width: null, height: undefined })), viewBox: { width: null, height: 0 }, zoomed: true },
+    { previews: previews(() => undefined, () => ({ width: 5000, height: 5000 })), files: ["/ok.png"], viewer: null },
+  ];
+  for (const setup of cases) {
+    assert.ok((setup.cards ?? []).every(Boolean), "every card passes the panel's own check");
+    render(setup);
+    assert.deepEqual(badCalls(), [], JSON.stringify(Object.keys(setup)));
+  }
+});

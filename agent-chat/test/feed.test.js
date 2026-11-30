@@ -773,3 +773,7 @@ test("a main transcript failure is still noted after more than four failures whe
   assert.deepEqual(failed.filter(([file]) => file === PATH).map(([, message]) => message), Array.from({ length: FILE_TRIES + 1 }, (_, at) => `tail ${at + 1}`));
   assert.deepEqual(texts(feed), ["Start", ...Array.from({ length: FILE_TRIES + 1 }, (_, at) => `Line ${at + 1}`)]);
 });
+
+test("fileChips skips an attached entry that is not a path", () => {
+  assert.deepEqual(fileChips({ kind: "prompt", attached: [null, 7, "/Users/me/notes.pdf"] }), ["/Users/me/notes.pdf"]);
+});

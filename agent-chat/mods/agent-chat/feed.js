@@ -11,7 +11,7 @@ const META = /^agent-([A-Za-z0-9_-]{1,128})\.meta\.json$/;
 
 const lined = (path) => PICTURE.test(path) && !/[<>]/.test(path);
 
-export const fileChips = (item) => (item.kind === "prompt" && Array.isArray(item.attached) ? item.attached.filter((path) => !lined(path)) : []);
+export const fileChips = (item) => (item.kind === "prompt" && Array.isArray(item.attached) ? item.attached.filter((path) => typeof path === "string" && !lined(path)) : []);
 
 export function withPictures(text, attached, sent = attached) {
   const { rest, files } = filesOf(text, (path) => sent.includes(path));
