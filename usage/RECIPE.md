@@ -4,7 +4,7 @@ A block in Herdr's sidebar, under the agents list, that shows plan usage for eve
 
 ![Usage](preview.png)
 
-The preview shows the Usage block folded, then unfolded, with three machines: Claude accounts with and without credits, one of them signed in on two machines and through Pi, a Claude Console folder, a ChatGPT account signed in through Codex and Pi, a Codex folder with an API key, an OpenCode Go subscription, a Cursor account, a Copilot account, a Grok account, a Kiro account, a Kimi account, an account whose keychain is locked, an idle account, and an unreachable remote. Herdr drew it from made-up names and figures.
+The preview shows the Usage block folded, then unfolded: the folded row with every account's mark and an unreachable remote, Claude Max, Team and Pro accounts, one of them with credits and signed in on two machines and through Pi, and a Cursor, a Copilot and a Grok account. Herdr drew the panels from made-up names and figures.
 
 ## What you see
 

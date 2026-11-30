@@ -7,8 +7,9 @@ connected remote machine, in the sidebar under the agents list.
 
 ![Usage](./preview.png)
 
-The preview shows the block folded, then unfolded, with made-up names and
-figures.
+The preview shows the block folded, then unfolded, with Claude, Cursor,
+GitHub Copilot and Grok accounts and an unreachable remote. Herdr drew the
+panels from made-up names and figures.
 
 ## What it does
 
