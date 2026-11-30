@@ -1,8 +1,0 @@
-{
-  "name": "herdr-agent-chat",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node --test"
-  }
-}

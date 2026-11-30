@@ -39,7 +39,6 @@ jobs:
         include:
           - folder: browser-panel
           - folder: copy-indicator
-          - folder: agent-chat
           - folder: notification-badge
             pattern: tests/*.test.mjs
           - folder: project-finder
