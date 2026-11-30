@@ -44,6 +44,7 @@ hc run --bg --json --no-parent --outlive-parent --name ac-<id> --cwd <folder> [-
     host.mjs
     version.json
     package.json
+    package-lock.json
     node_modules/
   hosts/<id>/
     lock
@@ -58,6 +59,13 @@ hc run --bg --json --no-parent --outlive-parent --name ac-<id> --cwd <folder> [-
   On this computer the mod uses `appHome()` + `/agent-chat`, so
   `$HERDR_APP_HOME` moves it. The host finds `<root>` as two folders above
   its own `host.mjs`, so it always writes next to the copy it runs from.
+- In the repository the host lives in `mods/agent-chat/host/`, with
+  `version.json`, `package.json`, which pins the SDK to 0.3.332, and
+  `package-lock.json`. Git ignores its `node_modules/`. CI installs it there
+  with `npm ci --omit=optional`. A host run from that folder would take
+  `mods/` as `<root>` and write `mods/hosts/` into the repository and the
+  mod's live link. So the install never runs `host.mjs` from the source
+  tree, only from `<root>/host/<version>/`.
 - `<id>` is the session's id: the Claude Code session id the host started
   or resumed, a lowercase UUID such as `5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11`.
   The host refuses any other shape, so the id is safe in a path and an
@@ -122,8 +130,9 @@ this way before it touches a file. The host and `send` check a command's
 
 ## Limits
 
-Every bound in this page has a name here. The rest of the page uses the
-names.
+This table names the bounds that several sections share, and those
+sections use the names. A bound that only one section uses is stated as a
+figure in that section, such as the 2 KiB of a `notice` text.
 
 | Name | Value | What it bounds |
 |---|---|---|
@@ -131,17 +140,19 @@ names.
 | stale | 15 s | Heartbeat age at which a host may be dead |
 | segment | 256 KiB | One log segment |
 | line | 128 KiB | One log line |
-| string | 32 KiB | One string anywhere in a log line, `state.json` or `live.json` |
+| string | 32 KiB | One string anywhere in a log line or `state.json` |
 | state | 512 KiB | `state.json` |
 | init | 512 KiB | `init.json` |
 | run log | 32 MiB | All segments of one run |
 | live | 256 KiB | `live.json` |
-| live text | 64 KiB | Text kept per block in `live.json` |
+| live text | 64 KiB | Text kept per block in `live.json`. The **string** bound does not apply there |
 | live rate | 100 ms | Shortest time between two `live.json` writes |
 | history | 500 entries or 4 MiB | Transcript replayed at a resume |
 | message | 64 KiB | The text of one `user` or `edit` command |
 | pending | 20 items and 96 KiB of text in all | Queued items plus items sent and not yet taken |
 | bang command | 16 KiB | The command of one `!` line |
+| stop | 5 s | Wait for Claude Code to end after `stop` or a signal, and again after `SIGKILL` |
+| start wait | 30 s | Wait for a new host's `state.json` after `hc run`, before the mod attaches |
 | bang output | the last 30,000 characters, at most 24 KiB | Output kept per stream of one `!` line |
 | tasks | 50 | Tasks listed in `state.json` |
 | bang time | 120 s | Run time of one `!` line |
@@ -168,56 +179,112 @@ node host.mjs run --id <id> [--resume] [--model <model>] [--permission-mode <mod
   session that `state.json`'s `session_id` names, or `<id>` when there is no
   `state.json`.
 - `--model` and `--permission-mode` set the session's model and mode. The
-  mode is `default` unless `--permission-mode` names another.
-- `--claude` names the `claude` program to run. Without it, the host takes
-  the first `claude` on its `PATH`, then `~/.local/bin/claude`.
+  mode is `default` unless `--permission-mode` names another: `default`,
+  `acceptEdits`, `bypassPermissions`, `plan`, `dontAsk` or `auto`. A new run
+  starts from these arguments, never from the old run's `state.json`.
+- `--claude` names the `claude` program to run, as a path to a file.
+  Without it, the host takes the first executable `claude` file in the
+  absolute folders of its `PATH`, then `~/.local/bin/claude`.
 - The working folder is the process's own, which `hc run --cwd` sets.
+- An argument given twice, an unknown argument, or a valued argument with
+  no value or an empty one is a bad argument.
 
 ### Startup, in order
 
 1. Check the arguments. On a bad argument or an `<id>` that is not a
-   lowercase UUID, print the reason, exit with code 2, and write nothing.
-2. Make `hosts/<id>/` and create `lock` exclusively, holding `{"pid":
-   <pid>, "at": <time>}`. If `lock` exists and the lock is held (below),
-   print the reason, exit with code 3, and touch nothing else in the
-   folder. Otherwise replace it.
-   Then check every other folder under `hosts/` whose lock is held. If one
-   of their `state.json` `session_id` values is the session this run would
-   start or resume, as after `/clear`, delete `lock`, print the reason,
-   exit with code 3, and touch nothing else. Two hosts never write to one
-   transcript.
-3. Delete each sibling folder under `hosts/` whose lock is not held and
+   lowercase UUID, print the reason on stderr, exit with code 2, and write
+   nothing.
+2. Read `version.json` next to `host.mjs`, load the SDK, and read
+   `claudeCodeVersion` from the SDK's own `package.json`. If any of these
+   fails, print the reason on stderr, exit with code 4, and write nothing.
+3. Make `hosts/<id>/` and take `lock` (see "The lock"). If another host
+   holds it, print the reason, exit with code 3, and touch nothing else in
+   the folder.
+4. Check every other folder under `hosts/` whose name is a lowercase UUID.
+   If one whose lock is held has a `state.json` `session_id` that is the
+   session this run would start or resume, as after `/clear`, refuse with
+   code 3. Before it exits, the host deletes `lock` only if `lock` still
+   names its own pid, and deletes `hosts/<id>/` only if this run made the
+   folder and it is empty. Two hosts never write to one transcript.
+5. Delete each sibling folder under `hosts/` whose lock is not held and
    whose host is old: `state.json` `ended.at` older than **retention**, or,
    when `ended` is null because the host was lost, `beat_at` older than
    **retention**.
-4. Set `run` to the old `state.json` `run` plus 1, or 1. Delete the old
-   `log/`, `live.json`, `init.json` and every file in `in/`. The mod sees the
-   new `run` and starts its rows again (see "Attach"). The mod has already
-   taken the old run's unsent messages from `state.json` (see "Ended, with
-   Resume").
-5. Write `state.json`, then the `start` line as seq 1.
-6. Find `claude`. If none is found, write `exit` with reason
-   `claude-not-found` and exit with code 5.
-7. With `--resume`, write `history` lines from the transcript, then
-   `history_end` (see "History").
-8. Start the SDK's `query()` (below). When its initialize response
-   arrives, write `init.json`, then the `initialize` line.
-9. Apply the inbox and copy SDK messages to the log until Claude Code exits
-   or a `stop` command arrives.
+6. Check that `lock` still names this host's pid. If not, another host
+   took the lock while this one checked its siblings: exit with code 3
+   before touching any old run file.
+7. Set `run` to the old `state.json` `run` plus 1, or 1. Delete the old
+   `log/`, `live.json`, `init.json` and every file in `in/`. Set `hosts/`,
+   `hosts/<id>/`, `log/` and `in/` to mode 0700. The mod sees the new `run`
+   and starts its rows again (see "Attach"). The mod has already taken the
+   old run's unsent messages from `state.json` (see "Ended, with Resume").
+8. Write `state.json`.
+9. Find `claude`, as `--claude` says.
+10. Write the `start` line as seq 1. Its `claude` is the program found, or
+    null.
+11. If no `claude` was found, write `exit` with reason `claude-not-found`
+    and exit with code 5.
+12. With `--resume`, write `history` lines from the transcript, then
+    `history_end` (see "History").
+13. Start the SDK's `query()` (below). When its initialize response
+    arrives, write `init.json`, then the `initialize` line, then the
+    version notice when one is due (see "Mismatch").
+14. Apply the inbox and copy SDK messages to the log until Claude Code exits
+    or a `stop` command arrives.
+
+### The lock
+
+`lock` holds `{"pid": <pid>, "at": <time>}`, the host's process id and the
+time it took the lock. The host never rewrites it.
+
+**Creating it.** The host writes that content to a temporary file
+`.claim.<uuid>.tmp` in the same folder, created exclusively with mode 0600,
+then hard-links it to `lock` and deletes the temporary file. The link fails
+when `lock` exists. So `lock` never shows without its content, and only one
+starter can create it.
 
 **A held lock.** A process id alone proves nothing after a reboot, because
 the number can belong to another process. A lock is held only when both
 hold:
 
-- the process `lock` names is running, and
-- `state.json` `beat_at` is younger than **stale**. When the process runs
-  and `beat_at` is older, the checker waits 2 × **beat** and reads
-  `state.json` again, because a host that just woke from sleep beats
-  within one **beat**. Only a beat still older than **stale** frees the
-  lock.
+- the process `lock` names is running. A process the checker may not
+  signal counts as running.
+- `lock`'s own `at`, or `state.json` `beat_at`, is younger than **stale**.
+  The young `at` covers the time before the host's first `state.json`, so
+  a second host can never start in that window. When the process runs and
+  both are older, the checker waits 2 × **beat** and reads `lock` and
+  `state.json` again, because a host that just woke from sleep beats within
+  one **beat**. Only when both are still older than **stale**, or the
+  process has gone, is the lock free.
 
-`run`, the prune in step 3, the installer's prune and `tail`'s `alive` all
+`run`, the prune in step 5, the installer's prune and `tail`'s `alive` all
 use this rule.
+
+**Taking over a free lock.** One starter at a time, through an exclusive
+gate file `.takeover` in the same folder:
+
+1. Read `lock`'s text, then check that the lock is free. If it is held,
+   refuse with code 3.
+2. Create `.takeover` the same way as `lock`. If it exists and its `at` is
+   younger than **stale**, another starter is taking over: refuse with
+   code 3. If it exists and is older, delete it and start again at step 1.
+3. Holding the gate, delete `lock` only if its text is still the text read
+   in step 1, then create `lock`. Delete `.takeover` in either case.
+4. A starter that has not created `lock` after three tries refuses with
+   code 3.
+
+So a takeover never deletes a lock it did not read.
+
+**Ownership.** The host checks that `lock` still names its own pid at
+startup (step 6), at every **beat**, before it deletes `lock` at a refusal,
+and before it writes `exit`. When the check fails while the host runs, the
+lock is lost (see "Exit").
+
+**Known residual.** A taker that crashed leaves a stale `.takeover`. If two
+starters then both find it stale, and the OS pauses one of them between
+reading the gate and deleting it, both can pass the gate. The ownership
+checks at startup and at every **beat** stop the one that lost `lock`
+within about one **beat**.
 
 ### SDK options
 
@@ -243,21 +310,33 @@ the inbox, and these options:
   `--replay-user-messages` itself.
 - `canUseTool`: the host's request handler (see "Permissions and
   questions").
-- `stderr`: copied to `notice` lines.
+- `stderr`: each line that is not blank becomes a `notice` with `level:
+  "warn"` and `source: "claude-stderr"`. The host also keeps the newest
+  8 KiB of stderr to tell why Claude Code failed.
 - `env`: the child environment below.
 
 The host serves no other kind of control request. It registers no SDK
-hooks, no SDK MCP servers and no dialog handler. So Claude Code's
-`request_user_dialog`, `elicitation`, `hook_callback` and `mcp_message`
-requests each get an error response, and Claude Code goes on without an
-answer. Where the SDK lets the host answer one, the host sends the error
-itself. Each time, the host writes a `notice` with `level: "warn"` that
-names the request's subtype. Whether the SDK answers each of the four
-without a handler is not measured (see "Not yet measured").
+hooks, no SDK MCP servers, no elicitation handler and no dialog handler.
+SDK 0.3.332 handles Claude Code's other four requests itself and never
+passes them to the host:
 
-When the SDK's first answer shows a new session with an id already in use,
-or a resume finds no transcript, the host writes `exit` with reason
-`session-exists` or `session-not-found` and exits with code 6.
+- `elicitation` gets the answer `{action: "decline"}`.
+- `hook_callback` and `mcp_message` get an error response, because no
+  callback or server of that name is registered.
+- `request_user_dialog` gets no answer from the SDK. It stays silent and
+  leaves the request to another client or to Claude Code's own deadline.
+
+So the host never sees these requests and cannot write a `notice` for them.
+
+When `query()` fails before the initialize response or while the host reads
+its messages, the host checks the error text and Claude Code's stderr:
+
+- `Session ID <id> is already in use`: `exit` with reason
+  `session-exists` and code 6.
+- `No conversation found with session ID`: `exit` with reason
+  `session-not-found` and code 6.
+- Anything else: `exit` with reason `claude-failed` and code 1. When the
+  text says `terminated by signal <name>`, `exit.signal` names the signal.
 
 ### The child environment
 
@@ -286,18 +365,56 @@ starts Claude Code again by itself (D6).
    "Status in Herdr").
 3. Delete `lock` and exit.
 
-On `stop`, the host closes Claude Code's input, waits up to 5 s, then
+On `stop`, the host closes Claude Code's input, waits up to **stop**, then
 kills it.
 
 | Code | Reason in `exit` | Meaning |
 |---|---|---|
-| 0 | `claude-exited` or `stopped` | Claude Code ended normally, or the mod stopped it |
-| 1 | `claude-failed` or `host-error` | Claude Code exited with an error, or the host failed |
+| 0 | `claude-exited`, `stopped` or `signal` | Claude Code ended normally, or the mod or a signal to the host ended it on request |
+| 1 | `claude-failed` or `host-error` | Claude Code exited with an error, or the host failed. `host-error` carries the host's stack in `error` |
+| 1 | none, no `exit` line | The lock was lost (below) |
 | 2 | none | Bad arguments, nothing written |
-| 3 | none | Another host runs for this id or this session, nothing written |
+| 3 | none | Another host runs for this id or this session, or took the lock during startup, nothing written |
 | 4 | none | The install is broken, such as a missing SDK, nothing written |
 | 5 | `claude-not-found` | No `claude` program |
 | 6 | `session-exists` or `session-not-found` | The session id cannot be used |
+
+**Lock lost.** A running host whose `lock` no longer names its pid stops
+within one **beat**. It stops beating, stops writing `live.json`, and
+closes the SDK's query. It writes nothing more to the folder: no `exit`
+line, `state.json` keeps `ended` null, and `lock` and the other files stay
+as the new owner left them. It prints `<time> exit lock-lost 1` on its
+terminal, a reason on stderr, and exits with code 1. During startup the
+same case exits with code 3 at step 6, before it touches the old run's
+files.
+
+**Signals.** The host handles `SIGTERM`, `SIGHUP` and `SIGINT` from the
+`start` line on, once Claude Code is starting (startup step 10). On the
+first of these signals:
+
+1. The host closes the SDK query and waits up to **stop** for Claude Code
+   to end. If Claude Code still runs, the host kills it with `SIGKILL` and
+   waits up to **stop** more for it to end.
+2. A second signal during that wait skips the rest of it, and the host
+   kills Claude Code at once.
+3. The host then checks `lock`. If `lock` still names its pid, the host
+   ends as "Exit" describes: an `exit` line with reason `signal`, code 0,
+   the signal's name in `signal` and `error` null, then `state.json` with
+   `ended` set, and `lock` deleted. If `lock` names another host, the host
+   takes the lock-lost path above: exit code 1 and nothing more written.
+
+The host reaches Claude Code's process through the SDK query's
+`transport.process`, an internal field of SDK 0.3.332 that no public type
+declares. The SDK pin holds it in place, so a new SDK version must be
+checked for it. The kill goes to Claude Code's own process id, not to a
+process group. So a tool or `Bash` process that Claude Code started can
+outlive a forced kill (see "Not yet measured").
+
+A signal that arrives earlier, while the host takes the lock, checks its
+siblings or writes its first `state.json`, meets no handler. Node's default
+ends the process at once. It writes no `exit` line, and `lock` stays until
+the process has gone. Claude Code has not started yet, so no process is
+left behind.
 
 The host also prints one readable line per log line on its own terminal,
 such as `14:02:11 request Bash: touch x.txt`, for debugging (D4). Nothing
@@ -339,6 +456,8 @@ kind:
 | `sdk`, `history` | `msg.type`, `msg.subtype`, `msg.uuid`, `msg.message.id`, `msg.parent_tool_use_id` |
 | `request` | Every field but `input` and `suggestions` |
 | any other kind | Every field that is not a string, an object or a list |
+
+A dropped line has no `cut` list.
 
 Most kinds cannot reach step 2, because their own limits keep them small:
 
@@ -395,12 +514,13 @@ cuts above. Two message types stay out of the log:
 - `stream_event`, which goes to `live.json`.
 - `system/thinking_tokens`, whose latest values go to `live.json`.
 
-So `sdk` lines carry `system/init` (at the start of every turn), `system/
-session_state_changed`, `system/status`, `system/task_*`, `system/
-compact_boundary`, `system/api_retry`, `assistant` (one line per content
+So `sdk` lines carry `system/init` (at the start of every turn),
+`system/status`, `system/task_*`, `system/compact_boundary`, `system/api_retry`, `assistant` (one line per content
 block), `user` (tool results, the sub-agent's prompt, and replays with
 `isReplay: true`), `result`, `rate_limit_event` and any type the SDK adds
-later.
+later. SDK 0.3.332 drops every message marked `sdk_host_only`, Claude
+Code's `system/session_state_changed` among them, so those never reach the
+log. An SDK that passes one on gets an `sdk` line like any other message.
 
 ```json
 {"seq": 9, "at": 1795430400000, "kind": "sdk", "msg": {"type": "assistant", "parent_tool_use_id": null, "session_id": "5f0c…", "uuid": "…", "message": {"id": "msg_…", "content": [{"type": "text", "text": "Done."}]}}}
@@ -528,10 +648,12 @@ The last line of a run.
 {"seq": 900, "at": 1795430400000, "kind": "exit", "code": 0, "signal": null, "reason": "claude-exited", "error": null, "unsent": [{"qid": "<command id>", "text": "Then run the tests.", "paths": []}]}
 ```
 
-- `code` is the host's exit code. `signal` is the name of the signal that
-  ended Claude Code, or null.
+- `code` is the host's exit code. `signal` is the name of a signal, or
+  null. With reason `signal` it names the signal the host got, such as
+  `SIGTERM`. With reason `claude-failed` it names the signal that ended
+  Claude Code, when the error text says so.
 - `error` is a string of at most 2 KiB, the host's or Claude Code's error
-  text, or null when the reason is `claude-exited` or `stopped`.
+  text, or null when the reason is `claude-exited`, `stopped` or `signal`.
 - `unsent` lists the queued items that never went out, in queue order, as
   `{qid, text, paths}`, so the mod can put them back in the composer.
   `state.json` `ended.unsent` holds the same list.
@@ -550,10 +672,13 @@ Streaming text shows from the start (D13). The partials live in
   block's `text` (`text_delta`, `thinking_delta`, or `input_json_delta` for a
   `tool_use` block, which also has `name` and `id`), and `message_stop`
   ends it.
-- A block keeps at most **live text**, the newest part. `cut` counts the
-  characters dropped from its start. The whole file stays under **live**:
+- A block keeps at most **live text** of UTF-8, the newest part, cut at a
+  character boundary. `cut` counts the characters dropped from its start.
+  **string** does not bound `live.json`: one block's text can reach
+  **live text**, twice **string**. The whole file stays within **live**:
   when it would not, the host cuts the oldest blocks further, the same
   way.
+- Stream events of a sub-agent, with a `parent_tool_use_id`, are ignored.
 - When the complete `assistant` line of a block is in the log, the host sets
   the block's `seq` to that line's `seq`. The mod hides a live block whose
   `seq` it has already read. So the whole block never shows twice and never
@@ -561,7 +686,8 @@ Streaming text shows from the start (D13). The partials live in
 - After `message_stop`, after an interrupt (`abandoned_blocks`), and at
   exit, `message` becomes null.
 - `thinking_tokens` is the latest `estimated_tokens` of
-  `system/thinking_tokens` in this turn, or null.
+  `system/thinking_tokens` in this turn, or null. A `result` sets it back
+  to null.
 - `rev` goes up with each write. The host writes at most once per **live
   rate**, and always right after a block's `seq` is set.
 - Sub-agents' model calls send no partials, so `message` always belongs to
@@ -615,10 +741,20 @@ attaches.
 - `session_id` is the id Claude Code reports in `system/init`. It starts as
   `<id>`. It changes when the session changes its id, such as after
   `/clear`, and a resume then uses the new id.
-- `session_state` is the latest `session_state_changed` state: `running`,
-  `requires_action` or `idle`. It is null before the first one.
-- `model` and `permission_mode` come from the latest `system/init`,
-  `system/status`, or `set_*` result.
+- `session_state` is `idle`, `running` or `requires_action`. The host
+  derives it, because SDK 0.3.332 hides Claude Code's own
+  `session_state_changed` (see "`sdk`"):
+  - `idle` at start, before any turn.
+  - `running` on each `system/init`.
+  - `requires_action` while at least one request is open. When the last
+    open request is answered or withdrawn, it goes back to `running`.
+  - `idle` on each `result`.
+  - A `system/session_state_changed` that the SDK passes on sets it to
+    that message's `state`, over the rules above.
+- `model` starts as `--model`, or null, and then comes from the latest
+  `system/init` or `set_model` result. `permission_mode` starts as
+  `--permission-mode`, or `default`, and then comes from the latest
+  `system/init`, `system/status` or `set_permission_mode` result.
 - `segments` lists the log's segments, oldest first.
 - `requests` holds every open request, each as its `request` line with
   `seq` and without `kind`.
@@ -628,8 +764,10 @@ attaches.
   message.
 - `tasks` lists the tasks started and not yet ended: `[{task_id,
   tool_use_id, description, subagent_type, task_type, started_at,
-  last_tool_name, usage}]`, from `task_started`, `task_progress`,
-  `task_updated` and `task_notification`.
+  last_tool_name, usage}]`. `task_started` adds a task, replacing one with
+  the same `task_id`. `task_progress` updates its `description`,
+  `last_tool_name` and `usage`. `task_notification` removes it, and so does
+  `task_updated` whose `patch.status` is `completed`, `failed` or `killed`.
 - `ended` is null while the host runs. At exit it becomes `{at, code,
   reason, unsent}`, with `unsent` as in the `exit` line, and `beat_at` stops
   changing. A lost host leaves `ended` null, and then `queue.items` is the
@@ -644,11 +782,14 @@ attaches late gets the command list, models and agents from it without
 reading the log. The host writes it once per run, before the `initialize`
 line.
 
-- It is at most **init**. Every string in it is cut to 2 KiB, which covers
-  long command and skill descriptions.
+- It aims at **init**. Every string in it is cut to 2 KiB, which covers
+  long command and skill descriptions. No `cut` list records these cuts.
 - If it still passes **init**, the host drops each command's
-  `description` and `argumentHint`, then each agent's and model's
-  `description`, and adds `"dropped": true`.
+  `description` and `argumentHint` and adds `"dropped": true`. If it then
+  still passes **init**, the host drops each agent's and model's
+  `description` as well.
+- If it still passes **init** after both steps, the host writes it as it
+  is. A reader that finds it over **init** treats it as unreadable.
 
 ## The inbox
 
@@ -722,7 +863,7 @@ Errors any command can get: `protocol`, `bad-command`, `unreadable`, and
 - Text over **message** gets `error: "too-long"`.
 - When `now` is true, the host sends it at once and alone, even mid-turn:
   `state: "sent"`.
-- When `session_state` is `idle` or null, the host sends every held item
+- When `session_state` is `idle`, the host sends every held item
   and then this message, as one message: `state: "sent"`. It clears
   `paused`.
 - Otherwise the host holds it in the queue: `state: "queued"`. It clears
@@ -863,8 +1004,10 @@ Claude Code asks through `can_use_tool`. The SDK calls the host's
    host logs that echo as an ordinary `sdk` line, if the SDK passes it on.
 4. On the abort signal, writes `cancelled` and removes the request.
 
-`session_state_changed` reports `requires_action` before each request and
-`running` after the answer.
+A request stays open until it is answered or withdrawn. The host sets no
+time limit on it. While any request is open, `state.json` `session_state`
+is `requires_action`. When the last one closes, it goes back to `running`
+(see "`state.json`").
 
 The first answer per `request_id` wins. Several mod copies can show the
 same card, and a copy can answer from a stale view after a reattach. Every
@@ -982,6 +1125,12 @@ text.
 The short subcommands run with `node <root>/host/<version>/host.mjs`. Each
 prints one JSON object on stdout and exits.
 
+`exec` runs no shell, so nothing expands a `~` in its arguments. The path
+to `host.mjs` that the mod passes to `exec` is therefore absolute, or
+relative to the home folder, where `exec` starts, such as
+`.config/herdr-app/agent-chat/host/1.0.0/host.mjs`. It never starts with
+`~/`.
+
 ### `send`
 
 ```
@@ -1044,13 +1193,21 @@ It reads the log from `--from` and prints:
   at `first_seq`.
 - `state` is `state.json` as it is now.
 - `live` is `live.json` when its `rev` differs from `--live-rev`, else null.
-- `init` is `init.json` with `--with-init`, else null.
+- `init` is `init.json` with `--with-init`, else null. It is null too when
+  `init.json` does not exist yet.
 - `alive` is computed on the host's machine, so clocks of two machines are
   never compared. It is true only while `state.ended` is null and the lock
   is held, by the held-lock rule in "Starting a host".
 - A reply is at most **tail bytes** of lines plus one `state.json`, one
   `live.json` and, with `--with-init`, one `init.json`: at most 2.25 MiB,
-  and 1.5 MiB with the default **tail bytes**. The mod passes `--with-init` only when it attaches.
+  and 1.5 MiB with the default **tail bytes**.
+- The mod passes `--with-init` in two cases only: when it attaches, with
+  `--from latest`, and on the next `tail` after a reply whose `lines` held
+  an `initialize` line. Locally the mod reads `init.json` again at that
+  same point.
+- The mod passes `--live-rev` once it holds a `live.json`, and leaves out
+  `--wait` with `--from latest` and once a reply shows the host dead (see
+  "A dead host").
 - `--wait` makes it a long-poll. When nothing is new, `tail` waits up to
   `--wait` ms, at most **tail wait**, for a new line, a new `live` rev, a
   change of `state` other than `beat_at`, or a change of `alive`. After the
@@ -1060,11 +1217,26 @@ It reads the log from `--from` and prints:
   `protocol` differs, it prints `{"protocol": 1, "mismatch": 2, "state":
   {…}}` with the folder's protocol in `mismatch`, and no lines.
 
+A folder with no `state.json` holds no session yet: no host has reached
+startup step 8 in it. `tail` treats it as no folder, with exit
+code 3. Right after `hc run`, the launcher waits for `state.json` before it
+reads this as "Session not found" (see "Attach"). A `state.json` that exists but cannot be read, does not parse, is
+not a JSON object or passes **state** is a passing fault, such as a read
+racing a disk error. `tail` prints `{"error": "unreadable"}` and exits with
+code 1. This matches the mod's local reader, which shows "Session not
+found" when `state.json` is missing at attach, and reads again at the next
+**beat** when it is unreadable.
+
 | Exit | Meaning |
 |---|---|
 | 0 | Printed a reply, including `alive: false` |
+| 1 | `{"error": "unreadable"}`: `state.json` exists but cannot be read. The mod retries it as a dropped link |
 | 2 | Bad arguments |
-| 3 | `{"error": "no-host"}`: no `hosts/<id>/` folder |
+| 3 | `{"error": "no-host"}`: no `hosts/<id>/` folder, or one with no `state.json` |
+
+The mod reads any exit code but 0, 2 and 3, and an `exec` that rejects or
+times out, as a dropped link. It reads code 2 as a refusal and stops
+following the session.
 
 ### `sessions`
 
@@ -1104,7 +1276,7 @@ node host.mjs version
 
 It reads `version.json` next to `host.mjs` and checks that the SDK loads.
 It exits with 4 and `{"error": "broken", "reason": "…"}` when the SDK is
-missing.
+missing. `sdk` is the pin `version.json` carries.
 
 ## History
 
@@ -1144,7 +1316,7 @@ ESC ] 7501 ; state=clear ESC \
 
 | From | Report |
 |---|---|
-| start, until the first `session_state_changed` | `state=idle` |
+| start, while `session_state` is `idle` | `state=idle` |
 | `running` | `state=working` |
 | `requires_action` with an open question | `state=blocked:kind=question` |
 | `requires_action` with an open permission request | `state=blocked:kind=permission` |
@@ -1175,7 +1347,11 @@ the install copies next to `host.mjs`:
 {"protocol": 1, "version": "1.0.0", "sdk": "0.3.332"}
 ```
 
-`sdk` is the exact SDK version the install pins.
+`sdk` is the exact SDK version the install pins. It repeats the pin in
+`package.json`, and the two must match: the host takes `start.sdk` from
+`version.json`, not from the installed SDK. Unit 10 decides whether to keep
+the field or to read the version from the installed SDK's `package.json`
+and drop it, since a field that repeats the pin can drift from it.
 
 ### Install on a machine (D5)
 
@@ -1184,7 +1360,8 @@ host version changes. Before it starts a host on a machine, once per mod
 copy and machine:
 
 1. It runs `node <root>/host/<version>/host.mjs version` through `exec`,
-   with `on` for a remote machine. If the output names its own protocol
+   with `on` for a remote machine, and the path to `host.mjs` absolute or
+   home-relative (see "Subcommands"). If the output names its own protocol
    and host version, the host is ready.
 2. Otherwise it runs a small installer that the mod carries, as `exec('node',
    ['-e', <installer>, <root>, <part>, …], {on, timeout: 300000})`, because
@@ -1197,16 +1374,15 @@ copy and machine:
    installer joins each file's parts in index order and decodes them.
 3. The installer:
    - Checks that its Node meets the `engines` range in the pinned SDK's
-     `package.json`, when the SDK declares one. If not, it prints `{"ok":
-     false, "error": "node-version"}`. Whether the SDK declares a range is
-     not measured. Without one, the check is that `version` (below) loads
-     the SDK.
+     `package.json`: `node >=18.14.0` for SDK 0.3.332. If not, it prints
+     `{"ok": false, "error": "node-version"}`.
    - Writes the four files into `<root>/host/.<version>-<random>/`.
    - Runs `npm ci --omit=optional --no-audit --no-fund` there, so npm
-     installs exactly the tree in `package-lock.json`. Leaving out optional
-     packages should leave out the SDK's bundled Claude Code binary, which
-     comes from an optional package (`stream-findings.md`, "Which claude
-     runs"). That this flag drops it is not measured.
+     installs exactly the tree in `package-lock.json`. The SDK's bundled
+     Claude Code binary comes from optional per-platform packages
+     (`@anthropic-ai/claude-agent-sdk-<platform>`), so this leaves it out
+     (`stream-findings.md`, "Which claude runs"). An install made this way
+     holds no platform package in `node_modules/@anthropic-ai/`.
    - Runs `host.mjs version` there, and renames the folder to
      `<root>/host/<version>/`. When that folder already exists, because
      another mod copy installed it first, it deletes its own and checks that
@@ -1224,7 +1400,8 @@ copy and machine:
 
 The installer expands a leading `~/` in `<root>` with the machine's home
 folder, so the mod passes `~/.config/herdr-app/agent-chat` for a remote
-machine. npm needs network access to the registry on that machine.
+machine. That expansion is the installer's own: `exec` expands nothing.
+npm needs network access to the registry on that machine.
 
 A running host keeps running from its own version folder after an update.
 The mod talks to it as long as the protocol matches.
@@ -1240,8 +1417,12 @@ The mod talks to it as long as the protocol matches.
 - A host refuses every command of another protocol but `stop`.
 
 The host records the Claude Code version from the initialize response in
-`initialize` and in `start`. A Claude Code older than the pinned SDK's own
-version gets a `notice` with `level: "warn"`. The host still runs it.
+the `initialize` line. It compares that version with `claudeCodeVersion`
+in the installed SDK's `package.json`, the Claude Code the SDK was built
+for: `2.1.332` for SDK 0.3.332. The comparison goes number by number,
+ignoring other characters. An older Claude Code gets a `notice` with
+`level: "warn"` and `source: "host"`, right after the `initialize` line.
+The host still runs it.
 
 ## Attach, reattach and the end of a host
 
@@ -1257,8 +1438,17 @@ instead mean the old terminal path, which stays until the removal unit
 When a chat pane opens, and after any Herdr restart, the mod copy:
 
 1. Reads `state.json` and `init.json`: locally with `readTextFile`,
-   remotely with `tail --from latest --with-init`. With no folder, it shows
-   "Session not found" with Resume (below).
+   remotely with `tail --from latest --with-init`. With no folder, or no
+   `state.json`, it shows "Session not found" with Resume (below), with
+   one exception: right after this mod copy starts a host with `hc run`.
+   A new host writes `state.json` only at startup step 8, and its sibling
+   checks can take several seconds before that. So after `hc run`, the
+   launcher (unit 10) reads `state.json` again every **beat**, or calls
+   `tail --from latest` again, until `state.json` exists, `hc` reports
+   that the host has exited, or **start wait** has passed. Only then does
+   the mod attach. A host that exited first, or no `state.json` after
+   **start wait**, shows as a failed start with the host's reason, not as
+   "Session not found".
 2. Picks the oldest segment such that it and every newer segment together
    hold at most **attach read**, from `state.segments`. It reads forward
    from that segment's first `seq`, one segment (locally) or one `tail`
@@ -1281,12 +1471,17 @@ When a chat pane opens, and after any Herdr restart, the mod copy:
      than the mod has read, the mod reads the log as on a batch. While the
      session is `running`, the timer also reads `live.json`. The dead-host
      check runs on this timer.
-   - Locally, a full reload whenever the watch starts again: when a watch
-     resolves with `[]` (it was cancelled or reclaimed), or the mod starts a
-     new one for any reason, it reads `state.json`, the segment it is in
-     from its offset, and `live.json`, as on a batch that holds the folder.
+   - Locally, a full reload whenever the watch starts again: it reads
+     `state.json`, the segment it is in from its offset, `live.json`, and
+     `init.json` when it waits for one, as on a batch that holds the folder.
+     A watch starts again in three cases only: the first watch, a new watch
+     after one that resolved with `[]` (it was cancelled or reclaimed), and
+     a new watch after one that rejected, which the mod starts after one
+     **beat**. The new watch the mod starts after a normal batch is not a
+     restart and reloads nothing.
    - Remotely: a loop of `tail --from <next> --wait 20000 --live-rev
-     <rev>` with an `exec` timeout of 30 s.
+     <rev>` with an `exec` timeout of 30 s. `<next>` is the last `seq` read
+     plus 1. `--with-init` and `--wait` follow the rules in "`tail`".
 
 The mod keeps `run` and the last `seq` it read. When a reply or
 `state.json` shows another `run`, it drops its rows and attaches again. When
@@ -1310,9 +1505,20 @@ The host is dead when any of these holds:
   apart. The second read guards against a computer that just woke from
   sleep, whose host has not yet beaten.
 
-A host that died without `exit`, such as at a core restart or a reboot,
-leaves `state.ended` null. The mod treats it as ended with reason
-`lost`.
+A host that died without `exit`, such as at a core restart, a reboot, a
+signal before Claude Code started, or a lost lock, leaves `state.ended` null. The mod treats it as
+ended with reason `lost`.
+
+The mod reads the log to its end before it takes `alive: false` or
+`state.ended` as final, so no line the host wrote before it died goes
+missing:
+
+- Remotely, once a reply has `alive: false` or `state.ended` set, the mod
+  leaves out `--wait` and calls `tail` again from its last `seq` plus 1. It
+  ends the session at the first such reply whose `lines` is empty, or as
+  soon as it has read an `exit` line.
+- Locally, when `state.ended` is set, the mod reads every segment to its
+  last whole line, or to the `exit` line, before it ends the session.
 
 ### Ended, with Resume (D6)
 
@@ -1409,8 +1615,8 @@ against the VM. It still reads transcripts and logs as streams.
 
 | Unit | Builds | From |
 |---|---|---|
-| 3 Host run | `run`, the folder, `lock`, `start`, `sdk`, `notice`, `exit`, `state.json`, segments, cuts, the child environment | "Starting a host", "The log", "`state.json`", "Limits" |
-| 4 Host inbox | The inbox, every command, `ack`, `request`, `answered`, `cancelled`, `queue`, `sent`, `taken`, `withdrawn`, `bang`, `bang_result`, `initialize`, `init.json`, `live.json` | "The inbox", "How things flow", "Partial messages" |
+| 3 Host run | `run`, the folder, `lock`, `start`, `sdk`, `notice`, `exit`, `state.json` with the derived `session_state` and the tasks, segments, cuts, the child environment, `initialize`, `init.json`, `live.json` | "Starting a host", "The log", "Partial messages", "`state.json`", "`init.json`", "Limits" |
+| 4 Host inbox | The inbox, every command, `ack`, `request`, `answered`, `cancelled`, `queue`, `sent`, `taken`, `withdrawn`, `bang`, `bang_result` | "The inbox", "How things flow" |
 | 5 Host tail | `tail`, `send`, `version` | "Subcommands" |
 | 6 Host status | The OSC 7501 reports | "Status in Herdr" |
 | 7 Host history | `history`, `history_end`, `sessions` | "History", "`sessions`" |
@@ -1435,15 +1641,11 @@ The unit named records a fixture and corrects this page if it differs.
 - The `still_queued` entries of an interrupt's answer when a mid-turn
   message waits, and so which of `taken` and `withdrawn` such a message
   gets (unit 4).
-- Whether the SDK answers `request_user_dialog`, `elicitation`,
-  `hook_callback` and `mcp_message` with an error when the host registers
-  no handler (unit 4).
 - The `<bash-input>`, `<bash-stdout>` and `<bash-stderr>` context form for
   `!` results: whether Claude Code writes it as one text block or several,
   and whether the model reads it the same way in a user message (unit 4).
-- Whether the pinned SDK's `package.json` declares an `engines` range
-  (unit 10).
-- That `npm ci --omit=optional` leaves out the SDK's bundled Claude Code
-  binary (unit 10).
+- Whether tool or `Bash` processes that Claude Code started outlive a
+  forced `SIGKILL` of Claude Code after a signal or `stop`, and whether the
+  host should kill a process group instead (unit 17).
 - Whether a new file that `writeTextFile` writes can be seen half written.
   The host's retry covers it either way (unit 4).

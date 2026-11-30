@@ -17,7 +17,8 @@ async function replay(path) {
   const ended = new Promise((resolve) => (release = resolve));
   const answered = (id) => (answers.has(id) ? Promise.resolve(answers.get(id)) : new Promise((resolve) => waiters.set(id, resolve)));
 
-  record({ argv: process.argv.slice(2), cwd: process.cwd(), env: process.env });
+  if (process.env.FAKE_CLAUDE_STUBBORN) process.on("SIGTERM", () => {});
+  record({ pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), env: process.env });
   createInterface({ input: process.stdin }).on("line", (text) => {
     if (!text.trim()) return;
     const msg = JSON.parse(text);
@@ -48,6 +49,7 @@ async function replay(path) {
     if (line.withdraw) await send({ type: "control_cancel_request", request_id: line.msg.request_id });
     else await answered(line.msg.request_id);
   }
+  if (process.env.FAKE_CLAUDE_STUBBORN) return void setInterval(() => {}, 1000);
   if (process.env.FAKE_CLAUDE_HOLD && !closed) await ended;
   process.exit(0);
 }

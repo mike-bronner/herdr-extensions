@@ -26,6 +26,7 @@ const LIMITS = {
   text: 2 * KIB,
   notices: 50,
   noticeWindow: 60000,
+  stop: 5000,
 };
 
 const STDERR_KEPT = 8 * KIB;
@@ -40,6 +41,7 @@ const SDK_LINE_KEEP = ["type", "subtype", "uuid", "parent_tool_use_id"];
 const UNCUT = { queue: /^items\.\d+\.text$/, exit: /^unsent\.\d+\.text$/ };
 const STATE_UNCUT = /^(queue\.items|ended\.unsent)\.\d+\.text$/;
 const ENDED_TASK = new Set(["completed", "failed", "killed"]);
+const SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"];
 const STRIPPED_ENV = /^(HC_|HERDR_)|^(CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT)$/;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -627,7 +629,33 @@ async function run(args) {
     }
   };
 
-  const outcome = claude ? await Promise.race([converse(), lockLost]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
+  let signalled = null;
+  let force, onSignal;
+  const forced = new Promise((resolve) => (force = resolve));
+  const caught = new Promise((resolve) => (onSignal = resolve));
+  const catchSignal = (name) => {
+    if (signalled) return force();
+    signalled = { code: 0, reason: "signal", signal: name };
+    onSignal(signalled);
+  };
+  for (const name of SIGNALS) process.on(name, catchSignal);
+  const endClaude = async () => {
+    const child = q?.transport?.process;
+    q?.close();
+    const alive = () => Boolean(child) && child.exitCode === null && !child.signalCode;
+    if (!alive()) return;
+    const ended = new Promise((resolve) => child.once("exit", resolve));
+    await Promise.race([ended, forced, sleep(LIMITS.stop)]);
+    if (!alive()) return;
+    child.kill("SIGKILL");
+    await Promise.race([ended, sleep(LIMITS.stop)]);
+  };
+
+  const outcome = claude ? await Promise.race([converse(), lockLost, caught]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
+  if (outcome === signalled) {
+    if (!ours()) lose();
+    await endClaude();
+  }
   if (!lost && !ours()) lose();
   if (lost) {
     q?.close();

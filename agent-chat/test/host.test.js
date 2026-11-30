@@ -35,6 +35,14 @@ const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const OTHER = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
 const SDK_VERSION = JSON.parse(readFileSync(join(SOURCE, "version.json"), "utf8")).sdk;
 
+const alive = (pid) => {
+  if (!Number.isInteger(pid)) return false;
+  try {
+    return process.kill(pid, 0);
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+};
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const bytes = (text) => Buffer.byteLength(text);
 const parseLines = (text) => text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
@@ -52,6 +60,11 @@ function setup(t, { sdk = true } = {}) {
   t.after(async () => {
     for (const run of running) run.child.kill("SIGKILL");
     await Promise.all(running.map((run) => run.done));
+    for (const { pid } of running.flatMap((run) => run.record())) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
     rmSync(base, { recursive: true, force: true });
   });
   const version = join(base, "root", "host", "1.0.0");
@@ -773,6 +786,76 @@ test("a host whose lock is taken just before Claude Code exits takes the lock-lo
   assert.deepEqual(kinds(log(ctx), "exit"), []);
   assert.equal(state(ctx).ended, null);
   assert.equal(readFileSync(join(folder(ctx), "lock"), "utf8"), taken);
+});
+
+async function signalled(ctx, options) {
+  const run = start(ctx, ["run", "--id", ID], { wire: custom(ctx, []), hold: true, ...options });
+  await waitFor(() => kinds(log(ctx), "initialize").length && run.record().length);
+  return { run, claude: run.record()[0].pid };
+}
+
+for (const name of ["SIGTERM", "SIGHUP", "SIGINT"]) {
+  test(`${name} ends Claude Code and the run with an exit line naming the signal, state.json ended, and no lock`, async (t) => {
+    const ctx = setup(t);
+    const { run, claude } = await signalled(ctx);
+    assert.ok(alive(claude));
+    run.child.kill(name);
+    const result = await run.done;
+    const exit = log(ctx).at(-1);
+    assert.equal(alive(claude), false);
+    assert.equal(result.code, 0);
+    assert.deepEqual({ ...exit, at: 0, seq: 0 }, { seq: 0, at: 0, kind: "exit", code: 0, signal: name, reason: "signal", error: null, unsent: [] });
+    assert.deepEqual({ ...state(ctx).ended, at: 0 }, { at: 0, code: 0, reason: "signal", unsent: [] });
+    assert.equal(existsSync(join(folder(ctx), "lock")), false);
+  });
+}
+
+test("a signal after the lock names another host takes the lock-lost path, ends Claude Code, and writes nothing more", async (t) => {
+  const ctx = setup(t);
+  const { run, claude } = await signalled(ctx);
+  const beat = state(ctx).beat_at;
+  await waitFor(() => state(ctx).beat_at > beat);
+  const before = { log: readFileSync(join(folder(ctx), "log", segments(ctx)[0]), "utf8"), state: readFileSync(join(folder(ctx), "state.json"), "utf8") };
+  const taken = JSON.stringify({ pid: process.pid, at: Date.now() });
+  writeFileSync(join(folder(ctx), "lock"), taken);
+  run.child.kill("SIGTERM");
+  const result = await run.done;
+  assert.equal(alive(claude), false);
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /exit lock-lost/);
+  assert.equal(readFileSync(join(folder(ctx), "lock"), "utf8"), taken);
+  assert.equal(readFileSync(join(folder(ctx), "log", segments(ctx)[0]), "utf8"), before.log);
+  assert.equal(readFileSync(join(folder(ctx), "state.json"), "utf8"), before.state);
+  assert.deepEqual(kinds(log(ctx), "exit"), []);
+});
+
+test("a Claude Code that does not end after a signal is killed, and the run still ends with its exit line", async (t) => {
+  const ctx = setup(t);
+  const { run, claude } = await signalled(ctx, { env: { FAKE_CLAUDE_STUBBORN: "1" } });
+  run.child.kill("SIGTERM");
+  const result = await Promise.race([run.done, sleep(15000).then(() => null)]);
+  assert.ok(result, "the host did not stop");
+  assert.equal(alive(claude), false);
+  assert.equal(result.code, 0);
+  assert.deepEqual([log(ctx).at(-1).kind, log(ctx).at(-1).code, log(ctx).at(-1).reason, log(ctx).at(-1).signal], ["exit", 0, "signal", "SIGTERM"]);
+  assert.equal(state(ctx).ended.reason, "signal");
+  assert.equal(existsSync(join(folder(ctx), "lock")), false);
+});
+
+test("a second signal while the host ends kills Claude Code at once and ends the run", async (t) => {
+  const ctx = setup(t);
+  const { run, claude } = await signalled(ctx, { env: { FAKE_CLAUDE_STUBBORN: "1" } });
+  run.child.kill("SIGTERM");
+  await sleep(200);
+  assert.ok(alive(claude));
+  run.child.kill("SIGINT");
+  const result = await Promise.race([run.done, sleep(LIMITS.beat).then(() => null)]);
+  assert.ok(result, "the host did not stop at the second signal");
+  assert.equal(alive(claude), false);
+  assert.equal(result.code, 0);
+  assert.deepEqual([log(ctx).at(-1).kind, log(ctx).at(-1).code, log(ctx).at(-1).reason, log(ctx).at(-1).signal], ["exit", 0, "signal", "SIGTERM"]);
+  assert.equal(state(ctx).ended.reason, "signal");
+  assert.equal(existsSync(join(folder(ctx), "lock")), false);
 });
 
 test("an error in the host itself mid-turn ends the run as host-error", async (t) => {
