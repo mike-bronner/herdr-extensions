@@ -25,7 +25,7 @@ export function pickSession(records, terminal, home) {
     if (!record || typeof record !== "object" || record.protocol !== PROTOCOL || record.terminal !== terminal) continue;
     const path = transcriptPath(record.transcript_path, home);
     if (!path || !Number.isFinite(record.at)) continue;
-    if (!best || record.at > best.at) best = { path, at: record.at, session: typeof record.session_id === "string" ? record.session_id : null };
+    if (!best || record.at > best.at) best = { path, at: record.at, session: typeof record.session_id === "string" ? record.session_id : null, cwd: typeof record.cwd === "string" && record.cwd.startsWith("/") ? record.cwd : null };
   }
   return best;
 }
@@ -354,12 +354,12 @@ function cutAt(text, lines, chars) {
   return at;
 }
 
-export function bounded(blocks, all = false) {
+export function bounded(blocks, all = false, most = { lines: DETAIL_LINES, chars: DETAIL_LIMIT }) {
   if (all) return { blocks, more: 0 };
   const tail = blocks.find((block) => block.result);
   const keep = tail ? { lines: tail.text.slice(0, cutAt(tail.text, RESULT_LINES, RESULT_LIMIT)).split("\n").length, chars: Math.min(RESULT_LIMIT, tail.text.length) } : { lines: 0, chars: 0 };
-  let lines = DETAIL_LINES - keep.lines;
-  let chars = DETAIL_LIMIT - keep.chars;
+  let lines = most.lines - keep.lines;
+  let chars = most.chars - keep.chars;
   let more = 0;
   const out = [];
   for (const block of blocks) {
@@ -383,6 +383,13 @@ export function bounded(blocks, all = false) {
     chars -= end;
   }
   return { blocks: out, more };
+}
+
+export const ranWith = (item) => item?.kind === "prompt" && isObject(item.output);
+
+export function outputView(item, all = false) {
+  const blocks = [["Output", item.output.text], ["Error output", item.output.error]].filter(([, text]) => filled(text)).map(([label, text]) => ({ label, text, code: true }));
+  return bounded(blocks, all, { lines: RESULT_LINES, chars: RESULT_LIMIT });
 }
 
 export function codeFence(text, info = "") {
@@ -415,7 +422,7 @@ export function rows(turns, open) {
   const out = [];
   const visit = (item, depth, parent, turn) => {
     const key = parent === null ? item.id : `${parent}/${item.id}`;
-    const state = opens(item) ? open.get(key) : undefined;
+    const state = opens(item) || ranWith(item) ? open.get(key) : undefined;
     out.push({ key, item, depth, turn, open: Boolean(state), all: state === "all" });
     if (state && item.kind === "agent") for (const child of Array.isArray(item.transcript) ? item.transcript : []) visit(child, depth + 1, key, turn);
   };
@@ -519,9 +526,9 @@ export function step(state, action, list) {
       if (!row.open) return setOpen("open");
       return list[here + 1]?.depth > row.depth ? select(here + 1) : select(here);
     case "close":
-      if (opens(row.item) && row.open) return setOpen(null);
+      if ((opens(row.item) || ranWith(row.item)) && row.open) return setOpen(null);
       return row.depth > 0 ? select(indexOf(list, parentKey(row.key))) : select(here);
-    case "more": return folded(row.item) && row.open && bounded(detailView(row.item, Boolean(state.raw?.has(row.key)))).more > 0 ? setOpen("all") : select(here);
+    case "more": return (folded(row.item) && row.open && bounded(detailView(row.item, Boolean(state.raw?.has(row.key)))).more > 0) || (ranWith(row.item) && outputView(row.item).more > 0) ? setOpen("all") : select(here);
     case "raw": {
       if (!folded(row.item) || !row.open || !rawOf(row.item)) return select(here);
       const raw = new Set(state.raw ?? []);

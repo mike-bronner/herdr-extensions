@@ -190,8 +190,8 @@ test("hooks, notes, command output and compaction are folded", () => {
   assert.equal(byId(turns, "s-stop-2:0"), undefined);
   assert.deepEqual(rows("u-meta:0"), ["note", "folded", "Stop hook feedback:"]);
   assert.equal(byId(turns, "u-meta:0").detail, "Stop hook feedback:\nAdd a summary line.");
-  assert.deepEqual(rows("u-out:0"), ["note", "folded", "Command output: Review queued"]);
-  assert.deepEqual(rows("u-bash-out:0"), ["note", "folded", "Command output: nothing to commit"]);
+  assert.deepEqual([byId(turns, "u-out:0"), byId(turns, "u2:0").output], [undefined, { text: "Review queued", error: "" }]);
+  assert.deepEqual([byId(turns, "u-bash-out:0"), byId(turns, "u3:0").output], [undefined, { text: "nothing to commit", error: "" }]);
   assert.deepEqual(rows("r-edit:1"), ["note", "folded", "[Request interrupted by user for tool use]"]);
   assert.deepEqual(rows("u-compact:0"), ["compaction", "folded", "Conversation compacted"]);
   assert.ok(byId(turns, "u-compact:0").detail.includes("notes drafted"));
@@ -932,7 +932,7 @@ test("wrappers around text another tool sent show the text alone, and a schedule
   assert.deepEqual(noTag(turns), []);
 });
 
-test("a shell command recorded with its output shows as ! command with the output folded below it, and persisted output loses its tags", () => {
+test("a shell command recorded with its output shows as one ! command entry holding its output, and persisted output loses its tags", () => {
   const reader = createReader();
   reader.push(jsonl([
     user("b-1", "<bash-input>npx --yes wrangler@4 logout</bash-input><bash-stdout> ⛅️ wrangler 4.163.0\nSuccessfully logged out.</bash-stdout><bash-stderr></bash-stderr>", typed),
@@ -941,11 +941,162 @@ test("a shell command recorded with its output shows as ! command with the outpu
   ]));
   const turns = reader.turns();
   assert.deepEqual(row(turns, "b-1:0"), ["prompt", "expanded", "! npx --yes wrangler@4 logout", "! npx --yes wrangler@4 logout"]);
-  assert.deepEqual(row(turns, "b-1:0-output"), ["note", "folded", "Command output: ⛅️ wrangler 4.163.0", "⛅️ wrangler 4.163.0\nSuccessfully logged out."]);
-  assert.deepEqual(turns[0].items.map((item) => item.id), ["b-1:0", "b-1:0-output"]);
-  assert.deepEqual([byId(turns, "b-2:0").detail, byId(turns, "b-2:0-output")], ["! rm /x/capture", undefined]);
-  assert.equal(byId(turns, "b-3:0").detail, "Output too large (60.4KB). Full output saved to: /x/tool-results/b.txt");
+  assert.deepEqual(byId(turns, "b-1:0").output, { text: "⛅️ wrangler 4.163.0\nSuccessfully logged out.", error: "" });
+  assert.deepEqual(turns[0].items.map((item) => item.id), ["b-1:0"]);
+  assert.deepEqual([byId(turns, "b-2:0").detail, byId(turns, "b-2:0").output], ["! rm /x/capture", { text: "", error: "" }]);
+  assert.deepEqual(row(turns, "b-3:0"), ["note", "folded", "Command output: Output too large (60.4KB). Full output saved to: /x/tool-results/b.txt", "Output too large (60.4KB). Full output saved to: /x/tool-results/b.txt"]);
   assert.deepEqual(noTag(turns), []);
+});
+
+const CAVEAT = "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>";
+const slash = (uuid, name, args = "") => user(uuid, `<command-name>/${name}</command-name>\n            <command-message>${name}</command-message>\n            <command-args>${args}</command-args>`);
+const localCommand = (uuid, content) => base({ type: "system", subtype: "local_command", uuid, content, level: "info" });
+const tagged = (turns) => items(turns).filter((item) => /<\/?(local-command-|command-|bash-)|run directly in Claude Code/.test([item.summary, item.detail, item.output?.text, item.output?.error].join("\n")));
+
+test("a slash command shows as one entry naming the command and its arguments, holding its output, with no caveat or tags", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("c-0", CAVEAT, { isMeta: true }),
+    slash("c-1", "reload-plugins"),
+    localCommand("c-2", "<local-command-stdout>Reloaded: 6 plugins · 31 skills · 21 agents\n`herdr-agent-chat@herdr-extensions` re-read from its folder: `plugin`</local-command-stdout>"),
+    user("c-3", CAVEAT, { isMeta: true }),
+    slash("c-4", "review", "42"),
+    user("c-5", "<local-command-stdout>Review queued</local-command-stdout>"),
+    user("c-6", "<local-command-stderr>No pull request 42</local-command-stderr>"),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual(items(turns).map((item) => [item.id, item.kind, item.summary]), [["c-1:0", "prompt", "/reload-plugins"], ["c-4:0", "prompt", "/review 42"]]);
+  assert.deepEqual(byId(turns, "c-1:0").output, { text: "Reloaded: 6 plugins · 31 skills · 21 agents\n`herdr-agent-chat@herdr-extensions` re-read from its folder: `plugin`", error: "" });
+  assert.deepEqual(byId(turns, "c-4:0").output, { text: "Review queued", error: "No pull request 42" });
+  assert.deepEqual(tagged(turns), []);
+});
+
+test("a command that printed nothing still shows that it ran, with empty output", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("n-0", CAVEAT, { isMeta: true }),
+    slash("n-1", "plugin"),
+    user("n-2", "<local-command-stdout>(no content)</local-command-stdout>"),
+    user("n-3", "<bash-input>cp -R a/. b/</bash-input>"),
+    user("n-4", "<bash-stdout>(Bash completed with no output)</bash-stdout><bash-stderr></bash-stderr>"),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual(items(turns).map((item) => [item.summary, item.output]), [["/plugin", { text: "", error: "" }], ["! cp -R a/. b/", { text: "", error: "" }]]);
+});
+
+test("a ! shell line shows as one entry with the command, its output and its error output, and several commands on one line stay one entry", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("s-1", "<bash-input> rm ~/.local/bin/cursor-agent ~/.local/bin/agent\n! rm -rf ~/.local/share/cursor-agent\n! rm -rf ~/.cursor</bash-input>"),
+    user("s-2", "<bash-stdout></bash-stdout><bash-stderr></bash-stderr>"),
+    user("s-3", "<bash-input>git fetch</bash-input>"),
+    user("s-4", "<bash-stdout>Already up to date.</bash-stdout><bash-stderr>warning: no upstream\nfatal: denied</bash-stderr>"),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual(items(turns).map((item) => [item.id, item.kind, item.detail]), [
+    ["s-1:0", "prompt", "! rm ~/.local/bin/cursor-agent ~/.local/bin/agent\n! rm -rf ~/.local/share/cursor-agent\n! rm -rf ~/.cursor"],
+    ["s-3:0", "prompt", "! git fetch"],
+  ]);
+  assert.deepEqual(byId(turns, "s-1:0").output, { text: "", error: "" });
+  assert.deepEqual(byId(turns, "s-3:0").output, { text: "Already up to date.", error: "warning: no upstream\nfatal: denied" });
+  assert.deepEqual(tagged(turns), []);
+});
+
+test("terminal escape codes and carriage-return redraws in command output come out as the text a terminal would show", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("a-1", "<bash-input>npm test</bash-input>"),
+    user("a-2", "<bash-stdout>\u001b[32m✔ passed\u001b[0m\nDownloading 10%\rDownloading 100%\n\u001b]8;;https://x.test\u0007link\u001b]8;;\u0007 \u001b[1;31mbold\u001b[m\u0007</bash-stdout><bash-stderr>\u001b[33mwarn\u001b[39m\r\n</bash-stderr>"),
+    slash("a-3", "status"),
+    localCommand("a-4", "<local-command-stdout>\u001b[2mModel:\u001b[22m opus</local-command-stdout>"),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual(byId(turns, "a-1:0").output, { text: "✔ passed\nDownloading 100%\nlink bold", error: "warn" });
+  assert.deepEqual(byId(turns, "a-3:0").output, { text: "Model: opus", error: "" });
+});
+
+test("command output with no command waiting for it stays its own folded note, and a command waits only until another entry follows it", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    slash("w-1", "workbench-dev-team:develop"),
+    user("w-2", "Base directory for this skill: /x", { isMeta: true }),
+    user("w-3", "<local-command-stdout>late</local-command-stdout>"),
+    user("w-4", "<bash-input>ls</bash-input><bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>"),
+    user("w-5", "<bash-stdout>stray \u001b[1mbold\u001b[0m</bash-stdout><bash-stderr></bash-stderr>"),
+  ]));
+  const turns = reader.turns();
+  assert.equal(byId(turns, "w-1:0").output, undefined);
+  assert.deepEqual(row(turns, "w-3:0"), ["note", "folded", "Command output: late", "late"]);
+  assert.deepEqual(byId(turns, "w-4:0").output, { text: "a", error: "" });
+  assert.deepEqual(row(turns, "w-5:0"), ["note", "folded", "Command output: stray bold", "stray bold"]);
+});
+
+test("a slash command whose output names a bash tag in its text keeps waiting for its error output", () => {
+  const reader = createReader();
+  reader.push(jsonl([slash("g-1", "help"), user("g-2", "<local-command-stdout>Use <bash-x> for shell lines</local-command-stdout>"), user("g-3", "<local-command-stderr>No such topic</local-command-stderr>")]));
+  const turns = reader.turns();
+  assert.deepEqual(items(turns).map((item) => item.id), ["g-1:0"]);
+  assert.deepEqual(byId(turns, "g-1:0").output, { text: "Use <bash-x> for shell lines", error: "No such topic" });
+  const real = createReader();
+  real.push(jsonl([slash("g-4", "help"), user("g-5", "<local-command-stdout>see <bash-stdout> here</local-command-stdout>"), user("g-6", "<local-command-stderr>No such topic</local-command-stderr>")]));
+  const later = real.turns();
+  assert.deepEqual(items(later).map((item) => item.id), ["g-4:0"]);
+  assert.deepEqual(byId(later, "g-4:0").output, { text: "see <bash-stdout> here", error: "No such topic" });
+});
+
+test("command output never crosses between the main session and a sub-agent", () => {
+  const side = (entry) => ({ ...entry, isSidechain: true, agentId: "o1" });
+  const link = [assistant("o-call", [{ type: "tool_use", id: "o-ag", name: "Agent", input: { description: "Help" } }]), result("o-call-r", "o-ag", "done", { agentId: "o1" })];
+  const reader = createReader();
+  reader.push(jsonl([...link, user("o-1", "<bash-input>ls</bash-input>")]), "main");
+  reader.push(jsonl([side(user("o-2", "<bash-stdout>x</bash-stdout><bash-stderr></bash-stderr>"))]), "side");
+  let turns = reader.turns();
+  assert.equal(byId(turns, "o-1:0").output, undefined);
+  assert.deepEqual(byId(turns, "o-ag").transcript.map((item) => [item.id, item.kind, item.display, item.summary]), [["o-2:0", "note", "folded", "Command output: x"]]);
+  reader.push(jsonl([user("o-3", "<bash-stdout>y</bash-stdout><bash-stderr></bash-stderr>")]), "main");
+  assert.deepEqual(byId(reader.turns(), "o-1:0").output, { text: "y", error: "" });
+  const other = createReader();
+  other.push(jsonl(link), "main");
+  other.push(jsonl([side(user("o-4", "<bash-input>ls</bash-input>"))]), "side");
+  other.push(jsonl([user("o-5", "<bash-stdout>x</bash-stdout><bash-stderr></bash-stderr>")]), "main");
+  turns = other.turns();
+  const sidePrompt = byId(turns, "o-ag").transcript.find((item) => item.id === "o-4:0");
+  assert.deepEqual([sidePrompt.kind, sidePrompt.output], ["prompt", undefined]);
+  assert.deepEqual(row(turns, "o-5:0"), ["note", "folded", "Command output: x", "x"]);
+});
+
+test("output that arrives in several entries joins on the command, and a later placeholder adds nothing", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    slash("j-1", "status"),
+    user("j-2", "<local-command-stdout>a</local-command-stdout>"),
+    user("j-3", "<local-command-stdout>b</local-command-stdout>"),
+    slash("j-4", "plugin"),
+    user("j-5", "<local-command-stdout>x</local-command-stdout>"),
+    user("j-6", "<local-command-stdout>(no content)</local-command-stdout>"),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual([byId(turns, "j-1:0").output.text, byId(turns, "j-4:0").output.text], ["a\nb", "x"]);
+  assert.deepEqual(items(turns).map((item) => item.id), ["j-1:0", "j-4:0"]);
+});
+
+test("an OSC sequence ended by ST and a two-character escape sequence are removed from output", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("x-1", "<bash-input>title</bash-input>"),
+    user("x-2", "<bash-stdout>\u001b]0;title\u001b\\text</bash-stdout><bash-stderr></bash-stderr>"),
+    user("x-3", "<bash-input>scroll</bash-input>"),
+    user("x-4", "<bash-stdout>\u001bMtext</bash-stdout><bash-stderr></bash-stderr>"),
+  ]));
+  const turns = reader.turns();
+  assert.deepEqual([byId(turns, "x-1:0").output.text, byId(turns, "x-3:0").output.text], ["text", "text"]);
+});
+
+test("a prompt that is not a command takes no output", () => {
+  const reader = createReader();
+  reader.push(jsonl([user("t-1", "Hello.", typed), user("t-2", "<local-command-stdout>ok</local-command-stdout>")]));
+  const turns = reader.turns();
+  assert.deepEqual([byId(turns, "t-1:0").output, row(turns, "t-2:0")], [undefined, ["note", "folded", "Command output: ok", "ok"]]);
 });
 
 test("a queued message holding pasted content shows without tags, and its prompt claims it by the first line of the pasted text", () => {

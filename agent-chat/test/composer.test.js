@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { afterEnter, boxKey, draftKey, earlyWhy, openFence, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
+import { afterEnter, boxKey, draftKey, earlyWhy, openFence, ranWhy, sendArgs, sendButton, sendNowArgs, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy, sentTexts, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 const json = (doc, code = 0) => ({ code, stdout: JSON.stringify(doc), stderr: "" });
@@ -88,6 +88,15 @@ test("sentWhy passes only a confirmed send and quotes hc's own refusal", () => {
   assert.equal(sentWhy(json({ error: { kind: "blocked", message: "t1 is blocked (question)" } }, 9)), "hc refused it: t1 is blocked (question)");
   for (const bad of [null, json({ started: false }), json({ started: true }, 1), { code: 0, stdout: "" }]) {
     assert.match(sentWhy(bad), /did not confirm/, JSON.stringify(bad));
+  }
+});
+
+test("ranWhy passes a command send that started no turn, and still refuses an error or an unreadable answer", () => {
+  assert.equal(ranWhy(json({ started: false, status: "done", turn: 1 })), null);
+  assert.equal(ranWhy(json({ started: true, status: "idle", turn: 0 })), null);
+  assert.equal(ranWhy(json({ error: { kind: "gone", message: "t1 has ended" } }, 9)), "hc refused it: t1 has ended");
+  for (const bad of [null, json({ started: false }, 1), { code: 0, stdout: "" }, { code: 0, stdout: "null" }]) {
+    assert.match(ranWhy(bad), /did not confirm the send/, JSON.stringify(bad));
   }
 });
 

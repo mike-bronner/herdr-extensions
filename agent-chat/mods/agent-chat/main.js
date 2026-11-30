@@ -12,11 +12,12 @@ import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, dropTarget, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
 import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
-import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, earlyWhy, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
+import { BUILT_IN, isCommand, matching, menuOf, menuQuery, menuShown, readCommands } from "./commands.js";
+import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, earlyWhy, ranWhy, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bounded, bridgeTouched, claudeIn, crewLine, codeFence, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, pickSession, pieces, plainName, rawOf, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
+import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, activity, allot, atEnd, bounded, bridgeTouched, claudeIn, crewLine, codeFence, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, pickSession, pieces, plainName, ranWith, rawOf, rows, statusText, step, terminalOf, touches, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SYNC_MS = 5000;
@@ -194,10 +195,14 @@ export default class AgentChat extends View {
     this.hovered = null;
     this.box = TextareaState.new({ value: saved });
     this.box.set_auto_grow(...COMPOSE_ROWS);
-    this.compose = { prev: saved, now: saved, sending: false, stopping: false, note: null };
+    this.compose = { prev: saved, now: saved, sending: false, stopping: false, note: null, menu: null };
     this.composing = false;
+    this.commands = BUILT_IN;
+    this.cwd = null;
+    this.menu = { query: null, at: 0, shut: null };
     this.box.on("change", (_e, cx) => {
       this.track();
+      this.menuChanged(cx);
       cx.notify();
     });
     this.box.on("submit", (e, cx) => {
@@ -848,13 +853,14 @@ export default class AgentChat extends View {
   track() {
     const now = this.box.value();
     if (now === this.compose.now) return;
-    this.compose = { ...this.compose, prev: this.compose.now, now, note: null };
+    this.compose = { ...this.compose, prev: this.compose.now, now, note: null, menu: null };
     saveDraft(this.draft, now);
   }
 
   setDraft(text) {
     this.box.set_value(text);
     this.compose = { ...this.compose, prev: text, now: text };
+    this.menu = { ...this.menu, query: menuQuery(text), at: 0 };
     saveDraft(this.draft, text);
   }
 
@@ -863,8 +869,68 @@ export default class AgentChat extends View {
     if (plan.act === "newline") this.newline(cx);
     this.compose = { ...this.compose, prev: this.compose.now };
     if (plan.act !== "send") return;
+    const pick = this.menuPick(plan.text);
+    if (pick) return this.pickCommand(pick, cx);
     if (plan.text !== this.box.value()) this.setDraft(plan.text);
     this.sendNow(cx);
+  }
+
+  menuItems(text = this.box.value()) {
+    const query = menuQuery(text);
+    return query === null || this.menu.shut === text ? [] : matching(this.commands, query);
+  }
+
+  menuAt(items) {
+    return Math.max(0, Math.min(this.menu.at, items.length - 1));
+  }
+
+  menuPick(text) {
+    const items = this.menuItems(text);
+    const entry = items[this.menuAt(items)];
+    const query = menuQuery(text)?.toLowerCase();
+    return entry && ![entry.name, ...(entry.aliases ?? [])].some((name) => name.toLowerCase() === query) ? entry.name : null;
+  }
+
+  menuChanged(cx) {
+    const was = this.menu.query;
+    const query = menuQuery(this.compose.now);
+    if (query === was) return;
+    this.menu = { ...this.menu, query, at: query === null ? this.menu.at : 0 };
+    if (query !== null && was === null) cx.spawn(async (cx) => this.loadCommands(cx));
+  }
+
+  async loadCommands(cx) {
+    const io = {
+      list: (dir) => readdir(dir).then((names) => names.filter((name) => typeof name === "string" && !name.startsWith(".")), () => []),
+      read: (path) => readTextFile(path).catch(() => null),
+    };
+    const list = await readCommands(io, this.home, this.cwd).catch(() => null);
+    if (!list || this.closed) return;
+    this.commands = list;
+    cx.notify();
+  }
+
+  pickCommand(name, cx) {
+    const text = `/${name} `;
+    this.setDraft(text);
+    this.box.set_selected_range({ start: text.length, end: text.length });
+    this.box.focus();
+    cx.notify();
+  }
+
+  menuKey(event, cx) {
+    const items = this.menuItems();
+    if (!items.length) return false;
+    const key = event?.keystroke;
+    const move = { up: -1, "ctrl-p": -1, down: 1, "ctrl-n": 1 }[key];
+    if (!move && key !== "tab" && key !== "escape") return false;
+    cx.stop_propagation();
+    const at = this.menuAt(items);
+    if (move) this.menu = { ...this.menu, at: (at + move + items.length) % items.length };
+    else if (key === "tab") this.pickCommand(items[at].name, cx);
+    else this.menu = { ...this.menu, shut: this.box.value() };
+    cx.notify();
+    return true;
   }
 
   newline(cx) {
@@ -885,12 +951,13 @@ export default class AgentChat extends View {
     const files = this.files;
     const text = withPaths(written, files);
     if (this.compose.sending || this.compose.stopping || !text.trim()) return;
-    this.compose = { ...this.compose, sending: true, note: null };
+    this.compose = { ...this.compose, sending: true, note: null, menu: null };
     cx.notify();
+    const menu = menuOf(text, this.commands);
     cx.spawn(async (cx) => {
       this.sent.add(text, files);
-      const why = await this.deliver(sendArgs(this.terminal, text)).catch(() => "the send failed, so check the terminal before you send again");
-      this.compose = { ...this.compose, sending: false, note: why ? `Not sent: ${why}. Your text stays in the box.` : null };
+      const why = await this.deliver(sendArgs(this.terminal, text), undefined, isCommand(text) ? ranWhy : sentWhy).catch(() => "the send failed, so check the terminal before you send again");
+      this.compose = { ...this.compose, sending: false, note: why ? `Not sent: ${why}. Your text stays in the box.` : null, menu: why ? null : menu };
       if (!why) {
         const left = this.box.value();
         this.setFiles(this.files.filter((path) => !files.includes(path)));
@@ -902,14 +969,14 @@ export default class AgentChat extends View {
     });
   }
 
-  async deliver(args, still = () => true) {
+  async deliver(args, still = () => true, why = sentWhy) {
     const shown = this.visible();
     const early = earlyWhy(claudeIn(terminals(), this.terminal), shown.length, shown[0]?.kind === "permission");
     if (early) return early;
     const busy = statusWhy(await hc(["get", "--json", this.terminal]).catch(() => null));
     if (busy) return busy;
     if (!still()) return "Claude took the queued messages already";
-    return sentWhy(await hc(args).catch(() => null));
+    return why(await hc(args).catch(() => null));
   }
 
   clearDraft(cx) {
@@ -1008,6 +1075,7 @@ export default class AgentChat extends View {
   async switchTo(cx) {
     const records = await Promise.all(["sessions", "messages"].map((dir) => readJson(`${this.bridge}/${dir}/${this.terminal}.json`)));
     const found = pickSession(records, this.terminal, this.home);
+    this.cwd = found?.cwd ?? null;
     if ((found?.path ?? null) === (this.feed?.files.main ?? null)) {
       if (this.feed) await this.sync(cx, [this.feed.files.main]);
       return;
@@ -1335,11 +1403,27 @@ export default class AgentChat extends View {
       .children(item.detail ? this.markdown(t, key, item, slots) : [])
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
       .when(fileChips(item).length > 0, (el) => el.child(h_flex().flex_wrap().gap(6).children(fileChips(item).map((path, at) => this.sentFile(t, `sent-file-${key}-${at}`, path)))))
+      .when(ranWith(item), (el) => el.child(this.ranOutput(t, row)))
       .when(item.queued === true, (el) => el.child(this.queuedLine(t, key))));
     if (item.kind === "question") return base.my(6).child(this.question(t, row));
     const bubble = row.depth > 0 ? v_flex().gap(8).px(10) : v_flex().gap(8).px(12).py(8).rounded(10).bg(newest.has(key) ? t.raised : t.surface);
     if (item.kind === "error") return base.my(4).child(bubble.child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(item.detail)));
     return base.my(4).child(bubble.children(this.markdown(t, key, item, slots)));
+  }
+
+  ranOutput(t, row) {
+    const shown = outputView(row.item, row.all);
+    if (!shown.blocks.length) return div().id(`output-${row.key}`).text_size(12).text_color(t.dim).child("No output");
+    return v_flex().id(`output-${row.key}`).px(10).py(8).gap(8).rounded(6).bg(t.surface).text_size(12).text_color(t.muted)
+      .children(shown.blocks.map((block, at) => this.detailBlock(t, `${row.key}-output-${at}`, block)))
+      .when(shown.more > 0, (el) => el.child(div().id(`output-more-${row.key}`).text_size(12).text_color(t.accent).cursor_pointer()
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.state = { ...this.state, selected: row.key };
+          this.apply("more");
+          cx.notify();
+        })
+        .child(`Show all, ${shown.more} more characters (m)`)));
   }
 
   sentFile(t, id, path) {
@@ -1730,6 +1814,7 @@ export default class AgentChat extends View {
   }
 
   composeKey(event, cx) {
+    if (this.menuKey(event, cx)) return;
     const act = boxKey(event);
     if (act === "files") return this.chipsKey("box", event, cx);
     if (!act) return;
@@ -1762,8 +1847,11 @@ export default class AgentChat extends View {
       })
       .child(icon ? svg(icon).flex_none().size(16).text_color(enabled ? t.foreground : t.dim) : div().text_size(14).text_color(t.dim).frames(SPINNER, 90));
     const sendIcon = sending || stopping ? null : SEND_ICONS[send.label];
+    const items = this.menuItems(text);
     return v_flex().id("chat-composer").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(6)
       .when(Boolean(note), (el) => el.child(div().id("chat-composer-note").text_size(12).text_color(t.blocked).whitespace_normal().child(note)))
+      .when(Boolean(this.compose.menu), (el) => el.child(this.menuOpen(t, this.compose.menu)))
+      .when(items.length > 0, (el) => el.child(this.commandList(t, items)))
       .child(v_flex().id("chat-compose-field").px(4).py(4).gap(6).rounded(8).border_1().border_color(this.composing ? t.accent : t.border).bg(t.background)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => this.box.focus())
@@ -1776,6 +1864,38 @@ export default class AgentChat extends View {
             .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(COMPOSE_PAD).left(COMPOSE_PAD).right(COMPOSE_PAD).truncate().text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.dim).child(COMPOSE_HINT))))
           .when(Boolean(text || this.files.length), (el) => el.child(button("chat-compose-clear", CLEAR_ICON, "Clear the message", "Clear · ⌘⇧⌫", !sending, (cx) => this.clearDraft(cx))))
           .child(button("chat-compose-send", sendIcon, send.label, SEND_TIPS[send.label] ?? send.label, Boolean(send.act), (cx) => (send.act === "stop" ? this.stopTurn(cx) : this.sendNow(cx)))))));
+  }
+
+  menuOpen(t, name) {
+    return h_flex().id("chat-composer-menu").gap(8).items_center().text_size(12).text_color(t.foreground)
+      .child(div().flex_1().min_w(0).whitespace_normal().child(`The /${name} menu is open in the terminal. Answer it there.`))
+      .child(div().id("chat-composer-terminal").flex_none().px(10).py(4).rounded(6).border_1().border_color(t.border).cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.compose = { ...this.compose, menu: null };
+          this.leave();
+          cx.notify();
+        })
+        .child("Show terminal"));
+  }
+
+  commandList(t, items) {
+    const at = this.menuAt(items);
+    const { start, end } = menuShown(items.length, at);
+    return v_flex().id("chat-commands").py(4).rounded(8).border_1().border_color(t.border).bg(t.background)
+      .children(items.slice(start, end).map((entry, n) => h_flex().id(`chat-command-${start + n}`).px(8).py(3).gap(8).items_center().text_size(12).cursor_pointer()
+        .when(start + n === at, (el) => el.bg(t.hover))
+        .hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.pickCommand(entry.name, cx);
+        })
+        .child(div().flex_none().font_medium().text_color(t.foreground).child(`/${entry.name}`))
+        .when(Boolean(entry.description), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(entry.description)))))
+      .child(div().id("chat-commands-hint").px(8).pt(2).text_size(11).text_color(t.dim).child(`${items.length === 1 ? "1 command" : `${items.length} commands`} · ↑/↓ move · Tab or Enter picks · Esc closes`));
   }
 
   strip(t, crew) {

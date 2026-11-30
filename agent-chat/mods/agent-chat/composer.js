@@ -78,14 +78,16 @@ export function sendButton({ sending = false, stopping = false, text = "", worki
   return working ? { label: "Stop", act: "stop" } : { label: "Send", act: null };
 }
 
-export function sentWhy(result, unconfirmed = "hc did not confirm the send, so check the terminal before you send again") {
+export function sentWhy(result, unconfirmed = "hc did not confirm the send, so check the terminal before you send again", idle = false) {
   const doc = docOf(result);
-  if (result?.code === 0 && doc && !doc.error && doc.started !== false) return null;
+  if (result?.code === 0 && doc && !doc.error && (idle || doc.started !== false)) return null;
   if (typeof doc?.error?.message === "string") return `hc refused it: ${doc.error.message}`;
   return unconfirmed;
 }
 
 export const stoppedWhy = (result) => sentWhy(result, "hc did not confirm the Esc, so check the terminal");
+
+export const ranWhy = (result) => sentWhy(result, undefined, true);
 
 export const sendArgs = (terminal, text) => ["send", "--json", terminal, "--", text];
 export const sendNowArgs = (terminal) => ["keys", "--json", terminal, "ctrl+enter"];

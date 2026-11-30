@@ -5,6 +5,7 @@ const NOT_TYPED = [NOTICE, "<scheduled-task", "<ci-monitor-event>", "<system-rem
 const typedText = (text) => Boolean(text?.trim()) && !NOT_TYPED.some((open) => text.trimStart().startsWith(open));
 const firstLine = (text) => text.replace(/\[Image #\d+\]/g, "").trim().split("\n")[0].trim();
 const OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"];
+const NO_OUTPUT = ["(no content)", "(Bash completed with no output)"];
 const WRAPPERS = /(\n?)<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content(?: id="\2")?>|(\n*)<artifact-content-authored-by-others\/>(\n*)|<(hc|ci-monitor-event|comment-anchor-context|persisted-output)\b[^>]*>\n?([\s\S]*?)\n?<\/\6>/g;
 const PASTES = /<pasted_content id="([^"]*)">[\s\S]*?<\/pasted_content(?: id="\1")?>/g;
 const HIDDEN = "<(system-reminder|system-update|artifact-view-context)\\b[^>]*>(?:(?!<\\1\\b)[\\s\\S])*?<\\/\\1>";
@@ -94,6 +95,12 @@ function pictureOf(block) {
 
 const cwdOf = (context) => (typeof context.entry.cwd === "string" && context.entry.cwd ? { cwd: context.entry.cwd } : {});
 
+const ESCAPES = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+
+function terminalText(text) {
+  return text.split("\n").map((line) => line.replace(/\r+$/, "").split("\r").pop().replace(ESCAPES, "")).join("\n").trim();
+}
+
 function tag(source, name) {
   const open = source.indexOf(`<${name}>`);
   const close = source.lastIndexOf(`</${name}>`);
@@ -180,6 +187,7 @@ export function createReader({ sent, attached } = {}) {
   const queue = [];
   const released = [];
   let spoken = [];
+  let ran = null;
   let stopped = 0;
   let asleep = true;
   let lineCount = 0;
@@ -200,7 +208,10 @@ export function createReader({ sent, attached } = {}) {
       timestamp: context.timestamp,
     };
     context.list.push(item);
-    if (context.agentId === null) settle(item);
+    if (context.agentId === null) {
+      ran = null;
+      settle(item);
+    }
     return item;
   }
 
@@ -349,7 +360,9 @@ export function createReader({ sent, attached } = {}) {
     const paths = attachedTo(text);
     const item = add(context, index, "prompt", "expanded", summary, text, { ...pics, ...cwdOf(context), ...(paths.length ? { paths } : {}) });
     if (context.agentId === null) claim(item, key);
-    if (shell && outputOf(plain)) commandOutput(context, `${index}-output`, plain);
+    if (context.agentId !== null || !(shell || /^<command-(name|message)>/.test(plain))) return;
+    ran = item;
+    if (OUTPUT_TAGS.some((name) => plain.includes(`<${name}>`))) commandOutput(context, index, plain);
   }
 
   function saidIn(plain, pasted) {
@@ -360,11 +373,17 @@ export function createReader({ sent, attached } = {}) {
     return pasted.reduce((rest, placeholder) => rest.replace(placeholder, ""), said).trim();
   }
 
-  const outputOf = (source) => clean(OUTPUT_TAGS.map((name) => tag(source, name)).filter(Boolean).join("\n"));
+  const outputOf = (source, names = OUTPUT_TAGS) => terminalText(clean(names.map((name) => tag(source, name)).filter(Boolean).join("\n")));
 
   function commandOutput(context, index, source, pics = {}) {
-    const text = outputOf(source);
-    return add(context, index, "note", "folded", `Command output: ${oneLine(text)}`, text, pics);
+    if (context.agentId !== null || !ran) {
+      const text = outputOf(source);
+      return add(context, index, "note", "folded", `Command output: ${oneLine(text)}`, text, pics);
+    }
+    const join = (before, after) => [before, NO_OUTPUT.includes(after) ? "" : after].filter(Boolean).join("\n");
+    const { text = "", error = "" } = ran.output ?? {};
+    ran.output = { text: join(text, outputOf(source, ["local-command-stdout", "bash-stdout"])), error: join(error, outputOf(source, ["local-command-stderr", "bash-stderr"])) };
+    if (/^<bash-(input|stdout|stderr)>/.test(source)) ran = null;
   }
 
   function claim(item, key) {
@@ -517,6 +536,7 @@ export function createReader({ sent, attached } = {}) {
       if (errors.length) add(context, 0, "hook", "folded", `Stop hook error: ${oneLine(errors[0])}`, errors.join("\n\n"), { event: "Stop", name: "", type: "stop_hook_summary", output: errors.join("\n\n"), exitCode: null });
       return;
     }
+    if (entry.subtype === "local_command" && OUTPUT_TAGS.some((name) => asText(entry.content).trimStart().startsWith(`<${name}>`))) return commandOutput(context, 0, asText(entry.content).trim());
     if (entry.subtype === "informational" || entry.subtype === "away_summary") {
       const text = asText(entry.content);
       if (text.trim()) add(context, 0, "note", "folded", text, text);

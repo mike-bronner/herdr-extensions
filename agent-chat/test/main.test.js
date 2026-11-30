@@ -186,6 +186,7 @@ beforeEach((t) => {
         value() { return this.text; },
         set_value(text) { this.text = text; this.range = null; },
         selected_range() { return this.range ?? { start: this.text.length, end: this.text.length }; },
+        set_selected_range(range) { this.range = range; },
         replace(text) { const { start, end } = this.selected_range(); this.text = this.text.slice(0, start) + text + this.text.slice(end); this.range = { start: start + text.length, end: start + text.length }; },
         set_auto_grow(min, max) { this.rows = [min, max]; },
         focus() { this.focused += 1; },
@@ -1308,6 +1309,29 @@ test("clicking Show all stops the click there, so the row stays open and shows a
   dispatch([clickOf("more-t-big"), clickOf("row-t-big")], cx);
   assert.equal(view.state.open.get("t-big"), "all");
   assert.match(draw(view), /y{30000}/);
+});
+
+test("a command's entry shows its output and error output under it, clipped with a Show all link, and a command with no output says so", async () => {
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript(), jsonl([
+    user("c1", "<bash-input>make</bash-input>"),
+    user("c2", `<bash-stdout>${"z".repeat(5000)}</bash-stdout><bash-stderr>\u001b[31mfatal: denied\u001b[0m</bash-stderr>`),
+    user("c3", "<command-name>/plugin</command-name>\n<command-message>plugin</command-message>\n<command-args></command-args>"),
+    user("c4", "<local-command-stdout>(no content)</local-command-stdout>"),
+  ]));
+  const { view, cx } = await open();
+  const clipped = draw(view);
+  assert.doesNotMatch(clipped, /z{5000}/);
+  assert.doesNotMatch(clipped, /\u001b|<bash-|<local-command-|fatal: denied/);
+  assert.ok(clipped.split("\n").includes("Output") && clipped.includes("No output"));
+  assert.match(clipped, /Show all, \d+ more characters \(m\)/);
+  const clickOf = (id) => globalThis.handlers.find(([kind, , at]) => kind === "on_click" && at === id)[1];
+  dispatch([clickOf("output-more-c1:0"), clickOf("row-c1:0")], cx);
+  assert.equal(view.state.open.get("c1:0"), "all");
+  const all = draw(view);
+  assert.match(all, /z{5000}/);
+  assert.ok(all.split("\n").includes("Error output") && all.split("\n").includes("fatal: denied"));
+  assert.doesNotMatch(all, /Show all/);
 });
 
 test("an open tool row shows its call in readable form, and v or a click switches it to JSON in a code block and back", async () => {
@@ -5632,4 +5656,299 @@ test("a sub-agent read that throws notes the file as a feed read failure, and a 
   assert.equal(file, agentFile("big"));
   assert.ok(from > 0 && from < statSync(agentFile("big")).size, "the read goes on from its place");
   assert.deepEqual([view.feed.agents().find((agent) => agent.agentId === "big").last, view.feed.agents().find((agent) => agent.agentId === "big").status], [NOW + 399, "done"]);
+});
+
+function commandWorld() {
+  const user = join(h, ".claude");
+  const work = join(h, "work");
+  const dev = join(user, "plugins", "cache", "market", "workbench-dev-team", "1.0.0");
+  const skillAt = (dir, name, description) => {
+    mkdirSync(join(dir, "skills", name), { recursive: true });
+    writeFileSync(join(dir, "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n`);
+  };
+  skillAt(user, "fluidmeet", "Read the meetings.");
+  skillAt(user, "fluidnotes", "Keep notes.");
+  skillAt(join(work, ".claude"), "deploy", "Deploy this app.");
+  mkdirSync(join(work, ".claude", "commands"), { recursive: true });
+  writeFileSync(join(work, ".claude", "commands", "seed.md"), "---\ndescription: Seed the database.\n---\nSeed it.\n");
+  skillAt(dev, "develop", "Apply the standards.");
+  writeFileSync(join(user, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "workbench-dev-team@market": [{ scope: "user", installPath: dev }] } }));
+  writeFileSync(join(user, "settings.json"), JSON.stringify({ enabledPlugins: { "workbench-dev-team@market": true } }));
+  mkdirSync(join(bridge(), "sessions"), { recursive: true });
+  writeFileSync(join(bridge(), "sessions", "t1.json"), JSON.stringify({ protocol: 1, terminal: "t1", session_id: "sess-1", cwd: work, transcript_path: transcript("sess-1"), at: 10 }));
+  writeFileSync(transcript(), jsonl([prompt("u1", "Start"), reply("a1", "Ready.")]));
+}
+
+async function commandBox() {
+  commandWorld();
+  const opened = await open();
+  draw(opened.view);
+  return opened;
+}
+
+const listed = (view) => {
+  draw(view);
+  const rows = globalThis.tree.filter(([parent, kid]) => parent === "chat-commands" && kid.startsWith("chat-command-")).map(([, kid]) => kid);
+  return rows.map((id) => globalThis.handlers.find(([k, , at]) => k === "on_click" && at === id) && id);
+};
+const listText = (view) => {
+  const text = draw(view);
+  return globalThis.tree.some(([, kid]) => kid === "chat-commands") ? text : null;
+};
+
+test("typing / at the start of the box lists built-ins, user and project skills and commands, and enabled plugin skills, each with its description", async () => {
+  const { view, cx } = await commandBox();
+  assert.equal(listText(view), null);
+  typeIn("/", cx);
+  await settle();
+  assert.ok(listText(view).split("\n").some((line) => /^\d+ commands · /.test(line)));
+  for (const [query, name, description] of [["fluidm", "/fluidmeet", "Read the meetings."], ["fluidn", "/fluidnotes", "Keep notes."], ["depl", "/deploy", "Deploy this app."], ["seed", "/seed", "Seed the database."], ["workbench", "/workbench-dev-team:develop", "Apply the standards."], ["model", "/model", "Switch model"], ["reload-p", "/reload-plugins", "Activate pending plugin changes in the current session"]]) {
+    typeIn(`/${query}`, cx);
+    const lines = listText(view).split("\n");
+    assert.ok(lines.includes(name) && lines.includes(description), name);
+  }
+});
+
+test("the command list narrows as Mike types and closes once the text is no lone slash word", async () => {
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  const text = listText(view);
+  assert.ok(text.includes("/fluidmeet") && text.includes("/fluidnotes"));
+  assert.ok(!text.split("\n").includes("/model") && !text.split("\n").includes("/deploy"));
+  assert.equal(listed(view).length, 2);
+  typeIn("/dev", cx);
+  assert.ok(listText(view).split("\n").includes("/workbench-dev-team:develop"), "a plugin skill matches by its own name after the plugin's");
+  for (const text of ["/zzz", "/fluid ", "hello /fluid", " /fluid", "/fluid\nmore", ""]) {
+    typeIn(text, cx);
+    assert.equal(listText(view), null, JSON.stringify(text));
+  }
+});
+
+test("Down, Up, Ctrl+N and Ctrl+P move the highlight and wrap, and Tab puts the highlighted command in the box", async () => {
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  draw(view);
+  boxKeyDown("down", cx);
+  boxKeyDown("tab", cx);
+  assert.equal(globalThis.box.text, "/fluidnotes ");
+  assert.deepEqual(globalThis.box.selected_range(), { start: 12, end: 12 });
+  assert.equal(listText(view), null);
+  typeIn("/fluid", cx);
+  draw(view);
+  boxKeyDown("up", cx);
+  boxKeyDown("tab", cx);
+  assert.equal(globalThis.box.text, "/fluidnotes ", "Up from the first entry wraps to the last");
+  typeIn("/fluid", cx);
+  draw(view);
+  boxKeyDown("ctrl-n", cx);
+  boxKeyDown("ctrl-p", cx);
+  boxKeyDown("tab", cx);
+  assert.equal(globalThis.box.text, "/fluidmeet ");
+  typeIn("/fluid", cx);
+  draw(view);
+  boxKeyDown("down", cx);
+  typeIn("/fluidm", cx);
+  draw(view);
+  boxKeyDown("tab", cx);
+  assert.equal(globalThis.box.text, "/fluidmeet ", "a new query starts at the top again");
+});
+
+test("a click on a listed command puts it in the box and keeps the keyboard there", async () => {
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  const focused = globalThis.box.focused;
+  const [, second] = listed(view);
+  clickOn(second, cx);
+  assert.equal(globalThis.box.text, "/fluidnotes ");
+  assert.ok(globalThis.box.focused > focused);
+  assert.equal(listText(view), null);
+});
+
+test("Esc closes the command list without leaving the box, and typing on opens it again", async () => {
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  draw(view);
+  const blurred = globalThis.box.blurred;
+  const stopped = cx.stopped;
+  boxKeyDown("escape", cx);
+  assert.equal(cx.stopped, stopped + 1);
+  assert.equal(globalThis.box.blurred, blurred);
+  assert.equal(globalThis.box.text, "/fluid");
+  assert.equal(listText(view), null);
+  boxKeyDown("down", cx);
+  assert.equal(cx.stopped, stopped + 1, "with the list closed the arrow keys are the box's");
+  typeIn("/fluidn", cx);
+  assert.ok(listText(view).includes("/fluidnotes"));
+});
+
+test("Enter on a partial command picks the highlighted one and sends nothing; Enter on a whole command name sends it", async () => {
+  const calls = claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 0, stdout: JSON.stringify({ started: true, status: "idle", turn: 1 }), stderr: "" }));
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/fluid", cx);
+  draw(view);
+  pressEnter(cx);
+  await settle();
+  assert.equal(globalThis.box.text, "/fluidmeet ");
+  assert.deepEqual(sends(calls), []);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "/fluidmeet "]]);
+  typeIn("/fluidnotes", cx);
+  draw(view);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(sends(calls).at(-1), ["send", "--json", "t1", "--", "/fluidnotes"], "a whole name with the list open sends at once");
+  typeIn("/fluid", cx);
+  draw(view);
+  boxKeyDown("escape", cx);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(sends(calls).at(-1), ["send", "--json", "t1", "--", "/fluid"], "with the list closed Enter sends what is typed");
+});
+
+test("a slash command from the box is pasted into the terminal and entered as typed, and hc's answer that no turn started counts as sent", async () => {
+  const calls = claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 0, stdout: JSON.stringify({ started: false, status: "done", turn: 1 }), stderr: "" }));
+  const { view, cx } = await commandBox();
+  typeIn("/reload-plugins", cx);
+  draw(view);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "/reload-plugins"]]);
+  assert.equal(globalThis.box.text, "");
+  assert.equal(noteOf(draw(view)), undefined);
+  typeIn("/effort low", cx);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(sends(calls).at(-1), ["send", "--json", "t1", "--", "/effort low"]);
+  assert.equal(noteOf(draw(view)), undefined);
+  typeIn("Hello", cx);
+  pressEnter(cx);
+  await settle();
+  assert.match(noteOf(draw(view)), /^Not sent: hc did not confirm the send/, "a prompt that started no turn is still unconfirmed");
+  typeIn("/Users/mike/shot.png what is this?", cx);
+  pressEnter(cx);
+  await settle();
+  assert.match(noteOf(draw(view)), /^Not sent: hc did not confirm the send/, "a prompt that starts with a path is no command");
+});
+
+test("a line that starts with ! is sent as typed, so Claude Code runs it in shell mode", async () => {
+  const calls = claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 0, stdout: JSON.stringify({ started: true, status: "working", turn: 2 }), stderr: "" }));
+  const { view, cx } = await commandBox();
+  typeIn("!git status --short", cx);
+  draw(view);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "!git status --short"]]);
+  assert.equal(globalThis.box.text, "");
+  assert.equal(noteOf(draw(view)), undefined);
+  assert.equal(listText(view), null);
+});
+
+test("a command that refuses to send shows the refusal and keeps the text, as a prompt does", async () => {
+  const calls = claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 9, stdout: JSON.stringify({ error: { kind: "gone", message: "t1 has ended" } }), stderr: "" }));
+  const { view, cx } = await commandBox();
+  typeIn("/model", cx);
+  pressEnter(cx);
+  await settle();
+  assert.equal(sends(calls).length, 1);
+  assert.equal(noteOf(draw(view)), "Not sent: hc refused it: t1 has ended. Your text stays in the box.");
+  assert.equal(globalThis.box.text, "/model");
+  assert.ok(!draw(view).includes("menu is open in the terminal"));
+});
+
+test("a menu command such as /model runs, and the chat says its menu is open in the terminal, with Show terminal switching to the terminal view", async () => {
+  claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 0, stdout: JSON.stringify({ started: false, status: "done", turn: 1 }), stderr: "" }));
+  const { view, cx } = await commandBox();
+  typeIn("/model", cx);
+  pressEnter(cx);
+  await settle();
+  const text = draw(view);
+  assert.ok(text.split("\n").includes("The /model menu is open in the terminal. Answer it there."));
+  assert.ok(text.split("\n").includes("Show terminal"));
+  assert.equal(noteOf(text), undefined);
+  commands = [];
+  clickOn("chat-composer-terminal", cx);
+  assert.deepEqual(commands, [["pane.focus", { terminal: "t1" }]]);
+  assert.ok(!draw(view).includes("menu is open in the terminal"), "the note goes once Mike follows it");
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", zoomed: true, focused: true }];
+  typeIn("/cost", cx);
+  pressEnter(cx);
+  await settle();
+  assert.ok(draw(view).split("\n").includes("The /usage menu is open in the terminal. Answer it there."), "an alias names its command");
+  commands = [];
+  clickOn("chat-composer-terminal", cx);
+  assert.deepEqual(commands, [["pane.zoom", { pane: "p1" }]], "with the chat zoomed it switches to the terminal view");
+});
+
+test("a menu command with an argument, or a command that opens no menu, shows no menu note, and the next send clears an old one", async () => {
+  const calls = claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 0, stdout: JSON.stringify({ started: false, status: "done", turn: 1 }), stderr: "" }));
+  const { view, cx } = await commandBox();
+  for (const line of ["/model sonnet", "/compact", "!ls", "What is /model?"]) {
+    typeIn(line, cx);
+    pressEnter(cx);
+    await settle();
+    assert.ok(!draw(view).includes("menu is open in the terminal"), line);
+  }
+  typeIn("/config", cx);
+  pressEnter(cx);
+  await settle();
+  assert.ok(draw(view).includes("The /config menu is open in the terminal."));
+  typeIn("/compact", cx);
+  pressEnter(cx);
+  await settle();
+  assert.ok(!draw(view).includes("menu is open in the terminal"));
+  assert.equal(sends(calls).length, 6);
+});
+
+test("Down or Ctrl+N then Enter picks the highlighted command and sends nothing", async () => {
+  const calls = claudeAt();
+  const { view, cx } = await commandBox();
+  typeIn("/", cx);
+  await settle();
+  for (const key of ["down", "ctrl-n"]) {
+    typeIn("/fluid", cx);
+    draw(view);
+    boxKeyDown(key, cx);
+    pressEnter(cx);
+    await settle();
+    assert.equal(globalThis.box.text, "/fluidnotes ", key);
+  }
+  assert.deepEqual(sends(calls), []);
+});
+
+test("Enter on an exact name or alias runs it, even when another entry starts with the same letters", async () => {
+  const calls = claudeAt();
+  commandWorld();
+  mkdirSync(join(h, ".claude", "skills", "rc-tools"), { recursive: true });
+  writeFileSync(join(h, ".claude", "skills", "rc-tools", "SKILL.md"), "---\ndescription: RC tools.\n---\n");
+  const { view, cx } = await open();
+  draw(view);
+  typeIn("/", cx);
+  await settle();
+  typeIn("/rc", cx);
+  assert.ok(listText(view).includes("/rc-tools"));
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(sends(calls), [["send", "--json", "t1", "--", "/rc"]]);
+});
+
+test("typing in the box clears the note that a menu is open in the terminal", async () => {
+  claudeAt({ app: "claude-code", state: "idle" }, () => ({ code: 0, stdout: JSON.stringify({ started: false, status: "done", turn: 1 }), stderr: "" }));
+  const { view, cx } = await commandBox();
+  typeIn("/model", cx);
+  pressEnter(cx);
+  await settle();
+  assert.ok(draw(view).includes("The /model menu is open in the terminal."));
+  typeIn("Next", cx);
+  assert.ok(!draw(view).includes("menu is open in the terminal"));
 });

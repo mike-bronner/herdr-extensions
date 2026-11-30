@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LINES, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, complete, iconOf, indexOf, inert, keyAction, latest, pickSession, rawOf, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, detailView, bounded, codeFence, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, complete, iconOf, indexOf, inert, keyAction, latest, pickSession, rawOf, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 const PATH = `${HOME}/.claude/projects/-work-demo/sess-1.jsonl`;
@@ -51,9 +51,11 @@ test("transcriptPath accepts only a jsonl file one folder deep in the home's Cla
 test("pickSession takes the newest valid record for this terminal", () => {
   const sessions = record({ session_id: "new", transcript_path: `${HOME}/.claude/projects/-work-demo/new.jsonl`, at: 30 });
   const messages = record({ at: 20 });
-  assert.deepEqual(pickSession([sessions, messages], "t1", HOME), { path: `${HOME}/.claude/projects/-work-demo/new.jsonl`, at: 30, session: "new" });
-  assert.deepEqual(pickSession([record({ at: 5 }), messages], "t1", HOME), { path: PATH, at: 20, session: "sess-1" });
+  assert.deepEqual(pickSession([sessions, messages], "t1", HOME), { path: `${HOME}/.claude/projects/-work-demo/new.jsonl`, at: 30, session: "new", cwd: null });
+  assert.deepEqual(pickSession([record({ at: 5 }), messages], "t1", HOME), { path: PATH, at: 20, session: "sess-1", cwd: null });
   assert.equal(pickSession([record({ session_id: 4 })], "t1", HOME).session, null);
+  assert.equal(pickSession([record({ cwd: "/work/demo" })], "t1", HOME).cwd, "/work/demo");
+  for (const cwd of ["work/demo", "", 7]) assert.equal(pickSession([record({ cwd })], "t1", HOME).cwd, null, String(cwd));
 });
 
 test("pickSession ignores another terminal's record and every malformed one", () => {
@@ -606,6 +608,33 @@ test("bounded caps a detail by lines and characters across its blocks, and all s
   assert.deepEqual(bounded(all, true), { blocks: all, more: 0 });
   const split = bounded([{ text: "a\n".repeat(DETAIL_LINES - 1), code: true }, { text: "b\nc\nd", code: true }]);
   assert.deepEqual([split.blocks.length, split.more], [1, "b\nc\nd".length]);
+});
+
+test("a command's output shows as Output and Error output, capped at the result size, and all shows every character", () => {
+  const long = Array.from({ length: RESULT_LINES * 5 }, (_, i) => `line ${i}`).join("\n");
+  const ran = item("c", "prompt", "expanded", { output: { text: long, error: "fatal: denied" } });
+  const cut = outputView(ran);
+  assert.deepEqual(cut.blocks.map((block) => block.label), ["Output"]);
+  assert.equal(cut.blocks[0].text.split("\n").length, RESULT_LINES);
+  assert.equal(cut.more, long.length - cut.blocks[0].text.length + "fatal: denied".length);
+  assert.deepEqual(outputView(ran, true), { blocks: [{ label: "Output", text: long, code: true }, { label: "Error output", text: "fatal: denied", code: true }], more: 0 });
+  const wide = outputView(item("w", "prompt", "expanded", { output: { text: "x".repeat(RESULT_LIMIT + 3), error: "" } }));
+  assert.deepEqual([wide.blocks[0].text.length, wide.more], [RESULT_LIMIT, 3]);
+  assert.deepEqual(outputView(item("e", "prompt", "expanded", { output: { text: "", error: "oops" } })).blocks.map((block) => [block.label, block.text]), [["Error output", "oops"]]);
+  assert.deepEqual(outputView(item("n", "prompt", "expanded", { output: { text: "", error: "" } })), { blocks: [], more: 0 });
+  assert.deepEqual([ranWith(ran), ranWith(item("p", "prompt", "expanded")), ranWith(item("t", "tool", "folded", { output: {} }))], [true, false, false]);
+});
+
+test("step shows all of a command's clipped output, and close clips it again", () => {
+  const long = "y\n".repeat(RESULT_LINES * 3);
+  const turns = [turn("c", [item("c", "prompt", "expanded", { output: { text: long, error: "" } }), item("s", "prompt", "expanded", { output: { text: "ok", error: "" } })])];
+  const all = step(fresh({ selected: "c" }), "more", rows(turns, new Map()));
+  assert.equal(all.open.get("c"), "all");
+  const list = rows(turns, all.open);
+  assert.equal(list[0].all, true);
+  assert.equal(step(all, "close", list).open.size, 0);
+  assert.equal(step(fresh({ selected: "s" }), "more", list).open.size, 0);
+  assert.equal(rows([turn("p", [item("p", "prompt", "expanded")])], new Map([["p", "all"]]))[0].all, false);
 });
 
 test("codeFence picks a fence longer than any backtick run in the text", () => {

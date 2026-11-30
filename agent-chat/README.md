@@ -47,9 +47,12 @@ This folder has three parts:
     as plain text, as Claude Code shows it: its line breaks, leading spaces
     and blank lines stay, and Markdown marks in it show as typed. A paste
     inside a code fence you typed yourself stays in that fence. A shell
-    command shows as
-    `! command`, with its output in a folded row below it. A slash command
-    shows as `/name args`. A scheduled task shows its name on the summary
+    command shows as `! command`, and a slash command shows as
+    `/name args`. Each one holds what it printed, its output and its error
+    output, as plain text without terminal colors. Long output shows its
+    first lines, and **Show all**, or `m`, shows the rest. A command that
+    printed nothing says **No output**. Output with no command before it
+    shows in a folded row. A scheduled task shows its name on the summary
     line. Blocks that Claude Code adds for Claude alone, such as system
     reminders, do not show at the start or the end of a prompt.
   - A message you send while Claude works, from the box or the terminal,
@@ -279,6 +282,20 @@ This folder has three parts:
     when it presses nothing.
   - Sends nothing while a card is open or Claude waits on you in the
     terminal, and says why. Your text stays in the box.
+  - Runs commands as the terminal does. A line that starts with `/` runs
+    that slash command, and a line that starts with `!` runs in Claude
+    Code's shell mode.
+    - Typing `/` at the start of the box lists the commands this session
+      can run, each with its description: Claude Code's own commands, the
+      skills and commands in `~/.claude` and in the project's `.claude`
+      folder, and the skills and commands of enabled plugins, named
+      `plugin:name`. The list narrows as you type.
+    - Up and Down, or Ctrl+P and Ctrl+N, move through the list. Tab, Enter
+      or a click puts the command in the box. Enter on a whole command name
+      sends it. Esc closes the list.
+    - A command that opens a menu, such as `/model`, `/config` or
+      `/plugin` with no argument, opens it in the terminal. The chat says
+      so, and **Show terminal** switches to the terminal view to answer it.
 - Stays at the bottom as new rows arrive. Scroll up to read, and it stops
   following until you come back to the end. **Jump to latest** in the pane
   header jumps there.
@@ -411,6 +428,10 @@ type, Enter answers with the note, and Esc keeps the text and stops typing.
 | Key | What it does |
 | --- | --- |
 | Enter | Send |
+| `/` at the start | List the commands |
+| Up, Down, Ctrl+P, Ctrl+N | Move through the command list |
+| Tab, or Enter on part of a name | Put the picked command in the box |
+| Esc with the command list open | Close the list |
 | Shift+Enter | New line |
 | Cmd+Shift+Backspace | Clear the box |
 | Cmd+O | Pick files to attach |
@@ -493,6 +514,13 @@ Every commit to `main` ships. There are no version numbers.
   terminal in the moment after the card's last check, that key can mix in
   with the answer.
 - The **Files** picker browses this Mac only.
+- The command list holds Claude Code's own commands as the panel knows
+  them. A command added in a newer Claude Code does not show until the
+  panel learns it, but typing it still sends it. A command from a folder
+  shows the next time you type `/` after it lands on disk.
+- A menu command sent from the chat leaves its menu open in the terminal.
+  Answer or close it there before you send from the chat again, or the
+  next message can go to that menu.
 - Herdr's own alert for a waiting agent can fire before the card answers.
 - A session started before the current hooks were installed gets no card
   until it restarts.
