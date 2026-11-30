@@ -97,7 +97,9 @@ const KIMI_OK = JSON.stringify({
   parallel: { limit: "30" },
 });
 const kimiAuth = (extra = {}) => JSON.stringify({ access_token: KIMI_TOKEN, refresh_token: "fixture-kimi-refresh", expires_at: NOW_S + 900, expires_in: 900, scope: "read write", token_type: "Bearer", ...extra });
-const SECRETS = [KIMI_TOKEN, "fixture-kimi-refresh", KIRO_TOKEN, "fixture-kiro-refresh", GROK_KEY, "fixture-grok-refresh", GH_TOKEN, PI_CLAUDE, PI_CODEX, "fixture-pi-codex-sig", "fixture-pi-refresh", "fixture-pi-api-key", CURSOR_TOKEN, "fixture-cursor-sig", GO_KEY, OLD_GO_KEY, ZEN_KEY, "fixture-go-refresh", TOKEN, OLD_TOKEN, "fixture-refresh", "fixture-mcp-token", CODEX_TOKEN, CODEX_ID_TOKEN, "fixture-codex-refresh", "fixture-codex-access-sig", "fixture-codex-id-sig", "fixture-openai-key"];
+const CONSOLE_KEY = "sk-ant-api03-fixture-console-key-not-real-2468";
+const PROFILE_TOKEN = "fixture-console-profile-token-not-real-1357";
+const SECRETS = [CONSOLE_KEY, PROFILE_TOKEN, "fixture-profile-refresh", KIMI_TOKEN, "fixture-kimi-refresh", KIRO_TOKEN, "fixture-kiro-refresh", GROK_KEY, "fixture-grok-refresh", GH_TOKEN, PI_CLAUDE, PI_CODEX, "fixture-pi-codex-sig", "fixture-pi-refresh", "fixture-pi-api-key", CURSOR_TOKEN, "fixture-cursor-sig", GO_KEY, OLD_GO_KEY, ZEN_KEY, "fixture-go-refresh", TOKEN, OLD_TOKEN, "fixture-refresh", "fixture-mcp-token", CODEX_TOKEN, CODEX_ID_TOKEN, "fixture-codex-refresh", "fixture-codex-access-sig", "fixture-codex-id-sig", "fixture-openai-key"];
 
 function codexAuth({ access = CODEX_TOKEN, id = CODEX_ID_TOKEN, accountId = "acct-1" } = {}) {
   const tokens = { id_token: id, access_token: access, refresh_token: "fixture-codex-refresh", account_id: accountId };
@@ -814,6 +816,169 @@ test("a stored sign-in without the claudeAiOauth object is reported as unreadabl
   const dir = m.account(".claude-a");
   m.keychain(dir, '{"somethingElse":{}}');
   assert.equal(usageOf(m).error, "credentials-unreadable");
+});
+
+const CONSOLE_MESSAGE = "This Claude Code folder signs in through the Claude Console, which has no plan limits.";
+
+function consoleRow(m, name, env) {
+  const r = m.run({ env });
+  const out = JSON.stringify(r);
+  for (const secret of [CONSOLE_KEY, PROFILE_TOKEN, "fixture-profile-refresh"]) assert.ok(!out.includes(secret), "the Console key or profile token is never read out");
+  return byName(r, name);
+}
+
+function assertConsole(m, a) {
+  assert.deepEqual(a.usage, { ok: false, error: "api-key", message: CONSOLE_MESSAGE });
+  assert.deepEqual([a.label, a.email, a.plan, a.planType], ["Acme Inc", "pat@example.com", null, null]);
+  assert.equal(m.read("curl-args"), "");
+  assert.equal(m.read("curl-stdin"), "");
+}
+
+function consoleProfile(m, { base = join(m.home, ".config", "anthropic"), name = "default", type = "user_oauth", token = PROFILE_TOKEN, active, credentialsPath } = {}) {
+  mkdirSync(join(base, "configs"), { recursive: true });
+  mkdirSync(join(base, "credentials"), { recursive: true });
+  if (active !== undefined) writeFileSync(join(base, "active_config"), `${active}\n`);
+  const authentication = { type, ...(credentialsPath ? { credentials_path: credentialsPath } : {}) };
+  writeFileSync(join(base, "configs", `${name}.json`), JSON.stringify({ authentication }, null, 2));
+  const credentials = credentialsPath ?? join(base, "credentials", `${name}.json`);
+  if (token !== null) writeFileSync(credentials, token === "" ? " \n" : JSON.stringify({ access_token: token, refresh_token: "fixture-profile-refresh", account_email: "pat@example.com" }));
+  return base;
+}
+
+test("a default folder whose saved Console API key is in the keychain is an api-key row, found without asking security for the key", () => {
+  const m = machine();
+  const dir = m.account(".claude");
+  m.keychain(dir, CONSOLE_KEY, "Claude Code");
+  assertConsole(m, consoleRow(m, ".claude"));
+  const calls = m.read("security-calls").split("\n").filter(Boolean);
+  assert.ok(calls.includes("find-generic-password -a tester -s Claude Code"), calls.join("\n"));
+  assert.ok(calls.filter((c) => / -s Claude Code( |$)/.test(c)).every((c) => !/ -w( |$)/.test(c)), calls.join("\n"));
+});
+
+test("a CLAUDE_CONFIG_DIR folder's Console API key sits under the hashed keychain name, and the plain name is not its own", () => {
+  const m = machine();
+  const own = m.account(".claude-a");
+  const other = m.account(".claude-b");
+  m.keychain(own, CONSOLE_KEY, `Claude Code-${sha8(own)}`);
+  m.keychain(other, CONSOLE_KEY, "Claude Code");
+  const r = m.run();
+  assertConsole(m, byName(r, ".claude-a"));
+  assert.equal(byName(r, ".claude-b").usage.error, "no-token");
+});
+
+test("on Linux a Console API key saved as primaryApiKey in the folder's .claude.json is an api-key row, and the keychain is not asked", () => {
+  const m = machine({ os: "Linux" });
+  m.account(".claude-a", JSON.stringify({ primaryApiKey: CONSOLE_KEY, ...JSON.parse(login()) }, null, 2));
+  assertConsole(m, consoleRow(m, ".claude-a"));
+  assert.equal(m.read("security-calls"), "");
+});
+
+test("the default folder's primaryApiKey may sit in the home folder's .claude.json, and an empty one is no sign-in", () => {
+  const m = machine();
+  m.account(".claude", null);
+  writeFileSync(join(m.home, ".claude.json"), JSON.stringify({ primaryApiKey: CONSOLE_KEY, ...JSON.parse(login()) }, null, 2));
+  assertConsole(m, consoleRow(m, ".claude"));
+  const empty = machine();
+  empty.account(".claude-a", JSON.stringify({ primaryApiKey: "", ...JSON.parse(login()) }, null, 2));
+  assert.equal(usageOf(empty).error, "no-token");
+});
+
+test("a keyless Console profile under ~/.config/anthropic is an api-key row, and its token is never read out or sent", () => {
+  const m = machine();
+  m.account(".claude-a");
+  consoleProfile(m);
+  assertConsole(m, consoleRow(m, ".claude-a"));
+});
+
+test("the Console checks run the same under dash", { skip: !existsSync("/bin/dash") }, () => {
+  const m = machine();
+  const dir = m.account(".claude-a");
+  m.keychain(dir, CONSOLE_KEY, `Claude Code-${sha8(dir)}`);
+  assertConsole(m, byName(m.run({ shell: "/bin/dash" }), ".claude-a"));
+  const p = machine();
+  p.account(".claude-a");
+  consoleProfile(p, { name: "work", active: "work" });
+  assertConsole(p, byName(p.run({ shell: "/bin/dash", env: { XDG_CONFIG_HOME: "" } }), ".claude-a"));
+});
+
+for (const [label, setup, env] of [
+  ["the profile active_config names", (m) => consoleProfile(m, { name: "work", active: "work" }), {}],
+  ["ANTHROPIC_PROFILE names", (m) => consoleProfile(m, { name: "team" }), { ANTHROPIC_PROFILE: "team" }],
+  ["ANTHROPIC_CONFIG_DIR holds", (m) => consoleProfile(m, { base: join(m.home, "anthropic-elsewhere") }), (m) => ({ ANTHROPIC_CONFIG_DIR: join(m.home, "anthropic-elsewhere") })],
+  ["XDG_CONFIG_HOME holds", (m) => consoleProfile(m, { base: join(m.home, "xdg", "anthropic") }), (m) => ({ XDG_CONFIG_HOME: join(m.home, "xdg") })],
+  ["the config's credentials_path points at", (m) => consoleProfile(m, { credentialsPath: join(m.home, "elsewhere.json") }), {}],
+]) {
+  test(`a Console profile that ${label} is found`, () => {
+    const m = machine();
+    m.account(".claude-a");
+    setup(m);
+    assertConsole(m, consoleRow(m, ".claude-a", typeof env === "function" ? env(m) : env));
+  });
+}
+
+for (const [label, setup] of [
+  ["a profile of another authentication type", (m) => consoleProfile(m, { type: "oidc_federation" })],
+  ["a user_oauth profile with an empty credentials file", (m) => consoleProfile(m, { token: "" })],
+  ["a user_oauth profile with no credentials file", (m) => consoleProfile(m, { token: null })],
+  ["a profile that is not the active one", (m) => consoleProfile(m, { name: "work", active: "home" })],
+  ["an active_config name that leaves the configs folder", (m) => { consoleProfile(m, { name: "x" }); writeFileSync(join(m.home, ".config", "anthropic", "active_config"), "../configs/x\n"); }],
+  ["an active_config name that starts with a dot, beside a valid profile of that name", (m) => consoleProfile(m, { name: ".hidden", active: ".hidden" })],
+  ["an active_config name with a character outside letters, digits, dot, dash and underscore, beside a valid profile of that name", (m) => consoleProfile(m, { name: "work@home", active: "work@home" })],
+]) {
+  test(`${label} is no Console sign-in, so the folder still reads no-token`, () => {
+    const m = machine();
+    m.account(".claude-a");
+    setup(m);
+    assert.equal(usageOf(m).error, "no-token");
+  });
+}
+
+test("ANTHROPIC_PROFILE wins over active_config, both when it names the valid profile and when it names the invalid one", () => {
+  const m = machine();
+  m.account(".claude-a");
+  consoleProfile(m, { name: "home", type: "oidc_federation", active: "home" });
+  consoleProfile(m, { name: "team" });
+  assert.equal(usageOf(m).error, "no-token");
+  assertConsole(m, consoleRow(m, ".claude-a", { ANTHROPIC_PROFILE: "team" }));
+  const mirror = machine();
+  mirror.account(".claude-a");
+  consoleProfile(mirror, { name: "work", active: "work" });
+  consoleProfile(mirror, { name: "team", type: "oidc_federation" });
+  assertConsole(mirror, consoleRow(mirror, ".claude-a"));
+  assert.equal(byName(mirror.run({ env: { ANTHROPIC_PROFILE: "team" } }), ".claude-a").usage.error, "no-token");
+});
+
+test("an expired subscription token beside a Console key or profile stays idle, and nothing is sent", () => {
+  for (const setup of [(m, dir) => m.keychain(dir, CONSOLE_KEY, `Claude Code-${sha8(dir)}`), (m) => consoleProfile(m)]) {
+    const m = machine();
+    const dir = m.account(".claude-a");
+    m.keychain(dir, credential(OLD_TOKEN, { expiresAt: Date.now() - 1000 }));
+    setup(m, dir);
+    const a = consoleRow(m, ".claude-a");
+    assert.equal(a.usage.error, "idle");
+    assert.equal(m.read("curl-args"), "");
+    assert.equal(m.read("curl-stdin"), "");
+  }
+});
+
+test("a subscription token wins over a Console key or profile, a locked keychain is still reported, and a stored sign-in without claudeAiOauth beside a Console key is the Console", () => {
+  const m = machine();
+  const dir = m.account(".claude-a");
+  m.keychain(dir, credential(TOKEN));
+  writeFileSync(join(m.stub, "keychain", `Claude Code-${sha8(dir)}`), CONSOLE_KEY);
+  consoleProfile(m);
+  assert.equal(usageOf(m).ok, true);
+  assert.ok(!m.read("security-calls").includes(`-s Claude Code-${sha8(dir)}\n`));
+  const locked = machine();
+  locked.account(".claude-a");
+  consoleProfile(locked);
+  writeFileSync(join(locked.stub, "security-exit"), "36");
+  assert.equal(usageOf(locked).error, "keychain-locked");
+  const mcp = machine();
+  const other = mcp.account(".claude-a");
+  mcp.keychain(other, '{"mcpOAuth":{}}');
+  mcp.keychain(other, CONSOLE_KEY, `Claude Code-${sha8(other)}`);
+  assertConsole(mcp, consoleRow(mcp, ".claude-a"));
 });
 
 test("on Linux the token comes from the folder's .credentials.json and the keychain is not asked", () => {

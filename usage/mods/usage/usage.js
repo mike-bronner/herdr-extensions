@@ -9,7 +9,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const LEVELS = ["idle", "low", "medium", "high", "critical"];
 const DAY_S = 86400;
 const OWNERS = { claude: { app: "Claude Code", vendor: "Anthropic" }, codex: { app: "Codex", vendor: "OpenAI" }, opencode: { app: "OpenCode", vendor: "OpenCode" }, cursor: { app: "cursor-agent", vendor: "Cursor" }, copilot: { app: "the Copilot CLI", vendor: "GitHub" }, grok: { app: "the Grok CLI", vendor: "xAI" }, kiro: { app: "the Kiro CLI", vendor: "Kiro" }, kimi: { app: "Kimi", vendor: "Kimi" } };
-const NAMES = { claude: "Anthropic", codex: "OpenAI", opencode: "OpenCode", cursor: "Cursor", copilot: "GitHub Copilot", grok: "Grok", kiro: "Kiro", kimi: "Kimi" };
+const NAMES = { claude: "Claude", codex: "ChatGPT", opencode: "OpenCode", cursor: "Cursor", copilot: "GitHub Copilot", grok: "Grok", kiro: "Kiro", kimi: "Kimi" };
 const PLACEHOLDERS = { claude: "Claude", codex: "Codex", opencode: "OpenCode Go", cursor: "Cursor", copilot: "Copilot", grok: "Grok", kiro: "Kiro", kimi: "Kimi" };
 const QUIET = new Set(["no-data", "api-key", "no-go-plan", "no-copilot", "bonus-credits"]);
 const CYCLES = new Set(["monthly", "plan", "api", "premium_requests", "ai_credits", "monthly_credits"]);
@@ -182,7 +182,7 @@ const same = (a, b) => a.agent === b.agent && a.folder === b.folder;
 export function merge(previous, accounts, now) {
   return accounts.map((a) => {
     if (a.usage.ok) return { ...a, fetchedAt: now, kept: null };
-    const p = (previous ?? []).find((q) => same(q, a));
+    const p = a.usage.error === "api-key" ? null : (previous ?? []).find((q) => same(q, a));
     const kept = p ? (p.usage.ok ? { usage: p.usage, at: p.fetchedAt, plan: p.plan } : p.kept) : null;
     return { ...a, fetchedAt: null, kept: kept ?? null };
   });
@@ -368,9 +368,7 @@ export const appOf = (a) => (a.source === "pi" ? "Pi" : (OWNERS[a.agent] ?? OWNE
 
 export const isProvider = (a) => a.agent === "claude" || a.agent === "codex";
 
-export const accountName = (a) => NAMES[a.agent] ?? a.label;
-
-export const planName = (a, plan) => (plan && a.agent === "codex" ? `ChatGPT ${plan}` : plan ?? null);
+export const accountName = (a) => (isProvider(a) && a.usage.error === "api-key" ? OWNERS[a.agent].vendor : NAMES[a.agent] ?? a.label);
 
 export const ownLabel = (a, plan) => (Object.hasOwn(NAMES, a.agent) && a.label !== PLACEHOLDERS[a.agent] && a.label !== plan ? a.label : null);
 

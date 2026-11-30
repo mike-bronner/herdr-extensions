@@ -377,7 +377,7 @@ test("a remote whose probe cannot start, fails or times out shows its reason in 
   assert.match(text, /gone\nCould not run the probe: machine is unreachable/);
   assert.match(text, /bad\nThe probe exited with code 127: sh: curl: not found/);
   assert.match(text, /late\nCould not run the probe: timed out after 60000 ms/);
-  assert.match(text, /Anthropic\nMax \(20x\)\nAcme Inc\nThis computer\nused by Claude Code\n5-hour/);
+  assert.match(text, /Claude\nMax \(20x\)\nAcme Inc\nThis computer\nused by Claude Code\n5-hour/);
 });
 
 test("a machine with no sign-ins says so", async () => {
@@ -519,7 +519,7 @@ test("a narrow sidebar shows each account's tightest percent and no header", asy
   const text = shown(view);
   assert.doesNotMatch(text, /Usage/);
   assert.match(text, /^86%$/m);
-  assert.match(call(byId(view, "usage-local:a0"), "tooltip")[1], /^Anthropic · Max \(20x\) · Acme Inc · This computer\nused by Claude Code\n5-hour 43%/);
+  assert.match(call(byId(view, "usage-local:a0"), "tooltip")[1], /^Claude · Max \(20x\) · Acme Inc · This computer\nused by Claude Code\n5-hour 43%/);
 });
 
 test("a missing probe script is that machine's stated reason", async () => {
@@ -665,7 +665,7 @@ test("credits with no reset date and no cap have no note", async () => {
 test("a Codex account shows each window by its length, its named limits, its credits and its plan", async () => {
   replies[""] = answer([codex()]);
   const { view } = await start();
-  assert.deepEqual(flat(byId(view, "usage-local:a0-head")), ["OpenAI", "ChatGPT Pro", "coder"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a0-head")), ["ChatGPT", "Pro", "coder"]);
   assert.deepEqual(call(byId(view, "usage-local:a0-head"), "tooltip"), ["tooltip", "coder@example.com"]);
   assert.deepEqual(flat(byId(view, "usage-local:a0-l0")), ["5-hour", "13%", "in 2h 0m"]);
   assert.deepEqual(flat(byId(view, "usage-local:a0-l1")), ["Weekly", "91%", "Wed 9am"]);
@@ -684,7 +684,7 @@ test("a Codex account shows each window by its length, its named limits, its cre
 test("a Go plan with one 30-day window and no credits shows the window, its reset date and no credits row", async () => {
   replies[""] = answer([codex({ plan: "Go", usage: { ok: true, limitReached: false, limits: [{ kind: "primary", name: null, usedPercent: 0, windowSeconds: 2592000, resetsAt: new Date(2026, 11, 29, 13, 16).toISOString() }], credits: { hasCredits: false, unlimited: false, balance: null } } })]);
   const { view } = await start();
-  assert.deepEqual(flat(byId(view, "usage-local:a0-head")), ["OpenAI", "ChatGPT Go", "coder"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a0-head")), ["ChatGPT", "Go", "coder"]);
   assert.deepEqual(flat(byId(view, "usage-local:a0-l0")), ["30-day", "0%", "Dec 29"]);
   assert.equal(byId(view, "usage-local:a0-credits"), null);
 });
@@ -706,11 +706,74 @@ test("each failed Codex account states its reason on its own row, and the Claude
   assert.equal(byId(view, "usage-local:a0-notice").kids[0], "Codex keeps this sign-in in the system keyring, which the probe does not read.");
   assert.equal(byId(view, "usage-local:a1-notice").kids[0], "Idle since 3:12am · open Codex to refresh");
   assert.equal(byId(view, "usage-local:a2-notice").kids[0], "Codex reports no plan limits for this account.");
-  assert.deepEqual(flat(byId(view, "usage-local:a2-head")), ["OpenAI", "ChatGPT Free", "Empty"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a2-head")), ["ChatGPT", "Free", "Empty"]);
   for (const i of [0, 1, 2]) assert.equal(byId(view, `usage-local:a${i}-figures`), null);
   assert.ok(byId(view, "usage-local:a3-figures"));
   assert.match(shown(view), /Acme Inc[\s\S]*43%/);
 });
+
+test("a Codex folder signed in with an API key is titled OpenAI and drawn as the OpenAI logo in idle grey, beside a ChatGPT sign-in", async () => {
+  colors = { dim: "#dim", blocked: "#alert" };
+  const message = "This Codex folder signs in with an API key, which has no plan limits.";
+  replies[""] = answer([codex({ folder: "/k", label: ".codex-api", email: null, plan: null, usage: { ok: false, error: "api-key", message } }), codex()]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/openai.svg", logoSize: 20, color: "#dim", parts: 1, inner: 0, plain: true });
+  assert.equal(mark(view, "usage-local:a1-cell-face").icon, "mods/usage/openai.svg");
+  assert.equal(tip(byId(view, "usage-local:a0-cell")), `OpenAI · .codex-api · This computer\nused by Codex\n${message}`);
+  assert.match(tip(byId(view, "usage-local:a1-cell")), /^ChatGPT · Pro · coder · This computer\nused by Codex\n/);
+  const open = await start();
+  assert.deepEqual(flat(byId(open.view, "usage-local:a0-head")), ["OpenAI", ".codex-api"]);
+  assert.equal(byId(open.view, "usage-local:a0-apps").kids[0], "used by Codex");
+  assert.equal(byId(open.view, "usage-local:a0-notice").kids[0], message);
+  assert.equal(call(byId(open.view, "usage-local:a0-notice"), "text_color")[1], "#dim");
+  assert.equal(mark(open.view, "usage-local:a0-face").icon, "mods/usage/openai.svg");
+  assert.deepEqual(flat(byId(open.view, "usage-local:a1-head")), ["ChatGPT", "Pro", "coder"]);
+});
+
+test("a Claude Code folder signed in through the Console is titled Anthropic and drawn as the Anthropic logo in idle grey, beside a Claude subscription that keeps the mascot", async () => {
+  colors = { dim: "#dim", blocked: "#alert" };
+  const message = "This Claude Code folder signs in through the Claude Console, which has no plan limits.";
+  replies[""] = answer([claude({ folder: "/k", label: "pat", email: "pat@example.com", organization: null, plan: null, planType: null, usage: { ok: false, error: "api-key", message } }), claude()]);
+  const { view } = await start({ expanded: false });
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/anthropic.svg", logoSize: 20, color: "#dim", parts: 1, inner: 0, plain: true });
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell-face"), "w"), ["w", 29]);
+  assert.equal(mark(view, "usage-local:a1-cell-face").icon, undefined);
+  assert.equal(byId(view, "usage-local:a1-cell-face").kids.length, sprite("sweat").rects.length);
+  assert.equal(tip(byId(view, "usage-local:a0-cell")), `Anthropic · pat · This computer\nused by Claude Code\n${message}`);
+  assert.match(tip(byId(view, "usage-local:a1-cell")), /^Claude · Max \(20x\) · Acme Inc · This computer\nused by Claude Code\n/);
+  const open = await start();
+  assert.deepEqual(flat(byId(open.view, "usage-local:a0-head")), ["Anthropic", "pat"]);
+  assert.equal(byId(open.view, "usage-local:a0-apps").kids[0], "used by Claude Code");
+  assert.equal(byId(open.view, "usage-local:a0-notice").kids[0], message);
+  assert.equal(call(byId(open.view, "usage-local:a0-notice"), "text_color")[1], "#dim");
+  assert.equal(byId(open.view, "usage-local:a0-figures"), null);
+  assert.deepEqual(mark(open.view, "usage-local:a0-face"), { size: 10, icon: "mods/usage/anthropic.svg", logoSize: 10, color: "#dim", parts: 1, inner: 0, plain: true });
+  assert.deepEqual(call(byId(open.view, "usage-local:a0-face"), "w"), ["w", 14.5]);
+  assert.deepEqual(flat(byId(open.view, "usage-local:a1-head")), ["Claude", "Max (20x)", "Acme Inc"]);
+  assert.equal(mark(open.view, "usage-local:a1-face").icon, undefined);
+});
+
+for (const [make, vendor, icon] of [[claude, "Anthropic", "mods/usage/anthropic.svg"], [codex, "OpenAI", "mods/usage/openai.svg"]]) {
+  test(`a ${make().agent} folder that answered ok and then signs in with an API key is drawn as the ${vendor} logo in idle grey, with no kept plan or figures`, async () => {
+    colors = { chrome: "#16181d", dim: "#dim", blocked: "#alert" };
+    const plan = make().plan;
+    replies[""] = answer([make()]);
+    const { view, cx } = await start({ expanded: false });
+    assert.notEqual(mark(view, "usage-local:a0-cell-face").color, "#dim");
+    replies[""] = answer([make({ plan: null, planType: null, usage: { ok: false, error: "api-key", message: "key" } })]);
+    now += REFRESH_MS;
+    cx.timers[0].handler(cx);
+    await cx.settle();
+    assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon, logoSize: 20, color: "#dim", parts: 1, inner: 0, plain: true });
+    assert.match(tip(byId(view, "usage-local:a0-cell")), new RegExp(`^${vendor} · `));
+    assert.doesNotMatch(tip(byId(view, "usage-local:a0-cell")), new RegExp(plan.replace(/[()]/g, "\\$&")));
+    const open = await start();
+    assert.equal(flat(byId(open.view, "usage-local:a0-head"))[0], vendor);
+    assert.ok(!flat(byId(open.view, "usage-local:a0-head")).includes(plan));
+    assert.equal(byId(open.view, "usage-local:a0-figures"), null);
+    assert.equal(mark(open.view, "usage-local:a0-face").color, "#dim");
+  });
+}
 
 test("a rate-limited Codex account keeps its figures dimmed and names OpenAI", async () => {
   replies[""] = answer([codex()]);
@@ -721,12 +784,12 @@ test("a rate-limited Codex account keeps its figures dimmed and names OpenAI", a
   cx.timers[0].handler(cx);
   await cx.settle();
   assert.equal(byId(view, "usage-local:a0-notice").kids[0], `Rate limited by OpenAI · retrying ${clock(now + 1800_000)}`);
-  assert.deepEqual(flat(byId(view, "usage-local:a0-head")), ["OpenAI", "ChatGPT Pro", "coder"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a0-head")), ["ChatGPT", "Pro", "coder"]);
   assert.deepEqual(flat(byId(view, "usage-local:a0-l1")), ["Weekly", "91%", "Wed 9am"]);
   assert.deepEqual(call(byId(view, "usage-local:a0-figures"), "opacity"), ["opacity", 0.5]);
 });
 
-test("folded, a rate-limited Codex account's hover keeps its kept plan as ChatGPT and its own label", async () => {
+test("folded, a rate-limited Codex account's hover keeps its kept plan and its own label", async () => {
   replies[""] = answer([codex()]);
   const { view, cx } = await start({ expanded: false });
   replies[""] = answer([codex({ plan: null, usage: { ok: false, error: "rate-limited", message: "m", retryAfter: 1800 } })]);
@@ -734,7 +797,7 @@ test("folded, a rate-limited Codex account's hover keeps its kept plan as ChatGP
   cx.timers[0].handler(cx);
   await cx.settle();
   assert.equal(byId(view, "usage-local:a0-head"), null);
-  assert.match(tip(byId(view, "usage-local:a0-cell")), /^OpenAI · ChatGPT Pro · coder · This computer\nused by Codex\nRate limited by OpenAI/);
+  assert.match(tip(byId(view, "usage-local:a0-cell")), /^ChatGPT · Pro · coder · This computer\nused by Codex\nRate limited by OpenAI/);
 });
 
 test("a Codex account the mod cannot read says so instead of showing figures", async () => {
@@ -749,7 +812,7 @@ test("in the narrow sidebar a Codex account shows its tightest percent", async (
   const { view, cx } = await start();
   call(view.render().node, "on_size_change")[1]({ width: 76, height: 300 }, cx);
   assert.deepEqual(byId(view, "usage-local:a0").kids, ["91%"]);
-  assert.match(call(byId(view, "usage-local:a0"), "tooltip")[1], /^OpenAI · ChatGPT Pro · coder · This computer\nused by Codex\n5-hour 13%/);
+  assert.match(call(byId(view, "usage-local:a0"), "tooltip")[1], /^ChatGPT · Pro · coder · This computer\nused by Codex\n5-hour 13%/);
   assert.deepEqual(byId(view, "usage-local:a1").kids, ["86%"]);
 });
 
@@ -774,7 +837,7 @@ test("Codex accounts on a remote name that machine on their card", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "workshop", layout: "ready" }];
   replies.workshop = answer([codex({ label: "remote-coder" })]);
   const { view } = await start();
-  assert.match(shown(view), /OpenAI\nChatGPT Pro\nremote-coder\nworkshop\nused by Codex\n5-hour/);
+  assert.match(shown(view), /ChatGPT\nPro\nremote-coder\nworkshop\nused by Codex\n5-hour/);
   assert.deepEqual(flat(byId(view, "usage-m:workshop:a0-l0")), ["5-hour", "13%", "in 2h 0m"]);
 });
 
@@ -828,7 +891,7 @@ test("the block starts folded: one mascot per account in one row, Claude first, 
   assert.deepEqual(call(byId(view, "usage-local:a1-cell-face"), "h"), ["h", 20]);
   assert.deepEqual(mark(view, "usage-local:a0-cell-face").size, 20);
   assert.deepEqual(call(byId(view, "usage-local:a0-cell-face"), "w"), ["w", 20]);
-  assert.deepEqual(mark(view, "usage-local:a0-cell-face").icon, "mods/usage/codex.svg");
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face").icon, "mods/usage/openai.svg");
   assert.doesNotMatch(shown(view), /%|This computer|studio/);
   assert.deepEqual(flat(byId(view, "usage-toggle")), ["Usage", "▸"]);
 });
@@ -840,7 +903,7 @@ test("hovering a folded mascot gives the account, plan, machine, every limit wit
   replies.studio = answer([claude({ usage: { ...claude().usage, credits } })]);
   const { view } = await start({ expanded: false });
   assert.equal(tip(byId(view, "usage-m:studio:a0-cell")), [
-    "Anthropic · Max (20x) · Acme Inc · studio",
+    "Claude · Max (20x) · Acme Inc · studio",
     "used by Claude Code",
     "5-hour 43% · in 3h 0m",
     "Weekly 86% · Wed 9am",
@@ -848,7 +911,7 @@ test("hovering a folded mascot gives the account, plan, machine, every limit wit
     "Credits 4% · $12.50 of $300.00 · Resets Dec 1",
   ].join("\n"));
   assert.equal(tip(byId(view, "usage-local:a0-cell")), [
-    "OpenAI · ChatGPT Pro · coder · This computer",
+    "ChatGPT · Pro · coder · This computer",
     "used by Codex",
     "5-hour 13% · in 2h 0m",
     "Weekly 91% · Wed 9am",
@@ -868,7 +931,7 @@ test("hover names capped credits, credits that are off, and a failed account's r
   const { view } = await start({ expanded: false });
   assert.match(tip(byId(view, "usage-local:a0-cell")), /\nCredits 100% · \$12\.50 of \$300\.00 · You've hit your monthly spend limit$/);
   assert.match(tip(byId(view, "usage-local:a1-cell")), /\nCredits off$/);
-  assert.equal(tip(byId(view, "usage-local:a2-cell")), "Anthropic · Locked · This computer\nused by Claude Code\nThe keychain is locked.");
+  assert.equal(tip(byId(view, "usage-local:a2-cell")), "Claude · Locked · This computer\nused by Claude Code\nThe keychain is locked.");
 });
 
 const MOOD_TABLE = [[0, "normal", "calm"], [49, "normal", "calm"], [50, "normal", "squint"], [74, "normal", "squint"], [75, "normal", "sweat"], [89, "normal", "sweat"], [90, "normal", "panic"], [100, "normal", "panic"], [30, "warning", "sweat"]].map(([p, s, m]) => [p, s, m, heat(p, s)]);
@@ -893,7 +956,7 @@ for (const [pct, severity, mood, color] of MOOD_TABLE) {
     colors = { chrome: "#16181d", dim: "#dim", blocked: "#alert" };
     replies[""] = answer([codex({ usage: { ...oneLimit(pct, severity, "primary"), limits: [{ kind: "primary", name: null, usedPercent: pct, windowSeconds: 18000, resetsAt: new Date(START + 3600_000).toISOString() }] } })]);
     const { view } = await start({ expanded: false });
-    assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/codex.svg", logoSize: 20, color, parts: 1, inner: 0, plain: true });
+    assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/openai.svg", logoSize: 20, color, parts: 1, inner: 0, plain: true });
   });
 }
 
@@ -1147,7 +1210,7 @@ test("a Codex account in error is the whole logo in the alert color, like the kn
   colors = { blocked: "#alert" };
   replies[""] = answer([codex({ usage: { ok: false, error: "keyring-store", message: "m" } }), claude({ usage: { ok: false, error: "keychain-locked", message: "m" } })]);
   const { view } = await start({ expanded: false });
-  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/codex.svg", logoSize: 20, color: "#alert", parts: 1, inner: 0, plain: true });
+  assert.deepEqual(mark(view, "usage-local:a0-cell-face"), { size: 20, icon: "mods/usage/openai.svg", logoSize: 20, color: "#alert", parts: 1, inner: 0, plain: true });
   assert.deepEqual([...new Set(fills(byId(view, "usage-local:a1-cell-face")))], ["#alert"]);
 });
 
@@ -1168,7 +1231,7 @@ test("a Codex account with figures but no open limit is the logo at the 0% color
 test("the card head's Codex logo is the bare logo, as tall as the card head's mascot, in its tightest limit's blend", async () => {
   replies[""] = answer([codex(), claude()]);
   const { view } = await start();
-  assert.deepEqual(mark(view, "usage-local:a0-face"), { size: 10, icon: "mods/usage/codex.svg", logoSize: 10, color: heat(91, "normal"), parts: 1, inner: 0, plain: true });
+  assert.deepEqual(mark(view, "usage-local:a0-face"), { size: 10, icon: "mods/usage/openai.svg", logoSize: 10, color: heat(91, "normal"), parts: 1, inner: 0, plain: true });
   assert.deepEqual(call(byId(view, "usage-local:a1-face"), "h"), ["h", 10]);
 });
 
@@ -1185,7 +1248,7 @@ test("a copy that fails on another machine shows its reason on the card and on h
   assert.deepEqual(call(byId(view, "usage-local:a0-figures"), "opacity"), ["opacity", 1]);
   store.set("view", JSON.stringify({ expanded: false }));
   const folded = await start();
-  assert.match(call(byId(folded.view, "usage-local:a0-cell"), "tooltip")[1], /^Anthropic · Max \(20x\) · Acme Inc · This computer, studio\nused by Claude Code\nstudio: The login keychain is locked\.\n5-hour 43%/);
+  assert.match(call(byId(folded.view, "usage-local:a0-cell"), "tooltip")[1], /^Claude · Max \(20x\) · Acme Inc · This computer, studio\nused by Claude Code\nstudio: The login keychain is locked\.\n5-hour 43%/);
   assert.deepEqual(call(byId(folded.view, "usage-local:a0-cell"), "opacity"), ["opacity", 1]);
 });
 
@@ -1319,32 +1382,32 @@ test("a Cursor account that is not signed in shows the reason in the alert color
   assert.match(tip(byId(view, "usage-local:a0-cell")), /Sign in with cursor-agent login\.$/);
 });
 
-test("a Pi sign-in to the same Claude account folds into the Anthropic account, which is used by Claude Code and Pi", async () => {
+test("a Pi sign-in to the same Claude account folds into the Claude account, which is used by Claude Code and Pi", async () => {
   replies[""] = answer([claude(), claude({ source: "pi", name: "pi", folder: "/Users/m/.pi/agent#anthropic", email: "m@example.com" })]);
   const { view } = await start();
   assert.equal(byId(view, "usage-local:a1"), null);
-  assert.deepEqual(flat(byId(view, "usage-local:a0-head")), ["Anthropic", "Max (20x)", "Acme Inc"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a0-head")), ["Claude", "Max (20x)", "Acme Inc"]);
   assert.deepEqual(flat(byId(view, "usage-local:a0-machines")), ["This computer"]);
   assert.deepEqual(flat(byId(view, "usage-local:a0-apps")), ["used by Claude Code · Pi"]);
   assert.doesNotMatch(shown(view), /via Pi/);
   store.set("view", JSON.stringify({ expanded: false }));
   const folded = await start({ expanded: false });
   assert.deepEqual(cells(folded.view).map((c) => c.id), ["usage-local:a0-cell"]);
-  assert.match(tip(byId(folded.view, "usage-local:a0-cell")), /^Anthropic · Max \(20x\) · Acme Inc · This computer\nused by Claude Code · Pi\n5-hour 43%/);
+  assert.match(tip(byId(folded.view, "usage-local:a0-cell")), /^Claude · Max \(20x\) · Acme Inc · This computer\nused by Claude Code · Pi\n5-hour 43%/);
 });
 
-test("a Pi sign-in to another Claude account is its own Anthropic account, used by Pi alone", async () => {
+test("a Pi sign-in to another Claude account is its own Claude account, used by Pi alone", async () => {
   replies[""] = answer([claude(), claude({ source: "pi", name: "pi", folder: "/p#anthropic", label: "Other Org", email: "other@example.com", organization: "Other Org" })]);
   const { view } = await start({ expanded: false });
   assert.deepEqual(cells(view).map((c) => c.id), ["usage-local:a0-cell", "usage-local:a1-cell"]);
-  assert.match(tip(byId(view, "usage-local:a1-cell")), /^Anthropic · Max \(20x\) · Other Org · This computer\nused by Pi\n/);
+  assert.match(tip(byId(view, "usage-local:a1-cell")), /^Claude · Max \(20x\) · Other Org · This computer\nused by Pi\n/);
   const open = await start();
   assert.deepEqual(flat(byId(open.view, "usage-local:a0-apps")), ["used by Claude Code"]);
   assert.deepEqual(flat(byId(open.view, "usage-local:a1-apps")), ["used by Pi"]);
   assert.deepEqual(flat(byId(open.view, "usage-local:a1-machines")), ["This computer"]);
 });
 
-test("two Anthropic accounts keep their own labels beside the same title", async () => {
+test("two Claude accounts keep their own labels beside the same title", async () => {
   replies[""] = answer([claude(), claude({ folder: "/b", label: "Other Org", organization: "Other Org" })]);
   const { view } = await start();
   assert.deepEqual(flat(byId(view, "usage-local:a0-label")), ["Acme Inc"]);
@@ -1361,11 +1424,11 @@ test("the used-by line names the app before Pi, whichever machine reported Pi fi
   assert.deepEqual(flat(byId(view, "usage-local:a0-machines")), ["This computer", "·", "studio"]);
 });
 
-test("a Pi sign-in to the same Codex account folds into the OpenAI account, used by Codex and Pi", async () => {
+test("a Pi sign-in to the same Codex account folds into the ChatGPT account, used by Codex and Pi", async () => {
   replies[""] = answer([codex(), codex({ source: "pi", name: "pi", folder: "/p#openai-codex", email: "coder@example.com" })]);
   const { view } = await start({ expanded: false });
   assert.equal(cells(view).length, 1);
-  assert.match(tip(byId(view, "usage-local:a0-cell")), /^OpenAI · ChatGPT Pro · coder · This computer\nused by Codex · Pi\n5-hour 13%/);
+  assert.match(tip(byId(view, "usage-local:a0-cell")), /^ChatGPT · Pro · coder · This computer\nused by Codex · Pi\n5-hour 13%/);
   const open = await start();
   assert.deepEqual(flat(byId(open.view, "usage-local:a0-apps")), ["used by Codex · Pi"]);
 });
@@ -1377,8 +1440,8 @@ test("a stand-in label is not shown beside the title: Pi's unnamed Claude, a Cod
     cursor(),
   ]);
   const { view } = await start();
-  assert.deepEqual(flat(byId(view, "usage-local:a0-head")), ["Anthropic", "Max (20x)"]);
-  assert.deepEqual(flat(byId(view, "usage-local:a1-head")), ["OpenAI", "ChatGPT Pro"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a0-head")), ["Claude", "Max (20x)"]);
+  assert.deepEqual(flat(byId(view, "usage-local:a1-head")), ["ChatGPT", "Pro"]);
   assert.deepEqual(flat(byId(view, "usage-local:a2-head")), ["Cursor", "Pro"]);
   for (const i of [0, 1, 2]) assert.equal(byId(view, `usage-local:a${i}-label`), null);
 });
