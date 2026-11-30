@@ -590,6 +590,15 @@ for (const [label, args] of [
   });
 }
 
+for (const name of ["constructor", "__proto__"]) {
+  test(`the subcommand ${name}, an own key of every object, exits with code 2 as an unknown subcommand`, async (t) => {
+    const ctx = setup(t);
+    const result = await host(ctx, [name], { claude: null });
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, new RegExp(`unknown subcommand "${name}"`));
+  });
+}
+
 test("a broken install with no SDK exits with code 4 and writes nothing", async (t) => {
   const ctx = setup(t, { sdk: false });
   const result = await host(ctx, ["run", "--id", ID]);

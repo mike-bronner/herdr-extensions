@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,6 +38,11 @@ const LIMITS = {
   denyMessage: 8 * KIB,
   retry: 200,
   unreadable: 5000,
+  tailWait: 25000,
+  tailBytes: 256 * KIB,
+  tailBytesMax: MIB,
+  tailSettle: 100,
+  tailPoll: 250,
 };
 
 const STDERR_KEPT = 8 * KIB;
@@ -53,6 +58,8 @@ const UNCUT = { queue: /^items\.\d+\.text$/, exit: /^unsent\.\d+\.text$/ };
 const STATE_UNCUT = /^(queue\.items|ended\.unsent)\.\d+\.text$/;
 const ENDED_TASK = new Set(["completed", "failed", "killed"]);
 const SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"];
+const SEGMENT_FILE = /^\d{12}\.jsonl$/;
+const TAIL_CODES = { unreadable: 1, "no-host": 3 };
 const COMMAND_FILE = /^\d{13}-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
 const DENIED = "The user denied this in agent chat.";
 const ANNOTATION_FIELDS = ["notes", "preview"];
@@ -68,6 +75,7 @@ const quoted = (path) => (/[\s"]/.test(path) ? `"${path.replace(/["\\]/g, "\\$&"
 const withPaths = (text, paths) => (paths.length ? [text.trimEnd(), ...paths.map(quoted)].filter(Boolean).join(" ") : text);
 const plainText = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.filter((block) => block?.type === "text").map((block) => block.text).join("\n") : "");
 const bashBlock = ({ command, stdout, stderr }) => `<bash-input>${command}</bash-input>\n<bash-stdout>${stdout}</bash-stdout><bash-stderr>${stderr}</bash-stderr>`;
+const segmentName = (first) => `${String(first).padStart(12, "0")}.jsonl`;
 const ruleText = (rule) => (typeof rule.ruleContent === "string" ? `${rule.toolName}(${rule.ruleContent})` : String(rule.toolName));
 
 class Refused extends Error {
@@ -175,25 +183,49 @@ function fitInit(response) {
   return init;
 }
 
-function parseRun(args) {
-  const valued = { "--id": "id", "--model": "model", "--permission-mode": "permissionMode", "--claude": "claude" };
-  const opts = { resume: false };
+function parseArgs(args, valued, flags) {
+  const opts = Object.fromEntries(Object.values(flags).map((name) => [name, false]));
   const seen = new Set();
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (seen.has(arg)) throw new Error(`${arg} is given twice`);
     seen.add(arg);
-    if (arg === "--resume") {
-      opts.resume = true;
+    if (Object.hasOwn(flags, arg)) {
+      opts[flags[arg]] = true;
       continue;
     }
-    if (!valued[arg]) throw new Error(`unknown argument ${JSON.stringify(arg)}`);
+    if (!Object.hasOwn(valued, arg)) throw new Error(`unknown argument ${JSON.stringify(arg)}`);
     if (index + 1 >= args.length || args[index + 1] === "") throw new Error(`${arg} needs a value`);
     opts[valued[arg]] = args[++index];
   }
   if (!UUID.test(opts.id ?? "")) throw new Error("--id must be a lowercase UUID");
+  return opts;
+}
+
+function parseRun(args) {
+  const opts = parseArgs(args, { "--id": "id", "--model": "model", "--permission-mode": "permissionMode", "--claude": "claude" }, { "--resume": "resume" });
   if (opts.permissionMode !== undefined && !MODES.includes(opts.permissionMode)) throw new Error(`--permission-mode must be one of ${MODES.join(", ")}`);
   return opts;
+}
+
+function parseTail(args) {
+  const valued = { "--id": "id", "--from": "from", "--wait": "wait", "--max-bytes": "maxBytes", "--live-rev": "liveRev" };
+  const opts = parseArgs(args, valued, { "--with-init": "withInit" });
+  const count = (flag, min) => {
+    const text = opts[valued[flag]];
+    if (text === undefined) return undefined;
+    if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)) || Number(text) < min) throw new Error(`${flag} must be a whole number of at least ${min}`);
+    return Number(text);
+  };
+  if (opts.from === undefined) throw new Error("--from is required");
+  return {
+    id: opts.id,
+    from: opts.from === "latest" ? "latest" : count("--from", 1),
+    wait: Math.min(count("--wait", 0) ?? 0, LIMITS.tailWait),
+    maxBytes: Math.min(count("--max-bytes", 1) ?? LIMITS.tailBytes, LIMITS.tailBytesMax),
+    liveRev: count("--live-rev", 0),
+    withInit: opts.withInit,
+  };
 }
 
 function running(pid) {
@@ -209,10 +241,11 @@ function running(pid) {
 const young = (at) => Number.isFinite(at) && Date.now() - at < LIMITS.stale;
 const fresh = (dir, lock) => young(lock?.at) || young(readJson(join(dir, "state.json"))?.beat_at);
 
-async function held(dir) {
+async function held(dir, until = Infinity) {
   const lock = readJson(join(dir, "lock"));
   if (!running(lock?.pid)) return false;
   if (fresh(dir, lock)) return true;
+  if (Date.now() + 2 * LIMITS.beat > until) return null;
   await sleep(2 * LIMITS.beat);
   return running(lock.pid) && fresh(dir, readJson(join(dir, "lock")));
 }
@@ -337,7 +370,7 @@ function createLog(dir, state, wrote) {
   const folder = join(dir, "log");
   let seq = 0;
   let fd = null;
-  const name = (first) => join(folder, `${String(first).padStart(12, "0")}.jsonl`);
+  const name = (first) => join(folder, segmentName(first));
   return (entry) => {
     const number = seq + 1;
     const line = fitLine({ seq: number, at: Date.now(), ...entry });
@@ -1315,10 +1348,205 @@ function send(args) {
   return reply(0, { ok: true, id: full.id });
 }
 
-const COMMANDS = { run, send };
+function readBounded(path, max) {
+  let fd;
+  try {
+    fd = openSync(path, "r");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    const length = fstatSync(fd).size;
+    if (length > max) throw new Refused("unreadable");
+    const buf = Buffer.alloc(length);
+    return buf.subarray(0, readSync(fd, buf, 0, length, 0));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function boundedObject(path, max) {
+  try {
+    const buf = readBounded(path, max);
+    if (buf === null) return null;
+    const value = JSON.parse(buf.toString());
+    return isObject(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function hostState(dir) {
+  let folder;
+  try {
+    folder = statSync(dir).isDirectory();
+  } catch {
+    folder = false;
+  }
+  if (!folder) throw new Refused("no-host");
+  const state = boundedObject(join(dir, "state.json"), LIMITS.state);
+  if (state === null) throw new Refused("no-host");
+  if (!state) throw new Refused("unreadable");
+  return state;
+}
+
+function segmentFirsts(dir) {
+  try {
+    return readdirSync(join(dir, "log")).filter((name) => SEGMENT_FILE.test(name)).map((name) => Number(name.slice(0, 12))).sort((a, b) => a - b);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+function segmentLines(dir, first) {
+  const buf = readBounded(join(dir, "log", segmentName(first)), LIMITS.segment);
+  if (buf === null) throw Object.assign(new Error("segment gone"), { code: "ENOENT" });
+  const end = buf.lastIndexOf(0x0a);
+  return end < 0 ? [] : buf.subarray(0, end).toString().split("\n");
+}
+
+function parsedLine(raw) {
+  try {
+    const line = JSON.parse(raw);
+    return isObject(line) && Number.isInteger(line.seq) ? line : null;
+  } catch {
+    return null;
+  }
+}
+
+function* logLines(dir, firsts, from) {
+  for (const first of firsts.slice(Math.max(0, firsts.findLastIndex((item) => item <= from)))) {
+    for (const raw of segmentLines(dir, first)) {
+      const line = parsedLine(raw);
+      if (line && line.seq >= from) yield { line, size: bytes(raw) };
+    }
+  }
+}
+
+function newestSeq(dir, firsts) {
+  for (const first of [...firsts].reverse()) {
+    const seq = segmentLines(dir, first).map(parsedLine).findLast(Boolean)?.seq;
+    if (seq !== undefined) return seq;
+  }
+  return 0;
+}
+
+function readLog(dir, { from, maxBytes }) {
+  const firsts = segmentFirsts(dir);
+  if (from === "latest") {
+    const next = newestSeq(dir, firsts) + 1;
+    return { from: next, next, gap: false, lines: [] };
+  }
+  const gap = firsts.length > 0 && from < firsts[0];
+  const start = gap ? firsts[0] : from;
+  const lines = [];
+  let used = 0;
+  for (const { line, size } of logLines(dir, firsts, start)) {
+    if (lines.length && used + size > maxBytes) break;
+    lines.push(line);
+    used += size;
+  }
+  return { from: start, next: lines.length ? lines.at(-1).seq + 1 : start, gap, lines };
+}
+
+async function tailReply(dir, opts, protocol, until, known) {
+  for (let attempt = 1; ; attempt++) {
+    const state = hostState(dir);
+    if (state.protocol !== protocol) return { protocol, mismatch: state.protocol ?? null, state };
+    let log;
+    try {
+      log = readLog(dir, opts);
+    } catch (error) {
+      if (error.code === "ENOENT" && attempt < 3) continue;
+      throw error;
+    }
+    const now = hostState(dir);
+    if (now.run !== state.run && attempt < 3) continue;
+    const live = boundedObject(join(dir, "live.json"), LIMITS.live) ?? null;
+    return {
+      protocol,
+      run: now.run,
+      ...log,
+      live: live && live.rev !== opts.liveRev ? live : null,
+      state: now,
+      alive: now.ended == null && ((await held(dir, until)) ?? known),
+      init: opts.withInit ? boundedObject(join(dir, "init.json"), LIMITS.init) ?? null : null,
+    };
+  }
+}
+
+function watchHost(dir) {
+  let wake = () => {};
+  const watchers = [dir, join(dir, "log")].flatMap((path) => {
+    try {
+      return [watch(path, () => wake()).on("error", () => {})];
+    } catch {
+      return [];
+    }
+  });
+  return {
+    nap: (ms) =>
+      new Promise((done) => {
+        const timer = setTimeout(done, ms);
+        wake = () => {
+          clearTimeout(timer);
+          done();
+        };
+      }),
+    close: () => watchers.forEach((watcher) => watcher.close()),
+  };
+}
+
+const quiet = (reply) => reply.mismatch === undefined && !reply.lines.length && reply.live === null;
+const withoutBeat = (state) => JSON.stringify({ ...state, beat_at: null });
+
+async function tailLog(args) {
+  const reply = (code, value) => {
+    process.stdout.write(`${JSON.stringify(value)}\n`);
+    return code;
+  };
+  let opts;
+  try {
+    opts = parseTail(args);
+  } catch (error) {
+    reply(2, { error: "bad-arguments" });
+    return refuse(2, error.message);
+  }
+  const dir = join(ROOT, "hosts", opts.id);
+  try {
+    const protocol = JSON.parse(readFileSync(join(HERE, "version.json"), "utf8")).protocol;
+    const deadline = Date.now() + opts.wait;
+    const first = await tailReply(dir, opts, protocol);
+    if (!opts.wait || !quiet(first)) return reply(0, first);
+    const read = () => tailReply(dir, opts, protocol, deadline, first.alive);
+    const moved = (now) => !quiet(now) || now.next !== first.next || now.run !== first.run || now.alive !== first.alive || withoutBeat(now.state) !== withoutBeat(first.state);
+    const host = watchHost(dir);
+    try {
+      let last = first;
+      while (Date.now() < deadline) {
+        await host.nap(Math.min(LIMITS.tailPoll, deadline - Date.now()));
+        last = await read();
+        if (moved(last)) {
+          await sleep(LIMITS.tailSettle);
+          return reply(0, await read());
+        }
+      }
+      return reply(0, last);
+    } finally {
+      host.close();
+    }
+  } catch (error) {
+    if (error instanceof Refused && TAIL_CODES[error.reply.error]) return reply(TAIL_CODES[error.reply.error], error.reply);
+    return reply(1, { error: "unreadable" });
+  }
+}
+
+const COMMANDS = { run, send, tail: tailLog };
 
 async function main([name, ...args]) {
-  const command = COMMANDS[name];
+  const command = Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
   const code = command ? await command(args) : refuse(2, `unknown subcommand ${JSON.stringify(name ?? "")}`);
   await new Promise((done) => process.stdout.write("", done));
   process.exit(code);
