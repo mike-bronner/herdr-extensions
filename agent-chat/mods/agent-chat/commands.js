@@ -3,65 +3,65 @@ export const MENU_ROWS = 8;
 export const BUILT_IN = [
   { name: "add-dir", description: "Add a working directory", menu: true },
   { name: "advisor", description: "Let Claude consult a stronger model at key moments" },
-  { name: "autocompact", description: "Set how full the context gets before auto-summarizing" },
+  { name: "autocompact", description: "Set how full the context gets before auto-summarizing", chat: true },
   { name: "background", aliases: ["bg"], description: "Send this session to the background and free the terminal" },
-  { name: "batch", description: "Plan a large change; background agents each open a PR" },
+  { name: "batch", description: "Plan a large change; background agents each open a PR", chat: true },
   { name: "branch", description: "Create a branch of the current conversation at this point" },
   { name: "btw", description: "Ask a side question without interrupting Claude" },
   { name: "bug", description: "Report a bug or share your session", menu: true },
   { name: "cd", description: "Move this session to a new working directory" },
-  { name: "claude-api", description: "Reference for the Claude API and the Anthropic SDK" },
-  { name: "clear", aliases: ["reset", "new"], description: "Start a new session with empty context" },
-  { name: "code-review", description: "Review the current diff, or a PR, for correctness bugs" },
-  { name: "color", description: "Set the prompt bar color for this session" },
-  { name: "compact", description: "Free up context by summarizing the conversation so far" },
-  { name: "config", aliases: ["settings"], description: "Open settings", menu: true },
-  { name: "context", description: "Show what fills the context" },
+  { name: "claude-api", description: "Reference for the Claude API and the Anthropic SDK", chat: true },
+  { name: "clear", aliases: ["reset", "new"], description: "Start a new session with empty context", chat: true },
+  { name: "code-review", description: "Review the current diff, or a PR, for correctness bugs", chat: true },
+  { name: "color", description: "Set the prompt bar color for this session", chat: true },
+  { name: "compact", description: "Free up context by summarizing the conversation so far", chat: true },
+  { name: "config", aliases: ["settings"], description: "Open settings", menu: true, chat: true },
+  { name: "context", description: "Show what fills the context", chat: true },
   { name: "copy", description: "Copy the last response to clipboard" },
-  { name: "debug", description: "Turn on debug logging and investigate problems" },
+  { name: "debug", description: "Turn on debug logging and investigate problems", chat: true },
   { name: "diff", description: "View uncommitted changes", menu: true },
-  { name: "doctor", aliases: ["checkup"], description: "Check the health of your Claude Code install", menu: true },
-  { name: "effort", description: "Set the model's effort level", menu: true },
+  { name: "doctor", aliases: ["checkup"], description: "Check the health of your Claude Code install", menu: true, chat: true },
+  { name: "effort", description: "Set the model's effort level", menu: true, chat: true },
   { name: "exit", aliases: ["quit"], description: "Exit Claude Code" },
   { name: "export", description: "Export this session to a file or clipboard", menu: true },
-  { name: "fast", description: "Toggle fast mode" },
+  { name: "fast", description: "Toggle fast mode", chat: true },
   { name: "feedback", description: "Send feedback to Anthropic or report a bug", menu: true },
-  { name: "fewer-permission-prompts", description: "Add an allowlist for common read-only calls to cut permission prompts" },
-  { name: "focus", description: "Toggle focus view: just your prompt, summary, and response" },
+  { name: "fewer-permission-prompts", description: "Add an allowlist for common read-only calls to cut permission prompts", chat: true },
+  { name: "focus", description: "Toggle focus view: just your prompt, summary, and response", chat: true },
   { name: "fork", description: "Copy this conversation into a new background session and keep working here" },
-  { name: "goal", description: "Set a goal Claude checks before stopping" },
+  { name: "goal", description: "Set a goal Claude checks before stopping", chat: true },
   { name: "help", description: "Show help and available commands", menu: true },
   { name: "hooks", description: "View hook configurations for tool events", menu: true },
   { name: "ide", description: "Manage IDE integrations and show status", menu: true },
-  { name: "init", description: "Initialize a new CLAUDE.md file with codebase documentation" },
-  { name: "insights", description: "Generate a report analyzing your Claude Code sessions" },
+  { name: "init", description: "Initialize a new CLAUDE.md file with codebase documentation", chat: true },
+  { name: "insights", description: "Generate a report analyzing your Claude Code sessions", chat: true },
   { name: "install-github-app", description: "Set up Claude GitHub Actions for a repository", menu: true },
   { name: "keybindings", description: "Open your keyboard shortcuts file" },
   { name: "login", description: "Sign in with your Anthropic account", menu: true },
   { name: "logout", description: "Sign out from your Anthropic account" },
-  { name: "loop", description: "Run a prompt or slash command on a recurring interval" },
-  { name: "mcp", description: "Manage MCP servers", menu: true },
+  { name: "loop", description: "Run a prompt or slash command on a recurring interval", chat: true },
+  { name: "mcp", description: "Manage MCP servers", menu: true, chat: true },
   { name: "memory", description: "Edit CLAUDE.md files and memory settings", menu: true },
-  { name: "model", description: "Switch model", menu: true },
-  { name: "output-style", description: "List output styles or switch to one" },
+  { name: "model", description: "Switch model", menu: true, chat: true },
+  { name: "output-style", description: "List output styles or switch to one", chat: true },
   { name: "permissions", aliases: ["allowed-tools"], description: "Manage allow and deny tool permission rules", menu: true },
   { name: "plan", description: "Turn on plan mode or view the plan" },
   { name: "plugin", aliases: ["plugins", "marketplace"], description: "Manage Claude Code plugins", menu: true },
   { name: "privacy-settings", description: "View and update your privacy settings", menu: true },
-  { name: "recap", description: "Generate a one-line session recap now" },
+  { name: "recap", description: "Generate a one-line session recap now", chat: true },
   { name: "release-notes", description: "View release notes", menu: true },
-  { name: "reload-plugins", description: "Activate pending plugin changes in the current session" },
-  { name: "reload-skills", description: "Pick up skills added or changed on disk during this session" },
+  { name: "reload-plugins", description: "Activate pending plugin changes in the current session", chat: true },
+  { name: "reload-skills", description: "Pick up skills added or changed on disk during this session", chat: true },
   { name: "remote-control", aliases: ["rc"], description: "Control this session from your phone or claude.ai/code" },
-  { name: "rename", aliases: ["name"], description: "Rename the current conversation" },
+  { name: "rename", aliases: ["name"], description: "Rename the current conversation", chat: true },
   { name: "restart", aliases: ["update"], description: "Restart Claude Code" },
   { name: "resume", description: "Resume a previous session", menu: true },
   { name: "rewind", aliases: ["checkpoint", "undo"], description: "Restore the code or the conversation to an earlier point", menu: true },
-  { name: "run", description: "Launch and drive this project's app to see a change working" },
+  { name: "run", description: "Launch and drive this project's app to see a change working", chat: true },
   { name: "sandbox", description: "Configure the bash sandbox", menu: true },
-  { name: "schedule", description: "Create, update, list, or run cloud scheduled tasks" },
-  { name: "security-review", description: "Complete a security review of the pending changes on the current branch" },
-  { name: "simplify", description: "Review the changed code for reuse, simplification, and efficiency" },
+  { name: "schedule", description: "Create, update, list, or run cloud scheduled tasks", chat: true },
+  { name: "security-review", description: "Complete a security review of the pending changes on the current branch", chat: true },
+  { name: "simplify", description: "Review the changed code for reuse, simplification, and efficiency", chat: true },
   { name: "skills", description: "List available skills", menu: true },
   { name: "status", description: "Show version, account, model, MCP servers, and setup warnings", menu: true },
   { name: "statusline", description: "Set up Claude Code's status line" },
@@ -69,9 +69,9 @@ export const BUILT_IN = [
   { name: "terminal-setup", description: "Set up the terminal for Claude Code" },
   { name: "theme", description: "Change the theme", menu: true },
   { name: "todos", description: "Clear the todo list" },
-  { name: "update-config", description: "Configure Claude Code through settings.json" },
+  { name: "update-config", description: "Configure Claude Code through settings.json", chat: true },
   { name: "upgrade", description: "Upgrade your plan for higher rate limits and more Opus", menu: true },
-  { name: "usage", aliases: ["cost", "stats"], description: "Show session cost, plan usage, and activity stats", menu: true },
+  { name: "usage", aliases: ["cost", "stats"], description: "Show session cost, plan usage, and activity stats", menu: true, chat: true },
   { name: "version", description: "Show this session's version" },
   { name: "voice", description: "Toggle voice mode" },
 ];
@@ -210,3 +210,55 @@ export function menuOf(text, list) {
 }
 
 export const isCommand = (text) => /^(!|\/[^\s/]+(\s|$))/.test(String(text ?? ""));
+
+const sessionEntry = (entry) => {
+  if (!record(entry) || typeof entry.name !== "string" || !/^[^\s/]+$/.test(entry.name)) return null;
+  const aliases = Array.isArray(entry.aliases) ? entry.aliases.filter((alias) => typeof alias === "string" && /^[^\s/]+$/.test(alias)) : [];
+  return { name: entry.name, description: describe(entry), ...(aliases.length ? { aliases } : {}) };
+};
+
+const terminalEntry = ({ name, aliases, description }) => ({ name, ...(aliases ? { aliases } : {}), description, unsupported: true });
+
+export function sessionList(commands) {
+  if (!Array.isArray(commands)) return null;
+  const seen = new Set();
+  const own = commands.map(sessionEntry).filter((entry) => entry && !seen.has(entry.name) && seen.add(entry.name));
+  const known = new Set(own.flatMap(namesOf));
+  const terminal = BUILT_IN.filter((entry) => !namesOf(entry).some((name) => known.has(name))).map(terminalEntry);
+  return [...own, ...terminal];
+}
+
+export const STARTING_LIST = BUILT_IN.filter((entry) => !entry.chat).map(terminalEntry);
+
+export const provisionalList = (list) => list.map((entry) => (entry.source === "built-in" && !entry.chat ? terminalEntry(entry) : { ...entry, provisional: true }));
+
+export function sessionCommands() {
+  let list = null;
+  let changed = false;
+  return {
+    init: (file) => {
+      if (!changed) list = sessionList(record(file)?.commands) ?? list;
+    },
+    changed: (message) => {
+      const next = sessionList(record(message)?.commands);
+      if (!next) return;
+      list = next;
+      changed = true;
+    },
+    reset: () => {
+      list = null;
+      changed = false;
+    },
+    list: () => list,
+  };
+}
+
+export const isCommandsChanged = (message) => record(message)?.type === "system" && message.subtype === "commands_changed";
+
+export function unsupportedOf(text, list) {
+  const typed = /^\/([^\s/]+)(\s|$)/.exec(String(text ?? ""));
+  if (!typed) return null;
+  const name = typed[1].toLowerCase();
+  const found = (Array.isArray(list) ? list : []).find((entry) => namesOf(entry).includes(name));
+  return found?.unsupported ? found.name : null;
+}

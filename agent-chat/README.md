@@ -368,6 +368,14 @@ hooks only when it starts.
    and its row says whether it waits in the queue, was sent, or was refused.
    A line that starts with `!` runs in a shell on the session's machine, and
    its output goes to Claude with your next message.
+   Until Claude Code has started, the chat says so and names the
+   SessionStart hooks it waits for, and a message you send waits for it.
+   Typing `/` lists the commands the
+   session's Claude Code reports, once it has started. Before that, a
+   session on this computer lists the commands found on disk, marked as
+   not confirmed yet. A command the chat cannot run, such as `/plugin`, is
+   marked **Terminal only**, and picking or sending it shows a notice to
+   run it in Claude Code in a terminal.
 
 To open a chat on a Claude Code session that already runs in a terminal:
 

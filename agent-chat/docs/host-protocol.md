@@ -842,6 +842,80 @@ line.
 - If it still passes **init** after both steps, the host writes it as it
   is. A reader that finds it over **init** treats it as unreadable.
 
+### Starting
+
+A slow SessionStart hook can hold Claude Code's `initialize` answer for
+minutes: on 2026-12-01 one held it about 3 minutes. While a session pane is
+attached and has read neither an `initialize` line nor an `init.json` in
+this run, it shows that Claude Code is starting: in place of the empty chat
+when it has no rows, and as a status line above the composer when it has
+rows. It counts `sdk` lines whose `msg` has `type: "system"`,
+`hook_event: "SessionStart"` and `subtype` `hook_started` or
+`hook_response`, matched by `hook_id`, and shows how many have answered
+and the `hook_name` of each that has not. It keeps at most 50 hooks and
+120 characters of each name. An `initialize` line or an `init.json` ends the
+state, and a new run starts it again. An ended session never shows it.
+
+The host takes no inbox command before `initialize`. While the state
+shows, a pending row that is still sending shows that it waits for Claude
+Code to start, not that it is being sent. The host's ack ends that, and
+so does the end of the state, after which an unacked row shows as sending.
+
+### The command list
+
+A session pane takes its command list from the session's own Claude Code.
+Until that list arrives, a local session pane offers the config folders'
+list, marked as not confirmed. The terminal path always reads the folders.
+
+- Two sources give the list. One is `init.json` `commands`, which the mod
+  reads as "Attach" says: locally with `readTextFile`, remotely through
+  `tail --with-init`. The other is an `sdk` line whose `msg` has `type:
+  "system"` and `subtype: "commands_changed"`. Its `commands` holds the
+  whole new list, in the same entry form as `init.json`: `name`,
+  `description`, `argumentHint`, `builtin`, `aliases`, and on some
+  entries `hostLineRunsOwn` or `plugin`. On 2026-12-01, with Claude Code
+  2.1.332 on macOS, two `commands_changed` lines came right after the
+  `initialize` line, as plugins loaded.
+- Each `commands_changed` replaces the list. A `commands_changed` read in
+  this run wins over `init.json` until the run ends, because the mod can
+  read `init.json` after a later `commands_changed` line: at attach it reads
+  the log before `init.json`. A new run empties the list. `history` lines
+  never change it.
+- Until the run has a list, a local session pane lists what the terminal
+  path reads from the config folders, with `state.json` `cwd` as the
+  project folder, and marks each entry as not confirmed. A built-in that
+  does not run in the chat, as the next bullets say, is marked **Terminal
+  only** instead. It reads the folders when the pane attaches, and again
+  each time the list opens. A send made before the first read ends waits
+  for that read, so a disk entry can let its name through. A
+  read that ends after the session's list arrived is dropped, and the
+  session's list replaces the disk list entirely. A new run, and an
+  `init.json` whose `commands` is not an array, leave the pane with its
+  disk list until the session's list arrives. A remote session pane has no
+  disk list: typing a slash word shows that the session's commands are
+  loading, and lists no command. Esc closes that loading row. A local
+  pane never shows it.
+- A `commands` value that is not an array changes nothing. An entry whose
+  `name` is not a string free of white space and `/` is skipped, and the
+  first entry of a name wins.
+- After the session's own commands, the list adds each Claude Code
+  built-in that the mod knows and the session lists under no name or
+  alias, marked **Terminal only**. These are commands such as `/plugin`
+  and `/permissions`, which stream-json mode does not run. Picking one puts
+  it in the box and shows a notice in the chat: run it in Claude Code in a
+  terminal. Sending one, by name or alias, writes nothing to the inbox,
+  keeps the text in the box and shows the same notice.
+- Before the session's list arrives, the mod refuses a built-in in the
+  same way unless the built-in runs in the chat or the disk list holds an
+  entry of that name. A built-in runs in the chat when the initialize
+  response in `slash.wire.jsonl` lists it by name or alias, such as
+  `/compact` and `/model`. `BUILT_IN` in `commands.js` marks these
+  `chat: true`. Such a built-in goes to the host as typed.
+- A slash word that is neither in the session's list nor a known built-in,
+  such as `/tmp is full`, goes to the host as typed.
+- The pane reads no `system/init` for commands. Its `slash_commands` holds
+  names only, and it comes only at the start of a turn.
+
 ## The inbox
 
 The mod gives the host commands as files in `in/`.
@@ -2044,7 +2118,9 @@ length.
 - Pending rows: at most **pending**, the refused and withdrawn rows
   included, and the commands of at most 20 running `!` lines.
 - `state.json` and `init.json`: the latest of each, at most **state** and
-  **init**.
+  **init**. Of `init.json` and `commands_changed`, the pane keeps only the
+  command list it draws. A local session pane also keeps its last disk
+  list.
 - Bookkeeping: `run`, the last `seq`, the character offset in the segment
   it reads, and the `live.json` `rev`.
 - The host view, while it is open: the last 8192 characters of one `hc
@@ -2091,6 +2167,7 @@ against the VM. It still reads transcripts and logs as streams.
 | 8 Mod source | Local watch, remote tail, attach, backoff, dead-host checks, the memory bound | "Attach, reattach and the end of a host", "The memory bound" |
 | 10 Launcher | `hc run`, install and update | "The parts", "Versions, install and update" |
 | 11 Mod send | The composer in a session pane, `user` and `bang` commands, pending and queued rows, remote `send`. Edit, Cancel and Send now on a queued row, and Stop, are not in it | "The inbox", "How things flow", "`send`", "The memory bound" |
+| 12 Command list | The session pane's command list from `init.json` and `commands_changed`, the provisional disk list, Terminal only built-ins, the starting state and the rows that wait for it | "Starting", "The command list", "Attach" |
 | 17 Lifecycle | Ended, Resume, Continue in chat, mismatch | "Ended, with Resume", "Continue in chat", "Mismatch" |
 
 ## Not yet measured
@@ -2120,6 +2197,9 @@ The unit named records a fixture and corrects this page if it differs.
   host should kill a process group instead (unit 17).
 - Whether a new file that `writeTextFile` writes can be seen half written.
   The host's retry covers it either way (unit 4).
+- What Claude Code prints in stream-json mode for a slash word it does
+  not list, sent as a user message. The pane sends such a word as typed
+  (unit 12, live check).
 - Whether Claude Code's replay of a message that carries `!` results keeps
   them as separate text blocks ahead of the text, as the host sent them.
   The mod leaves such blocks out of the replay's row (unit 11, live

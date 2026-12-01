@@ -170,3 +170,36 @@ export function chatText(chat) {
   if (!chat.attached) return chat.starting ? `Starting the agent-chat host on ${remoteOf(chat.machine) ?? "this computer"}…` : "Opening the session…";
   return null;
 }
+
+export const START_HOOKS = 50;
+export const HOOK_NAME_CHARS = 120;
+
+export function createStarting() {
+  let ready = false;
+  const hooks = new Map();
+  return {
+    line: (line) => {
+      if (line?.kind === "initialize") ready = true;
+      const msg = line?.kind === "sdk" ? line.msg : null;
+      if (ready || msg?.type !== "system" || msg.hook_event !== "SessionStart" || typeof msg.hook_id !== "string") return;
+      if (msg.subtype === "hook_started" && !hooks.has(msg.hook_id) && hooks.size < START_HOOKS) hooks.set(msg.hook_id, { name: typeof msg.hook_name === "string" && msg.hook_name ? msg.hook_name.slice(0, HOOK_NAME_CHARS) : "SessionStart", done: false });
+      if (msg.subtype === "hook_response" && hooks.has(msg.hook_id)) hooks.get(msg.hook_id).done = true;
+    },
+    init: () => {
+      ready = true;
+    },
+    reset: () => {
+      ready = false;
+      hooks.clear();
+    },
+    state: () => (ready ? null : { hooks: [...hooks.values()].map((hook) => ({ ...hook })) }),
+  };
+}
+
+export function startingText(state) {
+  if (!state) return null;
+  if (!state.hooks.length) return "Claude Code is starting.";
+  const waiting = [...new Set(state.hooks.filter((hook) => !hook.done).map((hook) => hook.name))];
+  const done = state.hooks.filter((hook) => hook.done).length;
+  return `Claude Code is starting. SessionStart hooks: ${done} of ${state.hooks.length} done${waiting.length ? `, waiting for ${waiting.join(", ")}` : ""}.`;
+}

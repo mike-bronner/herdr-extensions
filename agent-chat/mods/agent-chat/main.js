@@ -11,14 +11,14 @@ import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, tabPane, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
 import { createInstaller } from "./install.js";
-import { START_KEY, chatText, launchChat, offerStart, sessionOf, showsHost, takeStart } from "./launch.js";
+import { START_KEY, chatText, createStarting, launchChat, offerStart, sessionOf, showsHost, startingText, takeStart } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { createSource, streamSink } from "./source.js";
 import { createStream } from "./stream.js";
 import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
-import { BUILT_IN, isCommand, matching, menuOf, menuQuery, menuShown, readCommands } from "./commands.js";
+import { BUILT_IN, STARTING_LIST, isCommand, isCommandsChanged, matching, menuOf, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
 import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, earlyWhy, ranWhy, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
@@ -73,6 +73,7 @@ const NOT_SENT = {
 };
 
 function pendingText({ state, why, missing, paused }) {
+  if (state === "starting") return "Waiting for Claude Code to start. It goes out once Claude Code is ready.";
   if (state === "sending") return "Sending…";
   if (state === "queued") return paused ? "Queued. The queue is paused after a stop, so it goes out with your next message." : "Queued. It goes to Claude when the current turn ends.";
   if (state === "sent") return "Sent. Waiting for Claude to take it.";
@@ -82,6 +83,8 @@ function pendingText({ state, why, missing, paused }) {
   const files = missing?.length ? `: ${missing.join(", ")}` : "";
   return `Not sent: ${NOT_SENT[why] ?? why}${files}.`;
 }
+
+const terminalOnly = (name) => `/${name} does not run in the chat. Run it in Claude Code in a terminal.`;
 
 const column = () => v_flex().w_full().max_w(MEASURE).mx_auto().min_w(0);
 
@@ -377,6 +380,10 @@ export default class AgentChat extends View {
     this.from = randomUUID();
     this.outbox = null;
     this.makeComposer(session.id, cx);
+    this.known = sessionCommands();
+    this.commands = null;
+    this.disk = null;
+    this.diskRead = null;
     if (checking()) return;
     cx.spawn(async (cx) => this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms)));
     cx.spawn(async (cx) => {
@@ -416,6 +423,12 @@ export default class AgentChat extends View {
     const outbox = createOutbox();
     const feed = { ready: false, version: 0, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => sink.stream().lead(), agents: () => sink.stream().agents() };
     const changed = (patch = {}) => this.chatChanged(patch, cx);
+    const learn = (take) => {
+      take(this.known);
+      this.commands = this.known.list() ?? (machine ? null : this.disk);
+    };
+    const starting = createStarting();
+    this.starting = starting;
     const base = streamSink(createStream, {
       state: (state) => {
         const queued = outbox.state(state);
@@ -424,6 +437,7 @@ export default class AgentChat extends View {
         if (feed.ready) return (queued || moved) && changed(patch);
         feed.ready = true;
         changed({ ...patch, attached: true });
+        if (!machine) cx.spawn(async (cx) => this.loadCommands(cx));
       },
       ended: (end) => {
         outbox.end("ended");
@@ -437,6 +451,8 @@ export default class AgentChat extends View {
       error: (error) => error?.reason === "refused" && changed({ end: { kind: "refused", reason: error.message || null } }),
       reset: () => {
         outbox.reset();
+        learn((known) => known.reset());
+        starting.reset();
         changed();
       },
     });
@@ -445,6 +461,13 @@ export default class AgentChat extends View {
       line: (line) => {
         base.line(line);
         outbox.line(line);
+        starting.line(line);
+        if (line.kind === "sdk" && isCommandsChanged(line.msg)) learn((known) => known.changed(line.msg));
+        changed();
+      },
+      init: (file) => {
+        learn((known) => known.init(file));
+        starting.init();
         changed();
       },
       live: (file, read) => {
@@ -1102,17 +1125,39 @@ export default class AgentChat extends View {
     const query = menuQuery(this.menuTyped(this.compose.now));
     if (query === was) return;
     this.menu = { ...this.menu, query, at: query === null ? this.menu.at : 0 };
-    if (query !== null && was === null) cx.spawn(async (cx) => this.loadCommands(cx));
+    if (query !== null && was === null && (!this.chat || this.provisional())) cx.spawn(async (cx) => this.loadCommands(cx));
   }
 
-  async loadCommands(cx) {
+  terminalOnly(text) {
+    return unsupportedOf(text, this.commands ?? (this.chat ? STARTING_LIST : null));
+  }
+
+  menuLoading(text = this.box.value()) {
+    const typed = this.menuTyped(text);
+    return Boolean(this.chat?.machine) && !Array.isArray(this.commands) && menuQuery(typed) !== null && this.menu.shut !== typed;
+  }
+
+  startingState() {
+    return this.chat?.attached && this.feed?.ready && !this.chat.end ? (this.starting?.state() ?? null) : null;
+  }
+
+  provisional() {
+    return Boolean(this.chat) && !this.chat.machine && !this.known.list();
+  }
+
+  loadCommands(cx) {
+    return (this.diskRead = this.readDisk(cx));
+  }
+
+  async readDisk(cx) {
     const io = {
       list: (dir) => readdir(dir).then((names) => names.filter((name) => typeof name === "string" && !name.startsWith(".")), () => []),
       read: (path) => readTextFile(path).catch(() => null),
     };
     const list = await readCommands(io, this.home, this.chat ? this.chat.cwd ?? null : this.cwd).catch(() => null);
-    if (!list || this.closed) return;
-    this.commands = list;
+    if (!list || this.closed || (this.chat && !this.provisional())) return;
+    if (this.chat) this.disk = provisionalList(list);
+    this.commands = this.chat ? this.disk : list;
     cx.notify();
   }
 
@@ -1121,12 +1166,14 @@ export default class AgentChat extends View {
     this.setDraft(text);
     this.box.set_selected_range({ start: text.length, end: text.length });
     this.box.focus();
+    const terminal = this.terminalOnly(text);
+    if (terminal) this.compose = { ...this.compose, note: terminalOnly(terminal) };
     cx.notify();
   }
 
   menuAction(act, cx) {
     const items = this.menuItems();
-    if (!items.length) return cx.propagate();
+    if (!items.length && !(act === "close" && this.menuLoading())) return cx.propagate();
     const at = this.menuAt(items);
     if (act === "pick") return this.pickCommand(items[at].name, cx);
     const typed = this.menuTyped();
@@ -1155,16 +1202,25 @@ export default class AgentChat extends View {
     saveFiles(this.filesAt, list, storage());
   }
 
-  sendChat(cx) {
+  sendChat(cx, read = false) {
+    if (!read && !this.chat.machine && !this.commands && this.diskRead) {
+      const disk = this.diskRead;
+      cx.spawn(async (cx) => {
+        await disk.catch(() => null);
+        this.sendChat(cx, true);
+      });
+      return;
+    }
     const written = this.box.value();
     const files = this.files;
     const outbox = this.outbox;
     if (!withPaths(written, files).trim()) return;
     const command = commandOf(written, files, { id: randomUUID(), from: this.from, at: Date.now() });
+    const terminal = this.terminalOnly(written);
     const refused = this.chat.end ? "ended" : outbox ? outbox.check(command) : "detached";
     const why = refused && (NOT_SENT[refused] ?? refused);
-    if (why) {
-      this.compose = { ...this.compose, note: `Not sent: ${why}. Your text stays in the box.` };
+    if (terminal || why) {
+      this.compose = { ...this.compose, note: terminal ? `Not sent: ${terminalOnly(terminal)} Your text stays in the box.` : `Not sent: ${why}. Your text stays in the box.` };
       cx.notify();
       return;
     }
@@ -1539,7 +1595,7 @@ export default class AgentChat extends View {
     if (!this.chat && !claudeIn(terminals(), this.terminal)) return this.empty(t, "No Claude Code session in this terminal.");
     if (!this.feed) return this.empty(t, "Waiting for this terminal's Claude Code session. It shows here once the session starts with the agent-chat plugin on.");
     if (!this.feed.ready) return this.empty(t, "Waiting for the session's first message.");
-    if (!this.list.length) return this.empty(t, "No messages yet.");
+    if (!this.list.length) return this.empty(t, startingText(this.startingState()) ?? "No messages yet.");
     const start = windowStart(this.list.length, this.state.shown);
     const shown = this.list.slice(start);
     const earlier = start > 0;
@@ -1684,6 +1740,12 @@ export default class AgentChat extends View {
       .children(images.map((source, at) => this.thumb(t, `img-${key}-${at}`, source, slots) ?? div().text_size(12).text_color(t.dim).child("[image]")));
   }
 
+  startingLine(t, state) {
+    return h_flex().id("chat-starting").flex_none().gap(6).items_center().px(12).py(4).border_t(1).border_color(t.border).text_size(12).text_color(t.dim)
+      .child(div().flex_none().frames(SPINNER, 90))
+      .child(div().min_w(0).whitespace_normal().child(startingText(state)));
+  }
+
   empty(t, text) {
     return v_flex().id("chat-empty").flex_1().items_center().justify_center().px(24)
       .child(div().text_size(13).text_color(t.dim).text_center().child(text));
@@ -1747,7 +1809,8 @@ export default class AgentChat extends View {
 
   pendingLine(t, key, pending) {
     const marked = pending.state === "refused" || pending.state === "withdrawn";
-    return div().id(`pending-line-${key}`).text_size(12).text_color(marked ? t.blocked : t.dim).whitespace_normal().child(pendingText(pending));
+    const waiting = pending.state === "sending" && Boolean(this.startingState());
+    return div().id(waiting ? `pending-start-${key}` : `pending-line-${key}`).text_size(12).text_color(marked ? t.blocked : t.dim).whitespace_normal().child(pendingText(waiting ? { ...pending, state: "starting" } : pending));
   }
 
   markdown(t, key, item, slots) {
@@ -2151,10 +2214,12 @@ export default class AgentChat extends View {
       .child(icon ? svg(icon).flex_none().size(16).text_color(enabled ? t.foreground : t.dim) : div().text_size(14).text_color(t.dim).frames(SPINNER, 90));
     const sendIcon = sending || stopping ? null : SEND_ICONS[send.label];
     const items = this.menuItems(text);
+    const loading = this.menuLoading(text);
     return v_flex().id("chat-composer").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(6)
       .when(Boolean(note), (el) => el.child(div().id("chat-composer-note").text_size(12).text_color(t.blocked).whitespace_normal().child(note)))
       .when(Boolean(this.compose.menu), (el) => el.child(this.menuOpen(t, this.compose.menu)))
       .when(items.length > 0, (el) => el.child(this.commandList(t, items)))
+      .when(loading, (el) => el.child(div().id("chat-commands-loading").px(8).py(3).rounded(8).border_1().border_color(t.border).bg(t.background).text_size(12).text_color(t.dim).child("Loading this session's commands…")))
       .child(v_flex().id("chat-compose-field").px(4).py(4).gap(6).rounded(8).border_1().border_color(this.composing ? t.accent : t.border).bg(t.background)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => this.box.focus())
@@ -2163,7 +2228,7 @@ export default class AgentChat extends View {
           .child(button("chat-compose-files", PAPERCLIP_ICON, "Attach files", "Attach files · ⌘O, or drop them anywhere · ⌥⇥ moves to them", true, (cx) => this.pick(cx)))
           .child(div().id("chat-compose-box").relative().flex_1().min_w(0).p(COMPOSE_PAD)
             .on_key_down((e, cx) => this.composeKey(e, cx))
-            .when(items.length > 0, (el) => Object.entries(MENU_ACTIONS).reduce((box, [act, action]) => box.on_action(action, (_e, cx) => this.menuAction(act, cx)), el.key_context(MENU_CONTEXT)))
+            .when(items.length > 0 || loading, (el) => Object.entries(MENU_ACTIONS).reduce((box, [act, action]) => box.on_action(action, (_e, cx) => this.menuAction(act, cx)), el.key_context(MENU_CONTEXT)))
             .child(Textarea.new(this.box).id("chat-compose-input").w_full().p(0).text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.foreground))
             .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(COMPOSE_PAD).left(COMPOSE_PAD).right(COMPOSE_PAD).truncate().text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.dim).child(COMPOSE_HINT))))
           .when(Boolean(text || this.files.length), (el) => el.child(button("chat-compose-clear", CLEAR_ICON, "Clear the message", "Clear · ⌘⇧⌫", !sending, (cx) => this.clearDraft(cx))))
@@ -2196,8 +2261,10 @@ export default class AgentChat extends View {
           cx.stop_propagation();
           this.pickCommand(entry.name, cx);
         })
-        .child(div().flex_none().font_medium().text_color(t.foreground).child(`/${entry.name}`))
-        .when(Boolean(entry.description), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(entry.description)))))
+        .child(div().flex_none().font_medium().text_color(entry.unsupported ? t.dim : t.foreground).child(`/${entry.name}`))
+        .when(Boolean(entry.description), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(entry.description)))
+        .when(Boolean(entry.unsupported), (el) => el.child(div().id(`chat-command-terminal-${start + n}`).flex_none().text_size(11).text_color(t.dim).child("Terminal only")))
+        .when(Boolean(entry.provisional), (el) => el.child(div().id(`chat-command-provisional-${start + n}`).flex_none().text_size(11).text_color(t.dim).child("Not confirmed yet")))))
       .child(div().id("chat-commands-hint").px(8).pt(2).text_size(11).text_color(t.dim).child(`${items.length === 1 ? "1 command" : `${items.length} commands`} · ↑/↓ move · Tab or Enter picks · Esc closes`));
   }
 
@@ -2239,6 +2306,7 @@ export default class AgentChat extends View {
     if (this.terminal) this.askedLatest();
     this.observe();
     if (this.feed && this.feed.version !== this.seen) this.refresh();
+    const starting = this.startingState();
     return v_flex().id("agent-chat").relative().size_full().min_h(0).bg(t.background).text_color(t.foreground)
       .track_focus(this.h)
       .on_key_down((e, cx) => this.key(e, cx))
@@ -2247,6 +2315,7 @@ export default class AgentChat extends View {
       .when(Boolean(this.terminal) && !this.pane, (el) => el.child(this.lost(t)))
       .when(Boolean(this.chat?.showHost), (el) => el.child(this.hostPanel(t)))
       .child(this.body(t))
+      .when(Boolean(starting && this.list?.length), (el) => el.child(this.startingLine(t, starting)))
       .children(this.dock(t))
       .when(Boolean(this.viewer), (el) => el.child(this.viewing(t)));
   }

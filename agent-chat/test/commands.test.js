@@ -2,9 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { BUILT_IN, frontmatter, isCommand, matching, menuOf, menuQuery, menuShown, readCommands } from "../mods/agent-chat/commands.js";
+import { BUILT_IN, STARTING_LIST, frontmatter, isCommand, isCommandsChanged, matching, menuOf, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, sessionList, unsupportedOf } from "../mods/agent-chat/commands.js";
 
 const io = {
   list: (dir) => readdir(dir).then((names) => names.filter((n) => !n.startsWith(".")), () => []),
@@ -213,4 +214,101 @@ test("menuOf names a menu command sent with no argument, by its name or an alias
 test("isCommand is true for a slash command or a shell line and false for a prompt", () => {
   for (const text of ["/model", "/model sonnet", "/reload-plugins", "/fluidmeet ", "!git status", "!"]) assert.equal(isCommand(text), true, text);
   for (const text of ["Hello", " /model", " !ls", "/", "/Users/mike/shot.png what is this?", "", null]) assert.equal(isCommand(text), false, String(text));
+});
+
+const SLASH_WIRE = readFileSync(new URL("./fixtures/stream/slash.wire.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+const INIT_REPLY = SLASH_WIRE.find(({ msg }) => Array.isArray(msg?.response?.response?.commands)).msg.response.response;
+const SYSTEM_INIT = SLASH_WIRE.find(({ msg }) => msg.type === "system" && msg.subtype === "init").msg;
+const COMMANDS_CHANGED = JSON.parse(readFileSync(new URL("./fixtures/stream/commands-changed.json", import.meta.url), "utf8"));
+
+test("sessionList keeps the session's commands in order with their descriptions and aliases, then adds each built-in the session lacks as unsupported", () => {
+  const list = sessionList(INIT_REPLY.commands);
+  const own = list.filter((entry) => !entry.unsupported);
+  assert.deepEqual(own.map((entry) => entry.name), INIT_REPLY.commands.map((entry) => entry.name));
+  assert.deepEqual(own.find((entry) => entry.name === "clear"), { name: "clear", description: INIT_REPLY.commands.find((entry) => entry.name === "clear").description, aliases: ["reset", "new"] });
+  assert.equal(own.find((entry) => entry.name === "model").description, INIT_REPLY.commands.find((entry) => entry.name === "model").description);
+  const names = new Set(own.flatMap((entry) => [entry.name, ...(entry.aliases ?? [])]));
+  const lacking = BUILT_IN.filter((entry) => ![entry.name, ...(entry.aliases ?? [])].some((name) => names.has(name)));
+  assert.deepEqual(list.filter((entry) => entry.unsupported).map((entry) => entry.name), lacking.map((entry) => entry.name));
+  assert.deepEqual(list.find((entry) => entry.name === "plugin"), { name: "plugin", aliases: ["plugins", "marketplace"], description: BUILT_IN.find((entry) => entry.name === "plugin").description, unsupported: true });
+  for (const name of ["plugin", "permissions", "hooks", "resume"]) assert.equal(list.find((entry) => entry.name === name)?.unsupported, true, name);
+  for (const name of ["model", "compact", "clear", "reload-plugins"]) assert.equal(list.filter((entry) => entry.name === name).length, 1, name);
+});
+
+test("sessionList reads nothing from a list that is no array, and skips entries with no usable name, keeping the first of a name", () => {
+  for (const commands of [undefined, null, {}, "clear"]) assert.equal(sessionList(commands), null);
+  const list = sessionList([null, "clear", { description: "x" }, { name: "" }, { name: "two words" }, { name: "a/b" }, { name: 7 }, { name: "ok", description: "  First\n  line  ", aliases: ["o", "o k", 3] }, { name: "ok", description: "Second" }]);
+  assert.deepEqual(list.filter((entry) => !entry.unsupported), [{ name: "ok", description: "First line", aliases: ["o"] }]);
+  assert.deepEqual(sessionList([{ name: "bare" }]).filter((entry) => !entry.unsupported), [{ name: "bare", description: null }]);
+  assert.equal(sessionList([]).filter((entry) => entry.unsupported).length, BUILT_IN.length);
+});
+
+test("sessionCommands is empty until init, takes commands_changed over init, keeps its list on a malformed message, and empties on reset", () => {
+  const known = sessionCommands();
+  assert.equal(known.list(), null);
+  known.init({ ...INIT_REPLY, commands: "none" });
+  assert.equal(known.list(), null, "an init with no command array leaves the list loading");
+  known.init(INIT_REPLY);
+  assert.ok(known.list().some((entry) => entry.name === "deep-research"));
+  assert.ok(!known.list().some((entry) => entry.name === "orchestrator"));
+  known.changed(COMMANDS_CHANGED);
+  assert.ok(known.list().some((entry) => entry.name === "orchestrator"));
+  known.init(INIT_REPLY);
+  assert.ok(known.list().some((entry) => entry.name === "orchestrator"), "an init read after commands_changed is older and changes nothing");
+  known.changed({ type: "system", subtype: "commands_changed" });
+  assert.ok(known.list().some((entry) => entry.name === "orchestrator"));
+  known.reset();
+  assert.equal(known.list(), null);
+  known.init(INIT_REPLY);
+  assert.ok(!known.list().some((entry) => entry.name === "orchestrator"), "after a reset the next run's init counts again");
+});
+
+test("isCommandsChanged is true only for a system commands_changed message", () => {
+  assert.equal(isCommandsChanged(COMMANDS_CHANGED), true);
+  for (const message of [SYSTEM_INIT, { type: "assistant", subtype: "commands_changed" }, null, "commands_changed"]) assert.equal(isCommandsChanged(message), false);
+});
+
+test("unsupportedOf names the built-in a session lacks, by name or alias with or without an argument, and nothing else", () => {
+  const list = sessionList(INIT_REPLY.commands);
+  assert.equal(unsupportedOf("/plugin", list), "plugin");
+  assert.equal(unsupportedOf("/Plugins install x", list), "plugin");
+  assert.equal(unsupportedOf("/permissions", list), "permissions");
+  for (const text of ["/model", "/compact now", "/reset", "/deep-research", "/tmp is full", "/plugin/x", "plugin", " /plugin", "Run /plugin", "!ls", "", null]) assert.equal(unsupportedOf(text, list), null, String(text));
+  assert.equal(unsupportedOf("/plugin", null), null);
+  assert.equal(unsupportedOf("/plugin", BUILT_IN), null);
+});
+
+test("the built-ins marked as running in the chat are the ones a recorded initialize lists, by name or alias", () => {
+  const names = new Set(INIT_REPLY.commands.flatMap((entry) => [entry.name, ...(entry.aliases ?? [])]));
+  const listed = BUILT_IN.filter((entry) => [entry.name, ...(entry.aliases ?? [])].some((name) => names.has(name))).map((entry) => entry.name);
+  assert.deepEqual(BUILT_IN.filter((entry) => entry.chat === true).map((entry) => entry.name), listed);
+  assert.ok(BUILT_IN.every((entry) => entry.chat === true || entry.chat === undefined));
+});
+
+test("before the session's list, the starting list refuses each built-in that does not run in the chat, by name or alias, and passes the rest", () => {
+  assert.ok(STARTING_LIST.every((entry) => entry.unsupported === true));
+  assert.deepEqual(STARTING_LIST.map((entry) => entry.name), BUILT_IN.filter((entry) => !entry.chat).map((entry) => entry.name));
+  assert.equal(unsupportedOf("/plugin", STARTING_LIST), "plugin");
+  assert.equal(unsupportedOf("/marketplace add x", STARTING_LIST), "plugin");
+  for (const text of ["/compact", "/model", "/cost", "/deep-research", "/tmp is full"]) assert.equal(unsupportedOf(text, STARTING_LIST), null, text);
+});
+
+test("provisionalList marks disk and chat built-in entries provisional, and built-ins that do not run in the chat as terminal only", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-chat-provisional-"));
+  try {
+    put(join(home, ".claude", "skills", "plugin", "SKILL.md"), "---\ndescription: Mine.\n---\n");
+    put(join(home, ".claude", "skills", "deploy", "SKILL.md"), "---\ndescription: Ship it.\n---\n");
+    const list = provisionalList(await readCommands(io, home, null));
+    const of = (name) => list.find((entry) => entry.name === name);
+    assert.equal(of("deploy").provisional, true);
+    assert.equal(of("plugin").provisional, true);
+    assert.equal(of("plugin").unsupported, undefined);
+    assert.equal(of("compact").provisional, true);
+    assert.equal(of("compact").unsupported, undefined);
+    assert.deepEqual(of("permissions"), { name: "permissions", aliases: ["allowed-tools"], description: BUILT_IN.find((entry) => entry.name === "permissions").description, unsupported: true });
+    assert.equal(unsupportedOf("/plugin", list), null, "a disk entry of that name says the session runs it");
+    assert.equal(unsupportedOf("/permissions", list), "permissions");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

@@ -63,7 +63,7 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 const { default: AgentChat, CATCH_UP_MS } = await import("../mods/agent-chat/main.js");
 const copyOf = async (name) => (await import(`../mods/agent-chat/main.js?copy=${name}`)).default;
 const Launcher = await copyOf("launcher");
-const { START_KEY, START_MS } = await import("../mods/agent-chat/launch.js");
+const { START_KEY, START_MS, startingText } = await import("../mods/agent-chat/launch.js");
 const { LOAD_MS, READ_MS, STUCK_MS, stops } = await import("../mods/agent-chat/card.js");
 const { TYPE_MS } = await import("../mods/agent-chat/dialog.js");
 const { permissionStops } = await import("../mods/agent-chat/permission.js");
@@ -7030,8 +7030,20 @@ test("when the host ends, a row still sending is marked refused with ended, and 
   assert.deepEqual(pendingWhy(view), [["refused", "ended"]]);
 });
 
+const SLASH_WIRE = readFileSync(new URL("./fixtures/stream/slash.wire.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+const INIT_REPLY = SLASH_WIRE.find(({ msg }) => Array.isArray(msg?.response?.response?.commands)).msg.response.response;
+const COMMANDS_CHANGED = JSON.parse(readFileSync(new URL("./fixtures/stream/commands-changed.json", import.meta.url), "utf8"));
+const listNames = (view) => (listText(view) ?? "").split("\n").filter((line) => line.startsWith("/"));
+
+async function hostInit(view, init = INIT_REPLY) {
+  writeFileSync(join(hostDir(), "init.json"), JSON.stringify(init));
+  hostAppend(SESSION_ID, [{ kind: "initialize", claude_code_version: init.claude_code_version }]);
+  await view.source.tick();
+}
+
 test("in a session pane, Up and Down move through the command list and fill the box with the command, as in a terminal pane", async () => {
   const { view, cx } = await sessionPane();
+  await hostInit(view);
   typeIn("/", cx);
   await settle();
   typeIn("/mo", cx);
@@ -7045,7 +7057,278 @@ test("in a session pane, Up and Down move through the command list and fill the 
   assert.match(globalThis.box.text, /^\/\S+$/);
 });
 
-async function remotePane({ send = (args) => ({ code: 0, stdout: JSON.stringify({ ok: true, id: JSON.parse(args.slice(4).join("")).id }), stderr: "" }), wait = () => new Promise(() => {}) } = {}) {
+test("before the session's init arrives, a local session pane offers the disk list marked provisional, refuses a terminal-only built-in, sends a chat built-in as typed, and drops the disk list once init arrives", async (t) => {
+  t.after(() => rmSync(join(chatHome, ".claude", "skills", "disk-only"), { recursive: true, force: true }));
+  mkdirSync(join(chatHome, ".claude", "skills", "disk-only"), { recursive: true });
+  writeFileSync(join(chatHome, ".claude", "skills", "disk-only", "SKILL.md"), "---\ndescription: Only on disk.\n---\n");
+  const { view, cx } = await sessionPane();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/disk", cx);
+  assert.deepEqual(listNames(view), ["/disk-only"]);
+  assert.ok(globalThis.tree.some(([, kid]) => kid === "chat-command-provisional-0"));
+  assert.ok(!globalThis.tree.some(([, kid]) => kid === "chat-commands-loading"));
+  typeIn("/plug", cx);
+  const names = listNames(view);
+  assert.ok(globalThis.tree.some(([, kid]) => kid === `chat-command-terminal-${names.indexOf("/plugin")}`));
+  typeIn("/plugin", cx);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(inboxOf(), []);
+  assert.equal(globalThis.box.text, "/plugin");
+  assert.ok(view.compose.note);
+  typeIn("/compact", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  assert.equal(inboxCommand(inboxOf()[0]).text, "/compact");
+  await hostInit(view);
+  typeIn("/", cx);
+  await settle();
+  typeIn("/disk", cx);
+  assert.deepEqual(listNames(view), []);
+  typeIn("/mo", cx);
+  assert.ok(listNames(view).includes("/model"));
+  assert.ok(!globalThis.tree.some(([, kid]) => String(kid).startsWith("chat-command-provisional-")));
+});
+
+test("a disk list read that ends after the session's init arrived does not replace the session's list", async () => {
+  const { view, cx } = await sessionPane();
+  const read = globalThis.host.readTextFile;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let asked = false;
+  globalThis.host.readTextFile = async (path) => (String(path).includes("/.claude/") ? ((asked = true), await held, read(path)) : read(path));
+  try {
+    typeIn("/", cx);
+    await settle();
+    assert.ok(asked, "the disk read is held while init arrives");
+    typeIn("/mo", cx);
+    draw(view);
+    assert.ok(!globalThis.tree.some(([, kid]) => kid === "chat-commands-loading"), "a local pane shows no loading row");
+    await hostInit(view);
+    release();
+    await settle();
+  } finally {
+    globalThis.host.readTextFile = read;
+  }
+  typeIn("/deep-res", cx);
+  assert.deepEqual(listNames(view), ["/deep-research"]);
+  assert.ok(!view.commands.some((entry) => entry.provisional));
+});
+
+test("a session pane shows that Claude Code is starting until initialize, with the SessionStart hooks that have started and answered", async () => {
+  chatMachine();
+  rmSync(hostDir(), { recursive: true, force: true });
+  hostWrites(SESSION_ID, []);
+  const { view } = await open({ session: SESSION_ID, machine: null });
+  await until(() => view.chat.attached);
+  assert.deepEqual(view.starting.state(), { hooks: [] });
+  assert.ok(draw(view).includes(startingText({ hooks: [] })));
+  const hooks = [
+    { kind: "sdk", msg: { type: "system", subtype: "hook_started", hook_id: "h1", hook_name: "SessionStart:startup", hook_event: "SessionStart" } },
+    { kind: "sdk", msg: { type: "system", subtype: "hook_started", hook_id: "h2", hook_name: "SessionStart:startup", hook_event: "SessionStart" } },
+    { kind: "sdk", msg: { type: "system", subtype: "hook_response", hook_id: "h1", hook_name: "SessionStart:startup", hook_event: "SessionStart", exit_code: 0, outcome: "success" } },
+  ];
+  hostAppend(SESSION_ID, hooks);
+  await view.source.tick();
+  const state = view.starting.state();
+  assert.deepEqual(state, { hooks: [{ name: "SessionStart:startup", done: true }, { name: "SessionStart:startup", done: false }] });
+  assert.ok(draw(view).includes(startingText(state)));
+  await hostInit(view);
+  assert.equal(view.starting.state(), null);
+  assert.ok(!draw(view).includes(startingText({ hooks: [] }).split(".")[0]));
+});
+
+test("a session pane lists the commands of its init.json, and a commands_changed message replaces them", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  typeIn("/", cx);
+  await settle();
+  typeIn("/deep-res", cx);
+  assert.deepEqual(listNames(view), ["/deep-research"]);
+  assert.ok(draw(view).includes(INIT_REPLY.commands.find((entry) => entry.name === "deep-research").description));
+  typeIn("/orchestr", cx);
+  assert.deepEqual(listNames(view), []);
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: COMMANDS_CHANGED }]);
+  await view.source.tick();
+  typeIn("/orchestr", cx);
+  assert.deepEqual(listNames(view), ["/orchestrator"]);
+});
+
+test("a pane that attaches after commands_changed keeps that list over the older init.json", async () => {
+  chatMachine();
+  rmSync(hostDir(), { recursive: true, force: true });
+  hostWrites(SESSION_ID, [sdkReply(1)]);
+  writeFileSync(join(hostDir(), "init.json"), JSON.stringify(INIT_REPLY));
+  hostAppend(SESSION_ID, [{ kind: "initialize", claude_code_version: INIT_REPLY.claude_code_version }, { kind: "sdk", msg: COMMANDS_CHANGED }]);
+  const { view, cx } = await open({ session: SESSION_ID, machine: null });
+  await until(() => seen(view).includes("Host reply 1"));
+  typeIn("/", cx);
+  await settle();
+  typeIn("/orchestr", cx);
+  assert.deepEqual(listNames(view), ["/orchestrator"]);
+});
+
+test("sending a command the session does not list, by name or alias, shows a notice and writes nothing, while its own commands and other slash text go out", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  for (const typed of ["/plugin", "/plugins install x", "/permissions"]) {
+    typeIn(typed, cx);
+    pressEnter(cx);
+    await settle();
+    assert.deepEqual(inboxOf(), [], typed);
+    assert.equal(globalThis.box.text, typed);
+    assert.ok(view.compose.note, typed);
+    assert.deepEqual(pendingRows(view), []);
+  }
+  typeIn("/compact", cx);
+  assert.equal(view.compose.note, null);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  assert.equal(inboxCommand(inboxOf()[0]).text, "/compact");
+  typeIn("/tmp is full", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 2);
+  assert.equal(inboxCommand(inboxOf()[1]).text, "/tmp is full");
+});
+
+test("the list marks a built-in the session does not run as terminal only, and picking it fills the box and shows a notice", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  typeIn("/", cx);
+  await settle();
+  typeIn("/plug", cx);
+  const names = listNames(view);
+  assert.ok(names.includes("/plugin"));
+  const at = names.indexOf("/plugin");
+  assert.ok(globalThis.tree.some(([, kid]) => kid === `chat-command-terminal-${at}`));
+  assert.ok(!globalThis.tree.some(([, kid]) => kid === `chat-command-terminal-${names.indexOf("/reload-plugins")}`));
+  for (let n = 0; n < at; n += 1) keyPress("down", cx);
+  draw(view);
+  assert.equal(keyPress("tab", cx), "list");
+  assert.equal(globalThis.box.text, "/plugin ");
+  assert.ok(view.compose.note);
+  assert.deepEqual(inboxOf(), []);
+});
+
+const hasId = (id) => globalThis.tree.some(([, kid]) => kid === id);
+const hasIdFrom = (prefix) => globalThis.tree.some(([, kid]) => String(kid).startsWith(prefix));
+
+function hostNewRun(messages) {
+  hostWrites(SESSION_ID, messages);
+  const path = join(hostDir(), "state.json");
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), run: 2 }));
+  rmSync(join(hostDir(), "init.json"), { force: true });
+}
+
+function diskOnly(t, name = "disk-only") {
+  t.after(() => rmSync(join(chatHome, ".claude", "skills", name), { recursive: true, force: true }));
+  mkdirSync(join(chatHome, ".claude", "skills", name), { recursive: true });
+  writeFileSync(join(chatHome, ".claude", "skills", name, "SKILL.md"), "---\ndescription: Only on disk.\n---\n");
+}
+
+test("a session pane with rows shows a starting status line until initialize, and again after a new run", async () => {
+  const { view } = await sessionPane();
+  draw(view);
+  assert.ok(hasId("chat-starting"));
+  assert.ok(!hasId("chat-empty"));
+  await hostInit(view);
+  draw(view);
+  assert.ok(!hasId("chat-starting"));
+  hostNewRun([sdkReply(2)]);
+  await view.source.tick();
+  await until(() => seen(view).includes("Host reply 2"));
+  assert.notEqual(view.starting.state(), null);
+  draw(view);
+  assert.ok(hasId("chat-starting"));
+});
+
+test("a message sent before initialize shows as waiting for Claude Code to start, then as sending until the host acks it", async () => {
+  const { view, cx } = await sessionPane();
+  typeIn("Run the tests.", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  draw(view);
+  assert.ok(hasIdFrom("pending-start-"));
+  assert.ok(!hasIdFrom("pending-line-"));
+  assert.deepEqual(pendingRows(view), [["Run the tests.", "sending"]]);
+  await hostInit(view);
+  draw(view);
+  assert.ok(!hasIdFrom("pending-start-"));
+  assert.ok(hasIdFrom("pending-line-"));
+  const id = inboxCommand(inboxOf()[0]).id;
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: id, cmd: "user", from: view.from, ok: true, result: { state: "queued" } }]);
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), [["Run the tests.", "queued"]]);
+});
+
+test("before init, a disk entry named like a terminal-only built-in says the session runs it, so it goes out as typed", async (t) => {
+  diskOnly(t, "plugin");
+  const { view, cx } = await sessionPane();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/plugin", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  assert.equal(inboxCommand(inboxOf()[0]).text, "/plugin");
+  assert.equal(view.compose.note, null);
+});
+
+test("a local session pane reads its disk list when it attaches, and a send before that read ends waits for it, so a disk skill named plugin lets /plugin through", async (t) => {
+  diskOnly(t, "plugin");
+  const read = globalThis.host.readTextFile;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let asked = false;
+  globalThis.host.readTextFile = async (path) => (String(path).includes("/.claude/") ? ((asked = true), await held, read(path)) : read(path));
+  let view, cx;
+  try {
+    ({ view, cx } = await sessionPane());
+    assert.ok(asked, "the disk read starts at attach, with no menu opened");
+    assert.equal(view.commands, null);
+    typeIn("/plugin install x", cx);
+    pressEnter(cx);
+    await settle();
+    assert.deepEqual(inboxOf(), []);
+    assert.equal(view.compose.note, null);
+    release();
+    await until(() => inboxOf().length === 1);
+  } finally {
+    release();
+    globalThis.host.readTextFile = read;
+  }
+  assert.equal(inboxCommand(inboxOf()[0]).text, "/plugin install x");
+  assert.equal(view.compose.note, null);
+});
+
+test("a local session pane keeps its disk list through an init with no command array and through a new run, and shows no loading row", async (t) => {
+  diskOnly(t);
+  const { view, cx } = await sessionPane();
+  typeIn("/", cx);
+  await settle();
+  await hostInit(view, { ...INIT_REPLY, commands: "none" });
+  typeIn("/disk", cx);
+  assert.deepEqual(listNames(view), ["/disk-only"]);
+  assert.ok(hasId("chat-command-provisional-0"));
+  assert.ok(!hasId("chat-commands-loading"));
+  await hostInit(view);
+  typeIn("/disk-", cx);
+  assert.deepEqual(listNames(view), []);
+  hostNewRun([sdkReply(2)]);
+  await view.source.tick();
+  await until(() => seen(view).includes("Host reply 2"));
+  typeIn("/disk", cx);
+  assert.deepEqual(listNames(view), ["/disk-only"]);
+  assert.ok(hasId("chat-command-provisional-0"));
+  assert.ok(!hasId("chat-commands-loading"));
+  typeIn("/plugin", cx);
+  pressEnter(cx);
+  await settle();
+  assert.ok(view.compose.note);
+  assert.equal(globalThis.box.text, "/plugin");
+});
+
+async function remotePane({ send = (args) => ({ code: 0, stdout: JSON.stringify({ ok: true, id: JSON.parse(args.slice(4).join("")).id }), stderr: "" }), wait = () => new Promise(() => {}), init = null } = {}) {
   const calls = chatMachine();
   const id = SESSION_ID;
   const tailState = { protocol: 1, version: OWN.version, id, run: 1, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, ended: null };
@@ -7055,7 +7338,7 @@ async function remotePane({ send = (args) => ({ code: 0, stdout: JSON.stringify(
     if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
     if (args[1] === "send") return send(args);
     if (args.includes("--wait")) return wait();
-    return { code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 1, gap: false, lines: [], live: null, state: tailState, alive: true, init: null }), stderr: "" };
+    return { code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 1, gap: false, lines: [], live: null, state: tailState, alive: true, init: args.includes("--with-init") ? init : null }), stderr: "" };
   };
   const { view, cx } = await open({ session: id, machine: "vps" });
   await until(() => view.chat.attached);
@@ -7084,6 +7367,59 @@ test("when a remote host's folder is gone, a row still sending is marked refused
   await until(() => view.chat.end);
   assert.equal(view.chat.end.kind, "missing");
   assert.deepEqual(pendingWhy(view), [["refused", "no-host"]]);
+});
+
+test("a remote session pane lists the commands of the init.json that tail --with-init brings", async () => {
+  const { view, cx, calls } = await remotePane({ init: INIT_REPLY });
+  assert.ok(calls.some(([kind, , args]) => kind === "exec" && args[1] === "tail" && args.includes("--with-init")));
+  typeIn("/", cx);
+  await settle();
+  typeIn("/deep-res", cx);
+  assert.deepEqual(listNames(view), ["/deep-research"]);
+});
+
+test("a remote session pane offers no disk list before init and shows that its commands are loading", async (t) => {
+  t.after(() => rmSync(join(chatHome, ".claude", "skills", "disk-only"), { recursive: true, force: true }));
+  mkdirSync(join(chatHome, ".claude", "skills", "disk-only"), { recursive: true });
+  writeFileSync(join(chatHome, ".claude", "skills", "disk-only", "SKILL.md"), "---\ndescription: Only on disk.\n---\n");
+  const { view, cx } = await remotePane();
+  typeIn("/", cx);
+  await settle();
+  for (const typed of ["/", "/disk", "/mo"]) {
+    typeIn(typed, cx);
+    assert.equal(listText(view), null, typed);
+    assert.ok(globalThis.tree.some(([, kid]) => kid === "chat-commands-loading"), typed);
+  }
+});
+
+test("before its list arrives, a remote session pane refuses a terminal-only built-in with the notice and sends a chat built-in as typed", async () => {
+  const { view, cx, calls } = await remotePane();
+  const sends = () => calls.filter(([kind, , args]) => kind === "exec" && args[1] === "send");
+  typeIn("/marketplace add x", cx);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(sends(), []);
+  assert.equal(globalThis.box.text, "/marketplace add x");
+  assert.ok(view.compose.note);
+  typeIn("/compact", cx);
+  pressEnter(cx);
+  await until(() => sends().length === 1);
+  assert.equal(JSON.parse(sends()[0][2].slice(4).join("")).text, "/compact");
+});
+
+test("Esc closes a remote session pane's loading row, and typing more opens it again", async () => {
+  const { view, cx } = await remotePane();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/mo", cx);
+  draw(view);
+  assert.ok(hasId("chat-commands-loading"));
+  assert.equal(keyPress("escape", cx), "list");
+  draw(view);
+  assert.ok(!hasId("chat-commands-loading"));
+  typeIn("/mod", cx);
+  draw(view);
+  assert.ok(hasId("chat-commands-loading"));
 });
 
 test("a remote session pane sends its command with node host.mjs send through exec on the machine", async () => {

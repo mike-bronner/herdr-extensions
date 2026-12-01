@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInstaller } from "../mods/agent-chat/install.js";
-import { READ_LINES, REASON_CHARS, SHOW_HOST, START_MS, START_WAIT_MS, chatText, folderIn, launchChat, offerStart, runArgs, sessionOf, showsHost, startChat, startHost, takeStart } from "../mods/agent-chat/launch.js";
+import { HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, SHOW_HOST, START_HOOKS, START_MS, START_WAIT_MS, chatText, createStarting, folderIn, launchChat, offerStart, runArgs, sessionOf, showsHost, startChat, startHost, startingText, takeStart } from "../mods/agent-chat/launch.js";
 import { BEAT_MS, TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 
 const SOURCE = fileURLToPath(new URL("../mods/agent-chat/host/", import.meta.url));
@@ -406,4 +406,45 @@ test("an hc kill that rejects at start wait still gives a timeout", async () => 
   };
   assert.deepEqual(await local(io), { ok: false, error: "timeout", reason: null });
   assert.deepEqual(io.hcs.at(-1), ["kill", "t35"]);
+});
+
+const hookLine = (subtype, id, extra = {}) => ({ seq: 1, at: 1, kind: "sdk", msg: { type: "system", subtype, hook_id: id, hook_name: "SessionStart:startup", hook_event: "SessionStart", ...extra } });
+
+test("createStarting follows SessionStart hooks until an initialize line or init, and starts over on reset", () => {
+  const starting = createStarting();
+  assert.deepEqual(starting.state(), { hooks: [] });
+  starting.line(hookLine("hook_started", "h1"));
+  starting.line(hookLine("hook_started", "h2", { hook_name: "x".repeat(HOOK_NAME_CHARS + 10) }));
+  starting.line(hookLine("hook_started", "h1"));
+  starting.line(hookLine("hook_response", "h1", { exit_code: 0, outcome: "success" }));
+  starting.line(hookLine("hook_response", "h9"));
+  starting.line(hookLine("hook_started", "h3", { hook_event: "PreToolUse" }));
+  starting.line(hookLine("hook_started", "h4", { hook_name: 5 }));
+  starting.line({ seq: 2, at: 1, kind: "history", msg: hookLine("hook_started", "h5").msg });
+  starting.line(hookLine("hook_started", 6));
+  assert.deepEqual(starting.state(), { hooks: [{ name: "SessionStart:startup", done: true }, { name: "x".repeat(HOOK_NAME_CHARS), done: false }, { name: "SessionStart", done: false }] });
+  starting.line({ seq: 3, at: 1, kind: "initialize", claude_code_version: "2.1.332" });
+  assert.equal(starting.state(), null);
+  starting.line(hookLine("hook_started", "h7"));
+  assert.equal(starting.state(), null);
+  starting.reset();
+  assert.deepEqual(starting.state(), { hooks: [] });
+  starting.init();
+  assert.equal(starting.state(), null);
+});
+
+test("createStarting keeps at most START_HOOKS hooks", () => {
+  const starting = createStarting();
+  for (let n = 0; n <= START_HOOKS; n += 1) starting.line(hookLine("hook_started", `h${n}`));
+  assert.equal(starting.state().hooks.length, START_HOOKS);
+});
+
+test("startingText is null once started, and otherwise differs with the hooks' progress", () => {
+  assert.equal(startingText(null), null);
+  const none = startingText({ hooks: [] });
+  const waiting = startingText({ hooks: [{ name: "SessionStart:startup", done: false }] });
+  const done = startingText({ hooks: [{ name: "SessionStart:startup", done: true }] });
+  assert.ok(none && waiting && done);
+  assert.equal(new Set([none, waiting, done]).size, 3);
+  assert.ok(waiting.includes("SessionStart:startup"));
 });

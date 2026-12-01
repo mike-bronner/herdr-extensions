@@ -58,6 +58,7 @@ Session ids, message ids and thinking signatures are real.
 | `controls.wire.jsonl` | `set_model` and `set_permission_mode` between turns |
 | `slash.wire.jsonl` | `/cost` sent as a user message |
 | `init-bundled.wire.jsonl` | The SDK's bundled binary, initialize only |
+| `commands-changed.json` | One `system/commands_changed` message, built as the section "commands_changed" says |
 | `osc7501.events.jsonl` | `hc events` for a terminal that sent OSC 7501 reports |
 
 ## Which claude runs
@@ -406,6 +407,20 @@ A slash command is a user message with its text. `/cost` ran locally with
 no model call: a synthetic `assistant` line (`model: '<synthetic>'`) with
 `local_command_source`, `local_command_run: {command: 'usage'}` and a
 structured `usage_report`, then a `result` (`slash.wire.jsonl:7`, `:8`).
+
+### commands_changed
+
+A live host log on 2026-12-01 (Claude Code 2.1.332, macOS) held two
+`system/commands_changed` messages right after `initialize`, while plugin
+hooks ran. Keys: `type`, `subtype`, `commands`, `uuid`, `session_id` and
+`written_at`. `commands` is the whole list in the initialize response's
+entry form, plus `plugin` on plugin commands. Each message added plugin
+commands that the initialize response did not list.
+
+`commands-changed.json` is not a wire recording. Its `commands` are the
+initialize response's commands from `slash.wire.jsonl` plus three plugin
+entries copied from that live log. Its `session_id` is the one in
+`slash.wire.jsonl`, and its `uuid` and `written_at` were made up.
 
 ## OSC 7501 status
 
