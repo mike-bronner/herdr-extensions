@@ -702,3 +702,28 @@ test("after a reply shows the host dead, the next tail does not wait", async () 
   const alive = await remote([latest(), page([note(1)])]);
   assert.ok(alive.io.calls.slice(1).every((call) => call.args.includes("--wait")));
 });
+
+test("a pane that attaches while a ! line runs takes its command from state.json, so the result alone draws one row with its output", async () => {
+  const QID = "00000000-0000-4000-8000-000000000001";
+  const host = hostFolder({ bangs: [{ qid: QID, command: "make test", at: 1 }] });
+  const states = [];
+  const sink = streamSink(createStream, { state: (state) => states.push(state.bangs) });
+  const source = createSource({ id: ID, root: ROOT, io: localIo(host), sink });
+  source.start();
+  await settle();
+  assert.deepEqual(states[0], [{ qid: QID, command: "make test", at: 1 }], "the sink still hands each state on");
+  host.patch({ bangs: [] });
+  host.append(jsonl([{ seq: 2, at: 1, kind: "bang_result", qid: QID, code: 0, signal: null, stdout: "ok 12", stderr: "warn", stdout_cut: 0, stderr_cut: 0, timed_out: false, duration_ms: 5 }]));
+  await source.tick();
+  const items = sink.stream().turns().flatMap((turn) => turn.items);
+  assert.deepEqual(items.map((item) => [item.kind, item.detail, item.output]), [["prompt", "! make test", { text: "ok 12", error: "warn" }]]);
+});
+
+test("the stream sink hands ! lines and their results to the stream, and other host kinds to nothing", () => {
+  const sink = streamSink();
+  sink.line({ seq: 1, at: 1, kind: "bang", qid: "q1", command: "ls" });
+  sink.line({ seq: 2, at: 1, kind: "queue", paused: false, items: [{ qid: "q2", text: "Never a row here.", paths: [] }] });
+  sink.line({ seq: 3, at: 1, kind: "bang_result", qid: "q1", code: 0, signal: null, stdout: "a.txt", stderr: "" });
+  const items = sink.stream().turns().flatMap((turn) => turn.items);
+  assert.deepEqual(items.map((item) => [item.detail, item.output]), [["! ls", { text: "a.txt", error: "" }]]);
+});

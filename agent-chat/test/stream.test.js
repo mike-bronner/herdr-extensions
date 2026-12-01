@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { createReader, SEEN_LIMIT, WINDOW_BYTES, WINDOW_ROWS } from "../mods/agent-chat/transcript.js";
-import { createStream, LIVE_LIMIT, TASK_LIMIT } from "../mods/agent-chat/stream.js";
+import { BANG_LIMIT, createStream, LIVE_LIMIT, TASK_LIMIT } from "../mods/agent-chat/stream.js";
 
 const DIR = new URL("./fixtures/stream/", import.meta.url);
 const text = (name) => readFileSync(new URL(name, DIR), "utf8");
@@ -652,4 +652,33 @@ test("live.json text keeps only the newest characters up to the live limit", () 
   const stream = createStream({ liveLimit: limit });
   stream.live({ message: { parent_tool_use_id: null, blocks: [{ index: 0, type: "text", text: "abcdefghijkl", cut: 0, seq: null }] } }, 0);
   assert.deepEqual(lastTurn(stream).live, { text: "efghijkl", cut: true });
+});
+
+test("a host ! line shows once its result is in, as one prompt row with its command and its output, even with a reply between", () => {
+  const stream = createStream();
+  stream.bang({ seq: 1, kind: "bang", qid: "q1", command: "git status" });
+  assert.deepEqual(stream.turns(), []);
+  stream.take({ type: "assistant", uuid: "a1", parent_tool_use_id: null, message: { id: "m1", role: "assistant", content: [{ type: "text", text: "Still working." }] } });
+  stream.bang({ seq: 3, kind: "bang_result", qid: "q1", code: 1, signal: null, stdout: "On branch main", stderr: "warning: x", stdout_cut: 0, stderr_cut: 0, timed_out: false, duration_ms: 9 });
+  const row = rows(stream.turns()).at(-1);
+  assert.deepEqual([row.kind, row.detail, row.output], ["prompt", "! git status", { text: "On branch main", error: "warning: x" }]);
+  stream.bang({ seq: 4, kind: "bang_result", qid: "q1", stdout: "again", stderr: "" });
+  assert.equal(rows(stream.turns()).filter((item) => item.kind === "prompt").length, 1, "a result read twice adds no second row");
+});
+
+test("the commands of running ! lines stay within their limit", () => {
+  const stream = createStream();
+  for (let n = 0; n <= BANG_LIMIT; n += 1) stream.bang({ kind: "bang", qid: `q${n}`, command: `cmd ${n}` });
+  stream.bang({ kind: "bang_result", qid: "q0", stdout: "late", stderr: "" });
+  stream.bang({ kind: "bang_result", qid: `q${BANG_LIMIT}`, stdout: "kept", stderr: "" });
+  assert.deepEqual(rows(stream.turns()).map((item) => item.detail), [`! cmd ${BANG_LIMIT}`], "the oldest command went, so its result draws no row");
+});
+
+test("a replayed message drops the ! results the host sent ahead of its text, which already show as their own rows", () => {
+  const stream = createStream();
+  const context = { type: "text", text: "<bash-input>git status</bash-input>\n<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>" };
+  stream.take({ type: "user", uuid: "u1", isReplay: true, message: { role: "user", content: [context, { type: "text", text: "Commit it." }] } });
+  assert.deepEqual(rows(stream.turns()).map((item) => [item.kind, item.detail]), [["prompt", "Commit it."]]);
+  stream.take({ type: "user", uuid: "u2", message: { role: "user", content: [context, { type: "text", text: "Kept." }] } });
+  assert.equal(rows(stream.turns()).at(-1).detail, "! git status", "a message that is not a replay keeps its blocks as they are");
 });

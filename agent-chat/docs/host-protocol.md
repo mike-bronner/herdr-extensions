@@ -854,7 +854,8 @@ The mod gives the host commands as files in `in/`.
   `.json` file whose name has another shape, or whose `id` differs from its
   name, gets `error: "bad-command"` and is renamed to `<name>.bad`.
 - `from` names the mod copy that sent it, so a copy can tell its own acks.
-  The copy picks it when it starts.
+  Each chat pane picks a random lowercase UUID when it opens, and uses it
+  for every command it sends.
 - Locally the mod writes the file with `writeTextFile(path, text, null)`.
   Remotely it calls `send` (below), which writes the file the same way.
 - The host watches `in/` and applies files in name order, one at a time.
@@ -864,6 +865,11 @@ The mod gives the host commands as files in `in/`.
   with `ok: false`, `error: "unreadable"`.
 - After it applies a command, the host writes exactly one `ack` and then
   deletes the file. `stop` is the one command with no `ack`.
+- The host applies each command `id` at most once. It keeps the ids and
+  `ack` replies of the last 256 commands it applied. A file whose `id` is
+  among them is not applied again: the host writes an `ack` with the first
+  reply and deletes the file. So a command that `send` writes twice under
+  two names reaches Claude Code once.
 - A command whose `protocol` is not the host's own gets `error:
   "protocol"`, except `stop`, whose shape never changes.
 - A command with an unknown `cmd`, a missing field, or a field of the wrong
@@ -988,6 +994,45 @@ ignored. It writes no `ack`. The `exit` line is its answer.
 5. The mod draws the user row from the replay and drops its sending or
    queued row on `taken`.
 
+How the mod keeps its rows of messages not yet taken, its pending rows:
+
+- Before it writes, the mod checks the limits it can check itself: text
+  over **message**, measured escaped, a `!` command over **bang
+  command**, or an empty `!` line, and its own pending rows plus the new
+  one over **pending**. Any of these refuses the message at once: nothing
+  is written, and the text stays in the box. The host's own checks still
+  apply.
+- A pending row is keyed by the command's `id`, which is the item's
+  `qid`. It shows the text with its paths appended, as the host sends it.
+- An `ack` of a row still sending sets it to `queued`, `sent`, `running`
+  or `waiting`, as its `result.state` says. An `ack` with `ok: false`
+  marks it refused, with the error code and any missing `paths`. An `ack`
+  that comes after a `sent` line changes nothing.
+- A `queue` line sets every item it lists to queued, and adds a row for an
+  item this pane did not send, such as one from another pane. A queued
+  row the line no longer lists stays until the next line. If that line is
+  a `sent` that lists it, the row becomes sent. Any other line removes it,
+  as after an `unqueue`. The host writes `sent` right after the `queue`
+  line that sends an item, so a sent row never leaves the chat early.
+- `sent` sets its rows to sent, and `taken` removes them.
+- `withdrawn` marks its rows withdrawn, or sets them back to queued when
+  `requeued` is true. A late `taken` still removes a withdrawn row.
+- A send the mod could not deliver marks its row refused, with the reason.
+  A later line from the host about that row wins over the mark.
+- When the host ends, every row still sending is marked refused with
+  `ended`. When the host's folder is gone, they are marked refused with
+  `no-host`.
+- Refused and withdrawn rows stay in the chat with their text, so no
+  message is lost without a sign. They count against **pending** in the
+  mod's own memory, and the oldest of them go first when a new row would
+  pass it. Rows still pending never go that way.
+- At attach, the first `state.json` draws the queue from `state.queue`,
+  with its `paused`, and the running `!` line from `state.bangs`. The log
+  lines read after it then bring the rows up to date.
+- When the mod attaches again, it drops every pending row but the ones
+  still sending and the marked ones, and draws the queue again from the
+  next `state.json`.
+
 A message sent mid-turn waits in Claude Code until the running tool
 returns, then joins the same turn (`midturn.wire.jsonl:32` to `:36`). So
 `sent` mid-turn can come long before `taken`.
@@ -1012,7 +1057,21 @@ returns, then joins the same turn (`midturn.wire.jsonl:32` to `:36`). So
 
 Claude Code has no shell escape in stream-json: a `!` line goes to the model
 as text and costs a model turn (`bang.wire.jsonl:3`, `:8`). So the mod
-never sends a line that starts with `!` as `user`. It sends `bang`.
+never sends a line that starts with `!` as `user`. It sends `bang`, with
+the line after its `!` as `command`, and any attached paths appended. Each
+path goes in single quotes, with each `'` in it written as `'\''`, so the
+shell takes it as one word, and `;`, `$()`, backticks and `|` in a file
+name stay plain text.
+
+The mod shows the line at once as a pending row, which the `ack` sets to
+running or waiting, and the `bang` line to running. When `bang_result`
+comes, the mod drops the pending row and draws one row from the `bang`
+line's command and the result's `stdout` and `stderr`. A pane that
+attached while the line ran never read its `bang` line, so the mod takes
+the command from the `bangs` of `state.json` instead. A replayed user
+message whose text blocks start with `<bash-input>` ahead of its own text
+carries `!` results that already show as rows, so the mod leaves those
+blocks out of the replay's row.
 
 1. The host writes `bang` and runs the command with `$SHELL -c`, or `/bin/sh
    -c` when `$SHELL` is unset, in the session's working folder, with the
@@ -1204,6 +1263,17 @@ node host.mjs send --id <id> <json> [<json> …]
   temporary name and a rename.
 - It prints `{"ok": true, "id": "<command id>"}` and exits with 0. The `ack` comes
   through `tail`.
+- The mod runs it with `exec('node', [<host.mjs>, 'send', '--id', <id>,
+  <json>…], {on: <machine>, timeout: 30000})`. A reply of exit 0 with
+  `ok: true` and the command's `id` delivers the command. Exit 2, 3 and
+  4 mark the row refused with the error the table names, and any other
+  reply marks it refused too. An `exec` that rejects or times out is a
+  dropped link: the row stays sending, and the mod tries the same command
+  again after 1, 2, 4, 8, 16, then every 30 s, while the pane is open.
+- A try can write the file even though its reply never comes back. The
+  next try then writes the same command again under a new `<time>`. The
+  command keeps its `id`, so the host applies it once and only acks the
+  second file (see The inbox).
 
 | Exit | stdout |
 |---|---|
@@ -1570,7 +1640,7 @@ Both live in `mods/agent-chat/host/version.json`, which the mod reads and
 the install copies next to `host.mjs`:
 
 ```json
-{"protocol": 1, "version": "1.0.0", "sdk": "0.3.332"}
+{"protocol": 1, "version": "1.1.0", "sdk": "0.3.332"}
 ```
 
 `sdk` is the exact SDK version the install pins. It repeats the pin in
@@ -1971,6 +2041,8 @@ length.
   converted the lines. It never holds a whole log, a whole transcript, or
   two raw reads at once for one chat.
 - `live.json`: the latest one, at most **live**.
+- Pending rows: at most **pending**, the refused and withdrawn rows
+  included, and the commands of at most 20 running `!` lines.
 - `state.json` and `init.json`: the latest of each, at most **state** and
   **init**.
 - Bookkeeping: `run`, the last `seq`, the character offset in the segment
@@ -2018,6 +2090,7 @@ against the VM. It still reads transcripts and logs as streams.
 | 7 Host history | `history`, `history_end`, `sessions`, `version` | "History", "`sessions`", "`version`" |
 | 8 Mod source | Local watch, remote tail, attach, backoff, dead-host checks, the memory bound | "Attach, reattach and the end of a host", "The memory bound" |
 | 10 Launcher | `hc run`, install and update | "The parts", "Versions, install and update" |
+| 11 Mod send | The composer in a session pane, `user` and `bang` commands, pending and queued rows, remote `send`. Edit, Cancel and Send now on a queued row, and Stop, are not in it | "The inbox", "How things flow", "`send`", "The memory bound" |
 | 17 Lifecycle | Ended, Resume, Continue in chat, mismatch | "Ended, with Resume", "Continue in chat", "Mismatch" |
 
 ## Not yet measured
@@ -2047,3 +2120,7 @@ The unit named records a fixture and corrects this page if it differs.
   host should kill a process group instead (unit 17).
 - Whether a new file that `writeTextFile` writes can be seen half written.
   The host's retry covers it either way (unit 4).
+- Whether Claude Code's replay of a message that carries `!` results keeps
+  them as separate text blocks ahead of the text, as the host sent them.
+  The mod leaves such blocks out of the replay's row (unit 11, live
+  check).

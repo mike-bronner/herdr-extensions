@@ -37,7 +37,14 @@ export function streamSink(make = createStream, rest = {}) {
   return {
     ...rest,
     stream: () => stream,
-    line: (line) => (line.kind === "sdk" || line.kind === "history") && stream.take(line.msg),
+    state: (state) => {
+      for (const running of asList(state?.bangs)) if (isObject(running)) stream.bang({ kind: "bang", qid: running.qid, command: running.command });
+      rest.state?.(state);
+    },
+    line: (line) => {
+      if (line.kind === "sdk" || line.kind === "history") stream.take(line.msg);
+      else if (line.kind === "bang" || line.kind === "bang_result") stream.bang(line);
+    },
     live: (file, read) => stream.live(file, read),
     reset: () => {
       stream = make();

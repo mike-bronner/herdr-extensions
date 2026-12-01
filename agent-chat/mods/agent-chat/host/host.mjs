@@ -39,6 +39,7 @@ const LIMITS = {
   denyMessage: 8 * KIB,
   retry: 200,
   unreadable: 5000,
+  applied: 256,
   tailWait: 25000,
   tailBytes: 256 * KIB,
   tailBytesMax: MIB,
@@ -626,6 +627,7 @@ function runBang(command, cwd, env, done) {
 
 function createInbox(folder, { apply, stop, write, notices }) {
   const seen = new Map();
+  const applied = new Map();
   const uid = process.getuid();
   let busy = null;
   let again = false;
@@ -680,7 +682,13 @@ function createInbox(folder, { apply, stop, write, notices }) {
       rmSync(path, { force: true });
       return void stop();
     }
-    ack(envelopeOf(command), await apply(command));
+    let reply = applied.get(command.id);
+    if (!reply) {
+      reply = await apply(command);
+      applied.set(command.id, reply);
+      if (applied.size > LIMITS.applied) applied.delete(applied.keys().next().value);
+    }
+    ack(envelopeOf(command), reply);
     rmSync(path, { force: true });
   };
   const sweep = async () => {

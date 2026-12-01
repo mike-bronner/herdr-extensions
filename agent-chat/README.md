@@ -364,6 +364,10 @@ hooks only when it starts.
    on the space's machine when the host is missing or out of date, starts a
    new Claude Code session in the space's folder, and then shows the
    session's rows. A step that fails shows its reason in the chat.
+4. Type in the box at the bottom and press Enter. The message shows at once,
+   and its row says whether it waits in the queue, was sent, or was refused.
+   A line that starts with `!` runs in a shell on the session's machine, and
+   its output goes to Claude with your next message.
 
 To open a chat on a Claude Code session that already runs in a terminal:
 

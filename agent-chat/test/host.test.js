@@ -69,7 +69,7 @@ function setup(t, { sdk = true } = {}) {
     }
     rmSync(base, { recursive: true, force: true });
   });
-  const version = join(base, "root", "host", "1.0.0");
+  const version = join(base, "root", "host", "1.1.0");
   mkdirSync(version, { recursive: true });
   for (const file of ["host.mjs", "version.json", "package.json"]) cpSync(join(SOURCE, file), join(version, file));
   if (sdk) symlinkSync(join(SOURCE, "node_modules"), join(version, "node_modules"));
@@ -219,7 +219,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.0.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.1.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -1498,6 +1498,34 @@ test("the inbox applies files in name order, deletes each after its ack, and ski
   assert.deepEqual(readdirSync(inbox).sort(), [".hidden.json", "notes.txt"]);
 });
 
+test("a second inbox file with an id the host already applied is acked with the first reply and not applied again", async (t) => {
+  const { ctx, run } = await session(t, [expectUser, out(turn()), { dir: "replay" }]);
+  const id = randomUUID();
+  const body = { cmd: "user", text: "Only once.", paths: [], now: false };
+  command(ctx, body, { id });
+  command(ctx, body, { id });
+  const acks = await waitFor(() => kinds(log(ctx), "ack").length === 2 && kinds(log(ctx), "ack"));
+  assert.deepEqual(acks.map(strip), [okAck(id, "user", { state: "sent" }), okAck(id, "user", { state: "sent" })]);
+  assert.equal(userSent(run).length, 1);
+  assert.equal(kinds(log(ctx), "sent").length, 1);
+  assert.deepEqual(readdirSync(join(folder(ctx), "in")).filter((name) => name.endsWith(".json")), []);
+});
+
+test("the host remembers the ids of the last 256 commands it applied, and applies an older id again", async (t) => {
+  const { ctx, run } = await session(t, []);
+  const id = randomUUID();
+  const tokens = { cmd: "set_max_thinking_tokens", tokens: 1 };
+  const other = () => command(ctx, { cmd: "unqueue", qid: randomUUID() });
+  command(ctx, tokens, { id });
+  for (let n = 0; n < 255; n += 1) other();
+  command(ctx, tokens, { id });
+  other();
+  command(ctx, tokens, { id });
+  await waitFor(() => kinds(log(ctx), "ack").filter((line) => line.cmd_id === id).length === 3);
+  assert.equal(kinds(log(ctx), "ack").length, 259);
+  assert.equal(controlsSent(run, "set_max_thinking_tokens").length, 2);
+});
+
 test("a file with a bad name or an id that differs from its name is renamed .bad and acked bad-command", async (t) => {
   const { ctx } = await session(t, []);
   const inbox = join(folder(ctx), "in");
@@ -2157,6 +2185,18 @@ test("send keeps a given id, names the file after it, and writes it private", as
   assert.deepEqual({ ...written, at: typeof written.at }, { cmd: "interrupt", id, at: "number", protocol: 1 });
   assert.equal(String(written.at).padStart(13, "0"), name.slice(0, 13));
   assert.equal(mode(join(inbox, name)), 0o600);
+});
+
+test("a send tried again with the same id writes a second file, and the host applies the command once", async (t) => {
+  const { ctx, run } = await session(t, [expectUser, out(turn()), { dir: "replay" }]);
+  const id = randomUUID();
+  const text = JSON.stringify({ cmd: "user", id, text: "Sent twice over a bad link.", paths: [], now: false, from: "remote-copy" });
+  assert.deepEqual(sendCommand(ctx, ["--id", ID, text]), { code: 0, out: { ok: true, id } });
+  await sleep(2);
+  assert.deepEqual(sendCommand(ctx, ["--id", ID, text]), { code: 0, out: { ok: true, id } });
+  const acks = await waitFor(() => kinds(log(ctx), "ack").length === 2 && kinds(log(ctx), "ack"));
+  assert.deepEqual(acks.map((ack) => [ack.cmd_id, ack.ok, ack.result]), [[id, true, { state: "sent" }], [id, true, { state: "sent" }]]);
+  assert.equal(userSent(run).length, 1);
 });
 
 test("send refuses bad arguments and commands with code 2, a missing host with 3, and an ended host with 4, writing nothing", async (t) => {

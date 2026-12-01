@@ -6827,3 +6827,285 @@ test("typing in the box clears the note that a menu is open in the terminal", as
   typeIn("Next", cx);
   assert.ok(!draw(view).includes("menu is open in the terminal"));
 });
+
+const SESSION_ID = "7c115f0c-2a9e-4b7d-8c3a-9e210d6f4b8a";
+const INBOX_NAME = /^(\d{13})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
+const hostDir = (id = SESSION_ID) => join(chatRoot, "hosts", id);
+const inboxOf = (id = SESSION_ID) => (existsSync(join(hostDir(id), "in")) ? readdirSync(join(hostDir(id), "in")).sort() : []);
+const pendingRows = (view) => view.feed.turns().filter((turn) => turn.prompt?.pending).map((turn) => [turn.prompt.detail, turn.prompt.pending.state]);
+const pendingWhy = (view) => view.feed.turns().filter((turn) => turn.prompt?.pending).map((turn) => [turn.prompt.pending.state, turn.prompt.pending.why]);
+const shownCount = (view, text) => {
+  draw(view);
+  return globalThis.markdown.filter(([, md]) => md === text).length;
+};
+
+function hostAppend(id, lines, patch = {}) {
+  const log = join(hostDir(id), "log", "000000000001.jsonl");
+  const seq = readFileSync(log, "utf8").split("\n").filter(Boolean).length;
+  appendFileSync(log, lines.map((line, at) => `${JSON.stringify({ seq: seq + at + 1, at: 1, ...line })}\n`).join(""));
+  const state = JSON.parse(readFileSync(join(hostDir(id), "state.json"), "utf8"));
+  writeFileSync(join(hostDir(id), "state.json"), JSON.stringify({ ...state, ...patch, beat_at: Date.now(), segments: [{ first: 1, bytes: statSync(log).size }] }));
+}
+
+async function sessionPane({ state = "idle" } = {}) {
+  const calls = chatMachine();
+  rmSync(hostDir(), { recursive: true, force: true });
+  hostWrites(SESSION_ID, [sdkReply(1)]);
+  hostAppend(SESSION_ID, [], { session_state: state });
+  mkdirSync(join(hostDir(), "in"), { recursive: true });
+  const opened = await open({ session: SESSION_ID, machine: null });
+  await until(() => seen(opened.view).includes("Host reply 1"));
+  draw(opened.view);
+  return { ...opened, calls };
+}
+
+const inboxCommand = (name) => JSON.parse(readFileSync(join(hostDir(), "in", name), "utf8"));
+
+test("Enter in a session pane writes one user command with its attachments to the host's inbox, and shows the message at once as a pending row", async () => {
+  const { view, cx, calls } = await sessionPane();
+  typeIn("Run the tests.", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/work/My Notes/a.md"] }, cx);
+  assert.deepEqual(view.files, ["/work/My Notes/a.md"], "a drop attaches to the main box");
+  draw(view);
+  const write = globalThis.host.writeTextFile;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  globalThis.host.writeTextFile = async (...a) => {
+    if (a[0].startsWith(join(hostDir(), "in"))) await held;
+    return write(...a);
+  };
+  try {
+    pressEnter(cx);
+    await until(() => pendingRows(view).length === 1);
+    assert.deepEqual(inboxOf(), [], "the write has not ended yet");
+    assert.deepEqual(pendingRows(view), [["Run the tests. \"/work/My Notes/a.md\"", "sending"]], "the row shows before the write ends");
+    assert.deepEqual([globalThis.box.text, view.files], ["", []], "the box clears before the write ends");
+  } finally {
+    release();
+    globalThis.host.writeTextFile = write;
+  }
+  await until(() => inboxOf().length === 1);
+  const [name] = inboxOf();
+  const [, at, id] = INBOX_NAME.exec(name);
+  assert.deepEqual(inboxCommand(name), { protocol: 1, id, from: view.from, at: Number(at), cmd: "user", text: "Run the tests.", paths: ["/work/My Notes/a.md"], now: false });
+  assert.match(view.from, UUID);
+  assert.deepEqual(pendingRows(view), [["Run the tests. \"/work/My Notes/a.md\"", "sending"]]);
+  assert.equal(shownCount(view, "Run the tests. \"/work/My Notes/a.md\""), 1);
+  assert.deepEqual([globalThis.box.text, view.files], ["", []]);
+  assert.ok(!calls.some(([kind]) => kind === "hc"), "a session pane sends nothing through hc");
+  typeIn("Second.", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 2);
+  assert.equal(inboxCommand(inboxOf()[1]).from, view.from, "one pane keeps one from");
+});
+
+test("a pending message is confirmed by the host's sent line and leaves on taken, so the replayed message shows once", async () => {
+  const { view, cx } = await sessionPane();
+  typeIn("Run the tests.", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  const { id } = inboxCommand(inboxOf()[0]);
+  hostAppend(SESSION_ID, [{ kind: "sent", qids: [id], uuid: "m1", now: false, context: 0 }, { kind: "ack", cmd_id: id, cmd: "user", from: view.from, ok: true, result: { state: "sent" } }], { session_state: "running" });
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), [["Run the tests.", "sent"]]);
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: { type: "user", uuid: "r1", isReplay: true, message: { role: "user", content: "Run the tests." } } }, { kind: "taken", qids: [id], uuid: "m1", replay_uuid: "r1" }]);
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), []);
+  assert.equal(shownCount(view, "Run the tests."), 1);
+});
+
+test("a message sent while Claude runs shows as queued, follows the host's queue, and moves into the transcript when taken", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  assert.equal(view.working(), true);
+  typeIn("Then commit.", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  const { id, text } = inboxCommand(inboxOf()[0]);
+  hostAppend(SESSION_ID, [{ kind: "queue", paused: false, items: [{ qid: id, text, paths: [], at: 1 }] }, { kind: "ack", cmd_id: id, cmd: "user", from: view.from, ok: true, result: { state: "queued" } }], { queue: { paused: false, items: [{ qid: id, text, paths: [], at: 1 }] } });
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), [["Then commit.", "queued"]]);
+  hostAppend(SESSION_ID, [{ kind: "queue", paused: false, items: [] }, { kind: "sent", qids: [id], uuid: "m2", now: false, context: 0 }], { queue: { paused: false, items: [] } });
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), [["Then commit.", "sent"]]);
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: { type: "user", uuid: "r2", isReplay: true, message: { role: "user", content: "Then commit." } } }, { kind: "taken", qids: [id], uuid: "m2", replay_uuid: "r2" }], { session_state: "idle" });
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), []);
+  assert.equal(shownCount(view, "Then commit."), 1);
+  assert.equal(view.working(), false);
+});
+
+test("a message the host refuses stays in the chat, marked refused, with the files it could not find", async () => {
+  const { view, cx } = await sessionPane();
+  typeIn("Read it", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/work/gone.txt"] }, cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  const { id } = inboxCommand(inboxOf()[0]);
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: id, cmd: "user", from: view.from, ok: false, error: "missing-path", message: null, paths: ["/work/gone.txt"] }]);
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), [["Read it /work/gone.txt", "refused"]]);
+  assert.equal(shownCount(view, "Read it /work/gone.txt"), 1);
+  assert.ok(draw(view).includes("/work/gone.txt"), "the row names the file the host could not find");
+});
+
+test("a ! line in a session pane writes a bang command, shows at once, and becomes one row with its output when its result is in", async () => {
+  const { view, cx } = await sessionPane();
+  typeIn("!git status", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  const [name] = inboxOf();
+  const [, at, id] = INBOX_NAME.exec(name);
+  assert.deepEqual(inboxCommand(name), { protocol: 1, id, from: view.from, at: Number(at), cmd: "bang", command: "git status" });
+  assert.deepEqual(pendingRows(view), [["! git status", "sending"]]);
+  hostAppend(SESSION_ID, [{ kind: "bang", qid: id, command: "git status" }, { kind: "ack", cmd_id: id, cmd: "bang", from: view.from, ok: true, result: { state: "running" } }]);
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), [["! git status", "running"]]);
+  hostAppend(SESSION_ID, [{ kind: "bang_result", qid: id, code: 0, signal: null, stdout: "nothing to commit", stderr: "", stdout_cut: 0, stderr_cut: 0, timed_out: false, duration_ms: 12 }]);
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), []);
+  const row = view.feed.turns().flatMap((turn) => turn.items).find((item) => item.detail === "! git status");
+  assert.deepEqual(row.output, { text: "nothing to commit", error: "" });
+});
+
+test("a session pane refuses at once a message over the host's limit, and one sent before the pane is attached, keeping the text in the box", async () => {
+  const { view, cx } = await sessionPane();
+  typeIn("a".repeat(65537), cx);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual([inboxOf(), pendingRows(view)], [[], []]);
+  assert.equal(globalThis.box.text, "a".repeat(65537));
+  assert.ok(view.compose.note);
+  chatMachine();
+  const { cx: lone } = await open({ session: "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d", machine: null });
+  typeIn("Hello", lone);
+  pressEnter(lone);
+  await settle();
+  assert.equal(globalThis.box.text, "Hello");
+  assert.ok(!existsSync(join(chatRoot, "hosts", "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d")));
+});
+
+test("a session pane keeps its draft and attached files under the session id", async () => {
+  const { cx } = await sessionPane();
+  typeIn("Half a thought", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/work/a.md"] }, cx);
+  assert.equal(globalThis.localStorage.getItem(`agent-chat.draft.${SESSION_ID}`), "Half a thought");
+  assert.deepEqual(JSON.parse(globalThis.localStorage.getItem(`agent-chat.files.${SESSION_ID}`)), ["/work/a.md"]);
+  assert.equal(globalThis.localStorage.getItem("agent-chat.draft.t1"), null);
+});
+
+test("a command file the pane cannot write marks its row refused with write-failed", async () => {
+  const { view, cx } = await sessionPane();
+  const write = globalThis.host.writeTextFile;
+  globalThis.host.writeTextFile = (...a) => (a[0].startsWith(join(hostDir(), "in")) ? Promise.reject(new Error("disk full")) : write(...a));
+  try {
+    typeIn("Run the tests.", cx);
+    pressEnter(cx);
+    await until(() => pendingRows(view)[0]?.[1] === "refused");
+  } finally {
+    globalThis.host.writeTextFile = write;
+  }
+  assert.deepEqual(pendingRows(view), [["Run the tests.", "refused"]]);
+  assert.deepEqual(pendingWhy(view), [["refused", "write-failed"]]);
+  assert.deepEqual(inboxOf(), []);
+});
+
+test("when the host ends, a row still sending is marked refused with ended, and Enter then keeps the text and writes nothing", async () => {
+  const { view, cx } = await sessionPane();
+  typeIn("Run the tests.", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  assert.deepEqual(pendingRows(view), [["Run the tests.", "sending"]]);
+  hostAppend(SESSION_ID, [{ kind: "exit", code: 0, reason: "stopped", unsent: [] }], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.kind, "ended");
+  assert.deepEqual(pendingWhy(view), [["refused", "ended"]]);
+  assert.equal(view.compose.note, null);
+  typeIn("After the end.", cx);
+  pressEnter(cx);
+  await settle();
+  assert.equal(globalThis.box.text, "After the end.");
+  assert.ok(view.compose.note);
+  assert.equal(inboxOf().length, 1);
+  assert.deepEqual(pendingWhy(view), [["refused", "ended"]]);
+});
+
+test("in a session pane, Up and Down move through the command list and fill the box with the command, as in a terminal pane", async () => {
+  const { view, cx } = await sessionPane();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/mo", cx);
+  draw(view);
+  assert.equal(keyPress("down", cx), "list");
+  const first = globalThis.box.text;
+  assert.match(first, /^\/\S+$/);
+  draw(view);
+  assert.equal(keyPress("up", cx), "list");
+  assert.notEqual(globalThis.box.text, first);
+  assert.match(globalThis.box.text, /^\/\S+$/);
+});
+
+async function remotePane({ send = (args) => ({ code: 0, stdout: JSON.stringify({ ok: true, id: JSON.parse(args.slice(4).join("")).id }), stderr: "" }), wait = () => new Promise(() => {}) } = {}) {
+  const calls = chatMachine();
+  const id = SESSION_ID;
+  const tailState = { protocol: 1, version: OWN.version, id, run: 1, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, ended: null };
+  globalThis.host.exec = async (command, args, options) => {
+    calls.push(["exec", command, args, options]);
+    if (args[1] === "version") return { code: 0, stdout: JSON.stringify({ ...OWN, node: "v24.1.0" }), stderr: "" };
+    if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
+    if (args[1] === "send") return send(args);
+    if (args.includes("--wait")) return wait();
+    return { code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 1, gap: false, lines: [], live: null, state: tailState, alive: true, init: null }), stderr: "" };
+  };
+  const { view, cx } = await open({ session: id, machine: "vps" });
+  await until(() => view.chat.attached);
+  draw(view);
+  return { view, cx, calls, id };
+}
+
+test("a remote send that exits 3 or 4 marks its row refused with no-host or ended", async () => {
+  for (const [code, error] of [[3, "no-host"], [4, "ended"]]) {
+    const { view, cx } = await remotePane({ send: () => ({ code, stdout: JSON.stringify({ ok: false, error }), stderr: "" }) });
+    typeIn("Deploy it.", cx);
+    pressEnter(cx);
+    await until(() => pendingWhy(view)[0]?.[0] === "refused");
+    assert.deepEqual(pendingWhy(view), [["refused", error]]);
+  }
+});
+
+test("when a remote host's folder is gone, a row still sending is marked refused with no-host", async () => {
+  let gone;
+  const { view, cx } = await remotePane({ send: () => new Promise(() => {}), wait: () => new Promise((resolve) => (gone = resolve)) });
+  typeIn("Deploy it.", cx);
+  pressEnter(cx);
+  await until(() => gone && pendingWhy(view).length === 1);
+  assert.deepEqual(pendingWhy(view), [["sending", null]]);
+  gone({ code: 3, stdout: "", stderr: "" });
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.kind, "missing");
+  assert.deepEqual(pendingWhy(view), [["refused", "no-host"]]);
+});
+
+test("a remote session pane sends its command with node host.mjs send through exec on the machine", async () => {
+  const { view, cx, calls, id } = await remotePane();
+  typeIn("Deploy it.", cx);
+  pressEnter(cx);
+  await until(() => calls.some(([kind, , args]) => kind === "exec" && args[1] === "send"));
+  const [, command, args, options] = calls.find(([kind, , call]) => kind === "exec" && call[1] === "send");
+  const sent = JSON.parse(args.slice(4).join(""));
+  assert.deepEqual([command, args.slice(0, 4), options], ["node", [`.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, "send", "--id", id], { on: "vps", timeout: 30000 }]);
+  assert.deepEqual(sent, { protocol: 1, id: sent.id, from: view.from, at: sent.at, cmd: "user", text: "Deploy it.", paths: [], now: false });
+  assert.match(sent.id, UUID);
+  assert.deepEqual(pendingRows(view), [["Deploy it.", "sending"]]);
+});
+
+test("a running session pane with an empty box offers no Stop, and x stops nothing", async () => {
+  const { view, cx, calls } = await sessionPane({ state: "running" });
+  draw(view);
+  assert.deepEqual(globalThis.styles.filter(([id, k]) => id === "chat-compose-send" && k === "disabled").map(([, , on]) => on), [true]);
+  view.key({ key: "x", modifiers: {} }, cx);
+  await settle();
+  assert.equal(view.compose.stopping, false);
+  assert.ok(!calls.some(([kind]) => kind === "hc"));
+  assert.deepEqual(inboxOf(), []);
+});

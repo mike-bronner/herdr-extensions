@@ -13,6 +13,7 @@ import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, a
 import { createInstaller } from "./install.js";
 import { START_KEY, chatText, launchChat, offerStart, sessionOf, showsHost, takeStart } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
+import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { createSource, streamSink } from "./source.js";
 import { createStream } from "./stream.js";
 import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
@@ -55,6 +56,32 @@ const MENU_KEYS = { up: "up", "ctrl-p": "up", down: "down", "ctrl-n": "down", ta
 const MENU_BINDINGS = Object.entries(MENU_KEYS).map(([keystroke, act]) => ({ keystroke, action: MENU_ACTIONS[act], context: `${MENU_CONTEXT} > Input` }));
 
 const FOLDERS = ["questions", "permissions"];
+
+const NOT_SENT = {
+  detached: "the chat is not attached to its host",
+  empty: "there is no command after the !",
+  "too-long": "the message is too long for the host",
+  "queue-full": "too many messages wait already, so send this one once some are taken",
+  "bad-command": "the host could not read the command",
+  "missing-path": "these files do not exist on the host's machine",
+  "no-host": "the host's folder is gone",
+  ended: "the session has ended",
+  protocol: "the host speaks another protocol version",
+  unreadable: "the host could not read the command file",
+  "write-failed": "the command file could not be written",
+  "send-failed": "the send to the remote machine failed",
+};
+
+function pendingText({ state, why, missing, paused }) {
+  if (state === "sending") return "Sending…";
+  if (state === "queued") return paused ? "Queued. The queue is paused after a stop, so it goes out with your next message." : "Queued. It goes to Claude when the current turn ends.";
+  if (state === "sent") return "Sent. Waiting for Claude to take it.";
+  if (state === "running") return "Running…";
+  if (state === "waiting") return "Waiting for the running ! line to finish.";
+  if (state === "withdrawn") return "Withdrawn. Claude did not take this message.";
+  const files = missing?.length ? `: ${missing.join(", ")}` : "";
+  return `Not sent: ${NOT_SENT[why] ?? why}${files}.`;
+}
 
 const column = () => v_flex().w_full().max_w(MEASURE).mx_auto().min_w(0);
 
@@ -217,15 +244,6 @@ export default class AgentChat extends View {
     this.parts = new WeakMap();
     this.views = new WeakMap();
     this.previews = previewsOf();
-    this.keeping = {
-      root: `${appHome()}/${FOLDER}`,
-      exec: (command, args, options) => exec(command, args, options),
-      exists: (path) => exists(path),
-      read: (path) => readFile(path),
-      write: (path, bytes) => writeFile(path, bytes),
-      mkdir: (path) => mkdir(path, { recursive: true }),
-      hash: (value) => createHash("sha256").update(value).digest("hex").slice(0, 16),
-    };
     this.panel = panelId(Date.now(), Math.random());
     this.beats = `${this.bridge}/panels/${this.terminal}`;
     this.beatPath = `${this.beats}/${this.panel}.json`;
@@ -242,48 +260,8 @@ export default class AgentChat extends View {
     this.input.on("change", (_e, cx) => this.edited(cx));
     this.input.on("submit", (_e, cx) => this.endTyping(cx, true, true));
     this.input.on("blur", (_e, cx) => this.endTyping(cx, false, false));
-    this.draft = draftKey(this.terminal);
-    const saved = readDraft(this.draft);
-    this.filesAt = filesKey(this.terminal);
-    this.files = savedFiles(this.filesAt, storage());
-    this.filesFocus = cx.focus_handle();
-    this.cardFilesFocus = cx.focus_handle();
-    this.chipAt = null;
-    this.hovered = null;
-    this.box = TextareaState.new({ value: saved });
-    this.box.set_auto_grow(...COMPOSE_ROWS);
-    this.compose = { prev: saved, now: saved, sending: false, stopping: false, note: null, menu: null };
-    this.composing = false;
-    this.commands = BUILT_IN;
-    this.cwd = null;
-    this.menu = { query: null, at: 0, shut: null };
-    this.box.on("change", (_e, cx) => {
-      this.track();
-      this.menuChanged(cx);
-      cx.notify();
-    });
-    this.box.on("submit", (e, cx) => {
-      const shift = Boolean(e?.shift);
-      cx.spawn(async (cx) => {
-        await cx.sleep(0);
-        this.track();
-        this.enter(cx, this.compose.prev, shift);
-      });
-    });
-    this.box.on("focus", (_e, cx) => {
-      this.composing = true;
-      cx.notify();
-    });
-    this.box.on("blur", (_e, cx) => {
-      this.composing = false;
-      cx.notify();
-    });
+    this.makeComposer(this.terminal, cx);
     if (checking()) return;
-    try {
-      cx.bind_keys(MENU_BINDINGS);
-    } catch (error) {
-      this.log("keys", { error: String(error?.message ?? error) });
-    }
     cx.spawn(async (cx) => {
       await this.refreshKept(cx);
       return this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms));
@@ -336,12 +314,69 @@ export default class AgentChat extends View {
     });
   }
 
+  makeComposer(key, cx) {
+    this.keeping = {
+      root: `${appHome()}/${FOLDER}`,
+      exec: (command, args, options) => exec(command, args, options),
+      exists: (path) => exists(path),
+      read: (path) => readFile(path),
+      write: (path, bytes) => writeFile(path, bytes),
+      mkdir: (path) => mkdir(path, { recursive: true }),
+      hash: (value) => createHash("sha256").update(value).digest("hex").slice(0, 16),
+    };
+    this.draft = draftKey(key);
+    const saved = readDraft(this.draft);
+    this.filesAt = filesKey(key);
+    this.files = savedFiles(this.filesAt, storage());
+    this.filesFocus = cx.focus_handle();
+    this.cardFilesFocus = cx.focus_handle();
+    this.chipAt = null;
+    this.hovered = null;
+    this.box = TextareaState.new({ value: saved });
+    this.box.set_auto_grow(...COMPOSE_ROWS);
+    this.compose = { prev: saved, now: saved, sending: false, stopping: false, note: null, menu: null };
+    this.composing = false;
+    this.commands = BUILT_IN;
+    this.cwd = null;
+    this.menu = { query: null, at: 0, shut: null };
+    this.box.on("change", (_e, cx) => {
+      this.track();
+      this.menuChanged(cx);
+      cx.notify();
+    });
+    this.box.on("submit", (e, cx) => {
+      const shift = Boolean(e?.shift);
+      cx.spawn(async (cx) => {
+        await cx.sleep(0);
+        this.track();
+        this.enter(cx, this.compose.prev, shift);
+      });
+    });
+    this.box.on("focus", (_e, cx) => {
+      this.composing = true;
+      cx.notify();
+    });
+    this.box.on("blur", (_e, cx) => {
+      this.composing = false;
+      cx.notify();
+    });
+    if (checking()) return;
+    try {
+      cx.bind_keys(MENU_BINDINGS);
+    } catch (error) {
+      this.log("keys", { error: String(error?.message ?? error) });
+    }
+  }
+
   openChat(session, cx) {
     this.chat = { ...session, install: null, starting: false, failure: null, attached: false, end: null, address: null, showHost: false };
     this.hostView = { open: false, run: 0, shown: null, reading: false };
     this.parts = new WeakMap();
     this.views = new WeakMap();
     this.previews = previewsOf();
+    this.from = randomUUID();
+    this.outbox = null;
+    this.makeComposer(session.id, cx);
     if (checking()) return;
     cx.spawn(async (cx) => this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms)));
     cx.spawn(async (cx) => {
@@ -378,24 +413,38 @@ export default class AgentChat extends View {
 
   attachChat(ready, cx) {
     const { id, machine } = this.chat;
-    const feed = { ready: false, version: 0, files: { main: null }, turns: () => sink.stream().turns(), lead: () => sink.stream().lead(), agents: () => sink.stream().agents() };
+    const outbox = createOutbox();
+    const feed = { ready: false, version: 0, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => sink.stream().lead(), agents: () => sink.stream().agents() };
     const changed = (patch = {}) => this.chatChanged(patch, cx);
     const base = streamSink(createStream, {
-      state: () => {
-        if (feed.ready) return;
+      state: (state) => {
+        const queued = outbox.state(state);
+        const patch = { hostState: state.session_state, ...(machine ? {} : { cwd: state.cwd }) };
+        const moved = patch.hostState !== this.chat.hostState || patch.cwd !== this.chat.cwd;
+        if (feed.ready) return (queued || moved) && changed(patch);
         feed.ready = true;
-        changed({ attached: true });
+        changed({ ...patch, attached: true });
       },
-      ended: (end) => changed({ end: { kind: "ended", ...end } }),
-      missing: () => changed({ end: { kind: "missing" } }),
+      ended: (end) => {
+        outbox.end("ended");
+        changed({ end: { kind: "ended", ...end } });
+      },
+      missing: () => {
+        outbox.end("no-host");
+        changed({ end: { kind: "missing" } });
+      },
       mismatch: (protocol) => changed({ end: { kind: "mismatch", protocol } }),
       error: (error) => error?.reason === "refused" && changed({ end: { kind: "refused", reason: error.message || null } }),
-      reset: () => changed(),
+      reset: () => {
+        outbox.reset();
+        changed();
+      },
     });
     const sink = {
       ...base,
       line: (line) => {
         base.line(line);
+        outbox.line(line);
         changed();
       },
       live: (file, read) => {
@@ -404,6 +453,8 @@ export default class AgentChat extends View {
       },
     };
     this.feed = feed;
+    this.outbox = outbox;
+    this.hosted = { root: ready.root, host: ready.host };
     this.source = createSource({
       id,
       machine,
@@ -1059,7 +1110,7 @@ export default class AgentChat extends View {
       list: (dir) => readdir(dir).then((names) => names.filter((name) => typeof name === "string" && !name.startsWith(".")), () => []),
       read: (path) => readTextFile(path).catch(() => null),
     };
-    const list = await readCommands(io, this.home, this.cwd).catch(() => null);
+    const list = await readCommands(io, this.home, this.chat ? this.chat.cwd ?? null : this.cwd).catch(() => null);
     if (!list || this.closed) return;
     this.commands = list;
     cx.notify();
@@ -1104,7 +1155,47 @@ export default class AgentChat extends View {
     saveFiles(this.filesAt, list, storage());
   }
 
+  sendChat(cx) {
+    const written = this.box.value();
+    const files = this.files;
+    const outbox = this.outbox;
+    if (!withPaths(written, files).trim()) return;
+    const command = commandOf(written, files, { id: randomUUID(), from: this.from, at: Date.now() });
+    const refused = this.chat.end ? "ended" : outbox ? outbox.check(command) : "detached";
+    const why = refused && (NOT_SENT[refused] ?? refused);
+    if (why) {
+      this.compose = { ...this.compose, note: `Not sent: ${why}. Your text stays in the box.` };
+      cx.notify();
+      return;
+    }
+    outbox.add(command);
+    this.setDraft("");
+    this.setFiles([]);
+    this.compose = { ...this.compose, note: null };
+    this.apply("latest");
+    this.chatChanged({}, cx);
+    const { id, machine } = this.chat;
+    cx.spawn(async (cx) => {
+      const failed = await deliver({
+        command,
+        session: id,
+        machine,
+        ...this.hosted,
+        io: {
+          write: (path, text) => writeTextFile(path, text, null),
+          exec: (name, args, options) => exec(name, args, options),
+          sleep: (ms) => cx.sleep(ms),
+        },
+        still: () => !this.closed,
+      }).catch(() => "send-failed");
+      if (!failed || this.closed) return;
+      outbox.fail(command.id, failed);
+      this.chatChanged({}, cx);
+    });
+  }
+
   sendNow(cx) {
+    if (this.chat) return this.sendChat(cx);
     const written = this.box.value();
     const files = this.files;
     const text = withPaths(written, files);
@@ -1146,6 +1237,7 @@ export default class AgentChat extends View {
   }
 
   working() {
+    if (this.chat) return this.chat.hostState === "running" || this.chat.hostState === "requires_action";
     return this.agentStatus() === "working";
   }
 
@@ -1366,7 +1458,7 @@ export default class AgentChat extends View {
       return;
     }
     const action = keyAction(event);
-    if (!action || (action === "answer" && !card) || ((action === "compose" || action === "stop") && !this.box)) return;
+    if (!action || (action === "answer" && !card) || ((action === "compose" || action === "stop") && !this.box) || (action === "stop" && this.chat)) return;
     cx.stop_propagation();
     if (action === "answer") this.zone = "card";
     else if (action === "compose") this.box.focus();
@@ -1609,7 +1701,8 @@ export default class AgentChat extends View {
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
       .when(fileChips(item).length > 0, (el) => el.child(h_flex().flex_wrap().gap(6).children(fileChips(item).map((path, at) => this.sentFile(t, `sent-file-${key}-${at}`, path)))))
       .when(ranWith(item), (el) => el.child(this.ranOutput(t, row)))
-      .when(item.queued === true, (el) => el.child(this.queuedLine(t, key))));
+      .when(item.queued === true, (el) => el.child(this.queuedLine(t, key)))
+      .when(Boolean(item.pending), (el) => el.child(this.pendingLine(t, key, item.pending))));
     if (item.kind === "question") return base.my(6).child(this.question(t, row));
     const bubble = row.depth > 0 ? v_flex().gap(8).px(10) : v_flex().gap(8).px(12).py(8).rounded(10).bg(newest.has(key) ? t.raised : t.surface);
     if (item.kind === "error") return base.my(4).child(bubble.child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(say(item.detail))));
@@ -1650,6 +1743,11 @@ export default class AgentChat extends View {
         })
         .child("Send now (s)"))
       .child(div().min_w(0).text_color(t.dim).whitespace_normal().child("Sends every queued message, not only this one. A tool running in the foreground moves to the background."));
+  }
+
+  pendingLine(t, key, pending) {
+    const marked = pending.state === "refused" || pending.state === "withdrawn";
+    return div().id(`pending-line-${key}`).text_size(12).text_color(marked ? t.blocked : t.dim).whitespace_normal().child(pendingText(pending));
   }
 
   markdown(t, key, item, slots) {
@@ -2015,7 +2113,7 @@ export default class AgentChat extends View {
   dock(t) {
     const crew = this.crew();
     this.noteRunning(crew);
-    return [...(this.visible().length ? [this.cardList(t)] : []), ...(this.terminal ? [this.composer(t)] : []), ...(crew.length ? this.strip(t, crew) : [])];
+    return [...(this.visible().length ? [this.cardList(t)] : []), ...(this.box ? [this.composer(t)] : []), ...(crew.length ? this.strip(t, crew) : [])];
   }
 
   composeKey(event, cx) {
@@ -2036,7 +2134,8 @@ export default class AgentChat extends View {
   composer(t) {
     const { sending, stopping, note } = this.compose;
     const text = this.box.value();
-    const send = sendButton({ sending, stopping, text: withPaths(text, this.files), working: this.working() });
+    const offered = sendButton({ sending, stopping, text: withPaths(text, this.files), working: this.working() });
+    const send = this.chat && offered.act === "stop" ? { label: "Send", act: null } : offered;
     const button = (id, icon, name, tip, enabled, act) => div().id(id).flex_none().size(26).rounded(6).flex().items_center().justify_center().cursor_pointer()
       .text_color(enabled ? t.foreground : t.dim)
       .accessibility_label(name)
@@ -2144,7 +2243,7 @@ export default class AgentChat extends View {
       .track_focus(this.h)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_mouse_down("left", () => this.h.focus())
-      .when(Boolean(this.terminal), (el) => el.on_drop((event, cx) => this.dropAnywhere(event?.paths, cx)))
+      .when(Boolean(this.box), (el) => el.on_drop((event, cx) => this.dropAnywhere(event?.paths, cx)))
       .when(Boolean(this.terminal) && !this.pane, (el) => el.child(this.lost(t)))
       .when(Boolean(this.chat?.showHost), (el) => el.child(this.hostPanel(t)))
       .child(this.body(t))

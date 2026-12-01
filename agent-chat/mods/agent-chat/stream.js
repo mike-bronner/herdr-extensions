@@ -2,6 +2,7 @@ import { createReader, SEEN_LIMIT, WINDOW_BYTES, WINDOW_ROWS } from "./transcrip
 
 export const LIVE_LIMIT = 16384;
 export const TASK_LIMIT = 50;
+export const BANG_LIMIT = 20;
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const asText = (value) => (typeof value === "string" ? value : "");
@@ -11,6 +12,7 @@ const STATES = ["running", "requires_action", "idle"];
 export function createStream({ sent, attached, liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, rows = WINDOW_ROWS, bytes = WINDOW_BYTES, remembered = SEEN_LIMIT } = {}) {
   const reader = createReader({ sent, attached, rows, bytes, remembered });
   const tasks = new Map();
+  const bangs = new Map();
   const session = { id: null, model: null, mode: null, cwd: null, version: null, state: null, result: null };
   let live = null;
 
@@ -35,13 +37,21 @@ export function createStream({ sent, attached, liveLimit = LIVE_LIMIT, taskLimit
     return content.map((block) => asText(block.text)).join("\n");
   }
 
+  function withoutContext(message) {
+    const content = asList(message.message.content);
+    if (message.isReplay !== true || content.length < 2) return message.message.content;
+    const shell = (block) => isObject(block) && block.type === "text" && asText(block.text).startsWith("<bash-input>");
+    const rest = content.filter((block) => !shell(block));
+    return rest.length ? rest : message.message.content;
+  }
+
   function user(message) {
     const entry = base(message);
     const decision = asList(message.tool_result_meta).find((meta) => isObject(meta) && isObject(meta.permission_decision))?.permission_decision;
     reader.accept({
       ...entry,
       type: "user",
-      message: { ...message.message, content: userContent(message.message.content, entry.isSidechain === true) },
+      message: { ...message.message, content: userContent(withoutContext(message), entry.isSidechain === true) },
       ...(isObject(message.tool_use_result) ? { toolUseResult: message.tool_use_result } : {}),
       ...(decision ? { permissionDecision: decision } : {}),
     });
@@ -177,6 +187,22 @@ export function createStream({ sent, attached, liveLimit = LIVE_LIMIT, taskLimit
     reader.accept({ type: "system", subtype: "turn_duration", uuid: asText(message.uuid), timestamp: null });
   }
 
+  function bang(line) {
+    const qid = asText(line?.qid);
+    if (!qid) return;
+    if (line.kind === "bang") {
+      bangs.set(qid, asText(line.command));
+      while (bangs.size > BANG_LIMIT) bangs.delete(bangs.keys().next().value);
+      return;
+    }
+    if (line.kind !== "bang_result") return;
+    const command = bangs.get(qid);
+    bangs.delete(qid);
+    if (!command) return;
+    const content = `<bash-input>${command}</bash-input><bash-stdout>${asText(line.stdout)}</bash-stdout><bash-stderr>${asText(line.stderr)}</bash-stderr>`;
+    reader.accept({ uuid: `bang-${qid}`, timestamp: null, ...(session.cwd ? { cwd: session.cwd } : {}), type: "user", message: { role: "user", content } });
+  }
+
   function take(message) {
     if (!isObject(message)) return;
     if (message.type === "user" && isObject(message.message)) user(message);
@@ -199,6 +225,7 @@ export function createStream({ sent, attached, liveLimit = LIVE_LIMIT, taskLimit
 
   return {
     take,
+    bang,
     live: fromFile,
     history: (chunk, source) => reader.push(chunk, source),
     turns,
