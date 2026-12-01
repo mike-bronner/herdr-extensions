@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, watch, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +14,7 @@ const STREAM = fileURLToPath(new URL("./fixtures/stream/", import.meta.url));
 const NODE_DIR = dirname(process.execPath);
 const KIB = 1024;
 const MIB = KIB * KIB;
-const LIMITS = { beat: 2000, stale: 15000, segment: 256 * KIB, state: 512 * KIB, init: 512 * KIB, live: 256 * KIB, tailWait: 25000, tailBytes: 256 * KIB, tailBytesMax: MIB, tailSettle: 100 };
+const LIMITS = { beat: 2000, stale: 15000, segment: 256 * KIB, state: 512 * KIB, init: 512 * KIB, live: 256 * KIB, tailWait: 25000, tailBytes: 256 * KIB, tailBytesMax: MIB, tailSettle: 100, tailPoll: 250 };
 const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const FIELDS = ["protocol", "run", "from", "next", "gap", "lines", "live", "state", "alive", "init"];
 
@@ -188,6 +188,28 @@ test("a --from older than the oldest segment is a gap, and the lines start at th
   assert.deepEqual([none.gap, seqs(none)], [false, [5, 6, 7]]);
 });
 
+test("the gap and from come from the log/ listing, not from state.json first_seq or segments", async (t) => {
+  const ctx = setup(t);
+  hostFolder(ctx, { segments: [[note(5), note(6)], [note(7)]], state: { first_seq: 1, segments: [{ first: 1, bytes: 10 }, { first: 5, bytes: 10 }] } });
+  const older = (await tail(ctx, ["--from", "2"])).reply;
+  assert.deepEqual([older.state.first_seq, older.gap, older.from, seqs(older), older.next], [1, true, 5, [5, 6, 7], 8]);
+  rmSync(join(ctx.dir, "log"), { recursive: true });
+  hostFolder(ctx, { segments: [[note(1), note(2)], [note(3)]], state: { first_seq: 3, segments: [{ first: 3, bytes: 10 }] } });
+  const newer = (await tail(ctx, ["--from", "1"])).reply;
+  assert.deepEqual([newer.state.first_seq, newer.gap, newer.from, seqs(newer), newer.next], [3, false, 1, [1, 2, 3], 4]);
+});
+
+test("log lines that are not a JSON object with a whole-number seq are skipped", async (t) => {
+  const ctx = setup(t);
+  hostFolder(ctx, { segments: [[note(1)]] });
+  const junk = ["not json", "[1,2]", "5", '"text"', "null", JSON.stringify({ at: 1, kind: "notice" }), JSON.stringify({ seq: "3" }), JSON.stringify({ seq: 3.5 })];
+  appendFileSync(join(ctx.dir, "log", segmentName(1)), [...junk, JSON.stringify(note(2)), ...junk].map((line) => `${line}\n`).join(""));
+  const { code, reply } = await tail(ctx, ["--from", "1"]);
+  assert.deepEqual([code, reply.lines, reply.next], [0, [note(1), note(2)], 3]);
+  const newest = (await tail(ctx, ["--from", "latest"])).reply;
+  assert.deepEqual([newest.lines, newest.from, newest.next], [[], 3, 3]);
+});
+
 test("a --from past the newest line returns no lines and keeps next at --from", async (t) => {
   const ctx = setup(t);
   hostFolder(ctx, { segments: [[note(1), note(2)]] });
@@ -281,23 +303,12 @@ test("with --wait tail returns at once when a line is already there", async (t) 
   assert.ok(ms < 2000, `${ms} ms`);
 });
 
-function appendSeen(ctx, lines) {
-  const seen = new Promise((resolve) => {
-    const watcher = watch(join(ctx.dir, "log"), () => {
-      watcher.close();
-      resolve();
-    });
-  });
-  append(ctx, lines);
-  return seen;
-}
-
 test("a new line wakes a waiting tail, and a line written within the settle time after the wake comes with it", async (t) => {
   const ctx = setup(t);
   hostFolder(ctx);
   const { reply, ms } = await tail(ctx, ["--from", "2", "--wait", "8000"], async () => {
     await sleep(400);
-    await appendSeen(ctx, [note(2)]);
+    append(ctx, [note(2)]);
     await sleep(40);
     append(ctx, [note(3)]);
   });
@@ -310,8 +321,8 @@ test("a line written after the settle time is left for the next tail", async (t)
   hostFolder(ctx);
   const { reply } = await tail(ctx, ["--from", "2", "--wait", "8000"], async () => {
     await sleep(400);
-    await appendSeen(ctx, [note(2)]);
-    await sleep(300);
+    append(ctx, [note(2)]);
+    await sleep(LIMITS.tailPoll + LIMITS.tailSettle + 250);
     append(ctx, [note(3)]);
   });
   assert.deepEqual([seqs(reply), reply.next], [[2], 3]);
@@ -411,6 +422,27 @@ test("a long-poll on a running process with a stale lock and beat answers within
   const { reply, ms } = await tail(ctx, ["--from", "2", "--wait", String(LIMITS.tailWait)]);
   assert.deepEqual([reply.lines, reply.alive, reply.state.ended], [[], false, null]);
   assert.ok(ms < 30000, `${ms} ms`);
+});
+
+test("a long-poll whose lock goes stale during a short --wait keeps the first read's alive and answers at --wait, without the lock recheck", async (t) => {
+  const ctx = setup(t);
+  const old = Date.now() - 2 * LIMITS.stale;
+  hostFolder(ctx, { lock: { pid: process.pid, at: Date.now() - LIMITS.stale + 2500 }, state: { beat_at: old } });
+  const wait = 3000;
+  const { reply, ms } = await tail(ctx, ["--from", "2", "--wait", String(wait)]);
+  assert.deepEqual([reply.lines, reply.alive, reply.state.beat_at], [[], true, old]);
+  assert.ok(ms >= wait && ms < wait + LIMITS.tailSettle + 1400, `${ms} ms`);
+});
+
+test("--from latest with --wait long-polls, and a line appended during the wait shows as a new next with no lines", async (t) => {
+  const ctx = setup(t);
+  hostFolder(ctx, { segments: [[note(1), note(2)]] });
+  const { code, reply, ms } = await tail(ctx, ["--from", "latest", "--wait", "8000"], async () => {
+    await sleep(400);
+    append(ctx, [note(3)]);
+  });
+  assert.deepEqual([code, reply.lines, reply.from, reply.next], [0, [], 4, 4]);
+  assert.ok(ms >= 400 && ms < 4000, `${ms} ms`);
 });
 
 test("a missing folder, or a folder with no state.json, exits 3 with no-host", async (t) => {

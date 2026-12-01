@@ -531,6 +531,13 @@ test("an initialize line asks the next tail for init.json", async () => {
   assert.deepEqual(record.named("init"), [[{ commands: [{ name: "clear" }] }]]);
 });
 
+test("after an initialize line every tail asks for init.json until a reply carries init", async () => {
+  const init = { commands: [{ name: "clear" }] };
+  const { io, record } = await remote([latest({ init: null }), page([{ seq: 1, at: 1, kind: "initialize" }]), page([note(2)]), page([note(3)]), page([note(4)], { init }), page([note(5)])]);
+  assert.deepEqual(io.calls.slice(1, 7).map((call) => call.args.includes("--with-init")), [false, true, true, true, false, false]);
+  assert.deepEqual(record.named("init"), [[init]]);
+});
+
 test("a tail reply without a run counts as a dropped link, not as a new run", async () => {
   const { io, record } = await remote([latest(), page([note(1)]), { ...page([note(2)]), run: undefined }, page([note(2)])]);
   assert.deepEqual([record.named("reset"), record.named("link"), io.sleeps], [[], [[false], [true]], [BACKOFF_MS[0]]]);
