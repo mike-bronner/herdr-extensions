@@ -349,7 +349,9 @@ response and the first new user message, eight seconds passed with no
 output at all (`resume.wire.jsonl:3`, `:4`, `:5`). The session keeps its
 id, the model remembers the old question (`resume.wire.jsonl:22`), and the
 new turn appends to the same transcript file,
-`~/.claude/projects/<cwd with / as ->/<session id>.jsonl`. So the host
+`~/.claude/projects/<cwd with / as ->/<session id>.jsonl` for this plain
+path. "`sessions`" in `host-protocol.md` gives the rule for other
+characters. So the host
 reads history from that transcript to show old rows. The SDK exports
 `getSessionMessages(sessionId, {dir})` for this, which reads the same file.
 The spike could not run it: workbench-core's full-suite gate refused the

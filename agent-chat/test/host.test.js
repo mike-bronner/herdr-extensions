@@ -617,6 +617,49 @@ test("a broken install with no SDK exits with code 4 and writes nothing", async 
   assert.equal(existsSync(ctx.hosts), false);
 });
 
+test("version prints the protocol, host version and SDK pin from version.json and the node version, and exits 0", async (t) => {
+  const ctx = setup(t);
+  const result = await host(ctx, ["version"], { claude: null });
+  const { protocol, version, sdk } = readJson(join(SOURCE, "version.json"));
+  assert.equal(result.code, 0);
+  assert.deepEqual(JSON.parse(result.stdout), { protocol, version, sdk, node: process.version });
+  assert.deepEqual(Object.keys(JSON.parse(result.stdout)), ["protocol", "version", "sdk", "node"]);
+});
+
+test("version with no SDK exits 4 with broken and the reason", async (t) => {
+  const ctx = setup(t, { sdk: false });
+  const result = await host(ctx, ["version"], { claude: null });
+  const reply = JSON.parse(result.stdout);
+  assert.equal(result.code, 4);
+  assert.deepEqual(Object.keys(reply), ["error", "reason"]);
+  assert.equal(reply.error, "broken");
+  assert.match(reply.reason, /claude-agent-sdk/);
+});
+
+for (const [label, change] of [
+  ["a missing version.json", (path) => rmSync(path)],
+  ["a version.json that does not parse", (path) => writeFileSync(path, "{")],
+]) {
+  test(`version with ${label} exits 4 with broken and the reason`, async (t) => {
+    const ctx = setup(t);
+    change(join(dirname(ctx.host), "version.json"));
+    const result = await host(ctx, ["version"], { claude: null });
+    const reply = JSON.parse(result.stdout);
+    assert.equal(result.code, 4);
+    assert.deepEqual(Object.keys(reply), ["error", "reason"]);
+    assert.equal(reply.error, "broken");
+    assert.ok(reply.reason.trim().length > 0);
+  });
+}
+
+test("version with an argument exits 2 with bad-arguments and says why", async (t) => {
+  const ctx = setup(t);
+  const result = await host(ctx, ["version", "--id", ID], { claude: null });
+  assert.equal(result.code, 2);
+  assert.deepEqual(JSON.parse(result.stdout), { error: "bad-arguments" });
+  assert.ok(result.stderr.trim().length > 0);
+});
+
 test("a running host holds its lock, beats state.json, keeps the protocol's modes, and refuses a second host on its id", async (t) => {
   const ctx = setup(t);
   const run = start(ctx, ["run", "--id", ID], { wire: custom(ctx, []), hold: true });

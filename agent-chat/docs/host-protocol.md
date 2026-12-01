@@ -124,9 +124,9 @@ its call files:
 ### Ids
 
 Every id in a name or a command is a lowercase UUID: 8, 4, 4, 4 and 12
-characters of `0-9a-f`, joined with `-`. Every subcommand checks `--id`
-this way before it touches a file. The host and `send` check a command's
-`id` the same way.
+characters of `0-9a-f`, joined with `-`. Every subcommand that takes
+`--id` checks it this way before it touches a file. The host and `send`
+check a command's `id` the same way.
 
 ## Limits
 
@@ -1244,25 +1244,84 @@ following the session.
 node host.mjs sessions --cwd <folder>
 ```
 
-Lists 20 Claude Code transcripts of the project at `<folder>`, for
+Lists at most 20 Claude Code transcripts of the project at `<folder>`, for
 Continue in chat and for resuming a past session. They are the 20 with the
 newest file modification time, newest first, and a tie goes by
-`session_id` in ascending order. `--cwd` must be an absolute path.
+`session_id` in ascending order.
 
 ```json
 {"sessions": [{"session_id": "…", "modified_at": 1795430400000, "bytes": 182311, "first_prompt": "Fix the flaky test in…", "host": "ended"}]}
 ```
 
-- `first_prompt` is the first user text in the transcript, cut to 200
-  characters.
+- `--cwd` is the only argument. It must be an absolute path with no
+  control character.
+- A transcript is a file `<session id>.jsonl` in the project's transcript
+  folder, with a lowercase UUID as the session id. Other names, and
+  folders such as a session's `subagents` folder, are not transcripts.
+- `modified_at` is the file's modification time in whole milliseconds, and
+  `bytes` is its size.
+- `first_prompt` is the text of the first `user` entry that is not
+  `isMeta` and holds text: the string content, or the `text` blocks joined
+  with a line break. It is cut to 200 characters, counted as Unicode code
+  points, so a cut never splits a surrogate pair. It is null when the
+  transcript holds no such entry. `sessions` reads each listed transcript
+  as a stream, and only up to that entry.
 - `host` is `alive` or `ended` when a host folder's name is that id, or
   when a host folder's `state.json` `session_id` is that id, as after
-  `/clear`. It is `alive` when that host's lock is held. Otherwise it is
-  null.
-- The host finds the project's transcript folder the way Claude Code names
-  it, `~/.claude/projects/<cwd with / as ->/`. The spike measured that form
-  for a plain path only. Unit 7 confirms it for paths with other characters,
-  or uses the SDK's own lookup.
+  `/clear`. It is `alive` when that host's lock is held, by the held-lock
+  rule in "Starting a host", and its `state.json` does not have `ended`
+  set. Otherwise it is `ended`. A `state.json` that is missing, does not
+  parse, is not a JSON object or passes **state** counts as one with
+  `ended` null, so such a folder is `alive` while its lock is held: the
+  lock says whether a host runs, as in `run`'s startup checks. Such a
+  folder matches only by its name. When several host folders name the id,
+  `alive` wins. With no such folder it is null.
+- `sessions` checks the lock only of host folders that match a listed
+  session, by name or by `state.json` `session_id`, so an old host folder
+  of another session never makes it wait.
+- A transcript that is gone by the time `sessions` stats or reads it, as
+  when Claude Code or the user deletes it during the listing, is left out,
+  and the listing goes on. The reply then holds fewer sessions, and no
+  older one takes its place.
+- A project with no transcript folder prints `{"sessions": []}`.
+
+The host finds the project's transcript folder the way Claude Code 2.1.333
+and SDK 0.3.332 name it, in `~/.claude/projects/`:
+
+1. It resolves `<folder>` to its real path, through symlinks, such as
+   `/tmp` to `/private/tmp`. A path that does not exist stays as given.
+2. On macOS it normalizes the path to Unicode NFC.
+3. It replaces every UTF-16 code unit other than `A-Z`, `a-z` and `0-9`
+   with `-`. So `/`, `.`, ` `, `_` and `é` each become one `-`, and a
+   character outside the BMP becomes `--`.
+4. A name longer than 200 characters keeps its first 200, then `-` and the
+   path's hash in base 36: the absolute value of the 32-bit hash
+   `h = (h << 5) - h + code unit` over the path's UTF-16 code units.
+
+`test/fixtures/project-folders.json` records the rule. Its entries marked
+`transcripts` are real folders that hold Claude Code transcripts, with the
+`cwd` of their transcripts, for paths with `.` and spaces. Its entries
+marked `sdk` are the folders the SDK's `listSessions({dir})` chose among
+candidates, for `_`, punctuation, non-ASCII, NFD and paths past 200
+characters. Its entries marked `code` are the names that the SDK's and
+Claude Code 2.1.333's own naming functions give for paths of exactly 200
+and 201 characters: the first keeps its name whole, the second gets the
+hash. Folders under `~/.claude/projects/` that keep a `.` or a space
+in their name hold only a `memory` folder, from other tools, and no
+transcript.
+
+The host does not use the SDK's `listSessions`. It cuts `firstPrompt` to
+its own length, leaves `firstPrompt` out for sessions whose first prompt
+is a scheduled task's prompt, and leaves some transcripts out. The SDK
+also accepts, for a long path, a folder whose name has the same first 200
+characters and `-` but another hash. The host reads only the exact name,
+and Claude Code 2.1.333 writes it with the same hash as the SDK.
+
+| Exit | stdout |
+|---|---|
+| 0 | `{"sessions": […]}` |
+| 1 | `{"error": "unreadable"}`: the transcript folder, a transcript or the hosts folder cannot be read |
+| 2 | `{"error": "bad-arguments"}`, with the reason on stderr |
 
 ### `version`
 
@@ -1275,8 +1334,14 @@ node host.mjs version
 ```
 
 It reads `version.json` next to `host.mjs` and checks that the SDK loads.
-It exits with 4 and `{"error": "broken", "reason": "…"}` when the SDK is
-missing. `sdk` is the pin `version.json` carries.
+`protocol`, `version` and `sdk` come from `version.json`, so `sdk` is the
+pin it carries, and `node` is the running Node's version.
+
+| Exit | stdout |
+|---|---|
+| 0 | The version object |
+| 2 | `{"error": "bad-arguments"}`, with the reason on stderr: `version` takes no argument |
+| 4 | `{"error": "broken", "reason": "…"}`: the SDK cannot be loaded or `version.json` cannot be read |
 
 ## History
 
@@ -1644,9 +1709,9 @@ against the VM. It still reads transcripts and logs as streams.
 |---|---|---|
 | 3 Host run | `run`, the folder, `lock`, `start`, `sdk`, `notice`, `exit`, `state.json` with the derived `session_state` and the tasks, segments, cuts, the child environment, `initialize`, `init.json`, `live.json` | "Starting a host", "The log", "Partial messages", "`state.json`", "`init.json`", "Limits" |
 | 4 Host inbox | The inbox, every command, `ack`, `request`, `answered`, `cancelled`, `queue`, `sent`, `taken`, `withdrawn`, `bang`, `bang_result` | "The inbox", "How things flow" |
-| 5 Host tail | `tail`, `send`, `version` | "Subcommands" |
+| 5 Host tail | `tail`, `send` | "Subcommands" |
 | 6 Host status | The OSC 7501 reports | "Status in Herdr" |
-| 7 Host history | `history`, `history_end`, `sessions` | "History", "`sessions`" |
+| 7 Host history | `history`, `history_end`, `sessions`, `version` | "History", "`sessions`", "`version`" |
 | 8 Mod source | Local watch, remote tail, attach, backoff, dead-host checks, the memory bound | "Attach, reattach and the end of a host", "The memory bound" |
 | 10 Launcher | `hc run`, install and update | "The parts", "Versions, install and update" |
 | 17 Lifecycle | Ended, Resume, Continue in chat, mismatch | "Ended, with Resume", "Continue in chat", "Mismatch" |
@@ -1665,8 +1730,6 @@ The unit named records a fixture and corrects this page if it differs.
 - The `herdr.space` and `herdr.tab` labels on the host's terminal (unit 10).
 - Whether Herdr drops a terminal's OSC 7501 status when its process ends
   without `state=clear`, such as after `SIGKILL` (unit 17).
-- The transcript folder name for paths with characters other than `/`
-  (unit 7).
 - The `still_queued` entries of an interrupt's answer when a mid-turn
   message waits, and so which of `taken` and `withdrawn` such a message
   gets (unit 4).

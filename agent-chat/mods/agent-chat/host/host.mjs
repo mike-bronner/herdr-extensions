@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, chmodSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
+import { accessSync, chmodSync, constants, createReadStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const KIB = 1024;
@@ -45,6 +46,9 @@ const LIMITS = {
   tailPoll: 250,
   statusTitle: 192,
   statusMessage: 2048,
+  sessions: 20,
+  firstPrompt: 200,
+  folderName: 200,
 };
 
 const STDERR_KEPT = 8 * KIB;
@@ -201,19 +205,23 @@ function parseArgs(args, valued, flags) {
     if (index + 1 >= args.length || args[index + 1] === "") throw new Error(`${arg} needs a value`);
     opts[valued[arg]] = args[++index];
   }
+  return opts;
+}
+
+function withId(opts) {
   if (!UUID.test(opts.id ?? "")) throw new Error("--id must be a lowercase UUID");
   return opts;
 }
 
 function parseRun(args) {
-  const opts = parseArgs(args, { "--id": "id", "--model": "model", "--permission-mode": "permissionMode", "--claude": "claude" }, { "--resume": "resume" });
+  const opts = withId(parseArgs(args, { "--id": "id", "--model": "model", "--permission-mode": "permissionMode", "--claude": "claude" }, { "--resume": "resume" }));
   if (opts.permissionMode !== undefined && !MODES.includes(opts.permissionMode)) throw new Error(`--permission-mode must be one of ${MODES.join(", ")}`);
   return opts;
 }
 
 function parseTail(args) {
   const valued = { "--id": "id", "--from": "from", "--wait": "wait", "--max-bytes": "maxBytes", "--live-rev": "liveRev" };
-  const opts = parseArgs(args, valued, { "--with-init": "withInit" });
+  const opts = withId(parseArgs(args, valued, { "--with-init": "withInit" }));
   const count = (flag, min) => {
     const text = opts[valued[flag]];
     if (text === undefined) return undefined;
@@ -1131,6 +1139,11 @@ function refuse(code, reason) {
   return code;
 }
 
+function printer(code, value) {
+  process.stdout.write(`${JSON.stringify(value)}\n`);
+  return code;
+}
+
 async function run(args) {
   let opts;
   try {
@@ -1362,11 +1375,7 @@ async function run(args) {
 }
 
 function send(args) {
-  const reply = (code, value) => {
-    process.stdout.write(`${JSON.stringify(value)}\n`);
-    return code;
-  };
-  const bad = () => reply(2, { ok: false, error: "bad-command" });
+  const bad = () => printer(2, { ok: false, error: "bad-command" });
   if (args[0] !== "--id" || !UUID.test(args[1] ?? "") || args.length < 3) return bad();
   let command;
   try {
@@ -1382,8 +1391,8 @@ function send(args) {
   } catch {
     folder = false;
   }
-  if (!folder) return reply(3, { ok: false, error: "no-host" });
-  if (readJson(join(dir, "state.json"))?.ended) return reply(4, { ok: false, error: "ended" });
+  if (!folder) return printer(3, { ok: false, error: "no-host" });
+  if (readJson(join(dir, "state.json"))?.ended) return printer(4, { ok: false, error: "ended" });
   const at = Date.now();
   const protocol = JSON.parse(readFileSync(join(HERE, "version.json"), "utf8")).protocol;
   const full = { ...command, id: command.id ?? randomUUID(), at: command.at ?? at, protocol: command.protocol ?? protocol };
@@ -1393,7 +1402,7 @@ function send(args) {
   mkdirSync(inbox, { recursive: true, mode: FOLDER });
   writeFileSync(tmp, JSON.stringify(full), { mode: PRIVATE });
   renameSync(tmp, join(inbox, name));
-  return reply(0, { ok: true, id: full.id });
+  return printer(0, { ok: true, id: full.id });
 }
 
 function readBounded(path, max) {
@@ -1551,15 +1560,11 @@ const quiet = (reply) => reply.mismatch === undefined && !reply.lines.length && 
 const withoutBeat = (state) => JSON.stringify({ ...state, beat_at: null });
 
 async function tailLog(args) {
-  const reply = (code, value) => {
-    process.stdout.write(`${JSON.stringify(value)}\n`);
-    return code;
-  };
   let opts;
   try {
     opts = parseTail(args);
   } catch (error) {
-    reply(2, { error: "bad-arguments" });
+    printer(2, { error: "bad-arguments" });
     return refuse(2, error.message);
   }
   const dir = join(ROOT, "hosts", opts.id);
@@ -1567,7 +1572,7 @@ async function tailLog(args) {
     const protocol = JSON.parse(readFileSync(join(HERE, "version.json"), "utf8")).protocol;
     const deadline = Date.now() + opts.wait;
     const first = await tailReply(dir, opts, protocol);
-    if (!opts.wait || !quiet(first)) return reply(0, first);
+    if (!opts.wait || !quiet(first)) return printer(0, first);
     const read = () => tailReply(dir, opts, protocol, deadline, first.alive);
     const moved = (now) => !quiet(now) || now.next !== first.next || now.run !== first.run || now.alive !== first.alive || withoutBeat(now.state) !== withoutBeat(first.state);
     const host = watchHost(dir);
@@ -1578,20 +1583,145 @@ async function tailLog(args) {
         last = await read();
         if (moved(last)) {
           await sleep(LIMITS.tailSettle);
-          return reply(0, await read());
+          return printer(0, await read());
         }
       }
-      return reply(0, last);
+      return printer(0, last);
     } finally {
       host.close();
     }
   } catch (error) {
-    if (error instanceof Refused && TAIL_CODES[error.reply.error]) return reply(TAIL_CODES[error.reply.error], error.reply);
-    return reply(1, { error: "unreadable" });
+    if (error instanceof Refused && TAIL_CODES[error.reply.error]) return printer(TAIL_CODES[error.reply.error], error.reply);
+    return printer(1, { error: "unreadable" });
   }
 }
 
-const COMMANDS = { run, send, tail: tailLog };
+function projectFolder(cwd) {
+  let path;
+  try {
+    path = realpathSync(cwd);
+  } catch {
+    path = cwd;
+  }
+  if (process.platform === "darwin") path = path.normalize("NFC");
+  const name = path.replace(/[^a-zA-Z0-9]/g, "-");
+  if (name.length <= LIMITS.folderName) return name;
+  let hash = 0;
+  for (let index = 0; index < path.length; index++) hash = ((hash << 5) - hash + path.charCodeAt(index)) | 0;
+  return `${name.slice(0, LIMITS.folderName)}-${Math.abs(hash).toString(36)}`;
+}
+
+function firstChars(text, max) {
+  let end = 0;
+  for (let count = 0; count < max && end < text.length; count++) end += text.codePointAt(end) > 0xffff ? 2 : 1;
+  return text.slice(0, end);
+}
+
+async function firstPrompt(path) {
+  const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (entry?.type !== "user" || entry.isMeta === true) continue;
+      const text = plainText(entry.message?.content);
+      if (text.trim()) return firstChars(text, LIMITS.firstPrompt);
+    }
+    return null;
+  } finally {
+    lines.close();
+  }
+}
+
+async function hostsBySession(listed) {
+  const hosts = join(ROOT, "hosts");
+  let entries;
+  try {
+    entries = readdirSync(hosts, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT") return new Map();
+    throw error;
+  }
+  const found = new Map();
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !UUID.test(entry.name)) continue;
+    const dir = join(hosts, entry.name);
+    const state = boundedObject(join(dir, "state.json"), LIMITS.state);
+    const ids = [...new Set([entry.name, state?.session_id])].filter((id) => listed.has(id) && found.get(id) !== "alive");
+    if (!ids.length) continue;
+    const host = !state?.ended && (await held(dir)) ? "alive" : "ended";
+    for (const id of ids) found.set(id, host);
+  }
+  return found;
+}
+
+async function sessions(args) {
+  let cwd;
+  try {
+    cwd = parseArgs(args, { "--cwd": "cwd" }, {}).cwd;
+    if (!usable(cwd)) throw new Error("--cwd must be an absolute path");
+  } catch (error) {
+    printer(2, { error: "bad-arguments" });
+    return refuse(2, error.message);
+  }
+  try {
+    const folder = join(homedir(), ".claude", "projects", projectFolder(cwd));
+    let names;
+    try {
+      names = readdirSync(folder);
+    } catch (error) {
+      if (error.code === "ENOENT") return printer(0, { sessions: [] });
+      throw error;
+    }
+    const found = [];
+    for (const name of names) {
+      const id = name.slice(0, -".jsonl".length);
+      if (!name.endsWith(".jsonl") || !UUID.test(id)) continue;
+      const stat = statSync(join(folder, name), { throwIfNoEntry: false });
+      if (stat?.isFile()) found.push({ session_id: id, modified_at: Math.trunc(stat.mtimeMs), bytes: stat.size });
+    }
+    found.sort((a, b) => b.modified_at - a.modified_at || (a.session_id < b.session_id ? -1 : 1));
+    const newest = found.slice(0, LIMITS.sessions);
+    const hosts = await hostsBySession(new Set(newest.map((session) => session.session_id)));
+    const listed = [];
+    for (const session of newest) {
+      try {
+        session.first_prompt = await firstPrompt(join(folder, `${session.session_id}.jsonl`));
+      } catch (error) {
+        if (error.code === "ENOENT") continue;
+        throw error;
+      }
+      session.host = hosts.get(session.session_id) ?? null;
+      listed.push(session);
+    }
+    return printer(0, { sessions: listed });
+  } catch (error) {
+    printer(1, { error: "unreadable" });
+    return refuse(1, error.message);
+  }
+}
+
+async function showVersion(args) {
+  try {
+    parseArgs(args, {}, {});
+  } catch (error) {
+    printer(2, { error: "bad-arguments" });
+    return refuse(2, error.message);
+  }
+  try {
+    const { protocol, version, sdk } = JSON.parse(readFileSync(join(HERE, "version.json"), "utf8"));
+    await import(SDK);
+    return printer(0, { protocol, version, sdk, node: process.version });
+  } catch (error) {
+    return printer(4, { error: "broken", reason: head(String(error?.message ?? error), LIMITS.text) });
+  }
+}
+
+const COMMANDS = { run, send, tail: tailLog, sessions, version: showVersion };
 
 async function main([name, ...args]) {
   const command = Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
