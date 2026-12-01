@@ -375,9 +375,10 @@ To open a chat on a Claude Code session that already runs in a terminal:
 works only in a layout whose pane header is `agent-chat-pane`. It goes away
 once a chat can continue a terminal session.
 
-To see the host's own terminal while you develop, add
+To see the host's own terminal output while you develop, add
 `"agent-chat.showHost": true` to `~/.config/herdr-app/settings.json`. Each
-new host then gets a pane in the chat's tab.
+chat pane opened after that shows a **Host terminal** toggle at the top.
+Open it to see the host's last 40 lines, read again every 2 seconds.
 
 The pane header switches between the terminal and the chat, and
 **Jump to latest** on the chat pane jumps to the newest row. Click a folded

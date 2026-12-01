@@ -43,7 +43,6 @@ function hostIo({ address = "t35", stateAt = 0, exitAt = Infinity, words = "host
     return { code: 1, stdout: "", stderr: "" };
   };
   io.home = () => "/Users/me";
-  io.settings = async () => null;
   return io;
 }
 
@@ -70,27 +69,25 @@ test("the hc name is ac- and the session id's first 29 characters, within hc's 1
 
 test("a start offered for a session is taken once, by that session, while it is under the start window old", () => {
   const OTHER = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
-  const start = { folder: "/work/demo", space: "s1", tab: "tab4" };
-  const offered = offerStart(offerStart(undefined, ID, start, 1000), OTHER, { folder: null, space: "s1", tab: null }, 1001);
-  assert.deepEqual(takeStart(offered, ID, 1000 + START_MS - 1), { start: { ...start, at: 1000 }, rest: { [OTHER]: { folder: null, space: "s1", tab: null, at: 1001 } } });
+  const start = { folder: "/work/demo" };
+  const offered = offerStart(offerStart(undefined, ID, start, 1000), OTHER, { folder: null }, 1001);
+  assert.deepEqual(takeStart(offered, ID, 1000 + START_MS - 1), { start: { ...start, at: 1000 }, rest: { [OTHER]: { folder: null, at: 1001 } } });
   assert.deepEqual(takeStart(takeStart(offered, ID, 1002).rest, ID, 1003).start, null);
-  assert.deepEqual(takeStart(offered, ID, 1000 + START_MS), { start: null, rest: { [OTHER]: { folder: null, space: "s1", tab: null, at: 1001 } } });
+  assert.deepEqual(takeStart(offered, ID, 1000 + START_MS), { start: null, rest: { [OTHER]: { folder: null, at: 1001 } } });
   assert.deepEqual(takeStart(offered, ID, 999).start, null);
   assert.deepEqual(takeStart(offered, "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11", 1002).start, null);
 });
 
 test("offering a start drops stale and malformed entries, and taking one never returns a malformed entry", () => {
-  const good = { folder: "/w", space: "s1", tab: "t1", at: 1000 };
+  const good = { folder: "/w", at: 1000 };
   const bad = {
     "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c12": { ...good, at: 1000 - START_MS },
     "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c13": { ...good, at: "1000" },
-    "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c14": { ...good, space: null },
     "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c15": { ...good, folder: 7 },
-    "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c16": { ...good, tab: {} },
     "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c17": null,
     "5F0C2A9E-1B7D-4C3A-9E21-0D6F4B8A7C18": good,
   };
-  assert.deepEqual(offerStart(bad, ID, { folder: "/w", space: "s1", tab: "t1" }, 1000), { [ID]: good });
+  assert.deepEqual(offerStart(bad, ID, { folder: "/w" }, 1000), { [ID]: good });
   for (const id of Object.keys(bad)) assert.equal(takeStart(bad, id, 1000).start, null, id);
   for (const value of [null, "x", 7, [good]]) assert.deepEqual(takeStart(value, ID, 1000), { start: null, rest: {} });
 });
@@ -101,15 +98,6 @@ test("a remote machine adds --on before the label", () => {
     "--label", `agent-chat.session=${ID}`,
     "--", "node", "/home/me/h.mjs", "run", "--id", ID,
   ]);
-});
-
-test("the herdr.space and herdr.tab labels come only with both ids, as ids local to the machine", () => {
-  const labels = (args) => args.filter((arg, at) => args[at - 1] === "--label");
-  assert.deepEqual(labels(runArgs({ id: ID, cwd: "/w", host: HOST, space: "s1", tab: "tab4" })), [`agent-chat.session=${ID}`, "herdr.space=s1", "herdr.tab=tab4"]);
-  assert.deepEqual(labels(runArgs({ id: ID, machine: "vps", cwd: "/w", host: HOST, space: "vps/s2", tab: "vps/tab7" })), [`agent-chat.session=${ID}`, "herdr.space=s2", "herdr.tab=tab7"]);
-  assert.deepEqual(labels(runArgs({ id: ID, cwd: "/w", host: HOST, space: "s1", tab: null })), [`agent-chat.session=${ID}`]);
-  const args = runArgs({ id: ID, cwd: "/w", host: HOST, space: "s1", tab: "tab4" });
-  assert.ok(args.indexOf("herdr.tab=tab4") < args.indexOf("--"));
 });
 
 test("pane props name a session only with a lowercase UUID, and a machine only as a name", () => {
@@ -237,7 +225,7 @@ test("a remote tail that rejects is not yet a start", async () => {
 test("a remote start finds the machine's home, and passes absolute paths to hc run", async () => {
   const io = hostIo();
   const ready = { ok: true, root: "~/.config/herdr-app/agent-chat", host: REMOTE_HOST };
-  const outcome = await startChat({ id: ID, machine: "vps", start: { folder: "~/work", space: "vps/s2", tab: "vps/tab7" }, ready, io });
+  const outcome = await startChat({ id: ID, machine: "vps", start: { folder: "~/work" }, ready, io });
   assert.deepEqual(outcome, { ok: true, address: "t35" });
   assert.deepEqual(io.execs[0], { command: "node", args: ["-p", "require('os').homedir()"], options: { on: "vps" } });
   assert.deepEqual(io.hcs[0], runArgs({ id: ID, machine: "vps", cwd: "/home/me/work", host: `/home/me/${REMOTE_HOST}` }));
@@ -252,20 +240,14 @@ test("a remote start with no home folder fails before hc run", async () => {
   }
 });
 
-test("with showHost on, the start labels the host for the chat's space and tab, and with it off it does not", async () => {
+test("a start labels the host with its session only", async () => {
   const ready = { ok: true, root: ROOT, host: HOST };
-  const start = { folder: "/work/demo", space: "s1", tab: "tab4" };
-  const on = hostIo();
-  on.settings = async () => JSON.stringify({ zoom: 1, [SHOW_HOST]: true });
-  await startChat({ id: ID, start, ready, io: on });
-  assert.deepEqual(on.hcs[0], runArgs({ id: ID, cwd: "/work/demo", host: HOST, space: "s1", tab: "tab4" }));
-  assert.ok(on.hcs[0].includes("herdr.space=s1") && on.hcs[0].includes("herdr.tab=tab4"));
-  for (const settings of [async () => JSON.stringify({ [SHOW_HOST]: false }), async () => null, async () => { throw new Error("unreadable"); }]) {
-    const off = hostIo();
-    off.settings = settings;
-    await startChat({ id: ID, start, ready, io: off });
-    assert.deepEqual(off.hcs[0], runArgs({ id: ID, cwd: "/work/demo", host: HOST }));
-    assert.ok(!off.hcs[0].some((arg) => arg.startsWith("herdr.")));
+  for (const machine of [null, "vps"]) {
+    const io = hostIo();
+    await startChat({ id: ID, machine, start: { folder: "/work/demo" }, ready, io });
+    const args = io.hcs[0];
+    assert.deepEqual(args.filter((arg, at) => args[at - 1] === "--label"), [`agent-chat.session=${ID}`]);
+    assert.ok(!args.some((arg) => arg.startsWith("herdr.")));
   }
 });
 
@@ -299,7 +281,7 @@ test("a launch checks the install on the machine first, then runs hc run, and re
   assert.deepEqual(ready, { ok: true, root: ROOT, host: HOST });
   assert.deepEqual(order, ["exec version", "hc run"]);
   assert.deepEqual(io.execs[0], { command: "node", args: [HOST, "version"], options: { on: null } });
-  assert.deepEqual(shown.filter((patch) => "starting" in patch), [{ starting: true }, { starting: false }]);
+  assert.deepEqual(shown.filter((patch) => "starting" in patch), [{ starting: true }, { starting: false, address: "t35" }]);
 });
 
 test("a launch with no start to make only checks the install, and runs no hc", async () => {

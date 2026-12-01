@@ -45,15 +45,15 @@ hc run --bg --json --no-parent --outlive-parent --name ac-<id29> --cwd <folder> 
 - `<folder>` is the space's folder, with a leading `~` expanded with the
   machine's home, or the machine's home when the space has no folder.
 - `--on` is there only for a remote machine.
-- While the mod's development setting `agent-chat.showHost` is on, the mod
-  also adds `--label herdr.space=<space> --label herdr.tab=<tab>` after the
-  `agent-chat.session` label, so the host's terminal gets a pane in the
-  chat's tab and its readable log is visible (D4). `<space>` and `<tab>`
-  are the chat's space and tab, as ids local to that machine: the mod drops
-  the `<machine>/` prefix that Herdr gives remote ids. The setting is on
-  only when Herdr's `settings.json` holds `"agent-chat.showHost": true`. The
-  mod reads it at each start. Tests check these arguments, but not yet that
-  Herdr gives the host's terminal a pane (see "Not yet measured").
+- The mod never adds the `herdr.space` or `herdr.tab` label, so the
+  host's terminal gets no pane in the layout. An earlier build added both
+  while the development setting `agent-chat.showHost` was on, so the host's
+  readable log showed in a pane of the chat's tab (D4). A live check on
+  2026-12-01 measured the cost: on a Herdr app restart, every host started
+  with those labels ended with `SIGHUP`. Its log shows an `exit` line with
+  `signal: SIGHUP`, and `hc` lists its terminal as `killed`. A host started
+  without them survived the same restart. So `agent-chat.showHost` now
+  shows the host's output inside the chat instead (see "The host view").
 
 ## The folder
 
@@ -446,8 +446,9 @@ the process has gone. Claude Code has not started yet, so no process is
 left behind.
 
 The host also prints one readable line per log line on its own terminal,
-such as `14:02:11 request Bash: touch x.txt`, for debugging (D4). Nothing
-reads that output.
+such as `14:02:11 request Bash: touch x.txt`, for debugging (D4). Only the
+chat's host view reads that output, and only while `agent-chat.showHost`
+is on (see "The host view").
 
 ## The log
 
@@ -1549,7 +1550,9 @@ with no line end of their own. A terminal shows the lines only.
 
 Herdr's agent list shows the host's terminal only when the terminal has a
 pane (the `herdr.space` and `herdr.tab` labels) or a parent in a tab.
-The mod's own status strip reads `state.json` and does not depend on this.
+The mod gives the host's terminal neither (see "The parts"), so the list
+does not show it. The mod's own status strip reads `state.json` and does
+not depend on this.
 
 ## Versions, install and update
 
@@ -1744,7 +1747,7 @@ own overlay only after the split. The launcher and the pane run in different
 mod copies, which share no memory. So before the split, the launcher
 hands the start over in the shared value `agent-chat.start`, an object
 keyed by `<id>`:
-`{"<id>": {"folder": <folder or null>, "space": <space>, "tab": <tab or null>, "at": <time>}}`.
+`{"<id>": {"folder": <folder or null>, "at": <time>}}`.
 It keeps the other entries that are still under **start hand-off** old, so two quick
 launches each keep their own start, and drops the rest. When Herdr
 refuses the split, the launcher removes its entry and shows a notice with
@@ -1921,6 +1924,35 @@ a chat pane with `{session, machine}`. The host replays the transcript as
 history, and the session continues as a chat. The terminal pane is left as
 it is.
 
+### The host view (D4)
+
+The host view is a development aid. It shows the last lines of the host
+terminal's output inside the chat, in place of a layout pane for the host.
+
+- The chat pane reads Herdr's `settings.json` once, in its first task. The
+  view exists only when the file holds `"agent-chat.showHost": true`. With
+  the setting off, the pane draws no host view and runs no `hc ls` and no
+  `hc read`.
+- The view starts closed. A toggle at the top of the chat opens and closes
+  it.
+- While it is open, the pane runs `hc read <address> --lines 40` at once,
+  and again 2 s after each read ends. Closing the view or the pane ends the
+  reads, and closing the view drops the text it held.
+- One chat runs at most one `hc ls` or `hc read` at a time. A view opened
+  again while an earlier read is still running starts no read of its own.
+  It waits for that read, discards its result, and reads again at once.
+- `<address>` is the one `hc run` returned, when this pane started the
+  host. A pane that did not start the host, such as one restored after a
+  Herdr restart, runs `hc ls --json --all --label agent-chat.session=<id>`
+  and takes the terminal whose `state` is `live`, else the last one listed.
+  `hc ls` lists the terminals of every machine, with a `<machine>/` prefix
+  on a remote address, so no `--on` is needed.
+- The view keeps the last 8192 characters of a read, and only the latest
+  read.
+- A read that fails, or an `hc ls` that fails, shows as a failed read, and
+  the next read lists the terminals again. A session with no labelled
+  terminal shows that none was found.
+
 ## The memory bound
 
 All mods share one script VM capped at 256 MiB. Running out shows as `null`
@@ -1943,6 +1975,8 @@ length.
   **init**.
 - Bookkeeping: `run`, the last `seq`, the character offset in the segment
   it reads, and the `live.json` `rev`.
+- The host view, while it is open: the last 8192 characters of one `hc
+  read` (see "The host view").
 
 A chat pane that closes drops all of it. Scrolling above the window reads
 older segments on demand and drops the newest rows to stay within
@@ -1994,9 +2028,6 @@ The unit named records a fixture and corrects this page if it differs.
 - `cancel_async_message` on a message sent mid-turn (unit 4).
 - Whether a replay keeps the `uuid` the host gave its message. The text
   match covers it either way (unit 4).
-- The `herdr.space` and `herdr.tab` labels on the host's terminal (unit 10).
-  The tests check only the arguments. A live check in Herdr confirms the
-  pane.
 - The replies of `hc run --bg --json` (`address`) and `hc get --json`
   (`state`), and what `hc read --lines` prints for a terminal whose program
   has ended. The launcher rests on the forms the browser-panel mod met.

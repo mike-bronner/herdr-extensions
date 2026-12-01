@@ -441,16 +441,189 @@ test("a new chat on a remote machine checks the install there first and passes -
   ]);
 });
 
-test("with agent-chat.showHost on in settings.json, hc run labels the host for the chat's space and tab, and with it off it does not", async () => {
-  for (const [settingsText, labelled] of [[JSON.stringify({ zoom: 1, "agent-chat.showHost": true }), true], [JSON.stringify({ zoom: 1 }), false], [null, false]]) {
+const SHOW_ON = JSON.stringify({ zoom: 1, "agent-chat.showHost": true });
+const hcCalls = (calls, verb) => calls.filter(([kind, args]) => kind === "hc" && (!verb || args[0] === verb)).map(([, args]) => args);
+
+const hostToggle = () => globalThis.handlers.find(([k, , at]) => k === "on_click" && at === "chat-host-toggle")?.[1];
+
+function gatedContext() {
+  const cx = context();
+  cx.sleeps = [];
+  cx.gates = [];
+  cx.sleep = (ms) => {
+    cx.sleeps.push(ms);
+    return new Promise((r) => cx.gates.push(r));
+  };
+  return cx;
+}
+
+test("hc run labels the host with its session only, whether agent-chat.showHost is on, off or unset", async () => {
+  for (const settingsText of [SHOW_ON, JSON.stringify({ zoom: 1, "agent-chat.showHost": false }), null]) {
     const calls = chatMachine({ settingsText });
     const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
     const { view } = await open(split.props);
     await until(() => seen(view).includes("Host reply 1"));
-    const args = calls.find(([kind, call]) => kind === "hc" && call[0] === "run")[1];
-    const labels = args.filter((arg, at) => args[at - 1] === "--label");
-    assert.deepEqual(labels, [`agent-chat.session=${split.props.session}`, ...(labelled ? ["herdr.space=s1", "herdr.tab=tab1"] : [])], String(settingsText));
+    const args = hcCalls(calls, "run")[0];
+    assert.deepEqual(args.filter((arg, at) => args[at - 1] === "--label"), [`agent-chat.session=${split.props.session}`], String(settingsText));
   }
+});
+
+test("with showHost on, a new chat reads the host terminal at the address hc run gave, only once the host view is opened", async () => {
+  const calls = chatMachine({ settingsText: SHOW_ON, words: "14:02:11 request Bash: touch x.txt\n" });
+  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  const { view } = await open(split.props);
+  await until(() => seen(view).includes("Host reply 1"));
+  draw(view);
+  const toggle = hostToggle();
+  assert.ok(toggle);
+  await settle();
+  assert.deepEqual(hcCalls(calls).map((args) => args[0]), ["run"]);
+  toggle(null, gatedContext());
+  await until(() => hcCalls(calls, "read").length === 1);
+  assert.deepEqual(hcCalls(calls).slice(1), [["read", "t35", "--lines", "40"]]);
+  await until(() => draw(view).includes("14:02:11 request Bash: touch x.txt"));
+});
+
+test("with showHost on, a restored chat pane finds its host terminal through the session label, preferring a live one", async () => {
+  const calls = chatMachine({ settingsText: SHOW_ON, words: "restored host output\n" });
+  const id = "2a9e4b7d-8c11-4d6f-9b8a-7c119e215f0c";
+  hostWrites(id, [sdkReply(7)]);
+  const answer = globalThis.host.hc;
+  globalThis.host.hc = async (args) => {
+    if (args[0] !== "ls") return answer(args);
+    calls.push(["hc", args]);
+    return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t9", state: "finished" }, { address: "t44", state: "live" }, { address: "t50", state: "finished" }] }), stderr: "" };
+  };
+  const { view } = await open({ session: id, machine: null });
+  await until(() => seen(view).includes("Host reply 7"));
+  draw(view);
+  hostToggle()(null, gatedContext());
+  await until(() => hcCalls(calls, "read").length === 1);
+  assert.deepEqual(hcCalls(calls), [["ls", "--json", "--all", "--label", `agent-chat.session=${id}`], ["read", "t44", "--lines", "40"]]);
+  await until(() => draw(view).includes("restored host output"));
+});
+
+test("a host view opened again during a slow read starts no second read, and never draws the stale result", async () => {
+  const calls = chatMachine({ settingsText: SHOW_ON });
+  const held = [];
+  const answer = globalThis.host.hc;
+  globalThis.host.hc = async (args) => {
+    if (args[0] !== "read") return answer(args);
+    calls.push(["hc", args]);
+    const text = await new Promise((r) => held.push(r));
+    return { code: 0, stdout: text, stderr: "" };
+  };
+  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  const { view } = await open(split.props);
+  await until(() => seen(view).includes("Host reply 1"));
+  draw(view);
+  const cx = gatedContext();
+  hostToggle()(null, cx);
+  await until(() => held.length === 1);
+  draw(view);
+  hostToggle()(null, cx);
+  draw(view);
+  hostToggle()(null, cx);
+  await settle();
+  assert.equal(hcCalls(calls, "read").length, 1);
+  held[0]("stale host output");
+  await until(() => held.length === 2);
+  assert.ok(!draw(view).includes("stale host output"));
+  assert.deepEqual(hcCalls(calls).slice(1), [["read", "t35", "--lines", "40"], ["read", "t35", "--lines", "40"]]);
+  held[1]("fresh host output");
+  await until(() => draw(view).includes("fresh host output"));
+  assert.ok(!draw(view).includes("stale host output"));
+  assert.equal(hcCalls(calls, "read").length, 2);
+});
+
+test("a host view closed and opened again while its loop sleeps leaves only the new loop reading", async () => {
+  const calls = chatMachine({ settingsText: SHOW_ON });
+  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  const { view } = await open(split.props);
+  await until(() => seen(view).includes("Host reply 1"));
+  const reads = () => hcCalls(calls, "read").length;
+  draw(view);
+  const cx = gatedContext();
+  hostToggle()(null, cx);
+  await until(() => cx.gates.length === 1);
+  assert.equal(reads(), 1);
+  hostToggle()(null, cx);
+  hostToggle()(null, cx);
+  await until(() => cx.gates.length === 2);
+  assert.equal(reads(), 2);
+  cx.gates[0]();
+  await settle();
+  assert.equal(reads(), 2);
+  assert.equal(cx.sleeps.length, 2);
+});
+
+test("after a failed hc read, the next read looks the host up again by its session label", async () => {
+  const calls = chatMachine({ settingsText: SHOW_ON });
+  const answer = globalThis.host.hc;
+  let failures = 1;
+  globalThis.host.hc = async (args) => {
+    if (args[0] !== "read" || failures === 0) return answer(args);
+    failures -= 1;
+    calls.push(["hc", args]);
+    return { code: 1, stdout: "", stderr: "no terminal" };
+  };
+  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  const id = split.props.session;
+  const { view } = await open(split.props);
+  await until(() => seen(view).includes("Host reply 1"));
+  draw(view);
+  const cx = gatedContext();
+  hostToggle()(null, cx);
+  await until(() => cx.gates.length === 1);
+  cx.gates[0]();
+  await until(() => hcCalls(calls).length === 3);
+  assert.deepEqual(hcCalls(calls).slice(1), [["read", "t35", "--lines", "40"], ["ls", "--json", "--all", "--label", `agent-chat.session=${id}`]]);
+});
+
+test("with showHost off or unset, a chat pane has no host view and calls no hc read", async () => {
+  for (const settingsText of [JSON.stringify({ zoom: 1, "agent-chat.showHost": false }), JSON.stringify({ "agent-chat.showHost": "yes" }), "not json", null]) {
+    const calls = chatMachine({ settingsText });
+    const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+    const { view } = await open(split.props);
+    await until(() => seen(view).includes("Host reply 1"));
+    await settle();
+    draw(view);
+    assert.equal(hostToggle(), undefined, String(settingsText));
+    assert.ok(!globalThis.tree.some((pair) => pair.includes("chat-host")), String(settingsText));
+    assert.deepEqual(hcCalls(calls).map((args) => args[0]), ["run"], String(settingsText));
+  }
+});
+
+test("the host view refreshes every 2000 ms only while it is open and its pane lives, and holds at most the last 8192 characters", async () => {
+  const calls = chatMachine({ settingsText: SHOW_ON, words: `${"a".repeat(100)}${"b".repeat(8192)}` });
+  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  const { view } = await open(split.props);
+  await until(() => seen(view).includes("Host reply 1"));
+  const reads = () => hcCalls(calls, "read").length;
+  draw(view);
+  const cx = gatedContext();
+  hostToggle()(null, cx);
+  await until(() => cx.gates.length === 1);
+  assert.equal(reads(), 1);
+  draw(view);
+  assert.ok(globalThis.drawn.includes("b".repeat(8192)));
+  assert.ok(!globalThis.drawn.some((text) => text.includes("ab")));
+  cx.gates[0]();
+  await until(() => cx.gates.length === 2);
+  assert.equal(reads(), 2);
+  hostToggle()(null, cx);
+  cx.gates[1]();
+  await settle();
+  assert.equal(reads(), 2);
+  assert.ok(!draw(view).includes("b".repeat(8192)));
+  hostToggle()(null, cx);
+  await until(() => cx.gates.length === 3);
+  assert.equal(reads(), 3);
+  await view.close();
+  cx.gates[2]();
+  await settle();
+  assert.equal(reads(), 3);
+  assert.deepEqual(cx.sleeps, [2000, 2000, 2000]);
 });
 
 test("a host that exits before its state.json shows a failed start with the host's reason, and the next start checks the install again", async () => {
@@ -532,7 +705,7 @@ test("a palette split that returns but shows no pane in time shows a notice and 
   const calls = chatMachine();
   const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" }, chatSpaces(), false);
   assert.equal(notes.length, 1);
-  assert.ok(split.props.session in store[START_KEY]);
+  assert.deepEqual(store[START_KEY][split.props.session], { folder: "/work/demo", at: store[START_KEY][split.props.session].at });
   const { view } = await open(split.props, await copyOf("later"));
   await until(() => seen(view).includes("Host reply 1"));
   assert.deepEqual(hostRuns(calls), [split.props.session]);
@@ -653,7 +826,7 @@ test("a hand-off as old as the start window starts no host", async () => {
 test("a hand-off left in the shared value from before a restart starts no host in a restored pane", async () => {
   const calls = chatMachine();
   const id = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11";
-  store[START_KEY] = { [id]: { folder: "/work/demo", space: "s1", tab: "tab1", at: Date.now() - START_MS } };
+  store[START_KEY] = { [id]: { folder: "/work/demo", at: Date.now() - START_MS } };
   const { view } = await open({ session: id, machine: null }, await copyOf("after-restart"));
   await until(() => draw(view).includes("Session not found"));
   assert.deepEqual(hostRuns(calls), []);

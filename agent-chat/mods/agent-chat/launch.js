@@ -11,7 +11,6 @@ export const READ_LINES = 20;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const said = (error) => String(error?.message ?? error);
 const lastOf = (text) => String(text ?? "").trim().slice(-REASON_CHARS);
-const localId = (id) => String(id).slice(String(id).indexOf("/") + 1);
 const remoteOf = (machine) => (typeof machine === "string" && machine !== "" ? machine : null);
 
 function parse(text) {
@@ -33,7 +32,7 @@ export function showsHost(text) {
 
 const textOrNull = (value) => value === null || typeof value === "string";
 const startOf = (entry, now) => entry !== null && typeof entry === "object" && Number.isFinite(entry.at) && now - entry.at >= 0 && now - entry.at < START_MS
-  && textOrNull(entry.folder) && typeof entry.space === "string" && textOrNull(entry.tab);
+  && textOrNull(entry.folder);
 const freshStarts = (value, now) => Object.fromEntries(Object.entries(value !== null && typeof value === "object" ? value : {}).filter(([id, entry]) => UUID.test(id) && startOf(entry, now)));
 
 export const offerStart = (value, id, start, now) => ({ ...freshStarts(value, now), [id]: { ...start, at: now } });
@@ -48,12 +47,11 @@ export function folderIn(folder, home) {
   return folder.startsWith("~/") ? `${home}${folder.slice(1)}` : folder;
 }
 
-export function runArgs({ id, machine = null, cwd, host, space = null, tab = null }) {
+export function runArgs({ id, machine = null, cwd, host }) {
   return [
     "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id.slice(0, 29)}`, "--cwd", cwd,
     ...(machine ? ["--on", machine] : []),
     "--label", `agent-chat.session=${id}`,
-    ...(space && tab ? ["--label", `herdr.space=${localId(space)}`, "--label", `herdr.tab=${localId(tab)}`] : []),
     "--", "node", host, "run", "--id", id,
   ];
 }
@@ -97,10 +95,10 @@ async function lastWords(io, address) {
   }
 }
 
-export async function startHost({ id, machine = null, root, host, cwd, space = null, tab = null, io }) {
+export async function startHost({ id, machine = null, root, host, cwd, io }) {
   let result;
   try {
-    result = await io.hc(runArgs({ id, machine, cwd, host, space, tab }));
+    result = await io.hc(runArgs({ id, machine, cwd, host }));
   } catch (error) {
     return { ok: false, error: "hc", reason: lastOf(said(error)) || null };
   }
@@ -127,15 +125,12 @@ export async function startHost({ id, machine = null, root, host, cwd, space = n
 export async function startChat({ id, machine = null, start, ready, io }) {
   const home = machine ? await homeOn(io, machine) : io.home();
   if (!home) return { ok: false, error: "home", reason: null };
-  const show = showsHost(await Promise.resolve().then(() => io.settings()).catch(() => null));
   return startHost({
     id,
     machine,
     root: ready.root,
     host: machine ? `${home}/${ready.host}` : ready.host,
     cwd: folderIn(start.folder, home),
-    space: show ? start.space : null,
-    tab: show ? start.tab : null,
     io,
   });
 }
@@ -151,7 +146,7 @@ export async function launchChat({ id, machine = null, start = null, installer, 
       show({ starting: false, failure: outcome });
       return null;
     }
-    show({ starting: false });
+    show({ starting: false, address: outcome.address });
   }
   return ready;
 }
