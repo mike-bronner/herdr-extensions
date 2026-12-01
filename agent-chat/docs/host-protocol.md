@@ -147,7 +147,7 @@ figure in that section, such as the 2 KiB of a `notice` text.
 | live | 256 KiB | `live.json` |
 | live text | 64 KiB | Text kept per block in `live.json`. The **string** bound does not apply there |
 | live rate | 100 ms | Shortest time between two `live.json` writes |
-| history | 500 entries or 4 MiB | Transcript replayed at a resume |
+| history | 500 entries or 4 MiB | `history` lines written at a resume. The 4 MiB counts each line as written, line break included |
 | message | 64 KiB | The text of one `user` or `edit` command |
 | pending | 20 items and 96 KiB of text in all | Queued items plus items sent and not yet taken |
 | bang command | 16 KiB | The command of one `!` line |
@@ -224,8 +224,9 @@ node host.mjs run --id <id> [--resume] [--model <model>] [--permission-mode <mod
     null.
 11. If no `claude` was found, write `exit` with reason `claude-not-found`
     and exit with code 5.
-12. With `--resume`, write `history` lines from the transcript, then
-    `history_end` (see "History").
+12. With `--resume`, write `history` lines from the session's transcript,
+    then `history_end` (see "History"). No `sdk` line comes before
+    `history_end`, because the SDK starts only in the next step.
 13. Start the SDK's `query()` (below). When its initialize response
     arrives, write `init.json`, then the `initialize` line, then the
     version notice when one is due (see "Mismatch").
@@ -388,9 +389,12 @@ terminal, a reason on stderr, and exits with code 1. During startup the
 same case exits with code 3 at step 6, before it touches the old run's
 files.
 
-**Signals.** The host handles `SIGTERM`, `SIGHUP` and `SIGINT` from the
-`start` line on, once Claude Code is starting (startup step 10). On the
-first of these signals:
+**Signals.** The host handles `SIGTERM`, `SIGHUP` and `SIGINT` from
+startup step 8 on, before it writes its first `state.json`. With
+`--resume`, a signal the host handles during the history replay keeps the
+SDK from starting, and the host goes on at step 3 below. Otherwise the
+host handles it once the SDK has started, at step 1. On the first of
+these signals:
 
 1. The host closes the SDK query and waits up to **stop** for Claude Code
    to end. If Claude Code still runs, the host kills it with `SIGKILL` and
@@ -411,7 +415,7 @@ process group. So a tool or `Bash` process that Claude Code started can
 outlive a forced kill (see "Not yet measured").
 
 A signal that arrives earlier, while the host takes the lock, checks its
-siblings or writes its first `state.json`, meets no handler. Node's default
+siblings or deletes the old run's files, meets no handler. Node's default
 ends the process at once. It writes no `exit` line, and `lock` stays until
 the process has gone. Claude Code has not started yet, so no process is
 left behind.
@@ -485,14 +489,34 @@ The first line of every run.
 ### `history` and `history_end`
 
 Written only at a resume, right after `start` and before any `sdk` line.
-Each `history` line carries one transcript entry in `msg`, oldest first.
-See "History".
+Each `history` line carries one transcript entry in `msg`, oldest first,
+in the shape of an `sdk` line's message. See "History".
 
 ```json
-{"seq": 2, "at": 1795430400000, "kind": "history", "msg": {"type": "user", "uuid": "…", "session_id": "5f0c…", "parent_tool_use_id": null, "message": {"role": "user", "content": "…"}}}
-{"seq": 3, "at": 1795430400000, "kind": "history_end", "count": 412, "skipped": 0}
+{"seq": 2, "at": 1795430400000, "kind": "history", "msg": {"type": "system", "subtype": "compact_boundary", "uuid": "…", "session_id": "5f0c…", "parent_tool_use_id": null, "timestamp": "2026-12-01T16:43:58.186Z", "compact_metadata": {"trigger": "auto", "pre_tokens": 229252}}}
+{"seq": 3, "at": 1795430400000, "kind": "history", "msg": {"type": "user", "uuid": "…", "session_id": "5f0c…", "parent_tool_use_id": null, "timestamp": "2026-12-01T16:43:58.190Z", "message": {"role": "user", "content": "…"}, "isCompactSummary": true}}
+{"seq": 4, "at": 1795430400000, "kind": "history_end", "count": 2, "skipped": 0}
 ```
 
+`msg` takes these fields from the transcript entry:
+
+| Field | From the entry |
+|---|---|
+| `type` | `type`: `user`, `assistant` or `system` |
+| `subtype` | `subtype`, only on `system`, where it is always `compact_boundary` |
+| `uuid` | `uuid` |
+| `session_id` | `sessionId` |
+| `parent_tool_use_id` | Always null |
+| `timestamp` | `timestamp` |
+| `message` | `message`, on `user` and `assistant` |
+| `tool_use_result` | `toolUseResult`, on a `user` entry that has it |
+| `is_meta` | `true`, on a `user` entry whose `isMeta` is true |
+| `isCompactSummary` | `true`, on a `user` entry whose `isCompactSummary` is true |
+| `compact_metadata` | `trigger` and `pre_tokens` from `compactMetadata.trigger` and `compactMetadata.preTokens`, on `system` when `compactMetadata` is an object |
+
+A field that the entry does not have is left out.
+
+- `count` is the number of `history` lines written.
 - `skipped` counts the older entries that **history** left out.
 
 ### `initialize`
@@ -1286,7 +1310,11 @@ newest file modification time, newest first, and a tie goes by
 - A project with no transcript folder prints `{"sessions": []}`.
 
 The host finds the project's transcript folder the way Claude Code 2.1.333
-and SDK 0.3.332 name it, in `~/.claude/projects/`:
+and SDK 0.3.332 name it, in the `projects` folder of Claude Code's config
+folder. That is `CLAUDE_CONFIG_DIR` when it is set and not empty, and
+`~/.claude` otherwise. The host passes `CLAUDE_CONFIG_DIR` on to Claude
+Code unchanged, so both read the same folder. The name of the project's
+folder in it comes from `<folder>` this way:
 
 1. It resolves `<folder>` to its real path, through symlinks, such as
    `/tmp` to `/private/tmp`. A path that does not exist stays as given.
@@ -1346,19 +1374,74 @@ pin it carries, and `node` is the running Node's version.
 ## History
 
 `--resume` does not replay old messages (`resume.wire.jsonl:3` to `:7`). So
-at a resume the host replays the transcript itself, before the SDK starts:
+at a resume the host replays the transcript itself, before the SDK starts.
+History shows what Claude Code remembers: the live chain of the
+conversation, not every entry in the file.
 
-- It reads the session's transcript with the SDK's
-  `getSessionMessages(sessionId, {dir})`, or by streaming the transcript
-  file line by line when that call is not available. The spike could not
-  measure that call's output. Unit 7 records it as a fixture and pins the
-  `msg` shape.
-- It writes one `history` line per entry of type `user`, `assistant` and
-  `system/compact_boundary`, oldest first, after the newest
-  `compact_boundary` when there is one.
-- It keeps the newest entries within **history** and counts the rest in
-  `history_end.skipped`.
-- Every `history` line passes through the same cuts as other lines.
+- The transcript is `<config>/projects/<folder>/<session id>.jsonl`.
+  `<config>` and `<folder>` come from `CLAUDE_CONFIG_DIR` and the host's
+  working folder by the rules in "`sessions`". The session id is the one
+  the run resumes.
+- The host reads the file twice, each time as a stream, line by line. A
+  line that does not parse, or is not a JSON object, is passed over.
+- The first read finds the live chain. For each entry with a `uuid`, the
+  host keeps only that `uuid` and the entry's `parentUuid`. A
+  `compact_boundary` is kept with no parent. The leaf is the newest entry
+  of type `user` or `assistant` whose `isSidechain` is not true. From the
+  leaf the host follows `parentUuid` back until a `compact_boundary`, a
+  parent the file does not hold, or an entry it already visited. Those
+  entries are the live chain. The host holds the `uuid` and `parentUuid`
+  of every entry in the file until the second read ends.
+- The live chain leaves out the turns a rewind abandoned, because Claude
+  Code appends a rewound prompt with the `parentUuid` of the turn it
+  replaces, so it rebuilds its context the same way.
+- The second read writes one `history` line per entry on the live chain of
+  type `user` or `assistant`, and per `system` entry of subtype
+  `compact_boundary`, in file order, oldest first. So when the chain has a
+  `compact_boundary`, it is the first entry. Other entries, such as
+  `attachment` or `system/turn_duration`, are passed over.
+- The host keeps the newest of those entries within **history** and counts
+  the rest in `history_end.skipped`. Entries that are not on the live
+  chain are not counted. It holds only the lines it keeps, plus the line
+  it reads.
+- Every `history` line passes the cut rule before the host measures it,
+  with `seq` 501, the largest a `history` line can have. So a line counts
+  at least at the size it is written, and it is cut or dropped the same
+  way when it is written.
+- With no transcript file, the host writes `history_end` with `count` 0
+  and `skipped` 0. Claude Code then ends the run as `session-not-found`.
+- A transcript that cannot be read, such as one the host may not open,
+  writes a `notice` from `host` at level `warn`, then `history_end` with
+  `count` 0 and `skipped` 0. The run goes on.
+- A signal or a lost lock during the replay ends it at once. The host
+  writes no more `history` lines and no `history_end`, does not start the
+  SDK, and ends the run as "Exit" says. The inbox is not read until the
+  initialize response, so a `stop` sent during the replay is applied after
+  Claude Code starts.
+
+A compaction can keep some entries from before its boundary in Claude
+Code's context. The boundary's `compactMetadata.preservedMessages` lists
+them. History does not replay them, because the chain walk stops at the
+boundary.
+
+The SDK's `getSessionMessages(sessionId, {dir})` is available in 0.3.332,
+but the host does not use it. It was measured on real transcripts, and
+`test/fixtures/session-messages.json` holds three scrubbed cases: a
+compaction, tool results, and a rewind. Each message it returns has
+`type`, `uuid`, `session_id`, `message`, `parent_tool_use_id`,
+`parent_agent_id` and `timestamp`, and some `user` messages add `is_meta`,
+`isCompactSummary`, `isQueuedCommand`, `origin` or `tool_result_meta`. Its
+list follows the same live chain: on the rewound case it returns the same
+entries as the host's history. But it:
+
+- reads the whole transcript into memory, not as a stream;
+- gives a `system` message no `subtype` and no `message`, even with
+  `includeSystemMessages`, so a `compact_boundary` cannot be told apart
+  from `turn_duration` or `informational`;
+- leaves out `toolUseResult`;
+- after a compaction, lists the boundary, the summary, and then the
+  preserved entries from before the boundary. It also adds entries for
+  queued messages that are not transcript entries.
 
 The mod draws `history` lines with the same normalizer as `sdk` lines. A
 history row is never live, and it has no request.
@@ -1630,8 +1713,8 @@ Resume:
 3. It starts `hc run … -- node host.mjs run --id <id> --resume`, in
    `state.json`'s `cwd`, on the same machine, with the mod's current host
    version. The new run deletes the old run's files.
-4. The new run starts at seq 1 with `history`, so the mod starts its rows
-   again from the replayed transcript.
+4. The new run writes `start` as seq 1 and then `history`, so the mod
+   starts its rows again from the replayed transcript.
 
 ### Continue in chat (D9)
 
@@ -1721,7 +1804,6 @@ against the VM. It still reads transcripts and logs as streams.
 These points rest on the SDK's types or on inference, not on a recording.
 The unit named records a fixture and corrects this page if it differs.
 
-- The shape of `getSessionMessages` output (unit 7).
 - Whether `canUseTool` options carry the sub-agent's agent id. The
   `tool_use_id` map covers it either way (unit 4).
 - `cancel_async_message` on a message sent mid-turn (unit 4).

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -265,6 +265,305 @@ test("a resume with no state.json resumes the id itself", async (t) => {
   const ctx = setup(t);
   const result = await host(ctx, ["run", "--id", ID, "--resume"]);
   assert.equal(flag(result.record[0].argv, "resume"), ID);
+});
+
+const HISTORY = { entries: 500, bytes: 4 * KIB * KIB };
+const RECORDED = JSON.parse(readFileSync(fileURLToPath(new URL("./fixtures/session-messages.json", import.meta.url)), "utf8"));
+const entryId = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const userEntry = (n, content = `m${n}`, extra = {}) => ({ isSidechain: false, type: "user", message: { role: "user", content }, uuid: entryId(n), timestamp: `2026-12-01T00:00:${String(n % 60).padStart(2, "0")}.000Z`, cwd: "/work", sessionId: ID, ...extra });
+const assistantEntry = (n, content = [{ type: "text", text: `a${n}` }], extra = {}) => ({ isSidechain: false, type: "assistant", message: { id: `msg_${n}`, role: "assistant", content }, uuid: entryId(n), timestamp: "2026-12-01T00:00:00.000Z", cwd: "/work", sessionId: ID, requestId: `req_${n}`, ...extra });
+const boundaryEntry = (n, extra = {}) => ({ parentUuid: null, logicalParentUuid: entryId(n - 1), isSidechain: false, type: "system", subtype: "compact_boundary", content: "Conversation compacted", isMeta: false, timestamp: "2026-12-01T00:00:00.000Z", uuid: entryId(n), level: "info", compactMetadata: { trigger: "manual", preTokens: 1234, postTokens: 56 }, sessionId: ID, ...extra });
+const historyOf = (lines) => kinds(lines, "history").map((line) => line.msg);
+const uuidsOf = (lines) => historyOf(lines).map((msg) => msg.uuid);
+const endOf = (lines) => {
+  const [{ seq, at, ...end }] = kinds(lines, "history_end");
+  return end;
+};
+
+function linked(entries) {
+  let last = null;
+  return entries.map((entry) => {
+    if (typeof entry === "string" || typeof entry.uuid !== "string") return entry;
+    const withParent = "parentUuid" in entry ? entry : { parentUuid: last, ...entry };
+    last = entry.uuid;
+    return withParent;
+  });
+}
+
+function writeTranscript(ctx, session, entries, root = join(ctx.home, ".claude")) {
+  const dir = join(root, "projects", ctx.project.replace(/[^a-zA-Z0-9]/g, "-"));
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${session}.jsonl`);
+  writeFileSync(path, entries.map((entry) => (typeof entry === "string" ? entry : JSON.stringify(entry))).join("\n") + "\n");
+  return path;
+}
+
+function blockedTranscript(ctx) {
+  const path = writeTranscript(ctx, ID, []);
+  rmSync(path);
+  assert.equal(spawnSync("mkfifo", [path]).status, 0);
+  return () => {
+    let fd;
+    try {
+      fd = openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
+    } catch (error) {
+      if (error.code === "ENXIO") return;
+      throw error;
+    }
+    try {
+      writeSync(fd, linked([userEntry(1), assistantEntry(2)]).map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+    } finally {
+      closeSync(fd);
+    }
+  };
+}
+
+test("a resume writes start, then one history line per user, assistant and compact_boundary entry on the live chain from the newest compact_boundary, then history_end, before any sdk line", async (t) => {
+  const ctx = setup(t);
+  const tool = { stdout: "ok", stderr: "", interrupted: false };
+  writeTranscript(ctx, ID, linked([
+    { type: "queue-operation", operation: "enqueue", sessionId: ID, content: "hi" },
+    userEntry(1),
+    assistantEntry(2),
+    boundaryEntry(3),
+    userEntry(4),
+    boundaryEntry(5),
+    userEntry(6, "summary", { isCompactSummary: true, isVisibleInTranscriptOnly: true }),
+    assistantEntry(7, [{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "true" } }]),
+    userEntry(8, [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }], { toolUseResult: tool }),
+    userEntry(9, "<local-command-caveat>x</local-command-caveat>", { isMeta: true }),
+    { type: "system", subtype: "turn_duration", durationMs: 5, uuid: entryId(10), sessionId: ID },
+    { type: "attachment", attachment: { type: "file" }, uuid: entryId(11), sessionId: ID },
+    { type: "file-history-snapshot", messageId: entryId(12), snapshot: {} },
+    "not json",
+    "null",
+    "5",
+    "[]",
+    assistantEntry(13),
+  ]));
+  const result = await host(ctx, ["run", "--id", ID, "--resume"]);
+  assert.equal(result.code, 0);
+  const lines = log(ctx);
+  const end = lines.findIndex((line) => line.kind === "history_end");
+  assert.deepEqual(lines.slice(0, end + 1).map((line) => line.kind), ["start", "history", "history", "history", "history", "history", "history", "history_end"]);
+  assert.ok(lines.findIndex((line) => line.kind === "sdk") > end);
+  assert.ok(lines.findIndex((line) => line.kind === "initialize") > end);
+  assert.equal(kinds(lines, "notice").length, 0);
+  const common = (n) => ({ uuid: entryId(n), session_id: ID, parent_tool_use_id: null });
+  assert.deepEqual(historyOf(lines), [
+    { type: "system", subtype: "compact_boundary", ...common(5), timestamp: "2026-12-01T00:00:00.000Z", compact_metadata: { trigger: "manual", pre_tokens: 1234 } },
+    { type: "user", ...common(6), timestamp: "2026-12-01T00:00:06.000Z", message: { role: "user", content: "summary" }, isCompactSummary: true },
+    { type: "assistant", ...common(7), timestamp: "2026-12-01T00:00:00.000Z", message: assistantEntry(7, [{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "true" } }]).message },
+    { type: "user", ...common(8), timestamp: "2026-12-01T00:00:08.000Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] }, tool_use_result: tool },
+    { type: "user", ...common(9), timestamp: "2026-12-01T00:00:09.000Z", message: { role: "user", content: "<local-command-caveat>x</local-command-caveat>" }, is_meta: true },
+    { type: "assistant", ...common(13), timestamp: "2026-12-01T00:00:00.000Z", message: assistantEntry(13).message },
+  ]);
+  assert.deepEqual(endOf(lines), { kind: "history_end", count: 6, skipped: 0 });
+});
+
+test("a rewound transcript replays only the chain from the newest user or assistant entry, not the abandoned turns or a newer sidechain entry", async (t) => {
+  const ctx = setup(t);
+  writeTranscript(ctx, ID, [
+    userEntry(1, "first", { parentUuid: null }),
+    assistantEntry(2, undefined, { parentUuid: entryId(1) }),
+    userEntry(3, "abandoned", { parentUuid: entryId(2) }),
+    assistantEntry(4, undefined, { parentUuid: entryId(3) }),
+    userEntry(5, "rewritten", { parentUuid: entryId(2) }),
+    assistantEntry(6, undefined, { parentUuid: entryId(5) }),
+    userEntry(7, "agent", { parentUuid: entryId(4), isSidechain: true }),
+  ]);
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  assert.deepEqual(uuidsOf(log(ctx)), [1, 2, 5, 6].map(entryId));
+  assert.deepEqual(endOf(log(ctx)), { kind: "history_end", count: 4, skipped: 0 });
+});
+
+test("the chain walk stops at a parent the transcript does not hold and at a parent it already visited", async (t) => {
+  const ctx = setup(t);
+  writeTranscript(ctx, ID, [userEntry(1, "x", { parentUuid: entryId(3) }), userEntry(2, "gone", { parentUuid: entryId(99) }), userEntry(3, "y", { parentUuid: entryId(4) }), assistantEntry(4, undefined, { parentUuid: entryId(3) })]);
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  assert.deepEqual(uuidsOf(log(ctx)), [3, 4].map(entryId));
+  const other = setup(t);
+  writeTranscript(other, ID, [userEntry(1, "x", { parentUuid: entryId(99) }), assistantEntry(2, undefined, { parentUuid: entryId(1) })]);
+  await host(other, ["run", "--id", ID, "--resume"]);
+  assert.deepEqual(uuidsOf(log(other)), [1, 2].map(entryId));
+});
+
+test("a resume replays the transcript of the session state.json names", async (t) => {
+  const ctx = setup(t);
+  mkdirSync(folder(ctx), { recursive: true });
+  writeFileSync(join(folder(ctx), "state.json"), JSON.stringify({ run: 1, session_id: OTHER, beat_at: 0, ended: { at: Date.now(), code: 0, reason: "stopped", unsent: [] } }));
+  writeTranscript(ctx, ID, [userEntry(1, "wrong", { parentUuid: null })]);
+  writeTranscript(ctx, OTHER, [userEntry(2, "right", { parentUuid: null, sessionId: OTHER })]);
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  assert.deepEqual(historyOf(log(ctx)).map((msg) => [msg.uuid, msg.session_id, msg.message.content]), [[entryId(2), OTHER, "right"]]);
+});
+
+test("a resume reads the transcript under CLAUDE_CONFIG_DIR when it is set", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "config");
+  writeTranscript(ctx, ID, [userEntry(1, "home", { parentUuid: null })]);
+  writeTranscript(ctx, ID, [userEntry(2, "config", { parentUuid: null })], config);
+  await host(ctx, ["run", "--id", ID, "--resume"], { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.deepEqual(historyOf(log(ctx)).map((msg) => msg.message.content), ["config"]);
+});
+
+test("recorded transcripts replay their newest compact_boundary, a tool result's tool_use_result, and only the live chain of a rewound session", async (t) => {
+  const [compacted, tools, rewound] = RECORDED.cases;
+  const common = (entry) => ({ uuid: entry.uuid, session_id: entry.sessionId, parent_tool_use_id: null, timestamp: entry.timestamp });
+
+  const ctx = setup(t);
+  writeTranscript(ctx, ID, compacted.transcript);
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  const at = compacted.transcript.findIndex((entry) => entry.subtype === "compact_boundary");
+  const [boundary, summary] = compacted.transcript.slice(at).filter((entry) => ["user", "assistant"].includes(entry.type) || entry.subtype === "compact_boundary");
+  assert.deepEqual(historyOf(log(ctx)), [
+    { type: "system", subtype: "compact_boundary", ...common(boundary), compact_metadata: { trigger: boundary.compactMetadata.trigger, pre_tokens: boundary.compactMetadata.preTokens } },
+    { type: "user", ...common(summary), message: summary.message, isCompactSummary: true },
+  ]);
+  assert.deepEqual(endOf(log(ctx)), { kind: "history_end", count: 2, skipped: 0 });
+
+  const withTools = setup(t);
+  writeTranscript(withTools, ID, tools.transcript);
+  await host(withTools, ["run", "--id", ID, "--resume"]);
+  const expected = tools.transcript.filter((entry) => entry.type === "user" || entry.type === "assistant").map((entry) => ({ type: entry.type, ...common(entry), message: entry.message, ...(entry.toolUseResult !== undefined ? { tool_use_result: entry.toolUseResult } : {}) }));
+  assert.ok(expected.some((msg) => msg.tool_use_result !== undefined));
+  assert.deepEqual(historyOf(log(withTools)), expected);
+
+  const rewind = setup(t);
+  writeTranscript(rewind, ID, rewound.transcript);
+  await host(rewind, ["run", "--id", ID, "--resume"]);
+  const prompts = rewound.transcript.filter((entry) => entry.type === "user" && entry.parentUuid === rewound.transcript.find((first) => first.type === "attachment").uuid);
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(uuidsOf(log(rewind)), rewound.calls[0].result.map((msg) => msg.uuid));
+  assert.equal(uuidsOf(log(rewind))[0], prompts[1].uuid);
+});
+
+test("history keeps the newest 500 entries and counts the older ones in skipped", async (t) => {
+  const ctx = setup(t);
+  writeTranscript(ctx, ID, linked(Array.from({ length: HISTORY.entries + 100 }, (_, n) => userEntry(n + 1))));
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  const replayed = historyOf(log(ctx));
+  assert.equal(replayed.length, HISTORY.entries);
+  assert.deepEqual([replayed[0].uuid, replayed.at(-1).uuid], [entryId(101), entryId(HISTORY.entries + 100)]);
+  assert.deepEqual(endOf(log(ctx)), { kind: "history_end", count: HISTORY.entries, skipped: 100 });
+});
+
+test("history keeps the newest entries whose lines fit in 4 MiB and counts the older ones in skipped", async (t) => {
+  const ctx = setup(t);
+  const total = 200;
+  writeTranscript(ctx, ID, linked(Array.from({ length: total }, (_, n) => userEntry(n + 1, "x".repeat(30500)))));
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  const lines = kinds(log(ctx), "history");
+  const sizes = lines.map((line) => bytes(JSON.stringify(line)) + 1);
+  const kept = sizes.reduce((sum, value) => sum + value, 0);
+  assert.ok(kept <= HISTORY.bytes);
+  assert.ok(kept + Math.max(...sizes) > HISTORY.bytes);
+  assert.equal(lines.at(-1).msg.uuid, entryId(total));
+  assert.equal(lines[0].msg.uuid, entryId(total - lines.length + 1));
+  assert.deepEqual(endOf(log(ctx)), { kind: "history_end", count: lines.length, skipped: total - lines.length });
+});
+
+test("a line that passes the line bound only with its seq and at is dropped, and history counts it at its dropped size", async (t) => {
+  const ctx = setup(t);
+  const numbers = Array.from({ length: 60 }, (_, n) => n + 10);
+  const full = { type: "text", text: "w".repeat(32000) };
+  const msgOf = (n, last) => ({ type: "assistant", uuid: entryId(n), session_id: ID, parent_tool_use_id: null, timestamp: "2026-12-01T00:00:00.000Z", message: assistantEntry(n, [full, full, full, full, { type: "text", text: last }]).message });
+  const written = (msg, seq) => bytes(JSON.stringify({ seq, at: Date.now(), kind: "history", msg })) + 1;
+  const pad = "v".repeat(LIMITS.line + 5 - written(msgOf(10, ""), 501));
+  assert.ok(written(msgOf(10, pad), 10) > LIMITS.line);
+  assert.ok(bytes(JSON.stringify({ kind: "history", msg: msgOf(10, pad) })) + 1 <= LIMITS.line);
+  writeTranscript(ctx, ID, linked(numbers.map((n) => assistantEntry(n, [full, full, full, full, { type: "text", text: pad }]))));
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  const lines = kinds(log(ctx), "history");
+  assert.ok(lines.every((line) => line.dropped === true));
+  assert.deepEqual(endOf(log(ctx)), { kind: "history_end", count: numbers.length, skipped: 0 });
+});
+
+test("entries before the newest compact_boundary are not counted in skipped", async (t) => {
+  const ctx = setup(t);
+  writeTranscript(ctx, ID, linked([...Array.from({ length: HISTORY.entries + 5 }, (_, n) => userEntry(n + 1)), boundaryEntry(HISTORY.entries + 6), userEntry(HISTORY.entries + 7)]));
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  assert.deepEqual(uuidsOf(log(ctx)), [entryId(HISTORY.entries + 6), entryId(HISTORY.entries + 7)]);
+  assert.deepEqual(endOf(log(ctx)), { kind: "history_end", count: 2, skipped: 0 });
+});
+
+test("a compact_boundary with no compactMetadata has no compact_metadata", async (t) => {
+  const ctx = setup(t);
+  const { compactMetadata, ...bare } = boundaryEntry(1);
+  writeTranscript(ctx, ID, linked([bare, userEntry(2)]));
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  assert.deepEqual(historyOf(log(ctx))[0], { type: "system", subtype: "compact_boundary", uuid: entryId(1), session_id: ID, parent_tool_use_id: null, timestamp: "2026-12-01T00:00:00.000Z" });
+});
+
+test("history lines pass the cut rule: long strings are cut and listed, and a line still too long is dropped to its kept fields", async (t) => {
+  const ctx = setup(t);
+  const block = { type: "text", text: "y".repeat(30 * KIB) };
+  writeTranscript(ctx, ID, linked([userEntry(1, "z".repeat(LIMITS.string + 100)), assistantEntry(2, Array(5).fill(block))]));
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  const [cut, dropped] = kinds(log(ctx), "history");
+  assert.equal(cut.msg.message.content, "z".repeat(LIMITS.string));
+  assert.deepEqual(cut.cut, ["msg.message.content"]);
+  assert.deepEqual({ ...dropped, seq: 0, at: 0 }, { seq: 0, at: 0, kind: "history", msg: { type: "assistant", uuid: entryId(2), parent_tool_use_id: null, message: { id: "msg_2" } }, dropped: true });
+  for (const line of kinds(log(ctx), "history")) assert.ok(bytes(JSON.stringify(line)) + 1 <= LIMITS.line);
+});
+
+test("a resume with no transcript writes history_end with count 0 and skipped 0", async (t) => {
+  const ctx = setup(t);
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  const lines = log(ctx);
+  assert.deepEqual(lines.slice(0, 2).map((line) => line.kind), ["start", "history_end"]);
+  assert.deepEqual(endOf(lines), { kind: "history_end", count: 0, skipped: 0 });
+  assert.equal(kinds(lines, "notice").length, 0);
+});
+
+test("a transcript that cannot be read writes a host notice and history_end with count 0", { skip: process.getuid?.() === 0 && "root reads a file of mode 0" }, async (t) => {
+  const ctx = setup(t);
+  chmodSync(writeTranscript(ctx, ID, [userEntry(1)]), 0);
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  const lines = log(ctx);
+  assert.deepEqual(lines.slice(0, 3).map((line) => line.kind), ["start", "notice", "history_end"]);
+  assert.deepEqual([lines[1].level, lines[1].source], ["warn", "host"]);
+  assert.deepEqual(endOf(lines), { kind: "history_end", count: 0, skipped: 0 });
+});
+
+test("a signal during the replay ends the run with reason signal before Claude Code starts, and writes no history", async (t) => {
+  const ctx = setup(t);
+  const release = blockedTranscript(ctx);
+  const run = start(ctx, ["run", "--id", ID, "--resume"]);
+  await waitFor(() => kinds(log(ctx), "start").length);
+  run.child.kill("SIGTERM");
+  await waitFor(() => kinds(log(ctx), "exit").length);
+  release();
+  const result = await run.done;
+  assert.equal(result.code, 0);
+  assert.deepEqual(log(ctx).map((line) => line.kind), ["start", "exit"]);
+  assert.deepEqual([log(ctx)[1].reason, log(ctx)[1].signal], ["signal", "SIGTERM"]);
+  assert.deepEqual(run.record(), []);
+});
+
+test("a lock lost during the replay takes the lock-lost path before Claude Code starts, and writes no history", async (t) => {
+  const ctx = setup(t);
+  const release = blockedTranscript(ctx);
+  const run = start(ctx, ["run", "--id", ID, "--resume"]);
+  await waitFor(() => kinds(log(ctx), "start").length);
+  writeFileSync(join(folder(ctx), "lock"), JSON.stringify({ pid: process.pid, at: Date.now() }));
+  await waitFor(() => /exit lock-lost/.test(run.stdout()), 3 * LIMITS.beat);
+  release();
+  const result = await run.done;
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /exit lock-lost/);
+  assert.deepEqual(log(ctx).map((line) => line.kind), ["start"]);
+  assert.deepEqual(run.record(), []);
+});
+
+test("a run without --resume writes no history and no history_end, even when the transcript exists", async (t) => {
+  const ctx = setup(t);
+  writeTranscript(ctx, ID, linked([userEntry(1), assistantEntry(2)]));
+  const result = await host(ctx, ["run", "--id", ID]);
+  assert.equal(result.code, 0);
+  const lines = log(ctx);
+  assert.ok(lines.some((line) => line.kind === "sdk"));
+  assert.deepEqual([kinds(lines, "history").length, kinds(lines, "history_end").length], [0, 0]);
 });
 
 test("the child environment drops Claude Code's, hc's and Herdr's variables and keeps the rest", async (t) => {

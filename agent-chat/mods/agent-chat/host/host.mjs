@@ -48,6 +48,8 @@ const LIMITS = {
   statusMessage: 2048,
   sessions: 20,
   firstPrompt: 200,
+  historyEntries: 500,
+  historyBytes: 4 * MIB,
   folderName: 200,
 };
 
@@ -1191,6 +1193,16 @@ async function run(args) {
   mkdirSync(join(dir, "log"), { mode: FOLDER });
   for (const folder of [hosts, dir, join(dir, "log"), join(dir, "in")]) chmodSync(folder, FOLDER);
 
+  let signalled = null;
+  let force, onSignal;
+  const forced = new Promise((resolve) => (force = resolve));
+  const caught = new Promise((resolve) => (onSignal = resolve));
+  const catchSignal = (name) => {
+    if (signalled) return force();
+    signalled = { code: 0, reason: "signal", signal: name };
+    onSignal(signalled);
+  };
+  for (const name of SIGNALS) process.on(name, catchSignal);
   const now = Date.now();
   const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), model: opts.model ?? null, permission_mode: opts.permissionMode ?? "default", session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], ended: null };
   let pending = null;
@@ -1325,16 +1337,6 @@ async function run(args) {
     }
   };
 
-  let signalled = null;
-  let force, onSignal;
-  const forced = new Promise((resolve) => (force = resolve));
-  const caught = new Promise((resolve) => (onSignal = resolve));
-  const catchSignal = (name) => {
-    if (signalled) return force();
-    signalled = { code: 0, reason: "signal", signal: name };
-    onSignal(signalled);
-  };
-  for (const name of SIGNALS) process.on(name, catchSignal);
   const endClaude = async () => {
     const child = q?.transport?.process;
     q?.close();
@@ -1347,7 +1349,9 @@ async function run(args) {
     await Promise.race([ended, sleep(LIMITS.stop)]);
   };
 
-  const outcome = claude ? await Promise.race([converse(), lockLost, caught, stopping]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
+  const halted = () => lost || signalled !== null;
+  if (claude && opts.resume) await Promise.race([replayHistory(transcriptPath(state.cwd, session), write, notices, halted), lockLost, caught]);
+  const outcome = claude ? await Promise.race([...(halted() ? [] : [converse()]), lockLost, caught, stopping]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
   status.clear();
   talk.halt();
   if (outcome === signalled || outcome === stopped) {
@@ -1611,6 +1615,9 @@ function projectFolder(cwd) {
   return `${name.slice(0, LIMITS.folderName)}-${Math.abs(hash).toString(36)}`;
 }
 
+const projectsFolder = (cwd) => join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects", projectFolder(cwd));
+const transcriptPath = (cwd, session) => join(projectsFolder(cwd), `${session}.jsonl`);
+
 function firstChars(text, max) {
   let end = 0;
   for (let count = 0; count < max && end < text.length; count++) end += text.codePointAt(end) > 0xffff ? 2 : 1;
@@ -1635,6 +1642,80 @@ async function firstPrompt(path) {
   } finally {
     lines.close();
   }
+}
+
+const replayed = (entry) => entry.type === "user" || entry.type === "assistant" || (entry.type === "system" && entry.subtype === "compact_boundary");
+
+function historyMsg(entry) {
+  const { type, uuid, sessionId: session_id, timestamp } = entry;
+  const base = { type, ...(type === "system" && { subtype: entry.subtype }), uuid, session_id, parent_tool_use_id: null, timestamp };
+  if (type === "system") return { ...base, ...(isObject(entry.compactMetadata) && { compact_metadata: { trigger: entry.compactMetadata.trigger, pre_tokens: entry.compactMetadata.preTokens } }) };
+  return {
+    ...base,
+    message: entry.message,
+    ...(entry.toolUseResult !== undefined && { tool_use_result: entry.toolUseResult }),
+    ...(entry.isMeta === true && { is_meta: true }),
+    ...(entry.isCompactSummary === true && { isCompactSummary: true }),
+  };
+}
+
+async function* transcriptEntries(path, halted) {
+  const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
+  try {
+    for await (const text of lines) {
+      if (halted()) return;
+      let entry;
+      try {
+        entry = JSON.parse(text);
+      } catch {
+        continue;
+      }
+      if (isObject(entry)) yield entry;
+    }
+  } finally {
+    lines.close();
+  }
+}
+
+async function liveChain(path, halted) {
+  const parents = new Map();
+  let leaf = null;
+  for await (const entry of transcriptEntries(path, halted)) {
+    if (typeof entry.uuid !== "string") continue;
+    parents.set(entry.uuid, entry.type === "system" && entry.subtype === "compact_boundary" ? null : entry.parentUuid);
+    if ((entry.type === "user" || entry.type === "assistant") && entry.isSidechain !== true) leaf = entry.uuid;
+  }
+  const live = new Set();
+  for (let uuid = leaf; parents.has(uuid) && !live.has(uuid); uuid = parents.get(uuid)) live.add(uuid);
+  return live;
+}
+
+async function replayHistory(path, write, notices, halted) {
+  const kept = [];
+  let total = 0;
+  let skipped = 0;
+  try {
+    const live = await liveChain(path, halted);
+    for await (const entry of transcriptEntries(path, halted)) {
+      if (!live.has(entry.uuid) || !replayed(entry)) continue;
+      const { seq, at, ...line } = fitLine({ seq: LIMITS.historyEntries + 1, at: Date.now(), kind: "history", msg: historyMsg(entry) });
+      const weight = size({ seq, at, ...line }) + 1;
+      kept.push({ line, weight });
+      total += weight;
+      while (kept.length > LIMITS.historyEntries || total > LIMITS.historyBytes) {
+        total -= kept.shift().weight;
+        skipped++;
+      }
+    }
+  } catch (error) {
+    if (halted()) return;
+    if (error.code !== "ENOENT") notices.write("warn", "host", `The transcript could not be read, so no history was replayed: ${error.message}`);
+    kept.length = 0;
+    skipped = 0;
+  }
+  if (halted()) return;
+  for (const { line } of kept) write(line);
+  write({ kind: "history_end", count: kept.length, skipped });
 }
 
 async function hostsBySession(listed) {
@@ -1669,7 +1750,7 @@ async function sessions(args) {
     return refuse(2, error.message);
   }
   try {
-    const folder = join(homedir(), ".claude", "projects", projectFolder(cwd));
+    const folder = projectsFolder(cwd);
     let names;
     try {
       names = readdirSync(folder);

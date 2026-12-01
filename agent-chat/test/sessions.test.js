@@ -33,9 +33,9 @@ function setup(t) {
   return { base, host: join(version, "host.mjs"), home: join(base, "home"), hosts: join(base, "root", "hosts") };
 }
 
-function sessions(ctx, args) {
+function sessions(ctx, args, env = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [ctx.host, "sessions", ...args], { cwd: ctx.base, env: { PATH: NODE_DIR, HOME: ctx.home } });
+    const child = spawn(process.execPath, [ctx.host, "sessions", ...args], { cwd: ctx.base, env: { PATH: NODE_DIR, HOME: ctx.home, ...env } });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (data) => (stdout += data));
@@ -44,10 +44,10 @@ function sessions(ctx, args) {
   });
 }
 
-const projectDir = (ctx, folder = "-work-project") => join(ctx.home, ".claude", "projects", folder);
+const projectDir = (ctx, folder = "-work-project", root = join(ctx.home, ".claude")) => join(root, "projects", folder);
 
-function transcript(ctx, id, entries = [user("hello")], { folder, at } = {}) {
-  const dir = projectDir(ctx, folder);
+function transcript(ctx, id, entries = [user("hello")], { folder, at, root } = {}) {
+  const dir = projectDir(ctx, folder, root);
   mkdirSync(dir, { recursive: true });
   const path = join(dir, `${id}.jsonl`);
   writeFileSync(path, jsonl(entries));
@@ -77,6 +77,16 @@ test("sessions prints each transcript with the protocol's fields: id, modificati
   assert.deepEqual(Object.keys(reply), ["sessions"]);
   assert.deepEqual(Object.keys(reply.sessions[0]), FIELDS);
   assert.deepEqual(reply.sessions[0], { session_id: uuid(1), modified_at: at, bytes: readFileSync(path).length, first_prompt: "Fix the flaky test", host: null });
+});
+
+test("sessions reads the transcript folder under CLAUDE_CONFIG_DIR when it is set", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "config");
+  transcript(ctx, uuid(1), [user("home")]);
+  transcript(ctx, uuid(2), [user("config")], { root: config });
+  const { code, reply } = await sessions(ctx, ["--cwd", CWD], { CLAUDE_CONFIG_DIR: config });
+  assert.equal(code, 0);
+  assert.deepEqual(reply.sessions.map((session) => [session.session_id, session.first_prompt]), [[uuid(2), "config"]]);
 });
 
 for (const { cwd, folder, seen, platform } of FOLDERS) {
