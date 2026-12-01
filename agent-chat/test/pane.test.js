@@ -32,7 +32,7 @@ const make = () => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make();`,
-  herdr: ["checking", "focused", "home", "layout", "nextCommand", "panes", "props", "run", "setShared", "settings", "shared", "theme"]
+  herdr: ["checking", "focused", "home", "layout", "nextCommand", "notify", "panes", "props", "run", "setShared", "settings", "shared", "theme"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -42,14 +42,14 @@ export async function resolve(specifier, context, next) {
 }`)}`);
 
 const { default: Pane, terminalChat, toggle } = await import("../mods/agent-chat-pane/main.js");
-const { nextView, pairOf, shownOf, switchCommand } = await import("../mods/agent-chat-pane/pair.js");
+const { localTerminal, newChat, nextView, pairOf, shownOf, switchCommand, withChat } = await import("../mods/agent-chat-pane/pair.js");
 
 const claude = { name: "Claude Code", agent: true, icon: "icons/claude.svg", tint: false };
 const term = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "tab1", title: "claude", name: null, cwd: "/home/me/work", status: "working", program: claude, focused: false, zoomed: false, ...extra });
 const chat = (extra = {}) => ({ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", title: "agent-chat", name: null, focused: false, zoomed: false, ...extra });
 const plain = (extra = {}) => ({ pane: "p2", terminal: "t2", tab: "tab1", title: "zsh", name: null, cwd: "/home/me", status: null, program: { name: "zsh", shell: true }, focused: false, zoomed: false, ...extra });
 
-let livePanes, store, commands, focusedNow, shownProps, waiting, checkingNow, position, appSettings;
+let livePanes, store, commands, focusedNow, shownProps, waiting, checkingNow, position, appSettings, notes;
 
 beforeEach(() => {
   livePanes = [term(), chat(), plain()];
@@ -61,12 +61,14 @@ beforeEach(() => {
   checkingNow = false;
   position = "top";
   appSettings = {};
+  notes = [];
   globalThis.host = {
     checking: () => checkingNow,
     focused: () => focusedNow,
     home: () => "/home/me",
     layout: () => ({ type: "row", children: [{ type: "block", content: { tab: "active", pane: { header: { position } } } }] }),
     nextCommand: () => new Promise((resolve) => waiting.push(resolve)),
+    notify: (n) => { notes.push(n); return "n"; },
     panes: () => livePanes.map((p) => ({ ...p })),
     props: () => shownProps,
     settings: () => appSettings,
@@ -78,7 +80,7 @@ beforeEach(() => {
 });
 
 function context() {
-  const cx = { notified: 0, stopped: 0, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, spawn(body) { return Promise.resolve().then(() => body(cx)); } };
+  const cx = { notified: 0, stopped: 0, sleep: (ms = 0) => new Promise((r) => setTimeout(r, ms)), notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, spawn(body) { return Promise.resolve().then(() => body(cx)); } };
   return cx;
 }
 
@@ -116,6 +118,10 @@ const click = (clicks, id) => {
   return cx;
 };
 const flush = () => new Promise((r) => setTimeout(r, 0));
+const until = async (check) => {
+  for (let i = 0; i < 300 && !check(); i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(check(), "timed out");
+};
 
 test("a terminal pane finds its chat in the same tab, and the chat pane finds its terminal through the shared record", () => {
   const record = { t1: ["chat1"] };
@@ -572,29 +578,97 @@ test("the header records the version of Herdr's pane mod it was cloned from, and
   assert.deepEqual(keys, { global: { "cmd-shift-j": "agent-chat-pane.toggle" } });
 });
 
-test("the chat command from the palette asks agent-chat for a terminal chat once, from the focused pane's header copy only", async () => {
-  const hear = ["p1", "chat1", "p2"].map((pane) => () => { shownProps = { pane }; terminalChat(); });
-  const before = Date.now();
-  hear.forEach((copy) => copy());
-  assert.deepEqual(commands, [["mod.open", { name: "agent-chat" }]]);
-  assert.equal(store["agent-chat.launch"].path, "terminal");
-  assert.ok(store["agent-chat.launch"].at >= before && store["agent-chat.launch"].at <= Date.now());
-  commands = [];
-  delete store["agent-chat.launch"];
-  for (const target of [null, { pane: "p9", terminal: null }]) {
-    focusedNow = target;
-    hear.forEach((copy) => copy());
+const splitMakes = (pane) => (name, args) => {
+  commands.push([name, args]);
+  if (name === "pane.split") livePanes = [...livePanes, chat({ pane })];
+  return null;
+};
+
+test("the chat command splits a terminal chat beside the focused terminal from that pane's header copy only, and records the new pane", async () => {
+  livePanes = [term(), plain()];
+  store = {};
+  globalThis.host.run = splitMakes("chat7");
+  for (const pane of ["p1", "p2"]) {
+    shownProps = { pane };
+    await terminalChat(context());
   }
-  assert.deepEqual(commands, []);
+  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p1", mod: "agent-chat", props: { terminal: "t1" } }]]);
+  assert.deepEqual(store["agent-chat.panes"], { t1: ["chat7"] });
+  assert.deepEqual(notes, []);
   assert.equal(store["agent-chat.launch"], undefined);
 });
 
+test("the chat command adds its new pane to the shared record and keeps another terminal's pairing", async () => {
+  livePanes = [term(), chat(), plain(), chat({ pane: "chat2" })];
+  store = { "agent-chat.panes": { t1: ["chat1"], t2: ["chat2"] } };
+  shownProps = { pane: "p1" };
+  globalThis.host.run = splitMakes("chat9");
+  await terminalChat(context());
+  assert.deepEqual(store["agent-chat.panes"], { t1: ["chat1", "chat9"], t2: ["chat2"] });
+  assert.deepEqual(notes, []);
+});
+
+test("the chat command does nothing with no focused pane, and splits nothing but shows a notice for a terminal on another machine", async () => {
+  shownProps = { pane: "p1" };
+  for (const target of [null, { pane: "p9", terminal: null }]) {
+    focusedNow = target;
+    await terminalChat(context());
+  }
+  assert.deepEqual([commands, notes], [[], []]);
+  focusedNow = { pane: "p1", terminal: "box/t6" };
+  await terminalChat(context());
+  assert.deepEqual(commands, []);
+  assert.equal(notes.length, 1);
+});
+
+test("a split Herdr refuses shows Herdr's error and records nothing", async () => {
+  shownProps = { pane: "p1" };
+  globalThis.host.run = () => { throw new Error("pane p1 is not in the layout"); };
+  await terminalChat(context());
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].body.includes("pane p1 is not in the layout"));
+  assert.deepEqual(store["agent-chat.panes"], { t1: ["chat1"] });
+});
+
+test("a chat pane that shows in Herdr's pane list only after the split returns is recorded with no notice, and one that never shows gets a notice", async () => {
+  livePanes = [term()];
+  store = {};
+  shownProps = { pane: "p1" };
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    setTimeout(() => { livePanes = [...livePanes, chat({ pane: "chat-late" })]; }, 120);
+  };
+  await terminalChat(context());
+  assert.deepEqual(notes, []);
+  assert.deepEqual(store["agent-chat.panes"], { t1: ["chat-late"] });
+  globalThis.host.run = (name, args) => { commands.push([name, args]); };
+  await terminalChat(context());
+  assert.equal(notes.length, 1);
+  assert.deepEqual(store["agent-chat.panes"], { t1: ["chat-late"] });
+});
+
+test("the new pane is recorded under its terminal alone, another terminal's live pairing stays, and dead or remote entries drop out", () => {
+  const live = [term(), chat({ pane: "chat1" }), chat({ pane: "chat2" })];
+  assert.deepEqual(withChat({ t2: ["chat2", "gone"], t1: ["chat1"], "box/t3": ["chat1"], t3: ["chat3"] }, [...live, chat({ pane: "chat3" })], "t1", "chat2"), { t1: ["chat1", "chat2"], t3: ["chat3"] });
+  assert.deepEqual(withChat(null, live, "t1", "chat1"), { t1: ["chat1"] });
+  assert.equal(newChat([term()], live), null);
+  assert.equal(newChat(live.slice(0, 2), live), "chat2");
+  assert.equal(localTerminal("t1"), true);
+  assert.equal(localTerminal("box/t1"), false);
+  assert.equal(localTerminal(null), false);
+});
+
 test("the chat command reaches terminalChat through nextCommand", async () => {
+  livePanes = [term(), chat(), plain(), chat({ pane: "chat2" })];
+  const seeded = { t1: ["chat1"], t2: ["chat2"] };
+  store = { "agent-chat.panes": seeded };
+  globalThis.host.run = splitMakes("chat8");
   draw("p1");
   await flush();
   waiting.shift()("chat");
-  await flush();
-  assert.deepEqual(commands, [["mod.open", { name: "agent-chat" }]]);
+  await until(() => store["agent-chat.panes"] !== seeded);
+  assert.deepEqual(store["agent-chat.panes"], { t1: ["chat1", "chat8"], t2: ["chat2"] });
+  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p1", mod: "agent-chat", props: { terminal: "t1" } }]]);
 });
 
 test("the header mod's palette entry is Agent chat (terminal), on its own chat command", () => {

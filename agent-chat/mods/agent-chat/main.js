@@ -9,7 +9,7 @@ import { outcomeOf, replyOf } from "./asked.js";
 import { crewHeading, leadAgent, rowsKey, runningRows } from "./doing.js";
 import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
-import { BEAT_MS, LATEST_KEY, LAUNCH_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, terminalAsked, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
+import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, tabPane, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
 import { createInstaller } from "./install.js";
 import { START_KEY, chatText, launchChat, offerStart, sessionOf, takeStart } from "./launch.js";
 import { createSource, streamSink } from "./source.js";
@@ -29,6 +29,8 @@ export const CATCH_UP_MS = 60000;
 const CLOCK_MS = 1000;
 const ZOOM_MS = 250;
 const SETTLE_MS = 120;
+const SPLIT_MS = 500;
+const SPLIT_STEP_MS = 50;
 const CREW_ROW_HEIGHT = 22;
 const CREW_NAME_WIDTH = 140;
 const CREW_PAD = 6;
@@ -130,36 +132,37 @@ function previewsOf() {
   });
 }
 
-function launchTerminal(overlay) {
-  const target = focused();
-  closeOverlay(overlay);
-  if (target?.pane && plainName(target.terminal)) {
-    const before = panes();
-    run("pane.split", { direction: "right", pane: target.pane, mod: "agent-chat", props: { terminal: target.terminal } });
+async function split(args, cx) {
+  const before = panes();
+  try {
+    run("pane.split", args);
+  } catch (error) {
+    return { pane: null, why: String(error?.message ?? error) };
+  }
+  for (let waited = 0; ; waited += SPLIT_STEP_MS) {
     const pane = newChatPane(before, panes());
-    if (pane) setShared(PANES_KEY, remember(shared(PANES_KEY), panes(), target.terminal, pane));
-  } else notify({ title: "Agent chat", body: "Focus a terminal on this computer first, then open Agent chat.", level: "info" });
+    if (pane || waited >= SPLIT_MS) return { pane, why: null };
+    await cx.sleep(SPLIT_STEP_MS);
+  }
 }
 
-function launch(overlay) {
-  const target = focused();
-  closeOverlay(overlay);
+const splitFailed = (why) => notify({ title: "Agent chat", body: why ? `Herdr could not open a chat pane: ${why}` : "Herdr could not open a chat pane.", level: "error" });
+
+async function launch(overlay, target, cx) {
   const space = spaces().find((item) => item.id === target?.space);
-  const pane = target?.pane ?? panes().find((item) => item.tab === target?.tab)?.pane;
+  const pane = target?.pane ?? tabPane(panes(), target?.tab);
   if (!space || !pane) {
     notify({ title: "Agent chat", body: "Open a space first, then open Agent chat.", level: "info" });
+    closeOverlay(overlay);
     return;
   }
   const session = randomUUID();
   const machine = space.machine ?? null;
-  const before = panes();
   setShared(START_KEY, offerStart(shared(START_KEY), session, { folder: space.folder ?? null, space: space.id, tab: target.tab ?? null }, Date.now()));
-  try {
-    run("pane.split", { direction: "right", pane, mod: "agent-chat", props: { session, machine } });
-  } catch {}
-  if (newChatPane(before, panes())) return;
-  setShared(START_KEY, takeStart(shared(START_KEY), session, Date.now()).rest);
-  notify({ title: "Agent chat", body: "Herdr could not open a chat pane.", level: "error" });
+  const { pane: opened, why } = await split({ direction: "right", pane, mod: "agent-chat", props: { session, machine } }, cx);
+  if (why) setShared(START_KEY, takeStart(shared(START_KEY), session, Date.now()).rest);
+  if (!opened) splitFailed(why);
+  closeOverlay(overlay);
 }
 
 export default class AgentChat extends View {
@@ -168,10 +171,11 @@ export default class AgentChat extends View {
     this.launcher = Boolean(p.overlay);
     if (this.launcher) {
       if (checking()) return;
-      const request = shared(LAUNCH_KEY);
-      if (request) setShared(LAUNCH_KEY, null);
-      const open = terminalAsked(request, Date.now()) ? launchTerminal : launch;
-      cx.spawn(async () => open(p.overlay));
+      const target = focused();
+      cx.spawn(async (cx) => {
+        await cx.sleep(0);
+        return launch(p.overlay, target, cx);
+      });
       return;
     }
     this.terminal = terminalOf(p);
@@ -336,10 +340,11 @@ export default class AgentChat extends View {
     this.views = new WeakMap();
     this.previews = previewsOf();
     if (checking()) return;
-    const { start, rest } = takeStart(shared(START_KEY), session.id, Date.now());
-    if (start) setShared(START_KEY, rest);
     cx.spawn(async (cx) => this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms)));
     cx.spawn(async (cx) => {
+      await cx.sleep(0);
+      const { start, rest } = takeStart(shared(START_KEY), session.id, Date.now());
+      if (start) setShared(START_KEY, rest);
       const ready = await launchChat({
         ...session,
         start,

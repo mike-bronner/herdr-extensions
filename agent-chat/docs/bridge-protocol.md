@@ -411,7 +411,7 @@ gives up at once and the terminal dialog shows.
   says so in the panel.
 - Panels record which chat pane shows which terminal in the Herdr shared
   value `agent-chat.panes`, as `{ "<terminal>": ["<pane>", ...] }`. The
-  launcher records the pane its split made, and a panel records the pane
+  header copy that ran **Agent chat (terminal)** records the pane its split made, and a panel records the pane
   it knows on each beat. Each pane
   belongs to one terminal, and panes Herdr no longer lists drop out.
 - The `agent-chat-pane` header reads `agent-chat.panes` both ways to pair a

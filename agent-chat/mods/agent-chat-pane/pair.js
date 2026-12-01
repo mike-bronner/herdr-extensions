@@ -1,12 +1,29 @@
 export const PANES_KEY = "agent-chat.panes";
 export const LATEST_KEY = "agent-chat.latest";
-export const LAUNCH_KEY = "agent-chat.launch";
 
 const listOf = (panes) => (Array.isArray(panes) ? panes : []).filter((p) => p && typeof p === "object");
 
 function entries(record) {
   if (!record || typeof record !== "object" || Array.isArray(record)) return [];
   return Object.entries(record).filter(([, list]) => Array.isArray(list));
+}
+
+const LOCAL_TERMINAL = /^[A-Za-z0-9_-]{1,128}$/;
+
+export const localTerminal = (terminal) => typeof terminal === "string" && LOCAL_TERMINAL.test(terminal);
+
+const chatIds = (panes) => new Set(listOf(panes).filter((p) => p.mod === "agent-chat").map((p) => p.pane));
+
+export function newChat(before, after) {
+  const old = chatIds(before);
+  const added = [...chatIds(after)].filter((pane) => !old.has(pane));
+  return added.length === 1 ? added[0] : null;
+}
+
+export function withChat(record, panes, terminal, pane) {
+  const live = chatIds(panes);
+  const kept = Object.fromEntries(entries(record).map(([owner, ids]) => [owner, ids.filter((id) => live.has(id) && id !== pane)]).filter(([owner, ids]) => localTerminal(owner) && ids.length));
+  return { ...kept, [terminal]: [...(kept[terminal] ?? []), pane] };
 }
 
 export function pairOf(panes, record, pane) {

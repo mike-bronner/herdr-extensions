@@ -45,7 +45,7 @@ const stubs = {
     export const ScrollHandle = { new: () => globalThis.scroll };
     export const Scrollbar = { vertical: (name) => { const el = make(); el.id("scrollbar:" + name); return el; } };
     export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
-  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "nextCommand", "notify", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
+  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "nextCommand", "notify", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
   "fs/promises": `export * from "node:fs/promises"; import { access, readFile as nodeReadFile, readdir as nodeReaddir, unlink as nodeUnlink } from "node:fs/promises";
     export const exists = (path) => access(path).then(() => true, () => false);
@@ -145,7 +145,11 @@ beforeEach((t) => {
     nextCommand: () => new Promise(() => {}),
     notify: (n) => notes.push(n),
     props: () => globalThis.shownProps,
-    run: (name, args) => commands.push([name, args]),
+    run: (name, args) => {
+      commands.push([name, args]);
+      if (name === "pane.split" && args?.mod === "agent-chat") livePanes = [...livePanes, { pane: `chat-split-${commands.length}`, terminal: null, mod: "agent-chat", tab: "tab1" }];
+      return null;
+    },
     terminals: () => live,
     theme: () => new Proxy({}, { get: (_t, k) => String(k) }),
     watchFolder: (dir) => {
@@ -208,6 +212,28 @@ function context() {
   return cx;
 }
 
+function herdrContext() {
+  const cx = context();
+  cx.spawn = (body) => {
+    const p = Promise.resolve(body(cx));
+    cx.tasks.push(p);
+    return p;
+  };
+  return cx;
+}
+
+function buildingRefuses() {
+  const building = { now: false };
+  for (const name of ["setShared", "run", "hc", "exec"]) {
+    const real = globalThis.host[name];
+    globalThis.host[name] = (...args) => {
+      if (building.now) throw new Error("could not find host pane");
+      return real(...args);
+    };
+  }
+  return building;
+}
+
 const settle = async () => { for (let i = 0; i < 10; i += 1) await new Promise((r) => setTimeout(r, 10)); };
 
 async function open(props = { terminal: "t1" }, Chat = AgentChat) {
@@ -216,6 +242,7 @@ async function open(props = { terminal: "t1" }, Chat = AgentChat) {
   views.push(view);
   const cx = context();
   view.init(props, cx);
+  if (props?.overlay) await Promise.all(cx.tasks);
   await settle();
   if (view.terminal && !globalThis.host.checking()) await until(() => view.bridgeWatched);
   return { view, cx };
@@ -234,54 +261,52 @@ function draw(view) {
 const prompt = (uuid, text) => user(uuid, text, { origin: { kind: "human" } });
 const reply = (uuid, text) => assistant(uuid, [{ type: "text", text }]);
 
-const askTerminal = (at = Date.now()) => { store["agent-chat.launch"] = { path: "terminal", at }; };
-
-test("Agent chat (terminal) splits a chat pane beside the focused terminal, tied to that terminal, and uses up its request", async () => {
-  askTerminal();
-  const { view } = await open({ overlay: "ov-1" });
-  assert.deepEqual(closed, ["ov-1"]);
-  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p1", mod: "agent-chat", props: { terminal: "t1" } }]]);
-  assert.deepEqual(notes, []);
-  assert.equal(store["agent-chat.launch"], null);
-  draw(view);
-});
-
-test("Agent chat (terminal) records the chat pane its split made under the terminal, so a later copy knows its pane", async () => {
-  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }];
-  store["agent-chat.panes"] = { t2: ["chat2"] };
-  livePanes.push({ pane: "chat2", terminal: null, mod: "agent-chat", tab: "tab2" });
-  globalThis.host.run = (name, args) => {
-    commands.push([name, args]);
-    livePanes = [...livePanes, { pane: "chat9", terminal: null, mod: "agent-chat", tab: "tab1" }];
-  };
-  askTerminal();
-  await open({ overlay: "ov-1" });
-  assert.deepEqual(store["agent-chat.panes"], { t2: ["chat2"], t1: ["chat9"] });
-});
-
-test("Agent chat (terminal) splits nothing when no terminal on this computer has focus", async () => {
-  for (const target of [{ pane: "p-mod", terminal: null }, { pane: "p2", terminal: "box/t6" }, null]) {
-    focusedNow = target;
-    commands = [];
-    notes = [];
-    askTerminal();
-    await open({ overlay: "ov" });
-    assert.deepEqual(commands, [], JSON.stringify(target));
-    assert.equal(notes.length, 1);
-  }
-});
-
-test("a terminal request that is stale or of another kind opens a new chat instead, and is cleared", async () => {
+test("the Agent chat overlay opens a new session even with a terminal request left in the shared store, and leaves that value alone", async () => {
   liveSpaces = [{ id: "s1", machine: null, folder: "/work/demo", active: true, tabs: [{ id: "tab1", active: true }] }];
   focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1" };
-  for (const request of [{ path: "terminal", at: Date.now() - 60000 }, { path: "other", at: Date.now() }, { path: "terminal" }]) {
-    commands = [];
-    store["agent-chat.launch"] = request;
-    await open({ overlay: "ov" });
-    assert.equal(commands.length, 1, JSON.stringify(request));
-    assert.ok("session" in commands[0][1].props, JSON.stringify(request));
-    assert.equal(store["agent-chat.launch"], null);
-  }
+  const left = { path: "terminal", at: Date.now() };
+  store["agent-chat.launch"] = left;
+  await open({ overlay: "ov" });
+  assert.equal(commands.length, 1);
+  assert.deepEqual(Object.keys(commands[0][1].props), ["session", "machine"]);
+  assert.equal(store["agent-chat.launch"], left);
+});
+
+test("Agent chat (terminal) splits from the focused pane's header copy, and the chat pane Herdr builds inside that split finds its pane and draws its terminal's transcript", async () => {
+  const { terminalChat } = await import("../mods/agent-chat-pane/main.js");
+  record("sessions", "t1", "sess-1", 10);
+  writeFileSync(transcript("sess-1"), jsonl([prompt("u1", "Mine"), reply("a1", "Reply to **mine**")]));
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }];
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1" };
+  const Built = await copyOf("built-by-header");
+  let chat = null;
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    if (name !== "pane.split") return null;
+    const headerProps = globalThis.shownProps;
+    globalThis.shownProps = args.props;
+    building.now = true;
+    try {
+      chat = new Built();
+      views.push(chat);
+      chat.init(globalThis.shownProps, herdrContext());
+    } finally {
+      building.now = false;
+      globalThis.shownProps = headerProps;
+    }
+    livePanes = [...livePanes, { pane: "chat-term", terminal: null, mod: "agent-chat", tab: "tab1" }];
+    return null;
+  };
+  const building = buildingRefuses();
+  globalThis.shownProps = { pane: "p1" };
+  await terminalChat(herdrContext());
+  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p1", mod: "agent-chat", props: { terminal: "t1" } }]]);
+  assert.deepEqual(notes, []);
+  assert.deepEqual(store["agent-chat.panes"], { t1: ["chat-term"] });
+  assert.equal(store[START_KEY], undefined);
+  await until(() => chat.bridgeWatched);
+  draw(chat);
+  assert.deepEqual(globalThis.markdown, [["md-u1:0", "Mine"], ["md-a1:0", "Reply to **mine**"]]);
 });
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -485,29 +510,96 @@ test("a chat whose redraw throws does not keep install news from another chat on
   assert.match(draw(one.view), /node: command not found/);
 });
 
-test("a palette split that makes no pane leaves no start behind, so a pane opened later with that id starts no host", async () => {
-  for (const failing of [false, true]) {
-    const calls = chatMachine();
-    notes = [];
-    if (failing) {
-      liveSpaces = chatSpaces();
-      focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1" };
-      commands = [];
-      globalThis.host.run = (name, args) => {
-        commands.push([name, args]);
-        throw new Error("split refused");
-      };
-      await open({ overlay: "ov-1" }, Launcher);
-    }
-    const split = failing ? commands.find(([name]) => name === "pane.split")[1] : await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" }, chatSpaces(), false);
-    assert.equal(notes.length, 1, String(failing));
-    const { view } = await open(split.props);
-    await until(() => draw(view).includes("Session not found"));
-    assert.ok(!calls.some(([kind, args]) => kind === "hc" && args[0] === "run"), String(failing));
-  }
+const hostRuns = (calls) => calls.filter(([kind, args]) => kind === "hc" && args[0] === "run").map(([, args]) => args[args.indexOf("--id") + 1]);
+
+test("a palette split Herdr refuses leaves no start behind, so a pane opened later with that id starts no host", async () => {
+  const calls = chatMachine();
+  liveSpaces = chatSpaces();
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1" };
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    throw new Error("split refused");
+  };
+  await open({ overlay: "ov-1" }, Launcher);
+  const split = commands.find(([name]) => name === "pane.split")[1];
+  assert.equal(notes.length, 1);
+  const { view } = await open(split.props);
+  await until(() => draw(view).includes("Session not found"));
+  assert.deepEqual(hostRuns(calls), []);
 });
 
-const hostRuns = (calls) => calls.filter(([kind, args]) => kind === "hc" && args[0] === "run").map(([, args]) => args[args.indexOf("--id") + 1]);
+test("a palette split that returns but shows no pane in time shows a notice and keeps its start, so a pane that shows later starts its host", async () => {
+  const calls = chatMachine();
+  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" }, chatSpaces(), false);
+  assert.equal(notes.length, 1);
+  assert.ok(split.props.session in store[START_KEY]);
+  const { view } = await open(split.props, await copyOf("later"));
+  await until(() => seen(view).includes("Host reply 1"));
+  assert.deepEqual(hostRuns(calls), [split.props.session]);
+});
+
+test("a palette split whose error Herdr throws shows that error, leaves no start behind, and closes the launcher after the split", async () => {
+  chatMachine();
+  liveSpaces = chatSpaces();
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1" };
+  const closedAtSplit = [];
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    closedAtSplit.push(closed.length);
+    throw new Error("pane p1 is not in the layout");
+  };
+  await open({ overlay: "ov-1" }, Launcher);
+  assert.deepEqual(closedAtSplit, [0]);
+  assert.deepEqual(closed, ["ov-1"]);
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].body.includes("pane p1 is not in the layout"));
+  assert.ok(!(commands[0][1].props.session in (store[START_KEY] ?? {})));
+});
+
+test("a chat pane Herdr builds inside the palette's split, before it places the pane, makes no host call then, and still starts its host", async () => {
+  const calls = chatMachine();
+  liveSpaces = chatSpaces();
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1" };
+  const Placed = await copyOf("placed");
+  let chat = null;
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    const launcherProps = globalThis.shownProps;
+    globalThis.shownProps = args.props;
+    building.now = true;
+    try {
+      chat = new Placed();
+      views.push(chat);
+      chat.init(args.props, herdrContext());
+    } finally {
+      building.now = false;
+      globalThis.shownProps = launcherProps;
+    }
+    livePanes = [...livePanes, { pane: "chat-placed", terminal: null, mod: "agent-chat", tab: "tab1" }];
+  };
+  const building = buildingRefuses();
+  await open({ overlay: "ov-1" }, Launcher);
+  assert.deepEqual(notes, []);
+  await until(() => seen(chat).includes("Host reply 1"));
+  assert.deepEqual(hostRuns(calls), [commands[0][1].props.session]);
+});
+
+test("a palette split whose pane shows in Herdr's pane list only after the call returns counts as opened, and its pane still starts the host", async () => {
+  const calls = chatMachine();
+  liveSpaces = chatSpaces();
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1" };
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    setTimeout(() => { livePanes = [...livePanes, { pane: "chat-late", terminal: null, mod: "agent-chat", tab: "tab1" }]; }, 120);
+  };
+  await open({ overlay: "ov-1" }, Launcher);
+  const split = commands[0][1];
+  assert.deepEqual(notes, []);
+  assert.ok(split.props.session in store[START_KEY]);
+  const { view } = await open(split.props, await copyOf("late-pane"));
+  await until(() => seen(view).includes("Host reply 1"));
+  assert.deepEqual(hostRuns(calls), [split.props.session]);
+});
 
 test("a pane in a mod copy apart from the launcher's checks the install, runs hc and waits, in that pane", async () => {
   const calls = chatMachine({ writes: false, state: "live" });

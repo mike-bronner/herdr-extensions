@@ -214,10 +214,6 @@ function activeTab(spaces) {
 const listOf = (panes) => (Array.isArray(panes) ? panes : []).filter((p) => p && typeof p === "object");
 
 export const PANES_KEY = "agent-chat.panes";
-export const LAUNCH_KEY = "agent-chat.launch";
-export const LAUNCH_MS = 5000;
-
-export const terminalAsked = (request, now) => request?.path === "terminal" && Number.isFinite(request.at) && now - request.at >= 0 && now - request.at < LAUNCH_MS;
 
 const chatIds = (panes) => new Set(listOf(panes).filter((p) => p.mod === "agent-chat").map((p) => p.pane));
 
@@ -251,6 +247,11 @@ export function ownPane(panes, terminal, value) {
   if (mine.length) return mine.length === 1 ? mine[0] : null;
   const chats = [...chatIds(panes)].filter((pane) => !foreign(record, terminal, pane));
   return chats.length === 1 && chatIds(panes).size === 1 ? chats[0] : null;
+}
+
+export function tabPane(panes, tab) {
+  const inTab = listOf(panes).filter((p) => p.tab === tab);
+  return (inTab.find((p) => p.focused && p.terminal) ?? inTab.find((p) => p.terminal) ?? inTab[0])?.pane ?? null;
 }
 
 export const newChatPane = (before, after) => {

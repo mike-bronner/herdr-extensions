@@ -1,7 +1,10 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, focused, nextCommand, panes, props, run, setShared, settings, shared, theme, home, layout } from "herdr";
-import { LATEST_KEY, LAUNCH_KEY, PANES_KEY, nextView, pairOf, shownOf, switchCommand } from "./pair.js";
+import { checking, focused, nextCommand, notify, panes, props, run, setShared, settings, shared, theme, home, layout } from "herdr";
+import { LATEST_KEY, PANES_KEY, localTerminal, newChat, nextView, pairOf, shownOf, switchCommand, withChat } from "./pair.js";
+
+const SPLIT_MS = 500;
+const SPLIT_STEP_MS = 50;
 
 function paneFrame(node) {
   if (!node || node.hidden) return null;
@@ -41,11 +44,35 @@ export function toggle() {
   if (pair) run(...switchCommand(pair, nextView(pair, pane)));
 }
 
-export function terminalChat() {
-  const pane = focused()?.pane;
+const failed = (body, level = "error") => notify({ title: "Agent chat", body, level });
+
+export async function terminalChat(cx) {
+  const target = focused();
+  const pane = target?.pane;
   if (!pane || pane !== props()?.pane) return;
-  setShared(LAUNCH_KEY, { path: "terminal", at: Date.now() });
-  run("mod.open", { name: "agent-chat" });
+  if (!localTerminal(target.terminal)) {
+    failed("Focus a terminal on this computer first, then open Agent chat.", "info");
+    return;
+  }
+  const before = panes();
+  try {
+    run("pane.split", { direction: "right", pane, mod: "agent-chat", props: { terminal: target.terminal } });
+  } catch (error) {
+    failed(`Herdr could not open a chat pane: ${String(error?.message ?? error)}`);
+    return;
+  }
+  for (let waited = 0; ; waited += SPLIT_STEP_MS) {
+    const chat = newChat(before, panes());
+    if (chat) {
+      setShared(PANES_KEY, withChat(shared(PANES_KEY), panes(), target.terminal, chat));
+      return;
+    }
+    if (waited >= SPLIT_MS) {
+      failed("Herdr could not open a chat pane.");
+      return;
+    }
+    await cx.sleep(SPLIT_STEP_MS);
+  }
 }
 
 export default class Pane extends View {
@@ -57,7 +84,7 @@ export default class Pane extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "toggle") toggle();
-        else if (command === "chat") terminalChat();
+        else if (command === "chat") await terminalChat(cx);
         cx.notify();
       }
     });

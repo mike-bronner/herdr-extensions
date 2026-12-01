@@ -173,6 +173,7 @@ figure in that section, such as the 2 KiB of a `notice` text.
 | bang command | 16 KiB | The command of one `!` line |
 | stop | 5 s | Wait for Claude Code to end after `stop` or a signal, and again after `SIGKILL` |
 | start wait | 30 s | Wait for a new host's `state.json` after `hc run`, before the mod attaches |
+| split check | 0.5 s | How long a launcher waits for its split's chat pane to show in Herdr's pane list |
 | start hand-off | 30 s | Age of an `agent-chat.start` entry, past which a pane takes it as no start |
 | bang output | the last 30,000 characters, at most 24 KiB | Output kept per stream of one `!` line |
 | tasks | 50 | Tasks listed in `state.json` |
@@ -1736,18 +1737,26 @@ instead mean the old terminal path, which stays until the removal unit
 
 The palette's **Agent chat** starts a new chat in the focused space. It
 makes a new `<id>`, and splits a chat pane to the right of the focused
-pane, or of a pane in the focused tab when no pane has focus, with props
-`{session: <id>, machine}`. The launcher and the pane run in different
+pane, with props `{session: <id>, machine}`. When no pane has focus, it
+splits the focused tab's focused terminal pane, else its first terminal
+pane, else its first pane. It names the pane in the split, and closes its
+own overlay only after the split. The launcher and the pane run in different
 mod copies, which share no memory. So before the split, the launcher
 hands the start over in the shared value `agent-chat.start`, an object
 keyed by `<id>`:
 `{"<id>": {"folder": <folder or null>, "space": <space>, "tab": <tab or null>, "at": <time>}}`.
 It keeps the other entries that are still under **start hand-off** old, so two quick
-launches each keep their own start, and drops the rest. When the split
-makes no pane, it removes its entry and shows a notice.
+launches each keep their own start, and drops the rest. When Herdr
+refuses the split, the launcher removes its entry and shows a notice with
+Herdr's own reason. When the split returns but no new chat pane shows in
+Herdr's pane list within **split check**, it shows a notice too, but keeps
+its entry until **start hand-off** runs out, so a pane that shows later
+still starts its host.
 
 When the pane opens, it takes the entry for its `<id>` out of
-`agent-chat.start`, but only when the entry is under **start hand-off** old and well
+`agent-chat.start` in its first task, after the split that built it has
+returned, and never during its own start: a pane changes no shared value
+before Herdr has placed it. It takes the entry only when the entry is under **start hand-off** old and well
 formed. A missing, older or malformed entry is no start. The pane then
 does three things in order, and shows each step and any failure in the
 chat:
@@ -1764,11 +1773,13 @@ the entry.
 
 Until the removal unit, the palette also has **Agent chat (terminal)**,
 which opens the old terminal path. The `agent-chat-pane` header copy of the
-focused pane receives its `chat` command, sets the shared value
-`agent-chat.launch` to `{"path": "terminal", "at": <time>}`, and runs
-`mod.open` for agent-chat. The agent-chat overlay clears that value, and
-when it is under 5 s old it splits a chat pane with props `{terminal}`
-beside the focused terminal, as the palette did before this unit.
+focused pane receives its `chat` command and splits a chat pane with
+props `{terminal}` beside the focused terminal itself, as the palette did
+before this unit. No overlay and no shared value sit between them. It
+checks the split as the palette does, shows a refusal with Herdr's own
+reason, and records the new pane in `agent-chat.panes` once it shows in
+Herdr's pane list. A terminal on another machine gets a notice and no
+split.
 
 ### Attach
 
