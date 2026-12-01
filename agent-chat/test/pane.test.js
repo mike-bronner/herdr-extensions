@@ -41,7 +41,7 @@ export async function resolve(specifier, context, next) {
   return next(specifier, context);
 }`)}`);
 
-const { default: Pane, toggle } = await import("../mods/agent-chat-pane/main.js");
+const { default: Pane, terminalChat, toggle } = await import("../mods/agent-chat-pane/main.js");
 const { nextView, pairOf, shownOf, switchCommand } = await import("../mods/agent-chat-pane/pair.js");
 
 const claude = { name: "Claude Code", agent: true, icon: "icons/claude.svg", tint: false };
@@ -570,4 +570,36 @@ test("the header records the version of Herdr's pane mod it was cloned from, and
   assert.deepEqual(mod.cloned_from, { name: "pane", version: "0.1.18" });
   const keys = JSON.parse(readFileSync(new URL("../keys.json", import.meta.url), "utf8"));
   assert.deepEqual(keys, { global: { "cmd-shift-j": "agent-chat-pane.toggle" } });
+});
+
+test("the chat command from the palette asks agent-chat for a terminal chat once, from the focused pane's header copy only", async () => {
+  const hear = ["p1", "chat1", "p2"].map((pane) => () => { shownProps = { pane }; terminalChat(); });
+  const before = Date.now();
+  hear.forEach((copy) => copy());
+  assert.deepEqual(commands, [["mod.open", { name: "agent-chat" }]]);
+  assert.equal(store["agent-chat.launch"].path, "terminal");
+  assert.ok(store["agent-chat.launch"].at >= before && store["agent-chat.launch"].at <= Date.now());
+  commands = [];
+  delete store["agent-chat.launch"];
+  for (const target of [null, { pane: "p9", terminal: null }]) {
+    focusedNow = target;
+    hear.forEach((copy) => copy());
+  }
+  assert.deepEqual(commands, []);
+  assert.equal(store["agent-chat.launch"], undefined);
+});
+
+test("the chat command reaches terminalChat through nextCommand", async () => {
+  draw("p1");
+  await flush();
+  waiting.shift()("chat");
+  await flush();
+  assert.deepEqual(commands, [["mod.open", { name: "agent-chat" }]]);
+});
+
+test("the header mod's palette entry is Agent chat (terminal), on its own chat command", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../mods/agent-chat-pane/mod.json", import.meta.url), "utf8"));
+  assert.deepEqual(manifest.palette.map(({ title, command, args }) => ({ title, command, args })), [{ title: "Agent chat (terminal)", command: "agent-chat-pane.chat", args: undefined }]);
+  const chat = JSON.parse(readFileSync(new URL("../mods/agent-chat/mod.json", import.meta.url), "utf8"));
+  assert.deepEqual(chat.palette.map(({ title, command, args }) => ({ title, command, args })), [{ title: "Agent chat", command: "mod.open", args: { name: "agent-chat" } }]);
 });

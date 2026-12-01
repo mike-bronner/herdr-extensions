@@ -29,12 +29,25 @@ hc run --bg --json --no-parent --outlive-parent --name ac-<id> --cwd <folder> [-
 ```
 
 - `<root>` is the agent-chat folder on that machine (see "The folder").
+  `hc run` gets it as an absolute path, because nothing expands `~` in its
+  arguments. For a remote machine the mod first asks the machine's home
+  with `exec('node', ['-p', "require('os').homedir()"], {on})`, and a
+  start whose home is not an absolute path does not succeed.
 - `<version>` is the host version the mod installed there (see "Versions,
   install and update").
+- `<id>` is a new lowercase UUID from `randomUUID()`.
+- `<folder>` is the space's folder, with a leading `~` expanded with the
+  machine's home, or the machine's home when the space has no folder.
+- `--on` is there only for a remote machine.
 - While the mod's development setting `agent-chat.showHost` is on, the mod
-  also adds `--label herdr.space=<space> --label herdr.tab=<tab>`, so the
-  host's terminal gets a pane in the chat's tab and its readable log is
-  visible (D4). The spike did not test these labels. Unit 10 confirms them.
+  also adds `--label herdr.space=<space> --label herdr.tab=<tab>` after the
+  `agent-chat.session` label, so the host's terminal gets a pane in the
+  chat's tab and its readable log is visible (D4). `<space>` and `<tab>`
+  are the chat's space and tab, as ids local to that machine: the mod drops
+  the `<machine>/` prefix that Herdr gives remote ids. The setting is on
+  only when Herdr's `settings.json` holds `"agent-chat.showHost": true`. The
+  mod reads it at each start. Tests check these arguments, but not yet that
+  Herdr gives the host's terminal a pane (see "Not yet measured").
 
 ## The folder
 
@@ -1551,9 +1564,9 @@ the install copies next to `host.mjs`:
 
 `sdk` is the exact SDK version the install pins. It repeats the pin in
 `package.json`, and the two must match: the host takes `start.sdk` from
-`version.json`, not from the installed SDK. Unit 10 decides whether to keep
-the field or to read the version from the installed SDK's `package.json`
-and drop it, since a field that repeats the pin can drift from it.
+`version.json`, not from the installed SDK. Unit 10 kept the field. A test
+checks that it equals the pin in `package.json` and the SDK version in
+`package-lock.json`, so the two cannot drift apart unseen.
 
 ### Install on a machine (D5)
 
@@ -1675,9 +1688,14 @@ The mod keeps one status per machine, which the chat draws:
   no reply or another version, `unreadable` when the mod cannot read its
   own files, and `failed` for any other error in the check.
 
-Callers that ask for the same machine while a check runs share it. The mod
+Callers that ask for the same machine while a check runs share it. Each
+listener runs on its own, so one that throws stops neither the others nor
+the check. The mod
 remembers a ready machine for as long as the mod copy runs. After a failure,
-the next start on that machine checks again.
+the next start on that machine checks again. A start that does not succeed
+(see "Attach") makes the mod forget a ready machine too, because the host
+folder may be gone, such as after another mod copy pruned the version. The
+next start on that machine checks again.
 
 A running host keeps running from its own version folder after an update.
 The mod talks to it as long as the protocol matches.
@@ -1709,6 +1727,30 @@ space's machine name, or null for this computer. Props with `terminal`
 instead mean the old terminal path, which stays until the removal unit
 (D11).
 
+The palette's **Agent chat** starts a new chat in the focused space. It
+makes a new `<id>`, and splits a chat pane to the right of the focused
+pane, or of a pane in the focused tab when no pane has focus, with props
+`{session: <id>, machine}`. It records the start, with the space's folder,
+space and tab, in the mod copy's memory. When the split makes no pane, it
+drops the record and shows a notice. The pane then does three things
+in order, and shows each step and any failure in the chat:
+
+1. It runs the install check for the machine (see "Install on a machine").
+2. If this mod copy recorded a start for `<id>`, it starts the host with
+   `hc run` and waits as "Attach" step 1 says.
+3. It attaches.
+
+A pane whose `<id>` has no recorded start, such as after a Herdr restart,
+only checks the install and attaches.
+
+Until the removal unit, the palette also has **Agent chat (terminal)**,
+which opens the old terminal path. The `agent-chat-pane` header copy of the
+focused pane receives its `chat` command, sets the shared value
+`agent-chat.launch` to `{"path": "terminal", "at": <time>}`, and runs
+`mod.open` for agent-chat. The agent-chat overlay clears that value, and
+when it is under 5 s old it splits a chat pane with props `{terminal}`
+beside the focused terminal, as the palette did before this unit.
+
 ### Attach
 
 When a chat pane opens, and after any Herdr restart, the mod copy:
@@ -1724,7 +1766,21 @@ When a chat pane opens, and after any Herdr restart, the mod copy:
    that the host has exited, or **start wait** has passed. Only then does
    the mod attach. A host that exited first, or no `state.json` after
    **start wait**, shows as a failed start with the host's reason, not as
-   "Session not found".
+   "Session not found". In detail:
+   - The launcher takes the terminal's `address` from `hc run`'s JSON
+     reply. A reply that does not exit 0 or names no address is a failed
+     start, with hc's error message or output as the reason.
+   - Each check reads `state.json`, or for a remote machine runs `tail
+     --from latest` with an `exec` timeout of 30 s or the time left before
+     **start wait** ends, whichever is shorter. When it is missing, the launcher runs
+     `hc get <address> --json`. A `state` other than `live` means the host
+     exited. The launcher then reads `state.json` once more, because a host
+     can exit right after it writes it, such as at `claude-not-found`.
+   - A host that exited with no `state.json` gives as its reason the last
+     2048 characters of `hc read <address> --lines 20`, or none. An `hc
+     get` that fails is not taken as an exit.
+   - When **start wait** has passed, the launcher ends the host with
+     `hc kill <address>`, so no host the chat gave up on runs on.
 2. Picks the oldest segment such that it and every newer segment together
    hold at most **attach read**, from `state.segments`. It reads forward
    from that segment's first `seq`, one segment (locally) or one `tail`
@@ -1909,6 +1965,15 @@ The unit named records a fixture and corrects this page if it differs.
 - Whether a replay keeps the `uuid` the host gave its message. The text
   match covers it either way (unit 4).
 - The `herdr.space` and `herdr.tab` labels on the host's terminal (unit 10).
+  The tests check only the arguments. A live check in Herdr confirms the
+  pane.
+- The replies of `hc run --bg --json` (`address`) and `hc get --json`
+  (`state`), and what `hc read --lines` prints for a terminal whose program
+  has ended. The launcher rests on the forms the browser-panel mod met.
+  Unit 10's tests use fakes of them (unit 10, live check).
+- Whether the mod copies of one mod share module state, as the pending
+  start and the install status need. Herdr's guide says copies share a
+  promise (unit 10, live check).
 - Whether Herdr drops a terminal's OSC 7501 status when its process ends
   without `state=clear`, such as after `SIGKILL` (unit 17).
 - A non-empty `still_queued`: its form rests on the SDK type, and only a

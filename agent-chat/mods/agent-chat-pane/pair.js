@@ -1,5 +1,6 @@
 export const PANES_KEY = "agent-chat.panes";
 export const LATEST_KEY = "agent-chat.latest";
+export const LAUNCH_KEY = "agent-chat.launch";
 
 const listOf = (panes) => (Array.isArray(panes) ? panes : []).filter((p) => p && typeof p === "object");
 

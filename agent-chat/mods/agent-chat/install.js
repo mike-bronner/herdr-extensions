@@ -100,7 +100,11 @@ export function createInstaller({ source, root, exec, read }) {
       machines.set(key, entry);
       const set = (status) => {
         entry.status = status;
-        for (const heard of [...entry.listeners]) heard(status);
+        for (const heard of [...entry.listeners]) {
+          try {
+            heard(status);
+          } catch {}
+        }
       };
       entry.done = run(key, set).catch((error) => ({ ok: false, error: "failed", reason: String(error?.message ?? error) })).then((outcome) => {
         set(outcome.ok ? { state: "ready" } : { state: "failed", error: outcome.error, reason: outcome.reason ?? null });
@@ -118,5 +122,9 @@ export function createInstaller({ source, root, exec, read }) {
   return {
     ensure,
     status: (machine) => machines.get(remoteOf(machine))?.status ?? null,
+    forget(machine) {
+      const key = remoteOf(machine);
+      if (machines.get(key)?.status.state === "ready") machines.delete(key);
+    },
   };
 }

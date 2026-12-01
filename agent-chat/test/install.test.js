@@ -496,13 +496,12 @@ test("an installer reply with an error and a reason reaches the status as is", a
 });
 
 test("a run that throws after the version read fails with failed", async () => {
-  const io = modIo({ reply: { ...OWN, version: "0.9.0" } });
+  const install = () => ({ code: 1, stdout: "", get stderr() { throw new Error("reply broke"); } });
+  const io = modIo({ reply: { ...OWN, version: "0.9.0" }, install });
   const installer = installerOf(io);
-  const outcome = await installer.ensure(null, (status) => {
-    if (status.state === "installing") throw new Error("listener broke");
-  });
-  assert.deepEqual(outcome, { ok: false, error: "failed", reason: "listener broke" });
-  assert.deepEqual(installer.status(null), { state: "failed", error: "failed", reason: "listener broke" });
+  const outcome = await installer.ensure(null);
+  assert.deepEqual(outcome, { ok: false, error: "failed", reason: "reply broke" });
+  assert.deepEqual(installer.status(null), { state: "failed", error: "failed", reason: "reply broke" });
 });
 
 test("the text for each status differs, and a failure's text names its reason and the machine", () => {
@@ -558,4 +557,25 @@ test("a folder that another installer moves away after the check gives way to th
   assert.ok(!existsSync(join(final, "theirs")));
   assert.deepEqual(readFileSync(join(final, "host.mjs")), readFileSync(join(SOURCE, "host.mjs")));
   assert.deepEqual(listing(ctx), [OWN.version, "side"]);
+});
+
+test("version.json's sdk is the exact SDK pin of package.json and package-lock.json", () => {
+  const pin = JSON.parse(readFileSync(join(SOURCE, "package.json"), "utf8")).dependencies["@anthropic-ai/claude-agent-sdk"];
+  const lock = JSON.parse(readFileSync(join(SOURCE, "package-lock.json"), "utf8"));
+  assert.match(OWN.sdk, /^\d+\.\d+\.\d+$/);
+  assert.equal(pin, OWN.sdk);
+  assert.equal(lock.packages[""].dependencies["@anthropic-ai/claude-agent-sdk"], OWN.sdk);
+  assert.equal(lock.packages["node_modules/@anthropic-ai/claude-agent-sdk"].version, OWN.sdk);
+});
+
+test("a listener that throws stops neither the other listeners nor the check", async () => {
+  const io = modIo();
+  const installer = installerOf(io);
+  const heard = [];
+  const first = installer.ensure("vps", (status) => {
+    if (status.state !== "checking") throw new Error("closed copy");
+  });
+  installer.ensure("vps", (status) => heard.push(status.state));
+  assert.deepEqual(await first, { ok: true, root: REMOTE_ROOT, host: `${REMOTE_ROOT.slice(2)}/host/${OWN.version}/host.mjs` });
+  assert.deepEqual(heard, ["checking", "ready"]);
 });

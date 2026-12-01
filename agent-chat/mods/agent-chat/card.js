@@ -214,6 +214,10 @@ function activeTab(spaces) {
 const listOf = (panes) => (Array.isArray(panes) ? panes : []).filter((p) => p && typeof p === "object");
 
 export const PANES_KEY = "agent-chat.panes";
+export const LAUNCH_KEY = "agent-chat.launch";
+export const LAUNCH_MS = 5000;
+
+export const terminalAsked = (request, now) => request?.path === "terminal" && Number.isFinite(request.at) && now - request.at >= 0 && now - request.at < LAUNCH_MS;
 
 const chatIds = (panes) => new Set(listOf(panes).filter((p) => p.mod === "agent-chat").map((p) => p.pane));
 

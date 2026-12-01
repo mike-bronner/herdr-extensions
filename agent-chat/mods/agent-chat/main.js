@@ -3,13 +3,17 @@ import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, T
 import { agents, appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, panes, pickFiles, playSound, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
 import { outcomeOf, replyOf } from "./asked.js";
 import { crewHeading, leadAgent, rowsKey, runningRows } from "./doing.js";
 import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
-import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
+import { BEAT_MS, LATEST_KEY, LAUNCH_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, terminalAsked, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
+import { createInstaller } from "./install.js";
+import { chatText, launchChat, sessionOf } from "./launch.js";
+import { createSource, streamSink } from "./source.js";
+import { createStream } from "./stream.js";
 import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
 import { BUILT_IN, isCommand, matching, menuOf, menuQuery, menuShown, readCommands } from "./commands.js";
@@ -102,7 +106,32 @@ function files(cx) {
   };
 }
 
-function launch(overlay) {
+const starts = new Map();
+let installer = null;
+
+const installerOf = () => (installer ??= createInstaller({
+  source: `${appHome()}/mods/agent-chat/host`,
+  root: `${appHome()}/agent-chat`,
+  exec: (command, args, options) => exec(command, args, options),
+  read: (path) => readFile(path),
+}));
+
+function previewsOf() {
+  return createPreviews({
+    root: `${appHome()}/${FOLDER}`,
+    exec: (command, args, options) => exec(command, args, options),
+    exists: (path) => exists(path),
+    read: (path) => readFile(path),
+    write: (path, bytes) => writeFile(path, bytes),
+    unlink: (path) => unlink(path),
+    mkdir: (path) => mkdir(path, { recursive: true }),
+    decode: (data) => Buffer.from(data, "base64"),
+    hash: (value) => createHash("sha256").update(value).digest("hex").slice(0, 32),
+    now: () => Date.now(),
+  });
+}
+
+function launchTerminal(overlay) {
   const target = focused();
   closeOverlay(overlay);
   if (target?.pane && plainName(target.terminal)) {
@@ -113,12 +142,37 @@ function launch(overlay) {
   } else notify({ title: "Agent chat", body: "Focus a terminal on this computer first, then open Agent chat.", level: "info" });
 }
 
+function launch(overlay) {
+  const target = focused();
+  closeOverlay(overlay);
+  const space = spaces().find((item) => item.id === target?.space);
+  const pane = target?.pane ?? panes().find((item) => item.tab === target?.tab)?.pane;
+  if (!space || !pane) {
+    notify({ title: "Agent chat", body: "Open a space first, then open Agent chat.", level: "info" });
+    return;
+  }
+  const session = randomUUID();
+  const machine = space.machine ?? null;
+  const before = panes();
+  starts.set(session, { folder: space.folder, space: space.id, tab: target.tab });
+  try {
+    run("pane.split", { direction: "right", pane, mod: "agent-chat", props: { session, machine } });
+  } catch {}
+  if (newChatPane(before, panes())) return;
+  starts.delete(session);
+  notify({ title: "Agent chat", body: "Herdr could not open a chat pane.", level: "error" });
+}
+
 export default class AgentChat extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.launcher = Boolean(p.overlay);
     if (this.launcher) {
-      if (!checking()) cx.spawn(async () => launch(p.overlay));
+      if (checking()) return;
+      const request = shared(LAUNCH_KEY);
+      if (request) setShared(LAUNCH_KEY, null);
+      const open = terminalAsked(request, Date.now()) ? launchTerminal : launch;
+      cx.spawn(async () => open(p.overlay));
       return;
     }
     this.terminal = terminalOf(p);
@@ -149,21 +203,15 @@ export default class AgentChat extends View {
     this.applied = 0;
     this.dropped = 0;
     this.confirmed = new Map();
+    const session = sessionOf(p);
+    if (session) {
+      this.openChat(session, cx);
+      return;
+    }
     if (!this.terminal) return;
     this.parts = new WeakMap();
     this.views = new WeakMap();
-    this.previews = createPreviews({
-      root: `${appHome()}/${FOLDER}`,
-      exec: (command, args, options) => exec(command, args, options),
-      exists: (path) => exists(path),
-      read: (path) => readFile(path),
-      write: (path, bytes) => writeFile(path, bytes),
-      unlink: (path) => unlink(path),
-      mkdir: (path) => mkdir(path, { recursive: true }),
-      decode: (data) => Buffer.from(data, "base64"),
-      hash: (value) => createHash("sha256").update(value).digest("hex").slice(0, 32),
-      now: () => Date.now(),
-    });
+    this.previews = previewsOf();
     this.keeping = {
       root: `${appHome()}/${FOLDER}`,
       exec: (command, args, options) => exec(command, args, options),
@@ -283,6 +331,88 @@ export default class AgentChat extends View {
     });
   }
 
+  openChat(session, cx) {
+    this.chat = { ...session, install: null, starting: false, failure: null, attached: false, end: null };
+    this.parts = new WeakMap();
+    this.views = new WeakMap();
+    this.previews = previewsOf();
+    if (checking()) return;
+    cx.spawn(async (cx) => this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms)));
+    cx.spawn(async (cx) => {
+      const start = starts.get(session.id) ?? null;
+      starts.delete(session.id);
+      const ready = await launchChat({
+        ...session,
+        start,
+        installer: installerOf(),
+        show: (patch) => this.chatChanged(patch, cx),
+        io: {
+          hc: (args) => hc(args),
+          exec: (command, args, options) => exec(command, args, options),
+          read: (path) => readTextFile(path),
+          settings: () => readTextFile(`${appHome()}/settings.json`),
+          home: () => home(),
+          sleep: (ms) => cx.sleep(ms),
+          now: () => Date.now(),
+        },
+      });
+      if (ready && !this.closed) this.attachChat(ready, cx);
+    });
+  }
+
+  chatChanged(patch, cx) {
+    Object.assign(this.chat, patch);
+    if (this.feed) this.feed.version += 1;
+    try {
+      cx.notify();
+    } catch {}
+  }
+
+  attachChat(ready, cx) {
+    const { id, machine } = this.chat;
+    const feed = { ready: false, version: 0, files: { main: null }, turns: () => sink.stream().turns(), lead: () => sink.stream().lead(), agents: () => sink.stream().agents() };
+    const changed = (patch = {}) => this.chatChanged(patch, cx);
+    const base = streamSink(createStream, {
+      state: () => {
+        if (feed.ready) return;
+        feed.ready = true;
+        changed({ attached: true });
+      },
+      ended: (end) => changed({ end: { kind: "ended", ...end } }),
+      missing: () => changed({ end: { kind: "missing" } }),
+      mismatch: (protocol) => changed({ end: { kind: "mismatch", protocol } }),
+      error: (error) => error?.reason === "refused" && changed({ end: { kind: "refused", reason: error.message || null } }),
+      reset: () => changed(),
+    });
+    const sink = {
+      ...base,
+      line: (line) => {
+        base.line(line);
+        changed();
+      },
+      live: (file, read) => {
+        base.live(file, read);
+        changed();
+      },
+    };
+    this.feed = feed;
+    this.source = createSource({
+      id,
+      machine,
+      root: ready.root,
+      host: ready.host,
+      sink,
+      io: {
+        read: (path) => readTextFile(path),
+        watch: (dir) => watchFolder(dir),
+        exec: (command, args, options) => exec(command, args, options),
+        sleep: (ms) => cx.sleep(ms),
+        now: () => Date.now(),
+      },
+    });
+    cx.spawn(async () => this.source.start());
+  }
+
   watchBridge(cx) {
     if (this.bridgeWatched) return;
     this.bridgeWatched = true;
@@ -344,7 +474,7 @@ export default class AgentChat extends View {
   }
 
   leave() {
-    run(...toTerminal(panes(), this.terminal, this.pane));
+    if (this.terminal) run(...toTerminal(panes(), this.terminal, this.pane));
   }
 
   claimFocus(cx) {
@@ -1252,6 +1382,7 @@ export default class AgentChat extends View {
 
   async close() {
     this.closed = true;
+    this.source?.close();
     if (this.beatPath) this.note("closed");
     for (const pending of this.watches ?? []) pending.cancel();
     this.feed = null;
@@ -1259,8 +1390,10 @@ export default class AgentChat extends View {
   }
 
   body(t) {
-    if (!this.terminal) return this.empty(t, "Open Agent chat from the command palette while a terminal has focus.");
-    if (!claudeIn(terminals(), this.terminal)) return this.empty(t, "No Claude Code session in this terminal.");
+    const note = this.chat ? chatText(this.chat) : null;
+    if (note) return this.empty(t, note);
+    if (!this.chat && !this.terminal) return this.empty(t, "Open Agent chat from the command palette.");
+    if (!this.chat && !claudeIn(terminals(), this.terminal)) return this.empty(t, "No Claude Code session in this terminal.");
     if (!this.feed) return this.empty(t, "Waiting for this terminal's Claude Code session. It shows here once the session starts with the agent-chat plugin on.");
     if (!this.feed.ready) return this.empty(t, "Waiting for the session's first message.");
     if (!this.list.length) return this.empty(t, "No messages yet.");

@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { checking, focused, nextCommand, panes, props, run, setShared, settings, shared, theme, home, layout } from "herdr";
-import { LATEST_KEY, PANES_KEY, nextView, pairOf, shownOf, switchCommand } from "./pair.js";
+import { LATEST_KEY, LAUNCH_KEY, PANES_KEY, nextView, pairOf, shownOf, switchCommand } from "./pair.js";
 
 function paneFrame(node) {
   if (!node || node.hidden) return null;
@@ -41,6 +41,13 @@ export function toggle() {
   if (pair) run(...switchCommand(pair, nextView(pair, pane)));
 }
 
+export function terminalChat() {
+  const pane = focused()?.pane;
+  if (!pane || pane !== props()?.pane) return;
+  setShared(LAUNCH_KEY, { path: "terminal", at: Date.now() });
+  run("mod.open", { name: "agent-chat" });
+}
+
 export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
@@ -48,7 +55,9 @@ export default class Pane extends View {
     if (checking()) return;
     cx.spawn(async (cx) => {
       for (;;) {
-        if (await nextCommand() === "toggle") toggle();
+        const command = await nextCommand();
+        if (command === "toggle") toggle();
+        else if (command === "chat") terminalChat();
         cx.notify();
       }
     });

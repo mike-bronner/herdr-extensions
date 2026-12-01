@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NOTES_MAX, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, toTab, unsentWhy, toTerminal, typed, withFiles, within, withoutCards, zoomedIn } from "../mods/agent-chat/card.js";
+import { LAUNCH_KEY, LAUNCH_MS, NOTES_MAX, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, paneShown, remember, questionsTouched, readQuestion, settled, stopOf, stops, tabbed, terminalAsked, toTab, unsentWhy, toTerminal, typed, withFiles, within, withoutCards, zoomedIn } from "../mods/agent-chat/card.js";
 
 const pick = { question: "Which framework?", header: "Framework", multiSelect: false, options: [{ label: "React", description: "Components" }, { label: "Vue", description: "Progressive", preview: "<App />\n  <Nav />" }] };
 const many = { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit" }] };
@@ -473,4 +473,15 @@ test("within gives the work's result when it settles first, and the late value w
   assert.equal(await within(new Promise(() => {}), 5000, sleep, "late"), "late");
   assert.equal(await within(new Promise(() => {}), 5000, sleep), undefined);
   assert.deepEqual(asked, [5000, 5000, 5000]);
+});
+
+test("a terminal chat request counts only while it is fresh, and the key is the one the pane header writes", () => {
+  assert.equal(LAUNCH_KEY, "agent-chat.launch");
+  assert.equal(LAUNCH_MS, 5000);
+  const now = 1000000;
+  assert.equal(terminalAsked({ path: "terminal", at: now }, now), true);
+  assert.equal(terminalAsked({ path: "terminal", at: now - LAUNCH_MS + 1 }, now), true);
+  assert.equal(terminalAsked({ path: "terminal", at: now - LAUNCH_MS }, now), false);
+  assert.equal(terminalAsked({ path: "terminal", at: now + 1 }, now), false);
+  for (const request of [null, undefined, {}, { path: "terminal" }, { path: "terminal", at: "now" }, { path: "chat", at: now }]) assert.equal(terminalAsked(request, now), false, JSON.stringify(request));
 });

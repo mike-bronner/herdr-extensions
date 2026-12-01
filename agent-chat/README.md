@@ -6,8 +6,9 @@ the Claude Code session in a terminal as a chat panel beside that terminal.
 This folder has three parts:
 
 - `mods/agent-chat`: the Herdr mod, the chat panel. Its `host` folder holds
-  the host, which runs Claude Code through the Agent SDK. Nothing starts the
-  host yet. [docs/host-protocol.md](docs/host-protocol.md) is its contract.
+  the host, which runs Claude Code through the Agent SDK. **Agent chat** in
+  the command palette installs the host and starts a session with it.
+  [docs/host-protocol.md](docs/host-protocol.md) is its contract.
 - `mods/agent-chat-pane`: a copy of Herdr's pane header with a Terminal |
   Chat switch. `keys.json` binds its key.
 - `plugin`: the Claude Code plugin `herdr-agent-chat`. Its hooks hand each
@@ -357,9 +358,26 @@ hooks only when it starts.
 
 ## Use
 
-1. Focus a terminal on this computer that runs Claude Code.
+1. Focus a pane in a space, on this computer or on another machine.
 2. Open the command palette and run **Agent chat**.
+3. A chat pane opens to the right of the focused pane. It installs the host
+   on the space's machine when the host is missing or out of date, starts a
+   new Claude Code session in the space's folder, and then shows the
+   session's rows. A step that fails shows its reason in the chat.
+
+To open a chat on a Claude Code session that already runs in a terminal:
+
+1. Focus a terminal on this computer that runs Claude Code.
+2. Open the command palette and run **Agent chat (terminal)**.
 3. The panel opens in a new pane to the right of the terminal.
+
+**Agent chat (terminal)** comes from the `agent-chat-pane` header, so it
+works only in a layout whose pane header is `agent-chat-pane`. It goes away
+once a chat can continue a terminal session.
+
+To see the host's own terminal while you develop, add
+`"agent-chat.showHost": true` to `~/.config/herdr-app/settings.json`. Each
+new host then gets a pane in the chat's tab.
 
 The pane header switches between the terminal and the chat, and
 **Jump to latest** on the chat pane jumps to the newest row. Click a folded

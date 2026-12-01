@@ -1,1 +1,8 @@
-{ "place": "none", "title": "Agent chat pane header", "cloned_from": { "name": "pane", "version": "0.1.18" } }
+{
+  "place": "none",
+  "title": "Agent chat pane header",
+  "cloned_from": { "name": "pane", "version": "0.1.18" },
+  "palette": [
+    { "title": "Agent chat (terminal)", "command": "agent-chat-pane.chat", "words": "claude chat terminal transcript session" }
+  ]
+}
