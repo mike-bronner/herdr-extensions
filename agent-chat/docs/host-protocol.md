@@ -61,11 +61,12 @@ hc run --bg --json --no-parent --outlive-parent --name ac-<id> --cwd <folder> [-
   its own `host.mjs`, so it always writes next to the copy it runs from.
 - In the repository the host lives in `mods/agent-chat/host/`, with
   `version.json`, `package.json`, which pins the SDK to 0.3.332, and
-  `package-lock.json`. Git ignores its `node_modules/`. CI installs it there
-  with `npm ci --omit=optional`. A host run from that folder would take
-  `mods/` as `<root>` and write `mods/hosts/` into the repository and the
-  mod's live link. So the install never runs `host.mjs` from the source
-  tree, only from `<root>/host/<version>/`.
+  `package-lock.json`. The installer, `install.cjs`, lives there too, and
+  the install does not copy it. Git ignores the folder's `node_modules/`.
+  CI installs the SDK there with `npm ci --omit=optional`. A host run
+  from that folder would take `mods/` as `<root>` and write `mods/hosts/`
+  into the repository and the mod's live link. So the install never runs
+  `host.mjs` from the source tree, only from `<root>/host/<version>/`.
 - `<id>` is the session's id: the Claude Code session id the host started
   or resumed, a lowercase UUID such as `5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11`.
   The host refuses any other shape, so the id is safe in a path and an
@@ -1563,37 +1564,80 @@ copy and machine:
 1. It runs `node <root>/host/<version>/host.mjs version` through `exec`,
    with `on` for a remote machine, and the path to `host.mjs` absolute or
    home-relative (see "Subcommands"). If the output names its own protocol
-   and host version, the host is ready.
-2. Otherwise it runs a small installer that the mod carries, as `exec('node',
-   ['-e', <installer>, <root>, <part>, …], {on, timeout: 300000})`, because
-   `exec` has no input stream. The mod ships four files in
-   `mods/agent-chat/host/`: `host.mjs`, `version.json`, `package.json`,
-   which pins the SDK to the exact version, and `package-lock.json`, which
-   pins the whole dependency tree. Each file goes as base64 of its bytes,
-   split into parts. Each `<part>` is `<file>:<index>:<base64>`, with
-   `<index>` counting from 0 per file, and is at most **argument**. The
-   installer joins each file's parts in index order and decodes them.
+   and host version, the host is ready, and the mod starts nothing.
+2. Otherwise it runs the installer it carries,
+   `mods/agent-chat/host/install.cjs`, as `exec('node', ['-e', <installer>,
+   <root>, <part>, …], {on, timeout: 300000})`, because `exec` has no input
+   stream. The mod reads the installer and four files from its own
+   `host/` folder, `<appHome>/mods/agent-chat/host/`: `host.mjs`,
+   `version.json`, `package.json`, which pins the SDK to the exact version,
+   and `package-lock.json`, which pins the whole dependency tree. Each file
+   goes as base64 of its bytes, split into parts. Each `<part>` is
+   `<file>:<index>:<base64>`, with `<index>` counting from 0 per file, and
+   is at most **argument**. The installer joins each file's parts in index
+   order and decodes them. The mod holds no more than those files while it
+   installs.
 3. The installer:
-   - Checks that its Node meets the `engines` range in the pinned SDK's
-     `package.json`: `node >=18.14.0` for SDK 0.3.332. If not, it prints
-     `{"ok": false, "error": "node-version"}`.
-   - Writes the four files into `<root>/host/.<version>-<random>/`.
-   - Runs `npm ci --omit=optional --no-audit --no-fund` there, so npm
-     installs exactly the tree in `package-lock.json`. The SDK's bundled
-     Claude Code binary comes from optional per-platform packages
-     (`@anthropic-ai/claude-agent-sdk-<platform>`), so this leaves it out
-     (`stream-findings.md`, "Which claude runs"). An install made this way
-     holds no platform package in `node_modules/@anthropic-ai/`.
-   - Runs `host.mjs version` there, and renames the folder to
-     `<root>/host/<version>/`. When that folder already exists, because
-     another mod copy installed it first, it deletes its own and checks that
-     one.
+   - Checks its arguments. It prints
+     `{"ok": false, "error": "bad-arguments", "reason": "…"}` for any of
+     these:
+     - a root that is empty, holds a control character, has a `..`
+       segment, or is not absolute after the `~/` expansion below
+     - a part of another shape, or for a file other than the four
+     - a file with no part, or a gap in its indexes
+     - a `version.json`, `package.json` or `package-lock.json` that is not
+       JSON
+     - a `version.json` without an integer `protocol` and a `version` of
+       the form `1.2.3`
+   - Checks that its Node meets the `engines` range of each dependency in
+     `package.json`, which is the SDK. The SDK is not installed yet, so it
+     reads the range from that package's entry in `package-lock.json`:
+     `node >=18.14.0` for SDK 0.3.332. It reads the comparators `>=`, `<=`,
+     `>`, `<` and `=`, the `^` and `~` ranges, x-ranges such as `20.x`,
+     `20` and `*`, comparators joined by spaces, and `||`. If the range is
+     not met, it prints `{"ok": false, "error": "node-version"}` and writes
+     nothing. A range that is missing or that it cannot read, such as a
+     hyphen range, counts as not met. It then prints
+     `{"ok": false, "error": "node-version", "reason": "…"}`, and the reason
+     names the range.
+   - Writes the four files into `<root>/host/.<version>-<random>/`, where
+     `<random>` is 12 hex digits.
+   - Runs `npm ci --omit=optional --ignore-scripts --no-audit --no-fund`
+     there, with `npm` from `PATH` and a 240 s timeout, so npm installs
+     exactly the tree in `package-lock.json`. The timeout ends npm before
+     the mod's 300 s, so the installer still cleans up. `--ignore-scripts`
+     runs no package's lifecycle script. The host needs none.
+     The SDK's bundled Claude Code binary comes from optional per-platform
+     packages (`@anthropic-ai/claude-agent-sdk-<platform>`), so this leaves
+     it out (`stream-findings.md`, "Which claude runs"). An install made
+     this way holds no platform package in `node_modules/@anthropic-ai/`.
+   - Runs `host.mjs version` there. It must exit 0 and name the protocol
+     and host version of `version.json`.
+   - Renames the folder to `<root>/host/<version>/`. When that folder
+     already exists, because another mod copy installed it first, it runs
+     `host.mjs version` there the same way. If that passes, it deletes its
+     own folder and uses that one. If not, it renames the broken folder to
+     a new `.<version>-<random>/` name and renames its own into place. A
+     rename keeps a folder's modification time, so the prune can delete a
+     broken folder moved aside in the same run. Another installer can
+     change the folder at any step, so after any rename that fails because
+     the folder is gone or not empty, it checks the folder again, at most
+     five times. It moves aside only the folder it checked itself: when the
+     folder it moved is another one, it renames it back.
    - Prunes old versions. It keeps its own version folder, the two newest
-     others by their `version.json`, and every version a host still uses:
-     the `version` in the `state.json` of each folder in `hosts/` whose lock
-     is held. It deletes the rest. It never touches another installer's
-     `.<version>-<random>/` folder unless that folder is older than one
-     hour, which means its installer died.
+     others by the `version` in their `version.json`, and every version a
+     host still uses: the `version` in the `state.json` of each folder in
+     `hosts/` whose lock is held, by the held-lock rule in "The lock". It
+     counts that `version` only when the `pid` in `state.json` is the pid
+     in `lock`. A host that just took the lock still has the last run's
+     `state.json`, so such a host's version counts as unknown. It deletes
+     the rest. It prunes only folders named like `1.2.3`, and a
+     folder whose `version.json` it cannot read counts as the oldest. When
+     a held host's version is unknown, it deletes no version folder in that
+     run. It never touches another installer's
+     `.<version>-<random>/` folder unless that folder's modification time
+     is older than one hour, which means its installer died. A failed prune
+     does not fail the install.
    - Prints `{"ok": true, "version": "1.0.0"}`.
 4. The mod shows install progress in the chat, and on failure the reason,
    such as "Node is not installed on <machine>" when `exec` rejects, or the
@@ -1601,8 +1645,39 @@ copy and machine:
 
 The installer expands a leading `~/` in `<root>` with the machine's home
 folder, so the mod passes `~/.config/herdr-app/agent-chat` for a remote
-machine. That expansion is the installer's own: `exec` expands nothing.
+machine, and `appHome()` + `/agent-chat` as an absolute path on this
+computer. That expansion is the installer's own: `exec` expands nothing.
 npm needs network access to the registry on that machine.
+
+The installer prints one JSON object on stdout and exits:
+
+| Exit | stdout |
+|---|---|
+| 0 | `{"ok": true, "version": "1.0.0"}` |
+| 1 | `{"ok": false, "error": "bad-arguments", "reason": "…"}` |
+| 1 | `{"ok": false, "error": "node-version"}` |
+| 1 | `{"ok": false, "error": "node-version", "reason": "…"}`: the range cannot be read |
+| 1 | `{"ok": false, "error": "npm", "reason": "…"}`: `npm` is missing, `npm ci` failed, or it passed 240 s. The reason is the end of npm's stderr when npm ran and failed, and the spawn error's message when `npm` is missing or passed 240 s |
+| 1 | `{"ok": false, "error": "broken", "reason": "…"}`: the new folder's `host.mjs version` failed, or named another protocol or host version |
+| 1 | `{"ok": false, "error": "failed", "reason": "…"}`: any other error, such as a folder it cannot write |
+
+Each `reason` is at most its last 2 KiB. On every error the installer
+deletes its own `.<version>-<random>/` folder.
+
+The mod keeps one status per machine, which the chat draws:
+
+- `{"state": "checking"}` while step 1 runs.
+- `{"state": "installing"}` while the installer runs.
+- `{"state": "ready"}` when the host is ready.
+- `{"state": "failed", "error": …, "reason": …}`. `error` is the
+  installer's, or one of the mod's own: `no-node` when `exec` rejects at
+  step 1, `no-reply` when `exec` rejects at step 2 or the installer prints
+  no reply or another version, `unreadable` when the mod cannot read its
+  own files, and `failed` for any other error in the check.
+
+Callers that ask for the same machine while a check runs share it. The mod
+remembers a ready machine for as long as the mod copy runs. After a failure,
+the next start on that machine checks again.
 
 A running host keeps running from its own version folder after an update.
 The mod talks to it as long as the protocol matches.
