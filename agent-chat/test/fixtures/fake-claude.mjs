@@ -10,7 +10,7 @@ async function replay(path) {
   const lines = readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
   const script = lines.filter((line) => ["out", "stderr", "signal", "exit", "await", "expect", "replay", "pause"].includes(line.dir) && !isInit(line));
   const replies = lines.filter((line) => line.dir === "reply");
-  const init = lines.find(isInit)?.msg;
+  const init = lines.find(isInit);
   const answers = new Map();
   const waiters = new Map();
   const inputs = [];
@@ -63,7 +63,8 @@ async function replay(path) {
 
   if (init) {
     const id = await new Promise((resolve) => (initialized = resolve));
-    await send({ ...init, response: { ...init.response, request_id: id } });
+    if (init.late) await ended;
+    await send({ ...init.msg, response: { ...init.msg.response, request_id: id } });
   }
   for (const line of script) {
     if (line.dir === "stderr") await new Promise((resolve) => process.stderr.write(line.raw ? line.msg : `${line.msg}\n`, resolve));

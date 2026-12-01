@@ -157,7 +157,7 @@ figure in that section, such as the 2 KiB of a `notice` text.
 | tasks | 50 | Tasks listed in `state.json` |
 | bang time | 120 s | Run time of one `!` line |
 | argument | 96 KiB | One argument the mod passes through `exec` |
-| tail wait | 20 s by default, 25 s at most | One long-poll |
+| tail wait | 25 s at most | One long-poll. `tail` waits only when `--wait` is given. The mod passes 20 s |
 | tail bytes | 256 KiB by default, 1 MiB at most | Log text in one `tail` reply |
 | tail settle | 100 ms | Time `tail` waits after the first change, to batch |
 | window | 300 rows and 2 MiB of row text | What the mod holds per chat |
@@ -324,8 +324,11 @@ passes them to the host:
 - `elicitation` gets the answer `{action: "decline"}`.
 - `hook_callback` and `mcp_message` get an error response, because no
   callback or server of that name is registered.
-- `request_user_dialog` gets no answer from the SDK. It stays silent and
-  leaves the request to another client or to Claude Code's own deadline.
+- `request_user_dialog` is not sent at all. Claude Code sends a dialog
+  kind only to a session where a client declared it in the initialize
+  request's `supportedDialogKinds`, and the host declares none. If one came
+  anyway, the SDK would give it no answer and leave it to Claude Code's own
+  deadline.
 
 So the host never sees these requests and cannot write a `notice` for them.
 
@@ -769,7 +772,8 @@ attaches.
   derives it, because SDK 0.3.332 hides Claude Code's own
   `session_state_changed` (see "`sdk`"):
   - `idle` at start, before any turn.
-  - `running` on each `system/init`.
+  - `running` on each `system/init`, and when the host sends a message
+    while the session is `idle`.
   - `requires_action` while at least one request is open. When the last
     open request is answered or withdrawn, it goes back to `running`.
   - `idle` on each `result`.
@@ -1097,9 +1101,11 @@ A sub-agent's permission request is an ordinary request naming the
 sub-agent's own `tool_use_id`. The host fills `request.agent_id` and
 `request.parent_tool_use_id`:
 
-- From the SDK's `canUseTool` options, when they carry the agent id.
-- Otherwise from the `assistant` line whose `tool_use` block has that
-  `tool_use_id`. That line always comes before the request
+- `agent_id` from `agentID` in the SDK's `canUseTool` options, which the
+  SDK copies from the request's `agent_id`.
+- Otherwise, and for `parent_tool_use_id` always, from the `assistant`
+  line whose `tool_use` block has that `tool_use_id`. That line always
+  comes before the request
   (`subagent.wire.jsonl:88`, `:90`), so the host keeps a map of
   `tool_use_id` to `{agent_id, parent_tool_use_id}` for the open turn.
 
@@ -1114,8 +1120,9 @@ starts a normal turn.
 
 A message sent mid-turn, by Send now or `now: true`, can still be waiting
 in Claude Code when the interrupt comes. The interrupt's answer lists the
-messages Claude Code still holds, in `still_queued`. For each message the
-host has sent and not seen `taken` for:
+messages Claude Code still holds, in `still_queued`, as the `uuid`s the
+host gave them. For each message the host has sent and not seen `taken`
+for:
 
 - If `still_queued` names its `uuid`, Claude Code keeps it. It stays sent,
   and the host writes `taken` when its replay comes, normally at the start
@@ -1131,9 +1138,8 @@ host has sent and not seen `taken` for:
   were sent and not taken, so the queue they return to stays within
   **pending**.
 
-The spike sent no mid-turn message before an interrupt, and saw only
-`still_queued: []`. So the form of `still_queued` entries is not measured
-(see "Not yet measured").
+The recording shows only `still_queued: []`, so the form of a non-empty
+list is not measured (see "Not yet measured").
 
 ### Model, mode and thinking
 
@@ -1206,15 +1212,22 @@ It reads the log from `--from` and prints:
 }
 ```
 
+- `--from` is a `seq` of at least 1, or `latest`. `--from 0` is a bad
+  argument.
 - `lines` holds the log lines with `seq` from `from` on, parsed, up to
   `--max-bytes` of line text, default and cap as **tail bytes**. It always
   holds at least one line when one exists, even a line longer than
-  `--max-bytes`.
+  `--max-bytes`. A log line that is not a JSON object with a whole-number
+  `seq` is skipped.
+- `from` is where `lines` starts: `--from`, or the first `seq` of the
+  oldest segment when `gap` is true. With `--from latest` it is `next`.
 - `next` is the `seq` to pass as the next `--from`.
 - `--from latest` returns no lines and `next` set to the newest `seq` plus
   1. The mod uses it to read `state` first.
-- `gap` is true when `--from` is older than `first_seq`. Then `lines` starts
-  at `first_seq`.
+- `gap` is true when `--from` is older than the oldest segment in `log/`.
+  `tail` takes the oldest segment from the folder's listing, not from
+  `state.json` `first_seq`. Then `lines` starts at that segment's first
+  `seq`.
 - `state` is `state.json` as it is now.
 - `live` is `live.json` when its `rev` differs from `--live-rev`, else null.
 - `init` is `init.json` with `--with-init`, else null. It is null too when
@@ -1222,21 +1235,34 @@ It reads the log from `--from` and prints:
 - `alive` is computed on the host's machine, so clocks of two machines are
   never compared. It is true only while `state.ended` is null and the lock
   is held, by the held-lock rule in "Starting a host".
-- A reply is at most **tail bytes** of lines plus one `state.json`, one
-  `live.json` and, with `--with-init`, one `init.json`: at most 2.25 MiB,
-  and 1.5 MiB with the default **tail bytes**.
-- The mod passes `--with-init` in two cases only: when it attaches, with
-  `--from latest`, and on the next `tail` after a reply whose `lines` held
-  an `initialize` line. Locally the mod reads `init.json` again at that
-  same point.
+- A reply holds at most **tail bytes** of lines plus one `state.json`, one
+  `live.json` and, with `--with-init`, one `init.json`: 2.25 MiB, and
+  1.5 MiB with the default **tail bytes**. The reply's own field names and
+  separators come on top of that.
+- The mod passes `--with-init` when it attaches, with `--from latest`, and
+  on every `tail` after a reply whose `lines` held an `initialize` line,
+  until a reply carries `init`. Locally the mod reads `init.json` again
+  after it reads an `initialize` line.
 - The mod passes `--live-rev` once it holds a `live.json`, and leaves out
   `--wait` with `--from latest` and once a reply shows the host dead (see
   "A dead host").
-- `--wait` makes it a long-poll. When nothing is new, `tail` waits up to
-  `--wait` ms, at most **tail wait**, for a new line, a new `live` rev, a
-  change of `state` other than `beat_at`, or a change of `alive`. After the
-  first change, it waits **tail settle** more to batch, then prints. It
-  watches the folder and also polls every 250 ms.
+- `--wait` makes it a long-poll. Without `--wait`, or with `--wait 0`,
+  `tail` prints at once. When nothing is new, `tail` waits up to `--wait`
+  ms, at most **tail wait**, for a new line, a new `live` rev, a change of
+  `state` other than `beat_at`, or a change of `alive`. After the first
+  change, it waits **tail settle** more to batch, then prints. It watches
+  the folder and also polls every 250 ms. With `--from latest` it
+  long-polls too, and a new line shows as a new `next`, with `lines`
+  still empty.
+- The held-lock rule can wait 2 × **beat** to read the lock again. The
+  first read of a reply may take that wait. During a long-poll, `tail`
+  starts no such wait that would end after `--wait`, and keeps the
+  `alive` of its first read instead. So a reply comes after at most
+  `--wait` or 2 × **beat**, whichever is longer, plus **tail settle**.
+  With the mod's 20 s that is well within its 30 s `exec` timeout.
+- Each read during a long-poll reads `state.json` again. If it has become
+  unreadable, `tail` ends with code 1. If it or the folder has gone,
+  `tail` ends with code 3.
 - `protocol` is the protocol of this `host.mjs`. When `state.json`'s
   `protocol` differs, it prints `{"protocol": 1, "mismatch": 2, "state":
   {…}}` with the folder's protocol in `mismatch`, and no lines.
@@ -1254,8 +1280,8 @@ found" when `state.json` is missing at attach, and reads again at the next
 | Exit | Meaning |
 |---|---|
 | 0 | Printed a reply, including `alive: false` |
-| 1 | `{"error": "unreadable"}`: `state.json` exists but cannot be read. The mod retries it as a dropped link |
-| 2 | Bad arguments |
+| 1 | `{"error": "unreadable"}`: `state.json` exists but cannot be read, or a log segment cannot be read or passes **segment**. The mod retries it as a dropped link |
+| 2 | `{"error": "bad-arguments"}`, with the reason on stderr |
 | 3 | `{"error": "no-host"}`: no `hosts/<id>/` folder, or one with no `state.json` |
 
 The mod reads any exit code but 0, 2 and 3, and an `exec` that rejects or
@@ -1747,8 +1773,8 @@ length.
   A row holds what it draws, not the line it came from. A tool result longer
   than 8 KiB keeps its first 8 KiB and the `seq` of its line, so Show all
   reads that one segment again on demand.
-- Raw text: one segment, at most **segment**, or one `tail` reply, at most
-  2.25 MiB (see "`tail`"), at a time. The mod drops it once it has
+- Raw text: one segment, at most **segment**, or one `tail` reply, about
+  2.25 MiB at most (see "`tail`"), at a time. The mod drops it once it has
   converted the lines. It never holds a whole log, a whole transcript, or
   two raw reads at once for one chat.
 - `live.json`: the latest one, at most **live**.
@@ -1804,17 +1830,14 @@ against the VM. It still reads transcripts and logs as streams.
 These points rest on the SDK's types or on inference, not on a recording.
 The unit named records a fixture and corrects this page if it differs.
 
-- Whether `canUseTool` options carry the sub-agent's agent id. The
-  `tool_use_id` map covers it either way (unit 4).
 - `cancel_async_message` on a message sent mid-turn (unit 4).
 - Whether a replay keeps the `uuid` the host gave its message. The text
   match covers it either way (unit 4).
 - The `herdr.space` and `herdr.tab` labels on the host's terminal (unit 10).
 - Whether Herdr drops a terminal's OSC 7501 status when its process ends
   without `state=clear`, such as after `SIGKILL` (unit 17).
-- The `still_queued` entries of an interrupt's answer when a mid-turn
-  message waits, and so which of `taken` and `withdrawn` such a message
-  gets (unit 4).
+- A non-empty `still_queued`: its form rests on the SDK type, and only a
+  test stub has produced one (unit 4).
 - The `<bash-input>`, `<bash-stdout>` and `<bash-stderr>` context form for
   `!` results: whether Claude Code writes it as one text block or several,
   and whether the model reads it the same way in a user message (unit 4).

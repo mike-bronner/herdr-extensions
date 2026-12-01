@@ -1305,6 +1305,7 @@ async function run(args) {
       } catch (error) {
         return failure(error, stderr);
       }
+      if (lost) return null;
       writeJson(dir, "init.json", fitInit(response));
       log({ kind: "initialize", claude_code_version: response.claude_code_version ?? null });
       if (response.claude_code_version && claudeCodeVersion && older(response.claude_code_version, claudeCodeVersion)) notices.write("warn", "host", `Claude Code ${response.claude_code_version} is older than ${claudeCodeVersion}, the version this host's SDK was built for.`);

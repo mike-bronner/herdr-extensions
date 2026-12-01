@@ -1198,6 +1198,23 @@ test("a signal after the lock names another host takes the lock-lost path, ends 
   assert.deepEqual(kinds(log(ctx), "exit"), []);
 });
 
+test("a lock lost before Claude Code answers initialize writes no init.json, no initialize line and no notice", async (t) => {
+  const ctx = setup(t);
+  const init = { ...initWith({ claude_code_version: "2.0.9" }), late: true };
+  const run = start(ctx, ["run", "--id", ID], { wire: custom(ctx, [], { init }) });
+  await waitFor(() => run.record().some((entry) => entry.in?.request?.subtype === "initialize"));
+  const taken = JSON.stringify({ pid: process.pid, at: Date.now() });
+  writeFileSync(join(folder(ctx), "lock"), taken);
+  const result = await Promise.race([run.done, sleep(3 * LIMITS.beat).then(() => null)]);
+  assert.ok(result, "the host did not stop");
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /exit lock-lost/);
+  assert.equal(existsSync(join(folder(ctx), "init.json")), false);
+  assert.deepEqual(log(ctx).map((line) => line.kind), ["start"]);
+  assert.equal(state(ctx).ended, null);
+  assert.equal(readFileSync(join(folder(ctx), "lock"), "utf8"), taken);
+});
+
 test("a Claude Code that does not end after a signal is killed, and the run still ends with its exit line", async (t) => {
   const ctx = setup(t);
   const { run, claude } = await signalled(ctx, { env: { FAKE_CLAUDE_STUBBORN: "1" } });
