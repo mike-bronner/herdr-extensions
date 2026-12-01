@@ -27,13 +27,19 @@ function questionOf(question) {
   return { question: question.question, header: question.header ?? "", multiSelect: question.multiSelect === true, options };
 }
 
+export function questionsOf(list) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const questions = list.map(questionOf);
+  if (questions.some((q) => !q) || new Set(questions.map((q) => q.question)).size !== questions.length) return null;
+  return questions;
+}
+
 export function readQuestion(doc, name, terminal) {
   if (!doc || typeof doc !== "object" || doc.protocol !== PROTOCOL || !plainName(doc.id) || name !== `${doc.id}.json`) return null;
   if (doc.terminal !== terminal || !isText(doc.session_id) || !doc.session_id) return null;
   if (!Number.isFinite(doc.asked_at)) return null;
-  if (!Array.isArray(doc.questions) || doc.questions.length === 0) return null;
-  const questions = doc.questions.map(questionOf);
-  if (questions.some((q) => !q) || new Set(questions.map((q) => q.question)).size !== questions.length) return null;
+  const questions = questionsOf(doc.questions);
+  if (!questions) return null;
   return { id: doc.id, terminal: doc.terminal, session_id: doc.session_id, asked_at: doc.asked_at, questions };
 }
 
@@ -44,8 +50,10 @@ export const tabbed = (card) => card.questions.length > 1;
 const optionStops = (card, q) => card.questions[q].options.map((_o, option) => ({ q, option }));
 
 export function stops(card, tab = 0, stopped = false) {
+  if (card.unreadable) return [{ cancel: true }];
+  const back = card.request_id ? [] : [{ back: true }];
   const send = stopped ? [] : [{ submit: true }];
-  const ends = stopped ? [{ back: true }] : [{ cancel: true }, { back: true }];
+  const ends = stopped ? back : [{ cancel: true }, ...back];
   if (!tabbed(card)) return [...optionStops(card, 0), { q: 0, other: true }, ...send, ...ends];
   if (tab >= card.questions.length) return [...send, ...ends];
   return [...optionStops(card, tab), { q: tab, other: true }, ...(card.questions[tab].multiSelect ? [{ q: tab, next: true }] : []), ...ends];
@@ -192,7 +200,7 @@ export function orphaned(doc, terminals, session) {
   return doc.session_id !== session.session_id;
 }
 
-export const withoutCards = (list, cards) => list.filter((row) => row.item.kind !== "question" || !cards.some((card) => card.id === row.item.id));
+export const withoutCards = (list, cards) => list.filter((row) => row.item.kind !== "question" || !cards.some((card) => card.id === row.item.id || card.tool_use_id === row.item.id));
 
 export const listed = (cards, drawn, win) => cards.filter((card) => win?.visible === false || drawn.has(card.id)).map((card) => card.id);
 

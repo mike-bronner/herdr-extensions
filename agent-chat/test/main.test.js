@@ -6847,11 +6847,11 @@ function hostAppend(id, lines, patch = {}) {
   writeFileSync(join(hostDir(id), "state.json"), JSON.stringify({ ...state, ...patch, beat_at: Date.now(), segments: [{ first: 1, bytes: statSync(log).size }] }));
 }
 
-async function sessionPane({ state = "idle" } = {}) {
+async function sessionPane({ state = "idle", requests = [] } = {}) {
   const calls = chatMachine();
   rmSync(hostDir(), { recursive: true, force: true });
   hostWrites(SESSION_ID, [sdkReply(1)]);
-  hostAppend(SESSION_ID, [], { session_state: state });
+  hostAppend(SESSION_ID, [], { session_state: state, requests });
   mkdirSync(join(hostDir(), "in"), { recursive: true });
   const opened = await open({ session: SESSION_ID, machine: null });
   await until(() => seen(opened.view).includes("Host reply 1"));
@@ -7328,17 +7328,17 @@ test("a local session pane keeps its disk list through an init with no command a
   assert.equal(globalThis.box.text, "/plugin");
 });
 
-async function remotePane({ send = (args) => ({ code: 0, stdout: JSON.stringify({ ok: true, id: JSON.parse(args.slice(4).join("")).id }), stderr: "" }), wait = () => new Promise(() => {}), init = null } = {}) {
+async function remotePane({ send = (args) => ({ code: 0, stdout: JSON.stringify({ ok: true, id: JSON.parse(args.slice(4).join("")).id }), stderr: "" }), wait = () => new Promise(() => {}), init = null, state = {}, lines = () => [] } = {}) {
   const calls = chatMachine();
   const id = SESSION_ID;
-  const tailState = { protocol: 1, version: OWN.version, id, run: 1, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, ended: null };
+  const tailState = { protocol: 1, version: OWN.version, id, run: 1, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, ended: null, ...state };
   globalThis.host.exec = async (command, args, options) => {
     calls.push(["exec", command, args, options]);
     if (args[1] === "version") return { code: 0, stdout: JSON.stringify({ ...OWN, node: "v24.1.0" }), stderr: "" };
     if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
     if (args[1] === "send") return send(args);
     if (args.includes("--wait")) return wait();
-    return { code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 1, gap: false, lines: [], live: null, state: tailState, alive: true, init: args.includes("--with-init") ? init : null }), stderr: "" };
+    return { code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 1, gap: false, lines: lines(args), live: null, state: tailState, alive: true, init: args.includes("--with-init") ? init : null }), stderr: "" };
   };
   const { view, cx } = await open({ session: id, machine: "vps" });
   await until(() => view.chat.attached);
@@ -7444,4 +7444,368 @@ test("a running session pane with an empty box offers no Stop, and x stops nothi
   assert.equal(view.compose.stopping, false);
   assert.ok(!calls.some(([kind]) => kind === "hc"));
   assert.deepEqual(inboxOf(), []);
+});
+
+const COLOR = { question: "Which color do you prefer?", header: "Color", options: [{ label: "Red", description: "You prefer red." }, { label: "Blue", description: "You prefer blue." }], multiSelect: false };
+const CHECKS = { question: "Which checks?", header: "Checks", options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "Strict" }, { label: "Tests", description: "Unit" }], multiSelect: true };
+const askRequest = (id, questions = [COLOR], extra = {}) => ({ request_id: id, type: "question", tool_name: "AskUserQuestion", display_name: "AskUserQuestion", input: { questions }, description: null, suggestions: null, blocked_path: null, tool_use_id: `toolu_${id}`, parent_tool_use_id: null, agent_id: null, decision_reason_type: null, ...extra });
+const askCall = (id, questions = [COLOR]) => ({ kind: "sdk", msg: { type: "assistant", uuid: `ask-${id}`, parent_tool_use_id: null, message: { id: `m-ask-${id}`, role: "assistant", content: [{ type: "tool_use", id: `toolu_${id}`, name: "AskUserQuestion", input: { questions } }] } } });
+const asksNow = (id, questions, extra) => ({ kind: "request", at: Date.now() + 1000, ...askRequest(id, questions, extra) });
+const answerFiles = () => inboxOf().map(inboxCommand).filter((command) => command.cmd === "answer");
+
+async function asking(id, questions = [COLOR], extra = {}) {
+  const pane = await sessionPane();
+  hostAppend(SESSION_ID, [askCall(id, questions), asksNow(id, questions, extra)], { session_state: "requires_action", requests: [askRequest(id, questions, extra)] });
+  await pane.view.source.tick();
+  draw(pane.view);
+  return pane;
+}
+
+test("a question request from the host draws a question card with its header, question, options and descriptions, in place of its own row", async () => {
+  const { view } = await asking("q-1");
+  assert.deepEqual(view.cards.map((card) => card.request_id), ["q-1"]);
+  const shown = draw(view);
+  for (const text of ["Color", "Which color do you prefer?", "Red", "You prefer red.", "Blue", "You prefer blue."]) assert.ok(shown.includes(text), text);
+  assert.ok(!view.list.some((row) => row.item.kind === "question"), "the open question shows once, as its card");
+  assert.ok(globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === "card-q-1-stop-2"), "the card offers its own text");
+  assert.ok(!globalThis.handlers.some(([, , at]) => at === "card-q-1-back"), "a host question offers no Answer in terminal");
+});
+
+test("a pane that attaches while a question is open draws its card from state.json requests", async () => {
+  const { view } = await sessionPane({ state: "requires_action", requests: [{ ...askRequest("q-2", [COLOR, CHECKS]), seq: 1 }] });
+  await until(() => view.cards.length === 1);
+  const shown = draw(view);
+  assert.deepEqual(view.cards.map((card) => [card.request_id, card.questions.map((q) => q.multiSelect)]), [["q-2", [false, true]]]);
+  assert.ok(shown.includes("Which color do you prefer?"));
+});
+
+test("picking options and typing an own answer on a multi-select question sends the host's answer command with the answers map through the inbox", async () => {
+  const { view, cx } = await asking("q-3", [CHECKS]);
+  clickOn("card-q-3-stop-0", cx);
+  draw(view);
+  clickOn("card-q-3-stop-2", cx);
+  draw(view);
+  clickOn("card-q-3-stop-3", cx);
+  globalThis.input.text = "Fuzz";
+  globalThis.input.handlers.change({}, cx);
+  globalThis.input.handlers.submit({}, cx);
+  draw(view);
+  clickOn("card-q-3-send", cx);
+  await until(() => answerFiles().length === 1);
+  const [name] = inboxOf();
+  const [, at, id] = INBOX_NAME.exec(name);
+  assert.deepEqual(inboxCommand(name), { protocol: 1, id, from: view.from, at: Number(at), cmd: "answer", request_id: "q-3", answers: { "Which checks?": "Lint, Tests, Fuzz" } });
+  assert.equal(view.answers.get("q-3").sending, true);
+});
+
+test("picking a single option sends that label as the answer, and Cancel question sends a deny", async () => {
+  const { view, cx } = await asking("q-4");
+  clickOn("card-q-4-stop-1", cx);
+  draw(view);
+  clickOn("card-q-4-send", cx);
+  await until(() => answerFiles().length === 1);
+  assert.deepEqual(answerFiles().map(({ request_id, answers, behavior }) => ({ request_id, answers, behavior })), [{ request_id: "q-4", answers: { "Which color do you prefer?": "Blue" }, behavior: undefined }]);
+  rmSync(join(hostDir(), "in"), { recursive: true, force: true });
+  mkdirSync(join(hostDir(), "in"));
+  view.answers.set("q-4", { ...view.answers.get("q-4"), sending: false });
+  draw(view);
+  clickOn("card-q-4-cancel", cx);
+  await until(() => answerFiles().length === 1);
+  const [cancel] = answerFiles();
+  assert.deepEqual(cancel, { protocol: 1, id: cancel.id, from: view.from, at: cancel.at, cmd: "answer", request_id: "q-4", behavior: "deny" });
+});
+
+test("Send with no answer picked writes nothing and keeps the card open", async () => {
+  const { view, cx } = await asking("q-5");
+  clickOn("card-q-5-send", cx);
+  await settle();
+  assert.deepEqual(answerFiles(), []);
+  assert.ok(view.answers.get("q-5").note);
+  assert.equal(view.answers.get("q-5").sending, false);
+});
+
+test("the host's answered line for this pane's answer closes the card with no note, and the question's row shows again", async () => {
+  const { view, cx } = await asking("q-6");
+  clickOn("card-q-6-stop-0", cx);
+  draw(view);
+  clickOn("card-q-6-send", cx);
+  await until(() => answerFiles().length === 1);
+  const [{ id }] = answerFiles();
+  hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-6", behavior: "allow", always: false, rules: [], interrupt: false, by: id }, { kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: true, result: {} }], { session_state: "running", requests: [] });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.cards, []);
+  assert.equal(view.compose.note, null);
+  assert.ok(view.list.some((row) => row.item.kind === "question"));
+});
+
+test("an answer that lost the first-answer race closes the card with a note, and a later refusal of it changes nothing", async () => {
+  const { view, cx } = await asking("q-7");
+  clickOn("card-q-7-stop-0", cx);
+  draw(view);
+  clickOn("card-q-7-send", cx);
+  await until(() => answerFiles().length === 1);
+  const [{ id }] = answerFiles();
+  hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-7", behavior: "allow", always: false, rules: [], interrupt: false, by: "11111111-2222-4333-8444-555555555555" }, { kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: false, error: "already-answered", message: null, paths: null }], { requests: [] });
+  await view.source.tick();
+  assert.deepEqual(view.cards, []);
+  assert.equal(view.answers.has("q-7"), false);
+  assert.ok(view.compose.note);
+  assert.ok(draw(view).includes(view.compose.note), "the note shows in the chat");
+});
+
+test("a question the host cancels closes its card with a note, whether Claude withdrew it or the host ended", async () => {
+  for (const reason of ["withdrawn", "host-ended"]) {
+    const { view } = await asking(`q-8-${reason}`);
+    hostAppend(SESSION_ID, [{ kind: "cancelled", request_id: `q-8-${reason}`, reason }], { requests: [] });
+    await view.source.tick();
+    assert.deepEqual(view.cards, [], reason);
+    assert.ok(view.compose.note, reason);
+  }
+});
+
+test("a refused answer keeps the card open with a note and lets Send try again", async () => {
+  const { view, cx } = await asking("q-9");
+  clickOn("card-q-9-stop-0", cx);
+  draw(view);
+  clickOn("card-q-9-send", cx);
+  await until(() => answerFiles().length === 1);
+  const [{ id }] = answerFiles();
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: false, error: "bad-answer", message: null, paths: null }]);
+  await view.source.tick();
+  assert.deepEqual(view.cards.map((card) => card.id), ["q-9"]);
+  assert.deepEqual([view.answers.get("q-9").sending, Boolean(view.answers.get("q-9").note)], [false, true]);
+  draw(view);
+  clickOn("card-q-9-send", cx);
+  await until(() => answerFiles().length === 2);
+});
+
+test("an answer file the pane cannot write keeps the card open with a note", async () => {
+  const { view, cx } = await asking("q-10");
+  clickOn("card-q-10-stop-0", cx);
+  draw(view);
+  const write = globalThis.host.writeTextFile;
+  globalThis.host.writeTextFile = async () => { throw new Error("disk full"); };
+  try {
+    clickOn("card-q-10-send", cx);
+    await until(() => view.answers.get("q-10").note);
+  } finally {
+    globalThis.host.writeTextFile = write;
+  }
+  assert.deepEqual([view.cards.length, view.answers.get("q-10").sending], [1, false]);
+});
+
+test("while a question card is open, the main box still sends a message and a drop attaches to the main box, not the card", async () => {
+  const { view, cx } = await asking("q-11");
+  assert.equal(view.zone, "card");
+  handler("on_drop", "agent-chat")({ paths: ["/work/a.md"] }, cx);
+  assert.deepEqual(view.files, ["/work/a.md"]);
+  assert.deepEqual(view.answers.get("q-11").files, [[]]);
+  assert.ok(!globalThis.handlers.some(([kind, , at]) => kind === "on_drop" && String(at).startsWith("card-q-11")), "the card takes no drop");
+  typeIn("Check this file too.", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  const sent = inboxCommand(inboxOf()[0]);
+  assert.deepEqual([sent.cmd, sent.text, sent.paths], ["user", "Check this file too.", ["/work/a.md"]]);
+  assert.deepEqual(view.cards.map((card) => card.id), ["q-11"], "the card stays open");
+});
+
+test("a sub-agent's question names the agent that asked", async () => {
+  const pane = await sessionPane();
+  const { view } = pane;
+  hostAppend(SESSION_ID, [
+    { kind: "sdk", msg: { type: "system", subtype: "task_started", uuid: "ts-1", task_id: "a910", tool_use_id: "toolu_agent", description: "Fix the parser", subagent_type: "workbench-dev-team:watson", task_type: "local_agent" } },
+    asksNow("q-12", [COLOR], { agent_id: "a910", parent_tool_use_id: "toolu_agent" }),
+  ], { requests: [askRequest("q-12", [COLOR], { agent_id: "a910", parent_tool_use_id: "toolu_agent" })] });
+  await view.source.tick();
+  const shown = draw(view);
+  assert.deepEqual(view.cards.map((card) => card.agent_id), ["a910"]);
+  assert.ok(shown.includes("watson") && shown.includes("Fix the parser"), "the card names the agent's type and task");
+});
+
+test("a stub in state.json shows the full question once its request line is read, and a question too large to show offers Cancel only", async () => {
+  chatMachine();
+  rmSync(hostDir(), { recursive: true, force: true });
+  hostWrites(SESSION_ID, [sdkReply(1)]);
+  const stub = { request_id: "q-13", type: "question", tool_name: "AskUserQuestion", tool_use_id: "toolu_q-13", agent_id: null, seq: 3, stub: true };
+  hostAppend(SESSION_ID, [askCall("q-13"), { kind: "request", ...askRequest("q-13") }], { session_state: "requires_action", requests: [stub] });
+  mkdirSync(join(hostDir(), "in"), { recursive: true });
+  const { view, cx } = await open({ session: SESSION_ID, machine: null });
+  await until(() => view.cards.length === 1 && !view.cards[0].unreadable);
+  assert.deepEqual(view.answers.get("q-13").picks, [[]]);
+  draw(view);
+  clickOn("card-q-13-stop-0", cx);
+  draw(view);
+  clickOn("card-q-13-send", cx);
+  await until(() => answerFiles().length === 1);
+  assert.deepEqual(answerFiles()[0].answers, { "Which color do you prefer?": "Red" });
+  hostAppend(SESSION_ID, [{ kind: "request", at: Date.now() + 1000, ...askRequest("q-14"), input: undefined, dropped: true }]);
+  await view.source.tick();
+  draw(view);
+  const offered = globalThis.handlers.filter(([kind, , at]) => kind === "on_click" && String(at).startsWith("card-q-14-")).map(([, , at]) => at);
+  assert.deepEqual(offered, ["card-q-14-cancel"]);
+  clickOn("card-q-14-cancel", cx);
+  await until(() => answerFiles().length === 2);
+  assert.deepEqual(answerFiles().map(({ request_id, behavior }) => [request_id, behavior]).find(([id]) => id === "q-14"), ["q-14", "deny"]);
+});
+
+const { ATTACH_BYTES } = await import("../mods/agent-chat/source.js");
+const sendHandler = (id) => globalThis.handlers.filter(([kind, , at]) => kind === "on_click" && at === id).at(-1)[1];
+const remoteAnswers = (calls) => calls.filter(([kind, , args]) => kind === "exec" && args[1] === "send").map(([, , args]) => JSON.parse(args.slice(4).join(""))).filter((command) => command.cmd === "answer");
+
+test("when the host ends, an open question card closes, and its Send from before the end writes nothing", async () => {
+  const { view, cx } = await asking("q-20");
+  clickOn("card-q-20-stop-0", cx);
+  draw(view);
+  const send = sendHandler("card-q-20-send");
+  hostAppend(SESSION_ID, [{ kind: "exit", code: 0, reason: "stopped", unsent: [] }], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.kind, "ended");
+  assert.deepEqual(view.cards, []);
+  send({}, cx);
+  await settle();
+  assert.deepEqual(answerFiles(), []);
+});
+
+test("another protocol in state.json closes an open question card", async () => {
+  const { view } = await asking("q-21");
+  hostAppend(SESSION_ID, [], { protocol: 2 });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.kind, "mismatch");
+  assert.deepEqual(view.cards, []);
+});
+
+test("a new run closes an open question card that its state.json does not list", async () => {
+  const { view } = await asking("q-22");
+  hostNewRun([sdkReply(2)]);
+  await view.source.tick();
+  await until(() => seen(view).includes("Host reply 2"));
+  assert.deepEqual(view.cards, []);
+});
+
+test("a remote host whose folder is gone, that refuses tail, or that answers with another protocol closes an open question card", async () => {
+  for (const [reply, kind] of [[{ code: 3, stdout: "", stderr: "" }, "missing"], [{ code: 2, stdout: "", stderr: "bad --from" }, "refused"], [{ code: 0, stdout: JSON.stringify({ protocol: 1, mismatch: 2 }), stderr: "" }, "mismatch"]]) {
+    let answer;
+    const { view } = await remotePane({ state: { session_state: "requires_action", requests: [askRequest("q-23")] }, wait: () => new Promise((resolve) => (answer = resolve)) });
+    await until(() => view.cards.length === 1 && answer);
+    answer(reply);
+    await until(() => view.chat.end);
+    assert.equal(view.chat.end.kind, kind);
+    assert.deepEqual(view.cards, [], kind);
+  }
+});
+
+test("a remote answer on its way stops trying once the host answers tail with another protocol", async () => {
+  let answer;
+  let sends = 0;
+  const { view, cx } = await remotePane({
+    state: { session_state: "requires_action", requests: [askRequest("q-24")] },
+    send: () => {
+      sends += 1;
+      return Promise.reject(new Error("unreachable"));
+    },
+    wait: () => new Promise((resolve) => (answer = resolve)),
+  });
+  await until(() => view.cards.length === 1 && answer);
+  draw(view);
+  clickOn("card-q-24-stop-0", cx);
+  draw(view);
+  clickOn("card-q-24-send", cx);
+  await until(() => sends === 1);
+  answer({ code: 0, stdout: JSON.stringify({ protocol: 1, mismatch: 2 }), stderr: "" });
+  await until(() => view.chat.end);
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.equal(sends, 1);
+});
+
+test("a reread of the same run while an answer is on its way shows the card as still sending, and the host's answered line closes it as this pane's own", async () => {
+  const { view, cx } = await asking("q-25");
+  clickOn("card-q-25-stop-0", cx);
+  draw(view);
+  clickOn("card-q-25-send", cx);
+  await until(() => answerFiles().length === 1);
+  const [{ id }] = answerFiles();
+  assert.deepEqual(view.answers.get("q-25").picks, [[0]]);
+  const path = join(hostDir(), "state.json");
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), first_seq: 99 }));
+  await view.source.tick();
+  assert.deepEqual(view.cards.map((card) => card.id), ["q-25"]);
+  assert.deepEqual(view.answers.get("q-25").picks, [[]], "the reread opened the card again");
+  assert.equal(view.answers.get("q-25").sending, true);
+  hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-25", behavior: "allow", always: false, rules: [], interrupt: false, by: id }, { kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: true, result: {} }], { first_seq: 1, session_state: "running", requests: [] });
+  await view.source.tick();
+  assert.deepEqual(view.cards, []);
+  assert.equal(view.compose.note, null);
+});
+
+function stubBeforeRead(id) {
+  chatMachine();
+  rmSync(hostDir(), { recursive: true, force: true });
+  hostWrites(SESSION_ID, [sdkReply(1)]);
+  hostAppend(SESSION_ID, [askCall(id), { kind: "request", ...askRequest(id) }]);
+  const later = `${JSON.stringify({ seq: 4, at: 1, kind: "sdk", msg: sdkReply(2) })}\n`;
+  writeFileSync(join(hostDir(), "log", "000000000004.jsonl"), later);
+  const path = join(hostDir(), "state.json");
+  const stub = { request_id: id, type: "question", tool_name: "AskUserQuestion", tool_use_id: `toolu_${id}`, agent_id: null, seq: 3, stub: true };
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), session_state: "requires_action", segments: [{ first: 1, bytes: ATTACH_BYTES }, { first: 4, bytes: Buffer.byteLength(later) }], requests: [stub] }));
+  mkdirSync(join(hostDir(), "in"), { recursive: true });
+}
+
+test("a stub whose request line lies before the attach read is read by its seq locally and becomes a full card that sends an answer", async () => {
+  stubBeforeRead("q-26");
+  const { view, cx } = await open({ session: SESSION_ID, machine: null });
+  await until(() => seen(view).includes("Host reply 2"));
+  assert.ok(!seen(view).includes("Host reply 1"), "the attach read starts after the stub's line");
+  await until(() => view.cards.length === 1 && !view.cards[0].unreadable);
+  draw(view);
+  clickOn("card-q-26-stop-1", cx);
+  draw(view);
+  clickOn("card-q-26-send", cx);
+  await until(() => answerFiles().length === 1);
+  assert.deepEqual(answerFiles()[0].answers, { "Which color do you prefer?": "Blue" });
+});
+
+test("a stub whose segment is gone stays a card that offers Cancel only", async () => {
+  stubBeforeRead("q-27");
+  rmSync(join(hostDir(), "log", "000000000001.jsonl"));
+  const { view } = await open({ session: SESSION_ID, machine: null });
+  await until(() => seen(view).includes("Host reply 2") && view.cards.length === 1);
+  await settle();
+  assert.equal(view.cards[0].unreadable, true);
+  draw(view);
+  assert.deepEqual(globalThis.handlers.filter(([kind, , at]) => kind === "on_click" && String(at).startsWith("card-q-27-")).map(([, , at]) => at), ["card-q-27-cancel"]);
+});
+
+test("a remote stub whose request line lies before the attach read is fetched with a one-line tail from its seq and becomes a full card that sends an answer", async () => {
+  const stub = { request_id: "q-28", type: "question", tool_name: "AskUserQuestion", tool_use_id: "toolu_q-28", agent_id: null, seq: 7, stub: true };
+  const { view, cx, calls } = await remotePane({
+    state: { session_state: "requires_action", segments: [{ first: 1, bytes: ATTACH_BYTES }, { first: 40, bytes: 10 }], requests: [stub] },
+    lines: (args) => (args.includes("--max-bytes") ? [{ seq: 7, at: 1, kind: "request", ...askRequest("q-28") }] : []),
+  });
+  await until(() => view.cards.length === 1 && !view.cards[0].unreadable);
+  assert.ok(calls.some(([kind, , args]) => kind === "exec" && args.slice(1).join(" ") === `tail --id ${SESSION_ID} --from 7 --max-bytes 1`));
+  draw(view);
+  clickOn("card-q-28-stop-0", cx);
+  draw(view);
+  clickOn("card-q-28-send", cx);
+  await until(() => remoteAnswers(calls).length === 1);
+  assert.deepEqual(remoteAnswers(calls)[0].answers, { "Which color do you prefer?": "Red" });
+});
+
+test("a session pane asks for the end again while its layout grows, so its last row does not stay under the message box", async () => {
+  const { view, cx } = await sessionPane();
+  draw(view);
+  at(400, 100, 900);
+  const before = cx.notified;
+  cx.timers[1000](cx);
+  assert.equal(cx.notified, before + 1);
+  scrolled = [];
+  draw(view);
+  assert.deepEqual(scrolled, [endOf(view)]);
+  at(800, 100, 900);
+  const still = cx.notified;
+  cx.timers[1000](cx);
+  assert.equal(cx.notified, still);
 });

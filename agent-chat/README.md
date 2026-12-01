@@ -376,6 +376,15 @@ hooks only when it starts.
    not confirmed yet. A command the chat cannot run, such as `/plugin`, is
    marked **Terminal only**, and picking or sending it shows a notice to
    run it in Claude Code in a terminal.
+5. When Claude asks a question, it shows as a card above the box, with the
+   same options, multi-select and own answer as a terminal pane's card. A
+   sub-agent's question names that agent. **Send answer** or **Submit
+   answers** sends the answer to the host, and **Cancel question** denies
+   the question. The card closes when the host takes an answer. When
+   another chat pane answered first, Claude withdrew the question, or the
+   host ended, the card closes and the chat says why. The box keeps
+   working while a card is open, and a drop or a pick attaches to the box,
+   never to the card.
 
 To open a chat on a Claude Code session that already runs in a terminal:
 
@@ -439,7 +448,8 @@ row or an answered question to open or close it.
 
 On the row to type your own answer, Space or Enter starts typing. While you
 type, Enter keeps the text and goes to the next question, and Esc keeps the
-text and stops typing. Option+Tab moves to the answer's attachments.
+text and stops typing. Option+Tab moves to the answer's attachments. A
+session pane's card takes no attachments.
 
 While the message box or a row of attachments holds the keyboard, these keys
 go there and not to the card, and the card does not show its key hint. Press

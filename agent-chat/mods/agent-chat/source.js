@@ -32,6 +32,15 @@ export function startOf(segments, budget = ATTACH_BYTES) {
   return first;
 }
 
+const stubSeqs = (state, first) => [...new Set(asList(state?.requests).filter((entry) => isObject(entry) && entry.stub === true && Number.isInteger(entry.seq) && entry.seq > 0 && entry.seq < first).map((entry) => entry.seq))];
+
+function segmentOf(segments, seq) {
+  const firsts = asList(segments).map((segment) => segment?.first).filter((first) => Number.isInteger(first) && first > 0 && first <= seq);
+  return firsts.length ? Math.max(...firsts) : null;
+}
+
+const requestAt = (line, seqs) => isObject(line) && line.kind === "request" && seqs.includes(line.seq);
+
 export function streamSink(make = createStream, rest = {}) {
   let stream = make();
   return {
@@ -67,6 +76,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
   let dying = false;
   let over = false;
   let watch = null;
+  let missed = new Set();
   let chain = Promise.resolve();
 
   const fresh = (run, first) => ({ run, first, offset: 0, bytes: 0, seq: first - 1 });
@@ -90,7 +100,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
       text = await io.read(path);
     } catch (error) {
       report("error", { path, reason: "unreadable", error });
-      return false;
+      return undefined;
     }
     if (typeof text !== "string") return null;
     if (utf8Length(text) > limit) {
@@ -151,6 +161,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     wantInit = false;
     exited = null;
     dying = false;
+    missed = new Set();
   }
 
   function settle() {
@@ -203,6 +214,43 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     }
   }
 
+  function due() {
+    missed = new Set(stubSeqs(state, Infinity).filter((seq) => missed.has(seq)));
+    return [...missed];
+  }
+
+  async function readStubs(seqs, segments) {
+    for (const segment of new Set(seqs.map((seq) => segmentOf(segments, seq)))) {
+      const text = segment === null ? null : await whole(`${dir}/log/${segmentName(segment)}`, SEGMENT_BYTES);
+      for (const seq of seqs.filter((item) => segmentOf(segments, item) === segment)) {
+        if (text === undefined) missed.add(seq);
+        else missed.delete(seq);
+      }
+      if (typeof text !== "string") continue;
+      for (const raw of complete(text).split("\n")) {
+        let line;
+        try {
+          line = JSON.parse(raw);
+        } catch {
+          continue;
+        }
+        if (requestAt(line, seqs)) report("request", line);
+      }
+    }
+  }
+
+  async function tailStubs(seqs) {
+    for (const seq of seqs) {
+      const reply = await tail([host, "tail", "--id", id, "--from", String(seq), "--max-bytes", "1"]).catch(() => undefined);
+      if (over) return;
+      if (reply === undefined) missed.add(seq);
+      else missed.delete(seq);
+      if (reply?.run !== pos.run) continue;
+      const line = asList(reply.lines).find((item) => requestAt(item, [seq]));
+      if (line) report("request", line);
+    }
+  }
+
   async function readInit() {
     if (!wantInit) return;
     wantInit = false;
@@ -239,6 +287,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     const first = startOf(next.segments) ?? (Number.isInteger(next.first_seq) ? next.first_seq : 1);
     pos = fresh(next.run, first);
     wantInit = true;
+    await readStubs(stubSeqs(next, first), next.segments);
     await readLog();
     await readLive();
     await readInit();
@@ -284,6 +333,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     return serial(async () => {
       if (!pos) return attach();
       if (await useState()) {
+        await readStubs(due(), state.segments);
         if (behind() || isObject(state.ended)) await readLog();
         if (state.session_state === "running") await readLive();
         await readInit();
@@ -327,8 +377,10 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     ];
   }
 
-  async function call(from) {
-    const result = await io.exec("node", tailArgs(from), { on: machine, timeout: TAIL_TIMEOUT_MS });
+  const call = (from) => tail(tailArgs(from));
+
+  async function tail(args) {
+    const result = await io.exec("node", args, { on: machine, timeout: TAIL_TIMEOUT_MS });
     if (result?.code === 3) return { missing: true };
     if (result?.code === 2) return { refused: result.stderr || result.stdout || "" };
     if (result?.code !== 0) throw new Error(`tail exited with ${result?.code}`);
@@ -344,6 +396,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
       const first = startOf(reply.state.segments) ?? (Number.isInteger(reply.state.first_seq) ? reply.state.first_seq : 1);
       pos = fresh(reply.state.run, first);
       if (isObject(reply.init)) report("init", reply.init);
+      await tailStubs(stubSeqs(reply.state, first));
       return;
     }
     if (reply.run !== pos.run || reply.gap === true) return reset();
@@ -384,7 +437,9 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
       if (reply.missing) return finish("missing", { id, machine });
       if (reply.refused !== undefined) return finish("error", { reason: "refused", message: reply.refused });
       if (reply.mismatch !== undefined) return finish("mismatch", reply.mismatch);
+      const attached = pos !== null;
       await receive(reply);
+      if (attached && !over && missed.size) await tailStubs(due());
     }
   }
 

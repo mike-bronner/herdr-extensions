@@ -14,6 +14,7 @@ import { createInstaller } from "./install.js";
 import { START_KEY, chatText, createStarting, launchChat, offerStart, sessionOf, showsHost, startingText, takeStart } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
+import { answerCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { createSource, streamSink } from "./source.js";
 import { createStream } from "./stream.js";
 import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
@@ -87,6 +88,16 @@ function pendingText({ state, why, missing, paused }) {
 const terminalOnly = (name) => `/${name} does not run in the chat. Run it in Claude Code in a terminal.`;
 
 const column = () => v_flex().w_full().max_w(MEASURE).mx_auto().min_w(0);
+
+const shownAs = (card) => (card.unreadable ? `${card.id}?` : card.id);
+
+const CLOSED = {
+  lost: "Another chat pane answered this question first, so Claude did not get your answer.",
+  elsewhere: "Another chat pane answered Claude's question.",
+  withdrawn: "Claude withdrew its question before it was answered.",
+  "host-ended": "Claude's question closed because the host ended.",
+  unknown: "The host no longer has this question open, so its card closed.",
+};
 
 const cardFolder = (card) => (card.kind === "permission" ? "permissions" : "questions");
 
@@ -238,6 +249,10 @@ export default class AgentChat extends View {
     this.applied = 0;
     this.dropped = 0;
     this.confirmed = new Map();
+    this.input = InputState.new({ placeholder: "Type your own answer" });
+    this.input.on("change", (_e, cx) => this.edited(cx));
+    this.input.on("submit", (_e, cx) => this.endTyping(cx, true, true));
+    this.input.on("blur", (_e, cx) => this.endTyping(cx, false, false));
     const session = sessionOf(p);
     if (session) {
       this.openChat(session, cx);
@@ -259,10 +274,6 @@ export default class AgentChat extends View {
     this.zoomed = false;
     this.view = FIT;
     this.viewBox = null;
-    this.input = InputState.new({ placeholder: "Type your own answer" });
-    this.input.on("change", (_e, cx) => this.edited(cx));
-    this.input.on("submit", (_e, cx) => this.endTyping(cx, true, true));
-    this.input.on("blur", (_e, cx) => this.endTyping(cx, false, false));
     this.makeComposer(this.terminal, cx);
     if (checking()) return;
     cx.spawn(async (cx) => {
@@ -288,11 +299,7 @@ export default class AgentChat extends View {
     });
     cx.timer.every(CLOCK_MS, (cx) => {
       cx.spawn(async (cx) => this.inspect(cx));
-      if (window()?.visible === false) return;
-      this.observe();
-      const heal = this.stick.pinned && this.list.length && !atEnd(this.scroll);
-      if (this.crew().length || heal) cx.notify();
-      if (heal) this.recheck(cx);
+      this.clock(cx);
     });
     cx.timer.every(BEAT_MS, (cx) => this.pulse(cx));
     cx.timer.every(REFRESH_MS, (cx) => cx.spawn(async (cx) => this.refreshKept(cx)));
@@ -385,6 +392,7 @@ export default class AgentChat extends View {
     this.disk = null;
     this.diskRead = null;
     if (checking()) return;
+    cx.timer.every(CLOCK_MS, (cx) => this.clock(cx));
     cx.spawn(async (cx) => this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms)));
     cx.spawn(async (cx) => {
       await cx.sleep(0);
@@ -429,8 +437,15 @@ export default class AgentChat extends View {
     };
     const starting = createStarting();
     this.starting = starting;
+    const requests = createRequests();
+    this.requests = requests;
+    const closeCards = () => {
+      requests.end();
+      this.requestCards(cx);
+    };
     const base = streamSink(createStream, {
       state: (state) => {
+        if (requests.state(state)) this.requestCards(cx);
         const queued = outbox.state(state);
         const patch = { hostState: state.session_state, ...(machine ? {} : { cwd: state.cwd }) };
         const moved = patch.hostState !== this.chat.hostState || patch.cwd !== this.chat.cwd;
@@ -441,16 +456,28 @@ export default class AgentChat extends View {
       },
       ended: (end) => {
         outbox.end("ended");
+        closeCards();
         changed({ end: { kind: "ended", ...end } });
       },
       missing: () => {
         outbox.end("no-host");
+        closeCards();
         changed({ end: { kind: "missing" } });
       },
-      mismatch: (protocol) => changed({ end: { kind: "mismatch", protocol } }),
-      error: (error) => error?.reason === "refused" && changed({ end: { kind: "refused", reason: error.message || null } }),
+      mismatch: (protocol) => {
+        closeCards();
+        changed({ end: { kind: "mismatch", protocol } });
+      },
+      error: (error) => {
+        if (error?.reason !== "refused") return;
+        closeCards();
+        changed({ end: { kind: "refused", reason: error.message || null } });
+      },
+      request: (line) => this.requestLine(requests.line(line), cx),
       reset: () => {
         outbox.reset();
+        requests.reset();
+        this.requestCards(cx);
         learn((known) => known.reset());
         starting.reset();
         changed();
@@ -461,6 +488,7 @@ export default class AgentChat extends View {
       line: (line) => {
         base.line(line);
         outbox.line(line);
+        this.requestLine(requests.line(line), cx);
         starting.line(line);
         if (line.kind === "sdk" && isCommandsChanged(line.msg)) learn((known) => known.changed(line.msg));
         changed();
@@ -790,9 +818,10 @@ export default class AgentChat extends View {
   }
 
   setCards(found, cx) {
-    if (found.map((c) => c.id).join(" ") === this.cards.map((c) => c.id).join(" ")) return;
+    if (found.map(shownAs).join(" ") === this.cards.map(shownAs).join(" ")) return;
+    const was = new Map(this.cards.map((card) => [card.id, card]));
     const arrived = found.some((card) => !this.answers.has(card.id));
-    for (const card of found) if (!this.answers.has(card.id)) this.answers.set(card.id, card.kind === "permission" ? freshPermission() : freshState(card));
+    for (const card of found) if (!this.answers.has(card.id) || Boolean(was.get(card.id)?.unreadable) !== Boolean(card.unreadable)) this.answers.set(card.id, card.kind === "permission" ? freshPermission() : freshState(card));
     for (const id of [...this.answers.keys()]) if (!found.some((card) => card.id === id)) this.answers.delete(id);
     this.cards = found;
     this.rebuild();
@@ -806,6 +835,56 @@ export default class AgentChat extends View {
     if (!found.length) this.zone = "feed";
     cx.notify();
     if (arrived && found.some((card) => card.kind === "permission")) cx.spawn(async (cx) => this.inspect(cx));
+  }
+
+  requestCards(cx) {
+    const cards = this.requests.cards().filter((card) => card.kind === "question");
+    this.setCards(cards, cx);
+    for (const card of cards) {
+      const state = this.answers.get(card.id);
+      if (state && !state.sending && this.requests.waiting(card.id)) this.answers.set(card.id, { ...state, sending: true, note: null });
+    }
+  }
+
+  requestLine(events, cx) {
+    for (const event of events) {
+      const now = this.answers.get(event.request_id);
+      if (event.refused && now) this.answers.set(event.request_id, { ...now, sending: false, note: `The host refused this answer (${event.refused}). Try again, or cancel the question.` });
+      else if (CLOSED[event.closed]) this.compose = { ...this.compose, note: CLOSED[event.closed] };
+    }
+    this.requestCards(cx);
+  }
+
+  inboxIo(cx) {
+    return {
+      write: (path, text) => writeTextFile(path, text, null),
+      exec: (name, args, options) => exec(name, args, options),
+      sleep: (ms) => cx.sleep(ms),
+    };
+  }
+
+  async answerRequest(cx, card, cancel) {
+    const state = this.answers.get(card.id);
+    if (!state || state.sending) return;
+    const answers = cancel ? null : answerOf(card, state);
+    if (this.chat.end || (!cancel && !answers)) {
+      this.answers.set(card.id, { ...state, note: this.chat.end ? `Not sent: ${NOT_SENT.ended}.` : unsentWhy(card, state) });
+      cx.notify();
+      return;
+    }
+    const meta = { id: randomUUID(), from: this.from, at: Date.now() };
+    const command = cancel ? cancelCommand(card, meta) : answerCommand(card, answers, meta);
+    this.requests.sent(command);
+    this.answers.set(card.id, { ...state, sending: true, note: null });
+    cx.notify();
+    const { id, machine } = this.chat;
+    const failed = await deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed && this.requests.pending(command) }).catch(() => "send-failed");
+    if (!failed) return;
+    this.requests.failed(command);
+    const now = this.answers.get(card.id);
+    if (!now?.sending) return;
+    this.answers.set(card.id, { ...now, sending: false, note: `Not sent: ${NOT_SENT[failed] ?? failed}.` });
+    cx.notify();
   }
 
   inspect(cx) {
@@ -871,8 +950,8 @@ export default class AgentChat extends View {
     this.active = id;
     this.zone = effect === "feed" ? "feed" : "card";
     if (effect === "type") this.startTyping(card, stops(card, next.tab, next.stopped)[next.cursor].q);
-    if (effect === "send") cx.spawn(async (cx) => this.send(cx, card));
-    if (effect === "cancel") cx.spawn(async (cx) => this.typeFor(cx, card, (io) => typeCancel(io, this.terminal, card)));
+    if (effect === "send") cx.spawn(async (cx) => (card.request_id ? this.answerRequest(cx, card, false) : this.send(cx, card)));
+    if (effect === "cancel") cx.spawn(async (cx) => (card.request_id ? this.answerRequest(cx, card, true) : this.typeFor(cx, card, (io) => typeCancel(io, this.terminal, card))));
     if (effect === "back") this.leave();
   }
 
@@ -889,7 +968,7 @@ export default class AgentChat extends View {
 
   cardGone(id, how) {
     this.log("card press", { card: id, how, outcome: "no open card" });
-    this.compose = { ...this.compose, note: "That question is no longer open in this panel. If the terminal still asks it, answer it there." };
+    this.compose = { ...this.compose, note: this.chat ? "That question is no longer open." : "That question is no longer open in this panel. If the terminal still asks it, answer it there." };
   }
 
   cardClick(id, at, action, cx) {
@@ -1237,11 +1316,7 @@ export default class AgentChat extends View {
         session: id,
         machine,
         ...this.hosted,
-        io: {
-          write: (path, text) => writeTextFile(path, text, null),
-          exec: (name, args, options) => exec(name, args, options),
-          sleep: (ms) => cx.sleep(ms),
-        },
+        io: this.inboxIo(cx),
         still: () => !this.closed,
       }).catch(() => "send-failed");
       if (!failed || this.closed) return;
@@ -1422,6 +1497,14 @@ export default class AgentChat extends View {
     if (this.stick.pinned && this.state.follow && this.list.length) this.state = { ...this.state, selected: this.list[this.list.length - 1].key };
     cx.notify();
     if (this.stick.pinned) this.recheck(cx);
+  }
+
+  clock(cx) {
+    if (window()?.visible === false) return;
+    this.observe();
+    const heal = this.stick.pinned && this.list.length && !atEnd(this.scroll);
+    if (this.crew().length || heal) cx.notify();
+    if (heal) this.recheck(cx);
   }
 
   recheck(cx) {
@@ -1931,21 +2014,30 @@ export default class AgentChat extends View {
       .on_click((_e, cx) => this.cardClick(card.id, n, "choose", cx))
       .child(label);
     const reviewing = tabbed(card) && tab === card.questions.length;
-    const body = !tabbed(card)
-      ? [this.cardQuestion(t, card, state, card.questions[0], 0, here)]
-      : [this.cardTabs(t, card, state, tab), reviewing ? this.cardReview(t, card, state, here, done) : this.cardQuestion(t, card, state, card.questions[tab], tab, here)];
+    const body = card.unreadable
+      ? [div().id(`card-${card.id}-unreadable`).text_size(13).text_color(t.muted).whitespace_normal().child("This question is too large to show in the chat. You can cancel it.")]
+      : !tabbed(card)
+        ? [this.cardQuestion(t, card, state, card.questions[0], 0, here)]
+        : [this.cardTabs(t, card, state, tab), reviewing ? this.cardReview(t, card, state, here, done) : this.cardQuestion(t, card, state, card.questions[tab], tab, here)];
     return v_flex().id(`card-${card.id}`).px(12).py(10).gap(10).rounded(10).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
-      .child(div().text_size(11).text_color(t.dim).child(state.sending ? "Typing into the terminal…" : tabbed(card) ? `Claude asks ${card.questions.length} questions` : "Claude asks"))
+      .child(div().text_size(11).text_color(t.dim).child(state.sending ? (card.request_id ? "Sending your answer…" : "Typing into the terminal…") : this.askedBy(card)))
       .children(body)
       .when(Boolean(state.stopped), (el) => el.child(div().id(`card-${card.id}-stopped`).text_size(12).text_color(t.blocked).whitespace_normal().child(stoppedText(state.stopped))))
       .when(Boolean(state.note) && !state.sending && !state.stopped, (el) => el.child(div().id(`card-${card.id}-note`).text_size(12).text_color(t.blocked).whitespace_normal().child(state.note)))
       .when(!state.sending, (el) => el.child(h_flex().gap(8)
         .when(!state.stopped && !tabbed(card), (row) => row
-          .child(button(at({ submit: true }), "send", "Send answer", done))
+          .when(!card.unreadable, (el) => el.child(button(at({ submit: true }), "send", "Send answer", done)))
           .child(button(at({ cancel: true }), "cancel", "Cancel question", true)))
         .when(at({ q: tab, next: true }) !== -1, (row) => row.child(button(at({ q: tab, next: true }), "next", "Next", true)))
         .when(!state.stopped && tabbed(card) && !reviewing, (row) => row.child(button(at({ cancel: true }), "cancel", "Cancel question", true)))
-        .child(button(at({ back: true }), "back", "Answer in terminal", true))));
+        .when(!card.request_id, (row) => row.child(button(at({ back: true }), "back", "Answer in terminal", true)))));
+  }
+
+  askedBy(card) {
+    const count = tabbed(card) ? ` ${card.questions.length} questions` : "";
+    const asker = card.request_id ? askerOf(card, this.feed?.agents()) : null;
+    if (!asker) return `Claude asks${count}`;
+    return `${asker.type ? `The ${asker.type} agent` : "A sub-agent"} asks${count}${asker.description ? ` · ${asker.description}` : ""}`;
   }
 
   cardTabs(t, card, state, tab) {
@@ -2051,14 +2143,14 @@ export default class AgentChat extends View {
             .when(Boolean(o.description), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(o.description)))
             .when(typeof o.preview === "string", (el) => el.child(div().mt(4).px(8).py(6).rounded(6).bg(t.background).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(o.preview)))));
       }))
-      .child(row(other).on_drop((event, cx) => {
+      .child(row(other).when(!card.request_id, (el) => el.on_drop((event, cx) => {
         cx.stop_propagation();
         this.keepDropped(event?.paths, cx, (list, cx) => this.dropOnCard(card, at, list, cx));
-      }).child(h_flex().gap(8).items_center()
+      })).child(h_flex().gap(8).items_center()
         .child(div().flex_none().text_color(ownText(state, at).trim() ? t.accent : t.dim).child("✎"))
         .child(typing
           ? div().id(`card-${card.id}-input`).flex_1().min_w(0).px(6).py(2).rounded(6).border_1().border_color(t.accent).bg(t.background)
-            .tooltip(ANSWER_TIP)
+            .when(!card.request_id, (input) => input.tooltip(ANSWER_TIP))
             .on_key_down((e, cx) => this.chipsKey({ id: card.id, q: at }, e, cx))
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => cx.stop_propagation())

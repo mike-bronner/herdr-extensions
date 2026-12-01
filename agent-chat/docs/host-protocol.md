@@ -501,8 +501,11 @@ Most kinds cannot reach step 2, because their own limits keep them small:
 - `initialize` carries no response (see below).
 
 A card for a `request` with `dropped: true` says that the input was too
-large to show, and still offers Allow and Deny. The host holds the full
-request in memory, so its decision never depends on what was cut.
+large to show, and still offers Allow and Deny. A question card offers
+Cancel only, because its answer must name each question's exact text. The
+same holds for a question whose `cut` list names a path under `input`. The
+host holds the full request in memory, so its decision never depends on
+what was cut.
 
 ### `start`
 
@@ -788,6 +791,15 @@ attaches.
   the host turns requests into stubs, the largest first, until it fits. A
   stub is `{request_id, type, tool_name, tool_use_id, agent_id, seq, stub:
   true}`, and the mod reads the full request from the log line at `seq`.
+  When the attach read starts after `seq`, the mod reads that line on its
+  own before the attach read: locally the one segment that holds it,
+  remotely `tail --from <seq> --max-bytes 1`, which brings that line alone.
+  When that read fails, such as a local read error or a remote fetch over a
+  dropped link, the mod tries it again later: locally on each **beat**,
+  remotely after each later `tail` reply, so once the long-poll recovers.
+  It tries again only while the newest `state.json` still lists the stub,
+  and it runs one such read at a time. Only when that segment is gone does
+  the card offer Cancel only.
 - `session_id` is the id Claude Code reports in `system/init`. It starts as
   `<id>`. It changes when the session changes its id, such as after
   `/clear`, and a resume then uses the new id.
@@ -1243,6 +1255,47 @@ description or blocked path.
   missing keys get `bad-answer`.
 - `annotations`, when given, maps question text to `{notes?, preview?}`.
 - Cancelling a question is a `deny`.
+
+**The question card.** A session pane draws each open question as a card
+with the terminal pane's card machinery: every option with its
+description and preview, tabs and a review step for several questions,
+multi-select, and an own answer for every question. A multi-select answer
+joins the picked labels and the own answer with `, `.
+
+- **Send answer** or **Submit answers** writes `{cmd: "answer",
+  request_id, answers}` through the outbox's `deliver`, with no
+  `behavior`. **Cancel question** writes `{cmd: "answer", request_id,
+  behavior: "deny"}`. The card offers no Answer in terminal.
+- The card shows that it is sending until the host closes the request.
+  The `answered` line with this pane's command id in `by` closes it with
+  no note. The chat's own row for the `AskUserQuestion` call then shows
+  again.
+- The pane keeps the ids of the answer commands it sent until each one is
+  acked or its request closes, across a reread of the same run, such as
+  after a `gap`. So after the reread the card shows again as sending, and
+  the `answered` line for its command still closes it with no note. A new
+  `run` or the end of the host drops those ids. A remote send stops trying
+  once its id is dropped.
+- When the host ends, its folder is gone, its protocol does not match, or
+  `tail` refuses the pane, every card closes, and a card's Send writes
+  nothing.
+- An `answered` line with another `by`, or an `already-answered` ack,
+  closes the card and says that another chat pane answered first. A
+  `cancelled` line, or a `withdrawn` ack, closes it and says that Claude
+  withdrew the question, or that the host ended. An `unknown-request` ack
+  closes it too.
+- Any other refused ack, such as `bad-answer`, and a command file the pane
+  cannot write or send, keep the card open with the reason, and Send can
+  try again.
+- A sub-agent's question names the agent from `agent_id`: its type and
+  task, as the agents strip shows them. A sub-agent the stream does not
+  know yet shows as a sub-agent with no name.
+- The message box keeps working while a card is open: a message, a `!`
+  line or a command goes out as usual. A drop or a pick attaches to the
+  box, never to the card.
+- The card machinery takes every request kind, so approval cards (unit 14)
+  only add their own drawing. Until then a session pane draws no card for
+  a `permission` request.
 
 ### Sub-agents
 
@@ -1967,6 +2020,15 @@ When a chat pane opens, and after any Herdr restart, the mod copy:
    running `!` lines from `state.bangs`, and the agents strip from
    `state.tasks`. These come from `state.json`, not from the log, so a
    card or a task that started before the read range still shows.
+   The mod takes `state.requests` from the first `state.json` of a run
+   only, and then follows `request`, `answered` and `cancelled` lines. A
+   `request` line that the read range replays, whose `at` is before that
+   `state.json`'s `beat_at` and whose id it does not list, was closed
+   before the attach, so it opens no card. A line at the same `at` or later
+   opens one, so a request is never hidden. At worst a request closed in
+   the same millisecond shows as a card that closes at once. A stub in
+   `state.requests` whose `seq` lies before the read range is read by its
+   `seq`, as "`state.json`" says.
 4. Follows the log:
    - Locally: `watchFolder(<root>/hosts/<id>)`. On each batch it reads the
      segment it is in again and converts only the text after the character
@@ -2117,6 +2179,9 @@ length.
 - `live.json`: the latest one, at most **live**.
 - Pending rows: at most **pending**, the refused and withdrawn rows
   included, and the commands of at most 20 running `!` lines.
+- Open cards: one per open request, which `state.json` bounds by
+  **state**, with the picks and own answer typed into each. A card's
+  state goes when its request closes.
 - `state.json` and `init.json`: the latest of each, at most **state** and
   **init**. Of `init.json` and `commands_changed`, the pane keeps only the
   command list it draws. A local session pane also keeps its last disk
@@ -2168,6 +2233,7 @@ against the VM. It still reads transcripts and logs as streams.
 | 10 Launcher | `hc run`, install and update | "The parts", "Versions, install and update" |
 | 11 Mod send | The composer in a session pane, `user` and `bang` commands, pending and queued rows, remote `send`. Edit, Cancel and Send now on a queued row, and Stop, are not in it | "The inbox", "How things flow", "`send`", "The memory bound" |
 | 12 Command list | The session pane's command list from `init.json` and `commands_changed`, the provisional disk list, Terminal only built-ins, the starting state and the rows that wait for it | "Starting", "The command list", "Attach" |
+| 13 Question cards | The session pane's question card from `request` lines and `state.requests`, the `answer` command for an answer and a cancel, the card's end on `answered`, `cancelled` and a refused ack, the asking sub-agent | "Permissions and questions", "Attach", "Sub-agents", "Limits" |
 | 17 Lifecycle | Ended, Resume, Continue in chat, mismatch | "Ended, with Resume", "Continue in chat", "Mismatch" |
 
 ## Not yet measured

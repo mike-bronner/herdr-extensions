@@ -727,3 +727,136 @@ test("the stream sink hands ! lines and their results to the stream, and other h
   const items = sink.stream().turns().flatMap((turn) => turn.items);
   assert.deepEqual(items.map((item) => [item.detail, item.output]), [["! ls", { text: "a.txt", error: "" }]]);
 });
+
+const asked = (seq) => ({ seq, at: 1, kind: "request", request_id: `r${seq}`, type: "question", tool_name: "AskUserQuestion", input: { questions: [] } });
+const stubOf = (seq) => ({ request_id: `r${seq}`, type: "question", tool_name: "AskUserQuestion", tool_use_id: null, agent_id: null, seq, stub: true });
+
+test("a stub whose line lies before the attach read is read from the one segment that holds it, before the attach read, and handed on as a request", async () => {
+  const pad = (seq) => note(seq, "x".repeat(ATTACH_BYTES / 5));
+  const host = hostFolder({ segments: [[pad(1), asked(2)], [pad(3)], [pad(4)], [pad(5)], [pad(6)], [pad(7)]] });
+  host.patch({ requests: [stubOf(2), stubOf(6)] });
+  const { io, record } = await started(host);
+  assert.deepEqual(record.seqs(), [4, 5, 6, 7]);
+  assert.deepEqual(record.named("request"), [[asked(2)]]);
+  assert.deepEqual(io.reads.filter((path) => path.startsWith(`${DIR}/log/`)), [segmentPath(1), segmentPath(4), segmentPath(5), segmentPath(6), segmentPath(7)]);
+  assert.ok(record.events.findIndex(([name]) => name === "request") < record.events.findIndex(([name]) => name === "line"));
+  assert.equal(io.most, 1);
+});
+
+test("a stub whose segment is gone hands on no request, and the attach read goes on", async () => {
+  const pad = (seq) => note(seq, "x".repeat(ATTACH_BYTES / 5));
+  const host = hostFolder({ segments: [[pad(1), asked(2)], [pad(3)], [pad(4)], [pad(5)], [pad(6)], [pad(7)]] });
+  host.patch({ requests: [stubOf(2)] });
+  host.files.delete(segmentPath(1));
+  const gone = await started(host);
+  assert.deepEqual([gone.record.named("request"), gone.record.seqs()], [[], [4, 5, 6, 7]]);
+  host.files.set(segmentPath(1), jsonl([pad(1), asked(2)]));
+  host.write();
+  host.state.segments = host.state.segments.filter((segment) => segment.first > 1);
+  host.files.set(`${DIR}/state.json`, JSON.stringify(host.state));
+  const unlisted = await started(host);
+  assert.deepEqual(unlisted.record.named("request"), []);
+  assert.ok(!unlisted.io.reads.includes(segmentPath(1)));
+});
+
+test("remotely a stub before the attach read is fetched with tail --from its seq and --max-bytes 1, before the long-poll", async () => {
+  const state = remoteState({ segments: [{ first: 1, bytes: ATTACH_BYTES }, { first: 40, bytes: 100 }], requests: [stubOf(7), stubOf(41)] });
+  const { io, record } = await remote([latest({ state }), page([asked(7)], { state }), page([note(40)], { state })]);
+  const options = { on: MACHINE, timeout: TAIL_TIMEOUT_MS };
+  assert.deepEqual(io.calls[1], { command: "node", args: [HOST, "tail", "--id", ID, "--from", "7", "--max-bytes", "1"], options });
+  assert.deepEqual(io.calls[2].args.slice(4, 6), ["--from", "40"]);
+  assert.deepEqual(record.named("request"), [[asked(7)]]);
+  assert.deepEqual(record.seqs(), [40]);
+});
+
+test("remotely a stub whose segment is gone, a reply of another run, or a failed fetch hands on no request", async () => {
+  const state = remoteState({ segments: [{ first: 1, bytes: ATTACH_BYTES }, { first: 40, bytes: 100 }], requests: [stubOf(7), stubOf(8), stubOf(9)] });
+  const { io, record } = await remote([latest({ state }), page([note(20)], { gap: true, state }), page([asked(8)], { run: 2, state }), new Error("down"), page([note(40)], { state })]);
+  assert.deepEqual(io.calls.slice(1, 4).map((call) => call.args[5]), ["7", "8", "9"]);
+  assert.deepEqual(record.named("request"), []);
+  assert.deepEqual(record.named("reset"), []);
+  assert.deepEqual(record.seqs(), [40]);
+});
+
+test("remotely a stub fetch that fails is tried again once the link recovers, and its request then arrives", async () => {
+  const state = remoteState({ segments: [{ first: 1, bytes: ATTACH_BYTES }, { first: 40, bytes: 100 }], requests: [stubOf(7)] });
+  const { io, record } = await remote([latest({ state }), new Error("down"), new Error("down"), page([note(40)], { state }), page([asked(7)], { state })]);
+  assert.deepEqual(io.calls.map((call) => call.args[5]), ["latest", "7", "40", "40", "7", "41"]);
+  assert.deepEqual(io.calls[4].args, [HOST, "tail", "--id", ID, "--from", "7", "--max-bytes", "1"]);
+  assert.deepEqual(record.named("link"), [[false], [true]]);
+  assert.deepEqual(record.named("request"), [[asked(7)]]);
+  assert.deepEqual(record.seqs(), [40]);
+});
+
+test("remotely a failed stub fetch is tried again one at a time, only while state.json lists the stub, and a gone segment ends the tries", async () => {
+  const both = remoteState({ segments: [{ first: 1, bytes: ATTACH_BYTES }, { first: 40, bytes: 100 }], requests: [stubOf(7), stubOf(8)] });
+  const eight = { ...both, requests: [stubOf(8)] };
+  let open = 0;
+  let most = 0;
+  const slow = (reply) => async () => {
+    open += 1;
+    most = Math.max(most, open);
+    await new Promise((resolve) => setImmediate(resolve));
+    open -= 1;
+    if (reply instanceof Error) throw reply;
+    return { code: 0, stdout: JSON.stringify(reply), stderr: "" };
+  };
+  const replies = [latest({ state: both }), new Error("down"), new Error("down"), page([note(40)], { state: eight }), page([note(20)], { gap: true, state: eight }), page([note(41)], { state: eight })];
+  const { io, record } = await remote(replies.map(slow));
+  assert.deepEqual(io.calls.map((call) => call.args[5]), ["latest", "7", "8", "40", "8", "41", "42"]);
+  assert.deepEqual(record.named("request"), []);
+  assert.deepEqual(record.named("reset"), []);
+  assert.deepEqual(record.seqs(), [40, 41]);
+  assert.equal(most, 1);
+});
+
+function failingIo(host, failing) {
+  const io = localIo(host);
+  const read = io.read;
+  io.read = async (path) => {
+    if (failing.delete(path)) throw new Error("EIO");
+    return read(path);
+  };
+  return io;
+}
+
+test("locally a stub read that fails is tried again on the next read, and its request then arrives", async () => {
+  const pad = (seq) => note(seq, "x".repeat(ATTACH_BYTES / 5));
+  const host = hostFolder({ segments: [[pad(1), asked(2)], [pad(3)], [pad(4)], [pad(5)], [pad(6)], [pad(7)]] });
+  host.patch({ requests: [stubOf(2)] });
+  const io = failingIo(host, new Set([segmentPath(1)]));
+  const record = recorder();
+  const source = createSource({ id: ID, root: ROOT, sink: record.sink, io });
+  source.start();
+  await settle();
+  assert.deepEqual(record.named("request"), []);
+  assert.deepEqual(record.named("error").map(([error]) => [error.path, error.reason]), [[segmentPath(1), "unreadable"]]);
+  await source.tick();
+  assert.deepEqual(record.named("request"), [[asked(2)]]);
+  const firstReads = () => io.reads.filter((path) => path === segmentPath(1)).length;
+  const before = firstReads();
+  await source.tick();
+  assert.equal(firstReads(), before);
+  assert.equal(io.most, 1);
+});
+
+test("locally a failed stub read is tried again only while state.json lists the stub, and a gone segment ends the tries", async () => {
+  const pad = (seq) => note(seq, "x".repeat(ATTACH_BYTES / 5));
+  const host = hostFolder({ segments: [[pad(1), asked(2)], [asked(3), pad(4)], [pad(5)], [pad(6)], [pad(7)], [pad(8)]] });
+  host.patch({ requests: [stubOf(2), stubOf(3)] });
+  const io = failingIo(host, new Set([segmentPath(1), segmentPath(3)]));
+  const record = recorder();
+  const source = createSource({ id: ID, root: ROOT, sink: record.sink, io });
+  source.start();
+  await settle();
+  assert.deepEqual(record.seqs(), [5, 6, 7, 8]);
+  host.patch({ requests: [stubOf(3)] });
+  host.files.delete(segmentPath(3));
+  const stubReads = () => io.reads.filter((path) => path === segmentPath(1) || path === segmentPath(3));
+  await source.tick();
+  assert.deepEqual(stubReads(), [segmentPath(3)]);
+  await source.tick();
+  assert.deepEqual(stubReads(), [segmentPath(3)]);
+  assert.deepEqual(record.named("request"), []);
+  assert.equal(io.most, 1);
+});
