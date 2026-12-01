@@ -61,6 +61,9 @@ export async function resolve(specifier, context, next) {
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const { default: AgentChat, CATCH_UP_MS } = await import("../mods/agent-chat/main.js");
+const copyOf = async (name) => (await import(`../mods/agent-chat/main.js?copy=${name}`)).default;
+const Launcher = await copyOf("launcher");
+const { START_KEY, START_MS } = await import("../mods/agent-chat/launch.js");
 const { LOAD_MS, READ_MS, STUCK_MS, stops } = await import("../mods/agent-chat/card.js");
 const { TYPE_MS } = await import("../mods/agent-chat/dialog.js");
 const { permissionStops } = await import("../mods/agent-chat/permission.js");
@@ -207,9 +210,9 @@ function context() {
 
 const settle = async () => { for (let i = 0; i < 10; i += 1) await new Promise((r) => setTimeout(r, 10)); };
 
-async function open(props = { terminal: "t1" }) {
+async function open(props = { terminal: "t1" }, Chat = AgentChat) {
   globalThis.shownProps = props;
-  const view = new AgentChat();
+  const view = new Chat();
   views.push(view);
   const cx = context();
   view.init(props, cx);
@@ -339,7 +342,7 @@ async function launchFrom(target, list = chatSpaces(), makes = true) {
     commands.push([name, args]);
     if (makes && name === "pane.split" && args.mod === "agent-chat") livePanes = [...livePanes, { pane: `chat-new-${(paneCount += 1)}`, terminal: null, mod: "agent-chat", tab: "tab1" }];
   };
-  await open({ overlay: "ov-1" });
+  await open({ overlay: "ov-1" }, Launcher);
   const split = commands.find(([name]) => name === "pane.split");
   return split?.[1] ?? null;
 }
@@ -381,7 +384,7 @@ test("a new chat checks the install, starts the host with hc run, and then draws
   assert.ok(calls.slice(0, first).every(([kind]) => kind === "exec"));
   assert.ok(versionCalls(calls).length <= 1);
   assert.deepEqual(calls[first][1], [
-    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id}`, "--cwd", "/work/demo",
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id.slice(0, 29)}`, "--cwd", "/work/demo",
     "--label", `agent-chat.session=${id}`,
     "--", "node", chatHostPath, "run", "--id", id,
   ]);
@@ -407,7 +410,7 @@ test("a new chat on a remote machine checks the install there first and passes -
   assert.deepEqual(calls[check], ["exec", "node", [`.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, "version"], { on: "vps" }]);
   assert.ok(check < run);
   assert.deepEqual(calls[run][1], [
-    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id}`, "--cwd", "/home/me/site", "--on", "vps",
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id.slice(0, 29)}`, "--cwd", "/home/me/site", "--on", "vps",
     "--label", `agent-chat.session=${id}`,
     "--", "node", `/home/me/.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, "run", "--id", id,
   ]);
@@ -494,7 +497,7 @@ test("a palette split that makes no pane leaves no start behind, so a pane opene
         commands.push([name, args]);
         throw new Error("split refused");
       };
-      await open({ overlay: "ov-1" });
+      await open({ overlay: "ov-1" }, Launcher);
     }
     const split = failing ? commands.find(([name]) => name === "pane.split")[1] : await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" }, chatSpaces(), false);
     assert.equal(notes.length, 1, String(failing));
@@ -502,6 +505,66 @@ test("a palette split that makes no pane leaves no start behind, so a pane opene
     await until(() => draw(view).includes("Session not found"));
     assert.ok(!calls.some(([kind, args]) => kind === "hc" && args[0] === "run"), String(failing));
   }
+});
+
+const hostRuns = (calls) => calls.filter(([kind, args]) => kind === "hc" && args[0] === "run").map(([, args]) => args[args.indexOf("--id") + 1]);
+
+test("a pane in a mod copy apart from the launcher's checks the install, runs hc and waits, in that pane", async () => {
+  const calls = chatMachine({ writes: false, state: "live" });
+  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  const { view } = await open(split.props, await copyOf("pane-a"));
+  await until(() => calls.some(([kind, args]) => kind === "hc" && args[0] === "get"));
+  const run = calls.findIndex(([kind, args]) => kind === "hc" && args[0] === "run");
+  assert.equal(versionCalls(calls.slice(0, run)).length, 1);
+  assert.deepEqual(hostRuns(calls), [split.props.session]);
+  hostWrites(split.props.session, [sdkReply(1)]);
+  await until(() => seen(view).includes("Host reply 1"), 5000);
+});
+
+test("a pane reopened, or restored in a fresh mod copy, for a session whose start was taken starts no second host", async () => {
+  const calls = chatMachine();
+  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  const first = await open(split.props, await copyOf("pane-b"));
+  await until(() => seen(first.view).includes("Host reply 1"));
+  for (const Chat of [await copyOf("pane-b"), await copyOf("restored")]) {
+    const { view } = await open(split.props, Chat);
+    await until(() => seen(view).includes("Host reply 1"));
+  }
+  assert.deepEqual(hostRuns(calls), [split.props.session]);
+});
+
+test("two quick launches each hand their own start to their own pane", async () => {
+  const calls = chatMachine();
+  const one = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  const two = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  assert.notEqual(one.props.session, two.props.session);
+  const second = await open(two.props, await copyOf("pane-c"));
+  const first = await open(one.props, await copyOf("pane-d"));
+  await until(() => seen(second.view).includes("Host reply 1") && seen(first.view).includes("Host reply 1"));
+  assert.deepEqual(hostRuns(calls), [two.props.session, one.props.session]);
+});
+
+test("a hand-off as old as the start window starts no host", async () => {
+  const calls = chatMachine();
+  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  const real = Date.now;
+  Date.now = () => real() + START_MS;
+  try {
+    const { view } = await open(split.props, await copyOf("late"));
+    await until(() => draw(view).includes("Session not found"));
+  } finally {
+    Date.now = real;
+  }
+  assert.deepEqual(hostRuns(calls), []);
+});
+
+test("a hand-off left in the shared value from before a restart starts no host in a restored pane", async () => {
+  const calls = chatMachine();
+  const id = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11";
+  store[START_KEY] = { [id]: { folder: "/work/demo", space: "s1", tab: "tab1", at: Date.now() - START_MS } };
+  const { view } = await open({ session: id, machine: null }, await copyOf("after-restart"));
+  await until(() => draw(view).includes("Session not found"));
+  assert.deepEqual(hostRuns(calls), []);
 });
 
 test("a chat closed during the start wait attaches nothing once state.json appears", async () => {

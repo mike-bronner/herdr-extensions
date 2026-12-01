@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInstaller } from "../mods/agent-chat/install.js";
-import { READ_LINES, REASON_CHARS, SHOW_HOST, START_WAIT_MS, chatText, folderIn, launchChat, runArgs, sessionOf, showsHost, startChat, startHost } from "../mods/agent-chat/launch.js";
+import { READ_LINES, REASON_CHARS, SHOW_HOST, START_MS, START_WAIT_MS, chatText, folderIn, launchChat, offerStart, runArgs, sessionOf, showsHost, startChat, startHost, takeStart } from "../mods/agent-chat/launch.js";
 import { BEAT_MS, TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 
 const SOURCE = fileURLToPath(new URL("../mods/agent-chat/host/", import.meta.url));
@@ -52,15 +52,52 @@ const kinds = (io) => io.hcs.map((args) => args[0]);
 
 test("the hc run line holds exactly the doc's arguments and label, with no --on for this computer", () => {
   assert.deepEqual(runArgs({ id: ID, cwd: "/work/demo", host: HOST }), [
-    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${ID}`, "--cwd", "/work/demo",
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", "ac-5f0c2a9e-1b7d-4c3a-9e21-0d6f4", "--cwd", "/work/demo",
     "--label", `agent-chat.session=${ID}`,
     "--", "node", HOST, "run", "--id", ID,
   ]);
 });
 
+test("the hc name is ac- and the session id's first 29 characters, within hc's 1-32 of a-z 0-9 - _ .", () => {
+  for (const id of [ID, "ffffffff-ffff-4fff-bfff-ffffffffffff", "00000000-0000-4000-8000-000000000000"]) {
+    const args = runArgs({ id, cwd: "/w", host: HOST });
+    const name = args[args.indexOf("--name") + 1];
+    assert.equal(name, `ac-${id.slice(0, 29)}`);
+    assert.equal(name.length, 32);
+    assert.match(name, /^[a-z0-9][a-z0-9._-]{0,31}$/);
+  }
+});
+
+test("a start offered for a session is taken once, by that session, while it is under the start window old", () => {
+  const OTHER = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  const start = { folder: "/work/demo", space: "s1", tab: "tab4" };
+  const offered = offerStart(offerStart(undefined, ID, start, 1000), OTHER, { folder: null, space: "s1", tab: null }, 1001);
+  assert.deepEqual(takeStart(offered, ID, 1000 + START_MS - 1), { start: { ...start, at: 1000 }, rest: { [OTHER]: { folder: null, space: "s1", tab: null, at: 1001 } } });
+  assert.deepEqual(takeStart(takeStart(offered, ID, 1002).rest, ID, 1003).start, null);
+  assert.deepEqual(takeStart(offered, ID, 1000 + START_MS), { start: null, rest: { [OTHER]: { folder: null, space: "s1", tab: null, at: 1001 } } });
+  assert.deepEqual(takeStart(offered, ID, 999).start, null);
+  assert.deepEqual(takeStart(offered, "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11", 1002).start, null);
+});
+
+test("offering a start drops stale and malformed entries, and taking one never returns a malformed entry", () => {
+  const good = { folder: "/w", space: "s1", tab: "t1", at: 1000 };
+  const bad = {
+    "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c12": { ...good, at: 1000 - START_MS },
+    "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c13": { ...good, at: "1000" },
+    "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c14": { ...good, space: null },
+    "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c15": { ...good, folder: 7 },
+    "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c16": { ...good, tab: {} },
+    "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c17": null,
+    "5F0C2A9E-1B7D-4C3A-9E21-0D6F4B8A7C18": good,
+  };
+  assert.deepEqual(offerStart(bad, ID, { folder: "/w", space: "s1", tab: "t1" }, 1000), { [ID]: good });
+  for (const id of Object.keys(bad)) assert.equal(takeStart(bad, id, 1000).start, null, id);
+  for (const value of [null, "x", 7, [good]]) assert.deepEqual(takeStart(value, ID, 1000), { start: null, rest: {} });
+});
+
 test("a remote machine adds --on before the label", () => {
   assert.deepEqual(runArgs({ id: ID, machine: "vps", cwd: "/home/me/x", host: "/home/me/h.mjs" }), [
-    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${ID}`, "--cwd", "/home/me/x", "--on", "vps",
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", "ac-5f0c2a9e-1b7d-4c3a-9e21-0d6f4", "--cwd", "/home/me/x", "--on", "vps",
     "--label", `agent-chat.session=${ID}`,
     "--", "node", "/home/me/h.mjs", "run", "--id", ID,
   ]);

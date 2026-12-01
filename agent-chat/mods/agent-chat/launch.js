@@ -3,6 +3,8 @@ import { BEAT_MS, TAIL_TIMEOUT_MS } from "./source.js";
 
 export const START_WAIT_MS = 30000;
 export const SHOW_HOST = "agent-chat.showHost";
+export const START_KEY = "agent-chat.start";
+export const START_MS = 30000;
 export const REASON_CHARS = 2048;
 export const READ_LINES = 20;
 
@@ -29,6 +31,18 @@ export function showsHost(text) {
   return parse(text)?.[SHOW_HOST] === true;
 }
 
+const textOrNull = (value) => value === null || typeof value === "string";
+const startOf = (entry, now) => entry !== null && typeof entry === "object" && Number.isFinite(entry.at) && now - entry.at >= 0 && now - entry.at < START_MS
+  && textOrNull(entry.folder) && typeof entry.space === "string" && textOrNull(entry.tab);
+const freshStarts = (value, now) => Object.fromEntries(Object.entries(value !== null && typeof value === "object" ? value : {}).filter(([id, entry]) => UUID.test(id) && startOf(entry, now)));
+
+export const offerStart = (value, id, start, now) => ({ ...freshStarts(value, now), [id]: { ...start, at: now } });
+
+export function takeStart(value, id, now) {
+  const { [id]: start = null, ...rest } = freshStarts(value, now);
+  return { start, rest };
+}
+
 export function folderIn(folder, home) {
   if (typeof folder !== "string" || folder === "" || folder === "~") return home;
   return folder.startsWith("~/") ? `${home}${folder.slice(1)}` : folder;
@@ -36,7 +50,7 @@ export function folderIn(folder, home) {
 
 export function runArgs({ id, machine = null, cwd, host, space = null, tab = null }) {
   return [
-    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id}`, "--cwd", cwd,
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id.slice(0, 29)}`, "--cwd", cwd,
     ...(machine ? ["--on", machine] : []),
     "--label", `agent-chat.session=${id}`,
     ...(space && tab ? ["--label", `herdr.space=${localId(space)}`, "--label", `herdr.tab=${localId(tab)}`] : []),

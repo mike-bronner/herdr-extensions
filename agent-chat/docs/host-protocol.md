@@ -25,7 +25,7 @@ path is removed.
 The mod starts a host with `hc`:
 
 ```
-hc run --bg --json --no-parent --outlive-parent --name ac-<id> --cwd <folder> [--on <machine>] --label agent-chat.session=<id> -- node <root>/host/<version>/host.mjs run --id <id> [--resume] [--model <model>] [--permission-mode <mode>]
+hc run --bg --json --no-parent --outlive-parent --name ac-<id29> --cwd <folder> [--on <machine>] --label agent-chat.session=<id> -- node <root>/host/<version>/host.mjs run --id <id> [--resume] [--model <model>] [--permission-mode <mode>]
 ```
 
 - `<root>` is the agent-chat folder on that machine (see "The folder").
@@ -36,6 +36,12 @@ hc run --bg --json --no-parent --outlive-parent --name ac-<id> --cwd <folder> [-
 - `<version>` is the host version the mod installed there (see "Versions,
   install and update").
 - `<id>` is a new lowercase UUID from `randomUUID()`.
+- `<id29>` is the first 29 characters of `<id>`, so the terminal's name
+  is 32 characters, the most `hc` accepts. `hc` allows only `a-z 0-9 - _ .`
+  in a name, starting with a letter or a digit, and a full `ac-<id>` is 39
+  characters, which `hc` refuses. The 29 characters still hold 94 random
+  bits, so two live hosts with one name are not a real risk. The folder,
+  the `agent-chat.session` label and `--id` keep the full `<id>`.
 - `<folder>` is the space's folder, with a leading `~` expanded with the
   machine's home, or the machine's home when the space has no folder.
 - `--on` is there only for a remote machine.
@@ -82,8 +88,8 @@ hc run --bg --json --no-parent --outlive-parent --name ac-<id> --cwd <folder> [-
   `host.mjs` from the source tree, only from `<root>/host/<version>/`.
 - `<id>` is the session's id: the Claude Code session id the host started
   or resumed, a lowercase UUID such as `5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11`.
-  The host refuses any other shape, so the id is safe in a path and an
-  `hc` name.
+  The host refuses any other shape, so the id is safe in a path, and so is
+  the `hc` name the mod derives from it.
 - `<first seq>` is the `seq` of a segment's first line, as 12 digits with
   leading zeros, such as `000000000001.jsonl`. Name order is seq order.
 - `<time>` is `Date.now()` as 13 digits with leading zeros. `<uuid>` is a
@@ -167,6 +173,7 @@ figure in that section, such as the 2 KiB of a `notice` text.
 | bang command | 16 KiB | The command of one `!` line |
 | stop | 5 s | Wait for Claude Code to end after `stop` or a signal, and again after `SIGKILL` |
 | start wait | 30 s | Wait for a new host's `state.json` after `hc run`, before the mod attaches |
+| start hand-off | 30 s | Age of an `agent-chat.start` entry, past which a pane takes it as no start |
 | bang output | the last 30,000 characters, at most 24 KiB | Output kept per stream of one `!` line |
 | tasks | 50 | Tasks listed in `state.json` |
 | bang time | 120 s | Run time of one `!` line |
@@ -1730,18 +1737,30 @@ instead mean the old terminal path, which stays until the removal unit
 The palette's **Agent chat** starts a new chat in the focused space. It
 makes a new `<id>`, and splits a chat pane to the right of the focused
 pane, or of a pane in the focused tab when no pane has focus, with props
-`{session: <id>, machine}`. It records the start, with the space's folder,
-space and tab, in the mod copy's memory. When the split makes no pane, it
-drops the record and shows a notice. The pane then does three things
-in order, and shows each step and any failure in the chat:
+`{session: <id>, machine}`. The launcher and the pane run in different
+mod copies, which share no memory. So before the split, the launcher
+hands the start over in the shared value `agent-chat.start`, an object
+keyed by `<id>`:
+`{"<id>": {"folder": <folder or null>, "space": <space>, "tab": <tab or null>, "at": <time>}}`.
+It keeps the other entries that are still under **start hand-off** old, so two quick
+launches each keep their own start, and drops the rest. When the split
+makes no pane, it removes its entry and shows a notice.
+
+When the pane opens, it takes the entry for its `<id>` out of
+`agent-chat.start`, but only when the entry is under **start hand-off** old and well
+formed. A missing, older or malformed entry is no start. The pane then
+does three things in order, and shows each step and any failure in the
+chat:
 
 1. It runs the install check for the machine (see "Install on a machine").
-2. If this mod copy recorded a start for `<id>`, it starts the host with
-   `hc run` and waits as "Attach" step 1 says.
+2. If it took a start for `<id>`, it starts the host with `hc run` and
+   waits as "Attach" step 1 says.
 3. It attaches.
 
-A pane whose `<id>` has no recorded start, such as after a Herdr restart,
-only checks the install and attaches.
+A pane that took no start, such as a pane restored after a Herdr restart
+or opened again later, only checks the install and attaches. It never
+starts a second host for the same `<id>`, because the first pane removed
+the entry.
 
 Until the removal unit, the palette also has **Agent chat (terminal)**,
 which opens the old terminal path. The `agent-chat-pane` header copy of the
@@ -1758,7 +1777,7 @@ When a chat pane opens, and after any Herdr restart, the mod copy:
 1. Reads `state.json` and `init.json`: locally with `readTextFile`,
    remotely with `tail --from latest --with-init`. With no folder, or no
    `state.json`, it shows "Session not found" with Resume (below), with
-   one exception: right after this mod copy starts a host with `hc run`.
+   one exception: right after this pane starts a host with `hc run`.
    A new host writes `state.json` only at startup step 8, and its sibling
    checks can take several seconds before that. So after `hc run`, the
    launcher (unit 10) reads `state.json` again every **beat**, or calls

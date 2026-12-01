@@ -11,7 +11,7 @@ import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LAUNCH_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, terminalAsked, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
 import { createInstaller } from "./install.js";
-import { chatText, launchChat, sessionOf } from "./launch.js";
+import { START_KEY, chatText, launchChat, offerStart, sessionOf, takeStart } from "./launch.js";
 import { createSource, streamSink } from "./source.js";
 import { createStream } from "./stream.js";
 import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
@@ -106,7 +106,6 @@ function files(cx) {
   };
 }
 
-const starts = new Map();
 let installer = null;
 
 const installerOf = () => (installer ??= createInstaller({
@@ -154,12 +153,12 @@ function launch(overlay) {
   const session = randomUUID();
   const machine = space.machine ?? null;
   const before = panes();
-  starts.set(session, { folder: space.folder, space: space.id, tab: target.tab });
+  setShared(START_KEY, offerStart(shared(START_KEY), session, { folder: space.folder ?? null, space: space.id, tab: target.tab ?? null }, Date.now()));
   try {
     run("pane.split", { direction: "right", pane, mod: "agent-chat", props: { session, machine } });
   } catch {}
   if (newChatPane(before, panes())) return;
-  starts.delete(session);
+  setShared(START_KEY, takeStart(shared(START_KEY), session, Date.now()).rest);
   notify({ title: "Agent chat", body: "Herdr could not open a chat pane.", level: "error" });
 }
 
@@ -337,10 +336,10 @@ export default class AgentChat extends View {
     this.views = new WeakMap();
     this.previews = previewsOf();
     if (checking()) return;
+    const { start, rest } = takeStart(shared(START_KEY), session.id, Date.now());
+    if (start) setShared(START_KEY, rest);
     cx.spawn(async (cx) => this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms)));
     cx.spawn(async (cx) => {
-      const start = starts.get(session.id) ?? null;
-      starts.delete(session.id);
       const ready = await launchChat({
         ...session,
         start,
