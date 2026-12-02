@@ -783,11 +783,11 @@ attaches.
   queued item text in `queue.items` and `ended.unsent`. The queue, or
   `ended.unsent` after exit, is bounded by **pending**, the one running `!`
   line in `bangs` by **bang command**, and `tasks` by **tasks**: the oldest
-  tasks leave first, and each `description` is cut to 1 KiB. Together these
-  stay well under **state**. At exit `queue.items` is empty and every
-  request has been cancelled, so the exit write fits as well. Requests have
-  no such bound while the host runs, so when the file would still pass
-  **state**,
+  tasks leave first, and each `description` and `step` is cut to 1 KiB.
+  Together these stay well under **state**. At exit `queue.items` is empty
+  and every request has been cancelled, so the exit write fits as well.
+  Requests have no such bound while the host runs, so when the file would
+  still pass **state**,
   the host turns requests into stubs, the largest first, until it fits. A
   stub is `{request_id, type, tool_name, tool_use_id, agent_id, seq, stub:
   true}`, and the mod reads the full request from the log line at `seq`.
@@ -826,11 +826,13 @@ attaches.
 - `pending_context` counts the `!` results that wait for the next user
   message.
 - `tasks` lists the tasks started and not yet ended: `[{task_id,
-  tool_use_id, description, subagent_type, task_type, started_at,
+  tool_use_id, description, subagent_type, task_type, started_at, step,
   last_tool_name, usage}]`. `task_started` adds a task, replacing one with
-  the same `task_id`. `task_progress` updates its `description`,
-  `last_tool_name` and `usage`. `task_notification` removes it, and so does
-  `task_updated` whose `patch.status` is `completed`, `failed` or `killed`.
+  the same `task_id`, with the task's own `description` and a null `step`.
+  `task_progress` sets `step` from its own `description`, and updates
+  `last_tool_name` and `usage`. The task's `description` stays.
+  `task_notification` removes it, and so does `task_updated` whose
+  `patch.status` is `completed`, `failed` or `killed`.
 - `ended` is null while the host runs. At exit it becomes `{at, code,
   reason, unsent}`, with `unsent` as in the `exit` line, and `beat_at` stops
   changing. A lost host leaves `ended` null, and then `queue.items` is the
@@ -1298,8 +1300,9 @@ joins the picked labels and the own answer with `, `.
   cannot write or send, keep the card open with the reason, and Send can
   try again.
 - A sub-agent's question names the agent from `agent_id`: its type and
-  task, as the agents strip shows them. A sub-agent the stream does not
-  know yet shows as a sub-agent with no name.
+  task, as the agents strip shows them. A sub-agent that neither
+  `state.tasks` nor a `task_started` line has named shows as a sub-agent
+  with no name.
 - The message box keeps working while a card is open: a message, a `!`
   line or a command goes out as usual. A drop or a pick attaches to the
   box, never to the card.
@@ -1816,7 +1819,7 @@ Both live in `mods/agent-chat/host/version.json`, which the mod reads and
 the install copies next to `host.mjs`:
 
 ```json
-{"protocol": 1, "version": "1.2.0", "sdk": "0.3.332"}
+{"protocol": 1, "version": "1.3.0", "sdk": "0.3.332"}
 ```
 
 `sdk` is the exact SDK version the install pins. It repeats the pin in
@@ -2078,6 +2081,44 @@ When a chat pane opens, and after any Herdr restart, the mod copy:
    the same millisecond shows as a card that closes at once. A stub in
    `state.requests` whose `seq` lies before the read range is read by its
    `seq`, as "`state.json`" says.
+   The agents strip works the same way. The mod takes `state.tasks` from
+   the first `state.json` of a run only, as one running row per task, and
+   draws it before it reads the log. A row's task is the task's
+   `description`, and its current step is `step`. It then follows the
+   `task_*` lines (see "Sub-agents"). A `task_*` line whose `at` is before
+   that `state.json`'s `beat_at` is a replay that `state.tasks` already
+   holds, so it changes no row. A `task_*` line with no `at` cannot be
+   placed, so it changes no row either. So a task that ended before the
+   attach never shows, and the strip never blanks and fills again:
+   - `task_started` adds a row, or replaces the row with that `task_id`.
+     Its `at` is the start, and `spawn_depth` sets the indent.
+   - `task_progress` sets the row's current step from `description`, and
+     its tokens from `usage.total_tokens`.
+   - `task_updated` whose `patch.status` is `completed`, `failed` or
+     `killed`, and any `task_notification`, end the row. Only `completed`
+     ends it as done, and the rest end it as failed. An ended row stays
+     as the terminal pane's strip keeps one: a minute when done, five
+     minutes when failed.
+   - A row's type is `subagent_type`, or `Bash` for a `local_bash` task,
+     or else `task_type`.
+   - The main agent's row comes from `session_state`. `running` shows it
+     working. `requires_action` shows it waiting on the user when one of
+     the open cards is its own, or when no card is open yet, and working
+     otherwise. `idle` shows it done. Its time runs from the `at` of the
+     last `system/init` line, and ends at the `at` of the last `result`
+     line.
+   - A card waits on the row of the agent that asked. That is the main
+     agent's row for a card with no `agent_id` and no
+     `parent_tool_use_id`. Otherwise it is the running task row whose
+     `task_id` is the card's `agent_id`, or, when no row matches that, the
+     one whose `tool_use_id` is its `parent_tool_use_id`. The strip's
+     waiting count is the number of open cards. A row that waits with no
+     card, such as the main agent's while `requires_action` has no card
+     yet, is not in that count, and the heading lists it with the running
+     rows.
+   - When a reply or `state.json` shows another `run`, the rows stay until
+     the new run's first `state.json` replaces them. When the host ends,
+     the running rows go.
 4. Follows the log:
    - Locally: `watchFolder(<root>/hosts/<id>)`. On each batch it reads the
      segment it is in again and converts only the text after the character
@@ -2231,6 +2272,9 @@ length.
 - Open cards: one per open request, which `state.json` bounds by
   **state**, with the picks and own answer typed into each. A card's
   state goes when its request closes.
+- The agents strip: at most **tasks** task rows. When a new row passes
+  it, an ended row goes first, else the oldest. Each row keeps its type,
+  and its task and current step cut to 80 characters.
 - `state.json` and `init.json`: the latest of each, at most **state** and
   **init**. Of `init.json` and `commands_changed`, the pane keeps only the
   command list it draws. A local session pane also keeps its last disk

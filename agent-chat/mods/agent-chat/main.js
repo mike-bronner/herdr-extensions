@@ -17,6 +17,7 @@ import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
 import { createSource, streamSink } from "./source.js";
+import { createTasks, sessionCrew, sessionHeading } from "./tasks.js";
 import { createStream } from "./stream.js";
 import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
@@ -436,7 +437,8 @@ export default class AgentChat extends View {
   attachChat(ready, cx) {
     const { id, machine } = this.chat;
     const outbox = createOutbox();
-    const feed = { ready: false, version: 0, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => sink.stream().lead(), agents: () => sink.stream().agents() };
+    const tasks = createTasks();
+    const feed = { ready: false, version: 0, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => ({ ...sink.stream().lead(), ...tasks.lead() }), agents: () => tasks.agents() };
     const changed = (patch = {}) => this.chatChanged(patch, cx);
     const learn = (take) => {
       take(this.known);
@@ -448,10 +450,12 @@ export default class AgentChat extends View {
     this.requests = requests;
     const closeCards = () => {
       requests.end();
+      tasks.end();
       this.requestCards(cx);
     };
     const base = streamSink(createStream, {
       state: (state) => {
+        tasks.state(state);
         if (requests.state(state)) this.requestCards(cx);
         const queued = outbox.state(state);
         const patch = { hostState: state.session_state, ...(machine ? {} : { cwd: state.cwd }) };
@@ -484,6 +488,7 @@ export default class AgentChat extends View {
       reset: () => {
         outbox.reset();
         requests.reset();
+        tasks.reset();
         this.requestCards(cx);
         learn((known) => known.reset());
         starting.reset();
@@ -495,6 +500,7 @@ export default class AgentChat extends View {
       line: (line) => {
         base.line(line);
         outbox.line(line);
+        tasks.line(line);
         this.requestLine(requests.line(line), cx);
         starting.line(line);
         if (line.kind === "sdk" && isCommandsChanged(line.msg)) learn((known) => known.changed(line.msg));
@@ -2336,6 +2342,7 @@ export default class AgentChat extends View {
   crew() {
     if (!this.feed?.ready) return [];
     const now = Date.now();
+    if (this.chat) return sessionCrew({ turns: this.feed.turns(), stat: this.feed.lead(), state: this.chat.end ? "idle" : this.chat.hostState, cards: this.visible(), tasks: this.feed.agents(), now });
     const lead = claudeIn(terminals(), this.terminal) ? leadAgent(this.feed.turns(), this.feed.lead(), this.agentStatus(), this.visible()[0]) : null;
     return [...activity(lead ? [lead] : [], now), ...activity(this.feed.agents(), now)];
   }
@@ -2446,7 +2453,7 @@ export default class AgentChat extends View {
   strip(t, crew) {
     const now = Date.now();
     return [
-      div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(column().child(crewHeading(crew))),
+      div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(column().child(this.chat ? sessionHeading(crew, this.visible()) : crewHeading(crew))),
       v_flex().id("chat-agents-list").flex_shrink(1).min_h(0).max_h(CREW_ROWS * CREW_ROW_HEIGHT + CREW_PAD).px(12).pb(CREW_PAD).overflow_y_scroll()
         .child(column().children(crew.map((agent) => this.crewRow(t, agent, agent.waiting ? { ...crewLine(agent, now), status: "waiting", note: agent.waiting } : crewLine(agent, now))))),
     ];

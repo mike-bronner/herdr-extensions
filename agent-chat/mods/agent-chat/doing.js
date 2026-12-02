@@ -32,8 +32,10 @@ export const LEAD_ID = "main";
 
 const ASKING = "asking a question";
 
+export const waitingFor = (card) => (card.kind === "permission" ? "waiting for approval" : ASKING);
+
 function waitOf(turn, status, card) {
-  if (card) return card.kind === "permission" ? "waiting for approval" : ASKING;
+  if (card) return waitingFor(card);
   if ((status === "working" || status === "blocked") && asksNow(turn)) return ASKING;
   return status === "blocked" ? "waiting for you" : null;
 }
@@ -61,9 +63,8 @@ export function leadAgent(turns, stat, status, card) {
   };
 }
 
-export function crewHeading(crew) {
-  const waiting = crew.filter((agent) => agent.waiting).length;
-  const summary = crewSummary(crew.filter((agent) => !agent.waiting));
+export function crewHeading(crew, waiting = crew.filter((agent) => agent.waiting).length, listed = crew.filter((agent) => !agent.waiting)) {
+  const summary = crewSummary(listed);
   return waiting ? summary.replace(/^Agents/, `Agents · ${waiting} waiting`) : summary;
 }
 

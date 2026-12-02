@@ -1,0 +1,127 @@
+import { cleanStep, crewHeading, leadAgent, waitingFor } from "./doing.js";
+import { activity } from "./panel.js";
+import { TASK_LIMIT } from "./stream.js";
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const asList = (value) => (Array.isArray(value) ? value : []);
+const asText = (value) => (typeof value === "string" ? value : "");
+const finite = (value) => (Number.isFinite(value) ? value : null);
+const ENDED = new Set(["completed", "failed", "killed"]);
+const TASK_NAMES = new Map([["local_bash", "Bash"]]);
+
+const typeOf = (subagentType, taskType) => asText(subagentType) || TASK_NAMES.get(asText(taskType)) || asText(taskType);
+const tokensOf = (usage) => finite(usage?.total_tokens);
+
+function rowOf(entry, started, depth) {
+  return {
+    agentId: asText(entry.task_id),
+    toolUseId: asText(entry.tool_use_id),
+    status: "running",
+    type: typeOf(entry.subagent_type, entry.task_type),
+    description: cleanStep(entry.description),
+    depth,
+    started,
+    last: null,
+    tokens: tokensOf(entry.usage),
+    doing: cleanStep(entry.step),
+  };
+}
+
+export function createTasks(limit = TASK_LIMIT) {
+  const tasks = new Map();
+  const lead = { woke: null, last: null };
+  let fresh = true;
+  let since = -Infinity;
+
+  function put(row) {
+    tasks.delete(row.agentId);
+    tasks.set(row.agentId, row);
+    while (tasks.size > limit) {
+      const gone = [...tasks.values()].find((task) => task.status !== "running") ?? tasks.values().next().value;
+      tasks.delete(gone.agentId);
+    }
+  }
+
+  function finish(task, status, at) {
+    task.status = status === "completed" ? "done" : "error";
+    task.last ??= at;
+  }
+
+  function state(next) {
+    if (!fresh || !isObject(next)) return false;
+    fresh = false;
+    since = Number.isFinite(next.beat_at) ? next.beat_at : -Infinity;
+    tasks.clear();
+    for (const entry of asList(next.tasks)) if (isObject(entry) && asText(entry.task_id)) put(rowOf(entry, finite(entry.started_at), 1));
+    return true;
+  }
+
+  function task(msg, at) {
+    if (!Number.isFinite(at) || at < since) return false;
+    const id = asText(msg.task_id);
+    const known = tasks.get(id);
+    if (msg.subtype === "task_started" && id) put(rowOf(msg, at, Number.isInteger(msg.spawn_depth) && msg.spawn_depth > 0 ? msg.spawn_depth : 1));
+    else if (!known) return false;
+    else if (msg.subtype === "task_progress") Object.assign(known, { doing: cleanStep(msg.description), tokens: tokensOf(msg.usage) ?? known.tokens });
+    else if (msg.subtype === "task_updated" && ENDED.has(msg.patch?.status)) finish(known, msg.patch.status, finite(msg.patch.end_time) ?? at);
+    else if (msg.subtype === "task_notification") {
+      finish(known, asText(msg.status), at);
+      known.tokens = tokensOf(msg.usage) ?? known.tokens;
+    } else return false;
+    return true;
+  }
+
+  function line(entry) {
+    if (!isObject(entry) || entry.kind !== "sdk" || !isObject(entry.msg)) return false;
+    const { msg } = entry;
+    const at = finite(entry.at);
+    if (msg.type === "result") lead.last = at;
+    else if (msg.type === "system" && msg.subtype === "init") lead.woke = at;
+    else if (msg.type === "system" && asText(msg.subtype).startsWith("task_")) return task(msg, at);
+    else return false;
+    return true;
+  }
+
+  function end() {
+    for (const [id, row] of tasks) if (row.status === "running") tasks.delete(id);
+  }
+
+  return {
+    state,
+    line,
+    end,
+    reset: () => {
+      fresh = true;
+    },
+    lead: () => ({ ...lead }),
+    agents: () => [...tasks.values()].map((row) => ({ ...row })),
+  };
+}
+
+const ownCard = (card) => !card.agent_id && !card.parent_tool_use_id;
+
+function askers(tasks, cards) {
+  const running = tasks.filter((task) => task.status === "running");
+  const asked = new Map();
+  for (const card of cards.filter((item) => !ownCard(item))) {
+    const row = running.find((task) => card.agent_id && task.agentId === card.agent_id) ?? running.find((task) => card.parent_tool_use_id && task.toolUseId === card.parent_tool_use_id);
+    if (row && !asked.has(row.agentId)) asked.set(row.agentId, card);
+  }
+  return asked;
+}
+
+export function sessionCrew({ turns, stat, state, cards, tasks, now }) {
+  const open = asList(cards).filter(isObject);
+  const own = open.find(ownCard) ?? null;
+  const active = state === "running" || state === "requires_action";
+  const status = !active ? "idle" : own || (state === "requires_action" && !open.length) ? "blocked" : "working";
+  const shown = asList(turns).some((turn) => !turn?.prompt?.queued) ? turns : [{ id: "start", prompt: null, items: [] }];
+  const lead = leadAgent(shown, stat, status, own);
+  const waiting = own ? waitingFor(own) : status === "blocked" ? lead.waiting : null;
+  const list = asList(tasks).filter(isObject);
+  const asked = askers(list, open);
+  const rows = list.map((task) => (asked.has(task.agentId) ? { ...task, waiting: waitingFor(asked.get(task.agentId)), asked: true } : task));
+  return [...activity([{ ...lead, waiting, asked: Boolean(own) }], now), ...activity(rows, now)];
+}
+
+export const sessionHeading = (crew, cards) => crewHeading(crew, asList(cards).length, crew.filter((agent) => !agent.asked));

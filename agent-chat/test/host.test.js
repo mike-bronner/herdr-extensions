@@ -69,7 +69,7 @@ function setup(t, { sdk = true } = {}) {
     }
     rmSync(base, { recursive: true, force: true });
   });
-  const version = join(base, "root", "host", "1.2.0");
+  const version = join(base, "root", "host", "1.3.0");
   mkdirSync(version, { recursive: true });
   for (const file of ["host.mjs", "version.json", "package.json"]) cpSync(join(SOURCE, file), join(version, file));
   if (sdk) symlinkSync(join(SOURCE, "node_modules"), join(version, "node_modules"));
@@ -219,7 +219,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.2.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.3.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -1338,8 +1338,22 @@ test("state.json follows system/init, status and session state, and lists the ru
   const current = await waitFor(() => state(ctx).tasks.length && state(ctx));
   assert.deepEqual([current.session_id, current.model, current.permission_mode], [init.session_id, init.model, init.permissionMode]);
   const [task] = current.tasks;
-  assert.deepEqual({ ...task, started_at: 0 }, { task_id: started.task_id, tool_use_id: started.tool_use_id, description: progress.description, subagent_type: started.subagent_type, task_type: started.task_type, started_at: 0, last_tool_name: progress.last_tool_name, usage: progress.usage });
+  assert.deepEqual({ ...task, started_at: 0 }, { task_id: started.task_id, tool_use_id: started.tool_use_id, description: started.description, subagent_type: started.subagent_type, task_type: started.task_type, started_at: 0, step: progress.description, last_tool_name: progress.last_tool_name, usage: progress.usage });
   assert.ok(task.started_at >= current.started_at);
+});
+
+test("state.json keeps a task's own description across task_progress, and holds the latest step on its own, each within its bound", async (t) => {
+  const ctx = setup(t);
+  const task = (subtype, extra) => ({ type: "system", subtype, task_id: "a1", uuid: randomUUID(), session_id: SESSION, ...extra });
+  const long = "é".repeat(LIMITS.taskDescription);
+  await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [
+    task("task_started", { tool_use_id: "toolu_a1", description: "Fix the parser", subagent_type: "general-purpose", task_type: "local_agent" }),
+    task("task_progress", { description: "Reading the parser", last_tool_name: "Read", usage: { total_tokens: 10 } }),
+    task("task_progress", { description: long, last_tool_name: "Bash", usage: { total_tokens: 20 } }),
+  ]) });
+  const [kept] = state(ctx).tasks;
+  assert.deepEqual([kept.description, kept.last_tool_name, kept.usage], ["Fix the parser", "Bash", { total_tokens: 20 }]);
+  assert.ok(bytes(kept.step) <= LIMITS.taskDescription && long.startsWith(kept.step) && kept.step.length > 0);
 });
 
 test("state.json takes the permission mode of a status line and the state of a session state line", async (t) => {

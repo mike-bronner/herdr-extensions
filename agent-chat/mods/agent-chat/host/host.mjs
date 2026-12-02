@@ -564,10 +564,10 @@ function trackTask(tasks, msg) {
   const description = (text) => (typeof text === "string" ? head(text, LIMITS.taskDescription) : null);
   if (msg.subtype === "task_started") {
     if (index >= 0) tasks.splice(index, 1);
-    tasks.push({ task_id: msg.task_id, tool_use_id: msg.tool_use_id ?? null, description: description(msg.description), subagent_type: msg.subagent_type ?? null, task_type: msg.task_type ?? null, started_at: Date.now(), last_tool_name: null, usage: null });
+    tasks.push({ task_id: msg.task_id, tool_use_id: msg.tool_use_id ?? null, description: description(msg.description), subagent_type: msg.subagent_type ?? null, task_type: msg.task_type ?? null, started_at: Date.now(), step: null, last_tool_name: null, usage: null });
     tasks.splice(0, Math.max(0, tasks.length - LIMITS.tasks));
   } else if (index < 0) return;
-  else if (msg.subtype === "task_progress") Object.assign(tasks[index], { description: description(msg.description) ?? tasks[index].description, last_tool_name: msg.last_tool_name ?? tasks[index].last_tool_name, usage: msg.usage ?? tasks[index].usage });
+  else if (msg.subtype === "task_progress") Object.assign(tasks[index], { step: description(msg.description) ?? tasks[index].step, last_tool_name: msg.last_tool_name ?? tasks[index].last_tool_name, usage: msg.usage ?? tasks[index].usage });
   else if (msg.subtype === "task_notification" || (msg.subtype === "task_updated" && ENDED_TASK.has(msg.patch?.status))) tasks.splice(index, 1);
 }
 

@@ -5242,7 +5242,7 @@ test("a reveal on a queued row moves to the real prompt when Claude takes the me
   assert.equal(view.reveal, "q-3:0");
 });
 
-const { LEAD_ID, STEP_LENGTH, cleanStep, stepOf } = await import("../mods/agent-chat/doing.js");
+const { LEAD_ID, STEP_LENGTH, cleanStep, crewHeading, stepOf } = await import("../mods/agent-chat/doing.js");
 
 const doingTurn = (items, prompt = { kind: "prompt" }) => ({ prompt, items });
 const doingTool = (uuid, id, name, input) => assistant(uuid, [{ type: "tool_use", id, name, input }]);
@@ -7615,7 +7615,7 @@ test("a sub-agent's question names the agent that asked", async () => {
   const pane = await sessionPane();
   const { view } = pane;
   hostAppend(SESSION_ID, [
-    { kind: "sdk", msg: { type: "system", subtype: "task_started", uuid: "ts-1", task_id: "a910", tool_use_id: "toolu_agent", description: "Fix the parser", subagent_type: "workbench-dev-team:watson", task_type: "local_agent" } },
+    { kind: "sdk", at: Date.now() + 1000, msg: { type: "system", subtype: "task_started", uuid: "ts-1", task_id: "a910", tool_use_id: "toolu_agent", description: "Fix the parser", subagent_type: "workbench-dev-team:watson", task_type: "local_agent" } },
     asksNow("q-12", [COLOR], { agent_id: "a910", parent_tool_use_id: "toolu_agent" }),
   ], { requests: [askRequest("q-12", [COLOR], { agent_id: "a910", parent_tool_use_id: "toolu_agent" })] });
   await view.source.tick();
@@ -7958,8 +7958,8 @@ test("a sub-agent's permission request names on its card only the agent that ask
   const { view } = await sessionPane();
   const extra = { agent_id: "a910", parent_tool_use_id: "toolu_agent" };
   hostAppend(SESSION_ID, [
-    { kind: "sdk", msg: { type: "system", subtype: "task_started", uuid: "ts-2", task_id: "a910", tool_use_id: "toolu_agent", description: "Fix the parser", subagent_type: "workbench-dev-team:watson", task_type: "local_agent" } },
-    { kind: "sdk", msg: { type: "system", subtype: "task_started", uuid: "ts-3", task_id: "a920", tool_use_id: "toolu_other", description: "Review the diff", subagent_type: "workbench-dev-team:holmes", task_type: "local_agent" } },
+    { kind: "sdk", at: Date.now() + 1000, msg: { type: "system", subtype: "task_started", uuid: "ts-2", task_id: "a910", tool_use_id: "toolu_agent", description: "Fix the parser", subagent_type: "workbench-dev-team:watson", task_type: "local_agent" } },
+    { kind: "sdk", at: Date.now() + 1000, msg: { type: "system", subtype: "task_started", uuid: "ts-3", task_id: "a920", tool_use_id: "toolu_other", description: "Review the diff", subagent_type: "workbench-dev-team:holmes", task_type: "local_agent" } },
     { kind: "request", at: Date.now() + 1000, ...bashRequest("p-17", extra) },
   ], { requests: [bashRequest("p-17", extra)] });
   await view.source.tick();
@@ -8043,4 +8043,101 @@ test("a permission request too large to show still offers Allow once and the two
   clickOn("card-p-20-deny", cx);
   await until(() => answerFiles().length === 1);
   assert.deepEqual(answerOfFile(answerFiles()[0]), { protocol: 1, cmd: "answer", request_id: "p-20", behavior: "deny" });
+});
+
+const taskLine = (msg, at = Date.now() + 1000) => ({ kind: "sdk", at, msg: { type: "system", ...msg } });
+const listedTask = (id, extra = {}) => ({ task_id: id, tool_use_id: `toolu_${id}`, description: `Task ${id}`, subagent_type: "workbench-dev-team:watson", task_type: "local_agent", started_at: Date.now() - 5000, last_tool_name: null, usage: { total_tokens: 4200 }, ...extra });
+const crewIds = (view) => view.crew().map((agent) => agent.agentId);
+const crewOf = (view, id) => view.crew().find((agent) => agent.agentId === id);
+
+test("on attach a session pane draws the main agent and every task in state.tasks before it reads the log, and the log's replayed task lines change no row", async () => {
+  chatMachine();
+  rmSync(hostDir(), { recursive: true, force: true });
+  hostWrites(SESSION_ID, [sdkReply(1)]);
+  hostAppend(SESSION_ID, [
+    taskLine({ subtype: "task_started", task_id: "old", tool_use_id: "toolu_old", description: "Ended before the restart", task_type: "local_agent" }, 1),
+    taskLine({ subtype: "task_notification", task_id: "old", status: "completed" }, 1),
+    taskLine({ subtype: "task_started", task_id: "a910", tool_use_id: "toolu_a910", description: "Task a910", subagent_type: "workbench-dev-team:watson", task_type: "local_agent" }, 1),
+  ], { session_state: "running", tasks: [listedTask("a910"), listedTask("bh1", { subagent_type: null, task_type: "local_bash", usage: null })] });
+  mkdirSync(join(hostDir(), "in"), { recursive: true });
+  const read = globalThis.host.readTextFile;
+  let release;
+  let asked = false;
+  const held = new Promise((resolve) => (release = resolve));
+  globalThis.host.readTextFile = async (path) => (String(path).includes("/log/0") ? ((asked = true), await held, read(path)) : read(path));
+  try {
+    const { view, cx } = await open({ session: SESSION_ID, machine: null });
+    await until(() => asked && view.feed?.ready);
+    const before = crewIds(view);
+    assert.deepEqual(before, [LEAD_ID, "a910", "bh1"]);
+    assert.deepEqual([crewOf(view, LEAD_ID).status, crewOf(view, "a910").status, crewOf(view, "a910").tokens, crewOf(view, "bh1").status], ["running", "running", 4200, "running"]);
+    draw(view);
+    for (const id of ["chat-agents", `agent-${LEAD_ID}`, "agent-a910", "agent-bh1"]) assert.ok(hasId(id), id);
+    release();
+    await until(() => seen(view).includes("Host reply 1"));
+    assert.deepEqual(crewIds(view), before);
+    assert.equal(crewOf(view, "a910").tokens, 4200, "a replayed task_started does not restart the row");
+    const ticks = cx.notified;
+    cx.timers[1000](cx);
+    assert.equal(cx.notified, ticks + 1, "the clock re-draws the running strip");
+  } finally {
+    globalThis.host.readTextFile = read;
+  }
+});
+
+test("a session pane's task lines start, update and end rows, and the main agent's row follows session_state", async () => {
+  const { view } = await sessionPane({ state: "running" });
+  assert.deepEqual(crewIds(view), [LEAD_ID]);
+  hostAppend(SESSION_ID, [
+    taskLine({ subtype: "task_started", task_id: "a1", tool_use_id: "toolu_a1", description: "Fix the parser", subagent_type: "workbench-dev-team:watson", task_type: "local_agent", spawn_depth: 2 }),
+    taskLine({ subtype: "task_started", task_id: "b1", tool_use_id: "toolu_b1", description: "Run the suite", task_type: "local_bash" }),
+    taskLine({ subtype: "task_started", task_id: "k1", tool_use_id: "toolu_k1", description: "Watch the log", task_type: "local_bash" }),
+    taskLine({ subtype: "task_progress", task_id: "a1", description: "Reading the parser", usage: { total_tokens: 900 } }),
+  ]);
+  await view.source.tick();
+  const a1 = crewOf(view, "a1");
+  assert.deepEqual([a1.status, a1.type, a1.description, a1.doing, a1.tokens, a1.depth], ["running", "workbench-dev-team:watson", "Fix the parser", "Reading the parser", 900, 2]);
+  hostAppend(SESSION_ID, [
+    taskLine({ subtype: "task_updated", task_id: "a1", patch: { status: "completed", end_time: Date.now() } }),
+    taskLine({ subtype: "task_notification", task_id: "b1", status: "failed" }),
+    taskLine({ subtype: "task_updated", task_id: "k1", patch: { status: "killed" } }),
+    { kind: "sdk", at: Date.now() + 1000, msg: { type: "result", subtype: "success" } },
+  ], { session_state: "idle" });
+  await view.source.tick();
+  assert.deepEqual(["a1", "b1", "k1", LEAD_ID].map((id) => crewOf(view, id)?.status), ["done", "error", "error", "done"]);
+});
+
+test("the strip's waiting count matches the open cards, and each card marks the row of the agent that asked", async () => {
+  const { view } = await sessionPane({ state: "running" });
+  const extra = { agent_id: "a910", parent_tool_use_id: "toolu_a910" };
+  hostAppend(SESSION_ID, [
+    taskLine({ subtype: "task_started", task_id: "a910", tool_use_id: "toolu_a910", description: "Fix the parser", subagent_type: "workbench-dev-team:watson", task_type: "local_agent" }),
+    taskLine({ subtype: "task_started", task_id: "a920", tool_use_id: "toolu_a920", description: "Review the diff", subagent_type: "workbench-dev-team:holmes", task_type: "local_agent" }),
+    { kind: "request", at: Date.now() + 1000, ...bashRequest("p-30") },
+    { kind: "request", at: Date.now() + 1000, ...bashRequest("p-31") },
+    { kind: "request", at: Date.now() + 1000, ...askRequest("q-32", [COLOR], extra) },
+  ], { session_state: "requires_action", requests: [bashRequest("p-30"), bashRequest("p-31"), askRequest("q-32", [COLOR], extra)] });
+  await view.source.tick();
+  assert.equal(view.cards.length, 3);
+  const crew = view.crew();
+  assert.deepEqual(crew.filter((agent) => agent.waiting).map((agent) => agent.agentId).sort(), ["a910", LEAD_ID]);
+  assert.equal(crewOf(view, "a920").waiting, undefined);
+  draw(view);
+  assert.ok(globalThis.drawn.includes(crewHeading(crew, 3)), "the heading counts three open cards");
+  assert.ok(!globalThis.drawn.includes(crewHeading(crew)), "not the two waiting rows");
+  hostAppend(SESSION_ID, [{ kind: "cancelled", request_id: "q-32", reason: "withdrawn" }], { requests: [bashRequest("p-30"), bashRequest("p-31")] });
+  await view.source.tick();
+  assert.deepEqual(view.crew().filter((agent) => agent.waiting).map((agent) => agent.agentId), [LEAD_ID]);
+});
+
+test("when the host ends, a session pane's running task rows go and the main agent's row is done", async () => {
+  const { view } = await sessionPane({ state: "running" });
+  hostAppend(SESSION_ID, [
+    taskLine({ subtype: "task_started", task_id: "a1", tool_use_id: "toolu_a1", description: "Fix the parser", task_type: "local_agent" }),
+    { kind: "exit", at: Date.now() + 1000, code: 0, reason: "stopped", unsent: [] },
+  ], { ended: { at: Date.now(), code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.equal(crewOf(view, "a1"), undefined);
+  assert.notEqual(crewOf(view, LEAD_ID)?.status, "running");
 });
