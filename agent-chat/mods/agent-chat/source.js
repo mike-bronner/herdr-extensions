@@ -125,7 +125,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     if (!isObject(line) || !Number.isInteger(line.seq) || line.seq <= pos.seq) return false;
     pos.seq = line.seq;
     if (line.kind === "initialize") wantInit = true;
-    if (line.kind === "exit") exited = { reason: line.reason ?? null, code: line.code ?? null, unsent: asList(line.unsent) };
+    if (line.kind === "exit") exited = { reason: line.reason ?? null, code: line.code ?? null, unsent: asList(line.unsent), error: typeof line.error === "string" ? line.error : null, signal: typeof line.signal === "string" ? line.signal : null };
     report("line", line);
     return true;
   }
@@ -166,10 +166,10 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
 
   function settle() {
     if (exited) return finish("ended", exited);
-    if (isObject(state?.ended)) finish("ended", { reason: state.ended.reason ?? null, code: state.ended.code ?? null, unsent: asList(state.ended.unsent) });
+    if (isObject(state?.ended)) finish("ended", { reason: state.ended.reason ?? null, code: state.ended.code ?? null, unsent: asList(state.ended.unsent), error: null, signal: null });
   }
 
-  const lost = () => finish("ended", { reason: "lost", code: null, unsent: asList(state?.queue?.items) });
+  const lost = () => finish("ended", { reason: "lost", code: null, unsent: asList(state?.queue?.items), error: null, signal: null });
 
   function newer() {
     const firsts = [...heard, ...asList(state?.segments).map((segment) => segment?.first)].filter((first) => Number.isInteger(first) && first > pos.first);

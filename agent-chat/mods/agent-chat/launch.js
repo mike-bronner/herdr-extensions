@@ -1,5 +1,5 @@
 import { installText } from "./install.js";
-import { BEAT_MS, TAIL_TIMEOUT_MS } from "./source.js";
+import { BEAT_MS, HOST_PROTOCOL, STALE_MS, TAIL_TIMEOUT_MS } from "./source.js";
 
 export const START_WAIT_MS = 30000;
 export const SHOW_HOST = "agent-chat.showHost";
@@ -7,6 +7,8 @@ export const START_KEY = "agent-chat.start";
 export const START_MS = 30000;
 export const REASON_CHARS = 2048;
 export const READ_LINES = 20;
+export const ERROR_CHARS = 500;
+export const UNSENT_CHARS = 500;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const said = (error) => String(error?.message ?? error);
@@ -47,12 +49,13 @@ export function folderIn(folder, home) {
   return folder.startsWith("~/") ? `${home}${folder.slice(1)}` : folder;
 }
 
-export function runArgs({ id, machine = null, cwd, host }) {
+export function runArgs({ id, machine = null, cwd, host, resume = false }) {
   return [
     "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id.slice(0, 29)}`, "--cwd", cwd,
     ...(machine ? ["--on", machine] : []),
     "--label", `agent-chat.session=${id}`,
     "--", "node", host, "run", "--id", id,
+    ...(resume ? ["--resume"] : []),
   ];
 }
 
@@ -66,11 +69,17 @@ async function homeOn(io, machine) {
   }
 }
 
-async function written({ id, machine, root, host, io, until }) {
+const newer = (state, after) => after === null || (Number.isInteger(state?.run) && state.run > after);
+
+async function written({ id, machine, root, host, io, until, after }) {
   try {
-    if (!machine) return typeof (await io.read(`${root}/hosts/${id}/state.json`)) === "string";
+    if (!machine) {
+      const text = await io.read(`${root}/hosts/${id}/state.json`);
+      return typeof text === "string" && newer(parse(text), after);
+    }
     const timeout = Math.min(TAIL_TIMEOUT_MS, Math.max(until - io.now(), 1));
-    return (await io.exec("node", [host, "tail", "--id", id, "--from", "latest"], { on: machine, timeout }))?.code === 0;
+    const result = await io.exec("node", [host, "tail", "--id", id, "--from", "latest"], { on: machine, timeout });
+    return result?.code === 0 && newer(parse(result.stdout)?.state, after);
   } catch {
     return false;
   }
@@ -95,10 +104,10 @@ async function lastWords(io, address) {
   }
 }
 
-export async function startHost({ id, machine = null, root, host, cwd, io }) {
+export async function startHost({ id, machine = null, root, host, cwd, io, resume = false, after = null }) {
   let result;
   try {
-    result = await io.hc(runArgs({ id, machine, cwd, host }));
+    result = await io.hc(runArgs({ id, machine, cwd, host, resume }));
   } catch (error) {
     return { ok: false, error: "hc", reason: lastOf(said(error)) || null };
   }
@@ -107,7 +116,7 @@ export async function startHost({ id, machine = null, root, host, cwd, io }) {
     return { ok: false, error: "hc", reason: lastOf(parse(result?.stderr)?.error?.message ?? (result?.stderr || result?.stdout)) || null };
   }
   const until = io.now() + START_WAIT_MS;
-  const check = { id, machine, root, host, io, until };
+  const check = { id, machine, root, host, io, until, after };
   for (;;) {
     if (await written(check)) return { ok: true, address };
     if (await exited(io, address)) {
@@ -149,6 +158,98 @@ export async function launchChat({ id, machine = null, start = null, installer, 
     show({ starting: false, address: outcome.address });
   }
   return ready;
+}
+
+const asObject = (value) => (value !== null && typeof value === "object" && !Array.isArray(value) ? value : null);
+
+export const unsentList = (list) => (Array.isArray(list) ? list : []).filter((item) => typeof asObject(item)?.text === "string").map((item) => ({
+  qid: typeof item.qid === "string" ? item.qid : null,
+  text: item.text,
+  paths: Array.isArray(item.paths) ? item.paths.filter((path) => typeof path === "string" && path !== "") : [],
+}));
+
+export const unsentShown = (end) => unsentList(end?.unsent).map((item) => [item.text.length > UNSENT_CHARS ? `${item.text.slice(0, UNSENT_CHARS)}…` : item.text, ...item.paths].join("\n"));
+
+export const unsentOf = (state) => unsentList(asObject(state?.ended) ? state.ended.unsent : state?.queue?.items);
+
+async function hostState({ id, machine, root, host, io }) {
+  try {
+    if (!machine) {
+      const state = asObject(parse(await io.read(`${root}/hosts/${id}/state.json`)));
+      const beating = state?.ended === null && Number.isFinite(state.beat_at) && io.now() - state.beat_at <= STALE_MS;
+      return state?.protocol === HOST_PROTOCOL ? { state, alive: beating } : null;
+    }
+    const result = await io.exec("node", [host, "tail", "--id", id, "--from", "latest"], { on: machine, timeout: TAIL_TIMEOUT_MS });
+    const reply = result?.code === 0 ? parse(result.stdout) : null;
+    return reply?.mismatch === undefined && asObject(reply?.state)?.protocol === HOST_PROTOCOL ? { state: reply.state, alive: reply.alive === true } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function sessionRuns({ machine, host, io, cwd, session }) {
+  try {
+    const result = await io.exec("node", [host, "sessions", "--cwd", cwd], { on: machine, timeout: TAIL_TIMEOUT_MS });
+    const list = result?.code === 0 ? parse(result.stdout)?.sessions : null;
+    return Array.isArray(list) ? list.some((entry) => entry?.session_id === session && entry.host === "alive") : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resumeChat({ id, machine = null, installer, io, show, keep }) {
+  installer.forget(machine);
+  const ready = await installer.ensure(machine, (status) => show({ install: status }), io.sleep);
+  if (!ready?.ok) return { failure: { error: "install", reason: installText({ state: "failed", error: ready?.error ?? "failed", reason: ready?.reason ?? null }, machine) } };
+  const home = machine ? await homeOn(io, machine) : io.home();
+  if (!home) return { failure: { error: "home", reason: null } };
+  const found = await hostState({ id, machine, root: ready.root, host: ready.host, io });
+  if (!found) return { failure: { error: "state", reason: null } };
+  if (found.alive) {
+    keep([]);
+    return { ready };
+  }
+  const { state } = found;
+  if (typeof state.cwd !== "string" || !state.cwd.startsWith("/")) return { failure: { error: "state", reason: null } };
+  const session = typeof state.session_id === "string" ? state.session_id : id;
+  const runs = await sessionRuns({ machine, host: ready.host, io, cwd: state.cwd, session });
+  if (runs !== false) return { failure: { error: runs ? "running" : "sessions", reason: null } };
+  keep(unsentOf(state));
+  const outcome = await startHost({ id, machine, root: ready.root, host: machine ? `${home}/${ready.host}` : ready.host, cwd: state.cwd, io, resume: true, after: Number.isInteger(state.run) ? state.run : 0 });
+  if (!outcome.ok) {
+    installer.forget(machine);
+    return { failure: outcome };
+  }
+  return { ready, address: outcome.address };
+}
+
+const ENDED = {
+  "claude-exited": "Claude Code exited",
+  stopped: "The session was stopped",
+  signal: "The agent-chat host was ended by a signal",
+  "claude-failed": "Claude Code failed",
+  "host-error": "The agent-chat host failed",
+  "claude-not-found": "The agent-chat host found no claude program",
+  "session-exists": "Claude Code refused the session, because its id is already in use",
+  "session-not-found": "Claude Code found no conversation for this session",
+  lost: "The agent-chat host stopped without an exit, such as after a restart or a crash",
+};
+
+export const resumable = (end) => end?.kind === "ended" && end.reason !== "session-not-found";
+
+export function endText(end, kept = 0) {
+  const signal = end?.reason === "signal" && typeof end.signal === "string" ? ` (${end.signal})` : "";
+  const unsent = !kept ? "" : resumable(end) ? ` Resume puts ${kept === 1 ? "1 unsent message" : `${kept} unsent messages`} back in the box.` : ` ${kept === 1 ? "1 message was" : `${kept} messages were`} not sent, so ${kept === 1 ? "it shows" : "they show"} below to copy.`;
+  const error = typeof end?.error === "string" && end.error.trim() ? `\n\n${end.error.trim().slice(-ERROR_CHARS)}` : "";
+  return `${ENDED[end?.reason] ?? "The session ended"}${signal}.${unsent}${error}`;
+}
+
+export function resumeText(failure, machine) {
+  if (failure.error === "install") return failure.reason;
+  if (failure.error === "state") return "The session's state could not be read, so it was not resumed.";
+  if (failure.error === "sessions") return "Herdr could not check whether another host runs this session, so it was not resumed.";
+  if (failure.error === "running") return "Another agent-chat host runs this session already, so it was not resumed here.";
+  return startText(failure, machine);
 }
 
 export function startText(failure, machine) {

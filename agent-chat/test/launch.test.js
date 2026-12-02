@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInstaller } from "../mods/agent-chat/install.js";
-import { HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, SHOW_HOST, START_HOOKS, START_MS, START_WAIT_MS, chatText, createStarting, folderIn, launchChat, offerStart, runArgs, sessionOf, showsHost, startChat, startHost, startingText, takeStart } from "../mods/agent-chat/launch.js";
-import { BEAT_MS, TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
+import { ERROR_CHARS, HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, SHOW_HOST, START_HOOKS, START_MS, START_WAIT_MS, UNSENT_CHARS, chatText, createStarting, endText, folderIn, launchChat, offerStart, resumable, resumeChat, resumeText, runArgs, sessionOf, showsHost, startChat, startHost, startingText, takeStart, unsentOf, unsentShown } from "../mods/agent-chat/launch.js";
+import { BEAT_MS, STALE_MS, TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 
 const SOURCE = fileURLToPath(new URL("../mods/agent-chat/host/", import.meta.url));
 const OWN = JSON.parse(readFileSync(join(SOURCE, "version.json"), "utf8"));
@@ -471,4 +471,230 @@ test("startingText is null once started, and otherwise differs with the hooks' p
   assert.ok(none && waiting && done);
   assert.equal(new Set([none, waiting, done]).size, 3);
   assert.ok(waiting.includes("SessionStart:startup"));
+});
+
+const UNSENT = [{ qid: "q1", text: "Then run the tests.", paths: ["/work/a.md"] }];
+const ENDED_STATE = { protocol: 1, run: 3, cwd: "/work/demo", session_id: ID, beat_at: 0, ended: { at: 1, code: 0, reason: "stopped", unsent: UNSENT }, queue: { paused: false, items: [] } };
+const aliveIn = (session) => () => ({ code: 0, stdout: JSON.stringify({ sessions: [{ session_id: session, host: "alive" }, { session_id: ID, host: "ended" }] }), stderr: "" });
+
+function resumeIo({ state = ENDED_STATE, newAt = 0, sessions = aliveIn("other") } = {}) {
+  const io = hostIo();
+  io.order = [];
+  io.kept = [];
+  let started = null;
+  const current = () => (state && started !== null && io.clock >= started + newAt ? { ...state, run: state.run + 1, ended: null, beat_at: io.clock } : state);
+  io.read = async (path) => {
+    io.reads.push(path);
+    io.order.push("read");
+    return path === STATE && current() ? JSON.stringify(current()) : null;
+  };
+  const hc = io.hc;
+  io.hc = async (args) => {
+    io.order.push(`hc ${args[0]}`);
+    if (args[0] === "run") started = io.clock;
+    return hc(args);
+  };
+  const exec = io.exec;
+  io.exec = async (command, args, options) => {
+    io.order.push(`exec ${args[1] ?? args[0]}`);
+    if (args[1] === "sessions") {
+      io.execs.push({ command, args, options });
+      return sessions();
+    }
+    if (args[1] === "tail") {
+      io.execs.push({ command, args, options });
+      return current() ? { code: 0, stdout: JSON.stringify({ protocol: 1, run: current().run, lines: [], state: current(), alive: false }), stderr: "" } : { code: 3, stdout: "", stderr: "" };
+    }
+    return exec(command, args, options);
+  };
+  io.keep = (unsent) => {
+    io.order.push("keep");
+    io.kept.push(unsent);
+  };
+  return io;
+}
+
+const resumeOf = (io, machine = null) => resumeChat({ id: ID, machine, installer: launcher(io), io, show: () => {}, keep: io.keep });
+
+test("a resume checks the install, reads state.json, asks sessions, keeps the unsent messages, then runs hc run with --resume in state.json's folder", async () => {
+  const io = resumeIo();
+  const outcome = await resumeOf(io);
+  assert.deepEqual(outcome, { ready: { ok: true, root: ROOT, host: HOST }, address: "t35" });
+  assert.deepEqual(io.order, ["exec version", "read", "exec sessions", "keep", "hc run", "read"]);
+  assert.deepEqual(io.execs.find((call) => call.args[1] === "sessions"), { command: "node", args: [HOST, "sessions", "--cwd", "/work/demo"], options: { on: null, timeout: TAIL_TIMEOUT_MS } });
+  assert.deepEqual(io.kept, [UNSENT]);
+  const run = io.hcs.find((args) => args[0] === "run");
+  assert.deepEqual(run, runArgs({ id: ID, cwd: "/work/demo", host: HOST, resume: true }));
+  assert.deepEqual(run.slice(run.indexOf("--")), ["--", "node", HOST, "run", "--id", ID, "--resume"]);
+  assert.deepEqual(run.slice(run.indexOf("--cwd"), run.indexOf("--cwd") + 2), ["--cwd", "/work/demo"]);
+});
+
+test("a resume checks the install again even when this mod copy found it ready before", async () => {
+  const io = resumeIo();
+  const installer = launcher(io);
+  await installer.ensure(null);
+  await resumeChat({ id: ID, installer, io, show: () => {}, keep: io.keep });
+  assert.equal(io.execs.filter((call) => call.args[1] === "version").length, 2);
+});
+
+test("a resume does not take the old run's state.json as its start, and waits a beat at a time for the new run", async () => {
+  const io = resumeIo({ newAt: 2 * BEAT_MS });
+  assert.equal((await resumeOf(io)).address, "t35");
+  const after = io.order.slice(io.order.indexOf("hc run") + 1);
+  assert.deepEqual(after.slice(0, 2), ["read", "hc get"], "the old run's state.json is not a start");
+  assert.ok(io.sleeps.includes(BEAT_MS));
+  const late = resumeIo({ newAt: Infinity });
+  assert.deepEqual((await resumeOf(late)).failure, { ok: false, error: "timeout", reason: null });
+  assert.ok(late.hcs.some((args) => args[0] === "kill"));
+});
+
+test("a resume of a host that still runs, such as one another pane resumed, only reattaches, and keeps none of the old run's unsent messages", async () => {
+  const io = resumeIo({ state: { ...ENDED_STATE, ended: null, beat_at: 10 ** 12, queue: { paused: false, items: UNSENT } } });
+  assert.deepEqual(await resumeOf(io), { ready: { ok: true, root: ROOT, host: HOST } });
+  assert.deepEqual(io.hcs, []);
+  assert.deepEqual(io.kept, [[]]);
+  assert.ok(!io.order.includes("exec sessions"));
+});
+
+test("a resume of a lost host keeps its queued items and resumes it", async () => {
+  const items = [{ qid: "q2", text: "Queued", paths: [], at: 1 }];
+  const io = resumeIo({ state: { ...ENDED_STATE, ended: null, beat_at: 0, queue: { paused: false, items } } });
+  io.clock = STALE_MS + 1;
+  assert.equal((await resumeOf(io)).address, "t35");
+  assert.deepEqual(io.kept, [[{ qid: "q2", text: "Queued", paths: [] }]]);
+});
+
+test("a resume starts nothing and keeps nothing when sessions names a live host, cannot answer, or state.json is missing, of another protocol or names no folder", async () => {
+  const cases = [
+    [{ sessions: aliveIn(ID) }, "running"],
+    [{ sessions: () => ({ code: 1, stdout: JSON.stringify({ error: "unreadable" }), stderr: "" }) }, "sessions"],
+    [{ sessions: () => { throw new Error("down"); } }, "sessions"],
+    [{ sessions: () => ({ code: 0, stdout: "{}", stderr: "" }) }, "sessions"],
+    [{ state: null }, "state"],
+    [{ state: { ...ENDED_STATE, protocol: 2 } }, "state"],
+    [{ state: { ...ENDED_STATE, cwd: null } }, "state"],
+    [{ state: { ...ENDED_STATE, cwd: "work/demo" } }, "state"],
+  ];
+  for (const [options, error] of cases) {
+    const io = resumeIo(options);
+    assert.deepEqual((await resumeOf(io)).failure, { error, reason: null }, error);
+    assert.deepEqual(io.hcs, []);
+    assert.deepEqual(io.kept, []);
+  }
+});
+
+test("a resume asks sessions about the session id state.json names, as after /clear", async () => {
+  const cleared = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11";
+  const io = resumeIo({ state: { ...ENDED_STATE, session_id: cleared }, sessions: aliveIn(cleared) });
+  assert.equal((await resumeOf(io)).failure.error, "running");
+});
+
+test("a resume whose install fails starts nothing and says why", async () => {
+  const io = resumeIo();
+  io.exec = async () => {
+    throw new Error("node: command not found");
+  };
+  const outcome = await resumeOf(io);
+  assert.equal(outcome.failure.error, "install");
+  assert.match(outcome.failure.reason, /node: command not found/);
+  assert.deepEqual(io.hcs, []);
+});
+
+test("a remote resume reads state through tail --from latest there, asks sessions there, and runs hc run with --on, absolute paths and --resume", async () => {
+  const io = resumeIo({ state: { ...ENDED_STATE, cwd: "/home/me/site" } });
+  const outcome = await resumeOf(io, "vps");
+  assert.equal(outcome.address, "t35");
+  assert.deepEqual(io.execs.find((call) => call.args[1] === "tail"), { command: "node", args: [REMOTE_HOST, "tail", "--id", ID, "--from", "latest"], options: { on: "vps", timeout: TAIL_TIMEOUT_MS } });
+  assert.deepEqual(io.execs.find((call) => call.args[1] === "sessions"), { command: "node", args: [REMOTE_HOST, "sessions", "--cwd", "/home/me/site"], options: { on: "vps", timeout: TAIL_TIMEOUT_MS } });
+  assert.deepEqual(io.hcs.find((args) => args[0] === "run"), runArgs({ id: ID, machine: "vps", cwd: "/home/me/site", host: `/home/me/${REMOTE_HOST}`, resume: true }));
+  assert.ok(io.reads.length === 0);
+});
+
+test("a remote resume of a host that tail reports alive only reattaches", async () => {
+  const io = resumeIo();
+  const exec = io.exec;
+  io.exec = async (command, args, options) => (args[1] === "tail" ? { code: 0, stdout: JSON.stringify({ protocol: 1, run: 3, lines: [], state: { ...ENDED_STATE, ended: null }, alive: true }), stderr: "" } : exec(command, args, options));
+  assert.equal((await resumeOf(io, "vps")).address, undefined);
+  assert.deepEqual(io.hcs, []);
+});
+
+test("a remote resume whose home lookup exits non-zero fails with home, and keeps nothing and runs no host", async () => {
+  const io = resumeIo();
+  const exec = io.exec;
+  io.exec = async (command, args, options) => (args[0] === "-p" ? { code: 1, stdout: "", stderr: "node: not found" } : exec(command, args, options));
+  assert.deepEqual(await resumeOf(io, "vps"), { failure: { error: "home", reason: null } });
+  assert.deepEqual(io.kept, []);
+  assert.deepEqual(io.hcs.filter((args) => args[0] === "run"), []);
+});
+
+test("with a shared installer, a resume whose start times out leaves no ready install for the machine, so the next ensure checks again", async () => {
+  const io = resumeIo({ newAt: Infinity });
+  const installer = launcher(io);
+  const versions = () => io.execs.filter((call) => call.args[1] === "version").length;
+  const outcome = await resumeChat({ id: ID, installer, io, show: () => {}, keep: io.keep });
+  assert.equal(outcome.failure.error, "timeout");
+  const before = versions();
+  assert.equal((await installer.ensure(null)).ok, true);
+  assert.equal(versions(), before + 1);
+});
+
+test("unsentOf takes ended.unsent after an exit and queue.items after a loss, and drops malformed items", () => {
+  assert.deepEqual(unsentOf(ENDED_STATE), UNSENT);
+  const items = [{ qid: "q", text: "A", paths: ["/a", 7, ""] }, { text: 5 }, null, "x", { text: "B" }];
+  assert.deepEqual(unsentOf({ ended: null, queue: { items } }), [{ qid: "q", text: "A", paths: ["/a"] }, { qid: null, text: "B", paths: [] }]);
+  assert.deepEqual(unsentOf({ ended: { unsent: null }, queue: { items } }), []);
+  assert.deepEqual(unsentOf(null), []);
+});
+
+test("each exit reason the doc lists has its own Ended text, and the error, the signal and the unsent count reach it", () => {
+  const reasons = ["claude-exited", "stopped", "signal", "claude-failed", "host-error", "claude-not-found", "session-exists", "session-not-found", "lost"];
+  const texts = reasons.map((reason) => endText({ reason }));
+  const unknown = endText({ reason: "something-else" });
+  assert.equal(new Set([...texts, unknown]).size, reasons.length + 1);
+  assert.match(endText({ reason: "claude-failed", error: "boom at line 3" }), /boom at line 3/);
+  assert.match(endText({ reason: "signal", signal: "SIGTERM" }), /SIGTERM/);
+  assert.notEqual(endText({ reason: "stopped" }, 2), endText({ reason: "stopped" }));
+  assert.notEqual(endText({ reason: "stopped" }, 2), endText({ reason: "stopped" }, 1));
+});
+
+test("endText keeps only the last ERROR_CHARS of a long error, and an error of white space alone adds nothing", () => {
+  const text = endText({ reason: "claude-failed", error: `${"§".repeat(50)}${"¶".repeat(ERROR_CHARS)}` });
+  assert.ok(text.endsWith("¶".repeat(ERROR_CHARS)));
+  assert.ok(!text.includes("§"));
+  assert.equal(endText({ reason: "claude-failed", error: " \n\t " }), endText({ reason: "claude-failed" }));
+  assert.equal(endText({ reason: "claude-failed", error: null }), endText({ reason: "claude-failed" }));
+});
+
+test("every ended session is resumable except one whose exit reason is session-not-found, and a mismatch is not", () => {
+  for (const reason of ["claude-exited", "stopped", "signal", "claude-failed", "host-error", "claude-not-found", "session-exists", "lost", null]) assert.equal(resumable({ kind: "ended", reason }), true, String(reason));
+  assert.equal(resumable({ kind: "ended", reason: "session-not-found" }), false);
+  assert.equal(resumable({ kind: "mismatch", protocol: 2 }), false);
+  assert.equal(resumable(null), false);
+});
+
+test("unsentShown gives each well-formed unsent message as its text and paths, with the text cut to UNSENT_CHARS", () => {
+  const long = "¶".repeat(UNSENT_CHARS + 10);
+  const shown = unsentShown({ unsent: [{ text: long, paths: ["/work/a.md"] }, null, { text: 5 }, { text: "Short." }] });
+  assert.equal(shown.length, 2);
+  assert.ok(shown[0].startsWith("¶".repeat(UNSENT_CHARS)));
+  assert.ok(!shown[0].includes("¶".repeat(UNSENT_CHARS + 1)));
+  assert.ok(shown[0].includes("/work/a.md"));
+  assert.ok(shown[1].startsWith("Short."));
+  assert.deepEqual(unsentShown({ unsent: null }), []);
+  assert.deepEqual(unsentShown(null), []);
+});
+
+test("the Ended text counts the messages listed for a session-not-found end, apart from the Resume count", () => {
+  const lost = { kind: "ended", reason: "session-not-found" };
+  const stopped = { kind: "ended", reason: "stopped" };
+  assert.notEqual(endText(lost, 2), endText(lost));
+  assert.notEqual(endText(lost, 2), endText(lost, 1));
+  assert.notEqual(endText(lost, 2).slice(endText(lost).length), endText(stopped, 2).slice(endText(stopped).length));
+});
+
+test("each resume failure has its own text, and a start failure keeps the launcher's", () => {
+  const texts = ["state", "sessions", "running"].map((error) => resumeText({ error, reason: null }, null));
+  assert.equal(new Set(texts).size, 3);
+  assert.equal(resumeText({ error: "install", reason: "Node is not installed." }, null), "Node is not installed.");
+  assert.match(resumeText({ ok: false, error: "exited", reason: "refused: another host" }, "vps"), /refused: another host/);
 });

@@ -616,7 +616,7 @@ test("source.js's remote reader follows a real tail through a whole ended run", 
   assert.equal((await run.closed).code, 0);
   const reader = followed(ctx);
   const end = await waitFor(reader.ended, 20000);
-  assert.deepEqual(end, ["ended", { reason: "claude-exited", code: 0, unsent: [] }]);
+  assert.deepEqual(end, ["ended", { reason: "claude-exited", code: 0, unsent: [], error: null, signal: null }]);
   assert.deepEqual(reader.seqs(), logOf(ctx).map((line) => line.seq));
   assert.deepEqual(reader.events.filter(([name]) => name === "init").length, 1);
   assert.equal(reader.io.calls[0].args.includes("--with-init"), true);
@@ -632,6 +632,6 @@ test("source.js's remote reader long-polls a real running host and ends with its
   assert.ok(reader.io.calls.at(-1).args.includes("--wait"));
   run.kill("SIGTERM");
   const end = await waitFor(reader.ended, 15000);
-  assert.deepEqual(end, ["ended", { reason: "signal", code: 0, unsent: [] }]);
+  assert.deepEqual(end, ["ended", { reason: "signal", code: 0, unsent: [], error: null, signal: "SIGTERM" }]);
   assert.deepEqual(reader.seqs(), logOf(ctx).map((line) => line.seq));
 });

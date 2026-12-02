@@ -10,8 +10,8 @@ import { crewHeading, leadAgent, rowsKey, runningRows } from "./doing.js";
 import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, tabPane, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
-import { createInstaller } from "./install.js";
-import { START_KEY, chatText, createStarting, launchChat, offerStart, sessionOf, showsHost, startingText, takeStart } from "./launch.js";
+import { createInstaller, installText } from "./install.js";
+import { START_KEY, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, modeLabel, modelsOf, shownModel } from "./controls.js";
@@ -22,7 +22,7 @@ import { createTasks, sessionCrew, sessionHeading } from "./tasks.js";
 import { createStream } from "./stream.js";
 import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
 import { AMEND, AWAY_TICKS, awayNow, blockedOn, callDone, headline, showsNow, callItem, callText, freshPermission, lasting, permissionStep, permissionStops, promptOf, readPermission, typePermission } from "./permission.js";
-import { BUILT_IN, STARTING_LIST, isCommand, isCommandsChanged, matching, menuOf, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
+import { BUILT_IN, STARTING_LIST, endsSession, isCommand, isCommandsChanged, matching, menuOf, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
 import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, earlyWhy, ranWhy, sendArgs, sendButton, sendNowArgs, sentTexts, sentWhy, statusWhy, stopArgs, stoppedWhy, stopWhy } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
@@ -435,17 +435,52 @@ export default class AgentChat extends View {
         start,
         installer: installerOf(),
         show: (patch) => this.chatChanged(patch, cx),
-        io: {
-          hc: (args) => hc(args),
-          exec: (command, args, options) => exec(command, args, options),
-          read: (path) => readTextFile(path),
-          home: () => home(),
-          sleep: (ms) => cx.sleep(ms),
-          now: () => Date.now(),
-        },
+        io: this.launchIo(cx),
       });
       if (ready && !this.closed) this.attachChat(ready, cx);
     });
+  }
+
+  launchIo(cx) {
+    return {
+      hc: (args) => hc(args),
+      exec: (command, args, options) => exec(command, args, options),
+      read: (path) => readTextFile(path),
+      home: () => home(),
+      sleep: (ms) => cx.sleep(ms),
+      now: () => Date.now(),
+    };
+  }
+
+  resume(cx) {
+    if (!resumable(this.chat.end) || this.chat.resume?.busy) return;
+    const { id, machine } = this.chat;
+    const show = (patch) => this.chatChanged({ resume: { ...this.chat.resume, ...patch } }, cx);
+    show({ busy: true, install: null, failure: null });
+    cx.spawn(async (cx) => {
+      const outcome = await resumeChat({ id, machine, installer: installerOf(), io: this.launchIo(cx), show, keep: (unsent) => this.keepUnsent(unsent) })
+        .catch((error) => ({ failure: { error: "hc", reason: String(error?.message ?? error) } }));
+      if (this.closed) return;
+      if (outcome.failure) return show({ busy: false, failure: outcome.failure });
+      this.source?.close();
+      this.chatChanged({ end: null, resume: null, attached: false, link: true, put: false, ...(outcome.address ? { address: outcome.address } : {}) }, cx);
+      this.attachChat(outcome.ready, cx);
+    });
+  }
+
+  leftOver(unsent) {
+    const own = unsentList(unsent);
+    const known = new Set(own.map((item) => item.qid).filter(Boolean));
+    return [...own, ...(this.outbox?.stranded() ?? []).filter((item) => !known.has(item.qid))];
+  }
+
+  keepUnsent(unsent) {
+    if (this.chat.put) return;
+    this.chat.put = true;
+    const items = this.leftOver(unsent);
+    if (!items.length) return;
+    this.setDraft([...items.map((item) => item.text), this.box.value()].filter((text) => text.trim()).join("\n\n"));
+    this.setFiles([...new Set([...items.flatMap((item) => item.paths), ...this.files])]);
   }
 
   chatChanged(patch, cx) {
@@ -460,7 +495,7 @@ export default class AgentChat extends View {
     const { id, machine } = this.chat;
     const outbox = createOutbox();
     const tasks = createTasks();
-    const feed = { ready: false, version: 0, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => ({ ...sink.stream().lead(), ...tasks.lead() }), agents: () => tasks.agents() };
+    const feed = { ready: false, version: (this.feed?.version ?? 0) + 1, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => ({ ...sink.stream().lead(), ...tasks.lead() }), agents: () => tasks.agents() };
     const changed = (patch = {}) => this.chatChanged(patch, cx);
     const learn = (take) => {
       take(this.known);
@@ -513,6 +548,7 @@ export default class AgentChat extends View {
         changed({ end: { kind: "refused", reason: error.message || null } });
       },
       request: (line) => this.requestLine(requests.line(line), cx),
+      link: (up) => changed({ link: up }),
       reset: () => {
         outbox.reset();
         requests.reset();
@@ -1372,6 +1408,7 @@ export default class AgentChat extends View {
     const files = this.files;
     const outbox = this.outbox;
     if (!withPaths(written, files).trim()) return;
+    if (endsSession(written)) return this.stopSession(cx);
     const command = commandOf(written, files, { id: randomUUID(), from: this.from, at: Date.now() });
     const terminal = this.terminalOnly(written);
     const refused = this.chat.end ? "ended" : outbox ? outbox.check(command) : "detached";
@@ -1400,6 +1437,26 @@ export default class AgentChat extends View {
       if (!failed || this.closed) return;
       outbox.fail(command.id, failed);
       this.chatChanged({}, cx);
+    });
+  }
+
+  stopSession(cx) {
+    const refused = this.chat.end ? "ended" : this.outbox ? null : "detached";
+    if (refused) {
+      this.compose = { ...this.compose, note: `Not sent: ${NOT_SENT[refused]}. Your text stays in the box.` };
+      cx.notify();
+      return;
+    }
+    const command = controlCommand("stop", undefined, { id: randomUUID(), from: this.from, at: Date.now() });
+    this.setDraft("");
+    this.compose = { ...this.compose, note: null };
+    cx.notify();
+    const { id, machine } = this.chat;
+    cx.spawn(async (cx) => {
+      const failed = await deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed && !this.chat.end }).catch(() => "send-failed");
+      if (!failed || this.closed || this.chat.end) return;
+      this.compose = { ...this.compose, note: `Not stopped: ${NOT_SENT[failed] ?? failed}.` };
+      cx.notify();
     });
   }
 
@@ -2472,7 +2529,39 @@ export default class AgentChat extends View {
   dock(t) {
     const crew = this.crew();
     this.noteRunning(crew);
-    return [...(this.visible().length ? [this.cardList(t)] : []), ...(this.box ? [this.composer(t)] : []), ...(crew.length ? this.strip(t, crew) : [])];
+    return [...(this.visible().length ? [this.cardList(t)] : []), ...this.entry(t), ...(crew.length ? this.strip(t, crew) : [])];
+  }
+
+  entry(t) {
+    if (!this.chat) return this.box ? [this.composer(t)] : [];
+    if (this.chat.end) return this.chat.end.kind === "ended" ? [this.endBar(t)] : [];
+    const link = this.chat.link === false ? [div().id("chat-link").flex_none().px(12).py(4).border_t(1).border_color(t.border).text_size(12).text_color(t.blocked).child("Reconnecting…")] : [];
+    return [...link, this.composer(t)];
+  }
+
+  endBar(t) {
+    const { end, resume, machine } = this.chat;
+    const offered = resumable(end);
+    const listed = offered ? [] : unsentShown(end);
+    const kept = !offered ? listed.length : this.chat.put ? 0 : this.leftOver(end.unsent).length;
+    const note = resume?.failure ? resumeText(resume.failure, machine) : resume?.busy ? installText(resume.install, machine) ?? "Resuming the session…" : null;
+    return v_flex().id("chat-ended").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(6)
+      .child(h_flex().gap(8).items_center()
+        .child(div().id("chat-ended-reason").flex_1().min_w(0).text_size(12).text_color(t.foreground).whitespace_normal().child(endText(end, kept)))
+        .when(offered, (el) => el.child(div().id("chat-resume").flex_none().px(10).py(4).rounded(6).border_1().border_color(t.border).text_size(12)
+          .text_color(resume?.busy ? t.dim : t.foreground)
+          .accessibility_label("Resume")
+          .disabled(Boolean(resume?.busy))
+          .when(!resume?.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.resume(cx);
+          })
+          .child(resume?.busy ? div().text_color(t.dim).frames(SPINNER, 90) : "Resume"))))
+      .children(listed.map((text, n) => TextView.markdown(`chat-ended-unsent-${n}`, codeFence(text)).raw_html(false).on_link_click(() => {})
+        .text_size(12).w_full().min_w(0).scrollable(false).selectable(true)))
+      .when(Boolean(note), (el) => el.child(div().id("chat-ended-note").text_size(12).text_color(resume?.failure ? t.blocked : t.dim).whitespace_normal().child(note))));
   }
 
   composeKey(event, cx) {

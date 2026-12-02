@@ -136,6 +136,10 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
     for (const entry of entries.values()) if (entry.state === "sending") set(entry, { state: "refused", why });
   }
 
+  function stranded() {
+    return [...entries.values()].filter((entry) => entry.state === "refused" && entry.why === "ended").map((entry) => ({ qid: entry.qid, text: entry.kind === "bang" ? `!${entry.command}` : entry.text, paths: entry.kind === "bang" ? [] : entry.paths }));
+  }
+
   function dropLeaving() {
     for (const qid of leaving) entries.delete(qid);
     leaving.clear();
@@ -233,6 +237,7 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
     line,
     state,
     reset,
+    stranded,
     turns,
   };
 }

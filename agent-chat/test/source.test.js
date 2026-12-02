@@ -326,14 +326,14 @@ test("another protocol in state.json is reported and nothing is read from the lo
   assert.deepEqual(record.seqs(), []);
 });
 
-test("an exit line ends the session with its reason, code and unsent items, and stops the watch", async () => {
+test("an exit line ends the session with its reason, code, unsent items, error and signal, and stops the watch", async () => {
   const host = hostFolder();
   const { io, record } = await started(host);
   const unsent = [{ qid: "q", text: "Then run the tests.", paths: [] }];
-  host.append(jsonl([{ seq: 2, at: 1, kind: "exit", code: 0, signal: null, reason: "claude-exited", error: null, unsent }]));
+  host.append(jsonl([{ seq: 2, at: 1, kind: "exit", code: 0, signal: "SIGTERM", reason: "signal", error: null, unsent }]));
   io.watches.at(-1).resolve([segmentPath(1)]);
   await settle();
-  assert.deepEqual(record.named("ended"), [[{ reason: "claude-exited", code: 0, unsent }]]);
+  assert.deepEqual(record.named("ended"), [[{ reason: "signal", code: 0, unsent, error: null, signal: "SIGTERM" }]]);
   assert.equal(io.watches.at(-1).cancelled, true);
 });
 
@@ -342,7 +342,7 @@ test("state.json with ended set ends the session on the timer", async () => {
   const { record, source } = await started(host);
   host.patch({ ended: { at: 1, code: 1, reason: "claude-failed", unsent: [] } });
   await source.tick();
-  assert.deepEqual(record.named("ended"), [[{ reason: "claude-failed", code: 1, unsent: [] }]]);
+  assert.deepEqual(record.named("ended"), [[{ reason: "claude-failed", code: 1, unsent: [], error: null, signal: null }]]);
 });
 
 test("a stale heartbeat ends the session as lost only on two stale reads at least the recheck time apart", async () => {
@@ -358,7 +358,7 @@ test("a stale heartbeat ends the session as lost only on two stale reads at leas
   assert.deepEqual(record.named("ended"), []);
   io.clock = 1001 + STALE_MS + RECHECK_MS;
   await source.tick();
-  assert.deepEqual(record.named("ended"), [[{ reason: "lost", code: null, unsent: items }]]);
+  assert.deepEqual(record.named("ended"), [[{ reason: "lost", code: null, unsent: items, error: null, signal: null }]]);
 });
 
 test("a fresh heartbeat between two stale reads keeps the session alive", async () => {
@@ -517,11 +517,11 @@ test("a missing host folder, bad arguments and another protocol stop the remote 
 test("tail reporting alive false ends the session as lost, or with the reason state.json gives", async () => {
   const items = [{ qid: "q", text: "Left over", paths: [], at: 1 }];
   const lost = await remote([latest(), page([], { alive: false, state: remoteState({ queue: { paused: false, items } }) })]);
-  assert.deepEqual(lost.record.named("ended"), [[{ reason: "lost", code: null, unsent: items }]]);
+  assert.deepEqual(lost.record.named("ended"), [[{ reason: "lost", code: null, unsent: items, error: null, signal: null }]]);
   assert.equal(lost.io.calls.length, 2);
   const ended = { at: 1, code: 0, reason: "stopped", unsent: [] };
   const stopped = await remote([latest(), page([], { alive: false, state: remoteState({ ended }) })]);
-  assert.deepEqual(stopped.record.named("ended"), [[{ reason: "stopped", code: 0, unsent: [] }]]);
+  assert.deepEqual(stopped.record.named("ended"), [[{ reason: "stopped", code: 0, unsent: [], error: null, signal: null }]]);
 });
 
 test("an initialize line asks the next tail for init.json", async () => {
@@ -583,7 +583,7 @@ test("a dead host on the first remote reply still has its log read before it end
   const state = remoteState({ ended, segments: [{ first: 1, bytes: 100 }] });
   const { io, record } = await remote([latest({ alive: false, state }), page([note(1), note(2)], { alive: false, state }), page([], { alive: false, state })]);
   assert.deepEqual(record.seqs(), [1, 2]);
-  assert.deepEqual(record.named("ended"), [[{ reason: "claude-exited", code: 0, unsent: [] }]]);
+  assert.deepEqual(record.named("ended"), [[{ reason: "claude-exited", code: 0, unsent: [], error: null, signal: null }]]);
   assert.ok(record.events.findIndex(([name]) => name === "ended") > record.events.findIndex(([name]) => name === "line"));
   assert.equal(io.calls.length, 3);
 });
@@ -592,14 +592,14 @@ test("an alive false reply with lines left takes one more tail before the sessio
   const { io, record } = await remote([latest(), page([note(1)], { alive: false }), page([note(2)], { alive: false }), page([], { alive: false })]);
   assert.deepEqual(record.seqs(), [1, 2]);
   assert.deepEqual(io.calls.map((call) => call.args[5]), ["latest", "1", "2", "3"]);
-  assert.deepEqual(record.named("ended"), [[{ reason: "lost", code: null, unsent: [] }]]);
+  assert.deepEqual(record.named("ended"), [[{ reason: "lost", code: null, unsent: [], error: null, signal: null }]]);
 });
 
-test("a remote exit line ends the session with its reason, code and unsent items, and stops the poll", async () => {
+test("a remote exit line ends the session with its reason, code, unsent items and error, and stops the poll", async () => {
   const unsent = [{ qid: "q", text: "Later", paths: [] }];
   const exit = { seq: 2, at: 1, kind: "exit", code: 1, signal: null, reason: "claude-failed", error: "boom", unsent };
   const { io, record } = await remote([latest(), page([note(1), exit]), page([note(3)])]);
-  assert.deepEqual(record.named("ended"), [[{ reason: "claude-failed", code: 1, unsent }]]);
+  assert.deepEqual(record.named("ended"), [[{ reason: "claude-failed", code: 1, unsent, error: "boom", signal: null }]]);
   assert.equal(io.calls.length, 2);
 });
 
@@ -630,7 +630,7 @@ test("a batch naming only state.json after the host ended reads the exit line fi
   host.patch({ ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
   io.watches.at(-1).resolve([`${DIR}/state.json`]);
   await settle();
-  assert.deepEqual([record.seqs(), record.named("ended")], [[1, 2], [[{ reason: "stopped", code: 0, unsent: [] }]]]);
+  assert.deepEqual([record.seqs(), record.named("ended")], [[1, 2], [[{ reason: "stopped", code: 0, unsent: [], error: null, signal: null }]]]);
 });
 
 test("a read that rejects is reported as unreadable", async () => {
@@ -690,7 +690,7 @@ test("the stale check runs on the last good state.json when the file turns unrea
   await source.tick();
   io.clock += RECHECK_MS;
   await source.tick();
-  assert.deepEqual(record.named("ended"), [[{ reason: "lost", code: null, unsent: [] }]]);
+  assert.deepEqual(record.named("ended"), [[{ reason: "lost", code: null, unsent: [], error: null, signal: null }]]);
 });
 
 test("after a reply shows the host dead, the next tail does not wait", async () => {

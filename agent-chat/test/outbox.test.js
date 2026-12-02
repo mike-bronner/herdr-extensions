@@ -254,6 +254,23 @@ test("when the host ends or its folder is gone, every row still sending is marke
   }
 });
 
+test("stranded lists the rows refused because the host ended, a ! row as its line with no paths, and leaves out rows refused for another reason", () => {
+  const outbox = createOutbox();
+  const message = user(1, "Run the tests.", ["/work/a.md"]);
+  const bang = user(2, "!ls", ["/work/b.txt"]);
+  const failed = user(3, "Failed to send.");
+  const queued = user(4);
+  for (const command of [message, bang, failed, queued]) outbox.add(command);
+  outbox.fail(failed.id, "send-failed");
+  outbox.line({ seq: 2, kind: "ack", cmd_id: queued.id, cmd: "user", ok: true, result: { state: "queued" } });
+  assert.deepEqual(outbox.stranded(), []);
+  outbox.end("ended");
+  assert.deepEqual(outbox.stranded(), [
+    { qid: message.id, text: "Run the tests.", paths: ["/work/a.md"] },
+    { qid: bang.id, text: "!ls '/work/b.txt'", paths: [] },
+  ]);
+});
+
 test("a ! line shows at once, waits or runs as the host says, and leaves when its result is in the log", () => {
   const outbox = createOutbox();
   const command = user(1, "!git status");

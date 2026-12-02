@@ -43,7 +43,11 @@ hc run --bg --json --no-parent --outlive-parent --name ac-<id29> --cwd <folder> 
   bits, so two live hosts with one name are not a real risk. The folder,
   the `agent-chat.session` label and `--id` keep the full `<id>`.
 - `<folder>` is the space's folder, with a leading `~` expanded with the
-  machine's home, or the machine's home when the space has no folder.
+  machine's home, or the machine's home when the space has no folder. At a
+  resume it is `state.json`'s `cwd` (see "Ended, with Resume").
+- A resume runs `hc run` again with the same name. `hc run --help` says a
+  name must be unique only among live terminals, and the old host's
+  terminal has finished by then.
 - `--on` is there only for a remote machine.
 - The mod never adds the `herdr.space` or `herdr.tab` label, so the
   host's terminal gets no pane in the layout. An earlier build added both
@@ -918,8 +922,9 @@ list, marked as not confirmed. The terminal path always reads the folders.
   first entry of a name wins.
 - After the session's own commands, the list adds each Claude Code
   built-in that the mod knows and the session lists under no name or
-  alias, marked **Terminal only**. These are commands such as `/plugin`
-  and `/permissions`, which stream-json mode does not run. Picking one puts
+  alias, marked **Terminal only**, except `/exit` (below). These are
+  commands such as `/plugin` and `/permissions`, which stream-json mode
+  does not run. Picking one puts
   it in the box and shows a notice in the chat: run it in Claude Code in a
   terminal. Sending one, by name or alias, writes nothing to the inbox,
   keeps the text in the box and shows the same notice.
@@ -931,6 +936,14 @@ list, marked as not confirmed. The terminal path always reads the folders.
   `chat: true`. Such a built-in goes to the host as typed.
 - A slash word that is neither in the session's list nor a known built-in,
   such as `/tmp is full`, goes to the host as typed.
+- `/exit` and its alias `/quit`, with or without an argument, never go to
+  Claude Code. The mod sends the `stop` command instead (see "Commands"),
+  so the host ends with reason `stopped` and the pane shows the Ended bar.
+  `BUILT_IN` in `commands.js` marks this built-in `ends: true`, and the list
+  never marks it **Terminal only**. An ended or detached pane writes
+  nothing, keeps the text in the box and says why. A `stop` that does not
+  reach the host leaves the session running and says why, unless the host
+  ended before the failure came back.
 - The pane reads no `system/init` for commands. Its `slash_commands` holds
   names only, and it comes only at the start of a turn.
 
@@ -1077,7 +1090,8 @@ longer sends it.
 
 **`stop`** ends the host as "Exit" describes. Its shape is frozen for every
 protocol version: `{"cmd": "stop", "id": "…"}`, with every other field
-ignored. It writes no `ack`. The `exit` line is its answer.
+ignored. It writes no `ack`. The `exit` line is its answer. A session pane
+sends it when you send `/exit` or `/quit`.
 
 ## How things flow
 
@@ -2040,10 +2054,12 @@ The mod talks to it as long as the protocol matches.
 
 - The mod reads `protocol` from `state.json`, or `tail`'s `mismatch`.
 - Same protocol, any host version: the mod talks to the host as usual.
-- Another protocol: the mod sends no command but `stop`, and shows a bar:
-  "This session runs an older host." with **Restart**. Restart sends
-  `stop`, waits for `exit`, and starts a host of its own version with
-  `--resume`. The rows come back from history.
+- Another protocol: the mod stops reading the session and sends no
+  command. The chat shows "This session runs an older host." in place of
+  the rows, with no box and no Resume. Every host so far speaks protocol
+  1, so no host of another protocol exists yet to restart. A Restart that
+  sends `stop`, waits for `exit` and starts a host of the mod's own version
+  with `--resume` is left for the first protocol change.
 - A host refuses every command of another protocol but `stop`.
 
 The host records the Claude Code version from the initialize response in
@@ -2115,8 +2131,9 @@ When a chat pane opens, and after any Herdr restart, the mod copy:
 
 1. Reads `state.json` and `init.json`: locally with `readTextFile`,
    remotely with `tail --from latest --with-init`. With no folder, or no
-   `state.json`, it shows "Session not found" with Resume (below), with
-   one exception: right after this pane starts a host with `hc run`.
+   `state.json`, it shows "Session not found", with no box and no Resume,
+   because the session's folder was recorded only in that `state.json`.
+   There is one exception: right after this pane starts a host with `hc run`.
    A new host writes `state.json` only at startup step 8, and its sibling
    checks can take several seconds before that. So after `hc run`, the
    launcher (unit 10) reads `state.json` again every **beat**, or calls
@@ -2227,8 +2244,9 @@ The mod keeps `run` and the last `seq` it read. When a reply or
 ### A dropped link
 
 When `exec` rejects or times out for a remote session, the mod shows
-"Reconnecting" and tries `tail` again from its last `seq` after 1, 2, 4, 8,
-16, then every 30 s. A dropped link alone never marks the session ended.
+"Reconnecting" above the box and tries `tail` again from its last `seq`
+plus 1 after 1, 2, 4, 8, 16, then every 30 s. The line goes at the first
+reply. A dropped link alone never marks the session ended.
 Rows already drawn stay. Commands the mod could not send stay as sending
 rows and go out when the link is back.
 
@@ -2261,22 +2279,62 @@ missing:
 
 When the host is dead, the chat shows its rows and an Ended bar in place of
 the composer, with the reason and **Resume**. Nothing resumes by itself.
+The box keeps its text, but nothing can be sent until a resume. An exit
+with reason `session-not-found` shows the bar with no Resume, because a
+resume would fail the same way. So that its unsent messages are not lost,
+the bar lists each entry of `ended.unsent` as plain text you can select:
+its text, cut to its first 500 characters, then its paths. The bar counts
+them and says they were not sent. Nothing sends them, and nothing goes
+into the box or the saved draft. A reopened pane draws the same list from
+`state.ended` again.
+
+The bar's reason comes from the `exit` line, or from `state.ended`, or is
+`lost`. Each reason in "Exit" has its own text: `claude-exited`,
+`stopped`, `signal` with the signal's name, `claude-failed`, `host-error`,
+`claude-not-found`, `session-exists`, `session-not-found` and `lost`. An
+unknown reason shows a plain "The session ended". The `exit` line's
+`error` follows the reason, cut to its last 500 characters. An `error` of
+white space alone adds nothing. Until a resume
+has put them back, the bar also counts the unsent messages that Resume
+will put back in the box (step 3 below).
 
 Resume:
 
-1. The mod checks that no host runs for the id, by `state.json` or `tail`,
-   and that `sessions` reports no `alive` host for the session id that
-   `state.json` `session_id` names. `run` refuses that case too, with exit
-   code 3.
-2. It takes the old run's unsent messages from `state.json`, before
+1. The mod checks the install again, as a new chat does, even when this
+   mod copy found it ready before. Install progress and failure show under
+   the bar, not in place of the rows.
+2. The mod reads the session's state: locally `state.json`, remotely `tail
+   --from latest`. A host runs for the id when, locally, `ended` is null
+   and `beat_at` is younger than **stale**, or, remotely, `tail` reports
+   `alive: true`. Then the mod only attaches to it, as when another pane
+   resumed the session first. Of the messages in step 3 it then puts back
+   only this pane's rows that the host never took. Otherwise it runs
+   `sessions --cwd <cwd>` with `state.json`'s `cwd`, on the same machine.
+   When that names the session id that `state.json` `session_id` names
+   with `host: "alive"`, the resume stops with a reason. `run` refuses that
+   case too, with exit code 3. A `state.json` that cannot be read, is of
+   another protocol or has no absolute `cwd`, and a `sessions` call that
+   fails or prints no list, stop the resume too, so no host starts.
+3. It takes the old run's unsent messages from `state.json`, before
    anything can delete them: `ended.unsent` when the host exited, or
-   `queue.items` when it was lost and `ended` is null. It puts their texts
-   and paths back in the composer, in order.
-3. It starts `hc run … -- node host.mjs run --id <id> --resume`, in
+   `queue.items` when it was lost and `ended` is null. It adds the rows of
+   this pane that the host never took, which show as refused with `ended`.
+   An unsent entry that is not an object with a string `text` is skipped.
+   It puts their texts back in the box, in order, ahead of the text already
+   there, each apart by a blank line, and their paths with the box's
+   attachments. It does this once until the pane attaches again, so a
+   resume that fails and a second Resume do not put the same messages back
+   twice.
+4. It starts `hc run … -- node host.mjs run --id <id> --resume`, in
    `state.json`'s `cwd`, on the same machine, with the mod's current host
-   version. The new run deletes the old run's files.
-4. The new run writes `start` as seq 1 and then `history`, so the mod
-   starts its rows again from the replayed transcript.
+   version. The new run deletes the old run's files. The mod waits for the
+   start as "Attach" step 1 says, but the old run's `state.json` is there
+   from the first check. So only a `state.json` whose `run` is greater than
+   the old run's counts as the start. A failed start shows its reason under
+   the bar, and Resume stays.
+5. The new run writes `start` as seq 1 and then `history`, so the mod
+   drops the old rows and starts its rows again from the replayed
+   transcript. The bar gives way to the box.
 
 ### Continue in chat (D9)
 
@@ -2405,7 +2463,7 @@ against the VM. It still reads transcripts and logs as streams.
 | 13 Question cards | The session pane's question card from `request` lines and `state.requests`, the `answer` command for an answer and a cancel, the card's end on `answered`, `cancelled` and a refused ack, the asking sub-agent | "Permissions and questions", "Attach", "Sub-agents", "Limits" |
 | 14 Approval cards | The session pane's approval card from `request` lines, `state.requests` and stubs, the bounded input, the `answer` command for Allow once, Always allow, Deny and Deny and stop, the card's end as for question cards, the asking sub-agent | "Permissions and questions", "Commands", "Sub-agents", "Limits" |
 | 16 Controls | The session pane's Stop through `interrupt`, and its model, mode and effort controls through `set_model`, `set_permission_mode` and `set_effort`, shown from `state.json` and `init.json` | "Commands", "Interrupt", "Model, mode and effort", "`state.json`", "`init.json`" |
-| 17 Lifecycle | Ended, Resume, Continue in chat, mismatch | "Ended, with Resume", "Continue in chat", "Mismatch" |
+| 17 Lifecycle | The Ended bar, Resume, the Reconnecting line, the mismatch state with no Resume. Continue in chat is the next unit | "Ended, with Resume", "A dropped link", "Mismatch" |
 
 ## Not yet measured
 
@@ -2422,8 +2480,14 @@ The unit named records a fixture and corrects this page if it differs.
 - Whether the mod copies of one mod share module state, as the pending
   start and the install status need. Herdr's guide says copies share a
   promise (unit 10, live check).
-- Whether Herdr drops a terminal's OSC 7501 status when its process ends
-  without `state=clear`, such as after `SIGKILL` (unit 17).
+- Whether Herdr drops a terminal's OSC 7501 status when its process is
+  killed with `SIGKILL` before it writes `state=clear` (unit 17, live
+  check). On 2026-12-02 a fake program, not a host, wrote
+  `state=working:app=agent-chat` and then exited without `state=clear`.
+  While it ran, `hc get --json` showed that `status`. Once it had exited,
+  `status` was null, and `status_ms` was the same as `finished_ms`. So
+  Herdr drops the status when the process ends. A `SIGKILL` of that program
+  was not part of the check.
 - A non-empty `still_queued`: its form rests on the SDK type, and only a
   test stub has produced one (unit 4).
 - `apply_flag_settings` with `effortLevel`: its answer, whether Claude Code
@@ -2435,7 +2499,9 @@ The unit named records a fixture and corrects this page if it differs.
   and whether the model reads it the same way in a user message (unit 4).
 - Whether tool or `Bash` processes that Claude Code started outlive a
   forced `SIGKILL` of Claude Code after a signal or `stop`, and whether the
-  host should kill a process group instead (unit 17).
+  host should kill a process group instead (unit 17, live check). Only a
+  real Claude Code with a running tool can show it, so unit 17 did not
+  measure it.
 - Whether a new file that `writeTextFile` writes can be seen half written.
   The host's retry covers it either way (unit 4).
 - What Claude Code prints in stream-json mode for a slash word it does

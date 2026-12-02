@@ -22,7 +22,7 @@ export const BUILT_IN = [
   { name: "diff", description: "View uncommitted changes", menu: true },
   { name: "doctor", aliases: ["checkup"], description: "Check the health of your Claude Code install", menu: true, chat: true },
   { name: "effort", description: "Set the model's effort level", menu: true, chat: true },
-  { name: "exit", aliases: ["quit"], description: "Exit Claude Code" },
+  { name: "exit", aliases: ["quit"], description: "Exit Claude Code", ends: true },
   { name: "export", description: "Export this session to a file or clipboard", menu: true },
   { name: "fast", description: "Toggle fast mode", chat: true },
   { name: "feedback", description: "Send feedback to Anthropic or report a bug", menu: true },
@@ -217,20 +217,20 @@ const sessionEntry = (entry) => {
   return { name: entry.name, description: describe(entry), ...(aliases.length ? { aliases } : {}) };
 };
 
-const terminalEntry = ({ name, aliases, description }) => ({ name, ...(aliases ? { aliases } : {}), description, unsupported: true });
+const builtInEntry = ({ name, aliases, description, ends }) => ({ name, ...(aliases ? { aliases } : {}), description, ...(ends ? {} : { unsupported: true }) });
 
 export function sessionList(commands) {
   if (!Array.isArray(commands)) return null;
   const seen = new Set();
   const own = commands.map(sessionEntry).filter((entry) => entry && !seen.has(entry.name) && seen.add(entry.name));
   const known = new Set(own.flatMap(namesOf));
-  const terminal = BUILT_IN.filter((entry) => !namesOf(entry).some((name) => known.has(name))).map(terminalEntry);
-  return [...own, ...terminal];
+  const builtIns = BUILT_IN.filter((entry) => !namesOf(entry).some((name) => known.has(name))).map(builtInEntry);
+  return [...own, ...builtIns];
 }
 
-export const STARTING_LIST = BUILT_IN.filter((entry) => !entry.chat).map(terminalEntry);
+export const STARTING_LIST = BUILT_IN.filter((entry) => !entry.chat).map(builtInEntry);
 
-export const provisionalList = (list) => list.map((entry) => (entry.source === "built-in" && !entry.chat ? terminalEntry(entry) : { ...entry, provisional: true }));
+export const provisionalList = (list) => list.map((entry) => (entry.source === "built-in" && !entry.chat ? builtInEntry(entry) : { ...entry, provisional: true }));
 
 export function sessionCommands() {
   let list = null;
@@ -254,6 +254,11 @@ export function sessionCommands() {
 }
 
 export const isCommandsChanged = (message) => record(message)?.type === "system" && message.subtype === "commands_changed";
+
+export function endsSession(text) {
+  const typed = /^\/([^\s/]+)(\s|$)/.exec(String(text ?? ""));
+  return Boolean(typed) && BUILT_IN.some((entry) => entry.ends && namesOf(entry).includes(typed[1].toLowerCase()));
+}
 
 export function unsupportedOf(text, list) {
   const typed = /^\/([^\s/]+)(\s|$)/.exec(String(text ?? ""));

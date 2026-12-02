@@ -5,7 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { BUILT_IN, STARTING_LIST, frontmatter, isCommand, isCommandsChanged, matching, menuOf, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, sessionList, unsupportedOf } from "../mods/agent-chat/commands.js";
+import { BUILT_IN, STARTING_LIST, frontmatter, isCommand, endsSession, isCommandsChanged, matching, menuOf, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, sessionList, unsupportedOf } from "../mods/agent-chat/commands.js";
 
 const io = {
   list: (dir) => readdir(dir).then((names) => names.filter((n) => !n.startsWith(".")), () => []),
@@ -220,16 +220,19 @@ const SLASH_WIRE = readFileSync(new URL("./fixtures/stream/slash.wire.jsonl", im
 const INIT_REPLY = SLASH_WIRE.find(({ msg }) => Array.isArray(msg?.response?.response?.commands)).msg.response.response;
 const SYSTEM_INIT = SLASH_WIRE.find(({ msg }) => msg.type === "system" && msg.subtype === "init").msg;
 const COMMANDS_CHANGED = JSON.parse(readFileSync(new URL("./fixtures/stream/commands-changed.json", import.meta.url), "utf8"));
+const ENDING = BUILT_IN.filter((entry) => entry.ends).map((entry) => entry.name);
+const EXIT_ENTRY = { name: "exit", aliases: ["quit"], description: BUILT_IN.find((entry) => entry.name === "exit").description };
 
 test("sessionList keeps the session's commands in order with their descriptions and aliases, then adds each built-in the session lacks as unsupported", () => {
   const list = sessionList(INIT_REPLY.commands);
-  const own = list.filter((entry) => !entry.unsupported);
+  const own = list.filter((entry) => !entry.unsupported && !ENDING.includes(entry.name));
   assert.deepEqual(own.map((entry) => entry.name), INIT_REPLY.commands.map((entry) => entry.name));
   assert.deepEqual(own.find((entry) => entry.name === "clear"), { name: "clear", description: INIT_REPLY.commands.find((entry) => entry.name === "clear").description, aliases: ["reset", "new"] });
   assert.equal(own.find((entry) => entry.name === "model").description, INIT_REPLY.commands.find((entry) => entry.name === "model").description);
   const names = new Set(own.flatMap((entry) => [entry.name, ...(entry.aliases ?? [])]));
-  const lacking = BUILT_IN.filter((entry) => ![entry.name, ...(entry.aliases ?? [])].some((name) => names.has(name)));
+  const lacking = BUILT_IN.filter((entry) => !entry.ends && ![entry.name, ...(entry.aliases ?? [])].some((name) => names.has(name)));
   assert.deepEqual(list.filter((entry) => entry.unsupported).map((entry) => entry.name), lacking.map((entry) => entry.name));
+  assert.deepEqual(list.find((entry) => entry.name === "exit"), EXIT_ENTRY, "the mod runs /exit itself, so it is not terminal only");
   assert.deepEqual(list.find((entry) => entry.name === "plugin"), { name: "plugin", aliases: ["plugins", "marketplace"], description: BUILT_IN.find((entry) => entry.name === "plugin").description, unsupported: true });
   for (const name of ["plugin", "permissions", "hooks", "resume"]) assert.equal(list.find((entry) => entry.name === name)?.unsupported, true, name);
   for (const name of ["model", "compact", "clear", "reload-plugins"]) assert.equal(list.filter((entry) => entry.name === name).length, 1, name);
@@ -238,9 +241,9 @@ test("sessionList keeps the session's commands in order with their descriptions 
 test("sessionList reads nothing from a list that is no array, and skips entries with no usable name, keeping the first of a name", () => {
   for (const commands of [undefined, null, {}, "clear"]) assert.equal(sessionList(commands), null);
   const list = sessionList([null, "clear", { description: "x" }, { name: "" }, { name: "two words" }, { name: "a/b" }, { name: 7 }, { name: "ok", description: "  First\n  line  ", aliases: ["o", "o k", 3] }, { name: "ok", description: "Second" }]);
-  assert.deepEqual(list.filter((entry) => !entry.unsupported), [{ name: "ok", description: "First line", aliases: ["o"] }]);
-  assert.deepEqual(sessionList([{ name: "bare" }]).filter((entry) => !entry.unsupported), [{ name: "bare", description: null }]);
-  assert.equal(sessionList([]).filter((entry) => entry.unsupported).length, BUILT_IN.length);
+  assert.deepEqual(list.filter((entry) => !entry.unsupported), [{ name: "ok", description: "First line", aliases: ["o"] }, EXIT_ENTRY]);
+  assert.deepEqual(sessionList([{ name: "bare" }]).filter((entry) => !entry.unsupported), [{ name: "bare", description: null }, EXIT_ENTRY]);
+  assert.equal(sessionList([]).filter((entry) => entry.unsupported).length, BUILT_IN.length - ENDING.length);
 });
 
 test("sessionCommands is empty until init, takes commands_changed over init, keeps its list on a malformed message, and empties on reset", () => {
@@ -286,11 +289,17 @@ test("the built-ins marked as running in the chat are the ones a recorded initia
 });
 
 test("before the session's list, the starting list refuses each built-in that does not run in the chat, by name or alias, and passes the rest", () => {
-  assert.ok(STARTING_LIST.every((entry) => entry.unsupported === true));
+  assert.ok(STARTING_LIST.every((entry) => entry.unsupported === (ENDING.includes(entry.name) ? undefined : true)));
   assert.deepEqual(STARTING_LIST.map((entry) => entry.name), BUILT_IN.filter((entry) => !entry.chat).map((entry) => entry.name));
   assert.equal(unsupportedOf("/plugin", STARTING_LIST), "plugin");
   assert.equal(unsupportedOf("/marketplace add x", STARTING_LIST), "plugin");
-  for (const text of ["/compact", "/model", "/cost", "/deep-research", "/tmp is full"]) assert.equal(unsupportedOf(text, STARTING_LIST), null, text);
+  for (const text of ["/compact", "/model", "/cost", "/deep-research", "/tmp is full", "/exit", "/quit"]) assert.equal(unsupportedOf(text, STARTING_LIST), null, text);
+});
+
+test("endsSession is true for /exit and its alias /quit, by name with or without an argument, and for nothing else", () => {
+  assert.deepEqual(ENDING, ["exit"]);
+  for (const text of ["/exit", "/quit", "/EXIT", "/exit now", "/quit\n"]) assert.equal(endsSession(text), true, text);
+  for (const text of ["/exits", "/exit/x", " /exit", "exit", "Run /exit", "/clear", "!exit", "", null]) assert.equal(endsSession(text), false, String(text));
 });
 
 test("provisionalList marks disk and chat built-in entries provisional, and built-ins that do not run in the chat as terminal only", async () => {
@@ -308,6 +317,7 @@ test("provisionalList marks disk and chat built-in entries provisional, and buil
     assert.deepEqual(of("permissions"), { name: "permissions", aliases: ["allowed-tools"], description: BUILT_IN.find((entry) => entry.name === "permissions").description, unsupported: true });
     assert.equal(unsupportedOf("/plugin", list), null, "a disk entry of that name says the session runs it");
     assert.equal(unsupportedOf("/permissions", list), "permissions");
+    assert.deepEqual(of("exit"), EXIT_ENTRY);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

@@ -375,7 +375,8 @@ hooks only when it starts.
    session on this computer lists the commands found on disk, marked as
    not confirmed yet. A command the chat cannot run, such as `/plugin`, is
    marked **Terminal only**, and picking or sending it shows a notice to
-   run it in Claude Code in a terminal.
+   run it in Claude Code in a terminal. `/exit` or `/quit` ends the
+   session, and the chat then shows the Ended bar.
 5. When Claude asks a question, it shows as a card above the box, with the
    same options, multi-select and own answer as a terminal pane's card. A
    sub-agent's question names that agent. **Send answer** or **Submit
@@ -412,6 +413,20 @@ hooks only when it starts.
    and every chat pane on the session shows the same value. When the host
    or Claude Code refuses a pick, the chat says why. Until Claude Code has
    started, the buttons are off and the row says so.
+9. When the host ends, an Ended bar takes the place of the box. It says
+   why the host ended, and nothing more can be sent. **Resume** starts the
+   session again on the same machine and in the same folder. The chat
+   then shows the conversation again from Claude Code's transcript, and the
+   messages that never reached Claude go back in the box. When the session
+   ran an older host, the chat says so and offers no Resume. When Claude
+   Code found no conversation for the session, the bar offers no Resume
+   either, because a resume would fail the same way. The bar then lists
+   the messages that never reached Claude, with their files, so you can
+   copy them out. They are not sent.
+10. When the link to a remote machine drops, the chat shows
+    **Reconnecting** above the box and goes on where it stopped once the
+    link is back. After a Herdr restart, a chat pane attaches again to its
+    host, which kept running.
 
 To open a chat on a Claude Code session that already runs in a terminal:
 

@@ -72,6 +72,8 @@ const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-cha
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS } = await import("../mods/agent-chat/preview.js");
 const { REFRESH_MS } = await import("../mods/agent-chat/keep.js");
+const { ATTACH_BYTES, RECHECK_MS, STALE_MS } = await import("../mods/agent-chat/source.js");
+const { LEAD_ID, STEP_LENGTH, cleanStep, crewHeading, stepOf } = await import("../mods/agent-chat/doing.js");
 
 const everBound = [];
 const views = [];
@@ -5242,8 +5244,6 @@ test("a reveal on a queued row moves to the real prompt when Claude takes the me
   assert.equal(view.reveal, "q-3:0");
 });
 
-const { LEAD_ID, STEP_LENGTH, cleanStep, crewHeading, stepOf } = await import("../mods/agent-chat/doing.js");
-
 const doingTurn = (items, prompt = { kind: "prompt" }) => ({ prompt, items });
 const doingTool = (uuid, id, name, input) => assistant(uuid, [{ type: "tool_use", id, name, input }]);
 const doingDone = (uuid, id) => user(uuid, [{ tool_use_id: id, type: "tool_result", content: "ok" }]);
@@ -7514,7 +7514,8 @@ test("before Claude Code has started, a session pane's control row says so, disa
   view.chat.end = { kind: "ended" };
   draw(view);
   assert.ok(!hasId("chat-controls-wait"), "an ended session does not say it is starting");
-  assert.deepEqual(controlDisabled("model"), [true]);
+  assert.deepEqual(controlDisabled("model"), [], "an ended session draws no controls");
+  assert.ok(hasId("chat-ended"));
   assert.deepEqual(inboxOf(), []);
 });
 
@@ -8178,7 +8179,6 @@ test("a stub in state.json shows the full question once its request line is read
   assert.deepEqual(answerFiles().map(({ request_id, behavior }) => [request_id, behavior]).find(([id]) => id === "q-14"), ["q-14", "deny"]);
 });
 
-const { ATTACH_BYTES } = await import("../mods/agent-chat/source.js");
 const sendHandler = (id) => globalThis.handlers.filter(([kind, , at]) => kind === "on_click" && at === id).at(-1)[1];
 const remoteAnswers = (calls) => calls.filter(([kind, , args]) => kind === "exec" && args[1] === "send").map(([, , args]) => JSON.parse(args.slice(4).join(""))).filter((command) => command.cmd === "answer");
 
@@ -8668,4 +8668,441 @@ test("when the host ends, a session pane's running task rows go and the main age
   await until(() => view.chat.end);
   assert.equal(crewOf(view, "a1"), undefined);
   assert.notEqual(crewOf(view, LEAD_ID)?.status, "running");
+});
+
+const RESUME_CWD = "/work/demo";
+const historyPrompt = (n) => ({ type: "user", uuid: `u-${n}`, session_id: SESSION_ID, parent_tool_use_id: null, message: { role: "user", content: `Host prompt ${n}` } });
+
+function hostResumes(messages, run = 2) {
+  const dir = hostDir();
+  rmSync(join(dir, "log"), { recursive: true, force: true });
+  mkdirSync(join(dir, "log"), { recursive: true });
+  const lines = [{ kind: "start", run, resume: true }, ...messages.map((msg) => ({ kind: "history", msg })), { kind: "history_end", count: messages.length, skipped: 0 }];
+  const log = lines.map((line, at) => `${JSON.stringify({ seq: at + 1, at: Date.now(), ...line })}\n`).join("");
+  writeFileSync(join(dir, "log", "000000000001.jsonl"), log);
+  const state = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ ...state, run, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: Buffer.byteLength(log) }], requests: [], queue: { paused: false, items: [] }, ended: null }));
+}
+
+function resuming(calls, { sessions = () => ({ code: 0, stdout: JSON.stringify({ sessions: [{ session_id: SESSION_ID, host: "ended" }] }), stderr: "" }), run = (args) => {
+  hostResumes([historyPrompt(1), sdkReply(1)]);
+  return { code: 0, stdout: JSON.stringify({ address: "t36" }), stderr: "" };
+} } = {}) {
+  const exec = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (args[1] !== "sessions") return exec(command, args, options);
+    calls.push(["exec", command, args, options]);
+    return sessions(args);
+  };
+  const hc = globalThis.host.hc;
+  globalThis.host.hc = async (args) => {
+    if (args[0] !== "run") return hc(args);
+    calls.push(["hc", args]);
+    return run(args);
+  };
+}
+
+async function endedPane(lines, ended, patch = {}) {
+  const opened = await sessionPane({ patch: { cwd: RESUME_CWD, session_id: SESSION_ID, ...patch } });
+  hostAppend(SESSION_ID, lines, { ended });
+  await opened.view.source.tick();
+  await until(() => opened.view.chat.end);
+  draw(opened.view);
+  return opened;
+}
+
+const UNSENT_ITEM = { qid: "0b9c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11", text: "Then run the tests.", paths: ["/work/a.md"] };
+const exitOf = (reason, unsent = [], extra = {}) => ({ kind: "exit", code: reason === "claude-failed" ? 1 : 0, signal: null, reason, error: null, unsent, ...extra });
+
+test("when the host ends by an exit line, the pane shows the Ended bar with the exit's reason and Resume in place of the box, and Enter sends nothing", async () => {
+  const { view, cx } = await endedPane([exitOf("claude-failed", [], { error: "boom" })], { at: 1, code: 1, reason: "claude-failed", unsent: [] });
+  assert.equal(view.chat.end.kind, "ended");
+  assert.equal(view.chat.end.reason, "claude-failed");
+  assert.equal(view.chat.end.error, "boom");
+  assert.ok(hasId("chat-ended"));
+  assert.ok(hasId("chat-resume"));
+  assert.ok(!hasId("chat-composer"));
+  assert.ok(seen(view).includes("Host reply 1"), "the rows stay");
+  typeIn("After the end.", cx);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(inboxOf(), []);
+  assert.equal(globalThis.box.text, "After the end.");
+});
+
+test("when state.json alone shows the host ended, the pane shows the Ended bar with that reason", async () => {
+  const { view } = await endedPane([], { at: 1, code: 0, reason: "claude-exited", unsent: [] });
+  assert.equal(view.chat.end.reason, "claude-exited");
+  assert.ok(hasId("chat-ended") && hasId("chat-resume") && !hasId("chat-composer"));
+});
+
+test("a local host whose heartbeat stays stale is ended as lost, with the Ended bar", async () => {
+  const { view } = await sessionPane();
+  const path = join(hostDir(), "state.json");
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), beat_at: Date.now() - STALE_MS - 1000 }));
+  await view.source.tick();
+  assert.equal(view.chat.end, null);
+  const real = Date.now;
+  Date.now = () => real() + RECHECK_MS;
+  try {
+    await view.source.tick();
+  } finally {
+    Date.now = real;
+  }
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.reason, "lost");
+  draw(view);
+  assert.ok(hasId("chat-ended") && hasId("chat-resume") && !hasId("chat-composer"));
+});
+
+test("a remote host that tail reports not alive is ended as lost, with the Ended bar", async () => {
+  let answer;
+  const { view } = await remotePane({ wait: () => new Promise((resolve) => (answer = resolve)) });
+  await until(() => answer);
+  const state = { protocol: 1, version: OWN.version, id: SESSION_ID, run: 1, beat_at: 1, session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, ended: null };
+  answer({ code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 1, gap: false, lines: [], live: null, state, alive: false, init: null }), stderr: "" });
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.reason, "lost");
+  draw(view);
+  assert.ok(hasId("chat-ended") && hasId("chat-resume") && !hasId("chat-composer"));
+});
+
+test("Resume checks the install, runs hc run with --resume in state.json's folder, and attaches again: history shows once, and the unsent messages go back in the box once", async () => {
+  const { view, cx, calls } = await sessionPane({ patch: { cwd: RESUME_CWD, session_id: SESSION_ID } });
+  typeIn("Also lint.", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  hostAppend(SESSION_ID, [exitOf("stopped", [UNSENT_ITEM])], { ended: { at: 1, code: 0, reason: "stopped", unsent: [UNSENT_ITEM] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.deepEqual(pendingWhy(view), [["refused", "ended"]]);
+  typeIn("My draft.", cx);
+  resuming(calls);
+  const versions = versionCalls(calls).length;
+  draw(view);
+  clickOn("chat-resume", cx);
+  await until(() => view.chat.attached && !view.chat.end && seen(view).includes("Host reply 1"));
+  const run = calls.findIndex(([kind, args]) => kind === "hc" && args[0] === "run");
+  assert.ok(versionCalls(calls.slice(0, run)).length > versions, "the install is checked before hc run");
+  const sessions = calls.find(([kind, , args]) => kind === "exec" && args[1] === "sessions");
+  assert.deepEqual(sessions[2], [chatHostPath, "sessions", "--cwd", RESUME_CWD]);
+  assert.deepEqual(calls[run][1], [
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${SESSION_ID.slice(0, 29)}`, "--cwd", RESUME_CWD,
+    "--label", `agent-chat.session=${SESSION_ID}`,
+    "--", "node", chatHostPath, "run", "--id", SESSION_ID, "--resume",
+  ]);
+  assert.equal(shownCount(view, "Host reply 1"), 1);
+  assert.ok(seen(view).includes("Host prompt 1"));
+  assert.deepEqual(pendingRows(view), []);
+  assert.equal(globalThis.box.text, "Then run the tests.\n\nAlso lint.\n\nMy draft.");
+  assert.deepEqual(view.files, ["/work/a.md"]);
+  draw(view);
+  assert.ok(hasId("chat-composer") && !hasId("chat-ended"));
+  assert.equal(view.chat.address, "t36");
+});
+
+test("a Resume that fails says why and keeps the unsent messages in the box once, and a second Resume does not add them again", async () => {
+  const { view, cx, calls } = await endedPane([exitOf("stopped", [UNSENT_ITEM])], { at: 1, code: 0, reason: "stopped", unsent: [UNSENT_ITEM] });
+  let runs = 0;
+  resuming(calls, {
+    run: () => {
+      runs += 1;
+      if (runs === 1) return { code: 1, stdout: "", stderr: JSON.stringify({ error: { message: "no terminal" } }) };
+      hostResumes([sdkReply(1)]);
+      return { code: 0, stdout: JSON.stringify({ address: "t37" }), stderr: "" };
+    },
+  });
+  clickOn("chat-resume", cx);
+  await until(() => view.chat.resume?.failure);
+  assert.equal(view.chat.resume.failure.error, "hc");
+  assert.equal(view.chat.end.kind, "ended");
+  draw(view);
+  assert.ok(hasId("chat-ended-note") && hasId("chat-resume"));
+  assert.equal(globalThis.box.text, "Then run the tests.");
+  clickOn("chat-resume", cx);
+  await until(() => view.chat.attached && !view.chat.end);
+  assert.equal(runs, 2);
+  assert.equal(globalThis.box.text, "Then run the tests.");
+  assert.deepEqual(view.files, ["/work/a.md"]);
+});
+
+test("Resume starts nothing and keeps the box as it is when sessions names a live host for the session or cannot answer", async () => {
+  for (const [sessions, error] of [[() => ({ code: 0, stdout: JSON.stringify({ sessions: [{ session_id: SESSION_ID, host: "alive" }] }), stderr: "" }), "running"], [() => ({ code: 1, stdout: "", stderr: "" }), "sessions"]]) {
+    const { view, cx, calls } = await endedPane([exitOf("stopped", [UNSENT_ITEM])], { at: 1, code: 0, reason: "stopped", unsent: [UNSENT_ITEM] });
+    resuming(calls, { sessions });
+    clickOn("chat-resume", cx);
+    await until(() => view.chat.resume?.failure);
+    assert.equal(view.chat.resume.failure.error, error);
+    assert.deepEqual(hostRuns(calls), []);
+    assert.equal(globalThis.box.text, "");
+  }
+});
+
+test("Resume of a session whose host already runs again, such as from another pane, starts no host, attaches to it, and puts back only this pane's rows the host never took", async () => {
+  const { view, cx, calls } = await sessionPane({ patch: { cwd: RESUME_CWD, session_id: SESSION_ID } });
+  typeIn("Also lint.", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  hostAppend(SESSION_ID, [exitOf("stopped", [UNSENT_ITEM])], { ended: { at: 1, code: 0, reason: "stopped", unsent: [UNSENT_ITEM] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  draw(view);
+  resuming(calls);
+  hostResumes([sdkReply(1), sdkReply(2)]);
+  clickOn("chat-resume", cx);
+  await until(() => view.chat.attached && !view.chat.end && seen(view).includes("Host reply 2"));
+  assert.deepEqual(hostRuns(calls), []);
+  assert.ok(!calls.some(([kind, , args]) => kind === "exec" && args[1] === "sessions"));
+  assert.equal(globalThis.box.text, "Also lint.");
+  assert.deepEqual(view.files, []);
+  assert.equal(shownCount(view, "Host reply 1"), 1);
+});
+
+test("a remote session whose tail drops shows Reconnecting, tries again from the next seq after a backoff, and draws each row once", async () => {
+  const line = (seq) => ({ seq, at: 1, kind: "sdk", msg: sdkReply(seq + 10) });
+  const tailState = { protocol: 1, version: OWN.version, id: SESSION_ID, run: 1, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, ended: null };
+  const reply = (lines) => ({ code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 1, gap: false, lines, live: null, state: tailState, alive: true, init: null }), stderr: "" });
+  let polls = 0;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { view, calls } = await remotePane({
+    wait: () => {
+      polls += 1;
+      if (polls === 1) return reply([line(1)]);
+      if (polls === 2) return Promise.reject(new Error("ssh: connection reset"));
+      if (polls === 3) return held.then(() => reply([line(2)]));
+      return new Promise(() => {});
+    },
+  });
+  await until(() => polls === 3 && view.chat.link === false);
+  draw(view);
+  assert.ok(hasId("chat-link"));
+  assert.ok(hasId("chat-composer"));
+  assert.equal(view.chat.end, null);
+  release();
+  await until(() => seen(view).includes("Host reply 12"));
+  assert.equal(view.chat.link, true);
+  draw(view);
+  assert.ok(!hasId("chat-link"));
+  const froms = calls.filter(([kind, , args]) => kind === "exec" && args[1] === "tail" && args.includes("--wait")).map(([, , args]) => args[args.indexOf("--from") + 1]);
+  assert.deepEqual(froms.slice(0, 3), ["1", "2", "2"]);
+  assert.equal(shownCount(view, "Host reply 11"), 1);
+  assert.equal(shownCount(view, "Host reply 12"), 1);
+});
+
+test("a local session whose watch Herdr reclaims reads again from where it was, and draws each row once", async () => {
+  const { view } = await sessionPane();
+  const watch = () => watches.filter((entry) => entry.dir === hostDir() && !entry.cancelled).at(-1);
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: sdkReply(2) }]);
+  const reclaimed = watch();
+  reclaimed.fire([]);
+  await until(() => seen(view).includes("Host reply 2"));
+  await until(() => watch() && watch() !== reclaimed);
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: sdkReply(3) }]);
+  watch().fire([join(hostDir(), "log", "000000000001.jsonl")]);
+  await until(() => seen(view).includes("Host reply 3"));
+  for (const n of [1, 2, 3]) assert.equal(shownCount(view, `Host reply ${n}`), 1, `reply ${n}`);
+  assert.equal(view.chat.end, null);
+});
+
+test("another protocol shows the mismatch state with no Resume and no box, locally and remotely", async () => {
+  const { view, cx, calls } = await sessionPane();
+  hostAppend(SESSION_ID, [], { protocol: 2 });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.kind, "mismatch");
+  draw(view);
+  assert.ok(!hasId("chat-resume") && !hasId("chat-ended") && !hasId("chat-composer"));
+  view.resume(cx);
+  await settle();
+  assert.deepEqual(hostRuns(calls), []);
+  let answer;
+  const remote = await remotePane({ wait: () => new Promise((resolve) => (answer = resolve)) });
+  await until(() => answer);
+  answer({ code: 0, stdout: JSON.stringify({ protocol: 1, mismatch: 2 }), stderr: "" });
+  await until(() => remote.view.chat.end);
+  assert.equal(remote.view.chat.end.kind, "mismatch");
+  draw(remote.view);
+  assert.ok(!hasId("chat-resume") && !hasId("chat-composer"));
+});
+
+test("a session pane closed and opened again in a fresh mod copy, as after a Herdr restart, attaches to the host that kept running and draws each row once", async () => {
+  const { view, calls } = await sessionPane();
+  await view.close();
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: sdkReply(2) }, { kind: "sdk", msg: sdkReply(3) }]);
+  const restored = await open({ session: SESSION_ID, machine: null }, await copyOf("restored-host"));
+  await until(() => seen(restored.view).includes("Host reply 3"));
+  assert.equal(restored.view.chat.attached, true);
+  assert.equal(restored.view.chat.end, null);
+  for (const n of [1, 2, 3]) assert.equal(shownCount(restored.view, `Host reply ${n}`), 1, `reply ${n}`);
+  assert.deepEqual(hostRuns(calls), []);
+});
+
+test("a double click on Resume before the start wait ends runs hc run once and puts the unsent messages back once", async () => {
+  const { view, cx, calls } = await endedPane([exitOf("stopped", [UNSENT_ITEM])], { at: 1, code: 0, reason: "stopped", unsent: [UNSENT_ITEM] });
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  resuming(calls, {
+    run: () => held.then(() => {
+      hostResumes([sdkReply(1)]);
+      return { code: 0, stdout: JSON.stringify({ address: "t38" }), stderr: "" };
+    }),
+  });
+  clickOn("chat-resume", cx);
+  clickOn("chat-resume", cx);
+  await until(() => hostRuns(calls).length === 1);
+  clickOn("chat-resume", cx);
+  release();
+  await until(() => view.chat.attached && !view.chat.end);
+  await settle();
+  assert.equal(hostRuns(calls).length, 1);
+  assert.equal(globalThis.box.text, "Then run the tests.");
+  assert.deepEqual(view.files, ["/work/a.md"]);
+});
+
+const unsentShownIn = () => globalThis.markdown.filter(([id]) => String(id).startsWith("chat-ended-unsent-")).map(([, md]) => md);
+
+test("an Ended bar whose exit reason is session-not-found offers no Resume and lists the unsent texts and paths in the bar, leaving the box and draft alone, and a reopen in a fresh mod copy lists them once", async () => {
+  const { view, cx, calls } = await sessionPane({ patch: { cwd: RESUME_CWD, session_id: SESSION_ID } });
+  typeIn("My draft.", cx);
+  const second = { qid: "1c9c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11", text: "And lint.", paths: [] };
+  const unsent = [UNSENT_ITEM, null, { text: 5 }, second];
+  hostAppend(SESSION_ID, [exitOf("session-not-found", unsent)], { ended: { at: 1, code: 6, reason: "session-not-found", unsent } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.reason, "session-not-found");
+  draw(view);
+  assert.ok(hasId("chat-ended") && !hasId("chat-resume") && !hasId("chat-composer"));
+  const listed = unsentShownIn();
+  assert.equal(listed.length, 2);
+  assert.ok(listed[0].includes("Then run the tests.") && listed[0].includes("/work/a.md"));
+  assert.ok(listed[1].includes("And lint."));
+  assert.equal(globalThis.box.text, "My draft.");
+  assert.deepEqual(view.files, []);
+  assert.equal(globalThis.localStorage.getItem(view.draft), "My draft.");
+  assert.deepEqual(inboxOf(), []);
+  resuming(calls);
+  view.resume(cx);
+  await settle();
+  assert.deepEqual(hostRuns(calls), []);
+  assert.equal(view.chat.resume ?? null, null);
+  await view.close();
+  const reopened = await open({ session: SESSION_ID, machine: null }, await copyOf("not-found-reopen"));
+  await until(() => reopened.view.chat.end);
+  draw(reopened.view);
+  assert.equal(unsentShownIn().length, 2);
+  assert.equal(globalThis.box.text, "My draft.");
+  assert.equal(globalThis.localStorage.getItem(reopened.view.draft), "My draft.");
+  assert.deepEqual(reopened.view.files, []);
+});
+
+test("the Ended bar and Resume skip unsent entries that are not objects with string text", async () => {
+  const unsent = [null, "x", 7, [], { text: 5 }, UNSENT_ITEM];
+  const { view, cx, calls } = await endedPane([exitOf("stopped", unsent)], { at: 1, code: 0, reason: "stopped", unsent });
+  assert.ok(hasId("chat-ended") && hasId("chat-resume"));
+  assert.deepEqual(view.leftOver(unsent), [UNSENT_ITEM]);
+  resuming(calls);
+  clickOn("chat-resume", cx);
+  await until(() => view.chat.attached && !view.chat.end);
+  assert.equal(globalThis.box.text, "Then run the tests.");
+});
+
+test("/exit and /quit in a session pane write the host's stop command and never a user command, and the pane then shows the Ended bar", async () => {
+  for (const [typed, init] of [["/exit", true], ["/quit", false]]) {
+    const { view, cx, calls } = await sessionPane();
+    if (init) await hostInit(view);
+    typeIn(typed, cx);
+    assert.equal(view.compose.note, null, typed);
+    pressEnter(cx);
+    await until(() => controlFiles("stop").length === 1);
+    const [stop] = controlFiles("stop");
+    assert.deepEqual(stop, { protocol: 1, id: stop.id, from: view.from, at: stop.at, cmd: "stop" });
+    assert.deepEqual(inboxOf().map(inboxCommand).map((command) => command.cmd), ["stop"], typed);
+    assert.deepEqual(pendingRows(view), []);
+    assert.equal(globalThis.box.text, "");
+    assert.ok(!calls.some(([kind]) => kind === "hc"), "a session pane stops through the inbox, never hc");
+    hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+    await view.source.tick();
+    await until(() => view.chat.end);
+    assert.equal(view.chat.end.reason, "stopped");
+    draw(view);
+    assert.ok(hasId("chat-ended") && hasId("chat-resume") && !hasId("chat-composer"), typed);
+  }
+});
+
+test("/exit in an ended session pane writes nothing and keeps the text in the box", async () => {
+  const { view, cx } = await endedPane([exitOf("stopped")], { at: 1, code: 0, reason: "stopped", unsent: [] });
+  typeIn("/exit", cx);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(inboxOf(), []);
+  assert.equal(globalThis.box.text, "/exit");
+  assert.ok(view.compose.note);
+});
+
+test("/exit in a remote session pane sends one stop command through send and no user command", async () => {
+  const { cx, calls } = await remotePane();
+  typeIn("/exit", cx);
+  pressEnter(cx);
+  const sent = () => calls.filter(([kind, , args]) => kind === "exec" && args[1] === "send").map(([, , args]) => JSON.parse(args.slice(4).join("")));
+  await until(() => sent().length === 1);
+  await settle();
+  const [stop] = sent();
+  assert.equal(sent().length, 1);
+  assert.equal(stop.cmd, "stop");
+  assert.equal(stop.protocol, 1);
+  assert.match(stop.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.ok(!sent().some((command) => command.cmd === "user"));
+});
+
+test("a stop for /exit that fails to reach the host sets a note and leaves the session open, and a host that ends first sets no note", async () => {
+  for (const endsFirst of [false, true]) {
+    const { view, cx } = await sessionPane();
+    const write = globalThis.host.writeTextFile;
+    let fail;
+    const held = new Promise((resolve) => (fail = resolve));
+    globalThis.host.writeTextFile = async (...a) => {
+      if (a[0].startsWith(join(hostDir(), "in"))) {
+        await held;
+        throw new Error("disk full");
+      }
+      return write(...a);
+    };
+    try {
+      typeIn("/exit", cx);
+      pressEnter(cx);
+      await settle();
+      assert.equal(view.compose.note, null);
+      if (endsFirst) {
+        hostAppend(SESSION_ID, [exitOf("claude-exited")], { ended: { at: 1, code: 0, reason: "claude-exited", unsent: [] } });
+        await view.source.tick();
+        await until(() => view.chat.end);
+      }
+      fail();
+      await settle();
+    } finally {
+      globalThis.host.writeTextFile = write;
+    }
+    assert.deepEqual(inboxOf(), []);
+    if (endsFirst) assert.equal(view.compose.note, null, "a host that ended first needs no note");
+    else {
+      assert.ok(view.compose.note);
+      assert.equal(view.chat.end, null);
+    }
+  }
+});
+
+test("/exit in a detached session pane, after its folder is gone, writes nothing, keeps the text and sets a note", async () => {
+  let gone;
+  const { view, cx, calls } = await remotePane({ wait: () => new Promise((resolve) => (gone = resolve)) });
+  await until(() => gone);
+  gone({ code: 3, stdout: "", stderr: "" });
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.kind, "missing");
+  typeIn("/exit", cx);
+  pressEnter(cx);
+  await settle();
+  assert.ok(!calls.some(([kind, , args]) => kind === "exec" && args[1] === "send"));
+  assert.equal(globalThis.box.text, "/exit");
+  assert.ok(view.compose.note);
 });
