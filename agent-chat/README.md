@@ -396,6 +396,22 @@ hooks only when it starts.
    one. **Deny** refuses the call and sends the optional note you typed to
    Claude, and **Deny and stop** also ends Claude's turn. The card closes as
    a question card does, and the box keeps working while it is open.
+7. While Claude works and the box holds no text and no file, **Stop** (or
+   `x`) asks the host to interrupt the turn. The chat says when the turn
+   stopped, and how many sent messages Claude Code keeps for its next turn.
+   A sent message Claude Code drops goes back to the queue, paused until
+   your next message.
+8. Above the box, three buttons show the session's model, permission mode
+   and effort. Click one to pick another value: a model from the list the
+   session's Claude Code reports, one of the six permission modes, or
+   Claude Code's default effort or a level the current model lists. Before
+   the first turn names the model, the effort list offers the levels that
+   every model lists. Bypass permissions and Don't ask each ask you to
+   confirm before the pick goes out, and Cancel sends nothing. The button
+   shows the host's value, so a pick shows only once the host applied it,
+   and every chat pane on the session shows the same value. When the host
+   or Claude Code refuses a pick, the chat says why. Until Claude Code has
+   started, the buttons are off and the row says so.
 
 To open a chat on a Claude Code session that already runs in a terminal:
 

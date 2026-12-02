@@ -284,6 +284,30 @@ test("a launch checks the install on the machine first, then runs hc run, and re
   assert.deepEqual(shown.filter((patch) => "starting" in patch), [{ starting: true }, { starting: false, address: "t35" }]);
 });
 
+test("a launch whose install reply never comes moves on to the start once the host answers its version check", { timeout: 10000 }, async () => {
+  const io = hostIo();
+  const exec = io.exec;
+  let placed = false;
+  io.exec = async (command, args, options) => {
+    if (args[0] === "-e") {
+      io.execs.push({ command, args, options });
+      placed = true;
+      return new Promise(() => {});
+    }
+    if (args[1] === "version" && !placed) {
+      io.execs.push({ command, args, options });
+      return { code: 1, stdout: "", stderr: "Cannot find module" };
+    }
+    return exec(command, args, options);
+  };
+  const shown = [];
+  const ready = await launchChat({ id: ID, start: { folder: "/work/demo" }, installer: launcher(io), io, show: (patch) => shown.push(patch) });
+  assert.deepEqual(ready, { ok: true, root: ROOT, host: HOST });
+  assert.deepEqual(shown.filter((patch) => "install" in patch).map((patch) => patch.install.state), ["checking", "installing", "ready"]);
+  assert.deepEqual(kinds(io).filter((kind) => kind === "run"), ["run"]);
+  assert.deepEqual(shown.at(-1), { starting: false, address: "t35" });
+});
+
 test("a launch with no start to make only checks the install, and runs no hc", async () => {
   const io = hostIo();
   assert.deepEqual(await launchChat({ id: ID, installer: launcher(io), io, show: () => {} }), { ok: true, root: ROOT, host: HOST });

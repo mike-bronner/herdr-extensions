@@ -46,7 +46,7 @@ function setup(t) {
     }
     rmSync(base, { recursive: true, force: true });
   });
-  const version = join(base, "root", "host", "1.3.0");
+  const version = join(base, "root", "host", "1.4.0");
   mkdirSync(version, { recursive: true });
   for (const file of ["host.mjs", "version.json", "package.json"]) cpSync(join(SOURCE, file), join(version, file));
   symlinkSync(join(SOURCE, "node_modules"), join(version, "node_modules"));

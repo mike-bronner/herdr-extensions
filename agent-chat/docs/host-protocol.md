@@ -764,6 +764,7 @@ attaches.
   "cwd": "/Users/you/Developer/project",
   "model": "claude-opus-5-5",
   "permission_mode": "default",
+  "effort": null,
   "session_state": "requires_action",
   "first_seq": 1,
   "segments": [{"first": 1, "bytes": 262000}, {"first": 812, "bytes": 40311}],
@@ -818,6 +819,9 @@ attaches.
   `system/init` or `set_model` result. `permission_mode` starts as
   `--permission-mode`, or `default`, and then comes from the latest
   `system/init`, `system/status` or `set_permission_mode` result.
+- `effort` starts as null, the model's default, in every run, and then comes
+  from the latest ok `set_effort`. Host 1.4.0 added it, so a mod treats it
+  as unknown when it is absent.
 - `segments` lists the log's segments, oldest first.
 - `requests` holds every open request, each as its `request` line with
   `seq` and without `kind`.
@@ -976,6 +980,7 @@ The mod gives the host commands as files in `in/`.
 | `interrupt` | none | `{still_queued}` from Claude Code |
 | `set_model` | `model`, a string or null | `{model}` from Claude Code |
 | `set_permission_mode` | `mode` | `{mode}` from Claude Code |
+| `set_effort` | `effort`: `low`, `medium`, `high`, `xhigh`, `max` or null | `{effort}`, the level it applied |
 | `set_max_thinking_tokens` | `tokens`, a number or null | `{}` |
 | `stop` | none | none, see below |
 
@@ -1058,8 +1063,17 @@ another `!` line runs, it waits: `state: "waiting"`.
 line. It sets the queue's `paused`.
 
 **`set_model`**, **`set_permission_mode`** and **`set_max_thinking_tokens`**
-call the SDK's methods of the same names. Claude Code's own error becomes
-`error: "claude"` with its text in `message`.
+call the SDK's methods of the same names. **`set_effort`** calls the SDK's
+`applyFlagSettings({effortLevel})` with its `effort`, which Claude Code
+applies from the next message. Null sets the model's default effort. On an
+ok answer the host sets `state.json` `effort` to it. Claude Code's own error
+becomes `error: "claude"` with its text in `message`, and changes nothing.
+
+SDK 0.3.332 marks `setMaxThinkingTokens` deprecated, and every model in the
+recorded initialize response reports `supportsAdaptiveThinking: true`,
+which follows effort rather than a budget. The host still accepts
+`set_max_thinking_tokens`, so protocol 1 loses no command, but the mod no
+longer sends it.
 
 **`stop`** ends the host as "Exit" describes. Its shape is frozen for every
 protocol version: `{"cmd": "stop", "id": "…"}`, with every other field
@@ -1402,7 +1416,18 @@ for:
 The recording shows only `still_queued: []`, so the form of a non-empty
 list is not measured (see "Not yet measured").
 
-### Model, mode and thinking
+A session pane offers **Stop** while `session_state` is `running` or
+`requires_action` and the box holds no text and no file, and `x` does the
+same. Stop writes
+`{"cmd": "interrupt"}` with no other field, and sends no second one before
+the first is acked. The ack ends the stop: a refused ack shows its error
+and `message`, and an ok ack shows how many messages `still_queued` names.
+The pane's pending rows show the rest: a message Claude Code keeps stays
+sent, and one the host writes `withdrawn` with `requeued: true` shows as
+queued, paused. After the host ends, Stop and `x` write nothing, and the
+pane says the session has ended.
+
+### Model, mode and effort
 
 `set_model` and `set_permission_mode` act from the next turn. That turn's
 `system/init` carries the new model and mode (`controls.wire.jsonl:31`,
@@ -1410,6 +1435,46 @@ list is not measured (see "Not yet measured").
 `<local-command-stdout>Set model to …</local-command-stdout>` user line.
 Neither writes user settings. A slash command is a `user` message with its
 text.
+
+A session pane shows the model, the permission mode and the effort above
+its message box, and changes each through its command:
+
+- The model is `state.json` `model`. The pane names it by the `init.json`
+  `models` entry whose `value` is that id, else whose `resolvedModel` is,
+  else by the id. After an ok `set_model` ack, while `model` still equals
+  the ack's `result.model`, it names the entry the pane picked, so a pick of
+  `opus` shows as `opus` and not as `default`, which resolves to the same
+  id. The list offers every `init.json` `models` entry, and a pick sends
+  `set_model` with the entry's `value`.
+- The mode is `state.json` `permission_mode`, else `init.json`
+  `current_permission_mode`, else `default`. The list offers the six modes
+  `run` takes, and a pick sends `set_permission_mode` with that mode. A pick
+  of `bypassPermissions` or `dontAsk` first shows a confirmation, and only
+  its confirm sends the command. Cancel sends nothing, and so does opening
+  a list. Every other mode goes out on one click.
+- The effort is `state.json` `effort`: a level, or null for the model's
+  default. A host without the field, or a value that is not a level, shows
+  no effort. The list offers null and the levels in `supportedEffortLevels`
+  of the current model's `init.json` `models` entry, in the order low,
+  medium, high, xhigh, max. A model whose entry has `supportsEffort: false`,
+  lists no levels, or is not in `init.json` offers none. While `state.json`
+  names no model, such as before the first turn, the list offers null and
+  the levels that every `init.json` `models` entry lists, because each of
+  them is valid whichever model runs. When some entry lists none, or
+  `init.json` has no models, it offers none. A pick sends `set_effort` with
+  that level or null.
+- The shown value follows `state.json`, never the pick alone, so every pane
+  on the session shows the same value, and a pane that attaches later shows
+  it at once. A refused ack shows its `error` and `message`. While the same
+  command is unacked, the pane sends no other pick of it. A new run forgets
+  the pane's picks, its unacked commands and an open confirmation. When the
+  host ends, the pane forgets its unacked commands and drops an open
+  confirmation, and an ack that comes after that changes nothing.
+- Until Claude Code has started in this run, by `init.json` or an
+  `initialize` line, the three buttons are off, open no list, and the row
+  says that they work once Claude Code has started. A new run turns them
+  off again until then. After the host ends they are off, with no such
+  line.
 
 ## Subcommands
 
@@ -1819,7 +1884,7 @@ Both live in `mods/agent-chat/host/version.json`, which the mod reads and
 the install copies next to `host.mjs`:
 
 ```json
-{"protocol": 1, "version": "1.3.0", "sdk": "0.3.332"}
+{"protocol": 1, "version": "1.4.0", "sdk": "0.3.332"}
 ```
 
 `sdk` is the exact SDK version the install pins. It repeats the pin in
@@ -1946,11 +2011,22 @@ The mod keeps one status per machine, which the chat draws:
   installer's, or one of the mod's own: `no-node` when `exec` rejects at
   step 1, `no-reply` when `exec` rejects at step 2 or the installer prints
   no reply or another version, `unreadable` when the mod cannot read its
-  own files, and `failed` for any other error in the check.
+  own files, `timeout` when the wait below ends, and `failed` for any
+  other error in the check.
 
 Callers that ask for the same machine while a check runs share it. Each
 listener runs on its own, so one that throws stops neither the others nor
-the check. The mod
+the check. The `exec` of a shared check belongs to the mod copy that
+started it, and Herdr cancels a closed copy's pending calls, so that
+`exec` can stay pending for ever after its installer has ended. So each
+chat that waits also checks for itself: every 5 s it runs step 1 again
+through its own `exec` while the installer runs, and the first check that
+names the mod's protocol and host version makes the machine ready for
+every caller. When the status has not ended after 360 s of these waits,
+longer than step 1's 30 s and step 2's 300 s together, the machine fails
+with `timeout`. The first outcome wins, and a later reply changes nothing.
+
+The mod
 remembers a ready machine for as long as the mod copy runs. After a failure,
 the next start on that machine checks again. A start that does not succeed
 (see "Attach") makes the mod forget a ready machine too, because the host
@@ -2328,6 +2404,7 @@ against the VM. It still reads transcripts and logs as streams.
 | 12 Command list | The session pane's command list from `init.json` and `commands_changed`, the provisional disk list, Terminal only built-ins, the starting state and the rows that wait for it | "Starting", "The command list", "Attach" |
 | 13 Question cards | The session pane's question card from `request` lines and `state.requests`, the `answer` command for an answer and a cancel, the card's end on `answered`, `cancelled` and a refused ack, the asking sub-agent | "Permissions and questions", "Attach", "Sub-agents", "Limits" |
 | 14 Approval cards | The session pane's approval card from `request` lines, `state.requests` and stubs, the bounded input, the `answer` command for Allow once, Always allow, Deny and Deny and stop, the card's end as for question cards, the asking sub-agent | "Permissions and questions", "Commands", "Sub-agents", "Limits" |
+| 16 Controls | The session pane's Stop through `interrupt`, and its model, mode and effort controls through `set_model`, `set_permission_mode` and `set_effort`, shown from `state.json` and `init.json` | "Commands", "Interrupt", "Model, mode and effort", "`state.json`", "`init.json`" |
 | 17 Lifecycle | Ended, Resume, Continue in chat, mismatch | "Ended, with Resume", "Continue in chat", "Mismatch" |
 
 ## Not yet measured
@@ -2349,6 +2426,10 @@ The unit named records a fixture and corrects this page if it differs.
   without `state=clear`, such as after `SIGKILL` (unit 17).
 - A non-empty `still_queued`: its form rests on the SDK type, and only a
   test stub has produced one (unit 4).
+- `apply_flag_settings` with `effortLevel`: its answer, whether Claude Code
+  applies the level from the next message, and what it does with a level
+  above the model's or the organization's limit. The host rests on the SDK
+  type and its notes (unit 16, live check).
 - The `<bash-input>`, `<bash-stdout>` and `<bash-stderr>` context form for
   `!` results: whether Claude Code writes it as one text block or several,
   and whether the model reads it the same way in a user message (unit 4).

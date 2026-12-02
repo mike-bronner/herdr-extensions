@@ -5,7 +5,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ARGUMENT_BYTES, HOST_FILES, INSTALL_TIMEOUT_MS, REMOTE_ROOT, createInstaller, installText, partsOf } from "../mods/agent-chat/install.js";
+import { ARGUMENT_BYTES, HOST_FILES, INSTALL_POLL_MS, INSTALL_TIMEOUT_MS, INSTALL_WAIT_MS, REMOTE_ROOT, createInstaller, installText, partsOf } from "../mods/agent-chat/install.js";
 
 const SOURCE = fileURLToPath(new URL("../mods/agent-chat/host/", import.meta.url));
 const INSTALLER = readFileSync(join(SOURCE, "install.cjs"), "utf8");
@@ -515,7 +515,7 @@ test("the text for each status differs, and a failure's text names its reason an
     assert.ok(text.includes(status.reason));
     assert.ok(text.includes("vps"));
   }
-  const texts = [{ state: "checking" }, { state: "installing" }, { state: "failed", error: "node-version", reason: null }, ...failures].map((status) => installText(status, "vps"));
+  const texts = [{ state: "checking" }, { state: "installing" }, { state: "failed", error: "node-version", reason: null }, { state: "failed", error: "timeout", reason: null }, ...failures].map((status) => installText(status, "vps"));
   assert.equal(new Set(texts).size, texts.length);
 });
 
@@ -578,4 +578,110 @@ test("a listener that throws stops neither the other listeners nor the check", a
   installer.ensure("vps", (status) => heard.push(status.state));
   assert.deepEqual(await first, { ok: true, root: REMOTE_ROOT, host: `${REMOTE_ROOT.slice(2)}/host/${OWN.version}/host.mjs` });
   assert.deepEqual(heard, ["checking", "ready"]);
+});
+
+const never = () => new Promise(() => {});
+const placedHost = () => {
+  const host = { placed: false };
+  host.check = () => (host.placed ? { code: 0, stdout: JSON.stringify(OWN), stderr: "" } : { code: 1, stdout: "", stderr: "Cannot find module" });
+  host.install = () => {
+    host.placed = true;
+    return never();
+  };
+  return host;
+};
+const READY = { ok: true, root: ROOT, host: `${ROOT}/host/${OWN.version}/host.mjs` };
+
+async function outcomeOf(promise) {
+  const pending = Symbol("pending");
+  let left = 200;
+  const ticks = async () => {
+    while (left-- > 0) await new Promise((resolve) => setImmediate(resolve));
+    return pending;
+  };
+  const outcome = await Promise.race([promise, ticks()]);
+  left = 0;
+  return outcome === pending ? "pending" : outcome;
+}
+
+test("a pane that joins an install whose reply never comes, such as one a closed copy started, moves on once the host answers its version check", async () => {
+  const host = placedHost();
+  const io = modIo({ check: host.check, install: host.install });
+  const installer = installerOf(io);
+  const first = installer.ensure(null, () => {}, never);
+  await settle();
+  assert.equal(installer.status(null).state, "installing");
+  assert.equal(host.placed, true, "the installer ran and placed the host");
+  const seen = [];
+  const sleeps = [];
+  const second = installer.ensure(null, (status) => seen.push(status.state), async (ms) => {
+    sleeps.push(ms);
+  });
+  assert.deepEqual(await outcomeOf(second), READY);
+  assert.deepEqual(await outcomeOf(first), READY, "the closed copy's waiters get the same outcome");
+  assert.deepEqual(seen, ["installing", "ready"]);
+  assert.deepEqual(sleeps, [INSTALL_POLL_MS]);
+  assert.deepEqual(installer.status(null), { state: "ready" });
+});
+
+test("the wait checks the version only while the installer runs, not while the first check runs", async () => {
+  const io = modIo({ check: never });
+  const installer = installerOf(io);
+  const sleeps = [];
+  const done = installer.ensure("vps", () => {}, async (ms) => {
+    sleeps.push(ms);
+    await settle();
+  });
+  while (sleeps.length < 5) await settle();
+  assert.equal(io.calls.length, 1, "only the first check ran");
+  assert.equal(installer.status("vps").state, "checking");
+  assert.equal(await outcomeOf(done), "pending");
+});
+
+test("an install that neither replies nor places the host fails with timeout after the wait, and the next ensure checks again", async () => {
+  const io = modIo({ check: () => ({ code: 1, stdout: "", stderr: "Cannot find module" }), install: never });
+  const installer = installerOf(io);
+  const sleeps = [];
+  const statuses = [];
+  const outcome = await installer.ensure(null, (status) => statuses.push(status), async (ms) => {
+    sleeps.push(ms);
+  });
+  assert.deepEqual(outcome, { ok: false, error: "timeout", reason: null });
+  assert.deepEqual(statuses.at(-1), { state: "failed", error: "timeout", reason: null });
+  assert.equal(sleeps.reduce((sum, ms) => sum + ms, 0), INSTALL_WAIT_MS);
+  assert.ok(INSTALL_WAIT_MS > INSTALL_TIMEOUT_MS + 30000, "the wait outlasts the check's and the installer's own exec timeouts");
+  assert.equal(typeof installText(statuses.at(-1), null), "string");
+  const calls = io.calls.length;
+  installer.ensure(null);
+  await settle();
+  assert.equal(io.calls[calls]?.args[1], "version", "a timed-out machine is checked again");
+});
+
+test("a reply that comes after the wait already settled changes nothing", async () => {
+  let reply;
+  const host = placedHost();
+  const io = modIo({ check: host.check, install: () => ((host.placed = true), new Promise((resolve) => (reply = resolve))) });
+  const installer = installerOf(io);
+  const statuses = [];
+  const outcome = await installer.ensure(null, (status) => statuses.push(status.state), async () => {});
+  assert.deepEqual(outcome, READY);
+  reply({ code: 1, stdout: JSON.stringify({ ok: false, error: "npm", reason: "late" }), stderr: "" });
+  await settle();
+  assert.deepEqual(installer.status(null), { state: "ready" });
+  assert.deepEqual(statuses, ["checking", "installing", "ready"]);
+});
+
+test("an ensure with no sleep runs no version poll while the install stays installing", async () => {
+  const host = placedHost();
+  const io = modIo({ check: host.check, install: host.install });
+  const installer = installerOf(io);
+  const done = installer.ensure(null, () => {});
+  await settle();
+  assert.equal(installer.status(null).state, "installing");
+  const versions = () => io.calls.filter((call) => call.args[1] === "version").length;
+  assert.equal(versions(), 1);
+  for (let n = 0; n < 20; n += 1) await settle();
+  assert.equal(versions(), 1, "no poll checks the version");
+  assert.equal(installer.status(null).state, "installing");
+  assert.equal(await outcomeOf(done), "pending");
 });

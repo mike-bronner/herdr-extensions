@@ -14,6 +14,7 @@ import { createInstaller } from "./install.js";
 import { START_KEY, chatText, createStarting, launchChat, offerStart, sessionOf, showsHost, startingText, takeStart } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
+import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, modeLabel, modelsOf, shownModel } from "./controls.js";
 import { answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
 import { createSource, streamSink } from "./source.js";
@@ -73,6 +74,7 @@ const NOT_SENT = {
   unreadable: "the host could not read the command file",
   "write-failed": "the command file could not be written",
   "send-failed": "the send to the remote machine failed",
+  claude: "Claude Code refused it",
 };
 
 function pendingText({ state, why, missing, paused }) {
@@ -86,6 +88,21 @@ function pendingText({ state, why, missing, paused }) {
   const files = missing?.length ? `: ${missing.join(", ")}` : "";
   return `Not sent: ${NOT_SENT[why] ?? why}${files}.`;
 }
+
+const textOf = (value) => (typeof value === "string" && value ? value : undefined);
+
+const CONTROL_COMMANDS = { model: "set_model", mode: "set_permission_mode", effort: "set_effort" };
+
+const CONTROL_NAMES = { set_model: "Model", set_permission_mode: "Permission mode", set_effort: "Effort" };
+
+const MODE_WARNINGS = {
+  bypassPermissions: "Bypass permissions lets Claude run every tool without asking you, including commands that change or delete files.",
+  dontAsk: "Don't ask refuses every tool call that your settings do not already allow, and never asks you.",
+};
+
+const NO_OPTIONS = { model: "This session offers no models.", effort: "The current model lists no effort levels." };
+
+const stoppedNote = (kept) => (kept ? `Stopped. Claude Code keeps ${kept === 1 ? "1 sent message" : `${kept} sent messages`} for its next turn.` : "Stopped.");
 
 const terminalOnly = (name) => `/${name} does not run in the chat. Run it in Claude Code in a terminal.`;
 
@@ -394,6 +411,11 @@ export default class AgentChat extends View {
     this.previews = previewsOf();
     this.from = randomUUID();
     this.outbox = null;
+    this.controls = null;
+    this.models = [];
+    this.initMode = null;
+    this.picker = null;
+    this.confirming = null;
     this.makeComposer(session.id, cx);
     this.known = sessionCommands();
     this.commands = null;
@@ -448,9 +470,15 @@ export default class AgentChat extends View {
     this.starting = starting;
     const requests = createRequests();
     this.requests = requests;
+    const controls = createControls();
+    this.controls = controls;
     const closeCards = () => {
       requests.end();
       tasks.end();
+      controls.end();
+      this.picker = null;
+      this.confirming = null;
+      this.compose = { ...this.compose, stopping: false };
       this.requestCards(cx);
     };
     const base = streamSink(createStream, {
@@ -458,8 +486,8 @@ export default class AgentChat extends View {
         tasks.state(state);
         if (requests.state(state)) this.requestCards(cx);
         const queued = outbox.state(state);
-        const patch = { hostState: state.session_state, ...(machine ? {} : { cwd: state.cwd }) };
-        const moved = patch.hostState !== this.chat.hostState || patch.cwd !== this.chat.cwd;
+        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), ...(machine ? {} : { cwd: state.cwd }) };
+        const moved = ["hostState", "model", "mode", "effort", "cwd"].some((key) => patch[key] !== this.chat[key]);
         if (feed.ready) return (queued || moved) && changed(patch);
         feed.ready = true;
         changed({ ...patch, attached: true });
@@ -489,6 +517,12 @@ export default class AgentChat extends View {
         outbox.reset();
         requests.reset();
         tasks.reset();
+        controls.reset();
+        this.picker = null;
+        this.confirming = null;
+        this.models = [];
+        this.initMode = null;
+        this.compose = { ...this.compose, stopping: false };
         this.requestCards(cx);
         learn((known) => known.reset());
         starting.reset();
@@ -502,12 +536,15 @@ export default class AgentChat extends View {
         outbox.line(line);
         tasks.line(line);
         this.requestLine(requests.line(line), cx);
+        this.controlLine(controls.line(line));
         starting.line(line);
         if (line.kind === "sdk" && isCommandsChanged(line.msg)) learn((known) => known.changed(line.msg));
         changed();
       },
       init: (file) => {
         learn((known) => known.init(file));
+        this.models = modelsOf(file);
+        this.initMode = textOf(file?.current_permission_mode) ?? null;
         starting.init();
         changed();
       },
@@ -1420,6 +1457,7 @@ export default class AgentChat extends View {
 
   stopTurn(cx) {
     if (this.compose.sending || this.compose.stopping) return;
+    if (this.chat) return this.stopChat(cx);
     this.compose = { ...this.compose, stopping: true, note: null };
     cx.notify();
     cx.spawn(async (cx) => {
@@ -1427,6 +1465,82 @@ export default class AgentChat extends View {
       this.compose = { ...this.compose, stopping: false, note: why ? `Not stopped: ${why}.` : null };
       cx.notify();
     });
+  }
+
+  stopChat(cx) {
+    if (!this.working() || withPaths(this.box.value(), this.files).trim()) return;
+    this.compose = { ...this.compose, stopping: true, note: null };
+    this.sendControl("interrupt", undefined, cx);
+  }
+
+  controlLine(outcome) {
+    if (!outcome) return;
+    const why = outcome.refused && `${NOT_SENT[outcome.refused] ?? outcome.refused}${outcome.message ? `: ${outcome.message}` : ""}`;
+    if (outcome.cmd !== "interrupt") {
+      if (why) this.compose = { ...this.compose, note: `${CONTROL_NAMES[outcome.cmd]} not changed: ${why}.` };
+      return;
+    }
+    const kept = Array.isArray(outcome.result?.still_queued) ? outcome.result.still_queued.length : 0;
+    this.compose = { ...this.compose, stopping: false, note: why ? `Not stopped: ${why}.` : stoppedNote(kept) };
+  }
+
+  sendControl(cmd, value, cx) {
+    const controls = this.controls;
+    const refused = this.chat.end ? "ended" : controls ? null : "detached";
+    if (refused || controls.sending(cmd)) {
+      if (refused) this.compose = { ...this.compose, stopping: false, note: cmd === "interrupt" ? `Not stopped: ${NOT_SENT[refused]}.` : `${CONTROL_NAMES[cmd]} not changed: ${NOT_SENT[refused]}.` };
+      cx.notify();
+      return;
+    }
+    const command = controlCommand(cmd, value, { id: randomUUID(), from: this.from, at: Date.now() });
+    controls.sent(command);
+    if (cmd !== "interrupt") this.compose = { ...this.compose, note: null };
+    cx.notify();
+    const { id, machine } = this.chat;
+    cx.spawn(async (cx) => {
+      const failed = await deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed && controls.pending(command) }).catch(() => "send-failed");
+      if (!failed || this.closed || !controls.pending(command)) return;
+      controls.failed(command);
+      this.controlLine({ cmd, refused: failed, message: null });
+      cx.notify();
+    });
+  }
+
+  controlsReady() {
+    return Boolean(this.controls) && !this.chat.end && this.starting?.state() === null;
+  }
+
+  controlValues() {
+    const controls = this.controls;
+    return {
+      model: shownModel(this.chat.model ?? null, this.models, controls?.picked()),
+      mode: this.chat.mode ?? this.initMode ?? "default",
+      effort: this.chat.effort,
+    };
+  }
+
+  controlOptions(key, shown) {
+    if (key === "model") return this.models.map((entry) => ({ value: entry.value, label: entry.label, on: entry.value === shown.model?.value }));
+    if (key === "mode") return MODES.map((mode) => ({ value: mode, label: modeLabel(mode), on: mode === shown.mode }));
+    const efforts = shown.model ? shown.model.efforts : this.models.length ? this.models.reduce((common, entry) => common.filter((level) => entry.efforts.includes(level)), EFFORTS) : [];
+    return (efforts.length ? [null, ...efforts] : []).map((effort) => ({ value: effort, label: effortLabel(effort), on: effort === shown.effort }));
+  }
+
+  pickControl(key, value, cx) {
+    this.picker = null;
+    if (key === "mode" && CONFIRM_MODES.includes(value)) {
+      this.confirming = value;
+      cx.notify();
+      return;
+    }
+    this.sendControl(CONTROL_COMMANDS[key], value, cx);
+  }
+
+  confirmMode(yes, cx) {
+    const mode = this.confirming;
+    this.confirming = null;
+    if (yes && mode) this.sendControl("set_permission_mode", mode, cx);
+    else cx.notify();
   }
 
   async interrupt() {
@@ -1638,7 +1752,7 @@ export default class AgentChat extends View {
       return;
     }
     const action = keyAction(event);
-    if (!action || (action === "answer" && !card) || ((action === "compose" || action === "stop") && !this.box) || (action === "stop" && this.chat)) return;
+    if (!action || (action === "answer" && !card) || ((action === "compose" || action === "stop") && !this.box)) return;
     cx.stop_propagation();
     if (action === "answer") this.zone = "card";
     else if (action === "compose") this.box.focus();
@@ -2380,7 +2494,7 @@ export default class AgentChat extends View {
     const { sending, stopping, note } = this.compose;
     const text = this.box.value();
     const offered = sendButton({ sending, stopping, text: withPaths(text, this.files), working: this.working() });
-    const send = this.chat && offered.act === "stop" ? { label: "Send", act: null } : offered;
+    const send = offered;
     const button = (id, icon, name, tip, enabled, act) => div().id(id).flex_none().size(26).rounded(6).flex().items_center().justify_center().cursor_pointer()
       .text_color(enabled ? t.foreground : t.dim)
       .accessibility_label(name)
@@ -2399,6 +2513,7 @@ export default class AgentChat extends View {
     const loading = this.menuLoading(text);
     return v_flex().id("chat-composer").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(6)
       .when(Boolean(note), (el) => el.child(div().id("chat-composer-note").text_size(12).text_color(t.blocked).whitespace_normal().child(note)))
+      .when(Boolean(this.chat), (el) => el.child(this.controlsRow(t)))
       .when(Boolean(this.compose.menu), (el) => el.child(this.menuOpen(t, this.compose.menu)))
       .when(items.length > 0, (el) => el.child(this.commandList(t, items)))
       .when(loading, (el) => el.child(div().id("chat-commands-loading").px(8).py(3).rounded(8).border_1().border_color(t.border).bg(t.background).text_size(12).text_color(t.dim).child("Loading this session's commands…")))
@@ -2415,6 +2530,65 @@ export default class AgentChat extends View {
             .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(COMPOSE_PAD).left(COMPOSE_PAD).right(COMPOSE_PAD).truncate().text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.dim).child(COMPOSE_HINT))))
           .when(Boolean(text || this.files.length), (el) => el.child(button("chat-compose-clear", CLEAR_ICON, "Clear the message", "Clear · ⌘⇧⌫", !sending, (cx) => this.clearDraft(cx))))
           .child(button("chat-compose-send", sendIcon, send.label, SEND_TIPS[send.label] ?? send.label, Boolean(send.act), (cx) => (send.act === "stop" ? this.stopTurn(cx) : this.sendNow(cx)))))));
+  }
+
+  controlsRow(t) {
+    const shown = this.controlValues();
+    const live = this.controlsReady();
+    const waiting = !live && !this.chat.end;
+    const labels = { model: shown.model?.label ?? "Model", mode: modeLabel(shown.mode), effort: effortLabel(shown.effort) };
+    const chip = (key) => {
+      const busy = Boolean(this.controls?.sending(CONTROL_COMMANDS[key]));
+      return h_flex().id(`chat-control-${key}`).flex_none().min_w(0).max_w(200).px(8).py(2).gap(4).items_center().rounded(6).border_1()
+        .border_color(this.picker === key ? t.accent : t.border)
+        .text_size(12).text_color(live ? t.foreground : t.dim)
+        .accessibility_label(CONTROL_NAMES[CONTROL_COMMANDS[key]])
+        .tooltip(CONTROL_NAMES[CONTROL_COMMANDS[key]])
+        .disabled(!live)
+        .when(live, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (!live) return;
+          this.picker = this.picker === key ? null : key;
+          this.confirming = null;
+          cx.notify();
+        })
+        .child(div().min_w(0).truncate().child(labels[key]))
+        .child(busy ? div().flex_none().text_color(t.dim).frames(SPINNER, 90) : div().flex_none().text_color(t.dim).child("▾"));
+    };
+    const options = this.picker && live ? this.controlOptions(this.picker, shown) : [];
+    return v_flex().id("chat-controls").gap(4)
+      .when(Boolean(this.picker && live), (el) => el.child(v_flex().id("chat-control-list").py(4).rounded(8).border_1().border_color(t.border).bg(t.background)
+        .when(!options.length, (list) => list.child(div().id("chat-control-empty").px(8).py(3).text_size(12).text_color(t.dim).child(NO_OPTIONS[this.picker])))
+        .children(options.map((option, n) => h_flex().id(`chat-control-option-${n}`).px(8).py(3).gap(8).items_center().text_size(12).cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.pickControl(this.picker, option.value, cx);
+          })
+          .child(div().flex_none().w(12).text_color(t.accent).child(option.on ? "✓" : ""))
+          .child(div().flex_1().min_w(0).truncate().child(option.label))))))
+      .when(Boolean(this.confirming && live), (el) => el.child(this.modeConfirm(t)))
+      .child(h_flex().id("chat-control-row").gap(6).items_center().child(chip("model")).child(chip("mode")).child(chip("effort"))
+        .when(waiting, (el) => el.child(div().id("chat-controls-wait").min_w(0).text_size(12).text_color(t.dim).whitespace_normal().child("You can change these once Claude Code has started."))));
+  }
+
+  modeConfirm(t) {
+    const mode = this.confirming;
+    const button = (id, label, yes) => div().id(id).flex_none().px(10).py(4).rounded(6).border_1().border_color(t.border).text_size(12).text_color(t.foreground).cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.confirmMode(yes, cx);
+      })
+      .child(label);
+    return h_flex().id("chat-control-confirm").gap(8).items_center().px(8).py(6).rounded(8).border_1().border_color(t.blocked).bg(t.background).text_size(12).text_color(t.foreground)
+      .child(div().flex_1().min_w(0).whitespace_normal().child(MODE_WARNINGS[mode]))
+      .child(button("chat-control-confirm-yes", `Switch to ${modeLabel(mode)}`, true))
+      .child(button("chat-control-confirm-no", "Cancel", false));
   }
 
   menuOpen(t, name) {

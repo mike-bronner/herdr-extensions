@@ -57,6 +57,7 @@ const LIMITS = {
 const STDERR_KEPT = 8 * KIB;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MODES = ["default", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto"];
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const PRIVATE = 0o600;
 const FOLDER = 0o700;
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1055,6 +1056,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
       changed();
       return { mode };
     },
+    async set_effort(command) {
+      must(command.effort === null || EFFORTS.includes(command.effort));
+      await control(() => query().applyFlagSettings({ effortLevel: command.effort }));
+      state.effort = command.effort;
+      changed();
+      return { effort: command.effort };
+    },
     async set_max_thinking_tokens(command) {
       must(Object.hasOwn(command, "tokens") && (command.tokens === null || (Number.isInteger(command.tokens) && command.tokens >= 0)));
       await control(() => query().setMaxThinkingTokens(command.tokens));
@@ -1215,7 +1223,7 @@ async function run(args) {
   };
   for (const name of SIGNALS) process.on(name, catchSignal);
   const now = Date.now();
-  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), model: opts.model ?? null, permission_mode: opts.permissionMode ?? "default", session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], ended: null };
+  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), model: opts.model ?? null, permission_mode: opts.permissionMode ?? "default", effort: null, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], ended: null };
   let pending = null;
   let lost = false;
   const saveState = () => {

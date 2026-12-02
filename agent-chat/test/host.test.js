@@ -69,7 +69,7 @@ function setup(t, { sdk = true } = {}) {
     }
     rmSync(base, { recursive: true, force: true });
   });
-  const version = join(base, "root", "host", "1.3.0");
+  const version = join(base, "root", "host", "1.4.0");
   mkdirSync(version, { recursive: true });
   for (const file of ["host.mjs", "version.json", "package.json"]) cpSync(join(SOURCE, file), join(version, file));
   if (sdk) symlinkSync(join(SOURCE, "node_modules"), join(version, "node_modules"));
@@ -219,7 +219,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.3.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.4.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -1607,6 +1607,9 @@ test("a command of another protocol, an unknown cmd or a field of the wrong type
     [{ cmd: "set_permission_mode", mode: "yolo" }, "bad-command"],
     [{ cmd: "set_model" }, "bad-command"],
     [{ cmd: "set_max_thinking_tokens", tokens: -1 }, "bad-command"],
+    [{ cmd: "set_effort" }, "bad-command"],
+    [{ cmd: "set_effort", effort: "extreme" }, "bad-command"],
+    [{ cmd: "set_effort", effort: 3 }, "bad-command"],
     [{ cmd: "bang", command: 5 }, "bad-command"],
     [{ cmd: "edit", qid: "not-a-uuid", text: "x", paths: [] }, "bad-command"],
     [{ cmd: "answer" }, "bad-command"],
@@ -2194,6 +2197,37 @@ test("set_permission_mode and set_max_thinking_tokens call Claude Code's control
   assert.deepEqual([tokens.result, none.result], [{}, {}]);
   assert.deepEqual(controlsSent(run, "set_max_thinking_tokens").map((request) => request.max_thinking_tokens), [2048, null]);
   assert.deepEqual(controlsSent(run, "set_permission_mode").map((request) => request.mode), ["acceptEdits"]);
+});
+
+const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+
+test("set_effort applies Claude Code's effortLevel flag setting for each level and null, acks it, and records it in state.json, which a refusal leaves alone", async (t) => {
+  const { ctx, run } = await session(t, [...EFFORT_LEVELS.map(() => ({ dir: "reply", subtype: "apply_flag_settings" })), { dir: "reply", subtype: "apply_flag_settings", error: "Effort not supported" }]);
+  assert.equal(state(ctx).effort, null);
+  for (const effort of EFFORT_LEVELS) {
+    const ack = await ask(ctx, { cmd: "set_effort", effort });
+    assert.deepEqual(strip(ack), okAck(ack.cmd_id, "set_effort", { effort }));
+    await waitFor(() => state(ctx).effort === effort);
+  }
+  const failed = await ask(ctx, { cmd: "set_effort", effort: "low" });
+  assert.deepEqual({ ...strip(failed), message: failed.message.includes("Effort not supported") }, { ...errorAck(failed.cmd_id, "set_effort", "claude"), message: true });
+  assert.equal(state(ctx).effort, "max");
+  const reset = await ask(ctx, { cmd: "set_effort", effort: null });
+  assert.deepEqual(strip(reset), okAck(reset.cmd_id, "set_effort", { effort: null }));
+  await waitFor(() => state(ctx).effort === null);
+  assert.deepEqual(controlsSent(run, "apply_flag_settings").map((request) => request.settings), [...EFFORT_LEVELS, "low", null].map((effortLevel) => ({ effortLevel })));
+});
+
+test("a second run starts with effort null in state.json, after the first run set a level", async (t) => {
+  const { ctx, run } = await session(t, []);
+  await ask(ctx, { cmd: "set_effort", effort: "max" });
+  await waitFor(() => state(ctx).effort === "max");
+  command(ctx, { cmd: "stop" });
+  await run.done;
+  assert.equal(state(ctx).effort, "max");
+  start(ctx, ["run", "--id", ID, "--resume"], { wire: custom(ctx, []), hold: true });
+  await waitFor(() => state(ctx).run === 2 && log(ctx)[0].run === 2 && kinds(log(ctx), "initialize").length === 1);
+  assert.equal(state(ctx).effort, null);
 });
 
 function sendCommand(ctx, args) {

@@ -6848,11 +6848,11 @@ function hostAppend(id, lines, patch = {}) {
   writeFileSync(join(hostDir(id), "state.json"), JSON.stringify({ ...state, ...patch, beat_at: Date.now(), segments: [{ first: 1, bytes: statSync(log).size }] }));
 }
 
-async function sessionPane({ state = "idle", requests = [] } = {}) {
+async function sessionPane({ state = "idle", requests = [], patch = {} } = {}) {
   const calls = chatMachine();
   rmSync(hostDir(), { recursive: true, force: true });
   hostWrites(SESSION_ID, [sdkReply(1)]);
-  hostAppend(SESSION_ID, [], { session_state: state, requests });
+  hostAppend(SESSION_ID, [], { session_state: state, requests, ...patch });
   mkdirSync(join(hostDir(), "in"), { recursive: true });
   const opened = await open({ session: SESSION_ID, machine: null });
   await until(() => seen(opened.view).includes("Host reply 1"));
@@ -7436,15 +7436,543 @@ test("a remote session pane sends its command with node host.mjs send through ex
   assert.deepEqual(pendingRows(view), [["Deploy it.", "sending"]]);
 });
 
-test("a running session pane with an empty box offers no Stop, and x stops nothing", async () => {
+const controlFiles = (cmd) => inboxOf().map(inboxCommand).filter((command) => command.cmd === cmd);
+const controlShown = (view) => {
+  const shown = view.controlValues();
+  return { model: shown.model?.value ?? null, mode: shown.mode, effort: shown.effort };
+};
+const optionsOf = (view) => view.controlOptions(view.picker, view.controlValues());
+
+async function pickIn(view, cx, key, value) {
+  draw(view);
+  clickOn(`chat-control-${key}`, cx);
+  draw(view);
+  const at = optionsOf(view).findIndex((option) => option.value === value);
+  assert.ok(at >= 0, `${key} offers ${value}`);
+  clickOn(`chat-control-option-${at}`, cx);
+  await settle();
+}
+
+test("a session pane shows the model and mode from state.json, falls back to init.json's mode, and offers the init.json models and the host's modes", async () => {
+  const { view, cx } = await sessionPane();
+  assert.deepEqual(controlShown(view), { model: null, mode: "default", effort: undefined });
+  await hostInit(view, { ...INIT_REPLY, current_permission_mode: "plan" });
+  assert.equal(controlShown(view).mode, "plan", "with no mode in state.json the pane shows init.json's");
+  hostAppend(SESSION_ID, [], { model: "claude-haiku-5-5", permission_mode: "acceptEdits" });
+  await view.source.tick();
+  assert.deepEqual(controlShown(view), { model: "haiku", mode: "acceptEdits", effort: undefined });
+  draw(view);
+  clickOn("chat-control-model", cx);
+  draw(view);
+  assert.deepEqual(optionsOf(view).map((option) => [option.value, option.on]), [["default", false], ["opus", false], ["claude-fable-5-2[1m]", false], ["sonnet", false], ["haiku", true]]);
+  clickOn("chat-control-mode", cx);
+  draw(view);
+  assert.deepEqual(optionsOf(view).filter((option) => option.on).map((option) => option.value), ["acceptEdits"]);
+  assert.deepEqual(optionsOf(view).map((option) => option.value).sort(), ["acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan"]);
+  assert.ok(hasId("chat-control-list"));
+  clickOn("chat-control-mode", cx);
+  draw(view);
+  assert.ok(!hasId("chat-control-list"), "a second click closes the list");
+  hostAppend(SESSION_ID, [], { model: { id: "x" }, permission_mode: 7 });
+  await view.source.tick();
+  assert.deepEqual(controlShown(view), { model: null, mode: "plan", effort: undefined }, "a model or mode that is not a string counts as absent");
+  draw(view);
+  assert.deepEqual(inboxOf(), []);
+});
+
+const controlDisabled = (key) => globalThis.styles.filter(([id, kind]) => id === `chat-control-${key}` && kind === "disabled").map(([, , value]) => value);
+
+test("before Claude Code has started, a session pane's control row says so, disables its controls and opens no list, and after initialize it opens them", async () => {
+  const { view, cx } = await sessionPane();
+  assert.equal(view.chat.attached, true);
+  assert.ok(view.controls, "the pane is attached to the host");
+  draw(view);
+  assert.ok(hasId("chat-controls-wait"));
+  for (const key of ["model", "mode", "effort"]) {
+    assert.deepEqual(controlDisabled(key), [true]);
+    clickOn(`chat-control-${key}`, cx);
+    assert.equal(view.picker, null, `${key} opens no list`);
+  }
+  draw(view);
+  assert.ok(!hasId("chat-control-list"));
+  await hostInit(view, { ...INIT_REPLY, models: [] });
+  draw(view);
+  assert.ok(!hasId("chat-controls-wait"));
+  for (const key of ["model", "mode", "effort"]) assert.deepEqual(controlDisabled(key), [false]);
+  clickOn("chat-control-model", cx);
+  draw(view);
+  assert.equal(view.picker, "model");
+  assert.ok(hasId("chat-control-list"));
+  assert.ok(hasId("chat-control-empty"), "a session with no models says so");
+  hostNewRun([sdkReply(2)]);
+  await view.source.tick();
+  await until(() => seen(view).includes("Host reply 2"));
+  draw(view);
+  assert.ok(hasId("chat-controls-wait"), "a new run waits for Claude Code again");
+  assert.ok(!hasId("chat-control-list"));
+  assert.deepEqual(controlDisabled("model"), [true]);
+  view.chat.end = { kind: "ended" };
+  draw(view);
+  assert.ok(!hasId("chat-controls-wait"), "an ended session does not say it is starting");
+  assert.deepEqual(controlDisabled("model"), [true]);
+  assert.deepEqual(inboxOf(), []);
+});
+
+test("picking a model or a mode writes set_model or set_permission_mode, and the shown value moves only when state.json does", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  hostAppend(SESSION_ID, [], { model: "claude-opus-5-5", permission_mode: "default" });
+  await view.source.tick();
+  await pickIn(view, cx, "model", "sonnet");
+  await until(() => controlFiles("set_model").length === 1);
+  const [model] = controlFiles("set_model");
+  assert.deepEqual(model, { protocol: 1, id: model.id, from: view.from, at: model.at, cmd: "set_model", model: "sonnet" });
+  assert.match(model.id, UUID);
+  await pickIn(view, cx, "mode", "plan");
+  await until(() => controlFiles("set_permission_mode").length === 1);
+  const [mode] = controlFiles("set_permission_mode");
+  assert.deepEqual(mode, { protocol: 1, id: mode.id, from: view.from, at: mode.at, cmd: "set_permission_mode", mode: "plan" });
+  assert.equal(view.picker, null, "a pick closes the list");
+  assert.deepEqual(controlShown(view), { model: "default", mode: "default", effort: undefined }, "a pick alone moves nothing");
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: model.id, cmd: "set_model", from: view.from, ok: true, result: { model: "claude-sonnet-5-5" } }, { kind: "ack", cmd_id: mode.id, cmd: "set_permission_mode", from: view.from, ok: true, result: { mode: "plan" } }]);
+  await view.source.tick();
+  assert.deepEqual(controlShown(view), { model: "default", mode: "default", effort: undefined }, "an ack with no state.json change moves nothing");
+  hostAppend(SESSION_ID, [], { model: "claude-sonnet-5-5", permission_mode: "plan" });
+  await view.source.tick();
+  assert.deepEqual(controlShown(view), { model: "sonnet", mode: "plan", effort: undefined });
+  hostAppend(SESSION_ID, [], { model: "claude-haiku-5-5", permission_mode: "acceptEdits" });
+  await view.source.tick();
+  assert.deepEqual(controlShown(view), { model: "haiku", mode: "acceptEdits", effort: undefined }, "a change made elsewhere shows too");
+});
+
+test("a pick of the model the host already runs shows that pick once the host acks it", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  hostAppend(SESSION_ID, [], { model: "claude-opus-5-5" });
+  await view.source.tick();
+  assert.equal(controlShown(view).model, "default");
+  await pickIn(view, cx, "model", "opus");
+  await until(() => controlFiles("set_model").length === 1);
+  const [{ id }] = controlFiles("set_model");
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: id, cmd: "set_model", from: view.from, ok: true, result: { model: "claude-opus-5-5" } }]);
+  await view.source.tick();
+  assert.equal(controlShown(view).model, "opus");
+});
+
+test("a control the host refuses shows the error and Claude Code's message, and keeps the host's value", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  hostAppend(SESSION_ID, [], { model: "claude-opus-5-5", permission_mode: "default" });
+  await view.source.tick();
+  await pickIn(view, cx, "mode", "bypassPermissions");
+  draw(view);
+  clickOn("chat-control-confirm-yes", cx);
+  await until(() => controlFiles("set_permission_mode").length === 1);
+  const [{ id }] = controlFiles("set_permission_mode");
+  assert.equal(view.controls.sending("set_permission_mode"), true);
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: id, cmd: "set_permission_mode", from: view.from, ok: false, error: "claude", message: "Cannot set permission mode to bypassPermissions" }]);
+  await view.source.tick();
+  assert.equal(view.controls.sending("set_permission_mode"), false);
+  assert.ok(view.compose.note.includes("Cannot set permission mode to bypassPermissions"));
+  assert.ok(draw(view).includes(view.compose.note));
+  assert.equal(controlShown(view).mode, "default");
+  await pickIn(view, cx, "model", "haiku");
+  await until(() => controlFiles("set_model").length === 1);
+  assert.equal(view.compose.note, null, "a new pick clears the old refusal");
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: controlFiles("set_model")[0].id, cmd: "set_model", from: view.from, ok: false, error: "bad-command", message: null }]);
+  await view.source.tick();
+  assert.ok(view.compose.note);
+  assert.equal(controlShown(view).model, "default");
+});
+
+test("a control picked after the host ended writes nothing and says why", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  view.chat.end = { kind: "ended" };
+  view.picker = "mode";
+  view.pickControl("mode", "plan", cx);
+  await settle();
+  assert.deepEqual(inboxOf(), []);
+  assert.ok(view.compose.note);
+});
+
+const EFFORT_MODELS = INIT_REPLY.models.map((entry) => (entry.value === "haiku" ? { ...entry, supportedEffortLevels: ["low", "high", "ultra"] } : entry.value === "sonnet" ? { ...entry, supportsEffort: false } : entry));
+
+test("the effort control offers the default and the levels the current model lists, writes set_effort, and shows a level only once state.json carries it", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view, { ...INIT_REPLY, models: EFFORT_MODELS });
+  assert.equal(controlShown(view).effort, undefined, "a host with no effort in state.json shows none");
+  hostAppend(SESSION_ID, [], { model: "claude-haiku-5-5", effort: null });
+  await view.source.tick();
+  assert.equal(controlShown(view).effort, null);
+  draw(view);
+  clickOn("chat-control-effort", cx);
+  draw(view);
+  assert.deepEqual(optionsOf(view).map((option) => [option.value, option.on]), [[null, true], ["low", false], ["high", false]]);
+  clickOn("chat-control-effort", cx);
+  await pickIn(view, cx, "effort", "high");
+  await until(() => controlFiles("set_effort").length === 1);
+  const [high] = controlFiles("set_effort");
+  assert.deepEqual(high, { protocol: 1, id: high.id, from: view.from, at: high.at, cmd: "set_effort", effort: "high" });
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: high.id, cmd: "set_effort", from: view.from, ok: true, result: { effort: "high" } }]);
+  await view.source.tick();
+  assert.equal(controlShown(view).effort, null, "an ack with no state.json change moves nothing");
+  hostAppend(SESSION_ID, [], { effort: "high" });
+  await view.source.tick();
+  assert.equal(controlShown(view).effort, "high");
+  await pickIn(view, cx, "effort", null);
+  await until(() => controlFiles("set_effort").length === 2);
+  assert.equal(controlFiles("set_effort").find((file) => file.id !== high.id).effort, null);
+  hostAppend(SESSION_ID, [], { effort: "max" });
+  await view.source.tick();
+  assert.equal(controlShown(view).effort, "max", "a level another pane set shows too");
+  hostAppend(SESSION_ID, [], { effort: "extreme" });
+  await view.source.tick();
+  assert.equal(controlShown(view).effort, undefined, "a level the pane does not know counts as absent");
+  hostAppend(SESSION_ID, [], { model: "claude-sonnet-5-5" });
+  await view.source.tick();
+  draw(view);
+  clickOn("chat-control-effort", cx);
+  draw(view);
+  assert.deepEqual(optionsOf(view), []);
+  assert.ok(hasId("chat-control-empty"), "a model without effort offers no levels");
+  clickOn("chat-control-effort", cx);
+  hostAppend(SESSION_ID, [], { model: "claude-unlisted-1" });
+  await view.source.tick();
+  assert.deepEqual(view.controlOptions("effort", view.controlValues()), [], "a model missing from init.json offers no levels");
+});
+
+test("a pane that attaches to a host whose state.json already records an effort shows that effort before any pick", async () => {
+  const { view } = await sessionPane({ patch: { model: "claude-opus-5-5", effort: "xhigh" } });
+  assert.equal(controlShown(view).effort, "xhigh");
+  await hostInit(view);
+  assert.deepEqual(view.controlOptions("effort", view.controlValues()).filter((option) => option.on).map((option) => option.value), ["xhigh"]);
+});
+
+test("while the running model is unknown, the effort list offers the default and the levels every init.json model lists", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view, { ...INIT_REPLY, models: INIT_REPLY.models.map((entry) => (entry.value === "haiku" ? { ...entry, supportedEffortLevels: ["high", "low", "ultra"] } : entry)) });
+  assert.equal(controlShown(view).model, null);
+  draw(view);
+  clickOn("chat-control-effort", cx);
+  draw(view);
+  assert.deepEqual(optionsOf(view).map((option) => option.value), [null, "low", "high"]);
+  clickOn("chat-control-effort", cx);
+  await pickIn(view, cx, "effort", "low");
+  await until(() => controlFiles("set_effort").length === 1);
+  assert.equal(controlFiles("set_effort")[0].effort, "low");
+});
+
+test("while the running model is unknown, one init.json model without effort leaves no level to offer, not even the default", async () => {
+  const { view } = await sessionPane();
+  await hostInit(view, { ...INIT_REPLY, models: EFFORT_MODELS });
+  assert.equal(controlShown(view).model, null);
+  assert.deepEqual(view.controlOptions("effort", view.controlValues()), []);
+});
+
+const endedThrough = {
+  ended: async () => {
+    const { view, cx } = await sessionPane();
+    await hostInit(view);
+    await pickIn(view, cx, "mode", "bypassPermissions");
+    draw(view);
+    assert.ok(hasId("chat-control-confirm"));
+    return { view, cx, sent: () => controlFiles("set_permission_mode"), end: () => hostAppend(SESSION_ID, [{ kind: "exit", code: 0, signal: null, reason: "stopped", error: null, unsent: [] }], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } }) };
+  },
+  missing: async () => {
+    let gone;
+    const { view, cx, calls } = await remotePane({ init: INIT_REPLY, wait: () => new Promise((resolve) => (gone = resolve)) });
+    await until(() => gone);
+    view.pickControl("mode", "bypassPermissions", cx);
+    return { view, cx, end: () => gone({ code: 3, stdout: "", stderr: "" }), sent: () => calls.filter(([kind, , args]) => kind === "exec" && args[1] === "send") };
+  },
+};
+
+for (const [kind, open] of Object.entries(endedThrough)) {
+  test(`a host end through ${kind} drops an open mode confirmation, and a later confirm writes nothing`, async () => {
+    const { view, cx, end, sent } = await open();
+    assert.equal(view.confirming, "bypassPermissions");
+    end();
+    await view.source.tick?.();
+    await until(() => view.chat.end);
+    assert.equal(view.chat.end.kind, kind);
+    assert.equal(view.confirming, null);
+    draw(view);
+    assert.ok(!hasId("chat-control-confirm"));
+    view.confirmMode(true, cx);
+    await settle();
+    assert.deepEqual(sent(), []);
+    assert.equal(view.controls.sending("set_permission_mode"), false);
+  });
+}
+
+test("picking Bypass permissions or Don't ask asks first: Cancel writes nothing, and the confirm writes the mode", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  hostAppend(SESSION_ID, [], { permission_mode: "default" });
+  await view.source.tick();
+  for (const mode of ["bypassPermissions", "dontAsk"]) {
+    await pickIn(view, cx, "mode", mode);
+    assert.equal(view.confirming, mode);
+    assert.equal(view.picker, null);
+    draw(view);
+    assert.ok(hasId("chat-control-confirm"));
+    await settle();
+    assert.deepEqual(controlFiles("set_permission_mode"), [], `${mode} waits for the confirm`);
+    clickOn("chat-control-confirm-no", cx);
+    await settle();
+    draw(view);
+    assert.equal(view.confirming, null);
+    assert.ok(!hasId("chat-control-confirm"));
+    assert.deepEqual(controlFiles("set_permission_mode"), [], `cancel sends no ${mode}`);
+  }
+  await pickIn(view, cx, "mode", "dontAsk");
+  draw(view);
+  clickOn("chat-control-mode", cx);
+  assert.equal(view.confirming, null, "opening a list drops the confirm");
+  clickOn("chat-control-mode", cx);
+  const sent = [];
+  for (const mode of ["dontAsk", "bypassPermissions"]) {
+    await pickIn(view, cx, "mode", mode);
+    draw(view);
+    clickOn("chat-control-confirm-yes", cx);
+    await until(() => controlFiles("set_permission_mode").length === sent.length + 1);
+    const command = controlFiles("set_permission_mode").find((file) => !sent.includes(file.id));
+    assert.deepEqual(command, { protocol: 1, id: command.id, from: view.from, at: command.at, cmd: "set_permission_mode", mode });
+    assert.equal(view.confirming, null);
+    hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: command.id, cmd: "set_permission_mode", from: view.from, ok: true, result: { mode } }]);
+    await view.source.tick();
+    sent.push(command.id);
+  }
+});
+
+test("every other mode goes out on one click, with no confirm", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  const sent = [];
+  for (const mode of ["acceptEdits", "plan", "auto", "default"]) {
+    await pickIn(view, cx, "mode", mode);
+    assert.equal(view.confirming, null);
+    await until(() => controlFiles("set_permission_mode").length === sent.length + 1);
+    const command = controlFiles("set_permission_mode").find((file) => !sent.includes(file.id));
+    assert.equal(command.mode, mode);
+    hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: command.id, cmd: "set_permission_mode", from: view.from, ok: true, result: { mode } }]);
+    await view.source.tick();
+    sent.push(command.id);
+  }
+});
+
+test("a second pick of a control whose first pick is not acked yet writes no second file", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  await pickIn(view, cx, "model", "sonnet");
+  await until(() => controlFiles("set_model").length === 1);
+  await pickIn(view, cx, "model", "haiku");
+  await settle();
+  assert.deepEqual(controlFiles("set_model").map((file) => file.model), ["sonnet"]);
+});
+
+test("a control whose command cannot be written ends its pick with the reason, and the next pick goes out", async () => {
+  const { view, cx } = await sessionPane({ patch: { model: "claude-opus-5-5" } });
+  await hostInit(view);
+  const write = globalThis.host.writeTextFile;
+  globalThis.host.writeTextFile = async (path, ...rest) => {
+    if (path.startsWith(join(hostDir(), "in"))) throw new Error("disk full");
+    return write(path, ...rest);
+  };
+  try {
+    await pickIn(view, cx, "effort", "low");
+    await until(() => !view.controls.sending("set_effort"));
+  } finally {
+    globalThis.host.writeTextFile = write;
+  }
+  assert.deepEqual(controlFiles("set_effort"), []);
+  assert.ok(view.compose.note);
+  await pickIn(view, cx, "effort", "low");
+  await until(() => controlFiles("set_effort").length === 1);
+  assert.equal(view.compose.note, null);
+});
+
+test("when the host ends while a control is on its way, the pick and the open list end, and the late ack changes nothing", async () => {
+  const { view, cx } = await sessionPane();
+  await hostInit(view);
+  hostAppend(SESSION_ID, [], { model: "claude-opus-5-5" });
+  await view.source.tick();
+  await pickIn(view, cx, "model", "opus");
+  await until(() => controlFiles("set_model").length === 1);
+  const [{ id }] = controlFiles("set_model");
+  draw(view);
+  clickOn("chat-control-mode", cx);
+  assert.equal(view.picker, "mode");
+  hostAppend(SESSION_ID, [{ kind: "exit", code: 0, signal: null, reason: "stopped", error: null, unsent: [] }], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.deepEqual([view.controls.sending("set_model"), view.picker], [false, null]);
+  const note = view.compose.note;
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: id, cmd: "set_model", from: view.from, ok: true, result: { model: "claude-opus-5-5" } }]);
+  await view.source.tick();
+  assert.deepEqual([view.controls.picked(), view.compose.note], [null, note]);
+  assert.equal(view.controls.line({ seq: 99, at: 1, kind: "ack", cmd_id: id, cmd: "set_model", from: view.from, ok: true, result: { model: "claude-opus-5-5" } }), null);
+  view.controlLine(view.controls.line({ seq: 100, at: 1, kind: "ack", cmd_id: id, cmd: "set_model", from: view.from, ok: false, error: "claude", message: "late" }));
+  assert.deepEqual([view.controls.picked(), view.compose.note, controlShown(view).model], [null, note, "default"]);
+});
+
+test("a new run forgets the pane's model pick, its unacked controls, its stop, its confirm, and the old run's models and mode", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  await hostInit(view, { ...INIT_REPLY, current_permission_mode: "plan" });
+  hostAppend(SESSION_ID, [], { model: "claude-opus-5-5" });
+  await view.source.tick();
+  await pickIn(view, cx, "model", "opus");
+  await until(() => controlFiles("set_model").length === 1);
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: controlFiles("set_model")[0].id, cmd: "set_model", from: view.from, ok: true, result: { model: "claude-opus-5-5" } }]);
+  await view.source.tick();
+  assert.deepEqual(controlShown(view), { model: "opus", mode: "plan", effort: undefined });
+  await pickIn(view, cx, "effort", "low");
+  await until(() => controlFiles("set_effort").length === 1);
+  draw(view);
+  clickOn("chat-compose-send", cx);
+  await until(() => controlFiles("interrupt").length === 1);
+  await pickIn(view, cx, "mode", "bypassPermissions");
+  assert.deepEqual([view.controls.sending("set_effort"), view.controls.sending("interrupt"), view.compose.stopping, view.confirming, view.models.length], [true, true, true, "bypassPermissions", 5]);
+  hostNewRun([sdkReply(2)]);
+  await view.source.tick();
+  await until(() => seen(view).includes("Host reply 2"));
+  assert.deepEqual([view.controls.sending("set_effort"), view.controls.sending("interrupt"), view.compose.stopping, view.confirming, view.picker, view.models], [false, false, false, null, null, []]);
+  assert.equal(controlShown(view).mode, "default", "the old run's init.json mode is gone");
+  await hostInit(view);
+  hostAppend(SESSION_ID, [], { model: "claude-opus-5-5" });
+  await view.source.tick();
+  assert.equal(controlShown(view).model, "default", "the old run's pick of opus is gone");
+});
+
+test("Stop in a running session pane writes the interrupt command, and x does the same, once while it is on its way", async () => {
   const { view, cx, calls } = await sessionPane({ state: "running" });
+  draw(view);
+  assert.deepEqual(globalThis.styles.filter(([id, k]) => id === "chat-compose-send" && k === "disabled").map(([, , on]) => on), [false]);
+  clickOn("chat-compose-send", cx);
+  await until(() => controlFiles("interrupt").length === 1);
+  const [stop] = controlFiles("interrupt");
+  assert.deepEqual(stop, { protocol: 1, id: stop.id, from: view.from, at: stop.at, cmd: "interrupt" });
+  assert.equal(view.compose.stopping, true);
+  view.key({ key: "x", modifiers: {} }, cx);
+  await settle();
+  assert.equal(controlFiles("interrupt").length, 1, "no second interrupt while one is on its way");
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: stop.id, cmd: "interrupt", from: view.from, ok: true, result: { still_queued: [] } }], { session_state: "idle" });
+  await view.source.tick();
+  assert.equal(view.compose.stopping, false);
+  assert.ok(view.compose.note, "the pane says the turn stopped");
+  hostAppend(SESSION_ID, [], { session_state: "running" });
+  await view.source.tick();
+  view.key({ key: "x", modifiers: {} }, cx);
+  await until(() => controlFiles("interrupt").length === 2);
+  assert.ok(!calls.some(([kind]) => kind === "hc"), "a session pane stops through the inbox, never hc");
+});
+
+test("x in a running session pane writes no interrupt while the unfocused box holds text or a file, and does once the box is empty", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  typeIn("Not yet.", cx);
+  assert.equal(view.composing, false);
+  view.key({ key: "x", modifiers: {} }, cx);
+  await settle();
+  assert.deepEqual([controlFiles("interrupt"), view.compose.stopping], [[], false]);
+  typeIn("", cx);
+  handler("on_drop", "agent-chat")({ paths: ["/work/a.md"] }, cx);
+  view.key({ key: "x", modifiers: {} }, cx);
+  await settle();
+  assert.deepEqual(controlFiles("interrupt"), [], "an attached file counts as text in the box");
+  view.setFiles([]);
+  view.key({ key: "x", modifiers: {} }, cx);
+  await until(() => controlFiles("interrupt").length === 1);
+});
+
+test("Stop and x after the host ended write nothing and say why", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  hostAppend(SESSION_ID, [{ kind: "exit", code: 0, signal: null, reason: "stopped", error: null, unsent: [] }], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.equal(view.working(), true);
+  view.key({ key: "x", modifiers: {} }, cx);
+  await settle();
+  assert.deepEqual([controlFiles("interrupt"), view.compose.stopping, view.controls.sending("interrupt")], [[], false, false]);
+  assert.ok(view.compose.note);
+  view.compose = { ...view.compose, note: null };
+  view.stopTurn(cx);
+  await settle();
+  assert.deepEqual([inboxOf(), view.compose.stopping], [[], false]);
+  assert.ok(view.compose.note);
+});
+
+test("an idle session pane offers no Stop, and x writes nothing", async () => {
+  const { view, cx } = await sessionPane();
   draw(view);
   assert.deepEqual(globalThis.styles.filter(([id, k]) => id === "chat-compose-send" && k === "disabled").map(([, , on]) => on), [true]);
   view.key({ key: "x", modifiers: {} }, cx);
   await settle();
   assert.equal(view.compose.stopping, false);
-  assert.ok(!calls.some(([kind]) => kind === "hc"));
   assert.deepEqual(inboxOf(), []);
+});
+
+test("after a stop, a sent message Claude Code keeps stays sent and is counted, and a withdrawn one goes back to the paused queue", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  for (const [n, text] of ["Keep this.", "Pull this."].entries()) {
+    typeIn(text, cx);
+    pressEnter(cx);
+    await until(() => controlFiles("user").length === n + 1);
+  }
+  const [kept, pulled] = controlFiles("user");
+  hostAppend(SESSION_ID, [{ kind: "sent", qids: [kept.id], uuid: "m1", now: true, context: 0 }, { kind: "sent", qids: [pulled.id], uuid: "m2", now: true, context: 0 }]);
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), [["Keep this.", "sent"], ["Pull this.", "sent"]]);
+  draw(view);
+  clickOn("chat-compose-send", cx);
+  await until(() => controlFiles("interrupt").length === 1);
+  const [stop] = controlFiles("interrupt");
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: stop.id, cmd: "interrupt", from: view.from, ok: true, result: { still_queued: ["m1", "m3", "m4"] } }]);
+  await view.source.tick();
+  assert.match(view.compose.note, /\b3\b/, "the note counts the three messages Claude Code keeps");
+  assert.doesNotMatch(view.compose.note, /\b1\b/);
+  hostAppend(SESSION_ID, [{ kind: "queue", paused: true, items: [{ qid: pulled.id, text: "Pull this.", paths: [], at: 1 }] }, { kind: "withdrawn", qids: [pulled.id], uuid: "m2", requeued: true, context: 0 }], { session_state: "idle", queue: { paused: true, items: [{ qid: pulled.id, text: "Pull this.", paths: [], at: 1 }] } });
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), [["Keep this.", "sent"], ["Pull this.", "queued"]]);
+  assert.equal(view.feed.turns().find((turn) => turn.prompt?.detail === "Pull this.").prompt.pending.paused, true);
+});
+
+test("a stop the host refuses, or one that cannot be written, ends the stop with the reason", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  draw(view);
+  clickOn("chat-compose-send", cx);
+  await until(() => controlFiles("interrupt").length === 1);
+  const [stop] = controlFiles("interrupt");
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: stop.id, cmd: "interrupt", from: view.from, ok: false, error: "claude", message: "No active query" }]);
+  await view.source.tick();
+  assert.equal(view.compose.stopping, false);
+  assert.ok(view.compose.note.includes("No active query"));
+  const write = globalThis.host.writeTextFile;
+  globalThis.host.writeTextFile = async (path, ...rest) => {
+    if (path.startsWith(join(hostDir(), "in"))) throw new Error("disk full");
+    return write(path, ...rest);
+  };
+  try {
+    view.key({ key: "x", modifiers: {} }, cx);
+    await until(() => view.compose.stopping === false);
+  } finally {
+    globalThis.host.writeTextFile = write;
+  }
+  assert.equal(controlFiles("interrupt").length, 1);
+  assert.equal(view.controls.sending("interrupt"), false);
+  assert.ok(view.compose.note);
+});
+
+test("a stop on its way when the host ends ends with the session", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  draw(view);
+  clickOn("chat-compose-send", cx);
+  await until(() => controlFiles("interrupt").length === 1);
+  hostAppend(SESSION_ID, [{ kind: "exit", code: 0, signal: null, reason: "stopped", error: null, unsent: [] }], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.equal(view.compose.stopping, false);
+  assert.equal(view.controls.sending("interrupt"), false);
 });
 
 const COLOR = { question: "Which color do you prefer?", header: "Color", options: [{ label: "Red", description: "You prefer red." }, { label: "Blue", description: "You prefer blue." }], multiSelect: false };

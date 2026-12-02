@@ -136,7 +136,7 @@ export async function startChat({ id, machine = null, start, ready, io }) {
 }
 
 export async function launchChat({ id, machine = null, start = null, installer, io, show }) {
-  const ready = await installer.ensure(machine, (status) => show({ install: status }));
+  const ready = await installer.ensure(machine, (status) => show({ install: status }), io.sleep);
   if (!ready?.ok) return null;
   if (start) {
     show({ starting: true });

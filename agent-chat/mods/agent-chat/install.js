@@ -2,6 +2,8 @@ import { Buffer } from "buffer";
 
 export const ARGUMENT_BYTES = 98304;
 export const INSTALL_TIMEOUT_MS = 300000;
+export const INSTALL_POLL_MS = 5000;
+export const INSTALL_WAIT_MS = 360000;
 export const HOST_FILES = ["host.mjs", "version.json", "package.json", "package-lock.json"];
 export const REMOTE_ROOT = "~/.config/herdr-app/agent-chat";
 
@@ -36,6 +38,7 @@ export function installText(status, machine) {
   if (status.state === "checking") return `Checking the agent-chat host on ${where}…`;
   if (status.state === "installing") return `Installing the agent-chat host on ${where}…`;
   const why = status.reason ? ` ${status.reason}` : "";
+  if (status.error === "timeout") return `The agent-chat host install on ${where} did not finish within ${INSTALL_WAIT_MS / 60000} minutes.`;
   if (status.error === "no-node") return `Node is not installed on ${where}.${why}`;
   if (status.error === "node-version" && !status.reason) return `Node on ${where} is too old for the agent-chat host.`;
   if (status.error === "node-version") return `The agent-chat host could not check Node on ${where}:${why}`;
@@ -60,23 +63,26 @@ export function createInstaller({ source, root, exec, read }) {
     return args;
   }
 
+  const readyOf = (machine, version) => ({ ok: true, root: machine ? REMOTE_ROOT : root, host: `${machine ? REMOTE_ROOT.slice(2) : root}/host/${version.version}/host.mjs` });
+
+  async function current(machine, version) {
+    const found = replyOf(await exec("node", [readyOf(machine, version).host, "version"], { on: machine }));
+    return found?.protocol === version.protocol && found?.version === version.version;
+  }
+
   async function run(machine, set) {
     const version = await own();
     if (!version) return { ok: false, error: "unreadable", reason: "version.json" };
-    const target = machine ? REMOTE_ROOT : root;
-    const host = `${machine ? REMOTE_ROOT.slice(2) : root}/host/${version.version}/host.mjs`;
-    const ready = { ok: true, root: target, host };
-    let found;
+    const ready = readyOf(machine, version);
     try {
-      found = replyOf(await exec("node", [host, "version"], { on: machine }));
+      if (await current(machine, version)) return ready;
     } catch (error) {
       return { ok: false, error: "no-node", reason: String(error?.message ?? error) };
     }
-    if (found?.protocol === version.protocol && found?.version === version.version) return ready;
     set({ state: "installing" });
     let args;
     try {
-      args = await installArgs(target);
+      args = await installArgs(ready.root);
     } catch (error) {
       return { ok: false, error: "unreadable", reason: String(error?.message ?? error) };
     }
@@ -92,13 +98,27 @@ export function createInstaller({ source, root, exec, read }) {
     return { ok: false, error: "no-reply", reason: result?.stderr || null };
   }
 
-  function ensure(machine, listen) {
+  async function watch(key, entry, sleep) {
+    for (let waited = 0; ; waited += INSTALL_POLL_MS) {
+      await sleep(INSTALL_POLL_MS);
+      if (entry.over) return;
+      if (waited + INSTALL_POLL_MS >= INSTALL_WAIT_MS) return entry.end({ ok: false, error: "timeout", reason: null });
+      if (entry.status.state !== "installing") continue;
+      const version = await own();
+      if (!version) continue;
+      if (await current(key, version).catch(() => false)) return entry.end(readyOf(key, version));
+    }
+  }
+
+  function ensure(machine, listen, sleep) {
     const key = remoteOf(machine);
     let entry = machines.get(key);
     if (!entry || entry.status.state === "failed") {
-      entry = { status: { state: "checking" }, listeners: new Set(), done: null };
+      let finish;
+      entry = { status: { state: "checking" }, listeners: new Set(), over: false, done: new Promise((resolve) => (finish = resolve)) };
       machines.set(key, entry);
       const set = (status) => {
+        if (entry.over) return;
         entry.status = status;
         for (const heard of [...entry.listeners]) {
           try {
@@ -106,16 +126,20 @@ export function createInstaller({ source, root, exec, read }) {
           } catch {}
         }
       };
-      entry.done = run(key, set).catch((error) => ({ ok: false, error: "failed", reason: String(error?.message ?? error) })).then((outcome) => {
+      entry.end = (outcome) => {
+        if (entry.over) return;
         set(outcome.ok ? { state: "ready" } : { state: "failed", error: outcome.error, reason: outcome.reason ?? null });
+        entry.over = true;
         entry.listeners.clear();
-        return outcome;
-      });
+        finish(outcome);
+      };
+      run(key, set).catch((error) => ({ ok: false, error: "failed", reason: String(error?.message ?? error) })).then(entry.end);
     }
     if (typeof listen === "function") {
       if (entry.status.state !== "ready") entry.listeners.add(listen);
       listen(entry.status);
     }
+    if (typeof sleep === "function" && !entry.over) watch(key, entry, sleep).catch(() => {});
     return entry.done;
   }
 
