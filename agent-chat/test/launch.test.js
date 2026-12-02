@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInstaller } from "../mods/agent-chat/install.js";
-import { ERROR_CHARS, HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, SHOW_HOST, START_HOOKS, START_MS, START_WAIT_MS, UNSENT_CHARS, chatText, createStarting, endText, folderIn, launchChat, offerStart, resumable, resumeChat, resumeText, runArgs, sessionOf, showsHost, startChat, startHost, startingText, takeStart, unsentOf, unsentShown } from "../mods/agent-chat/launch.js";
+import { ERROR_CHARS, HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, SHOW_HOST, START_HOOKS, START_MS, START_WAIT_MS, UNSENT_CHARS, chatText, createStarting, endText, folderIn, launchChat, listSessions, offerStart, resumable, resumeChat, resumeText, runArgs, sessionOf, showsHost, startChat, startHost, startingText, takeStart, unsentOf, unsentShown } from "../mods/agent-chat/launch.js";
 import { BEAT_MS, STALE_MS, TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 
 const SOURCE = fileURLToPath(new URL("../mods/agent-chat/host/", import.meta.url));
@@ -284,24 +284,28 @@ test("a launch checks the install on the machine first, then runs hc run, and re
   assert.deepEqual(shown.filter((patch) => "starting" in patch), [{ starting: true }, { starting: false, address: "t35" }]);
 });
 
-test("a launch whose install reply never comes moves on to the start once the host answers its version check", { timeout: 10000 }, async () => {
+test("a launch while another caller's version check never settles installs the host itself and starts", { timeout: 10000 }, async () => {
   const io = hostIo();
   const exec = io.exec;
+  let versions = 0;
   let placed = false;
   io.exec = async (command, args, options) => {
     if (args[0] === "-e") {
       io.execs.push({ command, args, options });
       placed = true;
-      return new Promise(() => {});
+      return { code: 0, stdout: JSON.stringify({ ok: true, version: OWN.version }), stderr: "" };
     }
+    if (args[1] === "version" && (versions += 1) === 1) return new Promise(() => {});
     if (args[1] === "version" && !placed) {
       io.execs.push({ command, args, options });
       return { code: 1, stdout: "", stderr: "Cannot find module" };
     }
     return exec(command, args, options);
   };
+  const installer = launcher(io);
+  installer.ensure(null);
   const shown = [];
-  const ready = await launchChat({ id: ID, start: { folder: "/work/demo" }, installer: launcher(io), io, show: (patch) => shown.push(patch) });
+  const ready = await launchChat({ id: ID, start: { folder: "/work/demo" }, installer, io, show: (patch) => shown.push(patch) });
   assert.deepEqual(ready, { ok: true, root: ROOT, host: HOST });
   assert.deepEqual(shown.filter((patch) => "install" in patch).map((patch) => patch.install.state), ["checking", "installing", "ready"]);
   assert.deepEqual(kinds(io).filter((kind) => kind === "run"), ["run"]);
@@ -332,7 +336,6 @@ test("a start that fails shows its reason and clears the machine's ready entry, 
   const shown = [];
   assert.equal(await launchChat({ id: ID, start: { folder: "/w" }, installer, io, show: (patch) => shown.push(patch) }), null);
   assert.deepEqual(shown.at(-1), { starting: false, failure: { ok: false, error: "exited", reason: "host.mjs: cannot find module" } });
-  assert.equal(installer.status(null), null);
   assert.equal(versions(), 1);
   await launchChat({ id: ID, start: { folder: "/w" }, installer, io, show: () => {} });
   assert.equal(versions(), 2);
@@ -346,20 +349,28 @@ test("a start that succeeds keeps the ready entry, so the next launch does not c
   assert.equal(io.execs.filter((call) => call.args[1] === "version").length, 1);
 });
 
-test("forget clears only a ready entry, never a check that runs or a failure", async () => {
+test("forget during a check leaves that check's ready in place, and forget after it makes the next ensure check again", async () => {
   let release;
+  let versions = 0;
   const io = hostIo();
-  io.exec = (command, args) => (args[1] === "version" ? new Promise((resolve) => { release = resolve; }) : { code: 1, stdout: "", stderr: "" });
+  io.exec = (command, args) => {
+    if (args[1] !== "version") return { code: 1, stdout: "", stderr: "" };
+    versions += 1;
+    return new Promise((resolve) => { release = resolve; });
+  };
   const installer = launcher(io);
   const running = installer.ensure("vps");
   installer.forget("vps");
-  assert.deepEqual(installer.status("vps"), { state: "checking" });
   while (!release) await new Promise((resolve) => setImmediate(resolve));
   release({ code: 0, stdout: JSON.stringify(OWN), stderr: "" });
   await running;
-  assert.deepEqual(installer.status("vps"), { state: "ready" });
+  assert.equal((await installer.ensure("vps")).ok, true);
+  assert.equal(versions, 1);
   installer.forget("vps");
-  assert.equal(installer.status("vps"), null);
+  const again = installer.ensure("vps");
+  while (versions < 2) await new Promise((resolve) => setImmediate(resolve));
+  release({ code: 0, stdout: JSON.stringify(OWN), stderr: "" });
+  assert.equal((await again).ok, true);
 });
 
 test("each chat state the launcher can be in has a text, a failure's text names its reason, and an attached chat has none", () => {
@@ -697,4 +708,156 @@ test("each resume failure has its own text, and a start failure keeps the launch
   assert.equal(new Set(texts).size, 3);
   assert.equal(resumeText({ error: "install", reason: "Node is not installed." }, null), "Node is not installed.");
   assert.match(resumeText({ ok: false, error: "exited", reason: "refused: another host" }, "vps"), /refused: another host/);
+});
+
+const CONTINUE = { folder: "/work/demo", resume: true };
+
+function continueIo({ state = null, sessions = aliveIn("other"), newAt = 0, tail = null } = {}) {
+  const io = resumeIo({ state, sessions, newAt });
+  let started = null;
+  const fresh = () => started !== null && io.clock >= started + newAt;
+  const current = () => (fresh() ? { protocol: 1, run: (state?.run ?? 0) + 1, ended: null, beat_at: io.clock } : state);
+  io.read = async (path) => {
+    io.reads.push(path);
+    io.order.push("read");
+    if (path !== STATE) return null;
+    return current() ? JSON.stringify(current()) : null;
+  };
+  const hc = io.hc;
+  io.hc = async (args) => {
+    if (args[0] === "run") started = io.clock;
+    return hc(args);
+  };
+  const exec = io.exec;
+  io.exec = async (command, args, options) => {
+    if (args[1] !== "tail") return exec(command, args, options);
+    io.order.push("exec tail");
+    io.execs.push({ command, args, options });
+    if (tail && !fresh()) return tail();
+    return current() ? { code: 0, stdout: JSON.stringify({ protocol: 1, run: current().run, lines: [], state: current(), alive: false }), stderr: "" } : { code: 3, stdout: JSON.stringify({ error: "no-host" }), stderr: "" };
+  };
+  return io;
+}
+
+async function continueOf(io, machine = null) {
+  const ready = await launcher(io).ensure(machine);
+  io.order.length = 0;
+  io.execs.length = 0;
+  return startChat({ id: ID, machine, start: CONTINUE, ready, io });
+}
+
+test("a resume start reads the session's old run, asks sessions about its id in the start's folder, then runs hc run with --resume there", async () => {
+  const io = continueIo();
+  assert.deepEqual(await continueOf(io), { ok: true, address: "t35" });
+  assert.deepEqual(io.order, ["read", "exec sessions", "hc run", "read"]);
+  assert.deepEqual(io.execs.find((call) => call.args[1] === "sessions"), { command: "node", args: [HOST, "sessions", "--cwd", "/work/demo"], options: { on: null, timeout: TAIL_TIMEOUT_MS } });
+  const run = io.hcs.find((args) => args[0] === "run");
+  assert.deepEqual(run, runArgs({ id: ID, cwd: "/work/demo", host: HOST, resume: true }));
+  assert.deepEqual(run.slice(run.indexOf("--")), ["--", "node", HOST, "run", "--id", ID, "--resume"]);
+});
+
+test("a resume start of a session whose earlier host left a state.json takes only a newer run as its start", async () => {
+  const io = continueIo({ state: ENDED_STATE, newAt: 2 * BEAT_MS });
+  assert.equal((await continueOf(io)).address, "t35");
+  const after = io.order.slice(io.order.indexOf("hc run") + 1);
+  assert.deepEqual(after.slice(0, 2), ["read", "hc get"], "the old run's state.json is not a start");
+  assert.ok(io.sleeps.includes(BEAT_MS));
+});
+
+test("a resume start starts nothing when sessions names a live host for the id or cannot answer, or the old state cannot be read", async () => {
+  const cases = [
+    [{ sessions: aliveIn(ID) }, "running"],
+    [{ sessions: () => ({ code: 1, stdout: JSON.stringify({ error: "unreadable" }), stderr: "" }) }, "sessions"],
+    [{ sessions: () => { throw new Error("down"); } }, "sessions"],
+  ];
+  for (const [options, error] of cases) {
+    const io = continueIo(options);
+    assert.deepEqual(await continueOf(io), { ok: false, error, reason: null }, error);
+    assert.deepEqual(io.hcs, []);
+  }
+  const io = continueIo();
+  io.read = async () => {
+    throw new Error("EACCES");
+  };
+  assert.deepEqual(await continueOf(io), { ok: false, error: "state", reason: null });
+  assert.deepEqual(io.hcs, []);
+});
+
+test("a remote resume start reads the old run through tail, where no-host means none, asks sessions there, and runs hc run with --on and absolute paths", async () => {
+  const io = continueIo();
+  assert.equal((await continueOf(io, "vps")).address, "t35");
+  assert.deepEqual(io.execs.find((call) => call.args[1] === "tail"), { command: "node", args: [REMOTE_HOST, "tail", "--id", ID, "--from", "latest"], options: { on: "vps", timeout: TAIL_TIMEOUT_MS } });
+  assert.deepEqual(io.execs.find((call) => call.args[1] === "sessions"), { command: "node", args: [REMOTE_HOST, "sessions", "--cwd", "/work/demo"], options: { on: "vps", timeout: TAIL_TIMEOUT_MS } });
+  assert.deepEqual(io.hcs.find((args) => args[0] === "run"), runArgs({ id: ID, machine: "vps", cwd: "/work/demo", host: `/home/me/${REMOTE_HOST}`, resume: true }));
+  assert.deepEqual(io.reads, []);
+});
+
+test("a remote resume start whose tail fails or rejects starts nothing, so an old run is never taken for the new one", async () => {
+  for (const tail of [() => ({ code: 1, stdout: JSON.stringify({ error: "unreadable" }), stderr: "" }), () => { throw new Error("link down"); }]) {
+    const io = continueIo({ tail });
+    assert.deepEqual(await continueOf(io, "vps"), { ok: false, error: "state", reason: null });
+    assert.deepEqual(io.hcs, []);
+    assert.ok(!io.execs.some((call) => call.args[1] === "sessions"));
+  }
+});
+
+test("a launch with a resume start that sessions refuses shows the resume reason and starts nothing", async () => {
+  const io = continueIo({ sessions: aliveIn(ID) });
+  const shown = [];
+  assert.equal(await launchChat({ id: ID, start: CONTINUE, installer: launcher(io), io, show: (patch) => shown.push(patch) }), null);
+  const failure = shown.at(-1).failure;
+  assert.deepEqual(failure, { ok: false, error: "running", reason: null });
+  assert.equal(chatText({ machine: null, failure }), resumeText(failure, null));
+  assert.deepEqual(io.hcs, []);
+});
+
+test("a resume start that its own checks refuse keeps the machine's ready install, so the next launch does not check it again", async () => {
+  const cases = [
+    [{ sessions: aliveIn(ID) }, "running"],
+    [{ sessions: () => ({ code: 1, stdout: "", stderr: "" }) }, "sessions"],
+    [{ tail: () => ({ code: 1, stdout: "", stderr: "" }) }, "state", "vps"],
+  ];
+  for (const [options, error, machine = null] of cases) {
+    const io = continueIo(options);
+    const installer = launcher(io);
+    const shown = [];
+    assert.equal(await launchChat({ id: ID, machine, start: CONTINUE, installer, io, show: (patch) => shown.push(patch) }), null);
+    assert.equal(shown.at(-1).failure.error, error);
+    const versions = io.execs.filter((call) => call.args[1] === "version").length;
+    const seen = [];
+    assert.equal((await installer.ensure(machine, (status) => seen.push(status))).ok, true, error);
+    assert.deepEqual(seen, [{ state: "ready" }], error);
+    assert.equal(io.execs.filter((call) => call.args[1] === "version").length, versions, error);
+  }
+});
+
+test("a resume start is taken only with resume true and an absolute folder", () => {
+  const OTHER = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  assert.deepEqual(takeStart(offerStart(undefined, ID, CONTINUE, 1000), ID, 1001).start, { ...CONTINUE, at: 1000 });
+  for (const start of [{ folder: "work/demo", resume: true }, { folder: null, resume: true }, { folder: "~/demo", resume: true }, { folder: "/work/\ndemo", resume: true }, { folder: "/work/demo", resume: false }, { folder: "/work/demo", resume: "yes" }]) {
+    const offered = offerStart(offerStart(undefined, OTHER, { folder: null }, 1000), ID, start, 1000);
+    assert.deepEqual(takeStart(offered, ID, 1001), { start: null, rest: { [OTHER]: { folder: null, at: 1000 } } }, JSON.stringify(start));
+  }
+});
+
+test("listSessions runs sessions --cwd on the machine and keeps each entry's id, first prompt, time and alive host", async () => {
+  const io = hostIo();
+  io.exec = async (command, args, options) => {
+    io.execs.push({ command, args, options });
+    return { code: 0, stdout: JSON.stringify({ sessions: [
+      { session_id: ID, modified_at: 5, bytes: 9, first_prompt: "Fix it", host: "alive" },
+      { session_id: "s2", modified_at: null, first_prompt: null, host: "ended" },
+      { session_id: 7 },
+      null,
+      { session_id: "s3", host: null },
+    ] }), stderr: "" };
+  };
+  assert.deepEqual(await listSessions({ machine: "vps", host: REMOTE_HOST, io, cwd: "/home/me/site" }), [
+    { id: ID, prompt: "Fix it", at: 5, alive: true },
+    { id: "s2", prompt: null, at: null, alive: false },
+    { id: "s3", prompt: null, at: null, alive: false },
+  ]);
+  assert.deepEqual(io.execs, [{ command: "node", args: [REMOTE_HOST, "sessions", "--cwd", "/home/me/site"], options: { on: "vps", timeout: TAIL_TIMEOUT_MS } }]);
+  io.exec = async () => ({ code: 0, stdout: JSON.stringify({ sessions: {} }), stderr: "" });
+  assert.equal(await listSessions({ host: HOST, io, cwd: "/w" }), null);
 });

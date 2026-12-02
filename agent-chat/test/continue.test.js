@@ -1,0 +1,261 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { PROMPT_CHARS, agoText, claudeState, continueTarget, continueText, findSession, ownSession, promptLine } from "../mods/agent-chat/continue.js";
+import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
+import { installText } from "../mods/agent-chat/install.js";
+
+const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
+const OTHER = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+const BRIDGE = "/Users/me/.config/herdr-app/agent-chat";
+const READY = { ok: true, root: BRIDGE, host: `${BRIDGE}/host/1.4.0/host.mjs` };
+const REMOTE_READY = { ok: true, root: "~/.config/herdr-app/agent-chat", host: ".config/herdr-app/agent-chat/host/1.4.0/host.mjs" };
+const SPACES = [{ id: "s1", machine: null }, { id: "vps/s2", machine: "vps" }];
+const LOCAL = { terminal: "t1", pane: "p1", machine: null, cwd: "/work/demo" };
+const REMOTE = { terminal: "vps/t7", pane: "vps/p3", machine: "vps", cwd: "/home/me/site" };
+
+const record = (extra = {}) => JSON.stringify({ protocol: 1, terminal: "t1", session_id: ID, cwd: "/work/mine", transcript_path: "/x.jsonl", at: 1, ...extra });
+const entry = (id, host = "ended", first_prompt = `Prompt of ${id}`) => ({ session_id: id, modified_at: 1000, bytes: 10, first_prompt, host });
+
+function fakes({ sessions = [entry(ID), entry(OTHER)], own = null, ready = READY, claude = "gone", listCode = 0 } = {}) {
+  const calls = [];
+  const io = {
+    bridge: BRIDGE,
+    sleep: async () => {},
+    read: async (path) => {
+      calls.push(["read", path]);
+      return own;
+    },
+    exec: async (command, args, options) => {
+      calls.push(["exec", command, args, options]);
+      return { code: listCode, stdout: JSON.stringify({ sessions }), stderr: "" };
+    },
+  };
+  const installer = {
+    ensure: async (machine, show) => {
+      calls.push(["ensure", machine]);
+      show({ state: "checking" });
+      return ready;
+    },
+  };
+  const shown = [];
+  return { calls, shown, args: { installer, io, show: (patch) => shown.push(patch), claude: async () => claude } };
+}
+
+test("continueTarget takes the terminal, the pane, the space's machine and an absolute folder, and nothing without a terminal, a pane or a known space", () => {
+  assert.deepEqual(continueTarget({ terminal: "t1", pane: "p1", space: "s1", cwd: "/work/demo" }, SPACES), LOCAL);
+  assert.deepEqual(continueTarget({ terminal: "vps/t7", pane: "vps/p3", space: "vps/s2", cwd: "/home/me/site" }, SPACES), REMOTE);
+  assert.equal(continueTarget({ terminal: "t1", pane: "p1", space: "s1", cwd: "~/demo" }, SPACES).cwd, null);
+  assert.equal(continueTarget({ terminal: "t1", pane: "p1", space: "s1", cwd: null }, SPACES).cwd, null);
+  for (const request of [null, { pane: "p1", space: "s1" }, { terminal: "t1", space: "s1" }, { terminal: "t1", pane: "p1", space: "gone" }, { terminal: "", pane: "p1", space: "s1" }]) {
+    assert.equal(continueTarget(request, SPACES), null, JSON.stringify(request));
+  }
+});
+
+const SHELL = { key: "shell", name: "zsh", shell: true, agent: false };
+const CLAUDE = { key: "claude", name: "Claude Code", shell: false, agent: true };
+const UNLISTED = { key: "program", name: "2.1.334", shell: false, agent: false };
+const CORE_SHELL = { address: "t1", state: "live", status: null, foreground: { argv: ["/bin/zsh", "-l"], name: "zsh", pid: 7 } };
+const CORE_CLAUDE = { address: "t1", state: "live", status: { app: "claude-code", state: "idle" }, foreground: { argv: ["claude"], name: "2.1.334", pid: 8 } };
+
+function core(reply) {
+  const calls = [];
+  const hc = async (args) => {
+    calls.push(args);
+    return typeof reply === "function" ? reply(args) : reply;
+  };
+  return { calls, hc };
+}
+const answer = (doc, code = 0) => ({ code, stdout: JSON.stringify(doc), stderr: "" });
+
+test("claudeState takes the agent from terminals() when its report or program names one, and asks hc nothing", async () => {
+  const cases = [
+    [{ address: "t1", state: "live", status: null, report: null, program: SHELL }, "gone", answer(CORE_CLAUDE)],
+    [{ address: "t1", state: "live", status: "idle", report: { app: "claude-code", state: "idle" }, program: CLAUDE }, "running", answer(CORE_SHELL)],
+    [{ address: "t1", state: "live", report: null, program: CLAUDE }, "running", answer(CORE_SHELL)],
+    [{ address: "vps/t7", state: "live", report: { app: "Claude" }, program: UNLISTED }, "running", answer(CORE_SHELL)],
+    [{ address: "t1", state: "live", report: { app: "pi" }, program: { ...UNLISTED, key: "pi", agent: true } }, "gone", answer(CORE_CLAUDE)],
+    [{ address: "t1", state: "finished", report: { app: "claude-code" }, program: CLAUDE }, "gone", answer(CORE_CLAUDE)],
+  ];
+  for (const [entry, state, reply] of cases) {
+    const { calls, hc } = core(reply);
+    assert.equal(await claudeState([{ address: "t9", state: "live", program: SHELL }, entry], entry.address, hc), state, JSON.stringify(entry));
+    assert.deepEqual(calls, [], JSON.stringify(entry));
+  }
+});
+
+test("claudeState asks hc get for the terminal when terminals() names no agent, and reads its state, status app and foreground program", async () => {
+  const unnamed = [[], null, [{ address: "t1", state: "live" }], [{ address: "t1", state: "live", report: null, program: UNLISTED }], [{ address: "t2", state: "live", program: CLAUDE }]];
+  const cases = [
+    [CORE_SHELL, "gone"],
+    [CORE_CLAUDE, "running"],
+    [{ ...CORE_SHELL, status: { app: "claude-code", state: "working" } }, "running"],
+    [{ ...CORE_CLAUDE, status: null }, "running"],
+    [{ ...CORE_SHELL, foreground: { argv: ["/usr/bin/nvim"], name: "nvim" } }, "gone"],
+    [{ ...CORE_CLAUDE, state: "finished" }, "gone"],
+  ];
+  for (const terminals of unnamed) {
+    for (const [doc, state] of cases) {
+      const { calls, hc } = core(answer(doc));
+      assert.equal(await claudeState(terminals, "t1", hc), state, JSON.stringify([terminals, doc]));
+      assert.deepEqual(calls, [["get", "--json", "t1"]]);
+    }
+  }
+  const remote = core(answer({ ...CORE_SHELL, address: "vps/t7" }));
+  assert.equal(await claudeState([], "vps/t7", remote.hc), "gone");
+  assert.deepEqual(remote.calls, [["get", "--json", "vps/t7"]]);
+});
+
+test("claudeState is unknown only when neither terminals() nor hc get can name the terminal's program", async () => {
+  const replies = [
+    answer({ error: { kind: "not_found", message: "no terminal" } }, 3),
+    answer(CORE_SHELL, 1),
+    { code: 0, stdout: "not json", stderr: "" },
+    { code: 0, stdout: "[]", stderr: "" },
+    answer({ ...CORE_SHELL, state: undefined }),
+    answer({ ...CORE_SHELL, foreground: null }),
+    answer({ ...CORE_SHELL, foreground: { argv: [], name: "" } }),
+    () => Promise.reject(new Error("hc is missing")),
+    () => {
+      throw new Error("hc threw");
+    },
+  ];
+  for (const reply of replies) {
+    const { calls, hc } = core(reply);
+    assert.equal(await claudeState([{ address: "t1", state: "live", program: UNLISTED }], "t1", hc), "unknown", String(reply?.stdout ?? reply));
+    assert.deepEqual(calls, [["get", "--json", "t1"]]);
+  }
+  assert.equal(await claudeState([], "t1", undefined), "unknown");
+});
+
+test("ownSession takes the session id and folder from the terminal's own bridge record, and nothing from a malformed or foreign one", () => {
+  assert.deepEqual(ownSession(record(), "t1"), { id: ID, cwd: "/work/mine" });
+  for (const raw of [null, "{", "[]", record({ protocol: 2 }), record({ terminal: "t2" }), record({ session_id: "sess-1" }), record({ cwd: "work/mine" }), record({ cwd: undefined }), record({ cwd: "/work/\u0007" })]) {
+    assert.equal(ownSession(raw, "t1"), null, String(raw));
+  }
+});
+
+test("a terminal's own last session is used when sessions lists it with no live host, with no pick list", async () => {
+  const { calls, args } = fakes({ own: record() });
+  assert.deepEqual(await findSession({ target: LOCAL, ...args }), { cwd: "/work/mine", pick: { id: ID, prompt: `Prompt of ${ID}`, at: 1000, alive: false } });
+  assert.deepEqual(calls, [
+    ["ensure", null],
+    ["read", `${BRIDGE}/sessions/t1.json`],
+    ["exec", "node", [READY.host, "sessions", "--cwd", "/work/mine"], { on: null, timeout: TAIL_TIMEOUT_MS }],
+  ]);
+});
+
+test("without an own record, or with one sessions does not list, the pick list holds the folder's sessions with their first prompts", async () => {
+  for (const own of [null, record({ session_id: "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11" })]) {
+    const { calls, args } = fakes({ own, sessions: [entry(ID, "alive"), entry(OTHER), entry("not-a-uuid")] });
+    const found = await findSession({ target: LOCAL, ...args });
+    assert.deepEqual(found.sessions, [{ id: ID, prompt: `Prompt of ${ID}`, at: 1000, alive: true }, { id: OTHER, prompt: `Prompt of ${OTHER}`, at: 1000, alive: false }]);
+    assert.equal(found.pick, undefined);
+    assert.equal(found.cwd, own ? "/work/mine" : "/work/demo");
+    assert.deepEqual(calls.at(-1)[2], [READY.host, "sessions", "--cwd", found.cwd]);
+  }
+});
+
+test("a remote terminal reads no bridge record, and lists its sessions on its own machine with on", async () => {
+  const { calls, args } = fakes({ ready: REMOTE_READY, own: record({ terminal: "vps/t7" }) });
+  const found = await findSession({ target: REMOTE, ...args });
+  assert.equal(found.sessions.length, 2);
+  assert.deepEqual(calls, [
+    ["ensure", "vps"],
+    ["exec", "node", [REMOTE_READY.host, "sessions", "--cwd", "/home/me/site"], { on: "vps", timeout: TAIL_TIMEOUT_MS }],
+  ]);
+});
+
+test("Claude Code in the terminal, or a terminal Herdr cannot read, refuses before the install check and lists nothing", async () => {
+  for (const claude of ["running", "unknown"]) {
+    const { calls, args } = fakes({ claude, own: record() });
+    assert.deepEqual(await findSession({ target: LOCAL, ...args }), { refused: claude });
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("the terminal's own session refuses when sessions reports a live host for it", async () => {
+  const { args } = fakes({ own: record(), sessions: [entry(ID, "alive")] });
+  assert.deepEqual(await findSession({ target: LOCAL, ...args }), { cwd: "/work/mine", refused: "alive" });
+});
+
+test("an install that fails, a terminal with no folder and a sessions call that fails each stop with their own state", async () => {
+  const failed = fakes({ ready: { ok: false, error: "no-node", reason: "node: command not found" } });
+  const install = await findSession({ target: LOCAL, ...failed.args });
+  assert.equal(install.failure, "install");
+  assert.match(install.reason, /node: command not found/);
+  assert.equal(failed.calls.length, 1);
+  const nowhere = fakes();
+  assert.deepEqual(await findSession({ target: { ...LOCAL, cwd: null }, ...nowhere.args }), { refused: "folder" });
+  assert.ok(!nowhere.calls.some(([kind]) => kind === "exec"));
+  const broken = fakes({ listCode: 1 });
+  assert.deepEqual(await findSession({ target: LOCAL, ...broken.args }), { cwd: "/work/demo", failure: "sessions" });
+});
+
+test("a bridge record that cannot be read counts as none", async () => {
+  const { args } = fakes();
+  args.io.read = async () => {
+    throw new Error("EACCES");
+  };
+  assert.equal((await findSession({ target: LOCAL, ...args })).sessions.length, 2);
+});
+
+test("each state of the dialog has its own text, and the folder and machine reach the list texts", () => {
+  const texts = [
+    continueText({ refused: "running" }, null),
+    continueText({ refused: "unknown" }, null),
+    continueText({ refused: "folder" }, null),
+    continueText({ refused: "alive" }, null),
+    continueText({ refused: "target" }, null),
+    continueText({ failure: "sessions", cwd: "/work/demo" }, "vps"),
+    continueText({ failure: "install", reason: "Node is not installed." }, null),
+    continueText({ failure: "error", reason: "boom" }, null),
+    continueText({ sessions: [], cwd: "/work/demo" }, null),
+    continueText({ sessions: [{ id: ID }], cwd: "/work/demo" }, null),
+    continueText({ install: { state: "checking" } }, null),
+    continueText({}, null),
+  ];
+  assert.ok(texts.every((text) => typeof text === "string" && text.length > 0));
+  assert.equal(new Set(texts).size, texts.length);
+  assert.match(texts[5], /\/work\/demo/);
+  assert.match(texts[5], /vps/);
+  assert.equal(texts[6], "Node is not installed.");
+  assert.match(texts[7], /boom/);
+  assert.equal(texts[10], installText({ state: "checking" }, null));
+  assert.equal(continueText({ install: { state: "installing" } }, "vps"), installText({ state: "installing" }, "vps"));
+  for (const text of [texts[8], texts[9]]) assert.match(text, /\/work\/demo/);
+});
+
+test("promptLine shows a prompt on one line, cut to PROMPT_CHARS code points, and says when there is none", () => {
+  assert.equal(promptLine("Fix\n  the   test"), "Fix the test");
+  assert.equal(promptLine("x".repeat(PROMPT_CHARS)), "x".repeat(PROMPT_CHARS));
+  assert.equal(promptLine(`${"😀".repeat(PROMPT_CHARS)}z`), `${"😀".repeat(PROMPT_CHARS)}…`);
+  assert.equal(promptLine(null), promptLine("   "));
+  assert.ok(promptLine(null).length > 0);
+});
+
+test("agoText gives the age of a session in minutes, hours or days, and nothing for no time", () => {
+  const now = 10 * 86400000;
+  const MIN = 60000;
+  const HOUR_MS = 60 * MIN;
+  const DAY = 24 * HOUR_MS;
+  const ago = (ms) => agoText(now - ms, now);
+  const count = (text) => Number(text.match(/\d+/)?.[0] ?? NaN);
+  const unit = (text) => text.replace(/\d+/, "");
+  assert.doesNotMatch(ago(0), /\d/);
+  assert.equal(ago(MIN - 1), ago(0));
+  assert.equal(agoText(now + MIN, now), ago(0));
+  assert.notEqual(ago(MIN), ago(MIN - 1));
+  assert.equal(count(ago(MIN)), 1);
+  assert.equal(count(ago(5 * MIN)), 5);
+  assert.equal(count(ago(HOUR_MS - 1)), 59);
+  assert.notEqual(unit(ago(HOUR_MS)), unit(ago(HOUR_MS - 1)));
+  assert.equal(count(ago(HOUR_MS)), 1);
+  assert.equal(ago(2 * HOUR_MS - 1), ago(HOUR_MS));
+  assert.equal(count(ago(DAY - 1)), 23);
+  assert.notEqual(unit(ago(DAY)), unit(ago(DAY - 1)));
+  assert.equal(count(ago(DAY)), 1);
+  assert.equal(ago(2 * DAY - 1), ago(DAY));
+  assert.equal(count(ago(2 * DAY)), 2);
+  assert.notEqual(unit(ago(MIN)), unit(ago(DAY)));
+  assert.equal(agoText(null, now), "");
+});

@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, focused, nextCommand, notify, panes, props, run, setShared, settings, shared, theme, home, layout } from "herdr";
+import { checking, focused, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, theme, home, layout } from "herdr";
 import { LATEST_KEY, PANES_KEY, localTerminal, newChat, nextView, pairOf, shownOf, switchCommand, withChat } from "./pair.js";
 
 const SPLIT_MS = 500;
@@ -75,6 +75,23 @@ export async function terminalChat(cx) {
   }
 }
 
+export const CONTINUE_SIZE = { width: 560, height: 420 };
+
+export function continueChat() {
+  const target = focused();
+  const pane = target?.pane;
+  if (!pane || pane !== props()?.pane) return;
+  if (!target.terminal) {
+    failed("Focus a terminal first, then use Continue in chat.", "info");
+    return;
+  }
+  try {
+    openOverlay({ mod: "agent-chat", kind: "dialog", ...CONTINUE_SIZE, props: { continue: { terminal: target.terminal, pane, space: target.space ?? null, cwd: target.cwd ?? null } } });
+  } catch (error) {
+    failed(`Herdr could not open Continue in chat: ${String(error?.message ?? error)}`);
+  }
+}
+
 export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
@@ -85,6 +102,7 @@ export default class Pane extends View {
         const command = await nextCommand();
         if (command === "toggle") toggle();
         else if (command === "chat") await terminalChat(cx);
+        else if (command === "continue") continueChat();
         cx.notify();
       }
     });

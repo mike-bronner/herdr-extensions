@@ -32,7 +32,7 @@ const make = () => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make();`,
-  herdr: ["checking", "focused", "home", "layout", "nextCommand", "notify", "panes", "props", "run", "setShared", "settings", "shared", "theme"]
+  herdr: ["checking", "focused", "home", "layout", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "theme"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -41,7 +41,7 @@ export async function resolve(specifier, context, next) {
   return next(specifier, context);
 }`)}`);
 
-const { default: Pane, terminalChat, toggle } = await import("../mods/agent-chat-pane/main.js");
+const { CONTINUE_SIZE, default: Pane, continueChat, terminalChat, toggle } = await import("../mods/agent-chat-pane/main.js");
 const { localTerminal, newChat, nextView, pairOf, shownOf, switchCommand, withChat } = await import("../mods/agent-chat-pane/pair.js");
 
 const claude = { name: "Claude Code", agent: true, icon: "icons/claude.svg", tint: false };
@@ -49,7 +49,7 @@ const term = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "tab1", title: 
 const chat = (extra = {}) => ({ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", title: "agent-chat", name: null, focused: false, zoomed: false, ...extra });
 const plain = (extra = {}) => ({ pane: "p2", terminal: "t2", tab: "tab1", title: "zsh", name: null, cwd: "/home/me", status: null, program: { name: "zsh", shell: true }, focused: false, zoomed: false, ...extra });
 
-let livePanes, store, commands, focusedNow, shownProps, waiting, checkingNow, position, appSettings, notes;
+let livePanes, store, commands, focusedNow, shownProps, waiting, checkingNow, position, appSettings, notes, overlays, overlayRefusal;
 
 beforeEach(() => {
   livePanes = [term(), chat(), plain()];
@@ -62,7 +62,14 @@ beforeEach(() => {
   position = "top";
   appSettings = {};
   notes = [];
+  overlays = [];
+  overlayRefusal = null;
   globalThis.host = {
+    openOverlay: (spec) => {
+      if (overlayRefusal) throw overlayRefusal;
+      overlays.push(spec);
+      return "ov-1";
+    },
     checking: () => checkingNow,
     focused: () => focusedNow,
     home: () => "/home/me",
@@ -671,9 +678,69 @@ test("the chat command reaches terminalChat through nextCommand", async () => {
   assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p1", mod: "agent-chat", props: { terminal: "t1" } }]]);
 });
 
-test("the header mod's palette entry is Agent chat (terminal), on its own chat command", () => {
+test("the header mod's palette entries are Agent chat (terminal) and Continue in chat, each on its own command", () => {
   const manifest = JSON.parse(readFileSync(new URL("../mods/agent-chat-pane/mod.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.palette.map(({ title, command, args }) => ({ title, command, args })), [{ title: "Agent chat (terminal)", command: "agent-chat-pane.chat", args: undefined }]);
+  assert.deepEqual(manifest.palette.map(({ title, command, args }) => ({ title, command, args })), [
+    { title: "Agent chat (terminal)", command: "agent-chat-pane.chat", args: undefined },
+    { title: "Continue in chat", command: "agent-chat-pane.continue", args: undefined },
+  ]);
   const chat = JSON.parse(readFileSync(new URL("../mods/agent-chat/mod.json", import.meta.url), "utf8"));
   assert.deepEqual(chat.palette.map(({ title, command, args }) => ({ title, command, args })), [{ title: "Agent chat", command: "mod.open", args: { name: "agent-chat" } }]);
+});
+
+test("Continue in chat from the focused terminal's header copy opens the agent-chat dialog with that terminal, pane, space and folder", () => {
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1", cwd: "/home/me/work" };
+  continueChat();
+  assert.deepEqual(overlays, [{ mod: "agent-chat", kind: "dialog", ...CONTINUE_SIZE, props: { continue: { terminal: "t1", pane: "p1", space: "s1", cwd: "/home/me/work" } } }]);
+  assert.deepEqual(commands, []);
+  assert.deepEqual(notes, []);
+  assert.equal(store["agent-chat.panes"].t1.length, 1);
+});
+
+test("Continue in chat passes a remote terminal as Herdr names it, and a null folder when Herdr knows none", () => {
+  focusedNow = { space: "vps/s2", tab: "vps/tab7", pane: "vps/p3", terminal: "vps/t7", cwd: null };
+  shownProps = { pane: "vps/p3" };
+  continueChat();
+  assert.deepEqual(overlays.map((spec) => spec.props), [{ continue: { terminal: "vps/t7", pane: "vps/p3", space: "vps/s2", cwd: null } }]);
+});
+
+test("Continue in chat acts only in the focused pane's own header copy, and a mod pane gets a notice and no dialog", () => {
+  focusedNow = { space: "s1", tab: "tab1", pane: "p2", terminal: "t2", cwd: "/home/me" };
+  continueChat();
+  focusedNow = { space: "s1", tab: "tab1", pane: null, terminal: null, cwd: null };
+  continueChat();
+  assert.deepEqual(overlays, []);
+  assert.deepEqual(notes, []);
+  focusedNow = { space: "s1", tab: "tab1", pane: "chat1", terminal: null, cwd: null };
+  continueChat();
+  assert.deepEqual(notes, [], "another pane's copy says nothing about a focused mod pane");
+  const kept = JSON.stringify(store);
+  shownProps = { pane: "chat1" };
+  continueChat();
+  assert.deepEqual(overlays, []);
+  assert.deepEqual(commands, []);
+  assert.equal(JSON.stringify(store), kept);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "info");
+  assert.ok(typeof notes[0].body === "string" && notes[0].body.length > 0);
+});
+
+test("a dialog Herdr refuses to open shows Herdr's reason", () => {
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1", cwd: "/home/me/work" };
+  overlayRefusal = new Error("ui busy");
+  continueChat();
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "error");
+  assert.match(notes[0].body, /ui busy/);
+});
+
+test("the header copy's continue command runs Continue in chat", async () => {
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1", cwd: "/home/me/work" };
+  const view = new Pane();
+  const cx = { notify() {}, spawn: (body) => body(cx), sleep: async () => {} };
+  view.init(shownProps, cx);
+  await Promise.resolve();
+  waiting.shift()("continue");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(overlays.length, 1);
 });

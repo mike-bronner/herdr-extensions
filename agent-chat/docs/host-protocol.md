@@ -1910,8 +1910,9 @@ checks that it equals the pin in `package.json` and the SDK version in
 ### Install on a machine (D5)
 
 The mod installs the host on a machine on first use, and again when its
-host version changes. Before it starts a host on a machine, once per mod
-copy and machine:
+host version changes. Before it starts a host on a machine that it has not
+confirmed ready, each caller, such as a chat or the Continue in chat
+dialog, does these steps on its own:
 
 1. It runs `node <root>/host/<version>/host.mjs version` through `exec`,
    with `on` for a remote machine, and the path to `host.mjs` absolute or
@@ -2016,7 +2017,7 @@ The installer prints one JSON object on stdout and exits:
 Each `reason` is at most its last 2 KiB. On every error the installer
 deletes its own `.<version>-<random>/` folder.
 
-The mod keeps one status per machine, which the chat draws:
+Each caller has its own status, which its chat or dialog draws:
 
 - `{"state": "checking"}` while step 1 runs.
 - `{"state": "installing"}` while the installer runs.
@@ -2025,27 +2026,30 @@ The mod keeps one status per machine, which the chat draws:
   installer's, or one of the mod's own: `no-node` when `exec` rejects at
   step 1, `no-reply` when `exec` rejects at step 2 or the installer prints
   no reply or another version, `unreadable` when the mod cannot read its
-  own files, `timeout` when the wait below ends, and `failed` for any
-  other error in the check.
+  own files, and `failed` for any other error in the check.
 
-Callers that ask for the same machine while a check runs share it. Each
-listener runs on its own, so one that throws stops neither the others nor
-the check. The `exec` of a shared check belongs to the mod copy that
-started it, and Herdr cancels a closed copy's pending calls, so that
-`exec` can stay pending for ever after its installer has ended. So each
-chat that waits also checks for itself: every 5 s it runs step 1 again
-through its own `exec` while the installer runs, and the first check that
-names the mod's protocol and host version makes the machine ready for
-every caller. When the status has not ended after 360 s of these waits,
-longer than step 1's 30 s and step 2's 300 s together, the machine fails
-with `timeout`. The first outcome wins, and a later reply changes nothing.
+Callers never share a check. Each caller that asks for a machine the mod
+has not confirmed ready runs step 1, and step 2 when it is needed, through
+its own `exec`, even while another caller's check runs. Herdr cancels a
+closed mod copy's pending calls, and their promises never settle, such as
+those of a Continue in chat dialog closed with Esc. So a caller never waits
+on a call that another caller or mod copy started. Two callers can then
+install the same version at once. The installer allows that, because it
+builds in its own temporary folder, renames it into place, and uses
+another installer's good folder (step 3). Each call ends by itself while
+its copy runs: `exec` stops step 1 after 30 s, its default, and step 2
+after 300 s. A listener that throws does not stop its caller's check.
 
 The mod
-remembers a ready machine for as long as the mod copy runs. After a failure,
-the next start on that machine checks again. A start that does not succeed
+remembers a ready machine for as long as the mod copy runs, and a caller
+that asks for it then runs no check. A failed check remembers nothing, and
+it does not clear a ready machine that another caller confirmed. After a
+failure, the next start on that machine checks again. A start that does not succeed
 (see "Attach") makes the mod forget a ready machine too, because the host
 folder may be gone, such as after another mod copy pruned the version. The
-next start on that machine checks again.
+next start on that machine checks again. A resume start that its own
+checks refuse, with `running`, `sessions` or `state`, ran no host, so the
+mod keeps the ready machine then.
 
 A running host keeps running from its own version folder after an update.
 The mod talks to it as long as the protocol matches.
@@ -2088,7 +2092,10 @@ own overlay only after the split. The launcher and the pane run in different
 mod copies, which share no memory. So before the split, the launcher
 hands the start over in the shared value `agent-chat.start`, an object
 keyed by `<id>`:
-`{"<id>": {"folder": <folder or null>, "at": <time>}}`.
+`{"<id>": {"folder": <folder or null>, "at": <time>}}`. Continue in chat
+(D9) adds `"resume": true` to its entry, with the session's absolute
+folder. An entry whose `resume` is anything but absent or `true`, or a
+resume entry with no absolute folder, is malformed.
 It keeps the other entries that are still under **start hand-off** old, so two quick
 launches each keep their own start, and drops the rest. When Herdr
 refuses the split, the launcher removes its entry and shows a notice with
@@ -2107,7 +2114,16 @@ chat:
 
 1. It runs the install check for the machine (see "Install on a machine").
 2. If it took a start for `<id>`, it starts the host with `hc run` and
-   waits as "Attach" step 1 says.
+   waits as "Attach" step 1 says. A resume start first takes the old
+   run's `run` from `state.json`, locally, or from `tail --from latest`,
+   remotely, where `no-host` means none. It then runs `sessions --cwd
+   <folder>` on the same machine, and starts nothing when that names `<id>`
+   with `host: "alive"`, fails or prints no list. Otherwise it runs `hc run
+   … -- node host.mjs run --id <id> --resume` in the entry's folder, and
+   only a `state.json` whose `run` is greater than the old one counts as
+   the start, as for Resume. A `state.json` that cannot be read, or a
+   `tail` that fails, starts nothing, so an old run is never taken for the
+   new one.
 3. It attaches.
 
 A pane that took no start, such as a pane restored after a Herdr restart
@@ -2339,20 +2355,64 @@ Resume:
 ### Continue in chat (D9)
 
 A Claude Code session that ran in a terminal and has ended can go on in a
-chat. The mod needs the session's id, folder and machine:
+chat. The palette's **Continue in chat** runs the `agent-chat-pane`
+header copy's `continue` command. Only the copy of the focused pane acts.
+When that pane has no terminal, such as a chat pane, it shows a notice and
+nothing more. Otherwise it opens a dialog of the `agent-chat` mod with
+`openOverlay`, with the props
+`{"continue": {"terminal", "pane", "space", "cwd"}}` from `focused()`.
+The header copy makes no host call. The dialog copy, which Herdr builds
+inside that `openOverlay` call, waits for its first task before it does
+anything, as a chat pane does:
 
-- While the bridge plugin exists, from `sessions/<terminal>.json` of the
-  terminal, which holds `session_id` and `cwd`.
-- Otherwise from `sessions --cwd <folder>`, run on the terminal's machine,
-  as a pick list.
+1. It takes the space's machine from `spaces()`, and the folder when it is
+   absolute. A request with no terminal, no pane or an unknown space is
+   refused.
+2. It reads the terminal in `terminals()`, which has no `agent` field.
+   There the agent is the `app` of the agent's `report`, or else the `key`
+   of the terminal's `program` when that program is a `shell` or an
+   `agent`. Claude Code no longer runs there when the terminal's `state` is
+   not `live`, or when that agent does not match `/claude/i`, such as the
+   `shell` of a terminal whose Claude Code exited. When `terminals()` names
+   no agent or does not list the terminal, the dialog runs
+   `hc get --json <terminal>` from its own copy. Claude Code no longer runs
+   there when that record's `state` is not `live`, or when none of its
+   `status.app`, `foreground.name` and `foreground.argv[0]` matches
+   `/claude/i`. When Claude Code runs there, the dialog says to exit Claude
+   Code in the terminal first. When `hc get` fails, or its record has no
+   `state` or names no program, the dialog says that it cannot tell. Either
+   way it checks no install, lists nothing and starts nothing. It never
+   ends the Claude Code that runs there.
+3. It runs the install check for the machine.
+4. It finds the session's folder. On this computer, while the bridge plugin
+   exists, it reads the terminal's `sessions/<terminal>.json` (see
+   bridge-protocol.md), and takes its `session_id` and absolute `cwd`. A
+   record that is missing, does not parse, is of another protocol or names
+   another terminal counts as none. A terminal on another machine has no
+   record the mod can read, so it always gets the pick list. With no
+   record, the folder is the terminal's own. With no absolute folder at
+   all, the dialog says so and lists nothing.
+5. It runs `sessions --cwd <folder>` on the terminal's machine. When the
+   record's session is in the list, the dialog uses it with no pick, or
+   refuses when its `host` is `alive`. Otherwise the dialog lists the
+   sessions with a lowercase UUID as id, newest first, each with its first
+   prompt on one line, cut to 200 code points, and its age. A session whose
+   `host` is `alive` shows as running in a chat and cannot be picked.
+6. On a pick, it runs the check of step 2 again, and refuses when Claude
+   Code runs there by then or it cannot tell. Otherwise it hands the start
+   over in `agent-chat.start` as `{"folder": <folder>, "resume": true}`, splits a
+   chat pane to the right of the terminal's pane with
+   `{session: <session id>, machine}`, and closes itself after the split,
+   as the palette's **Agent chat** does. The chat's `<id>` is the session id.
 
-The mod offers Continue in chat only when no Claude Code runs in that
-terminal any more, and when `sessions` reports no `alive` host for the
-session id, by folder name or by `state.json` `session_id`. Then it starts
-`run --id <session id> --resume` in that folder, on that machine, and opens
-a chat pane with `{session, machine}`. The host replays the transcript as
-history, and the session continues as a chat. The terminal pane is left as
-it is.
+The chat pane then starts the host as "What the pane holds" says for a
+resume start. It runs the install check, asks `sessions` again, runs
+`run --id <session id> --resume` in the folder on that machine, and waits
+for the new run. The host replays the transcript as history, and the
+session continues as a chat. The terminal pane is left as it is. Every
+host call, the install check and the install included, runs in the copy
+that waits for its answer, so a dialog closed with Esc leaves nothing
+behind that another copy waits on.
 
 ### The host view (D4)
 
@@ -2463,7 +2523,8 @@ against the VM. It still reads transcripts and logs as streams.
 | 13 Question cards | The session pane's question card from `request` lines and `state.requests`, the `answer` command for an answer and a cancel, the card's end on `answered`, `cancelled` and a refused ack, the asking sub-agent | "Permissions and questions", "Attach", "Sub-agents", "Limits" |
 | 14 Approval cards | The session pane's approval card from `request` lines, `state.requests` and stubs, the bounded input, the `answer` command for Allow once, Always allow, Deny and Deny and stop, the card's end as for question cards, the asking sub-agent | "Permissions and questions", "Commands", "Sub-agents", "Limits" |
 | 16 Controls | The session pane's Stop through `interrupt`, and its model, mode and effort controls through `set_model`, `set_permission_mode` and `set_effort`, shown from `state.json` and `init.json` | "Commands", "Interrupt", "Model, mode and effort", "`state.json`", "`init.json`" |
-| 17 Lifecycle | The Ended bar, Resume, the Reconnecting line, the mismatch state with no Resume. Continue in chat is the next unit | "Ended, with Resume", "A dropped link", "Mismatch" |
+| 17 Lifecycle | The Ended bar, Resume, the Reconnecting line, the mismatch state with no Resume | "Ended, with Resume", "A dropped link", "Mismatch" |
+| 17b Continue in chat | The palette's Continue in chat, the dialog with the terminal's own session or the pick list, the resume start in `agent-chat.start` | "Continue in chat (D9)", "What the pane holds" |
 
 ## Not yet measured
 
@@ -2477,8 +2538,12 @@ The unit named records a fixture and corrects this page if it differs.
   (`state`), and what `hc read --lines` prints for a terminal whose program
   has ended. The launcher rests on the forms the browser-panel mod met.
   Unit 10's tests use fakes of them (unit 10, live check).
+- Whether a mod copy that `openOverlay` opens gets the `props` of its
+  spec beside `overlay`, and whether `focused().terminal` of a remote
+  terminal has the same `<machine>/` form as `terminals()` `address`.
+  Continue in chat rests on both (unit 17b, live check).
 - Whether the mod copies of one mod share module state, as the pending
-  start and the install status need. Herdr's guide says copies share a
+  start and the ready machines need. Herdr's guide says copies share a
   promise (unit 10, live check).
 - Whether Herdr drops a terminal's OSC 7501 status when its process is
   killed with `SIGKILL` before it writes `state=clear` (unit 17, live

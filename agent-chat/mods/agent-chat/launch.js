@@ -10,7 +10,8 @@ export const READ_LINES = 20;
 export const ERROR_CHARS = 500;
 export const UNSENT_CHARS = 500;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const absolute = (path) => typeof path === "string" && path.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(path);
 const said = (error) => String(error?.message ?? error);
 const lastOf = (text) => String(text ?? "").trim().slice(-REASON_CHARS);
 const remoteOf = (machine) => (typeof machine === "string" && machine !== "" ? machine : null);
@@ -34,7 +35,7 @@ export function showsHost(text) {
 
 const textOrNull = (value) => value === null || typeof value === "string";
 const startOf = (entry, now) => entry !== null && typeof entry === "object" && Number.isFinite(entry.at) && now - entry.at >= 0 && now - entry.at < START_MS
-  && textOrNull(entry.folder);
+  && textOrNull(entry.folder) && (entry.resume === undefined || (entry.resume === true && absolute(entry.folder)));
 const freshStarts = (value, now) => Object.fromEntries(Object.entries(value !== null && typeof value === "object" ? value : {}).filter(([id, entry]) => UUID.test(id) && startOf(entry, now)));
 
 export const offerStart = (value, id, start, now) => ({ ...freshStarts(value, now), [id]: { ...start, at: now } });
@@ -134,24 +135,25 @@ export async function startHost({ id, machine = null, root, host, cwd, io, resum
 export async function startChat({ id, machine = null, start, ready, io }) {
   const home = machine ? await homeOn(io, machine) : io.home();
   if (!home) return { ok: false, error: "home", reason: null };
-  return startHost({
-    id,
-    machine,
-    root: ready.root,
-    host: machine ? `${home}/${ready.host}` : ready.host,
-    cwd: folderIn(start.folder, home),
-    io,
-  });
+  const host = machine ? `${home}/${ready.host}` : ready.host;
+  if (!start.resume) return startHost({ id, machine, root: ready.root, host, cwd: folderIn(start.folder, home), io });
+  const after = await runOf({ id, machine, root: ready.root, host: ready.host, io });
+  if (after === null) return { ok: false, error: "state", reason: null };
+  const runs = await sessionRuns({ machine, host: ready.host, io, cwd: start.folder, session: id });
+  if (runs !== false) return { ok: false, error: runs ? "running" : "sessions", reason: null };
+  return startHost({ id, machine, root: ready.root, host, cwd: start.folder, io, resume: true, after });
 }
 
+const RESUME_CHECKS = new Set(["running", "sessions", "state"]);
+
 export async function launchChat({ id, machine = null, start = null, installer, io, show }) {
-  const ready = await installer.ensure(machine, (status) => show({ install: status }), io.sleep);
+  const ready = await installer.ensure(machine, (status) => show({ install: status }));
   if (!ready?.ok) return null;
   if (start) {
     show({ starting: true });
     const outcome = await startChat({ id, machine, start, ready, io });
     if (!outcome.ok) {
-      installer.forget(machine);
+      if (!RESUME_CHECKS.has(outcome.error)) installer.forget(machine);
       show({ starting: false, failure: outcome });
       return null;
     }
@@ -187,11 +189,37 @@ async function hostState({ id, machine, root, host, io }) {
   }
 }
 
-async function sessionRuns({ machine, host, io, cwd, session }) {
+export async function listSessions({ machine = null, host, io, cwd }) {
   try {
     const result = await io.exec("node", [host, "sessions", "--cwd", cwd], { on: machine, timeout: TAIL_TIMEOUT_MS });
     const list = result?.code === 0 ? parse(result.stdout)?.sessions : null;
-    return Array.isArray(list) ? list.some((entry) => entry?.session_id === session && entry.host === "alive") : null;
+    return Array.isArray(list) ? list.filter((entry) => typeof asObject(entry)?.session_id === "string").map((entry) => ({
+      id: entry.session_id,
+      prompt: typeof entry.first_prompt === "string" ? entry.first_prompt : null,
+      at: Number.isFinite(entry.modified_at) ? entry.modified_at : null,
+      alive: entry.host === "alive",
+    })) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function sessionRuns({ machine, host, io, cwd, session }) {
+  const list = await listSessions({ machine, host, io, cwd });
+  return list ? list.some((entry) => entry.id === session && entry.alive) : null;
+}
+
+const runIn = (state) => (Number.isInteger(state?.run) ? state.run : 0);
+
+async function runOf({ id, machine, root, host, io }) {
+  try {
+    if (!machine) {
+      const text = await io.read(`${root}/hosts/${id}/state.json`);
+      return text === null ? 0 : runIn(parse(text));
+    }
+    const result = await io.exec("node", [host, "tail", "--id", id, "--from", "latest"], { on: machine, timeout: TAIL_TIMEOUT_MS });
+    if (result?.code === 3) return 0;
+    return result?.code === 0 ? runIn(parse(result.stdout)?.state) : null;
   } catch {
     return null;
   }
@@ -199,7 +227,7 @@ async function sessionRuns({ machine, host, io, cwd, session }) {
 
 export async function resumeChat({ id, machine = null, installer, io, show, keep }) {
   installer.forget(machine);
-  const ready = await installer.ensure(machine, (status) => show({ install: status }), io.sleep);
+  const ready = await installer.ensure(machine, (status) => show({ install: status }));
   if (!ready?.ok) return { failure: { error: "install", reason: installText({ state: "failed", error: ready?.error ?? "failed", reason: ready?.reason ?? null }, machine) } };
   const home = machine ? await homeOn(io, machine) : io.home();
   if (!home) return { failure: { error: "home", reason: null } };
@@ -262,7 +290,7 @@ export function startText(failure, machine) {
 }
 
 export function chatText(chat) {
-  if (chat.failure) return startText(chat.failure, chat.machine);
+  if (chat.failure) return resumeText(chat.failure, chat.machine);
   const installing = installText(chat.install, chat.machine);
   if (installing) return installing;
   if (chat.end?.kind === "missing") return "Session not found.";

@@ -10,7 +10,8 @@ This folder has three parts:
   the command palette installs the host and starts a session with it.
   [docs/host-protocol.md](docs/host-protocol.md) is its contract.
 - `mods/agent-chat-pane`: a copy of Herdr's pane header with a Terminal |
-  Chat switch. `keys.json` binds its key.
+  Chat switch, and the palette's **Continue in chat**. `keys.json` binds its
+  key.
 - `plugin`: the Claude Code plugin `herdr-agent-chat`. Its hooks hand each
   question, each permission prompt, each turn's final message and each
   session's transcript location to the mod.
@@ -428,6 +429,25 @@ hooks only when it starts.
     link is back. After a Herdr restart, a chat pane attaches again to its
     host, which kept running.
 
+To go on with a Claude Code session that ran in a terminal, as a chat:
+
+1. Exit Claude Code in the terminal. Continue in chat refuses while Claude
+   Code still runs there, and never ends it for you.
+2. Focus the terminal, on this computer or on another machine, open the
+   command palette and run **Continue in chat**.
+3. On this computer, the terminal's own last session is used when the
+   `herdr-agent-chat` plugin recorded it. Otherwise a dialog lists the 20
+   newest sessions of the terminal's folder on its machine, each with its
+   first prompt and its age. Click one to continue it. A session that
+   already runs in a chat shows as such and cannot be picked.
+4. A chat pane opens to the right of the terminal. It resumes the session
+   in a new host, in the session's folder, on the terminal's machine, and
+   shows the conversation from Claude Code's transcript. The terminal pane
+   stays as it is.
+
+**Continue in chat** comes from the `agent-chat-pane` header, like
+**Agent chat (terminal)** below.
+
 To open a chat on a Claude Code session that already runs in a terminal:
 
 1. Focus a terminal on this computer that runs Claude Code.
@@ -436,7 +456,7 @@ To open a chat on a Claude Code session that already runs in a terminal:
 
 **Agent chat (terminal)** comes from the `agent-chat-pane` header, so it
 works only in a layout whose pane header is `agent-chat-pane`. It goes away
-once a chat can continue a terminal session.
+in a later unit, now that **Continue in chat** exists.
 
 To see the host's own terminal output while you develop, add
 `"agent-chat.showHost": true` to `~/.config/herdr-app/settings.json`. Each

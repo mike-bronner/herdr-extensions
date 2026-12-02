@@ -2,8 +2,6 @@ import { Buffer } from "buffer";
 
 export const ARGUMENT_BYTES = 98304;
 export const INSTALL_TIMEOUT_MS = 300000;
-export const INSTALL_POLL_MS = 5000;
-export const INSTALL_WAIT_MS = 360000;
 export const HOST_FILES = ["host.mjs", "version.json", "package.json", "package-lock.json"];
 export const REMOTE_ROOT = "~/.config/herdr-app/agent-chat";
 
@@ -38,7 +36,6 @@ export function installText(status, machine) {
   if (status.state === "checking") return `Checking the agent-chat host on ${where}…`;
   if (status.state === "installing") return `Installing the agent-chat host on ${where}…`;
   const why = status.reason ? ` ${status.reason}` : "";
-  if (status.error === "timeout") return `The agent-chat host install on ${where} did not finish within ${INSTALL_WAIT_MS / 60000} minutes.`;
   if (status.error === "no-node") return `Node is not installed on ${where}.${why}`;
   if (status.error === "node-version" && !status.reason) return `Node on ${where} is too old for the agent-chat host.`;
   if (status.error === "node-version") return `The agent-chat host could not check Node on ${where}:${why}`;
@@ -46,7 +43,7 @@ export function installText(status, machine) {
 }
 
 export function createInstaller({ source, root, exec, read }) {
-  const machines = new Map();
+  const confirmed = new Map();
 
   async function own() {
     try {
@@ -70,7 +67,7 @@ export function createInstaller({ source, root, exec, read }) {
     return found?.protocol === version.protocol && found?.version === version.version;
   }
 
-  async function run(machine, set) {
+  async function run(machine, show) {
     const version = await own();
     if (!version) return { ok: false, error: "unreadable", reason: "version.json" };
     const ready = readyOf(machine, version);
@@ -79,7 +76,7 @@ export function createInstaller({ source, root, exec, read }) {
     } catch (error) {
       return { ok: false, error: "no-node", reason: String(error?.message ?? error) };
     }
-    set({ state: "installing" });
+    show({ state: "installing" });
     let args;
     try {
       args = await installArgs(ready.root);
@@ -98,57 +95,27 @@ export function createInstaller({ source, root, exec, read }) {
     return { ok: false, error: "no-reply", reason: result?.stderr || null };
   }
 
-  async function watch(key, entry, sleep) {
-    for (let waited = 0; ; waited += INSTALL_POLL_MS) {
-      await sleep(INSTALL_POLL_MS);
-      if (entry.over) return;
-      if (waited + INSTALL_POLL_MS >= INSTALL_WAIT_MS) return entry.end({ ok: false, error: "timeout", reason: null });
-      if (entry.status.state !== "installing") continue;
-      const version = await own();
-      if (!version) continue;
-      if (await current(key, version).catch(() => false)) return entry.end(readyOf(key, version));
-    }
-  }
-
-  function ensure(machine, listen, sleep) {
+  async function ensure(machine, listen) {
     const key = remoteOf(machine);
-    let entry = machines.get(key);
-    if (!entry || entry.status.state === "failed") {
-      let finish;
-      entry = { status: { state: "checking" }, listeners: new Set(), over: false, done: new Promise((resolve) => (finish = resolve)) };
-      machines.set(key, entry);
-      const set = (status) => {
-        if (entry.over) return;
-        entry.status = status;
-        for (const heard of [...entry.listeners]) {
-          try {
-            heard(status);
-          } catch {}
-        }
-      };
-      entry.end = (outcome) => {
-        if (entry.over) return;
-        set(outcome.ok ? { state: "ready" } : { state: "failed", error: outcome.error, reason: outcome.reason ?? null });
-        entry.over = true;
-        entry.listeners.clear();
-        finish(outcome);
-      };
-      run(key, set).catch((error) => ({ ok: false, error: "failed", reason: String(error?.message ?? error) })).then(entry.end);
+    const show = (status) => {
+      if (typeof listen !== "function") return;
+      try {
+        listen(status);
+      } catch {}
+    };
+    if (confirmed.has(key)) {
+      show({ state: "ready" });
+      return confirmed.get(key);
     }
-    if (typeof listen === "function") {
-      if (entry.status.state !== "ready") entry.listeners.add(listen);
-      listen(entry.status);
-    }
-    if (typeof sleep === "function" && !entry.over) watch(key, entry, sleep).catch(() => {});
-    return entry.done;
+    show({ state: "checking" });
+    const outcome = await run(key, show).catch((error) => ({ ok: false, error: "failed", reason: String(error?.message ?? error) }));
+    if (outcome.ok) confirmed.set(key, outcome);
+    show(outcome.ok ? { state: "ready" } : { state: "failed", error: outcome.error, reason: outcome.reason ?? null });
+    return outcome;
   }
 
   return {
     ensure,
-    status: (machine) => machines.get(remoteOf(machine))?.status ?? null,
-    forget(machine) {
-      const key = remoteOf(machine);
-      if (machines.get(key)?.status.state === "ready") machines.delete(key);
-    },
+    forget: (machine) => confirmed.delete(remoteOf(machine)),
   };
 }

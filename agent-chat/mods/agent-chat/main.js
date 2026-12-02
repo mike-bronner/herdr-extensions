@@ -13,6 +13,7 @@ import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, a
 import { createInstaller, installText } from "./install.js";
 import { START_KEY, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
+import { agoText, claudeState, continueTarget, continueText, findSession, promptLine } from "./continue.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, modeLabel, modelsOf, shownModel } from "./controls.js";
 import { answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
@@ -239,6 +240,7 @@ export default class AgentChat extends View {
     this.launcher = Boolean(p.overlay);
     if (this.launcher) {
       if (checking()) return;
+      if (p.continue) return this.openContinue(p.overlay, p.continue, cx);
       const target = focused();
       cx.spawn(async (cx) => {
         await cx.sleep(0);
@@ -439,6 +441,83 @@ export default class AgentChat extends View {
       });
       if (ready && !this.closed) this.attachChat(ready, cx);
     });
+  }
+
+  openContinue(overlay, request, cx) {
+    this.overlay = overlay;
+    this.continuing = { target: null, install: null, refused: null, failure: null, sessions: null, cwd: null, busy: false };
+    cx.spawn(async (cx) => {
+      await cx.sleep(0);
+      const target = continueTarget(request, spaces());
+      if (!target) return this.continued({ refused: "target" }, cx);
+      this.continued({ target }, cx);
+      const io = { ...this.launchIo(cx), bridge: `${appHome()}/agent-chat` };
+      const found = await findSession({ target, installer: installerOf(), io, show: (patch) => this.continued(patch, cx), claude: () => claudeState(terminals(), target.terminal, io.hc) })
+        .catch((error) => ({ failure: "error", reason: String(error?.message ?? error) }));
+      if (this.closed) return;
+      const { pick, ...rest } = found;
+      this.continued(rest, cx);
+      if (pick) await this.continueWith(pick, cx);
+    });
+  }
+
+  continued(patch, cx) {
+    Object.assign(this.continuing, patch);
+    try {
+      cx.notify();
+    } catch {}
+  }
+
+  async continueWith(entry, cx) {
+    const { target, cwd, busy } = this.continuing;
+    if (busy || !target || !cwd) return;
+    if (entry.alive) return this.continued({ refused: "alive" }, cx);
+    this.continued({ busy: true, refused: null }, cx);
+    const claude = await Promise.resolve().then(() => claudeState(terminals(), target.terminal, (args) => hc(args))).catch(() => "unknown");
+    if (this.closed) return;
+    if (claude !== "gone") return this.continued({ busy: false, refused: claude }, cx);
+    setShared(START_KEY, offerStart(shared(START_KEY), entry.id, { folder: cwd, resume: true }, Date.now()));
+    const { pane: opened, why } = await split({ direction: "right", pane: target.pane, mod: "agent-chat", props: { session: entry.id, machine: target.machine } }, cx);
+    if (why) setShared(START_KEY, takeStart(shared(START_KEY), entry.id, Date.now()).rest);
+    if (!opened) splitFailed(why);
+    closeOverlay(this.overlay);
+  }
+
+  continueView() {
+    const t = palette(theme());
+    const state = this.continuing;
+    const blocked = Boolean(state.refused || state.failure);
+    const now = Date.now();
+    return v_flex().id("continue").size_full().min_h(0).p(12).gap(8).bg(t.background).text_color(t.foreground).text_size(13)
+      .child(div().id("continue-title").flex_none().font_semibold().child("Continue in chat"))
+      .child(div().id("continue-note").flex_none().text_size(12).text_color(blocked ? t.blocked : t.dim).whitespace_normal()
+        .child(state.busy ? "Opening the chat…" : continueText(state, state.target?.machine ?? null)))
+      .child(v_flex().id("continue-list").flex_1().min_h(0).overflow_y_scroll().gap(2)
+        .children((state.sessions ?? []).map((entry, n) => this.continueRow(t, entry, n, now))))
+      .child(h_flex().flex_none().child(div().flex_1())
+        .child(div().id("continue-close").flex_none().px(10).py(4).rounded(6).border_1().border_color(t.border).text_size(12).cursor_pointer()
+          .accessibility_label("Close")
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            closeOverlay(this.overlay);
+          })
+          .child("Close")));
+  }
+
+  continueRow(t, entry, n, now) {
+    const open = !entry.alive && !this.continuing.busy;
+    const line = promptLine(entry.prompt);
+    return v_flex().id(`continue-row-${n}`).flex_none().px(8).py(6).rounded(6).gap(2)
+      .accessibility_label(line)
+      .disabled(!open)
+      .when(open, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        cx.spawn(async (cx) => this.continueWith(entry, cx));
+      })
+      .child(div().truncate().text_color(entry.alive ? t.dim : t.foreground).child(line))
+      .child(div().text_size(11).text_color(t.dim).child([agoText(entry.at, now), entry.alive ? "Runs in a chat" : null].filter(Boolean).join(" · ")));
   }
 
   launchIo(cx) {
@@ -2745,7 +2824,7 @@ export default class AgentChat extends View {
   }
 
   render() {
-    if (this.launcher) return div();
+    if (this.launcher) return this.continuing ? this.continueView() : div();
     this.drawn = new Set();
     const t = palette(theme());
     if (this.terminal) this.askedLatest();

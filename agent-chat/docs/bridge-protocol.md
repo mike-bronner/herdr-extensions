@@ -529,7 +529,9 @@ message.
 The `SessionStart` hook writes `sessions/<terminal>.json` when an interactive
 session starts in a Herdr terminal: a new session, a resume, a `/clear` or a
 compaction. The panel reads it to find the transcript of the session in its
-terminal before the first turn ends.
+terminal before the first turn ends. Continue in chat reads its
+`session_id` and `cwd` to resume the terminal's last session in a chat
+(host-protocol.md, "Continue in chat (D9)").
 
 ```json
 {

@@ -46,7 +46,7 @@ const stubs = {
     export const ScrollHandle = { new: () => globalThis.scroll };
     export const Scrollbar = { vertical: (name) => { const el = make(); el.id("scrollbar:" + name); return el; } };
     export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
-  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "nextCommand", "notify", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
+  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "nextCommand", "notify", "openOverlay", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
   "fs/promises": `export * from "node:fs/promises"; import { access, readFile as nodeReadFile, readdir as nodeReaddir, unlink as nodeUnlink } from "node:fs/promises";
     export const exists = (path) => access(path).then(() => true, () => false);
@@ -72,7 +72,7 @@ const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-cha
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS } = await import("../mods/agent-chat/preview.js");
 const { REFRESH_MS } = await import("../mods/agent-chat/keep.js");
-const { ATTACH_BYTES, RECHECK_MS, STALE_MS } = await import("../mods/agent-chat/source.js");
+const { ATTACH_BYTES, RECHECK_MS, STALE_MS, TAIL_TIMEOUT_MS } = await import("../mods/agent-chat/source.js");
 const { LEAD_ID, STEP_LENGTH, cleanStep, crewHeading, stepOf } = await import("../mods/agent-chat/doing.js");
 
 const everBound = [];
@@ -669,19 +669,19 @@ test("an install that fails shows its reason in the chat and starts no host", as
 
 test("a chat whose redraw throws does not keep install news from another chat on the same machine", async () => {
   const calls = chatMachine();
-  let release;
+  const releases = [];
   globalThis.host.exec = (command, args, options) => {
     calls.push(["exec", command, args, options]);
-    if (args[1] === "version") return new Promise((resolve, reject) => { release = reject; });
+    if (args[1] === "version") return new Promise((resolve, reject) => releases.push(reject));
     return Promise.resolve({ code: 1, stdout: "", stderr: "" });
   };
   const list = [...chatSpaces(), { id: "slow/s4", machine: "slow", folder: "/srv", active: false, tabs: [{ id: "slow/tab1", active: true }] }];
   const target = { space: "slow/s4", tab: "slow/tab1", pane: "slow/p1", terminal: null };
   const one = await open((await launchFrom(target, list)).props);
   const two = await open((await launchFrom(target, list)).props);
-  await until(() => release);
+  await until(() => releases.length === 2);
   one.cx.notify = () => { throw new Error("closed copy"); };
-  release(new Error("node: command not found"));
+  for (const release of releases) release(new Error("node: command not found"));
   await until(() => draw(two.view).includes("node: command not found"));
   assert.match(draw(one.view), /node: command not found/);
 });
@@ -9105,4 +9105,353 @@ test("/exit in a detached session pane, after its folder is gone, writes nothing
   assert.ok(!calls.some(([kind, , args]) => kind === "exec" && args[1] === "send"));
   assert.equal(globalThis.box.text, "/exit");
   assert.ok(view.compose.note);
+});
+
+const CONTINUE_ID = "3e9a1c55-8b2d-4f6e-9a07-c4d1e2f3a4b5";
+const PICKED_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+const ownRecord = () => join(chatRoot, "sessions", "t1.json");
+const continueEntry = (id, host = "ended", prompt = `First prompt of ${id.slice(0, 4)}`) => ({ session_id: id, modified_at: Date.now() - 120000, bytes: 10, first_prompt: prompt, host });
+const replayLines = (id) => {
+  const messages = [{ ...historyPrompt(1), session_id: id }, sdkReply(1)];
+  return [{ kind: "start", run: 1, resume: true }, ...messages.map((msg) => ({ kind: "history", msg })), { kind: "history_end", count: messages.length, skipped: 0 }].map((line, at) => ({ seq: at + 1, at: Date.now(), ...line }));
+};
+const continueState = (id, cwd, bytes = 10) => ({ protocol: 1, version: OWN.version, id, run: 1, cwd, session_id: id, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes }], requests: [], queue: { paused: false, items: [] }, ended: null });
+
+function hostContinues(id, cwd) {
+  const dir = hostDir(id);
+  mkdirSync(join(dir, "log"), { recursive: true });
+  const log = replayLines(id).map((line) => `${JSON.stringify(line)}\n`).join("");
+  writeFileSync(join(dir, "log", "000000000001.jsonl"), log);
+  writeFileSync(join(dir, "state.json"), JSON.stringify(continueState(id, cwd, Buffer.byteLength(log))));
+}
+
+function continueMachine(t, { sessions = () => [continueEntry(CONTINUE_ID)], record = null, remote = false, core = {} } = {}) {
+  const calls = chatMachine();
+  for (const id of [CONTINUE_ID, PICKED_ID]) rmSync(hostDir(id), { recursive: true, force: true });
+  rmSync(join(chatRoot, "sessions"), { recursive: true, force: true });
+  t.after(() => {
+    for (const id of [CONTINUE_ID, PICKED_ID]) rmSync(hostDir(id), { recursive: true, force: true });
+    rmSync(join(chatRoot, "sessions"), { recursive: true, force: true });
+  });
+  if (record) {
+    mkdirSync(join(chatRoot, "sessions"), { recursive: true });
+    writeFileSync(ownRecord(), JSON.stringify({ protocol: 1, terminal: "t1", session_id: CONTINUE_ID, cwd: RESUME_CWD, transcript_path: "/x.jsonl", at: 1, ...record }));
+  }
+  const started = new Map();
+  const delivered = new Set();
+  globalThis.host.exec = async (command, args, options) => {
+    calls.push(["exec", command, args, options]);
+    if (args[1] === "version") return { code: 0, stdout: JSON.stringify({ ...OWN, node: "v24.1.0" }), stderr: "" };
+    if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
+    if (args[1] === "sessions") return { code: 0, stdout: JSON.stringify({ sessions: sessions(args) }), stderr: "" };
+    if (args[1] === "tail") {
+      const id = args[args.indexOf("--id") + 1];
+      if (!started.has(id)) return { code: 3, stdout: JSON.stringify({ error: "no-host" }), stderr: "" };
+      const lines = replayLines(id);
+      const reply = { protocol: 1, run: 1, from: 1, next: lines.length + 1, gap: false, lines: [], live: null, state: continueState(id, started.get(id)), alive: true, init: null };
+      if (!args.includes("--wait")) return { code: 0, stdout: JSON.stringify(reply), stderr: "" };
+      if (delivered.has(id)) return new Promise(() => {});
+      delivered.add(id);
+      return { code: 0, stdout: JSON.stringify({ ...reply, lines }), stderr: "" };
+    }
+    return { code: 1, stdout: "", stderr: "unexpected" };
+  };
+  globalThis.host.hc = async (args) => {
+    calls.push(["hc", args]);
+    if (args[0] === "run") {
+      const id = args[args.indexOf("--id") + 1];
+      const cwd = args[args.indexOf("--cwd") + 1];
+      started.set(id, cwd);
+      if (!remote) hostContinues(id, cwd);
+      return { code: 0, stdout: JSON.stringify({ address: "t40" }), stderr: "" };
+    }
+    if (args[0] === "get" && Object.hasOwn(core, args[2])) return core[args[2]] ? { code: 0, stdout: JSON.stringify(core[args[2]]), stderr: "" } : { code: 3, stdout: JSON.stringify({ error: { kind: "not_found" } }), stderr: "" };
+    if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ address: "t40", state: "live" }), stderr: "" };
+    return { code: 1, stdout: "", stderr: "no hc" };
+  };
+  return calls;
+}
+
+const SHELL_PROGRAM = { key: "shell", name: "zsh", shell: true, agent: false };
+const CLAUDE_PROGRAM = { key: "claude", name: "Claude Code", shell: false, agent: true };
+const UNLISTED_PROGRAM = { key: "program", name: "2.1.334", shell: false, agent: false };
+const listedTerminal = (address, claude) => {
+  if (claude === "zsh") return { address, state: "live", status: null, report: null, program: SHELL_PROGRAM };
+  if (claude === "claude-code") return { address, state: "live", status: "idle", report: { app: "claude-code", state: "idle" }, program: CLAUDE_PROGRAM };
+  return { address, state: "live", status: null, report: null, program: UNLISTED_PROGRAM };
+};
+const coreTerminal = (address, claude) => ({ address, state: "live", status: claude ? { app: claude, state: "idle" } : null, foreground: claude ? { argv: ["claude"], name: "2.1.334" } : { argv: ["/bin/zsh", "-l"], name: "zsh" } });
+
+async function continueFrom(target, { claude = "zsh", hold = false } = {}) {
+  const { continueChat } = await import("../mods/agent-chat-pane/main.js");
+  const Built = await copyOf(`continue-${(paneCount += 1)}`);
+  const terminal = target.terminal;
+  live = [listedTerminal(terminal, claude)];
+  livePanes = [{ pane: target.pane, terminal, tab: target.tab }];
+  liveSpaces = chatSpaces();
+  focusedNow = target;
+  commands = [];
+  const copies = { overlay: null, chat: null, overlays: [], reads: [] };
+  const build = (props) => {
+    const headerProps = globalThis.shownProps;
+    globalThis.shownProps = props;
+    building.now = true;
+    try {
+      const view = new Built();
+      views.push(view);
+      view.init(props, herdrContext());
+      return view;
+    } finally {
+      building.now = false;
+      globalThis.shownProps = headerProps;
+    }
+  };
+  globalThis.host.openOverlay = (spec) => {
+    copies.overlays.push(spec);
+    copies.overlay = build({ ...spec.props, overlay: "ov-c" });
+    return "ov-c";
+  };
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    if (name !== "pane.split") return null;
+    if (!hold) copies.chat = build(args.props);
+    livePanes = [...livePanes, { pane: `chat-c-${paneCount}`, terminal: null, mod: "agent-chat", tab: target.tab }];
+    return null;
+  };
+  const building = buildingRefuses();
+  const read = globalThis.host.readTextFile;
+  globalThis.host.readTextFile = (...args) => {
+    if (building.now) throw new Error("could not find host pane");
+    copies.reads.push(args[0]);
+    return read(...args);
+  };
+  globalThis.shownProps = { pane: target.pane };
+  continueChat();
+  assert.equal(copies.overlays.length, 1);
+  return copies;
+}
+
+const LOCAL_TERMINAL = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1", cwd: "/work/elsewhere" };
+const REMOTE_TERMINAL = { space: "vps/s2", tab: "vps/tab7", pane: "vps/p3", terminal: "vps/t7", cwd: "/home/me/site" };
+const sessionsCalls = (calls) => calls.filter(([kind, , args]) => kind === "exec" && args[1] === "sessions");
+const hcRuns = (calls) => calls.filter(([kind, args]) => kind === "hc" && args[0] === "run").map(([, args]) => args);
+
+test("Continue in chat on a terminal whose Claude Code exited resumes its own last session in a new host in that session's folder, and opens a session chat pane on it across the copies", async (t) => {
+  const calls = continueMachine(t, { record: {} });
+  const copies = await continueFrom(LOCAL_TERMINAL);
+  await until(() => copies.chat?.chat?.attached && seen(copies.chat).includes("Host reply 1"));
+  assert.deepEqual(copies.overlays[0].props, { continue: { terminal: "t1", pane: "p1", space: "s1", cwd: "/work/elsewhere" } });
+  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p1", mod: "agent-chat", props: { session: CONTINUE_ID, machine: null } }]]);
+  assert.deepEqual(closed, ["ov-c"]);
+  assert.deepEqual(sessionsCalls(calls).map(([, , args, options]) => [args, options]), [
+    [[chatHostPath, "sessions", "--cwd", RESUME_CWD], { on: null, timeout: TAIL_TIMEOUT_MS }],
+    [[chatHostPath, "sessions", "--cwd", RESUME_CWD], { on: null, timeout: TAIL_TIMEOUT_MS }],
+  ]);
+  assert.deepEqual(hcRuns(calls), [[
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${CONTINUE_ID.slice(0, 29)}`, "--cwd", RESUME_CWD,
+    "--label", `agent-chat.session=${CONTINUE_ID}`,
+    "--", "node", chatHostPath, "run", "--id", CONTINUE_ID, "--resume",
+  ]]);
+  const run = calls.findIndex(([kind, args]) => kind === "hc" && args[0] === "run");
+  assert.ok(versionCalls(calls.slice(0, run)).length >= 1, "the install is checked before hc run");
+  assert.ok(seen(copies.chat).includes("Host prompt 1"), "the history replays");
+  assert.equal(copies.chat.chat.id, CONTINUE_ID);
+  assert.equal(store[START_KEY]?.[CONTINUE_ID], undefined, "the pane took its start");
+  assert.deepEqual(notes, []);
+});
+
+test("Continue in chat on a remote terminal reads no bridge record, lists the folder's sessions there with their first prompts, and a pick resumes it there with on", async (t) => {
+  const calls = continueMachine(t, { remote: true, sessions: () => [continueEntry(CONTINUE_ID, "alive", "Still hosted"), continueEntry(PICKED_ID, "ended", "Fix the flaky test")] });
+  const copies = await continueFrom(REMOTE_TERMINAL);
+  await until(() => copies.overlay.continuing.sessions);
+  assert.deepEqual(sessionsCalls(calls).map(([, , args, options]) => [args, options]), [[[`.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, "sessions", "--cwd", "/home/me/site"], { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
+  assert.deepEqual(copies.reads.filter((path) => path.includes("/sessions/")), []);
+  const shown = draw(copies.overlay);
+  assert.ok(shown.includes("Still hosted") && shown.includes("Fix the flaky test"));
+  assert.ok(hasId("continue-row-0") && hasId("continue-row-1"));
+  assert.deepEqual(commands, []);
+  const cx = context();
+  clickOn("continue-row-1", cx);
+  await until(() => copies.chat?.chat?.attached && seen(copies.chat).includes("Host reply 1"));
+  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "vps/p3", mod: "agent-chat", props: { session: PICKED_ID, machine: "vps" } }]]);
+  assert.deepEqual(hcRuns(calls), [[
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${PICKED_ID.slice(0, 29)}`, "--cwd", "/home/me/site",
+    "--on", "vps", "--label", `agent-chat.session=${PICKED_ID}`,
+    "--", "node", `/home/me/.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, "run", "--id", PICKED_ID, "--resume",
+  ]]);
+  assert.ok(versionCalls(calls, "vps").length >= 1);
+  assert.ok(seen(copies.chat).includes("Host prompt 1"));
+  assert.deepEqual(closed, ["ov-c"]);
+});
+
+test("Continue in chat on a local terminal with no bridge record shows the folder's sessions as a pick list", async (t) => {
+  const calls = continueMachine(t, { sessions: () => [continueEntry(PICKED_ID, "ended", "Write the docs")] });
+  const copies = await continueFrom(LOCAL_TERMINAL);
+  await until(() => copies.overlay.continuing.sessions);
+  assert.deepEqual(copies.reads.filter((path) => path.includes("/sessions/")), [ownRecord()]);
+  assert.deepEqual(sessionsCalls(calls)[0][2], [chatHostPath, "sessions", "--cwd", "/work/elsewhere"]);
+  assert.ok(draw(copies.overlay).includes("Write the docs"));
+  assert.deepEqual(commands, []);
+  assert.deepEqual(hcRuns(calls), []);
+});
+
+const coreGets = (calls) => calls.filter(([kind, args]) => kind === "hc" && args[0] === "get" && args[2] !== "t40").map(([, args]) => args);
+
+test("Continue in chat on a terminal that terminals() does not name resumes when hc get finds a live shell there", async (t) => {
+  const calls = continueMachine(t, { record: {}, core: { t1: coreTerminal("t1", null) } });
+  const copies = await continueFrom(LOCAL_TERMINAL, { claude: null });
+  await until(() => copies.chat?.chat?.attached);
+  assert.deepEqual(coreGets(calls), [["get", "--json", "t1"], ["get", "--json", "t1"]]);
+  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p1", mod: "agent-chat", props: { session: CONTINUE_ID, machine: null } }]]);
+  assert.equal(copies.overlay.continuing.refused, null);
+});
+
+test("Continue in chat refuses, and starts and lists nothing, while Claude Code still runs in the terminal or Herdr cannot tell", async (t) => {
+  const cases = [
+    ["claude-code", {}, "running", []],
+    [null, { t1: coreTerminal("t1", "claude-code") }, "running", [["get", "--json", "t1"]]],
+    [null, { t1: null }, "unknown", [["get", "--json", "t1"]]],
+  ];
+  for (const [claude, core, refused, gets] of cases) {
+    const calls = continueMachine(t, { record: {}, core });
+    const copies = await continueFrom(LOCAL_TERMINAL, { claude });
+    await until(() => copies.overlay.continuing.refused);
+    assert.equal(copies.overlay.continuing.refused, refused);
+    assert.deepEqual(calls, gets.map((args) => ["hc", args]));
+    assert.deepEqual(commands, []);
+    assert.equal(store[START_KEY], undefined);
+    draw(copies.overlay);
+    assert.ok(hasId("continue-note") && hasId("continue-close"));
+    clickOn("continue-close", context());
+    assert.deepEqual(closed.splice(0), ["ov-c"]);
+  }
+});
+
+test("Continue in chat refuses the terminal's own session, and a picked one, when sessions reports an alive host for it", async (t) => {
+  const calls = continueMachine(t, { record: {}, sessions: () => [continueEntry(CONTINUE_ID, "alive")] });
+  const own = await continueFrom(LOCAL_TERMINAL);
+  await until(() => own.overlay.continuing.refused);
+  assert.equal(own.overlay.continuing.refused, "alive");
+  assert.deepEqual(commands, []);
+  assert.deepEqual(hcRuns(calls), []);
+  const picked = continueMachine(t, { sessions: () => [continueEntry(PICKED_ID, "alive")] });
+  const list = await continueFrom(LOCAL_TERMINAL);
+  await until(() => list.overlay.continuing.sessions);
+  draw(list.overlay);
+  assert.ok(globalThis.styles.some(([id, kind, value]) => id === "continue-row-0" && kind === "disabled" && value === true));
+  clickOn("continue-row-0", context());
+  await until(() => list.overlay.continuing.refused);
+  assert.equal(list.overlay.continuing.refused, "alive");
+  assert.deepEqual(commands, []);
+  assert.deepEqual(hcRuns(picked), []);
+  assert.equal(store[START_KEY], undefined);
+});
+
+test("a pick made after Claude Code started again in the terminal is refused and opens nothing", async (t) => {
+  const core = { t1: coreTerminal("t1", null) };
+  const rechecks = [
+    [listedTerminal("t1", "claude-code"), null, "running"],
+    [listedTerminal("t1", null), coreTerminal("t1", "claude-code"), "running"],
+    [listedTerminal("t1", null), null, "unknown"],
+  ];
+  for (const [entry, after, refused] of rechecks) {
+    continueMachine(t, { sessions: () => [continueEntry(PICKED_ID)], core });
+    const copies = await continueFrom(LOCAL_TERMINAL);
+    await until(() => copies.overlay.continuing.sessions);
+    live = [entry];
+    core.t1 = after;
+    draw(copies.overlay);
+    clickOn("continue-row-0", context());
+    await until(() => copies.overlay.continuing.refused);
+    assert.equal(copies.overlay.continuing.refused, refused);
+    assert.equal(copies.overlay.continuing.busy, false);
+    assert.deepEqual(commands, []);
+    assert.equal(store[START_KEY], undefined);
+    core.t1 = coreTerminal("t1", null);
+  }
+});
+
+function holdCalls(kind, held) {
+  const gates = [];
+  const real = globalThis.host[kind];
+  globalThis.host[kind] = async (...args) => {
+    if (held(...args)) await new Promise((open) => gates.push(open));
+    return real(...args);
+  };
+  return gates;
+}
+
+test("a dialog closed while its sessions call or its pick-time check is out opens no pane, hands over no start and runs no hc run", async (t) => {
+  const listing = continueMachine(t, { record: {} });
+  const sessionsHeld = holdCalls("exec", (_command, args) => args[1] === "sessions");
+  const early = await continueFrom(LOCAL_TERMINAL);
+  await until(() => sessionsHeld.length === 1);
+  await early.overlay.close();
+  sessionsHeld[0]();
+  await until(() => sessionsCalls(listing).length === 1);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(commands, []);
+  assert.equal(store[START_KEY], undefined);
+  assert.deepEqual(hcRuns(listing), []);
+
+  const picking = continueMachine(t, { sessions: () => [continueEntry(PICKED_ID)], core: { t1: coreTerminal("t1", null) } });
+  const checkHeld = holdCalls("hc", (args) => args[0] === "get" && args[2] === "t1");
+  const late = await continueFrom(LOCAL_TERMINAL);
+  await until(() => late.overlay.continuing.sessions);
+  live = [listedTerminal("t1", null)];
+  draw(late.overlay);
+  clickOn("continue-row-0", context());
+  await until(() => checkHeld.length === 1);
+  await late.overlay.close();
+  checkHeld[0]();
+  await until(() => picking.some(([kind, args]) => kind === "hc" && args[0] === "get" && args[2] === "t1"));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(commands, []);
+  assert.equal(store[START_KEY], undefined);
+  assert.deepEqual(hcRuns(picking), []);
+});
+
+test("a pick whose pane.split Herdr refuses takes its start back, shows a notice and closes the dialog", async (t) => {
+  const calls = continueMachine(t, { sessions: () => [continueEntry(PICKED_ID)] });
+  const copies = await continueFrom(LOCAL_TERMINAL);
+  await until(() => copies.overlay.continuing.sessions);
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    if (name === "pane.split") throw new Error("no room");
+    return null;
+  };
+  draw(copies.overlay);
+  clickOn("continue-row-0", context());
+  await until(() => closed.length === 1);
+  assert.deepEqual(commands.map(([name]) => name), ["pane.split"]);
+  assert.equal(store[START_KEY]?.[PICKED_ID], undefined);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "error");
+  assert.match(notes[0].body, /no room/);
+  assert.deepEqual(closed, ["ov-c"]);
+  assert.deepEqual(hcRuns(calls), []);
+});
+
+test("two quick clicks on a session row open one chat pane and start one host", async (t) => {
+  const calls = continueMachine(t, { sessions: () => [continueEntry(PICKED_ID)] });
+  const copies = await continueFrom(LOCAL_TERMINAL);
+  await until(() => copies.overlay.continuing.sessions);
+  draw(copies.overlay);
+  clickOn("continue-row-0", context());
+  clickOn("continue-row-0", context());
+  await until(() => copies.chat?.chat?.attached);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(commands.filter(([name]) => name === "pane.split").length, 1);
+  assert.equal(hcRuns(calls).length, 1);
+  assert.deepEqual(closed, ["ov-c"]);
+});
+
+test("a chat pane whose resume start finds an alive host by then says so and runs no hc run", async (t) => {
+  let checks = 0;
+  const calls = continueMachine(t, { record: {}, sessions: () => [continueEntry(CONTINUE_ID, (checks += 1) > 1 ? "alive" : "ended")] });
+  const copies = await continueFrom(LOCAL_TERMINAL);
+  await until(() => copies.chat?.chat?.failure);
+  assert.equal(copies.chat.chat.failure.error, "running");
+  assert.deepEqual(hcRuns(calls), []);
+  assert.equal(sessionsCalls(calls).length, 2);
 });
