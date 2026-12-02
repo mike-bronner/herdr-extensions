@@ -385,6 +385,17 @@ hooks only when it starts.
    host ended, the card closes and the chat says why. The box keeps
    working while a card is open, and a drop or a pick attaches to the box,
    never to the card.
+6. When Claude asks to use a tool, an approval card shows above the box. It
+   names the tool, and the agent when a sub-agent asks, and shows the input
+   in short form: the Bash command, the file path, and an edit's removed and
+   added lines, then every other input field, such as a sandbox bypass.
+   **Allow once** allows this call. **Always allow** also saves
+   the rule Claude Code suggests to the project's
+   `.claude/settings.local.json`, so Claude Code does not ask again. The
+   card names that rule, and offers Always allow only when the request has
+   one. **Deny** refuses the call and sends the optional note you typed to
+   Claude, and **Deny and stop** also ends Claude's turn. The card closes as
+   a question card does, and the box keeps working while it is open.
 
 To open a chat on a Claude Code session that already runs in a terminal:
 
@@ -467,6 +478,10 @@ Esc to leave the message box.
 
 On a row to add a note to Claude, Space or Enter starts typing. While you
 type, Enter answers with the note, and Esc keeps the text and stops typing.
+
+A session pane's approval card has no terminal button. End goes to **Deny
+and stop**. On its note row, Enter keeps the note and moves to **Deny**,
+which sends it.
 
 ### Keys in the message box
 

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { MAIN, AGENTS, jsonl, user, assistant, hook } from "./fixtures/session.js";
 import { claudeDialog } from "./fixtures/dialog.js";
 import { NOTES_MAX } from "../mods/agent-chat/card.js";
+import { SHOWN_RULES } from "../mods/agent-chat/approval.js";
 import { BASH_ROWS, permissionPrompt } from "./fixtures/permission.js";
 
 const element = `
@@ -7808,4 +7809,238 @@ test("a session pane asks for the end again while its layout grows, so its last 
   const still = cx.notified;
   cx.timers[1000](cx);
   assert.equal(cx.notified, still);
+});
+
+const RULE = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "touch x.txt" }], behavior: "allow", destination: "localSettings" }, { type: "setMode", mode: "acceptEdits", destination: "session" }];
+const bashRequest = (id, extra = {}) => ({ request_id: id, type: "permission", tool_name: "Bash", display_name: "Bash", input: { command: "touch x.txt", description: "Make x.txt" }, description: "Make x.txt", suggestions: RULE, blocked_path: null, tool_use_id: `toolu_${id}`, parent_tool_use_id: null, agent_id: null, decision_reason_type: null, ...extra });
+const bashCall = (id) => ({ kind: "sdk", msg: { type: "assistant", uuid: `bash-${id}`, parent_tool_use_id: null, message: { id: `m-bash-${id}`, role: "assistant", content: [{ type: "tool_use", id: `toolu_${id}`, name: "Bash", input: { command: "touch x.txt", description: "Make x.txt" } }] } } });
+const cardClicks = (id) => [...new Set(globalThis.handlers.filter(([kind, , at]) => kind === "on_click" && String(at).startsWith(`card-${id}-`)).map(([, , at]) => at))];
+const answerOfFile = (command) => { const { id, from, at, ...rest } = command; return rest; };
+
+async function approving(id, extra = {}) {
+  const pane = await sessionPane();
+  hostAppend(SESSION_ID, [bashCall(id), { kind: "request", at: Date.now() + 1000, ...bashRequest(id, extra) }], { session_state: "requires_action", requests: [bashRequest(id, extra)] });
+  await pane.view.source.tick();
+  draw(pane.view);
+  return pane;
+}
+
+async function approved(id, act, extra = {}) {
+  const pane = await approving(id, extra);
+  act(pane);
+  await until(() => answerFiles().length === 1);
+  const [command] = answerFiles();
+  assert.equal(command.from, pane.view.from);
+  assert.match(command.id, /^[0-9a-f-]{36}$/);
+  return { ...pane, command };
+}
+
+test("a permission request from the host draws an approval card that names the tool, shows its command and the rule Always allow saves, and offers the four answers", async () => {
+  const { view } = await approving("p-1");
+  assert.deepEqual(view.cards.map((card) => [card.request_id, card.kind]), [["p-1", "permission"]]);
+  const shown = draw(view);
+  for (const text of ["Bash", "touch x.txt", "Make x.txt", "Bash(touch x.txt)"]) assert.ok(shown.includes(text), text);
+  assert.deepEqual(cardClicks("p-1").sort(), ["card-p-1-allow", "card-p-1-always", "card-p-1-deny", "card-p-1-note-row", "card-p-1-stop"]);
+  assert.equal(view.zone, "card");
+});
+
+test("a pane that attaches while a permission request is open draws its approval card from state.json requests", async () => {
+  const { view } = await sessionPane({ state: "requires_action", requests: [{ ...bashRequest("p-2"), seq: 1 }] });
+  await until(() => view.cards.length === 1);
+  assert.ok(draw(view).includes("touch x.txt"));
+  assert.ok(cardClicks("p-2").includes("card-p-2-allow"));
+});
+
+test("Allow once sends the host's allow, by click and by Enter", async () => {
+  const { command } = await approved("p-3", ({ cx }) => clickOn("card-p-3-allow", cx));
+  assert.deepEqual(answerOfFile(command), { protocol: 1, cmd: "answer", request_id: "p-3", behavior: "allow" });
+  rmSync(join(hostDir(), "in"), { recursive: true, force: true });
+  mkdirSync(join(hostDir(), "in"));
+  const keyed = await approved("p-4", ({ view, cx }) => press(view, cx, "enter"));
+  assert.deepEqual(answerOfFile(keyed.command), { protocol: 1, cmd: "answer", request_id: "p-4", behavior: "allow" });
+});
+
+test("Always allow sends an allow with always, so the host saves the request's suggested rule to local settings", async () => {
+  const { command, view } = await approved("p-5", ({ cx }) => clickOn("card-p-5-always", cx));
+  assert.deepEqual(answerOfFile(command), { protocol: 1, cmd: "answer", request_id: "p-5", behavior: "allow", always: true });
+  assert.equal(view.answers.get("p-5").sending, true);
+});
+
+test("a permission request with no rule to save offers no Always allow", async () => {
+  const { view } = await approving("p-6", { suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }] });
+  assert.equal(view.cards[0].always, false);
+  assert.ok(!cardClicks("p-6").includes("card-p-6-always"));
+  assert.ok(!draw(view).includes("Bash(touch x.txt)"));
+});
+
+test("Deny sends a deny with the note typed on the card, and Deny and stop adds interrupt", async () => {
+  const { command } = await approved("p-7", ({ view, cx }) => {
+    clickOn("card-p-7-note-row", cx);
+    globalThis.input.text = "Write it under tmp/ instead.";
+    globalThis.input.handlers.change({}, cx);
+    globalThis.input.handlers.submit({}, cx);
+    draw(view);
+    clickOn("card-p-7-deny", cx);
+  });
+  assert.deepEqual(answerOfFile(command), { protocol: 1, cmd: "answer", request_id: "p-7", behavior: "deny", message: "Write it under tmp/ instead." });
+  rmSync(join(hostDir(), "in"), { recursive: true, force: true });
+  mkdirSync(join(hostDir(), "in"));
+  const stopped = await approved("p-8", ({ cx }) => clickOn("card-p-8-stop", cx));
+  assert.deepEqual(answerOfFile(stopped.command), { protocol: 1, cmd: "answer", request_id: "p-8", behavior: "deny", interrupt: true });
+});
+
+test("the host's answered line for this pane's answer closes the approval card with no note", async () => {
+  const { view, command } = await approved("p-9", ({ cx }) => clickOn("card-p-9-always", cx));
+  hostAppend(SESSION_ID, [{ kind: "answered", request_id: "p-9", behavior: "allow", always: true, rules: ["Bash(touch x.txt)"], interrupt: false, by: command.id }, { kind: "ack", cmd_id: command.id, cmd: "answer", from: view.from, ok: true, result: {} }], { session_state: "running", requests: [] });
+  await view.source.tick();
+  assert.deepEqual(view.cards, []);
+  assert.equal(view.compose.note, null);
+});
+
+test("an approval card closes with a note when another pane answered first, when it lost the race, and when the host cancels it", async () => {
+  const other = await approving("p-10");
+  hostAppend(SESSION_ID, [{ kind: "answered", request_id: "p-10", behavior: "deny", always: false, rules: [], interrupt: false, by: "11111111-2222-4333-8444-555555555555" }], { requests: [] });
+  await other.view.source.tick();
+  assert.deepEqual([other.view.cards.length, Boolean(other.view.compose.note)], [0, true]);
+  const lost = await approved("p-11", ({ cx }) => clickOn("card-p-11-allow", cx));
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: lost.command.id, cmd: "answer", from: lost.view.from, ok: false, error: "already-answered", message: null, paths: null }]);
+  await lost.view.source.tick();
+  assert.deepEqual([lost.view.cards.length, lost.view.answers.has("p-11"), Boolean(lost.view.compose.note)], [0, false, true]);
+  for (const reason of ["withdrawn", "host-ended"]) {
+    const { view } = await approving(`p-12-${reason}`);
+    hostAppend(SESSION_ID, [{ kind: "cancelled", request_id: `p-12-${reason}`, reason }], { requests: [] });
+    await view.source.tick();
+    assert.deepEqual([view.cards.length, Boolean(view.compose.note)], [0, true], reason);
+  }
+});
+
+test("a refused approval, such as no-rule, keeps the card open with a note and lets it answer again", async () => {
+  const { view, cx, command } = await approved("p-13", ({ cx }) => clickOn("card-p-13-always", cx));
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: command.id, cmd: "answer", from: view.from, ok: false, error: "no-rule", message: null, paths: null }]);
+  await view.source.tick();
+  assert.deepEqual([view.cards.length, view.answers.get("p-13").sending, Boolean(view.answers.get("p-13").note)], [1, false, true]);
+  draw(view);
+  clickOn("card-p-13-allow", cx);
+  await until(() => answerFiles().length === 2);
+});
+
+test("when the host ends or its protocol changes, an open approval card closes, and its Allow from before the end writes nothing", async () => {
+  const { view, cx } = await approving("p-14");
+  const allow = sendHandler("card-p-14-allow");
+  hostAppend(SESSION_ID, [{ kind: "exit", code: 0, reason: "stopped", unsent: [] }], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.deepEqual(view.cards, []);
+  allow({}, cx);
+  await settle();
+  assert.deepEqual(answerFiles(), []);
+  const mismatch = await approving("p-15");
+  hostAppend(SESSION_ID, [], { protocol: 2 });
+  await mismatch.view.source.tick();
+  await until(() => mismatch.view.chat.end);
+  assert.deepEqual(mismatch.view.cards, []);
+});
+
+test("while an approval card is open, the main box still sends a message and a drop attaches to the main box", async () => {
+  const { view, cx } = await approving("p-16");
+  handler("on_drop", "agent-chat")({ paths: ["/work/a.md"] }, cx);
+  assert.deepEqual(view.files, ["/work/a.md"]);
+  assert.ok(!globalThis.handlers.some(([kind, , at]) => kind === "on_drop" && String(at).startsWith("card-p-16")), "the card takes no drop");
+  typeIn("Use tmp/ for scratch files.", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  const sent = inboxCommand(inboxOf()[0]);
+  assert.deepEqual([sent.cmd, sent.text, sent.paths], ["user", "Use tmp/ for scratch files.", ["/work/a.md"]]);
+  assert.deepEqual(view.cards.map((card) => card.id), ["p-16"]);
+});
+
+test("a sub-agent's permission request names on its card only the agent that asked", async () => {
+  const { view } = await sessionPane();
+  const extra = { agent_id: "a910", parent_tool_use_id: "toolu_agent" };
+  hostAppend(SESSION_ID, [
+    { kind: "sdk", msg: { type: "system", subtype: "task_started", uuid: "ts-2", task_id: "a910", tool_use_id: "toolu_agent", description: "Fix the parser", subagent_type: "workbench-dev-team:watson", task_type: "local_agent" } },
+    { kind: "sdk", msg: { type: "system", subtype: "task_started", uuid: "ts-3", task_id: "a920", tool_use_id: "toolu_other", description: "Review the diff", subagent_type: "workbench-dev-team:holmes", task_type: "local_agent" } },
+    { kind: "request", at: Date.now() + 1000, ...bashRequest("p-17", extra) },
+  ], { requests: [bashRequest("p-17", extra)] });
+  await view.source.tick();
+  const lines = draw(view).split("\n");
+  assert.ok(lines.includes("Review the diff"), "the crew strip lists the other sub-agent too");
+  const asker = lines.filter((line) => line.includes("Bash") && line.includes("Fix the parser"));
+  assert.equal(asker.length, 1, "one card line names the tool and the asking agent's task");
+  assert.ok(asker[0].includes("watson"));
+  assert.ok(!lines.some((line) => line.includes("Bash") && (line.includes("holmes") || line.includes("Review the diff"))), "no card line names the other sub-agent");
+});
+
+test("an approval card shows every key of a Bash input, so a sandbox bypass is in sight before Allow", async () => {
+  const { view } = await approving("p-21", { input: { command: "ls", dangerouslyDisableSandbox: true, timeout: 5000 } });
+  const lines = draw(view).split("\n");
+  for (const line of ["ls", "dangerouslyDisableSandbox: true", "timeout: 5000"]) assert.ok(lines.includes(line), line);
+});
+
+test("an approval card names at most a bounded list of rules, with a count of the rest", async () => {
+  const rules = Array.from({ length: SHOWN_RULES + 2 }, (_v, n) => ({ toolName: `Tool${n}` }));
+  const { view } = await approving("p-22", { suggestions: [{ type: "addRules", rules, behavior: "allow", destination: "localSettings" }] });
+  assert.deepEqual([view.cards[0].rules.length, view.cards[0].more], [SHOWN_RULES, 2]);
+  const shown = draw(view);
+  assert.ok(shown.includes(`Tool${SHOWN_RULES - 1}`) && !shown.includes(`Tool${SHOWN_RULES}`));
+});
+
+test("shortening an over-limit deny note clears the card's limit note", async () => {
+  const { view, cx } = await approving("p-23");
+  const type = (text) => {
+    clickOn("card-p-23-note-row", cx);
+    globalThis.input.text = text;
+    globalThis.input.handlers.change({}, cx);
+    globalThis.input.handlers.submit({}, cx);
+    draw(view);
+  };
+  const noted = () => globalThis.tree.some(([, kid]) => kid === "card-p-23-note");
+  type("a".repeat(9 * 1024));
+  clickOn("card-p-23-deny", cx);
+  draw(view);
+  assert.deepEqual([Boolean(view.answers.get("p-23").note), noted(), answerFiles().length], [true, true, 0]);
+  type("Use tmp/ instead.");
+  assert.deepEqual([view.answers.get("p-23").note, noted()], [null, false]);
+  clickOn("card-p-23-deny", cx);
+  await until(() => answerFiles().length === 1);
+  assert.equal(answerFiles()[0].message, "Use tmp/ instead.");
+});
+
+test("a permission stub whose request line lies before the attach read is read by its seq locally and becomes a full card with Always allow", async () => {
+  chatMachine();
+  rmSync(hostDir(), { recursive: true, force: true });
+  hostWrites(SESSION_ID, [sdkReply(1)]);
+  hostAppend(SESSION_ID, [bashCall("p-18"), { kind: "request", ...bashRequest("p-18") }]);
+  const later = `${JSON.stringify({ seq: 4, at: 1, kind: "sdk", msg: sdkReply(2) })}\n`;
+  writeFileSync(join(hostDir(), "log", "000000000004.jsonl"), later);
+  const path = join(hostDir(), "state.json");
+  const stub = { request_id: "p-18", type: "permission", tool_name: "Bash", tool_use_id: "toolu_p-18", agent_id: null, seq: 3, stub: true };
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), session_state: "requires_action", segments: [{ first: 1, bytes: ATTACH_BYTES }, { first: 4, bytes: Buffer.byteLength(later) }], requests: [stub] }));
+  mkdirSync(join(hostDir(), "in"), { recursive: true });
+  const { view, cx } = await open({ session: SESSION_ID, machine: null });
+  await until(() => view.cards.length === 1 && !view.cards[0].unreadable);
+  assert.ok(draw(view).includes("touch x.txt"));
+  clickOn("card-p-18-always", cx);
+  await until(() => answerFiles().length === 1);
+  assert.deepEqual(answerOfFile(answerFiles()[0]), { protocol: 1, cmd: "answer", request_id: "p-18", behavior: "allow", always: true });
+});
+
+test("a remote permission stub is fetched with a one-line tail from its seq and becomes a full card", async () => {
+  const stub = { request_id: "p-19", type: "permission", tool_name: "Bash", tool_use_id: "toolu_p-19", agent_id: null, seq: 7, stub: true };
+  const { view, calls } = await remotePane({
+    state: { session_state: "requires_action", segments: [{ first: 1, bytes: ATTACH_BYTES }, { first: 40, bytes: 10 }], requests: [stub] },
+    lines: (args) => (args.includes("--max-bytes") ? [{ seq: 7, at: 1, kind: "request", ...bashRequest("p-19") }] : []),
+  });
+  await until(() => view.cards.length === 1 && !view.cards[0].unreadable);
+  assert.ok(calls.some(([kind, , args]) => kind === "exec" && args.slice(1).join(" ") === `tail --id ${SESSION_ID} --from 7 --max-bytes 1`));
+  assert.ok(draw(view).includes("touch x.txt"));
+});
+
+test("a permission request too large to show still offers Allow once and the two denies, and no Always allow", async () => {
+  const { view, cx } = await approving("p-20", { input: undefined, suggestions: undefined, dropped: true });
+  assert.equal(view.cards[0].unreadable, true);
+  assert.deepEqual(cardClicks("p-20").sort(), ["card-p-20-allow", "card-p-20-deny", "card-p-20-note-row", "card-p-20-stop"]);
+  clickOn("card-p-20-deny", cx);
+  await until(() => answerFiles().length === 1);
+  assert.deepEqual(answerOfFile(answerFiles()[0]), { protocol: 1, cmd: "answer", request_id: "p-20", behavior: "deny" });
 });

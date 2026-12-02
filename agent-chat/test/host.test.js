@@ -69,7 +69,7 @@ function setup(t, { sdk = true } = {}) {
     }
     rmSync(base, { recursive: true, force: true });
   });
-  const version = join(base, "root", "host", "1.1.0");
+  const version = join(base, "root", "host", "1.2.0");
   mkdirSync(version, { recursive: true });
   for (const file of ["host.mjs", "version.json", "package.json"]) cpSync(join(SOURCE, file), join(version, file));
   if (sdk) symlinkSync(join(SOURCE, "node_modules"), join(version, "node_modules"));
@@ -219,7 +219,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.1.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.2.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -2008,6 +2008,34 @@ test("always allow sends only the allow rules, each set to the project's local s
   assert.deepEqual(readdirSync(ctx.project), []);
 });
 
+test("always allow on a suggestion with a null or malformed rule still answers, closes the request, and lists the rules raw", async (t) => {
+  const suggestions = [{ type: "addRules", rules: [null], behavior: "allow", destination: "session" }, { type: "addRules", rules: [{}, { toolName: 3 }, { toolName: "Bash", ruleContent: 4 }, { toolName: "Bash", ruleContent: "ls" }], behavior: "allow", destination: "session" }, { type: "addRules", rules: "Bash", behavior: "allow", destination: "session" }];
+  const request = requestOf(PERMISSION, { permission_suggestions: suggestions });
+  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  await opened(ctx);
+  const ack = await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow", always: true });
+  assert.equal(ack.ok, true);
+  const [decision] = await decided(run, 1);
+  assert.deepEqual(decision.response.updatedPermissions, suggestions.map((suggestion) => ({ ...suggestion, destination: "localSettings" })));
+  const answered = kinds(log(ctx), "answered")[0];
+  assert.deepEqual([answered.always, answered.rules], [true, ["null", "{}", "{\"toolName\":3}", "{\"toolName\":\"Bash\",\"ruleContent\":4}", "Bash(ls)", "\"Bash\""]]);
+  await waitFor(() => state(ctx).session_state === "running");
+  assert.deepEqual(state(ctx).requests, []);
+  assert.equal((await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "deny" })).error, "already-answered");
+});
+
+test("always allow on a suggestion with no rules key lists nothing for it in answered", async (t) => {
+  const suggestions = [{ type: "addRules", behavior: "allow", destination: "session" }, { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow", destination: "session" }];
+  const request = requestOf(PERMISSION, { permission_suggestions: suggestions });
+  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  await opened(ctx);
+  assert.equal((await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow", always: true })).ok, true);
+  await decided(run, 1);
+  assert.deepEqual(kinds(log(ctx), "answered")[0].rules, ["Bash(ls)"]);
+  await waitFor(() => state(ctx).session_state === "running");
+  assert.deepEqual(state(ctx).requests, []);
+});
+
 test("always allow on a request with no allow rule gets no-rule, and the request stays open for a deny", async (t) => {
   const request = requestOf(PERMISSION, { permission_suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }] });
   const { ctx, run } = await session(t, [out(turn()), out(request)]);
@@ -2018,7 +2046,7 @@ test("always allow on a request with no allow rule gets no-rule, and the request
   assert.deepEqual((await decided(run, 1))[0].response, { behavior: "deny", message: "The user denied this in agent chat.", toolUseID: request.request.tool_use_id });
 });
 
-test("deny passes the user's message, and deny with interrupt asks Claude Code to end the turn", async (t) => {
+test("deny passes the user's note framed as the user's, a deny with no note gets the default, and deny with interrupt asks Claude Code to end the turn", async (t) => {
   const first = requestOf(PERMISSION);
   const second = requestOf(PERMISSION);
   const { ctx, run } = await session(t, [out(turn()), out(first), out(second)]);
@@ -2026,7 +2054,7 @@ test("deny passes the user's message, and deny with interrupt asks Claude Code t
   await ask(ctx, { cmd: "answer", request_id: first.request_id, behavior: "deny", message: "Not that file." });
   await waitFor(() => kinds(log(ctx), "request").length === 2);
   const stop = await ask(ctx, { cmd: "answer", request_id: second.request_id, behavior: "deny", message: "", interrupt: true });
-  assert.deepEqual((await decided(run, 2)).map((response) => response.response), [{ behavior: "deny", message: "Not that file.", toolUseID: first.request.tool_use_id }, { behavior: "deny", message: "The user denied this in agent chat.", interrupt: true, toolUseID: second.request.tool_use_id }]);
+  assert.deepEqual((await decided(run, 2)).map((response) => response.response), [{ behavior: "deny", message: "The user denied this in agent chat, with this note: Not that file.", toolUseID: first.request.tool_use_id }, { behavior: "deny", message: "The user denied this in agent chat.", interrupt: true, toolUseID: second.request.tool_use_id }]);
   assert.deepEqual(kinds(log(ctx), "answered").map((line) => [line.behavior, line.interrupt, line.by]), [["deny", false, kinds(log(ctx), "ack")[0].cmd_id], ["deny", true, stop.cmd_id]]);
 });
 
@@ -2062,7 +2090,7 @@ test("a question denied with a message and interrupt passes both on", async (t) 
   await opened(ctx);
   const ack = await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "deny", message: "Stop asking.", interrupt: true });
   assert.equal(ack.ok, true);
-  assert.deepEqual((await decided(run, 1))[0].response, { behavior: "deny", message: "Stop asking.", interrupt: true, toolUseID: QUESTION.request.tool_use_id });
+  assert.deepEqual((await decided(run, 1))[0].response, { behavior: "deny", message: "The user denied this in agent chat, with this note: Stop asking.", interrupt: true, toolUseID: QUESTION.request.tool_use_id });
   assert.deepEqual([kinds(log(ctx), "answered")[0].behavior, kinds(log(ctx), "answered")[0].interrupt], ["deny", true]);
 });
 

@@ -14,7 +14,8 @@ import { createInstaller } from "./install.js";
 import { START_KEY, chatText, createStarting, launchChat, offerStart, sessionOf, showsHost, startingText, takeStart } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
-import { answerCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
+import { answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
+import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
 import { createSource, streamSink } from "./source.js";
 import { createStream } from "./stream.js";
 import { TYPE_MS, call, typeAnswer, typeCancel } from "./dialog.js";
@@ -92,12 +93,18 @@ const column = () => v_flex().w_full().max_w(MEASURE).mx_auto().min_w(0);
 const shownAs = (card) => (card.unreadable ? `${card.id}?` : card.id);
 
 const CLOSED = {
-  lost: "Another chat pane answered this question first, so Claude did not get your answer.",
-  elsewhere: "Another chat pane answered Claude's question.",
-  withdrawn: "Claude withdrew its question before it was answered.",
-  "host-ended": "Claude's question closed because the host ended.",
-  unknown: "The host no longer has this question open, so its card closed.",
+  lost: (what) => `Another chat pane answered this ${what} first, so Claude did not get your answer.`,
+  elsewhere: (what) => `Another chat pane answered Claude's ${what}.`,
+  withdrawn: (what) => `Claude withdrew its ${what} before it was answered.`,
+  "host-ended": (what) => `Claude's ${what} closed because the host ended.`,
+  unknown: (what) => `The host no longer has this ${what} open, so its card closed.`,
 };
+
+const asked = (card) => (card?.kind === "permission" ? "permission request" : "question");
+
+const onTerminal = (card) => card.kind === "permission" && !card.request_id;
+
+const freshCard = (card) => (card.kind !== "permission" ? freshState(card) : card.request_id ? freshApproval() : freshPermission());
 
 const cardFolder = (card) => (card.kind === "permission" ? "permissions" : "questions");
 
@@ -821,7 +828,7 @@ export default class AgentChat extends View {
     if (found.map(shownAs).join(" ") === this.cards.map(shownAs).join(" ")) return;
     const was = new Map(this.cards.map((card) => [card.id, card]));
     const arrived = found.some((card) => !this.answers.has(card.id));
-    for (const card of found) if (!this.answers.has(card.id) || Boolean(was.get(card.id)?.unreadable) !== Boolean(card.unreadable)) this.answers.set(card.id, card.kind === "permission" ? freshPermission() : freshState(card));
+    for (const card of found) if (!this.answers.has(card.id) || Boolean(was.get(card.id)?.unreadable) !== Boolean(card.unreadable)) this.answers.set(card.id, freshCard(card));
     for (const id of [...this.answers.keys()]) if (!found.some((card) => card.id === id)) this.answers.delete(id);
     this.cards = found;
     this.rebuild();
@@ -834,11 +841,11 @@ export default class AgentChat extends View {
     if (arrived) this.zone = "card";
     if (!found.length) this.zone = "feed";
     cx.notify();
-    if (arrived && found.some((card) => card.kind === "permission")) cx.spawn(async (cx) => this.inspect(cx));
+    if (arrived && found.some(onTerminal)) cx.spawn(async (cx) => this.inspect(cx));
   }
 
   requestCards(cx) {
-    const cards = this.requests.cards().filter((card) => card.kind === "question");
+    const cards = this.requests.cards();
     this.setCards(cards, cx);
     for (const card of cards) {
       const state = this.answers.get(card.id);
@@ -849,8 +856,9 @@ export default class AgentChat extends View {
   requestLine(events, cx) {
     for (const event of events) {
       const now = this.answers.get(event.request_id);
-      if (event.refused && now) this.answers.set(event.request_id, { ...now, sending: false, note: `The host refused this answer (${event.refused}). Try again, or cancel the question.` });
-      else if (CLOSED[event.closed]) this.compose = { ...this.compose, note: CLOSED[event.closed] };
+      const card = this.cards.find((c) => c.id === event.request_id);
+      if (event.refused && now) this.answers.set(event.request_id, { ...now, sending: false, note: `The host refused this answer (${event.refused}). Try again, or ${card?.kind === "permission" ? "deny the request" : "cancel the question"}.` });
+      else if (CLOSED[event.closed]) this.compose = { ...this.compose, note: CLOSED[event.closed](asked(card)) };
     }
     this.requestCards(cx);
   }
@@ -873,9 +881,23 @@ export default class AgentChat extends View {
       return;
     }
     const meta = { id: randomUUID(), from: this.from, at: Date.now() };
-    const command = cancel ? cancelCommand(card, meta) : answerCommand(card, answers, meta);
+    await this.sendAnswer(cx, card, cancel ? cancelCommand(card, meta) : answerCommand(card, answers, meta));
+  }
+
+  async approve(cx, card, choice) {
+    const state = this.answers.get(card.id);
+    if (!state || state.sending) return;
+    if (this.chat.end) {
+      this.answers.set(card.id, { ...state, note: `Not sent: ${NOT_SENT.ended}.` });
+      cx.notify();
+      return;
+    }
+    await this.sendAnswer(cx, card, approvalCommand(card, choice, state.texts.deny, { id: randomUUID(), from: this.from, at: Date.now() }));
+  }
+
+  async sendAnswer(cx, card, command) {
     this.requests.sent(command);
-    this.answers.set(card.id, { ...state, sending: true, note: null });
+    this.answers.set(card.id, { ...this.answers.get(card.id), sending: true, note: null });
     cx.notify();
     const { id, machine } = this.chat;
     const failed = await deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed && this.requests.pending(command) }).catch(() => "send-failed");
@@ -927,7 +949,7 @@ export default class AgentChat extends View {
   }
 
   visible() {
-    return this.cards.filter((card) => card.kind !== "permission" || this.answers.get(card.id)?.seen);
+    return this.cards.filter((card) => !onTerminal(card) || this.answers.get(card.id)?.seen);
   }
 
   activeCard() {
@@ -939,7 +961,7 @@ export default class AgentChat extends View {
     const card = this.cards.find((c) => c.id === id);
     const state = this.answers.get(id);
     if (!card || !state) return this.cardGone(id, how);
-    if (card.kind === "permission") return this.permissionAct(card, state, action, cx, at);
+    if (card.kind === "permission") return (card.request_id ? this.approvalAct : this.permissionAct).call(this, card, state, action, cx, at);
     const { state: next, effect } = cardStep(card, at === undefined ? state : { ...state, cursor: at }, action);
     const list = stops(card, state.tab ?? 0, state.stopped);
     if ((action === "choose" || action === "toggle") && list[Math.max(0, Math.min(list.length - 1, at ?? state.cursor))]?.submit) {
@@ -964,6 +986,15 @@ export default class AgentChat extends View {
     if (effect === "type") this.startTyping(card, stop.amend);
     if (effect === "pick") cx.spawn(async (cx) => this.typeFor(cx, card, (io) => typePermission(io, this.terminal, card, next.prompt, { row: stop.row })));
     if (effect === "back") this.leave();
+  }
+
+  approvalAct(card, state, action, cx, at) {
+    const { state: next, effect } = approvalStep(card, at === undefined ? state : { ...state, cursor: at }, action);
+    this.answers.set(card.id, next);
+    this.active = card.id;
+    this.zone = effect === "feed" ? "feed" : "card";
+    if (effect === "type") this.startTyping(card, "deny");
+    else if (effect && effect !== "feed") cx.spawn(async (cx) => this.approve(cx, card, effect));
   }
 
   cardGone(id, how) {
@@ -996,7 +1027,8 @@ export default class AgentChat extends View {
   }
 
   noted(card, state, q) {
-    return card.kind === "permission" ? { ...state, texts: { ...state.texts, [q]: this.input.value() } } : typed(card, state, q, this.input.value());
+    if (card.kind !== "permission") return typed(card, state, q, this.input.value());
+    return card.request_id ? withNote(state, this.input.value()) : { ...state, texts: { ...state.texts, [q]: this.input.value() } };
   }
 
   edited(cx) {
@@ -1012,7 +1044,10 @@ export default class AgentChat extends View {
     const { id, q } = this.typing;
     this.typing = null;
     const card = this.cards.find((c) => c.id === id);
-    if (card?.kind === "permission" && this.answers.has(id)) {
+    if (card?.kind === "permission" && card.request_id && this.answers.has(id)) {
+      const next = this.noted(card, this.answers.get(id), q);
+      this.answers.set(id, advance ? { ...next, cursor: approvalStops(card).findIndex((stop) => stop.choice === "deny") } : next);
+    } else if (card?.kind === "permission" && this.answers.has(id)) {
       const next = this.noted(card, this.answers.get(id), q);
       this.answers.set(id, next);
       const row = q === "yes" ? 1 : next.prompt?.rows.length;
@@ -1997,7 +2032,7 @@ export default class AgentChat extends View {
     const keys = this.zone === "card" && !this.composing && !this.filesFocus.is_focused() && !this.cardFilesFocus.is_focused();
     return v_flex().id("chat-cards").flex_none().max_h_2_3().overflow_y_scroll().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(8)
       .child(div().text_size(11).text_color(t.dim).child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter choose · Esc back to chat` : this.composing ? "Press Esc to leave the message box, then a or Tab to answer" : "Press a or Tab to answer"))
-      .children(this.visible().map((card) => (card.kind === "permission" ? this.permissionCard : this.card).call(this, t, card, keys && card.id === active?.id))));
+      .children(this.visible().map((card) => (card.kind !== "permission" ? this.card : card.request_id ? this.approvalCard : this.permissionCard).call(this, t, card, keys && card.id === active?.id))));
   }
 
   card(t, card, keyed) {
@@ -2121,6 +2156,54 @@ export default class AgentChat extends View {
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.cardClick(card.id, stops.length - 1, "choose", cx))
           .child("Answer in terminal"))));
+  }
+
+  approvalCard(t, card, keyed) {
+    this.drawn.add(card.id);
+    const state = this.answers.get(card.id) ?? freshApproval();
+    const stops = approvalStops(card);
+    const at = (match) => stops.findIndex((stop) => (match.note ? stop.note : stop.choice === match.choice));
+    const here = (n) => keyed && state.cursor === n;
+    const button = (choice, label) => div().id(`card-${card.id}-${choice}`).px(10).py(4).rounded(6).text_size(12).cursor_pointer()
+      .border_1().border_color(here(at({ choice })) ? t.accent : t.border)
+      .text_color(t.foreground)
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.cardClick(card.id, at({ choice }), "choose", cx))
+      .child(label);
+    const asker = askerOf(card, this.feed?.agents());
+    const who = !asker ? "Claude" : asker.type ? `The ${asker.type} agent` : "A sub-agent";
+    const typing = this.typing?.id === card.id && this.typing.q === "deny";
+    const text = state.texts.deny;
+    const color = { path: t.accent, text: t.muted, del: t.blocked, add: t.ok, code: t.foreground };
+    const sign = { del: "- ", add: "+ " };
+    return v_flex().id(`card-${card.id}`).px(12).py(10).gap(8).rounded(10).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
+      .child(div().text_size(11).text_color(t.dim).whitespace_normal().child(state.sending ? "Sending your answer…" : `${who} asks to use ${card.tool_name}${asker?.description ? ` · ${asker.description}` : ""}`))
+      .child(div().text_size(14).text_color(t.foreground).child(card.tool_name))
+      .child(card.unreadable
+        ? div().id(`card-${card.id}-unreadable`).text_size(13).text_color(t.muted).whitespace_normal().child("The input of this request is too large to show in the chat. You can still allow or deny it.")
+        : v_flex().id(`card-${card.id}-input`).px(8).py(6).gap(1).rounded(6).bg(t.background).text_size(12).font_family("monospace")
+          .children(card.shown.lines.map((line) => div().text_color(color[line.mark]).whitespace_normal().child(`${sign[line.mark] ?? ""}${line.text}`)))
+          .when(card.shown.cut, (el) => el.child(div().id(`card-${card.id}-cut`).text_color(t.dim).child("… more input than the card shows"))))
+      .when(card.rules.length > 0, (el) => el.child(div().id(`card-${card.id}-rules`).text_size(12).text_color(t.muted).whitespace_normal().child(`Always allow saves ${card.rules.join(", ")}${card.more ? ` and ${card.more} more` : ""} to this project's local settings.`)))
+      .when(!state.sending, (el) => el
+        .child(div().id(`card-${card.id}-note-row`).px(8).py(4).rounded(6).cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .when(here(at({ note: true })), (row) => row.bg(t.selected))
+          .on_click((_e, cx) => this.cardClick(card.id, at({ note: true }), "choose", cx))
+          .child(h_flex().gap(8).items_center()
+            .child(div().flex_none().text_color(text.trim() ? t.accent : t.dim).child("✎"))
+            .child(typing
+              ? div().id(`card-${card.id}-typing`).flex_1().min_w(0).px(6).py(2).rounded(6).border_1().border_color(t.accent).bg(t.background)
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_click((_e, cx) => cx.stop_propagation())
+                .child(Input.new(this.input).w_full().text_size(13).text_color(t.foreground))
+              : div().flex_1().min_w(0).text_size(13).whitespace_normal().text_color(text ? t.foreground : t.dim).child(text || "Note to Claude if you deny (optional)"))))
+        .when(Boolean(state.note), (n) => n.child(div().id(`card-${card.id}-note`).text_size(12).text_color(t.blocked).whitespace_normal().child(state.note)))
+        .child(h_flex().gap(8).flex_wrap()
+          .child(button("allow", "Allow once"))
+          .when(card.always, (row) => row.child(button("always", "Always allow")))
+          .child(button("deny", "Deny"))
+          .child(button("stop", "Deny and stop"))));
   }
 
   cardQuestion(t, card, state, q, at, here) {

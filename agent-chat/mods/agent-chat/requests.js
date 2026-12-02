@@ -1,3 +1,4 @@
+import { savedRules, shownInput } from "./approval.js";
 import { questionsOf } from "./card.js";
 import { HOST_PROTOCOL } from "./source.js";
 
@@ -21,7 +22,10 @@ export function cardOf(entry) {
     parent_tool_use_id: asText(entry.parent_tool_use_id) || null,
     stub: entry.stub === true,
   };
-  if (entry.type !== "question") return { ...card, unreadable: !readable(entry) };
+  if (entry.type !== "question") {
+    const shown = card.stub || entry.dropped === true ? null : shownInput(card.tool_name, entry.input);
+    return { ...card, unreadable: !shown, shown, ...(shown ? savedRules(entry.suggestions) : { always: false, rules: [], more: 0 }) };
+  }
   const questions = readable(entry) && isObject(entry.input) ? questionsOf(entry.input.questions) : null;
   return { ...card, questions: questions ?? [], unreadable: !questions };
 }
@@ -31,6 +35,13 @@ const commandBase = ({ id, from, at }) => ({ protocol: HOST_PROTOCOL, id, from, 
 export const answerCommand = (card, answers, meta) => ({ ...commandBase(meta), request_id: card.request_id, answers });
 
 export const cancelCommand = (card, meta) => ({ ...commandBase(meta), request_id: card.request_id, behavior: "deny" });
+
+export function approvalCommand(card, choice, note, meta) {
+  const base = { ...commandBase(meta), request_id: card.request_id };
+  if (choice === "allow" || choice === "always") return { ...base, behavior: "allow", ...(choice === "always" ? { always: true } : {}) };
+  const message = note.trim();
+  return { ...base, behavior: "deny", ...(message ? { message } : {}), ...(choice === "stop" ? { interrupt: true } : {}) };
+}
 
 export function askerOf(card, agents) {
   if (!card.agent_id && !card.parent_tool_use_id) return null;

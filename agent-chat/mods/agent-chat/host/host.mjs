@@ -71,6 +71,7 @@ const SEGMENT_FILE = /^\d{12}\.jsonl$/;
 const TAIL_CODES = { unreadable: 1, "no-host": 3 };
 const COMMAND_FILE = /^\d{13}-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
 const DENIED = "The user denied this in agent chat.";
+const DENIED_WITH = "The user denied this in agent chat, with this note: ";
 const ANNOTATION_FIELDS = ["notes", "preview"];
 const STRIPPED_ENV = /^(HC_|HERDR_)|^(CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT)$/;
 const HERDR_STATES = { idle: "idle", running: "working", requires_action: "blocked" };
@@ -86,7 +87,9 @@ const withPaths = (text, paths) => (paths.length ? [text.trimEnd(), ...paths.map
 const plainText = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.filter((block) => block?.type === "text").map((block) => block.text).join("\n") : "");
 const bashBlock = ({ command, stdout, stderr }) => `<bash-input>${command}</bash-input>\n<bash-stdout>${stdout}</bash-stdout><bash-stderr>${stderr}</bash-stderr>`;
 const segmentName = (first) => `${String(first).padStart(12, "0")}.jsonl`;
-const ruleText = (rule) => (typeof rule.ruleContent === "string" ? `${rule.toolName}(${rule.ruleContent})` : String(rule.toolName));
+const rawText = (value) => JSON.stringify(value) ?? String(value);
+const ruleText = (rule) => (!isObject(rule) || typeof rule.toolName !== "string" || (rule.ruleContent !== undefined && typeof rule.ruleContent !== "string") ? rawText(rule) : rule.ruleContent === undefined ? rule.toolName : `${rule.toolName}(${rule.ruleContent})`);
+const savedRules = (suggestion) => (Array.isArray(suggestion.rules) ? suggestion.rules : suggestion.rules === undefined ? [] : [suggestion.rules]).map(ruleText);
 
 class Refused extends Error {
   constructor(error, extra = {}) {
@@ -900,7 +903,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
   const denial = (answer) => {
     must(answer.message === undefined || (typeof answer.message === "string" && bytes(answer.message) <= LIMITS.denyMessage), "bad-answer");
     must(answer.interrupt === undefined || typeof answer.interrupt === "boolean", "bad-answer");
-    return { behavior: "deny", message: answer.message || DENIED, ...(answer.interrupt ? { interrupt: true } : {}) };
+    return { behavior: "deny", message: answer.message ? `${DENIED_WITH}${answer.message}` : DENIED, ...(answer.interrupt ? { interrupt: true } : {}) };
   };
   const decide = (open, answer) => {
     const has = (key) => answer[key] !== undefined;
@@ -1011,7 +1014,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
       const open = requests.get(id);
       must(open, { answered: "already-answered", withdrawn: "withdrawn" }[closed.get(id)] ?? "unknown-request");
       const decision = decide(open, command);
-      write({ kind: "answered", request_id: id, behavior: decision.behavior, always: Boolean(decision.updatedPermissions), rules: (decision.updatedPermissions ?? []).flatMap((suggestion) => (Array.isArray(suggestion.rules) ? suggestion.rules.map(ruleText) : [])), interrupt: decision.interrupt === true, by: command.id });
+      write({ kind: "answered", request_id: id, behavior: decision.behavior, always: Boolean(decision.updatedPermissions), rules: (decision.updatedPermissions ?? []).flatMap(savedRules), interrupt: decision.interrupt === true, by: command.id });
       close(id, "answered");
       open.resolve(decision);
       return {};

@@ -25,7 +25,7 @@ const goneProcess = () => spawnSync(process.execPath, ["-e", ""]).pid;
 function setup(t) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "agent-chat-sessions-")));
   t.after(() => rmSync(base, { recursive: true, force: true }));
-  const version = join(base, "root", "host", "1.1.0");
+  const version = join(base, "root", "host", "1.2.0");
   mkdirSync(version, { recursive: true });
   for (const file of ["host.mjs", "version.json", "package.json"]) cpSync(join(SOURCE, file), join(version, file));
   symlinkSync(join(SOURCE, "node_modules"), join(version, "node_modules"));

@@ -1224,6 +1224,10 @@ request it holds. The mod never sends `updatedInput` or
 
 - A deny with no `message`, or with an empty one, gets the message `The
   user denied this in agent chat.`
+- A deny with a note gets the message `The user denied this in agent
+  chat, with this note: <note>`, so Claude knows the user wrote the note.
+  Claude Code passes the message to Claude as the tool result, word for
+  word, and a bare note such as `not allowed` reads like a rule or a hook.
 - Deny with `interrupt: true` ends the turn: Claude Code writes `[Request
   interrupted by user for tool use]` and a `result` with `terminal_reason:
   "aborted_tools"` (`denyinterrupt.wire.jsonl:37` to `:39`).
@@ -1242,8 +1246,14 @@ that project, the way Claude Code's own "don't ask again" works.
   the part that needs asking.
 - A request with no such suggestion gets `error: "no-rule"` for `always:
   true`. The mod shows Always allow only when the request has one.
-- `answered.rules` lists the rules as `Tool(content)` strings, so the mod
-  can show what was saved.
+- `answered.rules` lists the rules as `Tool(content)` strings, or `Tool`
+  when a rule has no content, so the mod can show what was saved. A rule
+  that is not an object with a string `toolName` and an optional string
+  `ruleContent`, such as `null` or `{}`, is listed as its JSON, and a
+  `rules` value that is not a list is listed as one JSON entry. A
+  suggestion with no `rules` key lists nothing. A
+  malformed rule never stops the answer: the request is still answered,
+  closed and resolved.
 
 **Questions** (`tool_name` `AskUserQuestion`) have no suggestions,
 description or blocked path.
@@ -1293,9 +1303,48 @@ joins the picked labels and the own answer with `, `.
 - The message box keeps working while a card is open: a message, a `!`
   line or a command goes out as usual. A drop or a pick attaches to the
   box, never to the card.
-- The card machinery takes every request kind, so approval cards (unit 14)
-  only add their own drawing. Until then a session pane draws no card for
-  a `permission` request.
+- The card machinery takes every request kind. An approval card uses the
+  same store, sending state, closes and notes.
+
+**The approval card.** A session pane draws each open `permission` request
+as an approval card, from a `request` line, from `state.json` `requests` at
+attach, and from a stub once its line is read by `seq`.
+
+- The card names the tool, and the sub-agent from `agent_id` as a
+  question card does. It shows the input in bounded form: a `Bash`
+  command and its description, the file path of `Edit`, `MultiEdit` and
+  `Write`, an edit's `old_string` and `new_string` as removed and added
+  lines, and a `Write`'s content as added lines. After those lines it
+  shows every other input field as `key: value`, such as a `Bash`
+  `dangerouslyDisableSandbox`, because Allow sends the whole input back as
+  `updatedInput`. Any other tool shows each input field that way. The pane
+  keeps at most 40 lines, 2000 characters a line and 6000 characters in
+  all, never splits a character, and says when it cut.
+- **Allow once** writes `{cmd: "answer", request_id, behavior: "allow"}`.
+- **Always allow** writes `{cmd: "answer", request_id, behavior: "allow",
+  always: true}`. The host builds `updatedPermissions` from the request's
+  suggestions, as "Always allow (D12)" says. The card offers it only when
+  the request has a suggestion with `type: "addRules"` and `behavior:
+  "allow"`, the same test the host makes, and names the rules it saves:
+  `toolName(ruleContent)`, or `toolName` alone. A rule it cannot read that
+  way, such as `null` or `{}`, shows as raw JSON, as `answered.rules`
+  lists it, and a suggestion with no `rules` key names no rule. A rule over 2000
+  characters is cut and ends in `…`. The card names at most 10 rules and
+  counts the rest.
+- **Deny** writes `{cmd: "answer", request_id, behavior: "deny"}`, with the
+  note typed on the card, trimmed, as `message` when it is not empty.
+  **Deny and stop** adds `interrupt: true`. A note over 8 KiB after the
+  trim sends nothing and says why on the card, until the note is short
+  enough. Claude gets the note framed as the user's, or the host's
+  default message when there is no note.
+- A stub not yet read, and a dropped line, show no input and offer no
+  Always allow, because the pane cannot see the suggestions. They still
+  offer Allow once and both denies. A `cut` list under `input` leaves the
+  card readable, because the bound cuts shorter than the cut rule.
+- A refused ack, such as `no-rule` or `bad-answer`, keeps the card open
+  with the reason, and the card can answer again.
+- The card takes no drop and no attachment, and the message box keeps
+  working while it is open.
 
 ### Sub-agents
 
@@ -1767,7 +1816,7 @@ Both live in `mods/agent-chat/host/version.json`, which the mod reads and
 the install copies next to `host.mjs`:
 
 ```json
-{"protocol": 1, "version": "1.1.0", "sdk": "0.3.332"}
+{"protocol": 1, "version": "1.2.0", "sdk": "0.3.332"}
 ```
 
 `sdk` is the exact SDK version the install pins. It repeats the pin in
@@ -2234,6 +2283,7 @@ against the VM. It still reads transcripts and logs as streams.
 | 11 Mod send | The composer in a session pane, `user` and `bang` commands, pending and queued rows, remote `send`. Edit, Cancel and Send now on a queued row, and Stop, are not in it | "The inbox", "How things flow", "`send`", "The memory bound" |
 | 12 Command list | The session pane's command list from `init.json` and `commands_changed`, the provisional disk list, Terminal only built-ins, the starting state and the rows that wait for it | "Starting", "The command list", "Attach" |
 | 13 Question cards | The session pane's question card from `request` lines and `state.requests`, the `answer` command for an answer and a cancel, the card's end on `answered`, `cancelled` and a refused ack, the asking sub-agent | "Permissions and questions", "Attach", "Sub-agents", "Limits" |
+| 14 Approval cards | The session pane's approval card from `request` lines, `state.requests` and stubs, the bounded input, the `answer` command for Allow once, Always allow, Deny and Deny and stop, the card's end as for question cards, the asking sub-agent | "Permissions and questions", "Commands", "Sub-agents", "Limits" |
 | 17 Lifecycle | Ended, Resume, Continue in chat, mismatch | "Ended, with Resume", "Continue in chat", "Mismatch" |
 
 ## Not yet measured
