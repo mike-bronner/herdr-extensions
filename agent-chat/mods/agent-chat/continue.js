@@ -2,6 +2,12 @@ import { installText } from "./install.js";
 import { UUID, absolute, listSessions } from "./launch.js";
 
 export const PROMPT_CHARS = 200;
+export const EXIT_WAIT_MS = 30000;
+export const EXIT_STEP_MS = 250;
+export const EXIT_CHARS = 500;
+export const SWITCH_LABEL = "agent-chat.terminal";
+
+export const exitArgs = (terminal) => ["send", "--json", "--if", "idle", terminal, "--", "/exit"];
 
 const plain = /^[A-Za-z0-9_-]{1,128}$/;
 const text = (value) => typeof value === "string" && value !== "";
@@ -14,6 +20,9 @@ function parse(raw) {
     return null;
   }
 }
+
+const hcError = (result) => parse(result?.stdout)?.error ?? parse(result?.stderr)?.error ?? null;
+const hcGet = (hc, terminal) => Promise.resolve().then(() => hc(["get", "--json", terminal])).catch(() => null);
 
 export function continueTarget(request, spaces) {
   if (!text(request?.terminal) || !text(request.pane)) return null;
@@ -35,12 +44,41 @@ export async function claudeState(terminals, terminal, hc) {
   if (typeof entry?.state === "string" && entry.state !== "live") return "gone";
   const listed = listedAgent(entry);
   if (listed) return claudeNamed([listed]);
-  const result = await Promise.resolve().then(() => hc(["get", "--json", terminal])).catch(() => null);
+  const result = await hcGet(hc, terminal);
+  if (!entry && result?.code !== 0 && hcError(result)?.kind === "not_found") return "gone";
   const core = result?.code === 0 ? parse(result.stdout) : null;
   if (!text(core?.state)) return "unknown";
   if (core.state !== "live") return "gone";
   const names = [core.status?.app, core.foreground?.name, core.foreground?.argv?.[0]].filter(text);
   return names.length ? claudeNamed(names) : "unknown";
+}
+
+export async function shellStays(terminal, hc) {
+  const result = await hcGet(hc, terminal);
+  const core = result?.code === 0 ? parse(result.stdout) : null;
+  if (UUID.test(core?.labels?.[SWITCH_LABEL] ?? "")) return true;
+  return Number.isInteger(core?.pid) && Number.isInteger(core.foreground?.pid) && core.pid !== core.foreground.pid;
+}
+
+export async function switchLabel(terminal, hc) {
+  const result = await hcGet(hc, terminal);
+  const id = (result?.code === 0 ? parse(result.stdout) : null)?.labels?.[SWITCH_LABEL];
+  return UUID.test(id ?? "") ? id : null;
+}
+
+export async function exitClaude({ terminal, claude, stays, io, show }) {
+  if ((await claude()) !== "running") return null;
+  if (!(await stays())) return { refused: "alone" };
+  show({ exiting: true });
+  const sent = await Promise.resolve().then(() => io.hc(exitArgs(terminal))).catch((error) => ({ code: null, stderr: String(error?.message ?? error) }));
+  if (sent?.code !== 0 && hcError(sent)?.kind === "status_mismatch") return { refused: "working" };
+  if (sent?.code !== 0) return { failure: "exit", reason: String(hcError(sent)?.message ?? (sent?.stderr || sent?.stdout || "")).trim().slice(-EXIT_CHARS) || null };
+  const until = io.now() + EXIT_WAIT_MS;
+  for (;;) {
+    if ((await claude()) === "gone") return null;
+    if (io.now() >= until) return { refused: "exit" };
+    await io.sleep(EXIT_STEP_MS);
+  }
 }
 
 export function ownSession(raw, terminal) {

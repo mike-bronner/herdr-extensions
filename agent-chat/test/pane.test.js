@@ -32,7 +32,7 @@ const make = () => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make();`,
-  herdr: ["checking", "focused", "home", "layout", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "theme"]
+  herdr: ["checking", "focused", "home", "layout", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "theme"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -42,17 +42,18 @@ export async function resolve(specifier, context, next) {
 }`)}`);
 
 const { CONTINUE_SIZE, default: Pane, continueChat, terminalChat, toggle } = await import("../mods/agent-chat-pane/main.js");
-const { localTerminal, newChat, nextView, pairOf, shownOf, switchCommand, withChat } = await import("../mods/agent-chat-pane/pair.js");
+const { SWITCHING_MS, SWITCH_MS, TAKEOVER_KEY, TAKING_KEY, hostedOf, localTerminal, newChat, nextView, pairOf, shownOf, switchCommand, takingNow, withChat, withSwitch, withTakeover, withTaking, withoutTaking } = await import("../mods/agent-chat-pane/pair.js");
 
 const claude = { name: "Claude Code", agent: true, icon: "icons/claude.svg", tint: false };
 const term = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "tab1", title: "claude", name: null, cwd: "/home/me/work", status: "working", program: claude, focused: false, zoomed: false, ...extra });
 const chat = (extra = {}) => ({ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", title: "agent-chat", name: null, focused: false, zoomed: false, ...extra });
 const plain = (extra = {}) => ({ pane: "p2", terminal: "t2", tab: "tab1", title: "zsh", name: null, cwd: "/home/me", status: null, program: { name: "zsh", shell: true }, focused: false, zoomed: false, ...extra });
 
-let livePanes, store, commands, focusedNow, shownProps, waiting, checkingNow, position, appSettings, notes, overlays, overlayRefusal;
+let livePanes, liveSpaces, store, commands, focusedNow, shownProps, waiting, checkingNow, position, appSettings, notes, overlays, overlayRefusal;
 
 beforeEach(() => {
   livePanes = [term(), chat(), plain()];
+  liveSpaces = [{ id: "s1", machine: null, tabs: [{ id: "tab1" }] }, { id: "vps/s2", machine: "vps", tabs: [{ id: "vps/tab7" }] }];
   store = { "agent-chat.panes": { t1: ["chat1"] } };
   commands = [];
   focusedNow = { pane: "p1", terminal: "t1" };
@@ -82,6 +83,7 @@ beforeEach(() => {
     run: (name, args) => { commands.push([name, args]); return null; },
     setShared: (key, value) => { store[key] = value; return null; },
     shared: (key) => store[key],
+    spaces: () => liveSpaces,
     theme: () => new Proxy({}, { get: (_t, k) => String(k) }),
   };
 });
@@ -188,7 +190,7 @@ test("the shown view is the zoomed one of the pair, and the switch moves the zoo
   assert.deepEqual(switchCommand(pair({}, { zoomed: true }), "chat"), ["pane.focus", { pane: "chat1" }], "zoom on the zoomed pane would unzoom it");
 });
 
-test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status, focus on click, and the four pane buttons on hover", () => {
+test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status, focus on click, and the switch and the four pane buttons on hover", () => {
   livePanes = [term(), plain({ status: "blocked" })];
   const { texts, clicks, icons } = draw("p2");
   assert.deepEqual(texts, ["zsh", "~", "Needs you"]);
@@ -196,11 +198,14 @@ test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status
   click(clicks, "pane-head-p2");
   assert.deepEqual(commands, [["pane.focus", { pane: "p2" }]]);
   const hover = draw("p2", { hovered: true });
-  assert.deepEqual(hover.icons, ["mods/agent-chat-pane/split-right.svg", "mods/agent-chat-pane/split-down.svg", "mods/agent-chat-pane/zoom.svg", "mods/agent-chat-pane/close.svg"]);
+  assert.deepEqual(hover.icons, ["mods/agent-chat-pane/terminal.svg", "mods/agent-chat-pane/message-square.svg", "mods/agent-chat-pane/split-right.svg", "mods/agent-chat-pane/split-down.svg", "mods/agent-chat-pane/zoom.svg", "mods/agent-chat-pane/close.svg"]);
   commands = [];
   for (const id of ["ph-r-p2", "ph-d-p2", "ph-z-p2", "ph-x-p2"]) assert.equal(click(hover.clicks, id).stopped, 1, id);
   assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p2" }], ["pane.split", { direction: "down", pane: "p2" }], ["pane.zoom", { pane: "p2" }], ["pane.close", { pane: "p2" }]]);
-  assert.ok(!["ph-views-p2", "ph-terminal-p2", "ph-chat-p2", "ph-latest-p2"].some((id) => hover.ids.includes(id)), "no switch and no Latest");
+  assert.ok(marked("ph-terminal-p2") && !marked("ph-chat-p2"), "the switch marks the terminal");
+  assert.ok(!hover.ids.includes("ph-latest-p2"), "no Latest");
+  livePanes = [plain(), { pane: "m1", terminal: null, mod: "notes", tab: "tab1", title: "notes", name: null, focused: false, zoomed: false }];
+  assert.ok(!draw("m1", { hovered: true }).ids.includes("ph-views-m1"), "another mod's pane gets no switch");
   livePanes = [plain({ zoomed: true, status: "done", name: "build" })];
   const zoomed = draw("p2", { hovered: true });
   assert.deepEqual(zoomed.texts, ["build", "~"]);
@@ -218,7 +223,7 @@ const inert = (pane) => {
   }
 };
 
-const CONTROLS = { p1: ["views", "terminal", "chat", ...TOOLS], chat1: ["latest", "views", "terminal", "chat", ...TOOLS], p2: TOOLS };
+const CONTROLS = { p1: ["views", "terminal", "chat", ...TOOLS], chat1: ["latest", "views", "terminal", "chat", ...TOOLS], p2: ["views", "terminal", "chat", ...TOOLS] };
 const controls = (pane) => CONTROLS[pane].map((k) => `ph-${k}-${pane}`);
 const PANES = ["p1", "chat1", "p2"];
 const STATUSES = ["working", "blocked", "done", "idle", null];
@@ -743,4 +748,208 @@ test("the header copy's continue command runs Continue in chat", async () => {
   waiting.shift()("continue");
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(overlays.length, 1);
+});
+
+const HOSTED_ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
+const OTHER_ID = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+const hostedChat = (extra = {}) => chat({ pane: "chatH", ...extra });
+
+test("hostedOf takes a hosted chat pane's session from the shared record, and nothing from a malformed entry", () => {
+  const record = { chatH: { session: HOSTED_ID, machine: null }, bad: { session: "x" }, none: null };
+  assert.equal(hostedOf(record, "chatH"), HOSTED_ID);
+  for (const pane of ["bad", "none", "gone"]) assert.equal(hostedOf(record, pane), null, pane);
+  for (const value of [null, undefined, "x", []]) assert.equal(hostedOf(value, "chatH"), null);
+});
+
+test("withSwitch keys the request by pane, keeps other fresh requests and drops stale, future and malformed ones", () => {
+  const now = 100000;
+  const value = {
+    fresh: { session: OTHER_ID, at: now - 1000 },
+    stale: { session: OTHER_ID, at: now - SWITCH_MS },
+    future: { session: OTHER_ID, at: now + 1 },
+    bad: { session: "x", at: now },
+    chatH: { session: OTHER_ID, at: now - 5 },
+  };
+  assert.deepEqual(withSwitch(value, "chatH", HOSTED_ID, now), { fresh: { session: OTHER_ID, at: now - 1000 }, chatH: { session: HOSTED_ID, at: now } });
+  assert.deepEqual(withSwitch(null, "chatH", HOSTED_ID, now), { chatH: { session: HOSTED_ID, at: now } });
+});
+
+test("a hosted chat pane's header shows the switch with Chat marked, and Terminal asks the chat copies through agent-chat.switch with the pane and its session", () => {
+  livePanes = [hostedChat()];
+  store["agent-chat.hosted"] = { chatH: { session: HOSTED_ID, machine: null } };
+  const { clicks, ids } = draw("chatH", { hovered: true });
+  assert.ok(ids.includes("ph-views-chatH"));
+  assert.ok(marked("ph-chat-chatH") && !marked("ph-terminal-chatH"));
+  assert.equal(click(clicks, "ph-chat-chatH").stopped, 1);
+  assert.deepEqual(commands, [], "Chat on the chat does nothing");
+  assert.equal(store["agent-chat.switch"], undefined);
+  const before = Date.now();
+  assert.equal(click(clicks, "ph-terminal-chatH").stopped, 1);
+  assert.deepEqual(commands, [["agent-chat.switch", undefined]]);
+  assert.deepEqual(Object.keys(store["agent-chat.switch"]), ["chatH"]);
+  assert.equal(store["agent-chat.switch"].chatH.session, HOSTED_ID);
+  assert.ok(store["agent-chat.switch"].chatH.at >= before);
+  assert.deepEqual(overlays, []);
+  assert.deepEqual(notes, []);
+});
+
+test("an agent-chat pane the hosted record does not name, and one with a malformed entry, get no switch", () => {
+  livePanes = [hostedChat()];
+  for (const record of [undefined, {}, { chatH: { session: "nope" } }]) {
+    store["agent-chat.hosted"] = record;
+    assert.ok(!draw("chatH", { hovered: true }).ids.includes("ph-views-chatH"), JSON.stringify(record));
+  }
+});
+
+test("a refused agent-chat.switch command shows Herdr's reason", () => {
+  livePanes = [hostedChat()];
+  store["agent-chat.hosted"] = { chatH: { session: HOSTED_ID, machine: null } };
+  const { clicks } = draw("chatH", { hovered: true });
+  globalThis.host.run = () => { throw new Error("no such mod"); };
+  click(clicks, "ph-terminal-chatH");
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "error");
+  assert.match(notes[0].body, /no such mod/);
+});
+
+const UUID_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const splitShows = (pane, tab = "tab1") => (name) => {
+  if (name === "pane.split") livePanes = [...livePanes, { pane, terminal: null, mod: "agent-chat", tab, title: "agent-chat", name: null, focused: false, zoomed: false }];
+};
+
+test("a terminal pane's Chat opens no dialog: it splits a chat pane with a takeover token, swaps it into the terminal's place, and hands the work over through agent-chat.takeover, and Terminal on it does nothing", async () => {
+  livePanes = [plain()];
+  const run = globalThis.host.run;
+  globalThis.host.run = (name, args) => {
+    splitShows("chatT")(name);
+    return run(name, args);
+  };
+  const { clicks } = draw("p2", { hovered: true });
+  assert.equal(click(clicks, "ph-terminal-p2").stopped, 1);
+  await flush();
+  assert.deepEqual(commands, []);
+  const before = Date.now();
+  assert.equal(click(clicks, "ph-chat-p2").stopped, 1);
+  await until(() => store["agent-chat.takeover"]);
+  const [split, swap] = commands;
+  assert.deepEqual(Object.keys(split[1].props), ["takeover"]);
+  const token = split[1].props.takeover;
+  assert.match(token, UUID_TOKEN);
+  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p2", mod: "agent-chat", props: { takeover: token } }], ["pane.swap", { pane: "chatT", target: "p2" }]]);
+  assert.deepEqual(Object.keys(store["agent-chat.takeover"]), [token]);
+  const { at, ...entry } = store["agent-chat.takeover"][token];
+  assert.deepEqual(entry, { terminal: "t2", pane: "p2", chat: "chatT", machine: null, cwd: "/home/me" });
+  assert.ok(at >= before);
+  assert.deepEqual(overlays, []);
+  assert.deepEqual(notes, []);
+  assert.equal(store["agent-chat.switch"], undefined);
+});
+
+test("a remote terminal pane's Chat names the terminal, pane and machine as Herdr does, and a folder Herdr does not know as null", async () => {
+  livePanes = [plain({ pane: "vps/p3", terminal: "vps/t7", tab: "vps/tab7", cwd: null })];
+  const run = globalThis.host.run;
+  globalThis.host.run = (name, args) => {
+    splitShows("vps/chatT", "vps/tab7")(name);
+    return run(name, args);
+  };
+  const { clicks } = draw("vps/p3", { hovered: true });
+  click(clicks, "ph-chat-vps/p3");
+  await until(() => store["agent-chat.takeover"]);
+  const { at, ...entry } = Object.values(store["agent-chat.takeover"])[0];
+  assert.deepEqual(entry, { terminal: "vps/t7", pane: "vps/p3", chat: "vps/chatT", machine: "vps", cwd: null });
+  assert.deepEqual(commands[1], ["pane.swap", { pane: "vps/chatT", target: "vps/p3" }]);
+});
+
+test("a split Herdr refuses, a chat pane that never shows, and a swap Herdr refuses each leave the terminal in place, hand nothing over and say why, and a refused swap closes the new chat pane", async () => {
+  livePanes = [plain()];
+  globalThis.host.run = (name) => {
+    commands.push([name]);
+    throw new Error("layout unavailable");
+  };
+  click(draw("p2", { hovered: true }).clicks, "ph-chat-p2");
+  await until(() => notes.length === 1);
+  assert.match(notes[0].body, /layout unavailable/);
+  assert.deepEqual(commands, [["pane.split"]]);
+  notes = [];
+  commands = [];
+  globalThis.host.run = (name, args) => { commands.push([name, args]); return null; };
+  click(draw("p2", { hovered: true }).clicks, "ph-chat-p2");
+  await until(() => notes.length === 1);
+  assert.deepEqual(commands.map(([name]) => name), ["pane.split"]);
+  notes = [];
+  commands = [];
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    splitShows("chatT")(name);
+    if (name === "pane.swap") throw new Error("not in the same tab");
+    return null;
+  };
+  click(draw("p2", { hovered: true }).clicks, "ph-chat-p2");
+  await until(() => notes.length === 1);
+  assert.match(notes[0].body, /not in the same tab/);
+  assert.deepEqual(commands.map(([name, args]) => [name, args.pane]), [["pane.split", "p2"], ["pane.swap", "chatT"], ["pane.close", "chatT"]]);
+  assert.equal(store["agent-chat.takeover"], undefined);
+  assert.deepEqual(store["agent-chat.taking"], {});
+  assert.deepEqual(overlays, []);
+});
+
+test("a second Chat on a terminal while its takeover runs starts nothing and says so: one split and one hand-off entry, and only a record past the switch run lets Chat start again", async () => {
+  livePanes = [plain()];
+  const run = globalThis.host.run;
+  globalThis.host.run = (name, args) => {
+    splitShows(`chatT${commands.length}`)(name);
+    return run(name, args);
+  };
+  const before = Date.now();
+  click(draw("p2", { hovered: true }).clicks, "ph-chat-p2");
+  await until(() => store["agent-chat.takeover"]);
+  assert.ok(store["agent-chat.taking"].t2 >= before);
+  click(draw("p2", { hovered: true }).clicks, "ph-chat-p2");
+  await until(() => notes.length === 1);
+  await flush();
+  assert.equal(notes[0].level, "info");
+  assert.equal(commands.filter(([name]) => name === "pane.split").length, 1);
+  assert.equal(Object.keys(store["agent-chat.takeover"]).length, 1);
+  store["agent-chat.taking"] = { t2: Date.now() - SWITCHING_MS };
+  click(draw("p2", { hovered: true }).clicks, "ph-chat-p2");
+  await until(() => commands.filter(([name]) => name === "pane.split").length === 2);
+});
+
+test("a terminal whose tab Herdr lists in no space opens nothing and says why", async () => {
+  livePanes = [plain({ tab: "lost" })];
+  click(draw("p2", { hovered: true }).clicks, "ph-chat-p2");
+  await until(() => notes.length === 1);
+  assert.deepEqual(commands, []);
+});
+
+test("a terminal paired with an old terminal chat keeps the zoom switch and never opens the in-place flow", () => {
+  const { clicks } = draw("p1", { hovered: true });
+  click(clicks, "ph-chat-p1");
+  click(clicks, "ph-terminal-p1");
+  assert.deepEqual(commands, [["pane.zoom", { pane: "chat1" }], ["pane.zoom", { pane: "p1" }]]);
+  assert.deepEqual(overlays, []);
+  assert.equal(store["agent-chat.switch"], undefined);
+});
+
+test("the taking record holds a terminal for SWITCHING_MS, and drops stale, future and malformed entries on each write", () => {
+  const now = 500000;
+  assert.equal(TAKING_KEY, "agent-chat.taking");
+  assert.equal(SWITCHING_MS, 120000);
+  assert.ok(takingNow({ t2: now - SWITCHING_MS + 1 }, "t2", now));
+  for (const value of [{ t2: now - SWITCHING_MS }, { t2: now + 1 }, { t2: "x" }, { t3: now }, null]) assert.equal(takingNow(value, "t2", now), false, JSON.stringify(value));
+  const value = { "vps/t7": now - 5, t2: now - SWITCHING_MS, bad: "x", "": now };
+  assert.deepEqual(withTaking(value, "t2", now), { "vps/t7": now - 5, t2: now });
+  assert.deepEqual(withoutTaking({ "vps/t7": now - 5, t2: now - 1, old: now - SWITCHING_MS }, "t2", now), { "vps/t7": now - 5 });
+});
+
+test("withTakeover keys the hand-off by token, keeps other fresh entries and drops stale, future and non-token ones", () => {
+  const now = 100000;
+  const token = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
+  const other = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  const old = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const entry = { terminal: "t1", pane: "p1", chat: "chatT", machine: null, cwd: "/work/demo" };
+  const value = { [other]: { ...entry, at: now - 10 }, [old]: { ...entry, at: now - SWITCH_MS }, [token]: { ...entry, at: now + 1 }, bad: { ...entry, at: now } };
+  assert.equal(TAKEOVER_KEY, "agent-chat.takeover");
+  assert.deepEqual(withTakeover(value, token, entry, now), { [other]: value[other], [token]: { ...entry, at: now } });
+  assert.deepEqual(withTakeover(null, token, entry, now), { [token]: { ...entry, at: now } });
 });

@@ -1,5 +1,11 @@
 export const PANES_KEY = "agent-chat.panes";
 export const LATEST_KEY = "agent-chat.latest";
+export const HOSTED_KEY = "agent-chat.hosted";
+export const SWITCH_KEY = "agent-chat.switch";
+export const TAKEOVER_KEY = "agent-chat.takeover";
+export const TAKING_KEY = "agent-chat.taking";
+export const SWITCH_MS = 10000;
+export const SWITCHING_MS = 120000;
 
 const listOf = (panes) => (Array.isArray(panes) ? panes : []).filter((p) => p && typeof p === "object");
 
@@ -56,3 +62,26 @@ export function switchCommand(pair, view) {
   const target = pair[view];
   return target.zoomed ? ["pane.focus", { pane: target.pane }] : ["pane.zoom", { pane: target.pane }];
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const recordOf = (value) => (value !== null && typeof value === "object" && !Array.isArray(value) ? value : {});
+
+export function hostedOf(record, pane) {
+  const entry = recordOf(record)[pane];
+  return UUID.test(entry?.session ?? "") ? entry.session : null;
+}
+
+export function withSwitch(record, pane, session, now) {
+  const fresh = Object.entries(recordOf(record)).filter(([id, entry]) => id !== pane && UUID.test(entry?.session ?? "") && Number.isFinite(entry.at) && now - entry.at >= 0 && now - entry.at < SWITCH_MS);
+  return { ...Object.fromEntries(fresh), [pane]: { session, at: now } };
+}
+
+export function withTakeover(record, token, { terminal, pane, chat, machine, cwd }, now) {
+  const fresh = Object.entries(recordOf(record)).filter(([id, entry]) => id !== token && UUID.test(id) && Number.isFinite(entry?.at) && now - entry.at >= 0 && now - entry.at < SWITCH_MS);
+  return { ...Object.fromEntries(fresh), [token]: { terminal, pane, chat, machine, cwd, at: now } };
+}
+
+const taking = (record, now) => Object.fromEntries(Object.entries(recordOf(record)).filter(([terminal, at]) => terminal !== "" && Number.isFinite(at) && now - at >= 0 && now - at < SWITCHING_MS));
+export const takingNow = (record, terminal, now) => Object.hasOwn(taking(record, now), terminal);
+export const withTaking = (record, terminal, now) => ({ ...taking(record, now), [terminal]: now });
+export const withoutTaking = (record, terminal, now) => Object.fromEntries(Object.entries(taking(record, now)).filter(([id]) => id !== terminal));

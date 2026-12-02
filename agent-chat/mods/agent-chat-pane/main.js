@@ -1,7 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, focused, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, theme, home, layout } from "herdr";
-import { LATEST_KEY, PANES_KEY, localTerminal, newChat, nextView, pairOf, shownOf, switchCommand, withChat } from "./pair.js";
+import { checking, focused, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, theme, home, layout } from "herdr";
+import { randomUUID } from "crypto";
+import { HOSTED_KEY, LATEST_KEY, PANES_KEY, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, hostedOf, localTerminal, newChat, nextView, pairOf, shownOf, switchCommand, takingNow, withChat, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
 
 const SPLIT_MS = 500;
 const SPLIT_STEP_MS = 50;
@@ -54,22 +55,24 @@ export async function terminalChat(cx) {
     failed("Focus a terminal on this computer first, then open Agent chat.", "info");
     return;
   }
+  const chat = await splitChat({ pane, props: { terminal: target.terminal } }, cx);
+  if (chat) setShared(PANES_KEY, withChat(shared(PANES_KEY), panes(), target.terminal, chat));
+}
+
+async function splitChat({ pane, props }, cx) {
   const before = panes();
   try {
-    run("pane.split", { direction: "right", pane, mod: "agent-chat", props: { terminal: target.terminal } });
+    run("pane.split", { direction: "right", pane, mod: "agent-chat", props });
   } catch (error) {
     failed(`Herdr could not open a chat pane: ${String(error?.message ?? error)}`);
-    return;
+    return null;
   }
   for (let waited = 0; ; waited += SPLIT_STEP_MS) {
     const chat = newChat(before, panes());
-    if (chat) {
-      setShared(PANES_KEY, withChat(shared(PANES_KEY), panes(), target.terminal, chat));
-      return;
-    }
+    if (chat) return chat;
     if (waited >= SPLIT_MS) {
       failed("Herdr could not open a chat pane.");
-      return;
+      return null;
     }
     await cx.sleep(SPLIT_STEP_MS);
   }
@@ -89,6 +92,52 @@ export function continueChat() {
     openOverlay({ mod: "agent-chat", kind: "dialog", ...CONTINUE_SIZE, props: { continue: { terminal: target.terminal, pane, space: target.space ?? null, cwd: target.cwd ?? null } } });
   } catch (error) {
     failed(`Herdr could not open Continue in chat: ${String(error?.message ?? error)}`);
+  }
+}
+
+let taking = false;
+
+export async function chatInPlace(p, cx) {
+  if (!p?.terminal || taking) return;
+  const space = spaces().find((item) => (item.tabs ?? []).some((tab) => tab.id === p.tab));
+  if (!space) {
+    failed("Herdr does not list this terminal's tab in a space, so no chat was opened.");
+    return;
+  }
+  if (takingNow(shared(TAKING_KEY), p.terminal, Date.now())) {
+    failed("A switch of this terminal to a chat already runs. Wait for its outcome.", "info");
+    return;
+  }
+  taking = true;
+  setShared(TAKING_KEY, withTaking(shared(TAKING_KEY), p.terminal, Date.now()));
+  const untake = () => setShared(TAKING_KEY, withoutTaking(shared(TAKING_KEY), p.terminal, Date.now()));
+  try {
+    const token = randomUUID();
+    const chat = await splitChat({ pane: p.pane, props: { takeover: token } }, cx);
+    if (!chat) return untake();
+    try {
+      run("pane.swap", { pane: chat, target: p.pane });
+    } catch (error) {
+      failed(`Herdr could not put the chat in the terminal's place: ${String(error?.message ?? error)}. The terminal stays.`);
+      try {
+        run("pane.close", { pane: chat });
+      } catch {}
+      return untake();
+    }
+    setShared(TAKEOVER_KEY, withTakeover(shared(TAKEOVER_KEY), token, { terminal: p.terminal, pane: p.pane, chat, machine: space.machine ?? null, cwd: p.cwd ?? null }, Date.now()));
+  } finally {
+    taking = false;
+  }
+}
+
+export function terminalInPlace(pane) {
+  const session = hostedOf(shared(HOSTED_KEY), pane);
+  if (!session) return;
+  setShared(SWITCH_KEY, withSwitch(shared(SWITCH_KEY), pane, session, Date.now()));
+  try {
+    run("agent-chat.switch");
+  } catch (error) {
+    failed(`Herdr could not reach the chat: ${String(error?.message ?? error)}`);
   }
 }
 
@@ -127,26 +176,38 @@ export default class Pane extends View {
         .when(tab, el => el.aria_selected(marked))
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          act();
+          act(cx);
         }))
       .child(svg(`mods/agent-chat-pane/${icon}.svg`).size(14));
   }
 
-  switcher(t, pair, pane, hovered) {
-    const shown = shownOf(pair);
-    const show = (view) => () => run(...switchCommand(pair, view));
+  switcher(t, pane, hovered, { shown, show, tips }) {
     return h_flex()
       .id(`ph-views-${pane}`)
       .flex_none()
       .gap(2)
       .when(hovered, el => el.role("tab_list"))
-      .child(this.button(t, `ph-terminal-${pane}`, "terminal", show("terminal"), hovered, { marked: shown === "terminal", tip: "Show terminal", tab: true }))
-      .child(this.button(t, `ph-chat-${pane}`, "message-square", show("chat"), hovered, { marked: shown === "chat", tip: "Show chat", tab: true }));
+      .child(this.button(t, `ph-terminal-${pane}`, "terminal", (cx) => show("terminal", cx), hovered, { marked: shown === "terminal", tip: tips.terminal, tab: true }))
+      .child(this.button(t, `ph-chat-${pane}`, "message-square", (cx) => show("chat", cx), hovered, { marked: shown === "chat", tip: tips.chat, tab: true }));
+  }
+
+  views(p, pair) {
+    const pane = p.pane;
+    if (pair) return { shown: shownOf(pair), show: (view) => run(...switchCommand(pair, view)), tips: { terminal: "Show terminal", chat: "Show chat" } };
+    const shown = p.mod === "agent-chat" ? (hostedOf(shared(HOSTED_KEY), pane) ? "chat" : null) : p.terminal ? "terminal" : null;
+    if (!shown) return null;
+    const show = (view, cx) => {
+      if (view === shown) return;
+      if (view === "terminal") terminalInPlace(pane);
+      else cx.spawn(async (cx) => chatInPlace(panes().find((item) => item.pane === pane), cx));
+    };
+    return { shown, show, tips: { terminal: "Continue in a terminal", chat: "Continue in chat" } };
   }
 
   tools(t, p, pair, chat, hovered) {
     const pane = p.pane;
     const command = (name, args) => () => run(name, args);
+    const views = this.views(p, pair);
     return h_flex()
       .id(`ph-tools-${pane}`)
       .absolute()
@@ -163,7 +224,7 @@ export default class Pane extends View {
         cx.notify();
       })
       .when(chat, el => el.child(this.button(t, `ph-latest-${pane}`, "arrow-down", () => setShared(LATEST_KEY, { pane, at: Date.now() }), hovered, { tip: "Jump to latest" })))
-      .when(Boolean(pair), el => el.child(this.switcher(t, pair, pane, hovered)))
+      .when(Boolean(views), el => el.child(this.switcher(t, pane, hovered, views)))
       .child(this.button(t, `ph-r-${pane}`, "split-right", command("pane.split", { direction: "right", pane }), hovered))
       .child(this.button(t, `ph-d-${pane}`, "split-down", command("pane.split", { direction: "down", pane }), hovered))
       .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", command("pane.zoom", { pane }), hovered))

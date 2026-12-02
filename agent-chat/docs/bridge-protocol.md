@@ -418,7 +418,10 @@ gives up at once and the terminal dialog shows.
   terminal pane with a chat pane in the same tab. It writes one more shared
   value, `agent-chat.latest`, as `{ "pane": "<chat pane>", "at": <ms> }`,
   which jumps that panel to its newest row once per `at`. Only the header
-  copy of the focused pane acts on the switch key.
+  copy of the focused pane acts on the switch key. On a hosted chat pane it
+  also writes `agent-chat.switch`, and on a terminal pane its Chat writes
+  `agent-chat.takeover` and `agent-chat.taking` (see host-protocol.md,
+  "Switch between chat and terminal").
 - On every beat a panel checks its pane. It keeps the pane it knows while
   Herdr lists it as a chat pane and the record does not give it to another
   terminal. Otherwise it takes the one pane recorded for its terminal, or
@@ -529,9 +532,10 @@ message.
 The `SessionStart` hook writes `sessions/<terminal>.json` when an interactive
 session starts in a Herdr terminal: a new session, a resume, a `/clear` or a
 compaction. The panel reads it to find the transcript of the session in its
-terminal before the first turn ends. Continue in chat reads its
-`session_id` and `cwd` to resume the terminal's last session in a chat
-(host-protocol.md, "Continue in chat (D9)").
+terminal before the first turn ends. Continue in chat, and the pane
+header's Chat switch, read its `session_id` and `cwd` to resume the
+terminal's last session in a chat (host-protocol.md, "Continue in chat
+(D9)" and "Chat, from a terminal pane").
 
 ```json
 {

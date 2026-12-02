@@ -71,6 +71,9 @@ const { permissionStops } = await import("../mods/agent-chat/permission.js");
 const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-chat/panel.js");
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS } = await import("../mods/agent-chat/preview.js");
+const { SWITCHING_MS, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
+const { draftKey } = await import("../mods/agent-chat/composer.js");
+const { filesKey } = await import("../mods/agent-chat/attach.js");
 const { REFRESH_MS } = await import("../mods/agent-chat/keep.js");
 const { ATTACH_BYTES, RECHECK_MS, STALE_MS, TAIL_TIMEOUT_MS } = await import("../mods/agent-chat/source.js");
 const { LEAD_ID, STEP_LENGTH, cleanStep, crewHeading, stepOf } = await import("../mods/agent-chat/doing.js");
@@ -9182,7 +9185,7 @@ const listedTerminal = (address, claude) => {
 };
 const coreTerminal = (address, claude) => ({ address, state: "live", status: claude ? { app: claude, state: "idle" } : null, foreground: claude ? { argv: ["claude"], name: "2.1.334" } : { argv: ["/bin/zsh", "-l"], name: "zsh" } });
 
-async function continueFrom(target, { claude = "zsh", hold = false } = {}) {
+async function continueFrom(target, { claude = "zsh", hold = false, start = null } = {}) {
   const { continueChat } = await import("../mods/agent-chat-pane/main.js");
   const Built = await copyOf(`continue-${(paneCount += 1)}`);
   const terminal = target.terminal;
@@ -9226,7 +9229,8 @@ async function continueFrom(target, { claude = "zsh", hold = false } = {}) {
     return read(...args);
   };
   globalThis.shownProps = { pane: target.pane };
-  continueChat();
+  if (start) start();
+  else continueChat();
   assert.equal(copies.overlays.length, 1);
   return copies;
 }
@@ -9454,4 +9458,924 @@ test("a chat pane whose resume start finds an alive host by then says so and run
   assert.equal(copies.chat.chat.failure.error, "running");
   assert.deepEqual(hcRuns(calls), []);
   assert.equal(sessionsCalls(calls).length, 2);
+});
+
+const splits = () => commands.filter(([name]) => name === "pane.split").map(([, args]) => args);
+const labels = (calls) => calls.filter(([kind, args]) => kind === "hc" && args[0] === "label").map(([, args]) => args);
+const claudeRunning = (address) => ({ address, state: "live", status: "idle", report: { app: "claude-code", state: "idle" }, program: CLAUDE_PROGRAM });
+const SWITCH_PANE = "chat-switch";
+
+function listen() {
+  const listening = [];
+  globalThis.host.nextCommand = () => new Promise((resolve) => listening.push(resolve));
+  return listening;
+}
+
+function switchMachine(calls, listening, { address = "t77", machine = null, sessions = () => [continueEntry(SESSION_ID)], shows = true } = {}) {
+  const prefix = machine ? `${machine}/` : "";
+  livePanes = [{ pane: `${prefix}${SWITCH_PANE}`, terminal: null, mod: "agent-chat", tab: machine ? "vps/tab7" : "tab1" }];
+  liveSpaces = chatSpaces();
+  store["agent-chat.hosted"] = { [`${prefix}${SWITCH_PANE}`]: { session: SESSION_ID, machine } };
+  const hc = globalThis.host.hc;
+  globalThis.host.hc = async (args) => {
+    if (args[0] !== "label") return hc(args);
+    calls.push(["hc", args]);
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+  const exec = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (args[1] !== "sessions") return exec(command, args, options);
+    calls.push(["exec", command, args, options]);
+    return { code: 0, stdout: JSON.stringify({ sessions: sessions() }), stderr: "" };
+  };
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    if (name === "agent-chat.switch") listening.splice(0).forEach((resolve) => resolve("switch"));
+    if (name === "pane.split" && shows) {
+      livePanes = [...livePanes, { pane: `${prefix}term-new`, terminal: address, tab: machine ? "vps/tab7" : "tab1" }];
+      live = [...live, { ...claudeRunning(address), argv: args.argv }];
+    }
+    if (name === "pane.close") livePanes = livePanes.filter((p) => p.pane !== args.pane);
+    return null;
+  };
+  commands = [];
+}
+
+test("Terminal in a hosted chat pane's header sends the host's stop, waits for the host to end, then opens claude --resume in the session's folder in the chat's place, across the copies", async () => {
+  const { terminalInPlace } = await import("../mods/agent-chat-pane/main.js");
+  const listening = listen();
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  switchMachine(calls, listening);
+  store["agent-chat.hosted"] = { [SWITCH_PANE]: { session: SESSION_ID, machine: null } };
+  terminalInPlace(SWITCH_PANE);
+  await until(() => controlFiles("stop").length === 1);
+  const [stop] = controlFiles("stop");
+  assert.deepEqual(stop, { protocol: 1, id: stop.id, from: view.from, at: stop.at, cmd: "stop" });
+  assert.deepEqual(store["agent-chat.switch"], {}, "the chat copy took the request");
+  await settle();
+  assert.deepEqual(splits(), [], "no terminal while the host runs");
+  assert.deepEqual(commands, [["agent-chat.switch", undefined]]);
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  assert.deepEqual(sessionsCalls(calls).map(([, , args, options]) => [args, options]), [[[chatHostPath, "sessions", "--cwd", "/work/demo"], { on: null, timeout: TAIL_TIMEOUT_MS }]]);
+  assert.deepEqual(labels(calls), [labelArgs("t77", SESSION_ID)]);
+  assert.deepEqual(commands, [
+    ["agent-chat.switch", undefined],
+    ["pane.split", splitArgs({ id: SESSION_ID, pane: SWITCH_PANE, cwd: "/work/demo" })],
+    ["pane.swap", { pane: "term-new", target: SWITCH_PANE }],
+    ["pane.close", { pane: SWITCH_PANE }],
+  ]);
+  assert.deepEqual(notes, []);
+  assert.equal(view.switching, false);
+  assert.deepEqual(store["agent-chat.switching"], {});
+});
+
+test("Terminal on a remote hosted chat pane stops the host through send, and opens the terminal on that machine with on once the tail shows its exit", async () => {
+  const { terminalInPlace } = await import("../mods/agent-chat-pane/main.js");
+  const listening = listen();
+  let ended;
+  const exit = { seq: 1, at: 1, ...exitOf("stopped") };
+  const state = { protocol: 1, version: OWN.version, id: SESSION_ID, run: 1, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, cwd: "/home/me/site" };
+  const { view, calls } = await remotePane({ state: { cwd: "/home/me/site" }, wait: () => new Promise((resolve) => (ended = resolve)) });
+  switchMachine(calls, listening, { address: "vps/t77", machine: "vps" });
+  store["agent-chat.hosted"] = { [`vps/${SWITCH_PANE}`]: { session: SESSION_ID, machine: "vps" } };
+  terminalInPlace(`vps/${SWITCH_PANE}`);
+  const sent = () => calls.filter(([kind, , args]) => kind === "exec" && args[1] === "send").map(([, , args, options]) => [JSON.parse(args.slice(4).join("")), options]);
+  await until(() => sent().length === 1 && ended);
+  assert.equal(sent()[0][0].cmd, "stop");
+  assert.equal(sent()[0][1].on, "vps");
+  await settle();
+  assert.deepEqual(splits(), []);
+  ended({ code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 2, gap: false, lines: [exit], live: null, state: { ...state, ended: { at: 1, code: 0, reason: "stopped", unsent: [] } }, alive: false, init: null }), stderr: "" });
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  assert.equal(view.chat.end.kind, "ended");
+  assert.deepEqual(sessionsCalls(calls).map(([, , args, options]) => [args, options]), [[[`.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, "sessions", "--cwd", "/home/me/site"], { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
+  assert.deepEqual(labels(calls), [labelArgs("vps/t77", SESSION_ID)]);
+  assert.deepEqual(commands.slice(1), [
+    ["pane.split", splitArgs({ id: SESSION_ID, pane: `vps/${SWITCH_PANE}`, cwd: "/home/me/site" })],
+    ["pane.swap", { pane: "vps/term-new", target: `vps/${SWITCH_PANE}` }],
+    ["pane.close", { pane: `vps/${SWITCH_PANE}` }],
+  ]);
+});
+
+test("a switch request for another session, or a stale one, starts nothing in a chat copy", async () => {
+  const listening = listen();
+  const { calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  switchMachine(calls, listening);
+  for (const request of [{ session: CONTINUE_ID, at: Date.now() }, { session: SESSION_ID, at: Date.now() - 60000 }]) {
+    store["agent-chat.switch"] = { [SWITCH_PANE]: request };
+    listening.splice(0).forEach((resolve) => resolve("switch"));
+    await settle();
+  }
+  assert.deepEqual(controlFiles("stop"), []);
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(commands, []);
+});
+
+test("when the host does not end, or the terminal never shows in a pane, the chat pane stays and a notice gives the reason", async (t) => {
+  const listening = listen();
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  switchMachine(calls, listening, { shows: false });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  store["agent-chat.switch"] = { [SWITCH_PANE]: { session: SESSION_ID, at: Date.now() } };
+  listening.splice(0).forEach((resolve) => resolve("switch"));
+  await until(() => controlFiles("stop").length === 1);
+  t.mock.timers.tick(31000);
+  await until(() => notes.length === 1);
+  assert.equal(notes[0].level, "error");
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(commands, []);
+  assert.equal(view.switching, false);
+  t.mock.timers.reset();
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  notes = [];
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  store["agent-chat.switch"] = { [SWITCH_PANE]: { session: SESSION_ID, at: Date.now() } };
+  listening.splice(0).forEach((resolve) => resolve("switch"));
+  await until(() => splits().length === 1);
+  t.mock.timers.tick(11000);
+  await until(() => notes.length === 1);
+  assert.deepEqual(commands, [["pane.split", splitArgs({ id: SESSION_ID, pane: SWITCH_PANE, cwd: "/work/demo" })]], "the chat pane stays, and nothing is closed");
+  assert.deepEqual(labels(calls), []);
+  assert.equal(controlFiles("stop").length, 1, "an ended host gets no second stop");
+  assert.equal(view.switching, false);
+});
+
+const NEW_SESSION = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const ask = (listening) => {
+  store["agent-chat.switch"] = { [SWITCH_PANE]: { session: SESSION_ID, at: Date.now() } };
+  listening.splice(0).forEach((resolve) => resolve("switch"));
+};
+
+test("after a /clear the switch resumes the session id state.json names now, and checks that id for a live host", async () => {
+  const listening = listen();
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo", session_id: SESSION_ID } });
+  let sessions = [continueEntry(SESSION_ID), continueEntry(NEW_SESSION, "alive")];
+  switchMachine(calls, listening, { sessions: () => sessions });
+  hostAppend(SESSION_ID, [], { session_id: NEW_SESSION, ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  hostAppend(SESSION_ID, [exitOf("stopped")]);
+  await view.source.tick();
+  await until(() => view.chat.end && view.chat.session === NEW_SESSION);
+  ask(listening);
+  await until(() => notes.length === 1);
+  assert.deepEqual(splits(), [], "a live host for the new id stops the switch");
+  notes = [];
+  sessions = [continueEntry(SESSION_ID, "alive"), continueEntry(NEW_SESSION)];
+  ask(listening);
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  assert.deepEqual(splits(), [splitArgs({ id: NEW_SESSION, pane: SWITCH_PANE, cwd: "/work/demo" })]);
+  assert.deepEqual(labels(calls), [labelArgs("t77", NEW_SESSION)]);
+  assert.deepEqual(notes, []);
+});
+
+test("two chat copies of one session take one switch request between them: one stop, one terminal, and the request is gone", async () => {
+  const listening = listen();
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  const { view: copy } = await open({ session: SESSION_ID, machine: null });
+  await until(() => seen(copy).includes("Host reply 1"));
+  switchMachine(calls, listening);
+  ask(listening);
+  await until(() => controlFiles("stop").length === 1);
+  assert.deepEqual(store["agent-chat.switch"], {});
+  assert.equal([view, copy].filter((v) => v.switching).length, 1);
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await copy.source.tick();
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  await settle();
+  assert.equal(controlFiles("stop").length, 1);
+  assert.equal(splits().length, 1);
+  assert.deepEqual(store["agent-chat.switch"], {});
+  assert.deepEqual(notes, []);
+});
+
+test("a second switch while one runs, in the same copy or another copy of the session, starts nothing and gives a notice", async () => {
+  const listening = listen();
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  const { view: copy } = await open({ session: SESSION_ID, machine: null });
+  await until(() => seen(copy).includes("Host reply 1"));
+  switchMachine(calls, listening);
+  ask(listening);
+  await until(() => controlFiles("stop").length === 1);
+  const running = view.switching ? view : copy;
+  const other = running === view ? copy : view;
+  other.switchAsked(context());
+  running.switchAsked(context());
+  store["agent-chat.switch"] = { [SWITCH_PANE]: { session: SESSION_ID, at: Date.now() } };
+  other.switchAsked(context());
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "info");
+  store["agent-chat.switch"] = { [SWITCH_PANE]: { session: SESSION_ID, at: Date.now() } };
+  running.switchAsked(context());
+  assert.equal(notes.length, 2);
+  assert.ok(!other.switching);
+  assert.deepEqual(store["agent-chat.switch"], {});
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await copy.source.tick();
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  await settle();
+  assert.equal(controlFiles("stop").length, 1);
+  assert.equal(splits().length, 1);
+  assert.equal(running.switching, false);
+  assert.deepEqual(store["agent-chat.switching"], {});
+});
+
+test("a stop the inbox write cannot deliver, and a switch that throws, each give a notice and end the switch", async () => {
+  const listening = listen();
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  switchMachine(calls, listening);
+  const write = globalThis.host.writeTextFile;
+  globalThis.host.writeTextFile = async (...a) => {
+    if (a[0].startsWith(join(hostDir(), "in"))) throw new Error("disk full");
+    return write(...a);
+  };
+  ask(listening);
+  await until(() => notes.length === 1);
+  globalThis.host.writeTextFile = write;
+  assert.equal(notes[0].level, "error");
+  assert.equal(view.switching, false);
+  assert.deepEqual(store["agent-chat.switching"], {});
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(commands, []);
+  notes = [];
+  const spacesNow = globalThis.host.spaces;
+  globalThis.host.spaces = () => {
+    throw new Error("model gone");
+  };
+  ask(listening);
+  await until(() => notes.length === 1);
+  globalThis.host.spaces = spacesNow;
+  assert.match(notes[0].body, /model gone/);
+  assert.equal(view.switching, false);
+  assert.deepEqual(store["agent-chat.switching"], {});
+  assert.deepEqual(controlFiles("stop"), []);
+});
+
+function exitsOn(calls, { exits = true, own = false, sent = { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" } } = {}) {
+  const hc = globalThis.host.hc;
+  let ended = false;
+  globalThis.host.hc = async (args) => {
+    if (args[0] === "get" && live.some((entry) => entry.address === args[2]) && !ended) {
+      calls.push(["hc", args]);
+      return { code: 0, stdout: JSON.stringify({ address: args[2], state: "live", pid: 10, foreground: { pid: own ? 10 : 11, name: "", argv: [] } }), stderr: "" };
+    }
+    if (args[0] !== "send") return hc(args);
+    calls.push(["hc", args]);
+    const terminal = args[args.indexOf("--") - 1];
+    if (exits && sent.code === 0) setTimeout(() => {
+      ended = true;
+      live = [listedTerminal(terminal, "zsh")];
+    }, 50);
+    return sent;
+  };
+}
+const exitSends = (calls) => calls.filter(([kind, args]) => kind === "hc" && args[0] === "send").map(([, args]) => args);
+const typedExit = (terminal) => ["send", "--json", "--if", "idle", terminal, "--", "/exit"];
+const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+async function takeoverFrom(target, { claude = "zsh", setup = null } = {}) {
+  const { chatInPlace } = await import("../mods/agent-chat-pane/main.js");
+  const Built = await copyOf(`takeover-${(paneCount += 1)}`);
+  const chat = `${target.machine ? `${target.machine}/` : ""}chat-t-${paneCount}`;
+  live = [listedTerminal(target.terminal, claude)];
+  livePanes = [{ pane: target.pane, terminal: target.terminal, tab: target.tab, cwd: target.cwd }];
+  liveSpaces = chatSpaces();
+  commands = [];
+  const copies = { chat: null, pane: chat, token: null };
+  const build = (props) => {
+    globalThis.shownProps = props;
+    building.now = true;
+    try {
+      const view = new Built();
+      views.push(view);
+      view.init(props, herdrContext());
+      return view;
+    } finally {
+      building.now = false;
+    }
+  };
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    if (name === "pane.split") {
+      livePanes = [...livePanes, { pane: chat, terminal: null, mod: "agent-chat", tab: target.tab }];
+      copies.token = args.props.takeover;
+      copies.chat = build(args.props);
+    }
+    if (name === "pane.close") livePanes = livePanes.filter((p) => p.pane !== args.pane);
+    return null;
+  };
+  const building = buildingRefuses();
+  setup?.();
+  await chatInPlace({ pane: target.pane, terminal: target.terminal, tab: target.tab, cwd: target.cwd }, context());
+  return copies;
+}
+
+const TAKE_LOCAL = { tab: "tab1", pane: "p1", terminal: "t1", cwd: "/work/elsewhere", machine: null };
+const TAKE_REMOTE = { tab: "vps/tab7", pane: "vps/p3", terminal: "vps/t7", cwd: "/home/me/site", machine: "vps" };
+const handedOver = (copies, target = TAKE_LOCAL) => [
+  ["pane.split", { direction: "right", pane: target.pane, mod: "agent-chat", props: { takeover: copies.token } }],
+  ["pane.swap", { pane: copies.pane, target: target.pane }],
+];
+const backed = async (copies) => {
+  draw(copies.chat);
+  clickOn("chat-back-terminal", context());
+  await settle();
+};
+
+test("Chat in a terminal pane's header opens no dialog: a chat pane takes the terminal's place at once, resumes the terminal's own session from the bridge record, and parks the terminal only once the chat is attached", async (t) => {
+  const calls = continueMachine(t, { record: {} });
+  const copies = await takeoverFrom(TAKE_LOCAL);
+  assert.deepEqual(commands, handedOver(copies), "the chat is in the terminal's place before any host call");
+  assert.match(copies.token, UUID_ID);
+  assert.ok(copies.chat.takeover, "the pane runs the switch itself");
+  await until(() => copies.chat.chat?.attached && seen(copies.chat).includes("Host reply 1"));
+  assert.deepEqual(commands, [...handedOver(copies), ["terminal.park", { terminal: "t1" }]]);
+  const [run] = hcRuns(calls);
+  assert.equal(run[run.indexOf("--id") + 1], CONTINUE_ID);
+  assert.ok(run.includes("--resume"));
+  assert.equal(run[run.indexOf("--cwd") + 1], RESUME_CWD);
+  assert.deepEqual(store["agent-chat.hosted"], { [copies.pane]: { session: CONTINUE_ID, machine: null, takeover: copies.token } });
+  assert.deepEqual(store["agent-chat.takeover"], {});
+  assert.deepEqual(store["agent-chat.taking"], {}, "the parked terminal takes Chat again");
+  assert.deepEqual(exitSends(calls), []);
+  assert.equal(copies.chat.takeover, null);
+  assert.deepEqual(notes, []);
+});
+
+test("Chat on a terminal where Claude Code runs types /exit only through the idle check, waits until it ends, and starts the chat after that", async (t) => {
+  const calls = continueMachine(t, { record: {} });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(calls) });
+  await until(() => exitSends(calls).length === 1);
+  assert.deepEqual(exitSends(calls), [typedExit("t1")]);
+  assert.equal(copies.chat.takeover.exiting, true);
+  assert.deepEqual(hcRuns(calls), [], "nothing starts while Claude Code runs");
+  await until(() => copies.chat.chat?.attached);
+  assert.deepEqual(commands, [...handedOver(copies), ["terminal.park", { terminal: "t1" }]]);
+  assert.equal(hcRuns(calls).length, 1);
+  assert.deepEqual(notes, []);
+});
+
+test("Chat on a terminal whose session has no transcript starts a fresh chat in the same folder and machine, and parks the terminal once it is attached", async (t) => {
+  const calls = continueMachine(t, { record: {}, sessions: () => [continueEntry(PICKED_ID)] });
+  const copies = await takeoverFrom(TAKE_LOCAL);
+  await until(() => copies.chat.chat?.attached);
+  const [run] = hcRuns(calls);
+  const id = run[run.indexOf("--id") + 1];
+  assert.match(id, UUID_ID);
+  assert.ok(![CONTINUE_ID, PICKED_ID].includes(id));
+  assert.ok(!run.includes("--resume"));
+  assert.equal(run[run.indexOf("--cwd") + 1], RESUME_CWD);
+  assert.deepEqual(store["agent-chat.hosted"][copies.pane], { session: id, machine: null, takeover: copies.token });
+  assert.deepEqual(commands.at(-1), ["terminal.park", { terminal: "t1" }]);
+});
+
+test("Chat on a remote terminal takes the session from its agent-chat.terminal label, reads no bridge record, and resumes it on that machine", async (t) => {
+  const calls = continueMachine(t, { remote: true, sessions: () => [continueEntry(PICKED_ID)], core: { "vps/t7": { address: "vps/t7", state: "live", labels: { "agent-chat.terminal": PICKED_ID } } } });
+  const copies = await takeoverFrom(TAKE_REMOTE);
+  await until(() => copies.chat.chat?.attached);
+  await until(() => commands.length === 3);
+  assert.deepEqual(commands, [...handedOver(copies, TAKE_REMOTE), ["pane.close", { pane: "vps/p3" }]], "the switch made this terminal, so it is closed, not parked");
+  const [run] = hcRuns(calls);
+  assert.deepEqual([run[run.indexOf("--id") + 1], run[run.indexOf("--on") + 1], run.includes("--resume")], [PICKED_ID, "vps", true]);
+  assert.deepEqual(store["agent-chat.hosted"][copies.pane], { session: PICKED_ID, machine: "vps", takeover: copies.token });
+  assert.ok(!copies.chat.takeover);
+});
+
+test("Chat on a terminal whose Claude Code is not idle refuses with working in the pane, starts nothing, and Back to terminal swaps the terminal back and closes the chat pane", async (t) => {
+  const calls = continueMachine(t, { record: {} });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(calls, { sent: { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch" } }), stderr: "" } }) });
+  await until(() => copies.chat.takeover.refused);
+  assert.equal(copies.chat.takeover.refused, "working");
+  assert.deepEqual(exitSends(calls), [typedExit("t1")]);
+  assert.deepEqual([hcRuns(calls), sessionsCalls(calls)], [[], []]);
+  await backed(copies);
+  assert.deepEqual(commands, [...handedOver(copies), ["pane.swap", { pane: copies.pane, target: "p1" }], ["pane.close", { pane: copies.pane }]]);
+  assert.equal(store["agent-chat.hosted"], undefined);
+});
+
+test("Chat refuses in the pane, types nothing and offers Back, when Claude Code is the terminal's own program or Herdr cannot tell whether it runs", async (t) => {
+  for (const [claude, own, refused] of [["claude-code", true, "alone"], ["unlisted", false, "unknown"]]) {
+    const calls = continueMachine(t, { record: {}, core: own ? {} : { t1: null } });
+    const copies = await takeoverFrom(TAKE_LOCAL, { claude, setup: () => exitsOn(calls, { own }) });
+    await until(() => copies.chat.takeover.refused);
+    assert.equal(copies.chat.takeover.refused, refused);
+    assert.deepEqual(store["agent-chat.taking"], {}, refused);
+    assert.deepEqual(exitSends(calls), [], refused);
+    assert.deepEqual(hcRuns(calls), []);
+    draw(copies.chat);
+    assert.ok(globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === "chat-back-terminal"), refused);
+  }
+});
+
+test("Chat refuses when Claude Code does not exit within the wait, and fails with hc's reason when /exit cannot be typed, and starts nothing", async (t) => {
+  const calls = continueMachine(t, { record: {} });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(calls, { exits: false }) });
+  await until(() => exitSends(calls).length === 1);
+  await settle();
+  t.mock.timers.tick(31000);
+  await until(() => copies.chat.takeover.refused);
+  t.mock.timers.reset();
+  assert.equal(copies.chat.takeover.refused, "exit");
+  assert.deepEqual([hcRuns(calls), sessionsCalls(calls)], [[], []]);
+  const blocked = continueMachine(t, { record: {} });
+  const again = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(blocked, { sent: { code: 2, stdout: "", stderr: JSON.stringify({ error: { message: "the terminal is blocked" } }) } }) });
+  await until(() => again.chat.takeover.failure);
+  assert.deepEqual([again.chat.takeover.failure, again.chat.takeover.reason], ["exit", "the terminal is blocked"]);
+  assert.deepEqual(hcRuns(blocked), []);
+  assert.ok(!commands.some(([name]) => name === "terminal.park"));
+});
+
+test("a takeover copy that closes while Claude Code exits in the terminal writes no start offer and no hosted record, parks nothing and shows no notice", async (t) => {
+  const calls = continueMachine(t, { record: {} });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(calls) });
+  await until(() => exitSends(calls).length === 1);
+  await copies.chat.close();
+  await until(() => sessionsCalls(calls).length === 1);
+  await settle();
+  assert.deepEqual([store["agent-chat.start"], store["agent-chat.hosted"]], [undefined, undefined]);
+  assert.deepEqual(commands, handedOver(copies));
+  assert.deepEqual([hcRuns(calls), notes], [[], []]);
+});
+
+test("Chat on a terminal the switch made closes it once the chat attaches: through Herdr's pane close, else hc kill on its machine, and parks it only when both fail", async (t) => {
+  for (const [closes, killed] of [[true, null], [false, 0], [false, 1]]) {
+    const calls = continueMachine(t, { record: {}, core: { t1: { address: "t1", state: "live", labels: { "agent-chat.terminal": CONTINUE_ID } } } });
+    const copies = await takeoverFrom(TAKE_LOCAL, { setup: () => {
+      const run = globalThis.host.run;
+      globalThis.host.run = (name, args) => {
+        if (name === "pane.close" && args.pane === "p1" && !closes) throw new Error("pane busy");
+        return run(name, args);
+      };
+      const hc = globalThis.host.hc;
+      globalThis.host.hc = async (args) => {
+        if (args[0] !== "kill") return hc(args);
+        calls.push(["hc", args]);
+        return { code: killed, stdout: "{}", stderr: "" };
+      };
+    } });
+    await until(() => copies.chat.chat?.attached && !copies.chat.takeover);
+    await settle();
+    const tail = closes ? [["pane.close", { pane: "p1" }]] : killed === 0 ? [] : [["terminal.park", { terminal: "t1" }]];
+    assert.deepEqual(commands, [...handedOver(copies), ...tail], `${closes} ${killed}`);
+    assert.deepEqual(calls.filter(([kind, args]) => kind === "hc" && args[0] === "kill").map(([, args]) => args), closes ? [] : [killArgs("t1")]);
+    assert.deepEqual(store["agent-chat.taking"], {});
+  }
+});
+
+test("a takeover whose install runs past the switch run keeps its terminal's taking mark fresh, so a second Chat there still starts nothing", async (t) => {
+  const calls = continueMachine(t, { record: {} });
+  let release;
+  const exec = globalThis.host.exec;
+  globalThis.host.exec = (command, args, options) => (args[1] === "version" && !release ? new Promise((resolve) => (release = () => resolve(exec(command, args, options)))) : exec(command, args, options));
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const copies = await takeoverFrom(TAKE_LOCAL);
+  await until(() => release);
+  for (let waited = 0; waited <= SWITCHING_MS; waited += 10000) {
+    t.mock.timers.tick(10000);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  const { chatInPlace } = await import("../mods/agent-chat-pane/main.js");
+  await chatInPlace({ pane: TAKE_LOCAL.pane, terminal: TAKE_LOCAL.terminal, tab: TAKE_LOCAL.tab, cwd: TAKE_LOCAL.cwd }, context());
+  assert.deepEqual(commands, handedOver(copies));
+  assert.deepEqual(store["agent-chat.takeover"], {});
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "info");
+  assert.deepEqual(hcRuns(calls), []);
+  release();
+  t.mock.timers.reset();
+  await until(() => copies.chat.chat?.attached);
+});
+
+test("a chat that fails to start keeps the terminal unparked, and Back to terminal puts it back; a swap Herdr refuses keeps both panes and says why", async (t) => {
+  const calls = continueMachine(t, { record: {} });
+  const hc = globalThis.host.hc;
+  globalThis.host.hc = async (args) => (args[0] === "run" ? (calls.push(["hc", args]), { code: 1, stdout: "", stderr: "hc refused" }) : hc(args));
+  const copies = await takeoverFrom(TAKE_LOCAL);
+  await until(() => copies.chat.chat?.failure);
+  assert.ok(!commands.some(([name]) => name === "terminal.park"));
+  const run = globalThis.host.run;
+  globalThis.host.run = (name, args) => {
+    if (name === "pane.swap") throw new Error("not in the same tab");
+    return run(name, args);
+  };
+  await backed(copies);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].body, /not in the same tab/);
+  assert.deepEqual(commands, handedOver(copies));
+  assert.deepEqual(Object.keys(store["agent-chat.taking"]), ["t1"]);
+  globalThis.host.run = run;
+  await backed(copies);
+  assert.deepEqual(commands.slice(2), [["pane.swap", { pane: copies.pane, target: "p1" }], ["pane.close", { pane: copies.pane }]]);
+  assert.deepEqual(store["agent-chat.taking"], {});
+});
+
+test("a takeover whose started host ends before its first state offers Back to terminal and stops refreshing the terminal's taking mark", async (t) => {
+  const calls = continueMachine(t, { remote: true, sessions: () => [continueEntry(PICKED_ID)], core: { "vps/t7": { address: "vps/t7", state: "live", labels: { "agent-chat.terminal": PICKED_ID } } } });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const copies = await takeoverFrom(TAKE_REMOTE, { setup: () => {
+    let tails = null;
+    const hc = globalThis.host.hc;
+    globalThis.host.hc = async (args) => {
+      if (args[0] === "run") tails = 0;
+      return hc(args);
+    };
+    const exec = globalThis.host.exec;
+    globalThis.host.exec = async (command, args, options) => (args[1] === "tail" && tails !== null && (tails += 1) > 1 ? { code: 3, stdout: JSON.stringify({ error: "no-host" }), stderr: "" } : exec(command, args, options));
+  } });
+  await until(() => copies.chat.chat?.end);
+  assert.equal(copies.chat.chat.end.kind, "missing");
+  assert.equal(copies.chat.chat.attached, false);
+  assert.equal(hcRuns(calls).length, 1);
+  const marked = store["agent-chat.taking"]["vps/t7"];
+  assert.ok(Number.isFinite(marked));
+  t.mock.timers.tick(11000);
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(store["agent-chat.taking"]["vps/t7"], marked);
+  t.mock.timers.reset();
+  draw(copies.chat);
+  assert.ok(globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === "chat-back-terminal"));
+  await backed(copies);
+  assert.deepEqual(commands, [...handedOver(copies, TAKE_REMOTE), ["pane.swap", { pane: copies.pane, target: "vps/p3" }], ["pane.close", { pane: copies.pane }]]);
+  assert.deepEqual(store["agent-chat.taking"], {});
+});
+
+test("a park Herdr refuses keeps the terminal and the attached chat and shows Herdr's reason", async (t) => {
+  continueMachine(t, { record: {} });
+  const copies = await takeoverFrom(TAKE_LOCAL, { setup: () => {
+    const run = globalThis.host.run;
+    globalThis.host.run = (name, args) => {
+      if (name === "terminal.park") throw new Error("terminal busy");
+      return run(name, args);
+    };
+  } });
+  await until(() => notes.length === 1);
+  assert.match(notes[0].body, /terminal busy/);
+  assert.ok(copies.chat.chat.attached);
+  assert.deepEqual(commands, handedOver(copies));
+});
+
+test("a takeover pane that gets no hand-off says so and offers no action, and a restored pane whose token the hosted record names reopens its chat with no exit and no start", async (t) => {
+  const calls = continueMachine(t, { record: {} });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  liveSpaces = chatSpaces();
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: "chat-lost", terminal: null, mod: "agent-chat", tab: "tab1" }];
+  const { view } = await open({ takeover: CONTINUE_ID });
+  t.mock.timers.tick(11000);
+  await until(() => view.takeover.failure);
+  t.mock.timers.reset();
+  assert.equal(view.takeover.failure, "lost");
+  draw(view);
+  assert.ok(!globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === "chat-back-terminal"));
+  hostContinues(PICKED_ID, RESUME_CWD);
+  store["agent-chat.hosted"] = { "chat-lost": { session: PICKED_ID, machine: null, takeover: CONTINUE_ID } };
+  commands = [];
+  const { view: restored } = await open({ takeover: CONTINUE_ID });
+  await until(() => restored.chat?.attached);
+  assert.equal(restored.takeover, null);
+  assert.deepEqual([hcRuns(calls), exitSends(calls), commands], [[], [], []]);
+});
+
+test("the palette's Agent chat records its new pane as a hosted chat pane with its session and machine", async () => {
+  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
+  assert.deepEqual(store["agent-chat.hosted"], { [`chat-new-${paneCount}`]: { session: split.props.session, machine: null } });
+  const remote = await launchFrom({ space: "vps/s2", tab: "vps/tab7", pane: "vps/p3", terminal: null });
+  assert.deepEqual(store["agent-chat.hosted"][`chat-new-${paneCount}`], { session: remote.props.session, machine: "vps" });
+});
+
+test("Terminal on a running chat whose session has no transcript yet lists the sessions before the stop, then puts a terminal with a fresh claude in the session's folder in the chat's place", async () => {
+  const listening = listen();
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  const stopsAtList = [];
+  switchMachine(calls, listening, {
+    sessions: () => {
+      stopsAtList.push(controlFiles("stop").length);
+      return [];
+    },
+  });
+  ask(listening);
+  await until(() => controlFiles("stop").length === 1);
+  assert.deepEqual(stopsAtList, [0], "the list ran once, before the stop");
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  assert.deepEqual(labels(calls), [labelArgs("t77", SESSION_ID)]);
+  assert.deepEqual(commands, [
+    ["pane.split", splitArgs({ id: SESSION_ID, resume: false, pane: SWITCH_PANE, cwd: "/work/demo" })],
+    ["pane.swap", { pane: "term-new", target: SWITCH_PANE }],
+    ["pane.close", { pane: SWITCH_PANE }],
+  ]);
+  assert.equal(commands[0][1].argv[2], claudeLine(null));
+  assert.deepEqual(notes, []);
+});
+
+test("Terminal on a running chat whose sessions list fails sends no stop, so the host keeps running and the chat stays", async () => {
+  const listening = listen();
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  switchMachine(calls, listening);
+  const exec = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => (args[1] === "sessions" ? { code: 1, stdout: "", stderr: "no node" } : exec(command, args, options));
+  ask(listening);
+  await until(() => notes.length === 1);
+  await settle();
+  assert.equal(notes[0].level, "error");
+  assert.deepEqual(controlFiles("stop"), []);
+  assert.deepEqual(commands, []);
+  assert.equal(view.chat.end, null);
+  assert.equal(view.switching, false);
+});
+
+const NEW_CHAT_PANE = "chat-fresh";
+
+function newChatMachine(livePane = SWITCH_PANE) {
+  livePanes = [{ pane: livePane, terminal: null, mod: "agent-chat", tab: "tab1" }];
+  liveSpaces = chatSpaces();
+  store["agent-chat.hosted"] = { [livePane]: { session: SESSION_ID, machine: null } };
+  commands = [];
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    if (name === "pane.split" && args.mod === "agent-chat") livePanes = [...livePanes, { pane: NEW_CHAT_PANE, terminal: null, mod: "agent-chat", tab: "tab1" }];
+    if (name === "pane.close") livePanes = livePanes.filter((p) => p.pane !== args.pane);
+    return null;
+  };
+}
+
+test("an Ended bar for session-not-found offers New chat and no Resume, and New chat starts a fresh session in the same folder and machine through the launcher's start, in this chat's place, carrying the unsent messages and the draft", async () => {
+  const { view, cx } = await endedPane([exitOf("session-not-found", [UNSENT_ITEM])], { at: 1, code: 6, reason: "session-not-found", unsent: [UNSENT_ITEM] });
+  typeIn("My draft.", cx);
+  draw(view);
+  assert.ok(hasId("chat-new") && !hasId("chat-resume"));
+  newChatMachine();
+  clickOn("chat-new", cx);
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  const [[, split]] = commands;
+  const session = split.props.session;
+  assert.match(session, UUID);
+  assert.notEqual(session, SESSION_ID);
+  assert.deepEqual(commands, [
+    ["pane.split", { direction: "right", pane: SWITCH_PANE, mod: "agent-chat", props: { session, machine: null } }],
+    ["pane.swap", { pane: NEW_CHAT_PANE, target: SWITCH_PANE }],
+    ["pane.close", { pane: SWITCH_PANE }],
+  ]);
+  assert.deepEqual(Object.keys(store["agent-chat.start"]), [session]);
+  assert.equal(store["agent-chat.start"][session].folder, RESUME_CWD);
+  assert.equal(store["agent-chat.start"][session].resume, undefined);
+  assert.deepEqual(store["agent-chat.hosted"][NEW_CHAT_PANE], { session, machine: null });
+  assert.equal(globalThis.localStorage.getItem(draftKey(session)), "Then run the tests.\n\nMy draft.");
+  assert.deepEqual(JSON.parse(globalThis.localStorage.getItem(filesKey(session))), ["/work/a.md"]);
+  assert.deepEqual(notes, []);
+});
+
+test("an Ended bar for another reason offers no New chat, and New chat does nothing there", async () => {
+  const { view, cx } = await endedPane([exitOf("stopped")], { at: 1, code: 0, reason: "stopped", unsent: [] });
+  assert.ok(hasId("chat-resume") && !hasId("chat-new"));
+  newChatMachine();
+  view.newChat(cx);
+  await settle();
+  assert.deepEqual(commands, []);
+});
+
+test("New chat with no pane Herdr can name for the chat, or a split Herdr refuses, starts nothing, leaves no offer behind and says why", async () => {
+  const { view, cx } = await endedPane([exitOf("session-not-found")], { at: 1, code: 6, reason: "session-not-found", unsent: [] });
+  newChatMachine();
+  store["agent-chat.hosted"] = {};
+  view.newChat(cx);
+  await settle();
+  assert.deepEqual(commands, []);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "error");
+  notes = [];
+  newChatMachine();
+  const run = globalThis.host.run;
+  globalThis.host.run = (name, args) => {
+    if (name === "pane.split") throw new Error("layout unavailable");
+    return run(name, args);
+  };
+  view.newChat(cx);
+  await until(() => notes.length === 1);
+  assert.match(notes[0].body, /layout unavailable/);
+  assert.deepEqual(store["agent-chat.start"], {});
+  assert.equal(view.chat.fresh, false);
+  assert.deepEqual([...saved.keys()].filter((key) => key.startsWith("agent-chat.draft.") && !key.endsWith(SESSION_ID)), []);
+});
+
+test("New chat on a remote session's ended chat starts the fresh session on that machine, in the folder the host's state named", async () => {
+  const { view, cx } = await remotePane({ state: { cwd: "/home/me/site" } });
+  await until(() => view.chat.folder === "/home/me/site");
+  view.chat.end = { kind: "ended", reason: "session-not-found", unsent: [] };
+  newChatMachine(`vps/${SWITCH_PANE}`);
+  store["agent-chat.hosted"] = { [`vps/${SWITCH_PANE}`]: { session: SESSION_ID, machine: "vps" } };
+  view.newChat(cx);
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  const session = commands[0][1].props.session;
+  assert.deepEqual(commands[0], ["pane.split", { direction: "right", pane: `vps/${SWITCH_PANE}`, mod: "agent-chat", props: { session, machine: "vps" } }]);
+  assert.equal(store["agent-chat.start"][session].folder, "/home/me/site");
+});
+
+const STOPPED = { at: 1, code: 0, reason: "stopped", unsent: [] };
+
+test("Resume starts nothing while a switch of the session runs, and says why", async (t) => {
+  const listening = listen();
+  const { view, cx, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  switchMachine(calls, listening, { shows: false });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  ask(listening);
+  await until(() => controlFiles("stop").length === 1);
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: STOPPED });
+  await view.source.tick();
+  await until(() => splits().length === 1);
+  assert.ok(view.switching && view.chat.end);
+  view.resume(cx);
+  await settle();
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "info");
+  assert.deepEqual(hcRuns(calls), []);
+  assert.ok(!view.chat.resume?.busy);
+  t.mock.timers.tick(11000);
+  await until(() => !view.switching);
+  t.mock.timers.reset();
+  assert.deepEqual(hcRuns(calls), []);
+});
+
+test("after a swap Herdr refuses, the switch's terminal keeps the session, so Resume, New chat and a second switch start nothing while it lives", async () => {
+  const listening = listen();
+  const { view, cx, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  switchMachine(calls, listening);
+  const run = globalThis.host.run;
+  globalThis.host.run = (name, args) => {
+    if (name === "pane.swap") {
+      commands.push([name, args]);
+      throw new Error("not in the same tab");
+    }
+    return run(name, args);
+  };
+  ask(listening);
+  await until(() => controlFiles("stop").length === 1);
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: STOPPED });
+  await view.source.tick();
+  await until(() => notes.length === 1);
+  assert.match(notes[0].body, /not in the same tab/);
+  notes = [];
+  commands = [];
+  view.resume(cx);
+  view.chat.end = { kind: "ended", reason: "session-not-found", unsent: [] };
+  view.newChat(cx);
+  view.chat.end = { kind: "ended", reason: "stopped", unsent: [] };
+  ask(listening);
+  await settle();
+  assert.equal(notes.length, 3);
+  assert.ok(notes.slice(0, 2).every((note) => note.level === "info" && note.body.includes("t77")));
+  assert.match(notes[2].body, /t77/);
+  assert.deepEqual([hcRuns(calls), commands, splits()], [[], [], []]);
+  assert.equal(view.chat.fresh, undefined);
+});
+
+test("a terminal that Chat parked holds the session only while Claude Code runs in it: after Terminal and Chat with park, Resume and Terminal again each go ahead", async () => {
+  const refusesClose = () => {
+    const run = globalThis.host.run;
+    globalThis.host.run = (name, args) => {
+      if (name === "pane.close" && args.pane === "term-new") throw new Error("pane busy");
+      return run(name, args);
+    };
+  };
+  const listening = listen();
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  switchMachine(calls, listening);
+  let runs = 1;
+  resuming(calls, { run: () => {
+    hostResumes([historyPrompt(1), sdkReply(1)], (runs += 1));
+    return { code: 0, stdout: JSON.stringify({ address: "t36" }), stderr: "" };
+  } });
+  const terminal = (address) => live.find((entry) => entry.address === address);
+  const inner = globalThis.host.hc;
+  globalThis.host.hc = async (args) => {
+    if (args[0] === "label") {
+      const [key, value] = args[3].split("=");
+      live = live.map((entry) => (entry.address === args[2] ? { ...entry, labels: { [key]: value } } : entry));
+    }
+    if (args[0] === "get" && terminal(args[2])) {
+      calls.push(["hc", args]);
+      return { code: 0, stdout: JSON.stringify({ address: args[2], state: "live", pid: 10, foreground: { pid: 11, name: "zsh", argv: ["/bin/zsh"] }, labels: terminal(args[2]).labels ?? {} }), stderr: "" };
+    }
+    if (args[0] === "send") {
+      calls.push(["hc", args]);
+      const address = args[args.indexOf("--") - 1];
+      setTimeout(() => (live = live.map((entry) => (entry.address === address ? { ...entry, status: null, report: null, program: SHELL_PROGRAM } : entry))), 20);
+      return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
+    }
+    return inner(args);
+  };
+  ask(listening);
+  await until(() => controlFiles("stop").length === 1);
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: STOPPED });
+  await view.source.tick();
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  assert.deepEqual(terminal("t77").labels, { "agent-chat.terminal": SESSION_ID });
+  assert.equal(terminal("t77").argv.at(-1), SESSION_ID);
+  await view.close();
+
+  const switched = live;
+  const copies = await takeoverFrom({ tab: "tab1", pane: "term-new", terminal: "t77", cwd: "/work/demo", machine: null }, { setup: () => {
+    live = switched;
+    refusesClose();
+  } });
+  await until(() => copies.chat.chat?.attached && commands.some(([name]) => name === "terminal.park"));
+  assert.deepEqual(exitSends(calls), [typedExit("t77")]);
+  assert.deepEqual(commands.at(-1), ["terminal.park", { terminal: "t77" }], "a made terminal that Herdr will not close and hc cannot kill is parked");
+  assert.ok(calls.some(([kind, args]) => kind === "hc" && args[0] === "kill" && args[2] === "t77"));
+  assert.deepEqual([terminal("t77").state, terminal("t77").program, terminal("t77").labels], ["live", SHELL_PROGRAM, { "agent-chat.terminal": SESSION_ID }]);
+  assert.equal(hcRuns(calls).length, 1);
+
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: STOPPED });
+  await copies.chat.source.tick();
+  await until(() => copies.chat.chat.end);
+  copies.chat.resume(context());
+  await until(() => hcRuns(calls).length === 2 && copies.chat.chat.attached && !copies.chat.chat.end);
+
+  commands = [];
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    if (name === "pane.split") {
+      livePanes = [...livePanes, { pane: "term-2", terminal: "t78", tab: "tab1" }];
+      live = [...live, { ...claudeRunning("t78"), argv: args.argv }];
+    }
+    if (name === "pane.close") livePanes = livePanes.filter((p) => p.pane !== args.pane);
+    return null;
+  };
+  store["agent-chat.switch"] = { [copies.pane]: { session: SESSION_ID, at: Date.now() } };
+  copies.chat.switchAsked(context());
+  await until(() => controlFiles("stop").length === 2);
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: STOPPED });
+  await copies.chat.source.tick();
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  assert.deepEqual(commands, [
+    ["pane.split", splitArgs({ id: SESSION_ID, pane: copies.pane, cwd: "/work/demo" })],
+    ["pane.swap", { pane: "term-2", target: copies.pane }],
+    ["pane.close", { pane: copies.pane }],
+  ]);
+  assert.deepEqual(terminal("t78").labels, { "agent-chat.terminal": SESSION_ID });
+  assert.deepEqual(notes, []);
+});
+
+test("two chat panes on one session: a switch request for pane B is taken only by the copy in pane B", async () => {
+  const listening = listen();
+  const { view: a, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  const { view: b } = await open({ session: SESSION_ID, machine: null, pane: "chat-b" });
+  await until(() => seen(b).includes("Host reply 1"));
+  switchMachine(calls, listening);
+  livePanes = [...livePanes, { pane: "chat-b", terminal: null, mod: "agent-chat", tab: "tab1" }];
+  store["agent-chat.switch"] = { "chat-b": { session: SESSION_ID, at: Date.now() } };
+  globalThis.shownProps = { session: SESSION_ID, machine: null, pane: SWITCH_PANE };
+  a.switchAsked(context());
+  assert.ok(!a.switching);
+  assert.deepEqual(Object.keys(store["agent-chat.switch"]), ["chat-b"]);
+  globalThis.shownProps = { session: SESSION_ID, machine: null, pane: "chat-b" };
+  b.switchAsked(context());
+  assert.ok(b.switching);
+  assert.deepEqual(store["agent-chat.switch"], {});
+  await until(() => controlFiles("stop").length === 1);
+});
+
+test("New chat holds the carried draft in exactly one new chat: a refused split clears it and allows another try, a refused swap or close keeps the new chat and refuses a second New chat, and the ended chat keeps its own draft", async () => {
+  const { view, cx } = await endedPane([exitOf("session-not-found", [UNSENT_ITEM])], { at: 1, code: 6, reason: "session-not-found", unsent: [UNSENT_ITEM] });
+  typeIn("My draft.", cx);
+  const drafts = () => [...saved.keys()].filter((key) => key.startsWith("agent-chat.draft.") && !key.endsWith(SESSION_ID) && globalThis.localStorage.getItem(key));
+  const own = () => globalThis.localStorage.getItem(draftKey(SESSION_ID));
+  const ownBefore = own();
+  newChatMachine();
+  const run = globalThis.host.run;
+  const refusing = (refused) => (name, args) => {
+    if (name === refused) {
+      commands.push([name, args]);
+      throw new Error(`${refused} refused`);
+    }
+    return run(name, args);
+  };
+  globalThis.host.run = refusing("pane.split");
+  view.newChat(cx);
+  await until(() => notes.length === 1);
+  assert.deepEqual([drafts(), view.chat.fresh], [[], false]);
+  for (const refused of ["pane.swap", "pane.close"]) {
+    notes = [];
+    newChatMachine();
+    view.chat.fresh = false;
+    globalThis.host.run = refusing(refused);
+    view.newChat(cx);
+    await until(() => notes.length === 1);
+    assert.match(notes[0].body, new RegExp(`${refused} refused`));
+    assert.equal(view.chat.fresh, true, refused);
+    const session = splits()[0].props.session;
+    assert.equal(globalThis.localStorage.getItem(draftKey(session)), "Then run the tests.\n\nMy draft.", refused);
+    assert.deepEqual(JSON.parse(globalThis.localStorage.getItem(filesKey(session))), ["/work/a.md"], refused);
+    const before = commands.length;
+    view.newChat(cx);
+    await settle();
+    assert.equal(commands.length, before, `a second New chat after a refused ${refused} starts nothing`);
+  }
+  assert.equal(own(), ownBefore, "the ended chat keeps its own draft");
+  assert.equal(view.box.value(), "My draft.");
 });

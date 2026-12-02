@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PROMPT_CHARS, agoText, claudeState, continueTarget, continueText, findSession, ownSession, promptLine } from "../mods/agent-chat/continue.js";
+import { EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, ownSession, promptLine, shellStays, switchLabel } from "../mods/agent-chat/continue.js";
 import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 import { installText } from "../mods/agent-chat/install.js";
 
@@ -46,6 +46,7 @@ test("continueTarget takes the terminal, the pane, the space's machine and an ab
   assert.deepEqual(continueTarget({ terminal: "vps/t7", pane: "vps/p3", space: "vps/s2", cwd: "/home/me/site" }, SPACES), REMOTE);
   assert.equal(continueTarget({ terminal: "t1", pane: "p1", space: "s1", cwd: "~/demo" }, SPACES).cwd, null);
   assert.equal(continueTarget({ terminal: "t1", pane: "p1", space: "s1", cwd: null }, SPACES).cwd, null);
+  assert.deepEqual(continueTarget({ terminal: "t1", pane: "p1", space: "s1", cwd: "/work/demo", replace: true }, SPACES), LOCAL, "the dialog has no replace path");
   for (const request of [null, { pane: "p1", space: "s1" }, { terminal: "t1", space: "s1" }, { terminal: "t1", pane: "p1", space: "gone" }, { terminal: "", pane: "p1", space: "s1" }]) {
     assert.equal(continueTarget(request, SPACES), null, JSON.stringify(request));
   }
@@ -125,6 +126,16 @@ test("claudeState is unknown only when neither terminals() nor hc get can name t
     assert.deepEqual(calls, [["get", "--json", "t1"]]);
   }
   assert.equal(await claudeState([], "t1", undefined), "unknown");
+});
+
+test("claudeState reads gone for a terminal that terminals() no longer lists and hc get does not find", async () => {
+  for (const reply of [answer({ error: { kind: "not_found", message: "no terminal" } }, 3), { code: 3, stdout: "", stderr: JSON.stringify({ error: { kind: "not_found" } }) }]) {
+    const { calls, hc } = core(reply);
+    assert.equal(await claudeState([{ address: "t9", state: "live", program: SHELL }], "t1", hc), "gone");
+    assert.deepEqual(calls, [["get", "--json", "t1"]]);
+  }
+  const { hc } = core(answer({ error: { kind: "unavailable", message: "machine offline" } }, 3));
+  assert.equal(await claudeState([], "vps/t7", hc), "unknown");
 });
 
 test("ownSession takes the session id and folder from the terminal's own bridge record, and nothing from a malformed or foreign one", () => {
@@ -223,6 +234,128 @@ test("each state of the dialog has its own text, and the folder and machine reac
   assert.equal(texts[10], installText({ state: "checking" }, null));
   assert.equal(continueText({ install: { state: "installing" } }, "vps"), installText({ state: "installing" }, "vps"));
   for (const text of [texts[8], texts[9]]) assert.match(text, /\/work\/demo/);
+});
+
+function exiting({ states, sent = { code: 0, stdout: "{}", stderr: "" }, sendMs = 0, stays = true }) {
+  const calls = [];
+  const shown = [];
+  let clock = 0;
+  let asked = 0;
+  const io = {
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    hc: async (args) => {
+      calls.push(args);
+      clock += sendMs;
+      if (sent instanceof Error) throw sent;
+      return sent;
+    },
+  };
+  const claude = async () => states[Math.min(asked++, states.length - 1)];
+  return { calls, shown, clock: () => clock, reads: () => asked, run: (terminal = "t1") => exitClaude({ terminal, claude, stays: async () => stays, io, show: (patch) => shown.push(patch) }) };
+}
+
+test("exitClaude types /exit into a terminal where Claude Code runs, and waits until it reads gone", async () => {
+  const f = exiting({ states: ["running", "running", "running", "gone"] });
+  assert.equal(await f.run(), null);
+  assert.deepEqual(f.calls, [["send", "--json", "--if", "idle", "t1", "--", "/exit"]]);
+  assert.deepEqual(exitArgs("vps/t7"), ["send", "--json", "--if", "idle", "vps/t7", "--", "/exit"]);
+  assert.deepEqual(f.shown, [{ exiting: true }]);
+  const remote = exiting({ states: ["running", "gone"] });
+  await remote.run("vps/t7");
+  assert.deepEqual(remote.calls, [exitArgs("vps/t7")]);
+});
+
+test("exitClaude types nothing into a terminal with no Claude Code, or one Herdr cannot read, and leaves that to the checks after it", async () => {
+  for (const state of ["gone", "unknown"]) {
+    const f = exiting({ states: [state] });
+    assert.equal(await f.run(), null, state);
+    assert.deepEqual(f.calls, [], state);
+    assert.deepEqual(f.shown, [], state);
+  }
+});
+
+test("exitClaude refuses with exit when Claude Code still runs after EXIT_WAIT_MS, and fails with hc's reason when the send fails", async () => {
+  const stays = exiting({ states: ["running"] });
+  assert.deepEqual(await stays.run(), { refused: "exit" });
+  assert.ok(stays.clock() >= EXIT_WAIT_MS);
+  const unknown = exiting({ states: ["running", "unknown"] });
+  assert.deepEqual(await unknown.run(), { refused: "exit" }, "only gone ends the wait");
+  const blocked = exiting({ states: ["running"], sent: { code: 2, stdout: "", stderr: JSON.stringify({ error: { message: "the terminal is blocked" } }) } });
+  assert.deepEqual(await blocked.run(), { failure: "exit", reason: "the terminal is blocked" });
+  assert.equal(blocked.clock(), 0);
+  const thrown = exiting({ states: ["running"], sent: new Error("hc missing") });
+  assert.deepEqual(await thrown.run(), { failure: "exit", reason: "hc missing" });
+  const onStdout = exiting({ states: ["running"], sent: { code: 2, stdout: JSON.stringify({ error: { kind: "blocked", message: "t1 is blocked (question)" } }), stderr: "" } });
+  assert.deepEqual(await onStdout.run(), { failure: "exit", reason: "t1 is blocked (question)" });
+});
+
+test("exitClaude refuses with working when hc's idle condition fails, and reads the terminal no more", async () => {
+  for (const sent of [
+    { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch", message: "status_mismatch" } }), stderr: "" },
+    { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "status_mismatch", message: "status_mismatch" } }) },
+  ]) {
+    const f = exiting({ states: ["running", "gone"], sent });
+    assert.deepEqual(await f.run(), { refused: "working" });
+    assert.deepEqual(f.calls, [exitArgs("t1")]);
+    assert.equal(f.reads(), 1);
+    assert.equal(f.clock(), 0);
+  }
+  const passed = exiting({ states: ["running", "gone"], sent: { code: 0, stdout: JSON.stringify({ error: { kind: "status_mismatch" } }), stderr: "" } });
+  assert.equal(await passed.run(), null, "only a send that fails is a refusal");
+});
+
+test("exitClaude starts the exit wait when the send returns, so a send hc holds does not use up the wait", async () => {
+  const late = exiting({ states: [...Array(100).fill("running"), "gone"], sendMs: EXIT_WAIT_MS + 5000 });
+  assert.equal(await late.run(), null);
+  assert.ok(late.clock() > 2 * EXIT_WAIT_MS - 5000, String(late.clock()));
+  const stays = exiting({ states: ["running"], sendMs: EXIT_WAIT_MS + 5000 });
+  assert.deepEqual(await stays.run(), { refused: "exit" });
+  assert.ok(stays.clock() >= 2 * EXIT_WAIT_MS + 5000, String(stays.clock()));
+});
+
+test("exitClaude refuses with alone, and types nothing, when the terminal may not stay after the exit", async () => {
+  const f = exiting({ states: ["running", "gone"], stays: false });
+  assert.deepEqual(await f.run(), { refused: "alone" });
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.shown, []);
+  const idle = exiting({ states: ["gone"], stays: false });
+  assert.equal(await idle.run(), null, "a terminal with no Claude Code needs no exit");
+});
+
+test("shellStays holds when hc get shows a process above Claude Code, and fails closed otherwise", async () => {
+  const shell = core(answer({ address: "t1", state: "live", pid: 10, foreground: { pid: 11, name: "claude", argv: ["claude"] } }));
+  assert.equal(await shellStays("t1", shell.hc), true);
+  assert.deepEqual(shell.calls, [["get", "--json", "t1"]]);
+  const replies = [
+    answer({ address: "t1", state: "live", pid: 10, foreground: { pid: 10, name: "claude", argv: ["claude"] } }),
+    answer({ address: "t1", state: "live", pid: 10, foreground: null }),
+    answer({ address: "t1", state: "live", foreground: { pid: 11 } }),
+    answer({ address: "t1", state: "live", pid: 10, foreground: { pid: 11 } }, 1),
+    { code: 0, stdout: "not json", stderr: "" },
+    () => Promise.reject(new Error("hc is missing")),
+  ];
+  for (const reply of replies) {
+    const { hc } = core(reply);
+    assert.equal(await shellStays("t1", hc), false, String(reply?.stdout ?? reply));
+  }
+});
+
+test("shellStays holds for a terminal that carries the switch's agent-chat.terminal label, where sh and claude share one pid, and switchLabel reads that label's session id", async () => {
+  const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
+  assert.equal(SWITCH_LABEL, "agent-chat.terminal");
+  const labelled = (labels) => answer({ address: "t1", state: "live", pid: 10, foreground: { pid: 10, name: "claude", argv: ["claude"] }, labels });
+  const own = core(labelled({ [SWITCH_LABEL]: ID, "herdr.space": "s1" }));
+  assert.equal(await shellStays("t1", own.hc), true);
+  assert.equal(await switchLabel("t1", own.hc), ID);
+  for (const labels of [{}, { [SWITCH_LABEL]: "" }, { [SWITCH_LABEL]: "x" }, { "agent-chat.session": ID }, null]) {
+    const { hc } = core(labelled(labels));
+    assert.equal(await shellStays("t1", hc), false, JSON.stringify(labels));
+    assert.equal(await switchLabel("t1", hc), null, JSON.stringify(labels));
+  }
+  assert.equal(await switchLabel("t1", core(() => Promise.reject(new Error("hc is missing"))).hc), null);
 });
 
 test("promptLine shows a prompt on one line, cut to PROMPT_CHARS code points, and says when there is none", () => {

@@ -10,7 +10,8 @@ This folder has three parts:
   the command palette installs the host and starts a session with it.
   [docs/host-protocol.md](docs/host-protocol.md) is its contract.
 - `mods/agent-chat-pane`: a copy of Herdr's pane header with a Terminal |
-  Chat switch, and the palette's **Continue in chat**. `keys.json` binds its
+  Chat switch, which moves a session between a chat pane and Claude Code in
+  a terminal, and the palette's **Continue in chat**. `keys.json` binds its
   key.
 - `plugin`: the Claude Code plugin `herdr-agent-chat`. Its hooks hand each
   question, each permission prompt, each turn's final message and each
@@ -423,11 +424,72 @@ hooks only when it starts.
    Code found no conversation for the session, the bar offers no Resume
    either, because a resume would fail the same way. The bar then lists
    the messages that never reached Claude, with their files, so you can
-   copy them out. They are not sent.
+   copy them out. They are not sent. In place of Resume, that bar offers
+   **New chat**. It starts a new session in the same folder and on the
+   same machine, and the new chat takes this chat's place. The messages
+   that never reached Claude, and the text in the box, wait in the new
+   chat's box.
 10. When the link to a remote machine drops, the chat shows
     **Reconnecting** above the box and goes on where it stopped once the
     link is back. After a Herdr restart, a chat pane attaches again to its
     host, which kept running.
+
+To move a session between its chat and Claude Code in a terminal, use the
+Terminal | Chat switch in the pane header. It shows while the pointer is on
+the header, and it marks the side the pane shows now:
+
+- **Continue in a terminal** (the terminal icon) on a chat pane first
+  checks that it can open a terminal for the session, then stops the
+  session's host and waits for it to end. It then opens a terminal beside
+  the chat, in the session's folder, on the session's machine. The
+  terminal runs `claude --resume` with the session's current id (the new
+  one after a `/clear`), inside your login shell. A session with no
+  message yet has no conversation to resume, so the terminal starts a new
+  `claude` there instead. **Continue in chat** from that terminal
+  continues whatever session it holds by then. Once Claude Code runs
+  there, the terminal takes the chat pane's place, and the chat pane
+  closes. When you exit Claude Code there, with `/exit` or otherwise, your
+  shell stays, and so does the pane. Use it whenever the chat view has
+  issues.
+- **Continue in chat** (the chat icon) on a terminal pane opens no
+  dialog. A chat pane takes the terminal's place at once, and shows the
+  switch's progress. It ends Claude Code in the terminal for you: it types
+  `/exit`, only while Claude Code is idle, and waits up to 30 seconds for
+  Claude Code to exit. While Claude Code works, it types nothing and says
+  why. It then continues the terminal's own session, which the
+  `herdr-agent-chat` plugin recorded, or which an earlier **Continue in a
+  terminal** labelled. When that session has no transcript yet, or the
+  terminal names none, the chat starts a new session in the same folder on
+  the same machine. Once the chat is attached, the terminal is put away.
+  A terminal that **Continue in a terminal** opened is closed, so no
+  leftover shells pile up. A terminal you started keeps running its shell
+  out of view, as Herdr's **Send back** does. When Claude Code
+  is the terminal's own program, as after `hc run --bg claude`, `/exit`
+  would close the terminal, so the chat types nothing and says so.
+- When a step of **Continue in chat** fails, the chat pane says why and
+  offers **Back to terminal**, which puts the terminal back in its place
+  and closes the chat pane. The terminal is closed or put away only once
+  the chat is attached, so you always keep the terminal or the chat.
+- When a step of **Continue in a terminal** fails, a notice gives the
+  reason, and the chat pane stays. That covers a host that does not end
+  within 30 seconds, a terminal Herdr cannot open, and a Claude Code that
+  does not start in the new terminal. A check that fails before the stop,
+  such as a sessions list that fails, leaves the host running.
+  When Claude Code does not start in the new terminal, or its pane does
+  not show in time, the switch ends that terminal. A terminal Herdr shows
+  even later, or one whose swap Herdr refused, still holds the session.
+  While Claude Code runs in it, Resume, New chat and another switch in the
+  chat start nothing and say why. Once Claude Code exits there, as after
+  **Continue in chat** put the terminal away, it holds the session no
+  longer. The switch ends no other terminal, and never kills
+  or signals your terminals or a Claude Code process it did not start. It
+  ends the host only through its stop command, and Claude Code in a
+  terminal only through a typed `/exit`.
+- Click the switch once. A second click while a switch runs, in either
+  direction, only shows a notice.
+- A chat pane opened before this version has no switch, because nothing
+  recorded it as a session chat pane. The switch shows on chat panes that
+  **Agent chat** or **Continue in chat** open from now on.
 
 To go on with a Claude Code session that ran in a terminal, as a chat:
 
@@ -614,6 +676,7 @@ Every commit to `main` ships. There are no version numbers.
 
 - The switch, **Jump to latest** and Cmd+Shift+J need the
   `agent-chat-pane` header in your layout and the key in `keys.json`.
+  Cmd+Shift+J works only for a terminal and its terminal chat panel.
   Without them the panel has no header buttons. G or End still jumps to the
   newest row, and Esc to the terminal.
 - The chat pane takes the keyboard up to a quarter second after it is

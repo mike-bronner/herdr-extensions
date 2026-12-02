@@ -11,8 +11,9 @@ import { createFeed, fileChips } from "./feed.js";
 import { createReader } from "./transcript.js";
 import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, after, alertFor, answerFor, answerOf, answered, attachTo, beatDoc, cardKey, cardStep, chatPane, detachFrom, foreign, freshState, hiddenWhy, latestAsk, listed, newChatPane, noted, orphaned, ownPane, ownText, paneRecord, panelId, questionsTouched, remember, readQuestion, settled, stopOf, stops, tabbed, tabPane, toTab, toTerminal, typed, unsentWhy, withFiles, within, withoutCards, zoomedIn } from "./card.js";
 import { createInstaller, installText } from "./install.js";
-import { START_KEY, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
+import { START_KEY, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
+import { HOSTED_KEY, SWITCHING_KEY, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, closeTerminal, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine } from "./continue.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, modeLabel, modelsOf, shownModel } from "./controls.js";
@@ -215,6 +216,16 @@ async function split(args, cx) {
   }
 }
 
+const untake = (terminal) => setShared(TAKING_KEY, withoutTaking(shared(TAKING_KEY), terminal, Date.now()));
+
+function parkTerminal(terminal) {
+  try {
+    run("terminal.park", { terminal });
+  } catch (error) {
+    notify({ title: "Agent chat", body: `Herdr could not put the terminal away: ${String(error?.message ?? error)}. The terminal and the chat both stay open.`, level: "error" });
+  }
+}
+
 const splitFailed = (why) => notify({ title: "Agent chat", body: why ? `Herdr could not open a chat pane: ${why}` : "Herdr could not open a chat pane.", level: "error" });
 
 async function launch(overlay, target, cx) {
@@ -225,13 +236,17 @@ async function launch(overlay, target, cx) {
     closeOverlay(overlay);
     return;
   }
-  const session = randomUUID();
-  const machine = space.machine ?? null;
-  setShared(START_KEY, offerStart(shared(START_KEY), session, { folder: space.folder ?? null }, Date.now()));
-  const { pane: opened, why } = await split({ direction: "right", pane, mod: "agent-chat", props: { session, machine } }, cx);
-  if (why) setShared(START_KEY, takeStart(shared(START_KEY), session, Date.now()).rest);
+  const { pane: opened, why } = await startBeside({ pane, session: randomUUID(), machine: space.machine ?? null, folder: space.folder ?? null }, cx);
   if (!opened) splitFailed(why);
   closeOverlay(overlay);
+}
+
+async function startBeside({ pane, session, machine, folder }, cx) {
+  setShared(START_KEY, offerStart(shared(START_KEY), session, { folder }, Date.now()));
+  const { pane: opened, why } = await split({ direction: "right", pane, mod: "agent-chat", props: { session, machine } }, cx);
+  if (why) setShared(START_KEY, takeStart(shared(START_KEY), session, Date.now()).rest);
+  if (opened) setShared(HOSTED_KEY, withHosted(shared(HOSTED_KEY), panes(), opened, session, machine));
+  return { pane: opened, why };
 }
 
 export default class AgentChat extends View {
@@ -285,6 +300,7 @@ export default class AgentChat extends View {
       this.openChat(session, cx);
       return;
     }
+    if (UUID.test(p.takeover ?? "")) return this.openTakeover(p.takeover, cx);
     if (!this.terminal) return;
     this.parts = new WeakMap();
     this.views = new WeakMap();
@@ -428,6 +444,12 @@ export default class AgentChat extends View {
     cx.spawn(async (cx) => this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms)));
     cx.spawn(async (cx) => {
       await cx.sleep(0);
+      for (;;) {
+        if (await nextCommand() === "switch") this.switchAsked(cx);
+      }
+    });
+    cx.spawn(async (cx) => {
+      await cx.sleep(0);
       const { start, rest } = takeStart(shared(START_KEY), session.id, Date.now());
       if (start) setShared(START_KEY, rest);
       const settingsText = await Promise.resolve().then(() => readTextFile(`${appHome()}/settings.json`)).catch(() => null);
@@ -441,6 +463,89 @@ export default class AgentChat extends View {
       });
       if (ready && !this.closed) this.attachChat(ready, cx);
     });
+  }
+
+  openTakeover(token, cx) {
+    this.takeover = { entry: null, exiting: false, starting: false, install: null, refused: null, failure: null, reason: null, cwd: null, parking: false, made: false };
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      await cx.sleep(0);
+      const restored = tookOver(shared(HOSTED_KEY), panes(), token);
+      if (restored) {
+        this.takeover = null;
+        return this.openChat({ id: restored.id, machine: restored.machine }, cx);
+      }
+      const until = Date.now() + SWITCH_MS;
+      let taken = takeTakeover(shared(TAKEOVER_KEY), token, Date.now());
+      while (!taken.entry && !this.closed && Date.now() < until) {
+        await cx.sleep(SWITCH_STEP_MS);
+        taken = takeTakeover(shared(TAKEOVER_KEY), token, Date.now());
+      }
+      if (this.closed) return;
+      if (!taken.entry) return this.takeoverChanged({ failure: "lost" }, cx);
+      setShared(TAKEOVER_KEY, taken.rest);
+      const { entry } = taken;
+      this.takeoverChanged({ entry }, cx);
+      cx.spawn(async (cx) => {
+        while (!this.closed && this.takeover?.entry === entry && !this.backOffered()) {
+          const kept = retaking(shared(TAKING_KEY), entry.terminal, Date.now());
+          if (kept) setShared(TAKING_KEY, kept);
+          await cx.sleep(SWITCH_STEP_MS);
+        }
+      });
+      const io = { ...this.launchIo(cx), bridge: this.bridge, terminals: () => terminals(), uuid: () => randomUUID() };
+      const outcome = await switchToChat({ entry, installer: installerOf(), io, show: (patch) => this.takeoverChanged(patch, cx) })
+        .catch((error) => ({ failure: "error", reason: String(error?.message ?? error) }));
+      if (this.closed) return;
+      if (!outcome.id) {
+        untake(entry.terminal);
+        return this.takeoverChanged({ exiting: false, starting: false, ...outcome }, cx);
+      }
+      setShared(START_KEY, offerStart(shared(START_KEY), outcome.id, outcome.start, Date.now()));
+      setShared(HOSTED_KEY, withHosted(shared(HOSTED_KEY), panes(), entry.chat, outcome.id, entry.machine, token));
+      this.takeoverChanged({ parking: true, made: outcome.made }, cx);
+      this.openChat({ id: outcome.id, machine: entry.machine }, cx);
+    });
+  }
+
+  takeoverChanged(patch, cx) {
+    Object.assign(this.takeover, patch);
+    try {
+      cx.notify();
+    } catch {}
+  }
+
+  backOffered() {
+    const over = this.takeover;
+    if (!over?.entry) return false;
+    if (over.refused || over.failure) return true;
+    const chat = this.chat;
+    return Boolean(chat && !chat.attached && (chat.failure || chat.end || chat.install?.state === "failed"));
+  }
+
+  backToTerminal() {
+    const { chat, pane, terminal } = this.takeover.entry;
+    try {
+      run("pane.swap", { pane: chat, target: pane });
+    } catch (error) {
+      notify({ title: "Agent chat", body: `Herdr could not put the terminal back in its place: ${String(error?.message ?? error)}. The chat pane stays.`, level: "error" });
+      return;
+    }
+    untake(terminal);
+    try {
+      run("pane.close", { pane: chat });
+    } catch (error) {
+      notify({ title: "Agent chat", body: `Herdr could not close the chat pane: ${String(error?.message ?? error)}. The terminal is back in its place.`, level: "error" });
+    }
+  }
+
+  parked() {
+    if (!this.takeover?.parking) return;
+    const { entry, made } = this.takeover;
+    this.takeover = null;
+    untake(entry.terminal);
+    if (!made) return parkTerminal(entry.terminal);
+    closeTerminal(entry, { run: (name, args) => run(name, args), hc: (args) => hc(args) }).then((ended) => ended || parkTerminal(entry.terminal));
   }
 
   openContinue(overlay, request, cx) {
@@ -480,6 +585,7 @@ export default class AgentChat extends View {
     const { pane: opened, why } = await split({ direction: "right", pane: target.pane, mod: "agent-chat", props: { session: entry.id, machine: target.machine } }, cx);
     if (why) setShared(START_KEY, takeStart(shared(START_KEY), entry.id, Date.now()).rest);
     if (!opened) splitFailed(why);
+    else setShared(HOSTED_KEY, withHosted(shared(HOSTED_KEY), panes(), opened, entry.id, target.machine));
     closeOverlay(this.overlay);
   }
 
@@ -531,12 +637,22 @@ export default class AgentChat extends View {
     };
   }
 
+  async switchRefuses() {
+    const { id, session, machine } = this.chat;
+    const busy = this.switching || switchingNow(shared(SWITCHING_KEY), id, Date.now());
+    const address = busy ? null : await switchTerminal(terminals(), session ?? id, (args) => hc(args));
+    const held = busy ? { failure: "busy" } : address ? { failure: "terminal", address } : null;
+    if (held) notify({ title: "Agent chat", body: switchText(held, machine), level: "info" });
+    return Boolean(held);
+  }
+
   resume(cx) {
     if (!resumable(this.chat.end) || this.chat.resume?.busy) return;
-    const { id, machine } = this.chat;
+    const { id, machine, resume: before } = this.chat;
     const show = (patch) => this.chatChanged({ resume: { ...this.chat.resume, ...patch } }, cx);
     show({ busy: true, install: null, failure: null });
     cx.spawn(async (cx) => {
+      if (await this.switchRefuses().catch(() => true)) return this.chatChanged({ resume: before }, cx);
       const outcome = await resumeChat({ id, machine, installer: installerOf(), io: this.launchIo(cx), show, keep: (unsent) => this.keepUnsent(unsent) })
         .catch((error) => ({ failure: { error: "hc", reason: String(error?.message ?? error) } }));
       if (this.closed) return;
@@ -544,6 +660,51 @@ export default class AgentChat extends View {
       this.source?.close();
       this.chatChanged({ end: null, resume: null, attached: false, link: true, put: false, ...(outcome.address ? { address: outcome.address } : {}) }, cx);
       this.attachChat(outcome.ready, cx);
+    });
+  }
+
+  newChat(cx) {
+    const { end, machine, folder, id } = this.chat;
+    if (end?.reason !== "session-not-found" || this.chat.fresh || this.newChecking) return;
+    this.newChecking = true;
+    cx.spawn(async (cx) => {
+      const refused = await this.switchRefuses().catch(() => true);
+      this.newChecking = false;
+      if (!refused && !this.closed) this.startNewChat({ end, machine, folder, id }, cx);
+    });
+  }
+
+  startNewChat({ end, machine, folder, id }, cx) {
+    const pane = chatPane(panes(), props()?.pane) ?? hostedPane(shared(HOSTED_KEY), panes(), id);
+    if (!pane || !absolute(folder)) {
+      notify({ title: "Agent chat", body: pane ? "The chat does not know the session's folder, so no new chat was started." : "Herdr cannot tell which pane this chat is in, so no new chat was started.", level: "error" });
+      return;
+    }
+    const session = randomUUID();
+    const items = unsentList(end.unsent);
+    saveDraft(draftKey(session), [...items.map((item) => item.text), this.box.value()].filter((text) => text.trim()).join("\n\n"));
+    saveFiles(filesKey(session), [...new Set([...items.flatMap((item) => item.paths), ...this.files])], storage());
+    this.chatChanged({ fresh: true }, cx);
+    cx.spawn(async (cx) => {
+      const { pane: opened, why } = await startBeside({ pane, session, machine, folder }, cx);
+      if (!opened) {
+        splitFailed(why);
+        if (!why) return;
+        saveDraft(draftKey(session), "");
+        saveFiles(filesKey(session), [], storage());
+        return this.chatChanged({ fresh: false }, cx);
+      }
+      try {
+        run("pane.swap", { pane: opened, target: pane });
+      } catch (error) {
+        notify({ title: "Agent chat", body: `Herdr could not put the new chat in this chat's place: ${String(error?.message ?? error)}. Both chats stay open.`, level: "error" });
+        return;
+      }
+      try {
+        run("pane.close", { pane });
+      } catch (error) {
+        notify({ title: "Agent chat", body: `Herdr could not close the ended chat: ${String(error?.message ?? error)}. The new chat is open beside it.`, level: "error" });
+      }
     });
   }
 
@@ -600,11 +761,12 @@ export default class AgentChat extends View {
         tasks.state(state);
         if (requests.state(state)) this.requestCards(cx);
         const queued = outbox.state(state);
-        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), ...(machine ? {} : { cwd: state.cwd }) };
-        const moved = ["hostState", "model", "mode", "effort", "cwd"].some((key) => patch[key] !== this.chat[key]);
+        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, ...(machine ? {} : { cwd: state.cwd }) };
+        const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session"].some((key) => patch[key] !== this.chat[key]);
         if (feed.ready) return (queued || moved) && changed(patch);
         feed.ready = true;
         changed({ ...patch, attached: true });
+        this.parked();
         if (!machine) cx.spawn(async (cx) => this.loadCommands(cx));
       },
       ended: (end) => {
@@ -1539,6 +1701,38 @@ export default class AgentChat extends View {
     });
   }
 
+  switchAsked(cx) {
+    if (this.closed) return;
+    const now = Date.now();
+    const own = chatPane(panes(), props()?.pane) ?? hostedPane(shared(HOSTED_KEY), panes(), this.chat.id);
+    const { pane, rest } = takeSwitch(shared(SWITCH_KEY), own, this.chat.id, now);
+    if (!pane) return;
+    setShared(SWITCH_KEY, rest);
+    const { id, machine } = this.chat;
+    if (this.switching || switchingNow(shared(SWITCHING_KEY), id, now)) {
+      notify({ title: "Agent chat", body: switchText({ failure: "busy" }, machine), level: "info" });
+      return;
+    }
+    setShared(SWITCHING_KEY, withSwitching(shared(SWITCHING_KEY), id, now));
+    this.switching = true;
+    const chat = {
+      end: () => this.chat.end,
+      host: () => (this.outbox ? this.hosted?.host ?? null : null),
+      folder: () => this.chat.folder ?? null,
+      stop: async () => {
+        const command = controlCommand("stop", undefined, { id: randomUUID(), from: this.from, at: Date.now() });
+        return deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed && !this.chat.end }).catch(() => "send-failed");
+      },
+    };
+    const io = { ...this.launchIo(cx), panes: () => panes(), spaces: () => spaces(), terminals: () => terminals(), run: (name, args) => run(name, args) };
+    cx.spawn(async () => {
+      const outcome = await switchToTerminal({ id: this.chat.session ?? id, machine, pane, chat, io }).catch((error) => ({ failure: "error", reason: String(error?.message ?? error) }));
+      this.switching = false;
+      setShared(SWITCHING_KEY, withoutSwitching(shared(SWITCHING_KEY), id, Date.now()));
+      if (outcome.failure && !this.closed) notify({ title: "Agent chat", body: switchText(outcome, machine), level: "error" });
+    });
+  }
+
   sendNow(cx) {
     if (this.chat) return this.sendChat(cx);
     const written = this.box.value();
@@ -1963,6 +2157,7 @@ export default class AgentChat extends View {
   }
 
   body(t) {
+    if (this.takeover && !this.chat) return this.empty(t, takeoverText(this.takeover, this.takeover.entry?.machine ?? null));
     const note = this.chat ? chatText(this.chat) : null;
     if (note) return this.empty(t, note);
     if (!this.chat && !this.terminal) return this.empty(t, "Open Agent chat from the command palette.");
@@ -2612,6 +2807,8 @@ export default class AgentChat extends View {
   }
 
   entry(t) {
+    if (this.backOffered()) return [h_flex().id("chat-back").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(div().flex_1())
+      .child(this.endButton(t, "chat-back-terminal", "Back to terminal", false, () => this.backToTerminal()))];
     if (!this.chat) return this.box ? [this.composer(t)] : [];
     if (this.chat.end) return this.chat.end.kind === "ended" ? [this.endBar(t)] : [];
     const link = this.chat.link === false ? [div().id("chat-link").flex_none().px(12).py(4).border_t(1).border_color(t.border).text_size(12).text_color(t.blocked).child("Reconnecting…")] : [];
@@ -2627,20 +2824,25 @@ export default class AgentChat extends View {
     return v_flex().id("chat-ended").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(6)
       .child(h_flex().gap(8).items_center()
         .child(div().id("chat-ended-reason").flex_1().min_w(0).text_size(12).text_color(t.foreground).whitespace_normal().child(endText(end, kept)))
-        .when(offered, (el) => el.child(div().id("chat-resume").flex_none().px(10).py(4).rounded(6).border_1().border_color(t.border).text_size(12)
-          .text_color(resume?.busy ? t.dim : t.foreground)
-          .accessibility_label("Resume")
-          .disabled(Boolean(resume?.busy))
-          .when(!resume?.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.resume(cx);
-          })
-          .child(resume?.busy ? div().text_color(t.dim).frames(SPINNER, 90) : "Resume"))))
+        .when(offered, (el) => el.child(this.endButton(t, "chat-resume", "Resume", resume?.busy, (cx) => this.resume(cx))))
+        .when(end.reason === "session-not-found", (el) => el.child(this.endButton(t, "chat-new", "New chat", this.chat.fresh, (cx) => this.newChat(cx)))))
       .children(listed.map((text, n) => TextView.markdown(`chat-ended-unsent-${n}`, codeFence(text)).raw_html(false).on_link_click(() => {})
         .text_size(12).w_full().min_w(0).scrollable(false).selectable(true)))
       .when(Boolean(note), (el) => el.child(div().id("chat-ended-note").text_size(12).text_color(resume?.failure ? t.blocked : t.dim).whitespace_normal().child(note))));
+  }
+
+  endButton(t, id, label, busy, act) {
+    return div().id(id).flex_none().px(10).py(4).rounded(6).border_1().border_color(t.border).text_size(12)
+      .text_color(busy ? t.dim : t.foreground)
+      .accessibility_label(label)
+      .disabled(Boolean(busy))
+      .when(!busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        act(cx);
+      })
+      .child(busy ? div().text_color(t.dim).frames(SPINNER, 90) : label);
   }
 
   composeKey(event, cx) {
