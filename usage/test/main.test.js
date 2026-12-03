@@ -1097,6 +1097,17 @@ test("unfolded, the cap is a third of the window's height at the person's zoom",
   assert.deepEqual(asked(), [["layout.resize", "usage", 300]]);
 });
 
+test("unfolded, a zoom change at the same window height refits the block to the new cap", async () => {
+  viewport(1800);
+  const { view, cx } = await start();
+  paint(view, cx);
+  rowSize(view, 1200, "usage-cards");
+  assert.deepEqual(asked(), [["layout.resize", "usage", 600]]);
+  look = { zoom: 2 };
+  paint(view, cx);
+  assert.deepEqual(asked(), [["layout.resize", "usage", 600], ["layout.resize", "usage", 300]]);
+});
+
 test("unfolded, the cap follows the window's height and the block follows its cards", async () => {
   viewport(900);
   const { view, cx } = await start();
@@ -1255,10 +1266,16 @@ const everyCardKind = () => {
     codex(),
   ];
 };
-const knownGap = (palette, x) => x.ink === palette.dim || /-l\d+-pct$/.test(x.id ?? "");
+const SHORT_PERCENTS = {
+  paper: ["usage-local:a0-l0-pct", "usage-local:a0-l2-pct", "usage-local:a1-l0-pct", "usage-local:a1-l2-pct", "usage-local:a4-l0-pct", "usage-local:a4-l2-pct", "usage-local:a4-l3-pct"],
+  graphite: ["usage-local:a4-l1-pct"],
+  ink: [],
+  moss: ["usage-local:a4-l1-pct"],
+};
+const knownGap = (name, x) => x.ink === PALETTES[name].dim || SHORT_PERCENTS[name].includes(x.id);
 
 for (const name of Object.keys(PALETTES)) {
-  test(`on ${name}, every card text but dim text and limit percents reads at 4.5:1 or more against the card's fill`, async () => {
+  test(`on ${name}, every card text but the ones measured short reads at 4.5:1 or more against the card's fill`, async () => {
     const palette = PALETTES[name];
     colors = palette;
     replies[""] = answer(everyCardKind());
@@ -1267,18 +1284,20 @@ for (const name of Object.keys(PALETTES)) {
     const texts = byId(view, "usage-cards").kids.flatMap((card) => cardTexts(card, panel));
     const inks = new Set(texts.map((x) => x.ink));
     for (const ink of [palette.foreground, palette.muted, palette.ansi5, palette.blocked, palette.ansi3, palette.ansi1]) assert.ok(inks.has(ink), ink);
-    const checked = texts.filter((x) => !knownGap(palette, x));
+    const checked = texts.filter((x) => !knownGap(name, x));
     assert.ok(checked.length > 20);
+    assert.ok(checked.some((x) => /-l\d+-pct$/.test(x.id ?? "")));
+    assert.deepEqual(SHORT_PERCENTS[name].filter((id) => !texts.some((x) => x.id === id)), []);
     for (const x of checked) assert.ok(contrast(x.ink, x.behind) >= 4.5, `${x.id} "${x.text}": ${x.ink} on ${x.behind} is ${contrast(x.ink, x.behind).toFixed(2)}:1`);
   });
 
-  test(`on ${name}, dim text and limit percents read at 4.5:1 against the card's fill`, { todo: "the theme's dim color falls short of 4.5:1 on the pane background, and so do some limit percents" }, async () => {
+  test(`on ${name}, the card texts measured short read at 4.5:1 against the card's fill`, { todo: "the theme's dim color falls short of 4.5:1 on the pane background, and so do the limit percents named for this palette" }, async () => {
     const palette = PALETTES[name];
     colors = palette;
     replies[""] = answer(everyCardKind());
     const { view } = await start();
     const panel = call(view.render().node, "bg")[1];
-    const gaps = byId(view, "usage-cards").kids.flatMap((card) => cardTexts(card, panel)).filter((x) => knownGap(palette, x));
+    const gaps = byId(view, "usage-cards").kids.flatMap((card) => cardTexts(card, panel)).filter((x) => knownGap(name, x));
     assert.ok(gaps.length > 0);
     const short = gaps.filter((x) => contrast(x.ink, x.behind) < 4.5).map((x) => `${x.id} "${x.text}": ${x.ink} on ${x.behind} is ${contrast(x.ink, x.behind).toFixed(2)}:1`);
     assert.deepEqual(short, []);
