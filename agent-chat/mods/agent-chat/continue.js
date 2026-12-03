@@ -3,7 +3,7 @@ import { UUID, absolute, listSessions } from "./launch.js";
 
 export const PROMPT_CHARS = 200;
 export const EXIT_WAIT_MS = 30000;
-export const EXIT_STEP_MS = 250;
+export const EXIT_STEP_MS = 50;
 export const EXIT_CHARS = 500;
 export const SWITCH_LABEL = "agent-chat.terminal";
 
@@ -66,13 +66,14 @@ export async function switchLabel(terminal, hc) {
   return UUID.test(id ?? "") ? id : null;
 }
 
-export async function exitClaude({ terminal, claude, stays, io, show }) {
+export async function exitClaude({ terminal, claude, stays, io, show, typed = () => {} }) {
   if ((await claude()) !== "running") return null;
   if (!(await stays())) return { refused: "alone" };
   show({ exiting: true });
   const sent = await Promise.resolve().then(() => io.hc(exitArgs(terminal))).catch((error) => ({ code: null, stderr: String(error?.message ?? error) }));
   if (sent?.code !== 0 && hcError(sent)?.kind === "status_mismatch") return { refused: "working" };
   if (sent?.code !== 0) return { failure: "exit", reason: String(hcError(sent)?.message ?? (sent?.stderr || sent?.stdout || "")).trim().slice(-EXIT_CHARS) || null };
+  typed();
   const until = io.now() + EXIT_WAIT_MS;
   for (;;) {
     if ((await claude()) === "gone") return null;

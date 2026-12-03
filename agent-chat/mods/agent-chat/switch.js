@@ -12,7 +12,7 @@ export const SWITCHING_MS = 120000;
 export const END_WAIT_MS = 30000;
 export const SHOW_WAIT_MS = 10000;
 export const CLAUDE_WAIT_MS = 20000;
-export const SWITCH_STEP_MS = 100;
+export const SWITCH_STEP_MS = 50;
 export const SWITCH_CHARS = 500;
 
 const listOf = (value) => (Array.isArray(value) ? value.filter((item) => item !== null && typeof item === "object") : []);
@@ -89,10 +89,11 @@ export function tabOf(panes, spaces, pane, machine) {
 
 export function claudeLine(id) {
   const resume = id ? ` --resume ${id}` : "";
-  return `cd "$1" || exit; s="\${SHELL:-/bin/sh}"; "$s" -l -c 'claude${resume}'; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude"${resume}; fi; exec "$s" -l`;
+  return `cd "$1" || exit; while [ -n "$3" ] && kill -0 "$3" 2>/dev/null; do sleep 0.05; done; s="\${SHELL:-/bin/sh}"; "$s" -l -c 'claude${resume}'; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude"${resume}; fi; exec "$s" -l`;
 }
 
-export const splitArgs = ({ id, resume = true, pane, cwd }) => ({ direction: "right", pane, argv: ["/bin/sh", "-c", claudeLine(resume ? id : null), "sh", cwd, id] });
+export const splitArgs = ({ id, resume = true, pane, cwd, pid = null }) => ({ direction: "right", pane, argv: ["/bin/sh", "-c", claudeLine(resume ? id : null), "sh", cwd, id, pid === null ? "" : String(pid)] });
+export const hostPid = (pid) => Number.isInteger(pid) && pid > 1;
 
 const liveTerminal = (entry) => typeof entry.state !== "string" || entry.state === "live";
 const marked = (argv, id) => Array.isArray(argv) && argv[0] === "/bin/sh" && argv[3] === "sh" && argv[5] === id;
@@ -134,20 +135,19 @@ export async function switchToTerminal({ id, machine = null, pane, chat, io }) {
   const cwd = chat.folder();
   if (!host) return { failure: "attaching" };
   if (!absolute(cwd)) return { failure: "folder" };
+  const pid = ended ? null : chat.pid();
+  if (!ended && !hostPid(pid)) return { failure: "host" };
   const listed = await listSessions({ machine, host, io, cwd });
   if (!listed) return { failure: "sessions", cwd };
   const saved = listed.find((entry) => entry.id === id);
   if (ended && saved?.alive) return { failure: "alive" };
-  if (!chat.end()) {
-    const failed = await chat.stop();
-    if (failed && !chat.end()) return { failure: "stop", reason: failed };
-    if (!(await waitFor(() => chat.end(), END_WAIT_MS, io))) return { failure: "running" };
-    if (!["ended", "missing"].includes(chat.end().kind)) return { failure: "host" };
-  }
+  const shown = listOf(io.panes()).filter((p) => p.tab === tab);
+  const zoomed = Boolean(shown.find((p) => p.pane === pane)?.zoomed);
+  const covered = zoomed || shown.length === 1;
   const before = new Set(listOf(io.panes()).map((p) => p.pane));
   const known = new Set(listOf(io.terminals()).map((entry) => entry.address));
   try {
-    io.run("pane.split", splitArgs({ id, resume: Boolean(saved), pane, cwd }));
+    io.run("pane.split", splitArgs({ id, resume: Boolean(saved), pane, cwd, pid }));
   } catch (error) {
     return { failure: "split", reason: cut(said(error)) };
   }
@@ -163,29 +163,44 @@ export async function switchToTerminal({ id, machine = null, pane, chat, io }) {
     const late = sessionTerminals(io.terminals(), id).find((entry) => !known.has(entry.address))?.address;
     return late ? end({ failure: "shown" }, late) : { failure: "shown" };
   }
+  const zoomedOf = (target) => Boolean(listOf(io.panes()).find((p) => p.pane === target)?.zoomed);
+  const tryRun = (name, args) => {
+    try {
+      io.run(name, args);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const swapped = !covered && tryRun("pane.swap", { pane: opened.pane, target: pane });
+  if (covered && !zoomedOf(opened.pane)) tryRun("pane.zoom", { pane: opened.pane });
   const address = opened.terminal;
   const drop = async (outcome) => {
-    try {
-      io.run("pane.close", { pane: opened.pane });
-      return { ...outcome, address, ended: true };
-    } catch {}
-    return end(outcome, address);
+    const closed = tryRun("pane.close", { pane: opened.pane });
+    const result = closed ? { ...outcome, address, ended: true } : await end(outcome, address);
+    if (!closed && swapped) tryRun("pane.swap", { pane, target: opened.pane });
+    if (zoomedOf(opened.pane)) tryRun("pane.zoom", { pane: opened.pane });
+    if (zoomedOf(pane) !== zoomed) tryRun("pane.zoom", { pane });
+    return result;
   };
   if (!onMachine(address, machine)) return drop({ failure: "address" });
   const labelled = await hcRun(io, labelArgs(address, id));
   if (labelled?.code !== 0) return drop({ failure: "label", reason: cut(hcSaid(labelled)) });
+  if (!ended) {
+    const failed = await chat.stop();
+    if (failed && !chat.end()) return drop({ failure: "stop", reason: failed });
+    if (!(await waitFor(() => chat.end(), END_WAIT_MS, io))) return drop({ failure: "running" });
+    if (!["ended", "missing"].includes(chat.end().kind)) return drop({ failure: "host" });
+  }
   const runs = await waitFor(async () => (await claudeState(io.terminals(), address, io.hc)) === "running", CLAUDE_WAIT_MS, io);
   if (!runs) return drop({ failure: "claude" });
   try {
-    io.run("pane.swap", { pane: opened.pane, target: pane });
-  } catch (error) {
-    return { failure: "swap", address, reason: cut(said(error)) };
-  }
-  try {
     io.run("pane.close", { pane });
   } catch (error) {
+    if (zoomedOf(opened.pane)) tryRun("pane.zoom", { pane: opened.pane });
     return { failure: "close", reason: cut(said(error)) };
   }
+  if (!zoomed && zoomedOf(opened.pane)) tryRun("pane.zoom", { pane: opened.pane });
   return { address };
 }
 
@@ -199,19 +214,19 @@ export function switchText(outcome, machine) {
   if (outcome.failure === "session") return "The chat does not know its Claude Code session id, so no terminal was opened.";
   if (outcome.failure === "pane") return "Herdr no longer lists this chat pane in a tab of the session's machine, so no terminal was opened.";
   if (outcome.failure === "attaching") return "The chat has not reached its host yet. Switch again once it shows the session.";
-  if (outcome.failure === "stop") return `The stop command did not reach the host${why}. The chat stays open.`;
-  if (outcome.failure === "running") return `The host did not end within ${END_WAIT_MS / 1000} s, so no terminal was opened. The chat stays open.`;
+  if (outcome.failure === "stop") return `The stop command did not reach the host${why}.${dropped(outcome)}`;
+  if (outcome.failure === "running") return `The host did not end within ${END_WAIT_MS / 1000} s, so Claude Code never started in terminal ${outcome.address}.${dropped(outcome)}`;
+  if (outcome.failure === "host" && outcome.address) return `The chat cannot tell whether its host has ended, so Claude Code never started in terminal ${outcome.address}.${dropped(outcome)}`;
   if (outcome.failure === "host") return "The chat cannot tell whether its host has ended, so no terminal was opened.";
   if (outcome.failure === "folder") return "Herdr does not know the session's folder, so no terminal was opened.";
   if (outcome.failure === "sessions") return `Herdr could not list the Claude Code sessions in ${outcome.cwd} on ${where(machine)}, so no terminal was opened.`;
   if (outcome.failure === "alive") return "An agent-chat host runs this session again, so no terminal was opened.";
-  if (outcome.failure === "split") return `Herdr could not open a terminal beside the chat${why}. The chat stays open, and Resume starts the session in it again.`;
-  if (outcome.failure === "shown" && !outcome.address) return `Herdr did not show the new terminal in this tab within ${SHOW_WAIT_MS / 1000} s. The chat stays open. If the terminal shows later, the chat refuses to start the session again while it runs.`;
+  if (outcome.failure === "split") return `Herdr could not open a terminal beside the chat${why}. The chat stays open.`;
+  if (outcome.failure === "shown" && !outcome.address) return `Herdr did not show the new terminal in this tab within ${SHOW_WAIT_MS / 1000} s. The chat stays open. If the terminal shows later, the chat refuses to switch again while Claude Code runs in it.`;
   if (outcome.failure === "shown") return `Herdr did not show terminal ${outcome.address} in this tab within ${SHOW_WAIT_MS / 1000} s.${outcome.ended ? " The switch ended that terminal, and the chat stays open." : " The switch could not end it, so the chat stays open beside it."}`;
   if (outcome.failure === "address") return `Herdr named the new terminal ${outcome.address}, which is not an address on ${where(machine)}.${dropped(outcome)}`;
   if (outcome.failure === "label") return `hc could not label terminal ${outcome.address}${why}.${dropped(outcome)}`;
   if (outcome.failure === "claude") return `Claude Code did not start in terminal ${outcome.address} within ${CLAUDE_WAIT_MS / 1000} s.${dropped(outcome)}`;
-  if (outcome.failure === "swap") return `Herdr could not put terminal ${outcome.address} in the chat's place${why}. Both panes stay open.`;
   if (outcome.failure === "close") return `Herdr could not close the chat pane${why}. The terminal is open beside it.`;
   return `The switch to a terminal failed${why}.`;
 }
@@ -227,23 +242,34 @@ async function ownOf({ terminal, machine }, io) {
   return id ? { id, cwd: null } : null;
 }
 
+function lookup(entry, installer, io, show) {
+  const ready = installer.ensure(entry.machine, (status) => show({ install: status }));
+  const own = ownOf(entry, io);
+  const listed = Promise.all([ready, own]).then(([found, mine]) => {
+    const cwd = mine?.cwd ?? entry.cwd;
+    return found?.ok && absolute(cwd) ? listSessions({ machine: entry.machine, host: found.host, io, cwd }) : null;
+  });
+  const found = Promise.all([ready, own, switchMade(entry.terminal, io), listed]);
+  found.catch(() => {});
+  return found;
+}
+
 export async function switchToChat({ entry, installer, io, show }) {
   const claude = () => claudeState(io.terminals(), entry.terminal, io.hc);
-  const exited = await exitClaude({ terminal: entry.terminal, claude, stays: () => shellStays(entry.terminal, io.hc), io, show });
+  let found = null;
+  const look = () => (found ??= lookup(entry, installer, io, show));
+  const exited = await exitClaude({ terminal: entry.terminal, claude, stays: () => shellStays(entry.terminal, io.hc), io, show, typed: look });
   if (exited) return exited;
   const state = await claude();
   if (state !== "gone") return { refused: state };
   show({ exiting: false, starting: true });
-  const ready = await installer.ensure(entry.machine, (status) => show({ install: status }));
+  const [ready, own, made, listed] = await look();
   if (!ready?.ok) return { failure: "install", reason: installText({ state: "failed", error: ready?.error ?? "failed", reason: ready?.reason ?? null }, entry.machine) };
-  const own = await ownOf(entry, io);
   const cwd = own?.cwd ?? entry.cwd;
   if (!absolute(cwd)) return { refused: "folder" };
-  const listed = await listSessions({ machine: entry.machine, host: ready.host, io, cwd });
   if (!listed) return { failure: "sessions", cwd };
   const mine = own && listed.find((item) => item.id === own.id);
   if (mine?.alive) return { refused: "alive" };
-  const made = await switchMade(entry.terminal, io);
   return mine ? { id: mine.id, start: { folder: cwd, resume: true }, made } : { id: io.uuid(), start: { folder: cwd }, made };
 }
 

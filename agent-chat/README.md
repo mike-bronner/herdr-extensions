@@ -439,18 +439,20 @@ Terminal | Chat switch in the pane header. It shows while the pointer is on
 the header, and it marks the side the pane shows now:
 
 - **Continue in a terminal** (the terminal icon) on a chat pane first
-  checks that it can open a terminal for the session, then stops the
-  session's host and waits for it to end. It then opens a terminal beside
-  the chat, in the session's folder, on the session's machine. The
-  terminal runs `claude --resume` with the session's current id (the new
-  one after a `/clear`), inside your login shell. A session with no
-  message yet has no conversation to resume, so the terminal starts a new
-  `claude` there instead. **Continue in chat** from that terminal
-  continues whatever session it holds by then. Once Claude Code runs
-  there, the terminal takes the chat pane's place, and the chat pane
-  closes. When you exit Claude Code there, with `/exit` or otherwise, your
-  shell stays, and so does the pane. Use it whenever the chat view has
-  issues.
+  checks that it can open a terminal for the session. It then opens a
+  terminal in the session's folder, on the session's machine, and puts it
+  in the chat pane's place at once. Only then does it stop the session's
+  host. The terminal waits until the host has ended, then runs
+  `claude --resume` with the session's current id (the new one after a
+  `/clear`), inside your login shell, so you see Claude Code draw there as
+  soon as the host is gone. A session with no message yet has no
+  conversation to resume, so the terminal starts a new `claude` there
+  instead. **Continue in chat** from that terminal continues whatever
+  session it holds by then. Once Claude Code runs there, the chat pane
+  closes. Until then the chat pane waits behind or beside the terminal and
+  shows the switch's progress. When you exit Claude Code there, with
+  `/exit` or otherwise, your shell stays, and so does the pane. Use it
+  whenever the chat view has issues.
 - **Continue in chat** (the chat icon) on a terminal pane opens no
   dialog. A chat pane takes the terminal's place at once, and shows the
   switch's progress. It ends Claude Code in the terminal for you: it types
@@ -460,24 +462,35 @@ the header, and it marks the side the pane shows now:
   `herdr-agent-chat` plugin recorded, or which an earlier **Continue in a
   terminal** labelled. When that session has no transcript yet, or the
   terminal names none, the chat starts a new session in the same folder on
-  the same machine. Once the chat is attached, the terminal is put away.
+  the same machine. You can type in the chat as soon as it shows its
+  composer: a message sent before the chat reaches its host waits and goes
+  out in order once it does. Once the chat is attached, the terminal is put
+  away.
   A terminal that **Continue in a terminal** opened is closed, so no
   leftover shells pile up. A terminal you started keeps running its shell
   out of view, as Herdr's **Send back** does. When Claude Code
   is the terminal's own program, as after `hc run --bg claude`, `/exit`
   would close the terminal, so the chat types nothing and says so.
+- When the pane you switch is the only pane in view in its tab, because
+  it is alone there or zoomed, the new pane is zoomed over the old one as
+  soon as it shows. You see the pane turn into the other view, and nothing
+  else. Beside other panes, the new pane swaps into the old pane's slot,
+  and the old pane waits beside it until the switch ends, because a zoom
+  would hide your other panes too.
 - When a step of **Continue in chat** fails, the chat pane says why and
   offers **Back to terminal**, which puts the terminal back in its place
   and closes the chat pane. The terminal is closed or put away only once
   the chat is attached, so you always keep the terminal or the chat.
 - When a step of **Continue in a terminal** fails, a notice gives the
-  reason, and the chat pane stays. That covers a host that does not end
-  within 30 seconds, a terminal Herdr cannot open, and a Claude Code that
-  does not start in the new terminal. A check that fails before the stop,
-  such as a sessions list that fails, leaves the host running.
-  When Claude Code does not start in the new terminal, or its pane does
-  not show in time, the switch ends that terminal. A terminal Herdr shows
-  even later, or one whose swap Herdr refused, still holds the session.
+  reason, and the chat pane comes back to its place. That covers a host
+  that does not end within 30 seconds, a terminal Herdr cannot open, and a
+  Claude Code that does not start in the new terminal. A check that fails
+  before the stop, such as a sessions list that fails, leaves the host
+  running. When the host does not end, or Claude Code does not start in
+  the new terminal, or its pane does not show in time, the switch ends
+  that terminal. While the host runs, Claude Code never starts there. A terminal Herdr shows
+  even later, or one beside a chat pane that Herdr would not close, still
+  holds the session.
   While Claude Code runs in it, Resume, New chat and another switch in the
   chat start nothing and say why. Once Claude Code exits there, as after
   **Continue in chat** put the terminal away, it holds the session no

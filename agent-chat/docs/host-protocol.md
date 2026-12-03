@@ -883,6 +883,17 @@ shows, a pending row that is still sending shows that it waits for Claude
 Code to start, not that it is being sent. The host's ack ends that, and
 so does the end of the state, after which an unacked row shows as sending.
 
+A pane can take messages before it attaches, while it waits for the
+install check or for the host it started to write `state.json`. The
+pane holds each such message, empties the box and says that the message
+waits for the host. It writes nothing to `in/` yet, because a new run
+deletes the files there before it writes `state.json`. Once it attaches,
+it shows the held messages as pending rows and writes them one at a time,
+in the order they were sent. The host applies them once Claude Code
+answers `initialize`, in name order, which is send order. When the pane
+does not attach, because the install or the start failed, it puts the
+held texts back in the box, in order, and holds nothing after that.
+
 ### The command list
 
 A session pane takes its command list from the session's own Claude Code.
@@ -964,7 +975,9 @@ The mod gives the host commands as files in `in/`.
 - Locally the mod writes the file with `writeTextFile(path, text, null)`.
   Remotely it calls `send` (below), which writes the file the same way.
 - The host watches `in/` and applies files in name order, one at a time.
-  It skips names that start with `.` or do not end in `.json`.
+  It skips names that start with `.` or do not end in `.json`. It starts
+  the watch once Claude Code answers `initialize`, and first applies the
+  files written there since the run wrote `state.json`.
 - A file that does not parse may be half written. The host tries it again
   every 200 ms. After 5 s it renames it to `<name>.bad` and writes an `ack`
   with `ok: false`, `error: "unreadable"`.
@@ -2115,11 +2128,17 @@ chat:
 
 1. It runs the install check for the machine (see "Install on a machine").
 2. If it took a start for `<id>`, it starts the host with `hc run` and
-   waits as "Attach" step 1 says. A resume start first takes the old
+   waits as "Attach" step 1 says. A resume start takes the old
    run's `run` from `state.json`, locally, or from `tail --from latest`,
-   remotely, where `no-host` means none. It then runs `sessions --cwd
-   <folder>` on the same machine, and starts nothing when that names `<id>`
-   with `host: "alive"`, fails or prints no list. Otherwise it runs `hc run
+   remotely, where `no-host` means none. At the same time it runs `sessions --cwd
+   <folder>` on the same machine, and, remotely, finds the home folder.
+   It starts nothing when the list names `<id>`
+   with `host: "alive"`, fails or prints no list. A chat that "Chat, from a
+   terminal pane" opens runs no second list. Its own copy listed the
+   sessions in step 5 there, during the wait for `/exit`, so that list does
+   not see a host that started after it. The later check is the host's
+   own: step 4 of "Startup, in order" refuses with code 3 when another
+   host holds the session (`sessionTaken` in `host.mjs`). Otherwise it runs `hc run
    … -- node host.mjs run --id <id> --resume` in the entry's folder, and
    only a `state.json` whose `run` is greater than the old one counts as
    the start, as for Resume. A `state.json` that cannot be read, or a
@@ -2163,19 +2182,23 @@ When a chat pane opens, and after any Herdr restart, the mod copy:
    There is one exception: right after this pane starts a host with `hc run`.
    A new host writes `state.json` only at startup step 8, and its sibling
    checks can take several seconds before that. So after `hc run`, the
-   launcher (unit 10) reads `state.json` again every **beat**, or calls
-   `tail --from latest` again, until `state.json` exists, `hc` reports
-   that the host has exited, or **start wait** has passed. Only then does
-   the mod attach. A host that exited first, or no `state.json` after
-   **start wait**, shows as a failed start with the host's reason, not as
-   "Session not found". In detail:
+   launcher (unit 10) checks for `state.json` again until it exists, `hc`
+   reports that the host has exited, or **start wait** has passed. Only
+   then does the mod attach. Locally it watches the `hosts` folder with
+   `watchFolder` and reads `state.json` at each change, and at least every
+   **beat**. When the watch cannot start, rejects or is released, it reads
+   `state.json` every 250 ms instead. Remotely it calls `tail --from
+   latest` again 250 ms after each answer. A host that exited first, or
+   no `state.json` after **start wait**, shows as a failed start with the
+   host's reason, not as "Session not found". In detail:
    - The launcher takes the terminal's `address` from `hc run`'s JSON
      reply. A reply that does not exit 0 or names no address is a failed
      start, with hc's error message or output as the reason.
    - Each check reads `state.json`, or for a remote machine runs `tail
      --from latest` with an `exec` timeout of 30 s or the time left before
      **start wait** ends, whichever is shorter. When it is missing, the launcher runs
-     `hc get <address> --json`. A `state` other than `live` means the host
+     `hc get <address> --json`, at the first check and then at most once
+     every **beat**. A `state` other than `live` means the host
      exited. The launcher then reads `state.json` once more, because a host
      can exit right after it writes it, such as at `claude-not-found`.
    - A host that exited with no `state.json` gives as its reason the last
@@ -2462,12 +2485,22 @@ behind that another copy waits on.
 
 The `agent-chat-pane` header gives each session a Chat | Terminal switch,
 so the user can go back to plain Claude Code in a terminal at any time, and
-come back to the chat later. Each direction replaces the pane in place:
-it opens the new pane beside the old one, and then the old pane goes. The
-new pane then fills the old pane's place in the tab. Only one process runs
-a session at a time. So each direction first ends the other side, the host
-with `stop` and Claude Code in a terminal with a typed `/exit`, and starts
-nothing while the other side still runs the session.
+come back to the chat later. Each direction replaces the pane in place, and
+does so as soon as Herdr shows the new pane: it opens the new pane beside
+the old one and puts it in the old pane's place at once. When the old pane
+is the only pane in view in its tab, because it is alone there or zoomed,
+the new pane covers it with `pane.zoom`, so the work beside it stays out of
+view. Beside other panes the new pane takes the old pane's slot with
+`pane.swap`, because a zoom would hide those panes too. The old pane stays
+until the switch has finished, behind the new one or beside it, and then
+goes. The new pane shows its own start: Claude Code drawing in the
+terminal, or the chat saying that it starts.
+
+Only one process runs a session at a time. So each direction ends the
+other side, the host with `stop` and Claude Code in a terminal with a
+typed `/exit`, and starts Claude Code on the session only once that side
+has ended. The swap, the split and every check overlap with that end; only
+the start of Claude Code waits for it.
 
 Which switch a header draws:
 
@@ -2512,53 +2545,57 @@ the chat's `<id>`. The copy then:
    Herdr no longer lists stops the switch. So does a live terminal in
    `terminals()` that holds the session: one whose `labels` has
    `agent-chat.terminal` set to the session id, or whose `argv` is the
-   split's own `argv` of step 4 with that session id as its last word,
+   split's own `argv` of step 3 with that session id as its sixth word,
    and where Claude Code runs, or Herdr cannot tell whether it runs, by
    the rules of step 2 of "Continue in chat". Such a terminal is left
-   from an earlier switch, as after a swap Herdr refused or a pane that
+   from an earlier switch, as after a close Herdr refused or a pane that
    showed too late, and may run the session. A labelled or marked
    terminal whose Claude Code has exited, as one that "Chat, from a
    terminal pane" parked, runs the login shell of its line and holds
    nothing.
-2. Runs every check that can refuse before it stops anything, so a refusal
-   leaves the host running. A chat that shows an end of a kind other than
-   `ended` (the host ended or was lost) or `missing` stops the switch. So
-   does a chat that has not attached and so knows no host, and a chat with
-   no absolute folder from `state.json` `cwd`. It then runs
-   `sessions --cwd <folder>` on the same machine. A list that fails stops
-   the switch. When the chat already shows the Ended bar, a list that names
-   the session id with `host: "alive"` stops it too. While the chat's own
-   host runs, the list names the session as alive because of that host, so
-   this check applies only to an ended chat.
-3. When the chat shows no end, it sends the `stop` command, as `/exit`
-   does, and waits up to **end wait** for the chat to end, through an
-   `exit` line or `state.ended` as "A dead host" says. A stop that cannot be
-   delivered, or a host that does not end in time, stops the switch. A chat
-   that already shows the Ended bar sends no stop. After the stop, only an
-   end of kind `ended` or `missing` lets the switch go on. Any other kind
-   means the chat cannot tell whether its host ended, and the switch fails
-   with a notice.
-4. Notes the ids of all panes in `panes()`, then runs `pane.split
-   {direction: "right", pane: <chat pane>, argv: ["/bin/sh", "-c", <line>,
-   "sh", <folder>, <session id>]}`. The line never reads the last word. It
-   marks the terminal, so the switch can find it in `terminals()` without
-   its pane. Herdr starts the terminal on the machine of the
-   chat's space and labels it with that space and tab, like any terminal
-   it splits in, so the pane is kept by that machine's core. When the list
-   of step 2 names the session id, the line resumes the session:
+2. Runs every check that can refuse before it opens a terminal or stops
+   anything, so a refusal leaves the host running. A chat that shows an
+   end of a kind other than `ended` (the host ended or was lost) or
+   `missing` stops the switch. So does a chat that has not attached and so
+   knows no host, and a chat with no absolute folder from `state.json`
+   `cwd`. While the host runs, the chat must know the host's process id
+   from `state.json` `pid`, an integer above 1, or the switch stops. It
+   then runs `sessions --cwd <folder>` on the same machine. A list that
+   fails stops the switch. When the chat already shows the Ended bar, a
+   list that names the session id with `host: "alive"` stops it too. While
+   the chat's own host runs, the list names the session as alive because
+   of that host, so this check applies only to an ended chat.
+3. Notes the ids of all panes in `panes()`, and whether the chat pane is
+   the only pane in view in its tab: alone there, or zoomed
+   (`PaneInfo.zoomed`). It then runs `pane.split {direction: "right",
+   pane: <chat pane>, argv: ["/bin/sh", "-c", <line>, "sh", <folder>,
+   <session id>, <host pid>]}`. `<host pid>` is the decimal `pid` of step
+   2 while the host runs, and an empty string when the chat already shows
+   its end. The line never reads the session id word. It marks the
+   terminal, so the switch can find it in `terminals()` without its pane.
+   Herdr starts the terminal on the machine of the chat's space, which is
+   the host's machine, and labels it with that space and tab, like any
+   terminal it splits in, so the pane is kept by that machine's core. When
+   the list of step 2 names the session id, the line resumes the session:
 
    ```sh
-   cd "$1" || exit; s="${SHELL:-/bin/sh}"; "$s" -l -c 'claude --resume <session id>'; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude" --resume <session id>; fi; exec "$s" -l
+   cd "$1" || exit; while [ -n "$3" ] && kill -0 "$3" 2>/dev/null; do sleep 0.05; done; s="${SHELL:-/bin/sh}"; "$s" -l -c 'claude --resume <session id>'; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude" --resume <session id>; fi; exec "$s" -l
    ```
+
+   The loop holds Claude Code back while the host's process lives. It
+   reads it every 50 ms with `kill -0`, which sends no signal. The host
+   exits only after Claude Code under it has ended and it has written
+   `state.ended`, so Claude Code in the terminal never runs beside it.
+   With no pid the loop ends at once.
 
    When the list does not name the session id, the session has no
    transcript yet: Claude Code writes none until the first message, and
    `claude --resume` of such a session prints "No conversation found" and
    exits. There is no conversation to lose, so the line starts a new
-   Claude Code session in the folder instead:
+   Claude Code session in the folder instead, after the same loop:
 
    ```sh
-   cd "$1" || exit; s="${SHELL:-/bin/sh}"; "$s" -l -c 'claude'; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude"; fi; exec "$s" -l
+   cd "$1" || exit; while [ -n "$3" ] && kill -0 "$3" 2>/dev/null; do sleep 0.05; done; s="${SHELL:-/bin/sh}"; "$s" -l -c 'claude'; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude"; fi; exec "$s" -l
    ```
 
    Every later step is the same for both lines. The label of step 6 names
@@ -2571,47 +2608,69 @@ the chat's `<id>`. The copy then:
    `~/.local/bin/claude`, which is the host's own fallback. When Claude
    Code exits, through `/exit` or otherwise, the line starts the login
    shell in its place, so the terminal and its pane stay. A split that
-   Herdr refuses stops the switch, and no terminal starts.
-5. Waits up to **show wait** for exactly one new pane in the chat's tab
-   whose `terminal` is set. That pane and its terminal are the switch's
-   own. Two new panes there, or none, stop the switch, and it closes
-   neither pane. It then looks in `terminals()` for its own terminal by the
-   mark of step 4, among the terminals that were not live before the
-   split. A terminal of the session from an earlier switch, such as a
-   parked one, is never taken for its own. When it finds one, it runs `hc kill --json <address>`
-   for an address on the session's machine, so Claude Code never resumes
-   the session beside the chat. A terminal that shows after that look
-   stays, and step 1 then stops every later switch, Resume and New chat
-   while Claude Code runs in it.
+   Herdr refuses stops the switch, and nothing has stopped.
+4. Waits up to **show wait**, read every **switch step**, for exactly one
+   new pane in the chat's tab whose `terminal` is set. That pane and its
+   terminal are the switch's own. Two new panes there, or none, stop the
+   switch, and it closes neither pane and stops nothing. It then looks in
+   `terminals()` for its own terminal by the mark of step 3, among the
+   terminals that were not live before the split. A terminal of the
+   session from an earlier switch, such as a parked one, is never taken
+   for its own. When it finds one, it runs `hc kill --json <address>` for
+   an address on the session's machine. A terminal that shows after that
+   look stays, and step 1 then stops every later switch, Resume and New
+   chat while Claude Code runs in it.
+5. Puts the terminal in the chat's place as soon as it shows. When the
+   chat pane was the only pane in view, it runs `pane.zoom {pane: <new
+   pane>}`, unless the new pane is zoomed already. A zoomed chat hands its
+   zoom to the terminal that way. Beside other panes it runs
+   `pane.swap {pane: <new pane>, target: <chat pane>}`, so the terminal
+   takes the chat's slot and the chat waits beside it. A zoom or swap that
+   Herdr refuses changes nothing else.
 6. Checks that the terminal's address is on the session's machine: it has
    the `<machine>/` prefix for a remote session, and no `/` on this
    computer. It then runs `hc label --json <address>
    agent-chat.terminal=<session id>`. The label tells the way back to the
    chat that this terminal's pane stays after Claude Code exits (see
    "Chat, from a terminal pane").
-7. Waits up to **Claude wait** until Claude Code runs in that terminal, by
-   the rules of step 2 of "Continue in chat". Until `claude` starts, the
-   terminal reads as a shell with no Claude Code, so one such read does not
-   end the wait.
-8. Runs `pane.swap {pane: <new pane>, target: <chat pane>}`, so the
-   terminal takes the chat's place. It then runs
-   `pane.close {pane: <chat pane>}`.
+7. When the chat shows no end, it sends the `stop` command, as `/exit`
+   does, and waits up to **end wait** for the chat to end, read every
+   **switch step**, through an `exit` line or `state.ended` as "A dead
+   host" says. A stop that cannot be delivered, or a host that does not
+   end in time, stops the switch. After the stop, only an end of kind
+   `ended` or `missing` lets the switch go on. Any other kind means the
+   chat cannot tell whether its host ended, and the switch fails with a
+   notice. A chat that already shows the Ended bar sends no stop.
+8. Waits up to **Claude wait**, read every **switch step**, until Claude
+   Code runs in that terminal, by the rules of step 2 of "Continue in
+   chat". Until `claude` starts, the terminal reads as a shell with no
+   Claude Code, so one such read does not end the wait.
+9. Runs `pane.close {pane: <chat pane>}`. When the chat was alone in its
+   tab and not zoomed, and Herdr still shows the terminal zoomed, it runs
+   `pane.zoom {pane: <new pane>}` once more, so the tab looks as before.
 
-Each failure shows a notice with its reason, and the chat pane stays. The
-chat pane goes only in step 8, after the terminal pane shows and Claude
-Code runs in it. A failure in step 1 or 2 leaves the host running. After
-step 3 the chat shows the Ended bar, whose Resume starts the session in a
-host again.
+From the click until the switch ends, the chat pane shows the switch's
+progress in place of its composer and its Ended bar. Each failure shows a
+notice with its reason. A failure in steps 1 to 4 opens no terminal of the
+switch's own and leaves the host running. When step 6, 7 or 8 fails, the
+switch ends its own new terminal and brings the chat back to its place, so
+Claude Code never runs the session beside the chat. It runs `pane.close
+{pane: <new pane>}`, Herdr's own route, which closes the pane and ends its
+terminal. When Herdr refuses that, it runs `hc kill --json <address>`, but
+only for an address on the session's machine, swaps the chat back into its
+slot when step 5 swapped it, and ends the terminal's zoom. It then gives a
+zoomed chat its zoom back. The notice says whether the terminal ended. A
+failure of step 6 or 7 comes before Claude Code starts in the terminal,
+because its line still waits for the host. After a failure of step 7 the
+host still runs, unless it ended meanwhile. After step 7 succeeds the chat
+shows the Ended bar, whose Resume starts the session in a host again.
 
-When step 6 or 7 fails, the switch ends its own new terminal, so Claude
-Code never runs the session beside a resumed chat. It runs `pane.close {pane: <new pane>}`, Herdr's own route,
-which closes the pane and ends its terminal. When Herdr refuses that, it
-runs `hc kill --json <address>`, but only for an address on the session's
-machine. The notice says whether the terminal ended. A swap that Herdr
-refuses leaves both panes, and Claude Code runs in the terminal. The
-switch ends no other terminal, and never kills or signals the user's
-terminals or a Claude Code process that it did not start. It ends the host
-only with `stop`.
+A close of the chat pane that Herdr refuses leaves both panes, and Claude
+Code runs in the terminal. When the terminal is zoomed then, the switch
+runs `pane.zoom {pane: <new pane>}` once more, which ends the zoom, so the
+chat is in view beside the terminal. The switch ends no other terminal,
+and never kills or signals the user's terminals or a Claude Code process
+that it did not start. It ends the host only with `stop`.
 
 While a switch of the session runs, in this copy or as an
 `agent-chat.switching` entry under **switch run** old, and while a
@@ -2641,11 +2700,16 @@ host call. Its copy runs, in order:
    {takeover: <token>}}`. It waits up to **split check** for one new
    `agent-chat` pane in `panes()`. A split that Herdr refuses, or a pane
    that does not show, ends the switch with a notice.
-3. It runs `pane.swap {pane: <chat pane>, target: <terminal pane>}`, so the
-   chat takes the terminal's place at once and the terminal sits beside
-   it. A swap that Herdr refuses closes the new chat pane and shows a
-   notice. The terminal stays where it was. A split or swap that fails
-   removes the `agent-chat.taking` entry.
+3. When the terminal pane was alone in its tab before the split, or
+   zoomed, and the chat pane is not zoomed, it runs
+   `pane.zoom {pane: <chat pane>}`. The chat fills the tab, and the
+   terminal stays out of view while Claude Code exits there. It then runs
+   `pane.swap {pane: <chat pane>, target: <terminal pane>}`, so the chat
+   takes the terminal's place at once, and the terminal sits beside it.
+   A swap that Herdr refuses closes the new chat pane and shows a notice.
+   Before that close, a terminal that was zoomed gets its zoom back with
+   `pane.zoom {pane: <terminal pane>}`. The terminal stays where it was.
+   A split or swap that fails removes the `agent-chat.taking` entry.
 4. It hands the work to the chat copy in the shared value
    `agent-chat.takeover`, an object keyed by token:
    `{"<token>": {"terminal", "pane", "chat", "machine", "cwd", "at"}}`,
@@ -2654,7 +2718,8 @@ host call. Its copy runs, in order:
    entries that are under **switch hand-off** old.
 
 The chat copy with `takeover` props shows the switch's progress in its
-pane. From its first task it waits up to **switch hand-off** for the entry
+pane. From its first task it waits up to **switch hand-off**, read every
+**switch step**, for the entry
 of its token, and removes it when it takes it. With no entry, it says so
 and offers no action. Otherwise it runs, in order:
 
@@ -2687,9 +2752,15 @@ and offers no action. Otherwise it runs, in order:
    session: the bridge record `sessions/<terminal>.json` first, for a
    terminal on this computer, as step 4 of "Continue in chat" reads it,
    and else the `agent-chat.terminal` label of `hc get --json <terminal>`.
+   It also finds whether the switch made the terminal, as step 6 says.
    The folder is the record's `cwd`, or else the pane's folder. With no
    absolute folder, it refuses.
-5. It runs `sessions --cwd <folder>` on the terminal's machine. When the
+5. It runs `sessions --cwd <folder>` on the terminal's machine, once the
+   install check and the folder of step 4 are known. None of the reads of
+   steps 4 and 5 depends on Claude Code, so they run at the same time as
+   the wait of step 3, from the moment the send returns. When nothing was
+   typed, they run after step 3. Their answers count only after Claude
+   Code no longer runs, and the chat starts no host before then. When the
    list names the session, it has a transcript, and the chat resumes it:
    the `agent-chat.start` offer is `{"folder": <folder>, "resume": true}`
    and the chat's `<id>` is the session id. A session whose `host` is
@@ -2703,8 +2774,8 @@ and offers no action. Otherwise it runs, in order:
    pane holds" says. Once the chat has attached, it puts the terminal
    away. A terminal that "Terminal, from a session chat pane" made has its
    `agent-chat.terminal` label set to a session id in `terminals()` or
-   `hc get --json <terminal>`, or has the split's `argv` of its step 4
-   with a session id as its last word. The copy closes such a
+   `hc get --json <terminal>`, or has the split's `argv` of its step 3
+   with a session id as its sixth word. The copy closes such a
    terminal, so no pane-less shells pile up after each round trip. It runs
    `pane.close {pane: <terminal pane>}`, Herdr's own route, which closes
    the pane and ends its terminal. Closing that terminal also ends
@@ -2718,7 +2789,9 @@ and offers no action. Otherwise it runs, in order:
 
 When a step refuses or fails, the chat's start or install fails before it
 attaches, or the started host ends before it attaches, the pane shows the reason and one action, **Back to
-terminal**. It runs `pane.swap {pane: <chat pane>, target: <terminal
+terminal**. When the chat pane is zoomed, it first runs
+`pane.zoom {pane: <terminal pane>}`, which moves the zoom to the
+terminal. It then runs `pane.swap {pane: <chat pane>, target: <terminal
 pane>}`, then `pane.close {pane: <chat pane>}`. A swap that Herdr refuses
 shows a notice and keeps both panes. The terminal is closed or parked only
 after the chat attaches, so the session always keeps its terminal or its chat.
@@ -2754,7 +2827,8 @@ either, so the chat starts a new session in that folder.
 | show wait | 10 s | Wait for the new terminal to show in Herdr's pane list |
 | Claude wait | 20 s | Wait for Claude Code to run in the new terminal |
 | exit wait | 30 s | Wait for Claude Code to exit after the send of `/exit` returns |
-| exit step | 250 ms | Time between two reads of the terminal during the exit wait |
+| exit step | 50 ms | Time between two reads of the terminal during the exit wait |
+| switch step | 50 ms | Time between two reads of Herdr's panes and terminals, or of the chat's end, during the waits of the switch to a terminal, and between two reads of `agent-chat.takeover` while a takeover pane waits for its entry |
 
 ### The host view (D4)
 
@@ -2867,7 +2941,7 @@ against the VM. It still reads transcripts and logs as streams.
 | 16 Controls | The session pane's Stop through `interrupt`, and its model, mode and effort controls through `set_model`, `set_permission_mode` and `set_effort`, shown from `state.json` and `init.json` | "Commands", "Interrupt", "Model, mode and effort", "`state.json`", "`init.json`" |
 | 17 Lifecycle | The Ended bar, Resume, the Reconnecting line, the mismatch state with no Resume | "Ended, with Resume", "A dropped link", "Mismatch" |
 | 17b Continue in chat | The palette's Continue in chat, the dialog with the terminal's own session or the pick list, the resume start in `agent-chat.start` | "Continue in chat (D9)", "What the pane holds" |
-| 18 Switch | The header's Chat \| Terminal switch on session chat panes and terminal panes, `agent-chat.hosted`, `agent-chat.switch`, `agent-chat.switching`, `agent-chat.taking`, the sessions check before the stop, the stop and wait, `claude --resume` of `state.json` `session_id` in a login shell, or a new `claude` for a session with no transcript, the terminal split beside the chat with `pane.split`, labelled `agent-chat.terminal`, confirmed before the swap and close and ended when it fails, the typed `/exit`, the closed or parked terminal, New chat on the `session-not-found` Ended bar | "Switch between chat and terminal", "What the pane holds", "Continue in chat (D9)", "Ended, with Resume (D6)" |
+| 18 Switch | The header's Chat \| Terminal switch on session chat panes and terminal panes, `agent-chat.hosted`, `agent-chat.switch`, `agent-chat.switching`, `agent-chat.taking`, the sessions check before the split, the terminal split beside the chat with `pane.split` and put in its place at once with `pane.zoom` or `pane.swap`, its line held back by `kill -0` of the host's `state.json` `pid`, `claude --resume` of `state.json` `session_id` in a login shell, or a new `claude` for a session with no transcript, labelled `agent-chat.terminal`, the stop and wait, confirmed before the chat closes and ended when it fails, messages held before the chat attaches, the typed `/exit`, the closed or parked terminal, New chat on the `session-not-found` Ended bar | "Switch between chat and terminal", "What the pane holds", "Continue in chat (D9)", "Ended, with Resume (D6)" |
 
 ## Not yet measured
 
@@ -2938,6 +3012,17 @@ The unit named records a fixture and corrects this page if it differs.
 - Whether the chat pane fills the terminal pane's place in the tab once
   `terminal.park` removes the terminal's pane beside it (unit 18, live
   check).
+- Whether `pane.split` beside a zoomed pane keeps that zoom, and whether
+  a zoom ends when its zoomed pane closes in a tab that keeps two or more
+  panes. Herdr's guide says only that a zoom ends when its tab is back to
+  one pane. The switch zooms the chat when it is not zoomed after the
+  split. It relies on neither case: it zooms only a pane that is alone in
+  its tab, where the close brings the tab back to one pane, or one the
+  user had zoomed, whose zoom it moves to the pane that stays. A
+  live spike on 2026-11-28 showed that `pane.zoom` moves the zoom between
+  panes in one call, that a hidden terminal keeps its size and its `hc`
+  access, and that `terminal.show` into a mod pane does nothing (unit 18
+  follow-up, live check).
 - Whether a mod pane restored after a Herdr restart keeps its props, such
   as `takeover`, and its pane id, which the restored takeover pane needs
   to find its chat in `agent-chat.hosted` (unit 18, live check).

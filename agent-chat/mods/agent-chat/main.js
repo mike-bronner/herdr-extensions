@@ -13,7 +13,7 @@ import { BEAT_MS, LATEST_KEY, LOAD_MS, PANES_KEY, READ_MS, STUCK_MS, SWEEP_MS, a
 import { createInstaller, installText } from "./install.js";
 import { START_KEY, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
-import { HOSTED_KEY, SWITCHING_KEY, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, closeTerminal, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
+import { HOSTED_KEY, SWITCHING_KEY, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, closeTerminal, hostPid, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine } from "./continue.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, modeLabel, modelsOf, shownModel } from "./controls.js";
@@ -421,7 +421,7 @@ export default class AgentChat extends View {
     }
   }
 
-  openChat(session, cx) {
+  openChat(session, cx, listed = false) {
     this.chat = { ...session, install: null, starting: false, failure: null, attached: false, end: null, address: null, showHost: false };
     this.hostView = { open: false, run: 0, shown: null, reading: false };
     this.parts = new WeakMap();
@@ -457,11 +457,14 @@ export default class AgentChat extends View {
       const ready = await launchChat({
         ...session,
         start,
+        listed,
         installer: installerOf(),
         show: (patch) => this.chatChanged(patch, cx),
         io: this.launchIo(cx),
       });
-      if (ready && !this.closed) this.attachChat(ready, cx);
+      if (this.closed) return;
+      if (ready) return this.attachChat(ready, cx);
+      if (this.returnHeld()) this.chatChanged({}, cx);
     });
   }
 
@@ -504,7 +507,7 @@ export default class AgentChat extends View {
       setShared(START_KEY, offerStart(shared(START_KEY), outcome.id, outcome.start, Date.now()));
       setShared(HOSTED_KEY, withHosted(shared(HOSTED_KEY), panes(), entry.chat, outcome.id, entry.machine, token));
       this.takeoverChanged({ parking: true, made: outcome.made }, cx);
-      this.openChat({ id: outcome.id, machine: entry.machine }, cx);
+      this.openChat({ id: outcome.id, machine: entry.machine }, cx, true);
     });
   }
 
@@ -525,6 +528,11 @@ export default class AgentChat extends View {
 
   backToTerminal() {
     const { chat, pane, terminal } = this.takeover.entry;
+    if (panes().find((p) => p.pane === chat)?.zoomed) {
+      try {
+        run("pane.zoom", { pane });
+      } catch {}
+    }
     try {
       run("pane.swap", { pane: chat, target: pane });
     } catch (error) {
@@ -631,6 +639,7 @@ export default class AgentChat extends View {
       hc: (args) => hc(args),
       exec: (command, args, options) => exec(command, args, options),
       read: (path) => readTextFile(path),
+      watch: (dir) => watchFolder(dir),
       home: () => home(),
       sleep: (ms) => cx.sleep(ms),
       now: () => Date.now(),
@@ -733,7 +742,9 @@ export default class AgentChat extends View {
 
   attachChat(ready, cx) {
     const { id, machine } = this.chat;
-    const outbox = createOutbox();
+    const held = this.held?.items ?? [];
+    const outbox = this.held?.outbox ?? createOutbox();
+    this.held = null;
     const tasks = createTasks();
     const feed = { ready: false, version: (this.feed?.version ?? 0) + 1, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => ({ ...sink.stream().lead(), ...tasks.lead() }), agents: () => tasks.agents() };
     const changed = (patch = {}) => this.chatChanged(patch, cx);
@@ -761,8 +772,8 @@ export default class AgentChat extends View {
         tasks.state(state);
         if (requests.state(state)) this.requestCards(cx);
         const queued = outbox.state(state);
-        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, ...(machine ? {} : { cwd: state.cwd }) };
-        const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session"].some((key) => patch[key] !== this.chat[key]);
+        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, ...(machine ? {} : { cwd: state.cwd }) };
+        const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session", "pid"].some((key) => patch[key] !== this.chat[key]);
         if (feed.ready) return (queued || moved) && changed(patch);
         feed.ready = true;
         changed({ ...patch, attached: true });
@@ -848,6 +859,26 @@ export default class AgentChat extends View {
       },
     });
     cx.spawn(async () => this.source.start());
+    if (!held.length) return;
+    this.compose = { ...this.compose, note: null };
+    cx.spawn(async (cx) => {
+      for (const { command } of held) {
+        const failed = await deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed }).catch(() => "send-failed");
+        if (!failed || this.closed) continue;
+        outbox.fail(command.id, failed);
+        this.chatChanged({}, cx);
+      }
+    });
+  }
+
+  returnHeld() {
+    const items = this.held?.items ?? [];
+    this.held = null;
+    if (!items.length) return false;
+    this.setDraft([...items.map((item) => item.text), this.box.value()].filter((text) => text.trim()).join("\n\n"));
+    this.setFiles([...new Set([...items.flatMap((item) => item.paths), ...this.files])]);
+    this.compose = { ...this.compose, note: "Not sent: the chat did not reach its host. Your text is back in the box." };
+    return true;
   }
 
   watchBridge(cx) {
@@ -1652,11 +1683,22 @@ export default class AgentChat extends View {
     if (endsSession(written)) return this.stopSession(cx);
     const command = commandOf(written, files, { id: randomUUID(), from: this.from, at: Date.now() });
     const terminal = this.terminalOnly(written);
-    const refused = this.chat.end ? "ended" : outbox ? outbox.check(command) : "detached";
+    const held = !outbox && !this.chat.end && !this.chat.failure && this.chat.install?.state !== "failed" ? (this.held ??= { outbox: createOutbox(), items: [] }) : null;
+    const queue = outbox ?? held?.outbox;
+    const refused = this.chat.end ? "ended" : queue ? queue.check(command) : "detached";
     const why = refused && (NOT_SENT[refused] ?? refused);
     if (terminal || why) {
       this.compose = { ...this.compose, note: terminal ? `Not sent: ${terminalOnly(terminal)} Your text stays in the box.` : `Not sent: ${why}. Your text stays in the box.` };
       cx.notify();
+      return;
+    }
+    if (held) {
+      held.outbox.add(command);
+      held.items.push({ command, text: written, paths: files });
+      this.setDraft("");
+      this.setFiles([]);
+      this.compose = { ...this.compose, note: "Held until the chat reaches its host, then sent in order." };
+      this.chatChanged({}, cx);
       return;
     }
     outbox.add(command);
@@ -1715,19 +1757,22 @@ export default class AgentChat extends View {
     }
     setShared(SWITCHING_KEY, withSwitching(shared(SWITCHING_KEY), id, now));
     this.switching = true;
+    cx.notify();
     const chat = {
       end: () => this.chat.end,
       host: () => (this.outbox ? this.hosted?.host ?? null : null),
       folder: () => this.chat.folder ?? null,
+      pid: () => this.chat.pid ?? null,
       stop: async () => {
         const command = controlCommand("stop", undefined, { id: randomUUID(), from: this.from, at: Date.now() });
         return deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed && !this.chat.end }).catch(() => "send-failed");
       },
     };
     const io = { ...this.launchIo(cx), panes: () => panes(), spaces: () => spaces(), terminals: () => terminals(), run: (name, args) => run(name, args) };
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       const outcome = await switchToTerminal({ id: this.chat.session ?? id, machine, pane, chat, io }).catch((error) => ({ failure: "error", reason: String(error?.message ?? error) }));
       this.switching = false;
+      if (!this.closed) cx.notify();
       setShared(SWITCHING_KEY, withoutSwitching(shared(SWITCHING_KEY), id, Date.now()));
       if (outcome.failure && !this.closed) notify({ title: "Agent chat", body: switchText(outcome, machine), level: "error" });
     });
@@ -2810,6 +2855,9 @@ export default class AgentChat extends View {
     if (this.backOffered()) return [h_flex().id("chat-back").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(div().flex_1())
       .child(this.endButton(t, "chat-back-terminal", "Back to terminal", false, () => this.backToTerminal()))];
     if (!this.chat) return this.box ? [this.composer(t)] : [];
+    if (this.switching) return [h_flex().id("chat-switching").flex_none().gap(6).items_center().px(12).py(8).border_t(1).border_color(t.border).text_size(12).text_color(t.dim)
+      .child(div().flex_none().frames(SPINNER, 90))
+      .child(div().min_w(0).whitespace_normal().child("Opening Claude Code in a terminal in this pane's place…"))];
     if (this.chat.end) return this.chat.end.kind === "ended" ? [this.endBar(t)] : [];
     const link = this.chat.link === false ? [div().id("chat-link").flex_none().px(12).py(4).border_t(1).border_color(t.border).text_size(12).text_color(t.blocked).child("Reconnecting…")] : [];
     return [...link, this.composer(t)];

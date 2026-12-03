@@ -2,6 +2,7 @@ import { installText } from "./install.js";
 import { BEAT_MS, HOST_PROTOCOL, STALE_MS, TAIL_TIMEOUT_MS } from "./source.js";
 
 export const START_WAIT_MS = 30000;
+export const START_STEP_MS = 250;
 export const SHOW_HOST = "agent-chat.showHost";
 export const START_KEY = "agent-chat.start";
 export const START_MS = 30000;
@@ -118,40 +119,66 @@ export async function startHost({ id, machine = null, root, host, cwd, io, resum
   }
   const until = io.now() + START_WAIT_MS;
   const check = { id, machine, root, host, io, until, after };
+  let probe = io.now();
   for (;;) {
-    if (await written(check)) return { ok: true, address };
-    if (await exited(io, address)) {
+    const watch = machine ? null : watchOf(io, `${root}/hosts`);
+    try {
       if (await written(check)) return { ok: true, address };
-      return { ok: false, error: "exited", reason: await lastWords(io, address) };
+      if (io.now() >= probe) {
+        probe = io.now() + BEAT_MS;
+        if (await exited(io, address)) {
+          if (await written(check)) return { ok: true, address };
+          return { ok: false, error: "exited", reason: await lastWords(io, address) };
+        }
+      }
+      if (io.now() >= until) {
+        await io.hc(["kill", address]).catch(() => {});
+        return { ok: false, error: "timeout", reason: null };
+      }
+      await (watch ? changed(watch, io) : io.sleep(START_STEP_MS));
+    } finally {
+      watch?.cancel();
     }
-    if (io.now() >= until) {
-      await io.hc(["kill", address]).catch(() => {});
-      return { ok: false, error: "timeout", reason: null };
-    }
-    await io.sleep(BEAT_MS);
   }
 }
 
-export async function startChat({ id, machine = null, start, ready, io }) {
-  const home = machine ? await homeOn(io, machine) : io.home();
+function watchOf(io, dir) {
+  try {
+    const watch = io.watch(dir);
+    watch.catch(() => {});
+    return watch;
+  } catch {
+    return null;
+  }
+}
+
+async function changed(watch, io) {
+  const paths = await Promise.race([watch.then((list) => list, () => null), io.sleep(BEAT_MS).then(() => undefined)]);
+  if (paths === null || paths?.length === 0) await io.sleep(START_STEP_MS);
+}
+
+export async function startChat({ id, machine = null, start, ready, io, listed = false }) {
+  const [home, after, runs] = await Promise.all([
+    machine ? homeOn(io, machine) : io.home(),
+    start.resume ? runOf({ id, machine, root: ready.root, host: ready.host, io }) : 0,
+    start.resume && !listed ? sessionRuns({ machine, host: ready.host, io, cwd: start.folder, session: id }) : false,
+  ]);
   if (!home) return { ok: false, error: "home", reason: null };
   const host = machine ? `${home}/${ready.host}` : ready.host;
   if (!start.resume) return startHost({ id, machine, root: ready.root, host, cwd: folderIn(start.folder, home), io });
-  const after = await runOf({ id, machine, root: ready.root, host: ready.host, io });
   if (after === null) return { ok: false, error: "state", reason: null };
-  const runs = await sessionRuns({ machine, host: ready.host, io, cwd: start.folder, session: id });
   if (runs !== false) return { ok: false, error: runs ? "running" : "sessions", reason: null };
   return startHost({ id, machine, root: ready.root, host, cwd: start.folder, io, resume: true, after });
 }
 
 const RESUME_CHECKS = new Set(["running", "sessions", "state"]);
 
-export async function launchChat({ id, machine = null, start = null, installer, io, show }) {
+export async function launchChat({ id, machine = null, start = null, listed = false, installer, io, show }) {
   const ready = await installer.ensure(machine, (status) => show({ install: status }));
   if (!ready?.ok) return null;
   if (start) {
     show({ starting: true });
-    const outcome = await startChat({ id, machine, start, ready, io });
+    const outcome = await startChat({ id, machine, start, ready, io, listed });
     if (!outcome.ok) {
       if (!RESUME_CHECKS.has(outcome.error)) installer.forget(machine);
       show({ starting: false, failure: outcome });

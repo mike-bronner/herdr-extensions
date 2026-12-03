@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInstaller } from "../mods/agent-chat/install.js";
-import { ERROR_CHARS, HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, SHOW_HOST, START_HOOKS, START_MS, START_WAIT_MS, UNSENT_CHARS, chatText, createStarting, endText, folderIn, launchChat, listSessions, offerStart, resumable, resumeChat, resumeText, runArgs, sessionOf, showsHost, startChat, startHost, startingText, takeStart, unsentOf, unsentShown } from "../mods/agent-chat/launch.js";
+import { ERROR_CHARS, HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, SHOW_HOST, START_HOOKS, START_MS, START_STEP_MS, START_WAIT_MS, UNSENT_CHARS, chatText, createStarting, endText, folderIn, launchChat, listSessions, offerStart, resumable, resumeChat, resumeText, runArgs, sessionOf, showsHost, startChat, startHost, startingText, takeStart, unsentOf, unsentShown } from "../mods/agent-chat/launch.js";
 import { BEAT_MS, STALE_MS, TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 
 const SOURCE = fileURLToPath(new URL("../mods/agent-chat/host/", import.meta.url));
@@ -17,9 +17,17 @@ const REMOTE_HOST = `.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`;
 const STATE = `${ROOT}/hosts/${ID}/state.json`;
 
 function hostIo({ address = "t35", stateAt = 0, exitAt = Infinity, words = "host: claude-not-found\n", run, homeReply, tail } = {}) {
-  const io = { clock: 0, hcs: [], execs: [], reads: [], sleeps: [] };
+  const io = { clock: 0, hcs: [], execs: [], reads: [], sleeps: [], watches: [], cancels: 0 };
   const written = () => io.clock >= stateAt;
   io.now = () => io.clock;
+  io.watch = (dir) => {
+    io.watches.push(dir);
+    const pending = new Promise(() => {});
+    pending.cancel = () => {
+      io.cancels += 1;
+    };
+    return pending;
+  };
   io.sleep = async (ms) => {
     io.sleeps.push(ms);
     io.clock += ms;
@@ -130,7 +138,7 @@ test("a host whose state.json is there at the first check starts without a wait"
   assert.deepEqual(io.sleeps, []);
 });
 
-test("the start reads state.json every beat until it exists", async () => {
+test("the start reads state.json at least every beat until it exists, when nothing changes in the hosts folder", async () => {
   const io = hostIo({ stateAt: 3 * BEAT_MS });
   assert.deepEqual(await local(io), { ok: true, address: "t35" });
   assert.deepEqual(io.sleeps, [BEAT_MS, BEAT_MS, BEAT_MS]);
@@ -208,13 +216,120 @@ test("an hc run that fails or prints no address is a failed start with hc's reas
 });
 
 test("on a remote machine the wait calls tail --from latest through on, and code 3 means not yet", async () => {
-  const io = hostIo({ stateAt: BEAT_MS });
+  const io = hostIo({ stateAt: 2 * START_STEP_MS });
   const outcome = await startHost({ id: ID, machine: "vps", host: "/home/me/h.mjs", cwd: "/home/me", io });
   assert.deepEqual(outcome, { ok: true, address: "t35" });
   const tails = io.execs.filter((call) => call.args[1] === "tail");
-  assert.deepEqual(tails.map((call) => call.args), Array(2).fill(["/home/me/h.mjs", "tail", "--id", ID, "--from", "latest"]));
-  assert.deepEqual(tails.map((call) => call.options), [{ on: "vps", timeout: TAIL_TIMEOUT_MS }, { on: "vps", timeout: START_WAIT_MS - BEAT_MS }]);
+  assert.deepEqual(tails.map((call) => call.args), Array(3).fill(["/home/me/h.mjs", "tail", "--id", ID, "--from", "latest"]));
+  assert.deepEqual(tails.map((call) => call.options), [{ on: "vps", timeout: TAIL_TIMEOUT_MS }, { on: "vps", timeout: START_WAIT_MS - START_STEP_MS }, { on: "vps", timeout: START_WAIT_MS - 2 * START_STEP_MS }]);
   assert.deepEqual(io.reads, []);
+  assert.deepEqual(io.watches, [], "a remote host folder cannot be watched from here");
+});
+
+test("a remote wait calls tail again START_STEP_MS of 250 ms after each answer, and asks hc whether the host exited at most once a beat", async () => {
+  assert.equal(START_STEP_MS, 250);
+  const io = hostIo({ stateAt: 2 * BEAT_MS });
+  assert.deepEqual(await startHost({ id: ID, machine: "vps", host: "/h", cwd: "/", io }), { ok: true, address: "t35" });
+  assert.deepEqual(io.sleeps, Array((2 * BEAT_MS) / START_STEP_MS).fill(START_STEP_MS));
+  assert.equal(io.execs.filter((call) => call.args[1] === "tail").length, (2 * BEAT_MS) / START_STEP_MS + 1);
+  assert.deepEqual(kinds(io), ["run", "get", "get"]);
+});
+
+function watchedIo() {
+  const io = hostIo({ stateAt: Infinity });
+  const fires = [];
+  let state = null;
+  io.watch = (dir) => {
+    io.watches.push(dir);
+    let fire;
+    const pending = new Promise((resolve) => {
+      fire = resolve;
+    });
+    pending.cancel = () => {
+      io.cancels += 1;
+      fire([]);
+    };
+    fires.push(fire);
+    return pending;
+  };
+  io.sleep = (ms) => {
+    io.sleeps.push(ms);
+    return new Promise(() => {});
+  };
+  io.read = async (path) => {
+    io.reads.push(path);
+    return path === STATE ? state : null;
+  };
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  return { io, tick, fire: async (paths) => fires.at(-1)(paths), write: () => { state = "{}"; } };
+}
+
+test("a local wait watches the hosts folder and reads state.json again at each change, so the start ends when the host writes it, with no beat", async () => {
+  const w = watchedIo();
+  const started = local(w.io);
+  await w.tick();
+  assert.deepEqual(w.io.watches, [`${ROOT}/hosts`]);
+  assert.deepEqual(w.io.sleeps, [BEAT_MS], "a beat bounds the wait in case nothing changes");
+  w.write();
+  await w.fire([STATE]);
+  assert.deepEqual(await started, { ok: true, address: "t35" });
+  assert.equal(w.io.clock, 0);
+  assert.deepEqual(w.io.reads, [STATE, STATE]);
+  assert.equal(w.io.cancels, w.io.watches.length, "each watch is released");
+});
+
+test("a local wait woken by other hosts' changes reads state.json each time, but asks hc whether its host exited at most once a beat", async () => {
+  const w = watchedIo();
+  const started = local(w.io);
+  for (let change = 0; change < 5; change += 1) {
+    await w.tick();
+    await w.fire([`${ROOT}/hosts/other/live.json`]);
+  }
+  await w.tick();
+  w.write();
+  await w.fire([STATE]);
+  assert.deepEqual(await started, { ok: true, address: "t35" });
+  assert.equal(w.io.reads.length, 7);
+  assert.deepEqual(kinds(w.io), ["run", "get"]);
+  assert.equal(w.io.watches.length, 7);
+  assert.equal(w.io.cancels, 7);
+});
+
+test("a local wait whose watch cannot start, rejects or is released reads state.json every START_STEP_MS instead", async () => {
+  const refused = hostIo({ stateAt: 2 * START_STEP_MS });
+  refused.watch = () => {
+    throw new Error("too many watches");
+  };
+  assert.deepEqual(await local(refused), { ok: true, address: "t35" });
+  assert.deepEqual(refused.sleeps, [START_STEP_MS, START_STEP_MS]);
+  for (const settle of [() => Promise.reject(new Error("no folder")), () => Promise.resolve([])]) {
+    const io = hostIo({ stateAt: Infinity });
+    let state = null;
+    io.read = async (path) => {
+      io.reads.push(path);
+      return state;
+    };
+    io.watch = (dir) => {
+      io.watches.push(dir);
+      const pending = settle();
+      pending.cancel = () => {
+        io.cancels += 1;
+      };
+      return pending;
+    };
+    const waits = [];
+    io.sleep = (ms) => {
+      io.sleeps.push(ms);
+      return new Promise((resolve) => waits.push({ ms, resolve }));
+    };
+    const started = local(io);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(io.sleeps, [BEAT_MS, START_STEP_MS]);
+    state = "{}";
+    waits.find((wait) => wait.ms === START_STEP_MS).resolve();
+    assert.deepEqual(await started, { ok: true, address: "t35" });
+    assert.equal(io.cancels, io.watches.length);
+  }
 });
 
 test("a remote tail that rejects is not yet a start", async () => {
@@ -792,12 +907,48 @@ test("a remote resume start reads the old run through tail, where no-host means 
   assert.deepEqual(io.reads, []);
 });
 
+test("a remote resume start asks for the home folder, the old run and the session list at once, and starts only once all three answered", async () => {
+  const io = continueIo();
+  const ready = await launcher(io).ensure("vps");
+  io.execs.length = 0;
+  const exec = io.exec;
+  let home;
+  io.exec = (command, args, options) => (args[0] === "-p" ? new Promise((resolve) => { io.execs.push({ command, args, options }); home = resolve; }) : exec(command, args, options));
+  const started = startChat({ id: ID, machine: "vps", start: CONTINUE, ready, io });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(io.execs.map((call) => call.args[0] === "-p" ? "home" : call.args[1]), ["home", "tail", "sessions"]);
+  assert.deepEqual(io.hcs, [], "nothing starts before the home folder is known");
+  home({ code: 0, stdout: "/home/me\n", stderr: "" });
+  assert.equal((await started).address, "t35");
+});
+
+test("a resume start that the caller says has just listed the sessions runs no second list, and still reads the old run", async () => {
+  for (const machine of [null, "vps"]) {
+    const io = continueIo();
+    const ready = await launcher(io).ensure(machine);
+    io.order.length = 0;
+    io.execs.length = 0;
+    assert.equal((await startChat({ id: ID, machine, start: CONTINUE, ready, io, listed: true })).address, "t35");
+    assert.ok(!io.execs.some((call) => call.args[1] === "sessions"), String(machine));
+    assert.ok(io.order.includes(machine ? "exec tail" : "read"), String(machine));
+  }
+});
+
+test("a launch passes listed on to the start, so a chat that a takeover opened lists its sessions once", async () => {
+  const io = continueIo();
+  const installer = launcher(io);
+  await launchChat({ id: ID, start: CONTINUE, listed: true, installer, io, show: () => {} });
+  assert.ok(!io.execs.some((call) => call.args[1] === "sessions"));
+  const unlisted = continueIo();
+  await launchChat({ id: ID, start: CONTINUE, installer: launcher(unlisted), io: unlisted, show: () => {} });
+  assert.equal(unlisted.execs.filter((call) => call.args[1] === "sessions").length, 1);
+});
+
 test("a remote resume start whose tail fails or rejects starts nothing, so an old run is never taken for the new one", async () => {
   for (const tail of [() => ({ code: 1, stdout: JSON.stringify({ error: "unreadable" }), stderr: "" }), () => { throw new Error("link down"); }]) {
     const io = continueIo({ tail });
     assert.deepEqual(await continueOf(io, "vps"), { ok: false, error: "state", reason: null });
     assert.deepEqual(io.hcs, []);
-    assert.ok(!io.execs.some((call) => call.args[1] === "sessions"));
   }
 });
 

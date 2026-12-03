@@ -817,7 +817,7 @@ const splitShows = (pane, tab = "tab1") => (name) => {
   if (name === "pane.split") livePanes = [...livePanes, { pane, terminal: null, mod: "agent-chat", tab, title: "agent-chat", name: null, focused: false, zoomed: false }];
 };
 
-test("a terminal pane's Chat opens no dialog: it splits a chat pane with a takeover token, swaps it into the terminal's place, and hands the work over through agent-chat.takeover, and Terminal on it does nothing", async () => {
+test("a terminal pane's Chat opens no dialog: it splits a chat pane with a takeover token, zooms it over the terminal that is alone in its tab, swaps it into the terminal's place, and hands the work over through agent-chat.takeover, and Terminal on it does nothing", async () => {
   livePanes = [plain()];
   const run = globalThis.host.run;
   globalThis.host.run = (name, args) => {
@@ -835,7 +835,7 @@ test("a terminal pane's Chat opens no dialog: it splits a chat pane with a takeo
   assert.deepEqual(Object.keys(split[1].props), ["takeover"]);
   const token = split[1].props.takeover;
   assert.match(token, UUID_TOKEN);
-  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p2", mod: "agent-chat", props: { takeover: token } }], ["pane.swap", { pane: "chatT", target: "p2" }]]);
+  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p2", mod: "agent-chat", props: { takeover: token } }], ["pane.zoom", { pane: "chatT" }], ["pane.swap", { pane: "chatT", target: "p2" }]]);
   assert.deepEqual(Object.keys(store["agent-chat.takeover"]), [token]);
   const { at, ...entry } = store["agent-chat.takeover"][token];
   assert.deepEqual(entry, { terminal: "t2", pane: "p2", chat: "chatT", machine: null, cwd: "/home/me" });
@@ -857,7 +857,37 @@ test("a remote terminal pane's Chat names the terminal, pane and machine as Herd
   await until(() => store["agent-chat.takeover"]);
   const { at, ...entry } = Object.values(store["agent-chat.takeover"])[0];
   assert.deepEqual(entry, { terminal: "vps/t7", pane: "vps/p3", chat: "vps/chatT", machine: "vps", cwd: null });
-  assert.deepEqual(commands[1], ["pane.swap", { pane: "vps/chatT", target: "vps/p3" }]);
+  assert.deepEqual(commands.slice(1), [["pane.zoom", { pane: "vps/chatT" }], ["pane.swap", { pane: "vps/chatT", target: "vps/p3" }]]);
+});
+
+test("a terminal pane's Chat zooms the chat only when the terminal is the one pane in view: beside other panes it zooms nothing, and a zoomed terminal hands its zoom to the chat and gets it back when the swap fails", async () => {
+  const zoomOf = (name, args) => {
+    if (name === "pane.zoom") livePanes = livePanes.map((p) => (p.tab === "tab1" ? { ...p, zoomed: p.pane === args.pane } : p));
+  };
+  livePanes = [plain(), plain({ pane: "p5", terminal: "t5" })];
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    splitShows("chatT")(name);
+    return null;
+  };
+  click(draw("p2", { hovered: true }).clicks, "ph-chat-p2");
+  await until(() => store["agent-chat.takeover"]);
+  assert.deepEqual(commands.map(([name, args]) => [name, args.pane]), [["pane.split", "p2"], ["pane.swap", "chatT"]]);
+  store["agent-chat.takeover"] = undefined;
+  store["agent-chat.taking"] = {};
+  commands = [];
+  livePanes = [plain({ zoomed: true }), plain({ pane: "p5", terminal: "t5" })];
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    splitShows("chatZ")(name);
+    zoomOf(name, args);
+    if (name === "pane.swap") throw new Error("not in the same tab");
+    return null;
+  };
+  click(draw("p2", { hovered: true }).clicks, "ph-chat-p2");
+  await until(() => notes.length === 1);
+  assert.deepEqual(commands.map(([name, args]) => [name, args.pane]), [["pane.split", "p2"], ["pane.zoom", "chatZ"], ["pane.swap", "chatZ"], ["pane.zoom", "p2"], ["pane.close", "chatZ"]]);
+  assert.ok(livePanes.find((p) => p.pane === "p2").zoomed);
 });
 
 test("a split Herdr refuses, a chat pane that never shows, and a swap Herdr refuses each leave the terminal in place, hand nothing over and say why, and a refused swap closes the new chat pane", async () => {
@@ -887,7 +917,7 @@ test("a split Herdr refuses, a chat pane that never shows, and a swap Herdr refu
   click(draw("p2", { hovered: true }).clicks, "ph-chat-p2");
   await until(() => notes.length === 1);
   assert.match(notes[0].body, /not in the same tab/);
-  assert.deepEqual(commands.map(([name, args]) => [name, args.pane]), [["pane.split", "p2"], ["pane.swap", "chatT"], ["pane.close", "chatT"]]);
+  assert.deepEqual(commands.map(([name, args]) => [name, args.pane]), [["pane.split", "p2"], ["pane.zoom", "chatT"], ["pane.swap", "chatT"], ["pane.close", "chatT"]]);
   assert.equal(store["agent-chat.takeover"], undefined);
   assert.deepEqual(store["agent-chat.taking"], {});
   assert.deepEqual(overlays, []);

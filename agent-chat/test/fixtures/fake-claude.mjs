@@ -64,6 +64,7 @@ async function replay(path) {
   if (init) {
     const id = await new Promise((resolve) => (initialized = resolve));
     if (init.late) await ended;
+    while (init.gate && !existsSync(init.gate)) await new Promise((resolve) => setTimeout(resolve, 20));
     await send({ ...init.msg, response: { ...init.msg.response, request_id: id } });
   }
   for (const line of script) {

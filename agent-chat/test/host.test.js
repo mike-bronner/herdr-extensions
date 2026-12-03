@@ -1512,6 +1512,24 @@ test("the inbox applies files in name order, deletes each after its ack, and ski
   assert.deepEqual(readdirSync(inbox).sort(), [".hidden.json", "notes.txt"]);
 });
 
+test("user messages written to the inbox while Claude Code starts, before it answers initialize, are applied once each and in order once it does", async (t) => {
+  const ctx = setup(t);
+  const run = start(ctx, ["run", "--id", ID], { wire: custom(ctx, [expectUser], { init: { ...INIT_LINE, gate: gate(ctx, "init") } }), hold: true });
+  await waitFor(() => run.record().some((entry) => entry.in?.request?.subtype === "initialize"));
+  const first = command(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  const second = command(ctx, { cmd: "user", text: "second", paths: [], now: false });
+  await sleep(300);
+  assert.deepEqual(kinds(log(ctx), "ack"), []);
+  assert.deepEqual(kinds(log(ctx), "initialize"), []);
+  openGate(ctx, "init");
+  await acked(ctx, second);
+  await sleep(300);
+  assert.deepEqual(kinds(log(ctx), "ack").map((line) => [line.cmd_id, line.result.state]), [[first, "sent"], [second, "queued"]]);
+  assert.deepEqual(userSent(run).map((message) => message.message.content), ["first"]);
+  assert.deepEqual(state(ctx).queue.items.map((item) => item.text), ["second"]);
+  assert.deepEqual(readdirSync(join(folder(ctx), "in")), []);
+});
+
 test("a second inbox file with an id the host already applied is acked with the first reply and not applied again", async (t) => {
   const { ctx, run } = await session(t, [expectUser, out(turn()), { dir: "replay" }]);
   const id = randomUUID();

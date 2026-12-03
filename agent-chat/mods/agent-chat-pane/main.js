@@ -97,6 +97,12 @@ export function continueChat() {
 
 let taking = false;
 
+function tryRun(name, args) {
+  try {
+    run(name, args);
+  } catch {}
+}
+
 export async function chatInPlace(p, cx) {
   if (!p?.terminal || taking) return;
   const space = spaces().find((item) => (item.tabs ?? []).some((tab) => tab.id === p.tab));
@@ -113,15 +119,16 @@ export async function chatInPlace(p, cx) {
   const untake = () => setShared(TAKING_KEY, withoutTaking(shared(TAKING_KEY), p.terminal, Date.now()));
   try {
     const token = randomUUID();
+    const alone = panes().filter((item) => item.tab === p.tab).length === 1;
     const chat = await splitChat({ pane: p.pane, props: { takeover: token } }, cx);
     if (!chat) return untake();
+    if ((alone || p.zoomed) && !panes().find((item) => item.pane === chat)?.zoomed) tryRun("pane.zoom", { pane: chat });
     try {
       run("pane.swap", { pane: chat, target: p.pane });
     } catch (error) {
       failed(`Herdr could not put the chat in the terminal's place: ${String(error?.message ?? error)}. The terminal stays.`);
-      try {
-        run("pane.close", { pane: chat });
-      } catch {}
+      if (p.zoomed) tryRun("pane.zoom", { pane: p.pane });
+      tryRun("pane.close", { pane: chat });
       return untake();
     }
     setShared(TAKEOVER_KEY, withTakeover(shared(TAKEOVER_KEY), token, { terminal: p.terminal, pane: p.pane, chat, machine: space.machine ?? null, cwd: p.cwd ?? null }, Date.now()));

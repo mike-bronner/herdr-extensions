@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, ownSession, promptLine, shellStays, switchLabel } from "../mods/agent-chat/continue.js";
+import { EXIT_STEP_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, ownSession, promptLine, shellStays, switchLabel } from "../mods/agent-chat/continue.js";
 import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 import { installText } from "../mods/agent-chat/install.js";
 
@@ -254,7 +254,8 @@ function exiting({ states, sent = { code: 0, stdout: "{}", stderr: "" }, sendMs 
     },
   };
   const claude = async () => states[Math.min(asked++, states.length - 1)];
-  return { calls, shown, clock: () => clock, reads: () => asked, run: (terminal = "t1") => exitClaude({ terminal, claude, stays: async () => stays, io, show: (patch) => shown.push(patch) }) };
+  const typed = [];
+  return { calls, shown, typed, clock: () => clock, reads: () => asked, run: (terminal = "t1") => exitClaude({ terminal, claude, stays: async () => stays, io, show: (patch) => shown.push(patch), typed: () => typed.push({ at: clock, sends: calls.length, reads: asked }) }) };
 }
 
 test("exitClaude types /exit into a terminal where Claude Code runs, and waits until it reads gone", async () => {
@@ -308,12 +309,32 @@ test("exitClaude refuses with working when hc's idle condition fails, and reads 
 });
 
 test("exitClaude starts the exit wait when the send returns, so a send hc holds does not use up the wait", async () => {
-  const late = exiting({ states: [...Array(100).fill("running"), "gone"], sendMs: EXIT_WAIT_MS + 5000 });
+  const late = exiting({ states: [...Array((EXIT_WAIT_MS - 5000) / EXIT_STEP_MS).fill("running"), "gone"], sendMs: EXIT_WAIT_MS + 5000 });
   assert.equal(await late.run(), null);
   assert.ok(late.clock() > 2 * EXIT_WAIT_MS - 5000, String(late.clock()));
   const stays = exiting({ states: ["running"], sendMs: EXIT_WAIT_MS + 5000 });
   assert.deepEqual(await stays.run(), { refused: "exit" });
   assert.ok(stays.clock() >= 2 * EXIT_WAIT_MS + 5000, String(stays.clock()));
+});
+
+test("exitClaude reads the terminal every EXIT_STEP_MS of 50 ms, and tells its caller once the send returns, before the exit wait", async () => {
+  assert.equal(EXIT_STEP_MS, 50);
+  const f = exiting({ states: ["running", "running", "running", "gone"], sendMs: 700 });
+  assert.equal(await f.run(), null);
+  assert.equal(f.clock(), 700 + 2 * EXIT_STEP_MS);
+  assert.deepEqual(f.typed, [{ at: 700, sends: 1, reads: 1 }]);
+  for (const options of [
+    { states: ["gone"] },
+    { states: ["unknown"] },
+    { states: ["running"], stays: false },
+    { states: ["running"], sent: { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch" } }), stderr: "" } },
+    { states: ["running"], sent: { code: 2, stdout: "", stderr: "blocked" } },
+    { states: ["running"], sent: new Error("hc missing") },
+  ]) {
+    const none = exiting(options);
+    await none.run();
+    assert.deepEqual(none.typed, [], JSON.stringify(options));
+  }
 });
 
 test("exitClaude refuses with alone, and types nothing, when the terminal may not stay after the exit", async () => {
