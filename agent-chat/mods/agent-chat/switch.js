@@ -279,7 +279,7 @@ export function takeoverText(state, machine) {
   const why = state.reason ? `: ${state.reason}` : "";
   if (state.failure === "lost") return "This chat pane got no switch from the terminal's header, so it changed nothing. Close this pane.";
   if (state.failure === "back") return `Herdr could not put the terminal back in its place${why}.`;
-  if (state.refused === "working") return "Claude Code is not idle in the terminal, so nothing was typed and the chat started nothing. Wait for its turn to end, or stop it, then switch again.";
+  if (state.refused === "status") return state.status ? `Claude Code reports ${state.status} in the terminal, so nothing was typed and the chat started nothing. Switch again once it is idle or done.` : "Herdr could not read Claude Code's status in the terminal, so nothing was typed and the chat started nothing.";
   if (state.refused === "alone") return "Claude Code is the terminal's own program, so /exit would close the terminal. Nothing was typed, and the chat started nothing.";
   if (state.refused === "exit") return `Claude Code did not exit in the terminal within ${EXIT_WAIT_MS / 1000} s, so the chat started nothing.`;
   if (state.failure === "exit") return `Herdr could not type /exit into the terminal${why}. The chat started nothing.`;

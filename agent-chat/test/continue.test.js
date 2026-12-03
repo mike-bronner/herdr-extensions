@@ -205,8 +205,9 @@ test("startOf resumes a picked session in the folder, and starts a fresh session
   assert.deepEqual(startOf(null, "/work/demo", uuid), { id: OTHER, start: { folder: "/work/demo" } });
 });
 
-function exiting({ states, sent = { code: 0, stdout: "{}", stderr: "" }, sendMs = 0, stays = true }) {
+function exiting({ states, sent = { code: 0, stdout: "{}", stderr: "" }, sendMs = 0, stays = true, got = null }) {
   const calls = [];
+  const replies = Array.isArray(sent) ? [...sent] : null;
   const shown = [];
   let clock = 0;
   let asked = 0;
@@ -217,9 +218,14 @@ function exiting({ states, sent = { code: 0, stdout: "{}", stderr: "" }, sendMs 
     },
     hc: async (args) => {
       calls.push(args);
+      if (args[0] === "get") {
+        if (got instanceof Error) throw got;
+        return got;
+      }
       clock += sendMs;
-      if (sent instanceof Error) throw sent;
-      return sent;
+      const reply = replies ? replies.shift() : sent;
+      if (reply instanceof Error) throw reply;
+      return reply;
     },
   };
   const claude = async () => states[Math.min(asked++, states.length - 1)];
@@ -262,19 +268,59 @@ test("exitClaude refuses with exit when Claude Code still runs after EXIT_WAIT_M
   assert.deepEqual(await onStdout.run(), { failure: "exit", reason: "t1 is blocked (question)" });
 });
 
-test("exitClaude refuses with working when hc's idle condition fails, and reads the terminal no more", async () => {
-  for (const sent of [
-    { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch", message: "status_mismatch" } }), stderr: "" },
-    { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "status_mismatch", message: "status_mismatch" } }) },
-  ]) {
-    const f = exiting({ states: ["running", "gone"], sent });
-    assert.deepEqual(await f.run(), { refused: "working" });
-    assert.deepEqual(f.calls, [exitArgs("t1")]);
-    assert.equal(f.reads(), 1);
-    assert.equal(f.clock(), 0);
+const MISMATCH = { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch", message: "status_mismatch" } }), stderr: "" };
+const statusOf = (status) => answer({ ...CORE_CLAUDE, status: { app: "claude-code", state: status } });
+
+test("exitClaude reads Claude Code's status when hc's idle condition fails, and refuses with that status, typing nothing more, unless it is done", async () => {
+  for (const sent of [MISMATCH, { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "status_mismatch", message: "status_mismatch" } }) }]) {
+    for (const status of ["working", "blocked", "idle", "waiting"]) {
+      const f = exiting({ states: ["running", "gone"], sent, got: statusOf(status) });
+      assert.deepEqual(await f.run(), { refused: "status", status }, status);
+      assert.deepEqual(f.calls, [exitArgs("t1"), ["get", "--json", "t1"]], status);
+      assert.equal(f.reads(), 1);
+      assert.equal(f.clock(), 0);
+      assert.deepEqual(f.typed, []);
+    }
   }
   const passed = exiting({ states: ["running", "gone"], sent: { code: 0, stdout: JSON.stringify({ error: { kind: "status_mismatch" } }), stderr: "" } });
   assert.equal(await passed.run(), null, "only a send that fails is a refusal");
+  assert.deepEqual(passed.calls, [exitArgs("t1")]);
+});
+
+test("exitClaude refuses with no status, and types nothing more, when hc get cannot tell Claude Code's status", async () => {
+  for (const got of [
+    answer({ ...CORE_CLAUDE, status: { app: "claude-code", state: "done" } }, 1),
+    answer({ ...CORE_CLAUDE, status: null }),
+    answer({ ...CORE_CLAUDE, status: { app: "claude-code" } }),
+    answer({ ...CORE_CLAUDE, status: { app: "claude-code", state: 3 } }),
+    answer({ ...CORE_CLAUDE, status: { app: "claude-code", state: "" } }),
+    { code: 0, stdout: "not json", stderr: "" },
+    null,
+    new Error("hc is missing"),
+  ]) {
+    const f = exiting({ states: ["running", "gone"], sent: MISMATCH, got });
+    assert.deepEqual(await f.run(), { refused: "status", status: null }, String(got?.stdout ?? got));
+    assert.deepEqual(f.calls, [exitArgs("t1"), ["get", "--json", "t1"]]);
+    assert.deepEqual(f.typed, []);
+  }
+});
+
+test("exitClaude types /exit with no idle condition into a Claude Code that reports done, and waits until it reads gone", async () => {
+  assert.deepEqual(exitArgs("vps/t7", false), ["send", "--json", "vps/t7", "--", "/exit"]);
+  const f = exiting({ states: ["running", "running", "gone"], sent: [MISMATCH, { code: 0, stdout: "{}", stderr: "" }], got: statusOf("done"), sendMs: 700 });
+  assert.equal(await f.run(), null);
+  assert.deepEqual(f.calls, [exitArgs("t1"), ["get", "--json", "t1"], exitArgs("t1", false)]);
+  assert.deepEqual(f.typed, [{ at: 1400, sends: 3, reads: 1 }]);
+  assert.equal(f.clock(), 1400 + EXIT_STEP_MS);
+  const stays = exiting({ states: ["running"], sent: [MISMATCH, { code: 0, stdout: "{}", stderr: "" }], got: statusOf("done") });
+  assert.deepEqual(await stays.run(), { refused: "exit" });
+  const blocked = exiting({ states: ["running"], sent: [MISMATCH, { code: 2, stdout: JSON.stringify({ error: { kind: "blocked", message: "t1 is blocked (question)" } }), stderr: "" }], got: statusOf("done") });
+  assert.deepEqual(await blocked.run(), { failure: "exit", reason: "t1 is blocked (question)" });
+  assert.deepEqual(blocked.calls, [exitArgs("t1"), ["get", "--json", "t1"], exitArgs("t1", false)]);
+  assert.deepEqual(blocked.typed, []);
+  const again = exiting({ states: ["running"], sent: [MISMATCH, MISMATCH], got: statusOf("done") });
+  assert.equal((await again.run()).failure, "exit", "a second refusal is a failed send, never a third");
+  assert.equal(again.calls.length, 3);
 });
 
 test("exitClaude starts the exit wait when the send returns, so a send hc holds does not use up the wait", async () => {

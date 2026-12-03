@@ -167,7 +167,8 @@ does not show now.
   to plain Claude Code at any time.
 - **Continue in chat** (the chat icon) on a terminal pane puts a chat pane
   in the terminal's place at once. It types `/exit` into Claude Code, only
-  while Claude Code is idle, and waits up to 30 seconds for it to exit.
+  while Claude Code is idle or done, and waits up to 30 seconds for it to
+  exit. Any other status is refused, and the pane names it.
   When the terminal came from **Continue in a terminal**, the chat resumes
   that session at once. Otherwise the chat pane lists the sessions of the
   terminal's folder under **New chat**, as the palette's **Continue in

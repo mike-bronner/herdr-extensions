@@ -4207,26 +4207,29 @@ test("a stop the inbox write cannot deliver, and a switch that throws, each give
   assert.deepEqual(controlFiles("stop"), []);
 });
 
-function exitsOn(calls, { exits = true, own = false, sent = { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" } } = {}) {
+function exitsOn(calls, { exits = true, own = false, status = null, sent = { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" } } = {}) {
   const hc = globalThis.host.hc;
   let ended = false;
+  const replies = [sent].flat();
   globalThis.host.hc = async (args) => {
     if (args[0] === "get" && live.some((entry) => entry.address === args[2]) && !ended) {
       calls.push(["hc", args]);
-      return { code: 0, stdout: JSON.stringify({ address: args[2], state: "live", pid: 10, foreground: { pid: own ? 10 : 11, name: "", argv: [] } }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ address: args[2], state: "live", pid: 10, status: status && { app: "claude-code", state: status }, foreground: { pid: own ? 10 : 11, name: "", argv: [] } }), stderr: "" };
     }
     if (args[0] !== "send") return hc(args);
     calls.push(["hc", args]);
     const terminal = args[args.indexOf("--") - 1];
-    if (exits && sent.code === 0) setTimeout(() => {
+    const reply = replies.length > 1 ? replies.shift() : replies[0];
+    if (exits && reply.code === 0) setTimeout(() => {
       ended = true;
       live = [listedTerminal(terminal, "zsh")];
     }, 50);
-    return sent;
+    return reply;
   };
 }
 const exitSends = (calls) => calls.filter(([kind, args]) => kind === "hc" && args[0] === "send").map(([, args]) => args);
-const typedExit = (terminal) => ["send", "--json", "--if", "idle", terminal, "--", "/exit"];
+const typedExit = (terminal, idle = true) => ["send", "--json", ...(idle ? ["--if", "idle"] : []), terminal, "--", "/exit"];
+const MISMATCH = { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch" } }), stderr: "" };
 const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 async function takeoverFrom(target, { claude = "zsh", setup = null } = {}) {
@@ -4388,11 +4391,21 @@ test("Chat on a remote terminal takes the session from its agent-chat.terminal l
   assert.ok(!copies.chat.takeover);
 });
 
-test("Chat on a terminal whose Claude Code is not idle refuses with working in the pane, starts nothing, and Back to terminal swaps the terminal back and closes the chat pane", async (t) => {
+test("Chat on a terminal whose Claude Code reports done types /exit with no idle condition once the idle send is refused, waits until it ends, and starts the chat", async (t) => {
+  const calls = continueMachine(t, { sessions: () => [] });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(calls, { status: "done", sent: [MISMATCH, { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" }] }) });
+  await until(() => copies.chat.chat?.attached);
+  assert.deepEqual(exitSends(calls), [typedExit("t1"), typedExit("t1", false)]);
+  assert.deepEqual(commands, [...handedOver(copies), ["terminal.park", { terminal: "t1" }]]);
+  assert.equal(hcRuns(calls).length, 1);
+  assert.deepEqual(notes, []);
+});
+
+test("Chat on a terminal whose Claude Code is neither idle nor done refuses with its status in the pane, starts nothing, and Back to terminal swaps the terminal back and closes the chat pane", async (t) => {
   const calls = continueMachine(t);
-  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(calls, { sent: { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch" } }), stderr: "" } }) });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(calls, { status: "working", sent: MISMATCH }) });
   await until(() => copies.chat.takeover.refused);
-  assert.equal(copies.chat.takeover.refused, "working");
+  assert.deepEqual([copies.chat.takeover.refused, copies.chat.takeover.status], ["status", "working"]);
   assert.deepEqual(exitSends(calls), [typedExit("t1")]);
   assert.deepEqual([hcRuns(calls), sessionsCalls(calls)], [[], []]);
   await backed(copies);

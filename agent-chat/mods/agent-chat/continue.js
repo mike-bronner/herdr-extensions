@@ -7,7 +7,7 @@ export const EXIT_STEP_MS = 50;
 export const EXIT_CHARS = 500;
 export const SWITCH_LABEL = "agent-chat.terminal";
 
-export const exitArgs = (terminal) => ["send", "--json", "--if", "idle", terminal, "--", "/exit"];
+export const exitArgs = (terminal, idle = true) => ["send", "--json", ...(idle ? ["--if", "idle"] : []), terminal, "--", "/exit"];
 
 const text = (value) => typeof value === "string" && value !== "";
 
@@ -65,12 +65,23 @@ export async function switchLabel(terminal, hc) {
   return UUID.test(id ?? "") ? id : null;
 }
 
+async function agentStatus(terminal, hc) {
+  const result = await hcGet(hc, terminal);
+  const status = (result?.code === 0 ? parse(result.stdout) : null)?.status?.state;
+  return text(status) ? status : null;
+}
+
 export async function exitClaude({ terminal, claude, stays, io, show, typed = () => {} }) {
   if ((await claude()) !== "running") return null;
   if (!(await stays())) return { refused: "alone" };
   show({ exiting: true });
-  const sent = await Promise.resolve().then(() => io.hc(exitArgs(terminal))).catch((error) => ({ code: null, stderr: String(error?.message ?? error) }));
-  if (sent?.code !== 0 && hcError(sent)?.kind === "status_mismatch") return { refused: "working" };
+  const send = (idle) => Promise.resolve().then(() => io.hc(exitArgs(terminal, idle))).catch((error) => ({ code: null, stderr: String(error?.message ?? error) }));
+  let sent = await send(true);
+  if (sent?.code !== 0 && hcError(sent)?.kind === "status_mismatch") {
+    const status = await agentStatus(terminal, io.hc);
+    if (status !== "done") return { refused: "status", status };
+    sent = await send(false);
+  }
   if (sent?.code !== 0) return { failure: "exit", reason: String(hcError(sent)?.message ?? (sent?.stderr || sent?.stdout || "")).trim().slice(-EXIT_CHARS) || null };
   typed();
   const until = io.now() + EXIT_WAIT_MS;

@@ -590,7 +590,7 @@ const NEW = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const ENTRY = { terminal: "t1", pane: "p1", chat: "chat1", machine: null, cwd: "/work/pane" };
 const REMOTE_ENTRY = { terminal: "vps/t7", pane: "vps/p3", chat: "vps/chat3", machine: "vps", cwd: "/home/me/site" };
 
-function takeoverFake({ entry = ENTRY, argv = null, claude = "running", label = null, own = false, send = OK, exits = true, exitMs = 0, sessions = [{ session_id: ID, host: "ended" }], listCode = 0, ready = { ok: true, host: HOST }, ensure = null } = {}) {
+function takeoverFake({ entry = ENTRY, argv = null, claude = "running", label = null, own = false, status = null, send = OK, exits = true, exitMs = 0, sessions = [{ session_id: ID, host: "ended" }], listCode = 0, ready = { ok: true, host: HOST }, ensure = null } = {}) {
   const calls = [];
   const at = [];
   let clock = 0;
@@ -610,9 +610,10 @@ function takeoverFake({ entry = ENTRY, argv = null, claude = "running", label = 
     },
     hc: async (args) => {
       calls.push(["hc", args]);
-      if (args[0] === "get") return claude === "unknown" ? { code: 0, stdout: "{}", stderr: "" } : { code: 0, stdout: JSON.stringify({ state: "live", pid: 10, foreground: { pid: own ? 10 : 11 }, labels: label ? { "agent-chat.terminal": label } : {} }), stderr: "" };
-      if (args[0] === "send" && send.code === 0) sentAt = clock;
-      return send;
+      if (args[0] === "get") return claude === "unknown" ? { code: 0, stdout: "{}", stderr: "" } : { code: 0, stdout: JSON.stringify({ state: "live", pid: 10, status: status && { app: "claude-code", state: status }, foreground: { pid: own ? 10 : 11 }, labels: label ? { "agent-chat.terminal": label } : {} }), stderr: "" };
+      const reply = Array.isArray(send) ? send[sends(calls).length - 1] : send;
+      if (args[0] === "send" && reply.code === 0) sentAt = clock;
+      return reply;
     },
   };
   const shown = [];
@@ -736,17 +737,29 @@ test("retaking renews a terminal's taking mark once it is SWITCH_MS old, and lea
   assert.deepEqual(retaking(null, "t1", now), { t1: now });
 });
 
-test("switchToChat refuses with working when Claude Code is not idle, with alone when Claude Code is the terminal's own program, and with unknown when Herdr cannot tell, and starts nothing", async () => {
-  const busy = takeoverFake({ send: { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch" } }), stderr: "" } });
-  assert.deepEqual(await busy.run(), { refused: "working" });
+const MISMATCH = { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch" } }), stderr: "" };
+
+test("switchToChat types /exit with no idle condition into a Claude Code that reports done after the idle send is refused, waits until it ends, and goes on", async () => {
+  const f = takeoverFake({ label: ID, status: "done", send: [MISMATCH, OK] });
+  assert.deepEqual(await f.run(), { id: ID, start: { folder: "/work/pane", resume: true }, made: true });
+  assert.deepEqual(sends(f.calls), [exitArgs("t1"), exitArgs("t1", false)]);
+  assert.ok(f.calls.findIndex(([kind]) => kind === "ensure") > f.calls.findLastIndex(([kind, args]) => kind === "hc" && args[0] === "send"), "nothing starts before Claude Code ends");
+});
+
+test("switchToChat refuses with the status Claude Code reports when it is not idle or done, with alone when Claude Code is the terminal's own program, and with unknown when Herdr cannot tell, and starts nothing", async () => {
+  const busy = takeoverFake({ status: "working", send: MISMATCH });
+  assert.deepEqual(await busy.run(), { refused: "status", status: "working" });
   assert.deepEqual(sends(busy.calls), [exitArgs("t1")]);
+  const unread = takeoverFake({ send: MISMATCH });
+  assert.deepEqual(await unread.run(), { refused: "status", status: null });
+  assert.deepEqual(sends(unread.calls), [exitArgs("t1")]);
   const alone = takeoverFake({ own: true });
   assert.deepEqual(await alone.run(), { refused: "alone" });
   assert.deepEqual(sends(alone.calls), []);
   const unknown = takeoverFake({ claude: "unknown" });
   assert.deepEqual(await unknown.run(), { refused: "unknown" });
   assert.deepEqual(sends(unknown.calls), []);
-  for (const f of [busy, alone, unknown]) {
+  for (const f of [busy, unread, alone, unknown]) {
     assert.deepEqual(lists(f.calls), []);
     assert.deepEqual(f.calls.filter(([kind]) => kind === "ensure"), []);
   }
@@ -793,7 +806,7 @@ test("each takeover state has its own text in the pane, and the reasons, folder 
     takeoverText({ starting: true }, null),
     takeoverText({ starting: true, install: { state: "checking" } }, "vps"),
     takeoverText({ failure: "lost" }, null),
-    takeoverText({ refused: "working" }, null),
+    takeoverText({ refused: "status", status: "blocked" }, null),
     takeoverText({ refused: "alone" }, null),
     takeoverText({ refused: "exit" }, null),
     takeoverText({ failure: "exit", reason: "terminal is blocked" }, null),
@@ -806,6 +819,7 @@ test("each takeover state has its own text in the pane, and the reasons, folder 
     takeoverText({ failure: "error", reason: "boom" }, null),
     takeoverText({ sessions: [{ id: ID }], cwd: "/work/demo" }, "vps"),
     takeoverText({ sessions: [{ id: ID }], cwd: "/work/demo", busy: true }, "vps"),
+    takeoverText({ refused: "status", status: null }, null),
   ];
   assert.ok(texts.every((text) => typeof text === "string" && text.length > 0));
   assert.equal(new Set(texts).size, texts.length);
@@ -817,4 +831,5 @@ test("each takeover state has its own text in the pane, and the reasons, folder 
   assert.match(texts[15], /boom/);
   assert.match(texts[16], /\/work\/demo/);
   assert.match(texts[16], /vps/);
+  assert.match(texts[5], /blocked/);
 });

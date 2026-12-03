@@ -2716,10 +2716,19 @@ and offers no action. Otherwise it runs, in order:
    cannot see the shell. Otherwise the pane types nothing and refuses.
 2. It types `/exit` into the terminal with
    `hc send --json --if idle <terminal> -- /exit`, as a user would type
-   it. With `--if idle`, hc types only while Claude Code reports `idle`, so
-   nothing is typed while Claude Code works. When hc refuses with the error
-   kind `status_mismatch`, the pane says that Claude Code is not idle. A
-   send that fails in another way shows hc's reason. Whether a typed
+   it. With `--if idle`, hc checks that Claude Code reports `idle` when the
+   request arrives, not when it types, and it can type later. A probe
+   measured that hold at 0.08 to 0.6 s on a quiet terminal, up to about
+   3 s, and up to 60 s while a person's unsent draft is open. When hc
+   refuses with the error kind `status_mismatch`, the pane reads the
+   terminal's `status.state` with `hc get --json <terminal>`. A Claude Code
+   that waits after a turn reports `done`, and nothing turns it back to
+   `idle`. So on `done` the pane sends
+   `hc send --json <terminal> -- /exit`, with no `--if`, and hc still
+   refuses a blocked program on its own. On any other status the pane types
+   nothing and names that status. When `hc get` gives no status, the pane
+   types nothing and says that Herdr could not read it. A send that fails
+   in another way shows hc's reason. Whether a typed
    `/exit` can join a person's unfinished draft is not yet measured (see
    "Not yet measured").
 3. It reads the terminal every **exit step** until Claude Code no longer
@@ -3023,12 +3032,11 @@ The unit named records a fixture and corrects this page if it differs.
 - Whether a mod pane keeps its pane id across a Herdr restart.
   `agent-chat.hosted` is keyed by pane id, so a pane that comes back with
   a new id draws no switch (unit 18, live check).
-- Whether `hc send --if idle` checks the status before or after it waits
-  on a person's unfinished draft, its exit code for `status_mismatch`, and
-  whether a Claude Code that shows `done` becomes `idle` once the user
-  looks at its pane. The chat reads the error kind, not the exit code.
-  hc's schema names `status_mismatch`, and Herdr's guide says `done` turns
-  `idle` once someone looks (unit 18, live check).
+- Whether a `/exit` that hc types after it waits on a person's unfinished
+  draft joins that draft (unit 18, live check).
+- The exit code of `hc send --if idle` for `status_mismatch`. The chat
+  reads the error kind, not the exit code. hc's schema names
+  `status_mismatch` (unit 18, live check).
 - Whether Herdr closes a terminal's pane, and its tab when that pane was
   the last, once the terminal's own program exits, and whether `hc get`
   then answers `not_found` or a record whose `state` is not `live`
