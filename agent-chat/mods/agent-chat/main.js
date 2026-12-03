@@ -10,7 +10,7 @@ import { after, answerFor, answerOf, answered, cardKey, cardStep, chatPane, fres
 import { createInstaller, installText } from "./install.js";
 import { START_KEY, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
-import { HOSTED_KEY, SWITCHING_KEY, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, closeTerminal, hostPid, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
+import { HOSTED_KEY, SWITCHING_KEY, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, modeLabel, modelsOf, shownModel } from "./controls.js";
@@ -172,6 +172,11 @@ async function split(args, cx) {
 
 const untake = (terminal) => setShared(TAKING_KEY, withoutTaking(shared(TAKING_KEY), terminal, Date.now()));
 
+function retake(terminal) {
+  const kept = retaking(shared(TAKING_KEY), terminal, Date.now());
+  if (kept) setShared(TAKING_KEY, kept);
+}
+
 function parkTerminal(terminal) {
   try {
     run("terminal.park", { terminal });
@@ -324,7 +329,7 @@ export default class AgentChat extends View {
   }
 
   openTakeover(token, cx) {
-    this.takeover = { token, entry: null, exiting: false, starting: false, install: null, refused: null, failure: null, reason: null, cwd: null, parking: false, made: false };
+    this.takeover = { token, entry: null, exiting: false, starting: false, install: null, refused: null, failure: null, reason: null, cwd: null, parking: false, made: false, own: null, backing: false };
     if (checking()) return;
     cx.spawn(async (cx) => {
       await cx.sleep(0);
@@ -346,8 +351,7 @@ export default class AgentChat extends View {
       this.takeoverChanged({ entry }, cx);
       cx.spawn(async (cx) => {
         while (!this.closed && this.takeover?.entry === entry && !this.takeover.back && (this.takeover.sessions || !this.backOffered())) {
-          const kept = retaking(shared(TAKING_KEY), entry.terminal, Date.now());
-          if (kept) setShared(TAKING_KEY, kept);
+          retake(entry.terminal);
           await cx.sleep(SWITCH_STEP_MS);
         }
       });
@@ -400,7 +404,47 @@ export default class AgentChat extends View {
     return Boolean(chat && !chat.attached && (chat.failure || chat.end || chat.install?.state === "failed"));
   }
 
-  backToTerminal() {
+  backToTerminal(cx) {
+    const over = this.takeover;
+    if (over?.backing) return;
+    if (!over?.own || over.refused === "alive") return this.swapBack();
+    over.backing = true;
+    retake(over.entry.terminal);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      while (over.backing && !this.closed) {
+        retake(over.entry.terminal);
+        await cx.sleep(SWITCH_STEP_MS);
+      }
+    });
+    cx.spawn(async (cx) => {
+      const still = () => !this.closed && this.takeover === over && !over.back;
+      const gone = (await Promise.resolve().then(() => claudeState(terminals(), over.entry.terminal, (args) => hc(args))).catch(() => "unknown")) === "gone";
+      const io = { ...this.launchIo(cx), panes: () => panes(), terminals: () => terminals(), run: (name, args) => run(name, args) };
+      const hosted = gone && still() && (await Promise.resolve().then(() => hostedElsewhere(shared(HOSTED_KEY), panes(), over.own.id, over.entry.chat)).catch(() => true));
+      const outcome = hosted ? { failure: "hosted" } : gone && still() ? await claudeBack({ entry: over.entry, own: over.own, io, still }).catch((error) => ({ failure: "error", reason: String(error?.message ?? error) })) : null;
+      over.backing = false;
+      if (!still()) {
+        if (outcome?.address && !outcome.ended) notify({ title: "Agent chat", body: backText(outcome), level: "error" });
+        if (this.takeover?.entry?.terminal !== over.entry.terminal || this.closed) untake(over.entry.terminal);
+        return;
+      }
+      untake(over.entry.terminal);
+      if (!outcome || outcome.failure) {
+        if (outcome) notify({ title: "Agent chat", body: backText(outcome), level: "error" });
+        return this.swapBack();
+      }
+      Object.assign(over, { back: true, sessions: null });
+      try {
+        run("pane.close", { pane: over.entry.chat });
+      } catch (error) {
+        notify({ title: "Agent chat", body: `Herdr could not close the chat pane: ${String(error?.message ?? error)}. Claude Code runs in the new terminal beside it.`, level: "error" });
+      }
+      this.putAway(over.entry, over.made);
+    });
+  }
+
+  swapBack() {
     const { chat, pane, terminal } = this.takeover.entry;
     if (panes().find((p) => p.pane === chat)?.zoomed) {
       try {
@@ -427,6 +471,10 @@ export default class AgentChat extends View {
     const { entry, made } = this.takeover;
     this.takeover = null;
     untake(entry.terminal);
+    this.putAway(entry, made);
+  }
+
+  putAway(entry, made) {
     if (!made) return parkTerminal(entry.terminal);
     closeTerminal(entry, { run: (name, args) => run(name, args), hc: (args) => hc(args) }).then((ended) => ended || parkTerminal(entry.terminal));
   }
@@ -2002,7 +2050,7 @@ export default class AgentChat extends View {
 
   entry(t) {
     if (this.backOffered()) return [h_flex().id("chat-back").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(div().flex_1())
-      .child(this.endButton(t, "chat-back-terminal", "Back to terminal", false, () => this.backToTerminal()))];
+      .child(this.endButton(t, "chat-back-terminal", "Back to terminal", Boolean(this.takeover?.backing), (cx) => this.backToTerminal(cx)))];
     if (!this.chat) return [];
     if (this.switching) return [h_flex().id("chat-switching").flex_none().gap(6).items_center().px(12).py(8).border_t(1).border_color(t.border).text_size(12).text_color(t.dim)
       .child(div().flex_none().frames(SPINNER, 90))

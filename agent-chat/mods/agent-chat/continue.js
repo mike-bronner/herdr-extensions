@@ -1,5 +1,6 @@
 import { installText } from "./install.js";
 import { UUID, absolute, listSessions } from "./launch.js";
+import { TAIL_TIMEOUT_MS } from "./source.js";
 
 export const PROMPT_CHARS = 200;
 export const EXIT_WAIT_MS = 30000;
@@ -57,6 +58,18 @@ export async function shellStays(terminal, hc) {
   const core = result?.code === 0 ? parse(result.stdout) : null;
   if (UUID.test(core?.labels?.[SWITCH_LABEL] ?? "")) return true;
   return Number.isInteger(core?.pid) && Number.isInteger(core.foreground?.pid) && core.pid !== core.foreground.pid;
+}
+
+const SESSION_RECORD = 'const { join } = require("path"); const dir = process.env.CLAUDE_CONFIG_DIR || join(require("os").homedir(), ".claude"); process.stdout.write(require("fs").readFileSync(join(dir, "sessions", `${process.argv[1]}.json`), "utf8"))';
+export const recordArgs = (pid) => ["-e", SESSION_RECORD, String(pid)];
+
+export async function claudeSession(terminal, machine, io) {
+  const got = await hcGet(io.hc, terminal);
+  const pid = (got?.code === 0 ? parse(got.stdout) : null)?.foreground?.pid;
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  const read = await Promise.resolve().then(() => io.exec("node", recordArgs(pid), { on: machine, timeout: TAIL_TIMEOUT_MS })).catch(() => null);
+  const record = read?.code === 0 ? parse(read.stdout) : null;
+  return record?.pid === pid && UUID.test(record.sessionId ?? "") ? { id: record.sessionId, cwd: absolute(record.cwd) ? record.cwd : null } : null;
 }
 
 export async function switchLabel(terminal, hc) {

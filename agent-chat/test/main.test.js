@@ -65,7 +65,8 @@ const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-cha
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
-const { SWITCHING_MS, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
+const { EXIT_WAIT_MS } = await import("../mods/agent-chat/continue.js");
+const { SWITCHING_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
 const { filesKey } = await import("../mods/agent-chat/attach.js");
 const { REFRESH_MS, lostNote } = await import("../mods/agent-chat/keep.js");
@@ -313,6 +314,7 @@ async function newChatFrom(target, list = chatSpaces(), setup = null) {
   globalThis.host.exec = async (command, args, options) => {
     if (args[1] === "version") return { code: 0, stdout: JSON.stringify({ ...OWN, node: "v24.1.0" }), stderr: "" };
     if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
+    if (args[0] === "-e") return record && args[2] === String(record.pid) ? { code: 0, stdout: JSON.stringify(record), stderr: "" } : { code: 1, stdout: "", stderr: "ENOENT" };
     if (args[1] === "sessions") return { code: 0, stdout: JSON.stringify({ sessions: [] }), stderr: "" };
     return exec(command, args, options);
   };
@@ -3581,7 +3583,7 @@ function hostContinues(id, cwd) {
   writeFileSync(join(dir, "state.json"), JSON.stringify(continueState(id, cwd, Buffer.byteLength(log))));
 }
 
-function continueMachine(t, { sessions = () => [continueEntry(CONTINUE_ID)], remote = false, core = {} } = {}) {
+function continueMachine(t, { sessions = () => [continueEntry(CONTINUE_ID)], remote = false, core = {}, record = null } = {}) {
   const calls = chatMachine();
   for (const id of [CONTINUE_ID, PICKED_ID]) rmSync(hostDir(id), { recursive: true, force: true });
   t.after(() => {
@@ -3593,6 +3595,7 @@ function continueMachine(t, { sessions = () => [continueEntry(CONTINUE_ID)], rem
     calls.push(["exec", command, args, options]);
     if (args[1] === "version") return { code: 0, stdout: JSON.stringify({ ...OWN, node: "v24.1.0" }), stderr: "" };
     if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
+    if (args[0] === "-e") return record && args[2] === String(record.pid) ? { code: 0, stdout: JSON.stringify(record), stderr: "" } : { code: 1, stdout: "", stderr: "ENOENT" };
     if (args[1] === "sessions") return { code: 0, stdout: JSON.stringify({ sessions: sessions(args) }), stderr: "" };
     if (args[1] === "tail") {
       const id = args[args.indexOf("--id") + 1];
@@ -4207,14 +4210,14 @@ test("a stop the inbox write cannot deliver, and a switch that throws, each give
   assert.deepEqual(controlFiles("stop"), []);
 });
 
-function exitsOn(calls, { exits = true, own = false, status = null, sent = { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" } } = {}) {
+function exitsOn(calls, { exits = true, own = false, status = null, labels = {}, sent = { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" } } = {}) {
   const hc = globalThis.host.hc;
   let ended = false;
   const replies = [sent].flat();
   globalThis.host.hc = async (args) => {
     if (args[0] === "get" && live.some((entry) => entry.address === args[2]) && !ended) {
       calls.push(["hc", args]);
-      return { code: 0, stdout: JSON.stringify({ address: args[2], state: "live", pid: 10, status: status && { app: "claude-code", state: status }, foreground: { pid: own ? 10 : 11, name: "", argv: [] } }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ address: args[2], state: "live", pid: 10, status: status && { app: "claude-code", state: status }, foreground: { pid: own ? 10 : 11, name: "", argv: [] }, labels }), stderr: "" };
     }
     if (args[0] !== "send") return hc(args);
     calls.push(["hc", args]);
@@ -4411,6 +4414,412 @@ test("Chat on a terminal whose Claude Code is neither idle nor done refuses with
   await backed(copies);
   assert.deepEqual(commands, [...handedOver(copies), ["pane.zoom", { pane: "p1" }], ["pane.swap", { pane: copies.pane, target: "p1" }], ["pane.close", { pane: copies.pane }]]);
   assert.equal(store["agent-chat.hosted"], undefined);
+});
+
+const OWN_RECORD = { pid: 11, sessionId: PICKED_ID, cwd: "/work/claude", kind: "interactive" };
+
+test("Chat on a terminal where a Claude Code the user started runs resumes the session its own record names, in the record's folder, with no list, and parks the terminal once the chat is attached", async (t) => {
+  const calls = continueMachine(t, { sessions: () => [continueEntry(CONTINUE_ID), continueEntry(PICKED_ID)], record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(calls) });
+  await until(() => copies.chat.chat?.attached);
+  await settle();
+  assert.deepEqual(exitSends(calls), [typedExit("t1")]);
+  const [run] = hcRuns(calls);
+  assert.equal(run[run.indexOf("--id") + 1], PICKED_ID);
+  assert.ok(run.includes("--resume"));
+  assert.equal(run[run.indexOf("--cwd") + 1], "/work/claude");
+  assert.deepEqual(sessionsCalls(calls).map(([, , args]) => args[3]), ["/work/claude"]);
+  assert.deepEqual(commands, [...handedOver(copies), ["terminal.park", { terminal: "t1" }]]);
+  assert.deepEqual(store["agent-chat.hosted"][copies.pane], { session: PICKED_ID, machine: null, takeover: copies.token });
+  assert.deepEqual(notes, []);
+});
+
+function backTerminal(target, calls, label = async () => ({ code: 0, stdout: "{}", stderr: "" }), address = "t50") {
+  const run = globalThis.host.run;
+  globalThis.host.run = (name, args) => {
+    if (name !== "pane.split" || !args.argv) return run(name, args);
+    commands.push([name, args]);
+    livePanes = [...livePanes, { pane: "term-back", terminal: address, tab: target.tab }];
+    live = [...live, listedTerminal(address, "claude-code")];
+    return null;
+  };
+  const hc = globalThis.host.hc;
+  globalThis.host.hc = async (args) => {
+    if (args[0] !== "label") return hc(args);
+    calls.push(["hc", args]);
+    return label();
+  };
+}
+
+test("Back to terminal after Chat ended the terminal's Claude Code starts that session's claude --resume in a new terminal in the chat's place, closes the chat and parks the user's terminal, and types nothing into it", async (t) => {
+  const calls = continueMachine(t, { sessions: () => {
+    throw new Error("disk gone");
+  }, record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls);
+    backTerminal(TAKE_LOCAL, calls);
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  assert.equal(copies.chat.takeover.failure, "sessions");
+  await backed(copies);
+  await until(() => commands.some(([name]) => name === "terminal.park"));
+  assert.deepEqual(commands, [
+    ...handedOver(copies),
+    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude" })],
+    ["pane.zoom", { pane: "term-back" }],
+    ["pane.close", { pane: copies.pane }],
+    ["terminal.park", { terminal: "t1" }],
+  ]);
+  assert.deepEqual(exitSends(calls), [typedExit("t1")], "only the takeover's own /exit reached the user's terminal");
+  assert.deepEqual(calls.filter(([kind, args]) => kind === "hc" && args[0] === "label").map(([, args]) => args), [labelArgs("t50", PICKED_ID)]);
+  assert.ok(!calls.some(([kind, args]) => kind === "hc" && args[0] === "kill"));
+  assert.deepEqual(store["agent-chat.taking"], {});
+  assert.deepEqual(hcRuns(calls), []);
+});
+
+const listFails = () => {
+  throw new Error("disk gone");
+};
+const touchesUser = (calls) => calls.filter(([kind, args]) => kind === "hc" && args.includes("t1") && args[0] !== "get");
+
+test("a Back to terminal whose new terminal Herdr refuses to label closes only that new terminal, shows an error notice, swaps the chat back for the user's terminal, and never parks, types into or kills the user's terminal", async (t) => {
+  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls);
+    backTerminal(TAKE_LOCAL, calls, async () => ({ code: 1, stdout: "", stderr: "no label" }));
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  const typed = touchesUser(calls).length;
+  await backed(copies);
+  await until(() => notes.length);
+  await settle();
+  assert.deepEqual(commands, [
+    ...handedOver(copies),
+    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude" })],
+    ["pane.zoom", { pane: "term-back" }],
+    ["pane.close", { pane: "term-back" }],
+    ["pane.zoom", { pane: copies.pane }],
+    ["pane.zoom", { pane: "p1" }],
+    ["pane.swap", { pane: copies.pane, target: "p1" }],
+    ["pane.close", { pane: copies.pane }],
+  ]);
+  assert.deepEqual(notes.map((note) => note.level), ["error"]);
+  assert.equal(touchesUser(calls).length, typed, "no send, label or kill reached the user's terminal on Back");
+  assert.deepEqual(exitSends(calls), [typedExit("t1")]);
+  assert.ok(!calls.some(([kind, args]) => kind === "hc" && args[0] === "kill"));
+  assert.deepEqual(store["agent-chat.taking"], {});
+});
+
+test("a Back to terminal whose chat closes while the new terminal starts closes that new terminal, leaves no taking entry, and never parks or kills the user's terminal", async (t) => {
+  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls);
+    backTerminal(TAKE_LOCAL, calls, async () => {
+      await copies.chat.close();
+      return { code: 0, stdout: "{}", stderr: "" };
+    });
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  store["agent-chat.taking"] = { t1: Date.now() };
+  await backed(copies);
+  await until(() => commands.some(([name, args]) => name === "pane.close" && args.pane === "term-back"));
+  await settle();
+  assert.deepEqual(commands, [
+    ...handedOver(copies),
+    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude" })],
+    ["pane.zoom", { pane: "term-back" }],
+    ["pane.close", { pane: "term-back" }],
+    ["pane.zoom", { pane: copies.pane }],
+  ]);
+  assert.deepEqual(store["agent-chat.taking"], {});
+  assert.deepEqual(notes, []);
+  assert.ok(!calls.some(([kind, args]) => kind === "hc" && args[0] === "kill"));
+});
+
+test("a Back to terminal whose takeover ends while the new terminal starts, as when the chat attaches and parks the terminal, closes that new terminal and touches the user's terminal no further", async (t) => {
+  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls);
+    backTerminal(TAKE_LOCAL, calls, async () => {
+      copies.chat.takeover.parking = true;
+      copies.chat.parked();
+      return { code: 0, stdout: "{}", stderr: "" };
+    });
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  await backed(copies);
+  await until(() => commands.some(([name, args]) => name === "pane.close" && args.pane === "term-back"));
+  await settle();
+  assert.deepEqual(commands, [
+    ...handedOver(copies),
+    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude" })],
+    ["pane.zoom", { pane: "term-back" }],
+    ["terminal.park", { terminal: "t1" }],
+    ["pane.close", { pane: "term-back" }],
+    ["pane.zoom", { pane: copies.pane }],
+  ]);
+  assert.deepEqual(store["agent-chat.taking"], {});
+  assert.deepEqual(notes, []);
+});
+
+test("a Back to terminal whose new pane Herdr refuses to close and whose hc kill fails reports in its notice that the new terminal stays open, and still kills nothing of the user's", async (t) => {
+  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls);
+    backTerminal(TAKE_LOCAL, calls, async () => ({ code: 1, stdout: "", stderr: "no label" }));
+    const run = globalThis.host.run;
+    globalThis.host.run = (name, args) => {
+      if (name === "pane.close" && args.pane === "term-back") throw new Error("pane busy");
+      return run(name, args);
+    };
+    const hc = globalThis.host.hc;
+    globalThis.host.hc = async (args) => {
+      if (args[0] !== "kill") return hc(args);
+      calls.push(["hc", args]);
+      return { code: 1, stdout: "", stderr: "no kill" };
+    };
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  await backed(copies);
+  await until(() => notes.length);
+  await settle();
+  assert.deepEqual(notes.map((note) => [note.level, note.body]), [["error", backText({ failure: "label", reason: "no label", address: "t50", ended: false })]]);
+  assert.deepEqual(calls.filter(([kind, args]) => kind === "hc" && args[0] === "kill").map(([, args]) => args), [killArgs("t50")]);
+  assert.ok(!commands.some(([name]) => name === "terminal.park"));
+  assert.deepEqual(exitSends(calls), [typedExit("t1")]);
+  assert.deepEqual(store["agent-chat.taking"], {});
+});
+
+test("Back to terminal holds the terminal's taking mark past the switch run while its new terminal starts, so a Chat there starts nothing, and removes it after success and after failure", async (t) => {
+  for (const labelled of [0, 1]) {
+    const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+    let release;
+    const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+      exitsOn(calls);
+      backTerminal(TAKE_LOCAL, calls, () => new Promise((resolve) => (release = () => resolve({ code: labelled, stdout: "{}", stderr: "" }))));
+    } });
+    await until(() => copies.chat.takeover?.failure);
+    assert.deepEqual(store["agent-chat.taking"], {});
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    await backed(copies);
+    await until(() => release);
+    for (let waited = 0; waited <= SWITCHING_MS; waited += 10000) {
+      t.mock.timers.tick(10000);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.ok(Date.now() - store["agent-chat.taking"].t1 < SWITCHING_MS);
+    const before = [...commands];
+    const noted = notes.length;
+    const { chatInPlace } = await import("../mods/agent-chat-pane/main.js");
+    await chatInPlace({ pane: TAKE_LOCAL.pane, terminal: TAKE_LOCAL.terminal, tab: TAKE_LOCAL.tab, cwd: TAKE_LOCAL.cwd }, context());
+    assert.deepEqual(commands, before);
+    assert.deepEqual(notes.slice(noted).map((note) => note.level), ["info"]);
+    release();
+    await until(() => commands.some(([name, args]) => name === "pane.close" && args.pane === copies.pane));
+    await settle();
+    t.mock.timers.reset();
+    assert.deepEqual(store["agent-chat.taking"], {}, labelled ? "after failure" : "after success");
+    assert.equal(commands.some(([name]) => name === "terminal.park"), !labelled);
+  }
+});
+
+test("a second Back to terminal click while the first one runs starts no second terminal", async (t) => {
+  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  let release;
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls);
+    backTerminal(TAKE_LOCAL, calls, () => new Promise((resolve) => (release = () => resolve({ code: 0, stdout: "{}", stderr: "" }))));
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  await backed(copies);
+  await until(() => release);
+  await backed(copies);
+  copies.chat.backToTerminal(context());
+  await settle();
+  release();
+  await until(() => commands.some(([name]) => name === "terminal.park"));
+  await settle();
+  assert.equal(commands.filter(([name]) => name === "pane.split").length, 2, "the takeover's chat split and one Back split");
+  assert.deepEqual(commands.filter(([name, args]) => name === "pane.split" && args.argv), [["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude" })]]);
+  assert.deepEqual(calls.filter(([kind, args]) => kind === "hc" && args[0] === "label").map(([, args]) => args), [labelArgs("t50", PICKED_ID)]);
+  assert.deepEqual(commands.filter(([name]) => name === "terminal.park"), [["terminal.park", { terminal: "t1" }]]);
+});
+
+test("a Back to terminal that succeeds on a terminal the switch made ends only that terminal: Herdr's pane close, else hc kill on its machine, and a park only when both fail", async (t) => {
+  for (const [target, closes, killed] of [[TAKE_LOCAL, true, null], [TAKE_LOCAL, false, 0], [TAKE_LOCAL, false, 1], [TAKE_REMOTE, false, 0]]) {
+    const made = { "agent-chat.terminal": PICKED_ID };
+    const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD, remote: Boolean(target.machine), core: { [target.terminal]: { address: target.terminal, state: "live", labels: made } } });
+    const address = target.machine ? `${target.machine}/t50` : "t50";
+    const copies = await takeoverFrom(target, { claude: "claude-code", setup: () => {
+      exitsOn(calls, { labels: made });
+      backTerminal(target, calls, undefined, address);
+      const run = globalThis.host.run;
+      globalThis.host.run = (name, args) => {
+        if (name === "pane.close" && args.pane === target.pane && !closes) throw new Error("pane busy");
+        return run(name, args);
+      };
+      const hc = globalThis.host.hc;
+      globalThis.host.hc = async (args) => {
+        if (args[0] !== "kill") return hc(args);
+        calls.push(["hc", args]);
+        return { code: killed, stdout: "{}", stderr: "" };
+      };
+    } });
+    await until(() => copies.chat.takeover?.failure);
+    assert.equal(copies.chat.takeover.made, true);
+    await backed(copies);
+    await until(() => commands.some(([name, args]) => name === "pane.close" && args.pane === copies.pane));
+    await settle();
+    const label = `${target.machine} ${closes} ${killed}`;
+    const tail = closes ? [["pane.close", { pane: target.pane }]] : killed === 0 ? [] : [["terminal.park", { terminal: target.terminal }]];
+    assert.deepEqual(commands.slice(commands.findIndex(([name, args]) => name === "pane.close" && args.pane === copies.pane)), [["pane.close", { pane: copies.pane }], ...tail], label);
+    assert.deepEqual(calls.filter(([kind, args]) => kind === "hc" && args[0] === "kill").map(([, args]) => args), closes ? [] : [killArgs(target.terminal)], label);
+    assert.ok(!commands.some(([name, args]) => name === "pane.close" && args.pane === "term-back"), label);
+    assert.deepEqual(exitSends(calls), [typedExit(target.terminal)], label);
+    assert.deepEqual(notes, [], label);
+    assert.deepEqual(store["agent-chat.taking"], {}, label);
+  }
+});
+
+test("a Back to terminal whose takeover ends while its new terminal starts, and whose new pane Herdr refuses to close and hc kill fails, shows the notice that names that terminal", async (t) => {
+  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls);
+    backTerminal(TAKE_LOCAL, calls, async () => {
+      copies.chat.takeover.parking = true;
+      copies.chat.parked();
+      return { code: 0, stdout: "{}", stderr: "" };
+    });
+    const run = globalThis.host.run;
+    globalThis.host.run = (name, args) => {
+      if (name === "pane.close" && args.pane === "term-back") throw new Error("pane busy");
+      return run(name, args);
+    };
+    const hc = globalThis.host.hc;
+    globalThis.host.hc = async (args) => {
+      if (args[0] !== "kill") return hc(args);
+      calls.push(["hc", args]);
+      return { code: 1, stdout: "", stderr: "no kill" };
+    };
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  await backed(copies);
+  await until(() => notes.length);
+  await settle();
+  assert.deepEqual(notes.map((note) => [note.level, note.body]), [["error", backText({ failure: "closed", address: "t50", ended: false })]]);
+  assert.deepEqual(calls.filter(([kind, args]) => kind === "hc" && args[0] === "kill").map(([, args]) => args), [killArgs("t50")]);
+  assert.deepEqual(exitSends(calls), [typedExit("t1")]);
+  assert.deepEqual(store["agent-chat.taking"], {});
+});
+
+test("a Back to terminal whose session another live chat pane hosts, as after a second Chat on the terminal, starts no claude --resume and swaps the terminal back", async (t) => {
+  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls);
+    backTerminal(TAKE_LOCAL, calls);
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  assert.equal(copies.chat.takeover.own.id, PICKED_ID);
+  livePanes = [...livePanes, { pane: "chat-second", terminal: null, mod: "agent-chat", tab: "tab2" }];
+  store["agent-chat.hosted"] = { "chat-second": { session: PICKED_ID, machine: null, takeover: CONTINUE_ID } };
+  await backed(copies);
+  await until(() => commands.some(([name, args]) => name === "pane.close" && args.pane === copies.pane));
+  await settle();
+  assert.deepEqual(commands, [...handedOver(copies), ["pane.zoom", { pane: "p1" }], ["pane.swap", { pane: copies.pane, target: "p1" }], ["pane.close", { pane: copies.pane }]]);
+  assert.deepEqual(notes.map((note) => [note.level, note.body]), [["error", backText({ failure: "hosted" })]]);
+  assert.deepEqual(calls.filter(([kind, args]) => kind === "hc" && args[0] === "label"), []);
+  assert.deepEqual(exitSends(calls), [typedExit("t1")]);
+  assert.deepEqual(store["agent-chat.taking"], {});
+});
+
+test("a Back to terminal whose read of the live panes fails after Claude Code is gone starts no claude --resume, kills nothing, and swaps the terminal back with one error notice", async (t) => {
+  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls);
+    backTerminal(TAKE_LOCAL, calls);
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  const before = commands.length;
+  const terminals = globalThis.host.terminals;
+  const panes = globalThis.host.panes;
+  let read = false;
+  let threw = 0;
+  globalThis.host.terminals = () => {
+    read = true;
+    return terminals();
+  };
+  globalThis.host.panes = () => {
+    if (read && !threw) {
+      threw += 1;
+      throw new Error("panes gone");
+    }
+    return panes();
+  };
+  draw(copies.chat);
+  clickOn("chat-back-terminal", context());
+  await until(() => commands.some(([name, args]) => name === "pane.close" && args.pane === copies.pane));
+  await settle();
+  assert.equal(threw, 1, "the panes read after the gone check threw");
+  assert.deepEqual(commands.slice(before), [["pane.zoom", { pane: "p1" }], ["pane.swap", { pane: copies.pane, target: "p1" }], ["pane.close", { pane: copies.pane }]]);
+  assert.deepEqual(notes.map((note) => [note.level, note.body]), [["error", backText({ failure: "hosted" })]]);
+  assert.deepEqual(calls.filter(([kind, args]) => kind === "hc" && (args[0] === "label" || args[0] === "kill")), []);
+  assert.deepEqual(exitSends(calls), [typedExit("t1")]);
+  assert.deepEqual(store["agent-chat.taking"], {});
+});
+
+test("a Chat refused because Claude Code did not exit in time keeps whether the switch made the terminal, so a later Back closes that terminal", async (t) => {
+  const made = { "agent-chat.terminal": PICKED_ID };
+  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD, core: { t1: { address: "t1", state: "live", labels: made } } });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(calls, { exits: false, labels: made });
+    backTerminal(TAKE_LOCAL, calls);
+  } });
+  await until(() => exitSends(calls).length);
+  await settle();
+  t.mock.timers.tick(EXIT_WAIT_MS + 1000);
+  await until(() => copies.chat.takeover?.refused);
+  t.mock.timers.reset();
+  assert.deepEqual([copies.chat.takeover.refused, copies.chat.takeover.made], ["exit", true]);
+  live = [listedTerminal("t1", "zsh")];
+  await backed(copies);
+  await until(() => commands.some(([name, args]) => name === "pane.close" && args.pane === "p1"));
+  await settle();
+  assert.deepEqual(commands.slice(commands.findIndex(([name, args]) => name === "pane.close" && args.pane === copies.pane)), [["pane.close", { pane: copies.pane }], ["pane.close", { pane: "p1" }]]);
+  assert.ok(!commands.some(([name]) => name === "terminal.park"));
+  assert.deepEqual(exitSends(calls), [typedExit("t1")]);
+});
+
+test("Back to terminal puts the user's terminal back as it was when the session runs in a chat elsewhere, when Claude Code still runs there, or when the session is unknown", async (t) => {
+  const alive = continueMachine(t, { sessions: () => [continueEntry(PICKED_ID, "alive")], record: OWN_RECORD });
+  const refused = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(alive);
+    backTerminal(TAKE_LOCAL, alive);
+  } });
+  await until(() => refused.chat.takeover?.refused);
+  assert.equal(refused.chat.takeover.refused, "alive");
+  await backed(refused);
+  assert.deepEqual(commands, [...handedOver(refused), ["pane.zoom", { pane: "p1" }], ["pane.swap", { pane: refused.pane, target: "p1" }], ["pane.close", { pane: refused.pane }]]);
+  const busy = continueMachine(t, { record: OWN_RECORD });
+  const running = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(busy, { status: "working", sent: MISMATCH });
+    backTerminal(TAKE_LOCAL, busy);
+  } });
+  await until(() => running.chat.takeover?.refused);
+  assert.ok(running.chat.takeover.own, "the session is known");
+  await backed(running);
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  assert.deepEqual(commands, [...handedOver(running), ["pane.zoom", { pane: "p1" }], ["pane.swap", { pane: running.pane, target: "p1" }], ["pane.close", { pane: running.pane }]]);
+  const unknown = continueMachine(t, { sessions: () => {
+    throw new Error("disk gone");
+  } });
+  const listless = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
+    exitsOn(unknown);
+    backTerminal(TAKE_LOCAL, unknown);
+  } });
+  await until(() => listless.chat.takeover?.failure);
+  await backed(listless);
+  assert.deepEqual(commands, [...handedOver(listless), ["pane.zoom", { pane: "p1" }], ["pane.swap", { pane: listless.pane, target: "p1" }], ["pane.close", { pane: listless.pane }]]);
 });
 
 test("Chat refuses in the pane, types nothing and offers Back, when Claude Code is the terminal's own program or Herdr cannot tell whether it runs", async (t) => {
@@ -4642,7 +5051,7 @@ test("Continue in chat's new chat records its new pane as a hosted chat pane wit
   assert.deepEqual(store["agent-chat.hosted"][`chat-new-${paneCount}`], { session: remote.props.session, machine: "vps" });
 });
 
-test("Terminal on a running chat whose session has no transcript yet lists the sessions before the stop, and puts a terminal with a fresh claude in the session's folder in the chat's place", async () => {
+test("Terminal on a running chat whose session has no transcript yet lists the sessions before the stop, and puts a terminal with a new claude under the session's own id in its folder in the chat's place", async () => {
   const listening = listen();
   const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
   const stopsAtList = [];
@@ -4664,7 +5073,7 @@ test("Terminal on a running chat whose session has no transcript yet lists the s
     ["pane.zoom", { pane: "term-new" }],
     ["pane.close", { pane: SWITCH_PANE }],
   ]);
-  assert.equal(commands[0][1].argv[2], claudeLine(null));
+  assert.equal(commands[0][1].argv[2], claudeLine(SESSION_ID, "--session-id"));
   assert.deepEqual(notes, []);
 });
 

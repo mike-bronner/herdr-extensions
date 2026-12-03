@@ -110,9 +110,10 @@ This folder has two mods:
 Every chat starts from a terminal, on this computer or on another machine.
 Use the header's Chat button on the terminal (see "The header switch"), or
 focus the terminal and run **Continue in chat** from the command palette.
-Both show the sessions of the terminal's folder with **New chat** first.
-The header's Chat on a terminal that **Continue in a terminal** opened goes
-straight back to that session instead.
+The palette's **Continue in chat** shows the sessions of the terminal's
+folder with **New chat** first. The header's Chat goes straight to the
+session that Claude Code runs in that terminal, and shows the same list only
+when it cannot tell which session that is.
 
 - **New chat** starts a new Claude Code session in the terminal's folder,
   on the terminal's machine.
@@ -165,23 +166,39 @@ does not show now.
   terminal in the session's folder, on the session's machine, in the chat
   pane's place. It then stops the session's host, and once the host has
   ended the terminal runs `claude --resume` on the session in your login
-  shell. A session with no message yet starts a new `claude` instead. The
+  shell. A session with no message yet starts as a new Claude Code session under
+  the same id instead. The
   chat pane closes once Claude Code runs in the terminal. Use it to go back
   to plain Claude Code at any time.
 - **Continue in chat** (the chat icon) on a terminal pane puts a chat pane
   in the terminal's place at once. It types `/exit` into Claude Code, only
   while Claude Code is idle or done, and waits up to 30 seconds for it to
   exit. Any other status is refused, and the pane names it.
-  When the terminal came from **Continue in a terminal**, the chat resumes
-  that session at once. Otherwise the chat pane lists the sessions of the
-  terminal's folder under **New chat**, as the palette's **Continue in
-  chat** does, and starts the one you pick. When the folder has no session,
-  a new chat starts at once. Once the chat is attached, a terminal that
-  **Continue in a terminal** opened is closed, and a terminal you started is
-  put away.
+  Before it types, it reads which session that Claude Code runs, from the
+  record Claude Code keeps for its running process. The chat then resumes
+  that session at once, with no list, in that session's folder, whether
+  you started Claude Code yourself or **Continue in a terminal** did. A
+  session with no message yet starts as a new chat under the same session.
+  Only when the session cannot be known, as when Claude Code no longer runs
+  in the terminal, the chat pane lists the sessions of the terminal's
+  folder under **New chat**, as the palette's **Continue in chat** does, and
+  starts the one you pick. A terminal that **Continue in a terminal**
+  opened still names its session after its Claude Code has exited. When the
+  folder has no session, a new chat starts at once. Once the chat is
+  attached, a terminal that **Continue in a terminal** opened is closed,
+  and a terminal you started is put away.
 - When a step fails, the pane says why. A failed **Continue in chat** offers
-  **Back to terminal**, which puts the terminal back, and so does the
-  session list in the pane. A failed **Continue in
+  **Back to terminal**, and so does the session list in the pane. When the
+  chat had already ended Claude Code in the terminal and knows its session,
+  **Back to terminal** starts Claude Code on that session in a new
+  terminal in the pane's place, puts your terminal away, and types nothing
+  into it. When that new terminal fails, it closes the new terminal, shows a
+  notice, and puts your terminal back. When Herdr can neither close nor
+  kill the new terminal, the notice names it, and it stays open, also when
+  you close the pane while it starts. When another chat pane runs that
+  session, as after a second Chat on the terminal, it starts nothing and
+  puts your terminal back. Otherwise it puts the terminal back
+  as it was. A failed **Continue in
   a terminal** brings the chat pane back. Only one process runs a session
   at a time, so neither direction starts Claude Code before the other side
   has ended.

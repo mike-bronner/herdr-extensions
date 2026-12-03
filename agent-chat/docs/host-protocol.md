@@ -2611,14 +2611,16 @@ the chat's `<id>`. The copy then:
    transcript yet: Claude Code writes none until the first message, and
    `claude --resume` of such a session prints "No conversation found" and
    exits. There is no conversation to lose, so the line starts a new
-   Claude Code session in the folder instead, after the same loop:
+   Claude Code session under the same session id in the folder instead,
+   with `claude --session-id <session id>`, after the same loop:
 
    ```sh
-   cd "$1" || exit; while [ -n "$3" ] && kill -0 "$3" 2>/dev/null; do sleep 0.05; done; s="${SHELL:-/bin/sh}"; "$s" -l -c 'claude'; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude"; fi; exec "$s" -l
+   cd "$1" || exit; while [ -n "$3" ] && kill -0 "$3" 2>/dev/null; do sleep 0.05; done; s="${SHELL:-/bin/sh}"; "$s" -l -c 'claude --session-id <session id>'; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude" --session-id <session id>; fi; exec "$s" -l
    ```
 
-   Every later step is the same for both lines. The label of step 6 names
-   the chat's session id in both cases.
+   Every later step is the same for both lines. The label of step 6 and
+   the split's argv name the chat's session id in both cases, and the new
+   terminal runs that session in both cases.
 
    `pane.split` takes no folder, so the line changes to the folder, which
    it gets as `$1` and never as part of the line. Claude Code runs inside
@@ -2754,6 +2756,22 @@ and offers no action. Otherwise it runs, in order:
    terminal whose line starts the login shell after Claude Code exits.
    There `sh` and Claude Code share one process group, so the `pid` test
    cannot see the shell. Otherwise the pane types nothing and refuses.
+   While Claude Code runs, and before anything is typed, the pane also
+   reads which session it runs. It takes `foreground.pid` from
+   `hc get --json <terminal>` and, on the terminal's machine, runs
+   `node -e <script> <pid>`, which prints the record Claude Code keeps for
+   that running process: `sessions/<pid>.json` in `CLAUDE_CONFIG_DIR`, or in
+   `~/.claude` when that is unset. The record counts only when it is JSON
+   whose `pid` is that same pid and whose `sessionId` is a lowercase UUID.
+   Its `sessionId` is the terminal's own session, and its `cwd`, when
+   absolute, is the folder for every later step in place of the pane's.
+   Claude Code changes the record's `sessionId` on `/clear` and removes the
+   record when it exits, so it is read before `/exit`. A probe on Claude
+   Code 2.1.335 showed both. The line "Resume this session with: claude
+   --resume <id>" that Claude Code prints on exit is not used: a session
+   with no message prints none, so the last such line on the screen can
+   belong to an earlier session in the same terminal. A record that is
+   missing or does not match leaves the session to step 4.
 2. It types `/exit` into the terminal with
    `hc send --json --if idle <terminal> -- /exit`, as a user would type
    it. With `--if idle`, hc checks that Claude Code reports `idle` when the
@@ -2775,11 +2793,17 @@ and offers no action. Otherwise it runs, in order:
    runs there. **exit wait** starts when the send returns, because hc can
    hold a send while a person types. A Claude Code that still runs after
    **exit wait** gets its own text. When Herdr cannot tell whether Claude
-   Code runs, the pane types nothing and refuses.
-4. It runs the install check for the machine, and finds the terminal's own
-   session in the `agent-chat.terminal` label of `hc get --json <terminal>`.
-   A terminal that a person started has no such label, so the pane lists
-   the folder's sessions for it, as step 5 says. It also finds whether the switch
+   Code runs, the pane types nothing and refuses. A refusal after the
+   send returned, as when **exit wait** runs out or Herdr cannot tell once
+   Claude Code ended, still waits for whether the switch made the terminal,
+   as step 4 finds it, so a later **Back to terminal** closes such a
+   terminal as step 6 says.
+4. It runs the install check for the machine. The terminal's own session
+   is the one the record of step 1 names. With no record, it is the one in
+   the `agent-chat.terminal` label of `hc get --json <terminal>`, which
+   only a terminal the switch made carries. With neither, the session
+   cannot be known, and the pane lists the folder's sessions, as step 5
+   says. It also finds whether the switch
    made the terminal, as step 6 says. The folder is the pane's folder.
    With no absolute folder, it refuses.
 5. It runs `sessions --cwd <folder>` on the terminal's machine, once the
@@ -2791,7 +2815,11 @@ and offers no action. Otherwise it runs, in order:
    list names the session, it has a transcript, and the chat resumes it:
    the `agent-chat.start` offer is `{"folder": <folder>, "resume": true}`
    and the chat's `<id>` is the session id. A session whose `host` is
-   `alive` is refused. When the list does not name the session, or the
+   `alive` is refused. When the list does not name a session that the
+   record of step 1 named, it has no message yet, and the chat starts it
+   new with the offer `{"folder": <folder>}` under that session id. The
+   pane never shows a list and never starts another session in that case.
+   When the list does not name a session that only the label named, or the
    terminal named none, the pane shows the list in its own place, as step
    5 of "Continue in chat" says, with **New chat** first and **Back to
    terminal** below it. A pick runs the check of step 2 of "Continue in
@@ -2823,23 +2851,74 @@ and offers no action. Otherwise it runs, in order:
 
 When a step refuses or fails, the chat's start or install fails before it
 attaches, or the started host ends before it attaches, the pane shows the reason and one action, **Back to
-terminal**. When the chat pane is zoomed, it first runs
+terminal**. When step 1 read a record and the refusal is not `alive`, the
+action first reads the terminal as step 2 of "Continue in chat" says. When
+Claude Code no longer runs there, because step 2 ended it, the action
+brings Claude Code back with that session in a new terminal and types
+nothing into the user's terminal. When `agent-chat.hosted` records a live
+`agent-chat` pane other than the chat pane for that session, as after a
+second Chat on the terminal started a chat for it, the action starts
+nothing, shows a notice, and puts the terminal back as below, so two
+processes never run one session:
+
+1. It runs `pane.split {direction: "right", pane: <chat pane>, argv:
+   ["/bin/sh", "-c", <line>, "sh", <folder>, <session id>, ""]}`, the line
+   of step 3 of "Switch between chat and terminal" with no host pid, so it
+   starts Claude Code at once. The line resumes the session when the list
+   of step 5 named it or no list ran. When the list did not name it, the
+   session has no message yet, and the line starts `claude --session-id
+   <session id>`, so the new terminal runs that session and its label
+   names it. The folder is the record's. A list that failed leaves
+   `--resume`, so a session with no message ends in the Claude wait of
+   step 3 and the failure below.
+2. It waits up to **show wait** for exactly one new terminal pane in the
+   chat's tab. It moves a zoomed chat's zoom to that pane with `pane.zoom`,
+   and else runs `pane.swap {pane: <new pane>, target: <chat pane>}`.
+3. It checks that the address is on the session's machine, runs `hc label
+   --json <address> agent-chat.terminal=<session id>`, and waits up to
+   **Claude wait** until Claude Code runs there.
+4. It runs `pane.close {pane: <chat pane>}`, and puts the user's terminal
+   away as step 6 does.
+
+When one of these steps fails, it ends its own new terminal and nothing
+else. It closes the new pane with `pane.close`. When Herdr refuses that, it
+runs `hc kill --json <address>` on the session's machine only, and swaps
+the chat back into the new pane's place. A pane that does not show within
+**show wait** is found by the session id in its split argv, among the
+terminals that were not live before the split, and is killed the same way.
+It then gives a zoomed chat its zoom back, shows a notice, and goes on as
+below. When Herdr refuses the close and the kill fails, or the address is
+not on the session's machine, the new terminal stays open and can still
+run the session, and the notice names its address and says so. The user's terminal gets no send, kill or park on a failure. When
+the chat pane closes, or its takeover ends, before Claude Code runs in the
+new terminal, the action ends that terminal the same way and shows no
+notice, unless the new terminal stays open, when the notice names it as
+above. A closed copy removes the terminal's `agent-chat.taking`
+entry. In every other case, and after such a failure, the action puts the
+terminal back. When
+the chat pane is zoomed, it first runs
 `pane.zoom {pane: <terminal pane>}`, which moves the zoom to the
 terminal. It then runs `pane.swap {pane: <chat pane>, target: <terminal
 pane>}`, then `pane.close {pane: <chat pane>}`. A swap that Herdr refuses
 shows a notice and keeps both panes. The terminal is closed or parked only
-after the chat attaches, so the session always keeps its terminal or its chat.
+after the chat attaches, or once Claude Code runs the session in the new
+terminal of **Back to terminal**, so the session always keeps its terminal
+or its chat.
 
 The chat copy removes the terminal's `agent-chat.taking` entry when its
 takeover ends: on a refusal or failure of steps 1 to 5 or of a pick, after the swap of
-**Back to terminal**, and when it closes or parks the terminal, whether
+**Back to terminal** or once its new terminal runs Claude Code, and when it closes or parks the terminal, whether
 Herdr refuses that or not. While the takeover runs and the copy is open,
 the copy writes the entry again each time it is **switch hand-off** old,
 so a takeover that runs longer than **switch run**, as through a long
 install, or a session list that waits for a pick, still holds the
 terminal. It stops at a refusal or failure, after the swap of **Back to
 terminal**, and when it offers **Back to terminal** for a refusal or a
-failure. A copy that closes during the takeover leaves the entry, which then holds
+failure. **Back to terminal** writes the entry again when it starts, so
+a Chat on the terminal starts nothing while the new terminal starts, and
+writes it again each time it is **switch hand-off** old while it runs. It
+removes the entry once it ends, whether it succeeds or fails. A copy that
+closes during the takeover leaves the entry, which then holds
 the terminal until it is **switch run** old. So does a pane that gets no
 hand-off, because it never learns the terminal.
 
@@ -2850,11 +2929,12 @@ copy opens that session's chat and runs none of the steps above.
 The palette's Continue in chat keeps its dialog, as above. Both show the
 same list, so a chat always opens through Continue in chat.
 
-A terminal that the switch started with a new `claude`, for a session with
-no transcript, takes the same way back. The chat continues whatever
-session that terminal holds by then, by its label.
-When nobody sent a message there, Claude Code wrote no transcript for it
-either, so the pane lists the folder's sessions under **New chat**.
+A terminal that the switch started with `claude --session-id`, for a
+session with no transcript, takes the same way back. While Claude Code
+runs there, the chat continues the session its record names. After that
+Claude Code has exited, only the label is left, and it names the same
+session. When the list does not name it, because nobody sent a message
+there, the pane lists the folder's sessions under **New chat**.
 
 | Name | Value | What it bounds |
 |---|---|---|
@@ -2978,12 +3058,22 @@ against the VM. It still reads transcripts and logs as streams.
 | 16 Controls | The session pane's Stop through `interrupt`, and its model, mode and effort controls through `set_model`, `set_permission_mode` and `set_effort`, shown from `state.json` and `init.json` | "Commands", "Interrupt", "Model, mode and effort", "`state.json`", "`init.json`" |
 | 17 Lifecycle | The Ended bar, Resume, the Reconnecting line, the mismatch state with no Resume | "Ended, with Resume", "A dropped link", "Mismatch" |
 | 17b Continue in chat | The palette's Continue in chat, the dialog with the pick list, the resume start in `agent-chat.start` | "Continue in chat (D9)", "What the pane holds" |
-| 18 Switch | The header's Chat \| Terminal switch on session chat panes and terminal panes, `agent-chat.hosted`, `agent-chat.switch`, `agent-chat.switching`, `agent-chat.taking`, the sessions check before the split, the terminal split beside the chat with `pane.split` and put in its place at once with `pane.zoom` or `pane.swap`, its line held back by `kill -0` of the host's `state.json` `pid`, `claude --resume` of `state.json` `session_id` in a login shell, or a new `claude` for a session with no transcript, labelled `agent-chat.terminal`, the stop and wait, confirmed before the chat closes and ended when it fails, messages held before the chat attaches, the typed `/exit`, the closed or parked terminal, New chat on the `session-not-found` Ended bar | "Switch between chat and terminal", "What the pane holds", "Continue in chat (D9)", "Ended, with Resume (D6)" |
+| 18 Switch | The header's Chat \| Terminal switch on session chat panes and terminal panes, `agent-chat.hosted`, `agent-chat.switch`, `agent-chat.switching`, `agent-chat.taking`, the sessions check before the split, the terminal split beside the chat with `pane.split` and put in its place at once with `pane.zoom` or `pane.swap`, its line held back by `kill -0` of the host's `state.json` `pid`, `claude --resume` of `state.json` `session_id` in a login shell, or `claude --session-id` for a session with no transcript, labelled `agent-chat.terminal`, the stop and wait, confirmed before the chat closes and ended when it fails, messages held before the chat attaches, the typed `/exit`, the closed or parked terminal, New chat on the `session-not-found` Ended bar | "Switch between chat and terminal", "What the pane holds", "Continue in chat (D9)", "Ended, with Resume (D6)" |
 
 ## Not yet measured
 
 These points rest on the SDK's types or on inference, not on a recording.
 The unit named records a fixture and corrects this page if it differs.
+
+- Whether `claude --session-id <id>` starts cleanly for an id whose
+  earlier Claude Code ran and exited with no message, so wrote no
+  transcript. The switch and **Back to terminal** rely on it (unit 18).
+
+- Whether `hc get --json` names Claude Code's own process as
+  `foreground.pid` in a remote terminal, and in a terminal the switch made,
+  where Claude Code runs under `sh` and a login shell, so that the takeover
+  finds its session record there. A local login shell that runs `claude`
+  names it (unit 18, live check).
 
 - `cancel_async_message` on a message sent mid-turn (unit 4).
 - Whether a replay keeps the `uuid` the host gave its message. The text
@@ -3014,8 +3104,8 @@ The unit named records a fixture and corrects this page if it differs.
   line's login shell took its place. A later live check showed that
   stopping the host and then refusing left an empty chat ended, with no
   Resume and no way forward. The switch now runs `sessions` before the
-  stop, and starts a new `claude` when the list does not name the
-  session. The Ended bar for `session-not-found` offers New chat (unit 18,
+  stop, and starts a new Claude Code session under the same id with
+  `claude --session-id` when the list does not name the session. The Ended bar for `session-not-found` offers New chat (unit 18,
   live check).
 - Whether `pane.split {direction: "right", pane: <chat pane>, argv}` runs
   the `argv` as given, with `$1` as the folder, or inside the user's

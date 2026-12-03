@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EXIT_STEP_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, promptLine, shellStays, startOf, switchLabel } from "../mods/agent-chat/continue.js";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EXIT_STEP_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, promptLine, recordArgs, shellStays, startOf, switchLabel } from "../mods/agent-chat/continue.js";
 import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 import { installText } from "../mods/agent-chat/install.js";
 
@@ -427,4 +431,20 @@ test("agoText gives the age of a session in minutes, hours or days, and nothing 
   assert.equal(count(ago(2 * DAY)), 2);
   assert.notEqual(unit(ago(MIN)), unit(ago(DAY)));
   assert.equal(agoText(null, now), "");
+});
+
+test("the record script prints sessions/<pid>.json from CLAUDE_CONFIG_DIR as it is, and exits nonzero with nothing printed when that pid has no record", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-chat-record-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "sessions"));
+  const record = JSON.stringify({ pid: 4242, sessionId: ID, cwd: "/work/claude", kind: "interactive" });
+  writeFileSync(join(dir, "sessions", "4242.json"), record);
+  writeFileSync(join(dir, "sessions", "4243.json"), JSON.stringify({ pid: 4243, sessionId: OTHER }));
+  const read = (pid) => spawnSync(process.execPath, recordArgs(pid), { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, encoding: "utf8" });
+  const found = read(4242);
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(found.stdout, record);
+  const missing = read(4244);
+  assert.notEqual(missing.status, 0);
+  assert.equal(missing.stdout, "");
 });

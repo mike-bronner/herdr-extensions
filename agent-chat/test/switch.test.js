@@ -4,9 +4,9 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeTerminal, retaking } from "../mods/agent-chat/switch.js";
+import { backText, claudeBack, closeTerminal, hostedElsewhere, retaking } from "../mods/agent-chat/switch.js";
 import { CLAUDE_WAIT_MS, END_WAIT_MS, HOSTED_KEY, SHOW_WAIT_MS, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, claudeLine, hostedPane, killArgs, labelArgs, splitArgs, switchTerminal, switchText, switchToChat, takeoverText, switchToTerminal, switchingNow, tabOf, takeSwitch, takeTakeover, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "../mods/agent-chat/switch.js";
-import { exitArgs } from "../mods/agent-chat/continue.js";
+import { exitArgs, recordArgs } from "../mods/agent-chat/continue.js";
 import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 
 const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
@@ -62,6 +62,16 @@ test("hostedPane names the one live chat pane recorded for the session, and noth
   assert.equal(hostedPane(null, panes, ID), null);
 });
 
+test("hostedElsewhere finds a live chat pane other than the given one recorded for the session, also when two record it, and none for its own pane, another session or a pane Herdr no longer lists", () => {
+  const panes = [CHAT, { pane: "chat2", terminal: null, mod: "agent-chat", tab: "tab1" }, { pane: "p1", terminal: "t1", tab: "tab1" }];
+  assert.equal(hostedElsewhere({ chat2: { session: ID, machine: null } }, panes, ID, "chat1"), true);
+  assert.equal(hostedElsewhere({ chat1: { session: ID }, chat2: { session: ID } }, panes, ID, "chat3"), true);
+  assert.equal(hostedElsewhere({ chat1: { session: ID } }, panes, ID, "chat1"), false);
+  assert.equal(hostedElsewhere({ chat2: { session: OTHER } }, panes, ID, "chat1"), false);
+  assert.equal(hostedElsewhere({ gone: { session: ID }, p1: { session: ID } }, panes, ID, "chat1"), false);
+  assert.equal(hostedElsewhere(null, panes, ID, "chat1"), false);
+});
+
 test("tabOf names the chat pane's tab when its space is on the session's machine, and nothing for an unlisted pane or another machine", () => {
   assert.equal(tabOf([CHAT], SPACES, "chat1", null), "tab1");
   assert.equal(tabOf([REMOTE_CHAT], SPACES, "vps/chat3", "vps"), "vps/tab7");
@@ -88,9 +98,9 @@ test("a chat copy clears its terminal from the taking record, and keeps only oth
   assert.deepEqual(withoutTaking(null, "t1", now), {});
 });
 
-test("the switch splits the chat pane to the right with sh in the session's folder and the host's pid, labels the terminal agent-chat.terminal, and the line resumes the session, or starts a fresh claude with no id", () => {
+test("the switch splits the chat pane to the right with sh in the session's folder and the host's pid, labels the terminal agent-chat.terminal, and the line resumes the session, or starts a new claude under the session's own id", () => {
   assert.deepEqual(splitArgs({ id: ID, pane: "chat1", cwd: "/work/demo", pid: 4242 }), { direction: "right", pane: "chat1", argv: ["/bin/sh", "-c", claudeLine(ID), "sh", "/work/demo", ID, "4242"] });
-  assert.deepEqual(splitArgs({ id: ID, resume: false, pane: "chat1", cwd: "/work/demo" }), { direction: "right", pane: "chat1", argv: ["/bin/sh", "-c", claudeLine(null), "sh", "/work/demo", ID, ""] });
+  assert.deepEqual(splitArgs({ id: ID, resume: false, pane: "chat1", cwd: "/work/demo" }), { direction: "right", pane: "chat1", argv: ["/bin/sh", "-c", claudeLine(ID, "--session-id"), "sh", "/work/demo", ID, ""] });
   assert.deepEqual(labelArgs("vps/t9", ID), ["label", "--json", "vps/t9", `agent-chat.terminal=${ID}`]);
   assert.deepEqual(killArgs("vps/t9"), ["kill", "--json", "vps/t9"]);
 });
@@ -122,9 +132,9 @@ test("the terminal's line starts no Claude Code while the host's pid lives, star
   assert.ok(claude.at >= ended, "Claude Code starts only after the host's pid ended");
   assert.ok(claude.at - ended < 1000);
   assert.deepEqual(after.args, ["-l"], "a login shell stays after Claude Code");
-  const free = lineRun(splitArgs({ id: ID, resume: false, pane: "chat1", cwd: base }).argv, mkdtempSync(join(base, "free-")));
-  await free.done;
-  assert.deepEqual(free.started().map((entry) => entry.args), [["-l", "-c", "claude"], ["-l"]]);
+  const named = lineRun(splitArgs({ id: ID, resume: false, pane: "chat1", cwd: base }).argv, mkdtempSync(join(base, "named-")));
+  await named.done;
+  assert.deepEqual(named.started().map((entry) => entry.args), [["-l", "-c", `claude --session-id ${ID}`], ["-l"]]);
 });
 
 const RUNNING = { state: "live", report: { app: "claude-code" }, program: { key: "claude", shell: false, agent: true } };
@@ -590,11 +600,13 @@ const NEW = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const ENTRY = { terminal: "t1", pane: "p1", chat: "chat1", machine: null, cwd: "/work/pane" };
 const REMOTE_ENTRY = { terminal: "vps/t7", pane: "vps/p3", chat: "vps/chat3", machine: "vps", cwd: "/home/me/site" };
 
-function takeoverFake({ entry = ENTRY, argv = null, claude = "running", label = null, own = false, status = null, send = OK, exits = true, exitMs = 0, sessions = [{ session_id: ID, host: "ended" }], listCode = 0, ready = { ok: true, host: HOST }, ensure = null } = {}) {
+function takeoverFake({ entry = ENTRY, argv = null, claude = "running", label = null, own = false, status = null, send = OK, exits = true, exitMs = 0, recheck = false, sessions = [{ session_id: ID, host: "ended" }], listCode = 0, ready = { ok: true, host: HOST }, ensure = null, record = null, foreground = null, madeThrows = false } = {}) {
   const calls = [];
   const at = [];
   let clock = 0;
   let sentAt = null;
+  let gone = 0;
+  let threw = 0;
   const running = () => claude === "running" && !(exits && sentAt !== null && clock >= sentAt + exitMs);
   const io = {
     now: () => clock,
@@ -602,15 +614,23 @@ function takeoverFake({ entry = ENTRY, argv = null, claude = "running", label = 
       clock += ms;
     },
     uuid: () => NEW,
-    terminals: () => (claude === "unknown" ? [] : [{ address: entry.terminal, ...(running() ? RUNNING : SHELL), ...(argv ? { argv } : {}) }]),
+    terminals: () => {
+      if (madeThrows && sentAt !== null && !threw) {
+        threw += 1;
+        throw new Error("terminals gone");
+      }
+      if (claude === "unknown" || (recheck && !running() && (gone += 1) > 1)) return [];
+      return [{ address: entry.terminal, ...(running() ? RUNNING : SHELL), ...(argv ? { argv } : {}) }];
+    },
     exec: async (command, args, options) => {
       calls.push(["exec", command, args, options]);
+      if (args[0] === "-e") return typeof record === "function" ? record(args, options) : record ?? { code: 1, stdout: "", stderr: "ENOENT" };
       at.push(["list", clock, running()]);
       return { code: listCode, stdout: JSON.stringify({ sessions }), stderr: "" };
     },
     hc: async (args) => {
       calls.push(["hc", args]);
-      if (args[0] === "get") return claude === "unknown" ? { code: 0, stdout: "{}", stderr: "" } : { code: 0, stdout: JSON.stringify({ state: "live", pid: 10, status: status && { app: "claude-code", state: status }, foreground: { pid: own ? 10 : 11 }, labels: label ? { "agent-chat.terminal": label } : {} }), stderr: "" };
+      if (args[0] === "get") return claude === "unknown" ? { code: 0, stdout: "{}", stderr: "" } : { code: 0, stdout: JSON.stringify({ state: "live", pid: 10, status: status && { app: "claude-code", state: status }, foreground: foreground ?? { pid: own ? 10 : 11 }, labels: label ? { "agent-chat.terminal": label } : {} }), stderr: "" };
       const reply = Array.isArray(send) ? send[sends(calls).length - 1] : send;
       if (args[0] === "send" && reply.code === 0) sentAt = clock;
       return reply;
@@ -624,11 +644,13 @@ function takeoverFake({ entry = ENTRY, argv = null, claude = "running", label = 
     show({ state: "checking" });
     return ready;
   } };
-  return { calls, at, shown, clock: () => clock, run: () => switchToChat({ entry, installer, io, show: (patch) => shown.push(patch) }) };
+  return { calls, at, shown, clock: () => clock, threw: () => threw, run: () => switchToChat({ entry, installer, io, show: (patch) => shown.push(patch) }) };
 }
 
 const sends = (calls) => calls.filter(([kind, args]) => kind === "hc" && args[0] === "send").map(([, args]) => args);
-const lists = (calls) => calls.filter(([kind]) => kind === "exec").map(([, command, args, options]) => [command, args, options]);
+const lists = (calls) => calls.filter(([kind, , args]) => kind === "exec" && args[0] !== "-e").map(([, command, args, options]) => [command, args, options]);
+const records = (calls) => calls.filter(([kind, , args]) => kind === "exec" && args[0] === "-e").map(([, command, args, options]) => [command, args, options]);
+const recordOf = (sessionId, cwd = "/work/claude", pid = 11) => ({ code: 0, stdout: JSON.stringify({ pid, sessionId, cwd, kind: "interactive" }), stderr: "" });
 
 test("switchToChat types /exit into the idle Claude Code, waits until it ends, and resumes the session the terminal's label names in the pane's folder", async () => {
   const f = takeoverFake({ label: ID });
@@ -660,7 +682,14 @@ test("switchToChat runs its checks after the exit check when it types no /exit, 
   const slow = takeoverFake({ exits: false, ensure: async () => {
     throw new Error("disk gone");
   } });
-  assert.deepEqual(await slow.run(), { refused: "exit" }, "a lookup that fails while Claude Code still runs changes nothing");
+  assert.deepEqual(await slow.run(), { refused: "exit", made: false }, "a lookup that fails while Claude Code still runs changes nothing");
+});
+
+test("switchToChat refused because Claude Code did not exit reports the switch did not make the terminal when that check fails", async () => {
+  assert.deepEqual(await takeoverFake({ exits: false, label: ID }).run(), { refused: "exit", made: true });
+  const failed = takeoverFake({ exits: false, label: ID, madeThrows: true });
+  assert.deepEqual(await failed.run(), { refused: "exit", made: false });
+  assert.equal(failed.threw(), 1);
 });
 
 test("switchToChat hands back the folder's sessions to pick from when the labelled session has no transcript, or the terminal carries no label, as one the user started", async () => {
@@ -767,15 +796,25 @@ test("switchToChat refuses with the status Claude Code reports when it is not id
 
 test("switchToChat refuses when Claude Code does not end within the wait, when /exit cannot be typed, when a host runs the session, or when no folder is known, and fails with the list or the install", async () => {
   const slow = takeoverFake({ exits: false });
-  assert.deepEqual(await slow.run(), { refused: "exit" });
+  assert.deepEqual(await slow.run(), { refused: "exit", made: false });
   const blocked = takeoverFake({ send: { code: 2, stdout: "", stderr: JSON.stringify({ error: { message: "blocked" } }) } });
   assert.deepEqual(await blocked.run(), { failure: "exit", reason: "blocked" });
   assert.deepEqual(await takeoverFake({ label: ID, sessions: [{ session_id: ID, host: "alive" }] }).run(), { refused: "alive" });
   assert.deepEqual(await takeoverFake({ entry: { ...ENTRY, cwd: null } }).run(), { refused: "folder" });
-  assert.deepEqual(await takeoverFake({ listCode: 1 }).run(), { failure: "sessions", cwd: "/work/pane" });
+  assert.deepEqual(await takeoverFake({ listCode: 1 }).run(), { failure: "sessions", cwd: "/work/pane", made: false });
+  assert.deepEqual(await takeoverFake({ label: ID, listCode: 1 }).run(), { failure: "sessions", cwd: "/work/pane", made: true });
   const install = await takeoverFake({ ready: { ok: false, error: "no-node", reason: null } }).run();
-  assert.equal(install.failure, "install");
+  assert.deepEqual([install.failure, install.made], ["install", false]);
+  assert.equal((await takeoverFake({ label: ID, ready: { ok: false, error: "no-node", reason: null } }).run()).made, true);
   assert.deepEqual(lists(blocked.calls), [], "no /exit typed, so nothing is looked up");
+});
+
+test("switchToChat carries whether the switch made the terminal on a refusal that comes after /exit was typed: the exit wait running out, or a recheck that cannot tell once Claude Code ended", async () => {
+  assert.deepEqual(await takeoverFake({ exits: false, label: ID }).run(), { refused: "exit", made: true });
+  const made = takeoverFake({ exitMs: 1000, recheck: true, label: ID });
+  assert.deepEqual(await made.run(), { refused: "unknown", made: true });
+  assert.deepEqual(sends(made.calls), [exitArgs("t1")]);
+  assert.deepEqual(await takeoverFake({ exitMs: 1000, recheck: true }).run(), { refused: "unknown", made: false });
 });
 
 test("takeTakeover takes the header's fresh, well-formed hand-off for the pane's token, and keeps other fresh ones", () => {
@@ -832,4 +871,196 @@ test("each takeover state has its own text in the pane, and the reasons, folder 
   assert.match(texts[16], /\/work\/demo/);
   assert.match(texts[16], /vps/);
   assert.match(texts[5], /blocked/);
+});
+
+test("switchToChat reads the session record of the Claude Code running in the terminal, by its foreground pid, before it types /exit, and resumes that session in the record's folder with no list, for a terminal the user started", async () => {
+  const f = takeoverFake({ record: recordOf(OTHER), sessions: [{ session_id: ID, host: "ended" }, { session_id: OTHER, host: "ended" }] });
+  assert.deepEqual(await f.run(), { id: OTHER, start: { folder: "/work/claude", resume: true }, made: false });
+  assert.deepEqual(records(f.calls), [["node", recordArgs(11), { on: null, timeout: TAIL_TIMEOUT_MS }]]);
+  assert.ok(f.calls.findIndex(([kind, args]) => kind === "exec" && args[0] === "-e") < f.calls.findIndex(([kind, args]) => kind === "hc" && args[0] === "send"), "the record is read while Claude Code still runs");
+  assert.deepEqual(sends(f.calls), [exitArgs("t1")]);
+  assert.deepEqual(lists(f.calls), [["node", [HOST, "sessions", "--cwd", "/work/claude"], { on: null, timeout: TAIL_TIMEOUT_MS }]]);
+  assert.deepEqual(f.shown.filter((patch) => patch.own).map((patch) => patch.own), [{ id: OTHER, cwd: "/work/claude", resume: true }, { id: OTHER, cwd: "/work/claude", resume: true }]);
+});
+
+test("the running Claude Code's record wins over the terminal's label, as after a /clear in a terminal the switch made, and a remote terminal's record is read on its machine", async () => {
+  const cleared = takeoverFake({ label: ID, record: recordOf(OTHER), sessions: [{ session_id: ID, host: "ended" }, { session_id: OTHER, host: "ended" }] });
+  assert.deepEqual(await cleared.run(), { id: OTHER, start: { folder: "/work/claude", resume: true }, made: true });
+  const remote = takeoverFake({ entry: REMOTE_ENTRY, record: recordOf(OTHER, "/home/me/other"), sessions: [{ session_id: OTHER, host: "ended" }] });
+  assert.deepEqual(await remote.run(), { id: OTHER, start: { folder: "/home/me/other", resume: true }, made: false });
+  assert.deepEqual(records(remote.calls), [["node", recordArgs(11), { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
+  assert.deepEqual(lists(remote.calls), [["node", [HOST, "sessions", "--cwd", "/home/me/other"], { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
+});
+
+test("a running session with no transcript yet starts its chat under its own id in its folder, with no list, and one a host runs is refused", async () => {
+  const fresh = takeoverFake({ record: recordOf(OTHER), sessions: [{ session_id: ID, host: "ended" }] });
+  assert.deepEqual(await fresh.run(), { id: OTHER, start: { folder: "/work/claude" }, made: false });
+  assert.deepEqual(fresh.shown.filter((patch) => patch.own).at(-1).own, { id: OTHER, cwd: "/work/claude", resume: false });
+  assert.deepEqual(await takeoverFake({ record: recordOf(OTHER), sessions: [{ session_id: OTHER, host: "alive" }] }).run(), { refused: "alive" });
+});
+
+test("a record that cannot be read or does not match the running Claude Code leaves the session unknown, so the pane's folder lists its sessions and no other session starts", async () => {
+  const pane = { sessions: [{ id: ID, title: null, at: null, alive: false }], cwd: "/work/pane", made: false };
+  const bad = [
+    null,
+    { code: 1, stdout: "", stderr: "ENOENT" },
+    { code: 0, stdout: "not json", stderr: "" },
+    recordOf(OTHER, "/work/claude", 12),
+    recordOf("not-a-session"),
+    () => {
+      throw new Error("exec gone");
+    },
+  ];
+  for (const record of bad) {
+    const f = takeoverFake({ record });
+    assert.deepEqual(await f.run(), pane, JSON.stringify(record));
+    assert.equal(f.shown.some((patch) => patch.own), false);
+  }
+  const unrooted = takeoverFake({ record: recordOf(OTHER, "work/claude"), sessions: [{ session_id: OTHER, host: "ended" }] });
+  assert.deepEqual(await unrooted.run(), { id: OTHER, start: { folder: "/work/pane", resume: true }, made: false }, "a record with no absolute folder keeps the pane's");
+});
+
+test("no record is read when Claude Code does not run in the terminal, or when Herdr names no foreground pid", async () => {
+  const idle = takeoverFake({ claude: "gone", record: recordOf(OTHER) });
+  assert.deepEqual((await idle.run()).sessions?.map((entry) => entry.id), [ID]);
+  assert.deepEqual(records(idle.calls), []);
+  const unknown = takeoverFake({ claude: "unknown", record: recordOf(OTHER) });
+  assert.deepEqual(await unknown.run(), { refused: "unknown" });
+  assert.deepEqual(records(unknown.calls), []);
+});
+
+test("no record is read while Claude Code runs when Herdr's foreground has no pid, pid 0, pid 1 or a pid that is not an integer, so the label or the folder's list names the session", async () => {
+  const record = (args) => recordOf(OTHER, "/work/claude", Number(args[2]));
+  for (const foreground of [{}, { pid: 0 }, { pid: 1 }, { pid: "11" }, { pid: 11.5 }]) {
+    const labelled = takeoverFake({ label: ID, record, foreground, sessions: [{ session_id: ID, host: "ended" }, { session_id: OTHER, host: "ended" }] });
+    assert.deepEqual(await labelled.run(), { id: ID, start: { folder: "/work/pane", resume: true }, made: true }, JSON.stringify(foreground));
+    assert.deepEqual(records(labelled.calls), [], JSON.stringify(foreground));
+    assert.equal(labelled.shown.some((patch) => patch.own), false);
+    const listed = takeoverFake({ label: NEW, record, foreground, sessions: [{ session_id: ID, host: "ended" }, { session_id: OTHER, host: "ended" }] });
+    assert.deepEqual((await listed.run()).sessions?.map((entry) => entry.id), [ID, OTHER], JSON.stringify(foreground));
+    assert.deepEqual(records(listed.calls), [], JSON.stringify(foreground));
+  }
+});
+
+const BACK_ENTRY = { terminal: "t2", pane: "p1", chat: "chat1", machine: null, cwd: "/work/pane" };
+const BACK_OWN = { id: OTHER, cwd: "/work/claude", resume: true };
+const touches = (calls, terminal) => calls.filter(([kind, args, more]) => (kind === "hc" && args.includes(terminal)) || (kind === "run" && Object.values(more ?? {}).includes(terminal)));
+
+const back = (f, more = {}) => claudeBack({ entry: BACK_ENTRY, own: BACK_OWN, io: f.io, still: () => true, ...more });
+const backRuns = (f) => f.calls.filter(([kind]) => kind === "run").map(([, name, args]) => [name, args]);
+
+test("claudeBack starts the session's claude --resume in a new terminal split from the chat, puts it in the chat's place, labels it, and waits until Claude Code runs, never touching the user's terminal", async () => {
+  const f = fake({ zoomed: true, beside: "p1" });
+  assert.deepEqual(await back(f), { address: "t9" });
+  assert.deepEqual(backRuns(f), [
+    ["pane.split", splitArgs({ id: OTHER, pane: "chat1", cwd: "/work/claude" })],
+    ["pane.zoom", { pane: "new1" }],
+  ]);
+  assert.equal(splitArgs({ id: OTHER, pane: "chat1", cwd: "/work/claude" }).argv[6], "", "no host pid to wait for");
+  assert.deepEqual(f.calls.filter(([kind, args]) => kind === "hc" && args[0] === "label").map(([, args]) => args), [labelArgs("t9", OTHER)]);
+  assert.deepEqual(touches(f.calls, "t2"), []);
+});
+
+test("claudeBack starts a session with no message as a new claude under that session's own id, so the terminal it labels runs that session", async () => {
+  const f = fake({ beside: "p1" });
+  assert.deepEqual(await back(f, { own: { ...BACK_OWN, resume: false } }), { address: "t9" });
+  assert.deepEqual(backRuns(f), [
+    ["pane.split", splitArgs({ id: OTHER, resume: false, pane: "chat1", cwd: "/work/claude" })],
+    ["pane.swap", { pane: "new1", target: "chat1" }],
+  ]);
+  assert.equal(backRuns(f)[0][1].argv[2], claudeLine(OTHER, "--session-id"));
+  assert.deepEqual(f.calls.filter(([kind, args]) => kind === "hc" && args[0] === "label").map(([, args]) => args), [labelArgs("t9", OTHER)]);
+});
+
+test("claudeBack closes its own new terminal, gives a zoomed chat its zoom back and reports that terminal ended when Claude Code never starts, the label fails or the address is off the machine", async () => {
+  const never = fake({ zoomed: true, beside: "p1", starts: 1000 });
+  assert.deepEqual(await back(never), { failure: "claude", address: "t9", ended: true });
+  assert.deepEqual(backRuns(never).slice(-2), [["pane.close", { pane: "new1" }], ["pane.zoom", { pane: "chat1" }]]);
+  assert.ok(never.clock() >= CLAUDE_WAIT_MS);
+  assert.deepEqual(touches(never.calls, "t2"), []);
+  const refused = fake({ beside: "p1", label: { code: 1, stdout: "", stderr: "no" } });
+  assert.deepEqual(await back(refused), { failure: "label", reason: "no", address: "t9", ended: true });
+  assert.deepEqual(backRuns(refused).slice(1), [["pane.swap", { pane: "new1", target: "chat1" }], ["pane.close", { pane: "new1" }]]);
+  assert.deepEqual(touches(refused.calls, "t2"), []);
+  const off = fake({ beside: "p1", address: "vps/t9" });
+  assert.deepEqual(await back(off), { failure: "address", address: "vps/t9", ended: true });
+  assert.deepEqual(backRuns(off).slice(1), [["pane.close", { pane: "new1" }]]);
+  assert.deepEqual(off.calls.filter(([kind, args]) => kind === "hc" && args[0] !== "get"), []);
+});
+
+test("claudeBack ends its own terminal with hc kill and swaps the chat back when Herdr refuses to close the new pane, and never touches the user's terminal", async () => {
+  const stuck = fake({ beside: "p1", starts: 1000, refuse: { "pane.close": NEW_ONLY } });
+  assert.deepEqual(await back(stuck), { failure: "claude", address: "t9", ended: true });
+  assert.deepEqual(stuck.calls.filter(([kind, args]) => kind === "hc" && args[0] === "kill").map(([, args]) => args), [killArgs("t9")]);
+  assert.deepEqual(backRuns(stuck).slice(1), [["pane.swap", { pane: "new1", target: "chat1" }], ["pane.swap", { pane: "chat1", target: "new1" }]]);
+  assert.deepEqual(touches(stuck.calls, "t2"), []);
+});
+
+test("claudeBack reports its own terminal as not ended when Herdr refuses to close the new pane and hc kill fails or throws, when a late terminal's kill fails, and when the chat closed while it ran", async () => {
+  for (const kill of [{ code: 1, stdout: "", stderr: "no" }, new Error("hc gone")]) {
+    const stuck = fake({ beside: "p1", starts: 1000, refuse: { "pane.close": NEW_ONLY }, kill });
+    assert.deepEqual(await back(stuck), { failure: "claude", address: "t9", ended: false });
+    assert.deepEqual(stuck.calls.filter(([kind, args]) => kind === "hc" && args[0] === "kill").map(([, args]) => args), [killArgs("t9")]);
+    assert.deepEqual(backRuns(stuck).slice(1), [["pane.swap", { pane: "new1", target: "chat1" }], ["pane.swap", { pane: "chat1", target: "new1" }]]);
+    assert.deepEqual(touches(stuck.calls, "t2"), []);
+  }
+  const late = fake({ shows: Infinity, late: 3, kill: { code: 1, stdout: "", stderr: "no" } });
+  assert.deepEqual(await back(late, { own: { ...BACK_OWN, id: ID } }), { failure: "shown", address: "t9", ended: false });
+  const closed = fake({ beside: "p1", refuse: { "pane.close": NEW_ONLY }, kill: { code: 1, stdout: "", stderr: "no" } });
+  assert.deepEqual(await back(closed, { still: () => false }), { failure: "closed", address: "t9", ended: false });
+  assert.deepEqual(closed.calls.filter(([kind, args]) => kind === "hc" && args[0] === "kill").map(([, args]) => args), [killArgs("t9")]);
+  assert.deepEqual(touches(closed.calls, "t2"), []);
+});
+
+test("backText names the new terminal that stays open only when the switch could not end it", () => {
+  for (const failure of [{ failure: "claude" }, { failure: "label", reason: "no" }]) {
+    const stays = backText({ ...failure, address: "t9", ended: false });
+    assert.ok(stays.includes("t9"));
+    assert.notEqual(stays, backText({ ...failure, address: "t9", ended: true }));
+    assert.equal(backText({ ...failure, address: "t9", ended: true }), backText(failure));
+    assert.ok(!backText(failure).includes("t9"));
+  }
+  assert.ok(backText({ failure: "label", reason: "no", address: "t9", ended: false }).includes("no"));
+  assert.notEqual(backText({ failure: "hosted" }), backText({ failure: "split" }));
+});
+
+test("claudeBack starts nothing without the chat's tab or a folder, and reports a refused split", async () => {
+  const gone = fake();
+  assert.deepEqual(await back(gone, { entry: { ...BACK_ENTRY, chat: "nowhere" } }), { failure: "pane" });
+  assert.deepEqual(await back(gone, { own: { ...BACK_OWN, cwd: null } }), { failure: "folder" });
+  assert.deepEqual(gone.calls, []);
+  const split = fake({ refuse: { "pane.split": "no room" } });
+  assert.deepEqual(await back(split), { failure: "split", reason: "no room" });
+});
+
+test("claudeBack kills its own terminal when its pane never shows in the chat's tab, but never a marked terminal that was live before the split or one off the session's machine", async () => {
+  const hidden = fake({ shows: 1000 });
+  assert.deepEqual(await back(hidden), { failure: "shown" });
+  assert.deepEqual(hidden.calls.filter(([kind]) => kind === "hc"), []);
+  const late = fake({ shows: Infinity, late: 3 });
+  assert.deepEqual(await back(late, { own: { ...BACK_OWN, id: ID } }), { failure: "shown", address: "t9", ended: true });
+  assert.deepEqual(late.calls.filter(([kind]) => kind === "hc").map(([, args]) => args), [killArgs("t9")]);
+  const parked = { address: "t2", ...SHELL, labels: { "agent-chat.terminal": ID }, argv: ["/bin/sh", "-c", "x", "sh", "/work/claude", ID] };
+  const before = fake({ shows: Infinity, listed: [parked] });
+  assert.deepEqual(await back(before, { own: { ...BACK_OWN, id: ID } }), { failure: "shown" });
+  assert.deepEqual(before.calls.filter(([kind]) => kind === "hc"), []);
+  const remote = fake({ shows: Infinity, late: 3, address: "vps/t9" });
+  assert.deepEqual(await back(remote, { own: { ...BACK_OWN, id: ID } }), { failure: "shown", address: "vps/t9", ended: false });
+  assert.deepEqual(remote.calls.filter(([kind]) => kind === "hc"), []);
+});
+
+test("claudeBack closes its own running terminal when the chat closed or the takeover changed while it ran, and closes it when a step throws", async () => {
+  const closed = fake({ zoomed: true, beside: "p1" });
+  assert.deepEqual(await back(closed, { still: () => false }), { failure: "closed", address: "t9", ended: true });
+  assert.deepEqual(backRuns(closed).slice(-2), [["pane.close", { pane: "new1" }], ["pane.zoom", { pane: "chat1" }]]);
+  assert.deepEqual(touches(closed.calls, "t2"), []);
+  const broken = fake({ beside: "p1" });
+  let reads = 0;
+  const io = { ...broken.io, terminals: () => {
+    reads += 1;
+    if (reads > 1) throw new Error("terminals gone");
+    return broken.io.terminals();
+  } };
+  assert.deepEqual(await back(broken, { io }), { failure: "error", reason: "terminals gone", address: "t9", ended: true });
+  assert.deepEqual(backRuns(broken).slice(1), [["pane.swap", { pane: "new1", target: "chat1" }], ["pane.close", { pane: "new1" }]]);
 });
