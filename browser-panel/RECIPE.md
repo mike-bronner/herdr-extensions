@@ -297,6 +297,7 @@ props:
 - `main.js` imports it. It passes its list to `syncPanel`, counts the Browser
   button in the narrow-row widths, and adds the Browser button after Changes.
 - A `workspace.panels` that is not a list reads as Files and Changes.
+- `main.js` and `sidebar.js` hold none of the shipped code comments.
 - Its own art points at `mods/sheet-tabs-browser/`: the two foot shapes,
   `browser.svg`, and copies of the window-button icons `win-min.svg`,
   `win-max.svg`, `win-restore.svg` and `win-close.svg`, which `sheet-tabs`
