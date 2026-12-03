@@ -4,7 +4,7 @@ import { register } from "node:module";
 import { readFileSync } from "node:fs";
 
 const element = `
-const make = () => {
+const make = (label = null) => {
   let id = null;
   const seen = { hidden: false };
   const el = new Proxy(function () {}, {
@@ -16,6 +16,7 @@ const make = () => {
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push([id, String(args[0]), seen]);
         if (k === "invisible") seen.hidden = true;
         if (["w", "h", "px", "size", "min_w", "max_w", "flex_none", "flex_1", "h_full", "overflow_hidden", "relative", "absolute", "top_0", "bottom_0", "right_0", "text_size", "font_semibold", "truncate"].includes(k)) globalThis.sizes.push([id, k, ...args]);
+        if (k === "text_color") globalThis.inks.push([id ?? label, args[0]]);
         if (k === "on_click") globalThis.clicks.set(id, args[0]);
         if (k === "on_hover") globalThis.hovers.set(id, args[0]);
         if (k === "on_size_change") globalThis.sizers.set(id, args[0]);
@@ -30,9 +31,9 @@ const make = () => {
 };
 `;
 const stubs = {
-  "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
+  "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(path); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make();`,
-  herdr: ["checking", "focused", "home", "layout", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "theme"]
+  herdr: ["checking", "focused", "home", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "theme"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -49,7 +50,7 @@ const term = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "tab1", title: 
 const chat = (extra = {}) => ({ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", title: "agent-chat", name: null, focused: false, zoomed: false, ...extra });
 const plain = (extra = {}) => ({ pane: "p2", terminal: "t2", tab: "tab1", title: "zsh", name: null, cwd: "/home/me", status: null, program: { name: "zsh", shell: true }, focused: false, zoomed: false, ...extra });
 
-let livePanes, liveSpaces, store, commands, focusedNow, shownProps, waiting, checkingNow, position, appSettings, notes, overlays, overlayRefusal;
+let livePanes, liveSpaces, store, commands, focusedNow, shownProps, waiting, checkingNow, appSettings, notes, overlays, overlayRefusal;
 
 beforeEach(() => {
   livePanes = [term(), chat(), plain()];
@@ -60,7 +61,6 @@ beforeEach(() => {
   shownProps = { pane: "p1", terminal: "t1" };
   waiting = [];
   checkingNow = false;
-  position = "top";
   appSettings = {};
   notes = [];
   overlays = [];
@@ -74,7 +74,6 @@ beforeEach(() => {
     checking: () => checkingNow,
     focused: () => focusedNow,
     home: () => "/home/me",
-    layout: () => ({ type: "row", children: [{ type: "block", content: { tab: "active", pane: { header: { position } } } }] }),
     nextCommand: () => new Promise((resolve) => waiting.push(resolve)),
     notify: (n) => { notes.push(n); return "n"; },
     panes: () => livePanes.map((p) => ({ ...p })),
@@ -101,11 +100,12 @@ function paint(view, pane) {
   globalThis.icons = [];
   globalThis.ids = [];
   globalThis.motion = [];
+  globalThis.inks = [];
   globalThis.clicks = new Map();
   globalThis.hovers = new Map();
   globalThis.sizers = new Map();
   view.render(context());
-  return { texts: globalThis.drawn.filter(([, , seen]) => !seen.hidden).map(([, text]) => text), drawn: globalThis.drawn, sizes: globalThis.sizes, clicks: globalThis.clicks, icons: globalThis.icons, ids: globalThis.ids, styles: globalThis.styles, motion: globalThis.motion, sizers: globalThis.sizers, view };
+  return { texts: globalThis.drawn.filter(([, , seen]) => !seen.hidden).map(([, text]) => text), drawn: globalThis.drawn, inks: globalThis.inks, sizes: globalThis.sizes, clicks: globalThis.clicks, icons: globalThis.icons, ids: globalThis.ids, styles: globalThis.styles, motion: globalThis.motion, sizers: globalThis.sizers, view };
 }
 
 function draw(pane, { hovered = false, measured = null } = {}) {
@@ -150,8 +150,8 @@ test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status
   assert.deepEqual(offers(draw("m1", { hovered: true }).ids, "m1"), [], "another mod's pane gets no switch");
   livePanes = [plain({ zoomed: true, status: "done", name: "build" })];
   const zoomed = draw("p2", { hovered: true });
-  assert.deepEqual(zoomed.texts, ["build", "~"]);
-  assert.ok(zoomed.icons.includes("mods/agent-chat-pane/unzoom.svg"));
+  assert.deepEqual([zoomed.texts[0], zoomed.texts.at(-1)], ["build", "~"]);
+  assert.deepEqual(zoomed.icons, ["mods/agent-chat-pane/unzoom.svg", "mods/agent-chat-pane/message-square.svg", "mods/agent-chat-pane/split-right.svg", "mods/agent-chat-pane/split-down.svg", "mods/agent-chat-pane/unzoom.svg", "mods/agent-chat-pane/close.svg"], "the pill and the zoom button itself both draw unzoom, and nothing draws zoom");
   assert.deepEqual(draw("gone").texts, [], "a pane the app no longer lists draws nothing");
 });
 
@@ -369,23 +369,94 @@ test("hovering and leaving the header redraws it with the buttons shown, then hi
   assert.equal(left.clicks.has("ph-x-p1"), false);
 });
 
-test("the copied header keeps Herdr's divider side and status marks: bottom position, spinner while working, dot when done", () => {
+test("the copied header keeps Herdr's status marks: spinner while working, dot when done, nothing when idle", () => {
   livePanes = [plain({ status: "working" })];
   draw("p2");
-  assert.ok(globalThis.styles.some(([at, k]) => at === "pane-head-p2" && k === "border_b"));
-  assert.ok(!globalThis.styles.some(([at, k]) => at === "pane-head-p2" && k === "border_t"));
   assert.deepEqual(marks(globalThis.icons), ["mods/workspace-chrome/spinner.svg"]);
-  position = "bottom";
   livePanes = [plain({ status: "done" })];
   const { texts } = draw("p2");
-  assert.ok(globalThis.styles.some(([at, k]) => at === "pane-head-p2" && k === "border_t"));
-  assert.ok(!globalThis.styles.some(([at, k]) => at === "pane-head-p2" && k === "border_b"));
   assert.deepEqual(marks(globalThis.icons), []);
   assert.ok(globalThis.styles.some(([, k, color]) => k === "bg" && color === "done"), "the done dot");
   assert.deepEqual(texts, ["zsh", "~"]);
   livePanes = [plain({ status: "idle" })];
   draw("p2");
   assert.ok(!globalThis.styles.some(([, k, color]) => k === "bg" && color === "done"));
+});
+
+test("the name skips a title that is only the terminal's address, as Herdr's sheet-pane does", () => {
+  const bare = (extra) => ({ pane: "p3", terminal: "t3", tab: "tab1", title: null, name: null, cwd: "/home/me", status: null, program: null, focused: false, zoomed: false, ...extra });
+  livePanes = [bare({ title: "t3" })];
+  assert.equal(draw("p3").texts[0], "terminal", "the terminal's own address");
+  livePanes = [bare({ title: "t16" })];
+  assert.equal(draw("p3").texts[0], "terminal", "any address of that shape");
+  livePanes = [bare({ terminal: "vps/t7", title: "vps/t7" })];
+  assert.equal(draw("p3").texts[0], "terminal", "a remote terminal's address");
+  livePanes = [bare({ title: "vim notes.md" })];
+  assert.equal(draw("p3").texts[0], "vim notes.md", "a title the program set");
+  livePanes = [bare({ title: "t3", program: { name: "htop" } })];
+  assert.equal(draw("p3").texts[0], "htop", "the program's name before the fallback");
+});
+
+test("the folder carries the pane's git branch when Herdr knows one", () => {
+  livePanes = [term({ branch: "feat/agent-chat" })];
+  assert.deepEqual(draw("p1").texts.slice(0, 2), ["Claude Code", "~/work · feat/agent-chat"]);
+  livePanes = [term({ branch: null })];
+  assert.deepEqual(draw("p1").texts.slice(0, 2), ["Claude Code", "~/work"]);
+});
+
+test("a zoomed pane shows a pill that unzooms the pane and does not also focus it", () => {
+  livePanes = [term({ zoomed: true }), plain(), plain({ pane: "p9", terminal: "t9", tab: "tab2" })];
+  const { ids, clicks, drawn } = draw("p1");
+  assert.ok(ids.includes("ph-zoomed-p1"));
+  const pill = drawn.filter(([at]) => at === "ph-zoomed-p1").map(([, text]) => text);
+  assert.ok(pill.some((text) => /\b2\b/.test(text)), "the pill counts the two panes on its own tab");
+  assert.ok(!pill.some((text) => /\b3\b/.test(text)), "and not the pane on another tab");
+  const cx = click(clicks, "ph-zoomed-p1");
+  assert.equal(cx.stopped, 1);
+  assert.deepEqual(commands, [["pane.zoom", { pane: "p1" }]]);
+  livePanes = [term({ zoomed: false }), plain()];
+  assert.ok(!draw("p1").ids.includes("ph-zoomed-p1"), "no pill on a pane that is not zoomed");
+});
+
+test("with a program background the header draws no fill of its own and reads in an ink that contrasts with it", () => {
+  livePanes = [plain()];
+  draw("p2");
+  assert.ok(said("pane-head-p2", "bg").length === 1, "the app's own fill without a program background");
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  for (const background of ["#ffffff", "#f5f0e1", "#808080", "#101418", "#1e1e2e"]) {
+    for (const focused of [true, false]) {
+      livePanes = [plain({ program_background: background, focused, status: "blocked" })];
+      const { inks } = draw("p2");
+      assert.deepEqual(said("pane-head-p2", "bg"), [], `${background}: the program's color shows through`);
+      for (const id of ["ph-name-p2", "ph-badge-p2"]) {
+        const drawnInks = inks.filter(([at]) => at === id).map(([, color]) => color);
+        assert.equal(drawnInks.length, 1, `${background}, focused ${focused}: ${id} has one ink`);
+        assert.ok(contrast(drawnInks[0], background) >= 4.5, `${background}, focused ${focused}: ${id} reads at WCAG AA, got ${drawnInks[0]}`);
+      }
+    }
+  }
+});
+
+test("the focused pane's icon and name read in a stronger ink than an unfocused pane's", () => {
+  const tinted = { name: "zsh", shell: true, icon: "icons/zsh.svg", tint: true };
+  const inkOf = (focused) => {
+    livePanes = [plain({ program: tinted, focused })];
+    const { inks } = draw("p2");
+    return { icon: inks.filter(([at]) => at === "icons/zsh.svg").map(([, c]) => c), name: inks.filter(([at]) => at === "ph-name-p2").map(([, c]) => c) };
+  };
+  const on = inkOf(true);
+  const off = inkOf(false);
+  assert.equal(on.icon.length, 1);
+  assert.notDeepEqual(on.icon, off.icon, "the icon follows focus");
+  assert.notDeepEqual(on.name, off.name, "the name follows focus");
+  assert.deepEqual(on.icon, on.name, "the focused icon takes the name's ink");
 });
 
 test("no header shows a step text, even with an old agent-chat.activity value left in the shared store", () => {
@@ -405,9 +476,9 @@ test("during a check the header listens for no command", async () => {
   assert.equal(waiting.length, 0);
 });
 
-test("the one palette entry of the two mods is the header's Continue in chat, and the header records the version of Herdr's pane mod it was cloned from", () => {
+test("the one palette entry of the two mods is the header's Continue in chat, and the header records the version of Herdr's sheet-pane mod it was cloned from", () => {
   const manifest = JSON.parse(readFileSync(new URL("../mods/agent-chat-pane/mod.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.cloned_from, { name: "pane", version: "0.1.18" });
+  assert.deepEqual(manifest.cloned_from, { name: "sheet-pane", version: "0.1.19" });
   assert.deepEqual(manifest.palette.map(({ title, command, args }) => ({ title, command, args })), [
     { title: "Continue in chat", command: "agent-chat-pane.continue", args: undefined },
   ]);

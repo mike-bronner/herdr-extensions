@@ -11,8 +11,8 @@ This folder has two mods:
   [docs/host-protocol.md](docs/host-protocol.md) is the contract between
   the mod and the host, and [docs/stream-findings.md](docs/stream-findings.md)
   holds the measurements it rests on.
-- `mods/agent-chat-pane`: a copy of Herdr's pane header with a Chat |
-  Terminal switch, and the palette's **Continue in chat**. These two are
+- `mods/agent-chat-pane`: a copy of Herdr's `sheet-pane` header with a
+  Chat | Terminal switch, and the palette's **Continue in chat**. These two are
   the ways into a chat.
 
 ## What it does
@@ -158,9 +158,18 @@ and goes on where it stopped once the link is back.
 
 ## The header switch
 
-The `agent-chat-pane` header gives each session a Chat | Terminal switch. It
-shows while the pointer is on the header, and offers only the side the pane
-does not show now.
+The `agent-chat-pane` header draws as Herdr's `sheet-pane` header does: the
+program's icon, its name, a Zoomed pill on a zoomed pane, the folder with its
+git branch, and the agent's status. With `"program_background": true` on the
+layout's header, it sits on the program's own background and picks a text
+color that reads on it.
+
+One difference: on a narrow pane the name also shrinks to an ellipsis once
+the folder is gone, where `sheet-pane` keeps the name at full width.
+
+It gives each session a Chat | Terminal switch. The switch shows while the
+pointer is on the header, beside the split, zoom and close buttons, and
+offers only the side the pane does not show now.
 
 - **Continue in a terminal** (the terminal icon) on a chat pane opens a
   terminal in the session's folder, on the session's machine, in the chat
@@ -313,7 +322,7 @@ stops typing.
    ```
 
 4. In your layout, point the pane header at the copy. Change
-   `"header": { "content": { "mod": "pane" } ... }` to
+   `"header": { "content": { "mod": "sheet-pane" } ... }` to
    `"mod": "agent-chat-pane"`. A shipped layout is read-only, so clone it
    first with `layout.clone`. Without this step, the header has no Chat |
    Terminal switch and the palette has no **Continue in chat**, so no chat
@@ -344,7 +353,7 @@ herdr-app check ~/.config/herdr-app/mods/agent-chat-pane
 ## Remove
 
 1. End each chat's session with `/exit`, then close every chat pane.
-2. Point your layout's pane header back at `"mod": "pane"`.
+2. Point your layout's pane header back at `"mod": "sheet-pane"`.
 3. Delete the mods, the image folder and the hosts, on each machine that ran
    a session:
 

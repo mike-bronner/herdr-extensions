@@ -1,7 +1,7 @@
 {
   "place": "none",
   "title": "Agent chat pane header",
-  "cloned_from": { "name": "pane", "version": "0.1.18" },
+  "cloned_from": { "name": "sheet-pane", "version": "0.1.19" },
   "palette": [
     { "title": "Continue in chat", "command": "agent-chat-pane.continue", "words": "claude chat resume continue terminal session" }
   ]
