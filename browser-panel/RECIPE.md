@@ -79,8 +79,14 @@ padding and one of these:
   that says it can take several minutes.
 
 The tab bar is Herdr's own, with one more button after Files and Changes: a
-globe icon (`browser.svg`, 14px) and "Browser", 26px high, 12px text, radius
-6. It is on `selected` while the panel shows the browser, else on `chrome`.
+globe icon (`browser.svg`, 14px) and "Browser". Its look is the Files button's
+look in that tab bar:
+
+- In `sheet-tabs-browser`, the tab row of the sheet layouts: 28px high, 9px
+  side padding, 12.5px text, radius 7. It is on `selected` while the panel
+  shows the browser, else it has no fill.
+- In `tabs-browser`, the older tab bar: 26px high, 12px text, radius 6. It is
+  on `selected` while the panel shows the browser, else on `chrome`.
 
 ## How it behaves
 
@@ -231,20 +237,29 @@ globe icon (`browser.svg`, 14px) and "Browser", 26px high, 12px text, radius
   with the id `browser`. A click selects and shows it, and a second click
   hides the panel, as Files and Changes do. The panel picked for each space
   is remembered, Browser included. Tab statuses (a spinner for working, a 6px
-  `blocked` or `done` dot) and every other control are as in Herdr's tabs mod.
+  `blocked` or `done` dot) and every other control are as in the Herdr tab
+  bar the clone came from.
+- **Narrow tab row**, in `sheet-tabs-browser` only. As the row narrows, the
+  panel buttons first lose their labels and show icons only, then go away,
+  so the active tab keeps at least 110px. The Browser button counts in both
+  steps: its label needs 86px of room, as the Changes label does, and its icon
+  32px. All the panel buttons change together.
 
 ## Built from
 
 **Layout.** Two changes to the person's own layout:
 
-- The tab bar block's `content.mod` changes from `tabs` to `tabs-browser`.
+- The tab bar block's `content.mod` changes to the clone of its mod:
+  `sheet-tabs` to `sheet-tabs-browser`, and `tabs` to `tabs-browser`.
 - `panel-body`, a `stack`, gets one more child:
   `{ "id": "browser", "type": "block", "content": { "mod": "browser" } }`.
 
 `tools/add-browser.js <layout.json>` makes both changes and prints the
-result. It never writes a file. It refuses a layout with no tabs block, with
-no `panel-body` stack, or with an id `browser` that is not this block. Run on
-a layout that has the change already, it prints the same layout.
+result. It never writes a file. It refuses a layout with no `sheet-tabs`,
+`tabs` or clone block, with no `panel-body` stack, or with an id `browser`
+that is not this block. Run on a layout that has the change already, it
+prints the same layout. A layout with the `browser` block already in
+`panel-body` gets only the tab bar change.
 
 **`mods/browser`**, `mod.json` `{ "place": "none", "title": "Browser" }`, no
 props:
@@ -273,6 +288,28 @@ props:
 - `hc` commands: `ls --all --json`, `machine ls --json`, `get <name> --json`,
   `run --bg --rm`, `kill <name>`.
 - Commands: `layout.hide`.
+
+**`mods/sheet-tabs-browser`**, `mod.json` with `cloned_from` `sheet-tabs`
+0.1.19: a copy of Herdr's shipped `sheet-tabs` mod (`main.js`, `sidebar.js`,
+`foot-left.svg`, `foot-right.svg`, `preview.svg`) with these changes only:
+
+- `panels.js`: the same `panelIds(enabled, body)` as in `tabs-browser`.
+- `main.js` imports it. It passes its list to `syncPanel`, counts the Browser
+  button in the narrow-row widths, and adds the Browser button after Changes.
+- A `workspace.panels` that is not a list reads as Files and Changes.
+- Its own art points at `mods/sheet-tabs-browser/`: the two foot shapes,
+  `browser.svg`, and copies of the window-button icons `win-min.svg`,
+  `win-max.svg`, `win-restore.svg` and `win-close.svg`, which `sheet-tabs`
+  takes from `mods/tabs/`.
+- It still uses shipped art (`mods/files/file.svg`,
+  `mods/changes/changes.svg`, `mods/pane/close.svg`, `mods/pane/unzoom.svg`,
+  `mods/workspace-chrome/spinner.svg`, `plus.svg` and `sidebar.svg`) and the
+  shipped `menu` and `new-menu` overlays.
+- `herdr` functions: `spaces`, `panes`, `checking`, `run`, `openOverlay`,
+  `theme`, `window`, `shared`, `setShared`, `layout`, `layoutOptions`,
+  `settings`. Also `localStorage` (`panels`, the panel picked for each space).
+- Commands: those of `tabs-browser` below, plus `layout.resize` for the
+  sidebar.
 
 **`mods/tabs-browser`**, `mod.json` with `cloned_from` `tabs` 0.1.18: a copy of
 Herdr's shipped `tabs` mod with these changes only:
@@ -336,16 +373,22 @@ before you install:
   install downloads agent-browser and Chrome for Testing.
 
 **Install into a setup.** The worked example is the author's own install:
-both mods copied into `~/.config/herdr-app/mods/`, and the layout change
-applied to `layouts/mine.json`. Run these from the `browser-panel` folder of
+`mods/browser` and `mods/sheet-tabs-browser` copied into
+`~/.config/herdr-app/mods/`, and the layout change applied to
+`layouts/mine.json`, a layout built on the sheet mods. For a layout whose tab
+bar is `tabs`, use `tabs-browser` in place of `sheet-tabs-browser` in steps 2
+and 3. Run these from the `browser-panel` folder of
 a clone of https://github.com/mike-bronner/herdr-extensions.
 
 1. Read this recipe and every file. Tell the person what the mods run, read,
    write and connect to, from the list above.
-2. Check that neither name is taken. Both of these must say "No such file":
+2. Look up the layout's tab bar mod, and check that neither name is taken.
+   `grep` prints `sheet-tabs` or `tabs`. Both `ls` lines must say "No such
+   file":
 
    ```sh
-   ls -d ~/.config/herdr-app/mods/browser ~/.config/herdr-app/mods/tabs-browser
+   grep -o '"mod": *"\(sheet-\)\{0,1\}tabs"' ~/.config/herdr-app/layouts/mine.json
+   ls -d ~/.config/herdr-app/mods/browser ~/.config/herdr-app/mods/sheet-tabs-browser
    ```
 
    If a name is taken, rename the new mod, as Watch out describes. Never copy
@@ -353,9 +396,9 @@ a clone of https://github.com/mike-bronner/herdr-extensions.
 3. Copy the two mod folders, and check each one:
 
    ```sh
-   cp -R mods/browser mods/tabs-browser ~/.config/herdr-app/mods/
+   cp -R mods/browser mods/sheet-tabs-browser ~/.config/herdr-app/mods/
    herdr-app check ~/.config/herdr-app/mods/browser
-   herdr-app check ~/.config/herdr-app/mods/tabs-browser
+   herdr-app check ~/.config/herdr-app/mods/sheet-tabs-browser
    ```
 
 4. Ask the person which of their own layouts gets the panel. The example uses
@@ -387,9 +430,10 @@ a clone of https://github.com/mike-bronner/herdr-extensions.
    `diff` exits 1 when it finds a change, which is expected here. Exit 2
    means it could not compare, and the block fails. The tool writes JSON with
    2-space indents, so a file in another format also shows whitespace
-   changes. Apart from those, the diff must show only the `tabs-browser` line
-   and the new `browser` block. A layout that has the change already shows no
-   difference.
+   changes. Apart from those, the diff must show only the tab bar's `mod` line,
+   now `sheet-tabs-browser` or `tabs-browser`, and the new `browser` block.
+   A layout that has the `browser` block already shows only the `mod` line.
+   A layout that has the change already shows no difference.
 6. When the diff is right, copy the new layout over the old one, and remove
    the new file. `cat` keeps the layout file's own mode:
 
@@ -408,15 +452,18 @@ a clone of https://github.com/mike-bronner/herdr-extensions.
   as install steps 5 and 6 do. An empty output means the tool failed.
 - The layout must be the person's own file. Herdr's own layouts are
   read-only and replaced on every start.
-- After the switch to `tabs-browser`, each space's remembered panel resets
+- After the switch to a clone, each space's remembered panel resets
   once, because `localStorage` belongs to each mod.
 - The names are fixed in code. `browser` is the mod folder, the block id, the
   `mods/browser/` icon paths and the `mods/browser-frames` folder.
-  `tabs-browser` is in its own icon paths. Renaming either mod means changing
-  these strings and the layout.
-- The tabs clone does not follow Herdr's updates. After Herdr updates its
-  `tabs` mod, copy the new `main.js`, apply the changes listed in Built from
-  again, and update `cloned_from`.
+  `sheet-tabs-browser` and `tabs-browser` are in their own art paths. Renaming
+  a mod means changing these strings and the layout.
+- The tab bar clones do not follow Herdr's updates. After Herdr updates its
+  `sheet-tabs` or `tabs` mod, copy the new files into the clone, apply the
+  changes listed in Built from again, and update `cloned_from`.
+- Keep `tabs-browser` for a layout on the older `tabs` mod, such as a layout
+  cloned before Herdr 0.1.19. A sheet layout needs `sheet-tabs-browser`,
+  which keeps the sheet's tab row.
 - Only a session the panel starts is 2x. A session started another way, or
   one that ran before this version, streams 1x frames: the panel shows it
   correctly but soft. An emulated `deviceScaleFactor` alone never sharpens
@@ -431,13 +478,14 @@ a clone of https://github.com/mike-bronner/herdr-extensions.
   agent-browser streams a session it was not asked to is not verified here.
 - A remote machine reached through another machine (`via`) cannot be shown.
 - There is no `keys.json`.
-- Tested with Herdr 0.1.18 and agent-browser 0.44.0. Other versions are not
-  verified.
+- Tested with Herdr 0.1.18 and agent-browser 0.44.0. `sheet-tabs-browser`
+  passes `herdr-app check` on Herdr 0.1.19. Other versions are not verified.
 
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/browser` and
-  `herdr-app check ~/.config/herdr-app/mods/tabs-browser` exit 0.
+  `herdr-app check` on the installed tab bar clone, such as
+  `~/.config/herdr-app/mods/sheet-tabs-browser`, exit 0.
 - The tab bar shows a Browser button after Changes, and a click opens the
   panel with "Browser" in its header.
 - With a terminal focused in a project folder, the panel shows
