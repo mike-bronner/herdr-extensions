@@ -53,6 +53,8 @@ export default class Usage extends View {
     this.width = null;
     this.rowHeight = null;
     this.railHeight = null;
+    this.cardsHeight = null;
+    this.room = null;
     this.asked = null;
     this.state = load();
     this.expanded = loadExpanded();
@@ -84,13 +86,20 @@ export default class Usage extends View {
   fit() {
     if (checking()) return;
     const narrow = this.narrow();
-    const content = narrow ? this.railHeight : this.rowHeight;
-    const px = !narrow && this.expanded ? OPEN_PX : content === null ? null : Math.ceil(content + (narrow ? 1 : HEAD_PX + 1));
+    const open = !narrow && this.expanded;
+    const content = narrow ? this.railHeight : open ? this.cardsHeight : this.rowHeight;
+    const fits = content === null ? null : Math.ceil(content + (narrow ? 1 : HEAD_PX + 1));
+    const px = open && fits !== null ? Math.min(fits, this.room === null ? OPEN_PX : Math.floor(this.room / 3)) : fits;
     if (px === null || px === this.asked) return;
     const id = this.blockId();
     if (!id) return;
     this.asked = px;
     run("layout.resize", { id, px });
+  }
+
+  roomOf() {
+    const height = globalThis.window?.viewport_size?.()?.height;
+    return Number.isFinite(height) && height > 0 ? height / (Number(settings()?.zoom) || 1) : null;
   }
 
   measured(key, size) {
@@ -373,7 +382,12 @@ export default class Usage extends View {
         : svg("mods/usage/refresh.svg").size(13));
   }
 
-  render() {
+  render(cx) {
+    const room = this.roomOf();
+    if (room !== this.room) {
+      this.room = room;
+      if (!checking()) cx.timer.after(0, () => this.fit());
+    }
     const t = theme();
     const now = Date.now();
     const list = machineList(machines());
@@ -387,7 +401,7 @@ export default class Usage extends View {
         .child(v_flex().id("usage-rail").flex_none().on_size_change((size) => this.measured("railHeight", size)).children(this.narrowList(t, v)))
       : this.expanded
         ? v_flex().id("usage-list").flex_1().min_h(0).px(GUTTER).overflow_y_scrollbar()
-          .child(v_flex().id("usage-cards").flex_none().gap(CARD_GAP).pb(CARD_GAP).children(this.expandedList(t, v)))
+          .child(v_flex().id("usage-cards").flex_none().gap(CARD_GAP).pb(CARD_GAP).on_size_change((size) => this.measured("cardsHeight", size)).children(this.expandedList(t, v)))
         : v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scrollbar().child(this.collapsed(t, v));
 
     return v_flex()

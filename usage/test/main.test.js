@@ -213,6 +213,7 @@ beforeEach(() => {
 
 afterEach(() => {
   Date.now = realNow;
+  delete globalThis.window;
 });
 
 function sidebar(id) {
@@ -230,11 +231,12 @@ function sidebar(id) {
 function context() {
   const cx = {
     timers: [],
+    later: [],
     tasks: [],
     notified: 0,
     notify() { cx.notified++; },
     spawn(body) { cx.tasks.push(body(cx)); },
-    timer: { every: (ms, handler) => { cx.timers.push({ ms, handler }); } },
+    timer: { every: (ms, handler) => { cx.timers.push({ ms, handler }); }, after: (ms, handler) => { cx.later.push({ ms, handler }); } },
     stop_propagation() {},
   };
   cx.settle = async () => {
@@ -1058,18 +1060,103 @@ test("folded at zoom 2, the mark rows' window px count at zoom 1", async () => {
   assert.deepEqual(asked(), [["layout.resize", "usage", 95]]);
 });
 
-test("unfolded, the block grows to 360 px, and folding returns it to the folded height", async () => {
+const viewport = (height) => { globalThis.window = { viewport_size: () => ({ width: 1280, height }) }; };
+const paint = (view, cx) => {
+  view.render(cx);
+  for (const { ms, handler } of cx.later.splice(0)) {
+    assert.equal(ms, 0);
+    handler(cx);
+  }
+};
+
+test("unfolded with cards under the cap, the block is the header, the border and the cards with the gap under the last one", async () => {
+  viewport(1500);
   const { view, cx } = await start();
+  paint(view, cx);
   layoutSize(view, cx);
-  assert.deepEqual(asked(), [["layout.resize", "usage", 360]]);
+  assert.deepEqual(resized, []);
+  rowSize(view, 300.2, "usage-cards");
+  assert.deepEqual(asked(), [["layout.resize", "usage", 336]]);
+});
+
+test("unfolded with cards taller than the cap, the block is a third of the window's height and the list still scrolls", async () => {
+  viewport(900);
+  const { view, cx } = await start();
+  paint(view, cx);
+  rowSize(view, 600, "usage-cards");
+  assert.deepEqual(asked(), [["layout.resize", "usage", 300]]);
+  assert.ok(call(byId(view, "usage-list"), "overflow_y_scrollbar"));
+});
+
+test("unfolded, the cap is a third of the window's height at the person's zoom", async () => {
+  look = { zoom: 2 };
+  viewport(1801);
+  const { view, cx } = await start();
+  paint(view, cx);
+  rowSize(view, 1200, "usage-cards");
+  assert.deepEqual(asked(), [["layout.resize", "usage", 300]]);
+});
+
+test("unfolded, the cap follows the window's height and the block follows its cards", async () => {
+  viewport(900);
+  const { view, cx } = await start();
+  paint(view, cx);
+  rowSize(view, 600, "usage-cards");
+  viewport(1200);
+  paint(view, cx);
+  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 400]);
+  rowSize(view, 300, "usage-cards");
+  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 335]);
+  rowSize(view, 322, "usage-cards");
+  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 357]);
+  viewport(600);
+  paint(view, cx);
+  assert.deepEqual(asked(), [["layout.resize", "usage", 300], ["layout.resize", "usage", 400], ["layout.resize", "usage", 335], ["layout.resize", "usage", 357], ["layout.resize", "usage", 200]]);
+});
+
+test("a render at an unchanged window height schedules no resize", async () => {
+  viewport(900);
+  const { view, cx } = await start();
+  view.render(cx);
+  assert.equal(cx.later.length, 1);
+  view.render(cx);
+  assert.equal(cx.later.length, 1);
+});
+
+for (const [name, win] of [["no window", undefined], ["no viewport size", {}], ["a zero height", { viewport_size: () => ({ width: 0, height: 0 }) }], ["a height that is not a number", { viewport_size: () => ({ width: 1, height: "tall" }) }]]) {
+  test(`unfolded with ${name}, the cap is 360 px`, async () => {
+    globalThis.window = win;
+    const { view, cx } = await start();
+    paint(view, cx);
+    rowSize(view, 600, "usage-cards");
+    assert.deepEqual(asked(), [["layout.resize", "usage", 360]]);
+    rowSize(view, 200, "usage-cards");
+    assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 235]);
+  });
+}
+
+test("unfolded, folding returns the block to the folded height, and unfolding to the cards' height", async () => {
+  viewport(1500);
+  const { view, cx } = await start();
+  paint(view, cx);
+  rowSize(view, 300, "usage-cards");
+  assert.deepEqual(asked(), [["layout.resize", "usage", 335]]);
   call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
   assert.equal(resized.length, 1);
   rowSize(view, 30);
   assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 65]);
   call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
-  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 360]);
+  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 335]);
   call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
-  assert.deepEqual(asked(), [["layout.resize", "usage", 360], ["layout.resize", "usage", 65], ["layout.resize", "usage", 360], ["layout.resize", "usage", 65]]);
+  assert.deepEqual(asked(), [["layout.resize", "usage", 335], ["layout.resize", "usage", 65], ["layout.resize", "usage", 335], ["layout.resize", "usage", 65]]);
+});
+
+test("during herdr-app check a render schedules no resize", async () => {
+  isChecking = true;
+  viewport(900);
+  const { view, cx } = await start();
+  view.render(cx);
+  assert.deepEqual(cx.later, []);
 });
 
 test("unfolded, the cards scroll inside the block", async () => {
@@ -1247,7 +1334,8 @@ test("on the narrow rail, the block fits its rows, folded or not", async () => {
   rowSize(view, 66, "usage-rail");
   assert.deepEqual(asked(), [["layout.resize", "usage", 67]]);
   layoutSize(view, cx, 268);
-  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 360]);
+  rowSize(view, 200, "usage-cards");
+  assert.deepEqual(asked().at(-1), ["layout.resize", "usage", 235]);
 });
 
 test("folded, a Claude account in error is its logo in the alert color, an idle one is its logo in grey, and kept figures are dimmed", async () => {

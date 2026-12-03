@@ -82,8 +82,8 @@ and click the header again to fold it. The block remembers the choice.
 
 The block sets its own height. Folded, it is as tall as its header and its
 rows of marks, and the lists above it take the rest of the sidebar. Unfolded,
-it grows to 360 px, room for about two cards and the head of a third, and the
-cards scroll inside it. On the narrow rail it is as tall as its rows.
+it grows to fit every card, up to one third of the window's height, and past
+that the cards scroll inside it. On the narrow rail it is as tall as its rows.
 
 One account signed in on several machines is one account here: the mod
 matches the agent, the email address and the organization, and shows the
