@@ -1657,13 +1657,41 @@ node host.mjs sessions --cwd <folder>
 ```
 
 Lists at most 20 Claude Code transcripts of the project at `<folder>`, for
-Continue in chat and for resuming a past session. They are the 20 with the
-newest file modification time, newest first, and a tie goes by
-`session_id` in ascending order.
+Continue in chat and for resuming a past session. It goes through the
+transcripts by file modification time, newest first, and a tie goes by
+`session_id` in ascending order. It skips each automated session, by the
+rule below, and stops once it has listed 20. So any number of newer
+automated runs never pushes a person's session out of the list.
 
 ```json
-{"sessions": [{"session_id": "…", "modified_at": 1795430400000, "bytes": 182311, "first_prompt": "Fix the flaky test in…", "host": "ended"}]}
+{"sessions": [{"session_id": "…", "modified_at": 1795430400000, "bytes": 182311, "first_prompt": "Fix the flaky test in…", "title": "Flaky test fix", "host": "ended"}]}
 ```
+
+A session is automated when its first prompt, the entry that
+`first_prompt` comes from, shows that no person typed it. That is the case
+when any of these holds:
+
+- Its text, past leading white space, starts with `<scheduled-task`. Claude
+  Desktop wraps each scheduled task's prompt this way. Claude Code 2.1.286
+  and some older versions marked such a prompt as a person's, so the
+  wrapper is the only mark that every scheduled run carries.
+- It has `isSidechain` set to true.
+- It carries `origin`, `promptSource` or `turnOrigin`, and neither
+  `turnOrigin` is `human` nor `origin.kind` is `human`. Scheduled runs carry
+  `turnOrigin` `scheduled`, and SDK and `-p` runs carry `sdk`. A value that
+  the host does not know counts as automated too.
+
+A prompt with none of the three fields is a person's: Claude Code writes
+none for a slash command such as `/clear`, and versions older than the
+fields wrote none at all. A transcript with no first prompt is listed too.
+The first prompt alone decides, so a scheduled run that a person later
+continued stays out.
+
+A session that an agent-chat host ran is never automated, even though the
+SDK marks its prompts `sdk`. It is one whose id names a host folder, or is
+a host folder's `state.json` `session_id`, as for `host` below. A host
+folder goes after **retention**, so a session that only ever ran in a
+chat leaves the list 30 days after its host ended.
 
 - `--cwd` is the only argument. It must be an absolute path with no
   control character.
@@ -1676,8 +1704,17 @@ newest file modification time, newest first, and a tie goes by
   `isMeta` and holds text: the string content, or the `text` blocks joined
   with a line break. It is cut to 200 characters, counted as Unicode code
   points, so a cut never splits a surrogate pair. It is null when the
-  transcript holds no such entry. `sessions` reads each listed transcript
-  as a stream, and only up to that entry.
+  transcript holds no such entry. `sessions` reads each transcript it goes
+  through as a stream, and only up to that entry.
+- `title` is the title Claude Code stored for the session: the last
+  `custom-title` entry's `customTitle`, which `/rename` and Claude Desktop
+  set, else the last `ai-title` entry's `aiTitle`. Each is trimmed, and an
+  empty one counts as none. It is cut like `first_prompt`, and null with
+  no such title.
+  `sessions` reads it only from a listed transcript's last 64 KiB. Claude
+  Code appends these entries again after each turn, so the latest one sits
+  near the end of the file. A mod shows `title` when it is there, and
+  otherwise the first prompt with its wrapper tags removed.
 - `host` is `alive` or `ended` when a host folder's name is that id, or
   when a host folder's `state.json` `session_id` is that id, as after
   `/clear`. It is `alive` when that host's lock is held, by the held-lock
@@ -1693,8 +1730,7 @@ newest file modification time, newest first, and a tie goes by
   of another session never makes it wait.
 - A transcript that is gone by the time `sessions` stats or reads it, as
   when Claude Code or the user deletes it during the listing, is left out,
-  and the listing goes on. The reply then holds fewer sessions, and no
-  older one takes its place.
+  and the listing goes on with the next older transcript.
 - A project with no transcript folder prints `{"sessions": []}`.
 
 The host finds the project's transcript folder the way Claude Code 2.1.333
@@ -1909,7 +1945,7 @@ Both live in `mods/agent-chat/host/version.json`, which the mod reads and
 the install copies next to `host.mjs`:
 
 ```json
-{"protocol": 1, "version": "1.4.0", "sdk": "0.3.332"}
+{"protocol": 1, "version": "1.5.0", "sdk": "0.3.332"}
 ```
 
 `sdk` is the exact SDK version the install pins. It repeats the pin in
@@ -2441,7 +2477,11 @@ anything, as a chat pane does:
    absolute folder, the dialog says so and lists nothing.
 5. It runs `sessions --cwd <folder>` on the terminal's machine, and lists
    the sessions with a lowercase UUID as id, newest first, each with its
-   first prompt on one line, cut to 200 code points, and its age. A
+   title on one line, cut to 200 code points, and its age. The title is
+   the reply's `title`, or else the first prompt as it was said: a slash
+   command as `/name args`, a `!` line as `! command`, and any wrapper tag,
+   such as `pasted_content`, removed, even one the cut left open or split.
+   Other tag-shaped text, such as `List<String>`, stays. A
    **New chat** row comes first. It picks no session itself, on this
    computer or another machine. A session whose `host` is `alive` shows as
    running in a chat and cannot be picked. When the list holds no session,

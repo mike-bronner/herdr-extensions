@@ -991,12 +991,23 @@ test("a resume start is taken only with resume true and an absolute folder", () 
   }
 });
 
-test("listSessions runs sessions --cwd on the machine and keeps each entry's id, first prompt, time and alive host", async () => {
+test("listSessions titles each entry by the host's stored title, else by its first prompt without wrapper tags", async () => {
+  const io = hostIo();
+  io.exec = async () => ({ code: 0, stdout: JSON.stringify({ sessions: [
+    { session_id: "s1", first_prompt: "<command-name>/clear</command-name>", title: "Office desk LED strip" },
+    { session_id: "s2", first_prompt: "<command-name>/clear</command-name>", title: null },
+    { session_id: "s3", first_prompt: '<pasted_content id="p1">\na long paste cut', title: "   " },
+    { session_id: "s4", first_prompt: "<system-reminder>only context</system-reminder>" },
+  ] }), stderr: "" });
+  assert.deepEqual((await listSessions({ host: HOST, io, cwd: "/w" })).map((entry) => entry.title), ["Office desk LED strip", "/clear", "a long paste cut", null]);
+});
+
+test("listSessions runs sessions --cwd on the machine and keeps each entry's id, title, time and alive host", async () => {
   const io = hostIo();
   io.exec = async (command, args, options) => {
     io.execs.push({ command, args, options });
     return { code: 0, stdout: JSON.stringify({ sessions: [
-      { session_id: ID, modified_at: 5, bytes: 9, first_prompt: "Fix it", host: "alive" },
+      { session_id: ID, modified_at: 5, bytes: 9, first_prompt: "Fix it", title: null, host: "alive" },
       { session_id: "s2", modified_at: null, first_prompt: null, host: "ended" },
       { session_id: 7 },
       null,
@@ -1004,9 +1015,9 @@ test("listSessions runs sessions --cwd on the machine and keeps each entry's id,
     ] }), stderr: "" };
   };
   assert.deepEqual(await listSessions({ machine: "vps", host: REMOTE_HOST, io, cwd: "/home/me/site" }), [
-    { id: ID, prompt: "Fix it", at: 5, alive: true },
-    { id: "s2", prompt: null, at: null, alive: false },
-    { id: "s3", prompt: null, at: null, alive: false },
+    { id: ID, title: "Fix it", at: 5, alive: true },
+    { id: "s2", title: null, at: null, alive: false },
+    { id: "s3", title: null, at: null, alive: false },
   ]);
   assert.deepEqual(io.execs, [{ command: "node", args: [REMOTE_HOST, "sessions", "--cwd", "/home/me/site"], options: { on: "vps", timeout: TAIL_TIMEOUT_MS } }]);
   io.exec = async () => ({ code: 0, stdout: JSON.stringify({ sessions: {} }), stderr: "" });

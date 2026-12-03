@@ -110,6 +110,25 @@ function tag(source, name) {
   return open === -1 || close < open ? "" : source.slice(open + name.length + 2, close).trim();
 }
 
+function said(plain) {
+  const command = /^<command-(name|message)>/.test(plain) ? tag(plain, "command-name") : "";
+  const shell = plain.startsWith("<bash-input>") ? tag(plain, "bash-input") : "";
+  const task = SCHEDULED.exec(plain);
+  return command ? [command, tag(plain, "command-args")].filter(Boolean).join(" ") : shell ? `! ${shell}` : task ? task[2].trim() : plain;
+}
+
+const PROMPT_CUT = 200;
+const WRAPPER_NAMES = ["agent-message", "artifact-content-authored-by-others", "artifact-view-context", "bash-input", "bash-stderr", "bash-stdout", "ci-monitor-event", "command-args", "command-message", "command-name", "comment-anchor-context", "cross-session-message", "hc", "local-command-caveat", "local-command-stderr", "local-command-stdout", "pasted_content", "persisted-output", "scheduled-task", "system-reminder", "system-update", "task-notification"];
+const WRAPPER_TAGS = new RegExp(`</?(?:${WRAPPER_NAMES.join("|")})(?:[\\s/][^<>]*)?>`, "g");
+const CUT_TAG = /<\/?([\w-]*)([\s/][^<>]*)?$/;
+
+const cutWrapper = (text) => text.replace(CUT_TAG, (match, name, rest) => (WRAPPER_NAMES.some((wrapper) => (rest ? wrapper === name : wrapper.startsWith(name))) ? "" : match));
+
+export function promptTitle(prompt) {
+  const text = said(unwrap(asText(prompt), false)).replace(WRAPPER_TAGS, " ");
+  return ([...asText(prompt)].length >= PROMPT_CUT ? cutWrapper(text) : text).replace(/\s+/g, " ").trim();
+}
+
 function inputLine(input) {
   for (const key of ["description", "command", "file_path", "pattern", "path", "url", "query", "skill", "prompt"]) {
     const line = oneLine(input[key]);
@@ -436,11 +455,7 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
   }
 
   function saidIn(plain, pasted) {
-    const command = /^<command-(name|message)>/.test(plain) ? tag(plain, "command-name") : "";
-    const shell = plain.startsWith("<bash-input>") ? tag(plain, "bash-input") : "";
-    const task = SCHEDULED.exec(plain);
-    const said = command ? [command, tag(plain, "command-args")].filter(Boolean).join(" ") : shell ? `! ${shell}` : task ? task[2].trim() : plain;
-    return pasted.reduce((rest, placeholder) => rest.replace(placeholder, ""), said).trim();
+    return pasted.reduce((rest, placeholder) => rest.replace(placeholder, ""), said(plain)).trim();
   }
 
   const outputOf = (source, names = OUTPUT_TAGS) => terminalText(clean(names.map((name) => tag(source, name)).filter(Boolean).join("\n")));

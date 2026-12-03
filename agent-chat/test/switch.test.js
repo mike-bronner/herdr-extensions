@@ -664,14 +664,14 @@ test("switchToChat runs its checks after the exit check when it types no /exit, 
 });
 
 test("switchToChat hands back the folder's sessions to pick from when the labelled session has no transcript, or the terminal carries no label, as one the user started", async () => {
-  const listed = [{ id: OTHER, prompt: null, at: null, alive: false }];
+  const listed = [{ id: OTHER, title: null, at: null, alive: false }];
   const none = takeoverFake({ label: ID, sessions: [{ session_id: OTHER, host: "ended" }] });
   assert.deepEqual(await none.run(), { sessions: listed, cwd: "/work/pane", made: true });
   const started = takeoverFake();
-  assert.deepEqual(await started.run(), { sessions: [{ id: ID, prompt: null, at: null, alive: false }], cwd: "/work/pane", made: false });
+  assert.deepEqual(await started.run(), { sessions: [{ id: ID, title: null, at: null, alive: false }], cwd: "/work/pane", made: false });
   assert.deepEqual(sends(started.calls), [exitArgs("t1")]);
   const bare = takeoverFake({ claude: "gone", sessions: [{ session_id: ID, host: "alive" }, { session_id: "not-a-session", host: "ended" }] });
-  assert.deepEqual(await bare.run(), { sessions: [{ id: ID, prompt: null, at: null, alive: true }], cwd: "/work/pane", made: false });
+  assert.deepEqual(await bare.run(), { sessions: [{ id: ID, title: null, at: null, alive: true }], cwd: "/work/pane", made: false });
   assert.deepEqual(sends(bare.calls), [], "a terminal with no Claude Code gets nothing typed");
 });
 

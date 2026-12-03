@@ -135,7 +135,7 @@ test("claudeState reads gone for a terminal that terminals() no longer lists and
 test("the pick list holds the sessions of the terminal's folder with their first prompts, marks a live one, and picks none itself", async () => {
   const { calls, args } = fakes({ sessions: [entry(ID, "alive"), entry(OTHER), entry("not-a-uuid")] });
   const found = await findSession({ target: LOCAL, ...args });
-  assert.deepEqual(found, { cwd: "/work/demo", sessions: [{ id: ID, prompt: `Prompt of ${ID}`, at: 1000, alive: true }, { id: OTHER, prompt: `Prompt of ${OTHER}`, at: 1000, alive: false }] });
+  assert.deepEqual(found, { cwd: "/work/demo", sessions: [{ id: ID, title: `Prompt of ${ID}`, at: 1000, alive: true }, { id: OTHER, title: `Prompt of ${OTHER}`, at: 1000, alive: false }] });
   assert.deepEqual(calls, [
     ["ensure", null],
     ["exec", "node", [READY.host, "sessions", "--cwd", "/work/demo"], { on: null, timeout: TAIL_TIMEOUT_MS }],
@@ -201,7 +201,7 @@ test("each state of the dialog has its own text, and the folder and machine reac
 
 test("startOf resumes a picked session in the folder, and starts a fresh session there with a new id when none is picked", () => {
   const uuid = () => OTHER;
-  assert.deepEqual(startOf({ id: ID, prompt: "x", at: 1, alive: false }, "/work/demo", uuid), { id: ID, start: { folder: "/work/demo", resume: true } });
+  assert.deepEqual(startOf({ id: ID, title: "x", at: 1, alive: false }, "/work/demo", uuid), { id: ID, start: { folder: "/work/demo", resume: true } });
   assert.deepEqual(startOf(null, "/work/demo", uuid), { id: OTHER, start: { folder: "/work/demo" } });
 });
 

@@ -504,7 +504,7 @@ export default class AgentChat extends View {
       .child(div().text_size(11).text_color(t.dim).child(detail));
     return v_flex().id("continue-list").flex_1().min_h(0).overflow_y_scroll().gap(2)
       .when(shown.length > 0, (el) => el.child(row("continue-new", "New chat", `A fresh session in ${state.cwd}`, !state.busy, null)))
-      .children(shown.map((entry, n) => row(`continue-row-${n}`, promptLine(entry.prompt), [agoText(entry.at, now), entry.alive ? "Runs in a chat" : null].filter(Boolean).join(" · "), !entry.alive && !state.busy, entry)));
+      .children(shown.map((entry, n) => row(`continue-row-${n}`, promptLine(entry.title), [agoText(entry.at, now), entry.alive ? "Runs in a chat" : null].filter(Boolean).join(" · "), !entry.alive && !state.busy, entry)));
   }
 
   launchIo(cx) {

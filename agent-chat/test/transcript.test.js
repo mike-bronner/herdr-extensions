@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { createReader, oneLine } from "../mods/agent-chat/transcript.js";
+import { createReader, oneLine, promptTitle } from "../mods/agent-chat/transcript.js";
 import { inert, pieces } from "../mods/agent-chat/panel.js";
 import { MAIN, AGENTS, QUESTIONS, base, jsonl, user, assistant, result, hook } from "./fixtures/session.js";
 
@@ -1512,4 +1512,47 @@ test("notifications read before their launch are kept only up to the remembered 
   unbounded.push(jsonl([realQueued("q-old", realNotice("aold", "toolu_old", "completed", "Old"), "13:45:50"), realQueued("q-new", realNotice("anew", "toolu_new", "completed", "New"), "13:45:52")]), "main");
   unbounded.push(jsonl([...realLaunch("toolu_old", "aold", "Old", "13:44:58"), ...realLaunch("toolu_new", "anew", "New", "13:44:59")].map(nested)), "agent-af57.jsonl");
   assert.equal(unbounded.agents().find((one) => one.agentId === "aold").status, "done");
+});
+
+test("promptTitle gives what a first prompt said, with every prompt wrapper tag removed", () => {
+  assert.equal(promptTitle("Fix the flaky test"), "Fix the flaky test");
+  assert.equal(promptTitle("<command-message>workbench-core:setup</command-message>\n<command-name>/workbench-core:setup</command-name>"), "/workbench-core:setup");
+  assert.equal(promptTitle("<command-name>/model</command-name>\n<command-args>opus</command-args>"), "/model opus");
+  assert.equal(promptTitle("<bash-input>ls -la</bash-input>"), "! ls -la");
+  assert.equal(promptTitle('<hc from="t2b">/exit</hc>'), "/exit");
+  assert.equal(promptTitle('Look at this <pasted_content id="p1">\nthe pasted log\n</pasted_content> please'), "Look at this the pasted log please");
+  assert.equal(promptTitle("<system-reminder>hidden context</system-reminder>\nWhy is it slow?"), "Why is it slow?");
+  assert.equal(promptTitle('<scheduled-task name="triage">\nRun the triage.\n</scheduled-task>'), "Run the triage.");
+});
+
+test("promptTitle removes a wrapper tag that the 200-character cut left open or split", () => {
+  const filler = (tail) => "a".repeat(199 - [...tail].length);
+  const atCut = (tail) => `${filler(tail)} ${tail}`;
+  assert.equal([...atCut("Read this </pasted_con")].length, 200);
+  assert.equal(promptTitle('<pasted_content id="p1">\nthe start of a long paste'), "the start of a long paste");
+  assert.equal(promptTitle("<system-reminder>\nthe start of a long reminder"), "the start of a long reminder");
+  assert.equal(promptTitle("<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>the start of long args"), "/review");
+  assert.equal(promptTitle(atCut('Read this <pasted_content id="p')), `${filler('Read this <pasted_content id="p')} Read this`);
+  assert.equal(promptTitle(atCut("Read this </pasted_con")), `${filler("Read this </pasted_con")} Read this`);
+  assert.equal(promptTitle(atCut("Read this <artifact-content-authored-by-others/")), `${filler("Read this <artifact-content-authored-by-others/")} Read this`);
+  assert.equal(promptTitle(atCut("Read this <")), `${filler("Read this <")} Read this`);
+});
+
+test("promptTitle keeps tag-shaped text that is not a prompt wrapper", () => {
+  assert.equal(promptTitle("Fix List<String> parsing"), "Fix List<String> parsing");
+  assert.equal(promptTitle("wrap it in <div> please"), "wrap it in <div> please");
+  assert.equal(promptTitle("if a <b then"), "if a <b then");
+  assert.equal(promptTitle("if a <b"), "if a <b");
+  assert.equal(promptTitle("mount <router-view/> and <my_slot name=\"x\"> here"), "mount <router-view/> and <my_slot name=\"x\"> here");
+  assert.equal(promptTitle("<hcx>keep</hcx>"), "<hcx>keep</hcx>");
+  const atCut = (tail) => `${"a".repeat(199 - [...tail].length)} ${tail}`;
+  assert.equal(promptTitle(atCut("Fix List<Str")), atCut("Fix List<Str"));
+  assert.equal(promptTitle(atCut('wrap it in <div class="x')), atCut('wrap it in <div class="x'));
+  assert.equal(promptTitle(atCut('see <bash class="x')), atCut('see <bash class="x'));
+});
+
+test("promptTitle keeps text that only looks like a comparison, and gives an empty title for no text", () => {
+  assert.equal(promptTitle("is 3 < 4 and 5 > 2?"), "is 3 < 4 and 5 > 2?");
+  assert.equal(promptTitle(null), "");
+  assert.equal(promptTitle("<pasted_content id=\"p1\"></pasted_content>"), "");
 });

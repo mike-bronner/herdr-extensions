@@ -1,4 +1,5 @@
 import { installText } from "./install.js";
+import { promptTitle } from "./transcript.js";
 import { BEAT_MS, HOST_PROTOCOL, STALE_MS, TAIL_TIMEOUT_MS } from "./source.js";
 
 export const START_WAIT_MS = 30000;
@@ -222,7 +223,7 @@ export async function listSessions({ machine = null, host, io, cwd }) {
     const list = result?.code === 0 ? parse(result.stdout)?.sessions : null;
     return Array.isArray(list) ? list.filter((entry) => typeof asObject(entry)?.session_id === "string").map((entry) => ({
       id: entry.session_id,
-      prompt: typeof entry.first_prompt === "string" ? entry.first_prompt : null,
+      title: (typeof entry.title === "string" && entry.title.trim()) || promptTitle(entry.first_prompt) || null,
       at: Number.isFinite(entry.modified_at) ? entry.modified_at : null,
       alive: entry.host === "alive",
     })) : null;

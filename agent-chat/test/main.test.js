@@ -5072,7 +5072,11 @@ test("in a session pane, only the newest images in the shown rows get thumbnails
     writeFileSync(path, png(10 + i, 10));
     return path;
   });
-  const { calls } = await imagePane([...shots.map((path, i) => sdkText(`r${i}`, `Shot ${i}\n![shot ${i}](${path})`)), sdkText("end", "Last")], "Last");
+  const { view, calls } = await imagePane([...shots.map((path, i) => sdkText(`r${i}`, `Shot ${i}\n![shot ${i}](${path})`)), sdkText("end", "Last")], "Last");
+  await until(() => {
+    draw(view);
+    return new Set(pictures()).size >= PREVIEWS;
+  });
   assert.equal(new Set(pictures()).size, PREVIEWS);
   assert.deepEqual(globalThis.markdown.filter(([, md]) => md.startsWith("!\\[shot")).map(([, md]) => md), [0, 1, 2].map((i) => `!\\[shot ${i}](${shots[i]})`));
   const checked = (command) => [...new Set(calls.filter(([name]) => name === command).map((call) => call.at(command === "ln" ? -2 : -1)))].sort();

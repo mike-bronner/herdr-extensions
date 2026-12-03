@@ -15,7 +15,7 @@ const STATE = 512 * 1024;
 const BEAT = 2000;
 const STALE = 15000;
 const CWD = "/work/project";
-const FIELDS = ["session_id", "modified_at", "bytes", "first_prompt", "host"];
+const FIELDS = ["session_id", "modified_at", "bytes", "first_prompt", "title", "host"];
 
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const jsonl = (entries) => entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
@@ -68,7 +68,7 @@ const promptOf = async (ctx, entries) => {
   return (await sessions(ctx, ["--cwd", CWD])).reply.sessions[0].first_prompt;
 };
 
-test("sessions prints each transcript with the protocol's fields: id, modification time in ms, size, first prompt and host", async (t) => {
+test("sessions prints each transcript with the protocol's fields: id, modification time in ms, size, first prompt, title and host", async (t) => {
   const ctx = setup(t);
   const at = 1795430400000;
   const path = transcript(ctx, uuid(1), [user("Fix the flaky test")], { at });
@@ -76,7 +76,7 @@ test("sessions prints each transcript with the protocol's fields: id, modificati
   assert.equal(code, 0);
   assert.deepEqual(Object.keys(reply), ["sessions"]);
   assert.deepEqual(Object.keys(reply.sessions[0]), FIELDS);
-  assert.deepEqual(reply.sessions[0], { session_id: uuid(1), modified_at: at, bytes: readFileSync(path).length, first_prompt: "Fix the flaky test", host: null });
+  assert.deepEqual(reply.sessions[0], { session_id: uuid(1), modified_at: at, bytes: readFileSync(path).length, first_prompt: "Fix the flaky test", title: null, host: null });
 });
 
 test("sessions reads the transcript folder under CLAUDE_CONFIG_DIR when it is set", async (t) => {
@@ -317,3 +317,88 @@ for (const [label, args] of [
     assert.ok(stderr.trim().length > 0);
   });
 }
+
+const TASK = '<scheduled-task name="triage" file="/Users/me/.claude/scheduled-tasks/triage/SKILL.md">\nThis is an automated run of a scheduled task.\n</scheduled-task>';
+const typed = (text) => user(text, { origin: { kind: "human" }, promptSource: "typed", turnOrigin: "human" });
+const scheduled = () => user(TASK, { origin: { kind: "task-notification", subkind: "scheduled-trigger", fireReason: "scheduled" }, promptSource: "system", turnOrigin: "scheduled" });
+const sdkRun = (text = "Item ID: 654") => user(text, { promptSource: "sdk", turnOrigin: "sdk" });
+const TITLE_TAIL = 64 * 1024;
+
+test("sessions leaves out sessions whose first prompt is automated, and keeps those a person started or that carry no mark", async (t) => {
+  const ctx = setup(t);
+  const at = 1795430400000;
+  const kinds = [
+    [1, [typed("typed in a terminal")], true],
+    [2, [user("asked in the desktop app", { origin: { kind: "human" }, promptSource: "sdk", turnOrigin: "human" })], true],
+    [3, [user("asked in an older desktop app", { origin: { kind: "human" } })], true],
+    [4, [user("written before Claude Code marked prompts")], true],
+    [5, [user("<command-name>/clear</command-name>")], true],
+    [6, [{ type: "summary", summary: "no prompt yet" }], true],
+    [7, [scheduled(), typed("a person follows up")], false],
+    [8, [user(TASK, { origin: { kind: "human" }, promptSource: "sdk", turnOrigin: "human" })], false],
+    [9, [user(`\n  ${TASK}`)], false],
+    [10, [sdkRun()], false],
+    [11, [user("<task-notification>done</task-notification>", { origin: { kind: "task-notification" }, promptSource: "system", turnOrigin: "task_notification" })], false],
+    [12, [user("a mark this host does not know", { turnOrigin: "future" })], false],
+    [13, [user("a mark with no turn origin", { promptSource: "sdk" })], false],
+    [14, [user("a sub-agent's prompt", { isSidechain: true, origin: { kind: "human" }, promptSource: "typed", turnOrigin: "human" })], false],
+  ];
+  for (const [n, entries] of kinds) transcript(ctx, uuid(n), entries, { at: at + n * 1000 });
+  const { code, reply } = await sessions(ctx, ["--cwd", CWD]);
+  assert.equal(code, 0);
+  assert.deepEqual(ids(reply), kinds.filter(([, , person]) => person).map(([n]) => uuid(n)).reverse());
+});
+
+test("a person's session is listed under any number of newer automated runs, and the 20 counts only listed sessions", async (t) => {
+  const ctx = setup(t);
+  const at = 1795430400000;
+  for (let n = 1; n <= SESSIONS + 1; n++) transcript(ctx, uuid(n), [typed(`person ${n}`)], { at: at + n * 1000 });
+  for (let n = 1; n <= 3 * SESSIONS; n++) transcript(ctx, uuid(100 + n), [n % 2 ? scheduled() : sdkRun()], { at: at + (n % 3 ? 100000 + n * 1000 : n * 1000 + 500) });
+  const { reply } = await sessions(ctx, ["--cwd", CWD]);
+  assert.deepEqual(ids(reply), Array.from({ length: SESSIONS }, (_, n) => uuid(SESSIONS + 1 - n)));
+  assert.deepEqual(reply.sessions.map((session) => session.first_prompt), Array.from({ length: SESSIONS }, (_, n) => `person ${SESSIONS + 1 - n}`));
+});
+
+test("an automated-looking session that an agent-chat host ran is listed, by its host folder's name or its state.json session_id", async (t) => {
+  const ctx = setup(t);
+  const at = 1795430400000;
+  transcript(ctx, uuid(1), [sdkRun("hello from a chat")], { at: at + 1000 });
+  transcript(ctx, uuid(2), [sdkRun("after /clear in a chat")], { at: at + 2000 });
+  transcript(ctx, uuid(3), [sdkRun()], { at: at + 3000 });
+  hostFolder(ctx, uuid(1), { state: { ended: { at, code: 0 } } });
+  hostFolder(ctx, uuid(60), { state: { session_id: uuid(2), ended: { at, code: 0 } } });
+  const { reply } = await sessions(ctx, ["--cwd", CWD]);
+  assert.deepEqual(ids(reply), [uuid(2), uuid(1)]);
+  assert.deepEqual(reply.sessions.map((session) => session.host), ["ended", "ended"]);
+});
+
+const titleOf = async (ctx, entries) => {
+  transcript(ctx, uuid(1), entries);
+  return (await sessions(ctx, ["--cwd", CWD])).reply.sessions[0].title;
+};
+
+test("title is Claude Code's stored title: the last custom title, else the last AI title, trimmed, and null without one", async (t) => {
+  const ctx = setup(t);
+  const custom = (customTitle) => ({ type: "custom-title", customTitle, sessionId: uuid(1) });
+  const ai = (aiTitle) => ({ type: "ai-title", aiTitle, sessionId: uuid(1) });
+  assert.equal(await titleOf(ctx, [user("p"), custom("Named"), ai("Generated")]), "Named");
+  assert.equal(await titleOf(ctx, [user("p"), ai("Old"), ai("  New  "), custom("First"), custom("Renamed")]), "Renamed");
+  assert.equal(await titleOf(ctx, [user("p"), ai("Generated"), custom("Named"), custom("  ")]), "Generated");
+  assert.equal(await titleOf(ctx, [user("p"), ai(7), custom(null)]), null);
+  assert.equal(await titleOf(ctx, [user("p"), { type: "summary", summary: "a summary" }]), null);
+  assert.equal(await titleOf(ctx, [user("p")]), null);
+});
+
+test("title is read from the transcript's last 64 KiB, as Claude Code appends it again each turn", async (t) => {
+  const ctx = setup(t);
+  const early = { type: "ai-title", aiTitle: "Early", sessionId: uuid(1) };
+  const late = { type: "ai-title", aiTitle: "Late", sessionId: uuid(1) };
+  assert.equal(await titleOf(ctx, [user("p"), early, user("x".repeat(TITLE_TAIL))]), null);
+  assert.equal(await titleOf(ctx, [user("p"), early, user("x".repeat(TITLE_TAIL)), late]), "Late");
+});
+
+test("title is cut to 200 characters like first_prompt, and never splits a character outside the BMP", async (t) => {
+  const ctx = setup(t);
+  assert.equal(await titleOf(ctx, [user("p"), { type: "custom-title", customTitle: "t".repeat(FIRST_PROMPT + 9) }]), "t".repeat(FIRST_PROMPT));
+  assert.equal(await titleOf(ctx, [user("p"), { type: "custom-title", customTitle: "😀".repeat(FIRST_PROMPT + 1) }]), "😀".repeat(FIRST_PROMPT));
+});

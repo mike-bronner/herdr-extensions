@@ -49,6 +49,7 @@ const LIMITS = {
   statusMessage: 2048,
   sessions: 20,
   firstPrompt: 200,
+  titleTail: 64 * KIB,
   historyEntries: 500,
   historyBytes: 4 * MIB,
   folderName: 200,
@@ -1644,7 +1645,10 @@ function firstChars(text, max) {
   return text.slice(0, end);
 }
 
-async function firstPrompt(path) {
+const UNMARKED = ["origin", "promptSource", "turnOrigin"];
+const byPerson = (entry, text) => entry.isSidechain !== true && !text.trimStart().startsWith("<scheduled-task") && (entry.turnOrigin === "human" || entry.origin?.kind === "human" || UNMARKED.every((mark) => entry[mark] === undefined));
+
+async function opening(path) {
   const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
   try {
     for await (const line of lines) {
@@ -1656,12 +1660,40 @@ async function firstPrompt(path) {
       }
       if (entry?.type !== "user" || entry.isMeta === true) continue;
       const text = plainText(entry.message?.content);
-      if (text.trim()) return firstChars(text, LIMITS.firstPrompt);
+      if (text.trim()) return { prompt: firstChars(text, LIMITS.firstPrompt), person: byPerson(entry, text) };
     }
-    return null;
+    return { prompt: null, person: true };
   } finally {
     lines.close();
   }
+}
+
+const TITLES = { "custom-title": "customTitle", "ai-title": "aiTitle" };
+
+function storedTitle(path) {
+  const fd = openSync(path, "r");
+  const titles = {};
+  try {
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, LIMITS.titleTail);
+    const buf = Buffer.alloc(length);
+    const text = buf.subarray(0, readSync(fd, buf, 0, length, size - length)).toString();
+    for (const line of text.split("\n")) {
+      if (!line.includes('-title"')) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const field = TITLES[entry?.type];
+      if (field && typeof entry[field] === "string") titles[field] = entry[field].trim();
+    }
+  } finally {
+    closeSync(fd);
+  }
+  const title = titles.customTitle || titles.aiTitle;
+  return title ? firstChars(title, LIMITS.firstPrompt) : null;
 }
 
 const replayed = (entry) => entry.type === "user" || entry.type === "assistant" || (entry.type === "system" && entry.subtype === "compact_boundary");
@@ -1738,21 +1770,26 @@ async function replayHistory(path, write, notices, halted) {
   write({ kind: "history_end", count: kept.length, skipped });
 }
 
-async function hostsBySession(listed) {
+function hostFolders() {
   const hosts = join(ROOT, "hosts");
   let entries;
   try {
     entries = readdirSync(hosts, { withFileTypes: true });
   } catch (error) {
-    if (error.code === "ENOENT") return new Map();
+    if (error.code === "ENOENT") return [];
     throw error;
   }
-  const found = new Map();
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !UUID.test(entry.name)) continue;
-    const dir = join(hosts, entry.name);
+  return entries.filter((entry) => entry.isDirectory() && UUID.test(entry.name)).map(({ name }) => {
+    const dir = join(hosts, name);
     const state = boundedObject(join(dir, "state.json"), LIMITS.state);
-    const ids = [...new Set([entry.name, state?.session_id])].filter((id) => listed.has(id) && found.get(id) !== "alive");
+    return { dir, state, ids: [...new Set([name, state?.session_id])] };
+  });
+}
+
+async function hostsBySession(folders, listed) {
+  const found = new Map();
+  for (const { dir, state, ids: named } of folders) {
+    const ids = named.filter((id) => listed.has(id) && found.get(id) !== "alive");
     if (!ids.length) continue;
     const host = !state?.ended && (await held(dir)) ? "alive" : "ended";
     for (const id of ids) found.set(id, host);
@@ -1786,19 +1823,25 @@ async function sessions(args) {
       if (stat?.isFile()) found.push({ session_id: id, modified_at: Math.trunc(stat.mtimeMs), bytes: stat.size });
     }
     found.sort((a, b) => b.modified_at - a.modified_at || (a.session_id < b.session_id ? -1 : 1));
-    const newest = found.slice(0, LIMITS.sessions);
-    const hosts = await hostsBySession(new Set(newest.map((session) => session.session_id)));
+    const folders = hostFolders();
+    const hosted = new Set(folders.flatMap((host) => host.ids));
     const listed = [];
-    for (const session of newest) {
+    for (const session of found) {
+      if (listed.length === LIMITS.sessions) break;
+      const path = join(folder, `${session.session_id}.jsonl`);
       try {
-        session.first_prompt = await firstPrompt(join(folder, `${session.session_id}.jsonl`));
+        const { prompt, person } = await opening(path);
+        if (!person && !hosted.has(session.session_id)) continue;
+        session.first_prompt = prompt;
+        session.title = storedTitle(path);
       } catch (error) {
         if (error.code === "ENOENT") continue;
         throw error;
       }
-      session.host = hosts.get(session.session_id) ?? null;
       listed.push(session);
     }
+    const hosts = await hostsBySession(folders, new Set(listed.map((session) => session.session_id)));
+    for (const session of listed) session.host = hosts.get(session.session_id) ?? null;
     return printer(0, { sessions: listed });
   } catch (error) {
     printer(1, { error: "unreadable" });

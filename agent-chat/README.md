@@ -142,8 +142,11 @@ and goes on where it stopped once the link is back.
    Code still runs there.
 2. Focus the terminal, on this computer or on another machine, open the
    command palette and run **Continue in chat**.
-3. A dialog lists the 20 newest sessions of the terminal's folder on its
-   machine, each with its first prompt and its age, under **New chat**.
+3. A dialog lists the 20 newest sessions a person had in the terminal's
+   folder on its machine, under **New chat**. Scheduled tasks and other
+   automated runs, such as `-p` and SDK runs, are left out, but a session
+   that ran in a chat stays in. Each row shows the session's title, the one
+   Claude Code gave it or else its first prompt as plain text, and its age.
    Click a session to continue it, or **New chat** to start a new one. A
    session that already runs in a chat cannot be picked. When the folder
    has no session, the dialog starts a new chat at once.
