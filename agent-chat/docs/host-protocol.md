@@ -2484,6 +2484,7 @@ behind that another copy waits on.
 ### Switch between chat and terminal
 
 The `agent-chat-pane` header gives each session a Chat | Terminal switch,
+which shows one button, the one for the view the pane does not show,
 so the user can go back to plain Claude Code in a terminal at any time, and
 come back to the chat later. Each direction replaces the pane in place, and
 does so as soon as Herdr shows the new pane: it opens the new pane beside
@@ -2506,12 +2507,10 @@ Which switch a header draws:
 
 - A terminal pane that `agent-chat.panes` pairs with an old terminal chat
   keeps the zoom switch of "What the pane holds" until the removal unit
-  (D11).
-- An `agent-chat` pane that `agent-chat.hosted` names draws the switch with
-  Chat marked.
-- Every other terminal pane draws it with Terminal marked. Other mod panes,
-  and an `agent-chat` pane the record does not name, draw none.
-- The marked choice does nothing.
+  (D11). The terminal draws Chat only, and its chat pane Terminal only.
+- An `agent-chat` pane that `agent-chat.hosted` names draws Terminal only.
+- Every other terminal pane draws Chat only. Other mod panes, and an
+  `agent-chat` pane the record does not name, draw none.
 
 **Terminal, from a session chat pane.** The header copy cannot reach the
 chat's host, so it hands the switch to the chat copies. It writes the

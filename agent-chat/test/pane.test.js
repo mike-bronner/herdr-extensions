@@ -119,7 +119,7 @@ function draw(pane, { hovered = false, measured = null } = {}) {
   return paint(view, pane);
 }
 
-const marked = (id) => globalThis.styles.some(([at, k, value]) => at === id && k === "aria_selected" && value === true);
+const offers = (ids, pane) => ["terminal", "chat"].filter((view) => ids.includes(`ph-${view}-${pane}`));
 const said = (id, kind) => globalThis.styles.filter(([at, k]) => at === id && k === kind).map(([, , value]) => value);
 const click = (clicks, id) => {
   const cx = context();
@@ -190,7 +190,7 @@ test("the shown view is the zoomed one of the pair, and the switch moves the zoo
   assert.deepEqual(switchCommand(pair({}, { zoomed: true }), "chat"), ["pane.focus", { pane: "chat1" }], "zoom on the zoomed pane would unzoom it");
 });
 
-test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status, focus on click, and the switch and the four pane buttons on hover", () => {
+test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status, focus on click, and Chat and the four pane buttons on hover", () => {
   livePanes = [term(), plain({ status: "blocked" })];
   const { texts, clicks, icons } = draw("p2");
   assert.deepEqual(texts, ["zsh", "~", "Needs you"]);
@@ -198,14 +198,14 @@ test("an ordinary terminal pane keeps Herdr's header: icon, name, folder, status
   click(clicks, "pane-head-p2");
   assert.deepEqual(commands, [["pane.focus", { pane: "p2" }]]);
   const hover = draw("p2", { hovered: true });
-  assert.deepEqual(hover.icons, ["mods/agent-chat-pane/terminal.svg", "mods/agent-chat-pane/message-square.svg", "mods/agent-chat-pane/split-right.svg", "mods/agent-chat-pane/split-down.svg", "mods/agent-chat-pane/zoom.svg", "mods/agent-chat-pane/close.svg"]);
+  assert.deepEqual(hover.icons, ["mods/agent-chat-pane/message-square.svg", "mods/agent-chat-pane/split-right.svg", "mods/agent-chat-pane/split-down.svg", "mods/agent-chat-pane/zoom.svg", "mods/agent-chat-pane/close.svg"]);
   commands = [];
   for (const id of ["ph-r-p2", "ph-d-p2", "ph-z-p2", "ph-x-p2"]) assert.equal(click(hover.clicks, id).stopped, 1, id);
   assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p2" }], ["pane.split", { direction: "down", pane: "p2" }], ["pane.zoom", { pane: "p2" }], ["pane.close", { pane: "p2" }]]);
-  assert.ok(marked("ph-terminal-p2") && !marked("ph-chat-p2"), "the switch marks the terminal");
+  assert.deepEqual(offers(hover.ids, "p2"), ["chat"], "the switch offers only Chat");
   assert.ok(!hover.ids.includes("ph-latest-p2"), "no Latest");
   livePanes = [plain(), { pane: "m1", terminal: null, mod: "notes", tab: "tab1", title: "notes", name: null, focused: false, zoomed: false }];
-  assert.ok(!draw("m1", { hovered: true }).ids.includes("ph-views-m1"), "another mod's pane gets no switch");
+  assert.deepEqual(offers(draw("m1", { hovered: true }).ids, "m1"), [], "another mod's pane gets no switch");
   livePanes = [plain({ zoomed: true, status: "done", name: "build" })];
   const zoomed = draw("p2", { hovered: true });
   assert.deepEqual(zoomed.texts, ["build", "~"]);
@@ -223,7 +223,7 @@ const inert = (pane) => {
   }
 };
 
-const CONTROLS = { p1: ["views", "terminal", "chat", ...TOOLS], chat1: ["latest", "views", "terminal", "chat", ...TOOLS], p2: ["views", "terminal", "chat", ...TOOLS] };
+const CONTROLS = { p1: ["chat", ...TOOLS], chat1: ["latest", "terminal", ...TOOLS], p2: ["chat", ...TOOLS] };
 const controls = (pane) => CONTROLS[pane].map((k) => `ph-${k}-${pane}`);
 const PANES = ["p1", "chat1", "p2"];
 const STATUSES = ["working", "blocked", "done", "idle", null];
@@ -406,19 +406,21 @@ test("on hover the controls show and act: split, zoom and close run their comman
   assert.equal(store["agent-chat.latest"].pane, "chat1");
 });
 
-test("the switch and Latest are icons with a tooltip and an accessible name, and the switch announces which pane is shown", () => {
+test("the switch and Latest are icons with a tooltip and an accessible name", () => {
   livePanes = [term({ zoomed: true, focused: true }), chat(), plain()];
   const terminal = draw("p1", { hovered: true });
-  assert.ok(terminal.icons.includes("mods/agent-chat-pane/terminal.svg") && terminal.icons.includes("mods/agent-chat-pane/message-square.svg"));
-  for (const [id, name] of [["ph-terminal-p1", "Show terminal"], ["ph-chat-p1", "Show chat"]]) {
-    assert.deepEqual(said(id, "tooltip"), [name], id);
-    assert.deepEqual(said(id, "accessibility_label"), [name], id);
-    assert.deepEqual(said(id, "role"), ["tab"], id);
-  }
-  assert.deepEqual(said("ph-views-p1", "role"), ["tab_list"]);
-  assert.ok(marked("ph-terminal-p1") && !marked("ph-chat-p1"), "the shown terminal is the current one");
+  assert.ok(terminal.icons.includes("mods/agent-chat-pane/message-square.svg") && !terminal.icons.includes("mods/agent-chat-pane/terminal.svg"));
   const chatHead = draw("chat1", { hovered: true });
+  assert.ok(chatHead.icons.includes("mods/agent-chat-pane/terminal.svg") && !chatHead.icons.includes("mods/agent-chat-pane/message-square.svg"));
   assert.ok(chatHead.icons.includes("mods/agent-chat-pane/arrow-down.svg"));
+  draw("p1", { hovered: true });
+  assert.deepEqual(said("ph-chat-p1", "tooltip"), ["Show chat"]);
+  assert.deepEqual(said("ph-chat-p1", "accessibility_label"), ["Show chat"]);
+  assert.deepEqual(said("ph-chat-p1", "role"), ["button"]);
+  draw("chat1", { hovered: true });
+  assert.deepEqual(said("ph-terminal-chat1", "tooltip"), ["Show terminal"]);
+  assert.deepEqual(said("ph-terminal-chat1", "accessibility_label"), ["Show terminal"]);
+  assert.deepEqual(said("ph-terminal-chat1", "role"), ["button"]);
   assert.deepEqual(said("ph-latest-chat1", "tooltip"), ["Jump to latest"]);
   assert.deepEqual(said("ph-latest-chat1", "accessibility_label"), ["Jump to latest"]);
   assert.deepEqual(said("ph-latest-chat1", "role"), ["button"]);
@@ -470,28 +472,27 @@ test("the copied header keeps Herdr's divider side and status marks: bottom posi
   assert.ok(!globalThis.styles.some(([, k, color]) => k === "bg" && color === "done"));
 });
 
-test("a terminal with a chat shows the Terminal and Chat icons, marks the zoomed one, and a click shows the chosen pane", () => {
-  const { texts, clicks, icons } = draw("p1", { hovered: true });
+test("a terminal with a chat offers only Chat, zoomed or not, and a click shows the chat", () => {
+  const { texts, clicks, icons, ids } = draw("p1", { hovered: true });
   assert.deepEqual(texts, ["Claude Code", "~/work"]);
   assert.ok(icons.includes("icons/claude.svg") && icons.includes("mods/workspace-chrome/spinner.svg"));
-  assert.ok(!marked("ph-terminal-p1") && !marked("ph-chat-p1"), "neither fills the tab yet");
+  assert.deepEqual(offers(ids, "p1"), ["chat"]);
   assert.equal(click(clicks, "ph-chat-p1").stopped, 1);
   assert.deepEqual(commands, [["pane.zoom", { pane: "chat1" }]]);
   livePanes = [term({ zoomed: true, focused: true }), chat(), plain()];
   commands = [];
   const zoomed = draw("p1", { hovered: true });
-  assert.ok(marked("ph-terminal-p1") && !marked("ph-chat-p1"));
-  click(zoomed.clicks, "ph-terminal-p1");
+  assert.deepEqual(offers(zoomed.ids, "p1"), ["chat"]);
   click(zoomed.clicks, "ph-chat-p1");
-  assert.deepEqual(commands, [["pane.focus", { pane: "p1" }], ["pane.zoom", { pane: "chat1" }]]);
+  assert.deepEqual(commands, [["pane.zoom", { pane: "chat1" }]]);
 });
 
-test("the chat pane's header carries its terminal's label and status, Latest and the switch, with Chat marked while it is zoomed", () => {
+test("the chat pane's header carries its terminal's label and status, Latest and only Terminal", () => {
   livePanes = [term({ status: "blocked" }), chat({ zoomed: true, focused: true }), plain()];
-  const { texts, clicks, icons } = draw("chat1", { hovered: true });
+  const { texts, clicks, icons, ids } = draw("chat1", { hovered: true });
   assert.deepEqual(texts, ["Claude Code", "~/work", "Needs you"]);
   assert.ok(icons.includes("icons/claude.svg"));
-  assert.ok(marked("ph-chat-chat1") && !marked("ph-terminal-chat1"));
+  assert.deepEqual(offers(ids, "chat1"), ["terminal"]);
   assert.equal(click(clicks, "ph-latest-chat1").stopped, 1);
   assert.equal(store["agent-chat.latest"].pane, "chat1");
   assert.ok(Number.isFinite(store["agent-chat.latest"].at));
@@ -501,7 +502,7 @@ test("the chat pane's header carries its terminal's label and status, Latest and
   store["agent-chat.panes"] = {};
   const lost = draw("chat1", { hovered: true });
   assert.deepEqual(lost.texts, ["agent-chat", ""], "a chat whose terminal is unknown shows its own title");
-  assert.ok(!lost.ids.includes("ph-views-chat1") && !lost.ids.includes("ph-latest-chat1"), "and no switch and no Latest");
+  assert.ok(offers(lost.ids, "chat1").length === 0 && !lost.ids.includes("ph-latest-chat1"), "and no switch and no Latest");
 });
 
 test("the chat pane's header shows its terminal's agent status in every state, as the terminal's own header does, and follows each change", () => {
@@ -774,14 +775,11 @@ test("withSwitch keys the request by pane, keeps other fresh requests and drops 
   assert.deepEqual(withSwitch(null, "chatH", HOSTED_ID, now), { chatH: { session: HOSTED_ID, at: now } });
 });
 
-test("a hosted chat pane's header shows the switch with Chat marked, and Terminal asks the chat copies through agent-chat.switch with the pane and its session", () => {
+test("a hosted chat pane's header offers only Terminal, which asks the chat copies through agent-chat.switch with the pane and its session", () => {
   livePanes = [hostedChat()];
   store["agent-chat.hosted"] = { chatH: { session: HOSTED_ID, machine: null } };
   const { clicks, ids } = draw("chatH", { hovered: true });
-  assert.ok(ids.includes("ph-views-chatH"));
-  assert.ok(marked("ph-chat-chatH") && !marked("ph-terminal-chatH"));
-  assert.equal(click(clicks, "ph-chat-chatH").stopped, 1);
-  assert.deepEqual(commands, [], "Chat on the chat does nothing");
+  assert.deepEqual(offers(ids, "chatH"), ["terminal"]);
   assert.equal(store["agent-chat.switch"], undefined);
   const before = Date.now();
   assert.equal(click(clicks, "ph-terminal-chatH").stopped, 1);
@@ -793,11 +791,28 @@ test("a hosted chat pane's header shows the switch with Chat marked, and Termina
   assert.deepEqual(notes, []);
 });
 
+test("a hosted chat pane's Terminal and a plain terminal's Chat are buttons with an accessible name and a tooltip", () => {
+  const named = (id) => {
+    assert.deepEqual(said(id, "role"), ["button"], `${id}: role`);
+    for (const kind of ["accessibility_label", "tooltip"]) {
+      const [value, ...rest] = said(id, kind);
+      assert.equal(rest.length, 0, `${id}: one ${kind}`);
+      assert.ok(typeof value === "string" && value.trim() !== "", `${id}: a non-empty ${kind}`);
+    }
+  };
+  livePanes = [hostedChat(), plain()];
+  store["agent-chat.hosted"] = { chatH: { session: HOSTED_ID, machine: null } };
+  assert.deepEqual(offers(draw("chatH", { hovered: true }).ids, "chatH"), ["terminal"]);
+  named("ph-terminal-chatH");
+  assert.deepEqual(offers(draw("p2", { hovered: true }).ids, "p2"), ["chat"]);
+  named("ph-chat-p2");
+});
+
 test("an agent-chat pane the hosted record does not name, and one with a malformed entry, get no switch", () => {
   livePanes = [hostedChat()];
   for (const record of [undefined, {}, { chatH: { session: "nope" } }]) {
     store["agent-chat.hosted"] = record;
-    assert.ok(!draw("chatH", { hovered: true }).ids.includes("ph-views-chatH"), JSON.stringify(record));
+    assert.deepEqual(offers(draw("chatH", { hovered: true }).ids, "chatH"), [], JSON.stringify(record));
   }
 });
 
@@ -817,17 +832,15 @@ const splitShows = (pane, tab = "tab1") => (name) => {
   if (name === "pane.split") livePanes = [...livePanes, { pane, terminal: null, mod: "agent-chat", tab, title: "agent-chat", name: null, focused: false, zoomed: false }];
 };
 
-test("a terminal pane's Chat opens no dialog: it splits a chat pane with a takeover token, zooms it over the terminal that is alone in its tab, swaps it into the terminal's place, and hands the work over through agent-chat.takeover, and Terminal on it does nothing", async () => {
+test("a terminal pane's Chat opens no dialog: it splits a chat pane with a takeover token, zooms it over the terminal that is alone in its tab, swaps it into the terminal's place, and hands the work over through agent-chat.takeover", async () => {
   livePanes = [plain()];
   const run = globalThis.host.run;
   globalThis.host.run = (name, args) => {
     splitShows("chatT")(name);
     return run(name, args);
   };
-  const { clicks } = draw("p2", { hovered: true });
-  assert.equal(click(clicks, "ph-terminal-p2").stopped, 1);
-  await flush();
-  assert.deepEqual(commands, []);
+  const { clicks, ids } = draw("p2", { hovered: true });
+  assert.deepEqual(offers(ids, "p2"), ["chat"]);
   const before = Date.now();
   assert.equal(click(clicks, "ph-chat-p2").stopped, 1);
   await until(() => store["agent-chat.takeover"]);
@@ -952,10 +965,9 @@ test("a terminal whose tab Herdr lists in no space opens nothing and says why", 
   assert.deepEqual(commands, []);
 });
 
-test("a terminal paired with an old terminal chat keeps the zoom switch and never opens the in-place flow", () => {
-  const { clicks } = draw("p1", { hovered: true });
-  click(clicks, "ph-chat-p1");
-  click(clicks, "ph-terminal-p1");
+test("a terminal paired with an old terminal chat keeps the zoom switch on both panes and never opens the in-place flow", () => {
+  click(draw("p1", { hovered: true }).clicks, "ph-chat-p1");
+  click(draw("chat1", { hovered: true }).clicks, "ph-terminal-chat1");
   assert.deepEqual(commands, [["pane.zoom", { pane: "chat1" }], ["pane.zoom", { pane: "p1" }]]);
   assert.deepEqual(overlays, []);
   assert.equal(store["agent-chat.switch"], undefined);

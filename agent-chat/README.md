@@ -20,10 +20,11 @@ This folder has three parts:
 ## What it does
 
 - Makes a terminal and its chat panel one view. In the pane header, the
-  terminal icon (**Show terminal**) and the chat icon (**Show chat**) show
-  one of the pair full size and hide the other. Cmd+Shift+J switches to the
-  other one, with or without the pointer on the header.
-  - The switch marks the one shown. It is on both panes of the pair.
+  chat icon (**Show chat**) on the terminal and the terminal icon
+  (**Show terminal**) on the chat show the other pane of the pair full size
+  and hide this one. Cmd+Shift+J switches to the other one, with or
+  without the pointer on the header.
+  - Each pane of the pair shows only the icon for the other pane.
   - The hidden terminal keeps running. The panel still reads it and answers
     its questions and permission prompts.
   - The shown pane gets the keyboard.
@@ -436,7 +437,8 @@ hooks only when it starts.
 
 To move a session between its chat and Claude Code in a terminal, use the
 Terminal | Chat switch in the pane header. It shows while the pointer is on
-the header, and it marks the side the pane shows now:
+the header, and it offers only the side the pane does not show now: the
+terminal icon on a chat pane, the chat icon on a terminal pane.
 
 - **Continue in a terminal** (the terminal icon) on a chat pane first
   checks that it can open a terminal for the session. It then opens a

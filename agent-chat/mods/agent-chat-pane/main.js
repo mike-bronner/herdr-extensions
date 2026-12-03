@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { checking, focused, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, theme, home, layout } from "herdr";
 import { randomUUID } from "crypto";
-import { HOSTED_KEY, LATEST_KEY, PANES_KEY, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, hostedOf, localTerminal, newChat, nextView, pairOf, shownOf, switchCommand, takingNow, withChat, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
+import { HOSTED_KEY, LATEST_KEY, PANES_KEY, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, hostedOf, localTerminal, newChat, nextView, pairOf, switchCommand, takingNow, withChat, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
 
 const SPLIT_MS = 500;
 const SPLIT_STEP_MS = 50;
@@ -148,6 +148,8 @@ export function terminalInPlace(pane) {
   }
 }
 
+const VIEW_ICONS = { terminal: "terminal", chat: "message-square" };
+
 export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
@@ -168,19 +170,17 @@ export default class Pane extends View {
     return panes().find((p) => p.pane === props()?.pane);
   }
 
-  button(t, id, icon, act, shown, { marked = false, tip = null, tab = false } = {}) {
+  button(t, id, icon, act, shown, { tip = null } = {}) {
     return div()
       .id(id)
       .flex_none()
       .p(3)
       .rounded(4)
-      .when(marked, el => el.bg(t.hover).text_color(t.foreground))
-      .when(!marked, el => el.text_color(t.dim))
+      .text_color(t.dim)
       .when(shown, el => el
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .when(Boolean(tip), el => el.role(tab ? "tab" : "button").accessibility_label(tip).tooltip(tip))
-        .when(tab, el => el.aria_selected(marked))
+        .when(Boolean(tip), el => el.role("button").accessibility_label(tip).tooltip(tip))
         .on_click((_e, cx) => {
           cx.stop_propagation();
           act(cx);
@@ -188,27 +188,15 @@ export default class Pane extends View {
       .child(svg(`mods/agent-chat-pane/${icon}.svg`).size(14));
   }
 
-  switcher(t, pane, hovered, { shown, show, tips }) {
-    return h_flex()
-      .id(`ph-views-${pane}`)
-      .flex_none()
-      .gap(2)
-      .when(hovered, el => el.role("tab_list"))
-      .child(this.button(t, `ph-terminal-${pane}`, "terminal", (cx) => show("terminal", cx), hovered, { marked: shown === "terminal", tip: tips.terminal, tab: true }))
-      .child(this.button(t, `ph-chat-${pane}`, "message-square", (cx) => show("chat", cx), hovered, { marked: shown === "chat", tip: tips.chat, tab: true }));
-  }
-
   views(p, pair) {
     const pane = p.pane;
-    if (pair) return { shown: shownOf(pair), show: (view) => run(...switchCommand(pair, view)), tips: { terminal: "Show terminal", chat: "Show chat" } };
-    const shown = p.mod === "agent-chat" ? (hostedOf(shared(HOSTED_KEY), pane) ? "chat" : null) : p.terminal ? "terminal" : null;
-    if (!shown) return null;
-    const show = (view, cx) => {
-      if (view === shown) return;
-      if (view === "terminal") terminalInPlace(pane);
-      else cx.spawn(async (cx) => chatInPlace(panes().find((item) => item.pane === pane), cx));
-    };
-    return { shown, show, tips: { terminal: "Continue in a terminal", chat: "Continue in chat" } };
+    if (pair) {
+      const view = pair.chat.pane === pane ? "terminal" : "chat";
+      return { view, show: () => run(...switchCommand(pair, view)), tip: view === "terminal" ? "Show terminal" : "Show chat" };
+    }
+    if (p.mod === "agent-chat") return hostedOf(shared(HOSTED_KEY), pane) ? { view: "terminal", show: () => terminalInPlace(pane), tip: "Continue in a terminal" } : null;
+    if (!p.terminal) return null;
+    return { view: "chat", show: (cx) => cx.spawn(async (cx) => chatInPlace(panes().find((item) => item.pane === pane), cx)), tip: "Continue in chat" };
   }
 
   tools(t, p, pair, chat, hovered) {
@@ -231,7 +219,7 @@ export default class Pane extends View {
         cx.notify();
       })
       .when(chat, el => el.child(this.button(t, `ph-latest-${pane}`, "arrow-down", () => setShared(LATEST_KEY, { pane, at: Date.now() }), hovered, { tip: "Jump to latest" })))
-      .when(Boolean(views), el => el.child(this.switcher(t, pane, hovered, views)))
+      .when(Boolean(views), el => el.child(this.button(t, `ph-${views.view}-${pane}`, VIEW_ICONS[views.view], views.show, hovered, { tip: views.tip })))
       .child(this.button(t, `ph-r-${pane}`, "split-right", command("pane.split", { direction: "right", pane }), hovered))
       .child(this.button(t, `ph-d-${pane}`, "split-down", command("pane.split", { direction: "down", pane }), hovered))
       .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", command("pane.zoom", { pane }), hovered))
