@@ -14,6 +14,7 @@ const NARROW = 160;
 const HEAD_PX = 34;
 const INSET = 16;
 const GUTTER = 10;
+const CARD_GAP = 6;
 const OPEN_PX = 360;
 const ORDER = { claude: 0, codex: 1, opencode: 2, cursor: 3, copilot: 4, grok: 5, kiro: 6, kimi: 7 };
 
@@ -282,7 +283,7 @@ export default class Usage extends View {
         const name = div().flex_none().text_color(m.n ? tones(t)[m.n.tone] : t.dim).when(Boolean(m.n), (el) => el.tooltip(m.n.text)).child(mark ? `${m.name} !` : m.name);
         return k ? [div().flex_none().text_color(t.dim).child("·"), name] : [name];
       }));
-    const card = v_flex().id(id).px(7).pt(5).pb(6).gap(1).rounded(8).border(1).border_color(t.border).bg(t.foreground + "05").child(head).child(machinesLine)
+    const card = v_flex().id(id).px(7).pt(5).pb(6).gap(1).rounded(8).border(1).border_color(t.border).bg(t.popover).child(head).child(machinesLine)
       .when(Boolean(e.apps), (el) => el.child(div().id(`${id}-apps`).truncate().text_size(10.5).text_color(t.dim).child(e.apps)));
     if (!known(a)) return card.child(this.line(t, `${id}-notice`, { tone: "quiet", text: `This mod cannot show ${a.agent} accounts yet` }));
     const figures = figuresOf(a);
@@ -385,7 +386,8 @@ export default class Usage extends View {
       ? v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scrollbar()
         .child(v_flex().id("usage-rail").flex_none().on_size_change((size) => this.measured("railHeight", size)).children(this.narrowList(t, v)))
       : this.expanded
-        ? v_flex().id("usage-list").flex_1().min_h(0).px(GUTTER).pb(8).gap(6).overflow_y_scrollbar().children(this.expandedList(t, v))
+        ? v_flex().id("usage-list").flex_1().min_h(0).px(GUTTER).overflow_y_scrollbar()
+          .child(v_flex().id("usage-cards").flex_none().gap(CARD_GAP).pb(CARD_GAP).children(this.expandedList(t, v)))
         : v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scrollbar().child(this.collapsed(t, v));
 
     return v_flex()

@@ -933,7 +933,7 @@ test("unfolded, a machine's notice line starts at the heading's left edge, with 
   const { view } = await start();
   const list = byId(view, "usage-list");
   const notice = find(list, "usage-m:down:notice");
-  assert.ok(list.kids.includes(notice));
+  assert.ok(find(list, "usage-cards").kids.includes(notice));
   assert.deepEqual(flat(notice.kids[0]), ["down"]);
   assert.equal(value(list, "px") + value(notice, "px"), value(byId(view, "usage-head"), "px"));
 });
@@ -1080,6 +1080,106 @@ test("unfolded, the cards scroll inside the block", async () => {
   assert.deepEqual(call(list, "min_h"), ["min_h", 0]);
   assert.ok(find(list, "usage-local:a0"));
 });
+
+test("unfolded, the space below the last card is the gap between cards, and it scrolls with the cards", async () => {
+  replies[""] = answer([claude({ folder: "/a" }), codex(), claude({ folder: "/b", label: "Other" })]);
+  const { view } = await start();
+  const list = byId(view, "usage-list");
+  const cards = find(list, "usage-cards");
+  assert.deepEqual(list.kids.map((k) => k.id), ["usage-cards"]);
+  assert.equal(call(list, "pb"), undefined);
+  assert.equal(call(list, "py"), undefined);
+  assert.equal(call(list, "gap"), undefined);
+  assert.ok(call(cards, "flex_none"));
+  assert.equal(call(cards, "overflow_y_scrollbar"), undefined);
+  assert.equal(cards.kids.length, 3);
+  assert.ok(cards.kids.every((card) => call(card, "border")));
+  assert.ok(call(cards, "gap")[1] > 0);
+  assert.equal(call(cards, "pb")[1], call(cards, "gap")[1]);
+});
+
+const PALETTES = {
+  paper: { light: true, chrome: "#f1f1ee", surface: "#ffffff", canvas: "#fafaf9", popover: "#ffffff", raised: "#f6f6f6", border: "#00000017", hover: "#0000000c", foreground: "#1b1b1e", muted: "#69696b", dim: "#7f7f81", ansi1: "#c62a2a", ansi2: "#1a7f37", ansi3: "#8f5d00", ansi5: "#7a45c8", blocked: "#c93c2c" },
+  graphite: { light: false, chrome: "#101114", surface: "#17191d", canvas: "#131518", popover: "#25272b", raised: "#2c2e31", border: "#ffffff18", hover: "#ffffff0e", foreground: "#eeeeef", muted: "#98999b", dim: "#696a6d", ansi1: "#dc8c95", ansi2: "#a6bd91", ansi3: "#d8be87", ansi5: "#b5a2ce", blocked: "#f0705f" },
+  ink: { light: false, chrome: "#0c1016", surface: "#111720", canvas: "#0e131b", popover: "#1f252d", raised: "#262c34", border: "#ffffff18", hover: "#ffffff0e", foreground: "#eeeeef", muted: "#96989c", dim: "#65696f", ansi1: "#e58c9a", ansi2: "#89c5aa", ansi3: "#d9be82", ansi5: "#b9a0e2", blocked: "#f0705f" },
+  moss: { light: false, chrome: "#0e1311", surface: "#151c19", canvas: "#121815", popover: "#232a27", raised: "#2a302e", border: "#ffffff18", hover: "#ffffff0e", foreground: "#eeeeef", muted: "#979a99", dim: "#676c6a", ansi1: "#df978d", ansi2: "#a0c4a2", ansi3: "#d4bc8b", ansi5: "#bba4c8", blocked: "#f0705f" },
+};
+const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const composite = (top, under) => {
+  const alpha = top.length === 9 ? parseInt(top.slice(7), 16) / 255 : 1;
+  const below = channels(under);
+  return `#${channels(top).map((c, i) => Math.round(c * alpha + below[i] * (1 - alpha)).toString(16).padStart(2, "0")).join("")}`;
+};
+const luminance = (hex) => {
+  const [r, g, b] = channels(hex).map((c) => (c / 255 <= 0.03928 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+for (const [name, palette] of Object.entries(PALETTES)) {
+  test(`on ${name}, a card's fill is ${palette.light ? "lighter than" : "a visible step brighter than"} the panel behind it`, async () => {
+    colors = palette;
+    replies[""] = answer([claude()]);
+    const { view } = await start();
+    const panel = call(view.render().node, "bg")[1];
+    const fill = composite(call(byId(view, "usage-local:a0"), "bg")[1], panel);
+    assert.ok(luminance(fill) > luminance(panel), `${fill} on ${panel}`);
+    if (!palette.light) assert.ok(contrast(fill, panel) >= 1.2, `${fill} on ${panel}: ${contrast(fill, panel).toFixed(3)}`);
+  });
+}
+
+const cardTexts = (node, under, color = null, out = []) => {
+  if (typeof node === "string") return out;
+  const bg = call(node, "bg")?.[1];
+  const behind = bg ? composite(bg, under) : under;
+  const ink = call(node, "text_color")?.[1] ?? color;
+  if (!call(node, "icon") && ink && node.kids.some((k) => typeof k === "string")) out.push({ id: node.id, text: node.kids.filter((k) => typeof k === "string").join(""), ink, behind });
+  for (const kid of node.kids) cardTexts(kid, behind, ink, out);
+  return out;
+};
+const everyCardKind = () => {
+  const capped = { ...claude().usage.credits, enabled: false, capped: true, usedPercent: 100, resetsAt: new Date(2026, 11, 1).toISOString() };
+  const warned = { ...claude().usage.credits, severity: "warning", resetsAt: new Date(2026, 11, 1).toISOString() };
+  return [
+    claude({ folder: "/a", usage: { ...claude().usage, credits: warned } }),
+    claude({ folder: "/b", label: "Capped", usage: { ...claude().usage, credits: capped } }),
+    claude({ folder: "/c", label: "Locked", usage: { ok: false, error: "keychain-locked", message: "The keychain is locked." } }),
+    claude({ folder: "/d", label: "Busy", usage: { ok: false, error: "rate-limited", message: "m", retryAfter: 1800 } }),
+    codex(),
+  ];
+};
+const knownGap = (palette, x) => x.ink === palette.dim || /-l\d+-pct$/.test(x.id ?? "");
+
+for (const name of ["paper", "graphite"]) {
+  test(`on ${name}, every card text but dim text and limit percents reads at 4.5:1 or more against the card's fill`, async () => {
+    const palette = PALETTES[name];
+    colors = palette;
+    replies[""] = answer(everyCardKind());
+    const { view } = await start();
+    const panel = call(view.render().node, "bg")[1];
+    const texts = byId(view, "usage-cards").kids.flatMap((card) => cardTexts(card, panel));
+    const inks = new Set(texts.map((x) => x.ink));
+    for (const ink of [palette.foreground, palette.muted, palette.ansi5, palette.blocked, palette.ansi3, palette.ansi1]) assert.ok(inks.has(ink), ink);
+    const checked = texts.filter((x) => !knownGap(palette, x));
+    assert.ok(checked.length > 20);
+    for (const x of checked) assert.ok(contrast(x.ink, x.behind) >= 4.5, `${x.id} "${x.text}": ${x.ink} on ${x.behind} is ${contrast(x.ink, x.behind).toFixed(2)}:1`);
+  });
+
+  test(`on ${name}, dim text and limit percents read at 4.5:1 against the card's fill`, { todo: "the theme's dim color and the limit blend fall short of 4.5:1 on any card fill, the old one included" }, async () => {
+    const palette = PALETTES[name];
+    colors = palette;
+    replies[""] = answer(everyCardKind());
+    const { view } = await start();
+    const panel = call(view.render().node, "bg")[1];
+    const gaps = byId(view, "usage-cards").kids.flatMap((card) => cardTexts(card, panel)).filter((x) => knownGap(palette, x));
+    assert.ok(gaps.length > 0);
+    const short = gaps.filter((x) => contrast(x.ink, x.behind) < 4.5).map((x) => `${x.id} "${x.text}": ${x.ink} on ${x.behind} is ${contrast(x.ink, x.behind).toFixed(2)}:1`);
+    assert.deepEqual(short, []);
+  });
+}
 
 test("a height already asked for is not asked again", async () => {
   const { view, cx } = await start({ expanded: false });

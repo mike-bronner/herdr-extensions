@@ -149,7 +149,8 @@ Each account is named by what its plan is:
   - A machine that cannot be read, or is still being checked, is a small chip
     after the marks. Hover it for the machine and the reason.
 - **Unfolded:** a line for each machine that cannot be read, then one card per
-  account.
+  account. Each card is lighter than the sidebar in a light theme and a step
+  brighter in a dark one.
   - **Card head:** the account's mark, its title, the plan name in a pill, and
     its label. The label comes from the email address or the organization.
     Hover it to see the email address.
