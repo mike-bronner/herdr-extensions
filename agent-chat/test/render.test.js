@@ -45,8 +45,9 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 globalThis.chatRecord = { calls: [] };
 const { default: AgentChat } = await import("../mods/agent-chat/main.js");
-const { freshState, readQuestion } = await import("../mods/agent-chat/card.js");
-const { readPermission } = await import("../mods/agent-chat/permission.js");
+const { freshState } = await import("../mods/agent-chat/card.js");
+const { freshApproval } = await import("../mods/agent-chat/approval.js");
+const { cardOf } = await import("../mods/agent-chat/requests.js");
 const { FIT } = await import("../mods/agent-chat/viewer.js");
 
 const COLORS = ["background", "foreground", "muted", "dim", "accent", "border", "surface", "raised", "selection", "selected", "hover", "working", "blocked"];
@@ -61,12 +62,11 @@ let host;
 function reset(fields = {}) {
   globalThis.chatRecord.calls = [];
   host = {
-    agents: () => [{ address: "t1", status: "working" }],
     appHome: () => "/nowhere/herdr-app",
     checking: () => true,
     home: () => "/nowhere",
     panes: () => [{ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1" }],
-    props: () => ({ terminal: "t1", pane: "chat1" }),
+    props: () => ({ session: "0d6f4b8a-7c11-4c3a-9e21-5f0c2b9d4e10", machine: null, pane: "chat1" }),
     settings: () => ({ zoom: 1 }),
     shared: () => null,
     spaces: () => [],
@@ -86,12 +86,12 @@ function context() {
 }
 
 const question = (extra = {}) => ({ question: "Which one?", header: "Pick", options: [{ label: "A", description: "First", preview: "a" }, { label: "B" }], ...extra });
-const ask = (id, questions) => readQuestion({ protocol: 1, id, terminal: "t1", session_id: "s-1", asked_at: 1, questions }, `${id}.json`, "t1");
-const approval = (extra = {}) => readPermission({ protocol: 1, id: "toolu_p", terminal: "t1", session_id: "s-1", asked_at: 1, tool_name: "Bash", tool_input: { command: "ls" }, ...extra }, "toolu_p.json", "t1");
+const ask = (id, questions) => cardOf({ request_id: id, type: "question", tool_name: "AskUserQuestion", input: { questions } });
+const approval = (extra = {}) => cardOf({ request_id: "toolu_p", type: "permission", tool_name: "Bash", input: { command: "ls" }, suggestions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow", destination: "localSettings" }], ...extra });
 
 function items() {
   return [
-    { id: "u1", kind: "prompt", display: "expanded", summary: "Go", detail: "Look at ![shot](/a.png)", images: ["/b.png"], attached: ["/c.txt"], output: { text: "out", error: "err" }, queued: true, timestamp: new Date(now).toISOString() },
+    { id: "u1", kind: "prompt", display: "expanded", summary: "Go", detail: "Look at ![shot](/a.png)", images: ["/b.png"], output: { text: "out", error: "err" }, pending: { state: "queued", why: null, missing: null, paused: false }, timestamp: new Date(now).toISOString() },
     { id: "a1", kind: "reply", display: "expanded", summary: "Done", detail: "Here" },
     { id: "e1", kind: "error", display: "expanded", summary: "Bad", detail: "Broke" },
     { id: "k1", kind: "thinking", display: "folded", summary: "Think", detail: "Hmm", status: "done" },
@@ -119,13 +119,14 @@ function open(setup = {}) {
   const view = new AgentChat();
   const cx = context();
   view.init(host.props(), cx);
+  view.chat = { ...view.chat, attached: true, hostState: "running" };
   view.feed = setup.feed ?? feed([{ prompt: items()[0], items: items() }], crew());
   view.state = { ...view.state, open: new Map(items().map((item) => [item.id, "all"])), raw: new Set() };
   view.previews = setup.previews ?? previews();
   view.files = setup.files ?? ["/a.png", "/notes.txt"];
   view.cards = setup.cards ?? [ask("toolu_1", [question()]), ask("toolu_2", [question(), question({ question: "Second?", header: undefined, multiSelect: true })]), approval()];
-  view.answers = setup.answers ?? new Map([["toolu_1", { tab: 0, cursor: 0, picks: [[0]], texts: ["Mine"], files: [["/e.png"]], sending: false, stopped: null, note: "Card note" }], ["toolu_2", { tab: 2, cursor: 0, picks: [[0], []], texts: ["", ""], files: [[], []], sending: false, stopped: null }], ["toolu_p", { cursor: 0, seen: true, prompt: { rows: [{ n: 1, label: "Yes" }, { n: 2, label: "Yes, and don't ask again" }, { n: 3, label: "No" }], amend: true }, texts: { yes: "", no: "" }, sending: false, stopped: null, away: 0 }]]);
-  view.compose = { ...view.compose, note: "A note", menu: "model" };
+  view.answers = setup.answers ?? new Map([["toolu_1", { tab: 0, cursor: 0, picks: [[0]], texts: ["Mine"], sending: false, note: "Card note" }], ["toolu_2", { tab: 2, cursor: 0, picks: [[0], []], texts: ["", ""], sending: false }], ["toolu_p", { ...freshApproval(), note: "Approval note" }]]);
+  view.compose = { ...view.compose, note: "A note" };
   view.box.set_value(setup.text ?? "");
   view.viewer = setup.viewer === undefined ? "/a.png" : setup.viewer;
   view.viewBox = setup.viewBox === undefined ? { width: 400, height: 300 } : setup.viewBox;
@@ -150,12 +151,12 @@ test("the full panel renders every part with no null value, so the null cases be
   render({ zoomed: true, text: "/", extra: { typing: { id: "toolu_1", q: 0 } } });
   for (const name of ["markdown", "image", "svg", "Input", "Textarea", "Scrollbar", "frames", "tooltip", "bg", "border_color", "text_color", "pl", "w", "h", "left", "top"]) assert.ok(called(name), name);
   const texts = childTexts();
-  for (const text of ["Claude asks", "Claude asks 2 questions", "Claude asks for permission", "Review your answers", "No answer", "A note"]) assert.ok(texts.some((t) => t.includes(text)), `${text} in ${JSON.stringify(texts)}`);
+  for (const text of ["Claude asks", "Claude asks 2 questions", "Claude asks to use Bash", "Review your answers", "No answer", "A note"]) assert.ok(texts.some((t) => t.includes(text)), `${text} in ${JSON.stringify(texts)}`);
   assert.deepEqual(badCalls(), []);
 });
 
 test("the panel passes no null value when every Herdr read returns null", () => {
-  reset({ theme: () => null, settings: () => null, terminals: () => null, agents: () => null, panes: () => null, shared: () => null, window: () => null, spaces: () => null });
+  reset({ theme: () => null, settings: () => null, terminals: () => null, panes: () => null, shared: () => null, window: () => null, spaces: () => null });
   render({ zoomed: true });
   assert.ok(called("bg"));
   assert.deepEqual(badCalls(), []);
@@ -163,9 +164,9 @@ test("the panel passes no null value when every Herdr read returns null", () => 
 
 test("the panel passes no null value when Herdr's reads hold null or missing fields", () => {
   const cases = [
-    { theme: () => ({}), settings: () => ({}), agents: () => [null, { address: "t1", status: null }] },
-    { theme: () => Object.fromEntries(COLORS.map((key) => [key, null])), settings: () => ({ zoom: null }), terminals: () => [null, { address: "t1", state: null, agent: null }] },
-    { theme: () => ({ background: 3, foreground: "red" }), settings: () => ({ zoom: 0 }), agents: () => [{ address: "t1" }], shared: () => ({ at: null }) },
+    { theme: () => ({}), settings: () => ({}) },
+    { theme: () => Object.fromEntries(COLORS.map((key) => [key, null])), settings: () => ({ zoom: null }) },
+    { theme: () => ({ background: 3, foreground: "red" }), settings: () => ({ zoom: 0 }), shared: () => ({ at: null }) },
   ];
   for (const fields of cases) {
     reset(fields);
@@ -181,7 +182,7 @@ test("the panel passes no null value when the feed's turns, items and crew hold 
     feed([null, { prompt: null, items: null }, { items: [null, ...items().map(blank)] }], [null, { agentId: null, status: "running", depth: null, type: null, description: null, doing: null, tokens: null, started: null }], { woke: null, last: null, tokens: null }),
     feed([{ prompt: { timestamp: null, summary: null }, items: items().map((item) => ({ ...item, summary: undefined, detail: undefined, status: undefined })) }], [{ agentId: "y", status: "done", last: now, depth: undefined }]),
     feed([{ items: [{ id: "q", kind: "question", display: "expanded", status: "open", questions: [{ question: null, header: null, options: null }] }, { id: "q3", kind: "question", display: "expanded", status: "answered", questions: null }] }]),
-    feed([{ items: [{ id: "z", kind: "tool", display: "folded", input: { command: null }, result: null, output: null }, { id: "p", kind: "prompt", display: "expanded", detail: null, images: [null], attached: [null], output: { text: null, error: null } }] }]),
+    feed([{ items: [{ id: "z", kind: "tool", display: "folded", input: { command: null }, result: null, output: null }, { id: "p", kind: "prompt", display: "expanded", detail: null, images: [null], output: { text: null, error: null }, pending: { state: null } }] }]),
   ];
   for (const shape of shapes) {
     const { view } = open({ feed: shape });
@@ -194,8 +195,9 @@ test("the panel passes no null value when the feed's turns, items and crew hold 
 
 test("the panel passes no null value when cards, card answers, previews and attachments hold null or missing fields", () => {
   const cases = [
-    { cards: [ask("toolu_1", [question({ header: undefined, options: [{ label: "A" }] })]), approval({ agent_id: "sub1", agent_type: null })], answers: new Map([["toolu_1", { ...freshState(ask("toolu_1", [question()])), tab: undefined, cursor: undefined, files: undefined, note: null }], ["toolu_p", { cursor: undefined, seen: true, prompt: { rows: [{ n: 1, label: null }, { n: 2 }], amend: true }, texts: { yes: "", no: "" }, sending: false, stopped: null }]]) },
-    { cards: [ask("toolu_2", [question(), question({ question: "Second?" })])], answers: new Map([["toolu_2", { ...freshState(ask("toolu_2", [question(), question({ question: "Second?" })])), tab: 2, files: [[], undefined], stopped: { ok: false, typed: true, why: "the terminal closed" } }]]) },
+    { cards: [ask("toolu_1", [question({ header: undefined, options: [{ label: "A" }] })]), approval({ agent_id: "sub1", tool_name: null, suggestions: null })], answers: new Map([["toolu_1", { ...freshState(ask("toolu_1", [question()])), tab: undefined, cursor: undefined, note: null }], ["toolu_p", { ...freshApproval(), cursor: undefined, note: undefined }]]) },
+    { cards: [ask("toolu_2", [question(), question({ question: "Second?" })])], answers: new Map([["toolu_2", { ...freshState(ask("toolu_2", [question(), question({ question: "Second?" })])), tab: 2 }]]) },
+    { cards: [approval({ stub: true }), ask("toolu_3", null)] },
     { previews: previews(() => null, () => null), viewBox: null, zoomed: true },
     { previews: previews(() => "previews/a.png", () => ({ width: null, height: undefined })), viewBox: { width: null, height: 0 }, zoomed: true },
     { previews: previews(() => undefined, () => ({ width: 5000, height: 5000 })), files: ["/ok.png"], viewer: null },

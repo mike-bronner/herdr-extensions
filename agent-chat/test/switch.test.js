@@ -590,25 +590,19 @@ const NEW = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const ENTRY = { terminal: "t1", pane: "p1", chat: "chat1", machine: null, cwd: "/work/pane" };
 const REMOTE_ENTRY = { terminal: "vps/t7", pane: "vps/p3", chat: "vps/chat3", machine: "vps", cwd: "/home/me/site" };
 
-function takeoverFake({ entry = ENTRY, argv = null, claude = "running", record = { protocol: 1, terminal: "t1", session_id: ID, cwd: "/work/demo" }, label = null, own = false, send = OK, exits = true, exitMs = 0, sessions = [{ session_id: ID, host: "ended" }], listCode = 0, ready = { ok: true, host: HOST }, ensure = null } = {}) {
+function takeoverFake({ entry = ENTRY, argv = null, claude = "running", label = null, own = false, send = OK, exits = true, exitMs = 0, sessions = [{ session_id: ID, host: "ended" }], listCode = 0, ready = { ok: true, host: HOST }, ensure = null } = {}) {
   const calls = [];
   const at = [];
   let clock = 0;
   let sentAt = null;
   const running = () => claude === "running" && !(exits && sentAt !== null && clock >= sentAt + exitMs);
   const io = {
-    bridge: "/bridge",
     now: () => clock,
     sleep: async (ms) => {
       clock += ms;
     },
     uuid: () => NEW,
     terminals: () => (claude === "unknown" ? [] : [{ address: entry.terminal, ...(running() ? RUNNING : SHELL), ...(argv ? { argv } : {}) }]),
-    read: async (path) => {
-      calls.push(["read", path]);
-      at.push(["read", clock, running()]);
-      return record ? JSON.stringify(record) : null;
-    },
     exec: async (command, args, options) => {
       calls.push(["exec", command, args, options]);
       at.push(["list", clock, running()]);
@@ -635,21 +629,20 @@ function takeoverFake({ entry = ENTRY, argv = null, claude = "running", record =
 const sends = (calls) => calls.filter(([kind, args]) => kind === "hc" && args[0] === "send").map(([, args]) => args);
 const lists = (calls) => calls.filter(([kind]) => kind === "exec").map(([, command, args, options]) => [command, args, options]);
 
-test("switchToChat types /exit into the idle Claude Code, waits until it ends, and resumes the terminal's own session from the bridge record in that record's folder", async () => {
-  const f = takeoverFake();
-  assert.deepEqual(await f.run(), { id: ID, start: { folder: "/work/demo", resume: true }, made: false });
+test("switchToChat types /exit into the idle Claude Code, waits until it ends, and resumes the session the terminal's label names in the pane's folder", async () => {
+  const f = takeoverFake({ label: ID });
+  assert.deepEqual(await f.run(), { id: ID, start: { folder: "/work/pane", resume: true }, made: true });
   assert.deepEqual(sends(f.calls), [exitArgs("t1")]);
-  assert.deepEqual(f.calls.filter(([kind]) => kind === "read"), [["read", "/bridge/sessions/t1.json"]]);
-  assert.deepEqual(lists(f.calls), [["node", [HOST, "sessions", "--cwd", "/work/demo"], { on: null, timeout: TAIL_TIMEOUT_MS }]]);
+  assert.deepEqual(lists(f.calls), [["node", [HOST, "sessions", "--cwd", "/work/pane"], { on: null, timeout: TAIL_TIMEOUT_MS }]]);
   assert.ok(f.shown.some((patch) => patch.exiting === true));
   assert.ok(f.shown.some((patch) => patch.starting === true));
   assert.ok(f.calls.findIndex(([kind]) => kind === "ensure") > f.calls.findIndex(([kind, args]) => kind === "hc" && args[0] === "send"), "nothing starts before Claude Code ends");
 });
 
-test("switchToChat checks the install, finds the terminal's own session and whether the switch made it, and lists the sessions, all while Claude Code exits", async () => {
-  const f = takeoverFake({ exitMs: 1000 });
-  assert.deepEqual(await f.run(), { id: ID, start: { folder: "/work/demo", resume: true }, made: false });
-  assert.deepEqual(f.at.map(([kind, , running]) => [kind, running]), [["ensure", true], ["read", true], ["list", true]]);
+test("switchToChat checks the install, reads the terminal's label and whether the switch made it, and lists the sessions, all while Claude Code exits", async () => {
+  const f = takeoverFake({ exitMs: 1000, label: ID });
+  assert.deepEqual(await f.run(), { id: ID, start: { folder: "/work/pane", resume: true }, made: true });
+  assert.deepEqual(f.at.map(([kind, , running]) => [kind, running]), [["ensure", true], ["list", true]]);
   assert.ok(f.at.every(([, at]) => at < 1000));
   assert.equal(f.clock(), 1000);
   assert.ok(f.shown.findIndex((patch) => patch.install) > f.shown.findIndex((patch) => patch.exiting === true), "the install status shows once /exit is typed");
@@ -658,7 +651,7 @@ test("switchToChat checks the install, finds the terminal's own session and whet
 test("switchToChat runs its checks after the exit check when it types no /exit, and passes a failed lookup on to its caller", async () => {
   const idle = takeoverFake({ claude: "gone" });
   await idle.run();
-  assert.deepEqual(idle.at.map(([kind, , running]) => [kind, running]), [["ensure", false], ["read", false], ["list", false]]);
+  assert.deepEqual(idle.at.map(([kind, , running]) => [kind, running]), [["ensure", false], ["list", false]]);
   const broken = takeoverFake({ ensure: async () => {
     throw new Error("disk gone");
   } });
@@ -669,30 +662,40 @@ test("switchToChat runs its checks after the exit check when it types no /exit, 
   assert.deepEqual(await slow.run(), { refused: "exit" }, "a lookup that fails while Claude Code still runs changes nothing");
 });
 
-test("switchToChat starts a fresh chat in the same folder when the terminal's session has no transcript, or the terminal names no session at all", async () => {
-  const none = takeoverFake({ sessions: [{ session_id: OTHER, host: "ended" }] });
-  assert.deepEqual(await none.run(), { id: NEW, start: { folder: "/work/demo" }, made: false });
-  const bare = takeoverFake({ claude: "gone", record: null });
-  assert.deepEqual(await bare.run(), { id: NEW, start: { folder: "/work/pane" }, made: false });
+test("switchToChat hands back the folder's sessions to pick from when the labelled session has no transcript, or the terminal carries no label, as one the user started", async () => {
+  const listed = [{ id: OTHER, prompt: null, at: null, alive: false }];
+  const none = takeoverFake({ label: ID, sessions: [{ session_id: OTHER, host: "ended" }] });
+  assert.deepEqual(await none.run(), { sessions: listed, cwd: "/work/pane", made: true });
+  const started = takeoverFake();
+  assert.deepEqual(await started.run(), { sessions: [{ id: ID, prompt: null, at: null, alive: false }], cwd: "/work/pane", made: false });
+  assert.deepEqual(sends(started.calls), [exitArgs("t1")]);
+  const bare = takeoverFake({ claude: "gone", sessions: [{ session_id: ID, host: "alive" }, { session_id: "not-a-session", host: "ended" }] });
+  assert.deepEqual(await bare.run(), { sessions: [{ id: ID, prompt: null, at: null, alive: true }], cwd: "/work/pane", made: false });
   assert.deepEqual(sends(bare.calls), [], "a terminal with no Claude Code gets nothing typed");
 });
 
-test("switchToChat takes the session from the terminal's agent-chat.terminal label when the bridge has no record, and reads no bridge record for a remote terminal", async () => {
-  const labelled = takeoverFake({ claude: "gone", record: { protocol: 1, terminal: "t2", session_id: ID, cwd: "/work/demo" }, label: OTHER, sessions: [{ session_id: OTHER, host: "ended" }] });
+test("switchToChat starts a fresh chat in the pane's folder, with no list, when the folder has no session", async () => {
+  for (const sessions of [[], [{ session_id: "not-a-session", host: "ended" }]]) {
+    assert.deepEqual(await takeoverFake({ sessions }).run(), { id: NEW, start: { folder: "/work/pane" }, made: false }, JSON.stringify(sessions));
+    assert.deepEqual(await takeoverFake({ label: ID, sessions }).run(), { id: NEW, start: { folder: "/work/pane" }, made: true });
+  }
+});
+
+test("switchToChat takes the session from the terminal's agent-chat.terminal label, on this computer and on a remote machine", async () => {
+  const labelled = takeoverFake({ claude: "gone", label: OTHER, sessions: [{ session_id: OTHER, host: "ended" }] });
   assert.deepEqual(await labelled.run(), { id: OTHER, start: { folder: "/work/pane", resume: true }, made: true });
   const remote = takeoverFake({ entry: REMOTE_ENTRY, label: OTHER, sessions: [{ session_id: OTHER, host: "ended" }] });
   assert.deepEqual(await remote.run(), { id: OTHER, start: { folder: "/home/me/site", resume: true }, made: true });
-  assert.deepEqual(remote.calls.filter(([kind]) => kind === "read"), []);
   assert.deepEqual(sends(remote.calls), [exitArgs("vps/t7")]);
   assert.deepEqual(remote.calls.filter(([kind]) => kind === "ensure"), [["ensure", "vps"]]);
   assert.deepEqual(lists(remote.calls), [["node", [HOST, "sessions", "--cwd", "/home/me/site"], { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
 });
 
 test("switchToChat marks a terminal the switch made, by its session label or its split argv, and no terminal the user started", async () => {
-  const marker = takeoverFake({ claude: "gone", record: null, argv: ["/bin/sh", "-c", "x", "sh", "/work/demo", ID] });
+  const marker = takeoverFake({ claude: "gone", argv: ["/bin/sh", "-c", "x", "sh", "/work/demo", ID] });
   assert.equal((await marker.run()).made, true);
   for (const argv of [["/bin/zsh", "-l"], ["/bin/sh", "-c", "x", "sh", "/work/demo", "not-a-session"], ["/bin/bash", "-c", "x", "sh", "/work/demo", ID]]) {
-    const user = takeoverFake({ claude: "gone", record: null, argv });
+    const user = takeoverFake({ claude: "gone", argv });
     assert.equal((await user.run()).made, false, JSON.stringify(argv));
   }
 });
@@ -754,9 +757,9 @@ test("switchToChat refuses when Claude Code does not end within the wait, when /
   assert.deepEqual(await slow.run(), { refused: "exit" });
   const blocked = takeoverFake({ send: { code: 2, stdout: "", stderr: JSON.stringify({ error: { message: "blocked" } }) } });
   assert.deepEqual(await blocked.run(), { failure: "exit", reason: "blocked" });
-  assert.deepEqual(await takeoverFake({ sessions: [{ session_id: ID, host: "alive" }] }).run(), { refused: "alive" });
-  assert.deepEqual(await takeoverFake({ record: null, entry: { ...ENTRY, cwd: null } }).run(), { refused: "folder" });
-  assert.deepEqual(await takeoverFake({ listCode: 1 }).run(), { failure: "sessions", cwd: "/work/demo" });
+  assert.deepEqual(await takeoverFake({ label: ID, sessions: [{ session_id: ID, host: "alive" }] }).run(), { refused: "alive" });
+  assert.deepEqual(await takeoverFake({ entry: { ...ENTRY, cwd: null } }).run(), { refused: "folder" });
+  assert.deepEqual(await takeoverFake({ listCode: 1 }).run(), { failure: "sessions", cwd: "/work/pane" });
   const install = await takeoverFake({ ready: { ok: false, error: "no-node", reason: null } }).run();
   assert.equal(install.failure, "install");
   assert.deepEqual(lists(blocked.calls), [], "no /exit typed, so nothing is looked up");
@@ -801,6 +804,8 @@ test("each takeover state has its own text in the pane, and the reasons, folder 
     takeoverText({ failure: "sessions", cwd: "/work/demo" }, "vps"),
     takeoverText({ failure: "install", reason: "Node is not installed." }, null),
     takeoverText({ failure: "error", reason: "boom" }, null),
+    takeoverText({ sessions: [{ id: ID }], cwd: "/work/demo" }, "vps"),
+    takeoverText({ sessions: [{ id: ID }], cwd: "/work/demo", busy: true }, "vps"),
   ];
   assert.ok(texts.every((text) => typeof text === "string" && text.length > 0));
   assert.equal(new Set(texts).size, texts.length);
@@ -810,4 +815,6 @@ test("each takeover state has its own text in the pane, and the reasons, folder 
   assert.match(texts[13], /vps/);
   assert.equal(texts[14], "Node is not installed.");
   assert.match(texts[15], /boom/);
+  assert.match(texts[16], /\/work\/demo/);
+  assert.match(texts[16], /vps/);
 });

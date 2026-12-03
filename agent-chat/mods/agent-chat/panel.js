@@ -1,13 +1,7 @@
-export const PROTOCOL = 1;
 export const WINDOW = 150;
 export const PAGE = 10;
 export const PREVIEWS = 48;
 export const THUMB = 96;
-
-const NAME = /^[A-Za-z0-9_-]{1,128}$/;
-const SEGMENT = /^(?!\.\.?$)[^/\0]+$/;
-
-export const plainName = (value) => typeof value === "string" && NAME.test(value);
 
 const INK = ["foreground", "muted", "dim", "accent", "working", "blocked"];
 const PAPER = ["background", "surface", "raised", "selection", "selected", "hover", "border"];
@@ -19,50 +13,6 @@ export function palette(theme) {
 }
 
 export const say = (value) => (typeof value === "string" ? value : typeof value === "number" && Number.isFinite(value) ? String(value) : "");
-
-export const terminalOf = (props) => (plainName(props?.terminal) ? props.terminal : null);
-
-export function transcriptPath(value, home) {
-  if (typeof value !== "string" || typeof home !== "string" || !home.startsWith("/")) return null;
-  const root = `${home.replace(/\/+$/, "")}/.claude/projects/`;
-  if (!value.startsWith(root) || !value.endsWith(".jsonl")) return null;
-  const parts = value.slice(root.length).split("/");
-  return parts.length === 2 && parts.every((part) => SEGMENT.test(part)) && parts[1].length > ".jsonl".length ? value : null;
-}
-
-export function pickSession(records, terminal, home) {
-  let best = null;
-  for (const record of Array.isArray(records) ? records : []) {
-    if (!record || typeof record !== "object" || record.protocol !== PROTOCOL || record.terminal !== terminal) continue;
-    const path = transcriptPath(record.transcript_path, home);
-    if (!path || !Number.isFinite(record.at)) continue;
-    if (!best || record.at > best.at) best = { path, at: record.at, session: typeof record.session_id === "string" ? record.session_id : null, cwd: typeof record.cwd === "string" && record.cwd.startsWith("/") ? record.cwd : null };
-  }
-  return best;
-}
-
-export function claudeIn(terminals, terminal) {
-  const entry = (Array.isArray(terminals) ? terminals : []).find((t) => t?.address === terminal);
-  if (!entry) return false;
-  if (typeof entry.state === "string" && entry.state !== "live") return false;
-  return typeof entry.agent === "string" ? /claude/i.test(entry.agent) : true;
-}
-
-export function sessionFiles(path) {
-  const base = path.slice(0, -".jsonl".length);
-  return { main: path, project: path.slice(0, path.lastIndexOf("/")), session: base, subagents: `${base}/subagents` };
-}
-
-export function touches(changed, files) {
-  if (!Array.isArray(changed)) return true;
-  return changed.some((path) => path === files.main || path === files.project || path === files.session || path.startsWith(`${files.session}/`) || files.main.startsWith(`${path}/`));
-}
-
-export function bridgeTouched(changed, bridge, terminal) {
-  if (!Array.isArray(changed)) return true;
-  const mine = [bridge, `${bridge}/sessions`, `${bridge}/messages`, `${bridge}/sessions/${terminal}.json`, `${bridge}/messages/${terminal}.json`];
-  return changed.some((path) => mine.includes(path) || bridge.startsWith(`${path}/`));
-}
 
 export function complete(text) {
   return typeof text === "string" ? text.slice(0, text.lastIndexOf("\n") + 1) : "";
@@ -80,18 +30,6 @@ export function utf8Length(text) {
     } else bytes += 3;
   }
   return bytes;
-}
-
-export function chunks(text, size) {
-  const out = [];
-  let start = 0;
-  while (start < text.length) {
-    const cut = text.indexOf("\n", Math.min(text.length - 1, start + size - 1));
-    const end = cut === -1 ? text.length : cut + 1;
-    out.push(text.slice(start, end));
-    start = end;
-  }
-  return out;
 }
 
 function ticksAt(text, at) {
@@ -488,7 +426,7 @@ export function keyAction(event) {
     right: "open", l: "open", left: "close", h: "close",
     end: "latest", home: "first", g: "first",
     "]": "next-turn", "[": "prev-turn",
-    m: "more", v: "raw", escape: "leave",
+    m: "more", v: "raw",
     a: "answer", tab: "answer",
     i: "compose", x: "stop",
   }[key] ?? null;
@@ -498,8 +436,7 @@ const parentKey = (key) => key.slice(0, key.lastIndexOf("/"));
 
 export function step(state, action, list) {
   const last = list.length - 1;
-  if (action === "leave") return { ...state, leave: true };
-  if (last < 0) return { ...state, leave: false };
+  if (last < 0) return state;
   const current = indexOf(list, state.selected);
   const here = current === -1 ? last : current;
   const row = list[here];
@@ -507,13 +444,13 @@ export function step(state, action, list) {
     const at = Math.max(0, Math.min(last, index));
     let shown = state.shown;
     while (at < list.length - shown) shown += WINDOW;
-    return { ...state, selected: list[at].key, follow: at === last, shown, leave: false };
+    return { ...state, selected: list[at].key, follow: at === last, shown };
   };
   const setOpen = (value) => {
     const open = new Map(state.open);
     if (value) open.set(row.key, value);
     else open.delete(row.key);
-    return { ...state, selected: row.key, open, follow: false, leave: false };
+    return { ...state, selected: row.key, open, follow: false };
   };
   const firstOf = (turn) => list.findIndex((r) => r.turn === turn);
   switch (action) {
@@ -544,9 +481,9 @@ export function step(state, action, list) {
       if (!folded(row.item) || !row.open || !rawOf(row.item)) return select(here);
       const raw = new Set(state.raw ?? []);
       if (!raw.delete(row.key)) raw.add(row.key);
-      return { ...state, selected: row.key, raw, follow: false, leave: false };
+      return { ...state, selected: row.key, raw, follow: false };
     }
-    default: return { ...state, leave: false };
+    default: return state;
   }
 }
 

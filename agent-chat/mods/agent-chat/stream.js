@@ -9,8 +9,8 @@ const asText = (value) => (typeof value === "string" ? value : "");
 const asList = (value) => (Array.isArray(value) ? value : []);
 const STATES = ["running", "requires_action", "idle"];
 
-export function createStream({ sent, attached, liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, rows = WINDOW_ROWS, bytes = WINDOW_BYTES, remembered = SEEN_LIMIT } = {}) {
-  const reader = createReader({ sent, attached, rows, bytes, remembered });
+export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, rows = WINDOW_ROWS, bytes = WINDOW_BYTES, remembered = SEEN_LIMIT } = {}) {
+  const reader = createReader({ rows, bytes, remembered });
   const tasks = new Map();
   const bangs = new Map();
   const session = { id: null, model: null, mode: null, cwd: null, version: null, state: null, result: null };

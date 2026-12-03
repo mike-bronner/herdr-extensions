@@ -2,7 +2,7 @@ export const CLEAR_KEY = "cmd-shift-backspace";
 export const PICK_KEY = "cmd-o";
 export const BOX_FILES_KEY = "alt-tab";
 export const COMPOSE_ROWS = [1, 8];
-export const draftKey = (terminal) => `agent-chat.draft.${terminal}`;
+export const draftKey = (id) => `agent-chat.draft.${id}`;
 
 export const boxKey = (event) => ({ [PICK_KEY]: "pick", [CLEAR_KEY]: "clear", [BOX_FILES_KEY]: "files" })[event?.keystroke] ?? null;
 
@@ -39,92 +39,8 @@ export function afterEnter(prev, now, range, shift) {
   return { act: "send", text };
 }
 
-function docOf(result) {
-  try {
-    const doc = JSON.parse(result?.stdout ?? "");
-    return doc && typeof doc === "object" ? doc : null;
-  } catch {
-    return null;
-  }
-}
-
-export function earlyWhy(claude, cards, permission = false) {
-  if (!claude) return "no Claude Code session runs in this terminal";
-  if (cards > 0 && permission) return "Claude is asking for permission, so answer the card first";
-  if (cards > 0) return "Claude is asking a question, so answer the card first";
-  return null;
-}
-
-export function statusWhy(result) {
-  const doc = docOf(result);
-  if (result?.code !== 0 || !doc || doc.error) return "the panel could not read the terminal's state";
-  const status = doc.status;
-  if (status?.state !== "blocked") return null;
-  if (status.kind === "question") return "Claude is waiting on a question in the terminal";
-  if (status.kind === "permission") return "Claude is waiting on a permission prompt in the terminal";
-  return "Claude is waiting on you in the terminal";
-}
-
-export function stopWhy(result) {
-  const why = statusWhy(result);
-  if (why) return why;
-  return docOf(result).status?.state === "working" ? null : "Claude is not working, so there is no turn to stop";
-}
-
-export function sendButton({ sending = false, stopping = false, text = "", working = false } = {}) {
+export function sendButton({ stopping = false, text = "", working = false } = {}) {
   if (stopping) return { label: "Stopping…", act: null };
-  if (sending) return { label: "Sending…", act: null };
   if (String(text ?? "").trim()) return { label: working ? "Queue" : "Send", act: "send" };
   return working ? { label: "Stop", act: "stop" } : { label: "Send", act: null };
-}
-
-export function sentWhy(result, unconfirmed = "hc did not confirm the send, so check the terminal before you send again", idle = false) {
-  const doc = docOf(result);
-  if (result?.code === 0 && doc && !doc.error && (idle || doc.started !== false)) return null;
-  if (typeof doc?.error?.message === "string") return `hc refused it: ${doc.error.message}`;
-  return unconfirmed;
-}
-
-export const stoppedWhy = (result) => sentWhy(result, "hc did not confirm the Esc, so check the terminal");
-
-export const ranWhy = (result) => sentWhy(result, undefined, true);
-
-export const sendArgs = (terminal, text) => ["send", "--json", terminal, "--", text];
-export const sendNowArgs = (terminal) => ["keys", "--json", terminal, "ctrl+enter"];
-export const stopArgs = (terminal) => ["keys", "--json", terminal, "esc"];
-
-const sentForm = (text) => String(text ?? "").replace(/\r\n?/g, "\n").trim();
-
-export const sentKey = (terminal) => `agent-chat.sent.${terminal}`;
-
-export function sentTexts(terminal, limit = 200, store = null) {
-  const key = terminal ? sentKey(terminal) : null;
-  const storage = () => store ?? (typeof localStorage === "undefined" ? null : localStorage);
-  let texts = [];
-  const textOf = (entry) => (typeof entry === "string" ? entry : entry?.text);
-  const kept = (entry) => typeof entry === "string" || (typeof entry?.text === "string" && Array.isArray(entry.files) && entry.files.every((path) => typeof path === "string"));
-  const load = () => {
-    try {
-      const list = key ? JSON.parse(storage()?.getItem(key) ?? "null") : null;
-      if (Array.isArray(list)) texts = list.filter(kept).slice(-limit);
-    } catch {}
-    return texts;
-  };
-  const last = (text) => {
-    const form = sentForm(text);
-    return form ? load().findLast((entry) => textOf(entry) === form) : undefined;
-  };
-  return {
-    add(text, files = []) {
-      const form = sentForm(text);
-      if (!form) return;
-      const paths = Array.isArray(files) ? files.filter((path) => typeof path === "string") : [];
-      texts = [...load(), paths.length ? { text: form, files: paths } : form].slice(-limit);
-      try {
-        if (key) storage()?.setItem(key, JSON.stringify(texts));
-      } catch {}
-    },
-    has: (text) => last(text) !== undefined,
-    files: (text) => [...(last(text)?.files ?? [])],
-  };
 }

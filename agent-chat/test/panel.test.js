@@ -2,11 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, palette, say, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, bridgeTouched, chunks, claudeIn, complete, iconOf, indexOf, inert, keyAction, latest, pickSession, rawOf, rows, sessionFiles, statusText, step, terminalOf, touches, transcriptPath, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, palette, say, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, latest, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
-const PATH = `${HOME}/.claude/projects/-work-demo/sess-1.jsonl`;
-const record = (extra) => ({ protocol: 1, terminal: "t1", session_id: "sess-1", transcript_path: PATH, at: 10, ...extra });
 
 const item = (id, kind, display = "folded", extra = {}) => ({ id, kind, display, summary: id, detail: `${id} detail`, ...extra });
 const turn = (id, items) => ({ id, prompt: items[0]?.kind === "prompt" ? items[0] : null, items });
@@ -14,98 +12,8 @@ const TURNS = [
   turn("p1", [item("p1", "prompt", "expanded"), item("th", "thinking"), item("ag", "agent", "folded", { transcript: [item("s1", "tool"), item("s2", "agent", "folded", { transcript: [item("s3", "tool")] })] }), item("r1", "reply", "expanded")]),
   turn("p2", [item("p2", "prompt", "expanded"), item("tl", "tool"), item("r2", "reply", "expanded")]),
 ];
-const fresh = (extra = {}) => ({ selected: null, follow: true, shown: WINDOW, open: new Map(), leave: false, ...extra });
+const fresh = (extra = {}) => ({ selected: null, follow: true, shown: WINDOW, open: new Map(), ...extra });
 const keys = (list) => list.map((row) => row.key);
-
-test("terminalOf takes only a plain terminal name from the props", () => {
-  assert.equal(terminalOf({ terminal: "t1y" }), "t1y");
-  for (const terminal of ["", "a/b", "box/t1", "t 1", "../t1", null, 7, undefined]) assert.equal(terminalOf({ terminal }), null, String(terminal));
-  assert.equal(terminalOf(null), null);
-  assert.equal(terminalOf(undefined), null);
-});
-
-test("transcriptPath accepts only a jsonl file one folder deep in the home's Claude projects", () => {
-  assert.equal(transcriptPath(PATH, HOME), PATH);
-  assert.equal(transcriptPath(PATH, `${HOME}/`), PATH);
-  for (const path of [
-    "/etc/passwd",
-    `${HOME}/.claude/projects/sess.jsonl`,
-    `${HOME}/.claude/projects/-work/sub/sess.jsonl`,
-    `${HOME}/.claude/projects/../sess.jsonl/x.jsonl`,
-    `${HOME}/.claude/projects/-work/../../x.jsonl`,
-    `${HOME}/.claude/projects/../projects/x.jsonl`,
-    `${HOME}/.claude/projects/-work/.jsonl`,
-    `${HOME}/.claude/projects/-work/sess.json`,
-    `${HOME}/.claude/projects//sess.jsonl`,
-    `${HOME}/.claude/projects/-work/se\0ss.jsonl`,
-    `/home/meet/.claude/projects/-work/sess.jsonl`,
-    ".claude/projects/-work/sess.jsonl",
-    "",
-    null,
-    42,
-  ]) assert.equal(transcriptPath(path, HOME), null, String(path));
-  assert.equal(transcriptPath(PATH, "home/me"), null);
-  assert.equal(transcriptPath(PATH, null), null);
-});
-
-test("pickSession takes the newest valid record for this terminal", () => {
-  const sessions = record({ session_id: "new", transcript_path: `${HOME}/.claude/projects/-work-demo/new.jsonl`, at: 30 });
-  const messages = record({ at: 20 });
-  assert.deepEqual(pickSession([sessions, messages], "t1", HOME), { path: `${HOME}/.claude/projects/-work-demo/new.jsonl`, at: 30, session: "new", cwd: null });
-  assert.deepEqual(pickSession([record({ at: 5 }), messages], "t1", HOME), { path: PATH, at: 20, session: "sess-1", cwd: null });
-  assert.equal(pickSession([record({ session_id: 4 })], "t1", HOME).session, null);
-  assert.equal(pickSession([record({ cwd: "/work/demo" })], "t1", HOME).cwd, "/work/demo");
-  for (const cwd of ["work/demo", "", 7]) assert.equal(pickSession([record({ cwd })], "t1", HOME).cwd, null, String(cwd));
-});
-
-test("pickSession ignores another terminal's record and every malformed one", () => {
-  assert.equal(pickSession([record({ terminal: "t2", at: 99 })], "t1", HOME), null);
-  assert.equal(pickSession([record({ terminal: "t2", at: 99 }), record({ at: 1 })], "t1", HOME).at, 1);
-  for (const bad of [record({ protocol: 2 }), record({ transcript_path: "/etc/passwd" }), record({ at: "10" }), record({ at: NaN }), record({ at: Infinity }), null, "x", 3, []]) {
-    assert.equal(pickSession([bad], "t1", HOME), null, JSON.stringify(bad));
-  }
-  assert.equal(pickSession(null, "t1", HOME), null);
-  assert.equal(pickSession([], "t1", HOME), null);
-});
-
-test("claudeIn says a terminal runs Claude Code only while herdr-core lists it live with a Claude agent", () => {
-  assert.equal(claudeIn([{ address: "t1", state: "live", agent: "claude-code" }], "t1"), true);
-  assert.equal(claudeIn([{ address: "t1", state: "live", agent: "zsh" }], "t1"), false);
-  assert.equal(claudeIn([{ address: "t1", state: "finished", agent: "claude-code" }], "t1"), false);
-  assert.equal(claudeIn([{ address: "t2", state: "live", agent: "claude-code" }], "t1"), false);
-  assert.equal(claudeIn([{ address: "t1" }], "t1"), true);
-  assert.equal(claudeIn([], "t1"), false);
-  assert.equal(claudeIn(null, "t1"), false);
-});
-
-test("sessionFiles names the transcript, its project folder, its session folder and its sub-agent folder", () => {
-  assert.deepEqual(sessionFiles(PATH), { main: PATH, project: `${HOME}/.claude/projects/-work-demo`, session: `${HOME}/.claude/projects/-work-demo/sess-1`, subagents: `${HOME}/.claude/projects/-work-demo/sess-1/subagents` });
-});
-
-test("touches keeps only changes to this session's files", () => {
-  const files = sessionFiles(PATH);
-  assert.equal(touches(null, files), true);
-  assert.equal(touches([PATH], files), true);
-  assert.equal(touches([`${files.subagents}/agent-a.jsonl`], files), true);
-  assert.equal(touches([files.project], files), true);
-  assert.equal(touches([`${HOME}/.claude`], files), true);
-  assert.equal(touches([`${files.project}/other-session.jsonl`, `${files.project}/sess-10.jsonl`], files), false);
-  assert.equal(touches([files.session], files), true);
-  assert.equal(touches([`${files.session}/tool-results/r.txt`], files), true);
-  assert.equal(touches([`${files.project}/sess-1/subagents-x/a.jsonl`], files), true);
-  assert.equal(touches([`${files.project}/sess-10/subagents/a.jsonl`, `${files.project}/sess-1x`], files), false);
-  assert.equal(touches([], files), false);
-});
-
-test("bridgeTouched keeps only changes to this terminal's session and message records", () => {
-  const bridge = `${HOME}/.config/herdr-app/agent-chat`;
-  assert.equal(bridgeTouched(null, bridge, "t1"), true);
-  assert.equal(bridgeTouched([`${bridge}/sessions/t1.json`], bridge, "t1"), true);
-  assert.equal(bridgeTouched([`${bridge}/messages/t1.json`], bridge, "t1"), true);
-  assert.equal(bridgeTouched([bridge], bridge, "t1"), true);
-  assert.equal(bridgeTouched([`${HOME}/.config`], bridge, "t1"), true);
-  assert.equal(bridgeTouched([`${bridge}/sessions/t2.json`, `${bridge}/messages/t1y.json`, `${bridge}/heartbeat.json`, `${bridge}/sessions/t1.json.123.tmp`], bridge, "t1"), false);
-});
 
 test("complete keeps text up to and including the last newline", () => {
   assert.equal(complete("a\nb\nc"), "a\nb\n");
@@ -119,17 +27,6 @@ test("utf8Length counts bytes as UTF-8 encodes them", () => {
   for (const text of ["", "plain", "é", "naïve café", "→ ✓", "日本語", "emoji 😀 and 🧪", "\ud800 lone", "end \udc00", "mixed é😀→a\n"]) {
     assert.equal(utf8Length(text), Buffer.byteLength(text, "utf8"), JSON.stringify(text));
   }
-});
-
-test("chunks splits at line ends into pieces of about the size, and rejoins whole", () => {
-  const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(i)}\n`).join("");
-  const pieces = chunks(text, 100);
-  assert.equal(pieces.join(""), text);
-  assert.ok(pieces.length > 5);
-  assert.ok(pieces.every((piece) => piece.endsWith("\n")));
-  assert.ok(pieces.slice(0, -1).every((piece) => piece.length >= 100));
-  assert.deepEqual(chunks("a\nb\n", 1000), ["a\nb\n"]);
-  assert.deepEqual(chunks("", 10), []);
 });
 
 test("inert turns Markdown images into text and leaves code alone", () => {
@@ -309,12 +206,13 @@ test("follow pins at the end, keeps a pin while the content grows under it, and 
 
 test("keyAction maps the panel's keys and leaves chords to Herdr", () => {
   const press = (key, modifiers = {}) => keyAction({ key, modifiers });
-  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "v", "escape", "a", "tab", "i", "x"].map((k) => press(k)),
-    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "raw", "leave", "answer", "answer", "compose", "stop"]);
+  assert.deepEqual(["down", "j", "up", "k", "pagedown", "pageup", "enter", "space", "right", "l", "left", "h", "end", "home", "g", "]", "[", "m", "v", "a", "tab", "i", "x"].map((k) => press(k)),
+    ["next", "next", "prev", "prev", "page-down", "page-up", "toggle", "toggle", "open", "open", "close", "close", "latest", "first", "first", "next-turn", "prev-turn", "more", "raw", "answer", "answer", "compose", "stop"]);
   assert.equal(press("g", { shift: true }), "latest");
   for (const modifiers of [{ control: true }, { alt: true }, { platform: true }, { function: true }, { shift: true }]) assert.equal(press("j", modifiers), null, JSON.stringify(modifiers));
   assert.equal(press("x", { platform: true }), null);
   assert.equal(press("q"), null);
+  assert.equal(press("escape"), null);
   assert.equal(keyAction(null), null);
 });
 
@@ -411,11 +309,10 @@ test("step grows the shown window when the selection moves above it", () => {
   assert.equal(step(fresh({ selected: list[PAGE + 1].key, shown: WINDOW }), "first", list).shown, WINDOW);
 });
 
-test("step marks leave for escape, and does nothing on an empty list", () => {
-  assert.equal(step(fresh(), "leave", []).leave, true);
-  assert.equal(step(fresh({ leave: true }), "next", []).leave, false);
-  assert.equal(step(fresh(), "next", []).selected, null);
-  assert.equal(step(fresh({ leave: true }), "unknown", rows(TURNS, new Map())).leave, false);
+test("step does nothing on an empty list or for an unknown action", () => {
+  const start = fresh();
+  assert.equal(step(start, "next", []), start);
+  assert.equal(step(start, "unknown", rows(TURNS, new Map())), start);
 });
 
 test("iconOf names a shipped Lucide SVG for the thinking, sub-agent, tool and message kinds, and none for any other kind", () => {

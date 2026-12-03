@@ -2,22 +2,9 @@ import { statusText } from "./panel.js";
 
 const text = (value) => (typeof value === "string" ? value : "");
 const entry = (map, key) => (map && typeof map === "object" && Object.hasOwn(map, key) ? map[key] : undefined);
-const TRAILING_PATH = /(^|,?\s+)("\/(?:[^"\\]|\\.)*"|\/[^\s"]+)$/;
 const QUOTED = /^"((?:[^"\\]|\\.)*)"$/;
 const NOTES_ONLY = "(notes only)";
 const unescape = (value) => value.replace(/\\(["\\])/g, "$1");
-
-export function filesOf(value, attached = () => false) {
-  const files = [];
-  let rest = value;
-  for (let found = TRAILING_PATH.exec(rest); found; found = TRAILING_PATH.exec(rest)) {
-    const path = found[2].startsWith("\"") ? unescape(found[2].slice(1, -1)) : found[2];
-    if (!attached(path)) break;
-    files.unshift(path);
-    rest = rest.slice(0, found.index);
-  }
-  return { rest, files };
-}
 
 export function picksOf(question, answer) {
   const labels = (Array.isArray(question.options) ? question.options : []).map((option) => text(option?.label)).filter(Boolean);
@@ -42,16 +29,12 @@ const ownOf = (item, question) => {
   return answer === NOTES_ONLY ? { picks: [], own: "" } : picksOf(question, answer);
 };
 
-export const pathsOf = (item) => item.questions.flatMap((question) => filesOf(ownOf(item, question)?.own ?? "", () => true).files);
-
 export function replyOf(item, at) {
   const question = Array.isArray(item.questions) ? item.questions[at] : null;
   const chosen = question && typeof question === "object" ? ownOf(item, question) : null;
   if (!chosen) return null;
   const note = entry(item.annotations, question.question);
-  const attached = Array.isArray(item.attached) ? item.attached : [];
-  const { rest, files } = filesOf(chosen.own, (path) => attached.includes(path));
-  return { picks: chosen.picks, own: rest.trim(), files, note: text(note?.notes).trim(), preview: text(note?.preview) };
+  return { picks: chosen.picks, own: chosen.own.trim(), note: text(note?.notes).trim(), preview: text(note?.preview) };
 }
 
 export function outcomeOf(item) {

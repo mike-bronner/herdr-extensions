@@ -1,6 +1,6 @@
 import { installText } from "./install.js";
 import { UUID, absolute, listSessions } from "./launch.js";
-import { EXIT_WAIT_MS, SWITCH_LABEL, claudeState, exitClaude, ownSession, shellStays, switchLabel } from "./continue.js";
+import { EXIT_WAIT_MS, SWITCH_LABEL, claudeState, continueText, exitClaude, shellStays, startOf, switchLabel } from "./continue.js";
 
 export const HOSTED_KEY = "agent-chat.hosted";
 export const SWITCH_KEY = "agent-chat.switch";
@@ -231,24 +231,10 @@ export function switchText(outcome, machine) {
   return `The switch to a terminal failed${why}.`;
 }
 
-const LOCAL = /^[A-Za-z0-9_-]{1,128}$/;
-
-async function ownOf({ terminal, machine }, io) {
-  if (!machine && LOCAL.test(terminal)) {
-    const own = ownSession(await Promise.resolve().then(() => io.read(`${io.bridge}/sessions/${terminal}.json`)).catch(() => null), terminal);
-    if (own) return own;
-  }
-  const id = await switchLabel(terminal, io.hc);
-  return id ? { id, cwd: null } : null;
-}
-
 function lookup(entry, installer, io, show) {
   const ready = installer.ensure(entry.machine, (status) => show({ install: status }));
-  const own = ownOf(entry, io);
-  const listed = Promise.all([ready, own]).then(([found, mine]) => {
-    const cwd = mine?.cwd ?? entry.cwd;
-    return found?.ok && absolute(cwd) ? listSessions({ machine: entry.machine, host: found.host, io, cwd }) : null;
-  });
+  const own = switchLabel(entry.terminal, io.hc);
+  const listed = ready.then((found) => (found?.ok && absolute(entry.cwd) ? listSessions({ machine: entry.machine, host: found.host, io, cwd: entry.cwd }) : null));
   const found = Promise.all([ready, own, switchMade(entry.terminal, io), listed]);
   found.catch(() => {});
   return found;
@@ -265,12 +251,14 @@ export async function switchToChat({ entry, installer, io, show }) {
   show({ exiting: false, starting: true });
   const [ready, own, made, listed] = await look();
   if (!ready?.ok) return { failure: "install", reason: installText({ state: "failed", error: ready?.error ?? "failed", reason: ready?.reason ?? null }, entry.machine) };
-  const cwd = own?.cwd ?? entry.cwd;
+  const { cwd } = entry;
   if (!absolute(cwd)) return { refused: "folder" };
   if (!listed) return { failure: "sessions", cwd };
-  const mine = own && listed.find((item) => item.id === own.id);
+  const mine = own && listed.find((item) => item.id === own);
   if (mine?.alive) return { refused: "alive" };
-  return mine ? { id: mine.id, start: { folder: cwd, resume: true }, made } : { id: io.uuid(), start: { folder: cwd }, made };
+  if (mine) return { ...startOf(mine, cwd), made };
+  const sessions = listed.filter((item) => UUID.test(item.id));
+  return sessions.length ? { sessions, cwd, made } : { ...startOf(null, cwd, io.uuid), made };
 }
 
 const switchOwn = (item) => UUID.test(item?.labels?.[SWITCH_LABEL] ?? "") || (UUID.test(item?.argv?.[5] ?? "") && marked(item.argv, item.argv[5]));
@@ -302,6 +290,8 @@ export function takeoverText(state, machine) {
   if (state.failure === "sessions") return `Herdr could not list the Claude Code sessions in ${state.cwd} on ${where(machine)}, so the chat started nothing.`;
   if (state.failure === "install") return state.reason;
   if (state.failure) return `The switch to a chat failed${why}.`;
+  if (state.busy) return "Opening the chat…";
+  if (state.sessions) return continueText(state, machine);
   if (state.exiting) return "Ending Claude Code in the terminal…";
   if (state.starting) return installText(state.install, machine) ?? "Starting the chat…";
   return "Taking the terminal's place…";

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filesOf, outcomeOf, pathsOf, picksOf, replyOf } from "../mods/agent-chat/asked.js";
+import { outcomeOf, picksOf, replyOf } from "../mods/agent-chat/asked.js";
 
 const REJECTED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
 
@@ -33,9 +33,9 @@ const PROCEED = {
 
 const item = (questions, extra) => ({ kind: "question", status: "answered", questions, answers: null, result: null, ...extra });
 
-test("a single-select pick is a pick, with no own text and no files", () => {
+test("a single-select pick is a pick, with no own text", () => {
   const reply = replyOf(item([WORKTREE], { answers: { [WORKTREE.question]: "Use fix-nrsvue-prose (Recommended)" } }), 0);
-  assert.deepEqual(reply, { picks: ["Use fix-nrsvue-prose (Recommended)"], own: "", files: [], note: "", preview: "" });
+  assert.deepEqual(reply, { picks: ["Use fix-nrsvue-prose (Recommended)"], own: "", note: "", preview: "" });
 });
 
 test("a single-select answer that is no label is the user's own text", () => {
@@ -54,36 +54,16 @@ test("multi-select picks split on labels, so a label that holds a comma stays on
   assert.deepEqual(picksOf(FINDINGS, "none of these"), { picks: [], own: "none of these" });
 });
 
-const any = () => true;
-
-test("attached paths after the answer text become files, quoted or not, and leave the text", () => {
-  assert.deepEqual(filesOf("fix the spacing /Users/mike/Desktop/shot.png \"/Users/mike/Desktop/Screen Shot 2.png\"", any), {
-    rest: "fix the spacing",
-    files: ["/Users/mike/Desktop/shot.png", "/Users/mike/Desktop/Screen Shot 2.png"],
-  });
-  assert.deepEqual(filesOf("\"/tmp/a \\\"b\\\".txt\"", any), { rest: "", files: ["/tmp/a \"b\".txt"] });
-});
-
-test("a trailing path counts as attached only when it is a file that exists, and the text stays whole otherwise", () => {
-  assert.deepEqual(filesOf("edit /etc/hosts.conf"), { rest: "edit /etc/hosts.conf", files: [] });
-  const real = (path) => path === "/Users/mike/Desktop/shot.png";
-  assert.deepEqual(filesOf("compare /Users/mike/Desktop/old.png /Users/mike/Desktop/shot.png", real), { rest: "compare /Users/mike/Desktop/old.png", files: ["/Users/mike/Desktop/shot.png"] });
-});
-
-test("a reply takes as attachments only the paths the transcript read found, and pathsOf lists every candidate", () => {
-  const asked = item([WORKTREE, FINDINGS], { answers: { [WORKTREE.question]: "edit /etc/hosts.conf", [FINDINGS.question]: "Importer structure, /Users/mike/Desktop/plan.pdf" } });
-  assert.deepEqual(pathsOf(asked), ["/etc/hosts.conf", "/Users/mike/Desktop/plan.pdf"]);
-  assert.deepEqual([replyOf(asked, 0).own, replyOf(asked, 0).files, replyOf(asked, 1).own, replyOf(asked, 1).files], ["edit /etc/hosts.conf", [], "/Users/mike/Desktop/plan.pdf", []]);
-  asked.attached = ["/Users/mike/Desktop/plan.pdf"];
-  const reply = replyOf(asked, 1);
-  assert.deepEqual([reply.picks, reply.own, reply.files], [["Importer structure"], "", ["/Users/mike/Desktop/plan.pdf"]]);
-  assert.deepEqual(replyOf(asked, 0).files, []);
+test("a path at the end of an own answer stays in the answer text", () => {
+  const asked = item([WORKTREE, FINDINGS], { answers: { [WORKTREE.question]: "edit /etc/hosts.conf", [FINDINGS.question]: "Importer structure, \"/Users/mike/Desktop/Screen Shot 2.png\"" } });
+  assert.deepEqual(replyOf(asked, 0), { picks: [], own: "edit /etc/hosts.conf", note: "", preview: "" });
+  assert.deepEqual(replyOf(asked, 1), { picks: ["Importer structure"], own: "/Users/mike/Desktop/Screen Shot 2.png", note: "", preview: "" });
 });
 
 test("a notes-only answer has no answer text, only its note", () => {
   const annotations = { [PROCEED.question]: { notes: "it is connected again" } };
   const reply = replyOf(item([PROCEED], { answers: { [PROCEED.question]: "(notes only)" }, annotations }), 0);
-  assert.deepEqual(reply, { picks: [], own: "", files: [], note: "it is connected again", preview: "" });
+  assert.deepEqual(reply, { picks: [], own: "", note: "it is connected again", preview: "" });
 });
 
 test("own text that Claude Code quoted for its comma loses one pair of quotes and its escapes", () => {

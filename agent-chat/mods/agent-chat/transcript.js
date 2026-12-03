@@ -42,8 +42,8 @@ const NO_BREAK = /^(?: {4}|\t)|\\$/;
 const UNDERLINE = /^ {0,3}(?:=+|-+) *$/;
 const STARTS_BLOCK = /^ {0,3}(?:#{1,6}(?:\s|$)|`{3,}|~{3,}|>|[-*+]\s+\S|1[.)]\s+\S|<|([-*_])(?: *\1){2,} *$)/;
 
-function pastedText(content, lead, before, after, sent, shown) {
-  if (!shown || sent(content)) return lead + content;
+function pastedText(content, lead, before, after, shown) {
+  if (!shown) return lead + content;
   const typed = before.replace(PASTES, "");
   if (typed.split("\n").filter((line) => FENCE_LINE.test(line)).length % 2) return lead + content;
   const above = before.slice(before.lastIndexOf("\n") + 1);
@@ -53,9 +53,9 @@ function pastedText(content, lead, before, after, sent, shown) {
   return head + literal(content) + tail;
 }
 
-function unwrap(text, sent = () => false, shown = true) {
+function unwrap(text, shown = true) {
   return bare(text).replace(WRAPPERS, (match, lead, id, pasted, above, below, open, inner, at, whole) => {
-    if (pasted !== undefined) return pastedText(pasted, lead, whole.slice(0, at), whole.slice(at + match.length), sent, shown);
+    if (pasted !== undefined) return pastedText(pasted, lead, whole.slice(0, at), whole.slice(at + match.length), shown);
     if (above !== undefined) return "\n".repeat(Math.min(2, Math.max(above.length, below.length)));
     return inner;
   }).trim();
@@ -172,23 +172,8 @@ function measure(value, count) {
   return Object.entries(value).reduce((sum, [key, field]) => sum + (key === "transcript" ? 0 : measure(field, count)), 0);
 }
 
-export function createReader({ sent, attached, rows = Infinity, bytes = Infinity, remembered = Infinity } = {}) {
-  const wasSent = (text) => {
-    try {
-      return typeof sent === "function" && sent(text) === true;
-    } catch {
-      return false;
-    }
-  };
-  const attachedTo = (text) => {
-    try {
-      const list = typeof attached === "function" ? attached(text) : null;
-      return Array.isArray(list) ? list.filter((path) => typeof path === "string") : [];
-    } catch {
-      return [];
-    }
-  };
-  const clean = (text, shown = true) => unwrap(text, wasSent, shown);
+export function createReader({ rows = Infinity, bytes = Infinity, remembered = Infinity } = {}) {
+  const clean = (text, shown = true) => unwrap(text, shown);
   const buffers = new Map();
   const seen = new Set();
   const main = [];
@@ -443,8 +428,7 @@ export function createReader({ sent, attached, rows = Infinity, bytes = Infinity
     const key = saidIn(clean(trimmed, false), pasted);
     const name = task ? /\bname="([^"]*)"/.exec(task[1])?.[1] : "";
     const summary = task ? `Scheduled task${name ? `: ${name}` : ""}` : key || "Image";
-    const paths = attachedTo(text);
-    const item = add(context, index, "prompt", "expanded", summary, text, { ...pics, ...cwdOf(context), ...(paths.length ? { paths } : {}) });
+    const item = add(context, index, "prompt", "expanded", summary, text, { ...pics, ...cwdOf(context) });
     if (context.agentId === null) claim(item, key);
     if (context.agentId !== null || !(shell || /^<command-(name|message)>/.test(plain))) return;
     ran = item;

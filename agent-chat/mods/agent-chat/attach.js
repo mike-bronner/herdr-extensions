@@ -1,4 +1,4 @@
-export const filesKey = (terminal) => `agent-chat.files.${terminal}`;
+export const filesKey = (id) => `agent-chat.files.${id}`;
 
 export const usable = (path) => typeof path === "string" && path.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(path);
 

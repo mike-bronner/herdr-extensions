@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { checking, focused, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, theme, home, layout } from "herdr";
 import { randomUUID } from "crypto";
-import { HOSTED_KEY, LATEST_KEY, PANES_KEY, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, hostedOf, localTerminal, newChat, nextView, pairOf, switchCommand, takingNow, withChat, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
+import { HOSTED_KEY, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, hostedOf, newChat, takingNow, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
 
 const SPLIT_MS = 500;
 const SPLIT_STEP_MS = 50;
@@ -38,26 +38,7 @@ function uiZoom() {
   return Number.isFinite(value) && value > 0 ? value : 1;
 }
 
-export function toggle() {
-  const pane = focused()?.pane;
-  if (!pane || pane !== props()?.pane) return;
-  const pair = pairOf(panes(), shared(PANES_KEY), pane);
-  if (pair) run(...switchCommand(pair, nextView(pair, pane)));
-}
-
 const failed = (body, level = "error") => notify({ title: "Agent chat", body, level });
-
-export async function terminalChat(cx) {
-  const target = focused();
-  const pane = target?.pane;
-  if (!pane || pane !== props()?.pane) return;
-  if (!localTerminal(target.terminal)) {
-    failed("Focus a terminal on this computer first, then open Agent chat.", "info");
-    return;
-  }
-  const chat = await splitChat({ pane, props: { terminal: target.terminal } }, cx);
-  if (chat) setShared(PANES_KEY, withChat(shared(PANES_KEY), panes(), target.terminal, chat));
-}
 
 async function splitChat({ pane, props }, cx) {
   const before = panes();
@@ -158,9 +139,7 @@ export default class Pane extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
-        if (command === "toggle") toggle();
-        else if (command === "chat") await terminalChat(cx);
-        else if (command === "continue") continueChat();
+        if (command === "continue") continueChat();
         cx.notify();
       }
     });
@@ -188,21 +167,17 @@ export default class Pane extends View {
       .child(svg(`mods/agent-chat-pane/${icon}.svg`).size(14));
   }
 
-  views(p, pair) {
+  views(p) {
     const pane = p.pane;
-    if (pair) {
-      const view = pair.chat.pane === pane ? "terminal" : "chat";
-      return { view, show: () => run(...switchCommand(pair, view)), tip: view === "terminal" ? "Show terminal" : "Show chat" };
-    }
     if (p.mod === "agent-chat") return hostedOf(shared(HOSTED_KEY), pane) ? { view: "terminal", show: () => terminalInPlace(pane), tip: "Continue in a terminal" } : null;
     if (!p.terminal) return null;
     return { view: "chat", show: (cx) => cx.spawn(async (cx) => chatInPlace(panes().find((item) => item.pane === pane), cx)), tip: "Continue in chat" };
   }
 
-  tools(t, p, pair, chat, hovered) {
+  tools(t, p, hovered) {
     const pane = p.pane;
     const command = (name, args) => () => run(name, args);
-    const views = this.views(p, pair);
+    const views = this.views(p);
     return h_flex()
       .id(`ph-tools-${pane}`)
       .absolute()
@@ -218,7 +193,6 @@ export default class Pane extends View {
         this.toolsWidth = width;
         cx.notify();
       })
-      .when(chat, el => el.child(this.button(t, `ph-latest-${pane}`, "arrow-down", () => setShared(LATEST_KEY, { pane, at: Date.now() }), hovered, { tip: "Jump to latest" })))
       .when(Boolean(views), el => el.child(this.button(t, `ph-${views.view}-${pane}`, VIEW_ICONS[views.view], views.show, hovered, { tip: views.tip })))
       .child(this.button(t, `ph-r-${pane}`, "split-right", command("pane.split", { direction: "right", pane }), hovered))
       .child(this.button(t, `ph-d-${pane}`, "split-down", command("pane.split", { direction: "down", pane }), hovered))
@@ -231,11 +205,8 @@ export default class Pane extends View {
     const p = this.me();
     if (!p) return div();
     const pane = p.pane;
-    const pair = pairOf(panes(), shared(PANES_KEY), pane);
-    const chat = pair?.chat.pane === pane;
-    const shown = chat ? pair.terminal : p;
-    const name = shown.name || ((shown.program?.agent || shown.program?.shell) && shown.program.name) || shown.title || shown.program?.name || "shell";
-    const pic = icon(shown.program, 14, t.dim);
+    const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
+    const pic = icon(p.program, 14, t.dim);
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     return h_flex()
       .id(`pane-head-${pane}`)
@@ -252,13 +223,13 @@ export default class Pane extends View {
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().id(`ph-name-${pane}`).min_w(0).truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
-      .child(div().flex_1().truncate().text_color(t.dim).child(folder(shown.cwd)))
+      .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
       .child(h_flex()
         .id(`ph-end-${pane}`)
         .flex_none()
         .h_full()
         .items_center()
-        .when(["working", "blocked", "done"].includes(shown.status), el => el.child(this.mark(t, pane, shown.status)))
+        .when(["working", "blocked", "done"].includes(p.status), el => el.child(this.mark(t, pane, p.status)))
         .child(div()
           .id(`ph-reveal-${pane}`)
           .relative()
@@ -267,7 +238,7 @@ export default class Pane extends View {
           .overflow_hidden()
           .w(this.hovered ? this.toolsWidth : 0)
           .transition("width", { duration: 160, easing: "ease-out" })
-          .child(this.tools(t, p, pair, chat, this.hovered))));
+          .child(this.tools(t, p, this.hovered))));
   }
 
   mark(t, pane, st) {

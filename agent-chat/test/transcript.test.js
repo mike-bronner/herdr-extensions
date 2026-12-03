@@ -1135,15 +1135,6 @@ const ASCII_MARK = /[!-/:-@[-`{-~]/;
 const unmarked = (shown) => shown.replace(/&nbsp;/g, "").replace(/\\\n/g, "\n").replace(/\\[!-/:-@[-`{-~]/g, "");
 const asTyped = (shown) => shown.split("\\\n").map((line) => (line === "&nbsp;" ? "" : line.replace(/^(?:&nbsp;)+/, (pad) => " ".repeat(pad.length / 6)).replace(/\\([!-/:-@[-`{-~])/g, "$1"))).join("\n");
 
-test("a paste the panel sent from its message box shows exactly as typed, and a real paste of code shows as plain text", () => {
-  const box = "Run this:\n  npm test -- --watch\n- then tell me";
-  const reader = createReader({ sent: (text) => text === box });
-  reader.push(jsonl([user("s-1", pasteOf("b4b7", box), typed), user("s-2", pasteOf("c0de", trace), typed)]));
-  const turns = reader.turns();
-  assert.deepEqual(row(turns, "s-1:0"), ["prompt", "expanded", "Run this:", box]);
-  assert.equal(byId(turns, "s-2:0").detail, TRACE_SHOWN);
-});
-
 test("a real paste shows as plain text: every Markdown mark escaped, each line break kept as a hard break, and leading spaces and blank lines kept", () => {
   const prose = "A few design changes:\n- show header buttons without borders\n  - nested item\n  1. numbered item\n# not a heading\n> not a quote\n| a | b |\n***\nPlain *line* with **bold**, `code`, [link](https://x.test) and <b>html</b> &amp; ![img](/x.png).";
   const box = "╰ 🚀 pa test --parallel\n\n\n   PHPUnit\\TextUI\\ConfigurationCannotBeBuiltException\n  ─────────────\n   FAILED  Tests\\Feature\\RenameTest > it leaves no rows";
@@ -1223,25 +1214,6 @@ test("a paste line that ends in a backslash keeps the backslash as text and stil
   const detail = byId(reader.turns(), "bs-1:0").detail;
   assert.equal(detail, "curl x \\\\\\\n&nbsp;&nbsp;\\-H y");
   assert.equal(asTyped(detail), "curl x \\\n  -H y");
-});
-
-test("a sent-text check that throws or answers other than true counts the paste as a real one", () => {
-  const thrown = createReader({ sent: () => { throw new Error("no log"); } });
-  thrown.push(jsonl([user("t-1", pasteOf("aa07", trace), typed)]));
-  assert.equal(byId(thrown.turns(), "t-1:0").detail, TRACE_SHOWN);
-  const truthy = createReader({ sent: () => 1 });
-  truthy.push(jsonl([user("t-2", pasteOf("aa08", trace), typed)]));
-  assert.equal(byId(truthy.turns(), "t-2:0").detail, TRACE_SHOWN);
-});
-
-test("a queued message the panel sent shows as typed, and its prompt still claims it", () => {
-  const box = "first line\n  indented line";
-  const reader = createReader({ sent: (text) => text === box });
-  reader.push(jsonl([...busy, queueOp("enqueue", `<pasted_content id="ab12">\n${box}\n</pasted_content id="ab12">`)]));
-  const waiting = reader.turns().find((turn) => turn.prompt?.queued).prompt;
-  assert.deepEqual([waiting.summary, waiting.detail], ["first line", box]);
-  reader.push(jsonl([queueOp("dequeue"), user("sq-1", pasteOf("ab12", box), typed)]));
-  assert.equal(byId(reader.turns(), "sq-1:0").was, waiting.id);
 });
 
 test("an image prompt whose text is only a system reminder is one prompt row with the image", () => {

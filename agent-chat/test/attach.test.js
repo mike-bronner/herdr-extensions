@@ -43,9 +43,9 @@ test("fileName is the last part of the path", () => {
   assert.equal(fileName("/dir/"), "/dir/");
 });
 
-test("the box's attachments are kept per terminal, and a stored list that is broken or holds a bad path gives only the usable paths", () => {
+test("the box's attachments are kept per session, and a stored list that is broken or holds a bad path gives only the usable paths", () => {
   const store = memory();
-  assert.equal(filesKey("t1"), "agent-chat.files.t1");
+  assert.equal(filesKey("0d6f4b8a-7c11-4c3a-9e21-5f0c2b9d4e10"), "agent-chat.files.0d6f4b8a-7c11-4c3a-9e21-5f0c2b9d4e10");
   saveFiles("k", ["/a", "/b"], store);
   assert.deepEqual(savedFiles("k", store), ["/a", "/b"]);
   saveFiles("k", [], store);

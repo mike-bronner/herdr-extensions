@@ -1,30 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EXIT_STEP_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, ownSession, promptLine, shellStays, switchLabel } from "../mods/agent-chat/continue.js";
+import { EXIT_STEP_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, promptLine, shellStays, startOf, switchLabel } from "../mods/agent-chat/continue.js";
 import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 import { installText } from "../mods/agent-chat/install.js";
 
 const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const OTHER = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
-const BRIDGE = "/Users/me/.config/herdr-app/agent-chat";
-const READY = { ok: true, root: BRIDGE, host: `${BRIDGE}/host/1.4.0/host.mjs` };
+const ROOT = "/Users/me/.config/herdr-app/agent-chat";
+const READY = { ok: true, root: ROOT, host: `${ROOT}/host/1.4.0/host.mjs` };
 const REMOTE_READY = { ok: true, root: "~/.config/herdr-app/agent-chat", host: ".config/herdr-app/agent-chat/host/1.4.0/host.mjs" };
 const SPACES = [{ id: "s1", machine: null }, { id: "vps/s2", machine: "vps" }];
 const LOCAL = { terminal: "t1", pane: "p1", machine: null, cwd: "/work/demo" };
 const REMOTE = { terminal: "vps/t7", pane: "vps/p3", machine: "vps", cwd: "/home/me/site" };
 
-const record = (extra = {}) => JSON.stringify({ protocol: 1, terminal: "t1", session_id: ID, cwd: "/work/mine", transcript_path: "/x.jsonl", at: 1, ...extra });
 const entry = (id, host = "ended", first_prompt = `Prompt of ${id}`) => ({ session_id: id, modified_at: 1000, bytes: 10, first_prompt, host });
 
-function fakes({ sessions = [entry(ID), entry(OTHER)], own = null, ready = READY, claude = "gone", listCode = 0 } = {}) {
+function fakes({ sessions = [entry(ID), entry(OTHER)], ready = READY, claude = "gone", listCode = 0 } = {}) {
   const calls = [];
   const io = {
-    bridge: BRIDGE,
     sleep: async () => {},
-    read: async (path) => {
-      calls.push(["read", path]);
-      return own;
-    },
     exec: async (command, args, options) => {
       calls.push(["exec", command, args, options]);
       return { code: listCode, stdout: JSON.stringify({ sessions }), stderr: "" };
@@ -138,36 +132,18 @@ test("claudeState reads gone for a terminal that terminals() no longer lists and
   assert.equal(await claudeState([], "vps/t7", hc), "unknown");
 });
 
-test("ownSession takes the session id and folder from the terminal's own bridge record, and nothing from a malformed or foreign one", () => {
-  assert.deepEqual(ownSession(record(), "t1"), { id: ID, cwd: "/work/mine" });
-  for (const raw of [null, "{", "[]", record({ protocol: 2 }), record({ terminal: "t2" }), record({ session_id: "sess-1" }), record({ cwd: "work/mine" }), record({ cwd: undefined }), record({ cwd: "/work/\u0007" })]) {
-    assert.equal(ownSession(raw, "t1"), null, String(raw));
-  }
-});
-
-test("a terminal's own last session is used when sessions lists it with no live host, with no pick list", async () => {
-  const { calls, args } = fakes({ own: record() });
-  assert.deepEqual(await findSession({ target: LOCAL, ...args }), { cwd: "/work/mine", pick: { id: ID, prompt: `Prompt of ${ID}`, at: 1000, alive: false } });
+test("the pick list holds the sessions of the terminal's folder with their first prompts, marks a live one, and picks none itself", async () => {
+  const { calls, args } = fakes({ sessions: [entry(ID, "alive"), entry(OTHER), entry("not-a-uuid")] });
+  const found = await findSession({ target: LOCAL, ...args });
+  assert.deepEqual(found, { cwd: "/work/demo", sessions: [{ id: ID, prompt: `Prompt of ${ID}`, at: 1000, alive: true }, { id: OTHER, prompt: `Prompt of ${OTHER}`, at: 1000, alive: false }] });
   assert.deepEqual(calls, [
     ["ensure", null],
-    ["read", `${BRIDGE}/sessions/t1.json`],
-    ["exec", "node", [READY.host, "sessions", "--cwd", "/work/mine"], { on: null, timeout: TAIL_TIMEOUT_MS }],
+    ["exec", "node", [READY.host, "sessions", "--cwd", "/work/demo"], { on: null, timeout: TAIL_TIMEOUT_MS }],
   ]);
 });
 
-test("without an own record, or with one sessions does not list, the pick list holds the folder's sessions with their first prompts", async () => {
-  for (const own of [null, record({ session_id: "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11" })]) {
-    const { calls, args } = fakes({ own, sessions: [entry(ID, "alive"), entry(OTHER), entry("not-a-uuid")] });
-    const found = await findSession({ target: LOCAL, ...args });
-    assert.deepEqual(found.sessions, [{ id: ID, prompt: `Prompt of ${ID}`, at: 1000, alive: true }, { id: OTHER, prompt: `Prompt of ${OTHER}`, at: 1000, alive: false }]);
-    assert.equal(found.pick, undefined);
-    assert.equal(found.cwd, own ? "/work/mine" : "/work/demo");
-    assert.deepEqual(calls.at(-1)[2], [READY.host, "sessions", "--cwd", found.cwd]);
-  }
-});
-
-test("a remote terminal reads no bridge record, and lists its sessions on its own machine with on", async () => {
-  const { calls, args } = fakes({ ready: REMOTE_READY, own: record({ terminal: "vps/t7" }) });
+test("a remote terminal lists its sessions on its own machine with on", async () => {
+  const { calls, args } = fakes({ ready: REMOTE_READY });
   const found = await findSession({ target: REMOTE, ...args });
   assert.equal(found.sessions.length, 2);
   assert.deepEqual(calls, [
@@ -178,15 +154,10 @@ test("a remote terminal reads no bridge record, and lists its sessions on its ow
 
 test("Claude Code in the terminal, or a terminal Herdr cannot read, refuses before the install check and lists nothing", async () => {
   for (const claude of ["running", "unknown"]) {
-    const { calls, args } = fakes({ claude, own: record() });
+    const { calls, args } = fakes({ claude });
     assert.deepEqual(await findSession({ target: LOCAL, ...args }), { refused: claude });
     assert.deepEqual(calls, []);
   }
-});
-
-test("the terminal's own session refuses when sessions reports a live host for it", async () => {
-  const { args } = fakes({ own: record(), sessions: [entry(ID, "alive")] });
-  assert.deepEqual(await findSession({ target: LOCAL, ...args }), { cwd: "/work/mine", refused: "alive" });
 });
 
 test("an install that fails, a terminal with no folder and a sessions call that fails each stop with their own state", async () => {
@@ -202,14 +173,6 @@ test("an install that fails, a terminal with no folder and a sessions call that 
   assert.deepEqual(await findSession({ target: LOCAL, ...broken.args }), { cwd: "/work/demo", failure: "sessions" });
 });
 
-test("a bridge record that cannot be read counts as none", async () => {
-  const { args } = fakes();
-  args.io.read = async () => {
-    throw new Error("EACCES");
-  };
-  assert.equal((await findSession({ target: LOCAL, ...args })).sessions.length, 2);
-});
-
 test("each state of the dialog has its own text, and the folder and machine reach the list texts", () => {
   const texts = [
     continueText({ refused: "running" }, null),
@@ -220,8 +183,7 @@ test("each state of the dialog has its own text, and the folder and machine reac
     continueText({ failure: "sessions", cwd: "/work/demo" }, "vps"),
     continueText({ failure: "install", reason: "Node is not installed." }, null),
     continueText({ failure: "error", reason: "boom" }, null),
-    continueText({ sessions: [], cwd: "/work/demo" }, null),
-    continueText({ sessions: [{ id: ID }], cwd: "/work/demo" }, null),
+    continueText({ sessions: [{ id: ID }], cwd: "/work/demo" }, "vps"),
     continueText({ install: { state: "checking" } }, null),
     continueText({}, null),
   ];
@@ -231,9 +193,16 @@ test("each state of the dialog has its own text, and the folder and machine reac
   assert.match(texts[5], /vps/);
   assert.equal(texts[6], "Node is not installed.");
   assert.match(texts[7], /boom/);
-  assert.equal(texts[10], installText({ state: "checking" }, null));
+  assert.equal(texts[9], installText({ state: "checking" }, null));
   assert.equal(continueText({ install: { state: "installing" } }, "vps"), installText({ state: "installing" }, "vps"));
-  for (const text of [texts[8], texts[9]]) assert.match(text, /\/work\/demo/);
+  assert.match(texts[8], /\/work\/demo/);
+  assert.match(texts[8], /vps/);
+});
+
+test("startOf resumes a picked session in the folder, and starts a fresh session there with a new id when none is picked", () => {
+  const uuid = () => OTHER;
+  assert.deepEqual(startOf({ id: ID, prompt: "x", at: 1, alive: false }, "/work/demo", uuid), { id: ID, start: { folder: "/work/demo", resume: true } });
+  assert.deepEqual(startOf(null, "/work/demo", uuid), { id: OTHER, start: { folder: "/work/demo" } });
 });
 
 function exiting({ states, sent = { code: 0, stdout: "{}", stderr: "" }, sendMs = 0, stays = true }) {

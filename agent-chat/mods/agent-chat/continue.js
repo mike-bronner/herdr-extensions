@@ -9,7 +9,6 @@ export const SWITCH_LABEL = "agent-chat.terminal";
 
 export const exitArgs = (terminal) => ["send", "--json", "--if", "idle", terminal, "--", "/exit"];
 
-const plain = /^[A-Za-z0-9_-]{1,128}$/;
 const text = (value) => typeof value === "string" && value !== "";
 
 function parse(raw) {
@@ -82,26 +81,18 @@ export async function exitClaude({ terminal, claude, stays, io, show, typed = ()
   }
 }
 
-export function ownSession(raw, terminal) {
-  const record = parse(raw);
-  if (record?.protocol !== 1 || record.terminal !== terminal || !UUID.test(record.session_id ?? "") || !absolute(record.cwd)) return null;
-  return { id: record.session_id, cwd: record.cwd };
-}
+export const startOf = (entry, cwd, uuid) => (entry ? { id: entry.id, start: { folder: cwd, resume: true } } : { id: uuid(), start: { folder: cwd } });
 
 export async function findSession({ target, installer, io, show, claude }) {
   const before = await claude();
   if (before !== "gone") return { refused: before };
   const ready = await installer.ensure(target.machine, (status) => show({ install: status }));
   if (!ready?.ok) return { failure: "install", reason: installText({ state: "failed", error: ready?.error ?? "failed", reason: ready?.reason ?? null }, target.machine) };
-  const own = !target.machine && plain.test(target.terminal) ? ownSession(await Promise.resolve().then(() => io.read(`${io.bridge}/sessions/${target.terminal}.json`)).catch(() => null), target.terminal) : null;
-  const cwd = own?.cwd ?? target.cwd;
+  const { cwd } = target;
   if (!cwd) return { refused: "folder" };
   const listed = await listSessions({ machine: target.machine, host: ready.host, io, cwd });
   if (!listed) return { cwd, failure: "sessions" };
-  const sessions = listed.filter((entry) => UUID.test(entry.id));
-  const mine = own && sessions.find((entry) => entry.id === own.id);
-  if (mine) return mine.alive ? { cwd, refused: "alive" } : { cwd, pick: mine };
-  return { cwd, sessions };
+  return { cwd, sessions: listed.filter((entry) => UUID.test(entry.id)) };
 }
 
 const where = (machine) => machine ?? "this computer";
@@ -115,8 +106,7 @@ export function continueText(state, machine) {
   if (state.failure === "sessions") return `Herdr could not list the Claude Code sessions in ${state.cwd} on ${where(machine)}.`;
   if (state.failure === "install") return state.reason;
   if (state.failure === "error") return `Continue in chat failed: ${state.reason}`;
-  if (state.sessions && !state.sessions.length) return `No Claude Code session was found in ${state.cwd} on ${where(machine)}.`;
-  if (state.sessions) return `Pick a session in ${state.cwd} on ${where(machine)} to continue as a chat.`;
+  if (state.sessions) return `Start a new chat, or pick a session in ${state.cwd} on ${where(machine)} to continue as a chat.`;
   return installText(state.install, machine) ?? "Looking for the session…";
 }
 

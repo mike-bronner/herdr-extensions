@@ -3,7 +3,6 @@
   "title": "Agent chat pane header",
   "cloned_from": { "name": "pane", "version": "0.1.18" },
   "palette": [
-    { "title": "Agent chat (terminal)", "command": "agent-chat-pane.chat", "words": "claude chat terminal transcript session" },
     { "title": "Continue in chat", "command": "agent-chat-pane.continue", "words": "claude chat resume continue terminal session" }
   ]
 }

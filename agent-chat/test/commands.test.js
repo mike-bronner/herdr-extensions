@@ -5,7 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { BUILT_IN, STARTING_LIST, frontmatter, isCommand, endsSession, isCommandsChanged, matching, menuOf, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, sessionList, unsupportedOf } from "../mods/agent-chat/commands.js";
+import { BUILT_IN, STARTING_LIST, frontmatter, endsSession, isCommandsChanged, matching, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, sessionList, unsupportedOf } from "../mods/agent-chat/commands.js";
 
 const io = {
   list: (dir) => readdir(dir).then((names) => names.filter((n) => !n.startsWith(".")), () => []),
@@ -197,23 +197,6 @@ test("menuShown keeps the highlighted entry inside the shown slice and never sho
     }
   }
   assert.deepEqual(menuShown(3, 0, 5), { start: 0, end: 3 });
-});
-
-test("menuOf names a menu command sent with no argument, by its name or an alias, and nothing else", () => {
-  assert.equal(menuOf("/model", BUILT_IN), "model");
-  assert.equal(menuOf("  /model  ", BUILT_IN), "model");
-  assert.equal(menuOf("/config", BUILT_IN), "config");
-  assert.equal(menuOf("/plugin", BUILT_IN), "plugin");
-  assert.equal(menuOf("/cost", BUILT_IN), "usage");
-  assert.equal(menuOf("/Model", BUILT_IN), "model");
-  for (const text of ["/model sonnet", "/compact", "/reload-plugins", "/nope", "model", "!ls", "/model\nmore", ""]) assert.equal(menuOf(text, BUILT_IN), null, text);
-  assert.equal(menuOf("/model", [{ name: "model", description: "mine" }]), null, "a user command of the same name opens no menu");
-  assert.equal(menuOf("/model", null), null);
-});
-
-test("isCommand is true for a slash command or a shell line and false for a prompt", () => {
-  for (const text of ["/model", "/model sonnet", "/reload-plugins", "/fluidmeet ", "!git status", "!"]) assert.equal(isCommand(text), true, text);
-  for (const text of ["Hello", " /model", " !ls", "/", "/Users/mike/shot.png what is this?", "", null]) assert.equal(isCommand(text), false, String(text));
 });
 
 const SLASH_WIRE = readFileSync(new URL("./fixtures/stream/slash.wire.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));

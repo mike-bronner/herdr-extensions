@@ -67,15 +67,3 @@ export function crewHeading(crew, waiting = crew.filter((agent) => agent.waiting
   const summary = crewSummary(listed);
   return waiting ? summary.replace(/^Agents/, `Agents · ${waiting} waiting`) : summary;
 }
-
-export function runningRows(crew) {
-  return (Array.isArray(crew) ? crew : []).filter((agent) => agent.status === "running").map((agent) => ({
-    id: agent.agentId,
-    type: agent.type ?? "",
-    description: agent.description ?? "",
-    lead: agent.agentId === LEAD_ID,
-    waiting: agent.waiting ?? null,
-  }));
-}
-
-export const rowsKey = (rows) => JSON.stringify(rows.map((row) => JSON.stringify(row)).sort());
