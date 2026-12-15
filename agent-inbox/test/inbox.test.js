@@ -59,7 +59,7 @@ beforeEach(() => {
     panes: [termPane(), chatPane()],
     terminals: [host()],
     spaces: [{ id: "s1", name: "acme-shop", machine: null, tabs: [{ id: "tab1", index: 1, name: "1" }, { id: "tab2", index: 2, name: "api" }] }, { id: "s2", name: "billing", machine: null, tabs: [{ id: "tab3", index: 1, name: "1" }] }],
-    store: { [HOSTED_KEY]: { chat1: { session: SESSION, machine: null } }, "agents.sort": "grouped" },
+    store: { [HOSTED_KEY]: { chat1: { session: SESSION, machine: null } } },
     commands: [],
     order: null,
   };
@@ -81,13 +81,14 @@ beforeEach(() => {
 const inputs = () => ({ panes: live.panes, terminals: live.terminals, spaces: live.spaces, hosted: live.store[HOSTED_KEY] });
 const theme = new Proxy({}, { get: (_t, k) => String(k) });
 
-function paint(rail = false) {
+const newList = (persist = false) => new AgentList({ timer: { every() {} } }, persist);
+
+function paint(rail = false, list = newList()) {
   globalThis.ids = [];
   globalThis.drawn = [];
   globalThis.icons = [];
   globalThis.log = [];
   globalThis.clicks = new Map();
-  const list = new AgentList({ timer: { every() {} } }, false);
   list.rows(theme, rail);
   return { ids: globalThis.ids, drawn: globalThis.drawn, icons: globalThis.icons, clicks: globalThis.clicks, log: globalThis.log };
 }
@@ -215,21 +216,21 @@ test("the list shows a chat beside the terminal agents, counts it, and passes it
   assert.deepEqual(live.order, ["t1", "t9"]);
   assert.deepEqual(heading(), ["Agents", "2"]);
   live.terminals = [host({ status: "blocked" })];
-  assert.deepEqual(heading(), ["Agents", "2", "1 needs you"], "a blocked chat counts as needing you");
+  assert.deepEqual(heading(), ["Agents", "2"], "a blocked chat counts once, and the Needs you section names it");
 });
 
-test("a click on a chat row focuses the chat's pane, not the host terminal, in the full list and on the rail", () => {
+test("a click on a row focuses that agent's pane, the chat's pane for a chat row and not its host terminal, in the full list and on the rail", () => {
   for (const rail of [false, true]) {
     live.commands = [];
     const { clicks } = paint(rail);
     clicks.get("agent-t9")();
-    assert.deepEqual(live.commands, [["pane.focus", { pane: "chat1" }]], rail ? "rail" : "list");
+    clicks.get("agent-t1")();
+    assert.deepEqual(live.commands, [["pane.focus", { pane: "chat1" }], ["pane.focus", { pane: "p1" }]], rail ? "rail" : "list");
   }
 });
 
 test("a chat row draws the terminal agents' marks: the spinner while working, Needs you while blocked, the done dot", () => {
   live.agents = [];
-  live.store["agents.sort"] = "priority";
   live.terminals = [host()];
   assert.ok(paint().icons.includes("mods/workspace-chrome/spinner.svg"));
   live.terminals = [host({ status: "blocked" })];
@@ -250,7 +251,7 @@ test("terminal agent rows draw the same with chat support in place when no chat 
   const second = paint();
   assert.deepEqual(first.ids, second.ids);
   assert.deepEqual(first.drawn, second.drawn);
-  assert.deepEqual(live.order, ["t1", "t2"]);
+  assert.deepEqual(live.order, ["t2", "t1"], "the blocked agent first, under Needs you");
   assert.ok(!first.ids.includes("agent-t9"));
 });
 
@@ -304,8 +305,8 @@ test("two chats after the same terminal agent come out in pane order after it, a
   live.panes = [termPane(), chatPane(), chatPane({ pane: "chat2" })];
   assert.deepEqual(allAgents().map((a) => a.address), ["t1", "t9", "t10"]);
   paint();
-  assert.deepEqual(live.order, ["t1", "t9", "t10"]);
-  assert.deepEqual(heading(), ["Agents", "3", "1 needs you"]);
+  assert.deepEqual(live.order, ["t10", "t1", "t9"], "the blocked chat under Needs you, then the working agents in pane order");
+  assert.deepEqual(heading(), ["Agents", "3"]);
 });
 
 test("chats in different spaces each go in with their own space, in pane order beside its agents", () => {
@@ -320,4 +321,121 @@ test("chats in different spaces each go in with their own space, in pane order b
   paint();
   assert.deepEqual(live.order, ["t1", "t9", "t10", "t3"]);
   assert.deepEqual(heading(), ["Agents", "4"]);
+});
+
+const rowIds = (ids) => ids.filter((id) => /^agent-(?!icon-|section-)/.test(id));
+const sectionIds = (ids) => ids.filter((id) => id.startsWith("agent-section-"));
+
+test("the list has one row per agent, terminal agents and chats, and no row for a shell pane or a chat with no agent", () => {
+  live.panes = [termPane(), termPane({ pane: "p7", terminal: "t7", title: "zsh", program: { key: "zsh", name: "zsh", agent: false } }), chatPane(), chatPane({ pane: "chat2", tab: "tab2" })];
+  live.terminals = [host(), { address: "t7", state: "live", labels: {}, status: null }];
+  assert.deepEqual(rowIds(paint().ids), ["agent-t1", "agent-t9"]);
+  assert.deepEqual(live.order, ["t1", "t9"]);
+});
+
+test("rows group into Needs you, Done, Working and Idle in that order, an empty section is not drawn, and Herdr's grouped-by-space sort does not apply", () => {
+  live.store["agents.sort"] = "grouped";
+  live.agents = [
+    agent({ address: "t1", status: "idle" }),
+    agent({ address: "t2", pane: "p2", tab: "tab2", tab_name: "api", status: "working" }),
+    agent({ address: "t3", pane: "p3", tab: "tab3", space: "s2", space_name: "billing", status: "blocked" }),
+  ];
+  live.terminals = [host({ status: "idle", turn: 2 })];
+  const all = paint();
+  assert.deepEqual(sectionIds(all.ids), ["agent-section-status-blocked", "agent-section-status-done", "agent-section-status-working", "agent-section-status-idle"]);
+  assert.deepEqual(["Needs you", "Done", "Working", "Idle"].map((label) => all.drawn.some(([, text]) => text === label)), [true, true, true, true]);
+  assert.deepEqual(live.order, ["t3", "t9", "t2", "t1"]);
+  for (const space of ["acme-shop", "billing"]) assert.ok(!all.drawn.some(([, text]) => text === space), `no ${space} group heading`);
+
+  live.agents = live.agents.filter((a) => a.status !== "working");
+  const some = paint();
+  assert.deepEqual(sectionIds(some.ids), ["agent-section-status-blocked", "agent-section-status-done", "agent-section-status-idle"]);
+  assert.ok(!some.drawn.some(([, text]) => text === "Working"));
+});
+
+test("each row shows its agent's space and tab as space · tab, after the agent's own title when that title differs from the tab", () => {
+  live.agents = [agent({ title: "fix login" }), agent({ address: "t2", pane: "p2", tab: "tab2", tab_name: "api" })];
+  live.panes = [termPane({ title: "zsh" }), termPane({ pane: "p2", terminal: "t2", tab: "tab2" }), chatPane(), chatPane({ pane: "chat2", tab: "tab3" })];
+  const second = "7c2d9e14-5a3b-4f6c-8d1e-9b0a2c3d4e5f";
+  live.store[HOSTED_KEY] = { chat1: { session: SESSION }, chat2: { session: second } };
+  live.terminals = [host(), host({ address: "t10", labels: { [SESSION_LABEL]: second }, report: { title: "Plan the invoices" } })];
+  const { log } = paint();
+  const texts = (address) => rowOf(log, address).filter(([kind]) => kind === "text").map(([, text]) => text);
+  assert.deepEqual(texts("t1").slice(0, 2), ["fix login", "acme-shop · 1"], "beside a chat in its tab, the agent's own title, then where it lives");
+  assert.deepEqual(texts("t9").slice(0, 2), ["Fix the checkout test", "acme-shop · 1"], "the chat in the same tab");
+  assert.equal(texts("t2")[0], "acme-shop · api", "a named tab alone says only where it lives");
+  assert.ok(!texts("t2").includes("api"));
+  assert.equal(texts("t10")[0], "billing · 1", "a chat alone in another space's tab");
+});
+
+function clocked(t, start) {
+  const clock = { now: start };
+  t.mock.method(Date, "now", () => clock.now);
+  return clock;
+}
+
+test("a row keeps its place in its section while other agents change status, a row that comes back goes to the end, and Needs you lists the longest-waiting agent first", (t) => {
+  const clock = clocked(t, 1000);
+  live.agents = ["t1", "t2", "t3"].map((address, i) => agent({ address, pane: `p${i + 1}` }));
+  live.panes = [termPane(), termPane({ pane: "p2", terminal: "t2" }), termPane({ pane: "p3", terminal: "t3" }), chatPane()];
+  const list = newList();
+  const step = (statuses) => {
+    clock.now += 1000;
+    live.agents = live.agents.map((a) => ({ ...a, status: statuses[a.address] ?? a.status }));
+    paint(false, list);
+    return live.order;
+  };
+  assert.deepEqual(step({}), ["t1", "t2", "t3", "t9"], "first sight keeps space, tab and pane order");
+  assert.deepEqual(step({ t1: "blocked" }), ["t1", "t2", "t3", "t9"]);
+  assert.deepEqual(step({ t2: "idle" }), ["t1", "t3", "t9", "t2"], "t3 and the chat keep their order in Working");
+  assert.deepEqual(step({ t2: "working" }), ["t1", "t3", "t9", "t2"], "back in Working, t2 goes after the rows already there");
+  assert.deepEqual(step({ t3: "blocked" }), ["t1", "t3", "t9", "t2"]);
+  assert.deepEqual(step({ t2: "blocked" }), ["t1", "t3", "t2", "t9"], "Needs you: longest waiting first");
+  assert.deepEqual(step({ t1: "working" }), ["t3", "t2", "t9", "t1"]);
+  assert.deepEqual(step({ t1: "blocked" }), ["t3", "t2", "t1", "t9"], "a newly blocked agent waits behind the others");
+});
+
+test("the order in each section survives a restart, and a stored entry with no time or bad JSON counts as just arrived", (t) => {
+  const clock = clocked(t, 1000);
+  live.agents = [agent(), agent({ address: "t2", pane: "p2" })];
+  live.panes = [termPane(), termPane({ pane: "p2", terminal: "t2" }), chatPane()];
+  const list = newList(true);
+  paint(false, list);
+  clock.now = 2000;
+  live.agents = [agent({ status: "idle" }), agent({ address: "t2", pane: "p2" })];
+  paint(false, list);
+  clock.now = 3000;
+  live.agents = [agent(), agent({ address: "t2", pane: "p2" })];
+  paint(false, list);
+  assert.deepEqual(live.order, ["t2", "t9", "t1"]);
+  assert.equal(JSON.parse(memory.get("agents.entered")).t1.at, 3000);
+
+  clock.now = 4000;
+  paint(false, newList(true));
+  assert.deepEqual(live.order, ["t2", "t9", "t1"], "a new list reads the stored order");
+
+  memory.set("agents.entered", JSON.stringify({ t1: { s: "working", at: "soon" }, t2: { s: "working", at: 1 }, t9: { s: "working" } }));
+  paint(false, newList(true));
+  assert.deepEqual(live.order, ["t2", "t1", "t9"], "t1 and the chat have no usable time, so they arrive now, in place order");
+  assert.equal(JSON.parse(memory.get("agents.entered")).t1.at, 4000);
+
+  memory.set("agents.entered", "{not json");
+  paint(false, newList(true));
+  assert.deepEqual(live.order, ["t1", "t2", "t9"], "bad JSON starts fresh in place order");
+});
+
+test("an entry for an agent that left stays 30 days, so its row comes back in place, and is dropped after that", (t) => {
+  const clock = clocked(t, 1000);
+  const list = newList();
+  paint(false, list);
+  assert.ok(list.entered.t1 && list.entered.t9);
+  live.agents = [];
+  clock.now += 30 * 86400000;
+  live.terminals = [host({ status: "blocked" })];
+  paint(false, list);
+  assert.ok(list.entered.t1, "30 days to the ms: kept");
+  clock.now += 1;
+  live.terminals = [host()];
+  paint(false, list);
+  assert.equal(list.entered.t1, undefined, "past 30 days: dropped");
 });

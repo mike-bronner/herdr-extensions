@@ -1,7 +1,8 @@
 # agent-inbox
 
-A mod for [Herdr.app](https://herdr.dev): the sidebar's agents list, with
-each open agent chat as a row beside the terminal agents.
+A mod for [Herdr.app](https://herdr.dev): the sidebar's agents list as an
+inbox. Each terminal agent and each open agent chat has one row, and the agents
+that need you are always on top.
 
 It is a copy of Herdr 0.1.21's `sheet-side` sidebar mod with chat rows added.
 It lives apart from [`agent-chat`](../agent-chat), because the list is a
@@ -9,18 +10,31 @@ sidebar for every agent, not only for chats.
 
 ## What it does
 
-- Draws the agents list as Herdr's `sheet-side` does. Terminal agent rows are
-  the same.
-- Adds one row for each open agent chat pane, when
-  [`agent-chat`](../agent-chat) is installed:
-  - The row has the chat icon and the chat's status: working, **Needs you**
-    while Claude waits for you, done after a turn you have not seen, or idle.
-  - The row counts in the list's heading.
-  - A click on the row focuses the chat pane.
-  - The pin on the row pins the chat, as on a terminal agent.
-  - The row sits in space, tab and pane order among the terminal agents.
-  - A chat counts as an agent of its tab. So a terminal agent in the same tab
-    reads its own title, as it does beside a second terminal agent.
+- Shows one row for each agent: each terminal agent Herdr lists, and each open
+  agent chat pane when [`agent-chat`](../agent-chat) is installed. A pane that
+  runs no agent has no row.
+- Groups the rows into sections, most urgent first. A section with no rows is
+  not shown.
+  1. **Needs you:** the agent waits for you.
+  2. **Done:** the agent finished a turn you have not seen. It moves to Idle
+     once you look at it: through Herdr for a terminal agent, and through the
+     chat's `herdr.seen` label for a chat.
+  3. **Working.**
+  4. **Idle:** folded until you open it, as in Herdr.
+- Pinned rows stay in a Pinned section above the others, as in Herdr.
+- Shows where each agent lives as `space · tab` on its row, so you never need
+  the spaces list to find it. When the agent's own title differs from the tab
+  name, such as two agents in one tab, the title comes first.
+- Keeps the order in each section steady. A row that comes into a section goes
+  after the rows already there, so no row moves when another agent's status
+  changes. In Needs you, the agent that has waited longest is first. The order
+  survives a restart of the app.
+- Ignores Herdr's agents sort setting, and has no sort button.
+- Draws the rows as Herdr's `sheet-side` does. A chat row has the chat icon,
+  counts in the list's heading, and takes a pin as a terminal agent does.
+- A click on a row focuses the agent's pane. For a chat, that is the chat pane.
+- A chat counts as an agent of its tab. So a terminal agent in the same tab
+  reads its own title, as it does beside a second terminal agent.
 - Reads each chat's status from the contract in agent-chat's README, "Chat
   status for other mods". It imports no agent-chat code.
 
@@ -93,7 +107,9 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 ## Limits
 
 - The list keeps its own local storage. The first time it runs, the Idle
-  section, helper folds and agent ages start fresh.
+  section, helper folds, agent ages and the order in each section start
+  fresh. Until a row changes section, the rows keep space, tab and pane
+  order.
 - It does not get Herdr's later changes to `sheet-side`.
 - A chat's status is not checked for a session on another machine. Herdr may
   not list that machine's host terminal to mods, and then the chat has no row.
