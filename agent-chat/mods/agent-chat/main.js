@@ -10,7 +10,7 @@ import { answerOf, answered, cardKey, cardStep, chatPane, finish, freshState, hi
 import { createInstaller, installText } from "./install.js";
 import { START_KEY, START_MS, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
-import { HOSTED_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, selfHosted, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
+import { HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, selfHosted, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { openChat } from "./open.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
@@ -342,7 +342,9 @@ export default class AgentChat extends View {
     cx.spawn(async (cx) => {
       await cx.sleep(0);
       for (;;) {
-        if (await nextCommand() === "switch") this.switchAsked(cx);
+        const command = await nextCommand();
+        if (command === "switch") this.switchAsked(cx);
+        if (command === "resume") this.resumeAsked(cx);
       }
     });
     cx.spawn(async (cx) => {
@@ -1362,13 +1364,25 @@ export default class AgentChat extends View {
     });
   }
 
+  askedHere(key, now) {
+    const own = chatPane(panes(), props()?.pane) ?? hostedPane(shared(HOSTED_KEY), panes(), this.chat.id);
+    const { pane, rest } = takeSwitch(shared(key), own, this.chat.id, now);
+    if (pane) setShared(key, rest);
+    return pane;
+  }
+
+  resumeAsked(cx) {
+    if (this.closed || !this.askedHere(RESUME_KEY, Date.now())) return;
+    if (resumable(this.chat.end)) return this.resume(cx);
+    const body = this.chat.end ? "This chat's session cannot be resumed, so it was not resumed. The chat says why." : "This chat's session still runs, so there is nothing to resume.";
+    notify({ title: "Agent chat", body, level: "info" });
+  }
+
   switchAsked(cx) {
     if (this.closed) return;
     const now = Date.now();
-    const own = chatPane(panes(), props()?.pane) ?? hostedPane(shared(HOSTED_KEY), panes(), this.chat.id);
-    const { pane, rest } = takeSwitch(shared(SWITCH_KEY), own, this.chat.id, now);
+    const pane = this.askedHere(SWITCH_KEY, now);
     if (!pane) return;
-    setShared(SWITCH_KEY, rest);
     const { id, machine } = this.chat;
     if (this.switching || switchingNow(shared(SWITCHING_KEY), id, now)) {
       notify({ title: "Agent chat", body: switchText({ failure: "busy" }, machine), level: "info" });

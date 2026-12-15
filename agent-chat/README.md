@@ -237,6 +237,30 @@ openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height
 - A Herdr mod command cannot carry arguments, which is why `open` travels as
   overlay props.
 
+Another mod resumes an ended chat with the `resume` command of the
+`agent-chat` mod. It runs the same Resume as the chat's Ended bar. Name the
+chat in the `agent-chat.resume` shared key first, then run the command:
+
+```js
+const asked = shared("agent-chat.resume") ?? {};
+setShared("agent-chat.resume", { ...asked, ["<pane id>"]: { session: "<session id>", at: Date.now() } });
+run("agent-chat.resume");
+```
+
+- The key is the chat's pane id, as `panes()` lists it. `session` is the
+  chat's session id, as the `agent-chat.hosted` shared key records it for
+  that pane. `at` is the time of the request in milliseconds.
+- Every chat copy receives the command. Only the chat in that pane, on that
+  session, acts, and it removes its entry from the key. A chat ignores an
+  entry that is 10 seconds old or older.
+- While a switch or a terminal holds the session, or another host runs it,
+  nothing starts, and the chat's Ended bar says why, as its own Resume does.
+- While the chat's session still runs, or the session cannot be resumed,
+  such as when Claude Code no longer has it, nothing starts, and a notice
+  says why.
+- When Herdr no longer lists the pane, no chat acts, and the entry expires.
+- The command does not focus the chat.
+
 ## Continue a terminal session in a chat
 
 1. Exit Claude Code in the terminal. Continue in chat refuses while Claude

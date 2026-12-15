@@ -2003,9 +2003,16 @@ Code that runs again or starts a host beside one:
 host's own startup check cover a remote session too. The Chat button stays
 the manual way back.
 
+**Resume, from another mod.** Another mod writes `agent-chat.resume` in the
+same shape as `agent-chat.switch` and runs the app command
+`agent-chat.resume`. The chat copy whose pane and session the entry names
+takes it and runs the Ended bar's Resume, with the same checks. A chat that
+cannot resume, because its session still runs or Claude Code no longer has
+the session, starts nothing and gives a notice.
+
 | Name | Value | What it bounds |
 |---|---|---|
-| switch hand-off | 10 s | Age of an `agent-chat.switch` or `agent-chat.takeover` entry, past which a copy takes it as no request |
+| switch hand-off | 10 s | Age of an `agent-chat.switch`, `agent-chat.resume` or `agent-chat.takeover` entry, past which a copy takes it as no request |
 | switch run | 120 s | Age of an `agent-chat.switching` or `agent-chat.taking` entry, past which a switch no longer counts as running |
 | end wait | 30 s | Wait for the host to end after the switch's `stop` |
 | show wait | 10 s | Wait for the new terminal to show in Herdr's pane list |

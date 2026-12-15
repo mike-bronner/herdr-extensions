@@ -4,6 +4,7 @@ import { EXIT_WAIT_MS, SWITCH_LABEL, claudeSession, claudeState, continueText, e
 
 export const HOSTED_KEY = "agent-chat.hosted";
 export const SWITCH_KEY = "agent-chat.switch";
+export const RESUME_KEY = "agent-chat.resume";
 export const SWITCHING_KEY = "agent-chat.switching";
 export const TAKEOVER_KEY = "agent-chat.takeover";
 export const TAKING_KEY = "agent-chat.taking";

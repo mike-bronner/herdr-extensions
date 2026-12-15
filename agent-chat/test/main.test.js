@@ -68,7 +68,7 @@ const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS, transcriptArgs } = await import("../mods/agent-chat/continue.js");
-const { HOSTED_KEY, SWITCHING_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
+const { HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
 const { filesKey } = await import("../mods/agent-chat/attach.js");
 const { REFRESH_MS, lostNote } = await import("../mods/agent-chat/keep.js");
@@ -6025,6 +6025,125 @@ test("two chat panes on one session: a switch request for pane B is taken only b
   assert.ok(b.switching);
   assert.deepEqual(store["agent-chat.switch"], {});
   await until(() => controlFiles("stop").length === 1);
+});
+
+const RESUME_UNSENT = { at: 1, code: 0, reason: "stopped", unsent: [UNSENT_ITEM] };
+const tell = (listening, command) => listening.splice(0).forEach((resolve) => resolve(command));
+const askResume = (pane, session = SESSION_ID, at = Date.now()) => (store[RESUME_KEY] = { [pane]: { session, at } });
+
+function resumeHere(panes = [SWITCH_PANE]) {
+  livePanes = panes.map((pane) => ({ pane, terminal: null, mod: "agent-chat", tab: "tab1" }));
+  store[HOSTED_KEY] = { [SWITCH_PANE]: { session: SESSION_ID, machine: null } };
+}
+
+test("the resume command runs the Ended bar's Resume only in the chat whose pane and session the request names, while the request is fresh", async () => {
+  const listening = listen();
+  const { view, calls } = await endedPane([exitOf("stopped", [UNSENT_ITEM])], RESUME_UNSENT);
+  resumeHere();
+  resuming(calls);
+  for (const [pane, session, at, why] of [["chat-b", SESSION_ID, Date.now(), "another pane"], [SWITCH_PANE, NEW_SESSION, Date.now(), "another session"], [SWITCH_PANE, SESSION_ID, Date.now() - SWITCH_MS, "a stale request"]]) {
+    askResume(pane, session, at);
+    tell(listening, "resume");
+    await settle();
+    assert.deepEqual(hostRuns(calls), [], why);
+    assert.ok(view.chat.end && !view.chat.resume, why);
+  }
+  assert.deepEqual(notes, []);
+  askResume(SWITCH_PANE);
+  tell(listening, "switch");
+  await settle();
+  assert.deepEqual(hostRuns(calls), [], "the switch command leaves a resume request alone");
+  assert.deepEqual(Object.keys(store[RESUME_KEY]), [SWITCH_PANE]);
+  tell(listening, "resume");
+  await until(() => view.chat.attached && !view.chat.end && seen(view).includes("Host reply 1"));
+  assert.deepEqual(hostRuns(calls), [SESSION_ID]);
+  assert.deepEqual(store[RESUME_KEY], {});
+  assert.equal(globalThis.box.text, "Then run the tests.", "the unsent message goes back in the box, as the Ended bar's Resume puts it");
+  assert.deepEqual(notes, []);
+});
+
+test("of two chat panes on one ended session, a resume request for pane B is taken only by the copy in pane B", async () => {
+  const { view: a, calls } = await endedPane([exitOf("stopped")], STOPPED);
+  const { view: b } = await open({ session: SESSION_ID, machine: null, pane: "chat-b" });
+  await until(() => b.chat.end);
+  resumeHere([SWITCH_PANE, "chat-b"]);
+  resuming(calls);
+  askResume("chat-b");
+  globalThis.shownProps = { session: SESSION_ID, machine: null, pane: SWITCH_PANE };
+  a.resumeAsked(context());
+  await settle();
+  assert.ok(!a.chat.resume);
+  assert.deepEqual(Object.keys(store[RESUME_KEY]), ["chat-b"]);
+  globalThis.shownProps = { session: SESSION_ID, machine: null, pane: "chat-b" };
+  b.resumeAsked(context());
+  assert.ok(b.chat.resume?.busy);
+  assert.deepEqual(store[RESUME_KEY], {});
+  await until(() => b.chat.attached && !b.chat.end);
+  assert.deepEqual(hostRuns(calls), [SESSION_ID]);
+  assert.ok(a.chat.end);
+  assert.deepEqual(notes, []);
+});
+
+test("a resume request for a chat whose session still runs, or whose session Claude Code no longer has, starts nothing and gives a notice that says why", async () => {
+  const running = await sessionPane();
+  resumeHere();
+  askResume(SWITCH_PANE);
+  running.view.resumeAsked(context());
+  await settle();
+  assert.deepEqual(notes.map(({ body, level }) => [body, level]), [["This chat's session still runs, so there is nothing to resume.", "info"]]);
+  assert.deepEqual(store[RESUME_KEY], {});
+  assert.deepEqual(hostRuns(running.calls), []);
+
+  notes = [];
+  const missing = await endedPane([exitOf("session-not-found")], { at: 1, code: 6, reason: "session-not-found", unsent: [] });
+  resumeHere();
+  resuming(missing.calls);
+  askResume(SWITCH_PANE);
+  missing.view.resumeAsked(context());
+  await settle();
+  assert.deepEqual(notes.map(({ body }) => body), ["This chat's session cannot be resumed, so it was not resumed. The chat says why."]);
+  assert.deepEqual(hostRuns(missing.calls), []);
+  assert.ok(!missing.view.chat.resume);
+});
+
+test("a resume request while a switch holds the session, or while another host runs it, starts nothing and says why in the Ended bar, as Resume does", async () => {
+  const held = await endedPane([exitOf("stopped")], STOPPED);
+  resumeHere();
+  resuming(held.calls);
+  store["agent-chat.switching"] = { [SESSION_ID]: Date.now() };
+  askResume(SWITCH_PANE);
+  held.view.resumeAsked(context());
+  await until(() => held.view.chat.resume?.failure);
+  assert.match(held.view.chat.resume.failure.reason, /^A switch of this session to a terminal has not reported its end, so it was not resumed\./);
+  assert.ok(draw(held.view).includes(held.view.chat.resume.failure.reason));
+  assert.deepEqual(hostRuns(held.calls), []);
+
+  store["agent-chat.switching"] = {};
+  const elsewhere = await endedPane([exitOf("stopped")], STOPPED);
+  resumeHere();
+  resuming(elsewhere.calls, { sessions: () => ({ code: 0, stdout: JSON.stringify({ sessions: [{ session_id: SESSION_ID, host: "alive" }] }), stderr: "" }) });
+  askResume(SWITCH_PANE);
+  elsewhere.view.resumeAsked(context());
+  await until(() => elsewhere.view.chat.resume?.failure);
+  assert.equal(elsewhere.view.chat.resume.failure.error, "running");
+  draw(elsewhere.view);
+  assert.ok(hasId("chat-ended-note"));
+  assert.deepEqual(hostRuns(elsewhere.calls), []);
+  assert.deepEqual(notes, []);
+});
+
+test("a resume request for a pane Herdr no longer lists is taken by no chat and starts nothing", async () => {
+  const listening = listen();
+  const { view, calls } = await endedPane([exitOf("stopped")], STOPPED);
+  resumeHere([]);
+  resuming(calls);
+  askResume(SWITCH_PANE);
+  tell(listening, "resume");
+  await settle();
+  assert.deepEqual(hostRuns(calls), []);
+  assert.ok(view.chat.end && !view.chat.resume);
+  assert.deepEqual(Object.keys(store[RESUME_KEY]), [SWITCH_PANE]);
+  assert.deepEqual(notes, []);
 });
 
 test("New chat holds the carried draft in exactly one new chat: a refused split clears it and allows another try, a refused swap or close keeps the new chat and refuses a second New chat, and the ended chat keeps its own draft", async () => {
