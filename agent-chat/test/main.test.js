@@ -2852,6 +2852,52 @@ test("a session pane asks for the end again while its layout grows, so its last 
   assert.equal(cx.notified, still);
 });
 
+const lastRow = (view) => `row-${view.list.at(-1).key}`;
+
+for (const [what, id] of [["its last row grows", lastRow], ["the message box takes more height", () => "chat-rows"]]) {
+  test(`a following session pane asks for the end again in the frame after ${what}, without waiting for the clock`, async () => {
+    const { view, cx } = await sessionPane();
+    at(800, 100, 900);
+    draw(view);
+    at(800, 100, 960);
+    const before = cx.notified;
+    handler("on_size_change", id(view))({ width: 400, height: 160 }, cx);
+    assert.equal(cx.notified, before + 1);
+    scrolled = [];
+    draw(view);
+    assert.deepEqual(scrolled, [endOf(view)]);
+  });
+
+  test(`a session pane scrolled up to read stays where it is when ${what}`, async () => {
+    const { view, cx } = await sessionPane();
+    at(800, 100, 900);
+    draw(view);
+    handler("on_scroll_wheel", "chat-wheel")({ delta: { x: 0, y: 30 } }, cx);
+    at(700, 100, 960);
+    const before = cx.notified;
+    handler("on_size_change", id(view))({ width: 400, height: 160 }, cx);
+    assert.equal(cx.notified, before);
+    scrolled = [];
+    draw(view);
+    assert.deepEqual(scrolled, []);
+  });
+
+  test(`a session pane scrolled up without the wheel, by the scrollbar or a key, stays where it is when ${what}`, async () => {
+    const { view, cx } = await sessionPane();
+    at(800, 100, 900);
+    draw(view);
+    at(700, 100, 960);
+    assert.equal(view.stick.pinned, true, "no wheel event has stopped the follow yet");
+    const before = cx.notified;
+    handler("on_size_change", id(view))({ width: 400, height: 160 }, cx);
+    assert.equal(cx.notified, before + 1);
+    scrolled = [];
+    draw(view);
+    assert.deepEqual(scrolled, []);
+    assert.equal(view.stick.pinned, false);
+  });
+}
+
 const RULE = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "touch x.txt" }], behavior: "allow", destination: "localSettings" }, { type: "setMode", mode: "acceptEdits", destination: "session" }];
 const bashRequest = (id, extra = {}) => ({ request_id: id, type: "permission", tool_name: "Bash", display_name: "Bash", input: { command: "touch x.txt", description: "Make x.txt" }, description: "Make x.txt", suggestions: RULE, blocked_path: null, tool_use_id: `toolu_${id}`, parent_tool_use_id: null, agent_id: null, decision_reason_type: null, ...extra });
 const bashCall = (id) => ({ kind: "sdk", msg: { type: "assistant", uuid: `bash-${id}`, parent_tool_use_id: null, message: { id: `m-bash-${id}`, role: "assistant", content: [{ type: "tool_use", id: `toolu_${id}`, name: "Bash", input: { command: "touch x.txt", description: "Make x.txt" } }] } } });

@@ -1425,6 +1425,10 @@ export default class AgentChat extends View {
     if (this.stick.pinned && !was) this.state = { ...this.state, shown: WINDOW };
   }
 
+  settle(cx) {
+    if (this.stick.pinned) cx.notify();
+  }
+
   wheel(event) {
     if (event?.delta?.y > 0) this.stick = { ...this.stick, pinned: false };
     else this.observe();
@@ -1556,6 +1560,7 @@ export default class AgentChat extends View {
     if (at >= 0) this.scroll.scroll_to_item(at);
     this.reveal = null;
     return v_flex().id("chat-wheel").relative().flex_1().min_h(0).on_scroll_wheel((e) => this.wheel(e)).child(v_flex().id("chat-rows").absolute().inset_0().px(12).pt(8).overflow_y_scroll().track_scroll(this.scroll)
+      .on_size_change((_size, cx) => this.settle(cx))
       .when(earlier, (el) => el.child(div().id("chat-earlier").py(6).text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
         .on_click((_e, cx) => {
           this.stick = { ...this.stick, pinned: false };
@@ -1715,6 +1720,7 @@ export default class AgentChat extends View {
     const focus = selected && this.h.is_focused();
     const base = div().id(`row-${key}`).w_full().max_w(MEASURE).mx_auto().min_w(0).pl(row.depth * 16).rounded(6).border_l(2)
       .border_color(selected ? (focus ? t.accent : t.border) : "#00000000")
+      .on_size_change((_size, cx) => this.settle(cx))
       .on_click((_e, cx) => this.click(key, cx));
     if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
     if (item.kind === "prompt") return base.mt(14).mb(6).child(v_flex().gap(8).px(12).py(8).rounded(10).bg(t.selection)
