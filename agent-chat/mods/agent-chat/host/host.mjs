@@ -1816,7 +1816,7 @@ async function liveChain(path, halted) {
   let leaf = null;
   for await (const entry of transcriptEntries(path, halted)) {
     if (typeof entry.uuid !== "string") continue;
-    parents.set(entry.uuid, entry.type === "system" && entry.subtype === "compact_boundary" ? null : entry.parentUuid);
+    parents.set(entry.uuid, entry.type === "system" && entry.subtype === "compact_boundary" ? entry.logicalParentUuid : entry.parentUuid);
     if ((entry.type === "user" || entry.type === "assistant") && entry.isSidechain !== true) leaf = entry.uuid;
   }
   const live = new Set();

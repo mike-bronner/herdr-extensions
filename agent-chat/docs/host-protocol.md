@@ -1305,8 +1305,9 @@ running Node's version. It also checks that the SDK loads.
 ## History
 
 `--resume` does not replay old messages. So at a resume the host replays
-the transcript itself, before the SDK starts. History shows what Claude
-Code remembers: the live chain of the conversation, not every entry.
+the transcript itself, before the SDK starts. History shows the live
+chain of the conversation, not every entry, and it reaches back across
+each compaction.
 
 - The transcript is `<session id>.jsonl` in the transcript folder of the
   host's working folder (see "`sessions`").
@@ -1331,17 +1332,26 @@ Code remembers: the live chain of the conversation, not every entry.
 - The host reads the file twice, each time as a stream. A line that does
   not parse, or is not a JSON object, is passed over.
 - The first read finds the live chain. The host keeps each entry's `uuid`
-  and `parentUuid`, with no parent for a `compact_boundary`. From the
-  newest `user` or `assistant` entry whose `isSidechain` is not true, it
-  follows `parentUuid` back until a `compact_boundary`, a parent the file
-  does not hold, or an entry it already visited. This leaves out the turns
-  a rewind abandoned, as Claude Code does.
+  and its parent. The parent is `parentUuid`, except on a
+  `compact_boundary`, where it is `logicalParentUuid`. Claude Code writes a
+  boundary with a null `parentUuid`, and `logicalParentUuid` names the
+  last entry before the compaction. From the newest `user` or `assistant`
+  entry whose `isSidechain` is not true, the host follows the parents back
+  until a parent the file does not hold, or an entry it already visited.
+  A missing or non-string parent ends the walk too. Each entry joins the
+  chain at most once, so a malformed transcript cannot loop the walk. This
+  leaves out the turns a rewind abandoned, as Claude Code does.
 - The second read writes one `history` line per live-chain entry of type
   `user` or `assistant`, and per `system/compact_boundary`, in file order.
   Other entries are passed over.
+- The chain crosses every compaction. So the entries that Claude Code
+  kept across a compaction, and the older conversation, replay before the
+  `system/compact_boundary`. The compaction summary, a `user` entry with
+  `isCompactSummary`, replays after it, and the newer entries follow.
 - The host keeps the newest entries within **history** and counts the rest
-  in `history_end.skipped`. Each line passes the cut rule before the host
-  measures it.
+  in `history_end.skipped`. Entries from before a compaction count toward
+  these limits too. Each line passes the cut rule before the host measures
+  it.
 - With no transcript, the host writes `history_end` with `count` 0, and
   Claude Code then ends the run as `session-not-found`. A transcript that
   cannot be read gets a `warn` notice, then the same `history_end`, and the
@@ -1349,9 +1359,7 @@ Code remembers: the live chain of the conversation, not every entry.
 - A signal or a lost lock during the replay ends it at once, with no
   `history_end`, and the SDK does not start.
 
-Entries a compaction preserved from before its boundary are not replayed,
-because the chain walk stops at the boundary. The mod draws `history` lines
-with the same normalizer as `sdk` lines.
+The mod draws `history` lines with the same normalizer as `sdk` lines.
 
 ## Status in Herdr
 
