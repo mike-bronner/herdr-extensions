@@ -125,15 +125,11 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 - Herdr.app. The list is a copy of Herdr 0.1.21's `sheet-side`.
 - [`agent-chat`](../agent-chat) for the chat rows. Without it, the list shows
   the terminal agents only.
-- For the **+** button, the `agent-chat` from the `feat/agent-chat-new-tab`
-  branch, which has the `open` request for chat tabs. Install that agent-chat
-  in the app's mods before you copy this agent-inbox there.
-  - An older agent-chat opens no chat tab. It takes the request into its
-    Continue in chat launcher, because Herdr adds `overlay` to an overlay's
-    props. The launcher finds no terminal to continue, and draws its "Focus a
-    terminal first" view inside the request's 1×1 window, which has no frame.
-  - Nothing closes that window. So each click leaves one more window open
-    that you cannot see, and shows no notice.
+- For the **+** button, an `agent-chat` that handles the `open` request for
+  chat tabs (see agent-chat's README, "Open a tab or space with a chat").
+  Install it in the app's mods before you copy this agent-inbox there.
+  - An older agent-chat opens no chat tab. Each click leaves one more
+    invisible window open, and shows no notice.
 
 ## Limits
 
