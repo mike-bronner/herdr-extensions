@@ -40,6 +40,7 @@ jobs:
           - folder: browser-panel
           - folder: copy-indicator
           - folder: agent-chat
+          - folder: agent-inbox
           - folder: notification-badge
             pattern: tests/*.test.mjs
           - folder: project-finder

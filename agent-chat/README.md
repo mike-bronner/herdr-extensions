@@ -4,7 +4,7 @@ A mod for [Herdr.app](https://herdr.dev) that runs Claude Code sessions as
 chats. Each chat pane talks to a host process that runs Claude Code through
 the Agent SDK in stream-json mode, the way the Claude desktop app does.
 
-This folder has three mods:
+This folder has two mods:
 
 - `mods/agent-chat`: the chat pane. Its `host` folder holds the host,
   `host.mjs`, which the mod installs on each machine that runs a session.
@@ -14,8 +14,9 @@ This folder has three mods:
 - `mods/agent-chat-pane`: a copy of Herdr's `sheet-pane` header with a
   Chat | Terminal switch, and the palette's **Continue in chat**. These two are
   the ways into a chat.
-- `mods/agent-chat-side`: a copy of Herdr's `sheet-side` sidebar whose agents
-  list also shows each open chat (see "Chats in the agents list").
+
+Other mods can read each chat's status. "Chat status for other mods" below is
+that contract.
 
 ## What it does
 
@@ -144,17 +145,35 @@ This folder has three mods:
   the **Latest** pill above the box.
 - Shows the last 150 rows. **Show 150 earlier** at the top loads more.
 
-## Chats in the agents list
+## Chat status for other mods
 
-With the `agent-chat-side` agents list in your layout, each open chat pane
-shows as a row beside the terminal agents.
+Herdr gives a chat pane no status, and its agents list does not show a chat.
+agent-chat publishes each chat's status as data instead, so another mod, such
+as [`agent-inbox`](../agent-inbox), can read it. A mod imports only from its
+own folder, so each reader keeps its own copy of this lookup.
 
-- The row has the chat icon and the chat's status: working, **Needs you**
-  while Claude waits for you, done after a turn you have not seen, or idle.
-  It counts in the list's heading, and `agent.next` and `agent.prev` reach it.
-- A click on the row focuses the chat pane.
-- The pin on the row pins the chat, as on a terminal agent.
-- Terminal agent rows are as in Herdr's `sheet-side` list.
+- **Chat pane:** a pane whose `mod` is `agent-chat`.
+- **Hosted map:** the shared value `agent-chat.hosted` maps each chat pane's
+  id to `{ session, machine }`. `session` is the Claude Code session id, a
+  lower-case UUID. Read any other value as no session.
+- **Host terminal:** each session runs in a terminal with no pane, labeled
+  `agent-chat.session=<session id>`. Use only a terminal whose `state` is
+  `live`.
+- **Status:** the host reports `idle`, `working` or `blocked` over OSC 7501,
+  and Herdr shows it as the host terminal's `status`. `blocked` means Claude
+  waits for you. The report format is in
+  [docs/host-protocol.md](docs/host-protocol.md).
+- **Done:** a chat is done when its host is `idle`, the host's `turn` is an
+  integer above 0, and the host's `herdr.seen` label is not that turn as
+  text. Any other `idle` chat is idle. Any status but `idle`, `working` or
+  `blocked` means the chat has no status.
+- **Seen:** `agent-chat-pane` sets `herdr.seen=<turn>` on the host terminal
+  while the chat pane has focus in the active window. A reader never sets
+  it.
+
+`mods/agent-chat-pane/pair.js` holds agent-chat's own copy of the lookup.
+A change to any line above changes the contract: change each reader's copy
+with it. agent-inbox's tests check that its copy agrees with `pair.js`.
 
 ## Start a chat
 
@@ -387,13 +406,12 @@ stops typing.
    git clone https://github.com/mike-bronner/herdr-extensions.git
    ```
 
-2. Copy the three mods. Keep the folder names, because the mods find each
-   other by them.
+2. Copy both mods. Keep the folder names, because the mods find each other
+   by them.
 
    ```sh
    cp -R herdr-extensions/agent-chat/mods/agent-chat ~/.config/herdr-app/mods/agent-chat
    cp -R herdr-extensions/agent-chat/mods/agent-chat-pane ~/.config/herdr-app/mods/agent-chat-pane
-   cp -R herdr-extensions/agent-chat/mods/agent-chat-side ~/.config/herdr-app/mods/agent-chat-side
    ```
 
 3. Check them:
@@ -401,7 +419,6 @@ stops typing.
    ```sh
    herdr-app check ~/.config/herdr-app/mods/agent-chat
    herdr-app check ~/.config/herdr-app/mods/agent-chat-pane
-   herdr-app check ~/.config/herdr-app/mods/agent-chat-side
    ```
 
 4. In your layout, point the pane header at the copy. Change
@@ -410,11 +427,6 @@ stops typing.
    first with `layout.clone`. Without this step, the header has no Chat |
    Terminal switch and the palette has no **Continue in chat**, so no chat
    can be opened.
-5. To list the chats with the agents, point the layout's agents block at the
-   copy. Change
-   `"content": { "mod": "sheet-side", "props": { "part": "agents" } }` to
-   `"mod": "agent-chat-side"`, and keep `"part": "agents"`. Leave the other
-   `sheet-side` blocks as they are.
 
 You can also give your Herdr agent the address
 https://github.com/mike-bronner/herdr-extensions/tree/main/agent-chat and
@@ -427,29 +439,26 @@ and a chat installs it again when its version changes.
 ## Update
 
 Every commit to `main` ships. The mods never update by themselves. Pull the
-clone, then replace the three folders:
+clone, then replace both folders:
 
 ```sh
 git -C herdr-extensions pull
-rm -rf ~/.config/herdr-app/mods/agent-chat ~/.config/herdr-app/mods/agent-chat-pane ~/.config/herdr-app/mods/agent-chat-side
+rm -rf ~/.config/herdr-app/mods/agent-chat ~/.config/herdr-app/mods/agent-chat-pane
 cp -R herdr-extensions/agent-chat/mods/agent-chat ~/.config/herdr-app/mods/agent-chat
 cp -R herdr-extensions/agent-chat/mods/agent-chat-pane ~/.config/herdr-app/mods/agent-chat-pane
-cp -R herdr-extensions/agent-chat/mods/agent-chat-side ~/.config/herdr-app/mods/agent-chat-side
 herdr-app check ~/.config/herdr-app/mods/agent-chat
 herdr-app check ~/.config/herdr-app/mods/agent-chat-pane
-herdr-app check ~/.config/herdr-app/mods/agent-chat-side
 ```
 
 ## Remove
 
 1. End each chat's session with `/exit`, then close every chat pane.
-2. Point your layout's pane header back at `"mod": "sheet-pane"`, and its
-   agents block back at `"mod": "sheet-side"`.
+2. Point your layout's pane header back at `"mod": "sheet-pane"`.
 3. Delete the mods, the image folder and the hosts, on each machine that ran
    a session:
 
    ```sh
-   rm -rf ~/.config/herdr-app/mods/agent-chat ~/.config/herdr-app/mods/agent-chat-pane ~/.config/herdr-app/mods/agent-chat-side
+   rm -rf ~/.config/herdr-app/mods/agent-chat ~/.config/herdr-app/mods/agent-chat-pane
    rm -rf ~/.config/herdr-app/mods/agent-chat-images
    rm -rf ~/.config/herdr-app/agent-chat
    ```
@@ -474,13 +483,9 @@ herdr-app check ~/.config/herdr-app/mods/agent-chat-side
 - An SVG file named in a reply can pass the pane's checks and still make
   the pane slow while it draws, through a filter or marker that a style
   block applies to many elements.
-- A chat's status in its header and in the agents list is not checked for
-  a session on another machine. Herdr may not list that machine's host
-  terminal to mods, and then the chat shows no status there.
-- The `agent-chat-side` list keeps its own local storage. The first time it
-  runs, the Idle section, helper folds and agent ages start fresh.
-- `agent-chat-side` is a copy of Herdr 0.1.21's `sheet-side`. It does not
-  get Herdr's later changes to that list.
+- A chat's status in its header is not checked for a session on another
+  machine. Herdr may not list that machine's host terminal to mods, and then
+  the chat shows no status there.
 
 ## How it works
 

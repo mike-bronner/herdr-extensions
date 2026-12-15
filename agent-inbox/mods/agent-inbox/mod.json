@@ -1,5 +1,5 @@
 {
   "place": "none",
-  "title": "Agent chat sidebar",
+  "title": "Agent inbox",
   "cloned_from": { "name": "sheet-side", "version": "0.1.21" }
 }
