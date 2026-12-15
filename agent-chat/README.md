@@ -134,6 +134,10 @@ Claude Code found no conversation for the session, the bar offers **New
 chat** instead, which starts a new session in the same folder in this
 chat's place.
 
+When a session runs an older host after an update, the chat restarts it on
+the current host by itself, once nothing would be lost: no turn runs, no
+question or permission waits, and no message waits to be sent.
+
 When the link to a remote machine drops, the chat shows **Reconnecting**
 and goes on where it stopped once the link is back.
 

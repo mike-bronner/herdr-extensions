@@ -239,5 +239,6 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
     reset,
     stranded,
     turns,
+    busy: () => live().length > 0,
   };
 }

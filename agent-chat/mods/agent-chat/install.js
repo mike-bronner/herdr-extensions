@@ -60,7 +60,7 @@ export function createInstaller({ source, root, exec, read }) {
     return args;
   }
 
-  const readyOf = (machine, version) => ({ ok: true, root: machine ? REMOTE_ROOT : root, host: `${machine ? REMOTE_ROOT.slice(2) : root}/host/${version.version}/host.mjs` });
+  const readyOf = (machine, version) => ({ ok: true, root: machine ? REMOTE_ROOT : root, host: `${machine ? REMOTE_ROOT.slice(2) : root}/host/${version.version}/host.mjs`, version: version.version });
 
   async function current(machine, version) {
     const found = replyOf(await exec("node", [readyOf(machine, version).host, "version"], { on: machine }));

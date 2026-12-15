@@ -393,7 +393,7 @@ test("a launch checks the install on the machine first, then runs hc run, and re
   };
   const shown = [];
   const ready = await launchChat({ id: ID, start: { folder: "/work/demo" }, installer: launcher(io), io, show: (patch) => shown.push(patch) });
-  assert.deepEqual(ready, { ok: true, root: ROOT, host: HOST });
+  assert.deepEqual(ready, { ok: true, root: ROOT, host: HOST, version: OWN.version });
   assert.deepEqual(order, ["exec version", "hc run"]);
   assert.deepEqual(io.execs[0], { command: "node", args: [HOST, "version"], options: { on: null } });
   assert.deepEqual(shown.filter((patch) => "starting" in patch), [{ starting: true }, { starting: false, address: "t35" }]);
@@ -421,7 +421,7 @@ test("a launch while another caller's version check never settles installs the h
   installer.ensure(null);
   const shown = [];
   const ready = await launchChat({ id: ID, start: { folder: "/work/demo" }, installer, io, show: (patch) => shown.push(patch) });
-  assert.deepEqual(ready, { ok: true, root: ROOT, host: HOST });
+  assert.deepEqual(ready, { ok: true, root: ROOT, host: HOST, version: OWN.version });
   assert.deepEqual(shown.filter((patch) => "install" in patch).map((patch) => patch.install.state), ["checking", "installing", "ready"]);
   assert.deepEqual(kinds(io).filter((kind) => kind === "run"), ["run"]);
   assert.deepEqual(shown.at(-1), { starting: false, address: "t35" });
@@ -429,7 +429,7 @@ test("a launch while another caller's version check never settles installs the h
 
 test("a launch with no start to make only checks the install, and runs no hc", async () => {
   const io = hostIo();
-  assert.deepEqual(await launchChat({ id: ID, installer: launcher(io), io, show: () => {} }), { ok: true, root: ROOT, host: HOST });
+  assert.deepEqual(await launchChat({ id: ID, installer: launcher(io), io, show: () => {} }), { ok: true, root: ROOT, host: HOST, version: OWN.version });
   assert.deepEqual(io.hcs, []);
 });
 
@@ -645,7 +645,7 @@ const resumeOf = (io, machine = null) => resumeChat({ id: ID, machine, installer
 test("a resume checks the install, reads state.json, asks sessions, keeps the unsent messages, then runs hc run with --resume in state.json's folder", async () => {
   const io = resumeIo();
   const outcome = await resumeOf(io);
-  assert.deepEqual(outcome, { ready: { ok: true, root: ROOT, host: HOST }, address: "t35" });
+  assert.deepEqual(outcome, { ready: { ok: true, root: ROOT, host: HOST, version: OWN.version }, address: "t35" });
   assert.deepEqual(io.order, ["exec version", "read", "exec sessions", "keep", "hc run", "read"]);
   assert.deepEqual(io.execs.find((call) => call.args[1] === "sessions"), { command: "node", args: [HOST, "sessions", "--cwd", "/work/demo"], options: { on: null, timeout: TAIL_TIMEOUT_MS } });
   assert.deepEqual(io.kept, [UNSENT]);
@@ -676,7 +676,7 @@ test("a resume does not take the old run's state.json as its start, and waits a 
 
 test("a resume of a host that still runs, such as one another pane resumed, only reattaches, and keeps none of the old run's unsent messages", async () => {
   const io = resumeIo({ state: { ...ENDED_STATE, ended: null, beat_at: 10 ** 12, queue: { paused: false, items: UNSENT } } });
-  assert.deepEqual(await resumeOf(io), { ready: { ok: true, root: ROOT, host: HOST } });
+  assert.deepEqual(await resumeOf(io), { ready: { ok: true, root: ROOT, host: HOST, version: OWN.version } });
   assert.deepEqual(io.hcs, []);
   assert.deepEqual(io.kept, [[]]);
   assert.ok(!io.order.includes("exec sessions"));
@@ -781,6 +781,11 @@ test("each exit reason the doc lists has its own Ended text, and the error, the 
   assert.match(endText({ reason: "signal", signal: "SIGTERM" }), /SIGTERM/);
   assert.notEqual(endText({ reason: "stopped" }, 2), endText({ reason: "stopped" }));
   assert.notEqual(endText({ reason: "stopped" }, 2), endText({ reason: "stopped" }, 1));
+});
+
+test("a stop the mod sent to restart an older host has its own Ended text in place of the stopped one", () => {
+  assert.equal(endText({ reason: "stopped", upgrade: true }), "The agent-chat host stopped to restart on the current version.");
+  assert.equal(endText({ reason: "stopped" }), "The session was stopped.");
 });
 
 test("endText keeps only the last ERROR_CHARS of a long error, and an error of white space alone adds nothing", () => {

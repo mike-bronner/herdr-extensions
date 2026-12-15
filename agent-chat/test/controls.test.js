@@ -123,3 +123,19 @@ test("a failed delivery or the end of the host drops the pending command, so its
   controls.end();
   assert.equal(controls.line(ack(13, "interrupt", { ok: true, result: { still_queued: [] } })), null);
 });
+
+test("the controls are busy while any command waits for its ack, and not once its ack, failure or the end drops it", () => {
+  const controls = createControls();
+  assert.equal(controls.busy(), false);
+  controls.sent(controlCommand("set_effort", "high", meta(20)));
+  assert.equal(controls.busy(), true);
+  controls.line(ack(20, "set_effort", { ok: true, result: { effort: "high" } }));
+  assert.equal(controls.busy(), false, "acked");
+  const failed = controlCommand("set_model", "haiku", meta(21));
+  controls.sent(failed);
+  controls.failed(failed);
+  assert.equal(controls.busy(), false, "failed");
+  controls.sent(controlCommand("set_permission_mode", "plan", meta(22)));
+  controls.end();
+  assert.equal(controls.busy(), false, "ended");
+});

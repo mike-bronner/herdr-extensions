@@ -59,6 +59,7 @@ export function createControls() {
     failed: (command) => mine.delete(command.id),
     pending: (command) => mine.has(command.id),
     sending: (cmd) => [...mine.values()].some((entry) => entry.cmd === cmd),
+    busy: () => mine.size > 0,
     line: (entry) => (isObject(entry) && entry.kind === "ack" ? ack(entry) : null),
     picked: () => picked,
     end: () => mine.clear(),

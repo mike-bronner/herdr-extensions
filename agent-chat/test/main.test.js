@@ -5671,3 +5671,261 @@ test("in a session pane, a screenshot that cannot be read attaches nothing, the 
   assert.deepEqual(command.paths, [notes]);
   assert.ok(!JSON.stringify(command).includes("Screenshot 2"));
 });
+
+const OLD_HOST = { version: "0.9.0", bangs: [], pending_context: 0, tasks: [] };
+const stopsSent = () => inboxOf().map(inboxCommand).filter((command) => command.cmd === "stop");
+const RUNNING_TASK = { task_id: "t1", tool_use_id: "toolu_t1", description: "Explore the repo", subagent_type: "Explore", task_type: "local_agent", started_at: 1, step: null, last_tool_name: null, usage: null };
+
+async function hostMoves(view, lines, patch) {
+  hostAppend(SESSION_ID, lines, patch);
+  await view.source.tick();
+  await settle();
+}
+
+test("an older local host whose chat is quiet gets a stop, and the mod resumes the session on its own host version once the host ends", async () => {
+  const { view, cx, calls } = await sessionPane({ patch: { ...OLD_HOST, cwd: RESUME_CWD, session_id: SESSION_ID } });
+  await until(() => stopsSent().length === 1);
+  const [stop] = stopsSent();
+  assert.deepEqual(stop, { protocol: 1, id: stop.id, from: view.from, at: stop.at, cmd: "stop" });
+  typeIn("Next step.", cx);
+  pressEnter(cx);
+  await until(() => view.compose.note);
+  assert.equal(view.compose.note, "Not sent: the agent-chat host restarts on the current version. Your text stays in the box.");
+  assert.equal(globalThis.box.text, "Next step.");
+  assert.equal(inboxOf().length, 1, "only the stop is in the inbox");
+  let start;
+  resuming(calls, { run: () => new Promise((resolve) => (start = resolve)) });
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => start);
+  assert.equal(view.chat.end.upgrade, true);
+  assert.ok(seen(view).includes("The agent-chat host stopped to restart on the current version."));
+  hostResumes([historyPrompt(1), sdkReply(1)]);
+  hostAppend(SESSION_ID, [], { version: OWN.version });
+  start({ code: 0, stdout: JSON.stringify({ address: "t36" }), stderr: "" });
+  await until(() => view.chat.attached && !view.chat.end && view.chat.address === "t36");
+  assert.deepEqual(hcCalls(calls, "run").at(-1).slice(-7), ["--", "node", chatHostPath, "run", "--id", SESSION_ID, "--resume"]);
+  assert.equal(hcCalls(calls, "run").length, 1);
+  await hostMoves(view, [], {});
+  assert.equal(stopsSent().length, 1, "the restarted host runs the mod's own version, so it gets no second stop");
+  pressEnter(cx);
+  await until(() => inboxOf().map(inboxCommand).some((command) => command.cmd === "user" && command.text === "Next step."));
+});
+
+test("an older host gets no stop while a turn runs, the host queues an item, a task runs or the chat's own message waits, and gets one once all of them clear", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: OLD_HOST });
+  await settle();
+  assert.deepEqual(stopsSent(), [], "a running turn");
+  typeIn("Then commit.", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  const { id, text } = inboxCommand(inboxOf()[0]);
+  await hostMoves(view, [], { session_state: "idle", queue: { paused: false, items: [{ qid: id, text, paths: [], at: 1 }] } });
+  assert.deepEqual(stopsSent(), [], "a queued item");
+  await hostMoves(view, [], { queue: { paused: false, items: [] }, tasks: [RUNNING_TASK] });
+  assert.deepEqual(stopsSent(), [], "a running task");
+  await hostMoves(view, [], { tasks: [] });
+  assert.deepEqual(pendingRows(view).map(([, state]) => state), ["sending"]);
+  assert.deepEqual(stopsSent(), [], "the chat's own message the host has not taken");
+  await hostMoves(view, [{ kind: "taken", qids: [id], uuid: "m1", replay_uuid: "r1" }], {});
+  await hostMoves(view, [], {});
+  await until(() => stopsSent().length === 1);
+});
+
+test("an older host gets no stop while a question waits for its answer, and gets one once the turn it belongs to ends", async () => {
+  const { view } = await sessionPane({ state: "requires_action", requests: [{ ...askRequest("q-9"), seq: 1 }], patch: OLD_HOST });
+  await settle();
+  assert.equal(view.cards.length, 1);
+  await hostMoves(view, [], { session_state: "idle" });
+  assert.deepEqual(stopsSent(), [], "an open request, even with the session idle");
+  await hostMoves(view, [], { session_state: "running", requests: [] });
+  assert.deepEqual(stopsSent(), [], "the turn still runs");
+  await hostMoves(view, [], { session_state: "idle" });
+  await until(() => stopsSent().length === 1);
+});
+
+test("a host of the mod's own version or a newer one gets no stop when the chat is quiet", async () => {
+  for (const version of [OWN.version, "99.0.0"]) {
+    const { view } = await sessionPane({ patch: { ...OLD_HOST, version } });
+    await hostMoves(view, [], {});
+    assert.deepEqual(stopsSent(), [], version);
+    assert.equal(view.upgrading, undefined);
+  }
+});
+
+test("a stop for an older host that cannot be written leaves the chat on that host, sends no second stop, and lets the next message through", async () => {
+  const write = globalThis.host.writeTextFile;
+  let refused = 0;
+  globalThis.host.writeTextFile = async (path, text, expected) => {
+    if (path.startsWith(join(hostDir(), "in")) && JSON.parse(text).cmd === "stop") {
+      refused += 1;
+      throw new Error("disk full");
+    }
+    return write(path, text, expected);
+  };
+  try {
+    const { view, cx } = await sessionPane({ patch: OLD_HOST });
+    await until(() => refused === 1 && view.upgrading === false);
+    await hostMoves(view, [], {});
+    await hostMoves(view, [], {});
+    assert.equal(refused, 1);
+    assert.equal(view.chat.end, null);
+    typeIn("Carry on.", cx);
+    pressEnter(cx);
+    await until(() => inboxOf().map(inboxCommand).some((command) => command.cmd === "user" && command.text === "Carry on."));
+  } finally {
+    globalThis.host.writeTextFile = write;
+  }
+});
+
+test("an older remote host whose chat is quiet gets a stop through send on its machine, and the mod resumes it there with hc run --on", async () => {
+  const base = { protocol: 1, id: SESSION_ID, run: 1, pid: HOST_PID, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, ended: null, cwd: "/home/me/site", session_id: SESSION_ID, ...OLD_HOST };
+  let finish;
+  const { view, calls } = await remotePane({ state: base, wait: () => new Promise((resolve) => (finish = resolve)) });
+  const sends = () => calls.filter(([kind, , args]) => kind === "exec" && args[1] === "send");
+  await until(() => sends().length === 1 && finish);
+  const [, , args, options] = sends()[0];
+  assert.equal(JSON.parse(args.slice(4).join("")).cmd, "stop");
+  assert.deepEqual(options, { on: "vps", timeout: 30000 });
+  const ended = { ...base, ended: { at: 1, code: 0, reason: "stopped", unsent: [] } };
+  let current = ended;
+  const exec = globalThis.host.exec;
+  globalThis.host.exec = async (command, call, opts) => {
+    if (call[1] !== "tail" || call.includes("--wait")) return exec(command, call, opts);
+    calls.push(["exec", command, call, opts]);
+    return { code: 0, stdout: JSON.stringify({ protocol: 1, run: current.run, from: 1, next: 1, gap: false, lines: [], live: null, state: current, alive: current.ended === null, init: null }), stderr: "" };
+  };
+  resuming(calls, {
+    run: () => {
+      current = { ...base, run: 2, version: OWN.version, beat_at: Date.now() };
+      return { code: 0, stdout: JSON.stringify({ address: "t36" }), stderr: "" };
+    },
+  });
+  finish({ code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 2, gap: false, lines: [{ seq: 1, at: 1, ...exitOf("stopped") }], live: null, state: ended, alive: false, init: null }), stderr: "" });
+  await until(() => view.chat.attached && !view.chat.end && view.chat.address === "t36");
+  assert.deepEqual(hcCalls(calls, "run"), [[
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${SESSION_ID.slice(0, 29)}`, "--cwd", "/home/me/site", "--on", "vps",
+    "--label", `agent-chat.session=${SESSION_ID}`,
+    "--", "node", `/home/me/.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, "run", "--id", SESSION_ID, "--resume",
+  ]]);
+  await settle();
+  assert.equal(sends().length, 1, "the restarted host runs the mod's own version, so it gets no second stop");
+});
+
+async function upgradingPane(patch = {}) {
+  const opened = await sessionPane({ patch: { ...OLD_HOST, cwd: RESUME_CWD, session_id: SESSION_ID, ...patch } });
+  await until(() => stopsSent().length === 1);
+  assert.equal(opened.view.upgrading, true);
+  return opened;
+}
+
+const UPGRADING_NOTE = "the agent-chat host restarts on the current version";
+
+test("/exit while an older host restarts writes no second stop and keeps the text in the box with the restart note", async () => {
+  const { view, cx } = await upgradingPane();
+  typeIn("/exit", cx);
+  pressEnter(cx);
+  await until(() => view.compose.note);
+  assert.equal(view.compose.note, `Not sent: ${UPGRADING_NOTE}. Your text stays in the box.`);
+  assert.equal(globalThis.box.text, "/exit");
+  await settle();
+  assert.deepEqual(inboxOf().map(inboxCommand), stopsSent(), "the inbox holds only the upgrade stop");
+  assert.equal(stopsSent().length, 1);
+});
+
+test("an effort pick and an interrupt while an older host restarts each show the restart note, keep stopping off, and write no control command", async () => {
+  const { view, cx } = await upgradingPane();
+  view.sendControl("set_effort", "high", cx);
+  assert.equal(view.compose.note, `Effort not changed: ${UPGRADING_NOTE}.`);
+  assert.equal(view.compose.stopping, false);
+  view.sendControl("interrupt", undefined, cx);
+  assert.equal(view.compose.note, `Not stopped: ${UPGRADING_NOTE}.`);
+  assert.equal(view.compose.stopping, false);
+  await settle();
+  assert.deepEqual(inboxOf().map(inboxCommand).map((command) => command.cmd), ["stop"]);
+  assert.equal(view.controls.busy(), false);
+});
+
+test("an older idle host gets no stop while the chat's own effort pick waits for its ack, and exactly one once the ack arrives", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: OLD_HOST });
+  view.sendControl("set_effort", "high", cx);
+  await until(() => controlFiles("set_effort").length === 1);
+  const [pick] = controlFiles("set_effort");
+  await hostMoves(view, [], { session_state: "idle" });
+  await hostMoves(view, [], {});
+  assert.equal(view.controls.busy(), true);
+  assert.deepEqual(stopsSent(), [], "an unacked control command");
+  await hostMoves(view, [{ kind: "ack", cmd_id: pick.id, cmd: "set_effort", from: view.from, ok: true, result: { effort: "high" } }], { effort: "high" });
+  await hostMoves(view, [], {});
+  await until(() => stopsSent().length === 1);
+  await hostMoves(view, [], {});
+  assert.equal(stopsSent().length, 1);
+});
+
+test("a host that ends with another reason than stopped while it restarts shows that end, starts no host, and refuses a send as ended", async () => {
+  const { view, cx, calls } = await upgradingPane();
+  hostAppend(SESSION_ID, [exitOf("claude-exited")], { ended: { at: 1, code: 0, reason: "claude-exited", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.reason, "claude-exited");
+  assert.equal(view.chat.end.upgrade, undefined);
+  assert.equal(view.upgrading, false);
+  await settle();
+  assert.deepEqual(hcCalls(calls, "run"), []);
+  assert.equal(view.chat.resume?.busy, undefined);
+  typeIn("Next step.", cx);
+  pressEnter(cx);
+  await until(() => view.compose.note);
+  assert.equal(view.compose.note, "Not sent: the session has ended. Your text stays in the box.");
+});
+
+test("a Resume that fails after the stop of an older host shows the failure with Resume, and the chat no longer counts as restarting", async () => {
+  const { view, cx, calls } = await upgradingPane();
+  resuming(calls, { run: () => ({ code: 1, stdout: "", stderr: JSON.stringify({ error: { message: "no terminal" } }) }) });
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.resume?.failure);
+  assert.equal(view.chat.resume.failure.error, "hc");
+  assert.equal(view.chat.end.upgrade, true);
+  assert.equal(view.upgrading, false);
+  assert.equal(hcCalls(calls, "run").length, 1);
+  draw(view);
+  assert.ok(hasId("chat-resume") && hasId("chat-ended-note"));
+  typeIn("Next step.", cx);
+  pressEnter(cx);
+  await until(() => view.compose.note);
+  assert.equal(view.compose.note, "Not sent: the session has ended. Your text stays in the box.");
+});
+
+test("a remote host folder that goes away while an older host restarts ends the chat as missing and clears the restart", async () => {
+  let gone;
+  const state = { cwd: "/home/me/site", session_id: SESSION_ID, ...OLD_HOST };
+  const { view, calls } = await remotePane({ state, wait: () => new Promise((resolve) => (gone = resolve)) });
+  await until(() => gone && calls.some(([kind, , args]) => kind === "exec" && args[1] === "send"));
+  await until(() => view.upgrading === true);
+  gone({ code: 3, stdout: "", stderr: "" });
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.kind, "missing");
+  assert.equal(view.upgrading, false);
+});
+
+test("a host of another protocol seen while an older host restarts shows the mismatch state and clears the restart", async () => {
+  const { view } = await upgradingPane();
+  hostAppend(SESSION_ID, [], { protocol: 2 });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.kind, "mismatch");
+  assert.equal(view.upgrading, false);
+});
+
+test("a remote host that refuses tail while an older host restarts ends the chat as refused and clears the restart", async () => {
+  let answer;
+  const state = { cwd: "/home/me/site", session_id: SESSION_ID, ...OLD_HOST };
+  const { view, calls } = await remotePane({ state, wait: () => new Promise((resolve) => (answer = resolve)) });
+  await until(() => answer && calls.some(([kind, , args]) => kind === "exec" && args[1] === "send"));
+  await until(() => view.upgrading === true);
+  answer({ code: 2, stdout: "", stderr: "bad --from" });
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.kind, "refused");
+  assert.equal(view.upgrading, false);
+});

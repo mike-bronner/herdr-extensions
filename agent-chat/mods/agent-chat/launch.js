@@ -297,7 +297,8 @@ export function endText(end, kept = 0) {
   const signal = end?.reason === "signal" && typeof end.signal === "string" ? ` (${end.signal})` : "";
   const unsent = !kept ? "" : resumable(end) ? ` Resume puts ${kept === 1 ? "1 unsent message" : `${kept} unsent messages`} back in the box.` : ` ${kept === 1 ? "1 message was" : `${kept} messages were`} not sent, so ${kept === 1 ? "it shows" : "they show"} below to copy.`;
   const error = typeof end?.error === "string" && end.error.trim() ? `\n\n${end.error.trim().slice(-ERROR_CHARS)}` : "";
-  return `${ENDED[end?.reason] ?? "The session ended"}${signal}.${unsent}${error}`;
+  const why = end?.upgrade ? "The agent-chat host stopped to restart on the current version" : ENDED[end?.reason] ?? "The session ended";
+  return `${why}${signal}.${unsent}${error}`;
 }
 
 export function resumeText(failure, machine) {

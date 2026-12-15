@@ -17,6 +17,7 @@ import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLa
 import { answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
 import { createSource, streamSink } from "./source.js";
+import { upgradeDue } from "./upgrade.js";
 import { createTasks, sessionCrew, sessionHeading } from "./tasks.js";
 import { createStream } from "./stream.js";
 import { STARTING_LIST, endsSession, isCommandsChanged, matching, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
@@ -66,6 +67,7 @@ const NOT_SENT = {
   "write-failed": "the command file could not be written",
   "send-failed": "the send to the remote machine failed",
   claude: "Claude Code refused it",
+  upgrading: "the agent-chat host restarts on the current version",
 };
 
 function pendingText({ state, why, missing, paused }) {
@@ -582,14 +584,30 @@ export default class AgentChat extends View {
     const show = (patch) => this.chatChanged({ resume: { ...this.chat.resume, ...patch } }, cx);
     show({ busy: true, install: null, failure: null });
     cx.spawn(async (cx) => {
-      if (await this.switchRefuses().catch(() => true)) return this.chatChanged({ resume: before }, cx);
-      const outcome = await resumeChat({ id, machine, installer: installerOf(), io: this.launchIo(cx), show, keep: (unsent) => this.keepUnsent(unsent) })
-        .catch((error) => ({ failure: { error: "hc", reason: String(error?.message ?? error) } }));
-      if (this.closed) return;
-      if (outcome.failure) return show({ busy: false, failure: outcome.failure });
-      this.source?.close();
-      this.chatChanged({ end: null, resume: null, attached: false, link: true, put: false, ...(outcome.address ? { address: outcome.address } : {}) }, cx);
-      this.attachChat(outcome.ready, cx);
+      try {
+        if (await this.switchRefuses().catch(() => true)) return this.chatChanged({ resume: before }, cx);
+        const outcome = await resumeChat({ id, machine, installer: installerOf(), io: this.launchIo(cx), show, keep: (unsent) => this.keepUnsent(unsent) })
+          .catch((error) => ({ failure: { error: "hc", reason: String(error?.message ?? error) } }));
+        if (this.closed) return;
+        if (outcome.failure) return show({ busy: false, failure: outcome.failure });
+        this.source?.close();
+        this.chatChanged({ end: null, resume: null, attached: false, link: true, put: false, ...(outcome.address ? { address: outcome.address } : {}) }, cx);
+        this.attachChat(outcome.ready, cx);
+      } finally {
+        this.upgrading = false;
+      }
+    });
+  }
+
+  upgradeHost(cx) {
+    this.upgrading = true;
+    const { id, machine } = this.chat;
+    const command = controlCommand("stop", undefined, { id: randomUUID(), from: this.from, at: Date.now() });
+    cx.spawn(async (cx) => {
+      const failed = await deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed && !this.chat.end }).catch(() => "send-failed");
+      if (!failed || this.closed || this.chat.end) return;
+      this.upgrading = false;
+      this.chatChanged({}, cx);
     });
   }
 
@@ -688,6 +706,7 @@ export default class AgentChat extends View {
       this.compose = { ...this.compose, stopping: false };
       this.requestCards(cx);
     };
+    let upgradeTried = false;
     const base = streamSink(createStream, {
       state: (state) => {
         tasks.state(state);
@@ -695,6 +714,10 @@ export default class AgentChat extends View {
         const queued = outbox.state(state);
         const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, ...(machine ? {} : { cwd: state.cwd }) };
         const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session", "pid"].some((key) => patch[key] !== this.chat[key]);
+        if (!upgradeTried && upgradeDue(state, ready.version) && !outbox.busy() && !controls.busy()) {
+          upgradeTried = true;
+          this.upgradeHost(cx);
+        }
         if (feed.ready) return (queued || moved) && changed(patch);
         feed.ready = true;
         changed({ ...patch, attached: true });
@@ -704,20 +727,26 @@ export default class AgentChat extends View {
       ended: (end) => {
         outbox.end("ended");
         closeCards();
-        changed({ end: { kind: "ended", ...end } });
+        const upgrading = this.upgrading && end.reason === "stopped";
+        this.upgrading = upgrading;
+        changed({ end: { kind: "ended", ...end, ...(upgrading ? { upgrade: true } : {}) } });
+        if (upgrading) this.resume(cx);
       },
       missing: () => {
         outbox.end("no-host");
         closeCards();
+        this.upgrading = false;
         changed({ end: { kind: "missing" } });
       },
       mismatch: (protocol) => {
         closeCards();
+        this.upgrading = false;
         changed({ end: { kind: "mismatch", protocol } });
       },
       error: (error) => {
         if (error?.reason !== "refused") return;
         closeCards();
+        this.upgrading = false;
         changed({ end: { kind: "refused", reason: error.message || null } });
       },
       request: (line) => this.requestLine(requests.line(line), cx),
@@ -1152,7 +1181,7 @@ export default class AgentChat extends View {
     const terminal = this.terminalOnly(written);
     const held = !outbox && !this.chat.end && !this.chat.failure && this.chat.install?.state !== "failed" ? (this.held ??= { outbox: createOutbox(), items: [] }) : null;
     const queue = outbox ?? held?.outbox;
-    const refused = this.chat.end ? "ended" : queue ? queue.check(command) : "detached";
+    const refused = this.upgrading ? "upgrading" : this.chat.end ? "ended" : queue ? queue.check(command) : "detached";
     const why = refused && (NOT_SENT[refused] ?? refused);
     if (terminal || why) {
       this.compose = { ...this.compose, note: terminal ? `Not sent: ${terminalOnly(terminal)} Your text stays in the box.` : `Not sent: ${why}. Your text stays in the box.` };
@@ -1191,7 +1220,7 @@ export default class AgentChat extends View {
   }
 
   stopSession(cx) {
-    const refused = this.chat.end ? "ended" : this.outbox ? null : "detached";
+    const refused = this.upgrading ? "upgrading" : this.chat.end ? "ended" : this.outbox ? null : "detached";
     if (refused) {
       this.compose = { ...this.compose, note: `Not sent: ${NOT_SENT[refused]}. Your text stays in the box.` };
       cx.notify();
@@ -1275,7 +1304,7 @@ export default class AgentChat extends View {
 
   sendControl(cmd, value, cx) {
     const controls = this.controls;
-    const refused = this.chat.end ? "ended" : controls ? null : "detached";
+    const refused = this.upgrading ? "upgrading" : this.chat.end ? "ended" : controls ? null : "detached";
     if (refused || controls.sending(cmd)) {
       if (refused) this.compose = { ...this.compose, stopping: false, note: cmd === "interrupt" ? `Not stopped: ${NOT_SENT[refused]}.` : `${CONTROL_NAMES[cmd]} not changed: ${NOT_SENT[refused]}.` };
       cx.notify();

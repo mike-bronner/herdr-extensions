@@ -2111,12 +2111,15 @@ checks refuse, with `running`, `sessions` or `state`, ran no host, so the
 mod keeps the ready machine then.
 
 A running host keeps running from its own version folder after an update.
-The mod talks to it as long as the protocol matches.
+The mod talks to it as long as the protocol matches, and restarts it on
+its own version once the chat is quiet (see "Restart of an older host").
 
 ### Mismatch
 
 - The mod reads `protocol` from `state.json`, or `tail`'s `mismatch`.
-- Same protocol, any host version: the mod talks to the host as usual.
+- Same protocol, any host version: the mod talks to the host as usual. An
+  older host version restarts on the mod's own (see "Restart of an older
+  host").
 - Another protocol: the mod stops reading the session and sends no
   command. The chat shows "This session runs an older host." in place of
   the rows, with no box and no Resume. Every host so far speaks protocol
@@ -2132,6 +2135,58 @@ for: `2.1.332` for SDK 0.3.332. The comparison goes number by number,
 ignoring other characters. An older Claude Code gets a `notice` with
 `level: "warn"` and `source: "host"`, right after the `initialize` line.
 The host still runs it.
+
+### Restart of an older host
+
+An attached chat restarts a host whose `state.json` names an older host
+version than the mod's own, so a session gets the current host without a
+person's step. Herdr-chat does the same with the build identity in its
+handshake. The restart works the same on this computer and on a remote
+machine.
+
+1. On each `state.json` the chat reads, it checks that the host is older
+   and the chat is quiet. Older means that `version` is three numbers,
+   such as `1.4.0`, below the mod's own `version.json` number by number.
+   A missing or malformed `version` is never older, and neither is a newer
+   one. The mod's own version comes from the installer's ready result.
+2. Quiet means that a restart loses nothing. All of these must hold:
+   - `ended` is null.
+   - `session_state` is `idle`, so no turn runs.
+   - `requests` is an empty list, so no permission or question is open.
+   - `queue.items` is an empty list, so the host holds nothing to send.
+   - `bangs` is an empty list, and `pending_context` is 0, so no `!` line
+     runs and no `!` result waits for the next message.
+   - `tasks` is an empty list, so no sub-agent or background task runs.
+   - The chat's own outbox has no row that is sending, queued, sent or
+     running, and no `set_model`, `set_permission_mode`, `set_effort` or
+     `interrupt` of its own waits for its `ack`.
+
+   A field that is missing or of another type counts as not quiet. The
+   chat checks again on the next `state.json`, so an older host restarts
+   at the first quiet one after its turn ends.
+3. The chat sends `stop` through the inbox, locally as a file and
+   remotely with `send` through `exec` on the machine, as any `stop`.
+4. From the moment the chat decides to stop the host until the restart
+   ends, it sends nothing. A message, a `!` line, `/exit` or a control
+   pick is not sent, and its note says that the agent-chat host restarts
+   on the current version. The text stays in the box.
+5. When the host ends with reason `stopped`, the Ended bar reads "The
+   agent-chat host stopped to restart on the current version." and the
+   chat runs Resume by itself (see "Ended, with Resume"). Resume checks
+   the install, starts a host of the mod's own version with `--resume`,
+   through `hc run` with `--on` on a remote machine, and attaches again.
+6. Each attach tries the restart once. When `stop` cannot be delivered,
+   the chat stays on the older host and sends again as usual. When the
+   host ends with another reason, or the session is missing, the chat
+   shows that end as usual. When Resume fails, the Ended bar shows the
+   failure and offers Resume.
+
+Another mod copy that follows the same session can still write a command
+between this chat's check and its `stop`. The host reads its inbox in name
+order, so such a command can start a turn that the `stop` then ends. A
+host of another protocol never restarts by itself: the mod cannot judge
+quiet from a `state.json` it does not speak, so it shows the mismatch
+state instead.
 
 ## Attach, reattach and the end of a host
 
@@ -2361,7 +2416,8 @@ missing:
 ### Ended, with Resume (D6)
 
 When the host is dead, the chat shows its rows and an Ended bar in place of
-the composer, with the reason and **Resume**. Nothing resumes by itself.
+the composer, with the reason and **Resume**. Nothing resumes by itself,
+but for the stop of an older host (see "Restart of an older host").
 The box keeps its text, but nothing can be sent until a resume. An exit
 with reason `session-not-found` shows the bar with no Resume, because a
 resume would fail the same way. So that its unsent messages are not lost,

@@ -55,7 +55,7 @@ function filesFrom(args) {
 test("a host that reports the mod's own protocol and version is ready, and nothing is installed", async () => {
   const io = modIo();
   const outcome = await installerOf(io).ensure(null);
-  assert.deepEqual(outcome, { ok: true, root: ROOT, host: `${ROOT}/host/${OWN.version}/host.mjs` });
+  assert.deepEqual(outcome, { ok: true, root: ROOT, host: `${ROOT}/host/${OWN.version}/host.mjs`, version: OWN.version });
   assert.deepEqual(io.calls, [{ command: "node", args: [`${ROOT}/host/${OWN.version}/host.mjs`, "version"], options: { on: null } }]);
 });
 
@@ -63,7 +63,7 @@ test("a remote machine is checked through on with a home-relative host path, and
   const io = modIo({ reply: { ...OWN, version: "0.9.0" } });
   const outcome = await installerOf(io).ensure("vps");
   assert.equal(REMOTE_ROOT, "~/.config/herdr-app/agent-chat");
-  assert.deepEqual(outcome, { ok: true, root: REMOTE_ROOT, host: `.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs` });
+  assert.deepEqual(outcome, { ok: true, root: REMOTE_ROOT, host: `.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, version: OWN.version });
   assert.deepEqual(io.calls[0], { command: "node", args: [`.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, "version"], options: { on: "vps" } });
   assert.equal(io.calls[1].args[2], "~/.config/herdr-app/agent-chat");
   assert.deepEqual(io.calls[1].options, { on: "vps", timeout: 300000 });
@@ -586,12 +586,12 @@ test("a listener that throws does not stop the check", async () => {
     heard.push(status.state);
     throw new Error("closed copy");
   });
-  assert.deepEqual(outcome, { ok: true, root: REMOTE_ROOT, host: `${REMOTE_ROOT.slice(2)}/host/${OWN.version}/host.mjs` });
+  assert.deepEqual(outcome, { ok: true, root: REMOTE_ROOT, host: `${REMOTE_ROOT.slice(2)}/host/${OWN.version}/host.mjs`, version: OWN.version });
   assert.deepEqual(heard, ["checking", "installing", "ready"]);
 });
 
 const never = () => new Promise(() => {});
-const READY = { ok: true, root: ROOT, host: `${ROOT}/host/${OWN.version}/host.mjs` };
+const READY = { ok: true, root: ROOT, host: `${ROOT}/host/${OWN.version}/host.mjs`, version: OWN.version };
 
 async function outcomeOf(promise) {
   const pending = Symbol("pending");
@@ -667,7 +667,7 @@ test("two callers that check at once on a machine without the host both install 
   const installer = createInstaller({ source: MOD, root: ctx.root, exec, read });
   const seen = [[], []];
   const outcomes = await Promise.all(seen.map((list) => installer.ensure(null, (status) => list.push(status.state))));
-  const ready = { ok: true, root: ctx.root, host: `${ctx.root}/host/${OWN.version}/host.mjs` };
+  const ready = { ok: true, root: ctx.root, host: `${ctx.root}/host/${OWN.version}/host.mjs`, version: OWN.version };
   assert.deepEqual(outcomes, [ready, ready]);
   for (const list of seen) assert.deepEqual(list, ["checking", "installing", "ready"]);
   assert.equal(npmCalls(ctx).length, 2);

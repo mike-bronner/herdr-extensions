@@ -368,3 +368,21 @@ test("a row's item stays the same object until its entry changes", () => {
   outbox.line({ seq: 2, kind: "ack", cmd_id: command.id, cmd: "user", ok: true, result: { state: "queued" } });
   assert.notEqual(outbox.turns()[0].prompt, before);
 });
+
+test("the outbox is busy while a row is sending, queued, sent or running, and not once every row is taken or refused", () => {
+  const outbox = createOutbox();
+  assert.equal(outbox.busy(), false);
+  const first = user(1);
+  outbox.add(first);
+  assert.equal(outbox.busy(), true, "sending");
+  for (const state of ["queued", "sent", "running"]) {
+    outbox.line({ seq: 2, kind: "ack", cmd_id: first.id, cmd: "user", ok: true, result: { state } });
+    assert.equal(outbox.busy(), true, state);
+  }
+  outbox.line({ seq: 3, kind: "taken", qids: [first.id] });
+  assert.equal(outbox.busy(), false, "taken");
+  const second = user(2);
+  outbox.add(second);
+  outbox.fail(second.id, "send-failed");
+  assert.equal(outbox.busy(), false, "refused");
+});
