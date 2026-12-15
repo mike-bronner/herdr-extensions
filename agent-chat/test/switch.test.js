@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backText, claudeBack, closeTerminal, hostedElsewhere, retaking } from "../mods/agent-chat/switch.js";
-import { CLAUDE_WAIT_MS, END_WAIT_MS, HOSTED_KEY, SHOW_WAIT_MS, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, claudeLine, hostedPane, killArgs, labelArgs, splitArgs, switchTerminal, switchText, switchToChat, takeoverText, switchToTerminal, switchingNow, tabOf, takeSwitch, takeTakeover, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "../mods/agent-chat/switch.js";
+import { CLAUDE_WAIT_MS, END_WAIT_MS, HOSTED_KEY, SHOW_WAIT_MS, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, claudeLine, hostedPane, killArgs, labelArgs, splitArgs, switchTerminal, switchText, switchToChat, takeoverText, switchToTerminal, switchingNow, tabOf, takeSwitch, selfHosted, takeTakeover, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "../mods/agent-chat/switch.js";
 import { exitArgs, recordArgs, transcriptArgs } from "../mods/agent-chat/continue.js";
 import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 
@@ -20,6 +20,15 @@ const REMOTE_CHAT = { pane: "vps/chat3", terminal: null, mod: "agent-chat", tab:
 test("the shared keys are agent-chat.hosted and agent-chat.switch", () => {
   assert.equal(HOSTED_KEY, "agent-chat.hosted");
   assert.equal(SWITCH_KEY, "agent-chat.switch");
+});
+
+test("selfHosted records a listed chat pane that has no entry yet, and nothing for a pane with an entry or a pane Herdr does not list as a chat", () => {
+  const panes = [CHAT, { pane: "p1", terminal: "t1", tab: "tab1" }];
+  assert.deepEqual(selfHosted({}, panes, "chat1", ID, "vps"), { chat1: { session: ID, machine: "vps" } });
+  assert.deepEqual(selfHosted(null, panes, "chat1", ID, null), { chat1: { session: ID, machine: null } });
+  assert.equal(selfHosted({ chat1: { session: ID, machine: null, takeover: OTHER } }, panes, "chat1", ID, null), null, "a takeover's entry stays as its opener wrote it");
+  assert.equal(selfHosted({}, panes, "p1", ID, null), null);
+  assert.equal(selfHosted({}, panes, "gone", ID, null), null);
 });
 
 test("withHosted records a chat pane's session and machine, and keeps only well-formed entries of agent-chat panes Herdr still lists", () => {

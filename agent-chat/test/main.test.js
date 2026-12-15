@@ -68,7 +68,7 @@ const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS, transcriptArgs } = await import("../mods/agent-chat/continue.js");
-const { SWITCHING_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
+const { HOSTED_KEY, SWITCHING_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
 const { filesKey } = await import("../mods/agent-chat/attach.js");
 const { REFRESH_MS, lostNote } = await import("../mods/agent-chat/keep.js");
@@ -471,9 +471,33 @@ test("a refused or failed open shows its reason as a notice and still closes the
   assert.deepEqual(notes.map(({ body, level }) => [body, level]), [['Herdr does not list the space "gone", so no chat tab was opened.', "error"]]);
   assert.deepEqual(closed, ["ov-open"]);
   notes.length = 0;
-  await openFrom({ space: "s1" }, { makes: false });
-  assert.deepEqual(notes.map(({ body }) => body), ["Herdr could not open a chat tab."]);
+  globalThis.host.spaces = () => {
+    throw new Error("layout gone");
+  };
+  assert.equal(await openFrom({ space: "s1" }), null);
+  assert.deepEqual(notes.map(({ body, level }) => [body, level]), [["Herdr could not open the chat: layout gone", "error"]]);
   assert.deepEqual(closed, ["ov-open", "ov-open"]);
+});
+
+test("a chat pane that takes a start offer records itself as hosted once Herdr lists it, as when the opener stopped waiting for it, and keeps an entry already there", async () => {
+  chatMachine({ messages: [sdkReply(1)] });
+  const tab = await openFrom({ space: "s1" }, { makes: false });
+  assert.deepEqual(notes, [], "a pane listed late is no failure");
+  assert.equal(store[HOSTED_KEY], undefined);
+  await open({ ...tab.props, pane: "chat-late" });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(store[HOSTED_KEY], undefined, "nothing is recorded before Herdr lists the pane");
+  livePanes = [...livePanes, { pane: "chat-late", terminal: null, mod: "agent-chat", tab: "new-tab" }];
+  await until(() => store[HOSTED_KEY]?.["chat-late"]);
+  assert.deepEqual(store[HOSTED_KEY]["chat-late"], { session: tab.props.session, machine: null });
+
+  const token = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  const kept = await openFrom({ space: "s1" }, { makes: false });
+  livePanes = [...livePanes, { pane: "chat-kept", terminal: null, mod: "agent-chat", tab: "new-tab" }];
+  store[HOSTED_KEY] = { ...store[HOSTED_KEY], "chat-kept": { session: kept.props.session, machine: null, takeover: token } };
+  await open({ ...kept.props, pane: "chat-kept" });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual(store[HOSTED_KEY]["chat-kept"], { session: kept.props.session, machine: null, takeover: token });
 });
 
 const SHOW_ON = JSON.stringify({ zoom: 1, "agent-chat.showHost": true });

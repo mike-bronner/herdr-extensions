@@ -21,8 +21,9 @@ function fakeHerdr({ spaces = SPACES, focused = null, makesSpace = (args) => ({ 
     run: (name, args) => {
       state.runs.push([name, args]);
       if (refuses[name]) throw new Error(refuses[name]);
-      if (name === "space.new" && makesSpace) state.spaces = [...state.spaces, makesSpace(args)];
-      if (name === "tab.new" && makesPane) state.panes = [...state.panes, { pane: `${args.space.includes("/") ? args.space.split("/")[0] + "/" : ""}chat-1`, tab: "new-tab", mod: "agent-chat" }];
+      if (name === "space.new" && makesSpace) state.spaces = [...state.spaces, ...[makesSpace(args)].flat()];
+      if (name === "tab.new" && makesPane === "late") state.late = { pane: "chat-late", tab: "new-tab", mod: "agent-chat" };
+      if (name === "tab.new" && makesPane === true) state.panes = [...state.panes, { pane: `${args.space.includes("/") ? args.space.split("/")[0] + "/" : ""}chat-1`, tab: "new-tab", mod: "agent-chat" }];
       return null;
     },
     shared: (key) => state.store[key],
@@ -32,6 +33,7 @@ function fakeHerdr({ spaces = SPACES, focused = null, makesSpace = (args) => ({ 
     },
     sleep: async () => {
       state.sleeps += 1;
+      if (state.late && state.sleeps > OPEN_MS / OPEN_STEP_MS) state.panes = [...state.panes, state.late];
     },
     now: () => NOW,
     uuid: () => SESSION,
@@ -142,6 +144,10 @@ test("when space.new fails or the new space never shows, no chat tab opens and t
   assert.deepEqual(hidden.state.runs.map(([name]) => name), ["space.new"]);
   assert.equal(hidden.state.sleeps, OPEN_MS / OPEN_STEP_MS, "it waits the whole bound before it gives up");
 
+  const two = fakeHerdr({ makesSpace: (args) => [{ id: "s8", machine: null, folder: args.folder, tabs: [{ id: "tab8" }] }, { id: "s9", machine: null, folder: "/elsewhere", tabs: [{ id: "tab9" }] }] });
+  assert.deepEqual(await openChat({ request: { folder: "/work/new" }, io: two.io }), { failure: "Herdr did not show the new space for /work/new, so no chat was opened." });
+  assert.deepEqual(two.state.runs.map(([name]) => name), ["space.new"], "two new spaces leave it unsure which one is its own, so no chat lands in either");
+
   const tabless = fakeHerdr({ makesSpace: (args) => ({ id: "s8", machine: null, folder: args.folder, tabs: [] }) });
   assert.match((await openChat({ request: { folder: "/work/new" }, io: tabless.io })).failure, /did not show the new space/);
 });
@@ -154,11 +160,17 @@ test("when tab.new fails, the start offer is taken back, a new space keeps its t
   assert.equal(state.store[HOSTED_KEY], undefined);
 });
 
-test("when the chat's pane never shows, nothing is recorded as hosted and a new space keeps its terminal tab", async () => {
-  const { io, state } = fakeHerdr({ makesPane: false });
-  assert.deepEqual(await openChat({ request: { folder: "/work/new" }, io }), { failure: "Herdr could not open a chat tab." });
-  assert.deepEqual(state.runs.map(([name]) => name), ["space.new", "tab.new"]);
+test("when Herdr lists the chat's pane only after the wait, the opener reports no failure, leaves the hosted record to the chat pane, and still closes a new space's terminal tab", async () => {
+  const { io, state } = fakeHerdr({ makesPane: "late" });
+  assert.deepEqual(await openChat({ request: { folder: "/work/new" }, io }), { pane: null, session: SESSION });
+  assert.equal(state.sleeps, OPEN_MS / OPEN_STEP_MS, "it waits the whole bound before it stops looking");
+  assert.deepEqual(state.runs.map(([name]) => name), ["space.new", "tab.new", "tab.close"]);
   assert.equal(state.store[HOSTED_KEY], undefined);
+  assert.deepEqual(startOf(state), { folder: "/work/new", at: NOW }, "the start offer stays for the chat pane to take");
+
+  const never = fakeHerdr({ makesPane: false });
+  assert.deepEqual(await openChat({ request: { space: "s1" }, io: never.io }), { pane: null, session: SESSION });
+  assert.equal(never.state.sleeps, OPEN_MS / OPEN_STEP_MS);
 });
 
 test("when the terminal tab cannot close, the chat stays open and the outcome says so", async () => {

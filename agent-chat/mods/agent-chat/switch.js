@@ -39,6 +39,10 @@ export function withHosted(value, panes, pane, session, machine, takeover = null
   return { ...Object.fromEntries(kept), [pane]: { session, machine, ...(takeover ? { takeover } : {}) } };
 }
 
+export function selfHosted(value, panes, pane, session, machine) {
+  return chatPanes(panes).has(pane) && !Object.hasOwn(recordOf(value), pane) ? withHosted(value, panes, pane, session, machine) : null;
+}
+
 export function tookOver(value, panes, takeover) {
   const live = chatPanes(panes);
   const found = Object.entries(recordOf(value)).find(([id, entry]) => live.has(id) && hostedEntry(entry) && entry.takeover === takeover);

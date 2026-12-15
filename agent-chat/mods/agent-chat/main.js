@@ -8,9 +8,9 @@ import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, saved
 import { outcomeOf, replyOf } from "./asked.js";
 import { answerOf, answered, cardKey, cardStep, chatPane, finish, freshState, hiddenQuestion, lastOpen, newChatPane, stillOpen, stopOf, stops, tabbed, tabOf, toTab, typed, unsentWhy, withoutCards } from "./card.js";
 import { createInstaller, installText } from "./install.js";
-import { START_KEY, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
+import { START_KEY, START_MS, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
-import { HOSTED_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
+import { HOSTED_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, selfHosted, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { openChat } from "./open.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
@@ -251,6 +251,19 @@ export default class AgentChat extends View {
     if (UUID.test(p.takeover ?? "")) this.openTakeover(p.takeover, cx);
   }
 
+  async hostSelf(session, cx) {
+    const own = props()?.pane;
+    if (typeof own !== "string" || own === "") return;
+    for (let waited = 0; waited < START_MS && !this.closed; waited += SPLIT_STEP_MS) {
+      if (chatPane(panes(), own)) {
+        const next = selfHosted(shared(HOSTED_KEY), panes(), own, session.id, session.machine);
+        if (next) setShared(HOSTED_KEY, next);
+        return;
+      }
+      await cx.sleep(SPLIT_STEP_MS);
+    }
+  }
+
   makeComposer(key, cx) {
     this.keeping = {
       root: `${appHome()}/${FOLDER}`,
@@ -335,7 +348,10 @@ export default class AgentChat extends View {
     cx.spawn(async (cx) => {
       await cx.sleep(0);
       const { start, rest } = takeStart(shared(START_KEY), session.id, Date.now());
-      if (start) setShared(START_KEY, rest);
+      if (start) {
+        setShared(START_KEY, rest);
+        cx.spawn(async (cx) => this.hostSelf(session, cx));
+      }
       const settingsText = await Promise.resolve().then(() => readTextFile(`${appHome()}/settings.json`)).catch(() => null);
       this.chatChanged({ showHost: showsHost(settingsText) }, cx);
       const ready = await launchChat({

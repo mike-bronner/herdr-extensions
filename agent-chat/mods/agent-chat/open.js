@@ -67,7 +67,7 @@ async function chatTab({ space, machine, folder }, io) {
     return { failure: `Herdr could not open a chat tab: ${said(error)}` };
   }
   const pane = await waitFor(io, () => newChatPane(before, io.panes()));
-  if (!pane) return { failure: "Herdr could not open a chat tab." };
+  if (!pane) return { pane: null, session };
   io.setShared(HOSTED_KEY, withHosted(io.shared(HOSTED_KEY), io.panes(), pane, session, machine));
   return { pane, session };
 }
