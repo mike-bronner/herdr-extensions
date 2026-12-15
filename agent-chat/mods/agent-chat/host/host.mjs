@@ -54,6 +54,7 @@ const LIMITS = {
   historyBytes: 4 * MIB,
   folderName: 200,
   mise: 5000,
+  settle: 400,
 };
 
 const STDERR_KEPT = 8 * KIB;
@@ -468,7 +469,7 @@ function createStatus(cwd) {
       title = statusField("title", text, LIMITS.statusTitle);
     },
     update(state) {
-      const herdr = HERDR_STATES[state.session_state];
+      const herdr = Object.hasOwn(HERDR_STATES, state.session_state) ? HERDR_STATES[state.session_state] : null;
       if (done || !herdr) return;
       const open = state.requests.find((request) => request.type === "question") ?? state.requests[0];
       const blocked = herdr === "blocked" && open;
@@ -604,13 +605,11 @@ function trackTask(tasks, msg) {
 }
 
 function observe(state, msg) {
-  if (msg.type === "result") state.session_state = "idle";
   if (msg.type !== "system") return;
   if (msg.subtype === "init") {
     if (UUID.test(msg.session_id ?? "")) state.session_id = msg.session_id;
     if (typeof msg.model === "string") state.model = msg.model;
     if (typeof msg.permissionMode === "string") state.permission_mode = msg.permissionMode;
-    state.session_state = "running";
   } else if (msg.subtype === "status" && typeof msg.permissionMode === "string") state.permission_mode = msg.permissionMode;
   else if (msg.subtype === "session_state_changed" && typeof msg.state === "string") state.session_state = msg.state;
   else if (msg.subtype?.startsWith("task_")) trackTask(state.tasks, msg);
@@ -800,7 +799,11 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
   let doomed = null;
   let interrupting = null;
   let ended = false;
+  let reported = false;
+  let starting = false;
+  let settle = null;
 
+  const idle = () => state.session_state === "idle" && !starting;
   const writeQueue = () => {
     write({ kind: "queue", paused: queue.paused, items: queue.items });
     changed();
@@ -824,7 +827,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
     push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "", uuid });
     sent.push({ uuid, qids: items.map((item) => item.qid), items, context, text: plainText(content) });
     for (const item of items) fate.set(item.qid, "sent");
-    if (state.session_state === "idle") state.session_state = "running";
+    if (state.session_state === "idle") starting = true;
     write({ kind: "sent", qids: items.map((item) => item.qid), uuid, now, context: context.length });
     changed();
   };
@@ -878,7 +881,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
     if (cancelled === true && sent.includes(again)) withdraw([again]);
   };
   const flush = () => {
-    if (state.session_state !== "idle" || !queue.items.length || queue.paused) return;
+    if (!idle() || !queue.items.length || queue.paused) return;
     const items = queue.items.splice(0);
     writeQueue();
     dispatch(items, false);
@@ -929,7 +932,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
     requests.delete(id);
     closed.set(id, how);
     state.requests = state.requests.filter((entry) => entry.request_id !== id);
-    if (!requests.size && state.session_state === "requires_action") state.session_state = "running";
+    if (!reported && !requests.size && state.session_state === "requires_action") state.session_state = "running";
     changed();
   };
   const denial = (answer) => {
@@ -975,7 +978,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
         dispatch([item], true);
         return { state: "sent" };
       }
-      if (state.session_state === "idle") {
+      if (idle()) {
         const changes = queue.items.length > 0 || queue.paused;
         const items = queue.items.splice(0);
         queue.paused = false;
@@ -1137,7 +1140,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
         const { kind, ...logged } = line ?? entry;
         requests.set(entry.request_id, { entry, input, suggestions: options.suggestions, resolve });
         state.requests.push(logged);
-        state.session_state = "requires_action";
+        if (!reported) state.session_state = "requires_action";
         changed();
         const withdrawn = () => {
           if (!requests.has(entry.request_id)) return;
@@ -1153,12 +1156,27 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
       if (msg.type === "assistant") {
         for (const block of Array.isArray(msg.message?.content) ? msg.message.content : []) if (block?.type === "tool_use" && typeof block.id === "string") tools.set(block.id, { agent_id: msg.agent_id ?? null, parent_tool_use_id: msg.parent_tool_use_id ?? null });
       } else if (msg.type === "user" && msg.isReplay === true) taken(msg);
-      else if (msg.type === "result") {
+      else if (msg.type === "system" && msg.subtype === "init" && !reported) {
+        clearTimeout(settle);
+        state.session_state = "running";
+      } else if (msg.type === "system" && msg.subtype === "session_state_changed") {
+        reported = true;
+        starting = false;
+        clearTimeout(settle);
+        flush();
+      } else if (msg.type === "result") {
         tools.clear();
+        starting = false;
         if (interrupting) interrupting.result = true;
         if (doomed) withdraw(doomed.filter((message) => sent.includes(message)));
         doomed = null;
-        flush();
+        clearTimeout(settle);
+        if (!reported)
+          settle = setTimeout(() => {
+            state.session_state = "idle";
+            changed();
+            flush();
+          }, LIMITS.settle);
       }
     },
     end() {
@@ -1172,6 +1190,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
     },
     halt() {
       ended = true;
+      clearTimeout(settle);
       bangs.length = 0;
       bang?.stop();
     },
@@ -1348,7 +1367,7 @@ async function run(args) {
           extraArgs: { "replay-user-messages": null },
           canUseTool: (toolName, toolInput, options) => talk.request(toolName, toolInput, options),
           stderr: takeStderr,
-          env: childEnv(),
+          env: { ...childEnv(), CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
         },
       });
       let response;

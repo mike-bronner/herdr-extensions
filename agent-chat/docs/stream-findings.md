@@ -114,7 +114,9 @@ sends no `init` until the first user message (`resume.wire.jsonl:3` to
   `running` comes when a turn starts, `requires_action` comes just before
   each `can_use_tool` request, `running` after the answer, and `idle` after
   the `result` (`subagent.wire.jsonl:89`, `ask.wire.jsonl:43`). This is the
-  status the host reports to Herdr.
+  status the host reports to Herdr. With
+  `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`, Claude Code 2.1.347 sends it
+  without `sdk_host_only`, so SDK 0.3.332 passes it on to the host.
 - `{type: 'system', subtype: 'status', status: 'requesting'}` before each
   model request (`tool.wire.jsonl:7`, `:31`). After a mode change it comes
   as `{status: null, permissionMode: 'acceptEdits'}`

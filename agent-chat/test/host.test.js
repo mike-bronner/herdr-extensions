@@ -54,8 +54,10 @@ const isInit = (line) => line.dir === "out" && line.msg.type === "control_respon
 const INIT_LINE = fixture("plain").find(isInit);
 const INIT = INIT_LINE.msg.response.response;
 const SESSION = fixture("plain").find((line) => line.msg?.subtype === "init").msg.session_id;
-const hidden = (msg) => msg.type.startsWith("control_") || msg.type === "stream_event" || msg.subtype === "thinking_tokens" || msg.sdk_host_only === true;
-const logged = (name) => fixture(name).filter((line) => line.dir === "out" && !hidden(line.msg)).map((line) => line.msg);
+const hidden = (msg) => msg.type.startsWith("control_") || msg.type === "stream_event" || msg.subtype === "thinking_tokens" || (msg.sdk_host_only === true && msg.subtype !== "session_state_changed");
+const unmarked = ({ sdk_host_only, ...msg }) => msg;
+const shown = (msg) => (msg.subtype === "session_state_changed" ? unmarked(msg) : msg);
+const logged = (name) => fixture(name).filter((line) => line.dir === "out" && !hidden(line.msg)).map((line) => shown(line.msg));
 
 function setup(t, { sdk = true } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "agent-chat-host-")));
@@ -169,31 +171,27 @@ for (const name of ["plain", "think", "tool", "subagent", "bash", "interrupt"]) 
   });
 }
 
-const TRIGGERS = { init: "init", result: "result", request: "request" };
-const trigger = (line) => (line.dir !== "out" ? null : line.msg.subtype === "init" ? TRIGGERS.init : line.msg.type === "result" ? TRIGGERS.result : isRequest(line) ? TRIGGERS.request : null);
+const isChange = (line) => line.dir === "out" && line.msg.subtype === "session_state_changed";
 
 function checkpoints(name) {
   const lines = fixture(name).filter((line) => line.dir !== "exit");
-  const at = (test) => lines.flatMap((line, index) => (test(line) ? [index] : []));
-  const triggers = at(trigger);
-  const changes = at((line) => line.dir === "out" && line.msg.subtype === "session_state_changed");
-  const points = [{ end: triggers[0], expected: "idle", request: -1 }];
-  triggers.forEach((index, order) => {
-    const kind = trigger(lines[index]);
-    const recorded = kind === TRIGGERS.result ? changes.find((change) => change > index) : changes.findLast((change) => change < index);
-    points.push({ end: kind === TRIGGERS.request ? index + 1 : triggers[order + 1] ?? lines.length, expected: lines[recorded].msg.state, request: kind === TRIGGERS.request ? index : -1 });
-  });
+  const changes = lines.flatMap((line, index) => (isChange(line) ? [index] : []));
+  const points = [{ end: changes[0], expected: "idle", request: -1 }];
+  for (const index of changes) {
+    const request = isRequest(lines[index + 1] ?? {}) ? index + 1 : -1;
+    points.push({ end: (request >= 0 ? request : index) + 1, expected: lines[index].msg.state, request });
+  }
   return points.map((point) => ({ ...point, lines: withdrawn(lines.slice(0, point.end), point.request), requestId: lines[point.request]?.msg.request_id }));
 }
 
 for (const name of ["plain", "tool", "ask", "bash", "interrupt"]) {
-  test(`state.json session_state follows the recorded ${name} session: idle before a turn, running from its init, requires_action on an open request, idle on its result`, async (t) => {
+  test(`state.json session_state follows each session_state_changed of the recorded ${name} session, and is idle before the first`, async (t) => {
     const ctx = setup(t);
     for (const point of checkpoints(name)) {
       rmSync(ctx.hosts, { recursive: true, force: true });
       const run = start(ctx, ["run", "--id", ID], { wire: wire(ctx, point.lines), hold: true });
       const last = point.lines.filter((line) => line.dir === "out" && !hidden(line.msg)).at(-1)?.msg;
-      const reached = () => state(ctx).session_state === point.expected && (last ? JSON.stringify(kinds(log(ctx), "sdk").at(-1)?.msg) === JSON.stringify(last) : kinds(log(ctx), "initialize").length === 1);
+      const reached = () => state(ctx).session_state === point.expected && (last ? JSON.stringify(kinds(log(ctx), "sdk").at(-1)?.msg) === JSON.stringify(shown(last)) : kinds(log(ctx), "initialize").length === 1);
       await waitFor(reached).catch(() => assert.fail(`${name} up to line ${point.end}: expected ${point.expected}, state.json has ${state(ctx).session_state}`));
       if (point.requestId) {
         await sleep(200);
@@ -205,14 +203,17 @@ for (const name of ["plain", "tool", "ask", "bash", "interrupt"]) {
   });
 }
 
-test("a request Claude Code withdraws ends requires_action and the session runs on", async (t) => {
+test("a request Claude Code withdraws closes it and leaves session_state to Claude Code's own report", async (t) => {
   const ctx = setup(t);
   const request = fixture("bash").find(isRequest);
-  const turn = { type: "system", subtype: "init", session_id: SESSION, model: "claude-opus-5-5", permissionMode: "default", uuid: randomUUID() };
+  const reported = (value) => ({ dir: "out", msg: turnState(value) });
   const after = assistant("after the withdrawal");
-  const run = start(ctx, ["run", "--id", ID], { wire: wire(ctx, [INIT_LINE, { dir: "out", msg: turn }, { ...request, withdraw: true }, { dir: "out", msg: after }]), hold: true });
-  await waitFor(() => kinds(log(ctx), "sdk").at(-1)?.msg.uuid === after.uuid && state(ctx).session_state === "running");
-  assert.equal(state(ctx).session_state, "running");
+  const run = start(ctx, ["run", "--id", ID], { wire: wire(ctx, [INIT_LINE, reported("requires_action"), { ...request, withdraw: true }, { dir: "out", msg: after }, { dir: "await", msg: join(ctx.base, "gate-running") }, reported("running")]), hold: true });
+  await waitFor(() => kinds(log(ctx), "cancelled").length === 1 && kinds(log(ctx), "sdk").at(-1)?.msg.uuid === after.uuid);
+  await sleep(200);
+  assert.deepEqual([state(ctx).session_state, state(ctx).requests], ["requires_action", []]);
+  writeFileSync(join(ctx.base, "gate-running"), "");
+  await waitFor(() => state(ctx).session_state === "running");
   run.child.kill("SIGKILL");
 });
 
@@ -220,7 +221,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.7.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.8.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -662,6 +663,15 @@ test("the child environment drops Claude Code's, hc's and Herdr's variables and 
   for (const [name, value] of Object.entries(kept)) assert.equal(child[name], value, name);
   assert.notEqual(child.CLAUDE_CODE_ENTRYPOINT, "cli");
   assert.deepEqual([child.HOME, child.PATH], [ctx.home, NODE_DIR]);
+});
+
+test("Claude Code gets CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1 over the host's own value, and a ! line keeps the host's value", async (t) => {
+  const { ctx, run } = await session(t, [], { env: { PATH: TEST_PATH, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "0" } });
+  const [{ env: child }] = run.record();
+  assert.equal(child.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS, "1");
+  await ask(ctx, { cmd: "bang", command: 'printf "$CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"' });
+  const result = await waitFor(() => kinds(log(ctx), "bang_result")[0]);
+  assert.equal(result.stdout, "0");
 });
 
 function fakeMise(ctx, script, bin = join(ctx.base, "bin")) {
@@ -1660,15 +1670,20 @@ test("the host prints one readable line per log line on its terminal", async (t)
 let stamp = Date.now();
 const TEST_PATH = `${NODE_DIR}:/bin:/usr/bin`;
 const turn = () => ({ type: "system", subtype: "init", session_id: SESSION, model: "claude-opus-5-5", permissionMode: "default", uuid: randomUUID() });
+const turnState = (value) => ({ type: "system", subtype: "session_state_changed", state: value, uuid: randomUUID(), session_id: SESSION });
 const ended = () => ({ type: "result", subtype: "success", is_error: false, session_id: SESSION, uuid: randomUUID() });
 const out = (msg) => ({ dir: "out", msg });
 
 const blockedBy = (request) => (request.tool_name === "AskUserQuestion" ? report("blocked", { kind: "question", msg: request.input.questions[0].question }) : report("blocked", { kind: "permission", msg: `${request.display_name}: ${request.input.command}` }));
 
+const STATE_REPORTS = { idle: report("idle"), running: report("working"), requires_action: report("blocked") };
+
 function recordedReports(name) {
   const expected = [report("idle")];
+  let current = "idle";
   for (const line of fixture(name)) {
-    const next = line.dir !== "out" ? [] : line.msg.subtype === "init" ? [report("working")] : line.msg.type === "result" ? [report("idle")] : isRequest(line) ? [blockedBy(line.msg.request), report("working")] : [];
+    if (line.dir === "out" && line.msg.subtype === "session_state_changed") current = line.msg.state;
+    const next = line.dir !== "out" ? [] : line.msg.subtype === "session_state_changed" ? [STATE_REPORTS[current]] : isRequest(line) && current === "requires_action" ? [blockedBy(line.msg.request), STATE_REPORTS[current]] : [];
     for (const item of next) if (item !== expected.at(-1)) expected.push(item);
   }
   return [...expected, CLEAR];
@@ -1689,8 +1704,7 @@ for (const name of ["plain", "tool", "ask", "bash", "subagent"]) {
 
 test("a session state Herdr has no state for writes no report, and requires_action with no open request reports blocked with no kind", async (t) => {
   const ctx = setup(t);
-  const changed = (value) => ({ type: "system", subtype: "session_state_changed", state: value, uuid: randomUUID(), session_id: SESSION });
-  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [turn(), changed("requires_action"), changed("compacting"), ended()]) });
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [turnState("running"), turn(), turnState("requires_action"), turnState("compacting"), turnState("toString"), ended(), turnState("idle")]) });
   assert.deepEqual(reports(result.stdout), [report("idle"), report("working"), report("blocked"), report("idle"), CLEAR]);
 });
 
@@ -1725,7 +1739,7 @@ async function session(t, script, options = {}) {
 const busy = (ctx) => [expectUser, out(turn()), { dir: "replay" }, awaitGate(ctx, "busy")];
 
 test("a user message at idle goes out at once with its paths, its own uuid and an empty session id, and its replay marks it taken", async (t) => {
-  const { ctx, run } = await session(t, [expectUser, out(turn()), { dir: "replay" }]);
+  const { ctx, run } = await session(t, [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }]);
   const spaced = join(ctx.project, 'my "notes" file.txt');
   writeFileSync(spaced, "");
   const plain = join(ctx.project, "plain.txt");
@@ -1907,7 +1921,7 @@ test("a command of another protocol, an unknown cmd or a field of the wrong type
 });
 
 test("text over the message bound, measured escaped, is too-long, and a missing path is missing-path with the paths", async (t) => {
-  const { ctx, run } = await session(t, [expectUser]);
+  const { ctx, run } = await session(t, [expectUser, out(turnState("running"))]);
   const quotes = '"'.repeat(32 * KIB + 1);
   const long = await ask(ctx, { cmd: "user", text: quotes, paths: [], now: false });
   assert.deepEqual(strip(long), errorAck(long.cmd_id, "user", "too-long"));
@@ -1920,8 +1934,8 @@ test("text over the message bound, measured escaped, is too-long, and a missing 
   assert.equal(full.result.state, "sent");
   await waitFor(() => userSent(run).length === 1);
   assert.equal(userSent(run)[0].message.content.length, 64 * KIB);
-  assert.equal(kinds(log(ctx), "sdk").length, 0);
   await waitFor(() => state(ctx).session_state === "running");
+  assert.deepEqual(kinds(log(ctx), "sdk").map((line) => line.msg.subtype), ["session_state_changed"]);
 });
 
 test("a user message while a turn runs is queued, and the result sends every held item as one message joined by a blank line", async (t) => {
@@ -1941,6 +1955,115 @@ test("a user message while a turn runs is queued, and the result sends every hel
   assert.equal(userSent(run)[1].message.content, "then this\n\nand this");
   assert.deepEqual(lastQueue(ctx).items, []);
   assert.ok(lastQueue(ctx).seq < sent.seq);
+});
+
+test("with no session_state_changed in the run, init makes the session running, and idle comes 400 ms after the result with the queue", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), out(ended()), expectUser]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1 && state(ctx).session_state === "running");
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
+  openGate(ctx, "busy");
+  const result = await waitFor(() => kinds(log(ctx), "sdk").find((line) => line.msg.type === "result"));
+  assert.equal(state(ctx).session_state, "running");
+  await waitFor(() => state(ctx).session_state === "idle");
+  const idleAt = Date.now();
+  const sent = await waitFor(() => kinds(log(ctx), "sent")[1]);
+  assert.ok(sent.at - result.at >= 400 && sent.at - result.at < 1000, `sent ${sent.at - result.at} ms after the result`);
+  assert.ok(idleAt - result.at >= 400 && idleAt - result.at < 1000, `idle ${idleAt - result.at} ms after the result`);
+  assert.equal(userSent(run)[1].message.content, "held");
+});
+
+test("with no session_state_changed in the run, a user message in the 400 ms after a result is queued", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turn()), { dir: "replay" }, out(ended()), awaitGate(ctx, "never")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result"));
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "soon", paths: [], now: false })).result, { state: "queued" });
+  await waitFor(() => userSent(run).length === 2);
+  assert.equal(userSent(run)[1].message.content, "soon");
+});
+
+test("with no session_state_changed in the run, an open request makes the session requires_action, and its answer running", async (t) => {
+  const request = requestOf(PERMISSION);
+  const { ctx } = await session(t, [out(turn()), out(request), out(assistant("after"))]);
+  await opened(ctx);
+  await waitFor(() => state(ctx).session_state === "requires_action");
+  await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow" });
+  await waitFor(() => state(ctx).requests.length === 0);
+  assert.equal(state(ctx).session_state, "running");
+});
+
+test("a session_state_changed after a result with no earlier event stops the 400 ms idle, and the queue waits", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), out(ended()), { dir: "pause", ms: 100 }, out(turnState("running")), awaitGate(ctx, "never")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
+  openGate(ctx, "busy");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.subtype === "session_state_changed"));
+  await sleep(700);
+  assert.deepEqual([state(ctx).session_state, userSent(run).length, lastQueue(ctx).items.length], ["running", 1, 1]);
+});
+
+test("with no session_state_changed in the run, an init within 400 ms of a result stops the idle, and the queue waits", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), out(ended()), { dir: "pause", ms: 100 }, out(turn()), awaitGate(ctx, "never")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
+  openGate(ctx, "busy");
+  await waitFor(() => kinds(log(ctx), "sdk").filter((line) => line.msg.subtype === "init").length === 2);
+  await sleep(700);
+  assert.deepEqual([state(ctx).session_state, userSent(run).length, lastQueue(ctx).items.length], ["running", 1, 1]);
+});
+
+test("a stop within 400 ms of a result with no events ends the 400 ms idle, so the queue is never sent while the host waits for Claude Code to end", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), out(ended()), awaitGate(ctx, "never")], { env: { FAKE_CLAUDE_STUBBORN: "1" } });
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  await ask(ctx, { cmd: "user", text: "held", paths: [], now: false });
+  openGate(ctx, "busy");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result"), 10000);
+  command(ctx, { cmd: "stop" });
+  await run.done;
+  await sleep(500);
+  assert.equal(kinds(log(ctx), "sent").length, 1);
+  assert.equal(userSent(run).length, 1);
+  assert.deepEqual(log(ctx).at(-1).unsent.map((item) => item.text), ["held"]);
+});
+
+test("once Claude Code reports its turn state, a result alone leaves the session running and the queue waits for Claude Code's idle", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(ended()), awaitGate(ctx, "idle"), out(turnState("idle")), expectUser]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1 && state(ctx).session_state === "running");
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
+  openGate(ctx, "busy");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result"));
+  await sleep(800);
+  assert.deepEqual([state(ctx).session_state, userSent(run).length, lastQueue(ctx).items.length], ["running", 1, 1]);
+  openGate(ctx, "idle");
+  await waitFor(() => userSent(run).length === 2);
+  assert.equal(userSent(run)[1].message.content, "held");
+  assert.deepEqual(lastQueue(ctx).items, []);
+});
+
+test("a message sent at idle holds the next one in the queue until Claude Code reports the turn it starts", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, awaitGate(ctx, "start"), out(turnState("running")), out(turn()), { dir: "replay" }, out(ended()), out(turnState("idle")), expectUser]);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "first", paths: [], now: false })).result, { state: "sent" });
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "second", paths: [], now: false })).result, { state: "queued" });
+  assert.deepEqual([state(ctx).session_state, userSent(run).length], ["idle", 1]);
+  openGate(ctx, "start");
+  await waitFor(() => userSent(run).length === 2);
+  assert.equal(userSent(run)[1].message.content, "second");
+  const sent = kinds(log(ctx), "sent")[1];
+  assert.ok(kinds(log(ctx), "sdk").findLast((line) => line.msg.subtype === "session_state_changed" && line.msg.state === "idle").seq < sent.seq);
+});
+
+test("a now: true message sent at idle holds the next one in the queue until Claude Code reports the turn it starts", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, awaitGate(ctx, "start"), out(turnState("running")), out(turn()), { dir: "replay" }, out(ended()), out(turnState("idle")), expectUser]);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "first", paths: [], now: true })).result, { state: "sent" });
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "second", paths: [], now: false })).result, { state: "queued" });
+  assert.equal(userSent(run).length, 1);
+  openGate(ctx, "start");
+  await waitFor(() => userSent(run).length === 2);
+  assert.equal(userSent(run)[1].message.content, "second");
 });
 
 test("pending counts held items and sent ones not yet taken, and refuses a message past 20 items with queue-full", async (t) => {
@@ -2255,13 +2378,21 @@ const opened = (ctx) => waitFor(() => kinds(log(ctx), "request").at(-1));
 
 test("a permission request is logged with its fields, listed in state.json, and blocks the session until answered", async (t) => {
   const request = requestOf(PERMISSION);
-  const { ctx } = await session(t, [out(turn()), out(request), out(assistant("after"))]);
+  const { ctx } = await session(t, [out(turnState("running")), out(turn()), out(turnState("requires_action")), out(request), out(assistant("after"))]);
   const line = await opened(ctx);
   const raw = request.request;
   assert.deepEqual(strip(line), { seq: 0, at: 0, kind: "request", request_id: request.request_id, type: "permission", tool_name: "Bash", display_name: "Bash", input: raw.input, description: raw.description, suggestions: raw.permission_suggestions, blocked_path: raw.blocked_path, tool_use_id: raw.tool_use_id, parent_tool_use_id: null, agent_id: null, decision_reason_type: null });
   await waitFor(() => state(ctx).session_state === "requires_action");
   const { kind, ...listed } = line;
   assert.deepEqual(state(ctx).requests, [listed]);
+});
+
+test("an open request leaves session_state as Claude Code last reported it", async (t) => {
+  const request = requestOf(PERMISSION);
+  const { ctx } = await session(t, [out(turnState("running")), out(turn()), { ...out(request), open: true }]);
+  await waitFor(() => state(ctx).requests.length === 1);
+  await sleep(200);
+  assert.equal(state(ctx).session_state, "running");
 });
 
 test("a sub-agent's request names its agent and the Agent call it runs under", async (t) => {
@@ -2277,7 +2408,7 @@ test("a sub-agent's request names its agent and the Agent call it runs under", a
 
 test("allow returns the request's input, writes answered, closes the request, and a second answer gets already-answered", async (t) => {
   const request = requestOf(PERMISSION);
-  const { ctx, run } = await session(t, [out(turn()), out(request), out(assistant("after"))]);
+  const { ctx, run } = await session(t, [out(turnState("running")), out(turn()), out(turnState("requires_action")), out(request), out(turnState("running")), out(assistant("after"))]);
   await opened(ctx);
   const first = await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow" });
   const second = await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "deny" });
@@ -2311,7 +2442,7 @@ test("always allow sends only the allow rules, each set to the project's local s
 test("always allow on a suggestion with a null or malformed rule still answers, closes the request, and lists the rules raw", async (t) => {
   const suggestions = [{ type: "addRules", rules: [null], behavior: "allow", destination: "session" }, { type: "addRules", rules: [{}, { toolName: 3 }, { toolName: "Bash", ruleContent: 4 }, { toolName: "Bash", ruleContent: "ls" }], behavior: "allow", destination: "session" }, { type: "addRules", rules: "Bash", behavior: "allow", destination: "session" }];
   const request = requestOf(PERMISSION, { permission_suggestions: suggestions });
-  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  const { ctx, run } = await session(t, [out(turnState("running")), out(turn()), out(turnState("requires_action")), out(request), out(turnState("running"))]);
   await opened(ctx);
   const ack = await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow", always: true });
   assert.equal(ack.ok, true);
@@ -2327,7 +2458,7 @@ test("always allow on a suggestion with a null or malformed rule still answers, 
 test("always allow on a suggestion with no rules key lists nothing for it in answered", async (t) => {
   const suggestions = [{ type: "addRules", behavior: "allow", destination: "session" }, { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow", destination: "session" }];
   const request = requestOf(PERMISSION, { permission_suggestions: suggestions });
-  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  const { ctx, run } = await session(t, [out(turnState("running")), out(turn()), out(turnState("requires_action")), out(request), out(turnState("running"))]);
   await opened(ctx);
   assert.equal((await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow", always: true })).ok, true);
   await decided(run, 1);
@@ -2450,7 +2581,7 @@ test("stop ends the run with no ack, cancels open requests, lists the held items
 
 test("an open request at the end of the run is cancelled with host-ended before the exit line", async (t) => {
   const request = requestOf(PERMISSION);
-  const { ctx, run } = await session(t, [out(turn()), out(request)]);
+  const { ctx, run } = await session(t, [out(turnState("running")), out(turn()), out(turnState("requires_action")), out(request)]);
   await opened(ctx);
   command(ctx, { cmd: "stop" });
   const result = await run.done;
@@ -2575,7 +2706,8 @@ test("the first prompt becomes the report's title, an open question wins over a 
   const permission = requestOf(PERMISSION, { input: { ...PERMISSION.request.input, command: long } });
   const question = requestOf(QUESTION);
   const status = { type: "system", subtype: "status", status: null, permissionMode: "acceptEdits", uuid: randomUUID(), session_id: SESSION };
-  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turn()), { dir: "replay" }, out(assistant("one")), out(status), out(assistant("two")), { ...out(permission), open: true }, out(question), awaitGate(ctx, "end"), out(ended())]);
+  const answered = { dir: "expect", msg: { type: "control_response" } };
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, out(assistant("one")), out(status), out(assistant("two")), out(turnState("requires_action")), { dir: "pause", ms: 100 }, { ...out(permission), open: true }, out(question), answered, answered, out(turnState("running")), awaitGate(ctx, "end"), out(ended()), out(turnState("idle")), expectUser, out(turnState("running"))]);
   const title = `Fix the login bug ${"x".repeat(LIMITS.statusTitle)}`.slice(0, LIMITS.statusTitle);
   const working = report("working", { title });
   const onPermission = report("blocked", { kind: "permission", title, msg: `Bash: ${long}`.slice(0, LIMITS.statusMessage) });
@@ -2589,9 +2721,11 @@ test("the first prompt becomes the report's title, an open question wins over a 
   openGate(ctx, "end");
   await waitFor(() => state(ctx).session_state === "idle");
   await ask(ctx, { cmd: "user", text: "A second prompt", paths: [], now: true });
+  await waitFor(() => state(ctx).session_state === "running");
   command(ctx, { cmd: "stop" });
   const result = await run.done;
-  assert.deepEqual(reports(result.stdout), [report("idle"), working, onPermission, onQuestion, onPermission, working, report("idle", { title }), working, CLEAR]);
+  const waiting = report("blocked", { title });
+  assert.deepEqual(reports(result.stdout), [report("idle"), report("idle", { title }), working, waiting, onPermission, onQuestion, onPermission, waiting, working, report("idle", { title }), working, CLEAR]);
   assert.equal(readable(result.stdout).length, log(ctx).length);
 });
 
@@ -2604,30 +2738,30 @@ test("a blocked report's message names the tool with its command, else its file,
     asking({ tool_name: "Read", display_name: "Read", input: {}, description: null }),
     { ...out(requestOf(QUESTION, { input: {} })), withdraw: true },
   ];
-  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [turn(), ...requests, ended()]) });
-  const working = report("working");
-  assert.deepEqual(reports(result.stdout), [report("idle"), working, report("blocked", { kind: "permission", msg: "Edit: /work/a.txt" }), working, report("blocked", { kind: "permission", msg: "Fetch: Fetch the page" }), working, report("blocked", { kind: "permission", msg: "Read" }), working, report("blocked", { kind: "question" }), working, report("idle"), CLEAR]);
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [turnState("running"), turn(), ...requests.flatMap((request) => [turnState("requires_action"), { dir: "pause", ms: 100 }, request, turnState("running")]), ended(), turnState("idle")]) });
+  assert.deepEqual(reports(result.stdout).filter((line) => line.includes(":kind=")), [report("blocked", { kind: "permission", msg: "Edit: /work/a.txt" }), report("blocked", { kind: "permission", msg: "Fetch: Fetch the page" }), report("blocked", { kind: "permission", msg: "Read" }), report("blocked", { kind: "question" })]);
+  assert.deepEqual([reports(result.stdout).at(-2), reports(result.stdout).at(-1)], [report("idle"), CLEAR]);
 });
 
 test("a blank first prompt keeps the folder as the title, and the next prompt with text names it", async (t) => {
-  const { ctx, run } = await session(t, [expectUser, out(turn()), out(ended()), expectUser, out(turn())]);
+  const { ctx, run } = await session(t, [expectUser, out(turnState("running")), out(turn()), out(ended()), out(turnState("idle")), expectUser, out(turnState("running")), out(turn())]);
   await ask(ctx, { cmd: "user", text: "  \n ", paths: [], now: false });
-  await waitFor(() => state(ctx).session_state === "idle" && kinds(log(ctx), "sdk").length === 2);
+  await waitFor(() => state(ctx).session_state === "idle" && kinds(log(ctx), "sdk").length === 4);
   await ask(ctx, { cmd: "user", text: "Real work", paths: [], now: false });
   await waitFor(() => reports(run.stdout()).at(-1) === report("working", { title: "Real work" }));
-  assert.deepEqual(reports(run.stdout()), [report("idle"), report("working"), report("idle"), report("working", { title: "Real work" })]);
+  assert.deepEqual(reports(run.stdout()), [report("idle"), report("working"), report("idle"), report("idle", { title: "Real work" }), report("working", { title: "Real work" })]);
 });
 
 test("the title and message are cut by code points, so a character outside the BMP at the bound stays whole", async (t) => {
   const prompt = `${"x".repeat(LIMITS.statusTitle - 1)}😀 and more`;
   const long = `${"y".repeat(LIMITS.statusMessage - "Bash: ".length - 1)}😀 and more`;
   const permission = requestOf(PERMISSION, { input: { ...PERMISSION.request.input, command: long } });
-  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turn()), { ...out(permission), open: true }, awaitGate(ctx, "end")]);
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), out(turnState("requires_action")), { dir: "pause", ms: 100 }, { ...out(permission), open: true }, awaitGate(ctx, "end")]);
   await ask(ctx, { cmd: "user", text: prompt, paths: [], now: false });
   const title = [...prompt].slice(0, LIMITS.statusTitle).join("");
   const msg = [...`Bash: ${long}`].slice(0, LIMITS.statusMessage).join("");
   assert.ok(title.endsWith("😀") && msg.endsWith("😀"));
   const blocked = report("blocked", { kind: "permission", title, msg });
   await waitFor(() => reports(run.stdout()).at(-1) === blocked);
-  assert.deepEqual(reports(run.stdout()), [report("idle"), report("working", { title }), blocked]);
+  assert.deepEqual(reports(run.stdout()), [report("idle"), report("idle", { title }), report("working", { title }), report("blocked", { title }), blocked]);
 });

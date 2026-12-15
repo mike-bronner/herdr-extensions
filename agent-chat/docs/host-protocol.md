@@ -169,6 +169,7 @@ uses is stated there.
 | attach read | 1 MiB | Log the mod reads when it attaches |
 | retention | 30 days | How long an ended or lost host's folder stays |
 | mise wait | 5 s | Run time of `mise env` when the host loads a folder's environment |
+| settle | 400 ms | Wait after a `result` before the host sets `idle`, when Claude Code sends no `session_state_changed` |
 
 Sizes are bytes of UTF-8. The text sizes of **message** and **pending** are
 measured as the text's JSON-escaped form, as it appears in a log line.
@@ -330,7 +331,8 @@ the inbox, and these options:
 - `stderr`: each line that is not blank becomes a `notice` with `level:
   "warn"` and `source: "claude-stderr"`. The host also keeps the newest
   8 KiB of stderr to tell why Claude Code failed.
-- `env`: the child environment below.
+- `env`: the child environment below, with
+  `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` added.
 
 The host registers no SDK hooks, MCP servers, elicitation handler or
 dialog handler. The SDK answers Claude Code's other control requests
@@ -356,7 +358,8 @@ loaded, without `CLAUDECODE`,
 `HERDR_` variable. So the child takes on neither the settings of a Claude
 Code session that started the host nor the identity of the host's
 terminal. Everything else passes through. `!` lines get the same
-environment.
+environment. The host adds `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` for
+Claude Code only.
 
 ### Exit
 
@@ -504,12 +507,13 @@ except two types, which go to `live.json` instead: `stream_event` and
 
 So `sdk` lines carry `system/init` (at the start of every turn),
 `system/status`, `system/task_*`, `system/compact_boundary`,
-`system/api_retry`, `system/commands_changed`, SessionStart hook messages,
-`assistant` (one line per content block), `user` (tool results, a
-sub-agent's prompt, and replays with `isReplay: true`), `result`,
-`rate_limit_event`, and any type the SDK adds later. The pinned SDK drops
-every message marked `sdk_host_only`, Claude Code's
-`system/session_state_changed` among them.
+`system/api_retry`, `system/commands_changed`,
+`system/session_state_changed`, SessionStart hook messages, `assistant`
+(one line per content block), `user` (tool results, a sub-agent's prompt,
+and replays with `isReplay: true`), `result`, `rate_limit_event`, and any
+type the SDK adds later. The pinned SDK drops every message marked
+`sdk_host_only`. Claude Code marks `system/session_state_changed` that way
+unless `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` is set. The host sets it.
 
 ```json
 {"seq": 9, "at": 1795430400000, "kind": "sdk", "msg": {"type": "assistant", "parent_tool_use_id": null, "session_id": "5f0c…", "uuid": "…", "message": {"id": "msg_…", "content": [{"type": "text", "text": "Done."}]}}}
@@ -721,16 +725,21 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
 - `session_id` is the id Claude Code reports in `system/init`. It starts as
   the session `run` starts or resumes, and changes when the session
   changes its id, such as after `/clear`. A resume uses the new id.
-- `session_state` is `idle`, `running` or `requires_action`. The host
-  derives it, because the SDK hides Claude Code's own
-  `session_state_changed`:
-  - `idle` at start and on each `result`.
-  - `running` on each `system/init`, and when the host sends a message
-    while the session is `idle`.
-  - `requires_action` while a request is open. When the last one closes,
-    it goes back to `running`.
-  - A `system/session_state_changed` that the SDK passes on sets it to that
-    message's `state`.
+- `session_state` is the turn state Claude Code reports. It is `idle` at
+  start, and each `system/session_state_changed` sets it to that message's
+  `state`: `running` when a turn starts, `requires_action` just before each
+  request, `running` again after the answer, and `idle` once the turn is
+  over, which can be after `result` while background agents still run.
+  The host derives none of these itself. Claude Code 2.1.347, run through
+  SDK 0.3.332, sends all three.
+  - Fallback: until Claude Code sends its first `session_state_changed` in
+    this run, the host derives the state. It sets `running` on each
+    `system/init`, `requires_action` while a request is open and `running`
+    again when the last one closes, and `idle` **settle** after each
+    `result`. So a user message in the **settle** window after a `result`
+    is queued. Once the first `session_state_changed` has come, the host
+    derives nothing more and waits for Claude Code's own `idle`. When
+    events come, Claude Code's `running` comes before `system/init`.
 - `model` starts as `--model`, or null, then follows each `system/init` and
   `set_model` result. `permission_mode` starts as `--permission-mode`, or
   `default`, then follows each `system/init`, `system/status` and
@@ -861,8 +870,9 @@ Errors any command can get:
   below, because a sent message can come back to the queue.
 - When `now` is true, the host sends it at once and alone, even mid-turn:
   `sent`.
-- When `session_state` is `idle`, the host sends every held item and then
-  this message, as one message, and clears `paused`: `sent`.
+- When `session_state` is `idle`, and no earlier send waits for Claude Code
+  to start its turn (see "The queue"), the host sends every held item and
+  then this message, as one message, and clears `paused`: `sent`.
 - Otherwise the host queues it and clears `paused`: `queued`.
 - The command's `id` becomes the item's `qid`.
 
@@ -947,11 +957,13 @@ returns, then joins the same turn. So `sent` can come long before `taken`.
 
 - The host, not Claude Code, holds the queue, so Edit and Cancel work until
   an item is sent.
-- When a `result` makes the session `idle`, and the queue holds items and
-  is not paused, the host sends every held item as one message, in queue
-  order, with the texts joined by a blank line.
-- While a request is open the session is `requires_action`, so the queue
-  waits.
+- When the session turns `idle`, and the queue holds items and is not
+  paused, the host sends every held item as one message, in queue order,
+  with the texts joined by a blank line.
+- The queue waits while the session is not `idle`. It also waits from a
+  send at `idle` until Claude Code's next `session_state_changed` or
+  `result`, so a second message never goes into the turn the first one
+  starts.
 - An interrupt pauses the queue. It goes out again with the next `user`
   command, after the held items, or item by item with `send_now`.
 - When the host ends, `exit.unsent` lists the held items.

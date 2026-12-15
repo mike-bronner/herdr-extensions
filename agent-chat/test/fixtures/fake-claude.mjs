@@ -5,6 +5,8 @@ import { createInterface } from "node:readline";
 const record = (entry) => process.env.FAKE_CLAUDE_RECORD && appendFileSync(process.env.FAKE_CLAUDE_RECORD, `${JSON.stringify(entry)}\n`);
 const send = (msg) => new Promise((resolve) => process.stdout.write(`${JSON.stringify(msg)}\n`, resolve));
 const isInit = (line) => line.dir === "out" && line.msg.type === "control_response" && "commands" in (line.msg.response?.response ?? {});
+const unmarked = ({ sdk_host_only, ...msg }) => msg;
+const shown = (msg) => (msg.subtype === "session_state_changed" && process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS === "1" ? unmarked(msg) : msg);
 const fits = (msg, want) => Object.entries(want).every(([key, value]) => (key === "subtype" ? msg.request?.subtype === value : msg[key] === value));
 
 async function replay(path) {
@@ -88,7 +90,7 @@ async function replay(path) {
     if (line.dir === "signal") process.kill(process.pid, line.msg);
     if (line.dir === "exit") process.exit(line.msg.code ?? 0);
     if (line.dir !== "out") continue;
-    await send(line.msg);
+    await send(shown(line.msg));
     if (line.msg.type !== "control_request") continue;
     if (line.withdraw) await send({ type: "control_cancel_request", request_id: line.msg.request_id });
     else if (!line.open) await answered(line.msg.request_id);
