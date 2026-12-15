@@ -1,12 +1,21 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
-import { HOSTED_KEY, seenChats, withChats } from "./chats.js";
+import { agents, terminals, panes, focused, spaces, hc, run, shared, setShared, setAgentOrder, window, layoutOptions } from "herdr";
+import { HOSTED_KEY, RESUME_KEY, hostedOf, seenChats, withChats } from "./chats.js";
 
 const rank = { blocked: 5, done: 4, working: 3, idle: 2, ended: 1 };
 const urgency = status => rank[status] ?? 0;
 const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle", ended: "Ended" };
 const liveChats = () => ({ panes: panes(), terminals: terminals(), spaces: spaces(), hosted: shared(HOSTED_KEY) });
+function resumeChat(pane) {
+  const session = hostedOf(shared(HOSTED_KEY), pane);
+  if (session) {
+    setShared(RESUME_KEY, { ...(shared(RESUME_KEY) ?? {}), [pane]: { session, at: Date.now() } });
+    run("agent-chat.resume");
+  }
+  run("pane.focus", { pane });
+}
+
 export const allAgents = (seen = stored("chats.seen"), live = liveChats()) => withChats(agents(), live, seen);
 
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
@@ -232,7 +241,7 @@ export class AgentList {
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
         .when(folded, btn => btn.child(String(members.length)))))
       .when(this.hovered === a.address && ended, el => el
-        .child(this.action(t, `resume-${a.address}`, "mods/agent-inbox/play.svg", "Open the chat to resume it", () => run("pane.focus", { pane: a.pane })))
+        .child(this.action(t, `resume-${a.address}`, "mods/agent-inbox/play.svg", "Resume the chat", () => resumeChat(a.pane)))
         .child(this.action(t, `close-${a.address}`, "mods/workspace-chrome/x.svg", "Close the tab", () => run("tab.close", { id: a.tab }))))
       .when(this.hovered === a.address && !ended, el => el.child(
         div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()

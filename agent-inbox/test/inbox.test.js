@@ -43,7 +43,7 @@ const chats = await import("../mods/agent-inbox/chats.js");
 const pair = await import("../../agent-chat/mods/agent-chat-pane/pair.js");
 const { AgentList, allAgents } = await import("../mods/agent-inbox/agents.js");
 const { default: SheetSide } = await import("../mods/agent-inbox/main.js");
-const { CHAT_PROGRAM, HOSTED_KEY, SESSION_LABEL, SEEN_LABEL, chatAgents, chatHost, chatStatus, hostedOf, withChats } = chats;
+const { CHAT_PROGRAM, HOSTED_KEY, RESUME_KEY, SESSION_LABEL, SEEN_LABEL, chatAgents, chatHost, chatStatus, hostedOf, withChats } = chats;
 
 const SESSION = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const OTHER = "0b7e7a52-3c1d-4f0e-8a6b-2d9c4e1f5a37";
@@ -74,6 +74,7 @@ beforeEach(() => {
     hc: async () => ({ code: 0 }),
     run: (name, args) => { live.commands.push([name, args]); return null; },
     shared: (key) => live.store[key],
+    setShared: (key, value) => { live.store[key] = value; return null; },
     setAgentOrder: (order) => { live.order = order; return null; },
     window: () => ({ visible: true, active: true }),
     layoutOptions: () => ({}),
@@ -507,20 +508,62 @@ test("no Ended row for a chat never seen live, a chat on another machine, a chat
   assert.deepEqual(ended(seen), [], "a tab no space lists");
 });
 
-test("an Ended row has no pin, and on hover offers resume, which opens its chat pane, and close, which closes its tab", () => {
+function hoverEnded() {
   const list = newList();
   endChat(list);
   list.hovered = ENDED;
-  const { ids, clicks } = paint(false, list);
-  assert.ok(!ids.includes(`pin-${ENDED}`));
+  const drawn = paint(false, list);
   live.commands = [];
+  return { list, ...drawn };
+}
+
+test("an Ended row has no pin, and on hover offers resume, which resumes and focuses its chat, and close, which closes its tab", () => {
+  const { list, ids, clicks } = hoverEnded();
+  assert.ok(!ids.includes(`pin-${ENDED}`));
   clicks.get(`resume-${ENDED}`)({}, cx);
   clicks.get(`close-${ENDED}`)({}, cx);
-  assert.deepEqual(live.commands, [["pane.focus", { pane: "chat1" }], ["tab.close", { id: "tab1" }]]);
+  assert.deepEqual(live.commands, [["agent-chat.resume", undefined], ["pane.focus", { pane: "chat1" }], ["tab.close", { id: "tab1" }]]);
   list.hovered = "t1";
   const other = paint(false, list);
   assert.ok(other.ids.includes("pin-t1"), "a live row keeps its pin");
   assert.ok(!other.ids.includes("resume-t1") && !other.ids.includes("close-t1"));
+});
+
+test("Resume names the chat's pane and its hosted session in agent-chat.resume before it runs the request, and keeps other pending entries", () => {
+  const { clicks } = hoverEnded();
+  const pending = { chat7: { session: OTHER, at: 5 } };
+  live.store[RESUME_KEY] = pending;
+  let asked = null;
+  globalThis.host.run = (name, args) => { if (name === "agent-chat.resume") asked = structuredClone(live.store[RESUME_KEY]); live.commands.push([name, args]); return null; };
+  const start = Date.now();
+  clicks.get(`resume-${ENDED}`)({}, cx);
+  const end = Date.now();
+  assert.deepEqual(live.commands, [["agent-chat.resume", undefined], ["pane.focus", { pane: "chat1" }]]);
+  assert.deepEqual(Object.keys(asked).sort(), ["chat1", "chat7"], "the entry is in the key when the command runs");
+  assert.deepEqual(asked.chat7, { session: OTHER, at: 5 }, "another pending entry stays");
+  assert.equal(asked.chat1.session, SESSION);
+  assert.ok(Number.isInteger(asked.chat1.at) && asked.chat1.at >= start && asked.chat1.at <= end, "at is the click time in milliseconds");
+  assert.deepEqual(pending, { chat7: { session: OTHER, at: 5 } }, "the stored value is replaced, not changed in place");
+});
+
+test("Resume starts agent-chat.resume when no request is pending, and takes the session the hosted key records at the click", () => {
+  const { clicks } = hoverEnded();
+  live.store[HOSTED_KEY] = { chat1: { session: OTHER, machine: null } };
+  clicks.get(`resume-${ENDED}`)({}, cx);
+  assert.deepEqual(Object.keys(live.store[RESUME_KEY]), ["chat1"]);
+  assert.equal(live.store[RESUME_KEY].chat1.session, OTHER);
+});
+
+test("Resume on a row whose pane has no recorded session makes no resume request and only focuses the chat", () => {
+  for (const hosted of [undefined, {}, { chat1: null }, { chat1: { session: "nope", machine: null } }, { chat7: { session: SESSION, machine: null } }]) {
+    live.store = { [HOSTED_KEY]: { chat1: { session: SESSION, machine: null } } };
+    live.terminals = [host()];
+    const { clicks } = hoverEnded();
+    live.store[HOSTED_KEY] = hosted;
+    clicks.get(`resume-${ENDED}`)({}, cx);
+    assert.deepEqual(live.commands, [["pane.focus", { pane: "chat1" }]], JSON.stringify(hosted));
+    assert.ok(!(RESUME_KEY in live.store), JSON.stringify(hosted));
+  }
 });
 
 test("the Ended row survives a restart through the stored chats.seen record, and the heading counts it", () => {

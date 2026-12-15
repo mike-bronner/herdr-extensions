@@ -34,8 +34,11 @@ sidebar for every agent, not only for chats.
   program name, a folder path, a `user@host` or the terminal's address does
   not count as a title.
 - On an Ended row, hover to get two buttons:
-  - **Resume** opens the chat. Its Ended bar holds agent-chat's own
-    **Resume**, which continues the session in that chat.
+  - **Resume** continues the chat's session in that chat, and focuses the
+    chat. It asks agent-chat to resume the session that agent-chat records
+    for the chat's pane. agent-chat shows why when the chat cannot resume.
+    When agent-chat records no session for the pane, the button only focuses
+    the chat.
   - **Close** closes the chat's tab.
 - Keeps the order in each section steady. A row that comes into a section goes
   after the rows already there, so no row moves when another agent's status
@@ -130,6 +133,11 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
   Install it in the app's mods before you copy this agent-inbox there.
   - An older agent-chat opens no chat tab. Each click leaves one more
     invisible window open, and shows no notice.
+- For one-click **Resume** on an Ended row, an `agent-chat` that handles the
+  `resume` request (see agent-chat's README, "For other mods" under "Open a
+  tab or space with a chat").
+  - An older agent-chat ignores the request. The button then only focuses the
+    chat, and you click **Resume** in the chat's Ended bar.
 
 ## Limits
 

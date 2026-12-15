@@ -1,4 +1,5 @@
 export const HOSTED_KEY = "agent-chat.hosted";
+export const RESUME_KEY = "agent-chat.resume";
 export const SESSION_LABEL = "agent-chat.session";
 export const SEEN_LABEL = "herdr.seen";
 export const CHAT_PROGRAM = { key: "agent-chat", name: "Agent chat", icon: "mods/agent-inbox/message-square.svg", tint: true, tile: null, color: null, shell: false, agent: true };
