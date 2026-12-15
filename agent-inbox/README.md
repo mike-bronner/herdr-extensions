@@ -44,6 +44,16 @@ sidebar for every agent, not only for chats.
 - Ignores Herdr's agents sort setting, and has no sort button.
 - Draws the rows as Herdr's `sheet-side` does. A chat row has the chat icon,
   counts in the list's heading, and takes a pin as a terminal agent does.
+- The **+** button in the list's heading starts a new chat. It asks
+  [`agent-chat`](../agent-chat) for a new tab in the space you are in, and
+  that tab's only pane is a new chat. agent-chat picks the folder and the
+  machine, and shows a notice when a step fails. The request is the `space`
+  form of agent-chat's `open` request, in its README's "Open a tab or space
+  with a chat".
+  - When no space is open, a click does nothing, and the tooltip says that a
+    space must be open first.
+  - On the rail, when the sidebar is folded, the button stays at the top of
+    the agents list.
 - A click on a row focuses the agent's pane. For a chat, that is the chat pane.
 - A chat counts as an agent of its tab. So a terminal agent in the same tab
   reads its own title, as it does beside a second terminal agent.
@@ -115,6 +125,8 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 - Herdr.app. The list is a copy of Herdr 0.1.21's `sheet-side`.
 - [`agent-chat`](../agent-chat) for the chat rows. Without it, the list shows
   the terminal agents only.
+- An `agent-chat` that has the `open` request for chat tabs, for the **+**
+  button. With an older agent-chat, or none, the button opens no chat tab.
 
 ## Limits
 

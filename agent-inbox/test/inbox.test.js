@@ -15,6 +15,7 @@ const make = () => {
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) { globalThis.drawn.push([id, String(args[0])]); globalThis.log.push(["text", String(args[0])]); }
         if (k === "on_click") globalThis.clicks.set(id, args[0]);
         if (k === "tooltip") globalThis.tips.push([id, args[0]]);
+        if (k === "accessibility_label" || k === "role") (globalThis.said ??= []).push([id, k, args[0]]);
         return el;
       };
     },
@@ -644,5 +645,54 @@ test("an idle row is drawn only when idle.open is stored as \"true\"", () => {
     if (value === null) memory.delete("idle.open");
     else memory.set("idle.open", value);
     assert.equal(rowIds(paint(false, newList(true)).ids).includes("agent-t1"), drawn, String(value));
+  }
+});
+
+function sidebar(narrow) {
+  globalThis.ids = [];
+  globalThis.drawn = [];
+  globalThis.icons = [];
+  globalThis.log = [];
+  globalThis.clicks = new Map();
+  globalThis.tips = [];
+  globalThis.said = [];
+  live.overlays = [];
+  globalThis.host.openOverlay = (spec) => { live.overlays.push(spec); return null; };
+  const side = new SheetSide();
+  side.agents = newList();
+  side.agentList(theme, narrow);
+  return { ids: globalThis.ids, icons: globalThis.icons, clicks: globalThis.clicks, tips: globalThis.tips, said: globalThis.said };
+}
+
+const NEW_CHAT = "agent-inbox-new-chat";
+const saidBy = (said, id) => said.filter(([at]) => at === id).map(([, kind, value]) => [kind, value]);
+
+test("the inbox heading has a plus button that asks agent-chat for a new chat tab in the active space, in the full list and on the rail", () => {
+  live.spaces = [{ ...live.spaces[0] }, { ...live.spaces[1], active: true }];
+  for (const narrow of [false, true]) {
+    const { ids, icons, clicks, tips, said } = sidebar(narrow);
+    assert.ok(ids.includes(NEW_CHAT), `narrow ${narrow}: the button is drawn`);
+    assert.ok(icons.includes("mods/workspace-chrome/plus.svg"), `narrow ${narrow}: the plus icon`);
+    assert.deepEqual(tips.filter(([at]) => at === NEW_CHAT), [[NEW_CHAT, "Start a new chat"]]);
+    assert.deepEqual(saidBy(said, NEW_CHAT), [["role", "button"], ["accessibility_label", "Start a new chat"]]);
+    clicks.get(NEW_CHAT)();
+    assert.deepEqual(live.overlays, [{ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { space: "s2" } } }]);
+    assert.deepEqual(live.commands, [], `narrow ${narrow}: no Herdr command runs`);
+  }
+});
+
+test("with no active space, or no space at all, the plus button says a space must be open and a click asks for nothing", () => {
+  for (const spaces of [live.spaces, []]) {
+    live.spaces = spaces;
+    for (const narrow of [false, true]) {
+      const { ids, clicks, tips, said } = sidebar(narrow);
+      const label = "Start a new chat, once a space is open";
+      assert.ok(ids.includes(NEW_CHAT), `${spaces.length} spaces, narrow ${narrow}: the button is drawn`);
+      assert.deepEqual(tips.filter(([at]) => at === NEW_CHAT), [[NEW_CHAT, label]]);
+      assert.deepEqual(saidBy(said, NEW_CHAT), [["role", "button"], ["accessibility_label", label]]);
+      clicks.get(NEW_CHAT)();
+      assert.deepEqual(live.overlays, [], `${spaces.length} spaces, narrow ${narrow}: no overlay opens`);
+      assert.deepEqual(live.commands, [], `${spaces.length} spaces, narrow ${narrow}: no Herdr command runs`);
+    }
   }
 });

@@ -121,9 +121,18 @@ export default class SheetSide extends View {
         .children(spaceRows));
   }
 
+  newChat(t) {
+    const space = spaces().find(s => s.active)?.id;
+    const label = space ? "Start a new chat" : "Start a new chat, once a space is open";
+    return this.button(t, "agent-inbox-new-chat", "plus", label, () => {
+      if (space) openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { space } } });
+    }).role("button").accessibility_label(label);
+  }
+
   agentList(t, narrow) {
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6)))
+      .child(this.heading(t, narrow ? "" : this.agentsTitle(t)).mx(narrow ? 0 : 8).mt(6)
+        .when(narrow, el => el.justify_center().px(0)).child(this.newChat(t)))
       .when(!narrow && allAgents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
