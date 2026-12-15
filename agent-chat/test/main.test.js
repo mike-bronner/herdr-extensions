@@ -400,13 +400,14 @@ test("a new chat on a remote machine checks the install there first and passes -
   ]);
 });
 
-async function openFrom(request, { list = chatSpaces(), focus = null, makes = true } = {}) {
+async function openFrom(request, { list = chatSpaces(), focus = null, makes = true, tabs = true } = {}) {
   liveSpaces = list;
   focusedNow = focus;
   commands = [];
   globalThis.host.run = (name, args) => {
     commands.push([name, args]);
     if (name === "space.new") liveSpaces = [...liveSpaces, { id: args.machine ? `${args.machine}/s8` : "s8", machine: args.machine || null, folder: args.folder, tabs: [{ id: args.machine ? `${args.machine}/tab8` : "tab8" }] }];
+    if (tabs && name === "tab.new") liveSpaces = liveSpaces.map((space) => (space.id === args.space ? { ...space, tabs: [...(space.tabs ?? []), { id: "new-tab" }] } : space));
     if (makes && name === "tab.new" && args.mod === "agent-chat") livePanes = [...livePanes, { pane: `chat-tab-${(paneCount += 1)}`, terminal: null, mod: "agent-chat", tab: "new-tab" }];
     return null;
   };
@@ -463,6 +464,13 @@ test("the open launcher opens a new space for a folder, headed by a new chat tab
   const remote = await openFrom({ folder: "~/site", machine: "vps" });
   assert.equal(remote.space, "vps/s8");
   assert.equal(remote.props.machine, "vps");
+});
+
+test("the open launcher keeps a new space's terminal tab and gives a notice when Herdr lists no chat tab in that space", async () => {
+  await openFrom({ folder: "/work/fresh" }, { tabs: false });
+  assert.deepEqual(commands.map(([name]) => name), ["space.new", "tab.new"]);
+  assert.deepEqual(notes.map(({ body, level }) => [body, level]), [["Herdr does not list a chat tab in the new space, so its terminal tab stays open.", "error"]]);
+  assert.deepEqual(closed, ["ov-open"]);
 });
 
 test("a refused or failed open shows its reason as a notice and still closes the launcher", async () => {
