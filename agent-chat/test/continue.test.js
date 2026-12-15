@@ -1,15 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { EXIT_STEP_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, promptLine, recordArgs, shellStays, startOf, switchLabel } from "../mods/agent-chat/continue.js";
+import { dirname, join } from "node:path";
+import { EXIT_STEP_MS, MISE_WAIT_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, promptLine, recordArgs, shellStays, transcriptAccount, transcriptArgs, startOf, switchLabel } from "../mods/agent-chat/continue.js";
 import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 import { installText } from "../mods/agent-chat/install.js";
 
 const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const OTHER = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+const NEW_ID = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const ROOT = "/Users/me/.config/herdr-app/agent-chat";
 const READY = { ok: true, root: ROOT, host: `${ROOT}/host/1.4.0/host.mjs` };
 const REMOTE_READY = { ok: true, root: "~/.config/herdr-app/agent-chat", host: ".config/herdr-app/agent-chat/host/1.4.0/host.mjs" };
@@ -433,18 +434,198 @@ test("agoText gives the age of a session in minutes, hours or days, and nothing 
   assert.equal(agoText(null, now), "");
 });
 
-test("the record script prints sessions/<pid>.json from CLAUDE_CONFIG_DIR as it is, and exits nonzero with nothing printed when that pid has no record", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-record-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(join(dir, "sessions"));
-  const record = JSON.stringify({ pid: 4242, sessionId: ID, cwd: "/work/claude", kind: "interactive" });
-  writeFileSync(join(dir, "sessions", "4242.json"), record);
-  writeFileSync(join(dir, "sessions", "4243.json"), JSON.stringify({ pid: 4243, sessionId: OTHER }));
-  const read = (pid) => spawnSync(process.execPath, recordArgs(pid), { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, encoding: "utf8" });
-  const found = read(4242);
+function recordCase(t) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "agent-chat-record-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, "home");
+  const project = join(base, "project");
+  const bin = join(base, "bin");
+  for (const dir of [home, project, bin]) mkdirSync(dir);
+  const records = (dir, entries) => {
+    mkdirSync(join(dir, "sessions"), { recursive: true });
+    for (const [pid, record] of Object.entries(entries)) writeFileSync(join(dir, "sessions", `${pid}.json`), JSON.stringify(record));
+  };
+  const mise = (script, folder = bin) => {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "mise"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  };
+  const read = (pid, cwd = project, env = {}) => {
+    const run = spawnSync(process.execPath, recordArgs(pid, cwd), { env: { PATH: `${bin}:${dirname(process.execPath)}`, HOME: home, ...env }, encoding: "utf8" });
+    return { status: run.status, stderr: run.stderr, reply: run.stdout ? JSON.parse(run.stdout) : null };
+  };
+  return { base, home, project, bin, records, mise, read };
+}
+
+test("the record script finds sessions/<pid>.json under the account folder mise sets for the terminal's folder, and names that folder", (t) => {
+  const c = recordCase(t);
+  const account = join(c.base, "claude-work");
+  const record = { pid: 4242, sessionId: ID, cwd: "/work/claude", kind: "interactive" };
+  c.records(account, { 4242: record });
+  c.records(join(c.home, ".claude"), { 4242: { pid: 4242, sessionId: OTHER } });
+  const old = new Date(Date.now() - 3600 * 1000);
+  utimesSync(join(c.home, ".claude", "sessions", "4242.json"), old, old);
+  c.mise(`printf '%s %s' "$PWD" "$*" > '${c.base}/mise-call'\nprintf '{"CLAUDE_CONFIG_DIR": "${account}"}'`);
+  const found = c.read(4242);
   assert.equal(found.status, 0, found.stderr);
-  assert.equal(found.stdout, record);
-  const missing = read(4244);
+  assert.deepEqual(found.reply, { dir: account, record });
+  assert.equal(readFileSync(join(c.base, "mise-call"), "utf8"), `${c.project} env --json`);
+});
+
+test("when several account folders hold a record for the pid, the record script takes the newest, so a stale one left by a crashed Claude Code never hides the live one", (t) => {
+  const c = recordCase(t);
+  const account = join(c.base, "claude-work");
+  const live = { pid: 4242, sessionId: ID, cwd: "/work/live" };
+  c.records(account, { 4242: { pid: 4242, sessionId: OTHER, cwd: "/work/stale" } });
+  c.records(join(c.home, ".claude"), { 4242: live });
+  const old = new Date(Date.now() - 3600 * 1000);
+  utimesSync(join(account, "sessions", "4242.json"), old, old);
+  c.mise(`printf '{"CLAUDE_CONFIG_DIR": "${account}"}'`);
+  assert.deepEqual(c.read(4242).reply, { dir: join(c.home, ".claude"), record: live });
+  utimesSync(join(c.home, ".claude", "sessions", "4242.json"), new Date(old - 1000), new Date(old - 1000));
+  assert.equal(c.read(4242).reply.dir, account, "the newer record wins whichever folder holds it");
+});
+
+function transcriptCase(t) {
+  const c = recordCase(t);
+  const folder = c.project.replace(/[^a-zA-Z0-9]/g, "-");
+  const transcript = (dir, id, ago = 0) => {
+    mkdirSync(join(dir, "projects", folder), { recursive: true });
+    const path = join(dir, "projects", folder, `${id}.jsonl`);
+    writeFileSync(path, "{}\n");
+    const at = new Date(Date.now() - ago);
+    utimesSync(path, at, at);
+  };
+  const find = (id, extra = {}) => {
+    const run = spawnSync(process.execPath, transcriptArgs(id, c.project), { env: { PATH: `${c.bin}:${dirname(process.execPath)}`, HOME: c.home, ...extra }, encoding: "utf8" });
+    return { status: run.status, reply: run.stdout ? JSON.parse(run.stdout) : null };
+  };
+  return { ...c, folder, transcript, find };
+}
+
+test("the transcript script finds the session's transcript in a ~/.claude-* account that neither mise, CLAUDE_CONFIG_DIR nor ~/.claude names, and skips a ~/.claude-* folder with no projects folder", (t) => {
+  const c = transcriptCase(t);
+  const work = join(c.home, ".claude-work");
+  c.transcript(join(c.home, ".claude"), OTHER);
+  c.transcript(work, ID, 60_000);
+  mkdirSync(join(c.home, ".claude-empty", "sessions"), { recursive: true });
+  assert.deepEqual(c.find(ID), { status: 0, reply: { dir: work, id: ID } }, "the exact id wins over a newer transcript of another session");
+  assert.deepEqual(c.find(NEW_ID), { status: 1, reply: null }, "no account holds the session");
+});
+
+test("the transcript script takes the newest copy of the session across the mise account, CLAUDE_CONFIG_DIR, ~/.claude and ~/.claude-* folders", (t) => {
+  const c = transcriptCase(t);
+  const mise = join(c.base, "mise-claude");
+  const given = join(c.base, "given");
+  const extra = join(c.home, ".claude-extra");
+  c.mise(`printf '{"CLAUDE_CONFIG_DIR": "${mise}"}'`);
+  c.transcript(mise, ID, 40_000);
+  c.transcript(given, ID, 30_000);
+  c.transcript(join(c.home, ".claude"), ID, 20_000);
+  c.transcript(extra, ID, 50_000);
+  assert.equal(c.find(ID, { CLAUDE_CONFIG_DIR: given }).reply.dir, join(c.home, ".claude"));
+  c.transcript(extra, ID, 0);
+  assert.equal(c.find(ID, { CLAUDE_CONFIG_DIR: given }).reply.dir, extra);
+  c.transcript(given, ID, -10_000);
+  assert.equal(c.find(ID, { CLAUDE_CONFIG_DIR: given }).reply.dir, given);
+  c.transcript(mise, ID, -20_000);
+  assert.equal(c.find(ID, { CLAUDE_CONFIG_DIR: given }).reply.dir, mise);
+});
+
+test("the transcript script names a long folder's project folder as the host's sessions does, so both find the same transcript", (t) => {
+  const c = recordCase(t);
+  const deep = join(c.project, ...Array(6).fill("a-very-long-folder-name-for-the-project-path"));
+  mkdirSync(deep, { recursive: true });
+  let hash = 0;
+  for (let index = 0; index < deep.length; index++) hash = ((hash << 5) - hash + deep.charCodeAt(index)) | 0;
+  const name = deep.replace(/[^a-zA-Z0-9]/g, "-");
+  assert.ok(name.length > 200);
+  const account = join(c.home, ".claude-work");
+  mkdirSync(join(account, "projects", `${name.slice(0, 200)}-${Math.abs(hash).toString(36)}`), { recursive: true });
+  writeFileSync(join(account, "projects", `${name.slice(0, 200)}-${Math.abs(hash).toString(36)}`, `${ID}.jsonl`), `${JSON.stringify({ type: "user", isSidechain: false, message: { role: "user", content: "hello" } })}\n`);
+  const run = spawnSync(process.execPath, transcriptArgs(ID, deep), { env: { PATH: `${c.bin}:${dirname(process.execPath)}`, HOME: c.home }, encoding: "utf8" });
+  assert.deepEqual(JSON.parse(run.stdout), { dir: account, id: ID });
+  const host = join(dirname(new URL(import.meta.url).pathname), "..", "mods", "agent-chat", "host", "host.mjs");
+  const listed = spawnSync(process.execPath, [host, "sessions", "--cwd", deep, "--config-dir", account], { env: { PATH: dirname(process.execPath), HOME: c.home }, encoding: "utf8" });
+  assert.deepEqual(JSON.parse(listed.stdout).sessions.map((session) => session.session_id), [ID]);
+});
+
+test("transcriptAccount runs the transcript script on the session's machine for a session id and keeps only a reply that names that id and an absolute folder", async () => {
+  const calls = [];
+  let reply = { code: 0, stdout: JSON.stringify({ dir: "/x/.claude-work", id: ID }), stderr: "" };
+  const io = { exec: async (command, args, options) => {
+    calls.push([command, args, options]);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  } };
+  assert.equal(await transcriptAccount(ID, "/work/demo", "vps", io), "/x/.claude-work");
+  assert.deepEqual(calls, [["node", transcriptArgs(ID, "/work/demo"), { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
+  for (const bad of [
+    { code: 0, stdout: JSON.stringify({ dir: "/x/.claude-work", id: OTHER }), stderr: "" },
+    { code: 0, stdout: JSON.stringify({ dir: "x/.claude-work", id: ID }), stderr: "" },
+    { code: 0, stdout: JSON.stringify({ dir: "/x/.claude-work", id: "nope" }), stderr: "" },
+    { code: 0, stdout: "not json", stderr: "" },
+    { code: 1, stdout: "", stderr: "" },
+    new Error("exec gone"),
+  ]) {
+    reply = bad;
+    assert.equal(await transcriptAccount(ID, "/work/demo", null, io), null, String(bad.stdout ?? bad.message));
+  }
+  calls.length = 0;
+  assert.equal(await transcriptAccount(ID, "relative", null, io), null);
+  for (const id of [null, undefined, "", "not-a-session"]) assert.equal(await transcriptAccount(id, "/work/demo", null, io), null, JSON.stringify(id));
+  assert.deepEqual(calls, [], "no session id or a folder that is not absolute runs nothing");
+});
+
+test("the record script waits MISE_WAIT_MS for mise, and past its wait it falls back to CLAUDE_CONFIG_DIR, then ~/.claude", (t) => {
+  assert.equal(recordArgs(4242, "/work/demo")[4], String(MISE_WAIT_MS));
+  assert.equal(MISE_WAIT_MS, 5000);
+  assert.equal(recordArgs(4242, "relative")[3], "", "a folder that is not absolute runs no mise");
+  const c = recordCase(t);
+  const given = join(c.base, "given");
+  c.records(given, { 4242: { pid: 4242, sessionId: ID } });
+  c.records(join(c.home, ".claude"), { 4243: { pid: 4243, sessionId: OTHER } });
+  c.mise(`sleep 5\nprintf '{"CLAUDE_CONFIG_DIR": "/never"}'`);
+  const quick = (pid, env) => {
+    const args = recordArgs(pid, c.project);
+    args[4] = "200";
+    const started = Date.now();
+    const run = spawnSync(process.execPath, args, { env: { PATH: `${c.bin}:${dirname(process.execPath)}`, HOME: c.home, ...env }, encoding: "utf8" });
+    return { reply: run.stdout ? JSON.parse(run.stdout) : null, ms: Date.now() - started };
+  };
+  const env = quick(4242, { CLAUDE_CONFIG_DIR: given });
+  assert.equal(env.reply.dir, given);
+  assert.ok(env.ms < 3000, `mise was cut off after its wait, not awaited (${env.ms} ms)`);
+  assert.equal(quick(4243, {}).reply.dir, join(c.home, ".claude"));
+});
+
+test("the record script falls back to CLAUDE_CONFIG_DIR, then ~/.claude, when mise names no account folder, fails or is absent, and finds mise in ~/.local/bin", (t) => {
+  const c = recordCase(t);
+  const given = join(c.base, "given");
+  c.records(given, { 4242: { pid: 4242, sessionId: ID } });
+  c.records(join(c.home, ".claude"), { 4243: { pid: 4243, sessionId: OTHER } });
+  assert.equal(c.read(4242, c.project, { CLAUDE_CONFIG_DIR: given }).reply.dir, given, "no mise");
+  assert.equal(c.read(4243, c.project, { CLAUDE_CONFIG_DIR: given }).reply.dir, join(c.home, ".claude"), "the record is in ~/.claude only");
+  c.mise("exit 1");
+  assert.equal(c.read(4242, c.project, { CLAUDE_CONFIG_DIR: given }).reply.dir, given, "mise fails");
+  c.mise(`printf '{"PATH": "/x"}'`);
+  assert.equal(c.read(4242, c.project, { CLAUDE_CONFIG_DIR: given }).reply.dir, given, "mise sets no CLAUDE_CONFIG_DIR");
+  rmSync(join(c.bin, "mise"));
+  const local = join(c.base, "local-account");
+  c.records(local, { 4242: { pid: 4242, sessionId: ID } });
+  c.mise(`printf '{"CLAUDE_CONFIG_DIR": "${local}"}'`, join(c.home, ".local", "bin"));
+  assert.equal(c.read(4242, c.project, { CLAUDE_CONFIG_DIR: given }).reply.dir, local, "mise in ~/.local/bin");
+});
+
+test("the record script runs no mise without the terminal's folder, skips a record whose pid does not match, and exits nonzero with nothing printed when no folder holds that pid's record", (t) => {
+  const c = recordCase(t);
+  const account = join(c.base, "claude-work");
+  c.records(account, { 4242: { pid: 9999, sessionId: ID } });
+  c.records(join(c.home, ".claude"), { 4242: { pid: 4242, sessionId: OTHER } });
+  c.mise(`touch '${c.base}/mise-ran'\nprintf '{"CLAUDE_CONFIG_DIR": "${account}"}'`);
+  assert.equal(c.read(4242, null).reply.dir, join(c.home, ".claude"));
+  assert.equal(existsSync(join(c.base, "mise-ran")), false, "no folder, no mise");
+  assert.equal(c.read(4242).reply.dir, join(c.home, ".claude"), "the record whose pid differs is skipped");
+  const missing = c.read(4244);
   assert.notEqual(missing.status, 0);
-  assert.equal(missing.stdout, "");
+  assert.equal(missing.reply, null);
 });

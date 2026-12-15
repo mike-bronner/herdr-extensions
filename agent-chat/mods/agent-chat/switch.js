@@ -1,6 +1,6 @@
 import { installText } from "./install.js";
-import { UUID, absolute, listSessions } from "./launch.js";
-import { EXIT_WAIT_MS, SWITCH_LABEL, claudeSession, claudeState, continueText, exitClaude, shellStays, startOf, switchLabel } from "./continue.js";
+import { UUID, absolute, listSessions, readSessions } from "./launch.js";
+import { EXIT_WAIT_MS, SWITCH_LABEL, claudeSession, claudeState, continueText, exitClaude, shellStays, startOf, switchLabel, transcriptAccount } from "./continue.js";
 
 export const HOSTED_KEY = "agent-chat.hosted";
 export const SWITCH_KEY = "agent-chat.switch";
@@ -87,12 +87,14 @@ export function tabOf(panes, spaces, pane, machine) {
   return space && (space.machine ?? null) === machine ? me.tab : null;
 }
 
+const CONFIG_VAR = "AGENT_CHAT_CLAUDE_CONFIG_DIR";
+
 export function claudeLine(id, flag = "--resume") {
   const resume = id ? ` ${flag} ${id}` : "";
-  return `cd "$1" || exit; while [ -n "$3" ] && kill -0 "$3" 2>/dev/null; do sleep 0.05; done; s="\${SHELL:-/bin/sh}"; "$s" -l -c 'claude${resume}'; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude"${resume}; fi; exec "$s" -l`;
+  return `cd "$1" || exit; while [ -n "$3" ] && kill -0 "$3" 2>/dev/null; do sleep 0.05; done; s="\${SHELL:-/bin/sh}"; c=claude; if [ -n "$4" ]; then export ${CONFIG_VAR}="$4"; c='env CLAUDE_CONFIG_DIR="$${CONFIG_VAR}" claude'; fi; "$s" -l -c "$c${resume}"; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then if [ -n "$4" ]; then CLAUDE_CONFIG_DIR="$4" "$HOME/.local/bin/claude"${resume}; else "$HOME/.local/bin/claude"${resume}; fi; fi; exec "$s" -l`;
 }
 
-export const splitArgs = ({ id, resume = true, pane, cwd, pid = null }) => ({ direction: "right", pane, argv: ["/bin/sh", "-c", claudeLine(id, resume ? "--resume" : "--session-id"), "sh", cwd, id, pid === null ? "" : String(pid)] });
+export const splitArgs = ({ id, resume = true, pane, cwd, pid = null, configDir = null }) => ({ direction: "right", pane, argv: ["/bin/sh", "-c", claudeLine(id, resume ? "--resume" : "--session-id"), "sh", cwd, id, pid === null ? "" : String(pid), absolute(configDir) ? configDir : ""] });
 export const hostPid = (pid) => Number.isInteger(pid) && pid > 1;
 
 const liveTerminal = (entry) => typeof entry.state !== "string" || entry.state === "live";
@@ -137,9 +139,11 @@ export async function switchToTerminal({ id, machine = null, pane, chat, io }) {
   if (!absolute(cwd)) return { failure: "folder" };
   const pid = ended ? null : chat.pid();
   if (!ended && !hostPid(pid)) return { failure: "host" };
-  const listed = await listSessions({ machine, host, io, cwd });
-  if (!listed) return { failure: "sessions", cwd };
-  const saved = listed.find((entry) => entry.id === id);
+  const read = await readSessions({ machine, host, io, cwd });
+  if (!read) return { failure: "sessions", cwd };
+  const saved = read.sessions.find((entry) => entry.id === id);
+  const recorded = chat.configDir();
+  const configDir = absolute(recorded) ? recorded : read.configDir;
   if (ended && saved?.alive) return { failure: "alive" };
   const shown = listOf(io.panes()).filter((p) => p.tab === tab);
   const zoomed = Boolean(shown.find((p) => p.pane === pane)?.zoomed);
@@ -147,7 +151,7 @@ export async function switchToTerminal({ id, machine = null, pane, chat, io }) {
   const before = new Set(listOf(io.panes()).map((p) => p.pane));
   const known = new Set(listOf(io.terminals()).map((entry) => entry.address));
   try {
-    io.run("pane.split", splitArgs({ id, resume: Boolean(saved), pane, cwd, pid }));
+    io.run("pane.split", splitArgs({ id, resume: Boolean(saved), pane, cwd, pid, configDir }));
   } catch (error) {
     return { failure: "split", reason: cut(said(error)) };
   }
@@ -231,41 +235,46 @@ export function switchText(outcome, machine) {
   return `The switch to a terminal failed${why}.`;
 }
 
-function lookup(entry, cwd, installer, io, show) {
+function lookup(entry, cwd, installer, io, show, configDir) {
   const ready = installer.ensure(entry.machine, (status) => show({ install: status }));
-  const own = switchLabel(entry.terminal, io.hc).then((label) => label ?? argvSession(io.terminals(), entry.terminal));
-  const listed = ready.then((found) => (found?.ok && absolute(cwd) ? listSessions({ machine: entry.machine, host: found.host, io, cwd }) : null));
+  const label = switchLabel(entry.terminal, io.hc).then((named) => named ?? argvSession(io.terminals(), entry.terminal));
+  const kept = entry.auto ? label.then((id) => transcriptAccount(id, cwd, entry.machine, io)) : null;
+  const listed = Promise.all([ready, kept]).then(([found, account]) => (found?.ok && absolute(cwd) ? listSessions({ machine: entry.machine, host: found.host, io, cwd, configDir: configDir ?? account ?? null }) : null));
   const made = switchMade(entry.terminal, io);
-  const found = Promise.all([ready, own, made, listed]);
+  const found = Promise.all([ready, label, made, listed, kept]);
   found.catch(() => {});
   return { found, made };
 }
 
 export async function switchToChat({ entry, installer, io, show }) {
   const claude = () => claudeState(io.terminals(), entry.terminal, io.hc);
-  const own = !entry.auto && (await claude()) === "running" ? await claudeSession(entry.terminal, entry.machine, io) : null;
+  const own = !entry.auto && (await claude()) === "running" ? await claudeSession(entry.terminal, entry.machine, io, entry.cwd) : null;
   const cwd = own?.cwd ?? entry.cwd;
-  if (own) show({ own: { id: own.id, cwd, resume: true } });
+  if (own) show({ own: { id: own.id, cwd, resume: true, configDir: own.configDir } });
   let looked = null;
-  const look = () => (looked ??= lookup(entry, cwd, installer, io, show));
+  const look = () => (looked ??= lookup(entry, cwd, installer, io, show, own?.configDir));
   const left = async (outcome) => (looked ? { ...outcome, made: await looked.made.catch(() => false) } : outcome);
   const exited = entry.auto ? null : await exitClaude({ terminal: entry.terminal, claude, stays: () => shellStays(entry.terminal, io.hc), io, show, typed: look });
   if (exited) return left(exited);
   const state = await claude();
   if (state !== "gone") return left({ refused: state });
   show({ exiting: false, starting: true });
-  const [ready, label, made, listed] = await look().found;
+  const [ready, label, made, listed, kept] = await look().found;
   if (!ready?.ok) return { failure: "install", reason: installText({ state: "failed", error: ready?.error ?? "failed", reason: ready?.reason ?? null }, entry.machine), made };
   if (!absolute(cwd)) return { refused: "folder" };
   if (!listed) return { failure: "sessions", cwd, made };
   const id = own?.id ?? label;
   const mine = id && listed.find((item) => item.id === id);
-  if (own) show({ own: { id: own.id, cwd, resume: Boolean(mine) } });
+  if (own) show({ own: { id: own.id, cwd, resume: Boolean(mine), configDir: own.configDir } });
   if (mine?.alive) return { refused: "alive" };
   if (mine?.held) return { refused: "held" };
   if (entry.auto && !mine) return { refused: "session" };
   if ((await claude()) !== "gone") return { refused: "running" };
-  if (mine) return { ...startOf(mine, cwd), made };
+  if (mine) {
+    const start = startOf(mine, cwd);
+    const adopt = own?.configDir ?? kept;
+    return { ...start, start: { ...start.start, ...(adopt ? { adopt } : {}) }, made };
+  }
   if (own) return { id: own.id, start: { folder: cwd }, made };
   const sessions = listed.filter((item) => UUID.test(item.id));
   return sessions.length ? { sessions, cwd, made } : { ...startOf(null, cwd, io.uuid), made };
@@ -313,7 +322,7 @@ export async function claudeBack({ entry, own, io, still }) {
     }
   };
   try {
-    io.run("pane.split", splitArgs({ id: own.id, resume: own.resume, pane: chat, cwd: own.cwd }));
+    io.run("pane.split", splitArgs({ id: own.id, resume: own.resume, pane: chat, cwd: own.cwd, configDir: own.configDir }));
   } catch (error) {
     return { failure: "split", reason: cut(said(error)) };
   }

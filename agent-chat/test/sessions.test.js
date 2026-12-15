@@ -74,7 +74,8 @@ test("sessions prints each transcript with the protocol's fields: id, modificati
   const path = transcript(ctx, uuid(1), [user("Fix the flaky test")], { at });
   const { code, reply } = await sessions(ctx, ["--cwd", CWD]);
   assert.equal(code, 0);
-  assert.deepEqual(Object.keys(reply), ["sessions"]);
+  assert.deepEqual(Object.keys(reply), ["sessions", "config_dir"]);
+  assert.equal(reply.config_dir, join(ctx.home, ".claude"));
   assert.deepEqual(Object.keys(reply.sessions[0]), FIELDS);
   assert.deepEqual(reply.sessions[0], { session_id: uuid(1), modified_at: at, bytes: readFileSync(path).length, first_prompt: "Fix the flaky test", title: null, host: null, held: false });
 });
@@ -87,6 +88,7 @@ test("sessions reads the transcript folder under CLAUDE_CONFIG_DIR when it is se
   const { code, reply } = await sessions(ctx, ["--cwd", CWD], { CLAUDE_CONFIG_DIR: config });
   assert.equal(code, 0);
   assert.deepEqual(reply.sessions.map((session) => [session.session_id, session.first_prompt]), [[uuid(2), "config"]]);
+  assert.equal(reply.config_dir, config);
 });
 
 function miseCase(t, script) {
@@ -109,13 +111,27 @@ test("sessions reads the transcript folder under the CLAUDE_CONFIG_DIR that mise
   assert.equal(code, 0);
   assert.deepEqual(reply.sessions.map((session) => [session.session_id, session.first_prompt]), [[uuid(2), "mise"]]);
   assert.equal(readFileSync(join(ctx.base, "mise-pwd"), "utf8"), cwd);
+  assert.equal(reply.config_dir, join(ctx.base, "mise-claude"), "config_dir names the account mise sets for --cwd");
+});
+
+test("sessions with --config-dir reads that account folder's transcripts over the one mise sets for --cwd, and names it", async (t) => {
+  const { ctx, run } = miseCase(t, (ctx) => `printf '{"CLAUDE_CONFIG_DIR": "${ctx.base}/mise-claude"}'`);
+  const account = join(ctx.base, "record-claude");
+  const folder = join(ctx.base, "project").replace(/[^a-zA-Z0-9]/g, "-");
+  transcript(ctx, uuid(3), [user("record")], { folder, root: account });
+  const { code, reply } = await sessions(ctx, ["--cwd", join(ctx.base, "project"), "--config-dir", account], { PATH: `${join(ctx.base, "bin")}:${NODE_DIR}` });
+  assert.equal(code, 0);
+  assert.deepEqual(reply.sessions.map((session) => [session.session_id, session.first_prompt]), [[uuid(3), "record"]]);
+  assert.equal(reply.config_dir, account);
+  assert.deepEqual((await run()).reply.sessions.map((session) => session.session_id), [uuid(2)], "without it, mise's account");
 });
 
 test("sessions reads the home folder's .claude when mise fails for --cwd", async (t) => {
-  const { run } = miseCase(t, () => "exit 1");
+  const { ctx, run } = miseCase(t, () => "exit 1");
   const { code, reply } = await run();
   assert.equal(code, 0);
   assert.deepEqual(reply.sessions.map((session) => [session.session_id, session.first_prompt]), [[uuid(1), "home"]]);
+  assert.equal(reply.config_dir, join(ctx.home, ".claude"));
 });
 
 for (const { cwd, folder, seen, platform } of FOLDERS) {
@@ -179,7 +195,7 @@ test("a project with no transcript folder prints no sessions and exits 0", async
   const ctx = setup(t);
   const { code, reply } = await sessions(ctx, ["--cwd", CWD]);
   assert.equal(code, 0);
-  assert.deepEqual(reply, { sessions: [] });
+  assert.deepEqual(reply, { sessions: [], config_dir: join(ctx.home, ".claude") });
 });
 
 test("a transcript folder that cannot be read exits 1 with unreadable", async (t) => {
@@ -278,6 +294,33 @@ test("held reads the records under CLAUDE_CONFIG_DIR and under the home folder's
   claudeRecord(ctx, "a.json", { pid: process.pid, sessionId: uuid(1) }, config);
   claudeRecord(ctx, "b.json", { pid: process.pid, sessionId: uuid(2) });
   assert.deepEqual(heldOf((await sessions(ctx, ["--cwd", CWD], { CLAUDE_CONFIG_DIR: config })).reply), { [uuid(3)]: false, [uuid(2)]: true, [uuid(1)]: true });
+});
+
+function accountCase(t) {
+  const { ctx, cwd } = miseCase(t, (ctx) => `printf '{"CLAUDE_CONFIG_DIR": "${ctx.base}/mise-claude"}'`);
+  const account = join(ctx.base, "record-claude");
+  transcript(ctx, uuid(3), [user("record")], { folder: cwd.replace(/[^a-zA-Z0-9]/g, "-"), root: account });
+  const run = () => sessions(ctx, ["--cwd", cwd, "--config-dir", account], { PATH: `${join(ctx.base, "bin")}:${NODE_DIR}` });
+  return { ctx, account, run };
+}
+
+test("sessions with --config-dir counts a session as held when a live Claude Code record for it sits in that account folder's sessions", async (t) => {
+  const { ctx, account, run } = accountCase(t);
+  assert.deepEqual(heldOf((await run()).reply), { [uuid(3)]: false }, "no record, so the session is free");
+  const dead = goneProcess();
+  claudeRecord(ctx, `${dead}.json`, { pid: dead, sessionId: uuid(3) }, account);
+  assert.deepEqual(heldOf((await run()).reply), { [uuid(3)]: false }, "a record whose process is gone holds nothing");
+  claudeRecord(ctx, `${process.pid}.json`, { pid: process.pid, sessionId: uuid(3) }, account);
+  assert.deepEqual(heldOf((await run()).reply), { [uuid(3)]: true });
+});
+
+test("sessions with --config-dir still counts a session as held when the live Claude Code record sits only in the account folder mise sets for --cwd, because the chat's host runs under that account", async (t) => {
+  const { ctx, run } = accountCase(t);
+  const mise = join(ctx.base, "mise-claude");
+  claudeRecord(ctx, `${process.pid}.json`, { pid: process.pid, sessionId: uuid(9) }, mise);
+  assert.deepEqual(heldOf((await run()).reply), { [uuid(3)]: false }, "a record for another session holds nothing");
+  claudeRecord(ctx, `${process.pid}.json`, { pid: process.pid, sessionId: uuid(3) }, mise);
+  assert.deepEqual(heldOf((await run()).reply), { [uuid(3)]: true });
 });
 
 test("held is true for every session when the Claude Code sessions folder cannot be read, so nothing counts as free", { skip: process.getuid?.() === 0 && "root reads a folder of mode 0" }, async (t) => {
@@ -384,6 +427,8 @@ for (const [label, args] of [
   ["an empty --cwd", ["--cwd", ""]],
   ["an unknown argument", ["--cwd", CWD, "--id", uuid(1)]],
   ["--cwd given twice", ["--cwd", CWD, "--cwd", CWD]],
+  ["a relative --config-dir", ["--cwd", CWD, "--config-dir", "x/.claude"]],
+  ["an empty --config-dir", ["--cwd", CWD, "--config-dir", ""]],
 ]) {
   test(`sessions with ${label} exits 2 with bad-arguments and says why`, async (t) => {
     const ctx = setup(t);

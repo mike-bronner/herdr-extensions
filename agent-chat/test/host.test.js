@@ -228,7 +228,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.12.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.14.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -250,13 +250,145 @@ test("run starts Claude Code with the protocol's options in the host's working f
 
 test("run passes --model and --permission-mode on to Claude Code and into state.json", async (t) => {
   const ctx = setup(t);
-  const run = start(ctx, ["run", "--id", ID, "--model", "sonnet", "--permission-mode", "plan"], { wire: custom(ctx, []), hold: true });
+  const run = start(ctx, ["run", "--id", ID, "--model", "sonnet", "--permission-mode", "plan"], { wire: custom(ctx, [], { init: initWith({ current_permission_mode: "plan" }) }), hold: true });
   const [{ argv }] = await waitFor(() => run.record().length && run.record());
   assert.equal(flag(argv, "model"), "sonnet");
   assert.equal(flag(argv, "permission-mode"), "plan");
   const current = await waitFor(() => state(ctx).segments.length && state(ctx));
   assert.equal(current.model, "sonnet");
   assert.equal(current.permission_mode, "plan");
+});
+
+const writeSettings = (path, settings) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(settings));
+};
+const userSettings = (ctx, settings) => writeSettings(join(ctx.home, ".claude", "settings.json"), settings);
+const ACCOUNT = { permissions: { defaultMode: "auto" }, model: "opus", effortLevel: "high" };
+
+async function started(ctx, args, { mode, env } = {}) {
+  const run = start(ctx, ["run", "--id", ID, ...args], { wire: custom(ctx, [], { init: initWith({ current_permission_mode: mode }) }), hold: true, env });
+  const [{ argv }] = await waitFor(() => run.record().length && run.record());
+  await waitFor(() => kinds(log(ctx), "initialize").length === 1);
+  return { run, argv, current: state(ctx) };
+}
+
+test("with no chat choice, run starts Claude Code in the settings' permission mode and records the settings' mode, model and effort in state.json", async (t) => {
+  const ctx = setup(t);
+  userSettings(ctx, ACCOUNT);
+  const { argv, current } = await started(ctx, [], { mode: "auto" });
+  assert.equal(flag(argv, "permission-mode"), "auto");
+  assert.equal(flag(argv, "model"), undefined);
+  assert.equal(flag(argv, "effort"), undefined);
+  assert.equal(flag(argv, "thinking"), "adaptive");
+  assert.equal(flag(argv, "thinking-display"), "summarized");
+  assert.deepEqual([current.permission_mode, current.model, current.effort], ["auto", "opus", "high"]);
+});
+
+test("a mode and model given to run win over the settings' ones", async (t) => {
+  const ctx = setup(t);
+  userSettings(ctx, ACCOUNT);
+  const { argv, current } = await started(ctx, ["--model", "sonnet", "--permission-mode", "plan"], { mode: "plan" });
+  assert.deepEqual([flag(argv, "permission-mode"), flag(argv, "model")], ["plan", "sonnet"]);
+  assert.deepEqual([current.permission_mode, current.model, current.effort], ["plan", "sonnet", "high"]);
+});
+
+test("a mode, model and effort picked in the chat replace the settings' ones in state.json, and the default effort shows the settings' level again", async (t) => {
+  const ctx = setup(t);
+  userSettings(ctx, ACCOUNT);
+  const replies = [{ dir: "reply", subtype: "set_permission_mode", response: { mode: "default" } }, { dir: "reply", subtype: "set_model", response: { model: "claude-sonnet-5-5" } }, { dir: "reply", subtype: "apply_flag_settings" }, { dir: "reply", subtype: "apply_flag_settings" }];
+  start(ctx, ["run", "--id", ID], { wire: custom(ctx, replies, { init: initWith({ current_permission_mode: "auto" }) }), hold: true });
+  await waitFor(() => kinds(log(ctx), "initialize").length === 1);
+  assert.deepEqual([state(ctx).permission_mode, state(ctx).model, state(ctx).effort], ["auto", "opus", "high"]);
+  await ask(ctx, { cmd: "set_permission_mode", mode: "default" });
+  await ask(ctx, { cmd: "set_model", model: "sonnet" });
+  await ask(ctx, { cmd: "set_effort", effort: "low" });
+  await waitFor(() => state(ctx).permission_mode === "default" && state(ctx).model === "claude-sonnet-5-5" && state(ctx).effort === "low");
+  const reset = await ask(ctx, { cmd: "set_effort", effort: null });
+  assert.deepEqual(strip(reset), okAck(reset.cmd_id, "set_effort", { effort: null }));
+  await waitFor(() => state(ctx).effort === "high");
+});
+
+test("settings that turn thinking off leave out the thinking options, so Claude Code follows them", async (t) => {
+  const ctx = setup(t);
+  userSettings(ctx, { alwaysThinkingEnabled: false });
+  const { argv, current } = await started(ctx, [], { mode: "default" });
+  assert.equal(flag(argv, "thinking"), undefined);
+  assert.equal(flag(argv, "thinking-display"), undefined);
+  assert.equal(flag(argv, "permission-mode"), "default");
+  assert.deepEqual([current.model, current.effort], [null, null]);
+});
+
+test("the settings come from the account folder CLAUDE_CONFIG_DIR names", async (t) => {
+  const ctx = setup(t);
+  userSettings(ctx, ACCOUNT);
+  const account = join(ctx.base, "account");
+  writeSettings(join(account, "settings.json"), { permissions: { defaultMode: "acceptEdits" }, model: "haiku" });
+  const { argv, current } = await started(ctx, [], { mode: "acceptEdits", env: { CLAUDE_CONFIG_DIR: account } });
+  assert.equal(flag(argv, "permission-mode"), "acceptEdits");
+  assert.deepEqual([current.permission_mode, current.model, current.effort], ["acceptEdits", "haiku", null]);
+});
+
+for (const [name, write] of [
+  ["an unknown mode in the user settings", (ctx) => userSettings(ctx, { permissions: { defaultMode: "yolo" }, effortLevel: "extreme", model: 5 })],
+  ["an escalating mode in the project's committed settings", (ctx) => writeSettings(join(ctx.project, ".claude", "settings.json"), { permissions: { defaultMode: "bypassPermissions" } })],
+  ["bypassPermissions in the project's local settings, which the SDK's filter drops", (ctx) => writeSettings(join(ctx.project, ".claude", "settings.local.json"), { permissions: { defaultMode: "bypassPermissions" } })],
+  ["auto in the project's local settings, which the SDK's filter drops", (ctx) => writeSettings(join(ctx.project, ".claude", "settings.local.json"), { permissions: { defaultMode: "auto" } })],
+]) {
+  test(`${name} starts the session in ask mode`, async (t) => {
+    const ctx = setup(t);
+    write(ctx);
+    const { argv, current } = await started(ctx, [], { mode: "default" });
+    assert.equal(flag(argv, "permission-mode"), "default");
+    assert.equal(flag(argv, "thinking"), "adaptive");
+    assert.deepEqual([current.permission_mode, current.model, current.effort], ["default", null, null]);
+  });
+}
+
+test("acceptEdits in the project's local settings starts the session in acceptEdits", async (t) => {
+  const ctx = setup(t);
+  writeSettings(join(ctx.project, ".claude", "settings.local.json"), { permissions: { defaultMode: "acceptEdits" } });
+  const { argv, current } = await started(ctx, [], { mode: "acceptEdits" });
+  assert.equal(flag(argv, "permission-mode"), "acceptEdits");
+  assert.equal(current.permission_mode, "acceptEdits");
+});
+
+for (const [name, mode] of [["no current_permission_mode", undefined], ["an unknown current_permission_mode", "yolo"]]) {
+  test(`an initialize response with ${name} leaves state.json at the host's own mode`, async (t) => {
+    const ctx = setup(t);
+    userSettings(ctx, ACCOUNT);
+    const run = start(ctx, ["run", "--id", ID], { wire: custom(ctx, [], { init: initWith({ current_permission_mode: mode }) }), hold: true });
+    await waitFor(() => kinds(log(ctx), "initialize").length === 1);
+    command(ctx, { cmd: "set_max_thinking_tokens", tokens: 1 });
+    await waitFor(() => kinds(log(ctx), "ack").length === 1);
+    assert.equal(state(ctx).permission_mode, "auto");
+    run.child.kill("SIGKILL");
+  });
+}
+
+test("state.json takes the permission mode Claude Code reports in its initialize response", async (t) => {
+  const ctx = setup(t);
+  userSettings(ctx, ACCOUNT);
+  const { argv } = await started(ctx, [], { mode: "default" });
+  assert.equal(flag(argv, "permission-mode"), "auto");
+  await waitFor(() => state(ctx).permission_mode === "default");
+});
+
+test("settings the SDK cannot resolve start the session in ask mode with adaptive thinking, with a warn notice", async (t) => {
+  const ctx = setup(t, { sdk: false });
+  userSettings(ctx, ACCOUNT);
+  const real = join(SOURCE, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  const stub = join(dirname(ctx.host), "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(stub, { recursive: true });
+  writeFileSync(join(stub, "package.json"), JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", type: "module", main: "sdk.mjs", claudeCodeVersion: readJson(join(real, "package.json")).claudeCodeVersion }));
+  writeFileSync(join(stub, "sdk.mjs"), `export * from ${JSON.stringify(join(real, "sdk.mjs"))};\nexport const resolveSettings = async () => { throw new Error("no settings engine"); };\n`);
+  const { argv, current } = await started(ctx, [], { mode: "default" });
+  assert.equal(flag(argv, "permission-mode"), "default");
+  assert.equal(flag(argv, "thinking"), "adaptive");
+  assert.deepEqual([current.permission_mode, current.model, current.effort], ["default", null, null]);
+  const [notice] = kinds(log(ctx), "notice");
+  assert.deepEqual([notice.level, notice.source], ["warn", "host"]);
+  assert.match(notice.text, /could not be read.*no settings engine/);
 });
 
 function fakeGit(ctx, script) {
@@ -520,6 +652,27 @@ test("a resume whose transcript is only under ~/.claude copies it and its sessio
   assert.deepEqual(readdirSync(projectsOf(ctx, config)).sort(), [ID, `${ID}.jsonl`].sort());
   assert.ok(existsSync(source));
   assert.ok(existsSync(join(projectsOf(ctx, join(ctx.home, ".claude")), ID, "subagents", "agent-a.jsonl")));
+});
+
+test("a resume with --adopt copies the transcript from that account folder into the CLAUDE_CONFIG_DIR, resumes from the copy, and leaves ~/.claude unread", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "claude-insight");
+  const other = join(ctx.base, "claude-other");
+  const source = writeTranscript(ctx, ID, [userEntry(1, "other", { parentUuid: null })], other);
+  writeTranscript(ctx, ID, [userEntry(2, "home", { parentUuid: null })]);
+  const result = await host(ctx, ["run", "--id", ID, "--resume", "--adopt", other], { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.equal(flag(result.record[0].argv, "resume"), ID);
+  assert.deepEqual(historyOf(log(ctx)).map((msg) => msg.message.content), ["other"]);
+  assert.equal(readFileSync(join(projectsOf(ctx, config), `${ID}.jsonl`), "utf8"), readFileSync(source, "utf8"));
+  assert.ok(existsSync(source));
+});
+
+test("a resume with --adopt whose folder holds no transcript still copies the one under ~/.claude", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "claude-insight");
+  writeTranscript(ctx, ID, [userEntry(1, "home", { parentUuid: null })]);
+  await host(ctx, ["run", "--id", ID, "--resume", "--adopt", join(ctx.base, "empty")], { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.deepEqual(historyOf(log(ctx)).map((msg) => msg.message.content), ["home"]);
 });
 
 test("a resume never overwrites a transcript or a session folder that the CLAUDE_CONFIG_DIR already holds", async (t) => {
@@ -842,6 +995,7 @@ test("run takes the folder's mise environment: mise env --json runs in the sessi
   assert.equal(result.code, 0);
   assert.equal(readFileSync(call, "utf8"), `${ctx.project} env --json`);
   assert.deepEqual([result.record[0].env.CLAUDE_CONFIG_DIR, result.record[0].env.FROM_MISE], [config, "yes"]);
+  assert.equal(state(ctx).config_dir, config, "state.json records the account folder Claude Code ran under");
 });
 
 test("without --claude, run takes the claude on the PATH that mise sets", async (t) => {
@@ -877,6 +1031,15 @@ test("with no mise, run starts with the environment it was given", async (t) => 
   const result = await host(ctx, ["run", "--id", ID], { env: { CLAUDE_CONFIG_DIR: "/given" } });
   assert.equal(result.code, 0);
   assert.equal(result.record[0].env.CLAUDE_CONFIG_DIR, "/given");
+  assert.equal(state(ctx).config_dir, "/given");
+});
+
+test("with no CLAUDE_CONFIG_DIR and no mise, state.json records ~/.claude as the account folder", async (t) => {
+  const ctx = setup(t);
+  const result = await host(ctx, ["run", "--id", ID]);
+  assert.equal(result.code, 0);
+  assert.equal(result.record[0].env.CLAUDE_CONFIG_DIR, undefined);
+  assert.equal(state(ctx).config_dir, join(ctx.home, ".claude"));
 });
 
 const BROKEN_MISE = {
@@ -1215,6 +1378,8 @@ for (const [label, args] of [
   ["an argument given twice", ["run", "--id", ID, "--id", OTHER]],
   ["--resume given twice", ["run", "--id", ID, "--resume", "--resume"]],
   ["an unknown permission mode", ["run", "--id", ID, "--permission-mode", "yolo"]],
+  ["--adopt without --resume", ["run", "--id", ID, "--adopt", "/x/.claude"]],
+  ["a relative --adopt", ["run", "--id", ID, "--resume", "--adopt", "x/.claude"]],
   ["an unknown subcommand", ["walk", "--id", ID]],
   ["no subcommand", []],
 ]) {

@@ -71,6 +71,7 @@ const STDERR_KEPT = 8 * KIB;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MODES = ["default", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto"];
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const SETTING_SOURCES = ["user", "project", "local"];
 const PRIVATE = 0o600;
 const FOLDER = 0o700;
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -237,8 +238,9 @@ function withId(opts) {
 }
 
 function parseRun(args) {
-  const opts = withId(parseArgs(args, { "--id": "id", "--model": "model", "--permission-mode": "permissionMode", "--claude": "claude" }, { "--resume": "resume" }));
+  const opts = withId(parseArgs(args, { "--id": "id", "--model": "model", "--permission-mode": "permissionMode", "--claude": "claude", "--adopt": "adopt" }, { "--resume": "resume" }));
   if (opts.permissionMode !== undefined && !MODES.includes(opts.permissionMode)) throw new Error(`--permission-mode must be one of ${MODES.join(", ")}`);
+  if (opts.adopt !== undefined && (!opts.resume || !usable(opts.adopt))) throw new Error("--adopt must be an absolute path, given with --resume");
   return opts;
 }
 
@@ -331,9 +333,9 @@ async function sessionTaken(hosts, id, session) {
 
 const claudeFolder = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
-function claudeHolds() {
+function claudeHolds(others = []) {
   const holds = new Map();
-  for (const folder of new Set([claudeFolder(), join(homedir(), ".claude")].map((config) => resolve(config, "sessions")))) {
+  for (const folder of new Set([claudeFolder(), ...others, join(homedir(), ".claude")].map((config) => resolve(config, "sessions")))) {
     let names;
     try {
       names = readdirSync(folder);
@@ -794,6 +796,15 @@ export function tallySpend(saved, folder, session, { budget = LIMITS.spendRead, 
   return spend;
 }
 
+async function settingsDefaults(sdk, cwd) {
+  try {
+    const { permissions, model, effortLevel, alwaysThinkingEnabled } = sdk.filterEscalatingDefaultMode(await sdk.resolveSettings({ cwd, settingSources: SETTING_SOURCES }));
+    return { mode: MODES.includes(permissions?.defaultMode) ? permissions.defaultMode : "default", model: typeof model === "string" && model ? model : null, effort: EFFORTS.includes(effortLevel) ? effortLevel : null, thinking: alwaysThinkingEnabled !== false, error: null };
+  } catch (error) {
+    return { mode: "default", model: null, effort: null, thinking: true, error };
+  }
+}
+
 function observe(state, msg) {
   if (msg.type !== "system") return;
   if (msg.subtype === "init") {
@@ -974,7 +985,7 @@ function createInbox(folder, { apply, stop, write, notices }) {
   };
 }
 
-function createTalk({ state, write, changed, push, query, cwd, env, named, ignored }) {
+function createTalk({ state, write, changed, push, query, cwd, env, named, ignored, settingsEffort }) {
   const queue = state.queue;
   const sent = [];
   const retired = [];
@@ -1289,7 +1300,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     async set_effort(command) {
       must(command.effort === null || EFFORTS.includes(command.effort));
       await control(() => query().applyFlagSettings({ effortLevel: command.effort }));
-      state.effort = command.effort;
+      state.effort = command.effort ?? settingsEffort;
       changed();
       return { effort: command.effort };
     },
@@ -1474,8 +1485,9 @@ async function run(args) {
     onSignal(signalled);
   };
   for (const name of SIGNALS) process.on(name, catchSignal);
+  const defaults = await settingsDefaults(sdk, process.cwd());
   const now = Date.now();
-  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), branch: null, model: opts.model ?? null, permission_mode: opts.permissionMode ?? "default", effort: null, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, ended: null };
+  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), config_dir: resolve(claudeFolder()), branch: null, model: opts.model ?? defaults.model, permission_mode: opts.permissionMode ?? defaults.mode, effort: defaults.effort, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, ended: null };
   let pending = null;
   let lost = false;
   const saveState = () => {
@@ -1535,6 +1547,7 @@ async function run(args) {
   const outputs = createOutputs({ query: () => q, live, heard: hear });
   const claude = findClaude(opts.claude);
   log({ kind: "start", protocol: version.protocol, version: version.version, run: runNumber, id: opts.id, session_id: session, resume: opts.resume, cwd: state.cwd, claude, sdk: version.sdk, node: process.version });
+  if (defaults.error) notices.write("warn", "host", `The folder's Claude Code settings could not be read, so the session starts in ask mode with adaptive thinking: ${defaults.error.message}`);
   let loseLock;
   const lockLost = new Promise((resolve) => (loseLock = resolve));
   let inbox = null;
@@ -1580,7 +1593,7 @@ async function run(args) {
   const stopping = new Promise((resolve) => (onStop = resolve));
   let ignored, onIgnored;
   const ignoring = new Promise((resolve) => (onIgnored = resolve));
-  talk = createTalk({ state, write, changed, push, query: () => q, cwd: state.cwd, env: childEnv(), named: status.named, ignored: () => onIgnored((ignored ??= { code: 1, reason: "interrupt-ignored" })) });
+  talk = createTalk({ state, write, changed, push, query: () => q, cwd: state.cwd, env: childEnv(), named: status.named, settingsEffort: defaults.effort, ignored: () => onIgnored((ignored ??= { code: 1, reason: "interrupt-ignored" })) });
   inbox = createInbox(join(dir, "in"), { apply: (command) => talk.apply(command, version.protocol), stop: () => (talk.halt(), onStop((stopped ??= { code: 0, reason: "stopped" }))), write, notices });
 
   let q;
@@ -1600,9 +1613,9 @@ async function run(args) {
           ...(opts.resume ? { resume: session } : { sessionId: session }),
           permissionMode: state.permission_mode,
           ...(opts.model ? { model: opts.model } : {}),
-          settingSources: ["user", "project", "local"],
+          settingSources: SETTING_SOURCES,
           includePartialMessages: true,
-          thinking: { type: "adaptive", display: "summarized" },
+          ...(defaults.thinking ? { thinking: { type: "adaptive", display: "summarized" } } : {}),
           extraArgs: { "replay-user-messages": null },
           canUseTool: (toolName, toolInput, options) => talk.request(toolName, toolInput, options),
           stderr: takeStderr,
@@ -1617,6 +1630,10 @@ async function run(args) {
       }
       if (lost) return null;
       writeJson(dir, "init.json", fitInit(response));
+      if (MODES.includes(response.current_permission_mode) && response.current_permission_mode !== state.permission_mode) {
+        state.permission_mode = response.current_permission_mode;
+        changed();
+      }
       log({ kind: "initialize", claude_code_version: response.claude_code_version ?? null });
       if (response.claude_code_version && claudeCodeVersion && older(response.claude_code_version, claudeCodeVersion)) notices.write("warn", "host", `Claude Code ${response.claude_code_version} is older than ${claudeCodeVersion}, the version this host's SDK was built for.`);
       inbox.start();
@@ -1667,10 +1684,13 @@ async function run(args) {
 
   const halted = () => lost || signalled !== null;
   if (claude && opts.resume) {
-    try {
-      adoptTranscript(state.cwd, session);
-    } catch (error) {
-      notices.write("warn", "host", `The transcript in ~/.claude could not be copied, so the resume reads none: ${error.message}`);
+    const home = join(homedir(), ".claude");
+    for (const from of new Set([opts.adopt, home].filter(Boolean))) {
+      try {
+        adoptTranscript(state.cwd, session, from);
+      } catch (error) {
+        notices.write("warn", "host", `The transcript in ${from === home ? "~/.claude" : from} could not be copied, so the resume reads none: ${error.message}`);
+      }
     }
     await Promise.race([replayHistory(transcriptPath(state.cwd, session), write, notices, halted), lockLost, caught]);
   }
@@ -1943,9 +1963,9 @@ function projectFolder(cwd) {
 const projectsFolder = (cwd) => join(claudeFolder(), "projects", projectFolder(cwd));
 const transcriptPath = (cwd, session) => join(projectsFolder(cwd), `${session}.jsonl`);
 
-function adoptTranscript(cwd, session) {
+function adoptTranscript(cwd, session, config) {
   const to = projectsFolder(cwd);
-  const from = join(homedir(), ".claude", "projects", projectFolder(cwd));
+  const from = join(config, "projects", projectFolder(cwd));
   const file = `${session}.jsonl`;
   if (resolve(to) === resolve(from) || existsSync(join(to, file)) || !existsSync(join(from, file))) return;
   mkdirSync(to, { recursive: true });
@@ -2126,22 +2146,25 @@ async function hostsBySession(folders, listed) {
 }
 
 async function sessions(args) {
-  let cwd;
+  let cwd, configDir;
   try {
-    cwd = parseArgs(args, { "--cwd": "cwd" }, {}).cwd;
+    ({ cwd, configDir } = parseArgs(args, { "--cwd": "cwd", "--config-dir": "configDir" }, {}));
     if (!usable(cwd)) throw new Error("--cwd must be an absolute path");
+    if (configDir !== undefined && !usable(configDir)) throw new Error("--config-dir must be an absolute path");
   } catch (error) {
     printer(2, { error: "bad-arguments" });
     return refuse(2, error.message);
   }
   loadMise(cwd);
+  const own = claudeFolder();
+  if (configDir) process.env.CLAUDE_CONFIG_DIR = configDir;
   try {
     const folder = projectsFolder(cwd);
     let names;
     try {
       names = readdirSync(folder);
     } catch (error) {
-      if (error.code === "ENOENT") return printer(0, { sessions: [] });
+      if (error.code === "ENOENT") return printer(0, { sessions: [], config_dir: resolve(claudeFolder()) });
       throw error;
     }
     const found = [];
@@ -2170,12 +2193,12 @@ async function sessions(args) {
       listed.push(session);
     }
     const hosts = await hostsBySession(folders, new Set(listed.map((session) => session.session_id)));
-    const { holds } = claudeHolds();
+    const { holds } = claudeHolds([own]);
     for (const session of listed) {
       session.host = hosts.get(session.session_id) ?? null;
       session.held = !holds || holds.has(session.session_id);
     }
-    return printer(0, { sessions: listed });
+    return printer(0, { sessions: listed, config_dir: resolve(claudeFolder()) });
   } catch (error) {
     printer(1, { error: "unreadable" });
     return refuse(1, error.message);

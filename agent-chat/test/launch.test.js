@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInstaller } from "../mods/agent-chat/install.js";
-import { ERROR_CHARS, HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, SHOW_HOST, START_HOOKS, START_MS, START_STEP_MS, START_WAIT_MS, UNSENT_CHARS, chatText, createStarting, endText, folderIn, launchChat, listSessions, offerStart, resumable, resumeChat, resumeText, runArgs, sessionOf, showsHost, startChat, startHost, startingText, takeStart, unsentOf, unsentShown } from "../mods/agent-chat/launch.js";
+import { ERROR_CHARS, HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, SHOW_HOST, START_HOOKS, START_MS, START_STEP_MS, START_WAIT_MS, UNSENT_CHARS, chatText, createStarting, endText, folderIn, launchChat, listSessions, offerStart, readSessions, resumable, resumeChat, resumeText, runArgs, sessionOf, showsHost, startChat, startHost, startingText, takeStart, unsentOf, unsentShown } from "../mods/agent-chat/launch.js";
 import { BEAT_MS, STALE_MS, TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 
 const SOURCE = fileURLToPath(new URL("../mods/agent-chat/host/", import.meta.url));
@@ -939,6 +939,18 @@ test("a resume start that the caller says has just listed the sessions runs no s
   }
 });
 
+test("a resume start that names an account folder to adopt runs hc run with --adopt, here and remote, and a new start or a relative folder adds none", async () => {
+  for (const machine of [null, "vps"]) {
+    const io = continueIo();
+    const ready = await launcher(io).ensure(machine);
+    assert.equal((await startChat({ id: ID, machine, start: { ...CONTINUE, adopt: "/x/.claude" }, ready, io, listed: true })).address, "t35");
+    const run = io.hcs.find((args) => args[0] === "run");
+    assert.deepEqual(run.slice(run.indexOf("--")).slice(-3), ["--resume", "--adopt", "/x/.claude"], String(machine));
+  }
+  assert.deepEqual(runArgs({ id: ID, cwd: "/w", host: HOST, resume: true, adopt: "x/.claude" }), runArgs({ id: ID, cwd: "/w", host: HOST, resume: true }));
+  assert.deepEqual(runArgs({ id: ID, cwd: "/w", host: HOST, adopt: "/x/.claude" }), runArgs({ id: ID, cwd: "/w", host: HOST }), "--adopt goes only with --resume");
+});
+
 test("a launch passes listed on to the start, so a chat that a takeover opened lists its sessions once", async () => {
   const io = continueIo();
   const installer = launcher(io);
@@ -1005,6 +1017,27 @@ test("listSessions titles each entry by the host's stored title, else by its fir
     { session_id: "s4", first_prompt: "<system-reminder>only context</system-reminder>" },
   ] }), stderr: "" });
   assert.deepEqual((await listSessions({ host: HOST, io, cwd: "/w" })).map((entry) => entry.title), ["Office desk LED strip", "/clear", "a long paste cut", null]);
+});
+
+test("readSessions names the account folder sessions reports when it is absolute, passes --config-dir when asked, and listSessions still returns the bare list", async () => {
+  const io = { execs: [] };
+  let reply = { sessions: [{ session_id: ID, host: null }], config_dir: "/x/.claude-insight" };
+  io.exec = async (command, args, options) => {
+    io.execs.push(args);
+    return { code: 0, stdout: JSON.stringify(reply), stderr: "" };
+  };
+  assert.deepEqual(await readSessions({ host: HOST, io, cwd: "/w" }), { sessions: [{ id: ID, title: null, at: null, alive: false, held: true }], configDir: "/x/.claude-insight" });
+  for (const config_dir of ["rel", undefined, "", "/bad\nline", 7]) {
+    reply = { sessions: [], config_dir };
+    assert.deepEqual(await readSessions({ host: HOST, io, cwd: "/w" }), { sessions: [], configDir: null }, JSON.stringify(config_dir));
+  }
+  reply = { sessions: [{ session_id: ID, host: null, held: false }], config_dir: "/x/.claude" };
+  assert.deepEqual(await listSessions({ host: HOST, io, cwd: "/w" }), [{ id: ID, title: null, at: null, alive: false, held: false }]);
+  io.execs.length = 0;
+  await readSessions({ host: HOST, io, cwd: "/w", configDir: "/x/.claude" });
+  await listSessions({ host: HOST, io, cwd: "/w", configDir: "/x/.claude" });
+  await readSessions({ host: HOST, io, cwd: "/w", configDir: "rel" });
+  assert.deepEqual(io.execs, [[HOST, "sessions", "--cwd", "/w", "--config-dir", "/x/.claude"], [HOST, "sessions", "--cwd", "/w", "--config-dir", "/x/.claude"], [HOST, "sessions", "--cwd", "/w"]]);
 });
 
 test("listSessions runs sessions --cwd on the machine and keeps each entry's id, title, time, alive host, and held unless the host says false", async () => {
