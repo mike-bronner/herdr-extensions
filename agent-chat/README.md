@@ -67,13 +67,21 @@ This folder has two mods:
 - Shows each question Claude asks as a card above the box, with every
   option, its description and its preview, single or multiple choice, and
   a row to type your own answer. A sub-agent's question names that agent.
+  - A click on a single-choice option, or Enter on any option, answers the
+    question. There is no separate Submit press.
+  - A multiple-choice option toggles on a click or Space. **Send answer**,
+    or Enter on an option, sends the options that are on.
+  - Enter in the own-answer row sends the typed answer.
   - A call with several questions shows one question at a time, under a
-    row of tabs that ends in **Submit**.
-  - **Send answer** or **Submit answers** sends the answer to the host, and
-    **Cancel question** denies the question.
-  - The card closes when the host takes the answer. When another chat pane
-    answered first, Claude withdrew the question, or the host ended, the
-    card closes and the chat says why.
+    row of tabs. An answer moves to the next question that has no answer,
+    and the last answer sends them all. On a multiple-choice question that
+    is not the last, the button reads **Next**.
+  - **Cancel question** denies the question.
+  - The card leaves the chat as soon as you answer, and the question's row
+    shows again when Claude Code takes the answer. When the host refuses
+    the answer, the answer cannot be sent, or the host does not confirm it
+    within 30 seconds, the card comes back with the reason. When another chat pane answered first, Claude withdrew the
+    question, or the host ended, the card closes and the chat says why.
 - Shows each permission request as an approval card. It names the tool, and
   the agent when a sub-agent asks, and shows the input in short form: the
   Bash command, the file path, and an edit's removed and added lines, then

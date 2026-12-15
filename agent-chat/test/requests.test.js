@@ -44,11 +44,11 @@ test("a multi-select question keeps multiSelect, and every question offers its o
   assert.deepEqual(answerOf(card, typed(card, { ...state, picks: [[], [0]] }, 0, "Svelte")), { "Which framework?": "Svelte", "Which checks?": "Lint, Fuzz" });
 });
 
-test("a host question card offers Send and Cancel but never Answer in terminal", () => {
+test("a host question card offers Cancel but never Answer in terminal", () => {
   const one = cardOf(request("r1", { input: { questions: [pick] } }));
-  assert.deepEqual(stops(one).filter((stop) => !("option" in stop) && !stop.other), [{ submit: true }, { cancel: true }]);
+  assert.deepEqual(stops(one).filter((stop) => !("option" in stop) && !stop.other), [{ cancel: true }]);
   const two = cardOf(request("r2"));
-  for (let tab = 0; tab <= 2; tab += 1) assert.ok(!stops(two, tab).some((stop) => stop.back), `tab ${tab}`);
+  for (let tab = 0; tab <= 1; tab += 1) assert.ok(!stops(two, tab).some((stop) => stop.back), `tab ${tab}`);
 });
 
 test("a stub, a dropped line, an input cut, or malformed questions read as an unreadable card that offers Cancel only", () => {
@@ -250,4 +250,17 @@ test("a new run, a request the reread no longer lists, and the end of the host e
   ending.sent(third);
   ending.end();
   assert.deepEqual([ending.pending(third), ending.waiting("r3")], [false, false]);
+});
+
+test("an answer given up on is no longer on its way, but its late answered line still closes the card as answered", () => {
+  const store = createRequests();
+  store.state({ beat_at: 1, requests: [request("r1"), request("r2")] });
+  const command = answerCommand(store.cards()[0], {}, meta(1));
+  store.sent(command);
+  store.stale(command);
+  assert.deepEqual([store.pending(command), store.waiting("r1")], [false, false]);
+  assert.deepEqual(store.line(line(5, "answered", { request_id: "r1", behavior: "allow", by: cmd(1) })), [{ request_id: "r1", closed: "answered" }]);
+  const other = answerCommand(store.cards()[0], {}, meta(2));
+  store.stale(other);
+  assert.deepEqual(store.line(line(6, "answered", { request_id: "r2", behavior: "allow", by: cmd(2) })), [{ request_id: "r2", closed: "elsewhere" }], "a command never sent is not this pane's");
 });

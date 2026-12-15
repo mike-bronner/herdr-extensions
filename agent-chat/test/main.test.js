@@ -59,6 +59,7 @@ export async function resolve(specifier, context, next) {
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const { default: AgentChat } = await import("../mods/agent-chat/main.js");
+const { ANSWER_WAIT_MS } = await import("../mods/agent-chat/requests.js");
 const copyOf = async (name) => (await import(`../mods/agent-chat/main.js?copy=${name}`)).default;
 const { START_KEY, START_MS, startingText } = await import("../mods/agent-chat/launch.js");
 const { stops } = await import("../mods/agent-chat/card.js");
@@ -2522,18 +2523,17 @@ test("a pane that attaches while a question is open draws its card from state.js
   assert.ok(shown.includes("Which color do you prefer?"));
 });
 
-test("picking options and typing an own answer on a multi-select question sends the host's answer command with the answers map through the inbox", async () => {
+test("picking options and typing an own answer on a multi-select question sends the answers map through the inbox when Enter ends the typing", async () => {
   const { view, cx } = await asking("q-3", [CHECKS]);
   clickOn("card-q-3-stop-0", cx);
   draw(view);
   clickOn("card-q-3-stop-2", cx);
   draw(view);
+  assert.deepEqual([view.answers.get("q-3").picks, answerFiles()], [[[0, 2]], []], "a click on a multi-select option toggles it and sends nothing");
   clickOn("card-q-3-stop-3", cx);
   globalThis.input.text = "Fuzz";
   globalThis.input.handlers.change({}, cx);
   globalThis.input.handlers.submit({}, cx);
-  draw(view);
-  clickOn("card-q-3-send", cx);
   await until(() => answerFiles().length === 1);
   const [name] = inboxOf();
   const [, at, id] = INBOX_NAME.exec(name);
@@ -2541,11 +2541,9 @@ test("picking options and typing an own answer on a multi-select question sends 
   assert.equal(view.answers.get("q-3").sending, true);
 });
 
-test("picking a single option sends that label as the answer, and Cancel question sends a deny", async () => {
+test("a click on a single option sends that label as the answer at once, and Cancel question sends a deny", async () => {
   const { view, cx } = await asking("q-4");
   clickOn("card-q-4-stop-1", cx);
-  draw(view);
-  clickOn("card-q-4-send", cx);
   await until(() => answerFiles().length === 1);
   assert.deepEqual(answerFiles().map(({ request_id, answers, behavior }) => ({ request_id, answers, behavior })), [{ request_id: "q-4", answers: { "Which color do you prefer?": "Blue" }, behavior: undefined }]);
   rmSync(join(hostDir(), "in"), { recursive: true, force: true });
@@ -2558,35 +2556,63 @@ test("picking a single option sends that label as the answer, and Cancel questio
   assert.deepEqual(cancel, { protocol: 1, id: cancel.id, from: view.from, at: cancel.at, cmd: "answer", request_id: "q-4", behavior: "deny" });
 });
 
-test("Send with no answer picked writes nothing and keeps the card open", async () => {
-  const { view, cx } = await asking("q-5");
-  clickOn("card-q-5-send", cx);
+test("a card with several questions moves to the next question on a click, and sends every answer once the last one is answered", async () => {
+  const { view, cx } = await asking("q-15", [COLOR, CHECKS]);
+  assert.ok(!globalThis.handlers.some(([, , at]) => at === "card-q-15-tab-2"), "the card has no Submit tab");
+  clickOn("card-q-15-stop-1", cx);
+  await settle();
+  assert.deepEqual([view.answers.get("q-15").tab, answerFiles()], [1, []]);
+  draw(view);
+  assert.ok(draw(view).includes("Send answer"), "the last open question's multi-select offers Send answer");
+  clickOn("card-q-15-stop-2", cx);
+  draw(view);
+  clickOn("card-q-15-next", cx);
+  await until(() => answerFiles().length === 1);
+  assert.deepEqual(answerFiles()[0].answers, { "Which color do you prefer?": "Blue", "Which checks?": "Tests" });
+});
+
+test("Enter on a selected option sends the answer with no Send press", async () => {
+  const { view, cx } = await asking("q-16");
+  assert.equal(view.zone, "card");
+  view.key({ key: "j", modifiers: {} }, cx);
+  view.key({ key: "enter", modifiers: {} }, cx);
+  await until(() => answerFiles().length === 1);
+  assert.deepEqual(answerFiles()[0].answers, { "Which color do you prefer?": "Blue" });
+});
+
+test("a multi-select's Send with no option picked writes nothing and keeps the card open", async () => {
+  const { view, cx } = await asking("q-5", [CHECKS]);
+  clickOn("card-q-5-next", cx);
   await settle();
   assert.deepEqual(answerFiles(), []);
   assert.ok(view.answers.get("q-5").note);
   assert.equal(view.answers.get("q-5").sending, false);
 });
 
-test("the host's answered line for this pane's answer closes the card with no note, and the question's row shows again", async () => {
+test("an answered question leaves the chat at once, stays hidden after the host's answered line, and shows as answered once Claude Code takes the answer", async () => {
   const { view, cx } = await asking("q-6");
   clickOn("card-q-6-stop-0", cx);
-  draw(view);
-  clickOn("card-q-6-send", cx);
   await until(() => answerFiles().length === 1);
+  assert.equal(view.zone, "feed", "with no card left to answer, the keys go back to the chat");
+  const left = draw(view);
+  assert.ok(!left.includes("Which color do you prefer?"), "the question leaves the chat and the agent strip before the host answers");
+  assert.ok(!left.includes("waiting for you") && !left.includes("asking a question"), "the agent strip no longer shows Claude waiting on the answered question");
   const [{ id }] = answerFiles();
   hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-6", behavior: "allow", always: false, rules: [], interrupt: false, by: id }, { kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: true, result: {} }], { session_state: "running", requests: [] });
   await view.source.tick();
-  draw(view);
   assert.deepEqual(view.cards, []);
   assert.equal(view.compose.note, null);
-  assert.ok(view.list.some((row) => row.item.kind === "question"));
+  assert.ok(!view.list.some((row) => row.item.kind === "question"), "the open row stays hidden until Claude Code takes the answer");
+  assert.ok(!draw(view).includes("Which color do you prefer?"));
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: { type: "user", uuid: "took-q-6", parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_q-6", content: "Answered" }] }, tool_use_result: { answers: { "Which color do you prefer?": "Red" } } } }]);
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.list.filter((row) => row.item.kind === "question").map((row) => row.item.status), ["answered"]);
 });
 
 test("an answer that lost the first-answer race closes the card with a note, and a later refusal of it changes nothing", async () => {
   const { view, cx } = await asking("q-7");
   clickOn("card-q-7-stop-0", cx);
-  draw(view);
-  clickOn("card-q-7-send", cx);
   await until(() => answerFiles().length === 1);
   const [{ id }] = answerFiles();
   hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-7", behavior: "allow", always: false, rules: [], interrupt: false, by: "11111111-2222-4333-8444-555555555555" }, { kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: false, error: "already-answered", message: null, paths: null }], { requests: [] });
@@ -2607,35 +2633,35 @@ test("a question the host cancels closes its card with a note, whether Claude wi
   }
 });
 
-test("a refused answer keeps the card open with a note and lets Send try again", async () => {
+test("a refused answer brings the hidden card back with the host's reason and lets a click try again", async () => {
   const { view, cx } = await asking("q-9");
   clickOn("card-q-9-stop-0", cx);
-  draw(view);
-  clickOn("card-q-9-send", cx);
   await until(() => answerFiles().length === 1);
+  assert.ok(!draw(view).includes("Which color do you prefer?"));
   const [{ id }] = answerFiles();
   hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: false, error: "bad-answer", message: null, paths: null }]);
   await view.source.tick();
   assert.deepEqual(view.cards.map((card) => card.id), ["q-9"]);
-  assert.deepEqual([view.answers.get("q-9").sending, Boolean(view.answers.get("q-9").note)], [false, true]);
-  draw(view);
-  clickOn("card-q-9-send", cx);
+  assert.deepEqual([view.answers.get("q-9").sending, view.zone, view.active], [false, "card", "q-9"]);
+  assert.match(view.answers.get("q-9").note, /bad-answer/);
+  const shown = draw(view);
+  assert.ok(shown.includes("Which color do you prefer?") && shown.includes(view.answers.get("q-9").note), "the card shows again with the reason");
+  clickOn("card-q-9-stop-0", cx);
   await until(() => answerFiles().length === 2);
 });
 
 test("an answer file the pane cannot write keeps the card open with a note", async () => {
   const { view, cx } = await asking("q-10");
-  clickOn("card-q-10-stop-0", cx);
-  draw(view);
   const write = globalThis.host.writeTextFile;
   globalThis.host.writeTextFile = async () => { throw new Error("disk full"); };
   try {
-    clickOn("card-q-10-send", cx);
+    clickOn("card-q-10-stop-0", cx);
     await until(() => view.answers.get("q-10").note);
   } finally {
     globalThis.host.writeTextFile = write;
   }
-  assert.deepEqual([view.cards.length, view.answers.get("q-10").sending], [1, false]);
+  assert.deepEqual([view.cards.length, view.answers.get("q-10").sending, view.zone], [1, false, "card"]);
+  assert.ok(draw(view).includes(view.answers.get("q-10").note), "the card shows again with the reason");
 });
 
 test("while a question card is open, the main box still sends a message and a drop attaches to the main box, not the card", async () => {
@@ -2678,8 +2704,6 @@ test("a stub in state.json shows the full question once its request line is read
   assert.deepEqual(view.answers.get("q-13").picks, [[]]);
   draw(view);
   clickOn("card-q-13-stop-0", cx);
-  draw(view);
-  clickOn("card-q-13-send", cx);
   await until(() => answerFiles().length === 1);
   assert.deepEqual(answerFiles()[0].answers, { "Which color do you prefer?": "Red" });
   hostAppend(SESSION_ID, [{ kind: "request", at: Date.now() + 1000, ...askRequest("q-14"), input: undefined, dropped: true }]);
@@ -2697,9 +2721,7 @@ const remoteAnswers = (calls) => calls.filter(([kind, , args]) => kind === "exec
 
 test("when the host ends, an open question card closes, and its Send from before the end writes nothing", async () => {
   const { view, cx } = await asking("q-20");
-  clickOn("card-q-20-stop-0", cx);
-  draw(view);
-  const send = sendHandler("card-q-20-send");
+  const send = sendHandler("card-q-20-stop-0");
   hostAppend(SESSION_ID, [{ kind: "exit", code: 0, reason: "stopped", unsent: [] }], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
   await view.source.tick();
   await until(() => view.chat.end);
@@ -2753,8 +2775,6 @@ test("a remote answer on its way stops trying once the host answers tail with an
   await until(() => view.cards.length === 1 && answer);
   draw(view);
   clickOn("card-q-24-stop-0", cx);
-  draw(view);
-  clickOn("card-q-24-send", cx);
   await until(() => sends === 1);
   answer({ code: 0, stdout: JSON.stringify({ protocol: 1, mismatch: 2 }), stderr: "" });
   await until(() => view.chat.end);
@@ -2765,8 +2785,6 @@ test("a remote answer on its way stops trying once the host answers tail with an
 test("a reread of the same run while an answer is on its way shows the card as still sending, and the host's answered line closes it as this pane's own", async () => {
   const { view, cx } = await asking("q-25");
   clickOn("card-q-25-stop-0", cx);
-  draw(view);
-  clickOn("card-q-25-send", cx);
   await until(() => answerFiles().length === 1);
   const [{ id }] = answerFiles();
   assert.deepEqual(view.answers.get("q-25").picks, [[0]]);
@@ -2776,6 +2794,7 @@ test("a reread of the same run while an answer is on its way shows the card as s
   assert.deepEqual(view.cards.map((card) => card.id), ["q-25"]);
   assert.deepEqual(view.answers.get("q-25").picks, [[]], "the reread opened the card again");
   assert.equal(view.answers.get("q-25").sending, true);
+  assert.ok(!draw(view).includes("Which color do you prefer?"), "a card still sending stays hidden");
   hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-25", behavior: "allow", always: false, rules: [], interrupt: false, by: id }, { kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: true, result: {} }], { first_seq: 1, session_state: "running", requests: [] });
   await view.source.tick();
   assert.deepEqual(view.cards, []);
@@ -2803,8 +2822,6 @@ test("a stub whose request line lies before the attach read is read by its seq l
   await until(() => view.cards.length === 1 && !view.cards[0].unreadable);
   draw(view);
   clickOn("card-q-26-stop-1", cx);
-  draw(view);
-  clickOn("card-q-26-send", cx);
   await until(() => answerFiles().length === 1);
   assert.deepEqual(answerFiles()[0].answers, { "Which color do you prefer?": "Blue" });
 });
@@ -2830,8 +2847,6 @@ test("a remote stub whose request line lies before the attach read is fetched wi
   assert.ok(calls.some(([kind, , args]) => kind === "exec" && args.slice(1).join(" ") === `tail --id ${SESSION_ID} --from 7 --max-bytes 1`));
   draw(view);
   clickOn("card-q-28-stop-0", cx);
-  draw(view);
-  clickOn("card-q-28-send", cx);
   await until(() => remoteAnswers(calls).length === 1);
   assert.deepEqual(remoteAnswers(calls)[0].answers, { "Which color do you prefer?": "Red" });
 });
@@ -6053,4 +6068,128 @@ test("a remote host that refuses tail while an older host restarts ends the chat
   await until(() => view.chat.end);
   assert.equal(view.chat.end.kind, "refused");
   assert.equal(view.upgrading, false);
+});
+
+const COLOR_TEXT = "Which color do you prefer?";
+
+for (const [how, leave] of [["Esc", (view, cx) => view.key({ key: "escape", modifiers: {} }, cx)], ["a blur", (_view, cx) => globalThis.input.handlers.blur({}, cx)]]) {
+  test(`${how} in the own-answer box keeps the typed text and sends nothing`, async () => {
+    const { view, cx } = await asking(`q-40-${how}`);
+    const id = `q-40-${how}`;
+    clickOn(`card-${id}-stop-2`, cx);
+    globalThis.input.text = "x";
+    globalThis.input.handlers.change({}, cx);
+    leave(view, cx);
+    await settle();
+    assert.equal(view.typing, null);
+    assert.deepEqual(answerFiles(), []);
+    assert.deepEqual([view.answers.get(id).sending, view.answers.get(id).texts[0]], [false, "x"]);
+    assert.ok(draw(view).includes(COLOR_TEXT), "the card stays in the chat");
+  });
+}
+
+test("Enter in a blank own-answer box sends nothing and says why on the card", async () => {
+  const { view, cx } = await asking("q-41");
+  clickOn("card-q-41-stop-2", cx);
+  globalThis.input.text = "  ";
+  globalThis.input.handlers.change({}, cx);
+  globalThis.input.handlers.submit({}, cx);
+  await settle();
+  assert.deepEqual(answerFiles(), []);
+  assert.equal(view.answers.get("q-41").note, "Not sent: pick an option or type your own answer first.");
+  const shown = draw(view);
+  assert.ok(shown.includes(COLOR_TEXT) && shown.includes(view.answers.get("q-41").note));
+});
+
+test("a permission card stays in the chat while its answer is sending, and a question card sending beside it leaves", async () => {
+  const { view, cx } = await sessionPane();
+  hostAppend(SESSION_ID, [bashCall("p-40"), askCall("q-42"), { kind: "request", at: Date.now() + 1000, ...bashRequest("p-40") }, asksNow("q-42")], { session_state: "requires_action", requests: [bashRequest("p-40"), askRequest("q-42")] });
+  await view.source.tick();
+  draw(view);
+  clickOn("card-q-42-stop-0", cx);
+  await until(() => answerFiles().length === 1);
+  draw(view);
+  clickOn("card-p-40-allow", cx);
+  await until(() => answerFiles().length === 2);
+  assert.deepEqual(["p-40", "q-42"].map((id) => view.answers.get(id).sending), [true, true]);
+  const shown = draw(view);
+  assert.ok(shown.includes("Sending your answer…"), "the permission card shows that it sends");
+  assert.ok(!shown.includes(COLOR_TEXT), "the question card has left");
+  assert.deepEqual([view.activeCard()?.id, view.zone], ["p-40", "card"]);
+});
+
+const leadOf = (view) => view.crew().find((agent) => agent.agentId === "main");
+
+test("after an answer the lead agent counts as running, and after the host's answered line an open transcript row still does not show it asking", async () => {
+  const { view, cx } = await asking("q-43");
+  assert.equal(leadOf(view).waiting, "asking a question");
+  clickOn("card-q-43-stop-0", cx);
+  await until(() => answerFiles().length === 1);
+  const sent = leadOf(view);
+  assert.deepEqual([sent.status, sent.waiting], ["running", null]);
+  assert.notEqual(sent.doing, COLOR_TEXT);
+  const [{ id }] = answerFiles();
+  hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-43", behavior: "allow", always: false, rules: [], interrupt: false, by: id }], { session_state: "running", requests: [] });
+  await view.source.tick();
+  draw(view);
+  assert.ok(view.feed.turns().some((turn) => turn.items.some((item) => item.kind === "question" && item.status === "open")), "the transcript row is still open");
+  const after = leadOf(view);
+  assert.deepEqual([after.status, after.waiting], ["running", null]);
+  assert.notEqual(after.doing, COLOR_TEXT);
+});
+
+test("the pane forgets an answered question once its row is answered, and when the cards close", async () => {
+  const { view, cx } = await asking("q-44");
+  clickOn("card-q-44-stop-0", cx);
+  await until(() => answerFiles().length === 1);
+  const [{ id }] = answerFiles();
+  hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-44", behavior: "allow", always: false, rules: [], interrupt: false, by: id }], { session_state: "running", requests: [] });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.answeredHere.map((card) => card.id), ["q-44"]);
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: { type: "user", uuid: "took-q-44", parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_q-44", content: "Answered" }] }, tool_use_result: { answers: { [COLOR_TEXT]: "Red" } } } }]);
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.answeredHere, []);
+  view.answeredHere = [{ id: "q-x", tool_use_id: "toolu_q-x" }];
+  hostAppend(SESSION_ID, [{ kind: "exit", code: 0, reason: "stopped", unsent: [] }], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.deepEqual(view.answeredHere, [], "the host's end clears it");
+});
+
+test("a sent answer that gets neither an ack nor an answered line brings its card back with a note, and a late answered line still counts as this pane's", async () => {
+  const { view, cx } = await asking("q-45");
+  const real = cx.sleep;
+  let wake = null;
+  cx.sleep = (ms) => (ms === ANSWER_WAIT_MS ? new Promise((resolve) => (wake = resolve)) : real(ms));
+  clickOn("card-q-45-stop-0", cx);
+  await until(() => answerFiles().length === 1 && wake);
+  assert.equal(view.answers.get("q-45").sending, true);
+  assert.ok(!draw(view).includes(COLOR_TEXT));
+  wake();
+  await until(() => view.answers.get("q-45").sending === false);
+  assert.match(view.answers.get("q-45").note, /may not have arrived/);
+  assert.deepEqual([view.zone, view.active], ["card", "q-45"]);
+  assert.ok(draw(view).includes(COLOR_TEXT), "the card is back in the chat");
+  const [{ id }] = answerFiles();
+  hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-45", behavior: "allow", always: false, rules: [], interrupt: false, by: id }], { session_state: "running", requests: [] });
+  await view.source.tick();
+  assert.deepEqual(view.cards, []);
+  assert.equal(view.compose.note, null, "a late answer is not called another pane's");
+});
+
+test("an answer the host acks in time keeps its card hidden when the wait ends", async () => {
+  const { view, cx } = await asking("q-46");
+  const real = cx.sleep;
+  let wake = null;
+  cx.sleep = (ms) => (ms === ANSWER_WAIT_MS ? new Promise((resolve) => (wake = resolve)) : real(ms));
+  clickOn("card-q-46-stop-0", cx);
+  await until(() => answerFiles().length === 1 && wake);
+  const [{ id }] = answerFiles();
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: true, result: {} }]);
+  await view.source.tick();
+  wake();
+  await settle();
+  assert.deepEqual([view.answers.get("q-46").sending, view.answers.get("q-46").note ?? null], [true, null]);
 });

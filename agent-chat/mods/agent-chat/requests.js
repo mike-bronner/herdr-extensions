@@ -6,6 +6,7 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const asList = (value) => (Array.isArray(value) ? value : []);
 const asText = (value) => (typeof value === "string" ? value : "");
 const TYPES = ["question", "permission"];
+export const ANSWER_WAIT_MS = 30000;
 const CLOSES = { "already-answered": "lost", withdrawn: "withdrawn", "unknown-request": "unknown" };
 
 const readable = (entry) => entry.stub !== true && entry.dropped !== true && !asList(entry.cut).some((path) => typeof path === "string" && (path === "input" || path.startsWith("input.")));
@@ -52,6 +53,7 @@ export function askerOf(card, agents) {
 export function createRequests() {
   const open = new Map();
   const mine = new Map();
+  const late = new Map();
   const known = new Set();
   let fresh = true;
   let since = -Infinity;
@@ -62,7 +64,7 @@ export function createRequests() {
   function close(id, why) {
     if (!open.has(id)) return [];
     open.delete(id);
-    for (const [cmd, request] of [...mine]) if (request === id) mine.delete(cmd);
+    for (const map of [mine, late]) for (const [cmd, request] of [...map]) if (request === id) map.delete(cmd);
     return [{ request_id: id, closed: why }];
   }
 
@@ -87,7 +89,7 @@ export function createRequests() {
     if (entry.kind === "request") request(entry);
     else if (entry.kind === "answered") {
       const id = entry.request_id;
-      return close(id, mine.get(entry.by) === id ? "answered" : waiting(id) ? "lost" : "elsewhere");
+      return close(id, mine.get(entry.by) === id || late.get(entry.by) === id ? "answered" : waiting(id) ? "lost" : "elsewhere");
     } else if (entry.kind === "cancelled") return close(entry.request_id, entry.reason === "host-ended" ? "host-ended" : "withdrawn");
     else if (entry.kind === "ack" && mine.has(entry.cmd_id)) return ack(entry);
     return [];
@@ -112,6 +114,7 @@ export function createRequests() {
   function end() {
     open.clear();
     mine.clear();
+    late.clear();
   }
 
   function reset() {
@@ -128,6 +131,9 @@ export function createRequests() {
     reset,
     sent: (command) => mine.set(command.id, command.request_id),
     failed: (command) => mine.delete(command.id),
+    stale: (command) => {
+      if (mine.delete(command.id)) late.set(command.id, command.request_id);
+    },
     pending: (command) => mine.has(command.id),
     waiting,
     isOpen: (id) => open.has(id),

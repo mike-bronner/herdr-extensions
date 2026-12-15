@@ -151,7 +151,7 @@ test("the full panel renders every part with no null value, so the null cases be
   render({ zoomed: true, text: "/", extra: { typing: { id: "toolu_1", q: 0 } } });
   for (const name of ["markdown", "image", "svg", "Input", "Textarea", "Scrollbar", "frames", "tooltip", "bg", "border_color", "text_color", "pl", "w", "h", "left", "top"]) assert.ok(called(name), name);
   const texts = childTexts();
-  for (const text of ["Claude asks", "Claude asks 2 questions", "Claude asks to use Bash", "Review your answers", "No answer", "A note"]) assert.ok(texts.some((t) => t.includes(text)), `${text} in ${JSON.stringify(texts)}`);
+  for (const text of ["Claude asks", "Claude asks 2 questions", "Claude asks to use Bash", "Send answer", "No answer", "A note"]) assert.ok(texts.some((t) => t.includes(text)), `${text} in ${JSON.stringify(texts)}`);
   assert.deepEqual(badCalls(), []);
 });
 

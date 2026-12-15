@@ -27,16 +27,17 @@ export const freshState = (card) => ({ tab: 0, cursor: 0, picks: card.questions.
 
 export const tabbed = (card) => card.questions.length > 1;
 
+export const tabOf = (card, state) => (tabbed(card) ? Math.max(0, Math.min(card.questions.length - 1, state.tab ?? 0)) : 0);
+
 const optionStops = (card, q) => card.questions[q].options.map((_o, option) => ({ q, option }));
 
 export function stops(card, tab = 0) {
   if (card.unreadable) return [{ cancel: true }];
-  if (!tabbed(card)) return [...optionStops(card, 0), { q: 0, other: true }, { submit: true }, { cancel: true }];
-  if (tab >= card.questions.length) return [{ submit: true }, { cancel: true }];
-  return [...optionStops(card, tab), { q: tab, other: true }, ...(card.questions[tab].multiSelect ? [{ q: tab, next: true }] : []), { cancel: true }];
+  const q = tabbed(card) ? tab : 0;
+  return [...optionStops(card, q), { q, other: true }, ...(card.questions[q].multiSelect ? [{ q, next: true }] : []), { cancel: true }];
 }
 
-const KINDS = ["other", "next", "submit", "cancel"];
+const KINDS = ["other", "next", "cancel"];
 
 export const stopOf = (card, match, tab = 0) => stops(card, tab).findIndex((s) => s.q === match.q && s.option === match.option && KINDS.every((kind) => Boolean(s[kind]) === Boolean(match[kind])));
 
@@ -61,6 +62,8 @@ export const answered = (card, state, at) => Boolean(answerFor(card.questions[at
 
 const unanswered = (card, state) => card.questions.findIndex((_q, at) => !answered(card, state, at));
 
+export const lastOpen = (card, state, q) => card.questions.every((_q, at) => at === q || answered(card, state, at));
+
 export function unsentWhy(card, state) {
   const missing = unanswered(card, state);
   if (missing === -1) return null;
@@ -68,11 +71,13 @@ export function unsentWhy(card, state) {
   return tabbed(card) ? `Not sent: ${q.header || `Question ${missing + 1}`} has no answer yet.` : "Not sent: pick an option or type your own answer first.";
 }
 
-function pick(card, state, q, option) {
+function pick(card, state, q, option, on) {
   const picks = state.picks.map((list) => [...list]);
   const texts = [...state.texts];
   if (card.questions[q].multiSelect) {
-    picks[q] = picks[q].includes(option) ? picks[q].filter((n) => n !== option) : [...picks[q], option];
+    const was = picks[q].includes(option);
+    if (!was) picks[q] = [...picks[q], option];
+    else if (!on) picks[q] = picks[q].filter((n) => n !== option);
   } else {
     picks[q] = [option];
     texts[q] = "";
@@ -88,12 +93,17 @@ export function typed(card, state, q, text) {
   return { ...state, texts, picks, note: null };
 }
 
-export const toTab = (card, state, tab) => (tabbed(card) ? { ...state, tab: Math.max(0, Math.min(card.questions.length, tab)), cursor: 0 } : state);
+export const toTab = (card, state, tab) => (tabbed(card) ? { ...state, tab: Math.max(0, Math.min(card.questions.length - 1, tab)), cursor: 0 } : state);
 
-export const after = (card, state, q) => (tabbed(card) ? toTab(card, state, q + 1) : { ...state, cursor: stops(card, 0).findIndex((s) => s.submit) });
+export function finish(card, state, q) {
+  if (!answered(card, state, q)) return { state: { ...state, note: "Not sent: pick an option or type your own answer first." }, effect: null };
+  const count = card.questions.length;
+  const next = Array.from({ length: count }, (_x, n) => (q + 1 + n) % count).find((at) => !answered(card, state, at));
+  return next === undefined ? { state, effect: "send" } : { state: toTab(card, state, next), effect: null };
+}
 
 export function cardStep(card, state, action) {
-  const tab = state.tab ?? 0;
+  const tab = tabOf(card, state);
   const list = stops(card, tab);
   const here = Math.max(0, Math.min(list.length - 1, state.cursor));
   const stop = list[here];
@@ -111,15 +121,10 @@ export function cardStep(card, state, action) {
     case "choose": {
       const at = { ...state, cursor: here };
       if (stop.other) return { state: at, effect: "type" };
-      if (stop.next) return { state: after(card, at, stop.q), effect: null };
+      if (stop.next) return finish(card, at, stop.q);
       if (stop.cancel) return { state: at, effect: "cancel" };
-      if (stop.submit) {
-        const missing = unanswered(card, state);
-        if (missing === -1) return { state: at, effect: "send" };
-        return { state: { ...(tabbed(card) ? toTab(card, state, missing) : { ...state, cursor: 0 }), note: unsentWhy(card, state) }, effect: null };
-      }
-      const next = { ...pick(card, state, stop.q, stop.option), cursor: here };
-      return { state: action === "choose" && !card.questions[stop.q].multiSelect ? after(card, next, stop.q) : next, effect: null };
+      const next = { ...pick(card, state, stop.q, stop.option, action === "choose"), cursor: here };
+      return action === "choose" ? finish(card, next, stop.q) : { state: next, effect: null };
     }
     default: return { state, effect: null };
   }
@@ -137,7 +142,19 @@ export function cardKey(event) {
   }[event?.key] ?? null;
 }
 
-export const withoutCards = (list, cards) => list.filter((row) => row.item.kind !== "question" || !cards.some((card) => card.id === row.item.id || card.tool_use_id === row.item.id));
+const asks = (item) => (card) => card.id === item.id || card.tool_use_id === item.id;
+
+export const hiddenQuestion = (item, cards, answered = []) => item?.kind === "question" && (cards.some(asks(item)) || (item.status === "open" && answered.some(asks(item))));
+
+const itemsIn = (list) => (Array.isArray(list) ? list : []).flatMap((item) => (item && typeof item === "object" ? [item, ...itemsIn(item.transcript)] : []));
+
+export function stillOpen(answered, turns) {
+  if (!answered.length) return answered;
+  const settled = itemsIn((Array.isArray(turns) ? turns : []).flatMap((turn) => (Array.isArray(turn?.items) ? turn.items : []))).filter((item) => item.kind === "question" && item.status !== "open");
+  return answered.filter((card) => !settled.some((item) => asks(item)(card)));
+}
+
+export const withoutCards = (list, cards, answered = []) => list.filter((row) => !hiddenQuestion(row.item, cards, answered));
 
 const listOf = (panes) => (Array.isArray(panes) ? panes : []).filter((p) => p && typeof p === "object");
 

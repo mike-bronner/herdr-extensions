@@ -6,7 +6,7 @@ import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
 import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
 import { outcomeOf, replyOf } from "./asked.js";
-import { after, answerFor, answerOf, answered, cardKey, cardStep, chatPane, freshState, newChatPane, stopOf, stops, tabbed, toTab, typed, unsentWhy, withoutCards } from "./card.js";
+import { answerOf, answered, cardKey, cardStep, chatPane, finish, freshState, hiddenQuestion, lastOpen, newChatPane, stillOpen, stopOf, stops, tabbed, tabOf, toTab, typed, unsentWhy, withoutCards } from "./card.js";
 import { createInstaller, installText } from "./install.js";
 import { START_KEY, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
@@ -14,7 +14,7 @@ import { HOSTED_KEY, SWITCHING_KEY, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEO
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, modeLabel, modelsOf, shownModel } from "./controls.js";
-import { answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
+import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
 import { createSource, streamSink } from "./source.js";
 import { upgradeDue } from "./upgrade.js";
@@ -221,6 +221,7 @@ export default class AgentChat extends View {
     this.viewBox = null;
     this.home = home();
     this.cards = [];
+    this.answeredHere = [];
     this.answers = new Map();
     this.active = null;
     this.zone = "feed";
@@ -704,6 +705,7 @@ export default class AgentChat extends View {
     this.controls = controls;
     const closeCards = () => {
       requests.end();
+      this.answeredHere = [];
       tasks.end();
       controls.end();
       this.picker = null;
@@ -868,7 +870,10 @@ export default class AgentChat extends View {
     for (const event of events) {
       const now = this.answers.get(event.request_id);
       const card = this.cards.find((c) => c.id === event.request_id);
-      if (event.refused && now) this.answers.set(event.request_id, { ...now, sending: false, note: `The host refused this answer (${event.refused}). Try again, or ${card?.kind === "permission" ? "deny the request" : "cancel the question"}.` });
+      if (event.refused && now) {
+        this.answers.set(event.request_id, { ...now, sending: false, note: `The host refused this answer (${event.refused}). Try again, or ${card?.kind === "permission" ? "deny the request" : "cancel the question"}.` });
+        this.cardBack(card);
+      } else if (event.closed === "answered" && card?.kind === "question") this.answeredHere.push(card);
       else if (CLOSED[event.closed]) this.compose = { ...this.compose, note: CLOSED[event.closed](asked(card)) };
     }
     this.requestCards(cx);
@@ -909,19 +914,43 @@ export default class AgentChat extends View {
   async sendAnswer(cx, card, command) {
     this.requests.sent(command);
     this.answers.set(card.id, { ...this.answers.get(card.id), sending: true, note: null });
+    if (!this.shownCards().length) this.zone = "feed";
     cx.notify();
     const { id, machine } = this.chat;
     const failed = await deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed && this.requests.pending(command) }).catch(() => "send-failed");
-    if (!failed) return;
+    if (!failed) return this.awaitAnswer(cx, card, command);
     this.requests.failed(command);
     const now = this.answers.get(card.id);
     if (!now?.sending) return;
     this.answers.set(card.id, { ...now, sending: false, note: `Not sent: ${NOT_SENT[failed] ?? failed}.` });
+    this.cardBack(card);
     cx.notify();
   }
 
+  async awaitAnswer(cx, card, command) {
+    if (card.kind !== "question") return;
+    await cx.sleep(ANSWER_WAIT_MS);
+    const now = this.answers.get(card.id);
+    if (this.closed || !this.requests.pending(command) || !now?.sending) return;
+    this.requests.stale(command);
+    this.answers.set(card.id, { ...now, sending: false, note: "The host has not confirmed this answer, so it may not have arrived. Answer again, or cancel the question." });
+    this.cardBack(card);
+    cx.notify();
+  }
+
+  shownCards() {
+    return this.cards.filter((card) => card.kind === "permission" || !this.answers.get(card.id)?.sending);
+  }
+
+  cardBack(card) {
+    if (card?.kind !== "question") return;
+    this.active = card.id;
+    this.zone = "card";
+  }
+
   activeCard() {
-    return this.cards.find((card) => card.id === this.active) ?? this.cards[0] ?? null;
+    const shown = this.shownCards();
+    return shown.find((card) => card.id === this.active) ?? shown[0] ?? null;
   }
 
   cardAct(id, action, cx, at) {
@@ -933,7 +962,11 @@ export default class AgentChat extends View {
     this.answers.set(id, next);
     this.active = id;
     this.zone = effect === "feed" ? "feed" : "card";
-    if (effect === "type") this.startTyping(card, stops(card, next.tab)[next.cursor].q);
+    if (effect === "type") this.startTyping(card, stops(card, tabOf(card, next))[next.cursor].q);
+    this.cardEffect(card, effect, cx);
+  }
+
+  cardEffect(card, effect, cx) {
     if (effect === "send") cx.spawn(async (cx) => this.answerRequest(cx, card, false));
     if (effect === "cancel") cx.spawn(async (cx) => this.answerRequest(cx, card, true));
   }
@@ -997,7 +1030,9 @@ export default class AgentChat extends View {
       this.answers.set(id, advance ? { ...next, cursor: approvalStops(card).findIndex((stop) => stop.choice === "deny") } : next);
     } else if (card && this.answers.has(id)) {
       const next = typed(card, this.answers.get(id), q, this.input.value());
-      this.answers.set(id, advance ? after(card, next, q) : next);
+      const done = advance ? finish(card, next, q) : { state: next, effect: null };
+      this.answers.set(id, done.state);
+      this.cardEffect(card, done.effect, cx);
     }
     if (refocus) {
       this.input.blur();
@@ -1416,7 +1451,8 @@ export default class AgentChat extends View {
   rebuild() {
     const start = windowStart(this.list.length, this.state.shown);
     const turns = (this.feed?.turns() ?? []).filter((turn) => !turn?.prompt?.queued);
-    this.list = withoutCards(rows(turns, this.state.open), this.cards);
+    this.answeredHere = stillOpen(this.answeredHere, turns);
+    this.list = withoutCards(rows(turns, this.state.open), this.cards, this.answeredHere);
     const stay = (key) => (key === null || indexOf(this.list, key) !== -1 ? key : this.list.find((row) => row.item.was === key)?.key ?? key);
     this.state = { ...this.state, selected: stay(this.state.selected) };
     this.reveal = this.reveal === null ? null : stay(this.reveal);
@@ -1857,38 +1893,31 @@ export default class AgentChat extends View {
     const active = this.activeCard();
     const keys = this.zone === "card" && !this.composing && !this.filesFocus.is_focused();
     return v_flex().id("chat-cards").flex_none().max_h_2_3().overflow_y_scroll().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(8)
-      .child(div().text_size(11).text_color(t.dim).child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter choose · Esc back to chat` : this.composing ? "Press Esc to leave the message box, then a or Tab to answer" : "Press a or Tab to answer"))
-      .children(this.cards.map((card) => (card.kind !== "permission" ? this.card : this.approvalCard).call(this, t, card, keys && card.id === active?.id))));
+      .child(div().text_size(11).text_color(t.dim).child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter answers · Esc back to chat` : this.composing ? "Press Esc to leave the message box, then a or Tab to answer" : "Press a or Tab to answer"))
+      .children(this.shownCards().map((card) => (card.kind !== "permission" ? this.card : this.approvalCard).call(this, t, card, keys && card.id === active?.id))));
   }
 
   card(t, card, keyed) {
     const state = this.answers.get(card.id) ?? freshState(card);
-    const tab = tabbed(card) ? state.tab ?? 0 : 0;
+    const tab = card.unreadable ? 0 : tabOf(card, state);
     const here = (n) => keyed && state.cursor === n;
-    const done = Boolean(answerOf(card, state));
     const at = (match) => stopOf(card, match, tab);
-    const button = (n, id, label, enabled) => div().id(`card-${card.id}-${id}`).px(10).py(4).rounded(6).text_size(12).cursor_pointer()
+    const button = (n, id, label) => div().id(`card-${card.id}-${id}`).px(10).py(4).rounded(6).text_size(12).cursor_pointer()
       .border_1().border_color(here(n) ? t.accent : t.border)
-      .text_color(enabled ? t.foreground : t.dim)
+      .text_color(t.foreground)
       .hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.cardClick(card.id, n, "choose", cx))
       .child(label);
-    const reviewing = tabbed(card) && tab === card.questions.length;
     const body = card.unreadable
       ? [div().id(`card-${card.id}-unreadable`).text_size(13).text_color(t.muted).whitespace_normal().child("This question is too large to show in the chat. You can cancel it.")]
-      : !tabbed(card)
-        ? [this.cardQuestion(t, card, state, card.questions[0], 0, here)]
-        : [this.cardTabs(t, card, state, tab), reviewing ? this.cardReview(t, card, state, here, done) : this.cardQuestion(t, card, state, card.questions[tab], tab, here)];
+      : [...(tabbed(card) ? [this.cardTabs(t, card, state, tab)] : []), this.cardQuestion(t, card, state, card.questions[tab], tab, here)];
     return v_flex().id(`card-${card.id}`).px(12).py(10).gap(10).rounded(10).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
-      .child(div().text_size(11).text_color(t.dim).child(state.sending ? "Sending your answer…" : this.askedBy(card)))
+      .child(div().text_size(11).text_color(t.dim).child(this.askedBy(card)))
       .children(body)
-      .when(Boolean(state.note) && !state.sending, (el) => el.child(div().id(`card-${card.id}-note`).text_size(12).text_color(t.blocked).whitespace_normal().child(state.note)))
-      .when(!state.sending, (el) => el.child(h_flex().gap(8)
-        .when(!tabbed(card), (row) => row
-          .when(!card.unreadable, (el) => el.child(button(at({ submit: true }), "send", "Send answer", done)))
-          .child(button(at({ cancel: true }), "cancel", "Cancel question", true)))
-        .when(at({ q: tab, next: true }) !== -1, (row) => row.child(button(at({ q: tab, next: true }), "next", "Next", true)))
-        .when(tabbed(card) && !reviewing, (row) => row.child(button(at({ cancel: true }), "cancel", "Cancel question", true)))));
+      .when(Boolean(state.note), (el) => el.child(div().id(`card-${card.id}-note`).text_size(12).text_color(t.blocked).whitespace_normal().child(state.note)))
+      .child(h_flex().gap(8)
+        .when(at({ q: tab, next: true }) !== -1, (row) => row.child(button(at({ q: tab, next: true }), "next", lastOpen(card, state, tab) ? "Send answer" : "Next")))
+        .child(button(at({ cancel: true }), "cancel", "Cancel question")));
   }
 
   askedBy(card) {
@@ -1909,28 +1938,7 @@ export default class AgentChat extends View {
     return h_flex().id(`card-${card.id}-tabs`).gap(6).flex_wrap().items_center()
       .child(div().text_size(12).text_color(t.dim).child("←"))
       .children(card.questions.map((q, n) => chip(n, `tab-${n}`, `${answered(card, state, n) ? "☒" : "☐"} ${q.header || `Question ${n + 1}`}`)))
-      .child(chip(card.questions.length, `tab-${card.questions.length}`, "✔ Submit"))
       .child(div().text_size(12).text_color(t.dim).child("→"));
-  }
-
-  cardReview(t, card, state, here, done) {
-    const row = (n, id, label, enabled) => div().id(`card-${card.id}-${id}`).px(8).py(4).rounded(6).cursor_pointer()
-      .hover((s) => s.bg(t.hover))
-      .when(here(n), (el) => el.bg(t.selected))
-      .on_click((_e, cx) => this.cardClick(card.id, n, "choose", cx))
-      .child(div().text_size(13).text_color(enabled ? t.foreground : t.dim).child(label));
-    const tab = card.questions.length;
-    return v_flex().id(`card-${card.id}-review`).gap(6)
-      .child(div().text_size(14).text_color(t.foreground).child("Review your answers"))
-      .children(card.questions.map((q, n) => {
-        const value = answerFor(q, state.picks[n], state.texts[n]);
-        return v_flex().id(`card-${card.id}-review-${n}`).gap(2)
-          .child(div().text_size(13).text_color(t.muted).whitespace_normal().child(`● ${q.question}`))
-          .child(div().ml(12).text_size(13).text_color(value ? t.foreground : t.blocked).whitespace_normal().child(value ? `→ ${value}` : "→ Not answered yet"));
-      }))
-      .when(!state.sending, (el) => el
-        .child(row(stopOf(card, { submit: true }, tab), "send", "1. Submit answers", done))
-        .child(row(stopOf(card, { cancel: true }, tab), "cancel", "2. Cancel", true)));
   }
 
   approvalCard(t, card, keyed) {
@@ -1983,17 +1991,17 @@ export default class AgentChat extends View {
   cardQuestion(t, card, state, q, at, here) {
     const other = stopOf(card, { q: at, other: true }, at);
     const typing = this.typing?.id === card.id && this.typing.q === at;
-    const row = (n) => div().id(`card-${card.id}-stop-${n}`).px(8).py(4).rounded(6).cursor_pointer()
+    const row = (n, action = "toggle") => div().id(`card-${card.id}-stop-${n}`).px(8).py(4).rounded(6).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .when(here(n), (el) => el.bg(t.selected))
-      .on_click((_e, cx) => this.cardClick(card.id, n, "toggle", cx));
+      .on_click((_e, cx) => this.cardClick(card.id, n, action, cx));
     return v_flex().id(`card-${card.id}-q-${at}`).gap(4)
       .when(Boolean(q.header), (el) => el.child(div().text_size(11).text_color(t.accent).child(q.header)))
       .child(div().text_size(14).text_color(t.foreground).whitespace_normal().child(q.question))
       .child(div().text_size(11).text_color(t.dim).child(q.multiSelect ? "Choose any" : "Choose one"))
       .children(q.options.map((o, n) => {
         const picked = state.picks[at].includes(n);
-        return row(stopOf(card, { q: at, option: n }, at)).child(h_flex().gap(8).items_start()
+        return row(stopOf(card, { q: at, option: n }, at), q.multiSelect ? "toggle" : "choose").child(h_flex().gap(8).items_start()
           .child(div().flex_none().text_color(picked ? t.accent : t.dim).child(q.multiSelect ? (picked ? "☑" : "☐") : (picked ? "●" : "○")))
           .child(v_flex().flex_1().min_w(0).gap(2)
             .child(div().text_size(13).text_color(t.foreground).whitespace_normal().child(o.label))
@@ -2080,12 +2088,16 @@ export default class AgentChat extends View {
   crew() {
     if (!this.feed?.ready) return [];
     const now = Date.now();
-    return sessionCrew({ turns: this.feed.turns(), stat: this.feed.lead(), state: this.chat.end ? "idle" : this.chat.hostState, cards: this.cards, tasks: this.feed.agents(), now });
+    const shown = this.shownCards();
+    const sent = this.cards.filter((card) => !shown.includes(card));
+    const all = this.feed.turns();
+    const turns = Array.isArray(all) ? all.map((turn) => (Array.isArray(turn?.items) ? { ...turn, items: turn.items.filter((item) => !hiddenQuestion(item, sent, this.answeredHere)) } : turn)) : all;
+    return sessionCrew({ turns, stat: this.feed.lead(), state: this.chat.end ? "idle" : sent.length && !shown.length ? "running" : this.chat.hostState, cards: shown, tasks: this.feed.agents(), now });
   }
 
   dock(t) {
     const crew = this.crew();
-    return [...(this.cards.length ? [this.cardList(t)] : []), ...this.entry(t), ...(crew.length ? this.strip(t, crew) : [])];
+    return [...(this.shownCards().length ? [this.cardList(t)] : []), ...this.entry(t), ...(crew.length ? this.strip(t, crew) : [])];
   }
 
   entry(t) {
@@ -2265,7 +2277,7 @@ export default class AgentChat extends View {
   strip(t, crew) {
     const now = Date.now();
     return [
-      div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(column().child(sessionHeading(crew, this.cards))),
+      div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(column().child(sessionHeading(crew, this.shownCards()))),
       v_flex().id("chat-agents-list").flex_shrink(1).min_h(0).max_h(CREW_ROWS * CREW_ROW_HEIGHT + CREW_PAD).px(12).pb(CREW_PAD).overflow_y_scroll()
         .child(column().children(crew.map((agent) => this.crewRow(t, agent, agent.waiting ? { ...crewLine(agent, now), status: "waiting", note: agent.waiting } : crewLine(agent, now))))),
     ];
