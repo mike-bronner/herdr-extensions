@@ -193,6 +193,39 @@ test("the panel passes no null value when the feed's turns, items and crew hold 
   }
 });
 
+const descendants = (node) => [node, ...node.kids.filter((kid) => Array.isArray(kid?.kids)).flatMap(descendants)];
+
+test("each prompt renders in a you block of its own, each expanded reply in a reply block, and a folded row in neither", () => {
+  const view = render({ cards: [] });
+  const nodes = descendants(view.render());
+  const byId = new Map(nodes.flatMap((node) => node.ids.map((id) => [id, node])));
+  const ids = [...byId.keys()];
+  const prompts = view.list.filter((row) => row.item.kind === "prompt");
+  const replies = view.list.filter((row) => row.item.kind === "reply" && row.item.display === "expanded");
+  const folds = view.list.filter((row) => row.item.display !== "expanded");
+  assert.ok(prompts.length > 0 && folds.length > 0);
+  assert.ok(replies.some((row) => row.depth === 0) && replies.some((row) => row.depth > 0), "a top reply and a sub-agent's reply both render");
+  assert.deepEqual(ids.filter((id) => id.startsWith("you-")).sort(), prompts.map((row) => `you-${row.key}`).sort());
+  assert.deepEqual(ids.filter((id) => id.startsWith("reply-")).sort(), replies.map((row) => `reply-${row.key}`).sort());
+  for (const row of [...prompts, ...replies]) {
+    const block = byId.get(`${row.item.kind === "prompt" ? "you" : "reply"}-${row.key}`);
+    assert.ok(descendants(byId.get(`row-${row.key}`)).includes(block), `${row.key} sits in its own row`);
+    assert.ok(descendants(block).some((node) => node.kind === "markdown"), `${row.key} holds its text`);
+  }
+  for (const row of folds) assert.ok(!descendants(byId.get(`row-${row.key}`)).some((node) => node.ids.some((id) => /^(you|reply)-/.test(id))), row.key);
+});
+
+test("a prompt's bubble holds its image thumbs, its shell output and its queued line, not only its text", () => {
+  const view = render({ cards: [] });
+  const byId = new Map(descendants(view.render()).flatMap((node) => node.ids.map((id) => [id, node])));
+  const row = view.list.find((each) => each.item.id === "u1");
+  assert.ok(row);
+  const inside = descendants(byId.get(`you-${row.key}`)).flatMap((node) => node.ids);
+  assert.ok(inside.some((id) => id.startsWith(`img-${row.key}-`)), `a thumb in ${JSON.stringify(inside)}`);
+  assert.ok(inside.includes(`output-${row.key}`), `the shell output in ${JSON.stringify(inside)}`);
+  assert.ok(inside.includes(`pending-line-${row.key}`), `the queued line in ${JSON.stringify(inside)}`);
+});
+
 test("the crew list puts tokens, cost and run time in fixed-width right-aligned cells, so each lines up in one column at mixed widths", () => {
   const rows = [
     { agentId: "c1", type: "writer", description: "Small", status: "running", started: now - 4000, last: now, tokens: 950, cost: 0.04, depth: 1 },

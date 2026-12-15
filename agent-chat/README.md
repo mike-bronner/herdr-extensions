@@ -22,8 +22,12 @@ This folder has two mods:
   herdr-core, so it keeps running when you close the Herdr window, and the
   chat attaches to it again when you open it.
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
-  - Your prompts have a background of their own. Claude's replies and its
-    errors have a muted background, and the newest reply is brighter.
+  - Your prompts show as chat bubbles on the right, in the theme's
+    selection color. Claude's replies and its errors have a muted
+    background, and the newest reply is brighter.
+  - Claude's replies have the largest, darkest text. Folded lines have
+    smaller, lighter text, so the replies stand out. A sub-agent's replies
+    are smaller and lighter than Claude's own.
   - The chat is about 80 characters wide at most, centered in a wide pane.
   - A shell line shows as `! command`, with its output under it. Long
     output shows its first lines, and **Show all**, or `m`, shows the rest.

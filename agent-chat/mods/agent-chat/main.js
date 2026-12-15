@@ -1833,15 +1833,17 @@ export default class AgentChat extends View {
       .on_size_change((_size, cx) => this.settle(cx))
       .on_click((_e, cx) => this.click(key, cx));
     if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
-    if (item.kind === "prompt") return base.mt(14).mb(6).child(v_flex().gap(8).px(12).py(8).rounded(10).bg(t.selection)
-      .children(item.detail ? this.markdown(t, key, item, slots) : [])
+    if (item.kind === "prompt") return base.mt(14).mb(6).child(h_flex().w_full().justify_end().child(v_flex().id(`you-${key}`).min_w(0).max_w_4_5()
+      .gap(8).px(12).py(8).rounded(14).rounded_br(4).bg(t.selection).text_color(t.foreground)
+      .children(item.detail ? this.markdown(t, key, item, slots, 14) : [])
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
       .when(ranWith(item), (el) => el.child(this.ranOutput(t, row)))
-      .when(Boolean(item.pending), (el) => el.child(this.pendingLine(t, key, item.pending))));
+      .when(Boolean(item.pending), (el) => el.child(this.pendingLine(t, key, item.pending)))));
     if (item.kind === "question") return base.my(6).child(this.question(t, row));
     const bubble = row.depth > 0 ? v_flex().gap(8).px(10) : v_flex().gap(8).px(12).py(8).rounded(10).bg(newest.has(key) ? t.raised : t.surface);
     if (item.kind === "error") return base.my(4).child(bubble.child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(say(item.detail))));
-    return base.my(4).child(bubble.children(this.markdown(t, key, item, slots)));
+    const nested = row.depth > 0;
+    return base.my(4).child(bubble.id(`reply-${key}`).text_color(nested ? t.muted : t.foreground).children(this.markdown(t, key, item, slots, nested ? 13 : 15)));
   }
 
   ranOutput(t, row) {
@@ -1865,11 +1867,11 @@ export default class AgentChat extends View {
     return div().id(waiting ? `pending-start-${key}` : `pending-line-${key}`).text_size(12).text_color(marked ? t.blocked : t.dim).whitespace_normal().child(pendingText(waiting ? { ...pending, state: "starting" } : pending));
   }
 
-  markdown(t, key, item, slots) {
+  markdown(t, key, item, slots, size) {
     return this.partsOf(item).map((part, at) => {
       const id = at ? `md-${key}#${at}` : `md-${key}`;
       const text = () => TextView.markdown(id, inert(part.path ? part.line : part.text)).raw_html(false).on_link_click(() => {})
-        .text_size(14).w_full().min_w(0).scrollable(false).selectable(true);
+        .text_size(size).w_full().min_w(0).scrollable(false).selectable(true);
       return (part.path ? this.thumb(t, `img-${key}#${at}`, part.path, slots) : null) ?? text();
     });
   }
@@ -1878,10 +1880,10 @@ export default class AgentChat extends View {
     const { item } = row;
     const status = statusText(item);
     const icon = iconOf(item);
-    const line = h_flex().h(24).px(8).gap(6).items_center().text_size(12).text_color(focus ? t.foreground : t.dim).hover((s) => s.text_color(t.foreground))
+    const line = h_flex().h(24).px(8).gap(6).items_center().text_size(11).text_color(focus ? t.foreground : t.dim).hover((s) => s.text_color(focus ? t.foreground : t.muted))
       .child(div().flex_none().w(10).child(row.open ? "▾" : "▸"))
       .when(item.status === "running", (el) => el.child(div().flex_none().text_color(t.working).frames(SPINNER, 90)))
-      .when(Boolean(icon), (el) => el.child(svg(icon).flex_none().size(12)))
+      .when(Boolean(icon), (el) => el.child(svg(icon).flex_none().size(11)))
       .child(div().flex_1().min_w(0).truncate().child(say(item.summary)))
       .when(Boolean(status) && item.status !== "running", (el) => el.child(div().flex_none().text_color(item.status === "error" ? t.blocked : t.dim).child(status)));
     if (!row.open) return line;
