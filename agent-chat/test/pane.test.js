@@ -33,7 +33,7 @@ const make = (label = null) => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(path); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make();`,
-  herdr: ["checking", "focused", "home", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "theme"]
+  herdr: ["checking", "focused", "home", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -43,17 +43,19 @@ export async function resolve(specifier, context, next) {
 }`)}`);
 
 const { CONTINUE_SIZE, default: Pane, continueChat } = await import("../mods/agent-chat-pane/main.js");
-const { SWITCHING_MS, SWITCH_MS, TAKEOVER_KEY, TAKING_KEY, hostedOf, newChat, takingNow, withSwitch, withTakeover, withTaking, withoutTaking } = await import("../mods/agent-chat-pane/pair.js");
+const { HANDBACK_MS, SWITCHING_MS, SWITCH_LABEL, SWITCH_MS, TAKEOVER_KEY, TAKING_KEY, claudeIn, handback, hostedOf, newChat, takingNow, withSwitch, withTakeover, withTaking, withoutTaking } = await import("../mods/agent-chat-pane/pair.js");
 
 const claude = { name: "Claude Code", agent: true, icon: "icons/claude.svg", tint: false };
 const term = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "tab1", title: "claude", name: null, cwd: "/home/me/work", status: "working", program: claude, focused: false, zoomed: false, ...extra });
 const chat = (extra = {}) => ({ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", title: "agent-chat", name: null, focused: false, zoomed: false, ...extra });
 const plain = (extra = {}) => ({ pane: "p2", terminal: "t2", tab: "tab1", title: "zsh", name: null, cwd: "/home/me", status: null, program: { name: "zsh", shell: true }, focused: false, zoomed: false, ...extra });
 
-let livePanes, liveSpaces, store, commands, focusedNow, shownProps, waiting, checkingNow, appSettings, notes, overlays, overlayRefusal;
+let liveTerminals, timers, livePanes, liveSpaces, store, commands, focusedNow, shownProps, waiting, checkingNow, appSettings, notes, overlays, overlayRefusal;
 
 beforeEach(() => {
   livePanes = [term(), chat(), plain()];
+  liveTerminals = [];
+  timers = [];
   liveSpaces = [{ id: "s1", machine: null, tabs: [{ id: "tab1" }] }, { id: "vps/s2", machine: "vps", tabs: [{ id: "vps/tab7" }] }];
   store = { "agent-chat.hosted": { chat1: { session: "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11", machine: null } } };
   commands = [];
@@ -83,12 +85,13 @@ beforeEach(() => {
     setShared: (key, value) => { store[key] = value; return null; },
     shared: (key) => store[key],
     spaces: () => liveSpaces,
+    terminals: () => liveTerminals.map((entry) => ({ ...entry })),
     theme: () => new Proxy({}, { get: (_t, k) => String(k) }),
   };
 });
 
 function context() {
-  const cx = { notified: 0, stopped: 0, sleep: (ms = 0) => new Promise((r) => setTimeout(r, ms)), notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, spawn(body) { return Promise.resolve().then(() => body(cx)); } };
+  const cx = { notified: 0, stopped: 0, timer: { every: (ms, body) => timers.push({ ms, body, cx }) }, sleep: (ms = 0) => new Promise((r) => setTimeout(r, ms)), notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, spawn(body) { return Promise.resolve().then(() => body(cx)); } };
   return cx;
 }
 
@@ -534,7 +537,7 @@ test("a dialog Herdr refuses to open shows Herdr's reason", () => {
 test("the header copy's continue command runs Continue in chat", async () => {
   focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1", cwd: "/home/me/work" };
   const view = new Pane();
-  const cx = { notify() {}, spawn: (body) => body(cx), sleep: async () => {} };
+  const cx = { notify() {}, spawn: (body) => body(cx), sleep: async () => {}, timer: { every() {} } };
   view.init(shownProps, cx);
   await Promise.resolve();
   waiting.shift()("continue");
@@ -777,4 +780,166 @@ test("withTakeover keys the hand-off by token, keeps other fresh entries and dro
   assert.equal(TAKEOVER_KEY, "agent-chat.takeover");
   assert.deepEqual(withTakeover(value, token, entry, now), { [other]: value[other], [token]: { ...entry, at: now } });
   assert.deepEqual(withTakeover(null, token, entry, now), { [token]: { ...entry, at: now } });
+  assert.deepEqual(withTakeover(null, token, { ...entry, fill: true }, now), { [token]: { ...entry, at: now } }, "a manual hand-off carries no auto and no fill");
+  assert.deepEqual(withTakeover(null, token, { ...entry, auto: true, fill: true }, now), { [token]: { ...entry, auto: true, fill: true, at: now } });
+  assert.deepEqual(withTakeover(null, token, { ...entry, auto: true }, now), { [token]: { ...entry, auto: true, fill: false, at: now } });
+});
+
+const CLAUDE_RUNS = { report: { app: "claude-code" }, program: { key: "claude", shell: false, agent: true } };
+const SHELL_BACK = { report: null, program: { key: "zsh", shell: true, agent: false } };
+const NO_AGENT = { report: null, program: { key: "program", shell: false, agent: false } };
+const SWITCH_ARGV = ["/bin/sh", "-c", "line", "sh", "/home/me", HOSTED_ID, ""];
+const switched = (now, extra = {}) => ({ address: "t2", state: "live", labels: { [SWITCH_LABEL]: HOSTED_ID }, argv: SWITCH_ARGV, ...now, ...extra });
+const tick = async () => {
+  for (const { body, cx } of timers) body(cx);
+  await flush();
+};
+const splits = () => commands.filter(([name]) => name === "pane.split");
+
+function watching(pane = "p2") {
+  const run = globalThis.host.run;
+  globalThis.host.run = (name, args) => {
+    splitShows("chatW")(name);
+    return run(name, args);
+  };
+  draw(pane);
+}
+
+test("claudeIn reads Claude Code's state only in a live terminal that a switch made, by its session label or its split argv, on this computer or a remote machine", () => {
+  assert.equal(SWITCH_LABEL, "agent-chat.terminal");
+  const cases = [
+    [switched(CLAUDE_RUNS), "running"],
+    [switched(SHELL_BACK), "gone"],
+    [switched(NO_AGENT), "unknown"],
+    [switched({ report: { app: "pi" }, program: { key: "pi", agent: true } }), "gone"],
+    [switched(SHELL_BACK, { labels: {} }), "gone"],
+    [switched(CLAUDE_RUNS, { argv: ["/bin/zsh", "-l"] }), "running"],
+    [switched(CLAUDE_RUNS, { labels: {}, argv: ["/bin/zsh", "-l"] }), null],
+    [switched(CLAUDE_RUNS, { labels: { [SWITCH_LABEL]: "not-a-session" }, argv: null }), null],
+    [switched(CLAUDE_RUNS, { labels: {}, argv: ["/bin/bash", "-c", "line", "sh", "/home/me", HOSTED_ID] }), null],
+    [switched(CLAUDE_RUNS, { state: "finished" }), null],
+  ];
+  for (const [entry, state] of cases) assert.equal(claudeIn([{ address: "t9", state: "live", ...CLAUDE_RUNS }, entry], "t2"), state, JSON.stringify(entry));
+  assert.equal(claudeIn([switched(CLAUDE_RUNS, { address: "vps/t7" })], "vps/t7"), "running");
+  for (const [terminals, terminal] of [[[switched(CLAUDE_RUNS)], "t3"], [[switched(CLAUDE_RUNS)], null], [null, "t2"], [[null, 5], "t2"]]) assert.equal(claudeIn(terminals, terminal), null, JSON.stringify([terminals, terminal]));
+});
+
+test("handback fires once, on the first gone after Claude Code was seen running, keeps what it saw through an unknown read, and forgets it when the terminal stops counting", () => {
+  assert.deepEqual(handback(false, "running"), { seen: true, fire: false });
+  assert.deepEqual(handback(true, "running"), { seen: true, fire: false });
+  assert.deepEqual(handback(true, "gone"), { seen: false, fire: true });
+  assert.deepEqual(handback(false, "gone"), { seen: false, fire: false });
+  assert.deepEqual(handback(true, "unknown"), { seen: true, fire: false });
+  assert.deepEqual(handback(false, "unknown"), { seen: false, fire: false });
+  assert.deepEqual(handback(true, null), { seen: false, fire: false });
+});
+
+test("each header copy watches its terminal on a HANDBACK_MS timer of 1 s, and none watches during a check", () => {
+  assert.equal(HANDBACK_MS, 1000);
+  draw("p2");
+  assert.deepEqual(timers.map(({ ms }) => ms), [1000]);
+  timers = [];
+  checkingNow = true;
+  draw("p2");
+  assert.deepEqual(timers, []);
+});
+
+test("once Claude Code exits in a terminal the switch made, the header takes the session back by itself through Chat's own hand-off, marked auto, and only once", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(CLAUDE_RUNS)];
+  watching();
+  await tick();
+  await tick();
+  assert.deepEqual(splits(), [], "nothing starts while Claude Code runs");
+  liveTerminals = [switched(SHELL_BACK)];
+  const before = Date.now();
+  await tick();
+  await until(() => store["agent-chat.takeover"]);
+  const token = splits()[0][1].props.takeover;
+  assert.match(token, UUID_TOKEN);
+  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p2", mod: "agent-chat", props: { takeover: token } }]], "the chat copy zooms and swaps only once its checks pass");
+  const { at, ...entry } = store["agent-chat.takeover"][token];
+  assert.deepEqual(entry, { terminal: "t2", pane: "p2", chat: "chatW", machine: null, cwd: "/home/me", auto: true, fill: true });
+  assert.ok(at >= before);
+  assert.deepEqual(notes, []);
+  store["agent-chat.taking"] = {};
+  await tick();
+  await tick();
+  assert.equal(splits().length, 1, "a terminal that stays at its shell is taken back once");
+});
+
+test("the header's take-back hands over fill false when the terminal shares its tab and is not zoomed, so the chat copy swaps with no zoom", async () => {
+  livePanes = [plain(), plain({ pane: "p5", terminal: "t5" })];
+  liveTerminals = [switched(CLAUDE_RUNS)];
+  watching();
+  await tick();
+  liveTerminals = [switched(SHELL_BACK)];
+  await tick();
+  await until(() => store["agent-chat.takeover"]);
+  assert.equal(Object.values(store["agent-chat.takeover"])[0].fill, false);
+  assert.deepEqual(commands.map(([name]) => name), ["pane.split"]);
+});
+
+test("a remote switch terminal is taken back by itself with its machine in the hand-off", async () => {
+  livePanes = [plain({ pane: "vps/p3", terminal: "vps/t7", tab: "vps/tab7", cwd: "/home/me/site" })];
+  liveTerminals = [switched(CLAUDE_RUNS, { address: "vps/t7" })];
+  const run = globalThis.host.run;
+  globalThis.host.run = (name, args) => {
+    splitShows("vps/chatW", "vps/tab7")(name);
+    return run(name, args);
+  };
+  draw("vps/p3");
+  await tick();
+  liveTerminals = [switched(SHELL_BACK, { address: "vps/t7" })];
+  await tick();
+  await until(() => store["agent-chat.takeover"]);
+  const { at, ...entry } = Object.values(store["agent-chat.takeover"])[0];
+  assert.deepEqual(entry, { terminal: "vps/t7", pane: "vps/p3", chat: "vps/chatW", machine: "vps", cwd: "/home/me/site", auto: true, fill: true });
+});
+
+test("the header takes nothing back from a terminal it never saw run Claude Code, from a terminal the user started, or after the terminal stopped counting as a switch terminal", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(SHELL_BACK)];
+  watching();
+  await tick();
+  await tick();
+  liveTerminals = [switched(CLAUDE_RUNS, { labels: {}, argv: ["/bin/zsh", "-l"] })];
+  await tick();
+  liveTerminals = [switched(SHELL_BACK, { labels: {}, argv: ["/bin/zsh", "-l"] })];
+  await tick();
+  liveTerminals = [switched(CLAUDE_RUNS)];
+  await tick();
+  liveTerminals = [];
+  await tick();
+  liveTerminals = [switched(SHELL_BACK)];
+  await tick();
+  assert.deepEqual(splits(), []);
+  assert.equal(store["agent-chat.takeover"], undefined);
+});
+
+test("an unknown read between Claude Code running and its exit still takes the session back", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(CLAUDE_RUNS)];
+  watching();
+  await tick();
+  liveTerminals = [switched(NO_AGENT)];
+  await tick();
+  assert.deepEqual(splits(), []);
+  liveTerminals = [switched(SHELL_BACK)];
+  await tick();
+  await until(() => store["agent-chat.takeover"]);
+  assert.equal(Object.values(store["agent-chat.takeover"])[0].auto, true);
+});
+
+test("while a switch of the terminal to a chat runs, as after Chat typed /exit, the header's own take-back starts nothing and shows no notice", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(CLAUDE_RUNS)];
+  watching();
+  await tick();
+  store["agent-chat.taking"] = { t2: Date.now() };
+  liveTerminals = [switched(SHELL_BACK)];
+  await tick();
+  await flush();
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(notes, []);
 });

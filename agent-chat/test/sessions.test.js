@@ -15,7 +15,7 @@ const STATE = 512 * 1024;
 const BEAT = 2000;
 const STALE = 15000;
 const CWD = "/work/project";
-const FIELDS = ["session_id", "modified_at", "bytes", "first_prompt", "title", "host"];
+const FIELDS = ["session_id", "modified_at", "bytes", "first_prompt", "title", "host", "held"];
 
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const jsonl = (entries) => entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
@@ -68,7 +68,7 @@ const promptOf = async (ctx, entries) => {
   return (await sessions(ctx, ["--cwd", CWD])).reply.sessions[0].first_prompt;
 };
 
-test("sessions prints each transcript with the protocol's fields: id, modification time in ms, size, first prompt, title and host", async (t) => {
+test("sessions prints each transcript with the protocol's fields: id, modification time in ms, size, first prompt, title, host and held", async (t) => {
   const ctx = setup(t);
   const at = 1795430400000;
   const path = transcript(ctx, uuid(1), [user("Fix the flaky test")], { at });
@@ -76,7 +76,7 @@ test("sessions prints each transcript with the protocol's fields: id, modificati
   assert.equal(code, 0);
   assert.deepEqual(Object.keys(reply), ["sessions"]);
   assert.deepEqual(Object.keys(reply.sessions[0]), FIELDS);
-  assert.deepEqual(reply.sessions[0], { session_id: uuid(1), modified_at: at, bytes: readFileSync(path).length, first_prompt: "Fix the flaky test", title: null, host: null });
+  assert.deepEqual(reply.sessions[0], { session_id: uuid(1), modified_at: at, bytes: readFileSync(path).length, first_prompt: "Fix the flaky test", title: null, host: null, held: false });
 });
 
 test("sessions reads the transcript folder under CLAUDE_CONFIG_DIR when it is set", async (t) => {
@@ -246,6 +246,54 @@ test("first_prompt counts a character outside the BMP as one and never splits it
   const emoji = "\u{1F600}";
   assert.equal(await promptOf(ctx, [user(emoji.repeat(FIRST_PROMPT + 1))]), emoji.repeat(FIRST_PROMPT));
   assert.equal(await promptOf(ctx, [user(`${"a".repeat(FIRST_PROMPT - 1)}${emoji}z`)]), `${"a".repeat(FIRST_PROMPT - 1)}${emoji}`);
+});
+
+function claudeRecord(ctx, name, record, root = join(ctx.home, ".claude")) {
+  const dir = join(root, "sessions");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), typeof record === "string" ? record : JSON.stringify(record));
+  return dir;
+}
+
+const heldOf = (reply) => Object.fromEntries(reply.sessions.map((session) => [session.session_id, session.held]));
+
+test("held is true for a session a live Claude Code process's record names, and false for one whose process is gone, one no record names, and with no sessions folder", async (t) => {
+  const ctx = setup(t);
+  for (const n of [1, 2, 3]) transcript(ctx, uuid(n), undefined, { at: 1795430400000 + n * 1000 });
+  assert.deepEqual(heldOf((await sessions(ctx, ["--cwd", CWD])).reply), { [uuid(3)]: false, [uuid(2)]: false, [uuid(1)]: false });
+  const dead = goneProcess();
+  claudeRecord(ctx, `${process.pid}.json`, { pid: process.pid, sessionId: uuid(1) });
+  claudeRecord(ctx, `${dead}.json`, { pid: dead, sessionId: uuid(2) });
+  claudeRecord(ctx, "broken.json", "{not json");
+  claudeRecord(ctx, `${process.pid}.key`, { pid: process.pid, sessionId: uuid(3) });
+  const { code, reply } = await sessions(ctx, ["--cwd", CWD]);
+  assert.equal(code, 0);
+  assert.deepEqual(heldOf(reply), { [uuid(3)]: false, [uuid(2)]: false, [uuid(1)]: true });
+});
+
+test("held reads the records under CLAUDE_CONFIG_DIR and under the home folder's .claude", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "config");
+  for (const n of [1, 2, 3]) transcript(ctx, uuid(n), undefined, { at: 1795430400000 + n * 1000, root: config });
+  claudeRecord(ctx, "a.json", { pid: process.pid, sessionId: uuid(1) }, config);
+  claudeRecord(ctx, "b.json", { pid: process.pid, sessionId: uuid(2) });
+  assert.deepEqual(heldOf((await sessions(ctx, ["--cwd", CWD], { CLAUDE_CONFIG_DIR: config })).reply), { [uuid(3)]: false, [uuid(2)]: true, [uuid(1)]: true });
+});
+
+test("held is true for every session when the Claude Code sessions folder cannot be read, so nothing counts as free", { skip: process.getuid?.() === 0 && "root reads a folder of mode 0" }, async (t) => {
+  const ctx = setup(t);
+  transcript(ctx, uuid(1));
+  const dir = claudeRecord(ctx, "a.json", { pid: goneProcess(), sessionId: uuid(1) });
+  chmodSync(dir, 0o000);
+  let result;
+  try {
+    result = await sessions(ctx, ["--cwd", CWD]);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  const { code, reply } = result;
+  assert.equal(code, 0);
+  assert.deepEqual(heldOf(reply), { [uuid(1)]: true });
 });
 
 test("host is ended for a host folder named by the session id whose host is gone or ended, and null with no host", async (t) => {

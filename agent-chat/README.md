@@ -226,7 +226,19 @@ offers only the side the pane does not show now.
   opened still names its session after its Claude Code has exited. When the
   folder has no session, a new chat starts at once. Once the chat is
   attached, a terminal that **Continue in a terminal** opened is closed,
-  and a terminal you started is put away.
+  unless Claude Code runs in it again, and a terminal you started is put
+  away.
+- Once Claude Code exits in a terminal that **Continue in a terminal**
+  opened, such as after `/exit`, the chat takes the session back by
+  itself, within about a second, on this computer or on another machine.
+  It types nothing into the terminal. A chat pane opens beside the
+  terminal while the chat checks the session, and takes the terminal's
+  place only once the checks pass. When Claude Code runs there again,
+  when a live Claude Code process still holds the session, or when the
+  session has no message yet, that pane closes and the terminal stays as it
+  is. When a check fails instead, such as when the sessions cannot be
+  listed, the pane takes the terminal's place, says why, and offers **Back
+  to terminal**. **Continue in chat** stays the manual way back.
 - When a step fails, the pane says why. A failed **Continue in chat** offers
   **Back to terminal**, and so does the session list in the pane. When the
   chat had already ended Claude Code in the terminal and knows its session,

@@ -372,6 +372,8 @@ export default class AgentChat extends View {
       const outcome = await switchToChat({ entry, installer: installerOf(), io, show: (patch) => this.takeoverChanged(patch, cx) })
         .catch((error) => ({ failure: "error", reason: String(error?.message ?? error) }));
       if (this.closed) return;
+      if (entry.auto && outcome.refused) return this.dropAuto();
+      if (entry.auto && !this.placeChat()) return;
       if (outcome.sessions) return this.takeoverChanged({ exiting: false, starting: false, ...outcome }, cx);
       if (!outcome.id) {
         untake(entry.terminal);
@@ -479,6 +481,36 @@ export default class AgentChat extends View {
     }
   }
 
+  placeChat() {
+    const { chat, pane, fill } = this.takeover.entry;
+    const zoomed = () => Boolean(panes().find((p) => p.pane === chat)?.zoomed);
+    try {
+      if (fill && !zoomed()) run("pane.zoom", { pane: chat });
+    } catch {}
+    try {
+      run("pane.swap", { pane: chat, target: pane });
+      return true;
+    } catch (error) {
+      notify({ title: "Agent chat", body: `Herdr could not put the chat in the terminal's place: ${String(error?.message ?? error)}. The terminal stays.`, level: "error" });
+      try {
+        if (zoomed()) run("pane.zoom", { pane });
+      } catch {}
+      this.dropAuto();
+      return false;
+    }
+  }
+
+  dropAuto() {
+    const { chat, terminal } = this.takeover.entry;
+    Object.assign(this.takeover, { back: true, sessions: null });
+    untake(terminal);
+    try {
+      run("pane.close", { pane: chat });
+    } catch (error) {
+      notify({ title: "Agent chat", body: `Herdr could not close the chat pane: ${String(error?.message ?? error)}. The terminal stays in its place.`, level: "error" });
+    }
+  }
+
   parked() {
     if (!this.takeover?.parking) return;
     const { entry, made } = this.takeover;
@@ -489,7 +521,9 @@ export default class AgentChat extends View {
 
   putAway(entry, made) {
     if (!made) return parkTerminal(entry.terminal);
-    closeTerminal(entry, { run: (name, args) => run(name, args), hc: (args) => hc(args) }).then((ended) => ended || parkTerminal(entry.terminal));
+    const io = { run: (name, args) => run(name, args), hc: (args) => hc(args) };
+    Promise.resolve().then(() => claudeState(terminals(), entry.terminal, io.hc)).catch(() => "unknown")
+      .then((state) => state === "gone" && closeTerminal(entry, io).then((ended) => ended || parkTerminal(entry.terminal)));
   }
 
   openContinue(overlay, request, cx) {

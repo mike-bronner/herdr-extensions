@@ -54,8 +54,8 @@ export function takeTakeover(value, token, now) {
   const fresh = Object.entries(recordOf(value)).filter(([id, entry]) => UUID.test(id) && takeoverEntry(entry, now));
   const mine = fresh.find(([id]) => id === token);
   if (!mine) return { entry: null, rest: Object.fromEntries(fresh) };
-  const { terminal, pane, chat, machine, cwd } = mine[1];
-  return { entry: { terminal, pane, chat, machine, cwd }, rest: Object.fromEntries(fresh.filter((item) => item !== mine)) };
+  const { terminal, pane, chat, machine, cwd, auto, fill } = mine[1];
+  return { entry: { terminal, pane, chat, machine, cwd, auto: auto === true, fill: auto === true && fill === true }, rest: Object.fromEntries(fresh.filter((item) => item !== mine)) };
 }
 
 const switchEntry = (entry, now) => UUID.test(entry?.session ?? "") && Number.isFinite(entry.at) && now - entry.at >= 0 && now - entry.at < SWITCH_MS;
@@ -233,7 +233,7 @@ export function switchText(outcome, machine) {
 
 function lookup(entry, cwd, installer, io, show) {
   const ready = installer.ensure(entry.machine, (status) => show({ install: status }));
-  const own = switchLabel(entry.terminal, io.hc);
+  const own = switchLabel(entry.terminal, io.hc).then((label) => label ?? argvSession(io.terminals(), entry.terminal));
   const listed = ready.then((found) => (found?.ok && absolute(cwd) ? listSessions({ machine: entry.machine, host: found.host, io, cwd }) : null));
   const made = switchMade(entry.terminal, io);
   const found = Promise.all([ready, own, made, listed]);
@@ -243,13 +243,13 @@ function lookup(entry, cwd, installer, io, show) {
 
 export async function switchToChat({ entry, installer, io, show }) {
   const claude = () => claudeState(io.terminals(), entry.terminal, io.hc);
-  const own = (await claude()) === "running" ? await claudeSession(entry.terminal, entry.machine, io) : null;
+  const own = !entry.auto && (await claude()) === "running" ? await claudeSession(entry.terminal, entry.machine, io) : null;
   const cwd = own?.cwd ?? entry.cwd;
   if (own) show({ own: { id: own.id, cwd, resume: true } });
   let looked = null;
   const look = () => (looked ??= lookup(entry, cwd, installer, io, show));
   const left = async (outcome) => (looked ? { ...outcome, made: await looked.made.catch(() => false) } : outcome);
-  const exited = await exitClaude({ terminal: entry.terminal, claude, stays: () => shellStays(entry.terminal, io.hc), io, show, typed: look });
+  const exited = entry.auto ? null : await exitClaude({ terminal: entry.terminal, claude, stays: () => shellStays(entry.terminal, io.hc), io, show, typed: look });
   if (exited) return left(exited);
   const state = await claude();
   if (state !== "gone") return left({ refused: state });
@@ -262,11 +262,19 @@ export async function switchToChat({ entry, installer, io, show }) {
   const mine = id && listed.find((item) => item.id === id);
   if (own) show({ own: { id: own.id, cwd, resume: Boolean(mine) } });
   if (mine?.alive) return { refused: "alive" };
+  if (mine?.held) return { refused: "held" };
+  if (entry.auto && !mine) return { refused: "session" };
+  if ((await claude()) !== "gone") return { refused: "running" };
   if (mine) return { ...startOf(mine, cwd), made };
   if (own) return { id: own.id, start: { folder: cwd }, made };
   const sessions = listed.filter((item) => UUID.test(item.id));
   return sessions.length ? { sessions, cwd, made } : { ...startOf(null, cwd, io.uuid), made };
 }
+
+const argvSession = (terminals, terminal) => {
+  const argv = listOf(terminals).find((item) => item.address === terminal)?.argv;
+  return UUID.test(argv?.[5] ?? "") && marked(argv, argv[5]) ? argv[5] : null;
+};
 
 const switchOwn = (item) => UUID.test(item?.labels?.[SWITCH_LABEL] ?? "") || (UUID.test(item?.argv?.[5] ?? "") && marked(item.argv, item.argv[5]));
 
@@ -366,6 +374,8 @@ export function takeoverText(state, machine) {
   if (state.refused === "unknown") return "Herdr cannot tell whether Claude Code runs in the terminal, so nothing was typed and the chat started nothing.";
   if (state.refused === "folder") return "Herdr does not know the terminal's folder, so the chat started nothing.";
   if (state.refused === "alive") return "An agent-chat host runs the terminal's session already, so the chat started nothing. Open its chat instead.";
+  if (state.refused === "held") return "A Claude Code process still holds the terminal's session, so the chat started nothing.";
+  if (state.refused === "session") return "The terminal's session has no transcript to resume, so the chat started nothing.";
   if (state.failure === "sessions") return `Herdr could not list the Claude Code sessions in ${state.cwd} on ${where(machine)}, so the chat started nothing.`;
   if (state.failure === "install") return state.reason;
   if (state.failure) return `The switch to a chat failed${why}.`;

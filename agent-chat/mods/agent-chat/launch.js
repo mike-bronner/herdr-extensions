@@ -226,6 +226,7 @@ export async function listSessions({ machine = null, host, io, cwd }) {
       title: (typeof entry.title === "string" && entry.title.trim()) || promptTitle(entry.first_prompt) || null,
       at: Number.isFinite(entry.modified_at) ? entry.modified_at : null,
       alive: entry.host === "alive",
+      held: entry.held !== false,
     })) : null;
   } catch {
     return null;

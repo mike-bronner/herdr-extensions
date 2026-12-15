@@ -1,8 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, focused, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, theme, home } from "herdr";
+import { checking, focused, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme, home } from "herdr";
 import { randomUUID } from "crypto";
-import { HOSTED_KEY, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, hostedOf, newChat, takingNow, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
+import { HANDBACK_MS, HOSTED_KEY, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, claudeIn, handback, hostedOf, newChat, takingNow, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
 
 const SPLIT_MS = 500;
 const SPLIT_STEP_MS = 50;
@@ -89,7 +89,7 @@ function tryRun(name, args) {
   } catch {}
 }
 
-export async function chatInPlace(p, cx) {
+export async function chatInPlace(p, cx, auto = false) {
   if (!p?.terminal || taking) return;
   const space = spaces().find((item) => (item.tabs ?? []).some((tab) => tab.id === p.tab));
   if (!space) {
@@ -97,6 +97,7 @@ export async function chatInPlace(p, cx) {
     return;
   }
   if (takingNow(shared(TAKING_KEY), p.terminal, Date.now())) {
+    if (auto) return;
     failed("A switch of this terminal to a chat already runs. Wait for its outcome.", "info");
     return;
   }
@@ -108,16 +109,19 @@ export async function chatInPlace(p, cx) {
     const alone = panes().filter((item) => item.tab === p.tab).length === 1;
     const chat = await splitChat({ pane: p.pane, props: { takeover: token } }, cx);
     if (!chat) return untake();
-    if ((alone || p.zoomed) && !panes().find((item) => item.pane === chat)?.zoomed) tryRun("pane.zoom", { pane: chat });
-    try {
-      run("pane.swap", { pane: chat, target: p.pane });
-    } catch (error) {
-      failed(`Herdr could not put the chat in the terminal's place: ${String(error?.message ?? error)}. The terminal stays.`);
-      if (p.zoomed) tryRun("pane.zoom", { pane: p.pane });
-      tryRun("pane.close", { pane: chat });
-      return untake();
+    const fill = alone || Boolean(p.zoomed);
+    if (!auto) {
+      if (fill && !panes().find((item) => item.pane === chat)?.zoomed) tryRun("pane.zoom", { pane: chat });
+      try {
+        run("pane.swap", { pane: chat, target: p.pane });
+      } catch (error) {
+        failed(`Herdr could not put the chat in the terminal's place: ${String(error?.message ?? error)}. The terminal stays.`);
+        if (p.zoomed) tryRun("pane.zoom", { pane: p.pane });
+        tryRun("pane.close", { pane: chat });
+        return untake();
+      }
     }
-    setShared(TAKEOVER_KEY, withTakeover(shared(TAKEOVER_KEY), token, { terminal: p.terminal, pane: p.pane, chat, machine: space.machine ?? null, cwd: p.cwd ?? null }, Date.now()));
+    setShared(TAKEOVER_KEY, withTakeover(shared(TAKEOVER_KEY), token, { terminal: p.terminal, pane: p.pane, chat, machine: space.machine ?? null, cwd: p.cwd ?? null, auto, fill }, Date.now()));
   } finally {
     taking = false;
   }
@@ -140,7 +144,9 @@ export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
     this.toolsWidth = 0;
+    this.seen = false;
     if (checking()) return;
+    cx.timer.every(HANDBACK_MS, (cx) => this.watch(cx));
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
@@ -148,6 +154,13 @@ export default class Pane extends View {
         cx.notify();
       }
     });
+  }
+
+  watch(cx) {
+    const p = this.me();
+    const { seen, fire } = handback(this.seen, claudeIn(terminals(), p?.terminal));
+    this.seen = seen;
+    if (fire) cx.spawn(async (cx) => chatInPlace(p, cx, true));
   }
 
   me() {

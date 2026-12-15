@@ -1007,22 +1007,24 @@ test("listSessions titles each entry by the host's stored title, else by its fir
   assert.deepEqual((await listSessions({ host: HOST, io, cwd: "/w" })).map((entry) => entry.title), ["Office desk LED strip", "/clear", "a long paste cut", null]);
 });
 
-test("listSessions runs sessions --cwd on the machine and keeps each entry's id, title, time and alive host", async () => {
+test("listSessions runs sessions --cwd on the machine and keeps each entry's id, title, time, alive host, and held unless the host says false", async () => {
   const io = hostIo();
   io.exec = async (command, args, options) => {
     io.execs.push({ command, args, options });
     return { code: 0, stdout: JSON.stringify({ sessions: [
-      { session_id: ID, modified_at: 5, bytes: 9, first_prompt: "Fix it", title: null, host: "alive" },
-      { session_id: "s2", modified_at: null, first_prompt: null, host: "ended" },
+      { session_id: ID, modified_at: 5, bytes: 9, first_prompt: "Fix it", title: null, host: "alive", held: false },
+      { session_id: "s2", modified_at: null, first_prompt: null, host: "ended", held: true },
       { session_id: 7 },
       null,
       { session_id: "s3", host: null },
+      { session_id: "s4", host: null, held: "false" },
     ] }), stderr: "" };
   };
   assert.deepEqual(await listSessions({ machine: "vps", host: REMOTE_HOST, io, cwd: "/home/me/site" }), [
-    { id: ID, title: "Fix it", at: 5, alive: true },
-    { id: "s2", title: null, at: null, alive: false },
-    { id: "s3", title: null, at: null, alive: false },
+    { id: ID, title: "Fix it", at: 5, alive: true, held: false },
+    { id: "s2", title: null, at: null, alive: false, held: true },
+    { id: "s3", title: null, at: null, alive: false, held: true },
+    { id: "s4", title: null, at: null, alive: false, held: true },
   ]);
   assert.deepEqual(io.execs, [{ command: "node", args: [REMOTE_HOST, "sessions", "--cwd", "/home/me/site"], options: { on: "vps", timeout: TAIL_TIMEOUT_MS } }]);
   io.exec = async () => ({ code: 0, stdout: JSON.stringify({ sessions: {} }), stderr: "" });

@@ -17,7 +17,7 @@ const SPACES = [{ id: "s1", machine: null }, { id: "vps/s2", machine: "vps" }];
 const LOCAL = { terminal: "t1", pane: "p1", machine: null, cwd: "/work/demo" };
 const REMOTE = { terminal: "vps/t7", pane: "vps/p3", machine: "vps", cwd: "/home/me/site" };
 
-const entry = (id, host = "ended", first_prompt = `Prompt of ${id}`) => ({ session_id: id, modified_at: 1000, bytes: 10, first_prompt, host });
+const entry = (id, host = "ended", first_prompt = `Prompt of ${id}`) => ({ session_id: id, modified_at: 1000, bytes: 10, first_prompt, host, held: false });
 
 function fakes({ sessions = [entry(ID), entry(OTHER)], ready = READY, claude = "gone", listCode = 0 } = {}) {
   const calls = [];
@@ -139,7 +139,7 @@ test("claudeState reads gone for a terminal that terminals() no longer lists and
 test("the pick list holds the sessions of the terminal's folder with their first prompts, marks a live one, and picks none itself", async () => {
   const { calls, args } = fakes({ sessions: [entry(ID, "alive"), entry(OTHER), entry("not-a-uuid")] });
   const found = await findSession({ target: LOCAL, ...args });
-  assert.deepEqual(found, { cwd: "/work/demo", sessions: [{ id: ID, title: `Prompt of ${ID}`, at: 1000, alive: true }, { id: OTHER, title: `Prompt of ${OTHER}`, at: 1000, alive: false }] });
+  assert.deepEqual(found, { cwd: "/work/demo", sessions: [{ id: ID, title: `Prompt of ${ID}`, at: 1000, alive: true, held: false }, { id: OTHER, title: `Prompt of ${OTHER}`, at: 1000, alive: false, held: false }] });
   assert.deepEqual(calls, [
     ["ensure", null],
     ["exec", "node", [READY.host, "sessions", "--cwd", "/work/demo"], { on: null, timeout: TAIL_TIMEOUT_MS }],

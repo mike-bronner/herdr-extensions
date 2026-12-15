@@ -142,7 +142,7 @@ const SHELL = { state: "live", report: null, program: { key: "shell", shell: tru
 const OK = { code: 0, stdout: "{}", stderr: "" };
 const PID = 4242;
 
-function fake({ beside = null, zoomed = false, machine = null, end = null, ends = 2, endAs = { kind: "ended", reason: "stopped" }, hostAfter = undefined, stopFails = null, host = machine ? REMOTE_HOST : HOST, pid = PID, folder = machine ? "/home/me/site" : "/work/demo", sessions = [{ session_id: ID, host: "ended" }], listCode = 0, address = machine ? "vps/t9" : "t9", shows = 2, starts = 0, program = RUNNING, refuse = {}, label = OK, kill = OK, extra = null, listed = [], late = null, keepZoom = false } = {}) {
+function fake({ beside = null, zoomed = false, machine = null, end = null, ends = 2, endAs = { kind: "ended", reason: "stopped" }, hostAfter = undefined, stopFails = null, host = machine ? REMOTE_HOST : HOST, pid = PID, folder = machine ? "/home/me/site" : "/work/demo", sessions = [{ session_id: ID, host: "ended", held: false }], listCode = 0, address = machine ? "vps/t9" : "t9", shows = 2, starts = 0, program = RUNNING, refuse = {}, label = OK, kill = OK, extra = null, listed = [], late = null, keepZoom = false } = {}) {
   const calls = [];
   let clock = 0;
   let stopped = null;
@@ -308,10 +308,10 @@ test("a remote session splits the chat pane in its own tab, which Herdr keeps on
 });
 
 test("the id the switch gets is the one it resumes and checks for a live host, as after a /clear", async () => {
-  const f = fake({ end: { kind: "ended" }, sessions: [{ session_id: OTHER, host: "ended" }, { session_id: ID, host: "alive" }] });
+  const f = fake({ end: { kind: "ended" }, sessions: [{ session_id: OTHER, host: "ended", held: false }, { session_id: ID, host: "alive", held: false }] });
   assert.deepEqual(await go(f, OTHER), { address: "t9" });
   assert.deepEqual(f.calls.find(([, name]) => name === "pane.split")[2], splitArgs({ id: OTHER, pane: "chat1", cwd: "/work/demo" }));
-  const alive = fake({ end: { kind: "ended" }, sessions: [{ session_id: ID, host: "ended" }, { session_id: OTHER, host: "alive" }] });
+  const alive = fake({ end: { kind: "ended" }, sessions: [{ session_id: ID, host: "ended", held: false }, { session_id: OTHER, host: "alive", held: false }] });
   assert.deepEqual(await go(alive, OTHER), { failure: "alive" });
 });
 
@@ -398,7 +398,7 @@ test("on an ended chat, a sessions call that fails, or names the session with a 
   const failing = fake({ end: { kind: "ended" }, listCode: 1 });
   assert.deepEqual(await go(failing), { failure: "sessions", cwd: "/work/demo" });
   assert.deepEqual(kinds(failing.calls), ["exec node"]);
-  const alive = fake({ end: { kind: "ended" }, sessions: [{ session_id: OTHER, host: "ended" }, { session_id: ID, host: "alive" }] });
+  const alive = fake({ end: { kind: "ended" }, sessions: [{ session_id: OTHER, host: "ended", held: false }, { session_id: ID, host: "alive", held: false }] });
   assert.deepEqual(await go(alive), { failure: "alive" });
   assert.deepEqual(kinds(alive.calls), ["exec node"]);
 });
@@ -412,13 +412,13 @@ test("on a running host, every check that can stop the switch before a terminal 
     assert.deepEqual(await go(f), { failure: "folder" });
     assert.deepEqual(f.calls, []);
   }
-  const own = fake({ sessions: [{ session_id: ID, host: "alive" }] });
+  const own = fake({ sessions: [{ session_id: ID, host: "alive", held: false }] });
   assert.deepEqual(await go(own), { address: "t9" }, "the live host the list names is the chat's own, which the stop ends");
 });
 
 test("a session with no transcript yet, running or ended, gets a terminal with a fresh claude in its folder, labelled like a resumed one, in the chat's place", async () => {
   for (const end of [null, { kind: "ended", reason: "session-not-found" }, { kind: "missing" }]) {
-    const f = fake({ end, sessions: [{ session_id: OTHER, host: "ended" }] });
+    const f = fake({ end, sessions: [{ session_id: OTHER, host: "ended", held: false }] });
     assert.deepEqual(await go(f), { address: "t9" }, JSON.stringify(end));
     assert.deepEqual(kinds(f.calls), ["exec node", "pane.split", "pane.zoom", "hc label", ...(end ? [] : ["stop"]), "pane.close"]);
     assert.deepEqual(f.calls.find(([, name]) => name === "pane.split")[2], splitArgs({ id: ID, resume: false, pane: "chat1", cwd: "/work/demo", pid: end ? null : PID }));
@@ -600,14 +600,14 @@ const NEW = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const ENTRY = { terminal: "t1", pane: "p1", chat: "chat1", machine: null, cwd: "/work/pane" };
 const REMOTE_ENTRY = { terminal: "vps/t7", pane: "vps/p3", chat: "vps/chat3", machine: "vps", cwd: "/home/me/site" };
 
-function takeoverFake({ entry = ENTRY, argv = null, claude = "running", label = null, own = false, status = null, send = OK, exits = true, exitMs = 0, recheck = false, sessions = [{ session_id: ID, host: "ended" }], listCode = 0, ready = { ok: true, host: HOST }, ensure = null, record = null, foreground = null, madeThrows = false } = {}) {
+function takeoverFake({ entry = ENTRY, argv = null, claude = "running", label = null, own = false, status = null, send = OK, exits = true, exitMs = 0, recheck = false, sessions = [{ session_id: ID, host: "ended", held: false }], listCode = 0, ready = { ok: true, host: HOST }, ensure = null, record = null, foreground = null, madeThrows = false, runsAgain = false } = {}) {
   const calls = [];
   const at = [];
   let clock = 0;
   let sentAt = null;
   let gone = 0;
   let threw = 0;
-  const running = () => claude === "running" && !(exits && sentAt !== null && clock >= sentAt + exitMs);
+  const running = () => (runsAgain && at.some(([kind]) => kind === "list")) || (claude === "running" && !(exits && sentAt !== null && clock >= sentAt + exitMs));
   const io = {
     now: () => clock,
     sleep: async (ms) => {
@@ -693,28 +693,28 @@ test("switchToChat refused because Claude Code did not exit reports the switch d
 });
 
 test("switchToChat hands back the folder's sessions to pick from when the labelled session has no transcript, or the terminal carries no label, as one the user started", async () => {
-  const listed = [{ id: OTHER, title: null, at: null, alive: false }];
-  const none = takeoverFake({ label: ID, sessions: [{ session_id: OTHER, host: "ended" }] });
+  const listed = [{ id: OTHER, title: null, at: null, alive: false, held: false }];
+  const none = takeoverFake({ label: ID, sessions: [{ session_id: OTHER, host: "ended", held: false }] });
   assert.deepEqual(await none.run(), { sessions: listed, cwd: "/work/pane", made: true });
   const started = takeoverFake();
-  assert.deepEqual(await started.run(), { sessions: [{ id: ID, title: null, at: null, alive: false }], cwd: "/work/pane", made: false });
+  assert.deepEqual(await started.run(), { sessions: [{ id: ID, title: null, at: null, alive: false, held: false }], cwd: "/work/pane", made: false });
   assert.deepEqual(sends(started.calls), [exitArgs("t1")]);
-  const bare = takeoverFake({ claude: "gone", sessions: [{ session_id: ID, host: "alive" }, { session_id: "not-a-session", host: "ended" }] });
-  assert.deepEqual(await bare.run(), { sessions: [{ id: ID, title: null, at: null, alive: true }], cwd: "/work/pane", made: false });
+  const bare = takeoverFake({ claude: "gone", sessions: [{ session_id: ID, host: "alive", held: false }, { session_id: "not-a-session", host: "ended", held: false }] });
+  assert.deepEqual(await bare.run(), { sessions: [{ id: ID, title: null, at: null, alive: true, held: false }], cwd: "/work/pane", made: false });
   assert.deepEqual(sends(bare.calls), [], "a terminal with no Claude Code gets nothing typed");
 });
 
 test("switchToChat starts a fresh chat in the pane's folder, with no list, when the folder has no session", async () => {
-  for (const sessions of [[], [{ session_id: "not-a-session", host: "ended" }]]) {
+  for (const sessions of [[], [{ session_id: "not-a-session", host: "ended", held: false }]]) {
     assert.deepEqual(await takeoverFake({ sessions }).run(), { id: NEW, start: { folder: "/work/pane" }, made: false }, JSON.stringify(sessions));
     assert.deepEqual(await takeoverFake({ label: ID, sessions }).run(), { id: NEW, start: { folder: "/work/pane" }, made: true });
   }
 });
 
 test("switchToChat takes the session from the terminal's agent-chat.terminal label, on this computer and on a remote machine", async () => {
-  const labelled = takeoverFake({ claude: "gone", label: OTHER, sessions: [{ session_id: OTHER, host: "ended" }] });
+  const labelled = takeoverFake({ claude: "gone", label: OTHER, sessions: [{ session_id: OTHER, host: "ended", held: false }] });
   assert.deepEqual(await labelled.run(), { id: OTHER, start: { folder: "/work/pane", resume: true }, made: true });
-  const remote = takeoverFake({ entry: REMOTE_ENTRY, label: OTHER, sessions: [{ session_id: OTHER, host: "ended" }] });
+  const remote = takeoverFake({ entry: REMOTE_ENTRY, label: OTHER, sessions: [{ session_id: OTHER, host: "ended", held: false }] });
   assert.deepEqual(await remote.run(), { id: OTHER, start: { folder: "/home/me/site", resume: true }, made: true });
   assert.deepEqual(sends(remote.calls), [exitArgs("vps/t7")]);
   assert.deepEqual(remote.calls.filter(([kind]) => kind === "ensure"), [["ensure", "vps"]]);
@@ -799,7 +799,7 @@ test("switchToChat refuses when Claude Code does not end within the wait, when /
   assert.deepEqual(await slow.run(), { refused: "exit", made: false });
   const blocked = takeoverFake({ send: { code: 2, stdout: "", stderr: JSON.stringify({ error: { message: "blocked" } }) } });
   assert.deepEqual(await blocked.run(), { failure: "exit", reason: "blocked" });
-  assert.deepEqual(await takeoverFake({ label: ID, sessions: [{ session_id: ID, host: "alive" }] }).run(), { refused: "alive" });
+  assert.deepEqual(await takeoverFake({ label: ID, sessions: [{ session_id: ID, host: "alive", held: false }] }).run(), { refused: "alive" });
   assert.deepEqual(await takeoverFake({ entry: { ...ENTRY, cwd: null } }).run(), { refused: "folder" });
   assert.deepEqual(await takeoverFake({ listCode: 1 }).run(), { failure: "sessions", cwd: "/work/pane", made: false });
   assert.deepEqual(await takeoverFake({ label: ID, listCode: 1 }).run(), { failure: "sessions", cwd: "/work/pane", made: true });
@@ -807,6 +807,68 @@ test("switchToChat refuses when Claude Code does not end within the wait, when /
   assert.deepEqual([install.failure, install.made], ["install", false]);
   assert.equal((await takeoverFake({ label: ID, ready: { ok: false, error: "no-node", reason: null } }).run()).made, true);
   assert.deepEqual(lists(blocked.calls), [], "no /exit typed, so nothing is looked up");
+});
+
+const AUTO = { ...ENTRY, auto: true };
+const AUTO_REMOTE = { ...REMOTE_ENTRY, auto: true };
+
+test("an automatic takeover of a terminal whose Claude Code has exited types nothing, reads no session record, and resumes the session the terminal's label names, on this computer and on a remote machine", async () => {
+  const local = takeoverFake({ entry: AUTO, claude: "gone", label: ID });
+  assert.deepEqual(await local.run(), { id: ID, start: { folder: "/work/pane", resume: true }, made: true });
+  const remote = takeoverFake({ entry: AUTO_REMOTE, claude: "gone", label: OTHER, sessions: [{ session_id: OTHER, host: "ended", held: false }] });
+  assert.deepEqual(await remote.run(), { id: OTHER, start: { folder: "/home/me/site", resume: true }, made: true });
+  assert.deepEqual(lists(remote.calls), [["node", [HOST, "sessions", "--cwd", "/home/me/site"], { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
+  for (const f of [local, remote]) {
+    assert.deepEqual(sends(f.calls), []);
+    assert.deepEqual(records(f.calls), []);
+    assert.ok(!f.shown.some((patch) => patch.exiting), "the pane never says it ends Claude Code");
+  }
+});
+
+test("an automatic takeover refuses while Claude Code still runs in the terminal, or when Herdr cannot tell, and types, reads and looks up nothing", async () => {
+  for (const [claude, refused] of [["running", "running"], ["unknown", "unknown"]]) {
+    const f = takeoverFake({ entry: AUTO, claude, label: ID, record: recordOf(ID) });
+    assert.deepEqual(await f.run(), { refused }, claude);
+    assert.deepEqual(sends(f.calls), [], claude);
+    assert.deepEqual(records(f.calls), [], claude);
+    assert.deepEqual(lists(f.calls), [], claude);
+    assert.deepEqual(f.calls.filter(([kind]) => kind === "ensure"), [], claude);
+  }
+});
+
+test("an automatic takeover refuses a labelled session with no transcript, and a terminal with no label, where Chat would offer the folder's list", async () => {
+  assert.deepEqual(await takeoverFake({ entry: AUTO, claude: "gone", label: ID, sessions: [{ session_id: OTHER, host: "ended", held: false }] }).run(), { refused: "session" });
+  assert.deepEqual(await takeoverFake({ entry: AUTO, claude: "gone" }).run(), { refused: "session" });
+  assert.deepEqual(await takeoverFake({ entry: AUTO, claude: "gone", sessions: [] }).run(), { refused: "session" }, "no fresh chat starts by itself");
+});
+
+test("a takeover refuses a session the host's list says a live Claude Code process holds, or does not say is free, from Chat and automatically", async () => {
+  for (const held of [{ held: true }, {}, { held: null }]) {
+    const sessions = [{ session_id: ID, host: "ended", ...held }];
+    assert.deepEqual(await takeoverFake({ label: ID, sessions }).run(), { refused: "held" }, JSON.stringify(held));
+    assert.deepEqual(await takeoverFake({ entry: AUTO, claude: "gone", label: ID, sessions }).run(), { refused: "held" }, JSON.stringify(held));
+  }
+});
+
+test("a takeover reads Claude Code's state again once the lookup resolves, and refuses with running and starts nothing when it runs again in the terminal, from Chat and automatically", async () => {
+  for (const entry of [ENTRY, AUTO]) {
+    const f = takeoverFake({ entry, claude: "gone", label: ID, runsAgain: true });
+    assert.deepEqual(await f.run(), { refused: "running" }, JSON.stringify(entry));
+    assert.deepEqual(f.at.map(([kind, , running]) => [kind, running]), [["ensure", false], ["list", false]], "the first read and the lookup saw no Claude Code");
+    assert.deepEqual(sends(f.calls), []);
+  }
+  assert.deepEqual(await takeoverFake({ entry: AUTO, claude: "gone", label: ID }).run(), { id: ID, start: { folder: "/work/pane", resume: true }, made: true }, "the same terminal with no second Claude Code resumes");
+});
+
+test("a switch terminal with no label names its session by the switch's argv, from Chat and automatically, and a marked argv with no session id names none", async () => {
+  const argv = ["/bin/sh", "-c", "line", "sh", "/work/demo", ID, ""];
+  for (const entry of [ENTRY, AUTO]) {
+    assert.deepEqual(await takeoverFake({ entry, claude: "gone", argv }).run(), { id: ID, start: { folder: "/work/pane", resume: true }, made: true }, JSON.stringify(entry));
+    assert.deepEqual(await takeoverFake({ entry, claude: "gone", argv, label: OTHER, sessions: [{ session_id: OTHER, host: "ended", held: false }, { session_id: ID, host: "ended", held: false }] }).run(), { id: OTHER, start: { folder: "/work/pane", resume: true }, made: true }, "the label wins over the argv");
+    assert.deepEqual(await takeoverFake({ entry, claude: "gone", argv, sessions: [{ session_id: OTHER, host: "ended", held: false }] }).run(), entry.auto ? { refused: "session" } : { sessions: [{ id: OTHER, title: null, at: null, alive: false, held: false }], cwd: "/work/pane", made: true }, "an unlisted argv session gets the folder's list, or nothing automatically");
+  }
+  assert.deepEqual(await takeoverFake({ entry: AUTO, claude: "gone", argv: ["/bin/sh", "-c", "line", "sh", "/work/demo", "not-a-session"] }).run(), { refused: "session" });
+  assert.deepEqual(await takeoverFake({ entry: AUTO, claude: "gone", argv: ["/bin/bash", "-c", "line", "sh", "/work/demo", ID] }).run(), { refused: "session" });
 });
 
 test("switchToChat carries whether the switch made the terminal on a refusal that comes after /exit was typed: the exit wait running out, or a recheck that cannot tell once Claude Code ended", async () => {
@@ -822,8 +884,13 @@ test("takeTakeover takes the header's fresh, well-formed hand-off for the pane's
   const good = { ...ENTRY, at: now - 10 };
   const value = { [ID]: good, [OTHER]: { ...REMOTE_ENTRY, at: now - 5 }, [NEW]: { ...ENTRY, at: now - SWITCH_MS }, bad: { ...ENTRY, at: now } };
   assert.equal(TAKEOVER_KEY, "agent-chat.takeover");
-  assert.deepEqual(takeTakeover(value, ID, now), { entry: ENTRY, rest: { [OTHER]: value[OTHER] } });
+  assert.deepEqual(takeTakeover(value, ID, now), { entry: { ...ENTRY, auto: false, fill: false }, rest: { [OTHER]: value[OTHER] } });
   assert.deepEqual(takeTakeover(value, NEW, now).entry, null);
+  assert.equal(takeTakeover({ [ID]: { ...good, auto: true } }, ID, now).entry.auto, true, "the header's watch marks its hand-off");
+  assert.deepEqual(takeTakeover({ [ID]: { ...good, auto: true, fill: true } }, ID, now).entry, { ...ENTRY, auto: true, fill: true });
+  assert.equal(takeTakeover({ [ID]: { ...good, fill: true } }, ID, now).entry.fill, false, "only an auto hand-off leaves the chat to fill the terminal's place");
+  assert.equal(takeTakeover({ [ID]: { ...good, auto: true, fill: "yes" } }, ID, now).entry.fill, false);
+  for (const auto of ["true", 1, null]) assert.equal(takeTakeover({ [ID]: { ...good, auto } }, ID, now).entry.auto, false, JSON.stringify(auto));
   for (const broken of [{ chat: "" }, { terminal: null }, { pane: 3 }, { machine: "" }, { cwd: 5 }, { at: now + 1 }]) assert.equal(takeTakeover({ [ID]: { ...good, ...broken } }, ID, now).entry, null, JSON.stringify(broken));
   assert.deepEqual(takeTakeover(null, ID, now), { entry: null, rest: {} });
 });
@@ -859,6 +926,8 @@ test("each takeover state has its own text in the pane, and the reasons, folder 
     takeoverText({ sessions: [{ id: ID }], cwd: "/work/demo" }, "vps"),
     takeoverText({ sessions: [{ id: ID }], cwd: "/work/demo", busy: true }, "vps"),
     takeoverText({ refused: "status", status: null }, null),
+    takeoverText({ refused: "held" }, null),
+    takeoverText({ refused: "session" }, null),
   ];
   assert.ok(texts.every((text) => typeof text === "string" && text.length > 0));
   assert.equal(new Set(texts).size, texts.length);
@@ -874,7 +943,7 @@ test("each takeover state has its own text in the pane, and the reasons, folder 
 });
 
 test("switchToChat reads the session record of the Claude Code running in the terminal, by its foreground pid, before it types /exit, and resumes that session in the record's folder with no list, for a terminal the user started", async () => {
-  const f = takeoverFake({ record: recordOf(OTHER), sessions: [{ session_id: ID, host: "ended" }, { session_id: OTHER, host: "ended" }] });
+  const f = takeoverFake({ record: recordOf(OTHER), sessions: [{ session_id: ID, host: "ended", held: false }, { session_id: OTHER, host: "ended", held: false }] });
   assert.deepEqual(await f.run(), { id: OTHER, start: { folder: "/work/claude", resume: true }, made: false });
   assert.deepEqual(records(f.calls), [["node", recordArgs(11), { on: null, timeout: TAIL_TIMEOUT_MS }]]);
   assert.ok(f.calls.findIndex(([kind, args]) => kind === "exec" && args[0] === "-e") < f.calls.findIndex(([kind, args]) => kind === "hc" && args[0] === "send"), "the record is read while Claude Code still runs");
@@ -884,23 +953,23 @@ test("switchToChat reads the session record of the Claude Code running in the te
 });
 
 test("the running Claude Code's record wins over the terminal's label, as after a /clear in a terminal the switch made, and a remote terminal's record is read on its machine", async () => {
-  const cleared = takeoverFake({ label: ID, record: recordOf(OTHER), sessions: [{ session_id: ID, host: "ended" }, { session_id: OTHER, host: "ended" }] });
+  const cleared = takeoverFake({ label: ID, record: recordOf(OTHER), sessions: [{ session_id: ID, host: "ended", held: false }, { session_id: OTHER, host: "ended", held: false }] });
   assert.deepEqual(await cleared.run(), { id: OTHER, start: { folder: "/work/claude", resume: true }, made: true });
-  const remote = takeoverFake({ entry: REMOTE_ENTRY, record: recordOf(OTHER, "/home/me/other"), sessions: [{ session_id: OTHER, host: "ended" }] });
+  const remote = takeoverFake({ entry: REMOTE_ENTRY, record: recordOf(OTHER, "/home/me/other"), sessions: [{ session_id: OTHER, host: "ended", held: false }] });
   assert.deepEqual(await remote.run(), { id: OTHER, start: { folder: "/home/me/other", resume: true }, made: false });
   assert.deepEqual(records(remote.calls), [["node", recordArgs(11), { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
   assert.deepEqual(lists(remote.calls), [["node", [HOST, "sessions", "--cwd", "/home/me/other"], { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
 });
 
 test("a running session with no transcript yet starts its chat under its own id in its folder, with no list, and one a host runs is refused", async () => {
-  const fresh = takeoverFake({ record: recordOf(OTHER), sessions: [{ session_id: ID, host: "ended" }] });
+  const fresh = takeoverFake({ record: recordOf(OTHER), sessions: [{ session_id: ID, host: "ended", held: false }] });
   assert.deepEqual(await fresh.run(), { id: OTHER, start: { folder: "/work/claude" }, made: false });
   assert.deepEqual(fresh.shown.filter((patch) => patch.own).at(-1).own, { id: OTHER, cwd: "/work/claude", resume: false });
-  assert.deepEqual(await takeoverFake({ record: recordOf(OTHER), sessions: [{ session_id: OTHER, host: "alive" }] }).run(), { refused: "alive" });
+  assert.deepEqual(await takeoverFake({ record: recordOf(OTHER), sessions: [{ session_id: OTHER, host: "alive", held: false }] }).run(), { refused: "alive" });
 });
 
 test("a record that cannot be read or does not match the running Claude Code leaves the session unknown, so the pane's folder lists its sessions and no other session starts", async () => {
-  const pane = { sessions: [{ id: ID, title: null, at: null, alive: false }], cwd: "/work/pane", made: false };
+  const pane = { sessions: [{ id: ID, title: null, at: null, alive: false, held: false }], cwd: "/work/pane", made: false };
   const bad = [
     null,
     { code: 1, stdout: "", stderr: "ENOENT" },
@@ -916,7 +985,7 @@ test("a record that cannot be read or does not match the running Claude Code lea
     assert.deepEqual(await f.run(), pane, JSON.stringify(record));
     assert.equal(f.shown.some((patch) => patch.own), false);
   }
-  const unrooted = takeoverFake({ record: recordOf(OTHER, "work/claude"), sessions: [{ session_id: OTHER, host: "ended" }] });
+  const unrooted = takeoverFake({ record: recordOf(OTHER, "work/claude"), sessions: [{ session_id: OTHER, host: "ended", held: false }] });
   assert.deepEqual(await unrooted.run(), { id: OTHER, start: { folder: "/work/pane", resume: true }, made: false }, "a record with no absolute folder keeps the pane's");
 });
 
@@ -932,11 +1001,11 @@ test("no record is read when Claude Code does not run in the terminal, or when H
 test("no record is read while Claude Code runs when Herdr's foreground has no pid, pid 0, pid 1 or a pid that is not an integer, so the label or the folder's list names the session", async () => {
   const record = (args) => recordOf(OTHER, "/work/claude", Number(args[2]));
   for (const foreground of [{}, { pid: 0 }, { pid: 1 }, { pid: "11" }, { pid: 11.5 }]) {
-    const labelled = takeoverFake({ label: ID, record, foreground, sessions: [{ session_id: ID, host: "ended" }, { session_id: OTHER, host: "ended" }] });
+    const labelled = takeoverFake({ label: ID, record, foreground, sessions: [{ session_id: ID, host: "ended", held: false }, { session_id: OTHER, host: "ended", held: false }] });
     assert.deepEqual(await labelled.run(), { id: ID, start: { folder: "/work/pane", resume: true }, made: true }, JSON.stringify(foreground));
     assert.deepEqual(records(labelled.calls), [], JSON.stringify(foreground));
     assert.equal(labelled.shown.some((patch) => patch.own), false);
-    const listed = takeoverFake({ label: NEW, record, foreground, sessions: [{ session_id: ID, host: "ended" }, { session_id: OTHER, host: "ended" }] });
+    const listed = takeoverFake({ label: NEW, record, foreground, sessions: [{ session_id: ID, host: "ended", held: false }, { session_id: OTHER, host: "ended", held: false }] });
     assert.deepEqual((await listed.run()).sessions?.map((entry) => entry.id), [ID, OTHER], JSON.stringify(foreground));
     assert.deepEqual(records(listed.calls), [], JSON.stringify(foreground));
   }

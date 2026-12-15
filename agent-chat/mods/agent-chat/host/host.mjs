@@ -324,21 +324,28 @@ async function sessionTaken(hosts, id, session) {
 
 const claudeFolder = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
-function claudeHolder(session) {
+function claudeHolds() {
+  const holds = new Map();
   for (const folder of new Set([claudeFolder(), join(homedir(), ".claude")].map((config) => resolve(config, "sessions")))) {
     let names;
     try {
       names = readdirSync(folder);
     } catch (error) {
       if (error.code === "ENOENT") continue;
-      return `the Claude Code sessions folder ${folder} cannot be read (${error.code}), so it is unknown whether another process holds session ${session}`;
+      return { unreadable: `the Claude Code sessions folder ${folder} cannot be read (${error.code})` };
     }
     for (const name of names.filter((name) => name.endsWith(".json"))) {
       const record = readJson(join(folder, name));
-      if (record?.sessionId === session && running(record.pid)) return `Claude Code process ${record.pid} holds session ${session}`;
+      if (typeof record?.sessionId === "string" && !holds.has(record.sessionId) && running(record.pid)) holds.set(record.sessionId, record.pid);
     }
   }
-  return null;
+  return { holds };
+}
+
+function claudeHolder(session) {
+  const { holds, unreadable } = claudeHolds();
+  if (unreadable) return `${unreadable}, so it is unknown whether another process holds session ${session}`;
+  return holds.has(session) ? `Claude Code process ${holds.get(session)} holds session ${session}` : null;
 }
 
 async function prune(hosts, id) {
@@ -2041,7 +2048,11 @@ async function sessions(args) {
       listed.push(session);
     }
     const hosts = await hostsBySession(folders, new Set(listed.map((session) => session.session_id)));
-    for (const session of listed) session.host = hosts.get(session.session_id) ?? null;
+    const { holds } = claudeHolds();
+    for (const session of listed) {
+      session.host = hosts.get(session.session_id) ?? null;
+      session.held = !holds || holds.has(session.session_id);
+    }
     return printer(0, { sessions: listed });
   } catch (error) {
     printer(1, { error: "unreadable" });

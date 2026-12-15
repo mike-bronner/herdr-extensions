@@ -3379,7 +3379,7 @@ function hostResumes(messages, run = 2) {
   writeFileSync(join(dir, "state.json"), JSON.stringify({ ...state, run, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: Buffer.byteLength(log) }], requests: [], queue: { paused: false, items: [] }, ended: null }));
 }
 
-function resuming(calls, { sessions = () => ({ code: 0, stdout: JSON.stringify({ sessions: [{ session_id: SESSION_ID, host: "ended" }] }), stderr: "" }), run = (args) => {
+function resuming(calls, { sessions = () => ({ code: 0, stdout: JSON.stringify({ sessions: [{ session_id: SESSION_ID, host: "ended", held: false }] }), stderr: "" }), run = (args) => {
   hostResumes([historyPrompt(1), sdkReply(1)]);
   return { code: 0, stdout: JSON.stringify({ address: "t36" }), stderr: "" };
 } } = {}) {
@@ -3804,7 +3804,7 @@ test("/exit in a detached session pane, after its folder is gone, writes nothing
 
 const CONTINUE_ID = "3e9a1c55-8b2d-4f6e-9a07-c4d1e2f3a4b5";
 const PICKED_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
-const continueEntry = (id, host = "ended", prompt = `First prompt of ${id.slice(0, 4)}`) => ({ session_id: id, modified_at: Date.now() - 120000, bytes: 10, first_prompt: prompt, host });
+const continueEntry = (id, host = "ended", prompt = `First prompt of ${id.slice(0, 4)}`) => ({ session_id: id, modified_at: Date.now() - 120000, bytes: 10, first_prompt: prompt, host, held: false });
 const replayLines = (id) => {
   const messages = [{ ...historyPrompt(1), session_id: id }, sdkReply(1)];
   return [{ kind: "start", run: 1, resume: true }, ...messages.map((msg) => ({ kind: "history", msg })), { kind: "history_end", count: messages.length, skipped: 0 }].map((line, at) => ({ seq: at + 1, at: Date.now(), ...line }));
@@ -4479,7 +4479,7 @@ const typedExit = (terminal, idle = true) => ["send", "--json", ...(idle ? ["--i
 const MISMATCH = { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch" } }), stderr: "" };
 const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-async function takeoverFrom(target, { claude = "zsh", setup = null } = {}) {
+async function takeoverFrom(target, { claude = "zsh", setup = null, auto = false } = {}) {
   const { chatInPlace } = await import("../mods/agent-chat-pane/main.js");
   const Built = await copyOf(`takeover-${(paneCount += 1)}`);
   const chat = `${target.machine ? `${target.machine}/` : ""}chat-t-${paneCount}`;
@@ -4519,7 +4519,7 @@ async function takeoverFrom(target, { claude = "zsh", setup = null } = {}) {
   };
   const building = buildingRefuses();
   setup?.();
-  await chatInPlace({ pane: target.pane, terminal: target.terminal, tab: target.tab, cwd: target.cwd }, context());
+  await chatInPlace({ pane: target.pane, terminal: target.terminal, tab: target.tab, cwd: target.cwd }, context(), auto);
   return copies;
 }
 
@@ -4636,6 +4636,120 @@ test("Chat on a remote terminal takes the session from its agent-chat.terminal l
   assert.deepEqual([run[run.indexOf("--id") + 1], run[run.indexOf("--on") + 1], run.includes("--resume")], [PICKED_ID, "vps", true]);
   assert.deepEqual(store["agent-chat.hosted"][copies.pane], { session: PICKED_ID, machine: "vps", takeover: copies.token });
   assert.ok(!copies.chat.takeover);
+});
+
+const labelled = (address, id) => ({ [address]: { address, state: "live", labels: { "agent-chat.terminal": id } } });
+const autoSplit = (copies, target = TAKE_LOCAL) => handedOver(copies, target).slice(0, 1);
+const runsAgain = () => {
+  live = [listedTerminal("t1", "claude-code")];
+};
+
+test("the header's take-back of a switch terminal whose Claude Code has exited resumes the session its label names, types nothing, swaps the chat in only after its checks, and closes the terminal once the chat attaches, on this computer and on a remote machine", async (t) => {
+  for (const [target, remote, id] of [[TAKE_LOCAL, false, CONTINUE_ID], [TAKE_REMOTE, true, PICKED_ID]]) {
+    let atList = null;
+    const calls = continueMachine(t, { remote, sessions: () => {
+      atList = commands.map(([name]) => name);
+      return [continueEntry(id)];
+    }, core: labelled(target.terminal, id) });
+    const copies = await takeoverFrom(target, { auto: true });
+    await until(() => copies.chat.chat?.attached && !copies.chat.takeover);
+    await until(() => commands.length === 4);
+    assert.deepEqual(atList, ["pane.split"], "nothing is zoomed or swapped while the checks run");
+    assert.deepEqual(commands, [...handedOver(copies, target), ["pane.close", { pane: target.pane }]], target.terminal);
+    const [run] = hcRuns(calls);
+    assert.deepEqual([run[run.indexOf("--id") + 1], run.includes("--resume"), run.includes("--on") ? run[run.indexOf("--on") + 1] : null], [id, true, target.machine], target.terminal);
+    assert.deepEqual(exitSends(calls), [], target.terminal);
+    assert.deepEqual(calls.filter(([kind, , args]) => kind === "exec" && args[0] === "-e"), [], "no session record is read");
+    assert.deepEqual(notes, []);
+    assert.deepEqual(store["agent-chat.taking"], {});
+  }
+});
+
+test("the header's take-back resumes a switch terminal that carries only the switch's argv by the session id in it", async (t) => {
+  const calls = continueMachine(t, { sessions: () => [continueEntry(CONTINUE_ID)] });
+  const copies = await takeoverFrom(TAKE_LOCAL, { auto: true, setup: () => {
+    live = [{ ...listedTerminal("t1", "zsh"), argv: ["/bin/sh", "-c", "line", "sh", TAKE_LOCAL.cwd, CONTINUE_ID, ""] }];
+  } });
+  await until(() => copies.chat.chat?.attached && !copies.chat.takeover);
+  const [run] = hcRuns(calls);
+  assert.deepEqual([run[run.indexOf("--id") + 1], run.includes("--resume")], [CONTINUE_ID, true]);
+});
+
+test("the header's take-back closes its chat pane, quietly, with no swap, and starts nothing when Claude Code runs there again, Herdr cannot tell, a live Claude Code process holds the session, the session has no transcript, or the terminal names no session", async (t) => {
+  const cases = [
+    ["running", "claude-code", () => [continueEntry(CONTINUE_ID)], labelled("t1", CONTINUE_ID)],
+    ["unknown", "unlisted", () => [continueEntry(CONTINUE_ID)], labelled("t1", CONTINUE_ID)],
+    ["held", "zsh", () => [{ ...continueEntry(CONTINUE_ID), held: true }], labelled("t1", CONTINUE_ID)],
+    ["no transcript", "zsh", () => [continueEntry(PICKED_ID)], labelled("t1", CONTINUE_ID)],
+    ["no label", "zsh", () => [continueEntry(CONTINUE_ID)], {}],
+    ["runs again after the lookup", "zsh", () => {
+      runsAgain();
+      return [continueEntry(CONTINUE_ID)];
+    }, labelled("t1", CONTINUE_ID)],
+  ];
+  for (const [name, claude, sessions, core] of cases) {
+    const calls = continueMachine(t, { sessions, core });
+    const copies = await takeoverFrom(TAKE_LOCAL, { claude, auto: true });
+    await until(() => copies.chat.takeover?.back);
+    await settle();
+    assert.deepEqual(commands, [...autoSplit(copies), ["pane.close", { pane: copies.pane }]], name);
+    assert.deepEqual(hcRuns(calls), [], `${name}: no host starts`);
+    assert.deepEqual(exitSends(calls), [], `${name}: nothing is typed`);
+    assert.deepEqual(notes, [], name);
+    assert.deepEqual(store["agent-chat.taking"], {}, name);
+  }
+});
+
+test("the header's take-back whose sessions call fails puts the chat in the terminal's place, shows the failure, and offers Back to terminal", async (t) => {
+  const calls = continueMachine(t, { core: labelled("t1", CONTINUE_ID) });
+  const copies = await takeoverFrom(TAKE_LOCAL, { auto: true, setup: () => {
+    const exec = globalThis.host.exec;
+    globalThis.host.exec = async (command, args, options) => (args[1] === "sessions" ? (calls.push(["exec", command, args, options]), { code: 1, stdout: "", stderr: "" }) : exec(command, args, options));
+  } });
+  await until(() => copies.chat.takeover?.failure);
+  await settle();
+  assert.equal(copies.chat.takeover.failure, "sessions");
+  assert.deepEqual(commands, handedOver(copies));
+  assert.deepEqual(hcRuns(calls), []);
+  draw(copies.chat);
+  assert.match(seen(copies.chat), /could not list/);
+  assert.ok(globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === "chat-back-terminal"));
+});
+
+test("Chat on a terminal whose session a live Claude Code process holds, or whose Claude Code runs again after the lookup, starts nothing, says so, offers Back to terminal, and swaps or closes nothing past the hand-over", async (t) => {
+  for (const [refused, sessions, text] of [["held", () => [{ ...continueEntry(CONTINUE_ID), held: true }], /still holds/], ["running", () => {
+    runsAgain();
+    return [continueEntry(CONTINUE_ID)];
+  }, /still runs/]]) {
+    const calls = continueMachine(t, { sessions, core: labelled("t1", CONTINUE_ID) });
+    const copies = await takeoverFrom(TAKE_LOCAL);
+    await until(() => copies.chat.takeover?.refused);
+    await settle();
+    assert.equal(copies.chat.takeover.refused, refused);
+    assert.deepEqual(hcRuns(calls), [], refused);
+    assert.deepEqual(commands, handedOver(copies), refused);
+    draw(copies.chat);
+    assert.match(seen(copies.chat), text);
+    assert.ok(globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === "chat-back-terminal"));
+  }
+});
+
+test("a switch terminal where Claude Code runs again before the chat attaches is neither closed, killed nor parked, from Chat or the header's take-back", async (t) => {
+  for (const auto of [false, true]) {
+    const calls = continueMachine(t, { core: labelled("t1", CONTINUE_ID) });
+    const copies = await takeoverFrom(TAKE_LOCAL, { auto, setup: () => {
+      const hc = globalThis.host.hc;
+      globalThis.host.hc = async (args) => {
+        if (args[0] === "run") runsAgain();
+        return hc(args);
+      };
+    } });
+    await until(() => copies.chat.chat?.attached && !copies.chat.takeover);
+    await settle();
+    assert.equal(hcRuns(calls).length, 1);
+    assert.deepEqual(commands, handedOver(copies), `auto ${auto}`);
+    assert.deepEqual(calls.filter(([kind, args]) => kind === "hc" && args[0] === "kill"), [], `auto ${auto}`);
+  }
 });
 
 test("Chat on a terminal whose Claude Code reports done types /exit with no idle condition once the idle send is refused, waits until it ends, and starts the chat", async (t) => {

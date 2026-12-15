@@ -1309,7 +1309,7 @@ Lists at most 20 Claude Code transcripts of the project at `<folder>`, for
 Continue in chat and for resuming a past session.
 
 ```json
-{"sessions": [{"session_id": "…", "modified_at": 1795430400000, "bytes": 182311, "first_prompt": "Fix the flaky test in…", "title": "Flaky test fix", "host": "ended"}]}
+{"sessions": [{"session_id": "…", "modified_at": 1795430400000, "bytes": 182311, "first_prompt": "Fix the flaky test in…", "title": "Flaky test fix", "host": "ended", "held": false}]}
 ```
 
 - `--cwd` is the only argument: an absolute path with no control
@@ -1335,6 +1335,11 @@ Continue in chat and for resuming a past session.
   when the lock is held and `ended` is not set, and `alive` wins over
   several folders. A folder whose `state.json` cannot be read matches only
   by name, and counts as alive while its lock is held.
+- `held` is true when a live Claude Code process holds the session: a
+  record in `sessions/` under `CLAUDE_CONFIG_DIR` or `~/.claude`, as the
+  startup check reads them (see "Startup, in order"), names the session
+  and its `pid` runs. When a sessions folder cannot be read, `held` is
+  true for every session. The mod takes a missing `held` as true.
 - A transcript that is gone by the time `sessions` reads it is left out.
 - A project with no transcript folder prints `{"sessions": []}`.
 
@@ -1734,7 +1739,8 @@ reply has no lines or it has read the `exit` line.
 
 When the host is dead, the chat shows its rows and an Ended bar in place of
 the box, with the reason and **Resume**. Nothing resumes by itself but the
-restart of an older host. The reason comes from the `exit` line or
+restart of an older host and the take-back from a terminal (see "Switch
+between chat and terminal"). The reason comes from the `exit` line or
 `state.ended`, with its `error`, or is `lost`.
 
 When the reason is `session-not-found`, a resume would fail the same way.
@@ -1833,19 +1839,65 @@ hands over `{terminal, pane, chat, machine, cwd, at}` in
    foreground pid, under `CLAUDE_CONFIG_DIR` or `~/.claude`, read on the
    terminal's machine. The record counts when its `pid` matches and its
    `sessionId` is a lowercase UUID. Without one, the session is the one the
-   terminal's `agent-chat.terminal` label names.
+   terminal's `agent-chat.terminal` label names, and without a label, the
+   session id in the sixth item of the switch's `/bin/sh` argv.
 2. Types `/exit` with `hc send --json --if idle <terminal> -- /exit`, and
    without `--if` when Claude Code reports `done`. It waits up to **exit
    wait** for Claude Code to exit.
 3. Starts the chat in its own pane, as "Starting a chat" says: a resume
    when `sessions` lists the session, a new session under that id when it
-   does not, and otherwise a session list with **New chat** first.
+   does not, and otherwise a session list with **New chat** first. It
+   refuses a session that `sessions` lists with `host: "alive"` or with
+   `held` true. Once `sessions` answers, it reads Claude Code's state again,
+   as in step 2, and refuses with `running` unless it reads `gone`, because
+   the terminal's login shell can start Claude Code on the session again.
 4. Once the chat has attached, closes a terminal the switch made, and parks
-   a terminal the user started with `terminal.park`.
+   a terminal the user started with `terminal.park`. Before it closes a
+   terminal the switch made, it reads Claude Code's state there again, and
+   leaves the terminal alone unless it reads `gone`.
 
 When a step fails, the pane offers **Back to terminal**, which brings
 Claude Code back on the session in a new terminal, with the line above and
 no host pid.
+
+**Chat, by itself, once Claude Code exits.** Each `agent-chat-pane` header
+copy watches its own terminal every **take-back step**, through
+`terminals()` alone. It watches only a live terminal that a switch made:
+one with an `agent-chat.terminal` label that holds a session id, or the
+switch's `/bin/sh` argv with a session id in its sixth item. It reads
+Claude Code's state the way step 1 of "Continue in chat" reads it from
+`terminals()`: `running` when the terminal's agent report or program names
+Claude, `gone` when it names another program, and unknown when it names
+none. A header copy that has seen `running` and then reads `gone` starts
+the switch above once, as the Chat button does, with `"auto": true` in its
+`agent-chat.takeover` entry, and `"fill": true` when the terminal is alone
+in its tab or zoomed. An unknown read keeps what the copy has seen.
+A terminal that stops counting as a switch terminal clears it. While a
+switch of the terminal to a chat runs, as after Chat typed `/exit`, the
+copy starts nothing and shows no notice.
+
+An `auto` switch differs from Chat in these ways, so it never ends a Claude
+Code that runs again or starts a host beside one:
+
+- The header splits the chat pane beside the terminal and leaves it there.
+  The chat copy zooms it (with `fill`) and swaps it into the terminal's
+  place only after every check below passes.
+- It types nothing and reads no session record. It refuses when Claude
+  Code does not read `gone`, which `hc get` settles when `terminals()`
+  names no program.
+- The session is the one the terminal's label names, or its argv names as
+  in step 1. It refuses when `sessions` does not list that session, or
+  lists it as alive or held, and offers no list.
+- On any refusal, it closes the chat pane with no notice, so the terminal
+  never leaves its place.
+- A failure, such as an install check or a `sessions` call that fails, or
+  an error, is not a refusal. The chat copy swaps the pane into the
+  terminal's place and shows the failure with **Back to terminal**, as
+  Chat does.
+
+`sessions` runs on the session's machine, so the `held` check and the
+host's own startup check cover a remote session too. The Chat button stays
+the manual way back.
 
 | Name | Value | What it bounds |
 |---|---|---|
@@ -1855,6 +1907,7 @@ no host pid.
 | show wait | 10 s | Wait for the new terminal to show in Herdr's pane list |
 | Claude wait | 20 s | Wait for Claude Code to run in the new terminal |
 | exit wait | 30 s | Wait for Claude Code to exit after the send of `/exit` returns |
+| take-back step | 1 s | Time between two reads of a switch terminal by its header copy |
 
 While a switch of the session runs, or a terminal holds the session,
 Resume and New chat start nothing.
