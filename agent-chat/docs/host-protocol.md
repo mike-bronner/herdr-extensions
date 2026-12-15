@@ -333,15 +333,17 @@ the inbox, and these options:
 - `cwd`: the process's working folder.
 - `sessionId: <id>` for a new session, `resume: <session id>` with
   `--resume`.
-- `permissionMode`: always passed, because a user's
-  `permissions.defaultMode` can be `auto`, and then no call would reach
-  `canUseTool`.
+- `permissionMode`: always passed. It is `--permission-mode` when given,
+  else the `permissions.defaultMode` of the folder's settings, else
+  `default`. Without it, Claude Code would fall back to `auto` where that
+  is its default, and no call would reach `canUseTool`.
 - `model`: `--model`, when given.
 - `settingSources: ['user', 'project', 'local']`, so the session loads the
   same settings, hooks, plugins and commands as a terminal session.
 - `includePartialMessages: true`.
 - `thinking: {type: 'adaptive', display: 'summarized'}`, so thinking rows
-  have text.
+  have text. The host leaves it out when the folder's settings set
+  `alwaysThinkingEnabled: false`, so Claude Code follows them.
 - `extraArgs: {'replay-user-messages': null}`.
 - `canUseTool`: the request handler (see "Permissions and questions").
 - `stderr`: each line that is not blank becomes a `notice` with `level:
@@ -349,6 +351,15 @@ the inbox, and these options:
   8 KiB of stderr to tell why Claude Code failed.
 - `env`: the child environment below, with
   `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` added.
+
+The host reads the folder's settings before it starts Claude Code, with the
+SDK's `resolveSettings` for the same `settingSources` and `cwd`, after
+`CLAUDE_CONFIG_DIR` is set from mise. It passes the result through
+`filterEscalatingDefaultMode`, so an escalating mode from the project's
+committed settings counts as no mode, as Claude Code does. A mode, `model`
+or `effortLevel` the host does not know counts as none. If the read
+fails, the host writes a `warn` notice and goes on as if the settings named
+none of them.
 
 The host registers no SDK hooks, MCP servers, elicitation handler or
 dialog handler. The SDK answers Claude Code's other control requests
@@ -782,12 +793,15 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   null when `cwd` is not in a git repository, `HEAD` is detached, git is
   not on the `PATH`, or git does not answer within **git wait**. A mod
   treats an absent `branch` as unknown.
-- `model` starts as `--model`, or null, then follows each `system/init` and
-  `set_model` result. `permission_mode` starts as `--permission-mode`, or
-  `default`, then follows each `system/init`, `system/status` and
-  `set_permission_mode` result.
-- `effort` starts as null, the model's default, and follows each ok
-  `set_effort`. A mod treats an absent `effort` as unknown.
+- `model` starts as `--model`, or the settings' `model`, or null, then
+  follows each `system/init` and `set_model` result. `permission_mode`
+  starts as the `permissionMode` the host passes (see "SDK options"), then
+  follows the initialize response's `current_permission_mode` and each
+  `system/init`, `system/status` and `set_permission_mode` result.
+- `effort` starts as the settings' `effortLevel`, or null, the model's
+  default, and follows each ok `set_effort`. An ok `set_effort` with null
+  sets it back to the settings' `effortLevel`, or null. A mod treats an
+  absent `effort` as unknown.
 - `segments` lists the log's segments, oldest first.
 - `requests` holds every open request, each as its `request` line with
   `seq` and without `kind`.
@@ -984,9 +998,10 @@ SDK's `interrupt()` (see "Interrupt").
 **`set_model`** sends Claude Code a `set_model` control request.
 **`set_permission_mode`** calls the SDK's `setPermissionMode`, and
 **`set_max_thinking_tokens`** its `setMaxThinkingTokens`. **`set_effort`**
-calls `applyFlagSettings({effortLevel})`, and null sets the model's
-default. On an ok answer the host updates `state.json` `model`,
-`permission_mode` or `effort`. The mod sends no `set_max_thinking_tokens`.
+calls `applyFlagSettings({effortLevel})`, and null drops the flag, so
+the settings' `effortLevel` or the model's default applies. On an ok
+answer the host updates `state.json` `model`, `permission_mode` or
+`effort`. The mod sends no `set_max_thinking_tokens`.
 
 **`stop`** ends the host as "Exit" says. Its shape is frozen for every
 protocol version: `{"cmd": "stop", "id": "…"}` in a well-named file, with
