@@ -12,8 +12,9 @@ This folder has three mods:
   the mod and the host, and [docs/stream-findings.md](docs/stream-findings.md)
   holds the measurements it rests on.
 - `mods/agent-chat-pane`: a copy of Herdr's `sheet-pane` header with a
-  Chat | Terminal switch, and the palette's **Continue in chat**. These two are
-  the ways into a chat.
+  Chat | Terminal switch, and the palette's **Continue in chat** and **New
+  chat tab**. These are the ways into a chat, beside the `open` request that
+  other mods use (see "Open a tab or space with a chat").
 - `mods/agent-chat-side`: a copy of Herdr's `sheet-side` sidebar whose agents
   list also shows each open chat (see "Chats in the agents list").
 
@@ -158,7 +159,8 @@ shows as a row beside the terminal agents.
 
 ## Start a chat
 
-Every chat starts from a terminal, on this computer or on another machine.
+A chat starts from a terminal, on this computer or on another machine, or in
+a new tab or space of its own (see "Open a tab or space with a chat").
 Use the header's Chat button on the terminal (see "The header switch"), or
 focus the terminal and run **Continue in chat** from the command palette.
 The palette's **Continue in chat** shows the sessions of the terminal's
@@ -193,6 +195,46 @@ question or permission waits, and no message waits to be sent.
 
 When the link to a remote machine drops, the chat shows **Reconnecting**
 and goes on where it stopped once the link is back.
+
+## Open a tab or space with a chat
+
+The palette's **New chat tab** opens a new tab in the focused pane's space.
+The tab's only pane is a new chat, the same as **New chat** from a terminal:
+
+- The chat starts in the folder a new tab of that space starts in: the
+  focused terminal's folder when that terminal is in the space, else the
+  space's folder, else the home folder of the space's machine.
+- It runs on the space's machine.
+- It installs the host when the host is missing or out of date, and a step
+  that fails shows its reason in the chat.
+
+### For other mods
+
+Another mod opens a chat tab or a chat space with the `open` request of the
+`agent-chat` mod. Pass it as props to an `agent-chat` overlay:
+
+```js
+openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1,
+  props: { open: { space: "<space id>" } } });
+openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1,
+  props: { open: { folder: "/path/to/project", machine: "<machine>" } } });
+```
+
+`open` takes one of two shapes:
+
+| Arguments | What it opens |
+| --- | --- |
+| `space` | A new tab in that space, by its id as `spaces()` lists it. The tab's only pane is a new chat, in the folder and on the machine described above. |
+| `folder`, and `machine` if you want | A new space for that folder, through `space.new`. A new chat tab heads it, and its first terminal tab closes. `folder` is an absolute path or a path under `~` on that machine. `machine` is a name from `hc machine ls`. Leave it out, or give `null` or `""`, for this computer. The chat runs on the machine Herdr lists for the new space. |
+
+- The overlay does its work and closes itself. A window overlay that is 1
+  pixel and has no frame shows nothing and leaves the keyboard where it is.
+- The new tab and the new space take focus, as `tab.new` and `space.new` do.
+- When the request is malformed, the space is not listed, or a Herdr command
+  fails, a notice says why, and the steps after it do not run. A new space
+  whose chat tab does not open keeps its terminal tab.
+- A Herdr mod command cannot carry arguments, which is why `open` travels as
+  overlay props.
 
 ## Continue a terminal session in a chat
 
@@ -408,8 +450,8 @@ stops typing.
    `"header": { "content": { "mod": "sheet-pane" } ... }` to
    `"mod": "agent-chat-pane"`. A shipped layout is read-only, so clone it
    first with `layout.clone`. Without this step, the header has no Chat |
-   Terminal switch and the palette has no **Continue in chat**, so no chat
-   can be opened.
+   Terminal switch and the palette has no **Continue in chat** or **New chat
+   tab**, so only another mod's `open` request can open a chat.
 5. To list the chats with the agents, point the layout's agents block at the
    copy. Change
    `"content": { "mod": "sheet-side", "props": { "part": "agents" } }` to

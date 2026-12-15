@@ -400,6 +400,82 @@ test("a new chat on a remote machine checks the install there first and passes -
   ]);
 });
 
+async function openFrom(request, { list = chatSpaces(), focus = null, makes = true } = {}) {
+  liveSpaces = list;
+  focusedNow = focus;
+  commands = [];
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    if (name === "space.new") liveSpaces = [...liveSpaces, { id: args.machine ? `${args.machine}/s8` : "s8", machine: args.machine || null, folder: args.folder, tabs: [{ id: args.machine ? `${args.machine}/tab8` : "tab8" }] }];
+    if (makes && name === "tab.new" && args.mod === "agent-chat") livePanes = [...livePanes, { pane: `chat-tab-${(paneCount += 1)}`, terminal: null, mod: "agent-chat", tab: "new-tab" }];
+    return null;
+  };
+  await open({ overlay: "ov-open", open: request }, await copyOf(`open-${(paneCount += 1)}`));
+  return commands.find(([name]) => name === "tab.new")?.[1] ?? null;
+}
+
+test("the open launcher opens a new tab in the given space whose only pane is a new chat, which starts a fresh host in the space's folder, and then closes itself", async () => {
+  const calls = chatMachine({ messages: [sdkReply(1)] });
+  const tab = await openFrom({ space: "s1" });
+  assert.deepEqual(closed, ["ov-open"]);
+  assert.deepEqual(notes, []);
+  assert.match(tab.props.session, UUID);
+  assert.deepEqual(commands.map(([name]) => name), ["tab.new"]);
+  assert.deepEqual(tab, { space: "s1", mod: "agent-chat", props: { session: tab.props.session, machine: null } });
+  const id = tab.props.session;
+  const { view } = await open(tab.props);
+  await until(() => seen(view).includes("Host reply 1"));
+  const run = calls.find(([kind, args]) => kind === "hc" && args[0] === "run")[1];
+  assert.deepEqual(run, [
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id.slice(0, 29)}`, "--cwd", "/work/demo",
+    "--label", `agent-chat.session=${id}`,
+    "--", "node", chatHostPath, "run", "--id", id,
+  ]);
+});
+
+test("the open launcher starts a remote space's chat on that machine, in the space's folder there", async () => {
+  const calls = chatMachine({ writes: false, state: "live" });
+  globalThis.host.exec = async (command, args, options) => {
+    calls.push(["exec", command, args, options]);
+    if (args[1] === "version") return { code: 0, stdout: JSON.stringify({ ...OWN, node: "v24.1.0" }), stderr: "" };
+    if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
+    if (args.includes("--wait")) return new Promise(() => {});
+    return { code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, state: { protocol: 1, run: 1, first_seq: 1, segments: [] }, lines: [], alive: true }), stderr: "" };
+  };
+  const tab = await openFrom({ space: "vps/s2" });
+  assert.deepEqual(tab, { space: "vps/s2", mod: "agent-chat", props: { session: tab.props.session, machine: "vps" } });
+  await open(tab.props);
+  await until(() => calls.some(([kind, args]) => kind === "hc" && args[0] === "run"));
+  const run = calls.find(([kind, args]) => kind === "hc" && args[0] === "run")[1];
+  assert.deepEqual(run.slice(7, 12), ["--cwd", "/home/me/site", "--on", "vps", "--label"]);
+});
+
+test("the open launcher opens a new space for a folder, headed by a new chat tab, and closes the space's terminal tab", async () => {
+  const tab = await openFrom({ folder: "/work/fresh" });
+  assert.deepEqual(commands, [
+    ["space.new", { folder: "/work/fresh", machine: "" }],
+    ["tab.new", { space: "s8", mod: "agent-chat", props: { session: tab.props.session, machine: null } }],
+    ["tab.close", { id: "tab8", confirmed: true }],
+  ]);
+  assert.deepEqual(store[START_KEY][tab.props.session], { folder: "/work/fresh", at: store[START_KEY][tab.props.session].at });
+  assert.deepEqual(closed, ["ov-open"]);
+  assert.deepEqual(notes, []);
+  const remote = await openFrom({ folder: "~/site", machine: "vps" });
+  assert.equal(remote.space, "vps/s8");
+  assert.equal(remote.props.machine, "vps");
+});
+
+test("a refused or failed open shows its reason as a notice and still closes the launcher", async () => {
+  assert.equal(await openFrom({ space: "gone" }), null);
+  assert.deepEqual(commands, []);
+  assert.deepEqual(notes.map(({ body, level }) => [body, level]), [['Herdr does not list the space "gone", so no chat tab was opened.', "error"]]);
+  assert.deepEqual(closed, ["ov-open"]);
+  notes.length = 0;
+  await openFrom({ space: "s1" }, { makes: false });
+  assert.deepEqual(notes.map(({ body }) => body), ["Herdr could not open a chat tab."]);
+  assert.deepEqual(closed, ["ov-open", "ov-open"]);
+});
+
 const SHOW_ON = JSON.stringify({ zoom: 1, "agent-chat.showHost": true });
 const hcCalls = (calls, verb) => calls.filter(([kind, args]) => kind === "hc" && (!verb || args[0] === verb)).map(([, args]) => args);
 

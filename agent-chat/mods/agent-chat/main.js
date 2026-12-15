@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, TextareaState, TextView } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, hc, home, nextCommand, notify, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { exists, mkdir, readFile, readdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
@@ -12,6 +12,7 @@ import { START_KEY, UUID, absolute, chatText, createStarting, endText, launchCha
 import { HOST_MS, readHost } from "./hostview.js";
 import { HOSTED_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
+import { openChat } from "./open.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
 import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
@@ -219,7 +220,9 @@ export default class AgentChat extends View {
     const p = props() ?? {};
     this.launcher = Boolean(p.overlay);
     if (this.launcher) {
-      if (!checking()) this.openContinue(p.overlay, p.continue, cx);
+      if (checking()) return;
+      if (p.open !== undefined) return this.openNew(p.overlay, p.open, cx);
+      this.openContinue(p.overlay, p.continue, cx);
       return;
     }
     this.h = cx.focus_handle();
@@ -532,6 +535,16 @@ export default class AgentChat extends View {
     const io = { run: (name, args) => run(name, args), hc: (args) => hc(args) };
     Promise.resolve().then(() => claudeState(terminals(), entry.terminal, io.hc)).catch(() => "unknown")
       .then((state) => state === "gone" && closeTerminal(entry, io).then((ended) => ended || parkTerminal(entry.terminal)));
+  }
+
+  openNew(overlay, request, cx) {
+    cx.spawn(async (cx) => {
+      await cx.sleep(0);
+      const io = { spaces: () => spaces(), panes: () => panes(), focused: () => focused(), run: (name, args) => run(name, args), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), sleep: (ms) => cx.sleep(ms), now: () => Date.now(), uuid: () => randomUUID() };
+      const outcome = await openChat({ request, io }).catch((error) => ({ failure: `Herdr could not open the chat: ${String(error?.message ?? error)}` }));
+      if (outcome.failure) notify({ title: "Agent chat", body: outcome.failure, level: "error" });
+      closeOverlay(overlay);
+    });
   }
 
   openContinue(overlay, request, cx) {

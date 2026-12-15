@@ -81,6 +81,22 @@ export function continueChat() {
   }
 }
 
+export const OPEN_OVERLAY = { mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1 };
+
+export function newChatTab() {
+  const target = focused();
+  if (!target?.pane || target.pane !== props()?.pane) return;
+  if (!target.space) {
+    failed("Herdr does not say which space the focused pane is in, so no chat tab was opened.");
+    return;
+  }
+  try {
+    openOverlay({ ...OPEN_OVERLAY, props: { open: { space: target.space } } });
+  } catch (error) {
+    failed(`Herdr could not open a chat tab: ${String(error?.message ?? error)}`);
+  }
+}
+
 let taking = false;
 
 function tryRun(name, args) {
@@ -151,6 +167,7 @@ export default class Pane extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "continue") continueChat();
+        if (command === "newtab") newChatTab();
         cx.notify();
       }
     });
