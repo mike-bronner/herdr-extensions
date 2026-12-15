@@ -10,9 +10,9 @@ const make = () => {
     get: (_t, k) => {
       if (k === "then") return undefined;
       return (...args) => {
-        if (k === "id") { id = args[0]; globalThis.ids.push(id); }
+        if (k === "id") { id = args[0]; globalThis.ids.push(id); globalThis.log.push(["id", id]); }
         if (k === "when") return args[0] ? args[1](el) : el;
-        if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push([id, String(args[0])]);
+        if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) { globalThis.drawn.push([id, String(args[0])]); globalThis.log.push(["text", String(args[0])]); }
         if (k === "on_click") globalThis.clicks.set(id, args[0]);
         return el;
       };
@@ -85,10 +85,25 @@ function paint(rail = false) {
   globalThis.ids = [];
   globalThis.drawn = [];
   globalThis.icons = [];
+  globalThis.log = [];
   globalThis.clicks = new Map();
   const list = new AgentList({ timer: { every() {} } }, false);
   list.rows(theme, rail);
-  return { ids: globalThis.ids, drawn: globalThis.drawn, icons: globalThis.icons, clicks: globalThis.clicks };
+  return { ids: globalThis.ids, drawn: globalThis.drawn, icons: globalThis.icons, clicks: globalThis.clicks, log: globalThis.log };
+}
+
+function rowOf(log, address) {
+  const start = log.findIndex(([kind, value]) => kind === "id" && value === `agent-${address}`);
+  if (start === -1) return null;
+  const end = log.findIndex(([kind, value], i) => i > start && kind === "id" && /^agent-/.test(value) && !value.startsWith("agent-icon-"));
+  return log.slice(start, end === -1 ? undefined : end);
+}
+
+function heading() {
+  globalThis.drawn = [];
+  globalThis.log = [];
+  new SheetSide().agentsTitle(theme);
+  return globalThis.drawn.map(([, text]) => text);
 }
 
 const textsOf = (drawn, id) => drawn.filter(([at]) => at === id).map(([, text]) => text);
@@ -96,7 +111,7 @@ const textsOf = (drawn, id) => drawn.filter(([at]) => at === id).map(([, text]) 
 test("the chat helpers of the list copy match the header copy's on every host shape", () => {
   const shapes = [
     host(), host({ status: "blocked" }), host({ status: "idle", turn: 2 }), host({ status: "idle", turn: 2, labels: { [SESSION_LABEL]: SESSION, [SEEN_LABEL]: "2" } }),
-    host({ status: "idle", turn: 0 }), host({ status: "done" }), host({ status: "error" }), host({ status: null }), host({ state: "finished" }), host({ labels: { [SESSION_LABEL]: OTHER } }),
+    host({ status: "idle", turn: 0 }), host({ status: "idle", turn: 2.5 }), host({ status: "idle", turn: -1 }), host({ status: "idle", turn: "2" }), host({ status: "done" }), host({ status: "error" }), host({ status: null }), host({ state: "finished" }), host({ labels: { [SESSION_LABEL]: OTHER } }),
   ];
   for (const shape of shapes) {
     assert.equal(chatStatus(shape), pair.chatStatus(shape), JSON.stringify(shape));
@@ -188,18 +203,14 @@ test("withChats puts each chat in space, tab and pane order and keeps the agents
   assert.deepEqual(order([agent({ tab: "tab-gone" })]), ["t1", "t9"], "after agents whose place is unknown");
 });
 
-test("the list shows a chat beside the terminal agents, counts it, and orders it for agent navigation", () => {
+test("the list shows a chat beside the terminal agents, counts it, and passes it to setAgentOrder after the terminal agent", () => {
   assert.deepEqual(allAgents().map((a) => a.address), ["t1", "t9"]);
-  const { ids, drawn } = paint();
+  const { ids } = paint();
   assert.ok(ids.includes("agent-t1") && ids.includes("agent-t9"));
   assert.deepEqual(live.order, ["t1", "t9"]);
-  globalThis.drawn = [];
-  new SheetSide().agentsTitle(theme);
-  assert.deepEqual(globalThis.drawn.map(([, text]) => text), ["Agents", "2"]);
+  assert.deepEqual(heading(), ["Agents", "2"]);
   live.terminals = [host({ status: "blocked" })];
-  globalThis.drawn = [];
-  new SheetSide().agentsTitle(theme);
-  assert.deepEqual(globalThis.drawn.map(([, text]) => text), ["Agents", "2", "1 needs you"], "a blocked chat counts as needing you");
+  assert.deepEqual(heading(), ["Agents", "2", "1 needs you"], "a blocked chat counts as needing you");
 });
 
 test("a click on a chat row focuses the chat's pane, not the host terminal, in the full list and on the rail", () => {
@@ -245,4 +256,59 @@ test("the copy records the version of Herdr's sheet-side mod it was cloned from,
     const source = readFileSync(new URL(`../mods/agent-chat-side/${file}`, import.meta.url), "utf8");
     assert.ok(!source.includes('mod: "sheet-side"'), file);
   }
+});
+
+test("while a chat is open, withChats keeps Herdr's agent objects as they are, a chat in another tab leaves the terminal row unchanged, and a chat in the same tab counts as a second agent of that tab", () => {
+  live.agents = [agent({ title: "fix login" })];
+  const panes = (chat) => [termPane({ title: "zsh" }), termPane({ pane: "p5", terminal: "t5", tab: "tab2", title: "zsh" }), ...(chat ? [chat] : [])];
+  live.panes = panes(null);
+  const alone = rowOf(paint().log, "t1");
+  assert.ok(alone && alone.length > 1);
+
+  live.panes = panes(chatPane({ tab: "tab2" }));
+  const herdr = live.agents.map((a) => ({ ...a }));
+  const merged = withChats(herdr, inputs());
+  assert.deepEqual(merged.map((a) => a.address), ["t1", "t9"]);
+  assert.equal(merged[0], herdr[0], "the same object");
+  assert.deepEqual(herdr, live.agents, "not changed");
+  const otherTab = paint();
+  assert.deepEqual(rowOf(otherTab.log, "t1"), alone, "a chat in another tab");
+  assert.ok(rowOf(otherTab.log, "t9"));
+
+  live.panes = panes(chatPane({ tab: "tab1" }));
+  const sameTab = paint();
+  const shared = rowOf(sameTab.log, "t1");
+  assert.ok(rowOf(sameTab.log, "t9"));
+  assert.ok(!alone.some(([kind, text]) => kind === "text" && text === "fix login"), "alone, the row reads its tab's lead pane");
+  assert.ok(shared.some(([kind, text]) => kind === "text" && text === "fix login"), "beside a chat in its tab, the row reads its own title, as beside a second terminal agent");
+  live.panes = panes(null);
+  live.agents = [agent({ title: "fix login" }), agent({ address: "t6", pane: "p6", title: "review" })];
+  assert.deepEqual(rowOf(paint().log, "t1"), shared, "the same label a second terminal agent in the tab gives");
+});
+
+test("two chats after the same terminal agent come out in pane order after it, and the heading counts each of them", () => {
+  const second = "7c2d9e14-5a3b-4f6c-8d1e-9b0a2c3d4e5f";
+  live.store[HOSTED_KEY] = { chat1: { session: SESSION, machine: null }, chat2: { session: second, machine: null } };
+  live.terminals = [host(), host({ address: "t10", labels: { [SESSION_LABEL]: second }, status: "blocked" })];
+  live.panes = [termPane(), chatPane({ pane: "chat2" }), chatPane()];
+  assert.deepEqual(allAgents().map((a) => a.address), ["t1", "t10", "t9"]);
+  live.panes = [termPane(), chatPane(), chatPane({ pane: "chat2" })];
+  assert.deepEqual(allAgents().map((a) => a.address), ["t1", "t9", "t10"]);
+  paint();
+  assert.deepEqual(live.order, ["t1", "t9", "t10"]);
+  assert.deepEqual(heading(), ["Agents", "3", "1 needs you"]);
+});
+
+test("chats in different spaces each go in with their own space, in pane order beside its agents", () => {
+  const second = "7c2d9e14-5a3b-4f6c-8d1e-9b0a2c3d4e5f";
+  live.store[HOSTED_KEY] = { chat1: { session: SESSION, machine: null }, chat2: { session: second, machine: null } };
+  live.terminals = [host(), host({ address: "t10", labels: { [SESSION_LABEL]: second } })];
+  live.agents = [agent(), agent({ address: "t3", pane: "p3", tab: "tab3", space: "s2", space_name: "billing" })];
+  live.panes = [termPane(), chatPane({ pane: "chat2", tab: "tab3" }), termPane({ pane: "p3", terminal: "t3", tab: "tab3" }), chatPane()];
+  const merged = allAgents();
+  assert.deepEqual(merged.map((a) => a.address), ["t1", "t9", "t10", "t3"]);
+  assert.deepEqual(merged.map((a) => a.space), ["s1", "s1", "s2", "s2"]);
+  paint();
+  assert.deepEqual(live.order, ["t1", "t9", "t10", "t3"]);
+  assert.deepEqual(heading(), ["Agents", "4"]);
 });
