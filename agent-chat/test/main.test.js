@@ -1995,6 +1995,110 @@ test("a session pane shows the model and mode from state.json, falls back to ini
 });
 
 const controlDisabled = (key) => globalThis.styles.filter(([id, kind]) => id === `chat-control-${key}` && kind === "disabled").map(([, , value]) => value);
+const kidsOf = (id) => globalThis.tree.filter(([parent]) => parent === id).map(([, kid]) => kid);
+const drawnIcons = () => globalThis.drawn.filter((item) => item.startsWith("svg:mods/agent-chat/")).map((item) => item.slice(4));
+
+test("the composer is one box with the input on top and a bottom row of attach, the model, effort and mode pickers, and send, each picker with its icon", async () => {
+  const { view } = await sessionPane();
+  draw(view);
+  assert.deepEqual(kidsOf("chat-compose-field"), ["chat-compose-box", "chat-composer-row"]);
+  assert.deepEqual(kidsOf("chat-composer-row"), ["chat-compose-files", "chat-control-row", "chat-compose-send"], "no context or cost before Claude Code reports them");
+  assert.deepEqual(kidsOf("chat-control-row"), ["chat-control-model", "chat-control-effort", "chat-control-mode"]);
+  for (const icon of ["bot", "sparkles", "shield", "chevron-down", "paperclip"]) assert.ok(drawnIcons().includes(`mods/agent-chat/${icon}.svg`), icon);
+  assert.ok(globalThis.drawn.includes("Message Claude Code…"));
+  assert.ok(globalThis.drawn.includes("effort") && globalThis.drawn.includes("Ask first"), "an unknown effort shows as effort, and the mode its value");
+  hostAppend(SESSION_ID, [], { effort: null });
+  await view.source.tick();
+  draw(view);
+  assert.ok(globalThis.drawn.includes("default"), "the model's default effort shows as default");
+});
+
+test("every icon the chat draws is a file in the mod", async () => {
+  const { view, cx } = await sessionPane();
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: { type: "result", subtype: "success", uuid: "r-icons", total_cost_usd: 1 } }], { branch: "main" });
+  await view.source.tick();
+  typeIn("Hi", cx);
+  handler("on_scroll_wheel", "chat-wheel")({ delta: { x: 0, y: 30 } }, cx);
+  at(0, 100, 4300);
+  draw(view);
+  const icons = drawnIcons();
+  for (const icon of ["git-branch", "arrow-down", "arrow-up", "x"]) assert.ok(icons.includes(`mods/agent-chat/${icon}.svg`), icon);
+  for (const icon of icons) assert.ok(existsSync(new URL(`../mods/agent-chat/${icon.slice("mods/agent-chat/".length)}`, import.meta.url)), icon);
+  for (let step = 0; step <= 8; step += 1) assert.ok(existsSync(new URL(`../mods/agent-chat/ring-${step}.svg`, import.meta.url)), `ring ${step}`);
+});
+
+test("the composer's bottom row shows the context used as a ring and a percent, and the session cost, once Claude Code reports them", async () => {
+  const { view } = await sessionPane();
+  draw(view);
+  assert.ok(!hasId("chat-usage"));
+  hostAppend(SESSION_ID, [
+    { kind: "sdk", msg: { type: "system", subtype: "init", session_id: SESSION_ID, model: "claude-opus-5-5", cwd: "/work" } },
+    { kind: "sdk", msg: { type: "assistant", uuid: "a-usage", parent_tool_use_id: null, message: { id: "m-usage", role: "assistant", content: [{ type: "text", text: "Counted." }], usage: { input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: 478998, output_tokens: 1000 } } } },
+  ]);
+  await view.source.tick();
+  await until(() => seen(view).includes("Counted."));
+  draw(view);
+  assert.ok(!hasId("chat-usage"), "tokens alone give no percent without the model's context window");
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: { type: "result", subtype: "success", uuid: "r-usage", total_cost_usd: 6.8912, modelUsage: { "claude-opus-5-5": { contextWindow: 1000000 } } } }]);
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(kidsOf("chat-composer-row"), ["chat-compose-files", "chat-control-row", "chat-usage", "chat-compose-send"]);
+  assert.deepEqual(kidsOf("chat-usage"), ["chat-usage-context", "chat-usage-cost"]);
+  assert.ok(globalThis.drawn.includes("48%") && globalThis.drawn.includes("$6.89"));
+  assert.ok(drawnIcons().includes("mods/agent-chat/ring-4.svg"));
+});
+
+test("the composer shows only the cost when a result has no context window, and only the context when it has no cost", async () => {
+  const { view } = await sessionPane();
+  hostAppend(SESSION_ID, [
+    { kind: "sdk", msg: { type: "system", subtype: "init", session_id: SESSION_ID, model: "claude-opus-5-5", cwd: "/work" } },
+    { kind: "sdk", msg: { type: "assistant", uuid: "a-one", parent_tool_use_id: null, message: { id: "m-one", role: "assistant", content: [{ type: "text", text: "Counted." }], usage: { input_tokens: 250000 } } } },
+    { kind: "sdk", msg: { type: "result", subtype: "success", uuid: "r-cost", total_cost_usd: 1.5 } },
+  ]);
+  await view.source.tick();
+  await until(() => seen(view).includes("Counted."));
+  draw(view);
+  assert.deepEqual(kidsOf("chat-usage"), ["chat-usage-cost"]);
+  assert.ok(globalThis.drawn.includes("$1.50"));
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: { type: "result", subtype: "success", uuid: "r-window", modelUsage: { "claude-opus-5-5": { contextWindow: 1000000 } } } }]);
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(kidsOf("chat-usage"), ["chat-usage-context"]);
+  assert.ok(globalThis.drawn.includes("25%") && !globalThis.drawn.includes("$1.50"));
+});
+
+test("the session folder's git branch from state.json shows below the composer box, and nothing shows without a branch", async () => {
+  const { view } = await sessionPane();
+  draw(view);
+  assert.ok(!hasId("chat-branch"));
+  hostAppend(SESSION_ID, [], { branch: "feat/agent-chat" });
+  await view.source.tick();
+  draw(view);
+  assert.ok(hasId("chat-branch"));
+  assert.ok(globalThis.drawn.includes("feat/agent-chat"));
+  assert.ok(!kidsOf("chat-compose-field").includes("chat-branch"), "the branch sits outside the box");
+  for (const branch of [7, null]) {
+    hostAppend(SESSION_ID, [], { branch });
+    await view.source.tick();
+    draw(view);
+    assert.ok(!hasId("chat-branch"), String(branch));
+  }
+});
+
+test("a chat that stopped following shows a Latest pill, and clicking it follows the end again", async () => {
+  const { view, cx } = await sessionPane();
+  draw(view);
+  assert.ok(!hasId("chat-latest"), "a chat at the end shows no pill");
+  handler("on_scroll_wheel", "chat-wheel")({ delta: { x: 0, y: 30 } }, cx);
+  at(0, 100, 4300);
+  draw(view);
+  assert.ok(hasId("chat-latest"));
+  assert.ok(globalThis.drawn.includes("Latest"));
+  clickOn("chat-latest", cx);
+  assert.equal(view.stick.pinned, true);
+  draw(view);
+  assert.ok(!hasId("chat-latest"));
+});
 
 test("before Claude Code has started, a session pane's control row says so, disables its controls and opens no list, and after initialize it opens them", async () => {
   const { view, cx } = await sessionPane();

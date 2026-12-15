@@ -228,7 +228,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.11.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.12.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -257,6 +257,90 @@ test("run passes --model and --permission-mode on to Claude Code and into state.
   const current = await waitFor(() => state(ctx).segments.length && state(ctx));
   assert.equal(current.model, "sonnet");
   assert.equal(current.permission_mode, "plan");
+});
+
+function fakeGit(ctx, script) {
+  const bin = join(ctx.base, "git-bin");
+  const calls = join(ctx.base, "git-calls");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s %s\\n' "$PWD" "$*" >> '${calls}'\n${script}\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  return { env: { PATH: `${bin}:${NODE_DIR}` }, calls: () => (existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : []) };
+}
+
+const RESULT = fixture("plain").find((line) => line.dir === "out" && line.msg.type === "result").msg;
+
+test("state.json branch is the session folder's git branch, read at start and again after each result", async (t) => {
+  const ctx = setup(t);
+  const name = join(ctx.base, "branch");
+  const gate = join(ctx.base, "gate-result");
+  writeFileSync(name, "main\n");
+  const git = fakeGit(ctx, `read -r b < '${name}'\necho "$b"`);
+  start(ctx, ["run", "--id", ID], { wire: custom(ctx, [{ dir: "await", msg: gate }, RESULT]), hold: true, env: git.env });
+  assert.equal((await waitFor(() => state(ctx).branch === "main" && state(ctx))).branch, "main");
+  writeFileSync(name, "feat/agent-chat\n");
+  writeFileSync(gate, "");
+  await waitFor(() => state(ctx).branch === "feat/agent-chat");
+  assert.deepEqual(git.calls(), [`${ctx.project} symbolic-ref --short -q HEAD`, `${ctx.project} symbolic-ref --short -q HEAD`]);
+});
+
+const GIT_CALL = (ctx) => `n=0\nwhile read -r _; do n=$((n+1)); done < '${join(ctx.base, "git-calls")}'`;
+
+function branchRun(t, script, limits = {}) {
+  const ctx = setup(t, { limits });
+  const git = fakeGit(ctx, script(ctx));
+  const gate = join(ctx.base, "gate-result");
+  const run = start(ctx, ["run", "--id", ID], { wire: custom(ctx, [{ dir: "await", msg: gate }, RESULT]), hold: true, env: git.env });
+  return { ctx, git, run, result: () => writeFileSync(gate, "") };
+}
+
+test("state.json branch goes back to null when the read after a result finds no branch", async (t) => {
+  const { ctx, result } = branchRun(t, (ctx) => `read -r b < '${join(ctx.base, "branch")}'\n[ "$b" = none ] && exit 1\necho "$b"`);
+  writeFileSync(join(ctx.base, "branch"), "main\n");
+  await waitFor(() => state(ctx).branch === "main");
+  writeFileSync(join(ctx.base, "branch"), "none\n");
+  result();
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result") && state(ctx).branch === null);
+});
+
+test("a git that runs past the git wait is killed, branch stays null, the host goes on, and the read after the next result still works", async (t) => {
+  const { ctx, git, run, result } = branchRun(t, (ctx) => `${GIT_CALL(ctx)}\n[ "$n" = 1 ] && echo $$ > '${join(ctx.base, "git-pid")}' && exec /bin/sleep 5\necho main`, { git: 300 });
+  const pid = await waitFor(() => Number(readFileSync(join(ctx.base, "git-pid"), "utf8")));
+  const began = Date.now();
+  await waitFor(() => !alive(pid), 3000);
+  assert.ok(Date.now() - began < 2000, "killed soon after the git wait, well before its 5 s sleep ends");
+  assert.deepEqual([state(ctx).branch, state(ctx).ended, run.child.exitCode], [null, null, null]);
+  result();
+  await waitFor(() => state(ctx).branch === "main");
+  assert.equal(git.calls().length, 2);
+});
+
+test("only the newest branch read sets state.json branch, so a slow older read that ends last changes nothing", async (t) => {
+  const { ctx, git, result } = branchRun(t, (ctx) => `${GIT_CALL(ctx)}\n[ "$n" = 1 ] && /bin/sleep 1 && echo old && exit 0\necho new`);
+  await waitFor(() => git.calls().length === 1);
+  result();
+  await waitFor(() => state(ctx).branch === "new");
+  await sleep(1500);
+  assert.equal(state(ctx).branch, "new");
+  assert.equal(git.calls().length, 2);
+});
+
+for (const [why, script] of Object.entries({ "is not in a git repository": "echo 'fatal: not a git repository' >&2\nexit 128", "has a detached HEAD": "exit 1", "prints no branch": "exit 0" })) {
+  test(`state.json branch stays null when the session folder ${why}`, async (t) => {
+    const ctx = setup(t);
+    const git = fakeGit(ctx, script);
+    start(ctx, ["run", "--id", ID], { wire: custom(ctx, []), hold: true, env: git.env });
+    await waitFor(() => git.calls().length);
+    await sleep(200);
+    assert.equal(state(ctx).branch, null);
+  });
+}
+
+test("state.json branch is null when no git is on the PATH", async (t) => {
+  const ctx = setup(t);
+  start(ctx, ["run", "--id", ID], { wire: custom(ctx, []), hold: true });
+  const current = await waitFor(() => state(ctx).segments.length && state(ctx));
+  assert.equal(current.branch, null);
 });
 
 test("a resume continues the session state.json names, and starts a new session id otherwise", async (t) => {
@@ -3142,7 +3226,7 @@ test("a refused get_task_output stops the polls of that task, shows no output an
 test("only a foreground local_bash task of the main thread is polled, and going to the background or a result stops its polls", async (t) => {
   const backgrounded = { type: "system", subtype: "task_updated", task_id: "b1", patch: { is_backgrounded: true }, uuid: randomUUID(), session_id: SESSION };
   const { ctx, run } = await session(t, (ctx) => [
-    taskOutput("one"), taskOutput("two"),
+    taskOutput("one"), taskOutput("two"), ...Array.from({ length: 200 }, () => taskOutput("one")),
     out(turn()),
     out(bashTask("bg", "toolu_bg", { is_backgrounded: true })), out(bashTask("nested", "toolu_n", { parent_task_id: "a1" })), out(bashTask("agent", "toolu_a", { task_type: "local_agent" })), out(bashTask("bare", undefined)),
     out(bashTask("b1", "toolu_b1")), out(bashTask("b2", "toolu_b2")),

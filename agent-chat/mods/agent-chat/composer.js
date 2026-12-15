@@ -44,3 +44,13 @@ export function sendButton({ stopping = false, text = "", working = false } = {}
   if (String(text ?? "").trim()) return { label: working ? "Queue" : "Send", act: "send" };
   return working ? { label: "Stop", act: "stop" } : { label: "Send", act: null };
 }
+
+export const RING_STEPS = 8;
+
+const amount = (value) => Number.isFinite(value) && value >= 0;
+
+export function usageShown({ tokens, window, cost } = {}) {
+  const used = amount(tokens) && amount(window) && window > 0 ? Math.min(100, Math.round((tokens / window) * 100)) : null;
+  const ring = used === null ? null : Math.min(used < 100 ? RING_STEPS - 1 : RING_STEPS, Math.max(used > 0 ? 1 : 0, Math.round((used / 100) * RING_STEPS)));
+  return { used, ring, cost: amount(cost) ? `$${cost.toFixed(2)}` : null };
+}

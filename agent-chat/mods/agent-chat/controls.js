@@ -5,6 +5,7 @@ export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const CONFIRM_MODES = ["bypassPermissions", "dontAsk"];
 
 const MODE_LABELS = { default: "Ask first", acceptEdits: "Accept edits", plan: "Plan", auto: "Auto", dontAsk: "Don't ask", bypassPermissions: "Bypass permissions" };
+const EFFORT_SHORT = { low: "low", medium: "medium", high: "high", xhigh: "extra high", max: "max" };
 const EFFORT_LABELS = { low: "Low effort", medium: "Medium effort", high: "High effort", xhigh: "Extra high effort", max: "Max effort" };
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -39,6 +40,8 @@ export const modeLabel = (mode) => MODE_LABELS[mode] ?? mode;
 export const effortOf = (value) => (value === null ? null : EFFORTS.includes(value) ? value : undefined);
 
 export const effortLabel = (effort) => (effort === undefined ? "Effort" : effort === null ? "Default effort" : EFFORT_LABELS[effort]);
+
+export const effortShort = (effort) => (effort === undefined ? "effort" : effort === null ? "default" : EFFORT_SHORT[effort]);
 
 export function createControls() {
   const mine = new Map();

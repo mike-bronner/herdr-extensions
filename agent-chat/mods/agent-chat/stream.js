@@ -8,6 +8,8 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const asText = (value) => (typeof value === "string" ? value : "");
 const asList = (value) => (Array.isArray(value) ? value : []);
 const STATES = ["running", "requires_action", "idle"];
+const amount = (value) => (Number.isFinite(value) && value >= 0 ? value : null);
+const windowOf = (usage, model) => (isObject(usage) && model ? (usage[model] ?? usage[model.replace(/\[[^\]]*\]$/, "")])?.contextWindow : undefined);
 
 export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, rows = WINDOW_ROWS, bytes = WINDOW_BYTES, remembered = SEEN_LIMIT } = {}) {
   const reader = createReader({ rows, bytes, remembered });
@@ -198,6 +200,8 @@ export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, r
       error: message.is_error === true,
       reason: asText(message.terminal_reason),
       denials: asList(message.permission_denials).filter(isObject).map((denial) => ({ tool: asText(denial.tool_name), id: asText(denial.tool_use_id) })),
+      cost: amount(message.total_cost_usd),
+      window: amount(windowOf(message.modelUsage, session.model)),
     };
     reader.accept({ type: "system", subtype: "turn_duration", uuid: asText(message.uuid), timestamp: null });
   }

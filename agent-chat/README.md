@@ -119,11 +119,17 @@ This folder has two mods:
     stop within 8 s, the host ends it, and the chat offers **Resume**.
   - A turn with no output from Claude Code for 90 s gets a notice. The turn
     goes on, because a long tool run can be quiet.
-- Shows the session's model, permission mode and effort above the box.
-  Click one to pick another value. Bypass permissions and Don't ask ask you
-  to confirm first.
+- Shows the session's model, effort and permission mode in the box's bottom
+  row. Click one to pick another value. Bypass permissions and Don't ask ask
+  you to confirm first.
+- Shows the context used and the session cost beside them, once Claude Code
+  reports them at the end of a turn. The cost is the `total_cost_usd` of
+  Claude Code's last turn result.
+- Shows the git branch of the session's folder below the box. The host reads
+  it at start and after each turn, on the session's machine.
 - Stays at the bottom as new rows arrive. Scroll up to read, and it stops
-  following until you come back to the end, or press End or Shift+G.
+  following until you come back to the end, press End or Shift+G, or click
+  the **Latest** pill above the box.
 - Shows the last 150 rows. **Show 150 earlier** at the top loads more.
 
 ## Start a chat

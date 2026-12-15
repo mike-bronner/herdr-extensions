@@ -363,7 +363,26 @@ test("session facts come from init and status, and the result is kept", () => {
   assert.deepEqual([session.id, session.model, session.cwd, session.version], [init.at(-1).session_id, init.at(-1).model, init.at(-1).cwd, init.at(-1).claude_code_version]);
   assert.ok(changes.length > 0);
   for (const [before, after, sent] of changes) assert.deepEqual([after, before === sent], [sent, false]);
-  assert.deepEqual(session.result, { subtype: "success", error: false, reason: "completed", denials: [] });
+  const last = wire("controls").findLast((message) => message.type === "result");
+  assert.deepEqual(session.result, { subtype: "success", error: false, reason: "completed", denials: [], cost: last.total_cost_usd, window: last.modelUsage[init.at(-1).model].contextWindow });
+});
+
+test("the result keeps the session cost and the session model's context window, and null for either when it is missing or not a usable number", () => {
+  const init = { type: "system", subtype: "init", session_id: "s", model: "claude-fable-5-2[1m]" };
+  const result = (extra) => ({ type: "result", subtype: "success", uuid: "r", ...extra });
+  const facts = (...messages) => {
+    const stream = createStream();
+    for (const message of messages) stream.take(message);
+    const { cost, window } = stream.session().result;
+    return { cost, window };
+  };
+  const usage = { "claude-haiku-5-5": { contextWindow: 200000 }, "claude-fable-5-2": { contextWindow: 1000000 } };
+  assert.deepEqual(facts(init, result({ total_cost_usd: 6.89, modelUsage: usage })), { cost: 6.89, window: 1000000 }, "a model id with a [1m] tag finds its plain entry");
+  assert.deepEqual(facts(init, result({ total_cost_usd: 0, modelUsage: { ...usage, "claude-fable-5-2[1m]": { contextWindow: 2000000 } } })), { cost: 0, window: 2000000 }, "an exact entry wins");
+  assert.deepEqual(facts(result({ total_cost_usd: 1, modelUsage: usage })), { cost: 1, window: null }, "no init, so no model to look up");
+  assert.deepEqual(facts(init, result({ modelUsage: { "claude-haiku-5-5": { contextWindow: 200000 } } })), { cost: null, window: null }, "no cost, and no entry for the session model");
+  for (const bad of [-1, "6.89", NaN, Infinity, null]) assert.deepEqual(facts(init, result({ total_cost_usd: bad, modelUsage: { "claude-fable-5-2": { contextWindow: bad } } })), { cost: null, window: null }, String(bad));
+  assert.deepEqual(facts(init, result({ modelUsage: "x" })), { cost: null, window: null });
 });
 
 test("the result keeps permission denials and an aborted turn's reason", () => {

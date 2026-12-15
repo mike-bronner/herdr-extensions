@@ -13,7 +13,7 @@ import { HOST_MS, readHost } from "./hostview.js";
 import { HOSTED_KEY, SWITCHING_KEY, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
-import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, modeLabel, modelsOf, shownModel } from "./controls.js";
+import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
 import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
 import { createSource, streamSink } from "./source.js";
@@ -21,7 +21,7 @@ import { upgradeDue } from "./upgrade.js";
 import { createTasks, sessionCrew, sessionHeading } from "./tasks.js";
 import { createStream } from "./stream.js";
 import { STARTING_LIST, endsSession, isCommandsChanged, matching, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
-import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, sendButton } from "./composer.js";
+import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, sendButton, usageShown } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
@@ -47,7 +47,12 @@ const FILE_ICON = "mods/agent-chat/file.svg";
 const PAPERCLIP_ICON = "mods/agent-chat/paperclip.svg";
 const CLEAR_ICON = "mods/agent-chat/x.svg";
 const SEND_ICONS = { Send: "mods/agent-chat/arrow-up.svg", Queue: "mods/agent-chat/clock.svg", Stop: "mods/agent-chat/square.svg" };
-const COMPOSE_HINT = "Message Claude · Enter sends · Shift+Enter adds a line · drop files anywhere";
+const CONTROL_ICONS = { model: "mods/agent-chat/bot.svg", effort: "mods/agent-chat/sparkles.svg", mode: "mods/agent-chat/shield.svg" };
+const CHEVRON_ICON = "mods/agent-chat/chevron-down.svg";
+const BRANCH_ICON = "mods/agent-chat/git-branch.svg";
+const LATEST_ICON = "mods/agent-chat/arrow-down.svg";
+const ringIcon = (step) => `mods/agent-chat/ring-${step}.svg`;
+const COMPOSE_HINT = "Message Claude Code…";
 const COMPOSE_PAD = 4;
 const COMPOSE_TEXT = 14;
 const COMPOSE_LINE = "20px";
@@ -691,7 +696,7 @@ export default class AgentChat extends View {
     const outbox = this.held?.outbox ?? createOutbox();
     this.held = null;
     const tasks = createTasks();
-    const feed = { ready: false, version: (this.feed?.version ?? 0) + 1, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => ({ ...sink.stream().lead(), ...tasks.lead() }), agents: () => tasks.agents() };
+    const feed = { ready: false, version: (this.feed?.version ?? 0) + 1, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => ({ ...sink.stream().lead(), ...tasks.lead() }), agents: () => tasks.agents(), result: () => sink.stream().session().result };
     const changed = (patch = {}) => this.chatChanged(patch, cx);
     const learn = (take) => {
       take(this.known);
@@ -719,8 +724,8 @@ export default class AgentChat extends View {
         tasks.state(state);
         if (requests.state(state)) this.requestCards(cx);
         const queued = outbox.state(state);
-        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, ...(machine ? {} : { cwd: state.cwd }) };
-        const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session", "pid"].some((key) => patch[key] !== this.chat[key]);
+        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, branch: textOf(state.branch) ?? null, ...(machine ? {} : { cwd: state.cwd }) };
+        const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session", "pid", "branch"].some((key) => patch[key] !== this.chat[key]);
         if (!upgradeTried && upgradeDue(state, ready.version) && !outbox.busy() && !controls.busy()) {
           upgradeTried = true;
           this.upgradeHost(cx);
@@ -1610,7 +1615,25 @@ export default class AgentChat extends View {
         .child(`Show ${Math.min(WINDOW, start)} earlier`)))
       .children(this.rowsOf(t, shown, start, selected))
       .child(div().id("chat-end").h(12)))
-      .child(Scrollbar.vertical("chat-rows").absolute().inset_0());
+      .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
+      .when(!this.stick.pinned, (el) => el.child(this.latestPill(t)));
+  }
+
+  latestPill(t) {
+    return h_flex().absolute().left(0).right(0).bottom(8).justify_center()
+      .child(h_flex().id("chat-latest").flex_none().gap(4).items_center().px(10).py(3).rounded_full().border_1().border_color(t.border).bg(t.raised).shadow_sm()
+        .text_size(12).text_color(t.foreground).cursor_pointer()
+        .accessibility_label("Jump to the latest message")
+        .tooltip("Latest · End")
+        .hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.apply("latest");
+          cx.notify();
+        })
+        .child(svg(LATEST_ICON).flex_none().size(12).text_color(t.foreground))
+        .child("Latest"));
   }
 
   viewing(t) {
@@ -2177,40 +2200,77 @@ export default class AgentChat extends View {
     const sendIcon = stopping ? null : SEND_ICONS[send.label];
     const items = this.menuItems(text);
     const loading = this.menuLoading(text);
-    return v_flex().id("chat-composer").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(6)
+    const branch = this.chat.branch;
+    return v_flex().id("chat-composer").flex_none().px(12).pt(4).pb(8).child(column().gap(6)
       .when(Boolean(note), (el) => el.child(div().id("chat-composer-note").text_size(12).text_color(t.blocked).whitespace_normal().child(note)))
-      .child(this.controlsRow(t))
+      .child(this.controlPanels(t))
       .when(items.length > 0, (el) => el.child(this.commandList(t, items)))
       .when(loading, (el) => el.child(div().id("chat-commands-loading").px(8).py(3).rounded(8).border_1().border_color(t.border).bg(t.background).text_size(12).text_color(t.dim).child("Loading this session's commands…")))
-      .child(v_flex().id("chat-compose-field").px(4).py(4).gap(6).rounded(8).border_1().border_color(this.composing ? t.accent : t.border).bg(t.background)
+      .child(v_flex().id("chat-compose-field").px(10).pt(8).pb(6).gap(6).rounded(12).border_1().border_color(this.composing ? t.accent : t.border).bg(t.surface)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => this.box.focus())
-        .when(this.files.length > 0, (el) => el.child(div().px(4).pt(2).child(this.chipRow(t, "chat-files", this.files))))
-        .child(h_flex().id("chat-composer-row").gap(2).items_end()
+        .when(this.files.length > 0, (el) => el.child(div().pt(2).child(this.chipRow(t, "chat-files", this.files))))
+        .child(div().id("chat-compose-box").relative().w_full().min_w(0).p(COMPOSE_PAD)
+          .on_key_down((e, cx) => this.composeKey(e, cx))
+          .when(items.length > 0 || loading, (el) => Object.entries(MENU_ACTIONS).reduce((box, [act, action]) => box.on_action(action, (_e, cx) => this.menuAction(act, cx)), el.key_context(MENU_CONTEXT)))
+          .child(Textarea.new(this.box).id("chat-compose-input").w_full().p(0).text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.foreground))
+          .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(COMPOSE_PAD).left(COMPOSE_PAD).right(COMPOSE_PAD).truncate().text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.dim).child(COMPOSE_HINT))))
+        .child(h_flex().id("chat-composer-row").gap(2).items_center().min_w(0)
           .child(button("chat-compose-files", PAPERCLIP_ICON, "Attach files", "Attach files · ⌘O, or drop them anywhere · ⌥⇥ moves to them", true, (cx) => this.pick(cx)))
-          .child(div().id("chat-compose-box").relative().flex_1().min_w(0).p(COMPOSE_PAD)
-            .on_key_down((e, cx) => this.composeKey(e, cx))
-            .when(items.length > 0 || loading, (el) => Object.entries(MENU_ACTIONS).reduce((box, [act, action]) => box.on_action(action, (_e, cx) => this.menuAction(act, cx)), el.key_context(MENU_CONTEXT)))
-            .child(Textarea.new(this.box).id("chat-compose-input").w_full().p(0).text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.foreground))
-            .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(COMPOSE_PAD).left(COMPOSE_PAD).right(COMPOSE_PAD).truncate().text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.dim).child(COMPOSE_HINT))))
+          .child(this.controlChips(t))
+          .children(this.usageMeter(t))
+          .child(div().flex_1())
           .when(Boolean(text || this.files.length), (el) => el.child(button("chat-compose-clear", CLEAR_ICON, "Clear the message", "Clear · ⌘⇧⌫", true, (cx) => this.clearDraft(cx))))
-          .child(button("chat-compose-send", sendIcon, send.label, SEND_TIPS[send.label] ?? send.label, Boolean(send.act), (cx) => (send.act === "stop" ? this.stopTurn(cx) : this.sendChat(cx)))))));
+          .child(this.sendButton(t, sendIcon, send, (cx) => (send.act === "stop" ? this.stopTurn(cx) : this.sendChat(cx))))))
+      .when(Boolean(branch), (el) => el.child(h_flex().id("chat-branch").justify_end().gap(4).items_center().px(4).text_size(11).text_color(t.dim)
+        .tooltip("The session folder's git branch")
+        .child(svg(BRANCH_ICON).flex_none().size(12).text_color(t.dim))
+        .child(div().id("chat-branch-name").min_w(0).truncate().child(branch)))));
   }
 
-  controlsRow(t) {
+  sendButton(t, icon, send, act) {
+    const enabled = Boolean(send.act);
+    return div().id("chat-compose-send").flex_none().size(28).rounded(8).flex().items_center().justify_center()
+      .bg(enabled ? t.foreground : t.hover)
+      .accessibility_label(send.label)
+      .disabled(!enabled)
+      .tooltip(SEND_TIPS[send.label] ?? send.label)
+      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.85)))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        act(cx);
+        cx.notify();
+      })
+      .child(icon ? svg(icon).flex_none().size(16).text_color(enabled ? t.background : t.dim) : div().text_size(14).text_color(t.dim).frames(SPINNER, 90));
+  }
+
+  usageMeter(t) {
+    const result = this.feed?.result?.() ?? null;
+    const { used, ring, cost } = usageShown({ tokens: this.feed?.lead?.()?.tokens, window: result?.window, cost: result?.cost });
+    if (used === null && cost === null) return [];
+    return [h_flex().id("chat-usage").flex_none().ml(4).gap(6).items_center().text_size(12).text_color(t.dim)
+      .when(used !== null, (el) => el.child(h_flex().id("chat-usage-context").gap(4).items_center()
+        .tooltip("Context used")
+        .accessibility_label(`${used}% of the context used`)
+        .child(svg(ringIcon(ring)).flex_none().size(14).text_color(t.dim))
+        .child(`${used}%`)))
+      .when(cost !== null, (el) => el.child(div().id("chat-usage-cost").tooltip("Session cost, as Claude Code reports it").accessibility_label(`Session cost ${cost}`).child(cost)))];
+  }
+
+  controlChips(t) {
     const shown = this.controlValues();
     const live = this.controlsReady();
-    const waiting = !live && !this.chat.end;
-    const labels = { model: shown.model?.label ?? "Model", mode: modeLabel(shown.mode), effort: effortLabel(shown.effort) };
+    const labels = { model: shown.model?.label ?? "Model", effort: effortShort(shown.effort), mode: modeLabel(shown.mode) };
     const chip = (key) => {
       const busy = Boolean(this.controls?.sending(CONTROL_COMMANDS[key]));
-      return h_flex().id(`chat-control-${key}`).flex_none().min_w(0).max_w(200).px(8).py(2).gap(4).items_center().rounded(6).border_1()
-        .border_color(this.picker === key ? t.accent : t.border)
-        .text_size(12).text_color(live ? t.foreground : t.dim)
+      const ink = this.picker === key ? t.foreground : t.dim;
+      return h_flex().id(`chat-control-${key}`).flex_shrink(1).min_w(0).max_w(180).px(6).py(2).gap(4).items_center().rounded(6)
+        .text_size(12).text_color(ink)
         .accessibility_label(CONTROL_NAMES[CONTROL_COMMANDS[key]])
         .tooltip(CONTROL_NAMES[CONTROL_COMMANDS[key]])
         .disabled(!live)
-        .when(live, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+        .when(live, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -2219,9 +2279,17 @@ export default class AgentChat extends View {
           this.confirming = null;
           cx.notify();
         })
+        .child(svg(CONTROL_ICONS[key]).flex_none().size(13).text_color(ink))
         .child(div().min_w(0).truncate().child(labels[key]))
-        .child(busy ? div().flex_none().text_color(t.dim).frames(SPINNER, 90) : div().flex_none().text_color(t.dim).child("▾"));
+        .child(busy ? div().flex_none().text_color(t.dim).frames(SPINNER, 90) : svg(CHEVRON_ICON).flex_none().size(12).text_color(t.dim));
     };
+    return h_flex().id("chat-control-row").flex_shrink(1).min_w(0).gap(2).items_center().child(chip("model")).child(chip("effort")).child(chip("mode"));
+  }
+
+  controlPanels(t) {
+    const shown = this.controlValues();
+    const live = this.controlsReady();
+    const waiting = !live && !this.chat.end;
     const options = this.picker && live ? this.controlOptions(this.picker, shown) : [];
     return v_flex().id("chat-controls").gap(4)
       .when(Boolean(this.picker && live), (el) => el.child(v_flex().id("chat-control-list").py(4).rounded(8).border_1().border_color(t.border).bg(t.background)
@@ -2236,8 +2304,7 @@ export default class AgentChat extends View {
           .child(div().flex_none().w(12).text_color(t.accent).child(option.on ? "✓" : ""))
           .child(div().flex_1().min_w(0).truncate().child(option.label))))))
       .when(Boolean(this.confirming && live), (el) => el.child(this.modeConfirm(t)))
-      .child(h_flex().id("chat-control-row").gap(6).items_center().child(chip("model")).child(chip("mode")).child(chip("effort"))
-        .when(waiting, (el) => el.child(div().id("chat-controls-wait").min_w(0).text_size(12).text_color(t.dim).whitespace_normal().child("You can change these once Claude Code has started."))));
+      .when(waiting, (el) => el.child(div().id("chat-controls-wait").px(4).min_w(0).text_size(12).text_color(t.dim).whitespace_normal().child("You can change the model, effort and mode once Claude Code has started.")));
   }
 
   modeConfirm(t) {

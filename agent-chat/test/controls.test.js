@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortOf, modelsOf, shownModel } from "../mods/agent-chat/controls.js";
+import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortOf, effortShort, modelsOf, shownModel } from "../mods/agent-chat/controls.js";
 
 const FROM = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
 const cmd = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -43,6 +43,12 @@ test("an effort from state.json is a known level or null, and anything else coun
   for (const level of EFFORTS) assert.equal(effortOf(level), level);
   assert.equal(effortOf(null), null);
   for (const value of [undefined, "extreme", 3, "", {}]) assert.equal(effortOf(value), undefined);
+});
+
+test("the composer's effort picker reads default for the model's default, the level's short name for a level, and effort while it is unknown", () => {
+  assert.equal(effortShort(null), "default");
+  assert.equal(effortShort(undefined), "effort");
+  assert.deepEqual(EFFORTS.map(effortShort), ["low", "medium", "high", "extra high", "max"]);
 });
 
 test("the model list comes from init.json models, by value, skipping entries with no value and repeats", () => {

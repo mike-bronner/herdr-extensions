@@ -172,6 +172,7 @@ uses is stated there.
 | attach read | 1 MiB | Log the mod reads when it attaches |
 | retention | 30 days | How long an ended or lost host's folder stays |
 | mise wait | 5 s | Run time of `mise env` when the host loads a folder's environment |
+| git wait | 5 s | Run time of the `git` call that reads `state.json` `branch` |
 | settle | 400 ms | Wait after a `result` before the host sets `idle`, when Claude Code sends no `session_state_changed` |
 | quiet | 90 s | Time a running turn may pass with no output from Claude Code before the host writes a notice |
 | interrupt wait | 8 s | Time Claude Code has to end the turn after `interrupt`, before the host ends Claude Code |
@@ -713,6 +714,7 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   "beat_at": 1795430460000,
   "session_id": "5f0c…",
   "cwd": "/Users/you/Developer/project",
+  "branch": "main",
   "model": "claude-opus-5-5",
   "permission_mode": "default",
   "effort": null,
@@ -758,6 +760,12 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
     is queued. Once the first `session_state_changed` has come, the host
     derives nothing more and waits for Claude Code's own `idle`. When
     events come, Claude Code's `running` comes before `system/init`.
+- `branch` is the git branch of `cwd`, from `git symbolic-ref --short -q
+  HEAD` run in `cwd` at start and after each `result`. Only the newest
+  read's answer counts. It is null until the first read ends. It is also
+  null when `cwd` is not in a git repository, `HEAD` is detached, git is
+  not on the `PATH`, or git does not answer within **git wait**. A mod
+  treats an absent `branch` as unknown.
 - `model` starts as `--model`, or null, then follows each `system/init` and
   `set_model` result. `permission_mode` starts as `--permission-mode`, or
   `default`, then follows each `system/init`, `system/status` and

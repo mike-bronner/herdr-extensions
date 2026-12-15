@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, chmodSync, constants, copyFileSync, cpSync, createReadStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
@@ -57,6 +57,7 @@ const LIMITS = {
   historyBytes: 4 * MIB,
   folderName: 200,
   mise: 5000,
+  git: 5000,
   settle: 400,
   quiet: 90000,
   interruptWait: 8000,
@@ -382,6 +383,12 @@ function loadMise(cwd) {
     const env = JSON.parse(execFileSync(mise, ["env", "--json"], { cwd, encoding: "utf8", timeout: LIMITS.mise, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] }));
     if (isObject(env) && Object.values(env).every((value) => typeof value === "string")) Object.assign(process.env, env);
   } catch {}
+}
+
+function readBranch(cwd, done) {
+  const git = onPath("git");
+  if (!git) return done(null);
+  execFile(git, ["symbolic-ref", "--short", "-q", "HEAD"], { cwd, encoding: "utf8", timeout: LIMITS.git, killSignal: "SIGKILL" }, (error, out) => done(error ? null : out.trim() || null));
 }
 
 function childEnv() {
@@ -1351,7 +1358,7 @@ async function run(args) {
   };
   for (const name of SIGNALS) process.on(name, catchSignal);
   const now = Date.now();
-  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), model: opts.model ?? null, permission_mode: opts.permissionMode ?? "default", effort: null, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], ended: null };
+  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), branch: null, model: opts.model ?? null, permission_mode: opts.permissionMode ?? "default", effort: null, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], ended: null };
   let pending = null;
   let lost = false;
   const saveState = () => {
@@ -1385,6 +1392,16 @@ async function run(args) {
     if (!pending && !state.ended && !lost) pending = setImmediate(saveState);
   };
   saveState();
+  let branchReads = 0;
+  const branch = () => {
+    const read = ++branchReads;
+    readBranch(state.cwd, (name) => {
+      if (read !== branchReads || name === state.branch) return;
+      state.branch = name;
+      changed();
+    });
+  };
+  branch();
   const log = createLog(dir, state, changed);
   const notices = createNotices(log);
   const live = createLive(dir, runNumber);
@@ -1492,7 +1509,10 @@ async function run(args) {
         else {
           const line = log({ kind: "sdk", msg });
           if (msg.type === "assistant") live.assistant(msg, line.seq);
-          if (msg.type === "result") live.turnEnded();
+          if (msg.type === "result") {
+            live.turnEnded();
+            branch();
+          }
           observe(state, msg);
           outputs.observe(msg);
           talk.observe(msg);

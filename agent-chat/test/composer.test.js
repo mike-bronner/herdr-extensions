@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { afterEnter, boxKey, draftKey, openFence, sendButton, withoutNewline } from "../mods/agent-chat/composer.js";
+import { RING_STEPS, afterEnter, boxKey, draftKey, openFence, sendButton, usageShown, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 
@@ -85,3 +85,18 @@ test("boxKey reads Cmd+O as pick, Cmd+Shift+Backspace as clear and Option+Tab as
   assert.equal(boxKey(undefined), null);
 });
 
+
+test("usageShown gives the context used as a whole percent with its ring step, and the cost in dollars and cents", () => {
+  assert.deepEqual(usageShown({ tokens: 481000, window: 1000000, cost: 6.8912 }), { used: 48, ring: 4, cost: "$6.89" });
+  assert.deepEqual(usageShown({ tokens: 0, window: 200000, cost: 0 }), { used: 0, ring: 0, cost: "$0.00" });
+  assert.deepEqual(usageShown({ tokens: 1000, window: 200000 }), { used: 1, ring: 1, cost: null }, "any use shows at least one ring step");
+  assert.deepEqual(usageShown({ tokens: 99000, window: 100000 }), { used: 99, ring: RING_STEPS - 1, cost: null }, "only a full context fills the ring");
+  assert.deepEqual(usageShown({ tokens: 100000, window: 100000 }), { used: 100, ring: RING_STEPS, cost: null });
+  assert.deepEqual(usageShown({ tokens: 250000, window: 200000 }), { used: 100, ring: RING_STEPS, cost: null }, "use past the window stays at 100");
+});
+
+test("usageShown shows no percent without both a token count and a context window, and no cost unless it is a usable number", () => {
+  for (const [tokens, window] of [[undefined, 1000], [1000, undefined], [1000, 0], [-1, 1000], [1000, -5], [NaN, 1000], [1000, Infinity], ["10", 1000]]) assert.deepEqual(usageShown({ tokens, window }), { used: null, ring: null, cost: null }, `${tokens}/${window}`);
+  for (const cost of [null, undefined, -0.01, NaN, Infinity, "6.89"]) assert.equal(usageShown({ cost }).cost, null, String(cost));
+  assert.deepEqual(usageShown(), { used: null, ring: null, cost: null });
+});
