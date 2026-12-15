@@ -228,7 +228,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.12.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.13.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -520,6 +520,27 @@ test("a resume whose transcript is only under ~/.claude copies it and its sessio
   assert.deepEqual(readdirSync(projectsOf(ctx, config)).sort(), [ID, `${ID}.jsonl`].sort());
   assert.ok(existsSync(source));
   assert.ok(existsSync(join(projectsOf(ctx, join(ctx.home, ".claude")), ID, "subagents", "agent-a.jsonl")));
+});
+
+test("a resume with --adopt copies the transcript from that account folder into the CLAUDE_CONFIG_DIR, resumes from the copy, and leaves ~/.claude unread", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "claude-insight");
+  const other = join(ctx.base, "claude-other");
+  const source = writeTranscript(ctx, ID, [userEntry(1, "other", { parentUuid: null })], other);
+  writeTranscript(ctx, ID, [userEntry(2, "home", { parentUuid: null })]);
+  const result = await host(ctx, ["run", "--id", ID, "--resume", "--adopt", other], { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.equal(flag(result.record[0].argv, "resume"), ID);
+  assert.deepEqual(historyOf(log(ctx)).map((msg) => msg.message.content), ["other"]);
+  assert.equal(readFileSync(join(projectsOf(ctx, config), `${ID}.jsonl`), "utf8"), readFileSync(source, "utf8"));
+  assert.ok(existsSync(source));
+});
+
+test("a resume with --adopt whose folder holds no transcript still copies the one under ~/.claude", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "claude-insight");
+  writeTranscript(ctx, ID, [userEntry(1, "home", { parentUuid: null })]);
+  await host(ctx, ["run", "--id", ID, "--resume", "--adopt", join(ctx.base, "empty")], { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.deepEqual(historyOf(log(ctx)).map((msg) => msg.message.content), ["home"]);
 });
 
 test("a resume never overwrites a transcript or a session folder that the CLAUDE_CONFIG_DIR already holds", async (t) => {
@@ -842,6 +863,7 @@ test("run takes the folder's mise environment: mise env --json runs in the sessi
   assert.equal(result.code, 0);
   assert.equal(readFileSync(call, "utf8"), `${ctx.project} env --json`);
   assert.deepEqual([result.record[0].env.CLAUDE_CONFIG_DIR, result.record[0].env.FROM_MISE], [config, "yes"]);
+  assert.equal(state(ctx).config_dir, config, "state.json records the account folder Claude Code ran under");
 });
 
 test("without --claude, run takes the claude on the PATH that mise sets", async (t) => {
@@ -877,6 +899,15 @@ test("with no mise, run starts with the environment it was given", async (t) => 
   const result = await host(ctx, ["run", "--id", ID], { env: { CLAUDE_CONFIG_DIR: "/given" } });
   assert.equal(result.code, 0);
   assert.equal(result.record[0].env.CLAUDE_CONFIG_DIR, "/given");
+  assert.equal(state(ctx).config_dir, "/given");
+});
+
+test("with no CLAUDE_CONFIG_DIR and no mise, state.json records ~/.claude as the account folder", async (t) => {
+  const ctx = setup(t);
+  const result = await host(ctx, ["run", "--id", ID]);
+  assert.equal(result.code, 0);
+  assert.equal(result.record[0].env.CLAUDE_CONFIG_DIR, undefined);
+  assert.equal(state(ctx).config_dir, join(ctx.home, ".claude"));
 });
 
 const BROKEN_MISE = {
@@ -1215,6 +1246,8 @@ for (const [label, args] of [
   ["an argument given twice", ["run", "--id", ID, "--id", OTHER]],
   ["--resume given twice", ["run", "--id", ID, "--resume", "--resume"]],
   ["an unknown permission mode", ["run", "--id", ID, "--permission-mode", "yolo"]],
+  ["--adopt without --resume", ["run", "--id", ID, "--adopt", "/x/.claude"]],
+  ["a relative --adopt", ["run", "--id", ID, "--resume", "--adopt", "x/.claude"]],
   ["an unknown subcommand", ["walk", "--id", ID]],
   ["no subcommand", []],
 ]) {

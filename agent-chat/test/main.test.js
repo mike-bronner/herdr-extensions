@@ -67,7 +67,7 @@ const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-cha
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
-const { EXIT_WAIT_MS } = await import("../mods/agent-chat/continue.js");
+const { EXIT_WAIT_MS, transcriptArgs } = await import("../mods/agent-chat/continue.js");
 const { SWITCHING_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
 const { filesKey } = await import("../mods/agent-chat/attach.js");
@@ -318,7 +318,7 @@ async function newChatFrom(target, list = chatSpaces(), setup = null) {
   globalThis.host.exec = async (command, args, options) => {
     if (args[1] === "version") return { code: 0, stdout: JSON.stringify({ ...OWN, node: "v24.1.0" }), stderr: "" };
     if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
-    if (args[0] === "-e") return record && args[2] === String(record.pid) ? { code: 0, stdout: JSON.stringify(record), stderr: "" } : { code: 1, stdout: "", stderr: "ENOENT" };
+    if (args[0] === "-e") return record && args[2] === String(record.pid) ? { code: 0, stdout: JSON.stringify({ dir: "/Users/me/.claude-work", record }), stderr: "" } : { code: 1, stdout: "", stderr: "ENOENT" };
     if (args[1] === "sessions") return { code: 0, stdout: JSON.stringify({ sessions: [] }), stderr: "" };
     return exec(command, args, options);
   };
@@ -3849,7 +3849,7 @@ function continueMachine(t, { sessions = () => [continueEntry(CONTINUE_ID)], rem
     calls.push(["exec", command, args, options]);
     if (args[1] === "version") return { code: 0, stdout: JSON.stringify({ ...OWN, node: "v24.1.0" }), stderr: "" };
     if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
-    if (args[0] === "-e") return record && args[2] === String(record.pid) ? { code: 0, stdout: JSON.stringify(record), stderr: "" } : { code: 1, stdout: "", stderr: "ENOENT" };
+    if (args[0] === "-e") return record && args[2] === String(record.pid) ? { code: 0, stdout: JSON.stringify({ dir: "/Users/me/.claude-work", record }), stderr: "" } : { code: 1, stdout: "", stderr: "ENOENT" };
     if (args[1] === "sessions") return { code: 0, stdout: JSON.stringify({ sessions: sessions(args) }), stderr: "" };
     if (args[1] === "tail") {
       const id = args[args.indexOf("--id") + 1];
@@ -4216,7 +4216,7 @@ function listen() {
   return listening;
 }
 
-function switchMachine(calls, listening, { address = "t77", machine = null, sessions = () => [continueEntry(SESSION_ID)], shows = true } = {}) {
+function switchMachine(calls, listening, { address = "t77", machine = null, sessions = () => [continueEntry(SESSION_ID)], shows = true, configDir = null } = {}) {
   const prefix = machine ? `${machine}/` : "";
   livePanes = [{ pane: `${prefix}${SWITCH_PANE}`, terminal: null, mod: "agent-chat", tab: machine ? "vps/tab7" : "tab1" }];
   liveSpaces = chatSpaces();
@@ -4231,7 +4231,7 @@ function switchMachine(calls, listening, { address = "t77", machine = null, sess
   globalThis.host.exec = async (command, args, options) => {
     if (args[1] !== "sessions") return exec(command, args, options);
     calls.push(["exec", command, args, options]);
-    return { code: 0, stdout: JSON.stringify({ sessions: sessions() }), stderr: "" };
+    return { code: 0, stdout: JSON.stringify({ sessions: sessions(), ...(configDir ? { config_dir: configDir } : {}) }), stderr: "" };
   };
   globalThis.host.run = (name, args) => {
     commands.push([name, args]);
@@ -4253,7 +4253,7 @@ function switchMachine(calls, listening, { address = "t77", machine = null, sess
 test("Terminal in a hosted chat pane's header puts a terminal gated on the host's pid in the chat's place, then sends the host's stop, and closes the chat once the host ended and claude --resume runs, across the copies", async () => {
   const { terminalInPlace } = await import("../mods/agent-chat-pane/main.js");
   const listening = listen();
-  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo", config_dir: "/Users/me/.claude-work" } });
   switchMachine(calls, listening);
   store["agent-chat.hosted"] = { [SWITCH_PANE]: { session: SESSION_ID, machine: null } };
   terminalInPlace(SWITCH_PANE);
@@ -4264,9 +4264,10 @@ test("Terminal in a hosted chat pane's header puts a terminal gated on the host'
   await settle();
   assert.deepEqual(commands, [
     ["agent-chat.switch", undefined],
-    ["pane.split", splitArgs({ id: SESSION_ID, pane: SWITCH_PANE, cwd: "/work/demo", pid: HOST_PID })],
+    ["pane.split", splitArgs({ id: SESSION_ID, pane: SWITCH_PANE, cwd: "/work/demo", pid: HOST_PID, configDir: "/Users/me/.claude-work" })],
     ["pane.zoom", { pane: "term-new" }],
   ], "the terminal covers the chat before the stop, and the chat stays while the host runs");
+  assert.equal(commands[1][1].argv[7], "/Users/me/.claude-work", "Claude Code starts under the account folder the host recorded");
   assert.deepEqual(labels(calls), [labelArgs("t77", SESSION_ID)]);
   hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
   await view.source.tick();
@@ -4278,13 +4279,32 @@ test("Terminal in a hosted chat pane's header puts a terminal gated on the host'
   assert.deepEqual(store["agent-chat.switching"], {});
 });
 
+for (const [label, patch] of [["a relative config_dir", { config_dir: "relative/x" }], ["no config_dir", {}]]) {
+  test(`Terminal on a hosted chat whose state.json has ${label} starts Claude Code under the account folder the sessions reply names`, async () => {
+    const { terminalInPlace } = await import("../mods/agent-chat-pane/main.js");
+    const listening = listen();
+    const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo", ...patch } });
+    switchMachine(calls, listening, { configDir: "/Users/me/.claude-insight" });
+    store["agent-chat.hosted"] = { [SWITCH_PANE]: { session: SESSION_ID, machine: null } };
+    terminalInPlace(SWITCH_PANE);
+    await until(() => controlFiles("stop").length === 1);
+    await settle();
+    assert.deepEqual(splits(), [splitArgs({ id: SESSION_ID, pane: SWITCH_PANE, cwd: "/work/demo", pid: HOST_PID, configDir: "/Users/me/.claude-insight" })]);
+    assert.equal(splits()[0].argv[7], "/Users/me/.claude-insight");
+    hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+    await view.source.tick();
+    await until(() => commands.some(([name]) => name === "pane.close"));
+    assert.deepEqual(notes, []);
+  });
+}
+
 test("Terminal on a remote hosted chat pane opens the terminal on that machine, stops the host through send, and closes the chat once the tail shows its exit", async () => {
   const { terminalInPlace } = await import("../mods/agent-chat-pane/main.js");
   const listening = listen();
   let ended;
   const exit = { seq: 1, at: 1, ...exitOf("stopped") };
   const state = { protocol: 1, version: OWN.version, id: SESSION_ID, run: 1, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, cwd: "/home/me/site" };
-  const { view, calls } = await remotePane({ state: { cwd: "/home/me/site" }, wait: () => new Promise((resolve) => (ended = resolve)) });
+  const { view, calls } = await remotePane({ state: { cwd: "/home/me/site", config_dir: "/home/me/.claude-work" }, wait: () => new Promise((resolve) => (ended = resolve)) });
   switchMachine(calls, listening, { address: "vps/t77", machine: "vps" });
   store["agent-chat.hosted"] = { [`vps/${SWITCH_PANE}`]: { session: SESSION_ID, machine: "vps" } };
   terminalInPlace(`vps/${SWITCH_PANE}`);
@@ -4293,7 +4313,8 @@ test("Terminal on a remote hosted chat pane opens the terminal on that machine, 
   assert.equal(sent()[0][0].cmd, "stop");
   assert.equal(sent()[0][1].on, "vps");
   await settle();
-  assert.deepEqual(splits(), [splitArgs({ id: SESSION_ID, pane: `vps/${SWITCH_PANE}`, cwd: "/home/me/site", pid: HOST_PID })]);
+  assert.deepEqual(splits(), [splitArgs({ id: SESSION_ID, pane: `vps/${SWITCH_PANE}`, cwd: "/home/me/site", pid: HOST_PID, configDir: "/home/me/.claude-work" })]);
+  assert.equal(splits()[0].argv[7], "/home/me/.claude-work", "the remote host's account folder");
   assert.ok(!commands.some(([name]) => name === "pane.close"));
   ended({ code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 2, gap: false, lines: [exit], live: null, state: { ...state, ended: { at: 1, code: 0, reason: "stopped", unsent: [] } }, alive: false, init: null }), stderr: "" });
   await until(() => commands.some(([name]) => name === "pane.close"));
@@ -4301,7 +4322,7 @@ test("Terminal on a remote hosted chat pane opens the terminal on that machine, 
   assert.deepEqual(sessionsCalls(calls).map(([, , args, options]) => [args, options]), [[[`.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, "sessions", "--cwd", "/home/me/site"], { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
   assert.deepEqual(labels(calls), [labelArgs("vps/t77", SESSION_ID)]);
   assert.deepEqual(commands.slice(1), [
-    ["pane.split", splitArgs({ id: SESSION_ID, pane: `vps/${SWITCH_PANE}`, cwd: "/home/me/site", pid: HOST_PID })],
+    ["pane.split", splitArgs({ id: SESSION_ID, pane: `vps/${SWITCH_PANE}`, cwd: "/home/me/site", pid: HOST_PID, configDir: "/home/me/.claude-work" })],
     ["pane.zoom", { pane: "vps/term-new" }],
     ["pane.close", { pane: `vps/${SWITCH_PANE}` }],
   ]);
@@ -4677,7 +4698,7 @@ test("the header's take-back of a switch terminal whose Claude Code has exited r
     const [run] = hcRuns(calls);
     assert.deepEqual([run[run.indexOf("--id") + 1], run.includes("--resume"), run.includes("--on") ? run[run.indexOf("--on") + 1] : null], [id, true, target.machine], target.terminal);
     assert.deepEqual(exitSends(calls), [], target.terminal);
-    assert.deepEqual(calls.filter(([kind, , args]) => kind === "exec" && args[0] === "-e"), [], "no session record is read");
+    assert.deepEqual(calls.filter(([kind, , args]) => kind === "exec" && args[0] === "-e").map(([, , args]) => args.slice(0, 3)), [transcriptArgs(id, "/").slice(0, 3)], "no session record is read, only the transcript search for the session");
     assert.deepEqual(notes, []);
     assert.deepEqual(store["agent-chat.taking"], {});
   }
@@ -4804,7 +4825,8 @@ test("Chat on a terminal where a Claude Code the user started runs resumes the s
   assert.equal(run[run.indexOf("--id") + 1], PICKED_ID);
   assert.ok(run.includes("--resume"));
   assert.equal(run[run.indexOf("--cwd") + 1], "/work/claude");
-  assert.deepEqual(sessionsCalls(calls).map(([, , args]) => args[3]), ["/work/claude"]);
+  assert.equal(run[run.indexOf("--adopt") + 1], "/Users/me/.claude-work", "the host copies the transcript from the record's account folder");
+  assert.deepEqual(sessionsCalls(calls).map(([, , args]) => args.slice(3)), [["/work/claude", "--config-dir", "/Users/me/.claude-work"]]);
   assert.deepEqual(commands, [...handedOver(copies), ["terminal.park", { terminal: "t1" }]]);
   assert.deepEqual(store["agent-chat.hosted"][copies.pane], { session: PICKED_ID, machine: null, takeover: copies.token });
   assert.deepEqual(notes, []);
@@ -4841,7 +4863,7 @@ test("Back to terminal after Chat ended the terminal's Claude Code starts that s
   await until(() => commands.some(([name]) => name === "terminal.park"));
   assert.deepEqual(commands, [
     ...handedOver(copies),
-    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude" })],
+    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude", configDir: "/Users/me/.claude-work" })],
     ["pane.zoom", { pane: "term-back" }],
     ["pane.close", { pane: copies.pane }],
     ["terminal.park", { terminal: "t1" }],
@@ -4871,7 +4893,7 @@ test("a Back to terminal whose new terminal Herdr refuses to label closes only t
   await settle();
   assert.deepEqual(commands, [
     ...handedOver(copies),
-    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude" })],
+    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude", configDir: "/Users/me/.claude-work" })],
     ["pane.zoom", { pane: "term-back" }],
     ["pane.close", { pane: "term-back" }],
     ["pane.zoom", { pane: copies.pane }],
@@ -4902,7 +4924,7 @@ test("a Back to terminal whose chat closes while the new terminal starts closes 
   await settle();
   assert.deepEqual(commands, [
     ...handedOver(copies),
-    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude" })],
+    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude", configDir: "/Users/me/.claude-work" })],
     ["pane.zoom", { pane: "term-back" }],
     ["pane.close", { pane: "term-back" }],
     ["pane.zoom", { pane: copies.pane }],
@@ -4928,7 +4950,7 @@ test("a Back to terminal whose takeover ends while the new terminal starts, as w
   await settle();
   assert.deepEqual(commands, [
     ...handedOver(copies),
-    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude" })],
+    ["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude", configDir: "/Users/me/.claude-work" })],
     ["pane.zoom", { pane: "term-back" }],
     ["terminal.park", { terminal: "t1" }],
     ["pane.close", { pane: "term-back" }],
@@ -5016,7 +5038,7 @@ test("a second Back to terminal click while the first one runs starts no second 
   await until(() => commands.some(([name]) => name === "terminal.park"));
   await settle();
   assert.equal(commands.filter(([name]) => name === "pane.split").length, 2, "the takeover's chat split and one Back split");
-  assert.deepEqual(commands.filter(([name, args]) => name === "pane.split" && args.argv), [["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude" })]]);
+  assert.deepEqual(commands.filter(([name, args]) => name === "pane.split" && args.argv), [["pane.split", splitArgs({ id: PICKED_ID, pane: copies.pane, cwd: "/work/claude", configDir: "/Users/me/.claude-work" })]]);
   assert.deepEqual(calls.filter(([kind, args]) => kind === "hc" && args[0] === "label").map(([, args]) => args), [labelArgs("t50", PICKED_ID)]);
   assert.deepEqual(commands.filter(([name]) => name === "terminal.park"), [["terminal.park", { terminal: "t1" }]]);
 });

@@ -237,8 +237,9 @@ function withId(opts) {
 }
 
 function parseRun(args) {
-  const opts = withId(parseArgs(args, { "--id": "id", "--model": "model", "--permission-mode": "permissionMode", "--claude": "claude" }, { "--resume": "resume" }));
+  const opts = withId(parseArgs(args, { "--id": "id", "--model": "model", "--permission-mode": "permissionMode", "--claude": "claude", "--adopt": "adopt" }, { "--resume": "resume" }));
   if (opts.permissionMode !== undefined && !MODES.includes(opts.permissionMode)) throw new Error(`--permission-mode must be one of ${MODES.join(", ")}`);
+  if (opts.adopt !== undefined && (!opts.resume || !usable(opts.adopt))) throw new Error("--adopt must be an absolute path, given with --resume");
   return opts;
 }
 
@@ -331,9 +332,9 @@ async function sessionTaken(hosts, id, session) {
 
 const claudeFolder = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
-function claudeHolds() {
+function claudeHolds(others = []) {
   const holds = new Map();
-  for (const folder of new Set([claudeFolder(), join(homedir(), ".claude")].map((config) => resolve(config, "sessions")))) {
+  for (const folder of new Set([claudeFolder(), ...others, join(homedir(), ".claude")].map((config) => resolve(config, "sessions")))) {
     let names;
     try {
       names = readdirSync(folder);
@@ -1475,7 +1476,7 @@ async function run(args) {
   };
   for (const name of SIGNALS) process.on(name, catchSignal);
   const now = Date.now();
-  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), branch: null, model: opts.model ?? null, permission_mode: opts.permissionMode ?? "default", effort: null, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, ended: null };
+  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), config_dir: resolve(claudeFolder()), branch: null, model: opts.model ?? null, permission_mode: opts.permissionMode ?? "default", effort: null, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, ended: null };
   let pending = null;
   let lost = false;
   const saveState = () => {
@@ -1667,10 +1668,13 @@ async function run(args) {
 
   const halted = () => lost || signalled !== null;
   if (claude && opts.resume) {
-    try {
-      adoptTranscript(state.cwd, session);
-    } catch (error) {
-      notices.write("warn", "host", `The transcript in ~/.claude could not be copied, so the resume reads none: ${error.message}`);
+    const home = join(homedir(), ".claude");
+    for (const from of new Set([opts.adopt, home].filter(Boolean))) {
+      try {
+        adoptTranscript(state.cwd, session, from);
+      } catch (error) {
+        notices.write("warn", "host", `The transcript in ${from === home ? "~/.claude" : from} could not be copied, so the resume reads none: ${error.message}`);
+      }
     }
     await Promise.race([replayHistory(transcriptPath(state.cwd, session), write, notices, halted), lockLost, caught]);
   }
@@ -1943,9 +1947,9 @@ function projectFolder(cwd) {
 const projectsFolder = (cwd) => join(claudeFolder(), "projects", projectFolder(cwd));
 const transcriptPath = (cwd, session) => join(projectsFolder(cwd), `${session}.jsonl`);
 
-function adoptTranscript(cwd, session) {
+function adoptTranscript(cwd, session, config) {
   const to = projectsFolder(cwd);
-  const from = join(homedir(), ".claude", "projects", projectFolder(cwd));
+  const from = join(config, "projects", projectFolder(cwd));
   const file = `${session}.jsonl`;
   if (resolve(to) === resolve(from) || existsSync(join(to, file)) || !existsSync(join(from, file))) return;
   mkdirSync(to, { recursive: true });
@@ -2126,22 +2130,25 @@ async function hostsBySession(folders, listed) {
 }
 
 async function sessions(args) {
-  let cwd;
+  let cwd, configDir;
   try {
-    cwd = parseArgs(args, { "--cwd": "cwd" }, {}).cwd;
+    ({ cwd, configDir } = parseArgs(args, { "--cwd": "cwd", "--config-dir": "configDir" }, {}));
     if (!usable(cwd)) throw new Error("--cwd must be an absolute path");
+    if (configDir !== undefined && !usable(configDir)) throw new Error("--config-dir must be an absolute path");
   } catch (error) {
     printer(2, { error: "bad-arguments" });
     return refuse(2, error.message);
   }
   loadMise(cwd);
+  const own = claudeFolder();
+  if (configDir) process.env.CLAUDE_CONFIG_DIR = configDir;
   try {
     const folder = projectsFolder(cwd);
     let names;
     try {
       names = readdirSync(folder);
     } catch (error) {
-      if (error.code === "ENOENT") return printer(0, { sessions: [] });
+      if (error.code === "ENOENT") return printer(0, { sessions: [], config_dir: resolve(claudeFolder()) });
       throw error;
     }
     const found = [];
@@ -2170,12 +2177,12 @@ async function sessions(args) {
       listed.push(session);
     }
     const hosts = await hostsBySession(folders, new Set(listed.map((session) => session.session_id)));
-    const { holds } = claudeHolds();
+    const { holds } = claudeHolds([own]);
     for (const session of listed) {
       session.host = hosts.get(session.session_id) ?? null;
       session.held = !holds || holds.has(session.session_id);
     }
-    return printer(0, { sessions: listed });
+    return printer(0, { sessions: listed, config_dir: resolve(claudeFolder()) });
   } catch (error) {
     printer(1, { error: "unreadable" });
     return refuse(1, error.message);

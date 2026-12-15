@@ -52,13 +52,14 @@ export function folderIn(folder, home) {
   return folder.startsWith("~/") ? `${home}${folder.slice(1)}` : folder;
 }
 
-export function runArgs({ id, machine = null, cwd, host, resume = false }) {
+export function runArgs({ id, machine = null, cwd, host, resume = false, adopt = null }) {
   return [
     "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id.slice(0, 29)}`, "--cwd", cwd,
     ...(machine ? ["--on", machine] : []),
     "--label", `agent-chat.session=${id}`,
     "--", "node", host, "run", "--id", id,
     ...(resume ? ["--resume"] : []),
+    ...(resume && absolute(adopt) ? ["--adopt", adopt] : []),
   ];
 }
 
@@ -107,10 +108,10 @@ async function lastWords(io, address) {
   }
 }
 
-export async function startHost({ id, machine = null, root, host, cwd, io, resume = false, after = null }) {
+export async function startHost({ id, machine = null, root, host, cwd, io, resume = false, after = null, adopt = null }) {
   let result;
   try {
-    result = await io.hc(runArgs({ id, machine, cwd, host, resume }));
+    result = await io.hc(runArgs({ id, machine, cwd, host, resume, adopt }));
   } catch (error) {
     return { ok: false, error: "hc", reason: lastOf(said(error)) || null };
   }
@@ -169,7 +170,7 @@ export async function startChat({ id, machine = null, start, ready, io, listed =
   if (!start.resume) return startHost({ id, machine, root: ready.root, host, cwd: folderIn(start.folder, home), io });
   if (after === null) return { ok: false, error: "state", reason: null };
   if (runs !== false) return { ok: false, error: runs ? "running" : "sessions", reason: null };
-  return startHost({ id, machine, root: ready.root, host, cwd: start.folder, io, resume: true, after });
+  return startHost({ id, machine, root: ready.root, host, cwd: start.folder, io, resume: true, after, adopt: start.adopt });
 }
 
 const RESUME_CHECKS = new Set(["running", "sessions", "state"]);
@@ -217,21 +218,27 @@ async function hostState({ id, machine, root, host, io }) {
   }
 }
 
-export async function listSessions({ machine = null, host, io, cwd }) {
+export async function readSessions({ machine = null, host, io, cwd, configDir = null }) {
   try {
-    const result = await io.exec("node", [host, "sessions", "--cwd", cwd], { on: machine, timeout: TAIL_TIMEOUT_MS });
-    const list = result?.code === 0 ? parse(result.stdout)?.sessions : null;
-    return Array.isArray(list) ? list.filter((entry) => typeof asObject(entry)?.session_id === "string").map((entry) => ({
-      id: entry.session_id,
-      title: (typeof entry.title === "string" && entry.title.trim()) || promptTitle(entry.first_prompt) || null,
-      at: Number.isFinite(entry.modified_at) ? entry.modified_at : null,
-      alive: entry.host === "alive",
-      held: entry.held !== false,
-    })) : null;
+    const result = await io.exec("node", [host, "sessions", "--cwd", cwd, ...(absolute(configDir) ? ["--config-dir", configDir] : [])], { on: machine, timeout: TAIL_TIMEOUT_MS });
+    const reply = result?.code === 0 ? parse(result.stdout) : null;
+    const list = reply?.sessions;
+    return Array.isArray(list) ? {
+      sessions: list.filter((entry) => typeof asObject(entry)?.session_id === "string").map((entry) => ({
+        id: entry.session_id,
+        title: (typeof entry.title === "string" && entry.title.trim()) || promptTitle(entry.first_prompt) || null,
+        at: Number.isFinite(entry.modified_at) ? entry.modified_at : null,
+        alive: entry.host === "alive",
+        held: entry.held !== false,
+      })),
+      configDir: absolute(reply.config_dir) ? reply.config_dir : null,
+    } : null;
   } catch {
     return null;
   }
 }
+
+export const listSessions = async (args) => (await readSessions(args))?.sessions ?? null;
 
 async function sessionRuns({ machine, host, io, cwd, session }) {
   const list = await listSessions({ machine, host, io, cwd });

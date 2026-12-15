@@ -773,8 +773,8 @@ export default class AgentChat extends View {
         const counted = tasks.counted(state);
         if (requests.state(state)) this.requestCards(cx);
         const queued = outbox.state(state);
-        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, branch: textOf(state.branch) ?? null, ...(machine ? {} : { cwd: state.cwd }) };
-        const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session", "pid", "branch"].some((key) => patch[key] !== this.chat[key]);
+        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, branch: textOf(state.branch) ?? null, configDir: absolute(state.config_dir) ? state.config_dir : null, ...(machine ? {} : { cwd: state.cwd }) };
+        const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session", "pid", "branch", "configDir"].some((key) => patch[key] !== this.chat[key]);
         if (!upgradeTried && upgradeDue(state, ready.version) && !outbox.busy() && !controls.busy()) {
           upgradeTried = true;
           this.upgradeHost(cx);
@@ -1353,6 +1353,7 @@ export default class AgentChat extends View {
       host: () => (this.outbox ? this.hosted?.host ?? null : null),
       folder: () => this.chat.folder ?? null,
       pid: () => this.chat.pid ?? null,
+      configDir: () => this.chat.configDir ?? null,
       stop: async () => {
         const command = controlCommand("stop", undefined, { id: randomUUID(), from: this.from, at: Date.now() });
         return deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed && !this.chat.end }).catch(() => "send-failed");

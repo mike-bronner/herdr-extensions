@@ -241,7 +241,8 @@ offers only the side the pane does not show now.
   terminal in the session's folder, on the session's machine, in the chat
   pane's place. It then stops the session's host, and once the host has
   ended the terminal runs `claude --resume` on the session in your login
-  shell. A session with no message yet starts as a new Claude Code session under
+  shell, under the `CLAUDE_CONFIG_DIR` the chat's host used, so the terminal
+  keeps the chat's Claude account. A session with no message yet starts as a new Claude Code session under
   the same id instead. The
   chat pane closes once Claude Code runs in the terminal. Use it to go back
   to plain Claude Code at any time.
@@ -266,6 +267,8 @@ offers only the side the pane does not show now.
 - Once Claude Code exits in a terminal that **Continue in a terminal**
   opened, such as after `/exit`, the chat takes the session back by
   itself, within about a second, on this computer or on another machine.
+  It finds the session's transcript in whichever Claude account folder
+  holds it, and the chat's host copies it into its own account.
   It types nothing into the terminal. A chat pane opens beside the
   terminal while the chat checks the session, and takes the terminal's
   place only once the checks pass. When Claude Code runs there again,

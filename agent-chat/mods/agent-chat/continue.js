@@ -60,16 +60,90 @@ export async function shellStays(terminal, hc) {
   return Number.isInteger(core?.pid) && Number.isInteger(core.foreground?.pid) && core.pid !== core.foreground.pid;
 }
 
-const SESSION_RECORD = 'const { join } = require("path"); const dir = process.env.CLAUDE_CONFIG_DIR || join(require("os").homedir(), ".claude"); process.stdout.write(require("fs").readFileSync(join(dir, "sessions", `${process.argv[1]}.json`), "utf8"))';
-export const recordArgs = (pid) => ["-e", SESSION_RECORD, String(pid)];
+export const MISE_WAIT_MS = 5000;
 
-export async function claudeSession(terminal, machine, io) {
+function accountDirs(cwd, wait, others = false) {
+  const { join, resolve } = require("path");
+  const { execFileSync } = require("child_process");
+  const { readdirSync, statSync } = require("fs");
+  const home = require("os").homedir();
+  const miseDir = () => {
+    for (const mise of ["mise", join(home, ".local", "bin", "mise")]) {
+      try {
+        return JSON.parse(execFileSync(mise, ["env", "--json"], { cwd, encoding: "utf8", timeout: Number(wait), killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] }))?.CLAUDE_CONFIG_DIR;
+      } catch {}
+    }
+    return undefined;
+  };
+  const accounts = () => {
+    try {
+      return readdirSync(home).filter((name) => name.startsWith(".claude-")).sort().map((name) => join(home, name)).filter((dir) => statSync(join(dir, "projects"), { throwIfNoEntry: false })?.isDirectory());
+    } catch {
+      return [];
+    }
+  };
+  const dirs = [cwd ? miseDir() : undefined, process.env.CLAUDE_CONFIG_DIR, join(home, ".claude"), ...(others ? accounts() : [])];
+  return [...new Set(dirs.filter((dir) => typeof dir === "string" && dir !== "").map((dir) => resolve(dir)))];
+}
+
+function readRecord() {
+  const { join } = require("path");
+  const { readFileSync, statSync } = require("fs");
+  const [pid, cwd, wait] = process.argv.slice(1);
+  let found = null;
+  for (const dir of accountDirs(cwd, wait)) {
+    try {
+      const path = join(dir, "sessions", `${pid}.json`);
+      const record = JSON.parse(readFileSync(path, "utf8"));
+      const at = statSync(path).mtimeMs;
+      if (record?.pid === Number(pid) && (!found || at > found.at)) found = { dir, record, at };
+    } catch {}
+  }
+  if (found) process.stdout.write(JSON.stringify({ dir: found.dir, record: found.record }));
+  else process.exitCode = 1;
+}
+
+function readTranscript() {
+  const { join } = require("path");
+  const { realpathSync, statSync } = require("fs");
+  const [id, cwd, wait] = process.argv.slice(1);
+  let path = cwd;
+  try {
+    path = realpathSync(cwd);
+  } catch {}
+  if (process.platform === "darwin") path = path.normalize("NFC");
+  const name = path.replace(/[^a-zA-Z0-9]/g, "-");
+  let hash = 0;
+  for (let index = 0; index < path.length; index++) hash = ((hash << 5) - hash + path.charCodeAt(index)) | 0;
+  const project = name.length <= 200 ? name : `${name.slice(0, 200)}-${Math.abs(hash).toString(36)}`;
+  let found = null;
+  for (const dir of accountDirs(cwd, wait, true)) {
+    const stat = statSync(join(dir, "projects", project, `${id}.jsonl`), { throwIfNoEntry: false });
+    if (stat?.isFile() && (!found || stat.mtimeMs > found.at)) found = { dir, at: stat.mtimeMs };
+  }
+  if (found) process.stdout.write(JSON.stringify({ dir: found.dir, id }));
+  else process.exitCode = 1;
+}
+
+const script = (main) => `const accountDirs = ${accountDirs}; (${main})()`;
+export const recordArgs = (pid, cwd = null) => ["-e", script(readRecord), String(pid), absolute(cwd) ? cwd : "", String(MISE_WAIT_MS)];
+export const transcriptArgs = (id, cwd) => ["-e", script(readTranscript), id, cwd, String(MISE_WAIT_MS)];
+
+export async function transcriptAccount(id, cwd, machine, io) {
+  if (!UUID.test(id ?? "") || !absolute(cwd)) return null;
+  const read = await Promise.resolve().then(() => io.exec("node", transcriptArgs(id, cwd), { on: machine, timeout: TAIL_TIMEOUT_MS })).catch(() => null);
+  const reply = read?.code === 0 ? parse(read.stdout) : null;
+  return reply?.id === id && absolute(reply.dir) ? reply.dir : null;
+}
+
+export async function claudeSession(terminal, machine, io, cwd = null) {
   const got = await hcGet(io.hc, terminal);
   const pid = (got?.code === 0 ? parse(got.stdout) : null)?.foreground?.pid;
   if (!Number.isInteger(pid) || pid <= 1) return null;
-  const read = await Promise.resolve().then(() => io.exec("node", recordArgs(pid), { on: machine, timeout: TAIL_TIMEOUT_MS })).catch(() => null);
-  const record = read?.code === 0 ? parse(read.stdout) : null;
-  return record?.pid === pid && UUID.test(record.sessionId ?? "") ? { id: record.sessionId, cwd: absolute(record.cwd) ? record.cwd : null } : null;
+  const read = await Promise.resolve().then(() => io.exec("node", recordArgs(pid, cwd), { on: machine, timeout: TAIL_TIMEOUT_MS })).catch(() => null);
+  const reply = read?.code === 0 ? parse(read.stdout) : null;
+  const record = reply?.record;
+  return record?.pid === pid && UUID.test(record.sessionId ?? "") ? { id: record.sessionId, cwd: absolute(record.cwd) ? record.cwd : null, configDir: absolute(reply.dir) ? reply.dir : null } : null;
 }
 
 export async function switchLabel(terminal, hc) {

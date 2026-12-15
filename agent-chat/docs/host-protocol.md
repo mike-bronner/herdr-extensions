@@ -22,7 +22,7 @@ Host protocol version: **1**.
 The mod starts a host with `hc`:
 
 ```
-hc run --bg --json --no-parent --outlive-parent --name ac-<id29> --cwd <folder> [--on <machine>] --label agent-chat.session=<id> -- node <root>/host/<version>/host.mjs run --id <id> [--resume]
+hc run --bg --json --no-parent --outlive-parent --name ac-<id29> --cwd <folder> [--on <machine>] --label agent-chat.session=<id> -- node <root>/host/<version>/host.mjs run --id <id> [--resume [--adopt <account folder>]]
 ```
 
 - `<root>` is the agent-chat folder on that machine (see "The folder"), as
@@ -185,7 +185,7 @@ measured as the text's JSON-escaped form, as it appears in a log line.
 ## `run`
 
 ```
-node host.mjs run --id <id> [--resume] [--model <model>] [--permission-mode <mode>] [--claude <path>]
+node host.mjs run --id <id> [--resume] [--adopt <folder>] [--model <model>] [--permission-mode <mode>] [--claude <path>]
 ```
 
 - `--id` is required. Without `--resume`, the host starts a new Claude Code
@@ -196,6 +196,11 @@ node host.mjs run --id <id> [--resume] [--model <model>] [--permission-mode <mod
   `dontAsk` and `auto`, and `default` when not given. A new run starts from
   its arguments, never from the old run's `state.json`. The mod passes
   neither.
+- `--adopt` names another account folder that may hold the session's
+  transcript, as an absolute path with no control character. It goes only
+  with `--resume`. The resume copies the transcript from it first (see
+  "History"). The mod passes it when a chat takes over a terminal whose
+  Claude Code ran under that account.
 - `--claude` names the `claude` program as a path to a file. Without it,
   the host takes the first executable `claude` in the absolute folders of
   its `PATH`, then `~/.local/bin/claude`.
@@ -225,7 +230,9 @@ mise never stops a chat from opening.
 `run` does this for its working folder at the end of step 1 below, so the
 session-record check, the transcript of a resume, the search for `claude`
 and Claude Code itself all use the folder's `CLAUDE_CONFIG_DIR` and `PATH`.
-`sessions` does it for its `--cwd`.
+`sessions` does it for its `--cwd`. Both name the account folder that
+results, `CLAUDE_CONFIG_DIR` as an absolute path or else `~/.claude`, as
+`config_dir`: `run` in `state.json`, and `sessions` in its reply.
 
 ### Startup, in order
 
@@ -268,8 +275,8 @@ and Claude Code itself all use the folder's `CLAUDE_CONFIG_DIR` and `PATH`.
     null.
 11. If no `claude` was found, write `exit` with reason `claude-not-found`
     and exit with code 5.
-12. With `--resume`, copy the transcript from `~/.claude` when the
-    transcript folder lacks it, then write `history` lines from the
+12. With `--resume`, copy the transcript from the `--adopt` folder, then
+    from `~/.claude`, when the transcript folder lacks it, then write `history` lines from the
     session's transcript, then `history_end` (see "History").
 13. Start the SDK's `query()`. When its initialize response arrives, write
     `init.json`, then the `initialize` line, then the Claude Code version
@@ -717,6 +724,7 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   "beat_at": 1795430460000,
   "session_id": "5f0c…",
   "cwd": "/Users/you/Developer/project",
+  "config_dir": "/Users/you/.claude",
   "branch": "main",
   "model": "claude-opus-5-5",
   "permission_mode": "default",
@@ -749,6 +757,10 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
 - `session_id` is the id Claude Code reports in `system/init`. It starts as
   the session `run` starts or resumes, and changes when the session
   changes its id, such as after `/clear`. A resume uses the new id.
+- `config_dir` is the account folder Claude Code runs under: the
+  `CLAUDE_CONFIG_DIR` after the folder's environment, as an absolute path,
+  or `~/.claude` when none is set. A switch to the terminal starts Claude
+  Code under it. A host before 1.13.0 writes none.
 - `session_state` is the turn state Claude Code reports. It is `idle` at
   start, and each `system/session_state_changed` sets it to that message's
   `state`: `running` when a turn starts, `requires_action` just before each
@@ -1348,12 +1360,16 @@ Lists at most 20 Claude Code transcripts of the project at `<folder>`, for
 Continue in chat and for resuming a past session.
 
 ```json
-{"sessions": [{"session_id": "…", "modified_at": 1795430400000, "bytes": 182311, "first_prompt": "Fix the flaky test in…", "title": "Flaky test fix", "host": "ended", "held": false}]}
+{"sessions": [{"session_id": "…", "modified_at": 1795430400000, "bytes": 182311, "first_prompt": "Fix the flaky test in…", "title": "Flaky test fix", "host": "ended", "held": false}], "config_dir": "/Users/you/.claude"}
 ```
 
-- `--cwd` is the only argument: an absolute path with no control
-  character. The host loads that folder's environment first (see "The
-  folder's environment"). A folder that does not exist loads none.
+- `--cwd` is required: an absolute path with no control character. The
+  host loads that folder's environment first (see "The folder's
+  environment"). A folder that does not exist loads none.
+- `--config-dir`, an absolute path with no control character, reads the
+  transcripts of that account folder in place of the folder's own
+  `CLAUDE_CONFIG_DIR`. The mod passes it for the account a terminal's
+  Claude Code ran under.
 - A transcript is a file `<session id>.jsonl`, with a lowercase UUID as the
   id, in the project's transcript folder (below). The host goes through them
   by modification time, newest first, then by `session_id`. It skips each
@@ -1377,10 +1393,15 @@ Continue in chat and for resuming a past session.
 - `held` is true when a live Claude Code process holds the session: a
   record in `sessions/` under `CLAUDE_CONFIG_DIR` or `~/.claude`, as the
   startup check reads them (see "Startup, in order"), names the session
-  and its `pid` runs. When a sessions folder cannot be read, `held` is
+  and its `pid` runs. With `--config-dir`, it reads that folder's records,
+  and the records of the folder's own `CLAUDE_CONFIG_DIR` too, because the
+  resumed host runs under that account. When a sessions folder cannot be read, `held` is
   true for every session. The mod takes a missing `held` as true.
 - A transcript that is gone by the time `sessions` reads it is left out.
-- A project with no transcript folder prints `{"sessions": []}`.
+- `config_dir` is the account folder whose transcripts it read, named as
+  `state.json` names it.
+- A project with no transcript folder prints `{"sessions": [],
+  "config_dir": …}`.
 
 A session is **automated** when its first prompt shows that no person
 typed it:
@@ -1414,7 +1435,7 @@ folder. `<name>` comes from `<folder>`, as Claude Code names it:
 
 | Exit | stdout |
 |---|---|
-| 0 | `{"sessions": […]}` |
+| 0 | `{"sessions": […], "config_dir": …}` |
 | 1 | `{"error": "unreadable"}`: the transcript folder, a transcript or the hosts folder cannot be read |
 | 2 | `{"error": "bad-arguments"}`, with the reason on stderr |
 
@@ -1446,13 +1467,15 @@ each compaction.
 
 - The transcript is `<session id>.jsonl` in the transcript folder of the
   host's working folder (see "`sessions`").
-- First the host may copy the transcript from `~/.claude`. A host from
-  before the folder's environment ran under `~/.claude` even where mise
-  sets another `CLAUDE_CONFIG_DIR`, so its transcript is there. The host
-  copies when all of these hold:
-  - the transcript folder is not the one under `~/.claude`,
+- First the host may copy the transcript from another account folder: the
+  `--adopt` folder, then `~/.claude`. A host from before the folder's
+  environment ran under `~/.claude` even where mise sets another
+  `CLAUDE_CONFIG_DIR`, so its transcript is there. A terminal's Claude Code
+  may have run under any account, which `--adopt` names. The host copies
+  from a folder when all of these hold:
+  - the transcript folder is not the one under that folder,
   - it holds no `<session id>.jsonl`, and
-  - the same project folder under `~/.claude/projects` holds one.
+  - the same project folder under `<that folder>/projects` holds one.
 
   It copies the session's folder `<session id>/` first, with its
   `subagents/` and `tool-results/`, but only when the destination has no
@@ -1679,7 +1702,9 @@ and terminal").
 Whatever opens a chat pane hands the start over in the shared value
 `agent-chat.start`, an object keyed by `<id>`:
 `{"<id>": {"folder": <folder or null>, "at": <time>}}`. A resume start adds
-`"resume": true` and needs an absolute folder. Each write keeps the other
+`"resume": true` and needs an absolute folder. It may add `"adopt":
+<account folder>`, which the pane passes to `run` as `--adopt` when it is
+absolute. Each write keeps the other
 entries under **start hand-off** old. The opener then splits a chat pane
 with props `{session: <id>, machine}`. A takeover opens the chat in its own
 pane instead. When the pane does not show in
@@ -1847,18 +1872,25 @@ names takes it, and marks the switch in `agent-chat.switching`, keyed by
    <folder>` included.
 2. Splits a terminal beside the chat with `pane.split {direction: "right",
    pane: <chat pane>, argv: ["/bin/sh", "-c", <line>, "sh", <folder>,
-   <session id>, <host pid>]}`. `<host pid>` is `state.json` `pid`, or
-   empty when the host has ended. The session id is the last `session_id`
-   the chat read. The line is:
+   <session id>, <host pid>, <account folder>]}`. `<host pid>` is
+   `state.json` `pid`, or empty when the host has ended. The session id is
+   the last `session_id` the chat read. `<account folder>` is the last
+   `state.json` `config_dir` the chat read, else the `config_dir` of
+   `sessions --cwd <folder>`, else empty. Each must be an absolute path. The
+   line is:
 
    ```sh
-   cd "$1" || exit; while [ -n "$3" ] && kill -0 "$3" 2>/dev/null; do sleep 0.05; done; s="${SHELL:-/bin/sh}"; "$s" -l -c 'claude --resume <session id>'; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude" --resume <session id>; fi; exec "$s" -l
+   cd "$1" || exit; while [ -n "$3" ] && kill -0 "$3" 2>/dev/null; do sleep 0.05; done; s="${SHELL:-/bin/sh}"; c=claude; if [ -n "$4" ]; then export AGENT_CHAT_CLAUDE_CONFIG_DIR="$4"; c='env CLAUDE_CONFIG_DIR="$AGENT_CHAT_CLAUDE_CONFIG_DIR" claude'; fi; "$s" -l -c "$c --resume <session id>"; if [ $? -eq 127 ] && [ -x "$HOME/.local/bin/claude" ]; then if [ -n "$4" ]; then CLAUDE_CONFIG_DIR="$4" "$HOME/.local/bin/claude" --resume <session id>; else "$HOME/.local/bin/claude" --resume <session id>; fi; fi; exec "$s" -l
    ```
 
    The loop holds Claude Code back while the host's process lives. When
    `sessions` does not list the session, it has no transcript yet, and the
-   line uses `--session-id` in place of `--resume`. After Claude Code exits
-   the login shell keeps the terminal.
+   line uses `--session-id` in place of `--resume`. With an account folder,
+   `env` sets `CLAUDE_CONFIG_DIR` after the login shell's profile has run,
+   so a profile or mise hook that sets another account for the folder does
+   not win. The terminal's Claude Code then runs under the chat's account,
+   on the session's machine. After Claude Code exits the login shell keeps
+   the terminal.
 3. Labels the terminal `agent-chat.terminal=<session id>` with `hc label`.
 4. Sends `stop`, and waits up to **end wait** for the host to end.
 5. Waits up to **Claude wait** until Claude Code runs in the terminal, then
@@ -1875,11 +1907,16 @@ hands over `{terminal, pane, chat, machine, cwd, at}` in
 
 1. Reads which session the terminal's Claude Code runs, before anything is
    typed: Claude Code's record `sessions/<pid>.json` for the terminal's
-   foreground pid, under `CLAUDE_CONFIG_DIR` or `~/.claude`, read on the
-   terminal's machine. The record counts when its `pid` matches and its
-   `sessionId` is a lowercase UUID. Without one, the session is the one the
-   terminal's `agent-chat.terminal` label names, and without a label, the
-   session id in the sixth item of the switch's `/bin/sh` argv.
+   foreground pid, read on the terminal's machine. It looks in the account
+   folder that mise sets for the terminal's folder, as "The folder's
+   environment" finds it, then under `CLAUDE_CONFIG_DIR`, then under
+   `~/.claude`. Of the records whose `pid` matches, it takes the one whose
+   file changed last, so a stale record a crashed Claude Code left under
+   another account never hides the live one. The record counts when its `sessionId` is a lowercase UUID. Its account folder is
+   the one Back to terminal passes as `<account folder>`. Without a record,
+   the session is the one the terminal's `agent-chat.terminal` label names,
+   and without a label, the session id in the sixth item of the switch's
+   `/bin/sh` argv.
 2. Types `/exit` with `hc send --json --if idle <terminal> -- /exit`, and
    without `--if` when Claude Code reports `done`. It waits up to **exit
    wait** for Claude Code to exit.
@@ -1890,14 +1927,17 @@ hands over `{terminal, pane, chat, machine, cwd, at}` in
    `held` true. Once `sessions` answers, it reads Claude Code's state again,
    as in step 2, and refuses with `running` unless it reads `gone`, because
    the terminal's login shell can start Claude Code on the session again.
+   With a record, `sessions` runs with `--config-dir <record's account
+   folder>`, and the resume passes `--adopt` with that folder, so the chat's
+   host copies the transcript into its own account.
 4. Once the chat has attached, closes a terminal the switch made, and parks
    a terminal the user started with `terminal.park`. Before it closes a
    terminal the switch made, it reads Claude Code's state there again, and
    leaves the terminal alone unless it reads `gone`.
 
 When a step fails, the pane offers **Back to terminal**, which brings
-Claude Code back on the session in a new terminal, with the line above and
-no host pid.
+Claude Code back on the session in a new terminal, with the line above, no
+host pid, and the account folder its record was found in.
 
 **Chat, by itself, once Claude Code exits.** Each `agent-chat-pane` header
 copy watches its own terminal every **take-back step**, through
@@ -1921,12 +1961,22 @@ Code that runs again or starts a host beside one:
 - The header splits the chat pane beside the terminal and leaves it there.
   The chat copy zooms it (with `fill`) and swaps it into the terminal's
   place only after every check below passes.
-- It types nothing and reads no session record. It refuses when Claude
+- It types nothing and reads no session record (`sessions/<pid>.json`). It refuses when Claude
   Code does not read `gone`, which `hc get` settles when `terminals()`
   names no program.
 - The session is the one the terminal's label names, or its argv names as
   in step 1. It refuses when `sessions` does not list that session, or
   lists it as alive or held, and offers no list.
+- With a session id from the label or the argv, and before `sessions`, it
+  finds the account folder that holds the session's transcript, on the
+  session's machine. It looks under `projects/<name>/<session id>.jsonl`
+  (see "`sessions`") in the account folder that mise sets for the folder,
+  then `CLAUDE_CONFIG_DIR`, then `~/.claude`, then each `~/.claude-*` folder
+  that has a `projects` folder. The newest copy wins. Without a session id
+  it searches nothing and refuses, as above. When it finds one, `sessions` runs with
+  `--config-dir <that folder>` and the resume passes `--adopt` with it.
+  When it finds none, `sessions` runs without `--config-dir` and the resume
+  passes no `--adopt`.
 - On any refusal, it closes the chat pane with no notice, so the terminal
   never leaves its place.
 - A failure, such as an install check or a `sessions` call that fails, or
