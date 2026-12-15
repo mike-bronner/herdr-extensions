@@ -79,6 +79,8 @@ export async function openChat({ request, io }) {
   if (where.failure) return where;
   const chat = await chatTab(where, io);
   if (chat.failure || !where.terminalTab) return chat;
+  const tabs = listOf(listOf(io.spaces()).find((space) => space.id === where.space)?.tabs);
+  if (!tabs.some((tab) => text(tab.id) && tab.id !== where.terminalTab)) return { ...chat, failure: "Herdr does not list a chat tab in the new space, so its terminal tab stays open." };
   try {
     io.run("tab.close", { id: where.terminalTab, confirmed: true });
   } catch (error) {

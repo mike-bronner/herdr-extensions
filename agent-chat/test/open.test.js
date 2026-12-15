@@ -12,7 +12,7 @@ const SPACES = [
   { id: "s3", machine: null, folder: "", tabs: [{ id: "tab9" }] },
 ];
 
-function fakeHerdr({ spaces = SPACES, focused = null, makesSpace = (args) => ({ id: args.machine ? `${args.machine}/s8` : "s8", machine: args.machine || null, folder: args.folder, tabs: [{ id: args.machine ? `${args.machine}/tab8` : "tab8" }] }), makesPane = true, refuses = {} } = {}) {
+function fakeHerdr({ spaces = SPACES, focused = null, makesSpace = (args) => ({ id: args.machine ? `${args.machine}/s8` : "s8", machine: args.machine || null, folder: args.folder, tabs: [{ id: args.machine ? `${args.machine}/tab8` : "tab8" }] }), makesPane = true, makesTab = true, refuses = {} } = {}) {
   const state = { spaces: [...spaces], panes: [{ pane: "p1", tab: "tab1", terminal: "t1" }], store: {}, runs: [], sleeps: 0 };
   const io = {
     spaces: () => state.spaces,
@@ -22,6 +22,7 @@ function fakeHerdr({ spaces = SPACES, focused = null, makesSpace = (args) => ({ 
       state.runs.push([name, args]);
       if (refuses[name]) throw new Error(refuses[name]);
       if (name === "space.new" && makesSpace) state.spaces = [...state.spaces, ...[makesSpace(args)].flat()];
+      if (name === "tab.new" && makesTab) state.spaces = state.spaces.map((space) => (space.id === args.space ? { ...space, tabs: [...space.tabs, { id: "new-tab" }] } : space));
       if (name === "tab.new" && makesPane === "late") state.late = { pane: "chat-late", tab: "new-tab", mod: "agent-chat" };
       if (name === "tab.new" && makesPane === true) state.panes = [...state.panes, { pane: `${args.space.includes("/") ? args.space.split("/")[0] + "/" : ""}chat-1`, tab: "new-tab", mod: "agent-chat" }];
       return null;
@@ -171,6 +172,37 @@ test("when Herdr lists the chat's pane only after the wait, the opener reports n
   const never = fakeHerdr({ makesPane: false });
   assert.deepEqual(await openChat({ request: { space: "s1" }, io: never.io }), { pane: null, session: SESSION });
   assert.equal(never.state.sleeps, OPEN_MS / OPEN_STEP_MS);
+});
+
+test("a folder's request whose chat pane never shows closes the terminal tab once the new space lists the chat tab beside it", async () => {
+  const { io, state } = fakeHerdr({ makesPane: false });
+  assert.deepEqual(await openChat({ request: { folder: "/work/new" }, io }), { pane: null, session: SESSION });
+  assert.deepEqual(state.runs.map(([name]) => name), ["space.new", "tab.new", "tab.close"]);
+  assert.deepEqual(state.runs[2][1], { id: "tab8", confirmed: true });
+});
+
+test("a new space that lists no tab besides its terminal tab keeps that tab and says why, whether or not the chat pane shows", async () => {
+  const kept = "Herdr does not list a chat tab in the new space, so its terminal tab stays open.";
+  for (const makesPane of [false, true, "late"]) {
+    const { io, state } = fakeHerdr({ makesPane, makesTab: false });
+    const outcome = await openChat({ request: { folder: "/work/new" }, io });
+    assert.equal(outcome.failure, kept, String(makesPane));
+    assert.equal(outcome.session, SESSION);
+    assert.deepEqual(state.runs.map(([name]) => name), ["space.new", "tab.new"], `${makesPane}: no tab.close`);
+  }
+
+  const gone = fakeHerdr({ makesPane: false, makesTab: false });
+  gone.io.run = ((run) => (name, args) => {
+    const result = run(name, args);
+    if (name === "tab.new") gone.state.spaces = gone.state.spaces.filter((space) => space.id !== "s8");
+    return result;
+  })(gone.io.run);
+  assert.equal((await openChat({ request: { folder: "/work/new" }, io: gone.io })).failure, kept, "a space Herdr no longer lists keeps nothing to close");
+  assert.deepEqual(gone.state.runs.map(([name]) => name), ["space.new", "tab.new"]);
+
+  const blank = fakeHerdr({ makesPane: false, makesTab: false, makesSpace: (args) => ({ id: "s8", machine: null, folder: args.folder, tabs: [{ id: "tab8" }, { id: "" }, null] }) });
+  assert.equal((await openChat({ request: { folder: "/work/new" }, io: blank.io })).failure, kept, "a tab with no id or a null entry is not a chat tab");
+  assert.deepEqual(blank.state.runs.map(([name]) => name), ["space.new", "tab.new"]);
 });
 
 test("when the terminal tab cannot close, the chat stays open and the outcome says so", async () => {

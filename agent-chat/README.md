@@ -232,7 +232,8 @@ openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height
 - The new tab and the new space take focus, as `tab.new` and `space.new` do.
 - When the request is malformed, the space is not listed, or a Herdr command
   fails, a notice says why, and the steps after it do not run. A new space
-  whose chat tab does not open keeps its terminal tab.
+  closes its terminal tab only when `spaces()` lists another tab in that
+  space. Otherwise it keeps the terminal tab, and a notice says why.
 - A Herdr mod command cannot carry arguments, which is why `open` travels as
   overlay props.
 
