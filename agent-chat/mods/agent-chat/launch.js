@@ -304,7 +304,7 @@ export function endText(end, kept = 0) {
 }
 
 export function resumeText(failure, machine) {
-  if (failure.error === "install") return failure.reason;
+  if (failure.error === "install" || failure.error === "switch") return failure.reason;
   if (failure.error === "state") return "The session's state could not be read, so it was not resumed.";
   if (failure.error === "sessions") return "Herdr could not check whether another host runs this session, so it was not resumed.";
   if (failure.error === "running") return "Another agent-chat host runs this session already, so it was not resumed here.";

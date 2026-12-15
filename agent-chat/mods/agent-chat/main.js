@@ -10,7 +10,7 @@ import { answerOf, answered, cardKey, cardStep, chatPane, finish, freshState, hi
 import { createInstaller, installText } from "./install.js";
 import { START_KEY, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
-import { HOSTED_KEY, SWITCHING_KEY, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
+import { HOSTED_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
@@ -78,6 +78,13 @@ const NOT_SENT = {
   claude: "Claude Code refused it",
   upgrading: "the agent-chat host restarts on the current version",
 };
+
+function heldFailure(held, act) {
+  const [done, again] = act === "resume" ? ["it was not resumed", "Resume again"] : ["no new chat was started", "Try New chat again"];
+  if (held.failure === "busy") return { error: "switch", reason: `A switch of this session to a terminal has not reported its end, so ${done}. ${again} once that switch ends, or after ${SWITCHING_MS / 60000} minutes.` };
+  if (held.failure === "terminal") return { error: "switch", reason: `Terminal ${held.address} runs this session's Claude Code, so ${done}. Close that terminal first.` };
+  return { error: "switch", reason: `Herdr could not check whether a terminal runs this session, so ${done}: ${held.reason}` };
+}
 
 function pendingText({ state, why, missing, paused }) {
   if (state === "starting") return "Waiting for Claude Code to start. It goes out once Claude Code is ready.";
@@ -614,23 +621,26 @@ export default class AgentChat extends View {
     };
   }
 
-  async switchRefuses() {
-    const { id, session, machine } = this.chat;
-    const busy = this.switching || switchingNow(shared(SWITCHING_KEY), id, Date.now());
-    const address = busy ? null : await switchTerminal(terminals(), session ?? id, (args) => hc(args));
-    const held = busy ? { failure: "busy" } : address ? { failure: "terminal", address } : null;
-    if (held) notify({ title: "Agent chat", body: switchText(held, machine), level: "info" });
-    return Boolean(held);
+  switchHeldOrWhy() {
+    return this.switchHeld().catch((error) => ({ failure: "error", reason: String(error?.message ?? error) }));
+  }
+
+  async switchHeld() {
+    const { id, session } = this.chat;
+    if (this.switching || switchingNow(shared(SWITCHING_KEY), id, Date.now())) return { failure: "busy" };
+    const address = await switchTerminal(terminals(), session ?? id, (args) => hc(args));
+    return address ? { failure: "terminal", address } : null;
   }
 
   resume(cx) {
     if (!resumable(this.chat.end) || this.chat.resume?.busy) return;
-    const { id, machine, resume: before } = this.chat;
+    const { id, machine } = this.chat;
     const show = (patch) => this.chatChanged({ resume: { ...this.chat.resume, ...patch } }, cx);
     show({ busy: true, install: null, failure: null });
     cx.spawn(async (cx) => {
       try {
-        if (await this.switchRefuses().catch(() => true)) return this.chatChanged({ resume: before }, cx);
+        const held = await this.switchHeldOrWhy();
+        if (held) return show({ busy: false, failure: heldFailure(held, "resume") });
         const outcome = await resumeChat({ id, machine, installer: installerOf(), io: this.launchIo(cx), show, keep: (unsent) => this.keepUnsent(unsent) })
           .catch((error) => ({ failure: { error: "hc", reason: String(error?.message ?? error) } }));
         if (this.closed) return;
@@ -660,10 +670,13 @@ export default class AgentChat extends View {
     const { end, machine, folder, id } = this.chat;
     if (end?.reason !== "session-not-found" || this.chat.fresh || this.newChecking) return;
     this.newChecking = true;
+    this.chatChanged({ resume: null }, cx);
     cx.spawn(async (cx) => {
-      const refused = await this.switchRefuses().catch(() => true);
+      const held = await this.switchHeldOrWhy();
       this.newChecking = false;
-      if (!refused && !this.closed) this.startNewChat({ end, machine, folder, id }, cx);
+      if (this.closed) return;
+      if (held) return this.chatChanged({ resume: { busy: false, failure: heldFailure(held, "new") } }, cx);
+      this.startNewChat({ end, machine, folder, id }, cx);
     });
   }
 
@@ -1347,9 +1360,9 @@ export default class AgentChat extends View {
     cx.spawn(async (cx) => {
       const outcome = await switchToTerminal({ id: this.chat.session ?? id, machine, pane, chat, io }).catch((error) => ({ failure: "error", reason: String(error?.message ?? error) }));
       this.switching = false;
-      if (!this.closed) cx.notify();
       setShared(SWITCHING_KEY, withoutSwitching(shared(SWITCHING_KEY), id, Date.now()));
       if (outcome.failure && !this.closed) notify({ title: "Agent chat", body: switchText(outcome, machine), level: "error" });
+      if (!this.closed) cx.notify();
     });
   }
 

@@ -5570,7 +5570,7 @@ test("while a switch to a terminal runs, the chat pane shows its progress in pla
   assert.ok(!hasId("chat-switching") && hasId("chat-ended") && hasId("chat-resume"));
 });
 
-test("Resume starts nothing while a switch of the session runs, and says why", async (t) => {
+test("Resume starts nothing while a switch of the session runs, and says why in the Ended bar", async (t) => {
   const listening = listen();
   const { view, cx, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
   hostAppend(SESSION_ID, [exitOf("stopped")], { ended: STOPPED });
@@ -5583,14 +5583,157 @@ test("Resume starts nothing while a switch of the session runs, and says why", a
   assert.ok(view.switching && view.chat.end);
   view.resume(cx);
   await settle();
-  assert.equal(notes.length, 1);
-  assert.equal(notes[0].level, "info");
+  assert.deepEqual(notes, []);
   assert.deepEqual(hcRuns(calls), []);
   assert.ok(!view.chat.resume?.busy);
+  const why = `A switch of this session to a terminal has not reported its end, so it was not resumed. Resume again once that switch ends, or after ${SWITCHING_MS / 60000} minutes.`;
+  assert.equal(view.chat.resume.failure.reason, why);
   t.mock.timers.tick(11000);
   await until(() => !view.switching);
   t.mock.timers.reset();
   assert.deepEqual(hcRuns(calls), []);
+  assert.ok(draw(view).includes(why));
+  assert.ok(hasId("chat-ended-note") && hasId("chat-resume"));
+});
+
+function stoppedWithUnsent({ switchedAt }) {
+  const calls = chatMachine();
+  rmSync(hostDir(), { recursive: true, force: true });
+  hostWrites(SESSION_ID, [sdkReply(1)]);
+  hostAppend(SESSION_ID, [exitOf("stopped", [UNSENT_ITEM])], { run: 2, cwd: RESUME_CWD, session_id: SESSION_ID, queue: { paused: true, items: [] }, ended: { at: 1, code: 0, reason: "stopped", unsent: [UNSENT_ITEM] } });
+  store["agent-chat.switching"] = { [SESSION_ID]: switchedAt };
+  resuming(calls, {
+    run: () => {
+      hostResumes([historyPrompt(1), sdkReply(1)], 3);
+      return { code: 0, stdout: JSON.stringify({ address: "t36" }), stderr: "" };
+    },
+  });
+  return calls;
+}
+
+test("in a fresh mod copy, Resume of a stopped session whose switching mark a cut-off switch left behind says why in the Ended bar and starts nothing while the mark lasts", async () => {
+  const calls = stoppedWithUnsent({ switchedAt: Date.now() - 41000 });
+  const { view, cx } = await open({ session: SESSION_ID, machine: null }, await copyOf("restarted-mid-switch"));
+  await until(() => view.chat.end);
+  draw(view);
+  assert.ok(draw(view).includes("The session was stopped. Resume puts 1 unsent message back in the box."));
+  clickOn("chat-resume", cx);
+  await until(() => view.chat.resume?.failure);
+  assert.deepEqual(hostRuns(calls), []);
+  assert.deepEqual(notes, []);
+  assert.ok(draw(view).includes(`A switch of this session to a terminal has not reported its end, so it was not resumed. Resume again once that switch ends, or after ${SWITCHING_MS / 60000} minutes.`));
+  assert.ok(hasId("chat-resume") && !view.chat.resume.busy);
+  assert.equal(globalThis.box.text, "");
+});
+
+test("in a fresh mod copy, Resume of a stopped session whose switching mark is older than SWITCHING_MS starts the host with --resume and puts the unsent message back in the box", async () => {
+  const calls = stoppedWithUnsent({ switchedAt: Date.now() - SWITCHING_MS - 1000 });
+  const { view, cx } = await open({ session: SESSION_ID, machine: null }, await copyOf("after-mark-lapsed"));
+  await until(() => view.chat.end);
+  draw(view);
+  clickOn("chat-resume", cx);
+  await until(() => view.chat.attached && !view.chat.end && seen(view).includes("Host reply 1"));
+  assert.deepEqual(hostRuns(calls), [SESSION_ID]);
+  assert.ok(hcRuns(calls)[0].includes("--resume"));
+  assert.equal(globalThis.box.text, "Then run the tests.");
+  assert.deepEqual(view.files, ["/work/a.md"]);
+  draw(view);
+  assert.ok(hasId("chat-composer") && !hasId("chat-ended"));
+});
+
+test("a Resume whose check for a switch terminal throws says why in the Ended bar and starts nothing", async () => {
+  const { view, cx, calls } = await endedPane([exitOf("stopped", [UNSENT_ITEM])], { at: 1, code: 0, reason: "stopped", unsent: [UNSENT_ITEM] });
+  resuming(calls);
+  const terminalsNow = globalThis.host.terminals;
+  globalThis.host.terminals = () => {
+    throw new Error("model gone");
+  };
+  try {
+    clickOn("chat-resume", cx);
+    await until(() => view.chat.resume?.failure);
+  } finally {
+    globalThis.host.terminals = terminalsNow;
+  }
+  assert.deepEqual(hostRuns(calls), []);
+  assert.ok(draw(view).includes("Herdr could not check whether a terminal runs this session, so it was not resumed: model gone"));
+  assert.ok(hasId("chat-resume") && !view.chat.resume.busy);
+  assert.equal(globalThis.box.text, "");
+});
+
+test("a New chat whose check for a switch terminal throws says why in the Ended bar and starts no new chat", async () => {
+  const { view, cx } = await endedPane([exitOf("session-not-found", [UNSENT_ITEM])], { at: 1, code: 6, reason: "session-not-found", unsent: [UNSENT_ITEM] });
+  newChatMachine();
+  const terminalsNow = globalThis.host.terminals;
+  globalThis.host.terminals = () => {
+    throw new Error("model gone");
+  };
+  try {
+    draw(view);
+    clickOn("chat-new", cx);
+    await until(() => view.chat.resume?.failure);
+  } finally {
+    globalThis.host.terminals = terminalsNow;
+  }
+  await settle();
+  assert.deepEqual(commands, []);
+  assert.equal(view.chat.fresh, undefined);
+  assert.deepEqual(notes, []);
+  assert.ok(draw(view).includes("Herdr could not check whether a terminal runs this session, so no new chat was started: model gone"));
+  assert.ok(hasId("chat-new"));
+});
+
+test("when an older host stops for the restart on the current version while a switching mark holds the session, the restart's Resume says why in the Ended bar, starts no host and ends the restart", async () => {
+  const { view, calls } = await sessionPane({ patch: { ...OLD_HOST, cwd: RESUME_CWD, session_id: SESSION_ID } });
+  await until(() => stopsSent().length === 1);
+  assert.equal(view.upgrading, true);
+  resuming(calls);
+  store["agent-chat.switching"] = { [SESSION_ID]: Date.now() };
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.resume?.failure);
+  await settle();
+  assert.equal(view.chat.end.upgrade, true);
+  assert.equal(view.chat.resume.failure.error, "switch");
+  assert.ok(draw(view).includes(`A switch of this session to a terminal has not reported its end, so it was not resumed. Resume again once that switch ends, or after ${SWITCHING_MS / 60000} minutes.`));
+  assert.deepEqual(hostRuns(calls), []);
+  assert.equal(view.upgrading, false);
+});
+
+test("a switch whose build is replaced mid-way, so its cx refuses every use, still clears its switch mark and gives its notice, so a Resume after it goes ahead", async () => {
+  const listening = listen();
+  const { view, calls } = await sessionPane({ patch: { cwd: "/work/demo" } });
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: STOPPED });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  switchMachine(calls, listening, { shows: false });
+  const replaced = { now: false };
+  const cx = context();
+  const refuse = () => {
+    if (replaced.now) throw new Error("the build was reloaded");
+  };
+  cx.notify = () => refuse();
+  const sleep = cx.sleep;
+  cx.sleep = (ms) => (refuse(), sleep(ms));
+  cx.spawn = (body) => {
+    const task = Promise.resolve().then(() => body(cx));
+    task.catch(() => {});
+    cx.tasks.push(task);
+    return task;
+  };
+  store["agent-chat.switch"] = { [SWITCH_PANE]: { session: SESSION_ID, at: Date.now() } };
+  view.switchAsked(cx);
+  await until(() => splits().length === 1);
+  assert.deepEqual(Object.keys(store["agent-chat.switching"]), [SESSION_ID]);
+  replaced.now = true;
+  await until(() => !view.switching);
+  await Promise.allSettled(cx.tasks);
+  assert.deepEqual(store["agent-chat.switching"], {});
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].body, /the build was reloaded/);
+  resuming(calls);
+  draw(view);
+  clickOn("chat-resume", context());
+  await until(() => hcRuns(calls).length === 1);
 });
 
 test("after a close of the chat Herdr refuses, the switch's terminal keeps the session, so Resume, New chat and a second switch start nothing while it lives", async () => {
@@ -5614,14 +5757,18 @@ test("after a close of the chat Herdr refuses, the switch's terminal keeps the s
   notes = [];
   commands = [];
   view.resume(cx);
+  await until(() => view.chat.resume?.failure);
+  assert.ok(draw(view).includes("Terminal t77 runs this session's Claude Code, so it was not resumed. Close that terminal first."));
+  assert.deepEqual(hcRuns(calls), []);
   view.chat.end = { kind: "ended", reason: "session-not-found", unsent: [] };
   view.newChat(cx);
+  await until(() => view.chat.resume?.failure);
   view.chat.end = { kind: "ended", reason: "stopped", unsent: [] };
   ask(listening);
   await settle();
-  assert.equal(notes.length, 3);
-  assert.ok(notes.slice(0, 2).every((note) => note.level === "info" && note.body.includes("t77")));
-  assert.match(notes[2].body, /t77/);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].body, /t77/);
+  assert.ok(draw(view).includes("Terminal t77 runs this session's Claude Code, so no new chat was started. Close that terminal first."));
   assert.deepEqual([hcRuns(calls), commands, splits()], [[], [], []]);
   assert.equal(view.chat.fresh, undefined);
 });

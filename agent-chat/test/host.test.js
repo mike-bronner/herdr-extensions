@@ -1750,6 +1750,21 @@ test("a start prunes ended and lost hosts past retention and keeps the rest, a r
   assert.deepEqual(readdirSync(ctx.hosts).sort(), [ids[1], ids[3], ids[4], ids[5], "notes", ID].sort());
 });
 
+test("a resume after a stopped run deletes a stop that came after the old host ended, unread, so the new run keeps running", async (t) => {
+  const ctx = setup(t);
+  mkdirSync(join(folder(ctx), "in"), { recursive: true });
+  writeFileSync(join(folder(ctx), "state.json"), JSON.stringify({ protocol: 1, version: "1.0.0", run: 2, pid: 2147483646, session_id: ID, beat_at: 0, queue: { paused: true, items: [] }, ended: { at: Date.now(), code: 0, reason: "stopped", unsent: [{ qid: OTHER, text: "A made-up message.", paths: [] }] } }));
+  command(ctx, { cmd: "stop" });
+  const run = start(ctx, ["run", "--id", ID, "--resume"], { wire: custom(ctx, []), hold: true });
+  await waitFor(() => kinds(log(ctx), "initialize").length === 1);
+  assert.equal((await ask(ctx, { cmd: "unqueue", qid: randomUUID() })).error, "unknown-qid");
+  assert.equal(state(ctx).run, 3);
+  assert.deepEqual(readdirSync(join(folder(ctx), "in")), []);
+  assert.equal(state(ctx).ended, null);
+  assert.deepEqual(kinds(log(ctx), "exit"), []);
+  assert.equal(run.child.exitCode, null);
+});
+
 test("a new run raises run, deletes the old run's log, live.json, init.json and inbox files, and resets the modes", async (t) => {
   const ctx = setup(t);
   const dir = folder(ctx);

@@ -156,10 +156,12 @@ it.
 
 When the host ends, an Ended bar takes the place of the box and says why.
 **Resume** starts the session again on the same machine and in the same
-folder, and the messages that never reached Claude go back in the box. When
-Claude Code found no conversation for the session, the bar offers **New
-chat** instead, which starts a new session in the same folder in this
-chat's place.
+folder, and the messages that never reached Claude go back in the box. If
+Resume cannot start the session, the bar says why. For example, a switch of
+the session to a terminal has not ended, or a terminal runs the session's
+Claude Code. When Claude Code found no conversation for the session, the bar
+offers **New chat** instead, which starts a new session in the same folder in
+this chat's place. When New chat cannot start one, the bar says why too.
 
 When a session runs an older host after an update, the chat restarts it on
 the current host by itself, once nothing would be lost: no turn runs, no
