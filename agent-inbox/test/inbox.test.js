@@ -112,10 +112,15 @@ test("the chat status lookup in agent-inbox matches agent-chat-pane's pair.js on
   const shapes = [
     host(), host({ status: "blocked" }), host({ status: "idle", turn: 2 }), host({ status: "idle", turn: 2, labels: { [SESSION_LABEL]: SESSION, [SEEN_LABEL]: "2" } }),
     host({ status: "idle", turn: 0 }), host({ status: "idle", turn: 2.5 }), host({ status: "idle", turn: -1 }), host({ status: "idle", turn: "2" }), host({ status: "done" }), host({ status: "error" }), host({ status: null }), host({ state: "finished" }), host({ labels: { [SESSION_LABEL]: OTHER } }),
+    { address: "t0", state: "live" }, { address: "t0", state: "live", labels: null }, host({ status: undefined }), host({ turn: undefined }), null,
   ];
   for (const shape of shapes) {
     assert.equal(chatStatus(shape), pair.chatStatus(shape), JSON.stringify(shape));
     assert.equal(chatHost([shape], SESSION), pair.chatHost([shape], SESSION), JSON.stringify(shape));
+  }
+  for (const list of [[{ address: "t0", state: "live" }, host()], [null, 7, { state: "live" }, host()], [], null, undefined]) {
+    assert.equal(chatHost(list, SESSION), pair.chatHost(list, SESSION), JSON.stringify(list));
+    assert.equal(chatHost(list, SESSION)?.address ?? null, list?.length ? "t9" : null, JSON.stringify(list));
   }
   assert.equal(SESSION_LABEL, pair.SESSION_LABEL);
   assert.equal(SEEN_LABEL, pair.SEEN_LABEL);
