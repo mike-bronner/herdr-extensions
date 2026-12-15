@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const record = (entry) => process.env.FAKE_CLAUDE_RECORD && appendFileSync(process.env.FAKE_CLAUDE_RECORD, `${JSON.stringify(entry)}\n`);
@@ -44,6 +45,11 @@ async function replay(path) {
 
   if (process.env.FAKE_CLAUDE_STUBBORN) process.on("SIGTERM", () => {});
   record({ pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), env: process.env });
+  if (process.env.FAKE_CLAUDE_SESSION) {
+    const sessions = join(process.env.CLAUDE_CONFIG_DIR, "sessions");
+    mkdirSync(sessions, { recursive: true });
+    writeFileSync(join(sessions, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: process.env.FAKE_CLAUDE_SESSION, kind: "interactive", entrypoint: "sdk-cli" }));
+  }
   createInterface({ input: process.stdin }).on("line", (text) => {
     if (!text.trim()) return;
     const msg = JSON.parse(text);

@@ -314,6 +314,23 @@ async function sessionTaken(hosts, id, session) {
   return false;
 }
 
+const claudeFolder = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+
+function claudeHolder(session) {
+  const folder = join(claudeFolder(), "sessions");
+  let names;
+  try {
+    names = readdirSync(folder);
+  } catch (error) {
+    return error.code === "ENOENT" ? null : `the Claude Code sessions folder ${folder} cannot be read (${error.code}), so it is unknown whether another process holds session ${session}`;
+  }
+  for (const name of names.filter((name) => name.endsWith(".json"))) {
+    const record = readJson(join(folder, name));
+    if (record?.sessionId === session && running(record.pid)) return `Claude Code process ${record.pid} holds session ${session}`;
+  }
+  return null;
+}
+
 async function prune(hosts, id) {
   for (const other of siblings(hosts, id)) {
     const state = readJson(join(other, "state.json"));
@@ -1196,12 +1213,13 @@ async function run(args) {
   const old = readJson(join(dir, "state.json"));
   const session = opts.resume && UUID.test(old?.session_id ?? "") ? old.session_id : opts.id;
   const ours = () => readJson(lock)?.pid === process.pid;
-  if (await sessionTaken(hosts, opts.id, session)) {
+  const taken = (await sessionTaken(hosts, opts.id, session)) ? `another host runs for session ${session}` : claudeHolder(session);
+  if (taken) {
     if (ours()) {
       rmSync(lock, { force: true });
       if (created && !readdirSync(dir).length) rmdirSync(dir);
     }
-    return refuse(3, `another host runs for session ${session}`);
+    return refuse(3, taken);
   }
   await prune(hosts, opts.id);
   if (!ours()) return refuse(3, `the lock for ${opts.id} was taken while this host started`);
@@ -1636,7 +1654,7 @@ function projectFolder(cwd) {
   return `${name.slice(0, LIMITS.folderName)}-${Math.abs(hash).toString(36)}`;
 }
 
-const projectsFolder = (cwd) => join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects", projectFolder(cwd));
+const projectsFolder = (cwd) => join(claudeFolder(), "projects", projectFolder(cwd));
 const transcriptPath = (cwd, session) => join(projectsFolder(cwd), `${session}.jsonl`);
 
 function firstChars(text, max) {

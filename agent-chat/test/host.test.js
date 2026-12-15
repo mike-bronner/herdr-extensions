@@ -219,7 +219,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.5.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.6.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -864,7 +864,7 @@ test("without --claude the host takes the first claude on its PATH", async (t) =
   const result = await host(ctx, ["run", "--id", ID], { claude: null, env: { PATH: [ctx.empty, "relative", first.replace(/\/claude$/, ""), join(ctx.base, "bin2")].join(":") } });
   assert.equal(result.code, 0);
   assert.equal(log(ctx)[0].claude, first);
-  assert.equal(result.record.length > 0, true);
+  assert.ok(result.record.length > 0);
 });
 
 test("without --claude and none on PATH the host takes ~/.local/bin/claude", async (t) => {
@@ -1007,6 +1007,74 @@ async function deadPid() {
   await new Promise((resolve) => child.on("close", resolve));
   return child.pid;
 }
+
+function claudeRecords(ctx, records) {
+  const sessions = join(ctx.base, "claude", "sessions");
+  mkdirSync(sessions, { recursive: true });
+  for (const [name, record] of Object.entries(records)) writeFileSync(join(sessions, name), typeof record === "string" ? record : JSON.stringify(record));
+  return { CLAUDE_CONFIG_DIR: join(ctx.base, "claude") };
+}
+
+test("a session a live Claude Code process holds is refused with code 3, and leaves no folder", async (t) => {
+  const ctx = setup(t);
+  const env = claudeRecords(ctx, { [`${process.pid}.json`]: { pid: process.pid, sessionId: ID, kind: "interactive", entrypoint: "sdk-cli" } });
+  const result = await host(ctx, ["run", "--id", ID], { env });
+  assert.equal(result.code, 3);
+  assert.match(result.stderr, new RegExp(`Claude Code process ${process.pid} holds session ${ID}`));
+  assert.deepEqual(result.record, []);
+  assert.equal(existsSync(folder(ctx)), false);
+});
+
+test("a resumed session a live Claude Code process holds is refused, and the old run stays untouched", async (t) => {
+  const ctx = setup(t);
+  const old = JSON.stringify({ run: 1, session_id: OTHER, beat_at: 0, ended: { at: Date.now(), code: 0, reason: "claude-exited", unsent: [] } });
+  plant(ctx, ID, {});
+  writeFileSync(join(folder(ctx), "state.json"), old);
+  const env = claudeRecords(ctx, { [`${process.pid}.json`]: { pid: process.pid, sessionId: OTHER } });
+  const result = await host(ctx, ["run", "--id", ID, "--resume"], { env });
+  assert.equal(result.code, 3);
+  assert.deepEqual(result.record, []);
+  assert.deepEqual(readdirSync(folder(ctx)), ["state.json"]);
+  assert.equal(readFileSync(join(folder(ctx), "state.json"), "utf8"), old);
+});
+
+test("a session record whose process is gone, one for another session, and an unreadable record do not refuse the run", async (t) => {
+  const ctx = setup(t);
+  const dead = await deadPid();
+  const env = claudeRecords(ctx, {
+    [`${dead}.json`]: { pid: dead, sessionId: ID },
+    [`${process.pid}.json`]: { pid: process.pid, sessionId: OTHER },
+    "1.json": "{not json",
+    [`${process.pid}.key`]: JSON.stringify({ pid: process.pid, sessionId: ID }),
+  });
+  const result = await host(ctx, ["run", "--id", ID], { env });
+  assert.equal(result.code, 0);
+  assert.ok(result.record.length > 0);
+  assert.equal(state(ctx).ended.reason, "claude-exited");
+});
+
+test("the host's own Claude Code writes a record for the session, and the host runs on to the end", async (t) => {
+  const ctx = setup(t);
+  const env = { ...claudeRecords(ctx, {}), FAKE_CLAUDE_SESSION: ID };
+  const result = await host(ctx, ["run", "--id", ID], { env });
+  assert.equal(result.code, 0);
+  const child = result.record[0].pid;
+  assert.deepEqual(readJson(join(ctx.base, "claude", "sessions", `${child}.json`)), { pid: child, sessionId: ID, kind: "interactive", entrypoint: "sdk-cli" });
+  assert.equal(state(ctx).ended.reason, "claude-exited");
+});
+
+test("a Claude Code sessions folder that cannot be read refuses the run with code 3", async (t) => {
+  const ctx = setup(t);
+  const env = claudeRecords(ctx, {});
+  const sessions = join(ctx.base, "claude", "sessions");
+  chmodSync(sessions, 0o000);
+  const result = await host(ctx, ["run", "--id", ID], { env });
+  chmodSync(sessions, 0o700);
+  assert.equal(result.code, 3);
+  assert.match(result.stderr, /sessions folder .* cannot be read/);
+  assert.deepEqual(result.record, []);
+  assert.equal(existsSync(folder(ctx)), false);
+});
 
 test("a lock whose process is gone is replaced", async (t) => {
   const ctx = setup(t);

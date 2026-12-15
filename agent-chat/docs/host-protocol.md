@@ -226,9 +226,21 @@ node host.mjs run --id <id> [--resume] [--model <model>] [--permission-mode <mod
 4. Check every other folder under `hosts/` whose name is a lowercase UUID.
    If one whose lock is held has a `state.json` `session_id` that is the
    session this run would start or resume, as after `/clear`, refuse with
-   code 3. Before it exits, the host deletes `lock` only if `lock` still
-   names its own pid, and deletes `hosts/<id>/` only if this run made the
-   folder and it is empty. Two hosts never write to one transcript.
+   code 3. Then read the Claude Code session records, the `*.json` files in
+   `sessions/` under `CLAUDE_CONFIG_DIR`, or under `~/.claude` when that
+   variable is unset. Every Claude Code launch writes one, an Agent SDK
+   launch such as another app's included, and its `sessionId` names the
+   session it holds. If a record's `sessionId` is this session and its
+   `pid` runs, refuse with code 3, and name that pid on stderr. A record
+   whose `pid` is gone is stale, and the host ignores it. So does a file it
+   cannot parse. If the `sessions/` folder is missing, no process holds the
+   session. If the folder exists but cannot be read, refuse with code 3,
+   because the host cannot tell. This check runs before the host starts its
+   own Claude Code, so that child's record never refuses its own host.
+   Before it exits at either refusal, the host deletes `lock` only if
+   `lock` still names its own pid, and deletes `hosts/<id>/` only if this
+   run made the folder and it is empty. Two writers, a host or any other
+   Claude Code, never write to one transcript.
 5. Delete each sibling folder under `hosts/` whose lock is not held and
    whose host is old: `state.json` `ended.at` older than **retention**, or,
    when `ended` is null because the host was lost, `beat_at` older than
@@ -402,7 +414,7 @@ kills it.
 | 1 | `claude-failed` or `host-error` | Claude Code exited with an error, or the host failed. `host-error` carries the host's stack in `error` |
 | 1 | none, no `exit` line | The lock was lost (below) |
 | 2 | none | Bad arguments, nothing written |
-| 3 | none | Another host runs for this id or this session, or took the lock during startup, nothing written |
+| 3 | none | Another host runs for this id or this session, another Claude Code process holds this session, the Claude Code session records cannot be read, or another host took the lock during startup, nothing written |
 | 4 | none | The install is broken, such as a missing SDK, nothing written |
 | 5 | `claude-not-found` | No `claude` program |
 | 6 | `session-exists` or `session-not-found` | The session id cannot be used |
@@ -1945,7 +1957,7 @@ Both live in `mods/agent-chat/host/version.json`, which the mod reads and
 the install copies next to `host.mjs`:
 
 ```json
-{"protocol": 1, "version": "1.5.0", "sdk": "0.3.332"}
+{"protocol": 1, "version": "1.6.0", "sdk": "0.3.332"}
 ```
 
 `sdk` is the exact SDK version the install pins. It repeats the pin in
