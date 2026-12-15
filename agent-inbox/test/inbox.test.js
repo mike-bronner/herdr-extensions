@@ -14,6 +14,7 @@ const make = () => {
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) { globalThis.drawn.push([id, String(args[0])]); globalThis.log.push(["text", String(args[0])]); }
         if (k === "on_click") globalThis.clicks.set(id, args[0]);
+        if (k === "tooltip") globalThis.tips.push([id, args[0]]);
         return el;
       };
     },
@@ -89,8 +90,9 @@ function paint(rail = false, list = newList()) {
   globalThis.icons = [];
   globalThis.log = [];
   globalThis.clicks = new Map();
+  globalThis.tips = [];
   list.rows(theme, rail);
-  return { ids: globalThis.ids, drawn: globalThis.drawn, icons: globalThis.icons, clicks: globalThis.clicks, log: globalThis.log };
+  return { ids: globalThis.ids, drawn: globalThis.drawn, icons: globalThis.icons, clicks: globalThis.clicks, log: globalThis.log, tips: globalThis.tips };
 }
 
 function rowOf(log, address) {
@@ -575,4 +577,72 @@ test("Idle starts folded, and its open or folded state persists across a restart
   second.clicks.get("agent-section-status-idle")({}, cx);
   assert.equal(memory.get("idle.open"), "false");
   assert.deepEqual(rowIds(paint(false, newList(true)).ids), [], "folded again after a restart");
+});
+
+const rowTexts = (log, address) => rowOf(log, address).filter(([kind]) => kind === "text").map(([, text]) => text);
+
+test("a nested helper's section is stamped while it is nested, so once un-nested while blocked it waits behind an agent that entered Needs you later", (t) => {
+  const clock = clocked(t, 1000);
+  live.panes = [termPane(), termPane({ pane: "p2", terminal: "t2" }), termPane({ pane: "p3", terminal: "t3" })];
+  live.store[HOSTED_KEY] = {};
+  live.terminals = [];
+  const x = (status) => agent({ address: "t2", pane: "p2", status });
+  const list = newList();
+  const step = (agents, terminals = []) => {
+    clock.now += 1000;
+    live.agents = agents;
+    live.terminals = terminals;
+    paint(false, list);
+  };
+  step([agent(), x("blocked")]);
+  assert.equal(list.entered.t2.s, "blocked");
+  const nested = [{ address: "t2", parent: "t1", state: "live", status: "working" }];
+  step([agent(), x("working")], nested);
+  assert.deepEqual(list.entered.t2, { s: "working", at: 3000 }, "stamped while nested and not drawn");
+  step([agent(), x("working"), agent({ address: "t3", pane: "p3", status: "blocked" })], nested);
+  step([agent(), x("blocked"), agent({ address: "t3", pane: "p3", status: "blocked" })], nested);
+  step([agent(), x("blocked"), agent({ address: "t3", pane: "p3", status: "blocked" })]);
+  assert.ok(live.order.indexOf("t3") < live.order.indexOf("t2"), JSON.stringify(live.order));
+});
+
+test("the place reads only the space name when the tab has no name or spaces() does not list the tab, with the agent's own title still first", () => {
+  live.store[HOSTED_KEY] = {};
+  live.spaces = [{ id: "s1", name: "acme-shop", machine: null, tabs: [{ id: "tab1", index: 1, name: "" }] }];
+  live.panes = [termPane(), termPane({ pane: "p2", terminal: "t2", tab: "tab-gone" })];
+  live.agents = [agent({ tab_name: "", title: "fix login" }), agent({ address: "t2", pane: "p2", tab: "tab-gone", tab_name: "", title: "claude" })];
+  const { log } = paint();
+  assert.deepEqual(rowTexts(log, "t1").slice(0, 2), ["fix login", "acme-shop"]);
+  assert.ok(rowTexts(log, "t2").includes("acme-shop"));
+  for (const address of ["t1", "t2"]) assert.ok(!rowTexts(log, address).some((text) => text.includes(" · ")), address);
+});
+
+test("the rail tooltip is the place, and a row's tooltip is the place followed by the agent's own title", () => {
+  live.store[HOSTED_KEY] = {};
+  live.agents = [agent({ title: "fix login" })];
+  const tip = (tips, address) => tips.filter(([id]) => id === `agent-${address}`).map(([, text]) => text);
+  assert.deepEqual(tip(paint(true).tips, "t1"), ["acme-shop · 1"]);
+  assert.deepEqual(tip(paint().tips, "t1"), ["acme-shop · 1 · fix login"]);
+});
+
+test("a pinned agent gets the Pinned section first, before the Needs you rows, and shows its place", () => {
+  live.store[HOSTED_KEY] = {};
+  live.agents = [
+    agent({ address: "t1", status: "blocked" }),
+    agent({ address: "t2", pane: "p2", tab: "tab2", tab_name: "api", status: "working" }),
+    agent({ address: "t3", pane: "p3", tab: "tab3", space: "s2", space_name: "billing", status: "working", pinned: true }),
+  ];
+  const { ids, log } = paint();
+  assert.deepEqual(sectionIds(ids), ["agent-section-pinned", "agent-section-status-blocked", "agent-section-status-working"]);
+  assert.deepEqual(live.order, ["t3", "t1", "t2"]);
+  assert.ok(rowTexts(log, "t3").includes("billing · 1"));
+});
+
+test("an idle row is drawn only when idle.open is stored as \"true\"", () => {
+  live.store[HOSTED_KEY] = {};
+  live.agents = [agent({ status: "idle" })];
+  for (const [value, drawn] of [[null, false], ["false", false], ["yes", false], ["true", true]]) {
+    if (value === null) memory.delete("idle.open");
+    else memory.set("idle.open", value);
+    assert.equal(rowIds(paint(false, newList(true)).ids).includes("agent-t1"), drawn, String(value));
+  }
 });

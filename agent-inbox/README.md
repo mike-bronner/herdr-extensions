@@ -25,6 +25,8 @@ sidebar for every agent, not only for chats.
   5. **Ended:** a chat whose agent ended, for example after you exit Claude
      Code. The row stays until you close the chat's tab.
 - Pinned rows stay in a Pinned section above the others, as in Herdr.
+- A helper's status lifts its parent's row into that helper's section, such as
+  Needs you. The row's own mark still shows the parent's status.
 - Starts each row with the agent's own title: a chat's title, such as its
   first prompt, or the title a terminal agent reports. `space · tab` follows
   in dim text, so you never need the spaces list to find it.

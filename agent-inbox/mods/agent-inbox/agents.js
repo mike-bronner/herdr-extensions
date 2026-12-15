@@ -80,7 +80,7 @@ function restamp(record, states, now) {
   let dirty = false;
   for (const [address, s] of states) {
     const previous = record[address];
-    if ((previous?.s ?? previous?.status) === s && Number.isFinite(previous.at)) continue;
+    if (previous && (previous.s ?? previous.status) === s && Number.isFinite(previous.at)) continue;
     record[address] = { s, at: now };
     dirty = true;
   }
@@ -305,8 +305,9 @@ export class AgentList {
     const status = a => [a.status, ...helpers.get(a.address).map(k => k.status === "done" ? "idle" : k.status)]
       .reduce((top, next) => urgency(next) > urgency(top) ? next : top, null);
     this.track(list, now);
-    const top = list.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => ({ agent: a, section: status(a) ?? "idle" }));
-    this.enter(top, now);
+    const every = list.map(a => ({ agent: a, section: status(a) ?? "idle" }));
+    this.enter(every, now);
+    const top = every.filter(({ agent: a }) => rail || a.pinned || !nested.has(a.address));
     top.sort((a, b) => urgency(b.section) - urgency(a.section)
       || this.entered[a.agent.address].at - this.entered[b.agent.address].at);
     const pinned = top.filter(item => item.agent.pinned);
