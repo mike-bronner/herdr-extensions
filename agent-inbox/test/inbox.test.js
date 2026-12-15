@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
 const element = `
 const make = () => {
@@ -37,10 +37,10 @@ export async function resolve(specifier, context, next) {
 const memory = new Map();
 globalThis.localStorage = { getItem: (k) => (memory.has(k) ? memory.get(k) : null), setItem: (k, v) => memory.set(k, String(v)) };
 
-const chats = await import("../mods/agent-chat-side/chats.js");
-const pair = await import("../mods/agent-chat-pane/pair.js");
-const { AgentList, allAgents } = await import("../mods/agent-chat-side/agents.js");
-const { default: SheetSide } = await import("../mods/agent-chat-side/main.js");
+const chats = await import("../mods/agent-inbox/chats.js");
+const pair = await import("../../agent-chat/mods/agent-chat-pane/pair.js");
+const { AgentList, allAgents } = await import("../mods/agent-inbox/agents.js");
+const { default: SheetSide } = await import("../mods/agent-inbox/main.js");
 const { CHAT_PROGRAM, HOSTED_KEY, SESSION_LABEL, SEEN_LABEL, chatAgents, chatHost, chatStatus, hostedOf, withChats } = chats;
 
 const SESSION = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
@@ -108,7 +108,7 @@ function heading() {
 
 const textsOf = (drawn, id) => drawn.filter(([at]) => at === id).map(([, text]) => text);
 
-test("the chat helpers of the list copy match the header copy's on every host shape", () => {
+test("the chat status lookup in agent-inbox matches agent-chat-pane's pair.js on every host shape", () => {
   const shapes = [
     host(), host({ status: "blocked" }), host({ status: "idle", turn: 2 }), host({ status: "idle", turn: 2, labels: { [SESSION_LABEL]: SESSION, [SEEN_LABEL]: "2" } }),
     host({ status: "idle", turn: 0 }), host({ status: "idle", turn: 2.5 }), host({ status: "idle", turn: -1 }), host({ status: "idle", turn: "2" }), host({ status: "done" }), host({ status: "error" }), host({ status: null }), host({ state: "finished" }), host({ labels: { [SESSION_LABEL]: OTHER } }),
@@ -129,8 +129,8 @@ test("each open chat pane becomes an agent row with its host's status, its own p
     status: "working", since: 1000, app: "agent-chat", program: CHAT_PROGRAM, title: "Fix the checkout test", pane_name: null,
     seq: 0, pinned: false, focused: false, at: [0, 0, 1],
   }]);
-  assert.equal(CHAT_PROGRAM.icon, "mods/agent-chat-side/message-square.svg");
-  assert.ok(readFileSync(new URL("../mods/agent-chat-side/message-square.svg", import.meta.url), "utf8").startsWith("<svg"));
+  assert.equal(CHAT_PROGRAM.icon, "mods/agent-inbox/message-square.svg");
+  assert.ok(readFileSync(new URL("../mods/agent-inbox/message-square.svg", import.meta.url), "utf8").startsWith("<svg"));
 });
 
 test("a chat row reads working, blocked, done after an unseen turn and idle once seen", () => {
@@ -249,12 +249,16 @@ test("terminal agent rows draw the same with chat support in place when no chat 
   assert.ok(!first.ids.includes("agent-t9"));
 });
 
-test("the copy records the version of Herdr's sheet-side mod it was cloned from, and opens its own menus under its own name", () => {
-  const manifest = JSON.parse(readFileSync(new URL("../mods/agent-chat-side/mod.json", import.meta.url), "utf8"));
+test("the copy records the version of Herdr's sheet-side mod it was cloned from, opens its own menus under the agent-inbox name, and names no old folder", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../mods/agent-inbox/mod.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.cloned_from, { name: "sheet-side", version: "0.1.21" });
   for (const file of ["main.js", "spaces.js"]) {
-    const source = readFileSync(new URL(`../mods/agent-chat-side/${file}`, import.meta.url), "utf8");
+    const source = readFileSync(new URL(`../mods/agent-inbox/${file}`, import.meta.url), "utf8");
     assert.ok(!source.includes('mod: "sheet-side"'), file);
+    assert.ok(source.includes('mod: "agent-inbox"'), file);
+  }
+  for (const file of readdirSync(new URL("../mods/agent-inbox/", import.meta.url))) {
+    assert.ok(!readFileSync(new URL(`../mods/agent-inbox/${file}`, import.meta.url), "utf8").includes("agent-chat-side"), file);
   }
 });
 

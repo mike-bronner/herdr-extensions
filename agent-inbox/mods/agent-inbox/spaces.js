@@ -309,7 +309,7 @@ export class SpaceList {
   }
 
   menu(w) {
-    openOverlay({ mod: "agent-chat-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: w.id } });
+    openOverlay({ mod: "agent-inbox", kind: "popup", width: 216, height: 260, props: { menu: "space", space: w.id } });
   }
 
   orderingDue(now, ms) {

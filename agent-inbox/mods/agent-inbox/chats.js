@@ -1,7 +1,7 @@
 export const HOSTED_KEY = "agent-chat.hosted";
 export const SESSION_LABEL = "agent-chat.session";
 export const SEEN_LABEL = "herdr.seen";
-export const CHAT_PROGRAM = { key: "agent-chat", name: "Agent chat", icon: "mods/agent-chat-side/message-square.svg", tint: true, tile: null, color: null, shell: false, agent: true };
+export const CHAT_PROGRAM = { key: "agent-chat", name: "Agent chat", icon: "mods/agent-inbox/message-square.svg", tint: true, tile: null, color: null, shell: false, agent: true };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const listOf = (value) => (Array.isArray(value) ? value.filter((item) => item !== null && typeof item === "object") : []);

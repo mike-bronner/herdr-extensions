@@ -14,6 +14,7 @@ Every commit to `main` ships. There are no tagged or versioned releases.
 | [`project-finder`](project-finder) | The app mod in `mods/project-finder`: pick git repos and worktrees from a fuzzy list and open them as spaces. |
 | [`usage`](usage) | Plan usage for every Claude Code and Codex account on this computer and every connected remote, in the sidebar under the agents list. |
 | [`agent-chat`](agent-chat) | Claude Code sessions as chats, run through the Agent SDK, and a pane header that switches a session between its chat and a terminal. Two mods. See below. |
+| [`agent-inbox`](agent-inbox) | The sidebar's agents list, with each open agent chat as a row beside the terminal agents. |
 
 To install a mod, give your Herdr agent the folder's address, such as
 https://github.com/mike-bronner/herdr-extensions/tree/main/copy-indicator. The

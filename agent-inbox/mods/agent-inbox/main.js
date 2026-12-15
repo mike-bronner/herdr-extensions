@@ -66,7 +66,7 @@ export default class SheetSide extends View {
   footer(t, narrow) {
     const machine = spaces().find(s => s.active)?.machine ?? null;
     const label = machine ?? "This computer";
-    const openMachines = () => openOverlay({ mod: "agent-chat-side", kind: "popup", width: 220, height: 320,
+    const openMachines = () => openOverlay({ mod: "agent-inbox", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
     const { app, mode } = updates();
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
