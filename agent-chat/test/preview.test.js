@@ -173,6 +173,26 @@ test("the worker clears links and wrappers unused for 30 days, inside its own fo
   ]);
 });
 
+test("a worker whose view closes during the folder's mkdir runs no cleanup and ends", async () => {
+  const { io, calls } = fake();
+  let open = true;
+  const mkdir = io.mkdir;
+  io.mkdir = async (path) => {
+    await mkdir(path);
+    open = false;
+  };
+  const served = createPreviews(io).serve(() => {}, () => new Promise(() => {}), () => open);
+  assert.equal(await served, undefined);
+  assert.deepEqual(calls, [["mkdir", ROOT]]);
+});
+
+test("a worker whose view stays open through the mkdir runs the cleanup", async () => {
+  const { io, calls } = fake();
+  createPreviews(io).serve(() => {}, () => new Promise(() => {}), () => true);
+  await pump();
+  assert.deepEqual(calls.map(([command]) => command), ["mkdir", "find"]);
+});
+
 test("a pasted image with no file is drawn whole through an SVG wrapper around its transcript data", async () => {
   const { io, disk, calls } = fake();
   const image = png(640, 480);

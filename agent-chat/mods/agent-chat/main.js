@@ -302,7 +302,8 @@ export default class AgentChat extends View {
     cx.timer.every(CLOCK_MS, (cx) => this.clock(cx));
     cx.spawn(async (cx) => {
       await this.refreshKept(cx);
-      return this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms));
+      if (this.closed) return;
+      return this.previews.serve(() => cx.notify(), (ms) => cx.sleep(ms), () => !this.closed);
     });
     cx.spawn(async (cx) => {
       await cx.sleep(0);

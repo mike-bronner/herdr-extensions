@@ -44,11 +44,12 @@ const stubs = {
     export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
   herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "nextCommand", "notify", "openOverlay", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
-  "fs/promises": `export * from "node:fs/promises"; import { access, readFile as nodeReadFile, readdir as nodeReaddir, unlink as nodeUnlink } from "node:fs/promises";
+  "fs/promises": `export * from "node:fs/promises"; import { access, mkdir as nodeMkdir, readFile as nodeReadFile, readdir as nodeReaddir, unlink as nodeUnlink } from "node:fs/promises";
     export const exists = (path) => access(path).then(() => true, () => false);
     export const readFile = async (path, ...rest) => { const text = await nodeReadFile(globalThis.mapPath ? globalThis.mapPath(path) : path, ...rest); await globalThis.readHold?.(path); return text; };
     export const readdir = async (path, ...rest) => { globalThis.listed?.push(path); await globalThis.readHold?.(path); return nodeReaddir(path, ...rest); };
-    export const unlink = async (path) => { await globalThis.unlinkHold?.(path); return nodeUnlink(path); };`,
+    export const unlink = async (path) => { await globalThis.unlinkHold?.(path); return nodeUnlink(path); };
+    export const mkdir = async (path, ...rest) => { globalThis.madeDirs?.push(path); await globalThis.mkdirHold?.(path); return nodeMkdir(path, ...rest); };`,
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
 export async function resolve(specifier, context, next) {
@@ -63,7 +64,7 @@ const { START_KEY, START_MS, startingText } = await import("../mods/agent-chat/l
 const { stops } = await import("../mods/agent-chat/card.js");
 const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-chat/panel.js");
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
-const { FOLDER, KEEP_DAYS } = await import("../mods/agent-chat/preview.js");
+const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS } = await import("../mods/agent-chat/continue.js");
 const { SWITCHING_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
@@ -119,7 +120,9 @@ beforeEach((t) => {
   globalThis.mapPath = undefined;
   globalThis.readHold = undefined;
   globalThis.unlinkHold = undefined;
+  globalThis.mkdirHold = undefined;
   globalThis.listed = [];
+  globalThis.madeDirs = [];
   globalThis.scroll = { at: { y: 0, view: 0, content: 0 }, offset() { return { x: 0, y: this.at.y }; }, viewport_size() { return { width: 0, height: this.at.view }; }, content_size() { return { width: 0, height: this.at.content }; }, scroll_to_item: (i) => scrolled.push(i) };
   globalThis.host = {
     appHome: () => join(h, ".config", "herdr-app"),
@@ -1325,8 +1328,9 @@ test("a session pane keeps its draft and attached files under the session id", a
 });
 
 test("a session pane left open refreshes once a day the kept copies its draft attaches, and touches no other file", async (t) => {
-  const { view, cx } = await sessionPane();
+  const { view, cx, calls } = await sessionPane();
   const kept = join(chatApp, FOLDER);
+  assert.ok(globalThis.madeDirs.includes(kept) && calls.some(([kind, command, args]) => kind === "exec" && command === "find" && args[0] === kept), "an open pane's preview worker makes its folder and clears it");
   const bytes = png(12, 12, "box");
   const copy = join(kept, `${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}-Box.png`);
   mkdirSync(kept, { recursive: true });
@@ -1348,6 +1352,56 @@ test("a session pane left open refreshes once a day the kept copies its draft at
   await settle();
   assert.ok(fresh(copy), "the box's kept copy");
   assert.deepEqual(touched, [["-c", copy]], "a file outside the kept folder is never touched");
+});
+
+test("a session pane closed while it refreshes its kept copies starts no preview worker, so the preview folder gets no mkdir and no cleanup", async (t) => {
+  const kept = join(chatApp, FOLDER);
+  const bytes = png(12, 12, "box");
+  const copy = join(kept, `${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}-Box.png`);
+  mkdirSync(kept, { recursive: true });
+  writeFileSync(copy, bytes);
+  t.after(() => rmSync(copy, { force: true }));
+  globalThis.localStorage.setItem(`agent-chat.files.${SESSION_ID}`, JSON.stringify([copy]));
+  const calls = chatMachine();
+  rmSync(hostDir(), { recursive: true, force: true });
+  hostWrites(SESSION_ID, [sdkReply(1)]);
+  hostAppend(SESSION_ID, [], { session_state: "idle", pid: HOST_PID });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const exec = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (command !== "touch") return exec(command, args, options);
+    calls.push(["exec", command, args, options]);
+    await held;
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const { view, cx } = await open({ session: SESSION_ID, machine: null });
+  assert.deepEqual(calls.filter(([kind, command]) => kind === "exec" && command === "touch").map(([, , args]) => args), [["-c", copy]]);
+  let finished = false;
+  cx.tasks[0].then(() => { finished = true; });
+  await view.close();
+  release();
+  await until(() => finished);
+  await settle();
+  assert.deepEqual(calls.filter(([kind, command]) => kind === "exec" && command === "find"), []);
+  assert.deepEqual(globalThis.madeDirs.filter((path) => path === kept), []);
+});
+
+test("a session pane closed while its preview worker makes the preview folder runs no cleanup there", async () => {
+  const kept = join(chatApp, FOLDER);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  globalThis.mkdirHold = (path) => (path === kept ? held : undefined);
+  const { view, cx, calls } = await sessionPane();
+  assert.deepEqual(view.files, []);
+  await until(() => globalThis.madeDirs.includes(kept));
+  let finished = false;
+  cx.tasks[0].then(() => { finished = true; });
+  await view.close();
+  release();
+  await until(() => finished);
+  await settle();
+  assert.deepEqual(calls.filter(([kind, command, args]) => kind === "exec" && command === "find" && args[0] === kept), []);
 });
 
 test("hovering an attachment shows its ×, and the × removes only that one", async () => {
@@ -3796,18 +3850,26 @@ test("Continue in chat on a terminal that terminals() does not name resumes when
   assert.equal(copies.overlay.continuing.refused, null);
 });
 
+const previewCleanup = ([kind, command, args]) => kind === "exec" && command === "find" && args[0] === join(chatApp, FOLDER);
+
+async function previewCleanupLands(calls) {
+  createPreviews({ root: join(chatApp, FOLDER), exec: (...args) => globalThis.host.exec(...args), mkdir: async (path) => mkdirSync(path, { recursive: true }) }).serve(() => {}, () => new Promise(() => {}));
+  await until(() => calls.some(previewCleanup));
+}
+
 test("Continue in chat refuses, and starts and lists nothing, while Claude Code still runs in the terminal or Herdr cannot tell", async (t) => {
   const cases = [
     ["claude-code", {}, "running", []],
     [null, { t1: coreTerminal("t1", "claude-code") }, "running", [["get", "--json", "t1"]]],
     [null, { t1: null }, "unknown", [["get", "--json", "t1"]]],
-  ];
-  for (const [claude, core, refused, gets] of cases) {
+  ].flatMap((entry) => [[...entry, false], [...entry, true]]);
+  for (const [claude, core, refused, gets, cleanupLands] of cases) {
     const calls = continueMachine(t, { core });
     const copies = await continueFrom(LOCAL_TERMINAL, { claude });
     await until(() => copies.overlay.continuing.refused);
+    if (cleanupLands) await previewCleanupLands(calls);
     assert.equal(copies.overlay.continuing.refused, refused);
-    assert.deepEqual(calls, gets.map((args) => ["hc", args]));
+    assert.deepEqual(calls.filter((call) => !previewCleanup(call)), gets.map((args) => ["hc", args]));
     assert.deepEqual(commands, []);
     assert.equal(store[START_KEY], undefined);
     draw(copies.overlay);

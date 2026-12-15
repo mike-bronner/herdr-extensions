@@ -237,8 +237,9 @@ export function createPreviews(io) {
     return { ...kept, name: kind === "refused" ? null : kept.name, final: typeof source !== "string", missed: false, wait: RETRY_MS, due: now + RECHECK_MS };
   }
 
-  async function serve(notify, sleep) {
+  async function serve(notify, sleep, open = () => true) {
     await io.mkdir(io.root).catch(() => {});
+    if (!open()) return;
     await run("find", [io.root, "-mindepth", "1", "-maxdepth", "1", "(", "-type", "l", "-o", "-type", "f", ")", "-mtime", `+${KEEP_DAYS}`, "-delete"]);
     for (;;) {
       if (!waiting.length) await new Promise((resolve) => { wake = resolve; });
