@@ -41,6 +41,10 @@ hc run --bg --json --no-parent --outlive-parent --name ac-<id29> --cwd <folder> 
 - A resume runs `hc run` again with the same name. A name must be unique
   only among live terminals, and the old host's terminal has finished.
 - `--on` is there only for a remote machine.
+- The command sets no environment. The host loads the folder's mise
+  environment itself on the machine it runs on (see "The folder's
+  environment"). So a new chat, a resume, a takeover and a switch get the
+  same environment, on this computer and with `--on`.
 - The mod never adds the `herdr.space` or `herdr.tab` label. A host started
   with those labels gets a pane in the layout, and a Herdr app restart ends
   it with `SIGHUP`.
@@ -164,6 +168,7 @@ uses is stated there.
 | window | 300 rows and 2 MiB of row text | What the mod holds per chat |
 | attach read | 1 MiB | Log the mod reads when it attaches |
 | retention | 30 days | How long an ended or lost host's folder stays |
+| mise wait | 5 s | Run time of `mise env` when the host loads a folder's environment |
 
 Sizes are bytes of UTF-8. The text sizes of **message** and **pending** are
 measured as the text's JSON-escaped form, as it appears in a log line.
@@ -189,10 +194,34 @@ node host.mjs run --id <id> [--resume] [--model <model>] [--permission-mode <mod
 - An argument given twice, an unknown argument, or a valued argument with
   no value or an empty one is a bad argument.
 
+### The folder's environment
+
+A terminal pane gets its folder's environment from the shell's mise hook,
+such as a `CLAUDE_CONFIG_DIR` that a `mise.toml` sets for that folder.
+`hc run` loads no shell, so the host loads that environment itself:
+
+1. Find `mise`: the first executable `mise` in the absolute folders of
+   `PATH`, then `~/.local/bin/mise`.
+2. Run `mise env --json` in the folder, with no shell, stdin closed and
+   stderr dropped, for at most **mise wait**. Past that, kill it.
+3. If it exits with code 0 and prints a JSON object whose values are all
+   strings, set each name to its value in the host's own environment. The
+   object holds the variables mise sets for the folder and `PATH` with
+   mise's folders in it.
+
+When `mise` is not found, fails, runs too long or prints anything else, the
+host keeps the environment `hc run` gave it and starts as usual. A broken
+mise never stops a chat from opening.
+
+`run` does this for its working folder at the end of step 1 below, so the
+session-record check, the transcript of a resume, the search for `claude`
+and Claude Code itself all use the folder's `CLAUDE_CONFIG_DIR` and `PATH`.
+`sessions` does it for its `--cwd`.
+
 ### Startup, in order
 
 1. Check the arguments. On a bad argument, print the reason on stderr and
-   exit with code 2.
+   exit with code 2. Then load the folder's environment.
 2. Read `version.json` next to `host.mjs`, load the SDK, and read
    `claudeCodeVersion` from the SDK's own `package.json`. If any of these
    fails, print the reason and exit with code 4.
@@ -205,9 +234,12 @@ node host.mjs run --id <id> [--resume] [--model <model>] [--permission-mode <mod
    - a Claude Code session record, a `*.json` file in `sessions/` under
      `CLAUDE_CONFIG_DIR` (or `~/.claude`), has that `sessionId` and a `pid`
      that runs. Every Claude Code launch writes one, an Agent SDK launch
-     included. A record whose `pid` is gone, or that does not parse, is
-     ignored. A missing `sessions/` folder means no holder. A folder that
-     cannot be read refuses, because the host cannot tell.
+     included. When `CLAUDE_CONFIG_DIR` names another folder, the host
+     checks `~/.claude/sessions/` too, because a Claude Code started before
+     the folder's environment can hold the session there. A record whose
+     `pid` is gone, or that does not parse, is ignored. A missing
+     `sessions/` folder means no holder. A folder that cannot be read
+     refuses, because the host cannot tell.
 
    This runs before the host starts its own Claude Code. Before it exits,
    the host deletes `lock` only if `lock` still names its pid, and deletes
@@ -226,8 +258,9 @@ node host.mjs run --id <id> [--resume] [--model <model>] [--permission-mode <mod
     null.
 11. If no `claude` was found, write `exit` with reason `claude-not-found`
     and exit with code 5.
-12. With `--resume`, write `history` lines from the session's transcript,
-    then `history_end` (see "History").
+12. With `--resume`, copy the transcript from `~/.claude` when the
+    transcript folder lacks it, then write `history` lines from the
+    session's transcript, then `history_end` (see "History").
 13. Start the SDK's `query()`. When its initialize response arrives, write
     `init.json`, then the `initialize` line, then the Claude Code version
     notice when one is due (see "Mismatch"), then start reading the inbox.
@@ -317,7 +350,8 @@ its messages, the host checks the error text and Claude Code's stderr:
 
 ### The child environment
 
-Claude Code gets the host's environment without `CLAUDECODE`,
+Claude Code gets the host's environment, with the folder's environment
+loaded, without `CLAUDECODE`,
 `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SSE_PORT`, and every `HC_` and
 `HERDR_` variable. So the child takes on neither the settings of a Claude
 Code session that started the host nor the identity of the host's
@@ -1176,7 +1210,8 @@ Continue in chat and for resuming a past session.
 ```
 
 - `--cwd` is the only argument: an absolute path with no control
-  character.
+  character. The host loads that folder's environment first (see "The
+  folder's environment"). A folder that does not exist loads none.
 - A transcript is a file `<session id>.jsonl`, with a lowercase UUID as the
   id, in the project's transcript folder (below). The host goes through them
   by modification time, newest first, then by `session_id`. It skips each
@@ -1263,6 +1298,24 @@ Code remembers: the live chain of the conversation, not every entry.
 
 - The transcript is `<session id>.jsonl` in the transcript folder of the
   host's working folder (see "`sessions`").
+- First the host may copy the transcript from `~/.claude`. A host from
+  before the folder's environment ran under `~/.claude` even where mise
+  sets another `CLAUDE_CONFIG_DIR`, so its transcript is there. The host
+  copies when all of these hold:
+  - the transcript folder is not the one under `~/.claude`,
+  - it holds no `<session id>.jsonl`, and
+  - the same project folder under `~/.claude/projects` holds one.
+
+  It copies the session's folder `<session id>/` first, with its
+  `subagents/` and `tool-results/`, but only when the destination has no
+  such folder. It then copies the transcript to a temporary name and links
+  it in place, so a transcript that appears meanwhile is never
+  overwritten. When the link finds a transcript there already, the copy
+  counts as done, with no notice, and the replay reads that transcript.
+  The source stays where it is, and the host always deletes the temporary
+  file. When any other step fails, the host removes the session folder it
+  copied, writes a `warn` notice, and the resume goes on with no
+  transcript, as below.
 - The host reads the file twice, each time as a stream. A line that does
   not parse, or is not a JSON object, is passed over.
 - The first read finds the live chain. The host keeps each entry's `uuid`

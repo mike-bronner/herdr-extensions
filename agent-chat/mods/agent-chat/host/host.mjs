@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, chmodSync, constants, createReadStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
+import { accessSync, chmodSync, constants, copyFileSync, cpSync, createReadStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -53,6 +53,7 @@ const LIMITS = {
   historyEntries: 500,
   historyBytes: 4 * MIB,
   folderName: 200,
+  mise: 5000,
 };
 
 const STDERR_KEPT = 8 * KIB;
@@ -317,16 +318,18 @@ async function sessionTaken(hosts, id, session) {
 const claudeFolder = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
 function claudeHolder(session) {
-  const folder = join(claudeFolder(), "sessions");
-  let names;
-  try {
-    names = readdirSync(folder);
-  } catch (error) {
-    return error.code === "ENOENT" ? null : `the Claude Code sessions folder ${folder} cannot be read (${error.code}), so it is unknown whether another process holds session ${session}`;
-  }
-  for (const name of names.filter((name) => name.endsWith(".json"))) {
-    const record = readJson(join(folder, name));
-    if (record?.sessionId === session && running(record.pid)) return `Claude Code process ${record.pid} holds session ${session}`;
+  for (const folder of new Set([claudeFolder(), join(homedir(), ".claude")].map((config) => resolve(config, "sessions")))) {
+    let names;
+    try {
+      names = readdirSync(folder);
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      return `the Claude Code sessions folder ${folder} cannot be read (${error.code}), so it is unknown whether another process holds session ${session}`;
+    }
+    for (const name of names.filter((name) => name.endsWith(".json"))) {
+      const record = readJson(join(folder, name));
+      if (record?.sessionId === session && running(record.pid)) return `Claude Code process ${record.pid} holds session ${session}`;
+    }
   }
   return null;
 }
@@ -358,11 +361,21 @@ function findClaude(given) {
       return null;
     }
   }
+  return onPath("claude");
+}
+
+function onPath(name) {
   const folders = (process.env.PATH ?? "").split(delimiter).filter((folder) => isAbsolute(folder));
-  const found = folders.map((folder) => join(folder, "claude")).find(executable);
-  if (found) return found;
-  const local = join(homedir(), ".local", "bin", "claude");
-  return executable(local) ? local : null;
+  return [...folders.map((folder) => join(folder, name)), join(homedir(), ".local", "bin", name)].find(executable) ?? null;
+}
+
+function loadMise(cwd) {
+  const mise = onPath("mise");
+  if (!mise) return;
+  try {
+    const env = JSON.parse(execFileSync(mise, ["env", "--json"], { cwd, encoding: "utf8", timeout: LIMITS.mise, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] }));
+    if (isObject(env) && Object.values(env).every((value) => typeof value === "string")) Object.assign(process.env, env);
+  } catch {}
 }
 
 function childEnv() {
@@ -1190,6 +1203,7 @@ async function run(args) {
   } catch (error) {
     return refuse(2, error.message);
   }
+  loadMise(process.cwd());
   let version, sdk, claudeCodeVersion;
   try {
     version = JSON.parse(readFileSync(join(HERE, "version.json"), "utf8"));
@@ -1389,7 +1403,14 @@ async function run(args) {
   };
 
   const halted = () => lost || signalled !== null;
-  if (claude && opts.resume) await Promise.race([replayHistory(transcriptPath(state.cwd, session), write, notices, halted), lockLost, caught]);
+  if (claude && opts.resume) {
+    try {
+      adoptTranscript(state.cwd, session);
+    } catch (error) {
+      notices.write("warn", "host", `The transcript in ~/.claude could not be copied, so the resume reads none: ${error.message}`);
+    }
+    await Promise.race([replayHistory(transcriptPath(state.cwd, session), write, notices, halted), lockLost, caught]);
+  }
   const outcome = claude ? await Promise.race([...(halted() ? [] : [converse()]), lockLost, caught, stopping]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
   status.clear();
   talk.halt();
@@ -1657,6 +1678,30 @@ function projectFolder(cwd) {
 const projectsFolder = (cwd) => join(claudeFolder(), "projects", projectFolder(cwd));
 const transcriptPath = (cwd, session) => join(projectsFolder(cwd), `${session}.jsonl`);
 
+function adoptTranscript(cwd, session) {
+  const to = projectsFolder(cwd);
+  const from = join(homedir(), ".claude", "projects", projectFolder(cwd));
+  const file = `${session}.jsonl`;
+  if (resolve(to) === resolve(from) || existsSync(join(to, file)) || !existsSync(join(from, file))) return;
+  mkdirSync(to, { recursive: true });
+  const folder = existsSync(join(from, session)) && !existsSync(join(to, session));
+  const part = join(to, `.${file}.${process.pid}`);
+  try {
+    if (folder) cpSync(join(from, session), join(to, session), { recursive: true, force: false, errorOnExist: true });
+    copyFileSync(join(from, file), part);
+    try {
+      linkSync(part, join(to, file));
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  } catch (error) {
+    if (folder) rmSync(join(to, session), { recursive: true, force: true });
+    throw error;
+  } finally {
+    rmSync(part, { force: true });
+  }
+}
+
 function firstChars(text, max) {
   let end = 0;
   for (let count = 0; count < max && end < text.length; count++) end += text.codePointAt(end) > 0xffff ? 2 : 1;
@@ -1824,6 +1869,7 @@ async function sessions(args) {
     printer(2, { error: "bad-arguments" });
     return refuse(2, error.message);
   }
+  loadMise(cwd);
   try {
     const folder = projectsFolder(cwd);
     let names;

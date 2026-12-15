@@ -89,6 +89,35 @@ test("sessions reads the transcript folder under CLAUDE_CONFIG_DIR when it is se
   assert.deepEqual(reply.sessions.map((session) => [session.session_id, session.first_prompt]), [[uuid(2), "config"]]);
 });
 
+function miseCase(t, script) {
+  const ctx = setup(t);
+  const cwd = join(ctx.base, "project");
+  const bin = join(ctx.base, "bin");
+  mkdirSync(cwd);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "mise"), `#!/bin/sh\n${script(ctx)}\n`);
+  chmodSync(join(bin, "mise"), 0o755);
+  const folder = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+  transcript(ctx, uuid(1), [user("home")], { folder });
+  transcript(ctx, uuid(2), [user("mise")], { folder, root: join(ctx.base, "mise-claude") });
+  return { ctx, cwd, run: () => sessions(ctx, ["--cwd", cwd], { PATH: `${bin}:${NODE_DIR}` }) };
+}
+
+test("sessions reads the transcript folder under the CLAUDE_CONFIG_DIR that mise sets for --cwd", async (t) => {
+  const { ctx, cwd, run } = miseCase(t, (ctx) => `printf '%s' "$PWD" > '${ctx.base}/mise-pwd'\nprintf '{"CLAUDE_CONFIG_DIR": "${ctx.base}/mise-claude"}'`);
+  const { code, reply } = await run();
+  assert.equal(code, 0);
+  assert.deepEqual(reply.sessions.map((session) => [session.session_id, session.first_prompt]), [[uuid(2), "mise"]]);
+  assert.equal(readFileSync(join(ctx.base, "mise-pwd"), "utf8"), cwd);
+});
+
+test("sessions reads the home folder's .claude when mise fails for --cwd", async (t) => {
+  const { run } = miseCase(t, () => "exit 1");
+  const { code, reply } = await run();
+  assert.equal(code, 0);
+  assert.deepEqual(reply.sessions.map((session) => [session.session_id, session.first_prompt]), [[uuid(1), "home"]]);
+});
+
 for (const { cwd, folder, seen, platform } of FOLDERS) {
   test(`sessions finds the transcripts of ${JSON.stringify(cwd)} in the folder Claude Code names ${folder.length > 60 ? `${folder.slice(0, 60)}…` : folder} (${seen})`, { skip: platform !== undefined && platform !== process.platform }, async (t) => {
     const ctx = setup(t);

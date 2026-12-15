@@ -32,6 +32,7 @@ const LIMITS = {
   notices: 50,
   statusTitle: 192,
   statusMessage: 2048,
+  mise: 5000,
 };
 const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const OTHER = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
@@ -219,7 +220,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.6.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.7.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -407,6 +408,91 @@ test("a resume reads the transcript under CLAUDE_CONFIG_DIR when it is set", asy
   assert.deepEqual(historyOf(log(ctx)).map((msg) => msg.message.content), ["config"]);
 });
 
+const projectsOf = (ctx, root) => join(root, "projects", ctx.project.replace(/[^a-zA-Z0-9]/g, "-"));
+
+test("a resume whose transcript is only under ~/.claude copies it and its session folder into the CLAUDE_CONFIG_DIR, resumes from the copy, and leaves the source in place", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "config");
+  const source = writeTranscript(ctx, ID, [userEntry(1, "home", { parentUuid: null })]);
+  mkdirSync(join(projectsOf(ctx, join(ctx.home, ".claude")), ID, "subagents"), { recursive: true });
+  writeFileSync(join(projectsOf(ctx, join(ctx.home, ".claude")), ID, "subagents", "agent-a.jsonl"), "{}\n");
+  const result = await host(ctx, ["run", "--id", ID, "--resume"], { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.equal(flag(result.record[0].argv, "resume"), ID);
+  assert.deepEqual(historyOf(log(ctx)).map((msg) => msg.message.content), ["home"]);
+  assert.equal(readFileSync(join(projectsOf(ctx, config), `${ID}.jsonl`), "utf8"), readFileSync(source, "utf8"));
+  assert.equal(readFileSync(join(projectsOf(ctx, config), ID, "subagents", "agent-a.jsonl"), "utf8"), "{}\n");
+  assert.deepEqual(readdirSync(projectsOf(ctx, config)).sort(), [ID, `${ID}.jsonl`].sort());
+  assert.ok(existsSync(source));
+  assert.ok(existsSync(join(projectsOf(ctx, join(ctx.home, ".claude")), ID, "subagents", "agent-a.jsonl")));
+});
+
+test("a resume never overwrites a transcript or a session folder that the CLAUDE_CONFIG_DIR already holds", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "config");
+  writeTranscript(ctx, ID, [userEntry(1, "home", { parentUuid: null })]);
+  const kept = writeTranscript(ctx, ID, [userEntry(2, "config", { parentUuid: null })], config);
+  const before = readFileSync(kept, "utf8");
+  await host(ctx, ["run", "--id", ID, "--resume"], { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.equal(readFileSync(kept, "utf8"), before);
+  assert.deepEqual(historyOf(log(ctx)).map((msg) => msg.message.content), ["config"]);
+});
+
+test("a resume copies the transcript but keeps a session folder the CLAUDE_CONFIG_DIR already holds", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "config");
+  writeTranscript(ctx, ID, [userEntry(1, "home", { parentUuid: null })]);
+  mkdirSync(join(projectsOf(ctx, join(ctx.home, ".claude")), ID));
+  writeFileSync(join(projectsOf(ctx, join(ctx.home, ".claude")), ID, "custom-title.json"), "home");
+  mkdirSync(join(projectsOf(ctx, config), ID), { recursive: true });
+  writeFileSync(join(projectsOf(ctx, config), ID, "custom-title.json"), "config");
+  await host(ctx, ["run", "--id", ID, "--resume"], { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.equal(readFileSync(join(projectsOf(ctx, config), ID, "custom-title.json"), "utf8"), "config");
+  assert.deepEqual(historyOf(log(ctx)).map((msg) => msg.message.content), ["home"]);
+});
+
+test("a transcript copy that fails writes a host notice, leaves nothing half copied, and the resume reads no history", { skip: process.getuid?.() === 0 && "root writes into a folder of mode 0o500" }, async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "config");
+  writeTranscript(ctx, ID, [userEntry(1, "home", { parentUuid: null })]);
+  mkdirSync(join(projectsOf(ctx, join(ctx.home, ".claude")), ID));
+  mkdirSync(projectsOf(ctx, config), { recursive: true });
+  chmodSync(projectsOf(ctx, config), 0o500);
+  await host(ctx, ["run", "--id", ID, "--resume"], { env: { CLAUDE_CONFIG_DIR: config } });
+  chmodSync(projectsOf(ctx, config), 0o700);
+  const lines = log(ctx);
+  const notice = kinds(lines, "notice").find((line) => line.text.startsWith("The transcript in ~/.claude could not be copied"));
+  assert.deepEqual([notice?.level, notice?.source], ["warn", "host"]);
+  assert.deepEqual(endOf(lines), { kind: "history_end", count: 0, skipped: 0 });
+  assert.deepEqual(readdirSync(projectsOf(ctx, config)), []);
+});
+
+test("a transcript copy that fails after the session folder is copied removes that folder, writes a host notice, and the resume reads no history", { skip: process.getuid?.() === 0 && "root reads a file of mode 0" }, async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "config");
+  const source = writeTranscript(ctx, ID, [userEntry(1, "home", { parentUuid: null })]);
+  mkdirSync(join(projectsOf(ctx, join(ctx.home, ".claude")), ID));
+  writeFileSync(join(projectsOf(ctx, join(ctx.home, ".claude")), ID, "custom-title.json"), "home");
+  mkdirSync(projectsOf(ctx, config), { recursive: true });
+  chmodSync(source, 0);
+  const result = await host(ctx, ["run", "--id", ID, "--resume"], { env: { CLAUDE_CONFIG_DIR: config } });
+  chmodSync(source, 0o600);
+  const lines = log(ctx);
+  const notice = kinds(lines, "notice").find((line) => line.text.startsWith("The transcript in ~/.claude could not be copied"));
+  assert.deepEqual([notice?.level, notice?.source], ["warn", "host"]);
+  assert.match(notice.text, /EACCES/);
+  assert.deepEqual(endOf(lines), { kind: "history_end", count: 0, skipped: 0 });
+  assert.deepEqual(readdirSync(projectsOf(ctx, config)), []);
+  assert.ok(result.record.length > 0);
+});
+
+test("with no CLAUDE_CONFIG_DIR, a resume copies nothing", async (t) => {
+  const ctx = setup(t);
+  const source = writeTranscript(ctx, ID, [userEntry(1, "home", { parentUuid: null })]);
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  assert.deepEqual(readdirSync(dirname(source)), [`${ID}.jsonl`]);
+  assert.deepEqual(historyOf(log(ctx)).map((msg) => msg.message.content), ["home"]);
+});
+
 test("recorded transcripts replay their newest compact_boundary, a tool result's tool_use_result, and only the live chain of a rewound session", async (t) => {
   const [compacted, tools, rewound] = RECORDED.cases;
   const common = (entry) => ({ uuid: entry.uuid, session_id: entry.sessionId, parent_tool_use_id: null, timestamp: entry.timestamp });
@@ -576,6 +662,86 @@ test("the child environment drops Claude Code's, hc's and Herdr's variables and 
   for (const [name, value] of Object.entries(kept)) assert.equal(child[name], value, name);
   assert.notEqual(child.CLAUDE_CODE_ENTRYPOINT, "cli");
   assert.deepEqual([child.HOME, child.PATH], [ctx.home, NODE_DIR]);
+});
+
+function fakeMise(ctx, script, bin = join(ctx.base, "bin")) {
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "mise"), `#!/bin/sh\n${script}\n`);
+  chmodSync(join(bin, "mise"), 0o755);
+  return { PATH: `${bin}:${NODE_DIR}` };
+}
+
+test("run takes the folder's mise environment: mise env --json runs in the session folder, and Claude Code gets its CLAUDE_CONFIG_DIR", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "config");
+  const call = join(ctx.base, "mise-call");
+  const env = { ...fakeMise(ctx, `printf '%s %s' "$PWD" "$*" > '${call}'\nprintf '{"CLAUDE_CONFIG_DIR": "${config}", "FROM_MISE": "yes"}'`), CLAUDE_CONFIG_DIR: "/before" };
+  const result = await host(ctx, ["run", "--id", ID], { env });
+  assert.equal(result.code, 0);
+  assert.equal(readFileSync(call, "utf8"), `${ctx.project} env --json`);
+  assert.deepEqual([result.record[0].env.CLAUDE_CONFIG_DIR, result.record[0].env.FROM_MISE], [config, "yes"]);
+});
+
+test("without --claude, run takes the claude on the PATH that mise sets", async (t) => {
+  const ctx = setup(t);
+  const bin = join(ctx.base, "mise-bin");
+  const claude = wrapper(join(ctx.base, "mise-tools"));
+  fakeMise(ctx, `printf '{"PATH": "${dirname(claude)}"}'`, bin);
+  const result = await host(ctx, ["run", "--id", ID], { claude: null, env: { PATH: bin } });
+  assert.equal(result.code, 0);
+  assert.equal(log(ctx)[0].claude, claude);
+  assert.equal(result.record[0].env.PATH, dirname(claude));
+});
+
+test("the session-record check reads the sessions folder of the mise CLAUDE_CONFIG_DIR", async (t) => {
+  const ctx = setup(t);
+  const config = join(ctx.base, "mise-claude");
+  claudeRecords(ctx, { [`${process.pid}.json`]: { pid: process.pid, sessionId: ID } }, config);
+  const result = await host(ctx, ["run", "--id", ID], { env: fakeMise(ctx, `printf '{"CLAUDE_CONFIG_DIR": "${config}"}'`) });
+  assert.equal(result.code, 3);
+  assert.deepEqual(result.record, []);
+});
+
+test("run finds mise in ~/.local/bin when no PATH folder has it", async (t) => {
+  const ctx = setup(t);
+  fakeMise(ctx, `printf '{"CLAUDE_CONFIG_DIR": "/from-local-bin"}'`, join(ctx.home, ".local", "bin"));
+  const result = await host(ctx, ["run", "--id", ID]);
+  assert.equal(result.code, 0);
+  assert.equal(result.record[0].env.CLAUDE_CONFIG_DIR, "/from-local-bin");
+});
+
+test("with no mise, run starts with the environment it was given", async (t) => {
+  const ctx = setup(t);
+  const result = await host(ctx, ["run", "--id", ID], { env: { CLAUDE_CONFIG_DIR: "/given" } });
+  assert.equal(result.code, 0);
+  assert.equal(result.record[0].env.CLAUDE_CONFIG_DIR, "/given");
+});
+
+const BROKEN_MISE = {
+  "exits with an error": "echo 'mise ERROR untrusted config' >&2\nexit 1",
+  "prints JSON and then fails": `printf '{"CLAUDE_CONFIG_DIR": "/mise"}'\nexit 1`,
+  "prints no JSON": "echo 'not json'",
+  "prints a list": `printf '["/mise"]'`,
+  "prints a value that is not a string": `printf '{"CLAUDE_CONFIG_DIR": "/mise", "COUNT": 1}'`,
+};
+
+for (const [name, script] of Object.entries(BROKEN_MISE)) {
+  test(`when mise ${name}, run starts with the environment it was given`, async (t) => {
+    const ctx = setup(t);
+    const result = await host(ctx, ["run", "--id", ID], { env: { ...fakeMise(ctx, script), CLAUDE_CONFIG_DIR: "/given" } });
+    assert.equal(result.code, 0);
+    assert.equal(result.record[0].env.CLAUDE_CONFIG_DIR, "/given");
+    assert.equal(result.record[0].env.COUNT, undefined);
+  });
+}
+
+test("a mise that runs past the mise wait is killed, and run starts with the environment it was given", async (t) => {
+  const ctx = setup(t);
+  const began = Date.now();
+  const result = await host(ctx, ["run", "--id", ID], { env: { ...fakeMise(ctx, "exec /bin/sleep 60"), CLAUDE_CONFIG_DIR: "/given" } });
+  assert.equal(result.code, 0);
+  assert.equal(result.record[0].env.CLAUDE_CONFIG_DIR, "/given");
+  assert.ok(Date.now() - began >= LIMITS.mise && Date.now() - began < LIMITS.mise + 10000);
 });
 
 test("partials go to live.json only, and a block gets the seq of its assistant line", async (t) => {
@@ -1036,6 +1202,16 @@ test("a resumed session a live Claude Code process holds is refused, and the old
   assert.deepEqual(result.record, []);
   assert.deepEqual(readdirSync(folder(ctx)), ["state.json"]);
   assert.equal(readFileSync(join(folder(ctx), "state.json"), "utf8"), old);
+});
+
+test("with CLAUDE_CONFIG_DIR set elsewhere, a live record in the home folder's .claude/sessions still refuses the run with code 3", async (t) => {
+  const ctx = setup(t);
+  const env = claudeRecords(ctx, {});
+  claudeRecords(ctx, { [`${process.pid}.json`]: { pid: process.pid, sessionId: ID } }, join(ctx.home, ".claude"));
+  const result = await host(ctx, ["run", "--id", ID], { env });
+  assert.equal(result.code, 3);
+  assert.match(result.stderr, new RegExp(`Claude Code process ${process.pid} holds session ${ID}`));
+  assert.deepEqual(result.record, []);
 });
 
 test("a session record whose process is gone, one for another session, and an unreadable record do not refuse the run", async (t) => {
