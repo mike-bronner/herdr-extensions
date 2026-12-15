@@ -289,7 +289,7 @@ test("while a chat is open, withChats keeps Herdr's agent objects as they are, a
   const sameTab = paint();
   const shared = rowOf(sameTab.log, "t1");
   assert.ok(rowOf(sameTab.log, "t9"));
-  assert.ok(!alone.some(([kind, text]) => kind === "text" && text === "fix login"), "alone, the row reads its tab's lead pane");
+  assert.ok(alone.some(([kind, text]) => kind === "text" && text === "fix login"), "alone, the row leads with its own title too");
   assert.ok(shared.some(([kind, text]) => kind === "text" && text === "fix login"), "beside a chat in its tab, the row reads its own title, as beside a second terminal agent");
   live.panes = panes(null);
   live.agents = [agent({ title: "fix login" }), agent({ address: "t6", pane: "p6", title: "review" })];
@@ -353,7 +353,7 @@ test("rows group into Needs you, Done, Working and Idle in that order, an empty 
   assert.ok(!some.drawn.some(([, text]) => text === "Working"));
 });
 
-test("each row shows its agent's space and tab as space · tab, after the agent's own title when that title differs from the tab", () => {
+test("each row leads with its agent's own title, alone in its tab or not, then its space and tab as space · tab", () => {
   live.agents = [agent({ title: "fix login" }), agent({ address: "t2", pane: "p2", tab: "tab2", tab_name: "api" })];
   live.panes = [termPane({ title: "zsh" }), termPane({ pane: "p2", terminal: "t2", tab: "tab2" }), chatPane(), chatPane({ pane: "chat2", tab: "tab3" })];
   const second = "7c2d9e14-5a3b-4f6c-8d1e-9b0a2c3d4e5f";
@@ -365,7 +365,7 @@ test("each row shows its agent's space and tab as space · tab, after the agent'
   assert.deepEqual(texts("t9").slice(0, 2), ["Fix the checkout test", "acme-shop · 1"], "the chat in the same tab");
   assert.equal(texts("t2")[0], "acme-shop · api", "a named tab alone says only where it lives");
   assert.ok(!texts("t2").includes("api"));
-  assert.equal(texts("t10")[0], "billing · 1", "a chat alone in another space's tab");
+  assert.deepEqual(texts("t10").slice(0, 2), ["Plan the invoices", "billing · 1"], "a chat alone in another space's tab leads with its own title");
 });
 
 function clocked(t, start) {
@@ -438,4 +438,141 @@ test("an entry for an agent that left stays 30 days, so its row comes back in pl
   live.terminals = [host()];
   paint(false, list);
   assert.equal(list.entered.t1, undefined, "past 30 days: dropped");
+});
+
+const { endedChats, seenChats } = chats;
+const cx = { stop_propagation() {}, notify() {} };
+const ENDED = "ended:chat1";
+
+function endChat(list) {
+  paint(false, list);
+  live.terminals = [];
+  return paint(false, list);
+}
+
+test("a chat whose host ended after the list saw it live gets a row under Ended, below Idle, with its last title and the chat icon", () => {
+  live.agents = [agent({ status: "idle" })];
+  const list = newList();
+  const { ids, drawn, log, icons } = endChat(list);
+  assert.deepEqual(sectionIds(ids), ["agent-section-status-idle", "agent-section-status-ended"]);
+  assert.ok(drawn.some(([, text]) => text === "Ended"));
+  assert.deepEqual(live.order, ["t1", ENDED]);
+  list.idleOpen = true;
+  const open = paint(false, list);
+  assert.deepEqual(rowOf(open.log, ENDED).filter(([kind]) => kind === "text").map(([, text]) => text).slice(0, 2), ["Fix the checkout test", "acme-shop · 1"]);
+  assert.ok(icons.includes(CHAT_PROGRAM.icon));
+  assert.ok(rowOf(log, ENDED));
+});
+
+test("an Ended row stays while its chat pane is open and goes once its tab closes", () => {
+  const list = newList();
+  endChat(list);
+  for (let i = 0; i < 3; i += 1) {
+    paint(false, list);
+    assert.deepEqual(live.order, ["t1", ENDED], `paint ${i + 1}`);
+  }
+  live.panes = [termPane()];
+  paint(false, list);
+  assert.deepEqual(live.order, ["t1"]);
+});
+
+test("a resumed chat leaves Ended and takes its live status again", () => {
+  const list = newList();
+  endChat(list);
+  live.terminals = [host({ address: "t12", status: "blocked" })];
+  paint(false, list);
+  assert.deepEqual(live.order, ["t12", "t1"]);
+});
+
+test("no Ended row for a chat never seen live, a chat on another machine, a chat hosting another session than the one seen, a live host with an unknown status, or a pane in a tab no space lists", () => {
+  const ended = (seen) => endedChats(inputs(), seen).map((row) => row.address);
+  const seen = { chat1: { session: SESSION, title: "Fix the checkout test" } };
+  live.terminals = [];
+  assert.deepEqual(ended(seen), [ENDED], "the base case ends");
+  assert.deepEqual(ended({}), [], "never seen live: still starting");
+  live.store[HOSTED_KEY] = { chat1: { session: SESSION, machine: "box" } };
+  assert.deepEqual(ended(seen), [], "another machine");
+  live.store[HOSTED_KEY] = { chat1: { session: SESSION } };
+  assert.deepEqual(ended(seen), [], "no machine named");
+  live.store[HOSTED_KEY] = { chat1: { session: OTHER, machine: null } };
+  assert.deepEqual(ended(seen), [], "another session");
+  live.store[HOSTED_KEY] = { chat1: { session: SESSION, machine: null } };
+  live.terminals = [host({ status: "error" })];
+  assert.deepEqual(ended(seen), [], "a live host with an unknown status");
+  live.terminals = [];
+  live.panes = [chatPane({ tab: "tab-gone" })];
+  assert.deepEqual(ended(seen), [], "a tab no space lists");
+});
+
+test("an Ended row has no pin, and on hover offers resume, which opens its chat pane, and close, which closes its tab", () => {
+  const list = newList();
+  endChat(list);
+  list.hovered = ENDED;
+  const { ids, clicks } = paint(false, list);
+  assert.ok(!ids.includes(`pin-${ENDED}`));
+  live.commands = [];
+  clicks.get(`resume-${ENDED}`)({}, cx);
+  clicks.get(`close-${ENDED}`)({}, cx);
+  assert.deepEqual(live.commands, [["pane.focus", { pane: "chat1" }], ["tab.close", { id: "tab1" }]]);
+  list.hovered = "t1";
+  const other = paint(false, list);
+  assert.ok(other.ids.includes("pin-t1"), "a live row keeps its pin");
+  assert.ok(!other.ids.includes("resume-t1") && !other.ids.includes("close-t1"));
+});
+
+test("the Ended row survives a restart through the stored chats.seen record, and the heading counts it", () => {
+  endChat(newList(true));
+  assert.deepEqual(JSON.parse(memory.get("chats.seen")), { chat1: { session: SESSION, title: "Fix the checkout test" } });
+  paint(false, newList(true));
+  assert.deepEqual(live.order, ["t1", ENDED]);
+  assert.deepEqual(heading(), ["Agents", "2"]);
+  memory.set("chats.seen", "{not json");
+  paint(false, newList(true));
+  assert.deepEqual(live.order, ["t1"], "bad JSON: nothing seen, so no Ended row");
+});
+
+test("chats.seen keeps the last title a host reported, keeps a closed pane's entry 30 days, and forgets it after that", () => {
+  const chatOnly = { panes: [chatPane()], terminals: [host()], hosted: { chat1: { session: SESSION, machine: null } } };
+  let seen = seenChats({}, chatOnly, 0);
+  assert.deepEqual(seen, { chat1: { session: SESSION, title: "Fix the checkout test" } });
+  seen = seenChats(seen, { ...chatOnly, terminals: [host({ report: {} })] }, 0);
+  assert.equal(seen.chat1.title, "Fix the checkout test", "a host with no title keeps the last one");
+  seen = seenChats(seen, { ...chatOnly, terminals: [host({ labels: { [SESSION_LABEL]: OTHER }, report: {} })], hosted: { chat1: { session: OTHER, machine: null } } }, 0);
+  assert.deepEqual(seen.chat1, { session: OTHER, title: null }, "a new session does not inherit the old title");
+  seen = seenChats({ chat1: { session: SESSION, title: "x" } }, { ...chatOnly, panes: [] }, 1000);
+  assert.deepEqual(seen.chat1, { session: SESSION, title: "x", gone: 1000 });
+  assert.deepEqual(seenChats(seen, { ...chatOnly, panes: [] }, 1000 + 30 * 86400000).chat1.gone, 1000, "30 days to the ms: kept");
+  assert.deepEqual(seenChats(seen, { ...chatOnly, panes: [] }, 1001 + 30 * 86400000), {}, "past 30 days: dropped");
+  assert.deepEqual(seenChats(seen, { ...chatOnly, terminals: [] }, 5000), { chat1: { session: SESSION, title: "x" } }, "the pane is back: gone is cleared");
+  assert.deepEqual(seenChats({ chat1: { session: "nope" }, chat2: null }, { ...chatOnly, panes: [], terminals: [] }, 0), {}, "malformed entries are dropped");
+});
+
+test("a row falls back to unit 1's label when its agent's title is not its own: a program name or key, a path, a user@host or its address", () => {
+  live.panes = [termPane(), termPane({ pane: "p2", terminal: "t2", tab: "tab2" })];
+  live.store[HOSTED_KEY] = {};
+  for (const title of ["claude", "Claude Code", "~/code/shop", "mike@box", "t2", ""]) {
+    live.agents = [agent({ address: "t2", pane: "p2", tab: "tab2", tab_name: "api", title })];
+    const texts = rowOf(paint().log, "t2").filter(([kind]) => kind === "text").map(([, text]) => text);
+    assert.equal(texts[0], "acme-shop · api", JSON.stringify(title));
+    assert.ok(!texts.includes(title) || title === "", JSON.stringify(title));
+  }
+  live.store[HOSTED_KEY] = { chat1: { session: SESSION, machine: null } };
+  live.terminals = [host({ report: {} })];
+  live.panes = [chatPane({ tab: "tab2" })];
+  live.agents = [];
+  assert.equal(rowOf(paint().log, "t9").filter(([kind]) => kind === "text")[0][1], "acme-shop · api", "a chat with no title of its own");
+});
+
+test("Idle starts folded, and its open or folded state persists across a restart", () => {
+  live.agents = [agent({ status: "idle" })];
+  live.terminals = [];
+  const first = paint(false, newList(true));
+  assert.deepEqual(rowIds(first.ids), [], "folded by default");
+  first.clicks.get("agent-section-status-idle")({}, cx);
+  assert.equal(memory.get("idle.open"), "true");
+  const second = paint(false, newList(true));
+  assert.deepEqual(rowIds(second.ids), ["agent-t1"], "a new list opens it again");
+  second.clicks.get("agent-section-status-idle")({}, cx);
+  assert.equal(memory.get("idle.open"), "false");
+  assert.deepEqual(rowIds(paint(false, newList(true)).ids), [], "folded again after a restart");
 });

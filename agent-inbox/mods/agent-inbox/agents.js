@@ -1,14 +1,21 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
-import { HOSTED_KEY, withChats } from "./chats.js";
+import { HOSTED_KEY, seenChats, withChats } from "./chats.js";
 
-const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
+const rank = { blocked: 5, done: 4, working: 3, idle: 2, ended: 1 };
 const urgency = status => rank[status] ?? 0;
-const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
-export const allAgents = () => withChats(agents(), { panes: panes(), terminals: terminals(), spaces: spaces(), hosted: shared(HOSTED_KEY) });
+const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle", ended: "Ended" };
+const liveChats = () => ({ panes: panes(), terminals: terminals(), spaces: spaces(), hosted: shared(HOSTED_KEY) });
+export const allAgents = (seen = stored("chats.seen"), live = liveChats()) => withChats(agents(), live, seen);
 
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
+
+function telling(title, program, address) {
+  const live = clean(title);
+  const path = /^[~/]|^[A-Za-z]:\\/.test((title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  return live && live !== address && live !== program?.name && !path && !live.includes("@") && live.toLowerCase() !== program?.key ? live : null;
+}
 
 function labelsFor(list) {
   const leads = new Map();
@@ -26,10 +33,9 @@ function labelsFor(list) {
     const many = counts.get(a.tab) > 1;
     const lead = many ? a : leads.get(a.tab);
     const program = lead?.program?.name;
-    const live = clean(lead?.title);
-    const path = /^[~/]|^[A-Za-z]:\\/.test((lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-    const telling = live && live !== (lead?.terminal ?? lead?.address) && live !== program && !path && !live.includes("@") && live.toLowerCase() !== lead?.program?.key;
-    labels.set(a.address, tab ? ((tab.name === program || !tab.named || many) && telling ? live : tab.name) : a.title || a.program?.name || "");
+    const live = telling(lead?.title, lead?.program, lead?.terminal ?? lead?.address);
+    const own = telling(a.title, a.program, a.address);
+    labels.set(a.address, own ?? (tab ? ((tab.name === program || !tab.named || many) && live ? live : tab.name) : a.title || a.program?.name || ""));
   }
   return labels;
 }
@@ -96,6 +102,7 @@ export class AgentList {
     this.restoringPins = new Set();
     this.changed = stored("agents.changed");
     this.entered = stored("agents.entered");
+    this.seen = stored("chats.seen");
 
     if (persist) cx.timer.every(30000, cx => { if (window()?.visible && allAgents().length) cx.notify(); });
   }
@@ -174,6 +181,13 @@ export class AgentList {
     if (this.persist) localStorage.setItem("agents.changed", JSON.stringify(this.changed));
   }
 
+  see(live, now) {
+    const seen = seenChats(this.seen, live, now);
+    if (JSON.stringify(seen) === JSON.stringify(this.seen)) return;
+    this.seen = seen;
+    if (this.persist) localStorage.setItem("chats.seen", JSON.stringify(seen));
+  }
+
   enter(items, now) {
     if (restamp(this.entered, items.map(({ agent, section }) => [agent.address, section]), now) && this.persist) {
       localStorage.setItem("agents.entered", JSON.stringify(this.entered));
@@ -191,7 +205,8 @@ export class AgentList {
     const pic = appIcon(a.program, 15, t);
     const where = whereOf(a);
     const own = label && label !== a.tab_name ? label : null;
-    const color = a.status === "idle" && !a.focused ? t.muted : t.foreground;
+    const color = (a.status === "idle" || a.status === "ended") && !a.focused ? t.muted : t.foreground;
+    const ended = a.status === "ended";
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
     return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
       .when(a.focused, el => el.bg(t.selected))
@@ -216,7 +231,10 @@ export class AgentList {
           .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
         .when(folded, btn => btn.child(String(members.length)))))
-      .when(this.hovered === a.address, el => el.child(
+      .when(this.hovered === a.address && ended, el => el
+        .child(this.action(t, `resume-${a.address}`, "mods/agent-inbox/play.svg", "Open the chat to resume it", () => run("pane.focus", { pane: a.pane })))
+        .child(this.action(t, `close-${a.address}`, "mods/workspace-chrome/x.svg", "Close the tab", () => run("tab.close", { id: a.tab }))))
+      .when(this.hovered === a.address && !ended, el => el.child(
         div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .tooltip(a.pinned ? "Unpin" : "Pin to the top")
@@ -227,6 +245,16 @@ export class AgentList {
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
       .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
       .child(mark(t, a.status, !a.pinned));
+  }
+
+  action(t, id, icon, label, act) {
+    return div().id(id).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
+      .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(label)
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        act();
+      })
+      .child(svg(icon).size(13));
   }
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed) {
@@ -245,7 +273,10 @@ export class AgentList {
   rows(t, rail) {
     const all = terminals();
     if (this.persist) this.restorePins(all);
-    const list = allAgents().map(agent => {
+    const now = Date.now();
+    const live = liveChats();
+    this.see(live, now);
+    const list = allAgents(this.seen, live).map(agent => {
       const request = this.pendingPins.get(agent.address);
       if (!request?.visible) return agent;
       if (request.accepted && agent.pinned === request.pinned) {
@@ -273,7 +304,6 @@ export class AgentList {
     const nested = new Set([...helpers.values()].flatMap(ks => ks.map(k => k.terminal.address)));
     const status = a => [a.status, ...helpers.get(a.address).map(k => k.status === "done" ? "idle" : k.status)]
       .reduce((top, next) => urgency(next) > urgency(top) ? next : top, null);
-    const now = Date.now();
     this.track(list, now);
     const top = list.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => ({ agent: a, section: status(a) ?? "idle" }));
     this.enter(top, now);

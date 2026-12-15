@@ -20,11 +20,21 @@ sidebar for every agent, not only for chats.
      once you look at it: through Herdr for a terminal agent, and through the
      chat's `herdr.seen` label for a chat.
   3. **Working.**
-  4. **Idle:** folded until you open it, as in Herdr.
+  4. **Idle:** folded until you open it, as in Herdr. The list remembers
+     whether it is open, also after a restart.
+  5. **Ended:** a chat whose agent ended, for example after you exit Claude
+     Code. The row stays until you close the chat's tab.
 - Pinned rows stay in a Pinned section above the others, as in Herdr.
-- Shows where each agent lives as `space · tab` on its row, so you never need
-  the spaces list to find it. When the agent's own title differs from the tab
-  name, such as two agents in one tab, the title comes first.
+- Starts each row with the agent's own title: a chat's title, such as its
+  first prompt, or the title a terminal agent reports. `space · tab` follows
+  in dim text, so you never need the spaces list to find it.
+- Falls back to the tab's label when the agent has no title of its own. A
+  program name, a folder path, a `user@host` or the terminal's address does
+  not count as a title.
+- On an Ended row, hover to get two buttons:
+  - **Resume** opens the chat. Its Ended bar holds agent-chat's own
+    **Resume**, which continues the session in that chat.
+  - **Close** closes the chat's tab.
 - Keeps the order in each section steady. A row that comes into a section goes
   after the rows already there, so no row moves when another agent's status
   changes. In Needs you, the agent that has waited longest is first. The order
@@ -107,12 +117,17 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 ## Limits
 
 - The list keeps its own local storage. The first time it runs, the Idle
-  section, helper folds, agent ages and the order in each section start
-  fresh. Until a row changes section, the rows keep space, tab and pane
-  order.
+  section, helper folds, agent ages, the order in each section and the chats
+  it has seen start fresh. Until a row changes section, the rows keep space,
+  tab and pane order. A chat that ended before that first run has no row.
 - It does not get Herdr's later changes to `sheet-side`.
 - A chat's status is not checked for a session on another machine. Herdr may
   not list that machine's host terminal to mods, and then the chat has no row.
+- Only a chat on this computer goes under Ended, and only once the list has
+  seen it with a live host. A chat that is still starting has no row yet.
+- A terminal agent has no Ended row. Herdr lists only terminals whose program
+  reports a status, so the row goes when the agent's program exits.
+- An Ended row has no pin, because its host terminal is gone.
 
 ## Tests
 
@@ -127,5 +142,5 @@ npm test
 ## License
 
 - MIT, copyright 2026 Mike Bronner. See [`LICENSE`](../LICENSE).
-- The Lucide icon keeps its own license in
+- The Lucide icons keep their own license in
   `mods/agent-inbox/LICENSE-Lucide.txt`.
