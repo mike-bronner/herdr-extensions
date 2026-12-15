@@ -383,11 +383,20 @@ test("crewLine shows a dash for the cost of an agent with tokens but no rate yet
   assert.equal(crewLine(crew("a", "running", 40_000, null, { tokens: null, cost: 0.04 }), now).cost, "");
 });
 
+test("crewLine shows the run's spend beside the cost, with the same dash before a rate and nothing without tokens", () => {
+  const now = 100_000;
+  const line = (extra) => crewLine(crew("a", "running", 40_000, null, extra), now);
+  assert.deepEqual([line({ tokens: 950, cost: 0.04, spent: 1.5 }).cost, line({ tokens: 950, cost: 0.04, spent: 1.5 }).spent], ["≈$0.04", "≈$1.50"]);
+  assert.equal(line({ tokens: 950, cost: 0.04, spent: null }).spent, "–");
+  assert.equal(line({ tokens: 950, cost: 0.04 }).spent, "–");
+  assert.equal(line({ tokens: null, spent: 1.5 }).spent, "");
+});
+
 test("crewLine names the agent by its type, shows its step while running and its description after, and times to now or to its last write", () => {
   const now = 100_000;
-  assert.deepEqual(crewLine(crew("a", "running", 40_000, 90_000, { doing: "Bash: Run it", tokens: 4200 }), now), { name: "worker", what: "Bash: Run it", tokens: "4k tokens", cost: "–", ran: "1m 00s", status: "running" });
+  assert.deepEqual(crewLine(crew("a", "running", 40_000, 90_000, { doing: "Bash: Run it", tokens: 4200 }), now), { name: "worker", what: "Bash: Run it", tokens: "4k tokens", cost: "–", spent: "–", ran: "1m 00s", status: "running" });
   assert.deepEqual(crewLine(crew("a", "running", 40_000, 90_000), now).what, "a job");
-  assert.deepEqual(crewLine(crew("a", "done", 40_000, 90_000, { doing: "Bash: Run it" }), now), { name: "worker", what: "a job", tokens: "", cost: "", ran: "50s", status: "done" });
+  assert.deepEqual(crewLine(crew("a", "done", 40_000, 90_000, { doing: "Bash: Run it" }), now), { name: "worker", what: "a job", tokens: "", cost: "", spent: "", ran: "50s", status: "done" });
   assert.equal(crewLine(crew("a", "error", 40_000, null), now).ran, "0s");
   assert.equal(crewLine(crew("a", "error", 40_000, null), now).status, "failed");
   assert.deepEqual([crewLine(crew("a", "running", null, null, { type: "" }), now).name, crewLine(crew("a", "running", null, null), now).ran], ["agent", ""]);

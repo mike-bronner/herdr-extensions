@@ -39,6 +39,7 @@ const CREW_TOKENS_WIDTH = 76;
 const CREW_COST_WIDTH = 52;
 const CREW_RAN_WIDTH = 48;
 const COST_TIP = "Estimate: the tokens shown at Claude Code's cost per token for this model. Not total spend.";
+const SPENT_TIP = "Estimate: this agent's spend over its whole run, each turn's tokens at Claude Code's cost per token for its model.";
 const MEASURE = 620;
 const CHIP = 64;
 const HOST_HEIGHT = 240;
@@ -769,6 +770,7 @@ export default class AgentChat extends View {
     const base = streamSink(createStream, {
       state: (state) => {
         tasks.state(state);
+        const counted = tasks.counted(state);
         if (requests.state(state)) this.requestCards(cx);
         const queued = outbox.state(state);
         const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, branch: textOf(state.branch) ?? null, ...(machine ? {} : { cwd: state.cwd }) };
@@ -777,7 +779,7 @@ export default class AgentChat extends View {
           upgradeTried = true;
           this.upgradeHost(cx);
         }
-        if (feed.ready) return (queued || moved) && changed(patch);
+        if (feed.ready) return (queued || moved || counted) && changed(patch);
         feed.ready = true;
         changed({ ...patch, attached: true });
         this.parked();
@@ -2409,6 +2411,7 @@ export default class AgentChat extends View {
       .when(line.status !== "running", (el) => el.child(div().flex_none().text_color(line.status === "done" ? t.dim : t.blocked).child(line.note ?? line.status)))
       .child(div().id(`agent-${agent.agentId}-tokens`).flex_none().w(CREW_TOKENS_WIDTH).text_right().when(Boolean(line.tokens), (el) => el.child(line.tokens)))
       .child(div().id(`agent-${agent.agentId}-cost`).flex_none().w(CREW_COST_WIDTH).text_right().when(Boolean(line.cost), (el) => el.child(line.cost)).when(Boolean(line.cost) && line.cost !== NO_COST, (el) => el.tooltip(COST_TIP)))
+      .child(div().id(`agent-${agent.agentId}-spent`).flex_none().w(CREW_COST_WIDTH).text_right().when(Boolean(line.spent), (el) => el.child(line.spent)).when(Boolean(line.spent) && line.spent !== NO_COST, (el) => el.tooltip(SPENT_TIP)))
       .child(div().id(`agent-${agent.agentId}-ran`).flex_none().w(CREW_RAN_WIDTH).text_right().when(Boolean(line.ran), (el) => el.child(line.ran)));
   }
 

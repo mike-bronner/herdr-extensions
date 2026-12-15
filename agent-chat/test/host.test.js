@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -3281,4 +3281,223 @@ test("Bash output that does not grow is not output, so polls never hide a quiet 
   assert.equal(last.msg.subtype, "task_started");
   assert.ok(notice.at - last.at >= WATCH.quiet - 1);
   assert.ok(polled(run).length >= 5);
+});
+
+const spendTurn = (id, model, [input, output, read, created], extra = {}) => ({ type: "assistant", isSidechain: false, sessionId: SESSION, message: { id, model, role: "assistant", content: [{ type: "text", text: "made up" }], usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: created } }, ...extra });
+const jsonl = (entries) => entries.map((entry) => (typeof entry === "string" ? entry : JSON.stringify(entry))).join("\n") + "\n";
+
+function spendFolder(t) {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "agent-chat-spend-")));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  return folder;
+}
+
+test("tallySpend counts each main-thread message once per model, keeping its largest usage, and skips sidechain, synthetic, unnamed and broken lines", async (t) => {
+  const { tallySpend } = await import(join(SOURCE, "host.mjs"));
+  const folder = spendFolder(t);
+  writeFileSync(join(folder, `${SESSION}.jsonl`), jsonl([
+    { type: "user", message: { role: "user", content: "made up" } },
+    spendTurn("m1", "claude-opus-5-5", [2, 100, 900, 0]),
+    spendTurn("m1", "claude-opus-5-5", [2, 100, 900, 0]),
+    spendTurn("m2", "claude-haiku-5-5", [10, 5, 0, 85]),
+    spendTurn("m3", "claude-opus-5-5", [1, 1, 1, 1], { isSidechain: true }),
+    spendTurn("m4", "<synthetic>", [0, 50, 0, 0]),
+    spendTurn("", "claude-opus-5-5", [1000, 0, 0, 0]),
+    "{not json",
+  ]) + JSON.stringify(spendTurn("m5", "claude-opus-5-5", [7, 7, 7, 7])));
+  const spend = tallySpend(null, folder, SESSION);
+  assert.deepEqual(spend.main.models, { "claude-opus-5-5": 1002, "claude-haiku-5-5": 100 });
+  assert.deepEqual([spend.session, spend.folder, spend.agents], [SESSION, folder, {}]);
+  assert.equal(spend.main.offset, statSync(join(folder, `${SESSION}.jsonl`)).size - bytes(JSON.stringify(spendTurn("m5", "claude-opus-5-5", [7, 7, 7, 7]))), "a line not yet ended by a newline waits");
+  appendFileSync(join(folder, `${SESSION}.jsonl`), "\n");
+  assert.equal(tallySpend(spend, folder, SESSION).main.models["claude-opus-5-5"], 1030);
+});
+
+test("tallySpend counts each sub-agent file under its agent id, takes its tool-use id from the meta file, and ignores other names", async (t) => {
+  const { tallySpend } = await import(join(SOURCE, "host.mjs"));
+  const folder = spendFolder(t);
+  const subagents = join(folder, SESSION, "subagents");
+  mkdirSync(subagents, { recursive: true });
+  writeFileSync(join(subagents, "agent-a1.jsonl"), jsonl([spendTurn("s1", "claude-opus-5-5", [2, 136, 0, 15139], { isSidechain: true, agentId: "a1" }), spendTurn("s2", "claude-opus-5-5", [2, 173, 15139, 1438], { isSidechain: true, agentId: "a1" }), spendTurn("s2", "claude-opus-5-5", [2, 173, 15139, 1438], { isSidechain: true, agentId: "a1" })]));
+  writeFileSync(join(subagents, "agent-a1.meta.json"), JSON.stringify({ toolUseId: "toolu_a1" }));
+  writeFileSync(join(subagents, "agent-b2.jsonl"), jsonl([spendTurn("s3", "claude-haiku-5-5", [10, 0, 0, 0], { isSidechain: true })]));
+  writeFileSync(join(subagents, "notes.jsonl"), jsonl([spendTurn("x", "claude-opus-5-5", [5, 0, 0, 0])]));
+  writeFileSync(join(subagents, "agent-__proto__.jsonl"), jsonl([spendTurn("y", "claude-opus-5-5", [5, 0, 0, 0])]));
+  const spend = tallySpend(null, folder, SESSION);
+  assert.deepEqual(Object.keys(spend.agents).sort(), ["a1", "b2"]);
+  assert.equal(Object.getPrototypeOf(spend.agents), Object.prototype);
+  assert.deepEqual([spend.agents.a1.models, spend.agents.a1.tool_use_id], [{ "claude-opus-5-5": 15277 + 16752 }, "toolu_a1"]);
+  assert.deepEqual([spend.agents.b2.models, spend.agents.b2.tool_use_id], [{ "claude-haiku-5-5": 10 }, ""]);
+  assert.deepEqual(spend.main.models, {}, "a main transcript not written yet counts nothing");
+});
+
+test("tallySpend continues saved totals from their offset, and counts a message split across two reads once", async (t) => {
+  const { tallySpend } = await import(join(SOURCE, "host.mjs"));
+  const folder = spendFolder(t);
+  const path = join(folder, `${SESSION}.jsonl`);
+  writeFileSync(path, jsonl([spendTurn("m1", "claude-opus-5-5", [0, 10, 90, 0])]));
+  const saved = JSON.parse(JSON.stringify(tallySpend(null, folder, SESSION)));
+  appendFileSync(path, jsonl([spendTurn("m1", "claude-opus-5-5", [0, 10, 90, 0]), spendTurn("m2", "claude-opus-5-5", [0, 5, 195, 0])]));
+  const spend = tallySpend(saved, folder, SESSION);
+  assert.deepEqual(spend.main.models, { "claude-opus-5-5": 300 });
+  assert.equal(spend.main.offset, statSync(path).size);
+  assert.deepEqual(tallySpend(spend, folder, SESSION).main.models, { "claude-opus-5-5": 300 }, "a read with no new bytes adds nothing");
+});
+
+test("tallySpend recounts from the start when the file shrank, was replaced, or the totals belong to another session or folder", async (t) => {
+  const { tallySpend } = await import(join(SOURCE, "host.mjs"));
+  const folder = spendFolder(t);
+  const path = join(folder, `${SESSION}.jsonl`);
+  writeFileSync(path, jsonl([spendTurn("m1", "claude-opus-5-5", [0, 0, 100, 0]), spendTurn("m2", "claude-opus-5-5", [0, 0, 100, 0])]));
+  const counted = () => JSON.parse(JSON.stringify(tallySpend(null, folder, SESSION)));
+  const inflated = (spend) => ({ ...spend, main: { ...spend.main, models: { "claude-opus-5-5": 999999 } } });
+  const before = counted();
+  writeFileSync(path, jsonl([spendTurn("m3", "claude-opus-5-5", [0, 0, 7, 0])]));
+  assert.deepEqual(tallySpend(inflated(before), folder, SESSION).main.models, { "claude-opus-5-5": 7 }, "shorter than the offset");
+  const whole = counted();
+  const replaced = join(folder, "replacement.jsonl");
+  writeFileSync(replaced, jsonl([spendTurn("m4", "claude-opus-5-5", [0, 0, 7, 0]), spendTurn("m5", "claude-opus-5-5", [0, 0, 7, 0])]));
+  rmSync(path);
+  cpSync(replaced, path);
+  assert.deepEqual(tallySpend(inflated(whole), folder, SESSION).main.models, { "claude-opus-5-5": 14 }, "a different inode");
+  const current = counted();
+  assert.deepEqual(tallySpend({ ...inflated(current), session: OTHER }, folder, SESSION).main.models, { "claude-opus-5-5": 14 }, "another session");
+  assert.deepEqual(tallySpend({ ...inflated(current), folder: "/elsewhere" }, folder, SESSION).main.models, { "claude-opus-5-5": 14 }, "another folder");
+  assert.deepEqual(tallySpend({ ...inflated(current), main: { offset: -1 } }, folder, SESSION).main.models, { "claude-opus-5-5": 14 }, "malformed saved read");
+  assert.deepEqual(tallySpend(inflated(current), folder, SESSION).main.models, { "claude-opus-5-5": 999999 }, "matching saved totals are kept as they are");
+});
+
+test("tallySpend reads at most its budget each call, finishes a line longer than the budget, and reaches the same totals", async (t) => {
+  const { tallySpend } = await import(join(SOURCE, "host.mjs"));
+  const folder = spendFolder(t);
+  const path = join(folder, `${SESSION}.jsonl`);
+  const long = spendTurn("m0", "claude-opus-5-5", [0, 0, 1, 0], { padding: "x".repeat(5000) });
+  writeFileSync(path, jsonl([long, ...Array.from({ length: 400 }, (_, n) => spendTurn(`m${n + 1}`, "claude-opus-5-5", [0, 0, 10, 0]))]));
+  let spend = tallySpend(null, folder, SESSION, { budget: 1000 });
+  assert.ok(spend.main.offset > 5000 && spend.main.offset < statSync(path).size, String(spend.main.offset));
+  for (let calls = 0; spend.main.offset < statSync(path).size && calls < 1000; calls++) spend = tallySpend(spend, folder, SESSION, { budget: 1000 });
+  assert.deepEqual(spend.main.models, { "claude-opus-5-5": 4001 });
+});
+
+test("a run writes the transcript's spend totals to state.json, and a resumed run carries them on from the saved offset", async (t) => {
+  const ctx = setup(t);
+  writeTranscript(ctx, SESSION, [spendTurn("m1", "claude-opus-5-5", [0, 0, 100, 0]), spendTurn("m2", "claude-opus-5-5", [0, 0, 50, 0])]);
+  const result = await host(ctx, ["run", "--id", ID]);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+  const first = state(ctx).spend;
+  assert.deepEqual([first.session, first.main.models], [SESSION, { "claude-opus-5-5": 150 }]);
+  const saved = state(ctx);
+  writeFileSync(join(folder(ctx), "state.json"), JSON.stringify({ ...saved, spend: { ...first, main: { ...first.main, models: { "claude-opus-5-5": 1000 } } } }));
+  appendFileSync(join(projectsOf(ctx, join(ctx.home, ".claude")), `${SESSION}.jsonl`), jsonl([spendTurn("m2", "claude-opus-5-5", [0, 0, 50, 0]), spendTurn("m3", "claude-opus-5-5", [0, 0, 25, 0])]));
+  assert.equal((await host(ctx, ["run", "--id", ID, "--resume"])).code, 0);
+  assert.deepEqual(state(ctx).spend.main.models, { "claude-opus-5-5": 1025 }, "the saved totals continue, and only the new message is added");
+  writeFileSync(join(folder(ctx), "state.json"), JSON.stringify({ ...state(ctx), spend: { ...state(ctx).spend, session: OTHER } }));
+  assert.equal((await host(ctx, ["run", "--id", ID, "--resume"])).code, 0);
+  assert.deepEqual(state(ctx).spend.main.models, { "claude-opus-5-5": 175 }, "totals of another session are recounted from the start");
+});
+
+test("a later line of the same message adds only the tokens beyond those counted, and a smaller one adds nothing, in one read or across two", async (t) => {
+  const { tallySpend } = await import(join(SOURCE, "host.mjs"));
+  const lines = [spendTurn("m1", "claude-opus-5-5", [0, 0, 100, 0]), spendTurn("m1", "claude-opus-5-5", [0, 50, 200, 0]), spendTurn("m1", "claude-opus-5-5", [0, 0, 10, 0])];
+  const once = spendFolder(t);
+  writeFileSync(join(once, `${SESSION}.jsonl`), jsonl(lines.slice(0, 2)));
+  assert.deepEqual(tallySpend(null, once, SESSION).main.models, { "claude-opus-5-5": 250 });
+  writeFileSync(join(once, `${SESSION}.jsonl`), jsonl(lines));
+  assert.deepEqual(tallySpend(null, once, SESSION).main.models, { "claude-opus-5-5": 250 });
+  const split = spendFolder(t);
+  const path = join(split, `${SESSION}.jsonl`);
+  writeFileSync(path, jsonl(lines.slice(0, 1)));
+  let spend = JSON.parse(JSON.stringify(tallySpend(null, split, SESSION)));
+  assert.deepEqual(spend.main.models, { "claude-opus-5-5": 100 });
+  appendFileSync(path, jsonl(lines.slice(1, 2)));
+  spend = JSON.parse(JSON.stringify(tallySpend(spend, split, SESSION)));
+  assert.deepEqual(spend.main.models, { "claude-opus-5-5": 250 });
+  appendFileSync(path, jsonl(lines.slice(2)));
+  assert.deepEqual(tallySpend(spend, split, SESSION).main.models, { "claude-opus-5-5": 250 });
+});
+
+test("once the main file uses the budget, each sub-agent file moves on one line per call, and repeated calls reach the full totals, with a budget of 0 too", async (t) => {
+  const { tallySpend } = await import(join(SOURCE, "host.mjs"));
+  for (const budget of [300, 0]) {
+    const folder = spendFolder(t);
+    writeFileSync(join(folder, `${SESSION}.jsonl`), jsonl(Array.from({ length: 6 }, (_, n) => spendTurn(`m${n}`, "claude-opus-5-5", [0, 0, 10, 0]))));
+    const subagents = join(folder, SESSION, "subagents");
+    mkdirSync(subagents, { recursive: true });
+    const files = { a1: Array.from({ length: 3 }, (_, n) => spendTurn(`a${n}`, "claude-opus-5-5", [0, 0, 1, 0])), b2: Array.from({ length: 4 }, (_, n) => spendTurn(`b${n}`, "claude-haiku-5-5", [0, 0, 2, 0])) };
+    for (const [agent, lines] of Object.entries(files)) writeFileSync(join(subagents, `agent-${agent}.jsonl`), jsonl(lines));
+    const running = new Set(["a1", "b2"]);
+    const ends = (lines) => lines.map((_, n) => bytes(jsonl(lines.slice(0, n + 1))));
+    let spend = null;
+    for (let call = 0; call < 4; call++) {
+      spend = tallySpend(spend, folder, SESSION, { budget, running });
+      assert.ok(spend.main.offset < statSync(join(folder, `${SESSION}.jsonl`)).size, `${budget}: the main file is not read whole in call ${call}`);
+      for (const [agent, lines] of Object.entries(files)) assert.equal(spend.agents[agent].offset, ends(lines)[Math.min(call, lines.length - 1)], `${budget} ${agent} ${call}`);
+    }
+    for (let calls = 0; calls < 20; calls++) spend = tallySpend(spend, folder, SESSION, { budget, running });
+    assert.deepEqual([spend.main.models, spend.agents.a1.models, spend.agents.b2.models], [{ "claude-opus-5-5": 60 }, { "claude-opus-5-5": 3 }, { "claude-haiku-5-5": 8 }], String(budget));
+  }
+});
+
+test("a missing or malformed meta file is remembered as no tool-use id and not read again", async (t) => {
+  const { tallySpend } = await import(join(SOURCE, "host.mjs"));
+  const folder = spendFolder(t);
+  const subagents = join(folder, SESSION, "subagents");
+  mkdirSync(subagents, { recursive: true });
+  for (const agent of ["a1", "b2", "c3"]) writeFileSync(join(subagents, `agent-${agent}.jsonl`), jsonl([spendTurn(`${agent}-m`, "claude-opus-5-5", [0, 0, 1, 0])]));
+  writeFileSync(join(subagents, "agent-b2.meta.json"), JSON.stringify({ toolUseId: "x".repeat(65) }));
+  writeFileSync(join(subagents, "agent-c3.meta.json"), JSON.stringify({ toolUseId: "toolu bad/id" }));
+  const running = new Set(["a1", "b2", "c3"]);
+  const spend = tallySpend(null, folder, SESSION, { running });
+  assert.deepEqual(["a1", "b2", "c3"].map((agent) => spend.agents[agent].tool_use_id), ["", "", ""]);
+  writeFileSync(join(subagents, "agent-a1.meta.json"), JSON.stringify({ toolUseId: "toolu_late" }));
+  assert.equal(tallySpend(spend, folder, SESSION, { running }).agents.a1.tool_use_id, "", "the miss is kept, so the meta file is not read on each beat");
+});
+
+test("a sub-agent file read whole on a call with no new bytes, whose task has ended, keeps only its totals and is not opened again until its task runs", async (t) => {
+  const { tallySpend } = await import(join(SOURCE, "host.mjs"));
+  const folder = spendFolder(t);
+  const subagents = join(folder, SESSION, "subagents");
+  mkdirSync(subagents, { recursive: true });
+  const path = join(subagents, "agent-a1.jsonl");
+  writeFileSync(path, jsonl([spendTurn("s1", "claude-opus-5-5", [0, 0, 100, 0])]));
+  writeFileSync(join(subagents, "agent-a1.meta.json"), JSON.stringify({ toolUseId: "toolu_a1" }));
+  let spend = tallySpend(null, folder, SESSION);
+  assert.ok(Array.isArray(spend.agents.a1.recent), "a call that read new bytes does not close the file yet");
+  spend = JSON.parse(JSON.stringify(tallySpend(spend, folder, SESSION)));
+  assert.deepEqual(spend.agents.a1, { offset: statSync(path).size, ino: statSync(path).ino, models: { "claude-opus-5-5": 100 }, tool_use_id: "toolu_a1", done: true });
+  appendFileSync(path, jsonl([spendTurn("s2", "claude-opus-5-5", [0, 0, 50, 0])]));
+  assert.deepEqual(tallySpend(spend, folder, SESSION).agents.a1.models, { "claude-opus-5-5": 100 }, "an ended task's file is not opened");
+  const reopened = tallySpend(spend, folder, SESSION, { running: new Set(["a1"]) }).agents.a1;
+  assert.deepEqual([reopened.models, reopened.done, reopened.tool_use_id], [{ "claude-opus-5-5": 150 }, undefined, "toolu_a1"]);
+});
+
+test("fitSpend drops the ended agents' entries first until the document fits, and leaves a document that fits as it is", async () => {
+  const { fitSpend } = await import(join(SOURCE, "host.mjs"));
+  const entry = (done) => ({ offset: 100, ino: 1, models: { "claude-opus-5-5": 1000 }, tool_use_id: "toolu_x", ...(done ? { done: true } : { recent: [] }) });
+  const agents = Object.fromEntries(Array.from({ length: 40 }, (_, n) => [`agent${n}`, entry(n % 2 === 0)]));
+  const doc = { other: "x", spend: { session: SESSION, folder: "/f", main: entry(false), agents } };
+  const whole = bytes(JSON.stringify(doc));
+  const limit = whole - 20 * bytes(JSON.stringify({ agent0: entry(true) })) + 50;
+  fitSpend(doc, limit);
+  assert.ok(bytes(JSON.stringify(doc)) <= limit, `${bytes(JSON.stringify(doc))} > ${limit}`);
+  assert.ok(Object.values(doc.spend.agents).every((read) => !read.done), "every ended entry went before any running one");
+  assert.equal(Object.keys(doc.spend.agents).length, 20);
+  assert.equal(Object.keys(agents).length, 40, "the host's own totals are not changed");
+  const small = { spend: { agents: { a: entry(true) } } };
+  fitSpend(small, 10000);
+  assert.deepEqual(Object.keys(small.spend.agents), ["a"]);
+});
+
+test("with many sub-agent files, the run's state.json stays within the state limit", async (t) => {
+  const ctx = setup(t, { limits: { state: "48 * KIB" } });
+  writeTranscript(ctx, SESSION, [spendTurn("m1", "claude-opus-5-5", [0, 0, 100, 0])]);
+  const subagents = join(projectsOf(ctx, join(ctx.home, ".claude")), SESSION, "subagents");
+  mkdirSync(subagents, { recursive: true });
+  for (let n = 0; n < 1000; n++) writeFileSync(join(subagents, `agent-a${String(n).padStart(16, "0")}.jsonl`), jsonl([spendTurn(`s${n}`, "claude-opus-5-5", [0, 0, 10, 0])]));
+  const result = await host(ctx, ["run", "--id", ID]);
+  assert.equal(result.code, 0, result.stderr);
+  const written = readFileSync(join(folder(ctx), "state.json"));
+  assert.ok(written.length <= 48 * KIB, String(written.length));
+  assert.deepEqual(JSON.parse(written).spend.main.models, { "claude-opus-5-5": 100 });
+  assert.ok(Object.keys(JSON.parse(written).spend.agents).length > 0);
 });

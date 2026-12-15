@@ -226,10 +226,10 @@ test("a prompt's bubble holds its image thumbs, its shell output and its queued 
   assert.ok(inside.includes(`pending-line-${row.key}`), `the queued line in ${JSON.stringify(inside)}`);
 });
 
-test("the crew list puts tokens, cost and run time in fixed-width right-aligned cells, so each lines up in one column at mixed widths", () => {
+test("the crew list puts tokens, cost, spend and run time in fixed-width right-aligned cells, so each lines up in one column at mixed widths", () => {
   const rows = [
-    { agentId: "c1", type: "writer", description: "Small", status: "running", started: now - 4000, last: now, tokens: 950, cost: 0.04, depth: 1 },
-    { agentId: "c2", type: "reader", description: "Large", status: "running", started: now - 4_000_000, last: now, tokens: 1_200_000, cost: 12.3, depth: 1 },
+    { agentId: "c1", type: "writer", description: "Small", status: "running", started: now - 4000, last: now, tokens: 950, cost: 0.04, spent: 0.5, depth: 1 },
+    { agentId: "c2", type: "reader", description: "Large", status: "running", started: now - 4_000_000, last: now, tokens: 1_200_000, cost: 12.3, spent: 345.6, depth: 1 },
     { agentId: "c3", type: "shell", description: "No tokens", status: "running", started: now - 1000, last: now, tokens: null, cost: null, depth: 1 },
     { agentId: "c4", type: "early", description: "No rate", status: "running", started: now - 1000, last: now, tokens: 3000, cost: null, depth: 1 },
   ];
@@ -240,21 +240,21 @@ test("the crew list puts tokens, cost and run time in fixed-width right-aligned 
     assert.ok(at >= 0, id);
     return calls.slice(at + 1, at + 4).map(([name, arg]) => (name === "w" ? `w ${arg}` : name)).join(" ");
   };
-  for (const column of ["tokens", "cost", "ran"]) {
+  for (const column of ["tokens", "cost", "spent", "ran"]) {
     const shapes = ["main", ...rows.map((row) => row.agentId)].map((id) => cell(`agent-${id}-${column}`));
     assert.equal(new Set(shapes).size, 1, `${column}: ${JSON.stringify(shapes)}`);
     assert.match(shapes[0], /^flex_none w \d+ text_right$/, column);
   }
   const texts = childTexts();
-  for (const text of ["950 tokens", "1.2M tokens", "3k tokens", "1k tokens", "≈$0.04", "≈$12.30", "≈$0.01", "–"]) assert.ok(texts.includes(text), `${text} in ${JSON.stringify(texts)}`);
+  for (const text of ["950 tokens", "1.2M tokens", "3k tokens", "1k tokens", "≈$0.04", "≈$12.30", "≈$0.01", "≈$0.50", "≈$346", "–"]) assert.ok(texts.includes(text), `${text} in ${JSON.stringify(texts)}`);
   assert.ok(!texts.some((text) => text.includes("$0.00")));
   assert.deepEqual(badCalls(), []);
 });
 
-test("the estimate tooltip shows only on a cost cell that holds a cost, never on the no-rate dash", () => {
+test("the cost and spend cells each carry their own estimate tooltip only when they hold a figure, never on the no-rate dash", () => {
   const rows = [
-    { agentId: "p1", type: "writer", description: "Priced", status: "running", started: now - 4000, last: now, tokens: 950, cost: 0.04, depth: 1 },
-    { agentId: "p2", type: "early", description: "No rate", status: "running", started: now - 4000, last: now, tokens: 3000, cost: null, depth: 1 },
+    { agentId: "p1", type: "writer", description: "Priced", status: "running", started: now - 4000, last: now, tokens: 950, cost: 0.04, spent: 0.9, depth: 1 },
+    { agentId: "p2", type: "early", description: "No rate", status: "running", started: now - 4000, last: now, tokens: 3000, cost: null, spent: null, depth: 1 },
   ];
   render({ feed: feed([{ prompt: items()[0], items: items() }], rows, { woke: now - 5000, last: now, tokens: null }), cards: [] });
   const calls = globalThis.chatRecord.calls;
@@ -266,6 +266,8 @@ test("the estimate tooltip shows only on a cost cell that holds a cost, never on
   };
   assert.deepEqual(tipsOf("agent-p1-cost"), ["Estimate: the tokens shown at Claude Code's cost per token for this model. Not total spend."]);
   assert.deepEqual(tipsOf("agent-p2-cost"), []);
+  assert.deepEqual(tipsOf("agent-p1-spent"), ["Estimate: this agent's spend over its whole run, each turn's tokens at Claude Code's cost per token for its model."]);
+  assert.deepEqual(tipsOf("agent-p2-spent"), []);
   assert.ok(childTexts().includes("–"));
 });
 

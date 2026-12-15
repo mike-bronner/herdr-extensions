@@ -45,6 +45,7 @@ export function createTasks(limit = TASK_LIMIT) {
   const tasks = new Map();
   const lead = { woke: null, last: null };
   const spend = new Map();
+  let usage = null;
   let leadModel = "";
   let fresh = true;
   let since = -Infinity;
@@ -61,6 +62,13 @@ export function createTasks(limit = TASK_LIMIT) {
   function finish(task, status, at) {
     task.status = status === "completed" ? "done" : "error";
     task.last ??= at;
+  }
+
+  function counted(next) {
+    if (!isObject(next)) return false;
+    const was = JSON.stringify(usage);
+    usage = isObject(next.spend) && next.spend.session === next.session_id ? next.spend : null;
+    return JSON.stringify(usage) !== was;
   }
 
   function state(next) {
@@ -101,6 +109,18 @@ export function createTasks(limit = TASK_LIMIT) {
     return tokens > 0 ? pool.reduce((sum, entry) => sum + entry.cost, 0) / tokens : null;
   }
 
+  function spentOf(read) {
+    const models = Object.entries(isObject(read?.models) ? read.models : {}).filter(([, tokens]) => Number.isFinite(tokens) && tokens > 0);
+    const costs = models.map(([model, tokens]) => costOf(tokens, rate(model)));
+    return costs.length && costs.every(Number.isFinite) ? costs.reduce((sum, cost) => sum + cost, 0) : null;
+  }
+
+  function readOf(row) {
+    const agents = isObject(usage?.agents) ? usage.agents : {};
+    if (Object.hasOwn(agents, row.agentId)) return agents[row.agentId];
+    return row.toolUseId ? Object.values(agents).find((read) => isObject(read) && read.tool_use_id === row.toolUseId) : null;
+  }
+
   function ran(msg) {
     const model = modelOf(msg);
     const parent = asText(msg.parent_tool_use_id);
@@ -131,13 +151,14 @@ export function createTasks(limit = TASK_LIMIT) {
 
   return {
     state,
+    counted,
     line,
     end,
     reset: () => {
       fresh = true;
     },
-    lead: () => ({ ...lead, rate: rate(leadModel) }),
-    agents: () => [...tasks.values()].map((row) => ({ ...row, cost: costOf(row.tokens, rate(row.model)) })),
+    lead: () => ({ ...lead, rate: rate(leadModel), spent: spentOf(usage?.main) }),
+    agents: () => [...tasks.values()].map((row) => ({ ...row, cost: costOf(row.tokens, rate(row.model)), spent: spentOf(readOf(row)) })),
   };
 }
 
@@ -164,7 +185,7 @@ export function sessionCrew({ turns, stat, state, cards, tasks, now }) {
   const list = asList(tasks).filter(isObject);
   const asked = askers(list, open);
   const rows = list.map((task) => (asked.has(task.agentId) ? { ...task, waiting: waitingFor(asked.get(task.agentId)), asked: true } : task));
-  return [...activity([{ ...lead, waiting, asked: Boolean(own), cost: costOf(lead.tokens, stat?.rate) }], now), ...activity(rows, now)];
+  return [...activity([{ ...lead, waiting, asked: Boolean(own), cost: costOf(lead.tokens, stat?.rate), spent: Number.isFinite(stat?.spent) ? stat.spent : null }], now), ...activity(rows, now)];
 }
 
 export const sessionHeading = (crew, cards) => crewHeading(crew, asList(cards).length, crew.filter((agent) => !agent.asked));

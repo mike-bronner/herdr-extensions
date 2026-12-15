@@ -3330,6 +3330,24 @@ test("the main agent's row costs its tokens at its model's rate from the result'
   assert.ok(Math.abs(crewOf(view, LEAD_ID).cost - 4000 * (0.5 / 1000)) < 1e-12, String(crewOf(view, LEAD_ID).cost));
 });
 
+test("main.js hands state.json's spend totals to the crew and merges tasks.lead() into the main agent's stat, so the row shows its run's spend once a rate exists", async () => {
+  const { view } = await sessionPane({ state: "running" });
+  const usage = { input_tokens: 4, cache_creation_input_tokens: 1000, cache_read_input_tokens: 2996, output_tokens: 0 };
+  const spend = (tokens) => ({ session_id: SESSION_ID, spend: { session: SESSION_ID, folder: "/projects/x", main: { offset: 1, ino: 1, recent: [], models: { "claude-opus-5-5": tokens } }, agents: {} } });
+  hostAppend(SESSION_ID, [{ kind: "sdk", at: Date.now() + 1000, msg: { type: "assistant", uuid: "a-spend", parent_tool_use_id: null, message: { id: "m-spend", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "Priced reply" }], usage } } }], spend(9000));
+  await view.source.tick();
+  await until(() => crewOf(view, LEAD_ID)?.tokens === 4000);
+  assert.equal(crewOf(view, LEAD_ID).spent, null, "no rate exists before the first result");
+  const modelUsage = { "claude-opus-5-5": { inputTokens: 10, outputTokens: 90, cacheReadInputTokens: 800, cacheCreationInputTokens: 100, costUSD: 0.5 } };
+  hostAppend(SESSION_ID, [{ kind: "sdk", at: Date.now() + 2000, msg: { type: "result", subtype: "success", modelUsage } }]);
+  await view.source.tick();
+  await until(() => crewOf(view, LEAD_ID)?.spent !== null);
+  assert.ok(Math.abs(crewOf(view, LEAD_ID).spent - 9000 * (0.5 / 1000)) < 1e-12, String(crewOf(view, LEAD_ID).spent));
+  hostAppend(SESSION_ID, [], spend(12000));
+  await view.source.tick();
+  await until(() => Math.abs(crewOf(view, LEAD_ID).spent - 6) < 1e-12);
+});
+
 test("the strip's waiting count matches the open cards, and each card marks the row of the agent that asked", async () => {
   const { view } = await sessionPane({ state: "running" });
   const extra = { agent_id: "a910", parent_tool_use_id: "toolu_a910" };

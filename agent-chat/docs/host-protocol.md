@@ -160,6 +160,8 @@ uses is stated there.
 | bang output | the last 30,000 characters, at most 24 KiB | Output kept per stream of one `!` line |
 | bang time | 120 s | Run time of one `!` line |
 | tasks | 50 | Tasks listed in `state.json` |
+| spend read | 4 MiB | Transcript bytes the host reads for `spend` in one count |
+| spend recent | 8 | Message ids kept per transcript file in `spend`, to count a split message once |
 | stop | 5 s | Wait for Claude Code to end after `stop` or a signal, and again after `SIGKILL` |
 | argument | 96 KiB | One argument the mod passes through `exec` |
 | tail wait | 25 s at most | One long-poll. The mod passes 20 s |
@@ -256,7 +258,8 @@ and Claude Code itself all use the folder's `CLAUDE_CONFIG_DIR` and `PATH`.
    older than **retention**.
 6. Check that `lock` still names this host's pid. If not, exit with code 3
    before touching any old run file.
-7. Set `run` to the old `state.json` `run` plus 1, or 1. Delete the old
+7. Set `run` to the old `state.json` `run` plus 1, or 1. Keep the old
+   `spend` when it counts the session this run uses. Delete the old
    `log/`, `live.json`, `init.json` and every file in `in/`. Set the folder
    modes.
 8. Install the signal handlers, then write `state.json`.
@@ -726,6 +729,7 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   "bangs": [],
   "pending_context": 0,
   "tasks": [],
+  "spend": null,
   "ended": null
 }
 ```
@@ -787,6 +791,41 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   `last_tool_name` and `usage`. `task_notification` removes the task, and
   so does `task_updated` whose `patch.status` is `completed`, `failed` or
   `killed`. `description` and `step` are cut to 1 KiB.
+- `spend` holds the token totals of the session's agents, read from Claude
+  Code's own transcripts, or null before the first count: `{session,
+  folder, main, agents}`. `session` is the `session_id` counted, and
+  `folder` is `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<project folder>`.
+  `main` counts `<folder>/<session>.jsonl`, and `agents` holds one entry
+  per sub-agent file `<folder>/<session>/subagents/agent-<agent id>.jsonl`,
+  keyed by that agent id. Each entry is `{offset, ino, recent, models}`, and
+  an agent's entry also has `tool_use_id`: the `toolUseId` of its
+  `agent-<agent id>.meta.json` when that is 1 to 64 letters, digits, `_`
+  or `-`, or an empty string. The host reads the meta file once.
+  - `models` maps each model to the tokens of its assistant messages:
+    input, output, cache read and cache creation. The main file skips
+    `isSidechain` entries. Messages with no `message.id`, or with a model
+    that is empty or starts with `<`, count nothing.
+  - Claude Code writes one line per content block, and each line repeats
+    the message's usage. A message counts once by `message.id`: `recent`
+    keeps the last **spend recent** ids with their tokens, and a later line
+    of the same message adds only the tokens beyond the ones counted.
+  - `offset` is how far the host has read, at a line break, and `ino` is
+    the file's inode. Every **beat**, and once before exit, the host reads
+    on from `offset`, at most **spend read** in all. Once that is used,
+    each file still moves on one line per count. A file whose inode
+    differs, or which is shorter than `offset`, counts again from the
+    start.
+  - A sub-agent file that a count finds whole with no new bytes, while
+    its task is not in `tasks`, becomes `{offset, ino, models,
+    tool_use_id, done: true}`. The host does not open it again until its
+    task is in `tasks` again.
+  - When `state.json` would still pass **state** after the request stubs,
+    the host leaves agent entries out of the file, the `done` ones first,
+    until it fits. Its own totals keep them, and a new run counts a left
+    out file again from the start.
+  - A new run keeps the old `state.json` `spend` when its `session` is the
+    session the run starts or resumes. Totals of another session or folder
+    count again from the start.
 - `ended` is null while the host runs. At exit it becomes `{at, code,
   reason, unsent}`, and `beat_at` stops changing. A lost host leaves
   `ended` null, and its `queue.items` is then the record of its unsent

@@ -110,9 +110,9 @@ test("the main agent's turn times come from the host's init and result lines, re
   const store = createTasks();
   store.state(state([]));
   store.line(sdk({ type: "system", subtype: "init" }, BEAT - 3000));
-  assert.deepEqual(store.lead(), { woke: BEAT - 3000, last: null, rate: null });
+  assert.deepEqual(store.lead(), { woke: BEAT - 3000, last: null, rate: null, spent: null });
   store.line(sdk({ type: "result", subtype: "success" }, BEAT - 1000));
-  assert.deepEqual(store.lead(), { woke: BEAT - 3000, last: BEAT - 1000, rate: null });
+  assert.deepEqual(store.lead(), { woke: BEAT - 3000, last: BEAT - 1000, rate: null, spent: null });
   assert.equal(store.line({ kind: "history", at: BEAT, msg: { type: "result" } }), false);
 });
 
@@ -201,6 +201,62 @@ test("the recorded sub-agent run prices its agent at the rate of the model it ra
   assert.ok(Math.abs(agent.cost - (agent.tokens * final.costUSD) / tokens) < 1e-12);
 });
 
+const SPEND_SESSION = "11111111-2222-4333-8444-555555555555";
+const totals = (main, agents = {}) => ({ session_id: SPEND_SESSION, spend: { session: SPEND_SESSION, folder: "/projects/x", main: { offset: 10, ino: 1, recent: [], models: main }, agents } });
+const agentTotals = (models, extra = {}) => ({ offset: 10, ino: 2, recent: [], models, tool_use_id: null, ...extra });
+const spends = (store) => Object.fromEntries(store.agents().map((row) => [row.agentId, row.spent === null ? null : Math.round(row.spent * 1e6) / 1e6]));
+
+test("each agent's spend prices the host's per-model token totals at each model's rate, and is null before a rate exists", () => {
+  const store = createTasks();
+  store.state(state([listed("a1"), listed("b1")]));
+  assert.equal(store.counted(totals({ "claude-opus-5-5": 1000, "claude-haiku-5-5": 1000 }, { a1: agentTotals({ "claude-haiku-5-5": 2000 }) })), true);
+  assert.equal(store.lead().spent, null);
+  assert.deepEqual(spends(store), { a1: null, b1: null });
+  store.line(sdk(result({ "claude-haiku-5-5": spent(0.01, 10000), "claude-opus-5-5": spent(3, 100000) }), BEAT + 1));
+  assert.ok(Math.abs(store.lead().spent - (1000 * 3 / 100000 + 1000 * 0.01 / 10000)) < 1e-12, String(store.lead().spent));
+  assert.deepEqual(spends(store), { a1: 0.002, b1: null });
+});
+
+test("a model with no modelUsage entry is priced at the blended rate", () => {
+  const store = createTasks();
+  store.state(state([]));
+  store.counted(totals({ "claude-sonnet-5-5": 1000 }));
+  store.line(sdk(result({ "claude-haiku-5-5": spent(1, 10000), "claude-opus-5-5": spent(3, 10000) }), BEAT + 1));
+  assert.equal(store.lead().spent, 1000 * 4 / 20000);
+});
+
+test("a sub-agent's totals match its row by agent id, or by tool-use id when the ids differ", () => {
+  const store = createTasks();
+  store.state(state([listed("a1"), listed("b1")]));
+  store.line(sdk(result({ "claude-opus-5-5": spent(1, 1000) }), BEAT + 1));
+  store.counted(totals({}, { a1: agentTotals({ "claude-opus-5-5": 100 }), other: agentTotals({ "claude-opus-5-5": 300 }, { tool_use_id: "toolu_b1" }) }));
+  assert.deepEqual(spends(store), { a1: 0.1, b1: 0.3 });
+  assert.equal(store.lead().spent, null, "a main thread with no tokens has no spend");
+});
+
+test("totals from another session, a missing spend or malformed counts give no spend", () => {
+  const store = createTasks();
+  store.state(state([listed("a1")]));
+  store.line(sdk(result({ "claude-opus-5-5": spent(1, 1000) }), BEAT + 1));
+  store.counted(totals({ "claude-opus-5-5": 1000 }));
+  assert.equal(store.lead().spent, 1);
+  assert.equal(store.counted({ ...totals({ "claude-opus-5-5": 1000 }), session_id: "99999999-2222-4333-8444-555555555555" }), true);
+  assert.equal(store.lead().spent, null);
+  store.counted({ session_id: SPEND_SESSION });
+  assert.equal(store.lead().spent, null);
+  store.counted(totals({ "claude-opus-5-5": -5, x: "1000", y: null }, { a1: { models: "nope" } }));
+  assert.equal(store.lead().spent, null);
+  assert.deepEqual(spends(store), { a1: null });
+  assert.equal(store.counted(null), false);
+});
+
+test("counted reports a change only when the host's totals change", () => {
+  const store = createTasks();
+  assert.equal(store.counted(totals({ "claude-opus-5-5": 1000 })), true);
+  assert.equal(store.counted({ ...totals({ "claude-opus-5-5": 1000 }), beat_at: BEAT + 5 }), false);
+  assert.equal(store.counted(totals({ "claude-opus-5-5": 2000 })), true);
+});
+
 const turn = { id: "p1", prompt: { id: "p1", kind: "prompt", summary: "Fix the build", timestamp: null }, items: [] };
 const question = (id, extra = {}) => ({ id, request_id: id, kind: "question", agent_id: null, parent_tool_use_id: null, ...extra });
 const approval = (id, extra = {}) => ({ ...question(id, extra), kind: "permission" });
@@ -224,6 +280,12 @@ test("the main agent's row costs its tokens at the lead's rate, and has no cost 
   assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: 2000, rate: null } })).cost, null);
   assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: 2000 } })).cost, null);
   assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: null, rate: 0.5 } })).cost, null);
+});
+
+test("the main agent's row carries the lead's spend, and null when the lead has none", () => {
+  assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: 2000, rate: 0.5, spent: 7.25 } })).spent, 7.25);
+  assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: 2000, rate: 0.5, spent: null } })).spent, null);
+  assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: 2000 } })).spent, null);
 });
 
 test("the main agent's row shows while the session runs before any turn is read", () => {

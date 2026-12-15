@@ -551,7 +551,8 @@ export function crewLine(agent, now) {
   const ran = Number.isFinite(agent.started) ? duration((agent.status === "running" ? now : endOf(agent)) - agent.started) : "";
   const what = agent.status === "running" ? agent.doing || agent.description : agent.description;
   const tokens = tokenText(agent.tokens);
-  return { name, what, tokens, cost: tokens && (costText(agent.cost) || NO_COST), ran, status: crewState(agent) };
+  const priced = (dollars) => tokens && (costText(dollars) || NO_COST);
+  return { name, what, tokens, cost: priced(agent.cost), spent: priced(agent.spent), ran, status: crewState(agent) };
 }
 
 export function crewSummary(list) {

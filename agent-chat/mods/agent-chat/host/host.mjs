@@ -61,6 +61,10 @@ const LIMITS = {
   settle: 400,
   quiet: 90000,
   interruptWait: 8000,
+  spendRead: 4 * MIB,
+  spendChunk: MIB,
+  spendStep: 64 * KIB,
+  spendRecent: 8,
 };
 
 const STDERR_KEPT = 8 * KIB;
@@ -79,6 +83,9 @@ const ENDED_TASK = new Set(["completed", "failed", "killed"]);
 const SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"];
 const SEGMENT_FILE = /^\d{12}\.jsonl$/;
 const TAIL_CODES = { unreadable: 1, "no-host": 3 };
+const SPEND_USAGE = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
+const SUBAGENT_FILE = /^agent-(.+)\.jsonl$/;
+const TOOL_USE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const COMMAND_FILE = /^\d{13}-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
 const DENIED = "The user denied this in agent chat.";
 const DENIED_WITH = "The user denied this in agent chat, with this note: ";
@@ -682,6 +689,109 @@ function trackTask(tasks, msg) {
   } else if (index < 0) return;
   else if (msg.subtype === "task_progress") Object.assign(tasks[index], { step: description(msg.description) ?? tasks[index].step, last_tool_name: msg.last_tool_name ?? tasks[index].last_tool_name, usage: msg.usage ?? tasks[index].usage });
   else if (msg.subtype === "task_notification" || (msg.subtype === "task_updated" && ENDED_TASK.has(msg.patch?.status))) tasks.splice(index, 1);
+}
+
+const spendUsage = (usage) => SPEND_USAGE.reduce((sum, key) => sum + (Number.isFinite(usage?.[key]) && usage[key] > 0 ? usage[key] : 0), 0);
+const freshRead = (ino = null) => ({ offset: 0, ino, recent: [], models: {} });
+const validRead = (read) => isObject(read) && Number.isInteger(read.offset) && read.offset >= 0 && (read.done === true || Array.isArray(read.recent)) && isObject(read.models);
+const metaToolUse = (path) => {
+  const id = readJson(path)?.toolUseId;
+  return typeof id === "string" && TOOL_USE_ID.test(id) ? id : "";
+};
+
+function spendLine(read, text, main) {
+  let entry;
+  try {
+    entry = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!isObject(entry) || entry.type !== "assistant" || !isObject(entry.message) || (main && entry.isSidechain === true)) return;
+  const { id, model, usage } = entry.message;
+  if (typeof id !== "string" || !id || typeof model !== "string" || !model || model.startsWith("<")) return;
+  const tokens = spendUsage(usage);
+  const seen = read.recent.find((known) => Array.isArray(known) && known[0] === id);
+  const added = tokens - (seen?.[1] ?? 0);
+  if (added > 0) read.models[model] = (read.models[model] ?? 0) + added;
+  if (seen) seen[1] = Math.max(seen[1], tokens);
+  else read.recent = [...read.recent, [id, tokens]].slice(-LIMITS.spendRecent);
+}
+
+function readSpend(path, read, main, budget) {
+  let fd;
+  try {
+    fd = openSync(path, "r");
+  } catch (error) {
+    if (error.code === "ENOENT") return { taken: 0, whole: false };
+    throw error;
+  }
+  try {
+    const { size, ino } = fstatSync(fd);
+    if (read.ino !== ino || size < read.offset) Object.assign(read, freshRead(ino));
+    const from = read.offset;
+    const parts = [];
+    let pending = 0;
+    let taken = 0;
+    while (read.offset + pending < size && (taken < budget || read.offset === from)) {
+      const single = taken >= budget;
+      const buf = Buffer.alloc(Math.min(LIMITS.spendChunk, single ? LIMITS.spendStep : budget - taken, size - read.offset - pending));
+      const got = readSync(fd, buf, 0, buf.length, read.offset + pending);
+      if (!got) break;
+      taken += got;
+      const chunk = buf.subarray(0, got);
+      const end = single ? chunk.indexOf(10) : chunk.lastIndexOf(10);
+      if (end < 0) {
+        parts.push(chunk);
+        pending += got;
+        continue;
+      }
+      for (const text of Buffer.concat([...parts, chunk.subarray(0, end)]).toString().split("\n")) spendLine(read, text, main);
+      read.offset += pending + end + 1;
+      parts.length = 0;
+      pending = 0;
+    }
+    return { taken, whole: read.offset === size };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function fitSpend(doc, limit) {
+  let excess = size(doc) - limit;
+  if (excess <= 0 || !isObject(doc.spend?.agents)) return;
+  const agents = { ...doc.spend.agents };
+  for (const [agent, read] of Object.entries(agents).sort(([, a], [, b]) => Number(b?.done === true) - Number(a?.done === true))) {
+    if (excess <= 0) break;
+    excess -= size({ [agent]: read }) - 1;
+    delete agents[agent];
+  }
+  doc.spend = { ...doc.spend, agents };
+}
+
+export function tallySpend(saved, folder, session, { budget = LIMITS.spendRead, running = new Set() } = {}) {
+  const kept = isObject(saved) && saved.session === session && saved.folder === folder && validRead(saved.main) && !saved.main.done && isObject(saved.agents);
+  const spend = kept ? saved : { session, folder, main: freshRead(), agents: {} };
+  let left = budget - readSpend(join(folder, `${session}.jsonl`), spend.main, true, budget).taken;
+  const subagents = join(folder, session, "subagents");
+  let names = [];
+  try {
+    names = readdirSync(subagents);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  for (const name of names.sort()) {
+    const agent = SUBAGENT_FILE.exec(name)?.[1];
+    if (!agent || agent === "__proto__") continue;
+    const known = validRead(spend.agents[agent]) ? spend.agents[agent] : null;
+    if (known?.done && !running.has(agent)) continue;
+    const read = known?.done ? { offset: known.offset, ino: known.ino, recent: [], models: known.models, tool_use_id: known.tool_use_id } : known ?? freshRead();
+    spend.agents[agent] = read;
+    if (typeof read.tool_use_id !== "string") read.tool_use_id = metaToolUse(join(subagents, `agent-${agent}.meta.json`));
+    const { taken, whole } = readSpend(join(subagents, name), read, false, Math.max(0, left));
+    left -= taken;
+    if (whole && !taken && !running.has(agent)) spend.agents[agent] = { offset: read.offset, ino: read.ino, models: read.models, tool_use_id: read.tool_use_id, done: true };
+  }
+  return spend;
 }
 
 function observe(state, msg) {
@@ -1365,7 +1475,7 @@ async function run(args) {
   };
   for (const name of SIGNALS) process.on(name, catchSignal);
   const now = Date.now();
-  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), branch: null, model: opts.model ?? null, permission_mode: opts.permissionMode ?? "default", effort: null, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], ended: null };
+  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), branch: null, model: opts.model ?? null, permission_mode: opts.permissionMode ?? "default", effort: null, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, ended: null };
   let pending = null;
   let lost = false;
   const saveState = () => {
@@ -1380,6 +1490,7 @@ async function run(args) {
       const { request_id, type, tool_name, tool_use_id, agent_id, seq } = doc.requests[index];
       doc.requests[index] = { request_id, type, tool_name, tool_use_id, agent_id, seq, stub: true };
     }
+    fitSpend(doc, LIMITS.state);
     writeJson(dir, "state.json", doc);
   };
   const status = createStatus(state.cwd);
@@ -1390,6 +1501,15 @@ async function run(args) {
   const hear = () => {
     heard = Date.now();
     quiet = false;
+  };
+  let spendFailed = false;
+  const countSpend = () => {
+    try {
+      state.spend = tallySpend(state.spend, projectsFolder(state.cwd), state.session_id, { running: new Set(state.tasks.map((task) => task.task_id)) });
+    } catch (error) {
+      if (!spendFailed) notices.write("warn", "host", `The transcript could not be read for the agents' spend: ${error.message}`);
+      spendFailed = true;
+    }
   };
   const changed = () => {
     const active = Boolean(talk?.busy());
@@ -1435,6 +1555,7 @@ async function run(args) {
       notices.write("warn", "host", `Claude Code has sent no output for ${LIMITS.quiet / 1000} s. The turn still runs, because a long tool run or a background agent can be quiet.`);
     }
     notices.roll();
+    countSpend();
     saveState();
   }, LIMITS.beat);
 
@@ -1575,6 +1696,7 @@ async function run(args) {
   clearInterval(beat);
   live.close();
   state.queue.items = [];
+  countSpend();
   state.ended = { at: Date.now(), code: outcome.code, reason: outcome.reason, unsent };
   saveState();
   rmSync(lock, { force: true });
