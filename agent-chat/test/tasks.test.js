@@ -110,10 +110,95 @@ test("the main agent's turn times come from the host's init and result lines, re
   const store = createTasks();
   store.state(state([]));
   store.line(sdk({ type: "system", subtype: "init" }, BEAT - 3000));
-  assert.deepEqual(store.lead(), { woke: BEAT - 3000, last: null });
+  assert.deepEqual(store.lead(), { woke: BEAT - 3000, last: null, rate: null });
   store.line(sdk({ type: "result", subtype: "success" }, BEAT - 1000));
-  assert.deepEqual(store.lead(), { woke: BEAT - 3000, last: BEAT - 1000 });
+  assert.deepEqual(store.lead(), { woke: BEAT - 3000, last: BEAT - 1000, rate: null });
   assert.equal(store.line({ kind: "history", at: BEAT, msg: { type: "result" } }), false);
+});
+
+const spent = (costUSD, tokens, extra = {}) => ({ inputTokens: tokens / 2, outputTokens: tokens / 4, cacheReadInputTokens: tokens / 8, cacheCreationInputTokens: tokens / 8, costUSD, ...extra });
+const result = (modelUsage) => ({ type: "result", subtype: "success", modelUsage });
+const said = (model, parent = null) => ({ type: "assistant", parent_tool_use_id: parent, message: { model, content: [] } });
+const costs = (store) => Object.fromEntries(store.agents().map((row) => [row.agentId, row.cost === null ? null : Math.round(row.cost * 1e6) / 1e6]));
+
+test("before any result carries modelUsage, no agent has a cost and the main agent has no rate", () => {
+  const store = createTasks();
+  store.state(state([listed("a1", { usage: { total_tokens: 1000 } })]));
+  store.line(sdk(said("claude-opus-5-5"), BEAT + 1));
+  store.line(sdk(said("claude-opus-5-5", "toolu_a1"), BEAT + 1));
+  store.line(sdk({ type: "result", subtype: "success" }, BEAT + 2));
+  assert.deepEqual(costs(store), { a1: null });
+  assert.equal(store.lead().rate, null);
+});
+
+test("an agent's cost is its tokens at the rate of the model it ran on, taken from the result's modelUsage", () => {
+  const store = createTasks();
+  store.state(state([listed("a1", { usage: { total_tokens: 1000 } }), listed("b1", { usage: { total_tokens: 2000 } })]));
+  store.line(sdk(said("claude-haiku-5-5", "toolu_a1"), BEAT + 1));
+  store.line(sdk(said("claude-opus-5-5", "toolu_b1"), BEAT + 1));
+  store.line(sdk(said("claude-opus-5-5"), BEAT + 1));
+  store.line(sdk(result({ "claude-haiku-5-5": spent(0.01, 10000), "claude-opus-5-5": spent(3, 100000) }), BEAT + 2));
+  assert.deepEqual(costs(store), { a1: 0.001, b1: 0.06 });
+  assert.equal(store.lead().rate, 3 / 100000);
+});
+
+test("an agent whose model is unknown or has no modelUsage entry gets the session's blended rate", () => {
+  const store = createTasks();
+  store.state(state([listed("a1", { usage: { total_tokens: 1000 } }), listed("b1", { usage: { total_tokens: 1000 } })]));
+  store.line(sdk(said("claude-sonnet-5-5", "toolu_b1"), BEAT + 1));
+  store.line(sdk(result({ "claude-haiku-5-5": spent(1, 10000), "claude-opus-5-5": spent(3, 10000) }), BEAT + 2));
+  assert.deepEqual(costs(store), { a1: 0.2, b1: 0.2 });
+  assert.equal(store.lead().rate, 4 / 20000, "a main agent with no model seen yet takes the blended rate too");
+});
+
+test("a model is matched by its modelUsage key or by its canonicalModel", () => {
+  const store = createTasks();
+  store.state(state([listed("a1", { usage: { total_tokens: 1000 } })]));
+  store.line(sdk(said("claude-opus-5-5", "toolu_a1"), BEAT + 1));
+  store.line(sdk(result({ "claude-opus-5-5[1m]": spent(3, 10000, { canonicalModel: "claude-opus-5-5" }), "claude-haiku-5-5": spent(1, 10000) }), BEAT + 2));
+  assert.deepEqual(costs(store), { a1: 0.3 });
+});
+
+test("a later result replaces a model's spend and keeps the models it does not name", () => {
+  const store = createTasks();
+  store.state(state([listed("a1", { usage: { total_tokens: 1000 } }), listed("b1", { usage: { total_tokens: 1000 } })]));
+  store.line(sdk(said("claude-haiku-5-5", "toolu_a1"), BEAT + 1));
+  store.line(sdk(said("claude-opus-5-5", "toolu_b1"), BEAT + 1));
+  store.line(sdk(result({ "claude-haiku-5-5": spent(1, 10000), "claude-opus-5-5": spent(3, 10000) }), BEAT + 2));
+  store.line(sdk(result({ "claude-opus-5-5": spent(5, 10000) }), BEAT + 3));
+  assert.deepEqual(costs(store), { a1: 0.1, b1: 0.5 });
+});
+
+test("modelUsage entries with no cost, a negative cost or no tokens give no rate, and a synthetic or unmatched assistant message names no model", () => {
+  const store = createTasks();
+  store.state(state([listed("a1", { usage: { total_tokens: 1000 } })]));
+  store.line(sdk(result({ a: spent(undefined, 1000), b: spent(-1, 1000), c: spent(1, 0), d: null, e: { costUSD: "1", inputTokens: 5 } }), BEAT + 1));
+  assert.deepEqual(costs(store), { a1: null });
+  store.line(sdk(result("not an object"), BEAT + 2));
+  assert.deepEqual(costs(store), { a1: null });
+  assert.equal(store.line(sdk(said("<synthetic>"), BEAT + 3)), false);
+  assert.equal(store.line(sdk(said("claude-opus-5-5", "toolu_unknown"), BEAT + 3)), false);
+  assert.equal(store.line(sdk({ type: "assistant", parent_tool_use_id: null, message: null }, BEAT + 3)), false);
+  assert.equal(store.line(sdk(said("claude-opus-5-5", "toolu_a1"), BEAT + 3)), true);
+});
+
+test("an agent with no tokens has no cost even once a rate exists", () => {
+  const store = createTasks();
+  store.state(state([listed("b1", { subagent_type: null, task_type: "local_bash" })]));
+  store.line(sdk(result({ "claude-opus-5-5": spent(3, 10000) }), BEAT + 1));
+  assert.deepEqual(costs(store), { b1: null });
+});
+
+test("the recorded sub-agent run prices its agent at the rate of the model it ran on", () => {
+  const store = createTasks();
+  const lines = readFileSync(new URL("./fixtures/stream/subagent.wire.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean).map((raw) => JSON.parse(raw)).filter((line) => line.dir === "out" && line.msg?.type);
+  store.state(state([]));
+  lines.forEach((line, n) => store.line(sdk(line.msg, BEAT + n)));
+  const final = lines.findLast((line) => line.msg.type === "result").msg.modelUsage["claude-opus-5-5"];
+  const tokens = final.inputTokens + final.outputTokens + final.cacheReadInputTokens + final.cacheCreationInputTokens;
+  const [agent] = store.agents();
+  assert.equal(agent.model, "claude-opus-5-5");
+  assert.ok(Math.abs(agent.cost - (agent.tokens * final.costUSD) / tokens) < 1e-12);
 });
 
 const turn = { id: "p1", prompt: { id: "p1", kind: "prompt", summary: "Fix the build", timestamp: null }, items: [] };
@@ -132,6 +217,13 @@ test("the main agent's row follows session_state: running works, requires_action
   const idle = lead(crewOf({ state: "idle", stat: { woke: BEAT - 3000, last: BEAT - 1000, tokens: null } }));
   assert.deepEqual([idle.status, idle.waiting], ["done", null]);
   assert.equal(lead(crewOf({ state: "idle", stat: { woke: BEAT - 3000, last: BEAT - DONE_MS - 1, tokens: null } })), undefined, "an idle row leaves as the terminal's does");
+});
+
+test("the main agent's row costs its tokens at the lead's rate, and has no cost without a rate or tokens", () => {
+  assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: 2000, rate: 0.5 } })).cost, 1000);
+  assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: 2000, rate: null } })).cost, null);
+  assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: 2000 } })).cost, null);
+  assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: null, rate: 0.5 } })).cost, null);
 });
 
 test("the main agent's row shows while the session runs before any turn is read", () => {

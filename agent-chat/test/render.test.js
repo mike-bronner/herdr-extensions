@@ -193,6 +193,49 @@ test("the panel passes no null value when the feed's turns, items and crew hold 
   }
 });
 
+test("the crew list puts tokens, cost and run time in fixed-width right-aligned cells, so each lines up in one column at mixed widths", () => {
+  const rows = [
+    { agentId: "c1", type: "writer", description: "Small", status: "running", started: now - 4000, last: now, tokens: 950, cost: 0.04, depth: 1 },
+    { agentId: "c2", type: "reader", description: "Large", status: "running", started: now - 4_000_000, last: now, tokens: 1_200_000, cost: 12.3, depth: 1 },
+    { agentId: "c3", type: "shell", description: "No tokens", status: "running", started: now - 1000, last: now, tokens: null, cost: null, depth: 1 },
+    { agentId: "c4", type: "early", description: "No rate", status: "running", started: now - 1000, last: now, tokens: 3000, cost: null, depth: 1 },
+  ];
+  render({ feed: feed([{ prompt: items()[0], items: items() }], rows, { woke: now - 5000, last: now, tokens: 1200, rate: 0.00001 }), cards: [] });
+  const calls = globalThis.chatRecord.calls;
+  const cell = (id) => {
+    const at = calls.findIndex(([name, arg]) => name === "id" && arg === id);
+    assert.ok(at >= 0, id);
+    return calls.slice(at + 1, at + 4).map(([name, arg]) => (name === "w" ? `w ${arg}` : name)).join(" ");
+  };
+  for (const column of ["tokens", "cost", "ran"]) {
+    const shapes = ["main", ...rows.map((row) => row.agentId)].map((id) => cell(`agent-${id}-${column}`));
+    assert.equal(new Set(shapes).size, 1, `${column}: ${JSON.stringify(shapes)}`);
+    assert.match(shapes[0], /^flex_none w \d+ text_right$/, column);
+  }
+  const texts = childTexts();
+  for (const text of ["950 tokens", "1.2M tokens", "3k tokens", "1k tokens", "≈$0.04", "≈$12.30", "≈$0.01", "–"]) assert.ok(texts.includes(text), `${text} in ${JSON.stringify(texts)}`);
+  assert.ok(!texts.some((text) => text.includes("$0.00")));
+  assert.deepEqual(badCalls(), []);
+});
+
+test("the estimate tooltip shows only on a cost cell that holds a cost, never on the no-rate dash", () => {
+  const rows = [
+    { agentId: "p1", type: "writer", description: "Priced", status: "running", started: now - 4000, last: now, tokens: 950, cost: 0.04, depth: 1 },
+    { agentId: "p2", type: "early", description: "No rate", status: "running", started: now - 4000, last: now, tokens: 3000, cost: null, depth: 1 },
+  ];
+  render({ feed: feed([{ prompt: items()[0], items: items() }], rows, { woke: now - 5000, last: now, tokens: null }), cards: [] });
+  const calls = globalThis.chatRecord.calls;
+  const tipsOf = (id) => {
+    const at = calls.findIndex(([name, arg]) => name === "id" && arg === id);
+    assert.ok(at >= 0, id);
+    const next = calls.findIndex(([name], n) => n > at && name === "id");
+    return calls.slice(at + 1, next).filter(([name]) => name === "tooltip").map(([, tip]) => tip);
+  };
+  assert.deepEqual(tipsOf("agent-p1-cost"), ["Estimate: the tokens shown at Claude Code's cost per token for this model. Not total spend."]);
+  assert.deepEqual(tipsOf("agent-p2-cost"), []);
+  assert.ok(childTexts().includes("–"));
+});
+
 test("the panel passes no null value when cards, card answers, previews and attachments hold null or missing fields", () => {
   const cases = [
     { cards: [ask("toolu_1", [question({ header: undefined, options: [{ label: "A" }] })]), approval({ agent_id: "sub1", tool_name: null, suggestions: null })], answers: new Map([["toolu_1", { ...freshState(ask("toolu_1", [question()])), tab: undefined, cursor: undefined, note: null }], ["toolu_p", { ...freshApproval(), cursor: undefined, note: undefined }]]) },

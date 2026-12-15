@@ -3194,6 +3194,23 @@ test("a session pane's task lines start, update and end rows, and the main agent
   assert.deepEqual(["a1", "b1", "k1", LEAD_ID].map((id) => crewOf(view, id)?.status), ["done", "error", "error", "done"]);
 });
 
+test("the main agent's row costs its tokens at its model's rate from the result's modelUsage, and has no cost before that result", async () => {
+  const { view } = await sessionPane({ state: "running" });
+  const usage = { input_tokens: 4, cache_creation_input_tokens: 1000, cache_read_input_tokens: 2996, output_tokens: 0 };
+  hostAppend(SESSION_ID, [{ kind: "sdk", at: Date.now() + 1000, msg: { type: "assistant", uuid: "a-cost", parent_tool_use_id: null, message: { id: "m-cost", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "Priced reply" }], usage } } }]);
+  await view.source.tick();
+  await until(() => crewOf(view, LEAD_ID)?.tokens === 4000);
+  assert.equal(crewOf(view, LEAD_ID).cost, null, "no rate exists before the first result");
+  const modelUsage = {
+    "claude-opus-5-5": { inputTokens: 10, outputTokens: 90, cacheReadInputTokens: 800, cacheCreationInputTokens: 100, costUSD: 0.5 },
+    "claude-haiku-5-5": { inputTokens: 1000, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 },
+  };
+  hostAppend(SESSION_ID, [{ kind: "sdk", at: Date.now() + 2000, msg: { type: "result", subtype: "success", modelUsage } }]);
+  await view.source.tick();
+  await until(() => crewOf(view, LEAD_ID)?.cost !== null);
+  assert.ok(Math.abs(crewOf(view, LEAD_ID).cost - 4000 * (0.5 / 1000)) < 1e-12, String(crewOf(view, LEAD_ID).cost));
+});
+
 test("the strip's waiting count matches the open cards, and each card marks the row of the agent that asked", async () => {
   const { view } = await sessionPane({ state: "running" });
   const extra = { agent_id: "a910", parent_tool_use_id: "toolu_a910" };

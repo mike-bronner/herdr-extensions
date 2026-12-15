@@ -538,11 +538,20 @@ export function tokenText(count) {
   return `${(count / 1000000).toFixed(1)}M tokens`;
 }
 
+export const NO_COST = "–";
+
+export function costText(dollars) {
+  if (!Number.isFinite(dollars) || dollars < 0) return "";
+  if (dollars < 0.005) return "<$0.01";
+  return `≈$${dollars < 99.995 ? dollars.toFixed(2) : Math.round(dollars)}`;
+}
+
 export function crewLine(agent, now) {
   const name = String(agent.type ?? "").split(":").pop() || "agent";
   const ran = Number.isFinite(agent.started) ? duration((agent.status === "running" ? now : endOf(agent)) - agent.started) : "";
   const what = agent.status === "running" ? agent.doing || agent.description : agent.description;
-  return { name, what, tokens: tokenText(agent.tokens), ran, status: crewState(agent) };
+  const tokens = tokenText(agent.tokens);
+  return { name, what, tokens, cost: tokens && (costText(agent.cost) || NO_COST), ran, status: crewState(agent) };
 }
 
 export function crewSummary(list) {

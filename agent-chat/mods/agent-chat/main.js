@@ -25,7 +25,7 @@ import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, sendButton } from "./compos
 import { FOLDER, createPreviews } from "./preview.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, crewLine, codeFence, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, palette, pieces, ranWith, rawOf, rows, say, statusText, step, windowStart } from "./panel.js";
+import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, crewLine, codeFence, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, palette, pieces, ranWith, rawOf, rows, say, statusText, step, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CLOCK_MS = 1000;
@@ -35,6 +35,10 @@ const SPLIT_STEP_MS = 50;
 const CREW_ROW_HEIGHT = 22;
 const CREW_NAME_WIDTH = 140;
 const CREW_PAD = 6;
+const CREW_TOKENS_WIDTH = 76;
+const CREW_COST_WIDTH = 52;
+const CREW_RAN_WIDTH = 48;
+const COST_TIP = "Estimate: the tokens shown at Claude Code's cost per token for this model. Not total spend.";
 const MEASURE = 620;
 const CHIP = 64;
 const HOST_HEIGHT = 240;
@@ -2275,8 +2279,9 @@ export default class AgentChat extends View {
       .child(div().id(`agent-${agent.agentId}-name`).flex_none().max_w(CREW_NAME_WIDTH).min_w(0).truncate().text_color(t.foreground).child(line.name))
       .child(div().flex_1().min_w(0).truncate().child(say(line.what)))
       .when(line.status !== "running", (el) => el.child(div().flex_none().text_color(line.status === "done" ? t.dim : t.blocked).child(line.note ?? line.status)))
-      .when(Boolean(line.tokens), (el) => el.child(div().flex_none().child(line.tokens)))
-      .when(Boolean(line.ran), (el) => el.child(div().flex_none().child(line.ran)));
+      .child(div().id(`agent-${agent.agentId}-tokens`).flex_none().w(CREW_TOKENS_WIDTH).text_right().when(Boolean(line.tokens), (el) => el.child(line.tokens)))
+      .child(div().id(`agent-${agent.agentId}-cost`).flex_none().w(CREW_COST_WIDTH).text_right().when(Boolean(line.cost), (el) => el.child(line.cost)).when(Boolean(line.cost) && line.cost !== NO_COST, (el) => el.tooltip(COST_TIP)))
+      .child(div().id(`agent-${agent.agentId}-ran`).flex_none().w(CREW_RAN_WIDTH).text_right().when(Boolean(line.ran), (el) => el.child(line.ran)));
   }
 
   render() {

@@ -11,6 +11,19 @@ const TASK_NAMES = new Map([["local_bash", "Bash"]]);
 
 const typeOf = (subagentType, taskType) => asText(subagentType) || TASK_NAMES.get(asText(taskType)) || asText(taskType);
 const tokensOf = (usage) => finite(usage?.total_tokens);
+const MODEL_TOKENS = ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"];
+const costOf = (tokens, rate) => (Number.isFinite(tokens) && Number.isFinite(rate) ? tokens * rate : null);
+
+function spendOf(usage) {
+  if (!isObject(usage) || !Number.isFinite(usage.costUSD) || usage.costUSD < 0) return null;
+  const tokens = MODEL_TOKENS.reduce((sum, key) => sum + (Number.isFinite(usage[key]) && usage[key] > 0 ? usage[key] : 0), 0);
+  return tokens > 0 ? { cost: usage.costUSD, tokens, canonical: asText(usage.canonicalModel) } : null;
+}
+
+function modelOf(msg) {
+  const model = asText(msg.message?.model);
+  return model && !model.startsWith("<") ? model : "";
+}
 
 function rowOf(entry, started, depth) {
   return {
@@ -23,6 +36,7 @@ function rowOf(entry, started, depth) {
     started,
     last: null,
     tokens: tokensOf(entry.usage),
+    model: null,
     doing: cleanStep(entry.step),
   };
 }
@@ -30,6 +44,8 @@ function rowOf(entry, started, depth) {
 export function createTasks(limit = TASK_LIMIT) {
   const tasks = new Map();
   const lead = { woke: null, last: null };
+  const spend = new Map();
+  let leadModel = "";
   let fresh = true;
   let since = -Infinity;
 
@@ -71,11 +87,38 @@ export function createTasks(limit = TASK_LIMIT) {
     return true;
   }
 
+  function priced(msg) {
+    for (const [model, usage] of Object.entries(isObject(msg.modelUsage) ? msg.modelUsage : {})) {
+      const found = spendOf(usage);
+      if (found) spend.set(model, found);
+    }
+  }
+
+  function rate(model) {
+    const own = spend.get(model) ?? [...spend.values()].find((entry) => model && entry.canonical === model);
+    const pool = own ? [own] : [...spend.values()];
+    const tokens = pool.reduce((sum, entry) => sum + entry.tokens, 0);
+    return tokens > 0 ? pool.reduce((sum, entry) => sum + entry.cost, 0) / tokens : null;
+  }
+
+  function ran(msg) {
+    const model = modelOf(msg);
+    const parent = asText(msg.parent_tool_use_id);
+    const row = parent ? [...tasks.values()].find((task) => task.toolUseId === parent) : null;
+    if (!model || (parent && !row)) return false;
+    if (row) row.model = model;
+    else leadModel = model;
+    return true;
+  }
+
   function line(entry) {
     if (!isObject(entry) || entry.kind !== "sdk" || !isObject(entry.msg)) return false;
     const { msg } = entry;
     const at = finite(entry.at);
-    if (msg.type === "result") lead.last = at;
+    if (msg.type === "result") {
+      lead.last = at;
+      priced(msg);
+    } else if (msg.type === "assistant") return ran(msg);
     else if (msg.type === "system" && msg.subtype === "init") lead.woke = at;
     else if (msg.type === "system" && asText(msg.subtype).startsWith("task_")) return task(msg, at);
     else return false;
@@ -93,8 +136,8 @@ export function createTasks(limit = TASK_LIMIT) {
     reset: () => {
       fresh = true;
     },
-    lead: () => ({ ...lead }),
-    agents: () => [...tasks.values()].map((row) => ({ ...row })),
+    lead: () => ({ ...lead, rate: rate(leadModel) }),
+    agents: () => [...tasks.values()].map((row) => ({ ...row, cost: costOf(row.tokens, rate(row.model)) })),
   };
 }
 
@@ -121,7 +164,7 @@ export function sessionCrew({ turns, stat, state, cards, tasks, now }) {
   const list = asList(tasks).filter(isObject);
   const asked = askers(list, open);
   const rows = list.map((task) => (asked.has(task.agentId) ? { ...task, waiting: waitingFor(asked.get(task.agentId)), asked: true } : task));
-  return [...activity([{ ...lead, waiting, asked: Boolean(own) }], now), ...activity(rows, now)];
+  return [...activity([{ ...lead, waiting, asked: Boolean(own), cost: costOf(lead.tokens, stat?.rate) }], now), ...activity(rows, now)];
 }
 
 export const sessionHeading = (crew, cards) => crewHeading(crew, asList(cards).length, crew.filter((agent) => !agent.asked));

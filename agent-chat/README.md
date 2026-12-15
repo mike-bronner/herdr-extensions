@@ -57,7 +57,13 @@ This folder has two mods:
     as `[image]`.
 - Lists the agents below the message box: Claude first, with its current
   step, then each sub-agent and background task with what it does, its
-  status, tokens and run time.
+  status, tokens, estimated cost and run time.
+  - Tokens, cost and run time each line up in their own column.
+  - The cost is the agent's tokens at a dollars-per-token rate taken from
+    Claude Code's own cost per model in each turn's result: the rate of
+    the model the agent ran on, or the session's blended rate when that
+    model is unknown. It shows with `≈`, and as a dash until the first
+    result gives a rate.
 - Shows each question Claude asks as a card above the box, with every
   option, its description and its preview, single or multiple choice, and
   a row to type your own answer. A sub-agent's question names that agent.

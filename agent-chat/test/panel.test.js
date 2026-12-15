@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, palette, say, pieces, crewLine, crewSummary, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, latest, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, palette, say, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, latest, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 
@@ -370,11 +370,24 @@ test("duration and tokenText read as short labels at each unit's edges", () => {
   for (const bad of [null, undefined, NaN, -1, "12"]) assert.equal(tokenText(bad), "", String(bad));
 });
 
+test("costText marks a cost as an estimate in dollars and cents, and shows nothing without a cost", () => {
+  assert.deepEqual([0, 0.0049, 0.005, 0.04, 12.3, 99.994, 99.995, 1234.4].map(costText), ["<$0.01", "<$0.01", "≈$0.01", "≈$0.04", "≈$12.30", "≈$99.99", "≈$100", "≈$1234"]);
+  for (const bad of [null, undefined, NaN, -0.5, "1"]) assert.equal(costText(bad), "", String(bad));
+});
+
+test("crewLine shows a dash for the cost of an agent with tokens but no rate yet, never $0.00, and no cost without tokens", () => {
+  const now = 100_000;
+  assert.equal(crewLine(crew("a", "running", 40_000, null, { tokens: 950, cost: 0.04 }), now).cost, "≈$0.04");
+  assert.equal(crewLine(crew("a", "running", 40_000, null, { tokens: 950, cost: null }), now).cost, "–");
+  assert.equal(crewLine(crew("a", "running", 40_000, null, { tokens: 950 }), now).cost, "–");
+  assert.equal(crewLine(crew("a", "running", 40_000, null, { tokens: null, cost: 0.04 }), now).cost, "");
+});
+
 test("crewLine names the agent by its type, shows its step while running and its description after, and times to now or to its last write", () => {
   const now = 100_000;
-  assert.deepEqual(crewLine(crew("a", "running", 40_000, 90_000, { doing: "Bash: Run it", tokens: 4200 }), now), { name: "worker", what: "Bash: Run it", tokens: "4k tokens", ran: "1m 00s", status: "running" });
+  assert.deepEqual(crewLine(crew("a", "running", 40_000, 90_000, { doing: "Bash: Run it", tokens: 4200 }), now), { name: "worker", what: "Bash: Run it", tokens: "4k tokens", cost: "–", ran: "1m 00s", status: "running" });
   assert.deepEqual(crewLine(crew("a", "running", 40_000, 90_000), now).what, "a job");
-  assert.deepEqual(crewLine(crew("a", "done", 40_000, 90_000, { doing: "Bash: Run it" }), now), { name: "worker", what: "a job", tokens: "", ran: "50s", status: "done" });
+  assert.deepEqual(crewLine(crew("a", "done", 40_000, 90_000, { doing: "Bash: Run it" }), now), { name: "worker", what: "a job", tokens: "", cost: "", ran: "50s", status: "done" });
   assert.equal(crewLine(crew("a", "error", 40_000, null), now).ran, "0s");
   assert.equal(crewLine(crew("a", "error", 40_000, null), now).status, "failed");
   assert.deepEqual([crewLine(crew("a", "running", null, null, { type: "" }), now).name, crewLine(crew("a", "running", null, null), now).ran], ["agent", ""]);
