@@ -1008,11 +1008,11 @@ async function deadPid() {
   return child.pid;
 }
 
-function claudeRecords(ctx, records) {
-  const sessions = join(ctx.base, "claude", "sessions");
+function claudeRecords(ctx, records, config = join(ctx.base, "claude")) {
+  const sessions = join(config, "sessions");
   mkdirSync(sessions, { recursive: true });
   for (const [name, record] of Object.entries(records)) writeFileSync(join(sessions, name), typeof record === "string" ? record : JSON.stringify(record));
-  return { CLAUDE_CONFIG_DIR: join(ctx.base, "claude") };
+  return { CLAUDE_CONFIG_DIR: config };
 }
 
 test("a session a live Claude Code process holds is refused with code 3, and leaves no folder", async (t) => {
@@ -1063,13 +1063,34 @@ test("the host's own Claude Code writes a record for the session, and the host r
   assert.equal(state(ctx).ended.reason, "claude-exited");
 });
 
-test("a Claude Code sessions folder that cannot be read refuses the run with code 3", async (t) => {
+test("with CLAUDE_CONFIG_DIR unset, a live record in the home folder's .claude/sessions refuses the run with code 3", async (t) => {
+  const ctx = setup(t);
+  claudeRecords(ctx, { [`${process.pid}.json`]: { pid: process.pid, sessionId: ID } }, join(ctx.home, ".claude"));
+  const result = await host(ctx, ["run", "--id", ID]);
+  assert.equal(result.code, 3);
+  assert.match(result.stderr, new RegExp(`Claude Code process ${process.pid} holds session ${ID}`));
+  assert.deepEqual(result.record, []);
+});
+
+test("a matching session record with a string pid or with no pid does not refuse the run", async (t) => {
+  const ctx = setup(t);
+  const env = claudeRecords(ctx, { "string.json": { pid: String(process.pid), sessionId: ID }, "none.json": { sessionId: ID } });
+  const result = await host(ctx, ["run", "--id", ID], { env });
+  assert.equal(result.code, 0);
+  assert.equal(state(ctx).ended.reason, "claude-exited");
+});
+
+test("a Claude Code sessions folder that cannot be read refuses the run with code 3", { skip: process.getuid?.() === 0 && "root reads a folder of mode 0" }, async (t) => {
   const ctx = setup(t);
   const env = claudeRecords(ctx, {});
   const sessions = join(ctx.base, "claude", "sessions");
   chmodSync(sessions, 0o000);
-  const result = await host(ctx, ["run", "--id", ID], { env });
-  chmodSync(sessions, 0o700);
+  let result;
+  try {
+    result = await host(ctx, ["run", "--id", ID], { env });
+  } finally {
+    chmodSync(sessions, 0o700);
+  }
   assert.equal(result.code, 3);
   assert.match(result.stderr, /sessions folder .* cannot be read/);
   assert.deepEqual(result.record, []);
