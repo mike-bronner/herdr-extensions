@@ -33,7 +33,7 @@ const make = (label = null) => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(path); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make();`,
-  herdr: ["checking", "focused", "home", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme"]
+  herdr: ["checking", "focused", "hc", "home", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "window"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -43,14 +43,21 @@ export async function resolve(specifier, context, next) {
 }`)}`);
 
 const { CONTINUE_SIZE, default: Pane, continueChat } = await import("../mods/agent-chat-pane/main.js");
-const { HANDBACK_MS, SWITCHING_MS, SWITCH_LABEL, SWITCH_MS, TAKEOVER_KEY, TAKING_KEY, claudeIn, handback, hostedOf, newChat, takingNow, withSwitch, withTakeover, withTaking, withoutTaking } = await import("../mods/agent-chat-pane/pair.js");
+const { HANDBACK_MS, SEEN_LABEL, SESSION_LABEL, SWITCHING_MS, SWITCH_LABEL, SWITCH_MS, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } = await import("../mods/agent-chat-pane/pair.js");
 
 const claude = { name: "Claude Code", agent: true, icon: "icons/claude.svg", tint: false };
 const term = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "tab1", title: "claude", name: null, cwd: "/home/me/work", status: "working", program: claude, focused: false, zoomed: false, ...extra });
 const chat = (extra = {}) => ({ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", title: "agent-chat", name: null, focused: false, zoomed: false, ...extra });
 const plain = (extra = {}) => ({ pane: "p2", terminal: "t2", tab: "tab1", title: "zsh", name: null, cwd: "/home/me", status: null, program: { name: "zsh", shell: true }, focused: false, zoomed: false, ...extra });
+const SESSION = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
+const chatHostAt = (extra = {}) => ({ address: "t9", state: "live", labels: { "agent-chat.session": SESSION }, status: "idle", turn: 0, ...extra });
+const HOST_AT = { working: { status: "working", turn: 1 }, blocked: { status: "blocked", turn: 1 }, done: { status: "idle", turn: 2 }, idle: { status: "idle", turn: 2, labels: { "agent-chat.session": SESSION, "herdr.seen": "2" } } };
+const allAt = (status) => {
+  liveTerminals = status ? [chatHostAt(HOST_AT[status])] : [];
+  return [term({ status }), chat(), plain({ status })];
+};
 
-let liveTerminals, timers, livePanes, liveSpaces, store, commands, focusedNow, shownProps, waiting, checkingNow, appSettings, notes, overlays, overlayRefusal;
+let liveTerminals, timers, livePanes, liveSpaces, store, commands, focusedNow, shownProps, waiting, checkingNow, appSettings, notes, overlays, overlayRefusal, labelled, labelResult, appWindow;
 
 beforeEach(() => {
   livePanes = [term(), chat(), plain()];
@@ -67,7 +74,12 @@ beforeEach(() => {
   notes = [];
   overlays = [];
   overlayRefusal = null;
+  labelled = [];
+  labelResult = () => Promise.resolve({ code: 0, stdout: "", stderr: "" });
+  appWindow = { active: true, visible: true };
   globalThis.host = {
+    hc: (args) => { labelled.push(args); return labelResult(args); },
+    window: () => appWindow,
     openOverlay: (spec) => {
       if (overlayRefusal) throw overlayRefusal;
       overlays.push(spec);
@@ -196,7 +208,7 @@ test("the hover controls are the same elements in the same order whether or not 
 
 test("the status mark sits before the controls' reveal at the end of every header, and the controls come last", () => {
   for (const status of ["working", "blocked", "done"]) {
-    livePanes = [term({ status }), chat({ status }), plain({ status })];
+    livePanes = allAt(status);
     for (const pane of PANES) {
       const { ids, icons } = draw(pane);
       const end = ids.indexOf(`ph-end-${pane}`);
@@ -218,7 +230,7 @@ test("the status mark sits before the controls' reveal at the end of every heade
 
 test("with the pointer off the header the reveal takes no width, so the status mark rests at the right edge", () => {
   for (const status of STATUSES) {
-    livePanes = [term({ status }), chat({ status }), plain({ status })];
+    livePanes = allAt(status);
     for (const pane of PANES) {
       const { sizes, styles } = draw(pane, { measured: 120 });
       assert.deepEqual(width(sizes, `ph-reveal-${pane}`), [0], `${pane}, ${status}: no width at rest`);
@@ -276,7 +288,7 @@ test("the reveal follows the controls' measured width, redraws only when it chan
 test("the controls are anchored to the right edge inside the reveal, the same way in every status, so only the mark moves", () => {
   for (const pane of PANES) {
     const seen = STATUSES.flatMap((status) => {
-      livePanes = [term({ status }), chat({ status }), plain({ status })];
+      livePanes = allAt(status);
       return [false, true].map((hovered) => {
         const { sizes, ids } = draw(pane, { hovered, measured: 120 });
         const tools = sizing(sizes, `ph-tools-${pane}`);
@@ -295,7 +307,7 @@ test("the controls are anchored to the right edge inside the reveal, the same wa
 test("each status draws its own mark, and no status draws a hidden one", () => {
   for (const pane of PANES) {
     for (const status of STATUSES) {
-      livePanes = [term({ status }), chat({ status }), plain({ status })];
+      livePanes = allAt(status);
       const { ids, icons, texts, drawn, styles } = draw(pane);
       assert.deepEqual(markOf(pane, { ids, icons }), MARK[status] ? [MARK[status]] : [], `${pane}, ${status}`);
       assert.equal(texts.includes("Needs you"), status === "blocked", `${pane}, ${status}: Needs you reads only when blocked`);
@@ -319,7 +331,7 @@ test("on a narrow pane the folder gives way first, then the name, while the mark
     for (const id of [`ph-end-${pane}`, `ph-reveal-${pane}`]) assert.ok(has(sizes, id, "flex_none"), `${id} keeps its size`);
     assert.ok(ids.indexOf(`ph-end-${pane}`) > ids.indexOf(`ph-name-${pane}`));
   }
-  livePanes = [term({ status: "blocked" }), chat({ status: "blocked" }), plain({ status: "blocked" })];
+  livePanes = allAt("blocked");
   for (const pane of PANES) assert.ok(has(draw(pane).sizes, `ph-badge-${pane}`, "flex_none"), `${pane}: the badge keeps its size`);
 });
 
@@ -465,7 +477,7 @@ test("the focused pane's icon and name read in a stronger ink than an unfocused 
 test("no header shows a step text, even with an old agent-chat.activity value left in the shared store", () => {
   store["agent-chat.activity"] = { t1: "Bash: run the tests", t2: "Read: main.js" };
   for (const [status, mark] of [["working", []], ["blocked", ["Needs you"]], ["done", []]]) {
-    livePanes = [term({ status }), chat({ status }), plain({ status: "working" })];
+    livePanes = [...allAt(status).slice(0, 2), plain({ status: "working" })];
     assert.deepEqual(draw("p1").texts, ["Claude Code", "~/work", ...mark], `terminal header, ${status}`);
     assert.deepEqual(draw("chat1").texts, ["agent-chat", "", ...mark], `chat header, ${status}`);
     assert.deepEqual(draw("p2").texts, ["zsh", "~"], `ordinary header, ${status}`);
@@ -942,4 +954,137 @@ test("while a switch of the terminal to a chat runs, as after Chat typed /exit, 
   await flush();
   assert.deepEqual(splits(), []);
   assert.deepEqual(notes, []);
+});
+
+test("chatHost finds the live host terminal that carries the session's label, on this computer or another machine, and nothing for a finished host, another session or a malformed session", () => {
+  const host = chatHostAt({ address: "vps/t9" });
+  const other = chatHostAt({ address: "t8", labels: { [SESSION_LABEL]: "0b7e7a52-3c1d-4f0e-8a6b-2d9c4e1f5a37" } });
+  assert.equal(SESSION_LABEL, "agent-chat.session");
+  assert.equal(chatHost([other, host], SESSION), host);
+  assert.equal(chatHost([chatHostAt({ state: "finished" })], SESSION), null);
+  assert.equal(chatHost([chatHostAt({ state: undefined })], SESSION), null);
+  assert.equal(chatHost([other], SESSION), null);
+  assert.equal(chatHost([host], "not-a-session"), null);
+  assert.equal(chatHost([host], null), null);
+  assert.equal(chatHost(null, SESSION), null);
+  assert.equal(chatHost([null, 7, { state: "live" }, host], SESSION), host);
+});
+
+test("chatStatus reads working and blocked as reported, idle after an unseen turn as done, idle with the turn seen or no turn yet as idle, and anything else as no status", () => {
+  assert.equal(SEEN_LABEL, "herdr.seen");
+  const labels = (seen) => ({ [SESSION_LABEL]: SESSION, ...(seen === undefined ? {} : { [SEEN_LABEL]: seen }) });
+  assert.equal(chatStatus(chatHostAt({ status: "working", turn: 3, labels: labels("3") })), "working");
+  assert.equal(chatStatus(chatHostAt({ status: "blocked", turn: 3, labels: labels("3") })), "blocked");
+  assert.equal(chatStatus(chatHostAt({ status: "idle", turn: 3 })), "done");
+  assert.equal(chatStatus(chatHostAt({ status: "idle", turn: 3, labels: labels("2") })), "done");
+  assert.equal(chatStatus(chatHostAt({ status: "idle", turn: 3, labels: labels("3") })), "idle");
+  assert.equal(chatStatus(chatHostAt({ status: "idle", turn: 0 })), "idle");
+  assert.equal(chatStatus(chatHostAt({ status: "idle", turn: undefined })), "idle");
+  assert.equal(chatStatus(chatHostAt({ status: "idle", turn: "3" })), "idle");
+  for (const status of ["done", "error", "unknown", null, undefined, { state: "working" }]) assert.equal(chatStatus(chatHostAt({ status, turn: 3 })), null, String(status));
+  assert.equal(chatStatus(null), null);
+  assert.equal(unseenTurn(chatHostAt({ status: "working", turn: 4, labels: labels("3") })), 4);
+  assert.equal(unseenTurn(chatHostAt({ turn: 4, labels: labels("4") })), null);
+  assert.equal(unseenTurn(null), null);
+});
+
+test("a hosted chat pane's header takes its status from the chat's host terminal: the spinner while it works, Needs you while it is blocked, the dot after an unseen turn, and nothing once seen", () => {
+  for (const [status, mark] of [["working", ["spinner"]], ["blocked", ["badge"]], ["done", ["dot"]], ["idle", []]]) {
+    livePanes = [chat()];
+    liveTerminals = [chatHostAt(HOST_AT[status])];
+    const { ids, icons, texts } = draw("chat1");
+    assert.deepEqual(markOf("chat1", { ids, icons }), mark, status);
+    assert.equal(texts.includes("Needs you"), status === "blocked", status);
+  }
+  livePanes = [chat()];
+  liveTerminals = [chatHostAt({ address: "vps/t9", status: "working", turn: 1 })];
+  assert.deepEqual(markOf("chat1", draw("chat1")), ["spinner"], "a host on another machine");
+});
+
+test("a chat pane gets no status mark without a live host of its own session, and a mod pane's own status is not read", () => {
+  const cases = [
+    ["no host", [], {}],
+    ["a finished host", [chatHostAt({ status: "working", turn: 1, state: "finished" })], {}],
+    ["another session's host", [chatHostAt({ status: "working", turn: 1, labels: { [SESSION_LABEL]: "0b7e7a52-3c1d-4f0e-8a6b-2d9c4e1f5a37" } })], {}],
+    ["a pane the hosted record does not name", [chatHostAt({ status: "working", turn: 1 })], { "agent-chat.hosted": {} }],
+    ["a malformed hosted entry", [chatHostAt({ status: "working", turn: 1 })], { "agent-chat.hosted": { chat1: { session: "nope" } } }],
+  ];
+  for (const [why, hosts, record] of cases) {
+    Object.assign(store, record);
+    livePanes = [chat({ status: "working" })];
+    liveTerminals = hosts;
+    assert.deepEqual(markOf("chat1", draw("chat1")), [], why);
+  }
+});
+
+test("a terminal pane's header keeps Herdr's own status for its pane and ignores a chat host terminal", () => {
+  livePanes = [term({ status: "blocked" }), chat()];
+  liveTerminals = [chatHostAt({ status: "working", turn: 1 })];
+  assert.deepEqual(markOf("p1", draw("p1")), ["badge"]);
+  livePanes = [term({ status: null }), chat()];
+  assert.deepEqual(markOf("p1", draw("p1")), []);
+});
+
+test("while its chat pane has focus in the active window, the header marks the host's finished turn seen once, through Herdr's herdr.seen label, so the chat's done reads idle", async () => {
+  livePanes = [chat({ focused: true })];
+  liveTerminals = [chatHostAt({ address: "vps/t9", status: "idle", turn: 2 })];
+  draw("chat1");
+  await tick();
+  assert.deepEqual(labelled, [["label", "vps/t9", "herdr.seen=2"]]);
+  await tick();
+  assert.deepEqual(labelled, [["label", "vps/t9", "herdr.seen=2"]], "one label per turn");
+  liveTerminals = [chatHostAt({ address: "vps/t9", status: "idle", turn: 2, labels: { [SESSION_LABEL]: SESSION, [SEEN_LABEL]: "2" } })];
+  await tick();
+  assert.equal(labelled.length, 1, "nothing once the turn is seen");
+  liveTerminals = [chatHostAt({ address: "vps/t9", status: "idle", turn: 3, labels: { [SESSION_LABEL]: SESSION, [SEEN_LABEL]: "2" } })];
+  await tick();
+  assert.deepEqual(labelled.at(-1), ["label", "vps/t9", "herdr.seen=3"], "the next turn gets its own label");
+});
+
+test("the header marks nothing seen while its chat pane lacks focus, while the window is not active, before the first turn, or for a terminal pane", async () => {
+  const cases = [
+    ["an unfocused chat pane", [chat()], { active: true }],
+    ["an inactive window", [chat({ focused: true })], { active: false }],
+    ["no window", [chat({ focused: true })], null],
+  ];
+  for (const [why, shown, win] of cases) {
+    timers = [];
+    labelled = [];
+    livePanes = shown;
+    appWindow = win;
+    liveTerminals = [chatHostAt({ status: "idle", turn: 2 })];
+    draw("chat1");
+    await tick();
+    assert.deepEqual(labelled, [], why);
+  }
+  timers = [];
+  appWindow = { active: true };
+  livePanes = [chat({ focused: true })];
+  liveTerminals = [chatHostAt({ status: "idle", turn: 0 })];
+  draw("chat1");
+  await tick();
+  assert.deepEqual(labelled, [], "no turn yet");
+  timers = [];
+  livePanes = [plain({ focused: true, status: "done" })];
+  liveTerminals = [chatHostAt({ status: "idle", turn: 2 })];
+  draw("p2");
+  await tick();
+  assert.deepEqual(labelled, [], "a terminal pane");
+});
+
+test("a seen label Herdr refuses or cannot send is tried again on the next tick", async () => {
+  livePanes = [chat({ focused: true })];
+  liveTerminals = [chatHostAt({ status: "idle", turn: 2 })];
+  labelResult = () => Promise.resolve({ code: 1, stdout: "", stderr: "refused" });
+  draw("chat1");
+  await tick();
+  await flush();
+  labelResult = () => Promise.reject(new Error("no core"));
+  await tick();
+  await flush();
+  labelResult = () => Promise.resolve({ code: 0 });
+  await tick();
+  await flush();
+  await tick();
+  assert.deepEqual(labelled, [["label", "t9", "herdr.seen=2"], ["label", "t9", "herdr.seen=2"], ["label", "t9", "herdr.seen=2"]]);
 });

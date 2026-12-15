@@ -207,8 +207,17 @@ git branch, and the agent's status. With `"program_background": true` on the
 layout's header, it sits on the program's own background and picks a text
 color that reads on it.
 
-One difference: on a narrow pane the name also shrinks to an ellipsis once
-the folder is gone, where `sheet-pane` keeps the name at full width.
+Two differences:
+
+- On a narrow pane the name also shrinks to an ellipsis once the folder is
+  gone, where `sheet-pane` keeps the name at full width.
+- A chat pane shows its agent's status with the same marks as a terminal
+  agent: the spinner while Claude works, **Needs you** while it waits for
+  you, and the dot when a turn ended while you were not looking. Herdr gives
+  a chat pane no status, so the header reads it from the chat's host
+  terminal. The dot clears once the chat pane has focus in the active
+  window: the header then sets Herdr's `herdr.seen` label on the host
+  terminal, so every Herdr window sees the turn as seen.
 
 It gives each session a Chat | Terminal switch. The switch shows while the
 pointer is on the header, beside the split, zoom and close buttons, and

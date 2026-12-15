@@ -1,8 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, focused, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme, home } from "herdr";
+import { checking, focused, hc, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme, home, window } from "herdr";
 import { randomUUID } from "crypto";
-import { HANDBACK_MS, HOSTED_KEY, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, claudeIn, handback, hostedOf, newChat, takingNow, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
+import { HANDBACK_MS, HOSTED_KEY, SEEN_LABEL, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
 
 const SPLIT_MS = 500;
 const SPLIT_STEP_MS = 50;
@@ -161,6 +161,22 @@ export default class Pane extends View {
     const { seen, fire } = handback(this.seen, claudeIn(terminals(), p?.terminal));
     this.seen = seen;
     if (fire) cx.spawn(async (cx) => chatInPlace(p, cx, true));
+    this.look(p);
+  }
+
+  host(p) {
+    return p?.mod === "agent-chat" ? chatHost(terminals(), hostedOf(shared(HOSTED_KEY), p.pane)) : null;
+  }
+
+  look(p) {
+    if (!p?.focused || window()?.active !== true) return;
+    const host = this.host(p);
+    const turn = unseenTurn(host);
+    const key = turn === null ? null : `${host.address}:${turn}`;
+    if (!key || key === this.looked) return;
+    this.looked = key;
+    const retry = () => { if (this.looked === key) this.looked = null; };
+    Promise.resolve().then(() => hc(["label", host.address, `${SEEN_LABEL}=${turn}`])).then((result) => { if (result?.code !== 0) retry(); }, retry);
   }
 
   me() {
@@ -227,6 +243,7 @@ export default class Pane extends View {
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
+    const status = p.mod === "agent-chat" ? chatStatus(this.host(p)) : p.status;
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -251,7 +268,7 @@ export default class Pane extends View {
         .flex_none()
         .h_full()
         .items_center()
-        .when(["working", "blocked", "done"].includes(p.status), el => el.child(this.mark(t, pane, p.status)))
+        .when(["working", "blocked", "done"].includes(status), el => el.child(this.mark(t, pane, status)))
         .child(div()
           .id(`ph-reveal-${pane}`)
           .relative()

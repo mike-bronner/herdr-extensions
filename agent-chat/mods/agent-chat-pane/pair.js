@@ -25,6 +25,22 @@ export function hostedOf(record, pane) {
   return UUID.test(entry?.session ?? "") ? entry.session : null;
 }
 
+export const SESSION_LABEL = "agent-chat.session";
+export const SEEN_LABEL = "herdr.seen";
+
+export function chatHost(terminals, session) {
+  if (!UUID.test(session ?? "")) return null;
+  return listOf(terminals).find((entry) => entry.state === "live" && entry.labels?.[SESSION_LABEL] === session) ?? null;
+}
+
+export const unseenTurn = (host) => (Number.isInteger(host?.turn) && host.turn > 0 && host.labels?.[SEEN_LABEL] !== String(host.turn) ? host.turn : null);
+
+export function chatStatus(host) {
+  if (host?.status === "working" || host?.status === "blocked") return host.status;
+  if (host?.status !== "idle") return null;
+  return unseenTurn(host) === null ? "idle" : "done";
+}
+
 export function withSwitch(record, pane, session, now) {
   const fresh = Object.entries(recordOf(record)).filter(([id, entry]) => id !== pane && UUID.test(entry?.session ?? "") && Number.isFinite(entry.at) && now - entry.at >= 0 && now - entry.at < SWITCH_MS);
   return { ...Object.fromEntries(fresh), [pane]: { session, at: now } };
