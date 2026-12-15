@@ -15,6 +15,8 @@ export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, r
   const bangs = new Map();
   const session = { id: null, model: null, mode: null, cwd: null, version: null, state: null, result: null };
   let live = null;
+  let outputs = new Map();
+  const shownOutputs = new WeakMap();
 
   function nesting(message) {
     const call = asText(message.parent_tool_use_id);
@@ -92,6 +94,18 @@ export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, r
     const block = asList(message?.blocks).findLast((item) => isObject(item) && item.type === "text" && !(Number.isInteger(item.seq) && item.seq <= read));
     live = block ? { index: block.index, text: "", cut: Number(block.cut) > 0 } : null;
     if (block) grow(asText(block.text));
+    const entries = asList(file?.outputs).filter((item) => isObject(item) && asText(item.tool_use_id) && typeof item.text === "string");
+    outputs = new Map(entries.map((item) => [item.tool_use_id, { text: item.text, truncated: item.truncated === true || Number(item.cut) > 0 }]));
+  }
+
+  function withOutput(item) {
+    const output = outputs.get(item.id);
+    if (!output || item.kind !== "tool" || item.status !== "running" || item.result !== null) return item;
+    const shown = shownOutputs.get(item);
+    if (shown?.output === output) return shown.item;
+    const copy = { ...item, result: output.truncated ? `…\n${output.text}` : output.text, streaming: true };
+    shownOutputs.set(item, { output, item: copy });
+    return copy;
   }
 
   function metaOf(task, finished) {
@@ -178,6 +192,7 @@ export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, r
 
   function result(message) {
     live = null;
+    outputs = new Map();
     session.result = {
       subtype: asText(message.subtype),
       error: message.is_error === true,
@@ -213,7 +228,7 @@ export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, r
   }
 
   function turns() {
-    const list = reader.turns();
+    const list = outputs.size ? reader.turns().map((turn) => ({ ...turn, items: turn.items.map(withOutput) })) : reader.turns();
     if (!live) return list;
     const at = list.findLastIndex((turn) => !turn.prompt?.queued);
     const turn = at === -1 ? { id: "start", prompt: null, items: [] } : list[at];

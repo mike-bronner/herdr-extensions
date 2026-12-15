@@ -632,3 +632,27 @@ test("rows and activity skip null turns, items, sub-agent entries and crew membe
   assert.deepEqual(list.map((row) => row.key), ["g", "g/g1"]);
   assert.deepEqual(activity([null, { agentId: "x", status: "running" }], 0).map((a) => a.agentId), ["x"]);
 });
+
+test("a streaming Bash result shows its newest lines, or its newest characters, and all shows the whole output", () => {
+  const output = Array.from({ length: 30 }, (_, i) => `out ${i}`).join("\n");
+  const running = { ...call("Bash", { command: "make" }, output), status: "running", streaming: true };
+  const cut = bounded(detailView(running));
+  const shown = cut.blocks.find((block) => block.label === "Output").text.split("\n");
+  assert.deepEqual(shown, Array.from({ length: RESULT_LINES }, (_, i) => `out ${30 - RESULT_LINES + i}`));
+  assert.equal(cut.more, output.length - shown.join("\n").length);
+  assert.equal(bounded(detailView(running), true).blocks.find((block) => block.label === "Output").text, output);
+  const line = `${"z".repeat(RESULT_LIMIT * 2)}end`;
+  const wide = bounded(detailView({ ...running, result: line })).blocks.find((block) => block.label === "Output").text;
+  assert.deepEqual([wide.length, wide.endsWith("end")], [RESULT_LIMIT, true]);
+  const short = "one\ntwo\n";
+  assert.equal(bounded(detailView({ ...running, result: short })).blocks.find((block) => block.label === "Output").text, short);
+  assert.deepEqual(bounded(detailView({ ...running, streaming: false })).blocks.find((block) => block.label === "Output").text.split("\n").slice(0, 2), ["out 0", "out 1"]);
+});
+
+test("a streaming result that starts with a line break keeps every line when it fits", () => {
+  for (const text of ["\n", "\nabc"]) {
+    const block = { label: "Output", text, result: true, newest: true, code: true };
+    assert.deepEqual(bounded([block]), { blocks: [block], more: 0 }, JSON.stringify(text));
+  }
+  assert.equal(bounded(detailView({ ...call("Bash", { command: "make" }, "\nabc"), status: "running", streaming: true })).blocks.at(-1).text, "\nabc");
+});

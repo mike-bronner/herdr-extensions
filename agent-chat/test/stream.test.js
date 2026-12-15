@@ -682,3 +682,46 @@ test("a replayed message drops the ! results the host sent ahead of its text, wh
   stream.take({ type: "user", uuid: "u2", message: { role: "user", content: [context, { type: "text", text: "Kept." }] } });
   assert.equal(rows(stream.turns()).at(-1).detail, "! git status", "a message that is not a replay keeps its blocks as they are");
 });
+
+const bashRow = (stream) => rows(stream.turns()).find((item) => item.name === "Bash");
+
+function bashRunning() {
+  const messages = wire("midturn");
+  const start = messages.findIndex((message) => message.subtype === "task_started");
+  const stream = createStream();
+  for (const message of messages.slice(0, start + 1)) stream.take(message);
+  return { stream, messages, start, call: messages[start].tool_use_id };
+}
+
+test("a running Bash row shows the live.json output for its call as its result, and its tool_result replaces it", () => {
+  const { stream, messages, start, call } = bashRunning();
+  assert.deepEqual([bashRow(stream).status, bashRow(stream).result], ["running", null]);
+  stream.live({ outputs: [{ tool_use_id: call, task_id: messages[start].task_id, text: "waiting\n", cut: 0, truncated: false, total_bytes: 8 }] }, 0);
+  assert.deepEqual([bashRow(stream).status, bashRow(stream).result, bashRow(stream).streaming], ["running", "waiting\n", true]);
+  assert.equal(bashRow(stream), bashRow(stream));
+  stream.take(messages[start + 1]);
+  stream.take(messages[start + 2]);
+  assert.deepEqual([bashRow(stream).status, bashRow(stream).result, bashRow(stream).streaming], ["done", "first-done", undefined]);
+});
+
+test("a live output that Claude Code or the host cut starts with an ellipsis line", () => {
+  const { stream, call } = bashRunning();
+  stream.live({ outputs: [{ tool_use_id: call, text: "end", cut: 0, truncated: true }] }, 0);
+  assert.equal(bashRow(stream).result, "…\nend");
+  stream.live({ outputs: [{ tool_use_id: call, text: "later", cut: 3, truncated: false }] }, 0);
+  assert.equal(bashRow(stream).result, "…\nlater");
+});
+
+test("a live output for no running row, or with no text, changes no row, and the next live.json or a result takes outputs away", () => {
+  const { stream, messages, call } = bashRunning();
+  const before = stream.turns();
+  stream.live({ outputs: [{ tool_use_id: "toolu_other", text: "elsewhere" }, { tool_use_id: call, text: 7 }, { text: "no call" }, null] }, 0);
+  assert.deepEqual(stream.turns(), before);
+  stream.live({ outputs: [{ tool_use_id: call, text: "shown" }] }, 0);
+  assert.equal(bashRow(stream).result, "shown");
+  stream.live({ message: null }, 0);
+  assert.equal(bashRow(stream).result, null);
+  stream.live({ outputs: [{ tool_use_id: call, text: "shown" }] }, 0);
+  stream.take(messages.find((message) => message.type === "result"));
+  assert.equal(bashRow(stream).result, null);
+});

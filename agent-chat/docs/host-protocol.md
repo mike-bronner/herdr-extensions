@@ -150,6 +150,9 @@ uses is stated there.
 | live | 256 KiB | `live.json` |
 | live text | 64 KiB | Text kept per block in `live.json`. **string** does not apply there |
 | live rate | 100 ms | Shortest time between two `live.json` writes |
+| live output | 8 KiB | Output text kept per entry of `live.json` `outputs` |
+| outputs | 8 | Bash tasks the host polls for output at one time |
+| output poll | 1 s | Time from one `get_task_output` reply to the next request for that task |
 | history | 500 entries or 4 MiB | `history` lines written at a resume, each counted as written, line break included |
 | message | 64 KiB | The text of one `user` or `edit` command |
 | pending | 20 items and 96 KiB of text in all | Queued items plus items sent and not yet taken |
@@ -661,10 +664,11 @@ The last line of a run.
 
 ## `live.json`
 
-Streaming text, so the log grows only by whole messages.
+Streaming text and the output of a running Bash command, so the log grows
+only by whole messages.
 
 ```json
-{"protocol": 1, "run": 3, "rev": 118, "at": 1795430400000, "thinking_tokens": 812, "message": {"api_message_id": "msg_…", "parent_tool_use_id": null, "blocks": [{"index": 0, "type": "thinking", "text": "…", "cut": 0, "seq": 140}, {"index": 1, "type": "text", "text": "Here is the plan", "cut": 0, "seq": null}]}}
+{"protocol": 1, "run": 3, "rev": 118, "at": 1795430400000, "thinking_tokens": 812, "message": {"api_message_id": "msg_…", "parent_tool_use_id": null, "blocks": [{"index": 0, "type": "thinking", "text": "…", "cut": 0, "seq": 140}, {"index": 1, "type": "text", "text": "Here is the plan", "cut": 0, "seq": null}]}, "outputs": [{"tool_use_id": "toolu_…", "task_id": "b1x…", "text": "line 1\nline 2\n", "cut": 0, "truncated": false, "total_bytes": 14}]}
 ```
 
 - The host builds `message` from `stream_event` messages: `message_start`
@@ -674,7 +678,16 @@ Streaming text, so the log grows only by whole messages.
   and `id`.
 - A block keeps at most **live text**, the newest part, cut at a character
   boundary. `cut` counts the characters dropped from its start. When the
-  file would pass **live**, the host cuts the oldest blocks further.
+  file would pass **live**, the host cuts the oldest blocks further, and
+  then the outputs.
+- `outputs` holds the output so far of each Bash command that runs, as
+  "A running Bash command" says, in the order the commands started.
+  `tool_use_id` names the Bash call and `task_id` its task. `text` is the
+  newest part of the output, at most **live output**, cut at a character
+  boundary, and `cut` counts the characters the host dropped from the start
+  of what Claude Code returned. `truncated` is Claude Code's own flag: the
+  text it returned holds only the end of a longer output. `total_bytes` is
+  the size of the whole output. The list is empty when no command runs.
 - Stream events of a sub-agent, with a `parent_tool_use_id`, are ignored.
 - When a block's complete `assistant` line is in the log, the host sets the
   block's `seq` to that line's `seq` and writes the file at once. The mod
@@ -683,7 +696,7 @@ Streaming text, so the log grows only by whole messages.
   `system/thinking_tokens`, or null. A `result` sets it back to null.
 - `rev` goes up with each write. The host writes at most once per **live
   rate**, but for a `seq` change. At exit it writes the file once more with
-  `message: null`, unless it never wrote it.
+  `message: null` and no outputs, unless it never wrote it.
 
 ## `state.json`
 
@@ -1127,14 +1140,47 @@ false`, error `claude`, and the SDK's message `Query closed before response
 received`. An `interrupt` at `idle` with no message waiting starts no
 timer.
 
+### A running Bash command
+
+Claude Code makes a Bash call that runs for more than a few seconds a task,
+with `system/task_started`, `task_type: "local_bash"` and the call's
+`tool_use_id`. A short call gets no task, and its output shows only with
+its `tool_result`.
+
+- The host polls a task with the `get_task_output` control request, when
+  the task is in the foreground and of the main thread: `is_backgrounded`
+  is not true, and the message has no `parent_task_id`. It polls at most
+  **outputs** tasks at one time, and a task past that gets no polls.
+- Claude Code answers with `output`, the last 8 KiB the command wrote,
+  `total_bytes` and `truncated`. The host sends the next request one
+  **output poll** after each reply, so two requests for one task never
+  overlap.
+- When `total_bytes` grew, the host puts the reply in `live.json`
+  `outputs`. Otherwise it writes nothing.
+- The polls of a task stop at its `task_notification`, at a `task_updated`
+  that ends it or moves it to the background, at the call's `tool_result`,
+  and at a `result`. The host then takes the task out of `outputs`, and
+  drops a reply that comes after that.
+- A refused request, such as from a Claude Code that does not know
+  `get_task_output`, or a reply without a string `output` and a whole
+  `total_bytes`, stops the polls of that task with no notice, takes it out
+  of `outputs` and frees its place among the **outputs** tasks. The output
+  then shows only with the `tool_result`.
+- The output never goes to the log. The `tool_result` carries the final
+  output, and the mod shows that in place of the polled text.
+- While the call runs, the mod shows the polled text as the row's output,
+  its newest 10 lines or 1000 characters, with **Show all** for the rest.
+
 ### A quiet turn
 
 While `session_state` is `running`, or a message sent at `idle` waits for
 its turn to start, the host watches for output from Claude Code. Every
 message the SDK reads counts as output, `stream_event` and
-`thinking_tokens` included. The clock starts again at each message, and
-when the turn starts or an answer moves it from `requires_action` back to
-`running`. An open request and `idle` stop the clock.
+`thinking_tokens` included. A `get_task_output` reply counts only when its
+`total_bytes` grew, so a command that keeps printing gets no notice, and a
+command that hangs with no output still gets one. The clock starts again at
+each message, and when the turn starts or an answer moves it from
+`requires_action` back to `running`. An open request and `idle` stop the clock.
 
 When **quiet** passes with no output, the host writes one `notice` with
 `level: "warn"` and `source: "host"`: `Claude Code has sent no output for
@@ -1823,17 +1869,18 @@ may grow with a session's length. Per chat it holds:
 - one raw read at a time: one segment, or one `tail` reply, dropped once
   converted.
 - the latest `live.json`, `state.json` and `init.json`, each within its
-  bound.
+  bound. A running Bash row shows its `outputs` entry from that `live.json`.
 - pending rows within **pending**, and the commands of at most 20 running
   `!` lines.
 - one card per open request, and at most **tasks** rows in the agents
   strip, each step cut to 80 characters.
 - with the host view open, the last 8192 characters of one `hc read`.
 
-The host side stays bounded too: no partials or `thinking_tokens` in the
-log, every line within **line**, every file within its bound, queued text
-within **pending**, a run's log within **run log**, `!` output within
-**bang output**, rate-limited notices, and each ended or lost host's folder
-gone after **retention**. The host is a Node process outside Herdr, so its
+The host side stays bounded too: no partials, polled Bash output or
+`thinking_tokens` in the log, at most **outputs** polled tasks, every line
+within **line**, every file within its bound, queued text within
+**pending**, a run's log within **run log**, `!` output within **bang
+output**, rate-limited notices, and each ended or lost host's folder gone
+after **retention**. The host is a Node process outside Herdr, so its
 memory does not count against the VM, and it still reads transcripts and
 logs as streams.

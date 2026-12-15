@@ -21,6 +21,9 @@ const LIMITS = {
   live: 256 * KIB,
   liveText: 64 * KIB,
   liveRate: 100,
+  liveOutput: 8 * KIB,
+  outputs: 8,
+  outputPoll: 1000,
   tasks: 50,
   retention: 30 * 24 * 60 * 60 * 1000,
   initString: 2 * KIB,
@@ -518,6 +521,7 @@ function createLive(dir, run) {
   let rev = 0;
   let message = null;
   let thinking = null;
+  const outputs = [];
   let last = 0;
   let timer = null;
   const fit = (block, max = LIMITS.liveText) => {
@@ -530,9 +534,9 @@ function createLive(dir, run) {
     clearTimeout(timer);
     timer = null;
     last = Date.now();
-    const doc = () => ({ protocol: 1, run, rev: rev + 1, at: last, thinking_tokens: thinking, message });
+    const doc = () => ({ protocol: 1, run, rev: rev + 1, at: last, thinking_tokens: thinking, message, outputs });
     for (let excess = size(doc()) - LIMITS.live; excess > 0; excess = size(doc()) - LIMITS.live) {
-      const block = message?.blocks.find((item) => item.text);
+      const block = [...(message?.blocks ?? []), ...outputs].find((item) => item.text);
       if (!block) break;
       fit(block, Math.max(0, bytes(block.text) - excess));
     }
@@ -576,6 +580,16 @@ function createLive(dir, run) {
       block.seq = seq;
       write();
     },
+    output(taskId, value) {
+      const at = outputs.findIndex((item) => item.task_id === taskId);
+      if (value) {
+        const entry = { tool_use_id: value.tool_use_id, task_id: taskId, text: value.text, cut: 0, truncated: value.truncated, total_bytes: value.total_bytes };
+        fit(entry, LIMITS.liveOutput);
+        outputs.splice(at < 0 ? outputs.length : at, at < 0 ? 0 : 1, entry);
+      } else if (at >= 0) outputs.splice(at, 1);
+      else return;
+      later();
+    },
     turnEnded() {
       if (thinking === null) return;
       thinking = null;
@@ -589,7 +603,57 @@ function createLive(dir, run) {
       clearTimeout(timer);
       if (!rev && !timer && message === null) return;
       message = null;
+      outputs.length = 0;
       write();
+    },
+  };
+}
+
+export function createOutputs({ query, live, heard }) {
+  const polls = new Map();
+  const stop = (taskId) => {
+    const poll = polls.get(taskId);
+    if (!poll) return;
+    clearTimeout(poll.timer);
+    polls.delete(taskId);
+    live.output(taskId, null);
+  };
+  const read = async (taskId, poll) => {
+    const reply = await Promise.resolve().then(() => query().getTaskOutput(taskId)).catch(() => null);
+    if (polls.get(taskId) !== poll) return;
+    if (!isObject(reply) || typeof reply.output !== "string" || !Number.isSafeInteger(reply.total_bytes)) return stop(taskId);
+    if (reply.total_bytes > poll.bytes) {
+      poll.bytes = reply.total_bytes;
+      heard();
+      live.output(taskId, { tool_use_id: poll.tool_use_id, text: reply.output, truncated: reply.truncated === true, total_bytes: reply.total_bytes });
+    }
+    poll.timer = setTimeout(read, LIMITS.outputPoll, taskId, poll);
+  };
+  const start = (msg) => {
+    if (typeof msg.task_id !== "string" || typeof msg.tool_use_id !== "string" || polls.has(msg.task_id) || polls.size >= LIMITS.outputs) return;
+    if (typeof query()?.getTaskOutput !== "function") return;
+    const poll = { tool_use_id: msg.tool_use_id, bytes: 0, timer: null };
+    polls.set(msg.task_id, poll);
+    poll.timer = setTimeout(read, LIMITS.outputPoll, msg.task_id, poll);
+  };
+  const stopFor = (toolUseId) => {
+    for (const [taskId, poll] of polls) if (poll.tool_use_id === toolUseId) stop(taskId);
+  };
+  return {
+    observe(msg) {
+      if (msg.type === "result") return [...polls.keys()].forEach(stop);
+      if (msg.type === "user") {
+        const content = msg.message?.content;
+        if (Array.isArray(content)) for (const block of content) if (block?.type === "tool_result") stopFor(block.tool_use_id);
+        return;
+      }
+      if (msg.type !== "system") return;
+      if (msg.subtype === "task_started" && msg.task_type === "local_bash" && msg.is_backgrounded !== true && (msg.parent_task_id ?? null) === null) start(msg);
+      else if (msg.subtype === "task_notification" || (msg.subtype === "task_updated" && (ENDED_TASK.has(msg.patch?.status) || msg.patch?.is_backgrounded === true))) stop(msg.task_id);
+    },
+    close() {
+      for (const poll of polls.values()) clearTimeout(poll.timer);
+      polls.clear();
     },
   };
 }
@@ -1324,6 +1388,7 @@ async function run(args) {
   const log = createLog(dir, state, changed);
   const notices = createNotices(log);
   const live = createLive(dir, runNumber);
+  const outputs = createOutputs({ query: () => q, live, heard: hear });
   const claude = findClaude(opts.claude);
   log({ kind: "start", protocol: version.protocol, version: version.version, run: runNumber, id: opts.id, session_id: session, resume: opts.resume, cwd: state.cwd, claude, sdk: version.sdk, node: process.version });
   let loseLock;
@@ -1333,6 +1398,7 @@ async function run(args) {
     lost = true;
     inbox?.close();
     talk?.halt();
+    outputs.close();
     clearInterval(beat);
     clearImmediate(pending);
     live.stop();
@@ -1428,6 +1494,7 @@ async function run(args) {
           if (msg.type === "assistant") live.assistant(msg, line.seq);
           if (msg.type === "result") live.turnEnded();
           observe(state, msg);
+          outputs.observe(msg);
           talk.observe(msg);
           changed();
         }
@@ -1462,6 +1529,7 @@ async function run(args) {
   const outcome = claude ? await Promise.race([...(halted() ? [] : [converse()]), lockLost, caught, stopping, ignoring]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
   status.clear();
   talk.halt();
+  outputs.close();
   if (outcome === signalled || outcome === stopped || outcome === ignored) {
     if (!ours()) lose();
     await endClaude();
@@ -1986,4 +2054,4 @@ async function main([name, ...args]) {
   process.exit(code);
 }
 
-main(process.argv.slice(2));
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main(process.argv.slice(2));

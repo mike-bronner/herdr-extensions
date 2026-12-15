@@ -77,7 +77,7 @@ function setup(t, { sdk = true, limits = {} } = {}) {
   for (const file of ["host.mjs", "version.json", "package.json"]) cpSync(join(SOURCE, file), join(version, file));
   let source = readFileSync(join(version, "host.mjs"), "utf8");
   for (const [name, value] of Object.entries(limits)) {
-    const line = new RegExp(`^  ${name}: \\d+,$`, "m");
+    const line = new RegExp(`^  ${name}: [^\\n]+,$`, "m");
     assert.match(source, line);
     source = source.replace(line, `  ${name}: ${value},`);
   }
@@ -228,7 +228,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.10.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.11.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -831,7 +831,7 @@ test("partials go to live.json only, and a block gets the seq of its assistant l
   const thinking = out.slice(0, until).filter((msg) => msg.event?.delta?.type === "thinking_delta").map((msg) => msg.event.delta.thinking).join("");
   const tokens = out.slice(0, until).filter((msg) => msg.subtype === "thinking_tokens").at(-1).estimated_tokens;
   const line = log(ctx).find((entry) => entry.seq === live.message.blocks[0].seq);
-  assert.deepEqual({ ...live, at: 0, rev: 0 }, { protocol: 1, run: 1, rev: 0, at: 0, thinking_tokens: tokens, message: { api_message_id: out[until].message.id, parent_tool_use_id: null, blocks: [{ index: 0, type: "thinking", text: thinking, cut: 0, seq: line.seq }] } });
+  assert.deepEqual({ ...live, at: 0, rev: 0 }, { protocol: 1, run: 1, rev: 0, at: 0, thinking_tokens: tokens, message: { api_message_id: out[until].message.id, parent_tool_use_id: null, blocks: [{ index: 0, type: "thinking", text: thinking, cut: 0, seq: line.seq }] }, outputs: [] });
   assert.deepEqual(line.msg, out[until]);
   assert.ok(log(ctx).every((entry) => entry.msg?.type !== "stream_event" && entry.msg?.subtype !== "thinking_tokens"));
 });
@@ -1168,6 +1168,25 @@ test("version prints the protocol, host version and SDK pin from version.json an
   assert.deepEqual(JSON.parse(result.stdout), { protocol, version, sdk, node: process.version });
   assert.deepEqual(Object.keys(JSON.parse(result.stdout)), ["protocol", "version", "sdk", "node"]);
 });
+
+for (const [label, place] of [
+  ["through a symlink to its version folder", (ctx) => {
+    const link = join(ctx.base, "linked-version");
+    symlinkSync(dirname(ctx.host), link);
+    return { script: join(link, "host.mjs"), cwd: ctx.project };
+  }],
+  ["by a relative path from its version folder", (ctx) => ({ script: "host.mjs", cwd: dirname(ctx.host) })],
+]) {
+  test(`version started ${label} still runs the subcommand and exits 0`, (t) => {
+    const ctx = setup(t);
+    const { script, cwd } = place(ctx);
+    assert.notEqual(script, ctx.host);
+    const result = spawnSync(process.execPath, [script, "version"], { cwd, env: { PATH: NODE_DIR, HOME: ctx.home }, encoding: "utf8" });
+    const { protocol, version, sdk } = readJson(join(SOURCE, "version.json"));
+    assert.equal(result.status, 0);
+    assert.deepEqual(JSON.parse(result.stdout), { protocol, version, sdk, node: process.version });
+  });
+}
 
 test("version with no SDK exits 4 with broken and the reason", async (t) => {
   const ctx = setup(t, { sdk: false });
@@ -2986,4 +3005,181 @@ test("an interrupt at idle starts no interrupt wait, so the host keeps running",
   await ask(ctx, { cmd: "interrupt" });
   await sleep(2 * WATCH.interruptWait);
   assert.deepEqual([run.child.exitCode, kinds(log(ctx), "exit"), state(ctx).ended, alive(run.record()[0].pid)], [null, [], null, true]);
+});
+
+const POLL = { outputPoll: 100 };
+const liveOf = (ctx) => (existsSync(join(folder(ctx), "live.json")) ? readJson(join(folder(ctx), "live.json")) : { outputs: [] });
+const bashTask = (task, tool, extra = {}) => ({ type: "system", subtype: "task_started", task_id: task, tool_use_id: tool, description: "Run the build", task_type: "local_bash", is_backgrounded: false, uuid: randomUUID(), session_id: SESSION, ...extra });
+const taskDone = (task, tool) => ({ type: "system", subtype: "task_notification", task_id: task, tool_use_id: tool, status: "completed", output_file: "", summary: "Run the build", uuid: randomUUID(), session_id: SESSION });
+const bashResult = (tool, text) => ({ type: "user", parent_tool_use_id: null, session_id: SESSION, uuid: randomUUID(), message: { role: "user", content: [{ type: "tool_result", tool_use_id: tool, content: text, is_error: false }] } });
+const taskOutput = (output, extra = {}) => ({ dir: "reply", subtype: "get_task_output", response: { output, total_bytes: bytes(output), truncated: false, ...extra } });
+const expectPoll = { dir: "expect", msg: { type: "control_request", subtype: "get_task_output" } };
+const polled = (run) => controlsSent(run, "get_task_output").map((request) => request.task_id);
+
+test("a running Bash task's output goes to live.json outputs from get_task_output polls, and its task_notification takes it out", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [taskOutput("line 1\n"), taskOutput("line 1\nline 2\n"), out(turn()), out(bashTask("b1", "toolu_b1")), expectPoll, expectPoll, awaitGate(ctx, "done"), out(taskDone("b1", "toolu_b1")), awaitGate(ctx, "end")], { limits: POLL });
+  const live = await waitFor(() => liveOf(ctx).outputs[0]?.total_bytes === 14 && liveOf(ctx));
+  assert.deepEqual(live.outputs, [{ tool_use_id: "toolu_b1", task_id: "b1", text: "line 1\nline 2\n", cut: 0, truncated: false, total_bytes: 14 }]);
+  assert.ok(kinds(log(ctx), "sdk").every((line) => !JSON.stringify(line.msg).includes("line 2")));
+  assert.deepEqual(polled(run).slice(0, 2), ["b1", "b1"]);
+  openGate(ctx, "done");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.subtype === "task_notification") && liveOf(ctx).outputs.length === 0);
+  const polls = polled(run).length;
+  await sleep(10 * POLL.outputPoll);
+  assert.equal(polled(run).length, polls);
+});
+
+test("a live output keeps the newest live output bytes at a character boundary, counts the characters it cut, and passes on truncated", async (t) => {
+  const full = `${"é".repeat(6000)}end`;
+  const { ctx } = await session(t, (ctx) => [taskOutput(full, { truncated: true, total_bytes: 50000 }), out(turn()), out(bashTask("b1", "toolu_b1")), awaitGate(ctx, "end")], { limits: POLL });
+  const [entry] = await waitFor(() => liveOf(ctx).outputs.length && liveOf(ctx).outputs);
+  assert.ok(bytes(entry.text) <= 8 * KIB && bytes(entry.text) >= 8 * KIB - 1);
+  assert.ok(full.endsWith(entry.text) && !entry.text.includes("�"));
+  assert.deepEqual([entry.cut, entry.truncated, entry.total_bytes], [[...full].length - [...entry.text].length, true, 50000]);
+});
+
+test("the host polls at most the outputs limit of Bash tasks at once", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [out(turn()), out(bashTask("b1", "toolu_b1")), out(bashTask("b2", "toolu_b2")), out(bashTask("b3", "toolu_b3")), awaitGate(ctx, "end")], { limits: { ...POLL, outputs: 2 } });
+  await waitFor(() => new Set(polled(run)).size === 2);
+  await sleep(10 * POLL.outputPoll);
+  assert.deepEqual([...new Set(polled(run))].sort(), ["b1", "b2"]);
+});
+
+test("a poll reply that comes after the call's tool_result puts no output back", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [taskOutput("a"), { ...taskOutput("ab"), gate: gate(ctx, "late") }, out(turn()), out(bashTask("b1", "toolu_b1")), expectPoll, expectPoll, awaitGate(ctx, "result"), out(bashResult("toolu_b1", "ab")), awaitGate(ctx, "end")], { limits: POLL });
+  await waitFor(() => liveOf(ctx).outputs[0]?.text === "a" && polled(run).length === 2);
+  openGate(ctx, "result");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "user") && liveOf(ctx).outputs.length === 0);
+  openGate(ctx, "late");
+  await sleep(1000);
+  assert.deepEqual([liveOf(ctx).outputs, polled(run).length], [[], 2]);
+});
+
+test("a refusal after a good reply takes the task out of outputs with no notice, and frees its slot for a new task", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [taskOutput("one"), { dir: "reply", subtype: "get_task_output", error: "no shell or Monitor task with that task_id in this session", gate: gate(ctx, "refuse") }, taskOutput("two"), out(turn()), out(bashTask("b1", "toolu_b1")), expectPoll, expectPoll, awaitGate(ctx, "next"), out(bashTask("b2", "toolu_b2")), awaitGate(ctx, "end")], { limits: { ...POLL, outputs: 1 } });
+  await waitFor(() => liveOf(ctx).outputs[0]?.text === "one");
+  openGate(ctx, "refuse");
+  await waitFor(() => liveOf(ctx).outputs.length === 0);
+  openGate(ctx, "next");
+  const [entry] = await waitFor(() => liveOf(ctx).outputs.length && liveOf(ctx).outputs);
+  assert.deepEqual([entry.task_id, entry.text, polled(run)], ["b2", "two", ["b1", "b1", "b2"]]);
+  assert.deepEqual(kinds(log(ctx), "notice"), []);
+});
+
+test("a malformed get_task_output reply puts nothing in outputs, writes no notice, and frees the task's slot", async (t) => {
+  const malformed = [{ output: 5, total_bytes: 1, truncated: false }, { output: "a", total_bytes: 1.5, truncated: false }, null].map((response) => ({ dir: "reply", subtype: "get_task_output", response }));
+  const { ctx, run } = await session(t, (ctx) => [...malformed, taskOutput("four"), out(turn()), out(bashTask("b1", "toolu_b1")), out(bashTask("b2", "toolu_b2")), out(bashTask("b3", "toolu_b3")), expectPoll, expectPoll, expectPoll, awaitGate(ctx, "next"), out(bashTask("b4", "toolu_b4")), awaitGate(ctx, "end")], { limits: { ...POLL, outputs: 3 } });
+  await waitFor(() => polled(run).length === 3);
+  await sleep(10 * POLL.outputPoll);
+  assert.deepEqual([polled(run).length, liveOf(ctx).outputs], [3, []]);
+  openGate(ctx, "next");
+  const [entry] = await waitFor(() => liveOf(ctx).outputs.length && liveOf(ctx).outputs);
+  assert.deepEqual([entry.task_id, entry.text], ["b4", "four"]);
+  assert.deepEqual(kinds(log(ctx), "notice"), []);
+});
+
+test("a task_updated that completes a running task takes it out of outputs and stops its polls", async (t) => {
+  const completed = { type: "system", subtype: "task_updated", task_id: "b1", patch: { status: "completed", end_time: 1 }, uuid: randomUUID(), session_id: SESSION };
+  const { ctx, run } = await session(t, (ctx) => [...Array.from({ length: 60 }, (_, index) => taskOutput("x".repeat(index + 1))), out(turn()), out(bashTask("b1", "toolu_b1")), expectPoll, awaitGate(ctx, "done"), out(completed), awaitGate(ctx, "end")], { limits: POLL });
+  await waitFor(() => liveOf(ctx).outputs.length === 1);
+  openGate(ctx, "done");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.subtype === "task_updated") && liveOf(ctx).outputs.length === 0);
+  const polls = polled(run).length;
+  await sleep(10 * POLL.outputPoll);
+  assert.ok(polled(run).length <= polls + 1);
+  assert.deepEqual(liveOf(ctx).outputs, []);
+});
+
+test("live.json stays within the live bound by cutting message blocks before outputs, and cut counts what each lost", async (t) => {
+  const messages = [event({ type: "message_start", message: { id: "msg_live" } }), event({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }), event({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "m".repeat(1000) } }), taskOutput("o".repeat(5000)), bashTask("b1", "toolu_b1")];
+  const ctx = setup(t, { limits: { ...POLL, live: 4096 } });
+  messages.push(awaitGate(ctx, "end"));
+  start(ctx, ["run", "--id", ID], { wire: custom(ctx, messages), hold: true });
+  await waitFor(() => liveOf(ctx).outputs?.length === 1);
+  const text = readFileSync(join(folder(ctx), "live.json"), "utf8");
+  const { message, outputs: [output] } = JSON.parse(text);
+  assert.ok(bytes(text) <= 4096);
+  assert.deepEqual([message.blocks[0].text, message.blocks[0].cut], ["", 1000]);
+  assert.ok(output.cut > 0 && output.text.length + output.cut === 5000 && output.text === "o".repeat(output.text.length));
+});
+
+test("a host that ends while a task runs leaves live.json with no outputs and no message, and polls no more", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...Array.from({ length: 60 }, (_, index) => taskOutput("x".repeat(index + 1))), out(turn()), out(bashTask("b1", "toolu_b1")), expectPoll, awaitGate(ctx, "exit"), { dir: "exit", msg: { code: 0 } }], { limits: POLL });
+  await waitFor(() => liveOf(ctx).outputs.length === 1);
+  openGate(ctx, "exit");
+  const result = await run.done;
+  const polls = polled(run).length;
+  await sleep(10 * POLL.outputPoll);
+  const live = liveOf(ctx);
+  assert.deepEqual([result.code, kinds(log(ctx), "exit").length, live.outputs, live.message, polled(run).length], [0, 1, [], null, polls]);
+});
+
+test("createOutputs sends no poll and throws nothing for a query without getTaskOutput, and polls one that has it", async () => {
+  const { createOutputs } = await import(join(SOURCE, "host.mjs"));
+  const seen = (query) => {
+    const calls = [];
+    const outputs = createOutputs({ query: () => query, live: { output: (...args) => calls.push(args) }, heard: () => calls.push("heard") });
+    outputs.observe(bashTask("b1", "toolu_b1"));
+    return { calls, outputs };
+  };
+  const without = seen({});
+  const withIt = seen({ getTaskOutput: async (id) => ({ output: "hi", total_bytes: 2, truncated: false, task_id: id }) });
+  await sleep(1500);
+  without.outputs.observe(ended());
+  withIt.outputs.close();
+  without.outputs.close();
+  assert.deepEqual(without.calls, []);
+  assert.deepEqual(withIt.calls, ["heard", ["b1", { tool_use_id: "toolu_b1", text: "hi", truncated: false, total_bytes: 2 }]]);
+});
+
+test("a refused get_task_output stops the polls of that task, shows no output and writes no notice", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [{ dir: "reply", subtype: "get_task_output", error: "Unsupported control request subtype: get_task_output" }, out(turn()), out(bashTask("b1", "toolu_b1")), expectPoll, awaitGate(ctx, "end")], { limits: POLL });
+  await waitFor(() => polled(run).length === 1);
+  await sleep(15 * POLL.outputPoll);
+  assert.deepEqual([polled(run), liveOf(ctx).outputs, kinds(log(ctx), "notice")], [["b1"], [], []]);
+});
+
+test("only a foreground local_bash task of the main thread is polled, and going to the background or a result stops its polls", async (t) => {
+  const backgrounded = { type: "system", subtype: "task_updated", task_id: "b1", patch: { is_backgrounded: true }, uuid: randomUUID(), session_id: SESSION };
+  const { ctx, run } = await session(t, (ctx) => [
+    taskOutput("one"), taskOutput("two"),
+    out(turn()),
+    out(bashTask("bg", "toolu_bg", { is_backgrounded: true })), out(bashTask("nested", "toolu_n", { parent_task_id: "a1" })), out(bashTask("agent", "toolu_a", { task_type: "local_agent" })), out(bashTask("bare", undefined)),
+    out(bashTask("b1", "toolu_b1")), out(bashTask("b2", "toolu_b2")),
+    awaitGate(ctx, "background"), out(backgrounded), awaitGate(ctx, "result"), out(ended()), awaitGate(ctx, "end"),
+  ], { limits: POLL });
+  await waitFor(() => liveOf(ctx).outputs.length === 2);
+  assert.deepEqual([...new Set(polled(run))].sort(), ["b1", "b2"]);
+  openGate(ctx, "background");
+  await waitFor(() => liveOf(ctx).outputs.map((entry) => entry.task_id).join() === "b2");
+  openGate(ctx, "result");
+  await waitFor(() => liveOf(ctx).outputs.length === 0);
+  const polls = polled(run).length;
+  await sleep(10 * POLL.outputPoll);
+  assert.equal(polled(run).length, polls);
+});
+
+const growing = (count, grow) => Array.from({ length: count }, (_, index) => taskOutput("x".repeat(grow ? index + 1 : 1)));
+
+test("Bash output that grows counts as output, so a command that prints for longer than the quiet limit gets no quiet notice until it stops", async (t) => {
+  const replies = 40;
+  const { ctx, run } = await session(t, (ctx) => [...growing(replies, true), expectUser, out(turn()), { dir: "replay" }, out(bashTask("b1", "toolu_b1")), awaitGate(ctx, "end")], { limits: { ...WATCH, outputPoll: 200 } });
+  await ask(ctx, { cmd: "user", text: "build", paths: [], now: false });
+  const sent = kinds(log(ctx), "sent")[0];
+  await waitFor(() => polled(run).length > replies, 15000);
+  const stopped = Date.now();
+  assert.ok(stopped - sent.at >= WATCH.quiet + 1000);
+  assert.equal(quietNotices(ctx).length, 0);
+  const notice = await waitFor(() => quietNotices(ctx)[0], 15000);
+  assert.ok(notice.at >= stopped);
+});
+
+test("Bash output that does not grow is not output, so polls never hide a quiet turn", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...growing(40, false), expectUser, out(turn()), { dir: "replay" }, out(bashTask("b1", "toolu_b1")), awaitGate(ctx, "end")], { limits: { ...WATCH, outputPoll: 200 } });
+  await ask(ctx, { cmd: "user", text: "build", paths: [], now: false });
+  const notice = await waitFor(() => quietNotices(ctx)[0], 15000);
+  const last = kinds(log(ctx), "sdk").at(-1);
+  assert.equal(last.msg.subtype, "task_started");
+  assert.ok(notice.at - last.at >= WATCH.quiet - 1);
+  assert.ok(polled(run).length >= 5);
 });

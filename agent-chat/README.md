@@ -37,6 +37,10 @@ This folder has two mods:
     **Readable view**, or `v` again, goes back.
   - An open row shows its first 40 lines or 4000 characters. **Show all**,
     or `m`, shows the rest.
+  - While a Bash command runs for more than a few seconds, its open row
+    shows the newest lines of its output, about once a second. **Show
+    all** shows the last 8 KiB. The command's result takes their place
+    when the command ends.
 - Shows images as small thumbnails. A click shows the whole image over the
   pane, scaled to fit. A click or `z` shows a large image at full size, and
   the wheel or the arrow keys scroll it. The × button or Esc closes the

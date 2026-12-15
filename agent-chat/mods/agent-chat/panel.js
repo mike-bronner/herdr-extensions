@@ -252,7 +252,7 @@ function callView(item) {
   if (spec.extra) blocks.push(...spec.extra(input).filter((block) => block.text));
   blocks.push(...fields(input, used));
   const data = Object.hasOwn(SPECS, item.name) ? null : parsed(item.result);
-  if (filled(item.result)) blocks.push({ label: item.status === "error" ? "Error" : spec.result ?? "Result", text: data ? plain(data) : item.result, result: true, ...(spec.proseResult && item.status !== "error" ? { markdown: true } : { code: true }) });
+  if (filled(item.result)) blocks.push({ label: item.status === "error" ? "Error" : spec.result ?? "Result", text: data ? plain(data) : item.result, result: true, ...(item.streaming ? { newest: true } : {}), ...(spec.proseResult && item.status !== "error" ? { markdown: true } : { code: true }) });
   return blocks;
 }
 
@@ -303,8 +303,24 @@ function cutAt(text, lines, chars) {
   return at;
 }
 
+function newestAt(text, lines, chars) {
+  const start = Math.max(0, text.length - chars);
+  let at = text.endsWith("\n") ? text.length - 1 : text.length;
+  for (let n = 0; n < lines; n += 1) {
+    at = at > 0 ? text.lastIndexOf("\n", at - 1) : -1;
+    if (at < start) return start;
+  }
+  return at + 1;
+}
+
 export function bounded(blocks, all = false, most = { lines: DETAIL_LINES, chars: DETAIL_LIMIT }) {
   if (all) return { blocks, more: 0 };
+  const growing = blocks.find((block) => block.result && block.newest);
+  const start = growing ? newestAt(growing.text, RESULT_LINES, RESULT_LIMIT) : 0;
+  if (start > 0) {
+    const shown = bounded(blocks.map((block) => (block === growing ? { ...block, text: block.text.slice(start), newest: false } : block)), false, most);
+    return { blocks: shown.blocks, more: shown.more + start };
+  }
   const tail = blocks.find((block) => block.result);
   const keep = tail ? { lines: tail.text.slice(0, cutAt(tail.text, RESULT_LINES, RESULT_LIMIT)).split("\n").length, chars: Math.min(RESULT_LIMIT, tail.text.length) } : { lines: 0, chars: 0 };
   let lines = most.lines - keep.lines;

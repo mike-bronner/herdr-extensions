@@ -39,9 +39,13 @@ async function replay(path) {
     const index = replies.findIndex((line) => line.subtype === msg.request?.subtype);
     const line = index >= 0 ? replies.splice(index, 1)[0] : {};
     const users = inputs.filter((input) => input.type === "user");
-    const body = line.keep ? { still_queued: line.keep.map((nth) => users[nth]?.uuid) } : line.response ?? {};
+    const body = line.keep ? { still_queued: line.keep.map((nth) => users[nth]?.uuid) } : "response" in line ? line.response : {};
     const response = line.error ? { subtype: "error", request_id: msg.request_id, error: line.error } : { subtype: "success", request_id: msg.request_id, response: body };
     const answer = () => send({ type: "control_response", response });
+    if (line.gate) return (async () => {
+      while (!existsSync(line.gate)) await new Promise((resolve) => setTimeout(resolve, 20));
+      answer();
+    })();
     return line.delay ? setTimeout(answer, line.delay) : answer();
   };
 

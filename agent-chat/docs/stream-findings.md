@@ -208,6 +208,15 @@ api_message_id}`:
 - A Bash call that runs for a while: `task_started` with `task_type:
   'local_bash'`, then `task_notification` with `status: 'completed'`
   (`midturn.wire.jsonl:33`, `:34`).
+- `get_task_output` with that `task_id` reads the command's output while it
+  runs, measured on Claude Code 2.1.347 with SDK 0.3.332 and the command
+  `for i in 1 2 3 4 5 6; do echo line $i; sleep 1; done`. `task_started`
+  came about 3.7 s after the tool_use, with four lines already written.
+  Each reply was `{output, total_bytes, truncated, task_id}`, and `output`
+  grew line by line. No `tool_progress` message came. After
+  `task_notification` the reply was empty, with `total_bytes: 0`. A
+  `task_id` the session does not have is refused with "no shell or Monitor
+  task with that task_id in this session".
 
 ## Sub-agents and parent_tool_use_id
 
