@@ -773,7 +773,7 @@ test("unsentOf takes ended.unsent after an exit and queue.items after a loss, an
 });
 
 test("each exit reason the doc lists has its own Ended text, and the error, the signal and the unsent count reach it", () => {
-  const reasons = ["claude-exited", "stopped", "signal", "claude-failed", "host-error", "claude-not-found", "session-exists", "session-not-found", "lost"];
+  const reasons = ["claude-exited", "stopped", "signal", "claude-failed", "host-error", "interrupt-ignored", "claude-not-found", "session-exists", "session-not-found", "lost"];
   const texts = reasons.map((reason) => endText({ reason }));
   const unknown = endText({ reason: "something-else" });
   assert.equal(new Set([...texts, unknown]).size, reasons.length + 1);
@@ -797,7 +797,7 @@ test("endText keeps only the last ERROR_CHARS of a long error, and an error of w
 });
 
 test("every ended session is resumable except one whose exit reason is session-not-found, and a mismatch is not", () => {
-  for (const reason of ["claude-exited", "stopped", "signal", "claude-failed", "host-error", "claude-not-found", "session-exists", "lost", null]) assert.equal(resumable({ kind: "ended", reason }), true, String(reason));
+  for (const reason of ["claude-exited", "stopped", "signal", "claude-failed", "host-error", "interrupt-ignored", "claude-not-found", "session-exists", "lost", null]) assert.equal(resumable({ kind: "ended", reason }), true, String(reason));
   assert.equal(resumable({ kind: "ended", reason: "session-not-found" }), false);
   assert.equal(resumable({ kind: "mismatch", protocol: 2 }), false);
   assert.equal(resumable(null), false);

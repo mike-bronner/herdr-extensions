@@ -97,7 +97,10 @@ This folder has two mods:
     run, such as `/plugin`, is marked **Terminal only**. `/exit` or `/quit`
     ends the session.
   - While Claude works and the box is empty, the send button turns into
-    **Stop** (or `x`), which interrupts the turn.
+    **Stop** (or `x`), which interrupts the turn. If Claude Code does not
+    stop within 8 s, the host ends it, and the chat offers **Resume**.
+  - A turn with no output from Claude Code for 90 s gets a notice. The turn
+    goes on, because a long tool run can be quiet.
 - Shows the session's model, permission mode and effort above the box.
   Click one to pick another value. Bypass permissions and Don't ask ask you
   to confirm first.

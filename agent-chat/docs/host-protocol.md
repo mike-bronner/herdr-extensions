@@ -170,6 +170,8 @@ uses is stated there.
 | retention | 30 days | How long an ended or lost host's folder stays |
 | mise wait | 5 s | Run time of `mise env` when the host loads a folder's environment |
 | settle | 400 ms | Wait after a `result` before the host sets `idle`, when Claude Code sends no `session_state_changed` |
+| quiet | 90 s | Time a running turn may pass with no output from Claude Code before the host writes a notice |
+| interrupt wait | 8 s | Time Claude Code has to end the turn after `interrupt`, before the host ends Claude Code |
 
 Sizes are bytes of UTF-8. The text sizes of **message** and **pending** are
 measured as the text's JSON-escaped form, as it appears in a log line.
@@ -363,21 +365,24 @@ Claude Code only.
 
 ### Exit
 
-The host exits when Claude Code exits, or after a `stop` command. It never
-starts Claude Code again by itself. In order:
+The host exits when Claude Code exits, after a `stop` command, or when
+Claude Code ignores an interrupt (see "Interrupt"). It never starts Claude
+Code again by itself. In order:
 
 1. Write `cancelled` with reason `host-ended` for every open request.
 2. Write `exit`, then `state.json` with `ended` set. In that write
    `ended.unsent` takes the held items and `queue.items` becomes empty.
 3. Delete `lock` and exit.
 
-On `stop` the host closes the SDK query, waits up to **stop** for Claude
-Code to end, then kills it with `SIGKILL` and waits up to **stop** more.
+On `stop`, and on an ignored interrupt, the host closes the SDK query,
+waits up to **stop** for Claude Code to end, then kills it with `SIGKILL`
+and waits up to **stop** more.
 
 | Code | Reason in `exit` | Meaning |
 |---|---|---|
 | 0 | `claude-exited`, `stopped` or `signal` | Claude Code ended, or `stop` or a signal ended it |
 | 1 | `claude-failed` or `host-error` | Claude Code failed, or the host failed. `host-error` carries the host's stack in `error` |
+| 1 | `interrupt-ignored` | Claude Code did not end the turn within **interrupt wait** of an `interrupt`, so the host ended it |
 | 1 | none, no `exit` line | The lock was lost |
 | 2 | none | Bad arguments, nothing written |
 | 3 | none | Another host or Claude Code process holds this id or session, the session records cannot be read, or the lock was taken during startup |
@@ -1107,6 +1112,38 @@ Code keeps. For each message sent and not yet taken:
 
 A session pane's Stop writes `interrupt` and sends no second one before
 the ack.
+
+**Interrupt wait.** An `interrupt` that comes while `session_state` is not
+`idle`, or while a message sent at `idle` waits for its turn to start,
+starts a timer of **interrupt wait**. A second `interrupt` does not
+restart it. A `result`, or a `session_state` of `idle`, stops it. So does
+the `idle` the host sets **settle** after a `result`. If it
+runs out, the host takes Claude Code as stuck. It ends Claude Code as for
+`stop` and exits with reason `interrupt-ignored` and code 1. The chat
+shows the Ended bar with **Resume**, and the resume starts a new Claude
+Code on the same session. An `interrupt` whose control request Claude Code
+never answers gets its `ack` when the host closes the SDK query: `ok:
+false`, error `claude`, and the SDK's message `Query closed before response
+received`. An `interrupt` at `idle` with no message waiting starts no
+timer.
+
+### A quiet turn
+
+While `session_state` is `running`, or a message sent at `idle` waits for
+its turn to start, the host watches for output from Claude Code. Every
+message the SDK reads counts as output, `stream_event` and
+`thinking_tokens` included. The clock starts again at each message, and
+when the turn starts or an answer moves it from `requires_action` back to
+`running`. An open request and `idle` stop the clock.
+
+When **quiet** passes with no output, the host writes one `notice` with
+`level: "warn"` and `source: "host"`: `Claude Code has sent no output for
+90 s. The turn still runs, because a long tool run or a background agent
+can be quiet.` It checks at each **beat**, so the notice comes within one
+**beat** after **quiet**. It never ends or interrupts the turn. It writes
+no second notice for the same quiet stretch. The next message ends the
+stretch, so a later stretch of **quiet** gets a new notice. Nothing clears
+a notice: the next output shows in the chat after it.
 
 ### Model, mode and effort
 

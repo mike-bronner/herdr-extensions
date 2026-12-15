@@ -59,7 +59,7 @@ const unmarked = ({ sdk_host_only, ...msg }) => msg;
 const shown = (msg) => (msg.subtype === "session_state_changed" ? unmarked(msg) : msg);
 const logged = (name) => fixture(name).filter((line) => line.dir === "out" && !hidden(line.msg)).map((line) => shown(line.msg));
 
-function setup(t, { sdk = true } = {}) {
+function setup(t, { sdk = true, limits = {} } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "agent-chat-host-")));
   const running = [];
   t.after(async () => {
@@ -75,6 +75,13 @@ function setup(t, { sdk = true } = {}) {
   const version = join(base, "root", "host", "1.4.0");
   mkdirSync(version, { recursive: true });
   for (const file of ["host.mjs", "version.json", "package.json"]) cpSync(join(SOURCE, file), join(version, file));
+  let source = readFileSync(join(version, "host.mjs"), "utf8");
+  for (const [name, value] of Object.entries(limits)) {
+    const line = new RegExp(`^  ${name}: \\d+,$`, "m");
+    assert.match(source, line);
+    source = source.replace(line, `  ${name}: ${value},`);
+  }
+  writeFileSync(join(version, "host.mjs"), source);
   if (sdk) symlinkSync(join(SOURCE, "node_modules"), join(version, "node_modules"));
   for (const folder of ["home", "project", "empty"]) mkdirSync(join(base, folder));
   let runs = 0;
@@ -221,7 +228,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.9.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.10.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -1790,8 +1797,8 @@ const decisions = (run) => run.record().filter((entry) => entry.in?.type === "co
 const decided = (run, count) => waitFor(() => decisions(run).length === count && decisions(run));
 const lastQueue = (ctx) => kinds(log(ctx), "queue").at(-1);
 
-async function session(t, script, options = {}) {
-  const ctx = setup(t);
+async function session(t, script, { limits, ...options } = {}) {
+  const ctx = setup(t, { limits });
   const run = start(ctx, ["run", "--id", ID], { wire: custom(ctx, typeof script === "function" ? script(ctx) : script), hold: true, ...options });
   await waitFor(() => kinds(log(ctx), "initialize").length === 1);
   return { ctx, run };
@@ -2825,4 +2832,158 @@ test("the title and message are cut by code points, so a character outside the B
   const blocked = report("blocked", { kind: "permission", title, msg });
   await waitFor(() => reports(run.stdout()).at(-1) === blocked);
   assert.deepEqual(reports(run.stdout()), [report("idle"), report("idle", { title }), report("working", { title }), report("blocked", { title }), blocked]);
+});
+
+const WATCH = { quiet: 3000, interruptWait: 2000 };
+const QUIET_TEXT = "Claude Code has sent no output for 3 s. The turn still runs, because a long tool run or a background agent can be quiet.";
+const quietNotices = (ctx) => kinds(log(ctx), "notice").filter((line) => line.source === "host" && line.text === QUIET_TEXT);
+const lastSdk = (ctx) => kinds(log(ctx), "sdk").at(-1);
+const ticks = Array.from({ length: 12 }, () => [{ dir: "pause", ms: 500 }, out(assistant("tick"))]).flat();
+
+test("a running turn with no Claude Code output for the quiet limit gets one warn notice, the turn goes on, and output that comes again arms the next notice", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, ...ticks, awaitGate(ctx, "first"), out(assistant("again")), awaitGate(ctx, "second"), out(ended()), out(turnState("idle"))], { limits: WATCH });
+  await ask(ctx, { cmd: "user", text: "work", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "sdk").filter((line) => line.msg.type === "assistant").length === 12, 15000);
+  assert.equal(quietNotices(ctx).length, 0);
+  const lastTick = lastSdk(ctx);
+  const first = await waitFor(() => quietNotices(ctx)[0], 15000);
+  assert.deepEqual(strip(first), { seq: 0, at: 0, kind: "notice", level: "warn", source: "host", text: QUIET_TEXT });
+  assert.ok(first.at - lastTick.at >= WATCH.quiet - 1);
+  await sleep(WATCH.quiet + 2 * LIMITS.beat);
+  assert.equal(quietNotices(ctx).length, 1);
+  openGate(ctx, "first");
+  const again = await waitFor(() => lastSdk(ctx).msg.message?.content?.[0]?.text === "again" && lastSdk(ctx));
+  const second = await waitFor(() => quietNotices(ctx)[1], 15000);
+  assert.ok(second.at - again.at >= WATCH.quiet - 1);
+  assert.deepEqual([state(ctx).session_state, state(ctx).ended, controlsSent(run, "interrupt"), kinds(log(ctx), "exit")], ["running", null, [], []]);
+  openGate(ctx, "second");
+  await waitFor(() => state(ctx).session_state === "idle");
+});
+
+const QUIET_FEEDS = [
+  ["stream_event deltas", () => [out(event({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })), ...Array.from({ length: 12 }, (_, index) => [{ dir: "pause", ms: 500 }, out(event({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `${index}` } }))]).flat()]],
+  ["thinking_tokens", () => Array.from({ length: 12 }, (_, index) => [{ dir: "pause", ms: 500 }, out({ type: "system", subtype: "thinking_tokens", estimated_tokens: 10 * (index + 1), session_id: SESSION, uuid: randomUUID() })]).flat()],
+];
+
+for (const [name, feed] of QUIET_FEEDS) {
+  test(`${name} count as output, so a turn that sends them for longer than the quiet limit gets no quiet notice`, async (t) => {
+    const { ctx } = await session(t, (ctx) => [expectUser, out(turn()), { dir: "replay" }, ...feed(), out(assistant("done")), awaitGate(ctx, "end")], { limits: WATCH });
+    await ask(ctx, { cmd: "user", text: "work", paths: [], now: false });
+    const done = await waitFor(() => lastSdk(ctx).msg.message?.content?.[0]?.text === "done" && lastSdk(ctx), 15000);
+    assert.equal(quietNotices(ctx).length, 0);
+    const notice = await waitFor(() => quietNotices(ctx)[0], 15000);
+    assert.ok(notice.at - done.at >= WATCH.quiet - 1);
+  });
+}
+
+test("an idle session gets no quiet notice, and the quiet clock starts when a message starts a turn that Claude Code never answers", async (t) => {
+  const { ctx } = await session(t, (ctx) => [expectUser, awaitGate(ctx, "end")], { limits: WATCH });
+  await sleep(WATCH.quiet + 2 * LIMITS.beat);
+  assert.equal(quietNotices(ctx).length, 0);
+  await ask(ctx, { cmd: "user", text: "work", paths: [], now: false });
+  const sent = kinds(log(ctx), "sent")[0];
+  const notice = await waitFor(() => quietNotices(ctx)[0], 15000);
+  assert.ok(notice.at - sent.at >= WATCH.quiet);
+});
+
+test("an open request gets no quiet notice, and the quiet clock starts again when the answer resumes the turn", async (t) => {
+  const { ctx } = await session(t, (ctx) => [out(turn()), out(requestOf(PERMISSION)), awaitGate(ctx, "end")], { limits: WATCH });
+  const request = await opened(ctx);
+  await sleep(WATCH.quiet + 2 * LIMITS.beat);
+  assert.deepEqual([state(ctx).session_state, quietNotices(ctx).length], ["requires_action", 0]);
+  await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow" });
+  const answered = kinds(log(ctx), "answered")[0];
+  assert.equal(state(ctx).session_state, "running");
+  const notice = await waitFor(() => quietNotices(ctx)[0], 15000);
+  assert.ok(notice.at - answered.at >= WATCH.quiet);
+});
+
+const IGNORED = [
+  ["answers the interrupt and sends no result", () => [], {}, { ok: true, result: { still_queued: [] } }],
+  ["also ignores SIGTERM", () => [], { FAKE_CLAUDE_STUBBORN: "1" }, { ok: true, result: { still_queued: [] } }],
+  ["never answers the interrupt", () => [{ dir: "reply", subtype: "interrupt", delay: 600000 }], {}, { ok: false, error: "claude", message: "Query closed before response received" }],
+];
+
+for (const [name, replies, env, reply] of IGNORED) {
+  test(`an interrupt that Claude Code ignores for the interrupt wait ends Claude Code, and the host exits with interrupt-ignored, when Claude Code ${name}`, async (t) => {
+    const { ctx, run } = await session(t, (ctx) => [...replies(), ...busy(ctx)], { limits: WATCH, env });
+    await ask(ctx, { cmd: "user", text: "work", paths: [], now: false });
+    await waitFor(() => kinds(log(ctx), "taken").length === 1);
+    const claude = run.record()[0].pid;
+    const asked = Date.now();
+    const id = command(ctx, { cmd: "interrupt" });
+    const result = await run.done;
+    const ack = kinds(log(ctx), "ack").find((line) => line.cmd_id === id);
+    assert.deepEqual(ack.ok ? { ok: true, result: ack.result } : { ok: false, error: ack.error, message: ack.message }, reply);
+    const exit = kinds(log(ctx), "exit")[0];
+    assert.deepEqual([result.code, exit.code, exit.reason, state(ctx).ended.reason], [1, 1, "interrupt-ignored", "interrupt-ignored"]);
+    assert.ok(exit.at - asked >= WATCH.interruptWait);
+    assert.equal(alive(claude), false);
+  });
+}
+
+test("a second interrupt does not restart the interrupt wait, so the host ends Claude Code one interrupt wait after the first", async (t) => {
+  const limits = { ...WATCH, interruptWait: 3000 };
+  const { ctx, run } = await session(t, (ctx) => busy(ctx), { limits });
+  await ask(ctx, { cmd: "user", text: "work", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const first = Date.now();
+  await ask(ctx, { cmd: "interrupt" });
+  await sleep(limits.interruptWait - 500);
+  const second = Date.now();
+  await ask(ctx, { cmd: "interrupt" });
+  await waitFor(() => reports(run.stdout()).at(-1) === CLEAR, 15000);
+  const cleared = Date.now();
+  assert.ok(cleared - first >= limits.interruptWait);
+  assert.ok(cleared - second < limits.interruptWait);
+  assert.equal((await run.done).code, 1);
+});
+
+test("an interrupt in the settle window after a result, with no session_state_changed, is stopped by the idle the settle sets, so the host keeps running", async (t) => {
+  const limits = { ...WATCH, settle: 1500, interruptWait: 3000 };
+  const { ctx, run } = await session(t, [expectUser, out(turn()), { dir: "replay" }, out(ended())], { limits });
+  await ask(ctx, { cmd: "user", text: "work", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result"));
+  await ask(ctx, { cmd: "interrupt" });
+  assert.equal(state(ctx).session_state, "running");
+  await waitFor(() => state(ctx).session_state === "idle");
+  await sleep(2 * limits.interruptWait);
+  assert.deepEqual([run.child.exitCode, kinds(log(ctx), "exit"), state(ctx).ended, alive(run.record()[0].pid), quietNotices(ctx)], [null, [], null, true, []]);
+});
+
+test("an interrupt while a message sent at idle waits for its turn starts the interrupt wait, and the host exits with interrupt-ignored", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, awaitGate(ctx, "end")], { limits: WATCH });
+  await ask(ctx, { cmd: "user", text: "work", paths: [], now: false });
+  assert.equal(state(ctx).session_state, "idle");
+  const asked = Date.now();
+  await ask(ctx, { cmd: "interrupt" });
+  const result = await run.done;
+  const exit = kinds(log(ctx), "exit")[0];
+  assert.deepEqual([result.code, exit.reason], [1, "interrupt-ignored"]);
+  assert.ok(exit.at - asked >= WATCH.interruptWait);
+});
+
+const HEEDED = [
+  ["a result", (ctx) => [...busy(ctx), { dir: "expect", msg: { subtype: "interrupt" } }, out(ended())]],
+  ["session_state_changed to idle with no result", (ctx) => [...busy(ctx), { dir: "expect", msg: { subtype: "interrupt" } }, out(turnState("idle"))]],
+];
+
+for (const [name, script] of HEEDED) {
+  test(`an interrupt that ends the turn with ${name} leaves Claude Code and the host running past the interrupt wait`, async (t) => {
+    const { ctx, run } = await session(t, script, { limits: WATCH });
+    await ask(ctx, { cmd: "user", text: "work", paths: [], now: false });
+    await waitFor(() => kinds(log(ctx), "taken").length === 1);
+    openGate(ctx, "busy");
+    await ask(ctx, { cmd: "interrupt" });
+    await waitFor(() => state(ctx).session_state === "idle");
+    await sleep(2 * WATCH.interruptWait);
+    assert.deepEqual([run.child.exitCode, kinds(log(ctx), "exit"), state(ctx).ended, alive(run.record()[0].pid)], [null, [], null, true]);
+  });
+}
+
+test("an interrupt at idle starts no interrupt wait, so the host keeps running", async (t) => {
+  const { ctx, run } = await session(t, [], { limits: WATCH });
+  await ask(ctx, { cmd: "interrupt" });
+  await sleep(2 * WATCH.interruptWait);
+  assert.deepEqual([run.child.exitCode, kinds(log(ctx), "exit"), state(ctx).ended, alive(run.record()[0].pid)], [null, [], null, true]);
 });

@@ -55,6 +55,8 @@ const LIMITS = {
   folderName: 200,
   mise: 5000,
   settle: 400,
+  quiet: 90000,
+  interruptWait: 8000,
 };
 
 const STDERR_KEPT = 8 * KIB;
@@ -784,7 +786,7 @@ function createInbox(folder, { apply, stop, write, notices }) {
   };
 }
 
-function createTalk({ state, write, changed, push, query, cwd, env, named }) {
+function createTalk({ state, write, changed, push, query, cwd, env, named, ignored }) {
   const queue = state.queue;
   const sent = [];
   const retired = [];
@@ -802,8 +804,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
   let reported = false;
   let starting = false;
   let settle = null;
+  let deadline = null;
 
   const idle = () => state.session_state === "idle" && !starting;
+  const heeded = () => {
+    clearTimeout(deadline);
+    deadline = null;
+  };
   const writeQueue = () => {
     write({ kind: "queue", paused: queue.paused, items: queue.items });
     changed();
@@ -1060,6 +1067,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
         writeQueue();
       }
       bang?.stop();
+      if (!idle()) deadline ??= setTimeout(ignored, LIMITS.interruptWait);
       const watch = { result: false };
       interrupting = watch;
       let receipt;
@@ -1152,7 +1160,9 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
         else options.signal.addEventListener("abort", withdrawn, { once: true });
       });
     },
+    busy: () => state.session_state === "running" || starting,
     observe(msg) {
+      if (msg.type === "result" || state.session_state === "idle") heeded();
       if (msg.type === "assistant") {
         for (const block of Array.isArray(msg.message?.content) ? msg.message.content : []) if (block?.type === "tool_use" && typeof block.id === "string") tools.set(block.id, { agent_id: msg.agent_id ?? null, parent_tool_use_id: msg.parent_tool_use_id ?? null });
       } else if (msg.type === "user" && msg.isReplay === true) taken(msg);
@@ -1174,6 +1184,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
         if (!reported)
           settle = setTimeout(() => {
             state.session_state = "idle";
+            heeded();
             changed();
             flush();
           }, LIMITS.settle);
@@ -1191,6 +1202,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named }) {
     halt() {
       ended = true;
       clearTimeout(settle);
+      heeded();
       bangs.length = 0;
       bang?.stop();
     },
@@ -1293,7 +1305,18 @@ async function run(args) {
     writeJson(dir, "state.json", doc);
   };
   const status = createStatus(state.cwd);
+  let talk = null;
+  let heard = now;
+  let quiet = false;
+  let busy = false;
+  const hear = () => {
+    heard = Date.now();
+    quiet = false;
+  };
   const changed = () => {
+    const active = Boolean(talk?.busy());
+    if (active && !busy) hear();
+    busy = active;
     status.update(state);
     if (!pending && !state.ended && !lost) pending = setImmediate(saveState);
   };
@@ -1306,7 +1329,6 @@ async function run(args) {
   let loseLock;
   const lockLost = new Promise((resolve) => (loseLock = resolve));
   let inbox = null;
-  let talk = null;
   const lose = () => {
     lost = true;
     inbox?.close();
@@ -1318,6 +1340,10 @@ async function run(args) {
   };
   const beat = setInterval(() => {
     if (!ours()) return lose();
+    if (busy && !quiet && Date.now() - heard >= LIMITS.quiet) {
+      quiet = true;
+      notices.write("warn", "host", `Claude Code has sent no output for ${LIMITS.quiet / 1000} s. The turn still runs, because a long tool run or a background agent can be quiet.`);
+    }
     notices.roll();
     saveState();
   }, LIMITS.beat);
@@ -1341,7 +1367,9 @@ async function run(args) {
   };
   let stopped, onStop;
   const stopping = new Promise((resolve) => (onStop = resolve));
-  talk = createTalk({ state, write, changed, push, query: () => q, cwd: state.cwd, env: childEnv(), named: status.named });
+  let ignored, onIgnored;
+  const ignoring = new Promise((resolve) => (onIgnored = resolve));
+  talk = createTalk({ state, write, changed, push, query: () => q, cwd: state.cwd, env: childEnv(), named: status.named, ignored: () => onIgnored((ignored ??= { code: 1, reason: "interrupt-ignored" })) });
   inbox = createInbox(join(dir, "in"), { apply: (command) => talk.apply(command, version.protocol), stop: () => (talk.halt(), onStop((stopped ??= { code: 0, reason: "stopped" }))), write, notices });
 
   let q;
@@ -1392,6 +1420,7 @@ async function run(args) {
         if (lost) return null;
         if (next.done) return { code: 0, reason: "claude-exited" };
         const msg = next.value;
+        hear();
         if (msg.type === "stream_event") live.event(msg);
         else if (msg.type === "system" && msg.subtype === "thinking_tokens") live.thinking(msg.estimated_tokens);
         else {
@@ -1430,10 +1459,10 @@ async function run(args) {
     }
     await Promise.race([replayHistory(transcriptPath(state.cwd, session), write, notices, halted), lockLost, caught]);
   }
-  const outcome = claude ? await Promise.race([...(halted() ? [] : [converse()]), lockLost, caught, stopping]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
+  const outcome = claude ? await Promise.race([...(halted() ? [] : [converse()]), lockLost, caught, stopping, ignoring]) : { code: 5, reason: "claude-not-found", error: "No claude program was found." };
   status.clear();
   talk.halt();
-  if (outcome === signalled || outcome === stopped) {
+  if (outcome === signalled || outcome === stopped || outcome === ignored) {
     if (!ours()) lose();
     await endClaude();
   }

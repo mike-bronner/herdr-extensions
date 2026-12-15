@@ -285,6 +285,7 @@ const ENDED = {
   signal: "The agent-chat host was ended by a signal",
   "claude-failed": "Claude Code failed",
   "host-error": "The agent-chat host failed",
+  "interrupt-ignored": "Claude Code did not stop after an interrupt, so the agent-chat host ended it",
   "claude-not-found": "The agent-chat host found no claude program",
   "session-exists": "Claude Code refused the session, because its id is already in use",
   "session-not-found": "Claude Code found no conversation for this session",
