@@ -66,6 +66,31 @@ test("a space with no terminal falls back to the folder it was made in", () => {
   assert.deepEqual(openSpaces([space("s1", "/x/repo")], [], ["/x/repo"]).map((o) => o.path), ["/x/repo"]);
 });
 
+const chatPane = (spaceId) => ({ pane: `${spaceId}-chat`, terminal: null, mod: "agent-chat", tab: `${spaceId}-tab` });
+
+test("a space whose only pane is a chat matches by its folder, whatever Herdr names it", () => {
+  for (const name of ["repo", "~"]) {
+    const open = openSpaces([space("s1", "/x/repo", { name })], [chatPane("s1")], ["/x/repo", "/x"]);
+    assert.deepEqual(open.map((o) => [o.id, o.path]), [["s1", "/x/repo"]], name);
+  }
+});
+
+test("a space with a terminal still matches by the terminal's folder, not by its own folder", () => {
+  const spaces = [space("s1", "/x/repo"), space("h", "/x/repo", { name: "~" })];
+  const panes = [chatPane("s1"), pane("s1", "/x/other/src"), pane("h", "/x/repo")];
+  assert.deepEqual(openSpaces(spaces, panes, ["/x/repo", "/x/other"]).map((o) => [o.id, o.path]), [["s1", "/x/other"]]);
+});
+
+test("enter keeps a checked project's chat-only space and opens no second space for it", () => {
+  const { calls, run } = recorder();
+  const spaces = [space("s-alpha", "/x/alpha", { name: "~", active: true })];
+  const panes = [chatPane("s-alpha")];
+  const entries = buildEntries([{ path: "/x/alpha", kind: "repo", repo: null, touched: 1 }], openSpaces(spaces, panes, ["/x/alpha"]), 10);
+  assert.equal(entries[0].selected, true);
+  applySelection({ entries, spaces, panes, home: HOME, agent: null }, run);
+  assert.deepEqual(calls, []);
+});
+
 test("a folder that merely shares a prefix does not match", () => {
   assert.deepEqual(openSpaces([space("s1", "/x/repo-old")], [], ["/x/repo"]), []);
 });
