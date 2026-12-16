@@ -215,7 +215,6 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
   const restarts = new Map();
   const queue = [];
   const released = [];
-  let spoken = [];
   let ran = null;
   let stopped = 0;
   let asleep = true;
@@ -297,20 +296,8 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
       timestamp: context.timestamp,
     };
     context.list.push(item);
-    if (context.agentId === null) {
-      ran = null;
-      settle(item);
-    }
+    if (context.agentId === null) ran = null;
     return item;
-  }
-
-  function settle(item) {
-    if (item.kind === "reply") spoken.push(item);
-    else if (item.kind === "prompt" || item.kind === "question") spoken = [];
-    else if (item.kind === "tool" || item.kind === "agent" || item.direction === "out") {
-      for (const reply of spoken) Object.assign(reply, { kind: "narration", display: "folded" });
-      spoken = [];
-    }
   }
 
   function assistantText(context, index, value) {
@@ -687,7 +674,6 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
     const sidechain = asText(entry.agentId) || (entry.isSidechain === true ? "" : null);
     if (sidechain && gone.has(sidechain)) return;
     if (sidechain) nest(sidechain, asText(entry.parent_tool_use_id));
-    if (sidechain === null && wakes(entry)) spoken = [];
     if (sidechain === null && entry.type === "system" && wakes(entry)) {
       stopped = main.length;
       asleep = true;

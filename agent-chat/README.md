@@ -27,9 +27,15 @@ that contract.
   herdr-core, so it keeps running when you close the Herdr window, and the
   chat attaches to it again when you open it.
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
-  - Your prompts show as chat bubbles on the right, in the theme's
-    selection color. Claude's replies and its errors have a muted
-    background, and the newest reply is brighter.
+  - Your prompts show as chat bubbles on the right, in a very pale blue.
+    Each of Claude's replies shows as the same bubble on the left, in a
+    very pale gray, for the whole chat. Both bubbles fit their text, up
+    to four-fifths of the reading width. A reply stays a bubble after
+    Claude goes on to call a tool, start a sub-agent or send a message.
+    Both tints are mixed into the theme's background, so they stay pale
+    in a light theme and subtle in a dark one. Thinking, tool calls,
+    commands and sub-agents have no bubble, so the conversation stands
+    out. Claude's errors have a muted background.
   - Claude's replies have the largest, darkest text. Folded lines have
     smaller, lighter text, so the replies stand out. A sub-agent's replies
     are smaller and lighter than Claude's own.

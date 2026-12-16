@@ -12,6 +12,16 @@ export function palette(theme) {
   return Object.fromEntries([...INK.map((key) => [key, color(key) ?? ink]), ...PAPER.map((key) => [key, color(key) ?? paper]), ["ok", color("ansi2") ?? ink]]);
 }
 
+const BLUE = [59, 130, 246];
+const rgbOf = (hex) => (/^#[0-9a-f]{6}(ff)?$/i.test(hex ?? "") ? [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)) : null);
+const mix = (paper, ink, share) => `#${paper.map((c, at) => Math.round(c + (ink[at] - c) * share).toString(16).padStart(2, "0")).join("")}`;
+
+export function fills(t) {
+  const paper = rgbOf(t?.background), ink = rgbOf(t?.foreground);
+  if (!paper || !ink) return { you: t?.selection, agent: t?.surface };
+  return { you: mix(paper, BLUE, 0.14), agent: mix(paper, ink, 0.07) };
+}
+
 export const say = (value) => (typeof value === "string" ? value : typeof value === "number" && Number.isFinite(value) ? String(value) : "");
 
 export function complete(text) {
@@ -393,16 +403,9 @@ export const folded = (item) => item?.display !== "expanded";
 
 const opens = (item) => folded(item) || (item?.kind === "question" && item.status !== "open");
 
-const READABLE = new Set(["reply", "error"]);
+const SPEAKERS = new Map([["prompt", "you"], ["reply", "agent"]]);
 
-const readable = (item) => !folded(item) && READABLE.has(item?.kind);
-
-export function latest(list) {
-  const keys = new Set();
-  let at = list.findLastIndex((row) => row.depth === 0 && readable(row.item));
-  for (; at >= 0 && list[at].depth === 0 && readable(list[at].item); at -= 1) keys.add(list[at].key);
-  return keys;
-}
+export const bubbleOf = (row) => (row?.depth === 0 && !folded(row.item) && SPEAKERS.get(row.item?.kind)) || null;
 
 const ICONS = new Map([["thinking", "brain"], ["agent", "bot"], ["tool", "wrench"], ["message", "message-square"]]);
 

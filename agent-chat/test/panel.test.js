@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, FAILURE_LIMIT, FAILURE_LINES, PAGE, WINDOW, activity, callState, failureOf, ranState, tookText, allot, localImage, palette, say, fenced, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, latest, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, FAILURE_LIMIT, FAILURE_LINES, PAGE, WINDOW, activity, callState, failureOf, ranState, tookText, allot, localImage, palette, say, fenced, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, bubbleOf, fills, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 
@@ -158,31 +158,48 @@ test("rows ignores an open mark on an expanded item and a closed parent hides it
   assert.deepEqual(rows(null, new Map()), []);
 });
 
-test("latest marks the newest reply, and leaves every older one out", () => {
-  assert.deepEqual([...latest(rows(TURNS, new Map()))], ["r2"]);
+test("bubbleOf gives every top-level prompt the user's bubble and every top-level reply, older and newest, the agent's", () => {
+  const list = rows(TURNS, new Map());
+  assert.deepEqual(list.map((row) => [row.key, bubbleOf(row)]).filter(([, bubble]) => bubble), [["p1", "you"], ["r1", "agent"], ["p2", "you"], ["r2", "agent"]]);
 });
 
-test("latest keeps the newest reply while a prompt, a question, a tool or a sub-agent comes after it", () => {
-  const after = [...TURNS, turn("p3", [item("p3", "prompt", "expanded"), item("q", "question", "expanded"), item("tl3", "tool"), item("ag3", "agent", "folded", { transcript: [item("s9", "reply", "expanded")] })])];
-  assert.deepEqual([...latest(rows(after, new Map([["ag3", "open"]])))], ["r2"]);
+test("bubbleOf gives no bubble to thinking, tool runs, sub-agents, their rows, questions, errors or a folded reply", () => {
+  const chat = [turn("p1", [item("p1", "prompt", "expanded"), item("th", "thinking"), item("tl", "tool"), item("th2", "thinking"), item("q", "question", "expanded"), item("e", "error", "expanded"), item("ms", "message"), item("rf", "reply"),
+    item("ag", "agent", "folded", { transcript: [item("sp", "prompt", "expanded"), item("sr", "reply", "expanded"), item("st", "tool")] }), item("r", "reply", "expanded")])];
+  const list = rows(chat, new Map([["ag", "open"]]));
+  assert.ok(list.some((row) => row.depth > 0 && row.item.kind === "reply" && row.item.display === "expanded"), "an expanded sub-agent reply is listed");
+  assert.deepEqual(list.filter((row) => bubbleOf(row)).map((row) => row.key), ["p1", "r"]);
+  for (const kind of ["constructor", "toString", "", undefined]) assert.equal(bubbleOf({ depth: 0, key: "x", item: item("x", kind, "expanded") }), null, String(kind));
+  assert.equal(bubbleOf(null), null);
 });
 
-test("latest takes every reply and error in a row at the end, and stops at the first other row", () => {
-  const run = [turn("p1", [item("p1", "prompt", "expanded"), item("r0", "reply", "expanded"), item("q", "question", "expanded"), item("ra", "reply", "expanded"), item("e", "error", "expanded"), item("rb", "reply", "expanded")])];
-  assert.deepEqual([...latest(rows(run, new Map()))].sort(), ["e", "ra", "rb"]);
+test("fills give the user's and the agent's bubbles distinct tints of the pane that keep the theme's text readable at WCAG AA", () => {
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const themes = [["#ffffff", "#1f2328"], ["#f5f0e1", "#3b3a36"], ["#fafafa", "#383a42"], ["#1e1e2e", "#cdd6f4"], ["#282828", "#ebdbb2"], ["#002b36", "#93a1a1"], ["#000000", "#ffffff"], ["#0d1117ff", "#e6edf3ff"]];
+  for (const [background, foreground] of themes) {
+    const t = palette({ background, foreground });
+    const { you, agent } = fills(t);
+    for (const [name, fill] of [["you", you], ["agent", agent]]) {
+      assert.match(fill, /^#[0-9a-f]{6}$/, `${background}: ${name}`);
+      assert.notEqual(fill, background.slice(0, 7), `${background}: ${name} stands out from the pane`);
+      assert.ok(contrast(foreground.slice(0, 7), fill) >= 4.5, `${background}: ${name} text reads at WCAG AA on ${fill}`);
+    }
+    assert.notEqual(you, agent, `${background}: the two bubbles differ`);
+  }
 });
 
-test("latest stops at a row inside an opened agent, and never takes it", () => {
-  const nested = [turn("p1", [item("p1", "prompt", "expanded"), item("r0", "reply", "expanded"), item("ag", "agent", "folded", { transcript: [item("s1", "reply", "expanded")] }), item("ra", "reply", "expanded")])];
-  const list = rows(nested, new Map([["ag", "open"]]));
-  assert.deepEqual(keys(list), ["p1", "r0", "ag", "ag/s1", "ra"]);
-  assert.deepEqual([...latest(list)], ["ra"]);
-});
-
-test("latest marks nothing without a reply or an error, and never a folded narration or a question", () => {
-  const none = [turn("p1", [item("p1", "prompt", "expanded"), item("n", "narration"), item("q", "question", "expanded"), item("tl", "tool")])];
-  assert.deepEqual([...latest(rows(none, new Map()))], []);
-  assert.deepEqual([...latest([])], []);
+test("fills fall back to the theme's selection and surface when the pane color or the text color is not a solid hex color", () => {
+  for (const theme of [null, {}, { background: "#00000000", foreground: "#ffffff" }, { background: "#ffffff", foreground: "#000" }, { background: "#fff", foreground: "#000000" }, { background: "#ffffff80", foreground: "#000000" }]) {
+    const t = palette({ ...theme, selection: "#123456", surface: "#654321" });
+    assert.deepEqual(fills(t), { you: "#123456", agent: "#654321" }, JSON.stringify(theme));
+  }
 });
 
 test("indexOf falls back to the nearest listed parent of a key that went away", () => {

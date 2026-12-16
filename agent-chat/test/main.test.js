@@ -11,20 +11,25 @@ import { SLIDE_MS } from "../mods/agent-chat/card.js";
 const element = `
 const make = () => {
   let id = null;
+  const calls = [];
   const el = new Proxy(function () {}, {
     get: (_t, k) => {
       if (k === "then") return undefined;
       if (k === "__id") return id;
+      if (k === "__calls") return calls;
       return (...args) => {
+        calls.push(k);
         if (k === "child" || k === "children") for (const kid of k === "child" ? [args[0]] : args[0]) if (typeof kid === "function" && kid.__id) globalThis.tree.push([id, kid.__id]);
         if (k === "id") id = args[0];
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push(String(args[0]));
         if (k === "frames") globalThis.drawn.push("spinner");
+        if (k === "bg") globalThis.paints?.push([id, args[0]]);
         if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "bottom", "size_full", "overflow_hidden", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "key_context" || k === "tooltip" || k === "accessibility_label" || k === "disabled") globalThis.styles.push([id, k, ...args]);
         if (String(id).startsWith("chat-compose-") && ["p", "right", "text_size", "line_height"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "on_click" || k === "on_hover" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change" || k === "on_window_mouse_move") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
+        if (k === "child" && typeof args[0] === "function" && args[0].__id) globalThis.boxes?.push([args[0].__id, [...calls], [...args[0].__calls]]);
         return el;
       };
     },
@@ -64,7 +69,7 @@ const { ANSWER_WAIT_MS } = await import("../mods/agent-chat/requests.js");
 const copyOf = async (name) => (await import(`../mods/agent-chat/main.js?copy=${name}`)).default;
 const { START_KEY, START_MS, startingText } = await import("../mods/agent-chat/launch.js");
 const { stops } = await import("../mods/agent-chat/card.js");
-const { PREVIEWS, THUMB, WINDOW, indexOf, windowStart } = await import("../mods/agent-chat/panel.js");
+const { PREVIEWS, THUMB, WINDOW, fills, indexOf, palette, windowStart } = await import("../mods/agent-chat/panel.js");
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
@@ -248,6 +253,8 @@ async function open(props, Chat = AgentChat) {
 
 function draw(view) {
   globalThis.drawn = [];
+  globalThis.paints = [];
+  globalThis.boxes = [];
   globalThis.handlers = [];
   globalThis.markdown = [];
   globalThis.styles = [];
@@ -7354,7 +7361,7 @@ test("a session pane folds a run of tool calls under one row that stays open whi
   draw(view);
   const run = view.list.find((row) => row.item.kind === "run");
   assert.ok(run, "the two calls fold into one run");
-  assert.deepEqual(view.list.filter((row) => row.depth === 0).map((row) => row.item.kind), ["narration", "run"], "the skill text opens no prompt row");
+  assert.deepEqual(view.list.filter((row) => row.depth === 0).map((row) => row.item.kind), ["reply", "run"], "the skill text opens no prompt row");
   assert.deepEqual(view.list.filter((row) => row.parent === run.key).map((row) => row.item.name), ["Bash", "Skill"], "a working session shows the run's calls");
   assert.equal(view.list.at(-1).item.loaded, "Probe body.");
   draw(view);
@@ -7371,7 +7378,67 @@ test("a session pane folds a run of tool calls under one row that stays open whi
   assert.ok(globalThis.markdown.some(([, md]) => md.includes("Probe body.")), "opening the Skill call shows the skill's text");
   await hostMoves(view, [], { session_state: "idle" });
   draw(view);
-  assert.deepEqual(view.list.map((row) => row.item.kind), ["narration", "run"], "the run closes once the session is idle");
+  assert.deepEqual(view.list.map((row) => row.item.kind), ["reply", "run"], "the run closes once the session is idle");
+});
+
+test("a session pane draws every top-level reply in the agent's bubble for the whole chat, the prompt in the user's, and no other row in either fill", async () => {
+  globalThis.host.theme = () => ({ background: "#ffffff", foreground: "#1f2328", surface: "#f0f0f0", raised: "#e0e0e0", selection: "#cce0ff" });
+  const { view } = await sessionPane({ state: "running" });
+  const think = { kind: "sdk", msg: { type: "assistant", uuid: "think-1", parent_tool_use_id: null, message: { id: "m-think-1", role: "assistant", content: [{ type: "thinking", thinking: "Pondering." }] } } };
+  await hostMoves(view, [
+    { kind: "sdk", msg: sdkPrompt(2) }, { kind: "sdk", msg: sdkReply(2) }, think,
+    sdkUse(1, "Bash", { command: "ls" }), sdkDone(1, "a"), { kind: "sdk", msg: sdkReply(3) },
+    sdkUse(2, "Agent", { description: "Help" }), sdkDone(2, "done"), { kind: "sdk", msg: sdkReply(4) },
+    sdkUse(3, "SendMessage", { to: "a1", message: "Go on." }), sdkDone(3, "sent"),
+  ], { session_state: "running" });
+  draw(view);
+  const top = view.list.filter((row) => row.depth === 0);
+  const replies = top.filter((row) => row.item.kind === "reply");
+  assert.deepEqual(replies.map((row) => row.item.detail), ["Host reply 1", "Host reply 2", "Host reply 3", "Host reply 4"], "no reply folds away once a tool, an Agent call or a message follows it");
+  const prompt = top.find((row) => row.item.kind === "prompt");
+  const fillOf = (id) => globalThis.paints.filter(([at]) => at === id).map(([, color]) => color);
+  const paint = fills(palette(globalThis.host.theme()));
+  assert.notEqual(paint.you, paint.agent, "the theme gives the user and the agent different fills");
+  assert.deepEqual(fillOf(`you-${prompt.key}`), [paint.you], "the prompt bubble has the user's fill");
+  for (const row of replies) assert.deepEqual(fillOf(`reply-${row.key}`), [paint.agent], `reply ${row.item.detail}, older or newest, has the agent's fill`);
+  assert.deepEqual(top.filter((row) => row.item.kind !== "reply" && row.item.kind !== "prompt").map((row) => row.item.kind), ["run", "agent", "message"], "the tool run with its thinking, the Agent call and the message are drawn");
+  const bubbleIds = new Set([`you-${prompt.key}`, ...replies.map((row) => `reply-${row.key}`)]);
+  assert.deepEqual(globalThis.paints.filter(([id, color]) => !bubbleIds.has(id) && (color === paint.you || color === paint.agent)), [], "no other element uses a bubble fill");
+});
+
+test("a session pane fits every top-level reply bubble to its content on the left, capped at the user bubble's share of the width", async () => {
+  const { view } = await sessionPane({ state: "running" });
+  await hostMoves(view, [{ kind: "sdk", msg: sdkPrompt(2) }, { kind: "sdk", msg: sdkReply(2) }, sdkUse(1, "Bash", { command: "ls" }), sdkDone(1, "a"), { kind: "sdk", msg: sdkReply(3) }], { session_state: "idle" });
+  draw(view);
+  const top = view.list.filter((row) => row.depth === 0);
+  const replies = top.filter((row) => row.item.kind === "reply");
+  assert.ok(replies.length > 1, "older and newest replies are drawn");
+  const boxOf = (id) => globalThis.boxes.findLast(([kid]) => kid === id);
+  const caps = (calls) => calls.filter((call) => call.startsWith("max_w"));
+  const [, youSide, you] = boxOf(`you-${top.find((row) => row.item.kind === "prompt").key}`);
+  assert.ok(youSide.includes("justify_end") && caps(you).length > 0, "the user's bubble sits on the right with a width cap");
+  for (const row of replies) {
+    const [, side, reply] = boxOf(`reply-${row.key}`);
+    assert.ok(side.includes("justify_start") && !side.includes("justify_end"), `${row.key} sits on the left`);
+    assert.deepEqual(caps(reply), caps(you), `${row.key} has the user bubble's width cap`);
+    assert.ok(!reply.some((call) => ["w_full", "flex_1", "flex_grow"].includes(call)), `${row.key} fits its content`);
+  }
+});
+
+test("a session pane gives the prompt bubble its small corner at the bottom right and every top-level reply bubble its small corner at the bottom left", async () => {
+  const { view } = await sessionPane({ state: "running" });
+  await hostMoves(view, [{ kind: "sdk", msg: sdkPrompt(2) }, { kind: "sdk", msg: sdkReply(2) }, sdkUse(1, "Bash", { command: "ls" }), sdkDone(1, "a"), { kind: "sdk", msg: sdkReply(3) }], { session_state: "idle" });
+  draw(view);
+  const top = view.list.filter((row) => row.depth === 0);
+  const replies = top.filter((row) => row.item.kind === "reply");
+  assert.ok(replies.length > 1, "older and newest replies are drawn");
+  const callsOf = (id) => globalThis.boxes.findLast(([kid]) => kid === id)[2];
+  const you = callsOf(`you-${top.find((row) => row.item.kind === "prompt").key}`);
+  assert.ok(you.includes("rounded_br") && !you.includes("rounded_bl"), "the prompt bubble's small corner is at the bottom right");
+  for (const row of replies) {
+    const reply = callsOf(`reply-${row.key}`);
+    assert.ok(reply.includes("rounded_bl") && !reply.includes("rounded_br"), `${row.key} has its small corner at the bottom left`);
+  }
 });
 
 test("a selected call stays selected when a second call joins it into a run, and the selection points at the run once it folds", async () => {

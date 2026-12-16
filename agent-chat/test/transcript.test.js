@@ -30,6 +30,7 @@ test("user prompts and replies come out expanded, in order, grouped into turns",
   ]);
   assert.deepEqual(shown(turns).filter(([kind]) => kind === "prompt" || kind === "reply" || kind === "error"), [
     ["prompt", "Plan the release notes."],
+    ["reply", "I will read the changelog."],
     ["reply", "Here are the release notes.\n\n- Fixes\n- Features"],
     ["reply", "Summary added."],
     ["prompt", "/review 42"],
@@ -55,20 +56,17 @@ test("entries that are not conversation never show", () => {
   for (const id of ["x-style:0", "s-dur:0", "s-compact:0"]) assert.equal(all.find((item) => item.id === id), undefined, id);
 });
 
-test("text Claude writes before a working step is folded narration", () => {
+test("text Claude writes before a working step stays an expanded reply", () => {
   const turns = read();
-  const narration = byId(turns, "a-text-1:0");
-  assert.deepEqual([narration.kind, narration.display, narration.summary, narration.detail], ["narration", "folded", "I will read the changelog.", "I will read the changelog."]);
-  assert.deepEqual([byId(turns, "a-text-4:0").kind, byId(turns, "a-text-4:0").display], ["reply", "expanded"]);
-  assert.deepEqual([byId(turns, "a-text-2:0").kind, byId(turns, "a-text-3:0").kind], ["reply", "reply"]);
+  for (const id of ["a-text-1:0", "a-text-2:0", "a-text-3:0", "a-text-4:0"]) assert.deepEqual([byId(turns, id).kind, byId(turns, id).display], ["reply", "expanded"], id);
 });
 
-test("text stays a reply until a working step follows it", () => {
+test("text stays a reply after a working step follows it", () => {
   const reader = createReader();
   reader.push(jsonl(MAIN.slice(0, 8)));
   assert.deepEqual([byId(reader.turns(), "a-text-1:0").kind, byId(reader.turns(), "a-text-1:0").display], ["reply", "expanded"]);
   reader.push(jsonl(MAIN.slice(8, 9)));
-  assert.deepEqual([byId(reader.turns(), "a-text-1:0").kind, byId(reader.turns(), "a-text-1:0").display], ["narration", "folded"]);
+  assert.deepEqual([byId(reader.turns(), "a-text-1:0").kind, byId(reader.turns(), "a-text-1:0").display], ["reply", "expanded"]);
 });
 
 test("thinking is folded with a one-line summary and the full text", () => {
@@ -403,76 +401,46 @@ test("a question whose text names an object property gets no invented answer", (
 });
 
 const bash = (uuid) => assistant(uuid, [{ type: "tool_use", id: `t-${uuid}`, name: "Bash", input: { command: "ls" } }]);
-const stop = (wake, before = []) => {
-  const reader = createReader();
-  reader.push(jsonl([user("w-u", "Do the task.", { origin: { kind: "human" } }), ...before, assistant("w-reply", [{ type: "text", text: "All done." }]), wake, bash("w-bash")]));
-  const reply = byId(reader.turns(), "w-reply:0");
-  return [reply.kind, reply.display];
-};
 
-test("a reply that ended a stop stays a reply when Claude is woken without a prompt", () => {
+test("a reply stays an expanded reply whatever main entry follows it, for the whole chat", () => {
   const launch = [
     assistant("w-agent", [{ type: "tool_use", id: "w-ag", name: "Agent", input: { description: "Help", run_in_background: true } }]),
     result("w-agent-r", "w-ag", "Async agent launched successfully.", { isAsync: true, status: "async_launched", agentId: "w1" }),
   ];
-  const wakes = {
-    "unmatched notification": [user("w-n", "<task-notification>\n<tool-use-id>t-none</tool-use-id>\n<status>completed</status>\n</task-notification>", { origin: { kind: "task-notification" } })],
-    "matched agent notification": [user("w-n", "<task-notification>\n<tool-use-id>w-ag</tool-use-id>\n<status>completed</status>\n<result>Helped.</result>\n</task-notification>", { origin: { kind: "task-notification" } }), launch],
-    "peer message": [user("w-n", "<agent-message from=\"w1\">\nBack.\n</agent-message>", { isMeta: true, origin: { kind: "peer", from: "w1", name: "helper", body: "Back.", handback: true } }), launch],
+  const after = {
+    "tool call": [],
+    "agent notification": [user("w-n", "<task-notification>\n<tool-use-id>w-ag</tool-use-id>\n<status>completed</status>\n<result>Helped.</result>\n</task-notification>", { origin: { kind: "task-notification" } }), ...launch],
+    "peer message": [user("w-n", "<agent-message from=\"w1\">\nBack.\n</agent-message>", { isMeta: true, origin: { kind: "peer", from: "w1", name: "helper", body: "Back.", handback: true } })],
     "isMeta note": [user("w-n", "Stop hook feedback:\nOne more thing.", { isMeta: true })],
+    "informational system entry": [{ type: "system", subtype: "informational", uuid: "w-info", content: "Notice." }],
+    "tool result": [result("w-r", "t-none", "ok")],
+    "end of a stop": [{ type: "system", subtype: "turn_duration", uuid: "w-turn", hookErrors: [] }],
+    "Agent call": [assistant("w-call", [{ type: "tool_use", id: "n-ag", name: "Agent", input: { description: "Draft" } }])],
+    "SendMessage": [assistant("w-call", [{ type: "tool_use", id: "n-msg", name: "SendMessage", input: { to: "a1", message: "Go on." } }])],
   };
-  for (const [name, [wake, before]] of Object.entries(wakes)) assert.deepEqual(stop(wake, before), ["reply", "expanded"], name);
+  for (const [name, entries] of Object.entries(after)) {
+    const reader = createReader();
+    reader.push(jsonl([user("w-u", "Do the task.", { origin: { kind: "human" } }), assistant("w-reply", [{ type: "text", text: "All done." }]), ...entries, bash("w-bash"), assistant("w-last", [{ type: "text", text: "Finished." }])]));
+    for (const id of ["w-reply:0", "w-last:0"]) assert.deepEqual([byId(reader.turns(), id).kind, byId(reader.turns(), id).display], ["reply", "expanded"], `${name}: ${id}`);
+  }
 });
 
-test("other user entries that wake Claude also bound narration", () => {
-  assert.deepEqual(stop(user("w-meta", [{ type: "text", text: "Injected context." }], { isMeta: true })), ["reply", "expanded"]);
-  assert.deepEqual(stop(user("w-mixed", [{ type: "tool_result", tool_use_id: "t-none", content: "ok" }, { type: "text", text: "[Request interrupted by user]" }])), ["reply", "expanded"]);
-  assert.deepEqual(stop(user("w-caveat", "<local-command-caveat>Caveat.</local-command-caveat>", { isMeta: true })), ["reply", "expanded"]);
+test("a local command caveat shows no row", () => {
   const reader = createReader();
   reader.push(jsonl([user("w-caveat", "<local-command-caveat>Caveat.</local-command-caveat>", { isMeta: true })]));
   assert.deepEqual(reader.turns(), []);
 });
 
-test("an informational system entry does not end a stop", () => {
-  assert.deepEqual(stop({ type: "system", subtype: "informational", uuid: "w-info", content: "Notice." }), ["narration", "folded"]);
-});
-
-test("sub-agent entries read between main entries neither wake nor fold main replies", () => {
+test("a sub-agent's text stays folded inside its Agent call, and its entries leave main replies expanded", () => {
   const side = (entry) => ({ ...entry, isSidechain: true, agentId: "i1" });
-  const prompt = user("i-u", "Go.", { origin: { kind: "human" } });
-  const reply = assistant("i-reply", [{ type: "text", text: "Working on it." }]);
-  const read = (entries) => { const reader = createReader(); for (const entry of entries) reader.push(jsonl([entry]), entry.agentId ? "side" : "main"); return reader.turns(); };
-  const kind = (turns) => [byId(turns, "i-reply:0").kind, byId(turns, "i-reply:0").display];
-  assert.deepEqual(kind(read([prompt, reply, side(user("i-side-u", "Side prompt.")), bash("i-bash")])), ["narration", "folded"]);
-  assert.deepEqual(kind(read([prompt, reply, side(assistant("i-side-tool", [{ type: "tool_use", id: "t-side", name: "Bash", input: { command: "ls" } }]))])), ["reply", "expanded"]);
   const reader = createReader();
+  reader.push(jsonl([user("i-u", "Go.", { origin: { kind: "human" } }), assistant("i-reply", [{ type: "text", text: "Working on it." }])]), "main");
   reader.push(jsonl([assistant("i-call", [{ type: "tool_use", id: "i-ag", name: "Agent", input: { description: "Help" } }]), result("i-call-r", "i-ag", "done", { agentId: "i1" })]), "main");
   reader.push(jsonl([side(assistant("i-side-text", [{ type: "text", text: "Side reply." }]))]), "side");
   reader.push(jsonl([bash("i-bash-2")]), "main");
   const sideItem = byId(reader.turns(), "i-ag").transcript[0];
   assert.deepEqual([sideItem.id, sideItem.kind, sideItem.display], ["i-side-text:0", "reply", "folded"]);
-});
-
-test("the end of a stop also bounds narration", () => {
-  for (const subtype of ["turn_duration", "stop_hook_summary"]) {
-    assert.deepEqual(stop({ type: "system", subtype, uuid: `w-${subtype}`, hookErrors: [] }), ["reply", "expanded"], subtype);
-  }
-});
-
-test("a tool result alone does not end a stop", () => {
-  assert.deepEqual(stop(result("w-r", "t-none", "ok")), ["narration", "folded"]);
-});
-
-test("a reply followed by an Agent call or a SendMessage becomes narration", () => {
-  for (const call of [
-    { type: "tool_use", id: "n-ag", name: "Agent", input: { description: "Draft" } },
-    { type: "tool_use", id: "n-msg", name: "SendMessage", input: { to: "a1", message: "Go on." } },
-  ]) {
-    const reader = createReader();
-    reader.push(jsonl([user("n-u", "Go.", { origin: { kind: "human" } }), assistant("n-reply", [{ type: "text", text: "Sending it on." }]), assistant(`n-${call.name}`, [call])]));
-    const reply = byId(reader.turns(), "n-reply:0");
-    assert.deepEqual([reply.kind, reply.display], ["narration", "folded"], call.name);
-  }
+  assert.deepEqual([byId(reader.turns(), "i-reply:0").kind, byId(reader.turns(), "i-reply:0").display], ["reply", "expanded"]);
 });
 
 test("every folded branch of the fixture comes out as its own row", () => {

@@ -27,7 +27,7 @@ import { FOLDER, createPreviews } from "./preview.js";
 import { panelKey, sessionFacts } from "./session.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, callState, crewLine, codeFence, detailView, failureOf, fenced, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tookText, windowStart } from "./panel.js";
+import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, bubbleOf, callState, crewLine, codeFence, detailView, failureOf, fenced, fills, folded, follow, iconOf, indexOf, inert, keyAction, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tookText, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CLOCK_MS = 1000;
@@ -2238,8 +2238,8 @@ export default class AgentChat extends View {
 
   rowsOf(t, shown, start, selected) {
     const slots = allot(shown.map((row) => this.previewCount(row)), PREVIEWS);
-    const newest = latest(this.list);
-    return shown.map((row, at) => this.row(t, row, start + at === selected, { left: slots[at] }, newest));
+    const paint = fills(t);
+    return shown.map((row, at) => this.row(t, row, start + at === selected, { left: slots[at] }, paint));
   }
 
   partsOf(item) {
@@ -2305,7 +2305,7 @@ export default class AgentChat extends View {
       .child(div().text_size(13).text_color(t.dim).text_center().child(text));
   }
 
-  row(t, row, selected, slots = { left: 0 }, newest = new Set()) {
+  row(t, row, selected, slots = { left: 0 }, paint = fills(t)) {
     const { item, key } = row;
     const focus = selected && this.h.is_focused();
     const base = div().id(`row-${key}`).w_full().max_w(MEASURE).mx_auto().min_w(0).pl(row.depth * 16).rounded(6).border_l(2)
@@ -2314,16 +2314,17 @@ export default class AgentChat extends View {
       .on_click((_e, cx) => this.click(key, cx));
     if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
     if (item.kind === "prompt") return base.mt(14).mb(6).child(h_flex().w_full().justify_end().child(v_flex().id(`you-${key}`).min_w(0).max_w_4_5()
-      .gap(8).px(12).py(8).rounded(14).rounded_br(4).bg(t.selection).text_color(t.foreground)
+      .gap(8).px(12).py(8).rounded(14).rounded_br(4).bg(paint.you).text_color(t.foreground)
       .children(textOf(item.command) ? [this.codeBlock(t, `cmd-${key}`, { text: codeFence(item.command, "bash"), code: item.command, info: "bash" }, 14)] : item.detail ? this.markdown(t, key, item, slots, 14) : [])
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
       .when(ranWith(item), (el) => el.child(this.ranOutput(t, row)))
       .when(Boolean(item.pending), (el) => el.child(this.pendingLine(t, key, item.pending)))));
     if (item.kind === "question") return base.my(6).child(this.question(t, row));
-    const bubble = row.depth > 0 ? v_flex().gap(8).px(10) : v_flex().gap(8).px(12).py(8).rounded(10).bg(newest.has(key) ? t.raised : t.surface);
-    if (item.kind === "error") return base.my(4).child(bubble.child(div().text_size(13).text_color(t.blocked).whitespace_normal().child(say(item.detail))));
     const nested = row.depth > 0;
-    return base.my(4).child(bubble.id(`reply-${key}`).text_color(nested ? t.muted : t.foreground).children(this.markdown(t, key, item, slots, nested ? 13 : 15)));
+    if (item.kind === "error") return base.my(4).child((nested ? v_flex().px(10) : v_flex().px(12).py(8).rounded(10).bg(t.surface)).text_size(13).text_color(t.blocked).whitespace_normal().child(say(item.detail)));
+    const bubble = v_flex().id(`reply-${key}`).gap(8).px(nested ? 10 : 12);
+    const reply = bubble.text_color(nested ? t.muted : t.foreground).children(this.markdown(t, key, item, slots, nested ? 13 : 15));
+    return base.my(4).child(bubbleOf(row) ? h_flex().w_full().justify_start().child(reply.min_w(0).max_w_4_5().py(8).rounded(14).rounded_bl(4).bg(paint.agent)) : reply);
   }
 
   ranOutput(t, row) {
