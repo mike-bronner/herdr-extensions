@@ -98,8 +98,9 @@ color of the agent's status. An Ended card's bar is gray.
 
 The list reads git when it first sees a folder, when an agent stops working,
 when a local repository changes, and every 30 seconds, all while the window is
-visible, focused or not. A hidden window runs no git. A repository that changes
-while the window is hidden is read within a second of the window showing again.
+visible, focused or not. A hidden window runs no git, in the cards or in the
+spaces list. A repository that changes while the window is hidden is read within
+a second of the window showing again, in the cards and in the spaces list.
 Drawing the list runs no git. The folded rail stays as it was, with no cards.
 
 ## Close a space

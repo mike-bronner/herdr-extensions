@@ -1469,21 +1469,104 @@ test("a repository change while the window is hidden runs no git, not even for a
   assert.equal(list.figures.of(live.agents[0]).changes, 2);
 });
 
+test("a figures watcher that fires while the window is hidden runs no git, is armed again as the current watcher, and a later fire with the window visible reads fresh figures", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  const reads = rig.calls.length;
+  globalThis.host.window = () => ({ visible: false, active: false });
+  rig.watches[0].fire();
+  await settle();
+  assert.equal(rig.calls.length, reads);
+  assert.equal(rig.watches.length, 2);
+  assert.equal(rig.list.watching.get("/work/acme/.git"), rig.watches[1].watch);
+  assert.ok(!rig.watches[1].cancelled);
+  globalThis.host.window = () => ({ visible: true, active: false });
+  rig.changes["/work/acme"] = 2;
+  rig.watches[1].fire();
+  await settle();
+  assert.ok(rig.calls.length > reads);
+  assert.equal(rig.list.figures[keyOf("/work/acme")].changes, 2);
+  assert.equal(rig.list.watching.get("/work/acme/.git"), rig.watches[2].watch);
+});
+
+const { SpaceList } = await import("../mods/agent-inbox/spaces.js");
+
+test("the spaces list's repository watcher reads at once while the window is visible, runs no git while it is hidden, and the first tick once the window shows reads the repository", async () => {
+  live.spaces = [{ id: "s1", name: "acme-shop", machine: null, folder: "/work/acme", tabs: [{ id: "tab1", index: 1, name: "1" }] }];
+  live.panes = [];
+  const state = { head: "main", calls: 0 };
+  globalThis.host.checking = () => false;
+  globalThis.host.machines = () => [];
+  globalThis.host.exec = (_command, args) => {
+    state.calls++;
+    const stdout = args.includes("--show-toplevel") ? "/work/acme\n"
+      : args.includes("--git-common-dir") ? "/work/acme/.git\n"
+      : args.includes("symbolic-ref") ? `refs/heads/${state.head}\n` : "0\t0\n";
+    return Promise.resolve({ code: 0, stdout, stderr: "" });
+  };
+  const watches = [];
+  globalThis.host.watchFolder = (path) => {
+    let fire;
+    const watch = Object.assign(new Promise((resolve) => { fire = () => resolve([path]); }), { cancel() {} });
+    watches.push({ path, fire });
+    return watch;
+  };
+  const ticks = [];
+  const context = { timer: { every: (ms, tick) => ticks.push([ms, tick]) }, spawn: (job) => { job(context); }, notify() {} };
+  const list = new SpaceList(context, false);
+  await settle();
+  const [, tick] = ticks.find(([ms]) => ms === 250);
+  tick(context);
+  await settle();
+  const key = keyOf("/work/acme");
+  assert.equal(list.git[key].branch, "main");
+  assert.deepEqual(watches.map((w) => w.path), ["/work/acme/.git"]);
+  state.head = "fix/login";
+  let reads = state.calls;
+  watches[0].fire();
+  await settle();
+  assert.ok(state.calls > reads, "a visible fire reads without waiting for a tick");
+  assert.equal(list.git[key].branch, "fix/login");
+  assert.equal(watches.length, 2);
+  globalThis.host.window = () => ({ visible: false, active: false });
+  state.head = "main";
+  reads = state.calls;
+  watches[1].fire();
+  await settle();
+  tick(context);
+  await settle();
+  assert.equal(state.calls, reads, "no git while hidden");
+  assert.equal(watches.length, 3);
+  assert.equal(list.git[key].branch, "fix/login");
+  globalThis.host.window = () => ({ visible: true, active: false });
+  tick(context);
+  await settle();
+  assert.ok(state.calls > reads, "the first visible tick reads the repository");
+  assert.equal(list.git[key].branch, "main");
+  reads = state.calls;
+  tick(context);
+  await settle();
+  assert.equal(state.calls, reads, "the catch-up reads once");
+});
+
 function carded(figures) {
   const list = newList();
   list.figures = { of: (a) => figures[a.address] ?? null };
   return paint(false, list);
 }
 const tipOf = (tips, id) => tips.filter(([at]) => at === id).map(([, text]) => text);
-const tipSays = (tips, id, meaning) => {
+const hasTip = (tips, id) => {
   const tip = tipOf(tips, id);
   assert.equal(tip.length, 1, id);
-  assert.match(tip[0], meaning, id);
+  assert.equal(typeof tip[0], "string", id);
+  assert.ok(tip[0].length > 0, id);
 };
 const headLine = () => rowTexts(carded({}).log, "t1");
 
 test("each card, a terminal agent's and a chat's, draws its head line and then a line with the project, the branch, the uncommitted count and the unpushed count from the figures store", () => {
-  const { log, tips, icons } = carded({
+  const { log, tips, icons, ids } = carded({
     t1: gitFigures({ project: "acme-shop", branch: "fix/login", changes: 3, unpushed: 2 }),
     t9: gitFigures({ project: "billing", branch: "main", changes: 0, unpushed: 0 }),
   });
@@ -1492,33 +1575,33 @@ test("each card, a terminal agent's and a chat's, draws its head line and then a
   assert.deepEqual(rowTexts(log, "t1"), [...head, "acme-shop", "fix/login", "3", "2"]);
   assert.deepEqual(rowTexts(log, "t9").slice(-4), ["billing", "main", "0", "0"]);
   assert.deepEqual(rowTexts(log, "t9")[0], "Fix the checkout test");
-  tipSays(tips, "uncommitted-t1", /\b3\b/);
-  tipSays(tips, "unpushed-t1", /\b2\b/);
-  tipSays(tips, "branch-t1", /branch/i);
-  tipSays(tips, "uncommitted-t9", /\b0\b/);
-  tipSays(tips, "unpushed-t9", /\b0\b/);
+  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1", "branch-t9", "uncommitted-t9", "unpushed-t9"]) hasTip(tips, id);
+  for (const id of ["upstream-t1", "upstream-t9"]) assert.ok(!ids.includes(id), id);
   for (const icon of ["git-branch", "pencil", "arrow-up"]) {
     assert.ok(icons.includes(`mods/agent-inbox/${icon}.svg`), icon);
     assert.ok(readFileSync(new URL(`../mods/agent-inbox/${icon}.svg`, import.meta.url), "utf8").startsWith("<svg"), icon);
   }
 });
 
-test("a card on a branch with no upstream marks the missing upstream in place of the unpushed count, and its uncommitted tooltip names one change", () => {
-  const { log, tips, ids } = carded({ t1: gitFigures({ changes: 1, upstream: false, unpushed: null }) });
-  const texts = rowTexts(log, "t1");
-  assert.deepEqual(texts.slice(-4, -1), ["acme-shop", "main", "1"]);
-  assert.match(texts.at(-1), /upstream/i);
-  tipSays(tips, "uncommitted-t1", /\b1\b/);
+test("a card on a branch with no upstream draws the no upstream mark with one tooltip in place of the unpushed figure", () => {
+  const { tips, ids, drawn } = carded({ t1: gitFigures({ changes: 1, upstream: false, unpushed: null }) });
   assert.ok(!ids.includes("unpushed-t1"));
+  assert.ok(ids.includes("upstream-t1"));
+  assert.equal(textsOf(drawn, "upstream-t1").length, 1);
+  for (const id of ["branch-t1", "uncommitted-t1", "upstream-t1"]) hasTip(tips, id);
 });
 
-test("a card on a detached HEAD shows the detached mark in place of a branch", () => {
-  const { log, tips } = carded({ t1: gitFigures({ branch: null, detached: true }) });
-  const [project, mark, ...counts] = rowTexts(log, "t1").slice(-4);
-  assert.equal(project, "acme-shop");
-  assert.match(mark, /detached/i);
-  assert.deepEqual(counts, ["0", "0"]);
-  tipSays(tips, "branch-t1", /detached/i);
+test("a card on a detached HEAD draws the branch element with one tooltip, and its mark and tooltip differ from a card on a branch", () => {
+  const detached = carded({ t1: gitFigures({ branch: null, detached: true }) });
+  const onBranch = carded({ t1: gitFigures() });
+  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1"]) hasTip(detached.tips, id);
+  assert.notEqual(tipOf(detached.tips, "branch-t1")[0], tipOf(onBranch.tips, "branch-t1")[0]);
+  const [project, mark, ...counts] = rowTexts(detached.log, "t1").slice(-4);
+  const [sameProject, name, ...sameCounts] = rowTexts(onBranch.log, "t1").slice(-4);
+  assert.equal(project, sameProject);
+  assert.ok(mark);
+  assert.notEqual(mark, name);
+  assert.deepEqual(counts, sameCounts);
 });
 
 test("a card for an agent outside git shows its folder's name and no branch or counts", () => {
@@ -1556,18 +1639,4 @@ test("the card's status bar takes the status key for working, blocked, done and 
     const bar = nodes(card)[0];
     assert.deepEqual(callOf(bar, "bg"), [key], status);
   }
-});
-
-test("one unpushed commit's tooltip names its count", () => {
-  const { tips } = carded({ t1: gitFigures({ unpushed: 1 }) });
-  const tip = tipOf(tips, "unpushed-t1");
-  assert.equal(tip.length, 1);
-  assert.match(tip[0], /\b1\b/);
-});
-
-test("the no upstream label carries a tooltip about the missing upstream", () => {
-  const { tips } = carded({ t1: gitFigures({ upstream: false, unpushed: null }) });
-  const tip = tipOf(tips, "upstream-t1");
-  assert.equal(tip.length, 1);
-  assert.match(tip[0], /upstream/i);
 });

@@ -89,6 +89,7 @@ export class SpaceList {
     this.ready = {};
     this.at = {};
     this.watching = new Map();
+    this.missed = new Set();
     this.shown = new Set(spaces().map((s) => s.id));
     this.born = {};
     this.pressed = null;
@@ -137,7 +138,8 @@ export class SpaceList {
       this.watching.delete(repo);
       pending.cancel();
     }
-    const due = new Set([...keys].filter((k) => !(k in this.git)));
+    const due = new Set([...keys].filter((k) => !(k in this.git) || this.missed.has(k)));
+    this.missed.clear();
     for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
     this.at = at;
     const busy = {};
@@ -299,7 +301,8 @@ export class SpaceList {
           const mine = JSON.stringify([null, repo]);
           const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
           if (!keys.length) break;
-          this.refreshGit(keys, cx);
+          if (window()?.visible) this.refreshGit(keys, cx);
+          else for (const k of keys) this.missed.add(k);
           current = watchFolder(repo);
           this.watching.set(repo, current);
         }
