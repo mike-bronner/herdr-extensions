@@ -45,8 +45,8 @@ const rows = (c) => {
     ...Object.entries(DESKTOPS).flatMap(([desk, rgb]) => {
       const glass = over(c.chrome, rgb);
       return [
-        [`a hovered row on glass over a ${desk} desktop`, over(c.hover, glass)],
-        [`a selected row on glass over a ${desk} desktop`, over(c.selected, glass)],
+        [`a hovered row or a resting source-list agent row on glass over a ${desk} desktop`, over(c.hover, glass)],
+        [`a selected row or a hovered source-list agent row on glass over a ${desk} desktop`, over(c.selected, glass)],
       ];
     }),
   ]);

@@ -120,8 +120,10 @@ A layout can draw the list as a Mac source list in place of cards. Set
 "content": { "mod": "agent-inbox", "props": { "part": "agents", "style": "source-list" } }
 ```
 
-- Each agent is a flat row, with no border and no background. The focused
-  agent's row has the theme's accent color, as a focused card does.
+- Each agent is a rounded row with no border and a faint fill, the theme's
+  hover color, so rows stay apart without boxes inside boxes. Under the
+  pointer a row takes the theme's selected color. The focused agent's row has
+  the theme's accent color, as a focused card does.
 - The list's heading is smaller, semibold and muted.
 - Each status keeps a mark of its own shape, so color is never its only
   signal: `!` for Needs you, a filled dot for Done, a spinner for Working, a
