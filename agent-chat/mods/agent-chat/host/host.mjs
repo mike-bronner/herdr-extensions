@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, chmodSync, constants, copyFileSync, cpSync, createReadStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -58,6 +58,9 @@ const LIMITS = {
   folderName: 200,
   mise: 5000,
   git: 5000,
+  gh: 15000,
+  refresh: 60000,
+  toolOutput: 64 * KIB,
   settle: 400,
   quiet: 90000,
   interruptWait: 8000,
@@ -402,10 +405,62 @@ function loadMise(cwd) {
   } catch {}
 }
 
+const TOOLS = new Set();
+const TOOL_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" };
+
+function runTool(name, args, cwd, wait, done) {
+  const file = onPath(name);
+  if (!file) return done({ missing: true, error: new Error(`${name} is not on the PATH`) });
+  const child = execFile(file, args, { cwd, encoding: "utf8", timeout: wait, killSignal: "SIGKILL", maxBuffer: LIMITS.toolOutput, env: { ...process.env, ...TOOL_ENV } }, (error, out, err) => {
+    TOOLS.delete(child);
+    done({ error, out, err, killed: Boolean(error?.killed || error?.signal) });
+  });
+  TOOLS.add(child);
+}
+
+function stopTools() {
+  for (const child of TOOLS) child.kill("SIGKILL");
+  TOOLS.clear();
+}
+
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+const plain = (text) => typeof text === "string" && !CONTROL.test(text);
+
 function readBranch(cwd, done) {
-  const git = onPath("git");
-  if (!git) return done(null);
-  execFile(git, ["symbolic-ref", "--short", "-q", "HEAD"], { cwd, encoding: "utf8", timeout: LIMITS.git, killSignal: "SIGKILL" }, (error, out) => done(error ? null : out.trim() || null));
+  runTool("git", ["symbolic-ref", "--short", "-q", "HEAD"], cwd, LIMITS.git, ({ error, out, killed }) => {
+    if (killed) return done(undefined);
+    const name = error ? "" : out.trim();
+    done(name && plain(name) ? name : null);
+  });
+}
+
+function readUpstream(cwd, branch, done) {
+  runTool("git", ["for-each-ref", "--format=%(upstream:short)%09%(upstream:track,nobracket)", `refs/heads/${branch}`], cwd, LIMITS.git, ({ error, out, killed }) => {
+    if (killed) return done(undefined);
+    const [name, track = ""] = error ? [] : out.replace(/\n$/, "").split("\t");
+    if (!name || !plain(name) || track === "gone") return done(null);
+    const count = (word) => Number(track.match(new RegExp(`\\b${word} (\\d+)\\b`))?.[1] ?? 0);
+    done({ name, ahead: count("ahead"), behind: count("behind") });
+  });
+}
+
+const PR_FIELDS = "{number, title, state, author: .author.login, comments: (.comments | length), url}";
+const PR_STATES = new Set(["OPEN", "CLOSED", "MERGED"]);
+
+function readPr(cwd, done) {
+  runTool("gh", ["pr", "view", "--json", "number,title,state,author,comments,url", "--jq", PR_FIELDS], cwd, LIMITS.gh, ({ missing, error, out, err, killed }) => {
+    if (killed) return done(undefined);
+    if (missing) return done({ status: "unavailable" });
+    if (error) return done({ status: /no pull requests found/i.test(err ?? "") ? "none" : "unavailable" });
+    let pr;
+    try {
+      pr = JSON.parse(out);
+    } catch {
+      return done({ status: "unavailable" });
+    }
+    const valid = isObject(pr) && Number.isSafeInteger(pr.number) && pr.number > 0 && plain(pr.title) && PR_STATES.has(pr.state) && plain(pr.author) && Number.isSafeInteger(pr.comments) && pr.comments >= 0 && typeof pr.url === "string" && /^https:\/\/[\x21-\x7e]+$/.test(pr.url);
+    done(valid ? { status: "found", number: pr.number, title: pr.title, state: pr.state, author: pr.author, comments: pr.comments, url: pr.url } : { status: "unavailable" });
+  });
 }
 
 function childEnv() {
@@ -1489,7 +1544,7 @@ async function run(args) {
   for (const name of SIGNALS) process.on(name, catchSignal);
   const defaults = await settingsDefaults(sdk, process.cwd());
   const now = Date.now();
-  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), config_dir: resolve(claudeFolder()), branch: null, model: opts.model ?? defaults.model, permission_mode: opts.permissionMode ?? defaults.mode, effort: defaults.effort, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, ended: null };
+  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), config_dir: resolve(claudeFolder()), machine: hostname(), branch: null, upstream: null, pr: null, model: opts.model ?? defaults.model, permission_mode: opts.permissionMode ?? defaults.mode, effort: defaults.effort, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, ended: null };
   let pending = null;
   let lost = false;
   const saveState = () => {
@@ -1533,16 +1588,26 @@ async function run(args) {
     if (!pending && !state.ended && !lost) pending = setImmediate(saveState);
   };
   saveState();
-  let branchReads = 0;
-  const branch = () => {
-    const read = ++branchReads;
+  let factReads = 0;
+  const facts = () => {
+    const read = ++factReads;
+    const set = (patch) => {
+      if (read !== factReads || lost) return false;
+      const fresh = Object.entries(patch).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(state[key]));
+      Object.assign(state, Object.fromEntries(fresh));
+      if (fresh.length) changed();
+      return true;
+    };
     readBranch(state.cwd, (name) => {
-      if (read !== branchReads || name === state.branch) return;
-      state.branch = name;
-      changed();
+      if (name === undefined) return;
+      if (!name) return set({ branch: null, upstream: null, pr: { status: "unavailable" } });
+      if (!set(name === state.branch ? {} : { branch: name, upstream: null, pr: null })) return;
+      readUpstream(state.cwd, name, (upstream) => upstream !== undefined && set({ upstream }));
+      readPr(state.cwd, (pr) => pr !== undefined && set({ pr }));
     });
   };
-  branch();
+  facts();
+  const refresh = setInterval(facts, LIMITS.refresh);
   const log = createLog(dir, state, changed);
   const notices = createNotices(log);
   const live = createLive(dir, runNumber);
@@ -1559,6 +1624,8 @@ async function run(args) {
     talk?.halt();
     outputs.close();
     clearInterval(beat);
+    clearInterval(refresh);
+    stopTools();
     clearImmediate(pending);
     live.stop();
     loseLock({ lost: true });
@@ -1658,7 +1725,7 @@ async function run(args) {
           if (msg.type === "assistant") live.assistant(msg, line.seq);
           if (msg.type === "result") {
             live.turnEnded();
-            branch();
+            facts();
           }
           observe(state, msg);
           outputs.observe(msg);
@@ -1716,6 +1783,8 @@ async function run(args) {
   notices.flush();
   log({ kind: "exit", code: outcome.code, signal: outcome.signal ?? null, reason: outcome.reason, error: outcome.error ?? null, unsent });
   clearInterval(beat);
+  clearInterval(refresh);
+  stopTools();
   live.close();
   state.queue.items = [];
   countSpend();

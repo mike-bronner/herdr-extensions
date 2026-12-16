@@ -174,7 +174,10 @@ uses is stated there.
 | attach read | 1 MiB | Log the mod reads when it attaches |
 | retention | 30 days | How long an ended or lost host's folder stays |
 | mise wait | 5 s | Run time of `mise env` when the host loads a folder's environment |
-| git wait | 5 s | Run time of the `git` call that reads `state.json` `branch` |
+| git wait | 5 s | Run time of each `git` call that reads `state.json` `branch` or `upstream` |
+| gh wait | 15 s | Run time of the `gh` call that reads `state.json` `pr` |
+| refresh | 60 s | Time between two reads of `branch`, `upstream` and `pr` with no `result` |
+| tool output | 64 KiB | Output one `git` or `gh` call may print. A call that prints more is ended and counts as failed |
 | settle | 400 ms | Wait after a `result` before the host sets `idle`, when Claude Code sends no `session_state_changed` |
 | quiet | 90 s | Time a running turn may pass with no output from Claude Code before the host writes a notice |
 | interrupt wait | 8 s | Time Claude Code has to end the turn after `interrupt`, before the host ends Claude Code |
@@ -743,7 +746,10 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   "session_id": "5f0c…",
   "cwd": "/Users/you/Developer/project",
   "config_dir": "/Users/you/.claude",
+  "machine": "studio.local",
   "branch": "main",
+  "upstream": {"name": "origin/main", "ahead": 2, "behind": 0},
+  "pr": {"status": "found", "number": 42, "title": "Show the session panel", "state": "OPEN", "author": "octocat", "comments": 3, "url": "https://github.com/acme/repo/pull/42"},
   "model": "claude-opus-5-5",
   "permission_mode": "default",
   "effort": null,
@@ -794,12 +800,54 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
     is queued. Once the first `session_state_changed` has come, the host
     derives nothing more and waits for Claude Code's own `idle`. When
     events come, Claude Code's `running` comes before `system/init`.
+- `machine` is the host name of the computer the host runs on, so for a
+  remote session it names the remote machine. A host before 1.16.0 writes
+  none.
+- `branch`, `upstream` and `pr` are the session facts. The host reads them
+  in `cwd`, on the machine it runs on, at start, after each `result`, and
+  every **refresh**. Each read runs apart from the chat, so a slow or hung
+  `git` or `gh` never holds up a turn or a command. Only the newest read's
+  answers count. A `git` or `gh` call past its wait is killed and changes
+  nothing, so each field keeps its last value. When a read finds a branch
+  other than `branch`, the host sets `upstream` and `pr` to null before it
+  reads them for the new branch, so a call past its wait leaves them null
+  and never pairs the new branch with the old branch's values. The host
+  kills any call
+  still running when it ends. Each call runs with `GIT_TERMINAL_PROMPT=0`
+  and `GH_PROMPT_DISABLED=1`, so neither tool asks for input. None of these
+  reads writes a notice. A host before 1.16.0 writes no `upstream` and no
+  `pr`, and a mod treats either as unknown.
 - `branch` is the git branch of `cwd`, from `git symbolic-ref --short -q
-  HEAD` run in `cwd` at start and after each `result`. Only the newest
-  read's answer counts. It is null until the first read ends. It is also
-  null when `cwd` is not in a git repository, `HEAD` is detached, git is
-  not on the `PATH`, or git does not answer within **git wait**. A mod
-  treats an absent `branch` as unknown.
+  HEAD`. It is null until the first read ends. It is also null when `cwd`
+  is not in a git repository, `HEAD` is detached, git is not on the
+  `PATH`, git prints more than **tool output**, or the name holds a control
+  character (U+0000 to U+001F or U+007F to U+009F). A mod treats an
+  absent `branch` as unknown.
+- `upstream` is `{name, ahead, behind}` for `branch`, from `git
+  for-each-ref --format=%(upstream:short)%09%(upstream:track,nobracket)
+  refs/heads/<branch>`. `name` is the upstream, such as `origin/main`.
+  `ahead` counts the commits on `branch` that are not on the upstream, and
+  `behind` the commits on the upstream that are not on `branch`, both 0
+  when the two are level. The counts come from the last fetch, because the
+  host never fetches. `upstream` is null when `branch` is null, the branch
+  has no upstream, its upstream is gone, its name holds a control
+  character, or the read fails.
+- `pr` is the pull request of `branch`, from `gh pr view --json
+  number,title,state,author,comments,url`, or null until the first read ends.
+  `status` is one of these:
+  - `found`: the read gave a valid pull request. `number` is its number,
+    `title` its title, `state` one of `OPEN`, `CLOSED` or `MERGED`,
+    `author` its author's login, `comments` the count of its comments, and
+    `url` its `https://` link. With no argument, gh can give a closed or
+    merged pull request of the branch, so a mod reads `state` before it
+    treats the pull request as open. `title` and `author` hold no control
+    character, and `url` holds only printable ASCII.
+  - `none`: gh says the branch has no pull request.
+  - `unavailable`: the host cannot tell. `branch` is null, gh is not on
+    the `PATH`, gh is not logged in, the repository has no GitHub remote,
+    or gh gave anything else, such as a link that is not `https://`, a
+    `state` that is not one of the three, a control character in `title`,
+    `author` or `url`, or more than **tool output**.
 - `model` starts as `--model`, or the settings' `model`, or null, then
   follows each `system/init` and `set_model` result. `permission_mode`
   starts as the `permissionMode` the host passes (see "SDK options"), then

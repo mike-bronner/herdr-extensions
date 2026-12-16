@@ -3,14 +3,17 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SOURCE = fileURLToPath(new URL("../mods/agent-chat/host/", import.meta.url));
 const FAKE = fileURLToPath(new URL("./fixtures/fake-claude.mjs", import.meta.url));
 const STREAM = fileURLToPath(new URL("./fixtures/stream/", import.meta.url));
-const NODE_DIR = dirname(process.execPath);
+const NODE_DIR = mkdtempSync(join(tmpdir(), "agent-chat-node-"));
+symlinkSync(process.execPath, join(NODE_DIR, "node"));
+process.on("exit", () => rmSync(NODE_DIR, { recursive: true, force: true }));
+const TEST_PATH = `${NODE_DIR}:/bin:/usr/bin`;
 const KIB = 1024;
 const LIMITS = {
   beat: 2000,
@@ -228,7 +231,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.15.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.16.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -391,13 +394,21 @@ test("settings the SDK cannot resolve start the session in ask mode with adaptiv
   assert.match(notice.text, /could not be read.*no settings engine/);
 });
 
-function fakeGit(ctx, script) {
+const NO_PR = `echo 'no pull requests found for branch "main"' >&2\nexit 1`;
+
+function fakeGit(ctx, script, gh = NO_PR) {
   const bin = join(ctx.base, "git-bin");
   const calls = join(ctx.base, "git-calls");
+  const ghCalls = join(ctx.base, "gh-calls");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s %s\\n' "$PWD" "$*" >> '${calls}'\n${script}\n`);
   chmodSync(join(bin, "git"), 0o755);
-  return { env: { PATH: `${bin}:${NODE_DIR}` }, calls: () => (existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : []) };
+  if (gh !== null) {
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s|%s|%s|%s\\n' "$PWD" "$GH_PROMPT_DISABLED" "$GIT_TERMINAL_PROMPT" "$*" >> '${ghCalls}'\n${gh}\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+  }
+  const lines = (path) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : []);
+  return { env: { PATH: `${bin}:${NODE_DIR}` }, calls: () => lines(calls), branchCalls: () => lines(calls).filter((line) => line.endsWith(" symbolic-ref --short -q HEAD")), ghCalls: () => lines(ghCalls) };
 }
 
 const RESULT = fixture("plain").find((line) => line.dir === "out" && line.msg.type === "result").msg;
@@ -413,7 +424,7 @@ test("state.json branch is the session folder's git branch, read at start and ag
   writeFileSync(name, "feat/agent-chat\n");
   writeFileSync(gate, "");
   await waitFor(() => state(ctx).branch === "feat/agent-chat");
-  assert.deepEqual(git.calls(), [`${ctx.project} symbolic-ref --short -q HEAD`, `${ctx.project} symbolic-ref --short -q HEAD`]);
+  assert.deepEqual(git.branchCalls(), [`${ctx.project} symbolic-ref --short -q HEAD`, `${ctx.project} symbolic-ref --short -q HEAD`]);
 });
 
 const GIT_CALL = (ctx) => `n=0\nwhile read -r _; do n=$((n+1)); done < '${join(ctx.base, "git-calls")}'`;
@@ -444,7 +455,7 @@ test("a git that runs past the git wait is killed, branch stays null, the host g
   assert.deepEqual([state(ctx).branch, state(ctx).ended, run.child.exitCode], [null, null, null]);
   result();
   await waitFor(() => state(ctx).branch === "main");
-  assert.equal(git.calls().length, 2);
+  assert.equal(git.branchCalls().length, 2);
 });
 
 test("only the newest branch read sets state.json branch, so a slow older read that ends last changes nothing", async (t) => {
@@ -454,25 +465,258 @@ test("only the newest branch read sets state.json branch, so a slow older read t
   await waitFor(() => state(ctx).branch === "new");
   await sleep(1500);
   assert.equal(state(ctx).branch, "new");
-  assert.equal(git.calls().length, 2);
+  assert.equal(git.branchCalls().length, 2);
 });
 
 for (const [why, script] of Object.entries({ "is not in a git repository": "echo 'fatal: not a git repository' >&2\nexit 128", "has a detached HEAD": "exit 1", "prints no branch": "exit 0" })) {
-  test(`state.json branch stays null when the session folder ${why}`, async (t) => {
+  test(`state.json branch and upstream stay null, and pr is unavailable with no gh call, when the session folder ${why}`, async (t) => {
     const ctx = setup(t);
     const git = fakeGit(ctx, script);
     start(ctx, ["run", "--id", ID], { wire: custom(ctx, []), hold: true, env: git.env });
-    await waitFor(() => git.calls().length);
-    await sleep(200);
-    assert.equal(state(ctx).branch, null);
+    const current = await waitFor(() => state(ctx).pr && state(ctx));
+    assert.deepEqual([current.branch, current.upstream, current.pr], [null, null, { status: "unavailable" }]);
+    assert.deepEqual([git.calls().length, git.ghCalls()], [1, []]);
   });
 }
 
-test("state.json branch is null when no git is on the PATH", async (t) => {
+test("state.json branch and upstream are null and pr is unavailable when no git is on the PATH", async (t) => {
   const ctx = setup(t);
   start(ctx, ["run", "--id", ID], { wire: custom(ctx, []), hold: true });
-  const current = await waitFor(() => state(ctx).segments.length && state(ctx));
-  assert.equal(current.branch, null);
+  const current = await waitFor(() => state(ctx).pr && state(ctx));
+  assert.deepEqual([current.branch, current.upstream, current.pr], [null, null, { status: "unavailable" }]);
+});
+
+const GIT_FACTS = (ctx, upstream = "origin/main\\tahead 2, behind 1") => `case "$1" in\n  symbolic-ref) read -r b < '${join(ctx.base, "branch")}'; echo "$b" ;;\n  for-each-ref) printf '${upstream}\\n' ;;\nesac`;
+const PR_JSON = { number: 42, title: "Show the session panel", state: "OPEN", author: "octocat", comments: 3, url: "https://github.com/acme/repo/pull/42" };
+const ghPrints = (doc) => `printf '%s\\n' '${JSON.stringify(doc)}'`;
+
+function factsRun(t, { git, gh, limits = {}, branch = "main", hold = true } = {}) {
+  const ctx = setup(t, { limits });
+  writeFileSync(join(ctx.base, "branch"), `${branch}\n`);
+  const tools = fakeGit(ctx, git ? git(ctx) : GIT_FACTS(ctx), typeof gh === "function" ? gh(ctx) : gh);
+  const gate = join(ctx.base, "gate-result");
+  const run = start(ctx, ["run", "--id", ID], { wire: custom(ctx, [{ dir: "await", msg: gate }, RESULT]), hold, env: tools.env });
+  return { ctx, tools, run, result: () => writeFileSync(gate, "") };
+}
+
+test("state.json names the machine, folder, branch, upstream with ahead and behind counts, and the branch's pull request", async (t) => {
+  const { ctx, tools } = factsRun(t, { gh: ghPrints(PR_JSON) });
+  const current = await waitFor(() => state(ctx).pr && state(ctx).upstream && state(ctx));
+  assert.deepEqual(
+    { machine: current.machine, cwd: current.cwd, branch: current.branch, upstream: current.upstream, pr: current.pr },
+    { machine: hostname(), cwd: ctx.project, branch: "main", upstream: { name: "origin/main", ahead: 2, behind: 1 }, pr: { status: "found", ...PR_JSON } },
+  );
+  assert.ok(tools.calls().includes(`${ctx.project} for-each-ref --format=%(upstream:short)%09%(upstream:track,nobracket) refs/heads/main`));
+  const [call] = tools.ghCalls();
+  const [where, noPrompt, noTerminalPrompt, args] = call.split("|");
+  assert.deepEqual([where, noPrompt, noTerminalPrompt], [ctx.project, "1", "0"]);
+  assert.match(args, /^pr view --json number,title,state,author,comments,url --jq /);
+});
+
+for (const [why, track, upstream] of [
+  ["is in step with its upstream", "origin/main\\t", { name: "origin/main", ahead: 0, behind: 0 }],
+  ["is only behind its upstream", "origin/main\\tbehind 7", { name: "origin/main", ahead: 0, behind: 7 }],
+  ["is only ahead of its upstream", "origin/main\\tahead 4", { name: "origin/main", ahead: 4, behind: 0 }],
+  ["has no upstream", "\\t", null],
+  ["has an upstream that is gone", "origin/main\\tgone", null],
+]) {
+  test(`state.json upstream follows git when the branch ${why}`, async (t) => {
+    const { ctx } = factsRun(t, { git: (ctx) => GIT_FACTS(ctx, track) });
+    const current = await waitFor(() => state(ctx).pr && state(ctx));
+    await sleep(200);
+    assert.deepEqual(state(ctx).upstream, upstream);
+    assert.equal(current.branch, "main");
+  });
+}
+
+for (const [why, gh, pr] of [
+  ["gh finds no pull request for the branch", NO_PR, { status: "none" }],
+  ["gh is not logged in", "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 4", { status: "unavailable" }],
+  ["the repository has no GitHub remote", "echo 'none of the git remotes configured for this repository point to a known GitHub host' >&2\nexit 1", { status: "unavailable" }],
+  ["gh prints no JSON", "echo 'not json'", { status: "unavailable" }],
+  ["gh prints a pull request with a link that is not https", ghPrints({ ...PR_JSON, url: "javascript:alert(1)" }), { status: "unavailable" }],
+  ["gh prints a pull request with a field missing", ghPrints({ ...PR_JSON, author: undefined }), { status: "unavailable" }],
+  ["gh prints a merged pull request", ghPrints({ ...PR_JSON, state: "MERGED" }), { status: "found", ...PR_JSON, state: "MERGED" }],
+  ["gh prints a closed pull request", ghPrints({ ...PR_JSON, state: "CLOSED" }), { status: "found", ...PR_JSON, state: "CLOSED" }],
+  ["gh prints a pull request with an unknown state", ghPrints({ ...PR_JSON, state: "DRAFT" }), { status: "unavailable" }],
+  ["gh prints a pull request with no state", ghPrints({ ...PR_JSON, state: undefined }), { status: "unavailable" }],
+  ["gh prints a title holding an OSC escape", ghPrints({ ...PR_JSON, title: "Fix \u001b]8;;https://evil.example\u0007this\u001b]8;;\u0007" }), { status: "unavailable" }],
+  ["gh prints a title holding a C1 control character", ghPrints({ ...PR_JSON, title: "Fix \u009b31m" }), { status: "unavailable" }],
+  ["gh prints an author holding a control character", ghPrints({ ...PR_JSON, author: "octo\u001b[2Jcat" }), { status: "unavailable" }],
+  ["gh prints a link holding ESC and BEL", ghPrints({ ...PR_JSON, url: "https://github.com/acme/repo/pull/42\u001b]0;x\u0007" }), { status: "unavailable" }],
+  ["gh prints a link holding a character outside printable ASCII", ghPrints({ ...PR_JSON, url: "https://gith\u00fcb.com/acme/repo/pull/42" }), { status: "unavailable" }],
+]) {
+  test(`state.json pr is ${pr.status} when ${why}, and the host writes no notice`, async (t) => {
+    const { ctx } = factsRun(t, { gh });
+    await waitFor(() => state(ctx).pr);
+    assert.deepEqual(state(ctx).pr, pr);
+    assert.deepEqual(kinds(log(ctx), "notice"), []);
+  });
+}
+
+test("state.json pr is unavailable when no gh is on the PATH, and no folder on a test PATH holds a gh", async (t) => {
+  const { ctx, tools } = factsRun(t, { gh: null });
+  await waitFor(() => state(ctx).pr);
+  assert.deepEqual(state(ctx).pr, { status: "unavailable" });
+  const folders = [...tools.env.PATH.split(":"), ...TEST_PATH.split(":")];
+  assert.deepEqual(folders.filter((folder) => existsSync(join(folder, "gh"))), []);
+});
+
+const counter = (file) => `echo x >> '${file}'\nn=0\nwhile read -r _; do n=$((n+1)); done < '${file}'`;
+const pidsOf = (file) => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(Number) : []);
+
+test("a branch change never pairs the new branch with the old branch's upstream or pull request, even while gh hangs", async (t) => {
+  const git = (ctx) => `read -r b < '${join(ctx.base, "branch")}'\ncase "$1" in\n  symbolic-ref) echo "$b" ;;\n  for-each-ref) printf 'origin/%s\\tahead 1\\n' "$b" ;;\nesac`;
+  const gh = (ctx) => `${counter(join(ctx.base, "gh-n"))}\n[ "$n" -gt 1 ] && echo $$ >> '${join(ctx.base, "gh-pids")}' && exec /bin/sleep 30\n${ghPrints(PR_JSON)}`;
+  const { ctx, result } = factsRun(t, { git, gh, limits: { gh: 1500 } });
+  await waitFor(() => state(ctx).pr?.status === "found" && state(ctx).upstream?.name === "origin/main");
+  writeFileSync(join(ctx.base, "branch"), "feat/other\n");
+  const seen = [];
+  const sample = setInterval(() => {
+    try {
+      seen.push(state(ctx));
+    } catch {}
+  }, 10);
+  t.after(() => clearInterval(sample));
+  result();
+  const [pid] = await waitFor(() => pidsOf(join(ctx.base, "gh-pids")).length && pidsOf(join(ctx.base, "gh-pids")));
+  await waitFor(() => !alive(pid), 5000);
+  await sleep(200);
+  clearInterval(sample);
+  const mixed = seen.filter((doc) => doc.branch === "feat/other" && (doc.pr !== null || doc.upstream?.name === "origin/main"));
+  assert.deepEqual(mixed, []);
+  assert.deepEqual([state(ctx).branch, state(ctx).upstream, state(ctx).pr], ["feat/other", { name: "origin/feat/other", ahead: 1, behind: 0 }, null]);
+});
+
+test("a branch name holding a control character publishes branch and upstream as null and pr as unavailable, with no gh call", async (t) => {
+  const { ctx, tools } = factsRun(t, { branch: "feat\u001b[31m" });
+  const current = await waitFor(() => state(ctx).pr && state(ctx));
+  assert.deepEqual([current.branch, current.upstream, current.pr], [null, null, { status: "unavailable" }]);
+  assert.deepEqual(tools.ghCalls(), []);
+});
+
+test("an upstream name holding a control character publishes upstream as null", async (t) => {
+  const { ctx, tools } = factsRun(t, { git: (ctx) => GIT_FACTS(ctx, "origin/\\033]0;x\\007main\\tahead 1"), gh: ghPrints(PR_JSON) });
+  await waitFor(() => state(ctx).pr?.status === "found" && tools.calls().some((call) => call.includes(" for-each-ref ")));
+  await sleep(200);
+  assert.deepEqual([state(ctx).branch, state(ctx).upstream], ["main", null]);
+});
+
+test("a lock lost while gh hangs kills gh, and no git or gh call follows", async (t) => {
+  const pids = (ctx) => join(ctx.base, "gh-pids");
+  const hang = (ctx) => `echo $$ >> '${pids(ctx)}'\nexec /bin/sleep 30`;
+  const { ctx, tools, run } = factsRun(t, { gh: hang, limits: { refresh: 200 } });
+  await waitFor(() => pidsOf(pids(ctx)).length);
+  writeFileSync(join(folder(ctx), "lock"), JSON.stringify({ pid: process.pid, at: Date.now() }));
+  await waitFor(() => /exit lock-lost/.test(run.stdout()), 3 * LIMITS.beat);
+  const calls = [tools.calls().length, tools.ghCalls().length];
+  const result = await run.done;
+  assert.equal(result.code, 1);
+  await waitFor(() => pidsOf(pids(ctx)).every((pid) => !alive(pid)), 3000);
+  await sleep(500);
+  assert.deepEqual([tools.calls().length, tools.ghCalls().length], calls);
+});
+
+test("only the newest read sets upstream and pr, so slow older reads that end last change nothing", async (t) => {
+  const git = (ctx) => `case "$1" in\n  symbolic-ref) echo main ;;\n  for-each-ref) ${counter(join(ctx.base, "fer-n"))}\n    [ "$n" = 1 ] && /bin/sleep 1 && printf 'origin/old\\tahead 1\\n' && exit 0\n    printf 'origin/new\\tahead 2\\n' ;;\nesac`;
+  const gh = (ctx) => `${counter(join(ctx.base, "gh-n"))}\n[ "$n" = 1 ] && /bin/sleep 1 && ${ghPrints({ ...PR_JSON, number: 1 })} && exit 0\n${ghPrints({ ...PR_JSON, number: 2 })}`;
+  const { ctx, tools, result } = factsRun(t, { git, gh });
+  await waitFor(() => tools.ghCalls().length === 1 && tools.calls().some((call) => call.includes(" for-each-ref ")));
+  result();
+  await waitFor(() => state(ctx).pr?.number === 2 && state(ctx).upstream?.name === "origin/new");
+  await sleep(1500);
+  assert.deepEqual([state(ctx).upstream, state(ctx).pr], [{ name: "origin/new", ahead: 2, behind: 0 }, { status: "found", ...PR_JSON, number: 2 }]);
+});
+
+for (const [why, tool, expected] of [
+  ["git prints a branch longer than the tool output limit", { git: () => `case "$1" in\n  symbolic-ref) printf '%0300d\\n' 0 ;;\nesac` }, { branch: null, pr: { status: "unavailable" }, gh: 0 }],
+  ["gh prints more than the tool output limit", { gh: ghPrints({ ...PR_JSON, title: "t".repeat(300) }) }, { branch: "main", pr: { status: "unavailable" }, gh: 1 }],
+]) {
+  test(`output past the tool output limit counts as failed when ${why}`, async (t) => {
+    const { ctx, tools } = factsRun(t, { ...tool, limits: { toolOutput: 200 } });
+    await waitFor(() => state(ctx).pr);
+    assert.deepEqual({ branch: state(ctx).branch, pr: state(ctx).pr, gh: tools.ghCalls().length }, expected);
+  });
+}
+
+test("a failing upstream read leaves upstream null and still finds the pull request", async (t) => {
+  const git = (ctx) => `case "$1" in\n  symbolic-ref) echo main ;;\n  for-each-ref) echo 'fatal: bad object' >&2; exit 128 ;;\nesac`;
+  const { ctx, tools } = factsRun(t, { git, gh: ghPrints(PR_JSON) });
+  await waitFor(() => state(ctx).pr?.status === "found" && tools.calls().some((call) => call.includes(" for-each-ref ")));
+  await sleep(200);
+  assert.deepEqual([state(ctx).branch, state(ctx).upstream, state(ctx).pr], ["main", null, { status: "found", ...PR_JSON }]);
+});
+
+test("the refresh stops when the host exits, and a git read still running dies with it", async (t) => {
+  const pids = (ctx) => join(ctx.base, "git-pids");
+  const git = (ctx) => `case "$1" in\n  symbolic-ref) echo main ;;\n  for-each-ref) echo $$ >> '${pids(ctx)}'; exec /bin/sleep 30 ;;\nesac`;
+  const { ctx, tools, run, result } = factsRun(t, { git, limits: { refresh: 100 }, hold: false });
+  await waitFor(() => tools.branchCalls().length >= 3);
+  result();
+  await run.done;
+  assert.equal(kinds(log(ctx), "exit").length, 1);
+  const calls = tools.calls().length;
+  await waitFor(() => pidsOf(pids(ctx)).every((pid) => !alive(pid)), 3000);
+  await sleep(500);
+  assert.equal(tools.calls().length, calls);
+});
+
+test("a hostile branch name reaches git as one literal refs/heads/ argument", async (t) => {
+  const hostile = "--format=%(objectname) $(touch pwned) ;touch pwned2 `touch pwned3`";
+  const args = (ctx) => join(ctx.base, "fer-args");
+  const git = (ctx) => `read -r b < '${join(ctx.base, "branch")}'\ncase "$1" in\n  symbolic-ref) printf '%s\\n' "$b" ;;\n  for-each-ref) printf '%s\\n' "$#" "$3" > '${args(ctx)}' ;;\nesac`;
+  const { ctx } = factsRun(t, { git, branch: hostile, gh: ghPrints(PR_JSON) });
+  await waitFor(() => state(ctx).pr?.status === "found" && existsSync(args(ctx)));
+  assert.equal(state(ctx).branch, hostile);
+  assert.deepEqual(readFileSync(args(ctx), "utf8").split("\n").filter(Boolean), ["3", `refs/heads/${hostile}`]);
+  assert.deepEqual(["pwned", "pwned2", "pwned3"].filter((name) => existsSync(join(ctx.project, name)) || existsSync(join(ctx.base, name))), []);
+});
+
+test("a gh that runs past the gh wait is killed, pr keeps its last value, and the turn goes on while gh hangs", async (t) => {
+  const hang = (ctx) => `n=0\nwhile read -r _; do n=$((n+1)); done < '${join(ctx.base, "gh-calls")}'\n[ "$n" = 2 ] && echo $$ > '${join(ctx.base, "gh-pid")}' && exec /bin/sleep 30\n${ghPrints(PR_JSON)}`;
+  const { ctx, run, result } = factsRun(t, { gh: hang, limits: { gh: 1500 } });
+  await waitFor(() => state(ctx).pr?.status === "found");
+  result();
+  const pid = await waitFor(() => Number(readFileSync(join(ctx.base, "gh-pid"), "utf8")));
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result"));
+  assert.ok(alive(pid), "the result was logged while gh still hung");
+  const began = Date.now();
+  await waitFor(() => !alive(pid), 5000);
+  assert.ok(Date.now() - began < 3000, "killed soon after the gh wait, well before its 30 s sleep ends");
+  await sleep(200);
+  assert.deepEqual([state(ctx).pr, state(ctx).ended, run.child.exitCode], [{ status: "found", ...PR_JSON }, null, null]);
+});
+
+test("a git read that runs past the git wait leaves branch, upstream and pr as they were", async (t) => {
+  const git = (ctx) => `${GIT_CALL(ctx)}\n[ "$n" -gt 2 ] && exec /bin/sleep 5\n${GIT_FACTS(ctx)}`;
+  const { ctx, tools, result } = factsRun(t, { git, gh: ghPrints(PR_JSON), limits: { git: 300 } });
+  const before = await waitFor(() => state(ctx).pr && state(ctx).upstream && state(ctx));
+  result();
+  await waitFor(() => tools.calls().length === 3);
+  await sleep(800);
+  const after = state(ctx);
+  assert.deepEqual([after.branch, after.upstream, after.pr], [before.branch, before.upstream, before.pr]);
+  assert.equal(tools.ghCalls().length, 1);
+});
+
+test("the host reads the facts again every refresh with no turn, and picks up a changed pull request", async (t) => {
+  const counted = (ctx) => `if [ -f '${join(ctx.base, "more")}' ]; then ${ghPrints({ ...PR_JSON, comments: 9 })}; else ${ghPrints(PR_JSON)}; fi`;
+  const { ctx, tools } = factsRun(t, { gh: counted, limits: { refresh: 300 } });
+  await waitFor(() => state(ctx).pr?.comments === 3);
+  writeFileSync(join(ctx.base, "more"), "");
+  await waitFor(() => state(ctx).pr?.comments === 9);
+  assert.ok(tools.branchCalls().length >= 2);
+  assert.ok(!kinds(log(ctx), "sdk").some((line) => line.msg.type === "result"));
+});
+
+test("a gh that still runs when the host ends is killed with it", async (t) => {
+  const hang = (ctx) => `echo $$ > '${join(ctx.base, "gh-pid")}'\nexec /bin/sleep 30`;
+  const { ctx, run } = factsRun(t, { gh: hang });
+  const pid = await waitFor(() => Number(readFileSync(join(ctx.base, "gh-pid"), "utf8")));
+  run.child.kill("SIGTERM");
+  await run.done;
+  await waitFor(() => !alive(pid), 3000);
+  assert.equal(state(ctx).pr, null);
 });
 
 test("a resume continues the session state.json names, and starts a new session id otherwise", async (t) => {
@@ -2040,7 +2284,6 @@ test("the host prints one readable line per log line on its terminal", async (t)
 });
 
 let stamp = Date.now();
-const TEST_PATH = `${NODE_DIR}:/bin:/usr/bin`;
 const turn = () => ({ type: "system", subtype: "init", session_id: SESSION, model: "claude-opus-5-5", permissionMode: "default", uuid: randomUUID() });
 const turnState = (value) => ({ type: "system", subtype: "session_state_changed", state: value, uuid: randomUUID(), session_id: SESSION });
 const ended = () => ({ type: "result", subtype: "success", is_error: false, session_id: SESSION, uuid: randomUUID() });

@@ -4,14 +4,16 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSource } from "../mods/agent-chat/source.js";
 
 const SOURCE = fileURLToPath(new URL("../mods/agent-chat/host/", import.meta.url));
 const FAKE = fileURLToPath(new URL("./fixtures/fake-claude.mjs", import.meta.url));
 const STREAM = fileURLToPath(new URL("./fixtures/stream/", import.meta.url));
-const NODE_DIR = dirname(process.execPath);
+const NODE_DIR = mkdtempSync(join(tmpdir(), "agent-chat-node-"));
+symlinkSync(process.execPath, join(NODE_DIR, "node"));
+process.on("exit", () => rmSync(NODE_DIR, { recursive: true, force: true }));
 const KIB = 1024;
 const MIB = KIB * KIB;
 const LIMITS = { beat: 2000, stale: 15000, segment: 256 * KIB, state: 512 * KIB, init: 512 * KIB, live: 256 * KIB, tailWait: 25000, tailBytes: 256 * KIB, tailBytesMax: MIB, tailSettle: 100, tailPoll: 250 };
