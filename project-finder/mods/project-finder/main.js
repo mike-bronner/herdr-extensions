@@ -1,14 +1,34 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, Scrollbar } from "gpui-base";
-import { spaces, panes, machines, run, exec, home, appHome, theme, props, closeOverlay, readTextFile, notify, checking } from "herdr";
-import { HELD_NOTE, KIND_CELL, ROW_HEIGHT, applySelection, discoverAll, filtered, held, heldCount, listHeight, machineCell, nameMarks, openSpaces, rowCells, searchPlan, setAll, skipNote, toggle } from "./picker.js";
-import { CACHE_KEY, cacheText, cachedView, mergeResult, readCache, refreshed } from "./cache.js";
+import { spaces, panes, machines, run, exec, home, appHome, theme, props, closeOverlay, readTextFile, notify, checking, shared, setShared } from "herdr";
+import { HELD_NOTE, KIND_CELL, ROW_HEIGHT, applySelection, filtered, held, heldCount, listHeight, machineCell, nameMarks, openSpaces, rowCells, searchPlan, setAll, skipNote, toggle } from "./picker.js";
+import { CACHE_KEY, cachedView, readCache, refreshed } from "./cache.js";
+import { refreshProjects } from "./share.js";
 
 const NAME = "project-finder";
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+const io = {
+  shared,
+  setShared,
+  spaces,
+  panes,
+  exec,
+  saveCache: (text) => localStorage.setItem(CACHE_KEY, text),
+  now: () => Date.now(),
+};
+
+async function readSetup() {
+  const [modJson, appSettings] = await Promise.all([
+    readTextFile(`${appHome()}/mods/${NAME}/mod.json`).catch(() => null),
+    readTextFile(`${appHome()}/settings.json`).catch(() => undefined),
+  ]);
+  return { machines: machines(), modJson, appSettings, home: home() };
+}
+
 export default class ProjectFinder extends View {
   init(_props, cx) {
+    if (props()?.refresh === true) return this.refreshQuietly(cx);
     this.entries = undefined;
     this.shown = [];
     this.at = 0;
@@ -51,13 +71,22 @@ export default class ProjectFinder extends View {
     });
   }
 
+  refreshQuietly(cx) {
+    this.quiet = true;
+    if (checking()) return;
+    cx.spawn(async () => {
+      try {
+        const setup = await readSetup();
+        await refreshProjects(setup, readCache(localStorage.getItem(CACHE_KEY), setup.machines) ?? [], io);
+      } finally {
+        this.close();
+      }
+    });
+  }
+
   async load(cx) {
-    const [modJson, appSettings] = await Promise.all([
-      readTextFile(`${appHome()}/mods/${NAME}/mod.json`).catch(() => null),
-      readTextFile(`${appHome()}/settings.json`).catch(() => undefined),
-    ]);
-    const listed = machines();
-    const setup = { machines: listed, modJson, appSettings, home: home() };
+    const setup = await readSetup();
+    const listed = setup.machines;
     const plan = searchPlan(setup);
     this.problems = plan.problems;
     this.agent = plan.agent;
@@ -70,12 +99,9 @@ export default class ProjectFinder extends View {
       cx.notify();
     }
     const failures = [];
-    const found = await discoverAll(setup, exec, (result) => {
+    const { found } = await refreshProjects(setup, this.records, io, (result, records) => {
+      this.records = records;
       if (result.failed !== undefined) failures.push(skipNote(result.machine, result.failed));
-      else {
-        this.records = mergeResult(this.records, result);
-        localStorage.setItem(CACHE_KEY, cacheText(this.records));
-      }
       this.notes = [...plan.notes, ...failures];
       if (cached) {
         this.show(listed);
@@ -208,6 +234,7 @@ export default class ProjectFinder extends View {
   }
 
   render() {
+    if (this.quiet) return div();
     const t = theme();
     const entries = this.entries ?? [];
     const checked = entries.filter((e) => e.selected).length;

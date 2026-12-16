@@ -270,11 +270,47 @@ herdr-app check ~/.config/herdr-app/mods/project-finder
 - Keeps the last list, shows it at once on the next open, and refreshes each
   machine in the background. Your checks and filter stay during a refresh.
 - Matches a space to a project by the folder of its first terminal, not by
-  name.
+  name. A space with no terminal, such as one a chat heads, matches by the
+  folder Herdr lists for it.
 - Opens a new space as a plain shell, or starts an agent if you set one. The
   TUI's `layout` command does not exist here.
 - Reads worktree folders from `worktrees.directory` in
   `~/.config/herdr-app/settings.json`. The default is `~/.herdr/worktrees`.
+
+### For other mods
+
+Another app mod reads the project list from the shared value
+`project-finder.projects`. It does not need the picker open.
+
+```js
+const list = shared("project-finder.projects");
+openOverlay({ mod: "project-finder", kind: "window", frame: "none", width: 1, height: 1,
+  key: "project-finder.refresh", props: { refresh: true } });
+```
+
+- **Value:** `{ at, projects }`. Read any other shape as no list.
+- **`at`:** when the last refresh finished, in milliseconds since the epoch.
+  `null` when no refresh has finished yet.
+- **`projects`:** a list in the picker's order: projects with an open space
+  first, then the most recently changed.
+- Each entry has:
+  - `path`: the project's absolute folder on its machine.
+  - `machine`: the machine name from `hc machine ls`, or `null` for this
+    computer.
+  - `kind`: `project` for a repository, `worktree` for a git worktree.
+  - `space`: the id of the project's open space, as `spaces()` lists it, or
+    `null`. With two open spaces, it is the first one `spaces()` lists.
+- **Refresh:** open the overlay above. It shows nothing, searches every
+  machine as the picker does, and closes itself.
+  - It publishes the saved list at once, with current spaces, and again as
+    each machine answers. `at` stays the same until every machine has
+    answered.
+  - A machine that cannot be searched keeps its saved projects.
+  - The same `key` replaces a refresh that still runs.
+- The picker updates the value the same way each time it opens.
+- `space` is current when the value is published. Check that `spaces()` still
+  lists it before you use it.
+- Every mod re-renders when the value changes.
 
 ### Settings
 
@@ -312,7 +348,7 @@ cargo clippy --all-targets
 App mod:
 
 ```sh
-node --test tests/app-mod/discover.test.mjs tests/app-mod/picker.test.mjs tests/app-mod/remote.test.mjs tests/app-mod/cache.test.mjs
+node --test tests/app-mod/discover.test.mjs tests/app-mod/picker.test.mjs tests/app-mod/remote.test.mjs tests/app-mod/cache.test.mjs tests/app-mod/share.test.mjs
 herdr-app check mods/project-finder
 ```
 
