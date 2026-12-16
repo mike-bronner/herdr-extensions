@@ -744,3 +744,40 @@ test("a live output for no running row, or with no text, changes no row, and the
   stream.take(messages.find((message) => message.type === "result"));
   assert.equal(bashRow(stream).result, null);
 });
+
+test("a skill's loaded text folds into its Skill call whether it streams as isSynthetic or replays as is_meta, and a plain user text stays a prompt", () => {
+  const said = (uuid, content, extra = {}) => ({ type: "user", uuid, parent_tool_use_id: null, message: { role: "user", content }, ...extra });
+  for (const flag of [{ isSynthetic: true }, { is_meta: true }]) {
+    const stream = createStream();
+    stream.take(said("k-1", "Load it."));
+    stream.take({ type: "assistant", uuid: "k-2", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "tool_use", id: "t-k", name: "Skill", input: { skill: "probe" } }] } });
+    stream.take(said("k-3", [{ type: "tool_result", tool_use_id: "t-k", content: "Launching skill: probe" }], { tool_use_result: { success: true, commandName: "probe" } }));
+    stream.take(said("k-4", [{ type: "text", text: "Probe body." }], flag));
+    const turns = stream.turns();
+    assert.equal(turns.length, 1, JSON.stringify(flag));
+    assert.deepEqual(rows(turns).map((item) => item.kind), ["prompt", "tool"]);
+    assert.equal(rows(turns)[1].loaded, "Probe body.");
+  }
+  const plain = createStream();
+  plain.take(said("k-5", [{ type: "text", text: "Typed." }]));
+  assert.deepEqual(rows(plain.turns()).map((item) => [item.kind, item.display]), [["prompt", "expanded"]]);
+});
+
+test("streamed skill texts land on their Skill calls in order, skip a failed call, and follow a source tool-use id when the stream carries one", () => {
+  const said = (uuid, content, extra = {}) => ({ type: "user", uuid, parent_tool_use_id: null, message: { role: "user", content }, ...extra });
+  const use = (uuid, ...ids) => ({ type: "assistant", uuid, parent_tool_use_id: null, message: { role: "assistant", content: ids.map((id) => ({ type: "tool_use", id, name: "Skill", input: { skill: id } })) } });
+  const done = (uuid, id, extra = {}) => said(uuid, [{ type: "tool_result", tool_use_id: id, content: `Launching skill: ${id}`, ...extra }]);
+  const text = (uuid, body, extra = {}) => said(uuid, [{ type: "text", text: body }], { isSynthetic: true, ...extra });
+  const run = (...messages) => {
+    const stream = createStream();
+    stream.take(said("o-0", "Go."));
+    for (const message of messages) stream.take(message);
+    return rows(stream.turns());
+  };
+  const two = run(use("o-1", "t-1", "t-2"), done("o-2", "t-1"), done("o-3", "t-2"), text("o-4", "First body."), text("o-5", "Second body."));
+  assert.deepEqual(two.map((item) => [item.kind, item.loaded ?? null]), [["prompt", null], ["tool", "First body."], ["tool", "Second body."]]);
+  const failed = run(use("o-6", "t-3"), done("o-7", "t-3", { is_error: true }), text("o-8", "Orphan text."));
+  assert.deepEqual(failed.map((item) => [item.kind, item.display, item.loaded ?? null]), [["prompt", "expanded", null], ["tool", "folded", null], ["note", "folded", null]]);
+  const linked = run(use("o-9", "t-4", "t-5"), done("o-10", "t-4"), done("o-11", "t-5"), text("o-12", "Second's body.", { sourceToolUseID: "t-5" }));
+  assert.deepEqual(linked.map((item) => item.loaded ?? null), [null, null, "Second's body."]);
+});

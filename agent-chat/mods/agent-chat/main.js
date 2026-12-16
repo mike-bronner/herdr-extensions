@@ -1550,7 +1550,7 @@ export default class AgentChat extends View {
     const start = windowStart(this.list.length, this.state.shown);
     const turns = (this.feed?.turns() ?? []).filter((turn) => !turn?.prompt?.queued);
     this.answeredHere = stillOpen(this.answeredHere, turns);
-    this.list = withoutCards(rows(turns, this.state.open), this.cards, this.answeredHere);
+    this.list = withoutCards(rows(turns, this.state.open, this.working() && !this.chat.end), this.cards, this.answeredHere);
     const stay = (key) => (key === null || indexOf(this.list, key) !== -1 ? key : this.list.find((row) => row.item.was === key)?.key ?? key);
     this.state = { ...this.state, selected: stay(this.state.selected) };
     this.reveal = this.reveal === null ? null : stay(this.reveal);
@@ -1819,9 +1819,9 @@ export default class AgentChat extends View {
 
   viewOf(item, raw) {
     const cached = this.views.get(item);
-    if (cached?.raw === raw && cached.result === item.result && cached.status === item.status && cached.detail === item.detail) return cached.blocks;
+    if (cached?.raw === raw && cached.result === item.result && cached.status === item.status && cached.detail === item.detail && cached.loaded === item.loaded) return cached.blocks;
     const blocks = detailView(item, raw);
-    this.views.set(item, { raw, result: item.result, status: item.status, detail: item.detail, blocks });
+    this.views.set(item, { raw, result: item.result, status: item.status, detail: item.detail, loaded: item.loaded, blocks });
     return blocks;
   }
 

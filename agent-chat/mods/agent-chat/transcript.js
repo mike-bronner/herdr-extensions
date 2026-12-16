@@ -440,7 +440,12 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
     if (trimmed.startsWith("[Request interrupted")) return add(context, index, "note", "folded", trimmed, trimmed, pics);
     const plain = clean(trimmed);
     if (!plain && !images.length) return;
-    if (context.entry.isMeta === true) return add(context, index, "note", "folded", plain, plain, pics);
+    if (context.entry.isMeta === true) {
+      const skill = images.length ? null : skillOf(context);
+      if (!skill) return add(context, index, "note", "folded", plain, plain, pics);
+      skill.loaded = plain;
+      return;
+    }
     const shell = plain.startsWith("<bash-input>");
     const task = SCHEDULED.exec(plain);
     const text = saidIn(plain, pasted);
@@ -452,6 +457,17 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
     if (context.agentId !== null || !(shell || /^<command-(name|message)>/.test(plain))) return;
     ran = item;
     if (OUTPUT_TAGS.some((name) => plain.includes(`<${name}>`))) commandOutput(context, index, plain);
+  }
+
+  function skillOf(context) {
+    const unloaded = (item) => item?.kind === "tool" && item.name === "Skill" && item.status !== "error" && item.loaded === undefined;
+    const source = asText(context.entry.sourceToolUseID);
+    if (source) return unloaded(calls.get(source)) ? calls.get(source) : null;
+    let oldest = null;
+    for (let at = context.list.length - 1; at >= 0 && (context.list[at].kind === "tool" || context.list[at].kind === "thinking"); at -= 1) {
+      if (unloaded(context.list[at])) oldest = context.list[at];
+    }
+    return oldest;
   }
 
   function saidIn(plain, pasted) {

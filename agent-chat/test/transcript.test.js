@@ -1556,3 +1556,48 @@ test("promptTitle keeps text that only looks like a comparison, and gives an emp
   assert.equal(promptTitle(null), "");
   assert.equal(promptTitle("<pasted_content id=\"p1\"></pasted_content>"), "");
 });
+
+const skillCall = (uuid, id, skill = "probe") => assistant(uuid, [{ type: "tool_use", id, name: "Skill", input: { skill } }]);
+const loaded = (uuid, text, extra = {}) => user(uuid, [{ type: "text", text }], { isMeta: true, ...extra });
+const readOf = (entries) => {
+  const reader = createReader();
+  reader.push(jsonl(entries), "session.jsonl");
+  return reader.turns();
+};
+
+test("a skill's loaded text folds into the Skill call that loaded it, by its sourceToolUseID or as the next entry, and opens no turn", () => {
+  const byLink = readOf([
+    user("s-1", "Load it.", { origin: { kind: "human" } }),
+    skillCall("s-2", "t-skill"),
+    skillCall("s-3", "t-two", "other"),
+    result("s-4", "t-skill", "Launching skill: probe"),
+    result("s-5", "t-two", "Launching skill: other"),
+    loaded("s-6", "Probe body.", { sourceToolUseID: "t-skill" }),
+  ]);
+  assert.equal(byLink.length, 1);
+  assert.deepEqual(items(byLink).map((item) => [item.kind, item.name ?? null]), [["prompt", null], ["tool", "Skill"], ["tool", "Skill"]]);
+  assert.equal(items(byLink)[1].loaded, "Probe body.");
+  assert.equal(items(byLink)[2].loaded, undefined);
+  const next = readOf([user("n-1", "Load it.", { origin: { kind: "human" } }), skillCall("n-2", "t-next"), result("n-3", "t-next", "Launching skill: probe"), loaded("n-4", "Next body.")]);
+  assert.equal(next.length, 1);
+  assert.deepEqual(items(next).map((item) => item.kind), ["prompt", "tool"]);
+  assert.equal(items(next)[1].loaded, "Next body.");
+});
+
+test("meta text with no unloaded Skill call before it stays a folded note of its own", () => {
+  const cases = {
+    "no skill call": [user("m-1", "Go.", { origin: { kind: "human" } }), loaded("m-2", "Hook note.")],
+    "a reply in between": [skillCall("m-3", "t-a"), result("m-4", "t-a", "Launching skill: probe"), assistant("m-5", [{ type: "text", text: "Loaded." }]), loaded("m-6", "Late text.")],
+    "skill already loaded": [skillCall("m-7", "t-b"), result("m-8", "t-b", "Launching skill: probe"), loaded("m-9", "Body."), loaded("m-10", "Second text.")],
+    "an image": [skillCall("m-13", "t-d"), user("m-14", [{ type: "text", text: "Picture." }, { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } }], { isMeta: true })],
+    "link to a non-Skill call": [assistant("m-11", [{ type: "tool_use", id: "t-c", name: "Read", input: { file_path: "/work/a" } }]), loaded("m-12", "Linked text.", { sourceToolUseID: "t-c" })],
+  };
+  for (const [name, entries] of Object.entries(cases)) {
+    const notes = items(readOf(entries)).filter((item) => item.kind === "note");
+    assert.equal(notes.length, 1, name);
+    assert.equal(notes[0].display, "folded", name);
+  }
+  const already = items(readOf(cases["skill already loaded"]));
+  assert.equal(already.find((item) => item.name === "Skill").loaded, "Body.");
+  assert.equal(already.find((item) => item.kind === "note").detail, "Second text.");
+});

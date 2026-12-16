@@ -253,6 +253,7 @@ function callView(item) {
   blocks.push(...fields(input, used));
   const data = Object.hasOwn(SPECS, item.name) ? null : parsed(item.result);
   if (filled(item.result)) blocks.push({ label: item.status === "error" ? "Error" : spec.result ?? "Result", text: data ? plain(data) : item.result, result: true, ...(item.streaming ? { newest: true } : {}), ...(spec.proseResult && item.status !== "error" ? { markdown: true } : { code: true }) });
+  if (filled(item.loaded)) blocks.push({ label: "Skill content", text: item.loaded, markdown: true });
   return blocks;
 }
 
@@ -383,15 +384,64 @@ const ICONS = new Map([["thinking", "brain"], ["agent", "bot"], ["tool", "wrench
 
 export const iconOf = (item) => (ICONS.has(item?.kind) ? `mods/agent-chat/${ICONS.get(item.kind)}.svg` : null);
 
-export function rows(turns, open) {
+const RUN_KINDS = new Set(["tool", "thinking"]);
+const inRun = (item) => RUN_KINDS.has(item?.kind);
+const DOES = {
+  Bash: ["ran", "shell command"],
+  Read: ["read", "file"],
+  Write: ["wrote", "file"],
+  Edit: ["edited", "file"],
+  MultiEdit: ["edited", "file"],
+  NotebookEdit: ["edited", "notebook"],
+  Grep: ["ran", "search"],
+  Glob: ["ran", "search"],
+  WebFetch: ["fetched", "page"],
+  WebSearch: ["ran", "web search"],
+  Skill: ["loaded", "skill"],
+};
+const plural = (noun, count) => (count === 1 ? noun : /(s|ch|sh)$/.test(noun) ? `${noun}es` : `${noun}s`);
+
+export function runSummary(items) {
+  const counts = new Map();
+  for (const item of items) {
+    const phrase = item.kind === "thinking" ? ["thought"] : Object.hasOwn(DOES, item.name) ? DOES[item.name] : ["called", "tool"];
+    const key = phrase.join(" ");
+    counts.set(key, { phrase, count: (counts.get(key)?.count ?? 0) + 1 });
+  }
+  const text = [...counts.values()].map(({ phrase: [verb, noun], count }) => (noun ? `${verb} ${count} ${plural(noun, count)}` : count === 1 ? `${verb} once` : `${verb} ${count} times`)).join(", ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function grouped(items) {
   const out = [];
-  const visit = (item, depth, parent, turn) => {
-    const key = parent === null ? item.id : `${parent}/${item.id}`;
+  for (const item of items) {
+    const last = out.at(-1);
+    if (inRun(item) && last?.kind === "run") last.items.push(item);
+    else if (inRun(item) && inRun(last)) out[out.length - 1] = { id: `run-${last.id}`, kind: "run", display: "folded", items: [last, item] };
+    else out.push(item);
+  }
+  return out.map((entry) => {
+    if (entry.kind !== "run") return entry;
+    const failed = entry.items.filter((item) => item.status === "error").length;
+    const status = entry.items.some((item) => item.status === "running") ? "running" : failed ? "error" : "done";
+    return { ...entry, summary: runSummary(entry.items), status, failed };
+  });
+}
+
+export function rows(turns, open, live = false) {
+  const out = [];
+  const shown = (Array.isArray(turns) ? turns : []).map((turn) => grouped((Array.isArray(turn?.items) ? turn.items : []).filter(isObject)));
+  const working = live ? shown.findLast((entries) => entries.some((entry) => !entry.pending)) : null;
+  const current = working?.at(-1)?.kind === "run" ? working.at(-1) : null;
+  const visit = (item, depth, parent, turn, inRunOf = null) => {
+    const key = parent === null || inRunOf ? item.id : `${parent}/${item.id}`;
     const state = opens(item) || ranWith(item) ? open.get(key) : undefined;
-    out.push({ key, item, depth, turn, open: Boolean(state), all: state === "all" });
+    const isOpen = item.kind === "run" ? state !== "closed" && (Boolean(state) || item === current) : Boolean(state);
+    out.push({ key, item, depth, turn, open: isOpen, all: state === "all", ...(inRunOf ? { parent: inRunOf } : {}) });
+    if (isOpen && item.kind === "run") for (const child of item.items) visit(child, depth + 1, key, turn, key);
     if (state && item.kind === "agent") for (const child of Array.isArray(item.transcript) ? item.transcript.filter(isObject) : []) visit(child, depth + 1, key, turn);
   };
-  (Array.isArray(turns) ? turns : []).forEach((turn, index) => (Array.isArray(turn?.items) ? turn.items : []).filter(isObject).forEach((item) => visit(item, 0, null, index)));
+  shown.forEach((entries, index) => entries.forEach((item) => visit(item, 0, null, index)));
   return out;
 }
 
@@ -399,7 +449,8 @@ export function indexOf(list, key) {
   if (key === null || key === undefined) return -1;
   for (let at = key; ; at = at.slice(0, at.lastIndexOf("/"))) {
     const found = list.findIndex((row) => row.key === at);
-    if (found !== -1 || !at.includes("/")) return found;
+    if (found !== -1) return found;
+    if (!at.includes("/")) return list.findIndex((row) => row.item.kind === "run" && row.item.items.some((one) => one.id === at));
   }
 }
 
@@ -462,6 +513,7 @@ export function step(state, action, list) {
     while (at < list.length - shown) shown += WINDOW;
     return { ...state, selected: list[at].key, follow: at === last, shown };
   };
+  const closed = row.item.kind === "run" ? "closed" : null;
   const setOpen = (value) => {
     const open = new Map(state.open);
     if (value) open.set(row.key, value);
@@ -484,14 +536,14 @@ export function step(state, action, list) {
       const start = firstOf(row.turn);
       return select(start < here ? start : Math.max(0, firstOf(row.turn - 1)));
     }
-    case "toggle": return opens(row.item) ? setOpen(row.open ? null : "open") : select(here);
+    case "toggle": return opens(row.item) ? setOpen(row.open ? closed : "open") : select(here);
     case "open":
       if (!opens(row.item)) return select(here);
       if (!row.open) return setOpen("open");
       return list[here + 1]?.depth > row.depth ? select(here + 1) : select(here);
     case "close":
-      if ((opens(row.item) || ranWith(row.item)) && row.open) return setOpen(null);
-      return row.depth > 0 ? select(indexOf(list, parentKey(row.key))) : select(here);
+      if ((opens(row.item) || ranWith(row.item)) && row.open) return setOpen(closed);
+      return row.depth > 0 ? select(indexOf(list, row.parent ?? parentKey(row.key))) : select(here);
     case "more": return (folded(row.item) && row.open && bounded(detailView(row.item, Boolean(state.raw?.has(row.key)))).more > 0) || (ranWith(row.item) && outputView(row.item).more > 0) ? setOpen("all") : select(here);
     case "raw": {
       if (!folded(row.item) || !row.open || !rawOf(row.item)) return select(here);
@@ -504,6 +556,7 @@ export function step(state, action, list) {
 }
 
 export function statusText(item) {
+  if (item.kind === "run") return item.status === "error" ? `${item.failed} failed` : "";
   if (item.kind === "question") return { open: "Answer in the terminal", answered: "Answered", declined: "Declined" }[item.status] ?? "";
   return { running: "running", error: "failed" }[item.status] ?? "";
 }

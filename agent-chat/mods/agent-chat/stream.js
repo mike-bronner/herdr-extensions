@@ -58,6 +58,8 @@ export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, r
       message: { ...message.message, content: userContent(withoutContext(message), entry.isSidechain === true) },
       ...(isObject(message.tool_use_result) ? { toolUseResult: message.tool_use_result } : {}),
       ...(decision ? { permissionDecision: decision } : {}),
+      ...(message.is_meta === true || message.isSynthetic === true ? { isMeta: true } : {}),
+      ...(asText(message.sourceToolUseID) || asText(message.source_tool_use_id) ? { sourceToolUseID: asText(message.sourceToolUseID) || asText(message.source_tool_use_id) } : {}),
     });
   }
 

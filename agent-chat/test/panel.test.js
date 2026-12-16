@@ -291,7 +291,7 @@ test("step walks into an open agent's transcript and back out to the agent", () 
 });
 
 test("step shows all of a clipped detail only when the open row is clipped", () => {
-  const big = [turn("p", [item("p", "prompt", "expanded"), item("b", "tool", "folded", { detail: "y".repeat(DETAIL_LIMIT + 1) }), item("s", "tool")])];
+  const big = [turn("p", [item("p", "prompt", "expanded"), item("b", "tool", "folded", { detail: "y".repeat(DETAIL_LIMIT + 1) }), item("s", "note")])];
   const open = new Map([["b", "open"], ["s", "open"]]);
   const list = rows(big, open);
   assert.equal(step(fresh({ selected: "b", open }), "more", list).open.get("b"), "all");
@@ -300,7 +300,7 @@ test("step shows all of a clipped detail only when the open row is clipped", () 
 });
 
 test("step grows the shown window when the selection moves above it", () => {
-  const many = [turn("p", [item("p", "prompt", "expanded"), ...Array.from({ length: WINDOW + 20 }, (_, i) => item(`t${i}`, "tool"))])];
+  const many = [turn("p", [item("p", "prompt", "expanded"), ...Array.from({ length: WINDOW + 20 }, (_, i) => item(`t${i}`, "note"))])];
   const list = rows(many, new Map());
   const top = list[windowStart(list.length, WINDOW)].key;
   const state = step(fresh({ selected: top }), "prev", list);
@@ -563,7 +563,7 @@ test("codeFence picks a fence longer than any backtick run in the text", () => {
 
 test("step switches an open folded row between readable and JSON, by row, and keeps the pick after it closes", () => {
   const tool = item("tl", "tool", "folded", { input: { command: "ls" }, result: "a" });
-  const turns = [turn("p", [item("p", "prompt", "expanded"), tool, item("th", "thinking")])];
+  const turns = [turn("p", [item("p", "prompt", "expanded"), tool, item("th", "note")])];
   const open = new Map([["tl", "open"], ["th", "open"]]);
   const list = rows(turns, open);
   const on = step(fresh({ selected: "tl", open }), "raw", list);
@@ -677,4 +677,90 @@ test("a streaming result that starts with a line break keeps every line when it 
     assert.deepEqual(bounded([block]), { blocks: [block], more: 0 }, JSON.stringify(text));
   }
   assert.equal(bounded(detailView({ ...call("Bash", { command: "make" }, "\nabc"), status: "running", streaming: true })).blocks.at(-1).text, "\nabc");
+});
+
+const tooled = (id, name, extra = {}) => item(id, "tool", "folded", { name, status: "done", ...extra });
+const RUN = [turn("p", [
+  item("p", "prompt", "expanded"),
+  tooled("a", "Bash"), item("t", "thinking"), tooled("b", "Read"),
+  item("r", "reply", "expanded"),
+  tooled("c", "Bash"),
+  item("q", "question", "expanded"),
+  tooled("d", "Grep"), tooled("e", "Glob"),
+  item("x", "error", "expanded"),
+  tooled("f", "Edit"), item("ag", "agent"), tooled("g", "Write"), item("n", "note"), tooled("h", "Bash"),
+])];
+
+test("rows folds each run of two or more tool calls and thinking into one entry, and every other item stays its own row", () => {
+  const list = rows(RUN, new Map());
+  assert.deepEqual(keys(list), ["p", "run-a", "r", "c", "q", "run-d", "x", "f", "ag", "g", "n", "h"]);
+  assert.deepEqual(list.filter((row) => row.item.kind === "run").map((row) => [row.depth, row.open, row.item.items.map((one) => one.id)]), [[0, false, ["a", "t", "b"]], [0, false, ["d", "e"]]]);
+  assert.equal(list[1].item.display, "folded");
+});
+
+test("an open run lists each of its calls as its own row, keyed by the call alone, which opens on its own", () => {
+  const open = new Map([["run-a", "open"], ["b", "open"]]);
+  const list = rows(RUN, open);
+  assert.deepEqual(keys(list).slice(0, 6), ["p", "run-a", "a", "t", "b", "r"]);
+  assert.deepEqual(list.slice(2, 5).map((row) => [row.depth, row.open, row.item.id]), [[1, false, "a"], [1, false, "t"], [1, true, "b"]]);
+  assert.equal(step(fresh({ selected: "run-a", open }), "open", list).selected, "a");
+  assert.equal(step(fresh({ selected: "t", open }), "close", list).selected, "run-a");
+});
+
+test("a run is marked running while any call runs, failed when a call failed and none runs, and done otherwise", () => {
+  const of = (...calls) => rows([turn("p", [item("p", "prompt", "expanded"), ...calls])], new Map())[1].item;
+  assert.equal(of(tooled("a", "Bash", { status: "error" }), tooled("b", "Bash", { status: "running" })).status, "running");
+  assert.equal(of(tooled("a", "Bash", { status: "error" }), tooled("b", "Bash")).status, "error");
+  assert.equal(of(tooled("a", "Bash"), item("t", "thinking")).status, "done");
+});
+
+test("while the session works, the run that ends the newest turn shows open, until it ends or the person closes it", () => {
+  const tail = [turn("p", [item("p", "prompt", "expanded"), tooled("a", "Bash"), tooled("b", "Read")])];
+  const runOf = (turns, open = new Map(), live = true) => rows(turns, open, live).find((row) => row.item.kind === "run");
+  assert.equal(runOf(tail).open, true);
+  assert.deepEqual(keys(rows(tail, new Map(), true)), ["p", "run-a", "a", "b"]);
+  assert.equal(runOf(tail, new Map(), false).open, false);
+  assert.equal(runOf([turn("p", [...tail[0].items, item("r", "reply", "expanded")])]).open, false, "a reply ends the run");
+  assert.equal(runOf([...tail, turn("o", [item("o", "prompt", "expanded", { pending: { state: "sending" } })])]).open, true, "a prompt still sending does not end it");
+  assert.equal(runOf([...tail, turn("p2", [item("p2", "prompt", "expanded")])]).open, false, "a newer turn ends it");
+  assert.equal(runOf(tail, new Map([["run-a", "closed"]])).open, false);
+  const list = rows(tail, new Map(), true);
+  const closed = step(fresh({ selected: "run-a" }), "toggle", list);
+  assert.deepEqual([...closed.open], [["run-a", "closed"]]);
+  assert.equal(runOf(tail, closed.open).open, false);
+  const reopened = step({ ...closed, selected: "run-a" }, "toggle", rows(tail, closed.open, true));
+  assert.deepEqual([...reopened.open], [["run-a", "open"]]);
+  assert.deepEqual([...step(fresh({ selected: "b" }), "close", list).open], [], "closing a call inside the run moves to the run and closes nothing");
+  assert.deepEqual([...step(fresh({ selected: "run-a" }), "close", list).open], [["run-a", "closed"]]);
+});
+
+test("an open Skill call shows the skill's loaded text after its result", () => {
+  const skill = { kind: "tool", name: "Skill", status: "done", input: { skill: "probe" }, result: "Launching skill: probe", loaded: "Probe body." };
+  const blocks = detailView(skill);
+  assert.equal(blocks.at(-1).text, "Probe body.");
+  assert.equal(blocks.at(-1).markdown, true);
+  assert.ok(blocks.findIndex((block) => block.result) < blocks.length - 1);
+  assert.ok(!detailView({ ...skill, loaded: undefined }).some((block) => block.text === "Probe body."));
+});
+
+test("a call keeps its open, show-all and raw marks when a second call joins it into a run", () => {
+  const lone = [turn("p", [item("p", "prompt", "expanded"), tooled("a", "Bash", { input: { command: "ls" }, result: "x" })])];
+  const joined = [turn("p", [...lone[0].items, tooled("b", "Read")])];
+  for (const mark of ["open", "all"]) {
+    const open = new Map([["a", mark]]);
+    assert.deepEqual(rows(lone, open).map((row) => [row.key, row.open, row.all]).at(-1), ["a", true, mark === "all"]);
+    const child = rows(joined, open, true).find((row) => row.item.id === "a" && row.depth === 1);
+    assert.deepEqual([child.key, child.open, child.all], ["a", true, mark === "all"], mark);
+  }
+  const raw = step(fresh({ selected: "a", open: new Map([["a", "open"]]) }), "raw", rows(lone, new Map([["a", "open"]])));
+  const inRun = rows(joined, raw.open, true);
+  assert.ok(raw.raw.has(inRun.find((row) => row.item.id === "a" && row.depth === 1).key));
+});
+
+test("a call inside a run that folds shut points the selection at the run, and close from a call selects its run", () => {
+  const tail = [turn("p", [item("p", "prompt", "expanded"), tooled("a", "Bash"), tooled("b", "Read")])];
+  const shut = rows(tail, new Map());
+  assert.equal(indexOf(shut, "b"), 1);
+  assert.equal(indexOf(shut, "gone"), -1);
+  assert.equal(step(fresh({ selected: "b" }), "next", shut).selected, "run-a");
 });

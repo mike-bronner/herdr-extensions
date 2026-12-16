@@ -63,7 +63,7 @@ const { ANSWER_WAIT_MS } = await import("../mods/agent-chat/requests.js");
 const copyOf = async (name) => (await import(`../mods/agent-chat/main.js?copy=${name}`)).default;
 const { START_KEY, START_MS, startingText } = await import("../mods/agent-chat/launch.js");
 const { stops } = await import("../mods/agent-chat/card.js");
-const { PREVIEWS, THUMB, WINDOW, windowStart } = await import("../mods/agent-chat/panel.js");
+const { PREVIEWS, THUMB, WINDOW, indexOf, windowStart } = await import("../mods/agent-chat/panel.js");
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
@@ -6824,4 +6824,64 @@ test("an answer the host acks in time keeps its card hidden when the wait ends",
   wake();
   await settle();
   assert.deepEqual([view.answers.get("q-46").sending, view.answers.get("q-46").note ?? null], [true, null]);
+});
+
+const sdkUse = (n, name, input) => ({ kind: "sdk", msg: { type: "assistant", uuid: `use-${n}`, parent_tool_use_id: null, message: { id: `m-use-${n}`, role: "assistant", content: [{ type: "tool_use", id: `toolu_run${n}`, name, input }] } } });
+const sdkDone = (n, content, extra = {}) => ({ kind: "sdk", msg: { type: "user", uuid: `done-${n}`, parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_run${n}`, content }] }, ...extra } });
+
+test("a session pane folds a run of tool calls under one row that stays open while the session works and closes when it goes idle, and a skill's text stays inside its Skill call", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  await hostMoves(view, [
+    sdkUse(1, "Bash", { command: "ls" }), sdkDone(1, "a"),
+    sdkUse(2, "Skill", { skill: "probe" }), sdkDone(2, "Launching skill: probe", { tool_use_result: { success: true, commandName: "probe" } }),
+    { kind: "sdk", msg: { type: "user", uuid: "probe-text", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text: "Probe body." }] }, isSynthetic: true } },
+  ], { session_state: "running" });
+  draw(view);
+  const run = view.list.find((row) => row.item.kind === "run");
+  assert.ok(run, "the two calls fold into one run");
+  assert.deepEqual(view.list.filter((row) => row.depth === 0).map((row) => row.item.kind), ["narration", "run"], "the skill text opens no prompt row");
+  assert.deepEqual(view.list.filter((row) => row.parent === run.key).map((row) => row.item.name), ["Bash", "Skill"], "a working session shows the run's calls");
+  assert.equal(view.list.at(-1).item.loaded, "Probe body.");
+  draw(view);
+  assert.ok(!globalThis.markdown.some(([, md]) => md.includes("Probe body.")), "the folded Skill call keeps its text hidden");
+  for (const key of [run.key, view.list.at(-1).key]) assert.ok(globalThis.handlers.some(([kind, , id]) => kind === "on_size_change" && id === `row-${key}`), key);
+  at(800, 100, 900);
+  draw(view);
+  at(800, 100, 960);
+  const before = cx.notified;
+  handler("on_size_change", lastRow(view))({ width: 400, height: 160 }, cx);
+  assert.equal(cx.notified, before + 1, "a call inside the run still asks for the end when it grows");
+  view.click(view.list.at(-1).key, cx);
+  draw(view);
+  assert.ok(globalThis.markdown.some(([, md]) => md.includes("Probe body.")), "opening the Skill call shows the skill's text");
+  await hostMoves(view, [], { session_state: "idle" });
+  draw(view);
+  assert.deepEqual(view.list.map((row) => row.item.kind), ["narration", "run"], "the run closes once the session is idle");
+});
+
+test("a selected call stays selected when a second call joins it into a run, and the selection points at the run once it folds", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  await hostMoves(view, [sdkUse(3, "Bash", { command: "ls" })], { session_state: "running" });
+  draw(view);
+  view.click("toolu_run3", cx);
+  view.click("toolu_run3", cx);
+  assert.deepEqual([view.state.selected, view.reveal], ["toolu_run3", "toolu_run3"]);
+  await hostMoves(view, [sdkDone(3, "a"), sdkUse(4, "Read", { file_path: "/work/a" })], { session_state: "running" });
+  view.refresh();
+  const at = indexOf(view.list, view.state.selected);
+  assert.deepEqual([view.list[at].key, view.list[at].parent, view.reveal], ["toolu_run3", "run-toolu_run3", "toolu_run3"]);
+  await hostMoves(view, [], { session_state: "idle" });
+  draw(view);
+  assert.equal(view.list[indexOf(view.list, view.state.selected)].key, "run-toolu_run3");
+});
+
+test("an open Skill call shows the skill's text once it arrives after the call was drawn", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  await hostMoves(view, [sdkUse(5, "Skill", { skill: "probe" }), sdkDone(5, "Launching skill: probe")], { session_state: "running" });
+  draw(view);
+  view.click("toolu_run5", cx);
+  const before = seen(view);
+  assert.ok(before.includes("Launching skill: probe") && !before.includes("Late probe body."), "the open call shows its result and no skill text yet");
+  await hostMoves(view, [{ kind: "sdk", msg: { type: "user", uuid: "late-probe", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text: "Late probe body." }] }, isSynthetic: true } }], { session_state: "running" });
+  assert.ok(seen(view).includes("Late probe body."), "the same open call shows the text once it arrives");
 });

@@ -38,6 +38,16 @@ that contract.
 - Folds thinking, tool calls and sub-agents into one line each, with an
   icon, a spinner while they run, and their status. Open a line to see its
   detail. A sub-agent opens to its own steps.
+  - Two or more tool calls and thinking in a row fold under one line
+    that counts them, such as "Ran 2 shell commands, read 1 file". Open
+    it to see each call on its own line. A prompt, a reply, a question,
+    an error, a sub-agent or any other row ends the run. A run with a
+    failed call says how many failed.
+  - While the session works, the run at the end of the newest turn
+    shows open, so you see each call as it happens. It folds when the
+    session goes idle. If you close it, it stays closed.
+  - The text a skill loads stays inside its Skill call. Open the call
+    to read it.
   - An open call shows its input and result in readable form: Bash shows
     the command and its output, Read, Write and Edit show the file and the
     change, and any other tool shows its input as names and values.
