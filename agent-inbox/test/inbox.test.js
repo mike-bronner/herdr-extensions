@@ -34,7 +34,7 @@ const make = () => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make(); export const v_flex = () => make(); export const ScrollHandle = { new: () => ({}) };`,
-  herdr: ["agents", "terminals", "panes", "focused", "spaces", "hc", "run", "shared", "setShared", "setAgentOrder", "window", "layoutOptions", "checking", "keys", "layout", "openOverlay", "props", "theme", "updates", "closeOverlay", "exec", "machines", "watchFolder", "home", "appHome", "readTextFile"]
+  herdr: ["agents", "terminals", "panes", "focused", "spaces", "hc", "run", "nextCommand", "shared", "setShared", "setAgentOrder", "window", "layoutOptions", "checking", "keys", "layout", "openOverlay", "props", "theme", "updates", "closeOverlay", "exec", "machines", "watchFolder", "home", "appHome", "readTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -48,7 +48,7 @@ globalThis.localStorage = { getItem: (k) => (memory.has(k) ? memory.get(k) : nul
 
 const chats = await import("../mods/agent-inbox/chats.js");
 const pair = await import("../../agent-chat/mods/agent-chat-pane/pair.js");
-const { AgentList, allAgents } = await import("../mods/agent-inbox/agents.js");
+const { AgentList, allAgents, statusShape, sourceList } = await import("../mods/agent-inbox/agents.js");
 const { default: SheetSide } = await import("../mods/agent-inbox/main.js");
 const { CHAT_PROGRAM, HOSTED_KEY, RESUME_KEY, SESSION_LABEL, SEEN_LABEL, chatAgents, chatHost, chatStatus, hostedOf, withChats } = chats;
 
@@ -96,7 +96,7 @@ const theme = new Proxy({}, { get: (_t, k) => String(k) });
 
 const newList = (persist = false) => new AgentList({ timer: { every() {} }, spawn() {} }, persist);
 
-function paint(rail = false, list = newList(), t = theme) {
+function paint(rail = false, list = newList(), t = theme, options) {
   globalThis.nodes = new Map();
   globalThis.ids = [];
   globalThis.drawn = [];
@@ -104,7 +104,7 @@ function paint(rail = false, list = newList(), t = theme) {
   globalThis.log = [];
   globalThis.clicks = new Map();
   globalThis.tips = [];
-  list.rows(t, rail);
+  list.rows(t, rail, options);
   return { nodes: globalThis.nodes, ids: globalThis.ids, drawn: globalThis.drawn, icons: globalThis.icons, clicks: globalThis.clicks, log: globalThis.log, tips: globalThis.tips };
 }
 
@@ -1786,4 +1786,357 @@ test("the folded rail draws no figures, even when the store holds them", () => {
   assert.ok(!ids.some((id) => /^(branch|uncommitted|unpushed)-/.test(id)));
   assert.ok(!drawn.some(([, text]) => text === "main" || /upstream/i.test(text)));
   assert.ok(!icons.some((icon) => icon.startsWith("mods/agent-inbox/") && icon !== "mods/agent-inbox/message-square.svg"));
+});
+
+test("each status has a mark shape of its own, so color is never its only signal, and an Ended row gets a dash in the source-list style only", () => {
+  const states = ["blocked", "done", "working", "idle", "ended"];
+  const flat = states.map((s) => statusShape(s, true));
+  assert.deepEqual(flat, ["badge", "dot", "spinner", "ring", "dash"]);
+  assert.equal(new Set(flat).size, states.length, "no two states share a shape");
+  assert.deepEqual(states.map((s) => statusShape(s)), ["badge", "dot", "spinner", "ring", null], "the card style keeps today's marks");
+  for (const status of ["unknown", null, undefined, "error"]) assert.equal(statusShape(status, true), null, String(status));
+});
+
+test("a drawn Ended row carries its mark in the source-list style and an empty mark slot in the card style, in the full list and on the rail", () => {
+  const list = newList();
+  endChat(list);
+  const markOf = (nodes, rail) => {
+    const row = nodes.get(`agent-${ENDED}`);
+    return rail ? row.children.at(-1) : row.children[0].children[0].children.at(-1);
+  };
+  for (const rail of [false, true]) {
+    assert.equal(markOf(paint(rail, list, theme, { flat: true }).nodes, rail).children.length, 1, `source list, rail ${rail}`);
+    assert.equal(markOf(paint(rail, list).nodes, rail).children.length, 0, `cards, rail ${rail}`);
+  }
+});
+
+test("on an empty list every key goes on to Herdr, nothing throws and the cursor stays unset", () => {
+  live.agents = [];
+  live.terminals = [];
+  live.panes = [];
+  live.store[HOSTED_KEY] = {};
+  const list = newList();
+  paint(false, list, theme, { keyboard: true });
+  assert.deepEqual(list.controls(), []);
+  for (const [key, modifiers] of [["up"], ["down"], ["left"], ["right"], ["tab"], ["tab", { shift: true }], ["enter"], ["space"]]) {
+    assert.equal(press(list, key, modifiers), false, `${key} ${JSON.stringify(modifiers ?? {})}`);
+    assert.equal(list.at, null, key);
+  }
+  assert.deepEqual(live.commands, []);
+});
+
+const focusCx = () => ({ timer: { every() {} }, spawn() {}, focus_handle: () => ({ is_focused: () => false, focus() {} }) });
+
+test("the style prop turns the source-list style on only for \"source-list\", and the agents block hands it to its rows and its heading", () => {
+  assert.equal(sourceList({ part: "agents", style: "source-list" }), true);
+  for (const options of [{ part: "agents" }, { style: "cards" }, { style: "Source-List" }, { style: ["source-list"] }, {}, null, undefined]) {
+    assert.equal(sourceList(options), false, JSON.stringify(options));
+  }
+  for (const [style, flat] of [["source-list", true], [undefined, false], ["glass", false]]) {
+    globalThis.host.props = () => ({ part: "agents", style });
+    globalThis.host.checking = () => true;
+    const side = new SheetSide();
+    side.init({}, focusCx());
+    assert.equal(side.flat, flat, String(style));
+    const seen = [];
+    const rows = side.agents.rows.bind(side.agents);
+    side.agents.rows = (t, rail, options) => { seen.push(options.flat); return rows(t, rail, options); };
+    paint();
+    side.agentList(theme, false);
+    assert.deepEqual(seen, [flat], String(style));
+  }
+});
+
+const press = (list, key, modifiers = {}, context = cx) => list.key({ key, modifiers }, context);
+const NEW_CHAT_LINE = () => [{ id: "agent-inbox-new-chat", controls: [{ id: "agent-inbox-new-chat", act: () => live.commands.push(["new chat"]) }] }];
+
+function keyboardList() {
+  live.terminals.push({ address: "t3", parent: "t1", state: "live", status: "working", name: "scout" });
+  const list = newList();
+  paint(false, list, theme, { keyboard: true, lead: NEW_CHAT_LINE() });
+  list.resolve();
+  live.commands = [];
+  return list;
+}
+
+function walk(list, key, modifiers) {
+  const ids = [list.at.id];
+  while (ids.length < 50 && press(list, key, modifiers)) ids.push(list.at.id);
+  return ids;
+}
+
+test("the keyboard starts on the first agent row, Tab and Shift-Tab reach every control in order, and past either end Tab is left to Herdr", () => {
+  const list = keyboardList();
+  assert.equal(list.at.id, "agent-t1");
+  assert.deepEqual(walk(list, "tab"), ["agent-t1", "helper-fold-t1", "pin-t1", "helper-t1-t3", "agent-t9", "pin-t9"]);
+  assert.deepEqual(walk(list, "tab", { shift: true }), ["pin-t9", "agent-t9", "helper-t1-t3", "pin-t1", "helper-fold-t1", "agent-t1", "agent-section-status-working", "agent-inbox-new-chat"]);
+});
+
+test("Down and Up move a line at a time onto its first control and stop at the ends, and Right and Left stay inside the line", () => {
+  const list = keyboardList();
+  assert.equal(list.at.id, "agent-t1");
+  const moves = [["down", "helper-t1-t3"], ["down", "agent-t9"], ["down", "agent-t9"], ["right", "pin-t9"], ["right", "pin-t9"], ["up", "helper-t1-t3"],
+    ["up", "agent-t1"], ["right", "helper-fold-t1"], ["right", "pin-t1"], ["right", "pin-t1"], ["left", "helper-fold-t1"], ["up", "agent-section-status-working"],
+    ["up", "agent-inbox-new-chat"], ["up", "agent-inbox-new-chat"], ["left", "agent-inbox-new-chat"]];
+  for (const [key, id] of moves) {
+    assert.equal(press(list, key), true, key);
+    assert.equal(list.at.id, id, `${key} to ${id}`);
+  }
+});
+
+test("a key with Cmd, Ctrl, Alt or Fn, or a key the list does not use, moves nothing and goes on to Herdr", () => {
+  const list = keyboardList();
+  for (const modifiers of [{ platform: true }, { control: true }, { alt: true }, { function: true }]) {
+    for (const key of ["down", "enter", "tab"]) assert.equal(press(list, key, modifiers), false, `${JSON.stringify(modifiers)} ${key}`);
+  }
+  for (const key of ["x", "escape", "home"]) assert.equal(press(list, key), false, key);
+  assert.equal(list.at.id, "agent-t1");
+  assert.deepEqual(live.commands, []);
+});
+
+test("Enter and Space run what a click runs: focus the agent, peek a helper, fold a section, fold helpers and open New chat", () => {
+  const list = keyboardList();
+  assert.equal(press(list, "enter"), true);
+  press(list, "down");
+  press(list, "space");
+  assert.deepEqual(live.commands, [["pane.focus", { pane: "p1" }], ["terminal.peek", { terminal: "t3" }]]);
+  live.commands = [];
+  press(list, "up");
+  press(list, "right");
+  press(list, "enter");
+  assert.ok(!paint(false, list, theme, { keyboard: true }).ids.includes("helper-t1-t3"), "Enter on the fold hides the helpers");
+  press(list, "up");
+  press(list, "enter");
+  assert.ok(!paint(false, list, theme, { keyboard: true }).ids.includes("agent-t1"), "Enter on the section heading folds it");
+  press(list, "enter");
+  assert.ok(paint(false, list, theme, { keyboard: true, lead: NEW_CHAT_LINE() }).ids.includes("agent-t1"), "and opens it again");
+  press(list, "up");
+  press(list, "enter");
+  assert.deepEqual(live.commands, [["new chat"]]);
+});
+
+test("Enter on the pin pins the agent as a click does", async () => {
+  const list = keyboardList();
+  const calls = [];
+  globalThis.host.hc = async (args) => { calls.push(args); return { code: 0 }; };
+  const pending = [];
+  const context = { notify() {}, stop_propagation() {}, timer: { after() {} }, spawn: (job) => pending.push(job(context)) };
+  press(list, "right");
+  press(list, "right");
+  assert.equal(list.at.id, "pin-t1");
+  press(list, "enter", {}, context);
+  await Promise.all(pending);
+  assert.deepEqual(calls, [["label", "t1", "herdr.pinned=1"]]);
+});
+
+test("the cursor's row shows its hover buttons and the cursor's control carries the focus ring, only while the keyboard is in the list", () => {
+  const list = keyboardList();
+  press(list, "down");
+  press(list, "down");
+  assert.ok(paint(false, list, theme, { keyboard: true }).ids.includes("pin-t9"), "the cursor's row shows its pin");
+  assert.ok(!paint(false, list, theme, { keyboard: true }).ids.includes("pin-t1"), "another row does not");
+  assert.equal(list.ringed("agent-t9"), true);
+  assert.equal(list.ringed("agent-t1"), false);
+  const away = paint(false, list, theme, { keyboard: false });
+  assert.ok(!away.ids.includes("pin-t9"), "with the keyboard elsewhere, the row is as it was");
+  assert.equal(list.ringed("agent-t9"), false, "and no ring shows");
+});
+
+test("when the cursor's control goes, the cursor takes the control now in its place", () => {
+  const list = keyboardList();
+  press(list, "down");
+  press(list, "down");
+  assert.equal(list.at.id, "agent-t9");
+  live.terminals = live.terminals.filter((k) => k.address !== "t9");
+  live.panes = [termPane()];
+  paint(false, list, theme, { keyboard: true, lead: NEW_CHAT_LINE() });
+  assert.ok(list.controls().some((c) => c.id === list.at.id), list.at.id);
+  assert.equal(list.ringed(list.at.id), true);
+});
+
+test("an Ended row's Resume, Close and Close space are reached with Right, and Enter runs each as a click does", () => {
+  quietSpaces();
+  live.terminals = [host()];
+  const list = newList();
+  paint(false, list);
+  live.terminals = [];
+  paint(false, list, theme, { keyboard: true });
+  list.resolve();
+  live.commands = [];
+  assert.equal(list.at.id, `agent-${ENDED}`);
+  const reached = [1, 2, 3, 4].map(() => (press(list, "right"), list.at.id));
+  assert.deepEqual(reached, [`resume-${ENDED}`, `close-${ENDED}`, `close-space-${ENDED}`, `close-space-${ENDED}`]);
+  for (const key of ["left", "left"]) press(list, key);
+  press(list, "enter");
+  press(list, "right");
+  press(list, "enter");
+  press(list, "right");
+  press(list, "enter");
+  assert.deepEqual(live.commands, [["agent-chat.resume", undefined], ["pane.focus", { pane: "chat1" }], ["tab.close", { id: "tab1" }], ["space.close", { id: "s1" }]]);
+});
+
+test("the Idle spaces heading, Close all, each idle space and its Close are reached by keyboard, and Enter runs each as a click does", (t) => {
+  const clock = idleSetup(t);
+  const list = newList();
+  list.idleSpacesOpen = true;
+  paint(false, list);
+  clock.now += DEFAULT_IDLE_MINUTES * MINUTE;
+  paint(false, list, theme, { keyboard: true });
+  list.resolve();
+  live.commands = [];
+  assert.equal(list.at.id, IDLE_HEADING, "with no agent row, the cursor starts on the first control");
+  assert.deepEqual(walk(list, "tab"), [IDLE_HEADING, "close-idle-spaces", "idle-space-s2", "close-idle-s2"]);
+  press(list, "enter");
+  press(list, "left");
+  press(list, "enter");
+  assert.deepEqual(live.commands, [["space.close", { id: "s2" }], ["space.select", { id: "s2" }]]);
+  live.commands = [];
+  for (const key of ["up", "right"]) press(list, key);
+  assert.equal(list.at.id, "close-idle-spaces");
+  press(list, "enter");
+  assert.deepEqual(live.commands, [["space.close", { id: "s2" }]]);
+  press(list, "left");
+  press(list, "enter");
+  assert.equal(list.idleSpacesOpen, false, "Enter on the heading folds it");
+});
+
+test("on the rail each agent and the expand control are reached by keyboard, and Enter on the expand control opens the sidebar", () => {
+  live.store.layout = "mine";
+  globalThis.host.layout = () => ({ id: "root", children: [{ id: "sidebar", size: { px: 44 } }] });
+  globalThis.host.window = () => ({ visible: true, platform: "linux" });
+  globalThis.host.layoutOptions = () => ({});
+  const side = new SheetSide();
+  side.agents = newList();
+  side.focus = { is_focused: () => true, focus() {} };
+  paint();
+  side.agentList(theme, true);
+  side.agents.resolve();
+  assert.equal(side.agents.at.id, "agent-t1");
+  assert.deepEqual(side.agents.controls().map((c) => c.id), ["agent-inbox-new-chat", "agent-t1", "agent-t9", "sheet-agents-expand"]);
+  for (const key of ["down", "down"]) press(side.agents, key);
+  live.commands = [];
+  press(side.agents, "enter");
+  assert.deepEqual(live.commands, [["layout.resize", { id: "sidebar", px: 268 }]]);
+});
+
+test("Herdr's focus command puts the keyboard on the agents list with the cursor on the first agent, and the list stops only the keys it uses", async () => {
+  globalThis.host.props = () => ({ part: "agents" });
+  globalThis.host.checking = () => false;
+  let sent = false;
+  globalThis.host.nextCommand = () => sent ? new Promise(() => {}) : (sent = true, Promise.resolve("focus"));
+  const jobs = [];
+  let focused = false;
+  const context = { notified: 0, stopped: 0, notify() { context.notified += 1; }, stop_propagation() { context.stopped += 1; }, timer: { every() {}, after() {} },
+    spawn: (job) => jobs.push(job), focus_handle: () => ({ is_focused: () => focused, focus() { focused = true; } }) };
+  const side = new SheetSide();
+  side.init({}, context);
+  paint();
+  side.agentList(theme, false);
+  jobs.at(-1)(context);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(focused, true);
+  assert.equal(side.agents.at.id, "agent-t1");
+  assert.equal(context.notified, 1);
+  paint();
+  side.agentList(theme, false);
+  assert.equal(side.agents.ringed("agent-t1"), true, "the ring shows on the first agent");
+  assert.ok(globalThis.ids.includes("pin-t1"), "the cursor's row shows its hover buttons");
+  focused = false;
+  paint();
+  side.agentList(theme, false);
+  assert.equal(side.agents.ringed("agent-t1"), false, "once the keyboard leaves, the ring goes");
+  assert.ok(!globalThis.ids.includes("pin-t1"), "and so do the hover buttons");
+  focused = true;
+  side.agentKey({ key: "down", modifiers: {} }, context);
+  assert.deepEqual([context.stopped, context.notified], [1, 2]);
+  side.agentKey({ key: "down", modifiers: { platform: true } }, context);
+  assert.deepEqual([context.stopped, context.notified], [1, 2], "Cmd-Down goes on to Herdr");
+});
+
+function focusSide() {
+  globalThis.host.props = () => ({ part: "agents" });
+  globalThis.host.checking = () => false;
+  let wake = null;
+  globalThis.host.nextCommand = () => new Promise((r) => { wake = r; });
+  const jobs = [];
+  const timers = [];
+  const state = { focused: false };
+  const context = { notified: 0, notify() { context.notified += 1; }, stop_propagation() {},
+    timer: { after() {}, every: (ms, tick) => { const task = { ms, tick, cancelled: false, cancel() { task.cancelled = true; } }; timers.push(task); return task; } },
+    spawn: (job) => jobs.push(job), focus_handle: () => ({ is_focused: () => state.focused, focus() { state.focused = true; } }) };
+  const side = new SheetSide();
+  side.init({}, context);
+  const own = timers.length;
+  const draw = () => { const drawn = paint(); side.agentList(theme, false); return drawn; };
+  draw();
+  jobs.at(-1)(context);
+  const send = async (command) => { wake(command); await new Promise((r) => setImmediate(r)); };
+  return { side, context, state, draw, send, watches: () => timers.slice(own) };
+}
+
+test("when the keyboard leaves the agents list, the ring goes at once with no other redraw, and comes back on the cursor's control when the keyboard returns", async () => {
+  const { side, context, state, draw, send, watches } = focusSide();
+  await send("focus");
+  assert.equal(watches().length, 1, "taking the keyboard starts one focus watch");
+  draw();
+  side.agentKey({ key: "down", modifiers: {} }, context);
+  draw();
+  const at = side.agents.at.id;
+  assert.notEqual(at, "agent-t1", "the cursor moved off the first agent");
+  assert.equal(side.agents.ringed(at), true);
+  const [watch] = watches();
+  const before = context.notified;
+  watch.tick(context);
+  assert.equal(context.notified, before, "while the keyboard stays, the watch redraws nothing");
+  assert.equal(watch.cancelled, false);
+  state.focused = false;
+  watch.tick(context);
+  assert.equal(context.notified, before + 1, "the keyboard leaving redraws the list");
+  assert.equal(watch.cancelled, true, "and ends the watch");
+  draw();
+  assert.equal(side.agents.ringed(at), false, "with the keyboard gone, no ring shows");
+  await send("focus");
+  assert.equal(watches().length, 2, "the keyboard coming back starts a new watch");
+  assert.equal(watches()[1].cancelled, false);
+  draw();
+  assert.equal(side.agents.at.id, at, "the cursor stays where it was");
+  assert.equal(side.agents.ringed(at), true, "and the ring shows on it again");
+});
+
+test("a click or a key in the agents list starts the focus watch, one at a time, and a keyboard taken by a click draws the ring at the next tick", () => {
+  const { side, context, state, draw, watches } = focusSide();
+  const press = draw().nodes.get("sheet-agents-list").calls.find(([k, button]) => k === "on_mouse_down" && button === "left")[2];
+  press({}, context);
+  assert.equal(watches().length, 1, "a click starts a watch");
+  press({}, context);
+  side.agentKey({ key: "down", modifiers: {} }, context);
+  assert.equal(watches().length, 1, "and no second one while it runs");
+  state.focused = true;
+  const before = context.notified;
+  watches()[0].tick(context);
+  assert.equal(context.notified, before + 1, "the keyboard arriving with no ring drawn redraws the list");
+  draw();
+  assert.equal(side.agents.ringed(side.agents.at.id), true);
+  state.focused = false;
+  watches()[0].tick(context);
+  assert.equal(watches()[0].cancelled, true);
+  side.agentKey({ key: "down", modifiers: {} }, context);
+  assert.equal(watches().length, 2, "a key starts a new watch once the old one ended");
+});
+
+test("a click in the agents list that never takes the keyboard ends its watch at the first tick with no redraw, and the next click or key starts a fresh one", () => {
+  const { context, draw, watches, side } = focusSide();
+  const press = draw().nodes.get("sheet-agents-list").calls.find(([k, button]) => k === "on_mouse_down" && button === "left")[2];
+  press({}, context);
+  assert.equal(watches().length, 1);
+  const before = context.notified;
+  watches()[0].tick(context);
+  assert.equal(context.notified, before, "no ring was drawn and the keyboard never came, so nothing redraws");
+  assert.equal(watches()[0].cancelled, true, "and the watch ends");
+  press({}, context);
+  assert.equal(watches().length, 2, "a new click starts a fresh watch");
+  watches()[1].tick(context);
+  assert.equal(watches()[1].cancelled, true);
+  side.agentKey({ key: "down", modifiers: {} }, context);
+  assert.equal(watches().length, 3, "and so does a key");
 });

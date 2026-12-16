@@ -160,3 +160,44 @@ test("add-browser exits 1 and names the file when it cannot read or parse it", (
     assert.ok(run.stderr.startsWith(`${file}: `), run.stderr);
   }
 });
+
+const sheetLayout = () => {
+  const input = layout();
+  at(input, "tabs").content.mod = "sheet-tabs";
+  return input;
+};
+
+test("addBrowser points a sheet-tabs block at the sheet-tabs clone and keeps its other fields", () => {
+  const tabs = at(addBrowser(sheetLayout()), "tabs");
+  assert.deepEqual(tabs, { id: "tabs", type: "block", size: { px: 42 }, window_drag: true, content: { mod: "sheet-tabs-browser" } });
+});
+
+test("addBrowser applied twice to a sheet layout changes nothing more", () => {
+  const once = addBrowser(sheetLayout());
+  assert.deepEqual(addBrowser(once), once);
+});
+
+test("addBrowser on a sheet layout that already has the browser block changes only the tab row's mod", () => {
+  const input = sheetLayout();
+  at(input, "panel-body").children.push({ id: "browser", type: "block", content: { mod: "browser" } });
+  const expected = structuredClone(input);
+  at(expected, "tabs").content.mod = "sheet-tabs-browser";
+  assert.deepEqual(addBrowser(input), expected);
+});
+
+test("addBrowser points each tab row at the clone of its own mod", () => {
+  const input = layout();
+  at(input, "work").children.push({ id: "tabs-2", type: "block", content: { mod: "sheet-tabs" } }, { id: "tabs-3", type: "block", content: { mod: "sheet-tabs-browser" } });
+  const out = addBrowser(input);
+  assert.equal(at(out, "tabs").content.mod, "tabs-browser");
+  assert.equal(at(out, "tabs-2").content.mod, "sheet-tabs-browser");
+  assert.equal(at(out, "tabs-3").content.mod, "sheet-tabs-browser");
+});
+
+test("addBrowser refuses a layout whose only tab-like block is another mod", () => {
+  for (const mod of ["sheet-side", "sheet-tabs-copy", "toString", undefined]) {
+    const input = layout();
+    at(input, "tabs").content.mod = mod;
+    assert.throws(() => addBrowser(input), /no tabs block/, String(mod));
+  }
+});

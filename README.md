@@ -8,13 +8,14 @@ Every commit to `main` ships. There are no tagged or versioned releases.
 
 | Folder | What it is |
 | --- | --- |
-| [`browser-panel`](browser-panel) | A live browser panel beside the terminal, with a Browser button in the tab bar. Two mods. |
+| [`browser-panel`](browser-panel) | A live browser panel beside the terminal, with a Browser button in the tab bar. Three mods. |
 | [`copy-indicator`](copy-indicator) | A small "✓ Copied" pill beside the pointer on every copy. |
 | [`notification-badge`](notification-badge) | A Dock badge and Notification Center banners when an agent needs you. macOS only. |
 | [`project-finder`](project-finder) | The app mod in `mods/project-finder`: pick git repos and worktrees from a fuzzy list and open them as spaces. |
 | [`usage`](usage) | Plan usage for every Claude Code and Codex account on this computer and every connected remote, in the sidebar under the agents list. |
 | [`agent-chat`](agent-chat) | Claude Code sessions as chats, run through the Agent SDK, and a pane header that switches a session between its chat and a terminal. Two mods. See below. |
 | [`agent-inbox`](agent-inbox) | The sidebar's agents list as an inbox: one card for each terminal agent and agent chat, in status sections with the agents that need you on top. |
+| [`glass-layout`](glass-layout) | A whole-window layout that looks like a Mac app with Liquid Glass: a frosted sidebar and top bar, opaque rounded cards, and light and dark themes that pass 4.5:1. It uses the mods above. |
 
 To install a mod, give your Herdr agent the folder's address, such as
 https://github.com/mike-bronner/herdr-extensions/tree/main/copy-indicator. The

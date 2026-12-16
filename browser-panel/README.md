@@ -67,20 +67,25 @@ on and can click and type in it too.
 
 ## Install
 
-This folder has two mods:
+This folder has three mods:
 
 - `mods/browser`: the panel.
-- `mods/tabs-browser`: a copy of Herdr's tab bar with a Browser button after
-  Files and Changes.
+- `mods/sheet-tabs-browser`: a copy of Herdr 0.1.19's `sheet-tabs` tab row,
+  with a Browser button after Files and Changes. Use it for a layout built on
+  the sheet mods, such as Herdr's `main` layout from 0.1.19 on.
+- `mods/tabs-browser`: a copy of Herdr 0.1.18's `tabs` tab bar, with the same
+  Browser button. Use it for a layout whose tab bar is the older `tabs` mod.
 
 To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
 
-1. Copy both folders into `~/.config/herdr-app/mods/`, without overwriting
-   anything.
+1. Look at your layout's tab row block: `sheet-tabs` or `tabs`. Copy
+   `mods/browser` and the matching clone into `~/.config/herdr-app/mods/`,
+   without overwriting anything.
 2. Run `herdr-app check` on each one.
 3. Change your own layout with `tools/add-browser.js`, from this folder in a
    clone of this repo. It needs Node.js, and was tested on Node.js 24.20.0.
-   It prints the layout with the tab bar pointed at `tabs-browser` and a
+   It prints the layout with each tab row pointed at its clone
+   (`sheet-tabs` to `sheet-tabs-browser`, `tabs` to `tabs-browser`) and a
    `browser` block added to `panel-body`. Use the blocks in RECIPE.md's
    install steps 5 and 6. They keep a backup, check the output, show the
    diff, and only then copy the new layout over the old one.
@@ -89,6 +94,31 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
   the file first.
 - After the switch, each space's remembered panel resets once, because each
   mod keeps its own storage.
+
+## sheet-tabs-browser options
+
+- **Keyboard.** Every control in the tab row works by keyboard, in every
+  style. Give the row the keyboard with **Focus tab row** in the command
+  palette, or with `pane.go` up from the pane below.
+  - Tab and Shift-Tab move between the groups: Show sidebar, the tabs, the
+    panel buttons, the window buttons.
+  - Left and Right move inside a group.
+  - Enter and Space press the focused control.
+  - Escape gives the keyboard back to the pane below.
+  - The focused control shows a ring in the theme's accent color. The ring
+    shows only while the keyboard is in the row.
+- **Toolbar style.** Set `"style": "toolbar"` in the block's props:
+  `"content": { "mod": "sheet-tabs-browser", "props": { "style": "toolbar" } }`.
+  - The space name and a subtitle sit at the leading edge. The subtitle
+    counts the tabs, the tabs that need you and the working tabs.
+  - The tabs sit in a capsule that scrolls when they do not fit. Each tab
+    shows its status as a shape: a spinner while working, a `!` badge when it
+    needs you, a check when done.
+  - Files, Changes and Browser are icon buttons with no visible text. Each
+    has a spoken label and a tooltip. The shown panel's button has a dot
+    under its icon.
+  - As the row narrows, the title goes first, then the panel buttons.
+  - Without the prop, or with any other value, the row keeps the sheet style.
 
 ## What it runs, reads and connects to
 
@@ -136,10 +166,12 @@ and a snippet for a project's `AGENTS.md`.
 - Chrome will not make its window narrower than 500px. The panel handles this
   by drawing only the page part of the frame and sending the viewport again,
   at 2x and at 1x.
-- Tested with Herdr 0.1.18 and agent-browser 0.44.0.
+- Tested with Herdr 0.1.18 and agent-browser 0.44.0. `sheet-tabs-browser`
+  passes `herdr-app check` on Herdr 0.1.19 and 0.1.21.
 - Forward is never dimmed.
-- The tab bar clone must be redone by hand after Herdr updates its tabs mod.
-  `mods/tabs-browser/mod.json` records the version it was cloned from.
+- The tab row clones must be redone by hand after Herdr updates `sheet-tabs`
+  or `tabs`. Each clone's `mod.json` records, in `cloned_from`, the mod and
+  version it was cloned from.
 
 ## Tests
 

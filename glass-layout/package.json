@@ -1,0 +1,8 @@
+{
+  "name": "herdr-glass-layout",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -1,23 +1,56 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
-import { AgentList, allAgents } from "./agents.js";
+import { checking, keys, layout, nextCommand, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
+import { AgentList, allAgents, ring, sourceList } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+
+const NEW_CHAT = "agent-inbox-new-chat";
+const EXPAND = "sheet-agents-expand";
+const FOCUS_WATCH_MS = 100;
+const openNewChat = () => openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { draft: true } } });
 
 export default class SheetSide extends View {
   init(_props, cx) {
     const options = props();
     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
     this.part = options?.part ?? "spaces";
+    this.flat = sourceList(options);
     const persist = !checking();
     if (this.part === "spaces") {
       this.spaces = new SpaceList(cx, persist);
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
+      this.focus = cx.focus_handle();
+      if (persist) cx.spawn(async cx => {
+        for (;;) {
+          if (await nextCommand() !== "focus") continue;
+          this.agents.resolve();
+          this.focus.focus();
+          cx.notify();
+          this.watchFocus(cx);
+        }
+      });
     }
+  }
+
+  watchFocus(cx) {
+    this.focusWatch ??= cx.timer.every(FOCUS_WATCH_MS, cx => {
+      const focused = this.focus.is_focused();
+      if (focused !== this.agents.keyboard) cx.notify();
+      if (focused) return;
+      this.focusWatch.cancel();
+      this.focusWatch = null;
+    });
+  }
+
+  agentKey(e, cx) {
+    this.watchFocus(cx);
+    if (!this.agents.key(e, cx)) return;
+    cx.stop_propagation();
+    cx.notify();
   }
 
   button(t, id, glyph, label, action) {
@@ -58,7 +91,8 @@ export default class SheetSide extends View {
 
   heading(t, title) {
     return h_flex().h(30).flex_none().px(8).items_center().justify_between()
-      .text_size(11.5).font_medium().text_color(t.dim).child(title);
+      .when(!this.flat, el => el.text_size(11.5).font_medium().text_color(t.dim))
+      .when(this.flat, el => el.text_size(11).font_semibold().text_color(t.muted)).child(title);
   }
 
   footer(t, narrow) {
@@ -123,22 +157,28 @@ export default class SheetSide extends View {
 
   newChat(t) {
     const label = "Start a new chat";
-    return this.button(t, "agent-inbox-new-chat", "plus", label, () => openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { draft: true } } }))
-      .role("button").accessibility_label(label);
+    return ring(this.button(t, NEW_CHAT, "plus", label, openNewChat)
+      .role("button").accessibility_label(label), this.agents.ringed(NEW_CHAT), t);
   }
 
   agentList(t, narrow) {
-    return v_flex().size_full().min_h(0).text_size(13)
+    const lead = [{ id: NEW_CHAT, controls: [{ id: NEW_CHAT, act: openNewChat }] }];
+    const tail = narrow ? [{ id: EXPAND, controls: [{ id: EXPAND, act: toggleSidebar }] }] : [];
+    const rows = this.agents.rows(t, narrow, { flat: this.flat, keyboard: Boolean(this.focus?.is_focused()), lead, tail });
+    return v_flex().id("sheet-agents-list").size_full().min_h(0).text_size(13)
+      .when(Boolean(this.focus), el => el.track_focus(this.focus))
+      .on_key_down((e, cx) => this.agentKey(e, cx))
+      .on_mouse_down("left", (_e, cx) => this.watchFocus(cx))
       .child(this.heading(t, narrow ? "" : this.agentsTitle(t)).mx(narrow ? 0 : 8).mt(6)
         .when(narrow, el => el.justify_center().px(0)).child(this.newChat(t)))
       .when(!narrow && allAgents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)
-        .overflow_y_scrollbar().mode("hover").children(this.agents.rows(t, narrow)))
+        .overflow_y_scrollbar().mode("hover").children(rows))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
-        .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
-          .on_click(toggleSidebar).child("»"))));
+        .child(ring(div().id(EXPAND).text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
+          .on_click(toggleSidebar).child("»"), this.agents.ringed(EXPAND), t))));
   }
 
   render() {
