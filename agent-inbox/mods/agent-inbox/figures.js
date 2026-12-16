@@ -1,4 +1,4 @@
-import { exec, watchFolder } from "herdr";
+import { exec, watchFolder, window } from "herdr";
 import { base, both, place, repoName } from "./spaces.js";
 
 export const FALLBACK = 30000;
@@ -150,7 +150,8 @@ export class AgentFigures {
           if (this.watching.get(repo) !== current) return;
           const keys = Object.keys(this.repos).filter(key => this.repos[key] === repo);
           if (!keys.length) break;
-          this.refresh(keys, cx);
+          if (window()?.visible) this.refresh(keys, cx);
+          else for (const key of keys) this.checked[key] = 0;
           current = watchFolder(repo);
           this.watching.set(repo, current);
         }
