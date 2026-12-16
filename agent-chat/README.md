@@ -39,7 +39,7 @@ that contract.
   - Each code block has a **Copy** button that puts its code on the
     clipboard, without the fence. A shell command and its output each
     have their own, and output copies whole even when it shows cut. The
-    button says "Copied" for a moment.
+    button says "Copied", with a check icon, for a moment.
   - A shell line you ran from the pane says whether it worked, its exit
     code when it failed, and how long it ran. A shell line read back from
     the session's history shows no outcome, because the history does not
@@ -55,10 +55,10 @@ that contract.
   - While the session works, the run at the end of the newest turn
     shows open, so you see each call as it happens. It folds when the
     session goes idle. If you close it, it stays closed.
-  - Each tool call, sub-agent and message line ends with a check mark
-    when it worked, or a cross and "failed" when it failed, and with how
-    long it ran. The time runs from the call to its result, both as
-    Claude Code wrote them. When the call or its result has no time, or
+  - Each tool call, sub-agent and message line ends with a check icon
+    when it worked, or a cross icon and "failed" when it failed, and
+    with how long it ran. The time runs from the call to its result,
+    both as Claude Code wrote them. When the call or its result has no time, or
     a sub-agent ran in the background, the line shows no time.
   - While the session works, a running call counts its time so far. A
     call left running in an ended or idle session shows no time.
@@ -81,7 +81,7 @@ that contract.
     when the command ends.
 - Shows images as small thumbnails. A click shows the whole image over the
   pane, scaled to fit. A click or `z` shows a large image at full size, and
-  the wheel or the arrow keys scroll it. The × button or Esc closes the
+  the wheel or the arrow keys scroll it. The close button or Esc closes the
   view.
   - Pasted images and images in a tool's result show in their rows.
   - A Markdown image on a line of its own shows when it points at a PNG,

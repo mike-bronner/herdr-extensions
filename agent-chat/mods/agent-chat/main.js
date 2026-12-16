@@ -58,6 +58,10 @@ const SESSION_WIDTH = 320;
 const SESSION_LABEL_WIDTH = 64;
 const OPEN_MS = 10000;
 const ringIcon = (step) => `mods/agent-chat/ring-${step}.svg`;
+const icon = (name) => `mods/agent-chat/${name}.svg`;
+const disclosure = (open) => icon(open ? "chevron-down" : "chevron-right");
+const MARK_ICONS = { done: icon("circle-check"), error: icon("circle-x"), failed: icon("circle-x"), waiting: icon("circle-question-mark") };
+const markIcon = (status) => MARK_ICONS[status] ?? MARK_ICONS.done;
 const COMPOSE_HINT = "Message Claude Code…";
 const COMPOSE_PAD = 4;
 const COMPOSE_TEXT = 14;
@@ -1852,7 +1856,7 @@ export default class AgentChat extends View {
           cx.stop_propagation();
           this.closeViewer(cx);
         })
-        .child("×")))
+        .child(svg(CLEAR_ICON).size(16))))
       .child(div().id("viewer-image").relative().flex_1().min_h(0).w_full().overflow_hidden()
         .on_size_change((measured, cx) => this.measureViewer(measured, cx))
         .when(can, (el) => el.cursor_pointer()
@@ -2009,8 +2013,10 @@ export default class AgentChat extends View {
   }
 
   ranMark(t, key, ran) {
-    const parts = [ran.status === "error" ? "✗ Failed" : "✓ Done", ran.status === "error" && ran.code !== null ? `exit code ${ran.code}` : "", tookText(ran.ms)].filter(Boolean);
-    return div().id(`ran-${ran.status}-${key}`).text_size(11).text_color(ran.status === "error" ? t.blocked : t.dim).child(parts.join(" · "));
+    const parts = [ran.status === "error" ? "Failed" : "Done", ran.status === "error" && ran.code !== null ? `exit code ${ran.code}` : "", tookText(ran.ms)].filter(Boolean);
+    return h_flex().id(`ran-${ran.status}-${key}`).gap(4).items_center().text_size(11).text_color(ran.status === "error" ? t.blocked : t.dim)
+      .child(svg(markIcon(ran.status)).flex_none().size(11))
+      .child(parts.join(" · "));
   }
 
   pendingLine(t, key, pending) {
@@ -2043,7 +2049,7 @@ export default class AgentChat extends View {
     const call = callState(item, this.liveNow());
     const failure = row.open ? null : failureOf(item);
     const line = h_flex().h(24).px(8).gap(6).items_center().text_size(11).text_color(focus ? t.foreground : t.dim).hover((s) => s.text_color(focus ? t.foreground : t.muted))
-      .child(div().flex_none().w(10).child(row.open ? "▾" : "▸"))
+      .child(svg(disclosure(row.open)).flex_none().size(10))
       .when(item.status === "running", (el) => el.child(div().flex_none().text_color(t.working).frames(SPINNER, 90)))
       .when(Boolean(icon), (el) => el.child(svg(icon).flex_none().size(11)))
       .child(div().flex_1().min_w(0).truncate().child(say(item.summary)))
@@ -2075,7 +2081,7 @@ export default class AgentChat extends View {
     const time = tookText(call.ms);
     return h_flex().id(`call-${call.status}-${key}`).flex_none().gap(6).items_center()
       .when(Boolean(time), (el) => el.child(div().id(`took-${key}`).flex_none().text_color(t.dim).child(time)))
-      .when(call.status !== "running", (el) => el.child(div().flex_none().w(10).text_color(call.status === "error" ? t.blocked : t.dim).child(call.status === "error" ? "✗" : "✓")));
+      .when(call.status !== "running", (el) => el.child(svg(markIcon(call.status)).flex_none().size(10).text_color(call.status === "error" ? t.blocked : t.dim)));
   }
 
   failureLine(t, key, failure) {
@@ -2120,7 +2126,9 @@ export default class AgentChat extends View {
         cx.stop_propagation();
         this.copy(id, say(text), cx);
       })
-      .child(copied ? div().id(`copied-${id}`).child("✓ Copied") : "Copy");
+      .child(copied
+        ? h_flex().id(`copied-${id}`).gap(4).items_center().child(svg(icon("check")).flex_none().size(11)).child("Copied")
+        : h_flex().gap(4).items_center().child(svg(icon("copy")).flex_none().size(11)).child("Copy"));
   }
 
   copy(id, text, cx) {
@@ -2143,7 +2151,7 @@ export default class AgentChat extends View {
     const full = row.open || asking;
     return v_flex().px(12).py(8).gap(6).rounded(10).border_1().border_color(t.border)
       .child(h_flex().gap(6).text_size(11).text_color(t.dim)
-        .when(!asking, (el) => el.child(div().flex_none().w(10).child(row.open ? "▾" : "▸")))
+        .when(!asking, (el) => el.child(svg(disclosure(row.open)).flex_none().size(10)))
         .child(div().flex_1().min_w(0).child(outcome.label)))
       .children((Array.isArray(item.questions) ? item.questions : []).flatMap((q, at) => (q && typeof q === "object" ? [(full ? this.askedFull : this.askedLine).call(this, t, item, q, at, replyOf(item, at), outcome.none)] : [])))
       .when(full && Boolean(outcome.why), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(outcome.why)));
@@ -2165,7 +2173,7 @@ export default class AgentChat extends View {
       .when(Boolean(say(q.header)), (el) => el.child(div().text_size(11).text_color(t.accent).child(say(q.header))))
       .child(div().text_size(14).text_color(t.foreground).whitespace_normal().child(say(q.question)))
       .children((Array.isArray(q.options) ? q.options : []).map((o, n) => h_flex().id(`q-${item.id}-${at}-${n}`).gap(6).items_start().text_size(13)
-        .child(div().flex_none().w(12).text_color(picked.has(o?.label) ? t.accent : t.dim).child(picked.has(o?.label) ? "✓" : "•"))
+        .child(svg(icon(picked.has(o?.label) ? "check" : "dot")).flex_none().size(12).text_color(picked.has(o?.label) ? t.accent : t.dim))
         .child(div().flex_none().text_color(picked.has(o?.label) ? t.accent : t.foreground).child(say(o?.label)))
         .when(Boolean(say(o?.description)), (el) => el.child(div().flex_1().min_w(0).text_color(t.dim).whitespace_normal().child(say(o.description))))))
       .when(!reply && Boolean(none), (el) => el.child(div().text_size(12).text_color(t.dim).child(none)))
@@ -2219,11 +2227,11 @@ export default class AgentChat extends View {
       .when(n === tab, (el) => el.bg(t.selected))
       .hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.tabClick(card.id, n, cx))
-      .child(label);
+      .child(h_flex().gap(4).items_center().child(svg(icon(answered(card, state, n) ? "square-check" : "square")).flex_none().size(12)).child(label));
     return h_flex().id(`card-${card.id}-tabs`).gap(6).flex_wrap().items_center()
-      .child(div().text_size(12).text_color(t.dim).child("←"))
-      .children(card.questions.map((q, n) => chip(n, `tab-${n}`, `${answered(card, state, n) ? "☒" : "☐"} ${q.header || `Question ${n + 1}`}`)))
-      .child(div().text_size(12).text_color(t.dim).child("→"));
+      .child(svg(icon("arrow-left")).flex_none().size(12).text_color(t.dim))
+      .children(card.questions.map((q, n) => chip(n, `tab-${n}`, q.header || `Question ${n + 1}`)))
+      .child(svg(icon("arrow-right")).flex_none().size(12).text_color(t.dim));
   }
 
   approvalCard(t, card, keyed) {
@@ -2258,7 +2266,7 @@ export default class AgentChat extends View {
           .when(here(at({ note: true })), (row) => row.bg(t.selected))
           .on_click((_e, cx) => this.cardClick(card.id, at({ note: true }), "choose", cx))
           .child(h_flex().gap(8).items_center()
-            .child(div().flex_none().text_color(text.trim() ? t.accent : t.dim).child("✎"))
+            .child(svg(icon("pencil")).flex_none().size(13).text_color(text.trim() ? t.accent : t.dim))
             .child(typing
               ? div().id(`card-${card.id}-typing`).flex_1().min_w(0).px(6).py(2).rounded(6).border_1().border_color(t.accent).bg(t.background)
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -2287,14 +2295,14 @@ export default class AgentChat extends View {
       .children(q.options.map((o, n) => {
         const picked = state.picks[at].includes(n);
         return row(stopOf(card, { q: at, option: n }, at), q.multiSelect ? "toggle" : "choose").child(h_flex().gap(8).items_start()
-          .child(div().flex_none().text_color(picked ? t.accent : t.dim).child(q.multiSelect ? (picked ? "☑" : "☐") : (picked ? "●" : "○")))
+          .child(svg(icon(q.multiSelect ? (picked ? "square-check" : "square") : (picked ? "circle-dot" : "circle"))).flex_none().size(13).text_color(picked ? t.accent : t.dim))
           .child(v_flex().flex_1().min_w(0).gap(2)
             .child(div().text_size(13).text_color(t.foreground).whitespace_normal().child(o.label))
             .when(Boolean(o.description), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(o.description)))
             .when(typeof o.preview === "string", (el) => el.child(div().mt(4).px(8).py(6).rounded(6).bg(t.background).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(o.preview)))));
       }))
       .child(row(other).child(h_flex().gap(8).items_center()
-        .child(div().flex_none().text_color(state.texts[at].trim() ? t.accent : t.dim).child("✎"))
+        .child(svg(icon("pencil")).flex_none().size(13).text_color(state.texts[at].trim() ? t.accent : t.dim))
         .child(typing
           ? div().id(`card-${card.id}-input`).flex_1().min_w(0).px(6).py(2).rounded(6).border_1().border_color(t.accent).bg(t.background)
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -2615,9 +2623,8 @@ export default class AgentChat extends View {
   }
 
   crewRow(t, agent, line) {
-    const mark = div().flex_none().w(10);
     return h_flex().id(`agent-${agent.agentId}`).flex_none().h(CREW_ROW_HEIGHT).pl(Number.isFinite(agent.depth) ? Math.max(0, agent.depth - 1) * 12 : 0).gap(6).items_center().text_size(12).text_color(t.dim)
-      .child(line.status === "running" ? mark.text_color(t.working).frames(SPINNER, 90) : mark.text_color(line.status === "done" ? t.dim : t.blocked).child({ failed: "✕", waiting: "?" }[line.status] ?? "✓"))
+      .child(line.status === "running" ? div().flex_none().w(10).text_color(t.working).frames(SPINNER, 90) : svg(markIcon(line.status)).flex_none().size(10).text_color(line.status === "done" ? t.dim : t.blocked))
       .child(svg(iconOf({ kind: "agent" })).flex_none().size(12))
       .child(div().id(`agent-${agent.agentId}-name`).flex_none().max_w(CREW_NAME_WIDTH).min_w(0).truncate().text_color(t.foreground).child(line.name))
       .child(div().flex_1().min_w(0).truncate().child(say(line.what)))
