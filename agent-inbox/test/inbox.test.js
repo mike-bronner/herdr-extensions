@@ -4,14 +4,21 @@ import { register } from "node:module";
 import { readFileSync, readdirSync } from "node:fs";
 
 const element = `
+const NODE = Symbol.for("stub.node");
+const nodeOf = (value) => value?.[NODE] ?? value;
 const make = () => {
   let id = null;
+  const node = { id: null, calls: [], children: [] };
   const el = new Proxy(function () {}, {
     get: (_t, k) => {
       if (k === "then") return undefined;
+      if (k === NODE) return node;
       return (...args) => {
-        if (k === "id") { id = args[0]; globalThis.ids.push(id); globalThis.log.push(["id", id]); }
+        if (k === "id") { id = args[0]; node.id = id; globalThis.ids.push(id); globalThis.log.push(["id", id]); globalThis.nodes?.set(id, node); }
         if (k === "when") return args[0] ? args[1](el) : el;
+        if (k === "child") node.children.push(nodeOf(args[0]));
+        else if (k === "children") node.children.push(...[...args[0]].map(nodeOf));
+        else node.calls.push([k, ...args]);
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) { globalThis.drawn.push([id, String(args[0])]); globalThis.log.push(["text", String(args[0])]); }
         if (k === "on_click") globalThis.clicks.set(id, args[0]);
         if (k === "tooltip") globalThis.tips.push([id, args[0]]);
@@ -89,15 +96,16 @@ const theme = new Proxy({}, { get: (_t, k) => String(k) });
 
 const newList = (persist = false) => new AgentList({ timer: { every() {} }, spawn() {} }, persist);
 
-function paint(rail = false, list = newList()) {
+function paint(rail = false, list = newList(), t = theme) {
+  globalThis.nodes = new Map();
   globalThis.ids = [];
   globalThis.drawn = [];
   globalThis.icons = [];
   globalThis.log = [];
   globalThis.clicks = new Map();
   globalThis.tips = [];
-  list.rows(theme, rail);
-  return { ids: globalThis.ids, drawn: globalThis.drawn, icons: globalThis.icons, clicks: globalThis.clicks, log: globalThis.log, tips: globalThis.tips };
+  list.rows(t, rail);
+  return { nodes: globalThis.nodes, ids: globalThis.ids, drawn: globalThis.drawn, icons: globalThis.icons, clicks: globalThis.clicks, log: globalThis.log, tips: globalThis.tips };
 }
 
 function rowOf(log, address) {
@@ -1446,4 +1454,73 @@ test("the folded rail draws no figures, even when the store holds them", () => {
   assert.ok(!ids.some((id) => /^(branch|uncommitted|unpushed)-/.test(id)));
   assert.ok(!drawn.some(([, text]) => text === "main" || text === "no upstream"));
   assert.ok(!icons.some((icon) => icon.startsWith("mods/agent-inbox/") && icon !== "mods/agent-inbox/message-square.svg"));
+});
+
+const callOf = (node, method) => node.calls.findLast(([k]) => k === method)?.slice(1);
+const nodes = (node) => (typeof node === "object" && node ? node.children.flatMap((kid) => typeof kid === "object" && kid ? [kid] : []) : []);
+
+test("each card, a terminal agent's and a chat's, has a one-pixel border in the theme's border color and a gap from the card above it", () => {
+  const { nodes: drawn } = paint();
+  for (const address of ["t1", "t9"]) {
+    const card = drawn.get(`agent-${address}`);
+    assert.deepEqual(callOf(card, "border"), [1], address);
+    assert.deepEqual(callOf(card, "border_color"), ["border"], address);
+    assert.deepEqual(callOf(card, "mt"), [4], address);
+  }
+});
+
+test("the card's status bar shows the status key's color for working, blocked, done and idle, the border color for ended, and dim for an unknown status", () => {
+  localStorage.setItem("idle.open", "true");
+  live.store[HOSTED_KEY] = {};
+  live.terminals = [];
+  const without = new Proxy({}, { get: (_t, k) => (k === "starting" ? undefined : String(k)) });
+  for (const [status, color] of [["working", "working"], ["blocked", "blocked"], ["done", "done"], ["idle", "idle"], ["ended", "border"], ["starting", "dim"]]) {
+    live.agents = [agent({ status })];
+    const card = paint(false, newList(), without).nodes.get("agent-t1");
+    const bar = nodes(card)[0];
+    assert.deepEqual(callOf(bar, "w"), [3], status);
+    assert.deepEqual(callOf(bar, "bg"), [color], status);
+  }
+});
+
+test("a helper sub-row's tree line sits where it sat before the cards, twenty pixels right of the parent's icon at the card's inset, and the first sub-row's line does not reach up into the card", () => {
+  live.store[HOSTED_KEY] = {};
+  live.terminals = [{ address: "t2", parent: "t1", state: "live", status: "working", name: "scout" }, { address: "t3", parent: "t1", state: "live", status: "working", name: "runner" }];
+  const { nodes: drawn } = paint();
+  const card = drawn.get("agent-t1");
+  const [bar, body] = nodes(card);
+  const head = nodes(body)[0];
+  assert.equal(nodes(head)[0].id, "agent-icon-t1");
+  const inset = callOf(card, "border")[0] + callOf(card, "pl")[0] + callOf(bar, "w")[0] + callOf(card, "gap")[0];
+  assert.equal(inset, 16);
+  const first = drawn.get("helper-t1-t2");
+  const second = drawn.get("helper-t1-t3");
+  for (const row of [first, second]) assert.deepEqual(callOf(row, "pl"), [inset + 20], row.id);
+  const lineOf = (row) => nodes(row)[0];
+  assert.ok(callOf(lineOf(first), "mt")[0] >= 0, "the first sub-row's line stays below the card's border");
+  assert.equal(callOf(lineOf(first), "mt")[0] + callOf(lineOf(first), "h")[0], 13);
+  assert.deepEqual([callOf(lineOf(second), "mt")[0], callOf(lineOf(second), "h")[0]], [-4, 17], "a later sub-row's line still joins the one above");
+});
+
+test("one unpushed commit reads in the singular", () => {
+  const { tips } = carded({ t1: gitFigures({ unpushed: 1 }) });
+  assert.deepEqual(tipOf(tips, "unpushed-t1"), ["1 unpushed commit"]);
+});
+
+test("the figures line clips what does not fit, and its project, branch and no upstream label shrink with an ellipsis instead of pushing past the card's edge", () => {
+  const { nodes: drawn, tips } = carded({ t1: gitFigures({ upstream: false, unpushed: null }) });
+  const card = drawn.get("agent-t1");
+  const line = nodes(nodes(card)[1])[1];
+  assert.ok(callOf(line, "overflow_hidden"), "the line clips");
+  assert.deepEqual(callOf(line, "min_w"), [0]);
+  const [project, branch, , upstream] = nodes(line);
+  const branchName = nodes(branch).at(-1);
+  for (const [name, el] of [["project", project], ["branch", branch], ["branch name", branchName], ["no upstream", upstream]]) {
+    assert.deepEqual(callOf(el, "min_w"), [0], name);
+    assert.ok(!callOf(el, "flex_none"), name);
+  }
+  for (const [name, el] of [["project", project], ["branch name", branchName], ["no upstream", upstream]]) assert.ok(callOf(el, "truncate"), name);
+  assert.equal(upstream.id, "upstream-t1");
+  assert.deepEqual(upstream.children, ["no upstream"]);
+  assert.deepEqual(tipOf(tips, "upstream-t1"), ["No upstream branch"]);
 });

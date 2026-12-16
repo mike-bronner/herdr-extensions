@@ -93,6 +93,8 @@ color of the agent's status. An Ended card's bar is gray.
    - A folder outside git shows only the folder's name.
    - The line stays empty until the first read finishes, or when the list
      knows no folder for the agent.
+   - On a narrow sidebar, the project, the branch and `no upstream` shorten
+     with an ellipsis, and the line never runs past the card's edge.
 
 The list reads git when it first sees a folder, when an agent stops working,
 when a local repository changes, and every 30 seconds while the window is

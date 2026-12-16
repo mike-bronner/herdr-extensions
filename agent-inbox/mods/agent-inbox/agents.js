@@ -79,6 +79,9 @@ function mark(t, status, compact = false) {
   return status === "done" ? slot.child(dot.bg(t.done)) : slot;
 }
 
+const card = { border: 1, pad: 5, bar: 3, gap: 7 };
+const treeIndent = card.border + card.pad + card.bar + card.gap + 20;
+
 const accent = (t, status) => status === "ended" ? t.border : (t[status] ?? t.dim);
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -89,7 +92,7 @@ function figure(t, id, icon, n, label) {
 }
 
 function figuresLine(t, address, f) {
-  const line = h_flex().h(16).min_w(0).gap(8).items_center().text_size(11.5).text_color(t.dim);
+  const line = h_flex().h(16).min_w(0).overflow_hidden().gap(8).items_center().text_size(11.5).text_color(t.dim);
   if (!f) return line;
   return line.child(div().min_w(0).truncate().text_color(t.muted).child(f.project))
     .when(f.git, el => el
@@ -99,7 +102,7 @@ function figuresLine(t, address, f) {
       .child(figure(t, `uncommitted-${address}`, "mods/agent-inbox/pencil.svg", f.changes, plural(f.changes, "uncommitted change", "uncommitted changes")))
       .child(f.upstream
         ? figure(t, `unpushed-${address}`, "mods/agent-inbox/arrow-up.svg", f.unpushed, plural(f.unpushed, "unpushed commit", "unpushed commits"))
-        : div().flex_none().child("no upstream")));
+        : div().id(`upstream-${address}`).min_w(0).truncate().tooltip("No upstream branch").child("no upstream")));
 }
 
 function stored(key) {
@@ -310,8 +313,8 @@ export class AgentList {
     const color = (a.status === "idle" || a.status === "ended") && !a.focused ? t.muted : t.foreground;
     const ended = a.status === "ended";
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
-    return h_flex().id(`agent-${a.address}`).mt(4).pl(5).pr(8).py(5).gap(7).rounded(8).flex_none().items_stretch()
-      .border(1).border_color(t.border)
+    return h_flex().id(`agent-${a.address}`).mt(4).pl(card.pad).pr(8).py(card.pad).gap(card.gap).rounded(8).flex_none().items_stretch()
+      .border(card.border).border_color(t.border)
       .when(a.focused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
       .tooltip([where, own, machine].filter(Boolean).join(" · "))
@@ -321,7 +324,7 @@ export class AgentList {
         cx.notify();
       })
       .on_click(() => run("pane.focus", { pane: a.pane }))
-      .child(div().w(3).flex_none().rounded(2).bg(accent(t, a.status)))
+      .child(div().w(card.bar).flex_none().rounded(2).bg(accent(t, a.status)))
       .child(v_flex().flex_1().min_w(0).gap(2).child(h_flex().h(20).gap(7).items_center()
         .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
           .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
@@ -364,12 +367,12 @@ export class AgentList {
       .child(svg(icon).size(13));
   }
 
-  subRow(t, parent, { terminal: k, status, lines }, shown, listed) {
+  subRow(t, parent, { terminal: k, status, lines }, shown, listed, first) {
     const pic = appIcon(k.program, 14, t);
-    return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(28).pr(8).rounded(7).flex_none().items_center()
+    return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(treeIndent).pr(8).rounded(7).flex_none().items_center()
       .when(k.address === shown, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
       .on_click(() => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
-      .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
+      .children(lines.map(line => div().self_start().mt(first ? 0 : -4).w(9).h(first ? 13 : 17).mr(4).flex_none()
         .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
         .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
@@ -461,7 +464,7 @@ export class AgentList {
         const forced = kids.some(k => k.status === "blocked");
         const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
         return [this.row(t, a, titles.get(a.address), kids, now, folded, forced, quiet),
-          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed)))];
+          ...(folded ? [] : kids.map((k, i) => this.subRow(t, a.address, k, shown, listed, i === 0)))];
       }) : [])];
     }), ...this.idleSpaces(t, now)];
   }
