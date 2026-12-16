@@ -680,7 +680,7 @@ test("a host ! line shows once its result is in, as one prompt row with its comm
   stream.take({ type: "assistant", uuid: "a1", parent_tool_use_id: null, message: { id: "m1", role: "assistant", content: [{ type: "text", text: "Still working." }] } });
   stream.bang({ seq: 3, kind: "bang_result", qid: "q1", code: 1, signal: null, stdout: "On branch main", stderr: "warning: x", stdout_cut: 0, stderr_cut: 0, timed_out: false, duration_ms: 9 });
   const row = rows(stream.turns()).at(-1);
-  assert.deepEqual([row.kind, row.detail, row.output], ["prompt", "! git status", { text: "On branch main", error: "warning: x" }]);
+  assert.deepEqual([row.kind, row.detail, row.output], ["prompt", "! git status", { text: "On branch main", error: "warning: x", status: "error", code: 1, took: 9 }]);
   stream.bang({ seq: 4, kind: "bang_result", qid: "q1", stdout: "again", stderr: "" });
   assert.equal(rows(stream.turns()).filter((item) => item.kind === "prompt").length, 1, "a result read twice adds no second row");
 });
@@ -780,4 +780,19 @@ test("streamed skill texts land on their Skill calls in order, skip a failed cal
   assert.deepEqual(failed.map((item) => [item.kind, item.display, item.loaded ?? null]), [["prompt", "expanded", null], ["tool", "folded", null], ["note", "folded", null]]);
   const linked = run(use("o-9", "t-4", "t-5"), done("o-10", "t-4"), done("o-11", "t-5"), text("o-12", "Second's body.", { sourceToolUseID: "t-5" }));
   assert.deepEqual(linked.map((item) => item.loaded ?? null), [null, null, "Second's body."]);
+});
+
+test("a host ! line ended by a signal or by its time limit counts as failed, and one with no exit code, signal or run time carries no outcome", () => {
+  const outcome = (fields) => {
+    const stream = createStream();
+    stream.bang({ kind: "bang", qid: "q1", command: "sleep 9" });
+    stream.bang({ kind: "bang_result", qid: "q1", stdout: "", stderr: "", ...fields });
+    const { text, error, ...rest } = rows(stream.turns()).at(-1).output;
+    return rest;
+  };
+  assert.deepEqual(outcome({ code: null, signal: "SIGTERM", timed_out: false, duration_ms: 40 }), { status: "error", took: 40 });
+  assert.deepEqual(outcome({ code: 0, signal: null, timed_out: true, duration_ms: 120000 }), { status: "error", code: 0, took: 120000 });
+  assert.deepEqual(outcome({ code: 0, signal: null, timed_out: false }), { status: "done", code: 0 });
+  assert.deepEqual(outcome({}), {});
+  assert.deepEqual(outcome({ code: "1", duration_ms: -5 }), {});
 });

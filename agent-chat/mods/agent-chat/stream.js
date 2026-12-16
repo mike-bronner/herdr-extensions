@@ -11,6 +11,13 @@ const STATES = ["running", "requires_action", "idle"];
 const amount = (value) => (Number.isFinite(value) && value >= 0 ? value : null);
 const windowOf = (usage, model) => (isObject(usage) && model ? (usage[model] ?? usage[model.replace(/\[[^\]]*\]$/, "")])?.contextWindow : undefined);
 
+function bangOutcome(line) {
+  const code = Number.isInteger(line.code) ? line.code : null;
+  const failed = line.timed_out === true || Boolean(asText(line.signal)) || (code !== null && code !== 0);
+  const took = amount(line.duration_ms);
+  return { ...(failed || code === 0 ? { status: failed ? "error" : "done" } : {}), ...(code !== null ? { code } : {}), ...(took !== null ? { took } : {}) };
+}
+
 export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, rows = WINDOW_ROWS, bytes = WINDOW_BYTES, remembered = SEEN_LIMIT } = {}) {
   const reader = createReader({ rows, bytes, remembered });
   const tasks = new Map();
@@ -221,7 +228,7 @@ export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, r
     bangs.delete(qid);
     if (!command) return;
     const content = `<bash-input>${command}</bash-input><bash-stdout>${asText(line.stdout)}</bash-stdout><bash-stderr>${asText(line.stderr)}</bash-stderr>`;
-    reader.accept({ uuid: `bang-${qid}`, timestamp: null, ...(session.cwd ? { cwd: session.cwd } : {}), type: "user", message: { role: "user", content } });
+    reader.accept({ uuid: `bang-${qid}`, timestamp: null, ...(session.cwd ? { cwd: session.cwd } : {}), type: "user", message: { role: "user", content } }, bangOutcome(line));
   }
 
   function take(message) {

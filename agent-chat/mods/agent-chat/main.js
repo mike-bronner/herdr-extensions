@@ -26,7 +26,7 @@ import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, sendButton, usageShown } fr
 import { FOLDER, createPreviews } from "./preview.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, crewLine, codeFence, detailView, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, palette, pieces, ranWith, rawOf, rows, say, statusText, step, windowStart } from "./panel.js";
+import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, callState, crewLine, codeFence, detailView, failureOf, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tookText, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CLOCK_MS = 1000;
@@ -1423,6 +1423,16 @@ export default class AgentChat extends View {
     return this.chat.hostState === "running" || this.chat.hostState === "requires_action";
   }
 
+  liveNow() {
+    return this.chat && !this.chat.end && this.working() ? Date.now() : null;
+  }
+
+  timing() {
+    const now = this.liveNow();
+    if (now === null) return false;
+    return this.list.slice(windowStart(this.list.length, this.state.shown)).map((row) => callState(row.item, now)).some((call) => call?.status === "running" && call.ms !== null);
+  }
+
   stopTurn(cx) {
     if (this.compose.stopping || !this.working() || withPaths(this.box.value(), this.files).trim()) return;
     this.compose = { ...this.compose, stopping: true, note: null };
@@ -1530,7 +1540,7 @@ export default class AgentChat extends View {
     if (window()?.visible === false) return;
     this.observe();
     const heal = this.stick.pinned && this.list.length && !atEnd(this.scroll);
-    if (this.crew().length || heal) cx.notify();
+    if (this.crew().length || heal || this.timing()) cx.notify();
     if (heal) this.recheck(cx);
   }
 
@@ -1894,8 +1904,11 @@ export default class AgentChat extends View {
 
   ranOutput(t, row) {
     const shown = outputView(row.item, row.all);
-    if (!shown.blocks.length) return div().id(`output-${row.key}`).text_size(12).text_color(t.dim).child("No output");
+    const ran = ranState(row.item.output);
+    const mark = ran ? this.ranMark(t, row.key, ran) : null;
+    if (!shown.blocks.length) return v_flex().gap(4).when(Boolean(mark), (el) => el.child(mark)).child(div().id(`output-${row.key}`).text_size(12).text_color(t.dim).child("No output"));
     return v_flex().id(`output-${row.key}`).px(10).py(8).gap(8).rounded(6).bg(t.surface).text_size(12).text_color(t.muted)
+      .when(Boolean(mark), (el) => el.child(mark))
       .children(shown.blocks.map((block, at) => this.detailBlock(t, `${row.key}-output-${at}`, block)))
       .when(shown.more > 0, (el) => el.child(div().id(`output-more-${row.key}`).text_size(12).text_color(t.accent).cursor_pointer()
         .on_click((_e, cx) => {
@@ -1905,6 +1918,11 @@ export default class AgentChat extends View {
           cx.notify();
         })
         .child(`Show all, ${shown.more} more characters (m)`)));
+  }
+
+  ranMark(t, key, ran) {
+    const parts = [ran.status === "error" ? "✗ Failed" : "✓ Done", ran.status === "error" && ran.code !== null ? `exit code ${ran.code}` : "", tookText(ran.ms)].filter(Boolean);
+    return div().id(`ran-${ran.status}-${key}`).text_size(11).text_color(ran.status === "error" ? t.blocked : t.dim).child(parts.join(" · "));
   }
 
   pendingLine(t, key, pending) {
@@ -1926,13 +1944,16 @@ export default class AgentChat extends View {
     const { item } = row;
     const status = statusText(item);
     const icon = iconOf(item);
+    const call = callState(item, this.liveNow());
+    const failure = row.open ? null : failureOf(item);
     const line = h_flex().h(24).px(8).gap(6).items_center().text_size(11).text_color(focus ? t.foreground : t.dim).hover((s) => s.text_color(focus ? t.foreground : t.muted))
       .child(div().flex_none().w(10).child(row.open ? "▾" : "▸"))
       .when(item.status === "running", (el) => el.child(div().flex_none().text_color(t.working).frames(SPINNER, 90)))
       .when(Boolean(icon), (el) => el.child(svg(icon).flex_none().size(11)))
       .child(div().flex_1().min_w(0).truncate().child(say(item.summary)))
-      .when(Boolean(status) && item.status !== "running", (el) => el.child(div().flex_none().text_color(item.status === "error" ? t.blocked : t.dim).child(status)));
-    if (!row.open) return line;
+      .when(Boolean(status) && item.status !== "running", (el) => el.child(div().flex_none().text_color(item.status === "error" ? t.blocked : t.dim).child(status)))
+      .when(Boolean(call), (el) => el.child(this.callMark(t, row.key, call)));
+    if (!row.open) return failure ? v_flex().child(line).child(this.failureLine(t, row.key, failure)) : line;
     const raw = this.state.raw?.has(row.key) === true;
     const shown = bounded(this.viewOf(item, raw), row.all);
     const link = (id, action, text) => div().id(`${id}-${row.key}`).flex_none().text_size(12).text_color(t.accent).cursor_pointer()
@@ -1952,6 +1973,18 @@ export default class AgentChat extends View {
         .children(shown.blocks.map((block, at) => this.detailBlock(t, `${row.key}-${at}`, block)))))
       .when(imagesOf(item).length > 0, (el) => el.child(div().ml(24).mr(8).mb(6).child(this.thumbs(t, row.key, imagesOf(item), slots))))
       .when(links.length > 0, (el) => el.child(h_flex().ml(24).mb(6).gap(12).children(links)));
+  }
+
+  callMark(t, key, call) {
+    const time = tookText(call.ms);
+    return h_flex().id(`call-${call.status}-${key}`).flex_none().gap(6).items_center()
+      .when(Boolean(time), (el) => el.child(div().id(`took-${key}`).flex_none().text_color(t.dim).child(time)))
+      .when(call.status !== "running", (el) => el.child(div().flex_none().w(10).text_color(call.status === "error" ? t.blocked : t.dim).child(call.status === "error" ? "✗" : "✓")));
+  }
+
+  failureLine(t, key, failure) {
+    return div().id(`failure-${key}`).ml(24).mr(8).mb(6).px(10).py(6).rounded(6).bg(t.surface).text_size(12).text_color(t.blocked)
+      .font_family("monospace").whitespace_normal().child(failure.more ? `${failure.text}…` : failure.text);
   }
 
   detailBlock(t, id, block) {

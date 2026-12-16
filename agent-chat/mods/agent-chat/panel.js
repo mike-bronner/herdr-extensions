@@ -561,6 +561,33 @@ export function statusText(item) {
   return { running: "running", error: "failed" }[item.status] ?? "";
 }
 
+const CALLS = new Set(["tool", "agent", "message"]);
+const ENDED = new Set(["done", "error"]);
+
+export function callState(item, now = null) {
+  if (!CALLS.has(item?.kind) || !(item.status === "running" || ENDED.has(item.status))) return null;
+  const started = Date.parse(item.timestamp ?? "");
+  const ms = item.status !== "running" ? (Number.isFinite(item.took) && item.took >= 0 ? item.took : null) : Number.isFinite(now) && Number.isFinite(started) ? Math.max(0, now - started) : null;
+  return { status: item.status, ms };
+}
+
+export function ranState(output) {
+  if (!isObject(output) || !ENDED.has(output.status)) return null;
+  return { status: output.status, ms: Number.isFinite(output.took) && output.took >= 0 ? output.took : null, code: Number.isInteger(output.code) ? output.code : null };
+}
+
+export const tookText = (ms) => (!Number.isFinite(ms) ? "" : ms < 1000 ? `${Math.round(ms)}ms` : ms < 60000 ? `${(Math.floor(ms / 100) / 10).toFixed(1)}s` : duration(ms));
+
+export const FAILURE_LINES = 4;
+export const FAILURE_LIMIT = 400;
+
+export function failureOf(item) {
+  if (!CALLS.has(item?.kind) || item.status !== "error" || !filled(item.result)) return null;
+  const text = item.result.trim();
+  const end = cutAt(text, FAILURE_LINES, FAILURE_LIMIT);
+  return { text: text.slice(0, end), more: end < text.length };
+}
+
 export const DONE_MS = 60000;
 export const FAILED_MS = 300000;
 export const CREW_ROWS = 4;

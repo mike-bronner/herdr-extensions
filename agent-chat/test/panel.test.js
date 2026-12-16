@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, PAGE, WINDOW, activity, allot, localImage, palette, say, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, latest, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, FAILURE_LIMIT, FAILURE_LINES, PAGE, WINDOW, activity, callState, failureOf, ranState, tookText, allot, localImage, palette, say, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, latest, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 
@@ -763,4 +763,54 @@ test("a call inside a run that folds shut points the selection at the run, and c
   assert.equal(indexOf(shut, "b"), 1);
   assert.equal(indexOf(shut, "gone"), -1);
   assert.equal(step(fresh({ selected: "b" }), "next", shut).selected, "run-a");
+});
+
+test("callState gives each tool, agent and message call its status, with the run time from its result once it ended", () => {
+  for (const kind of ["tool", "agent", "message"]) {
+    assert.deepEqual(callState({ kind, status: "done", took: 1500 }), { status: "done", ms: 1500 }, kind);
+    assert.deepEqual(callState({ kind, status: "error", took: 0 }), { status: "error", ms: 0 }, kind);
+  }
+});
+
+test("callState shows no run time for an ended call whose timing is unknown or broken", () => {
+  for (const took of [undefined, null, -1, Number.NaN, Infinity, "1500"]) assert.deepEqual(callState({ kind: "tool", status: "done", took }), { status: "done", ms: null }, String(took));
+});
+
+test("a running call counts its time from its start only when given the time now, and never shows less than nothing", () => {
+  const start = Date.parse("2026-01-01T00:00:00.000Z");
+  const item = { kind: "tool", status: "running", timestamp: "2026-01-01T00:00:00.000Z" };
+  assert.deepEqual(callState(item, start + 4200), { status: "running", ms: 4200 });
+  assert.deepEqual(callState(item, start - 900), { status: "running", ms: 0 });
+  assert.deepEqual(callState(item), { status: "running", ms: null });
+  assert.deepEqual(callState({ ...item, timestamp: null }, start), { status: "running", ms: null });
+});
+
+test("callState leaves out thinking, runs, prompts, questions, hooks and calls of no known status", () => {
+  for (const item of [{ kind: "thinking", status: "done" }, { kind: "run", status: "error" }, { kind: "prompt" }, { kind: "question", status: "answered" }, { kind: "hook" }, { kind: "tool" }, { kind: "tool", status: "unknown" }, null]) {
+    assert.equal(callState(item, 0), null, JSON.stringify(item));
+  }
+});
+
+test("ranState reads a ! line's outcome only when it has an ended status", () => {
+  assert.deepEqual(ranState({ text: "", error: "", status: "error", code: 2, took: 30 }), { status: "error", ms: 30, code: 2 });
+  assert.deepEqual(ranState({ text: "", error: "", status: "done" }), { status: "done", ms: null, code: null });
+  for (const output of [{ text: "a", error: "" }, { status: "running" }, null, undefined]) assert.equal(ranState(output), null, JSON.stringify(output));
+});
+
+test("tookText writes a known run time and nothing for an unknown one", () => {
+  for (const ms of [0, 999, 1000, 59999, 60000, 3600000]) assert.notEqual(tookText(ms), "", String(ms));
+  for (const ms of [null, undefined, Number.NaN]) assert.equal(tookText(ms), "");
+});
+
+test("failureOf gives a failed call the start of its error output, bounded, and nothing for any other row", () => {
+  const short = failureOf({ kind: "tool", status: "error", result: "\nExit code 1\nboom\n" });
+  assert.deepEqual(short, { text: "Exit code 1\nboom", more: false });
+  const long = failureOf({ kind: "tool", status: "error", result: Array.from({ length: 50 }, (_, n) => `line ${n}`).join("\n") });
+  assert.ok(long.text.startsWith("line 0\n"));
+  assert.ok(long.text.split("\n").length <= FAILURE_LINES && long.more);
+  const wide = failureOf({ kind: "agent", status: "error", result: "x".repeat(FAILURE_LIMIT * 3) });
+  assert.ok(wide.text.length <= FAILURE_LIMIT && wide.more);
+  for (const item of [{ kind: "tool", status: "done", result: "ok" }, { kind: "tool", status: "error", result: "  " }, { kind: "tool", status: "error", result: null }, { kind: "thinking", status: "error", result: "x" }, { kind: "run", status: "error" }]) {
+    assert.equal(failureOf(item), null, JSON.stringify(item));
+  }
 });

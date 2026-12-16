@@ -35,6 +35,10 @@ that contract.
   - The chat is about 80 characters wide at most, centered in a wide pane.
   - A shell line shows as `! command`, with its output under it. Long
     output shows its first lines, and **Show all**, or `m`, shows the rest.
+  - A shell line you ran from the pane says whether it worked, its exit
+    code when it failed, and how long it ran. A shell line read back from
+    the session's history shows no outcome, because the history does not
+    hold it.
 - Folds thinking, tool calls and sub-agents into one line each, with an
   icon, a spinner while they run, and their status. Open a line to see its
   detail. A sub-agent opens to its own steps.
@@ -46,6 +50,16 @@ that contract.
   - While the session works, the run at the end of the newest turn
     shows open, so you see each call as it happens. It folds when the
     session goes idle. If you close it, it stays closed.
+  - Each tool call, sub-agent and message line ends with a check mark
+    when it worked, or a cross and "failed" when it failed, and with how
+    long it ran. The time runs from the call to its result, both as
+    Claude Code wrote them. When the call or its result has no time, or
+    a sub-agent ran in the background, the line shows no time.
+  - While the session works, a running call counts its time so far. A
+    call left running in an ended or idle session shows no time.
+  - A folded failed call shows the first lines of its error under its
+    line, such as the exit code and the error output of a Bash command.
+    Open the call to see the whole error.
   - The text a skill loads stays inside its Skill call. Open the call
     to read it.
   - An open call shows its input and result in readable form: Bash shows
