@@ -26,8 +26,8 @@ function spaceLocations(sp, ps) {
 const RAIL_CELL = 32;
 const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
-const base = (path) => path.replace(/\/+$/, "").split("/").pop();
-const repoName = (common) => {
+export const base = (path) => path.replace(/\/+$/, "").split("/").pop();
+export const repoName = (common) => {
   if (common.endsWith("/.git")) return base(common.slice(0, -5));
   const own = base(common);
   return own === ".bare" ? base(common.slice(0, -own.length - 1)) : own.replace(/\.git$/, "");
@@ -35,7 +35,7 @@ const repoName = (common) => {
 const FALLBACK = 60000;
 const AT_ONCE = 6;
 
-async function both(a, b) {
+export async function both(a, b) {
   const done = await Promise.allSettled([a, b]);
   const failed = done.find((d) => d.status === "rejected");
   if (failed) throw failed.reason;

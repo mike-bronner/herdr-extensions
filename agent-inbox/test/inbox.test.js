@@ -983,3 +983,199 @@ test("the list reads the setting again every 30 seconds, so a changed idle time 
   await Promise.all(pending);
   assert.ok(paint(false, list).ids.includes("idle-space-s2"), "10 minutes meets the new idle time");
 });
+
+const { execFile, execFileSync } = await import("node:child_process");
+const { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const { AgentFigures, FALLBACK, locate, readFigures } = await import("../mods/agent-inbox/figures.js");
+
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: gitEnv, stdio: "pipe" }).toString();
+const realExec = (calls = []) => (command, args, { cwd, on }) => {
+  calls.push({ command, args, cwd, on });
+  return new Promise((resolve, reject) => execFile(command, args, { cwd, env: gitEnv }, (error, stdout, stderr) => {
+    if (error && typeof error.code !== "number") reject(error);
+    else resolve({ code: error ? error.code : 0, stdout, stderr });
+  }));
+};
+
+function repos(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-inbox-figures-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const upstream = join(root, "acme-shop.git");
+  git(root, "init", "-q", "--bare", "-b", "main", upstream);
+  const seed = join(root, "seed");
+  git(root, "clone", "-q", upstream, seed);
+  writeFileSync(join(seed, "README.md"), "hello\n");
+  git(seed, "add", "README.md");
+  git(seed, "commit", "-q", "-m", "first");
+  git(seed, "push", "-q", "origin", "main");
+  const clone = (name) => {
+    const path = join(root, name);
+    git(root, "clone", "-q", upstream, path);
+    return path;
+  };
+  return { root, clone };
+}
+
+const gitFigures = (extra) => ({ project: "acme-shop", git: true, branch: "main", detached: false, changes: 0, upstream: true, unpushed: 0, ...extra });
+
+test("a repo with changes holds its repository's name, its branch, its uncommitted change count and its unpushed commit count", async (t) => {
+  const { clone } = repos(t);
+  const folder = clone("acme-shop");
+  writeFileSync(join(folder, "a.txt"), "a\n");
+  git(folder, "add", "a.txt");
+  git(folder, "commit", "-q", "-m", "local");
+  writeFileSync(join(folder, "README.md"), "changed\n");
+  writeFileSync(join(folder, "new.txt"), "new\n");
+  writeFileSync(join(folder, "staged.txt"), "staged\n");
+  git(folder, "add", "staged.txt");
+  const calls = [];
+  globalThis.host.exec = realExec(calls);
+  const { figures, repo } = await readFigures(null, folder);
+  assert.deepEqual(figures, gitFigures({ changes: 3, unpushed: 1 }));
+  assert.equal(repo, join(folder, ".git"));
+  assert.ok(calls.every((call) => call.cwd === folder && call.on === null));
+});
+
+test("a clean repo in step with its upstream holds zero changes and zero unpushed, and a folder below the top reads the same repo", async (t) => {
+  const { clone } = repos(t);
+  const folder = clone("work-copy");
+  mkdirSync(join(folder, "src"));
+  globalThis.host.exec = realExec();
+  assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ project: "work-copy" }));
+  assert.deepEqual((await readFigures(null, join(folder, "src"))).figures, gitFigures({ project: "work-copy" }));
+});
+
+test("a branch with no upstream is marked as having none instead of holding zero unpushed, and a detached HEAD has no branch and the detached mark", async (t) => {
+  const { clone } = repos(t);
+  const folder = clone("acme-shop");
+  git(folder, "checkout", "-q", "-b", "feature");
+  writeFileSync(join(folder, "b.txt"), "b\n");
+  git(folder, "add", "b.txt");
+  git(folder, "commit", "-q", "-m", "feature work");
+  globalThis.host.exec = realExec();
+  assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ branch: "feature", upstream: false, unpushed: null }));
+  git(folder, "checkout", "-q", "--detach");
+  assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ branch: null, detached: true, upstream: false, unpushed: null }));
+});
+
+test("a linked worktree takes its main repository's name as its project", async (t) => {
+  const { root, clone } = repos(t);
+  const folder = clone("acme-shop");
+  const tree = join(root, "cards");
+  git(folder, "worktree", "add", "-q", "-b", "cards", tree);
+  globalThis.host.exec = realExec();
+  assert.deepEqual((await readFigures(null, tree)).figures, gitFigures({ branch: "cards", upstream: false, unpushed: null }));
+});
+
+test("a folder outside git holds its folder's name as its project and no branch or counts", async (t) => {
+  const { root } = repos(t);
+  const folder = join(root, "notes");
+  mkdirSync(folder);
+  globalThis.host.exec = realExec();
+  const { figures, repo } = await readFigures(null, folder);
+  assert.deepEqual(figures, { project: "notes", git: false, branch: null, detached: false, changes: null, upstream: null, unpushed: null });
+  assert.equal(repo, null);
+});
+
+test("a git call that cannot run or fails for another reason gives no figures, and the last figures read stay", async () => {
+  const list = new AgentFigures();
+  const pending = [];
+  const cx = { spawn: (job) => pending.push(job(cx)), notify() {} };
+  live.terminals = [{ address: "t1", state: "live", cwd: "/work/acme" }];
+  const known = gitFigures({ changes: 2 });
+  globalThis.host.exec = async (_c, args) => args.includes("status")
+    ? { code: 0, stdout: "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n1 .M N... 100644 100644 100644 a a README.md\n? new.txt\n", stderr: "" }
+    : { code: 0, stdout: "/work/acme-shop/.git\n", stderr: "" };
+  globalThis.host.watchFolder = () => Object.assign(new Promise(() => {}), { cancel() {} });
+  list.tick([agent()], inputs(), cx);
+  await Promise.all(pending);
+  assert.deepEqual(list.of(agent()), known);
+  for (const broken of [
+    async () => { throw new Error("machine unreachable"); },
+    async () => ({ code: 128, stdout: "", stderr: "fatal: detected dubious ownership" }),
+    async (_c, args) => args.includes("status") ? { code: 0, stdout: "1 .M N... README.md\n", stderr: "" } : { code: 0, stdout: "/work/acme-shop/.git\n", stderr: "" },
+  ]) {
+    globalThis.host.exec = broken;
+    await assert.rejects(readFigures(null, "/work/acme"));
+    pending.length = 0;
+    list.refresh(["[null,\"/work/acme\"]"], cx);
+    await Promise.all(pending);
+    assert.deepEqual(list.of(agent()), known);
+  }
+});
+
+test("each agent is read in its own terminal's folder on its own machine, a chat in its host's folder, and an ended chat in its space's folder", () => {
+  live.terminals = [{ address: "t1", state: "live", cwd: "/work/acme" }, { address: "devbox/t4", state: "live", cwd: "/srv/api" }, host({ cwd: "/work/chat" })];
+  live.panes = [termPane({ cwd: "/elsewhere" }), chatPane(), termPane({ pane: "p7", terminal: "t7", tab: "tab3", cwd: "/work/billing" })];
+  live.spaces = [...live.spaces, { id: "s3", name: "api", machine: "devbox", tabs: [{ id: "tab4", index: 1, name: "1" }] }];
+  assert.deepEqual(locate(agent(), inputs()), { machine: null, cwd: "/work/acme" });
+  assert.deepEqual(locate(agent({ address: "devbox/t4", pane: "p4", space: "s3", tab: "tab4" }), inputs()), { machine: "devbox", cwd: "/srv/api" });
+  assert.deepEqual(locate(agent({ address: "t9", pane: "chat1" }), inputs()), { machine: null, cwd: "/work/chat" });
+  assert.deepEqual(locate(agent({ address: "t7", pane: "p7", space: "s2", tab: "tab3" }), inputs()), { machine: null, cwd: "/work/billing" });
+  assert.deepEqual(locate(agent({ address: "ended:chat1", pane: "chat1" }), inputs()), { machine: null, cwd: "/elsewhere" });
+  assert.equal(locate(agent({ address: "ended:chat9", pane: "chat9", space: "gone" }), inputs()), null);
+});
+
+test("figures are read once for a new folder, again when the agent moves to another folder or stops working, and otherwise only after the fallback interval while the window is active", () => {
+  const list = new AgentFigures();
+  live.terminals = [{ address: "t1", state: "live", cwd: "/work/acme" }, { address: "t2", state: "live", cwd: "/work/acme" }];
+  const both = [agent(), agent({ address: "t2", pane: "p2" })];
+  const acme = JSON.stringify([null, "/work/acme"]);
+  const due = (now, agents = both) => [...list.due(agents, inputs(), now)];
+  assert.deepEqual(due(0), [acme], "one read for two agents in one folder");
+  list.checked[acme] = 0;
+  assert.deepEqual(due(1000), [], "no new read on the next tick");
+  assert.deepEqual(due(FALLBACK), [], "not before the fallback interval");
+  assert.deepEqual(due(FALLBACK + 1), [acme], "after the fallback interval");
+  globalThis.host.window = () => ({ visible: true, active: false });
+  assert.deepEqual(due(FALLBACK * 5), [], "no fallback read while the window is not active");
+  assert.deepEqual(due(FALLBACK * 5, [agent({ status: "idle" }), both[1]]), [acme], "the agent stopped working");
+  assert.deepEqual(due(FALLBACK * 5, [agent({ status: "idle" }), both[1]]), [], "only on the change of status");
+  live.terminals[0].cwd = "/work/billing";
+  assert.deepEqual(due(FALLBACK * 5), [JSON.stringify([null, "/work/billing"])], "the agent moved to another folder");
+});
+
+test("the list draws with no git call, however often it redraws, and the timer reads the figures into the list, then again when the repository changes", async (t) => {
+  const { clone } = repos(t);
+  const folder = clone("acme-shop");
+  live.terminals = [{ address: "t1", state: "live", cwd: folder }];
+  const calls = [];
+  globalThis.host.exec = realExec(calls);
+  const watches = [];
+  globalThis.host.watchFolder = (path) => {
+    let fire;
+    const watch = Object.assign(new Promise((resolve) => { fire = resolve; }), { cancel() {} });
+    watches.push({ path, fire: () => fire([path]) });
+    return watch;
+  };
+  const pending = [];
+  const ticks = [];
+  const notes = [];
+  const context = { timer: { every: (ms, tick) => ticks.push([ms, tick]) }, spawn: (job) => pending.push(job(context)), notify: () => notes.push(true) };
+  const list = new AgentList(context, true);
+  await Promise.all(pending);
+  for (let i = 0; i < 5; i++) paint(false, list);
+  assert.equal(calls.length, 0);
+  assert.equal(list.figures.of(agent()), null);
+  const [, tick] = ticks.find(([ms]) => ms === 1000);
+  pending.length = 0;
+  tick(context);
+  await Promise.all(pending);
+  assert.deepEqual(list.figures.of(agent()), gitFigures());
+  assert.equal(notes.length, 1);
+  const read = calls.length;
+  for (let i = 0; i < 5; i++) paint(false, list);
+  assert.equal(calls.length, read);
+  assert.deepEqual(watches.map((w) => w.path), [join(folder, ".git")]);
+  writeFileSync(join(folder, "a.txt"), "a\n");
+  git(folder, "add", "a.txt");
+  git(folder, "commit", "-q", "-m", "local");
+  pending.length = 0;
+  watches[0].fire();
+  await new Promise((resolve) => setImmediate(resolve));
+  await Promise.all(pending);
+  assert.deepEqual(list.figures.of(agent()), gitFigures({ unpushed: 1 }));
+});

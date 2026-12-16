@@ -3,6 +3,7 @@ import { h_flex } from "gpui-base";
 import { agents, appHome, terminals, panes, focused, spaces, hc, home, readTextFile, run, shared, setShared, setAgentOrder, window, layoutOptions } from "herdr";
 import { HOSTED_KEY, RESUME_KEY, hostedOf, seenChats, withChats } from "./chats.js";
 import { closableSpaces, idleTime } from "./cleanup.js";
+import { AgentFigures } from "./figures.js";
 
 const rank = { blocked: 5, done: 4, working: 3, idle: 2, ended: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -117,8 +118,12 @@ export class AgentList {
     this.quiet = {};
     this.idleMs = idleTime(null);
     this.idleSpacesOpen = localStorage.getItem("spaces.idle.open") === "true";
+    this.figures = new AgentFigures();
 
     if (persist) {
+      cx.timer.every(1000, cx => {
+        if (window()?.visible) this.figures.tick(allAgents(this.seen), { terminals: terminals(), panes: panes(), spaces: spaces() }, cx);
+      });
       this.loadIdleTime(cx);
       cx.timer.every(30000, cx => {
         this.loadIdleTime(cx);
