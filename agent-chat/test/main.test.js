@@ -44,7 +44,7 @@ const stubs = {
     export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
   herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "nextCommand", "notify", "openOverlay", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
-  "fs/promises": `export * from "node:fs/promises"; import { access, mkdir as nodeMkdir, readFile as nodeReadFile, readdir as nodeReaddir, unlink as nodeUnlink } from "node:fs/promises";
+  "fs/promises": `export { writeFile } from "node:fs/promises"; import { access, mkdir as nodeMkdir, readFile as nodeReadFile, readdir as nodeReaddir, unlink as nodeUnlink } from "node:fs/promises";
     export const exists = (path) => access(path).then(() => true, () => false);
     export const readFile = async (path, ...rest) => { const text = await nodeReadFile(globalThis.mapPath ? globalThis.mapPath(path) : path, ...rest); await globalThis.readHold?.(path); return text; };
     export const readdir = async (path, ...rest) => { globalThis.listed?.push(path); await globalThis.readHold?.(path); return nodeReaddir(path, ...rest); };
@@ -2119,6 +2119,7 @@ async function panelPane() {
   globalThis.host.exec = async (command, args) => {
     pane.calls.push(["exec", command, args]);
     if (command === "/usr/bin/open") return opens.shift() ?? { code: 0, stdout: "", stderr: "" };
+    if (command === "/bin/test" && args[0] === "-d") return { code: statSync(args[1], { throwIfNoEntry: false })?.isDirectory() ? 0 : 1, stdout: "", stderr: "" };
     return { code: 1, stdout: "", stderr: "unexpected" };
   };
   const opened = () => pane.calls.filter(([kind, command]) => kind === "exec" && command === "/usr/bin/open").map(([, , args]) => args);

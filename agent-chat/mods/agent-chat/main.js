@@ -1,7 +1,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, TextareaState, TextView } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { exists, mkdir, readFile, readdir, stat, unlink, writeFile } from "fs/promises";
+import { exists, mkdir, readFile, readdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
 import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
@@ -2003,7 +2003,8 @@ export default class AgentChat extends View {
     const folder = sessionFacts(this.chat).find((fact) => fact.link)?.value;
     if (!folder) return;
     cx.spawn(async () => {
-      const opened = (await stat(folder).catch(() => null))?.isDirectory() ? await exec("/usr/bin/open", ["-a", "Finder", folder], { timeout: OPEN_MS }).catch(() => null) : null;
+      const folderFound = (await exec("/bin/test", ["-d", folder], { timeout: OPEN_MS }).catch(() => null))?.code === 0;
+      const opened = folderFound ? await exec("/usr/bin/open", ["-a", "Finder", folder], { timeout: OPEN_MS }).catch(() => null) : null;
       if (opened?.code !== 0) notify({ title: "Agent chat", body: `The session's folder ${folder} could not be opened.`, level: "error" });
     });
   }
