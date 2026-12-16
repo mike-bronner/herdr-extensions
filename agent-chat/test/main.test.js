@@ -3781,7 +3781,7 @@ test("a double click on Resume before the start wait ends runs hc run once and p
   assert.deepEqual(view.files, ["/work/a.md"]);
 });
 
-const unsentShownIn = () => globalThis.markdown.filter(([id]) => String(id).startsWith("chat-ended-unsent-")).map(([, md]) => md);
+const unsentShownIn = () => globalThis.markdown.filter(([id]) => String(id).startsWith("code-md-chat-ended-unsent-")).map(([, md]) => md);
 
 test("an Ended bar whose exit reason is session-not-found offers no Resume and lists the unsent texts and paths in the bar, leaving the box and draft alone, and a reopen in a fresh mod copy lists them once", async () => {
   const { view, cx, calls } = await sessionPane({ patch: { cwd: RESUME_CWD, session_id: SESSION_ID } });
