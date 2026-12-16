@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listNote, matchingProjects, newChatRequest, pickedAt, projectKey, projectName, projectsOf } from "../mods/agent-chat/newchat.js";
+import { accountName, listNote, matchingAccounts, matchingProjects, newChatRequest, ownPlace, projectAccounts, projectKey, projectName, projectsOf } from "../mods/agent-chat/newchat.js";
+import { accountsArgs } from "../mods/agent-chat/continue.js";
+import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 
 const SPACES = [{ id: "s1" }, { id: "vps/s2" }];
 const LIST = {
@@ -51,29 +53,88 @@ test("matchingProjects keeps the projects whose folder or machine holds every ty
   assert.deepEqual(matchingProjects(projects, "nothing"), []);
 });
 
-test("pickedAt finds the selected project by folder and machine, and falls back to the first row", () => {
-  const { projects } = projectsOf(LIST, SPACES);
-  assert.equal(pickedAt(projects, projectKey(projects[3])), 3);
-  assert.equal(pickedAt(projects, projectKey({ path: "/srv/tools", machine: null })), 0, "the same folder on another machine is another project");
-  assert.equal(pickedAt(projects, null), 0);
+test("projectKey tells the same folder on two machines apart, and projectName is the folder's last part", () => {
+  assert.notEqual(projectKey({ path: "/srv/tools", machine: "edge" }), projectKey({ path: "/srv/tools", machine: null }));
   assert.equal(projectName({ path: "/work/api/" }), "api");
   assert.equal(projectName({ path: "~" }), "~");
 });
 
 test("newChatRequest opens a tab in the project's listed space, else a new space for its folder on its machine, with the message as the first turn", () => {
   const [api, site, web, tools] = projectsOf(LIST, SPACES).projects;
-  assert.deepEqual(newChatRequest(" Fix it ", api, SPACES), { open: { space: "s1", prompt: "Fix it" } });
-  assert.deepEqual(newChatRequest("Hi", site, SPACES), { open: { space: "vps/s2", prompt: "Hi" } });
-  assert.deepEqual(newChatRequest("Hi", web, SPACES), { open: { folder: "/work/web", machine: null, prompt: "Hi" } });
-  assert.deepEqual(newChatRequest("Hi", tools, SPACES), { open: { folder: "/srv/tools", machine: "edge", prompt: "Hi" } });
-  assert.deepEqual(newChatRequest("Hi", api, [{ id: "vps/s2" }]), { open: { folder: "/work/api", machine: null, prompt: "Hi" } }, "a space closed since the pick opens a new one");
+  assert.deepEqual(newChatRequest(" Fix it ", api, null, SPACES), { open: { space: "s1", prompt: "Fix it" } });
+  assert.deepEqual(newChatRequest("Hi", site, null, SPACES), { open: { space: "vps/s2", prompt: "Hi" } });
+  assert.deepEqual(newChatRequest("Hi", web, null, SPACES), { open: { folder: "/work/web", machine: null, prompt: "Hi" } });
+  assert.deepEqual(newChatRequest("Hi", tools, null, SPACES), { open: { folder: "/srv/tools", machine: "edge", prompt: "Hi" } });
+  assert.deepEqual(newChatRequest("Hi", api, null, [{ id: "vps/s2" }]), { open: { folder: "/work/api", machine: null, prompt: "Hi" } }, "a space closed since the pick opens a new one");
+});
+
+test("newChatRequest carries an absolute account folder on every shape, and drops one that is not", () => {
+  const [api, , web] = projectsOf(LIST, SPACES).projects;
+  assert.deepEqual(newChatRequest("Hi", api, "/Users/me/.claude-work", SPACES), { open: { space: "s1", prompt: "Hi", account: "/Users/me/.claude-work" } });
+  assert.deepEqual(newChatRequest("Hi", web, "/Users/me/.claude-work", SPACES).open.account, "/Users/me/.claude-work");
+  assert.deepEqual(newChatRequest("Hi", api, "/Users/me/.claude-work", SPACES, { pane: "p9", space: "s1" }).open, { pane: "p9", prompt: "Hi", account: "/Users/me/.claude-work" });
+  for (const account of [null, undefined, "", "relative/.claude"]) assert.equal("account" in newChatRequest("Hi", api, account, SPACES).open, false, JSON.stringify(account));
+});
+
+test("newChatRequest puts the chat in the New chat pane's place when the project's space is the pane's own space, and in a new tab of that space otherwise", () => {
+  const [api, site, web] = projectsOf(LIST, SPACES).projects;
+  assert.deepEqual(newChatRequest("Hi", api, null, SPACES, { pane: "p9", space: "s1" }), { open: { pane: "p9", prompt: "Hi" }, inPlace: true });
+  assert.deepEqual(newChatRequest("Hi", site, null, SPACES, { pane: "p9", space: "s1" }), { open: { space: "vps/s2", prompt: "Hi" } }, "another project's space gets a new tab");
+  assert.deepEqual(newChatRequest("Hi", web, null, SPACES, { pane: "p9", space: "s1" }), { open: { folder: "/work/web", machine: null, prompt: "Hi" } }, "a project with no space gets a new space");
+  assert.deepEqual(newChatRequest("Hi", api, null, SPACES, { pane: null, space: "s1" }), { open: { space: "s1", prompt: "Hi" } }, "without its own pane id the pane cannot be replaced");
+  assert.deepEqual(newChatRequest("Hi", api, null, [{ id: "vps/s2" }], { pane: "p9", space: "s1" }), { open: { folder: "/work/api", machine: null, prompt: "Hi" } }, "a space Herdr no longer lists is not the pane's own");
 });
 
 test("newChatRequest refuses an empty message before a missing project, and opens nothing for either", () => {
   const [api] = projectsOf(LIST, SPACES).projects;
-  for (const message of ["", "   ", undefined]) assert.deepEqual(newChatRequest(message, api, SPACES), { refused: "message" });
-  assert.deepEqual(newChatRequest("", null, SPACES), { refused: "message" });
-  assert.deepEqual(newChatRequest("Hi", null, SPACES), { refused: "project" });
+  for (const message of ["", "   ", undefined]) assert.deepEqual(newChatRequest(message, api, null, SPACES), { refused: "message" });
+  assert.deepEqual(newChatRequest("", null, null, SPACES), { refused: "message" });
+  assert.deepEqual(newChatRequest("Hi", null, "/Users/me/.claude", SPACES), { refused: "project" });
+});
+
+test("matchingAccounts keeps the account folders that hold every typed word, ignoring case, and accountName is the folder's last part", () => {
+  const accounts = ["/Users/me/.claude", "/Users/me/.claude-work", "/Users/me/.claude-insight"];
+  assert.deepEqual(matchingAccounts(accounts, ""), accounts);
+  assert.deepEqual(matchingAccounts(accounts, " WORK "), ["/Users/me/.claude-work"]);
+  assert.deepEqual(matchingAccounts(accounts, "nothing"), []);
+  assert.equal(accountName("/Users/me/.claude-work/"), ".claude-work");
+});
+
+test("projectAccounts runs the accounts script on the project's machine and keeps the project's account first, with only absolute folders, each once", async () => {
+  const calls = [];
+  let reply = { code: 0, stdout: JSON.stringify({ account: "/home/me/.claude-work", accounts: ["/home/me/.claude-work", "/home/me/.claude", "relative", 4, "/home/me/.claude"] }), stderr: "" };
+  const io = { exec: async (command, args, options) => {
+    calls.push([command, args, options]);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  } };
+  assert.deepEqual(await projectAccounts({ path: "~/site", machine: "vps" }, io), { account: "/home/me/.claude-work", accounts: ["/home/me/.claude-work", "/home/me/.claude"] });
+  assert.deepEqual(calls, [["node", accountsArgs("~/site"), { on: "vps", timeout: TAIL_TIMEOUT_MS }]]);
+  reply = { code: 0, stdout: JSON.stringify({ account: "/home/me/.claude-work", accounts: [] }), stderr: "" };
+  assert.deepEqual((await projectAccounts({ path: "/work/api", machine: null }, io)).accounts, ["/home/me/.claude-work"], "the project's account is listed even when the reply leaves it out");
+  for (const bad of [
+    { code: 0, stdout: JSON.stringify({ account: "relative", accounts: [] }), stderr: "" },
+    { code: 0, stdout: JSON.stringify({ account: "/a", accounts: "/a" }), stderr: "" },
+    { code: 0, stdout: "not json", stderr: "" },
+    { code: 1, stdout: JSON.stringify({ account: "/a", accounts: [] }), stderr: "" },
+    new Error("exec gone"),
+  ]) {
+    reply = bad;
+    assert.equal(await projectAccounts({ path: "/work/api", machine: null }, io), null, String(bad.stdout ?? bad.message));
+  }
+  calls.length = 0;
+  for (const project of [null, { path: "relative" }, { path: "~me/x" }]) assert.equal(await projectAccounts(project, io), null);
+  assert.deepEqual(calls, [], "no project folder runs nothing");
+});
+
+test("ownPlace finds a pane's tab and space, and gives null for what Herdr does not list", () => {
+  const panes = [{ pane: "p9", tab: "tab2" }, { pane: "p1", tab: "tab-gone" }];
+  const spaces = [{ id: "s1", tabs: [{ id: "tab1" }] }, { id: "s2", tabs: [{ id: "tab2" }] }];
+  assert.deepEqual(ownPlace(panes, spaces, "p9"), { pane: "p9", tab: "tab2", space: "s2" });
+  assert.deepEqual(ownPlace(panes, spaces, "p1"), { pane: "p1", tab: "tab-gone", space: null });
+  assert.deepEqual(ownPlace(panes, spaces, "nope"), { pane: "nope", tab: null, space: null });
+  assert.deepEqual(ownPlace(panes, spaces, undefined), { pane: null, tab: null, space: null });
+  assert.deepEqual(ownPlace(null, null, "p9"), { pane: "p9", tab: null, space: null });
 });
 
 test("listNote gives a reason for every list state but a ready one, and a different reason for each", () => {

@@ -13,7 +13,7 @@ import { HOST_MS, readHost } from "./hostview.js";
 import { HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, selfHosted, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { openChat } from "./open.js";
-import { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, PROJECT_FINDER, REFRESH_OVERLAY, listNote, matchingProjects, newChatRequest, pickedAt, projectKey, projectName, projectsOf } from "./newchat.js";
+import { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, PROJECT_FINDER, REFRESH_OVERLAY, accountName, listNote, matchingAccounts, matchingProjects, newChatRequest, ownPlace, projectAccounts, projectKey, projectName, projectsOf } from "./newchat.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
 import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
@@ -36,6 +36,8 @@ const SPLIT_MS = 500;
 const SPLIT_STEP_MS = 50;
 const FOCUS_AGAIN_MS = 600;
 const PROJECT_ROW = 30;
+const DRAFT_WIDTH = 640;
+const DRAFT_ROWS = 8;
 const CREW_ROW_HEIGHT = 22;
 const CREW_NAME_WIDTH = 140;
 const CREW_PAD = 6;
@@ -221,9 +223,10 @@ async function startBeside({ pane, session, machine, start }, cx) {
 export default class AgentChat extends View {
   init(_props, cx) {
     const p = props() ?? {};
+    if (p.draft === true && !p.overlay) return this.openDraft(cx);
     this.launcher = Boolean(p.overlay);
     if (this.launcher) {
-      if (p.open === undefined && p.continue === undefined) return this.openDraft(p.overlay, cx);
+      if (p.open === undefined && p.continue === undefined) return closeOverlay(p.overlay);
       if (checking()) return;
       if (p.open !== undefined) return this.openNew(p.overlay, p.open, cx);
       this.openContinue(p.overlay, p.continue, cx);
@@ -575,24 +578,29 @@ export default class AgentChat extends View {
     });
   }
 
-  openDraft(overlay, cx) {
-    this.overlay = overlay;
+  openDraft(cx) {
     const prompt = InputState.new({ placeholder: "Message for the new chat", value: readDraft(NEW_DRAFT_KEY) });
-    const filter = InputState.new({ placeholder: "Filter projects" });
-    this.drafting = { prompt, filter, picking: false, project: null, selected: null, note: null, installed: null, refresh: null, sent: false };
+    const filter = InputState.new({ placeholder: "Filter" });
+    this.drafting = { prompt, filter, picking: null, project: null, account: null, accounts: null, selected: null, note: null, installed: null, refresh: null, sent: false };
     this.h = cx.focus_handle();
     this.scroll = ScrollHandle.new();
     prompt.on("change", (_e, cx) => {
+      if (this.drafting.sent) return;
       saveDraft(NEW_DRAFT_KEY, prompt.value());
       this.drafted({ note: null }, cx);
     });
     prompt.on("submit", (_e, cx) => this.sendDraft(cx));
     filter.on("change", (_e, cx) => this.drafted({ selected: null }, cx));
-    filter.on("submit", (_e, cx) => this.pickProject(null, cx));
-    this.h.focus();
-    prompt.focus();
+    filter.on("submit", (_e, cx) => this.pickRow(null, cx));
+    this.focusDraft();
     if (checking()) return;
-    cx.timer.after(FOCUS_AGAIN_MS, () => (this.drafting.picking ? filter : prompt).focus());
+    cx.timer.after(FOCUS_AGAIN_MS, () => this.focusDraft());
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command === "focus") this.focusDraft();
+      }
+    });
     cx.spawn(async (cx) => {
       const installed = await exists(`${appHome()}/mods/${PROJECT_FINDER}/mod.json`).catch(() => false);
       if (this.closed) return;
@@ -606,6 +614,11 @@ export default class AgentChat extends View {
       }
       this.drafted({ installed, refresh }, cx);
     });
+  }
+
+  focusDraft() {
+    this.h.focus();
+    (this.drafting.picking ? this.drafting.filter : this.drafting.prompt).focus();
   }
 
   drafted(patch, cx) {
@@ -622,53 +635,102 @@ export default class AgentChat extends View {
     return { state: installed === null ? "checking" : "missing", projects: [] };
   }
 
-  shownProjects() {
-    return matchingProjects(this.draftList().projects, this.drafting.filter.value());
+  shownRows() {
+    const { picking, filter, accounts } = this.drafting;
+    if (picking === "account") return matchingAccounts(accounts?.accounts ?? [], filter.value());
+    return matchingProjects(this.draftList().projects, filter.value());
+  }
+
+  rowKey(row) {
+    return this.drafting.picking === "account" ? row : projectKey(row);
+  }
+
+  rowAt(shown) {
+    const at = shown.findIndex((row) => this.rowKey(row) === this.drafting.selected);
+    return at === -1 ? 0 : at;
   }
 
   draftNote(list) {
-    const { refresh, note } = this.drafting;
+    const { refresh, note, accounts, project } = this.drafting;
     if (note) return note;
     if (refresh && list.state !== "ready") return `Herdr could not ask Project Finder for its project list: ${refresh}`;
+    if (project && accounts?.failed) return `Herdr could not list the Claude accounts on ${project.machine ?? "this computer"}, so the chat starts under the account the project uses.`;
     return listNote(list.state);
   }
 
-  startPick(cx) {
-    const { filter, project } = this.drafting;
+  accountReady() {
+    return Boolean(this.drafting.project && this.drafting.accounts?.accounts?.length);
+  }
+
+  startPick(picking, cx) {
+    const { filter, project, account, accounts } = this.drafting;
     filter.set_value("");
-    this.drafted({ picking: true, selected: project ? projectKey(project) : null }, cx);
-    this.scroll.scroll_to_item(pickedAt(this.shownProjects(), this.drafting.selected));
+    const selected = picking === "account" ? account ?? accounts?.account ?? null : project ? projectKey(project) : null;
+    this.drafted({ picking, selected }, cx);
+    this.scroll.scroll_to_item(this.rowAt(this.shownRows()));
     filter.focus();
   }
 
   stopPick(cx) {
-    this.drafted({ picking: false }, cx);
+    this.drafted({ picking: null }, cx);
+    this.drafting.prompt.focus();
+  }
+
+  nextPick(cx) {
+    const { picking } = this.drafting;
+    if (picking === null) return this.startPick("project", cx);
+    if (picking === "project" && this.accountReady()) return this.startPick("account", cx);
+    this.stopPick(cx);
+  }
+
+  pickRow(row, cx) {
+    const shown = this.shownRows();
+    const picked = row ?? shown[this.rowAt(shown)];
+    if (!picked) return;
+    if (this.drafting.picking === "account") this.drafted({ account: picked, picking: null, note: null }, cx);
+    else this.pickProject(picked, cx);
     this.drafting.prompt.focus();
   }
 
   pickProject(project, cx) {
-    const shown = this.shownProjects();
-    const picked = project ?? shown[pickedAt(shown, this.drafting.selected)];
-    if (!picked) return;
-    this.drafted({ project: picked, picking: false, note: null }, cx);
-    this.drafting.prompt.focus();
+    const same = this.drafting.project && projectKey(this.drafting.project) === projectKey(project);
+    this.drafted({ project, picking: null, note: null, ...(same ? {} : { account: null, accounts: null }) }, cx);
+    if (same || checking()) return;
+    cx.spawn(async (cx) => {
+      const found = await projectAccounts(project, { exec: (command, args, options) => exec(command, args, options) });
+      const current = this.drafting.project;
+      if (this.closed || !current || projectKey(current) !== projectKey(project)) return;
+      this.drafted({ accounts: found ?? { failed: true } }, cx);
+    });
   }
 
-  moveProject(by, cx) {
-    const shown = this.shownProjects();
+  moveRow(by, cx) {
+    const shown = this.shownRows();
     if (!shown.length) return;
-    const at = Math.max(0, Math.min(shown.length - 1, pickedAt(shown, this.drafting.selected) + by));
-    this.drafted({ selected: projectKey(shown[at]) }, cx);
+    const at = Math.max(0, Math.min(shown.length - 1, this.rowAt(shown) + by));
+    this.drafted({ selected: this.rowKey(shown[at]) }, cx);
     this.scroll.scroll_to_item(at);
+  }
+
+  closeDraft() {
+    const { tab } = ownPlace(panes(), spaces(), props()?.pane);
+    if (!tab) return notify({ title: "Agent chat", body: "Herdr does not list this New chat tab, so it stays open.", level: "error" });
+    try {
+      run("tab.close", { id: tab, confirmed: true });
+    } catch (error) {
+      notify({ title: "Agent chat", body: `Herdr could not close the New chat tab: ${String(error?.message ?? error)}`, level: "error" });
+    }
   }
 
   sendDraft(cx) {
     const state = this.drafting;
     if (state.sent) return;
-    const asked = newChatRequest(state.prompt.value(), state.project, spaces());
+    const here = ownPlace(panes(), spaces(), props()?.pane);
+    const account = state.account ?? state.accounts?.account ?? null;
+    const asked = newChatRequest(state.prompt.value(), state.project, account, spaces(), here);
     if (asked.refused === "message") return this.drafted({ note: "Type a message for the new chat first." }, cx);
     if (asked.refused === "project") {
-      this.startPick(cx);
+      this.startPick("project", cx);
       return this.drafted({ note: this.draftList().state === "ready" ? "Pick a project for the chat first." : null }, cx);
     }
     try {
@@ -678,15 +740,15 @@ export default class AgentChat extends View {
     }
     state.sent = true;
     saveDraft(NEW_DRAFT_KEY, "");
-    closeOverlay(this.overlay);
+    if (!asked.inPlace) this.closeDraft();
   }
 
   draftKey(e, cx) {
     const k = e.key;
     const { picking } = this.drafting;
-    if (k === "escape") closeOverlay(this.overlay);
-    else if (k === "tab") picking ? this.stopPick(cx) : this.startPick(cx);
-    else if (picking && (k === "up" || k === "down")) this.moveProject(k === "up" ? -1 : 1, cx);
+    if (k === "escape") picking ? this.stopPick(cx) : this.closeDraft();
+    else if (k === "tab") this.nextPick(cx);
+    else if (picking && (k === "up" || k === "down")) this.moveRow(k === "up" ? -1 : 1, cx);
     else return;
     cx.stop_propagation();
   }
@@ -695,47 +757,63 @@ export default class AgentChat extends View {
     const t = palette(theme());
     const state = this.drafting;
     const list = this.draftList();
-    const shown = state.picking ? matchingProjects(list.projects, state.filter.value()) : [];
-    const at = pickedAt(shown, state.selected);
+    const shown = state.picking ? this.shownRows() : [];
+    const at = this.rowAt(shown);
     const note = this.draftNote(list);
     const where = (project) => project.machine ?? "this computer";
-    const chip = state.picking
+    const account = state.account ?? state.accounts?.account ?? null;
+    const chipBox = (id, label, picking) => (state.picking === picking
       ? Input.new(state.filter).h(28).flex_1().px(8).items_center().rounded(6).border_1().border_color(t.accent).bg(t.background).text_color(t.foreground)
-      : h_flex().id("new-chat-chip").h(28).flex_1().min_w(0).px(8).gap(6).items_center().rounded(6).border_1().border_color(t.border).cursor_pointer()
-        .accessibility_label(state.project ? `Project ${projectName(state.project)} on ${where(state.project)}` : "Pick a project")
+      : h_flex().id(id).h(28).flex_1().min_w(0).px(8).gap(6).items_center().rounded(6).border_1().border_color(t.border).cursor_pointer()
+        .accessibility_label(label)
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          this.startPick(cx);
+          this.startPick(picking, cx);
+        }));
+    const projectChip = chipBox("new-chat-chip", state.project ? `Project ${projectName(state.project)} on ${where(state.project)}` : "Pick a project", "project")
+      .when(state.picking !== "project" && Boolean(state.project), (el) => el
+        .child(div().flex_none().text_color(t.foreground).child(projectName(state.project ?? { path: "" })))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${state.project?.path ?? ""} · ${where(state.project ?? {})}`)))
+      .when(state.picking !== "project" && !state.project, (el) => el.child(div().text_color(t.dim).child("Pick a project (Tab)")));
+    const accountChip = !state.project
+      ? null
+      : !this.accountReady()
+        ? h_flex().id("new-chat-account-wait").h(28).flex_1().min_w(0).px(8).items_center().rounded(6).border_1().border_color(t.border)
+          .child(div().truncate().text_color(t.dim).child(state.accounts?.failed ? "The project's own Claude account" : "Finding Claude accounts…"))
+        : chipBox("new-chat-account", `Claude account ${accountName(account)}`, "account")
+          .when(state.picking !== "account", (el) => el
+            .child(div().flex_none().text_color(t.foreground).child(accountName(account)))
+            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(account)));
+    const row = (item, n) => {
+      const project = state.picking === "project";
+      return h_flex().id(`new-chat-${project ? "project" : "account"}-${n}`).flex_none().h(PROJECT_ROW).px(8).gap(8).items_center().rounded(6).cursor_pointer()
+        .accessibility_label(project ? `${projectName(item)} on ${where(item)}` : `Claude account ${accountName(item)}`)
+        .when(n === at, (el) => el.bg(t.selected))
+        .when(n !== at, (el) => el.hover((s) => s.bg(t.hover)))
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.pickRow(item, cx);
         })
-        .when(Boolean(state.project), (el) => el
-          .child(div().flex_none().text_color(t.foreground).child(projectName(state.project ?? { path: "" })))
-          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${state.project?.path ?? ""} · ${where(state.project ?? {})}`)))
-        .when(!state.project, (el) => el.child(div().text_color(t.dim).child("Pick a project (Tab)")));
-    const row = (project, n) => h_flex().id(`new-chat-project-${n}`).flex_none().h(PROJECT_ROW).px(8).gap(8).items_center().rounded(6).cursor_pointer()
-      .accessibility_label(`${projectName(project)} on ${where(project)}`)
-      .when(n === at, (el) => el.bg(t.selected))
-      .when(n !== at, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        this.pickProject(project, cx);
-      })
-      .child(div().flex_none().text_color(t.foreground).child(projectName(project)))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(project.path))
-      .when(Boolean(project.space), (el) => el.child(div().flex_none().text_size(11).text_color(t.accent).child("open")))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(where(project)));
-    const empty = state.picking && list.state === "ready" && !shown.length ? "No project matches the filter." : null;
-    return v_flex().id("new-chat").size_full().min_h(0).p(12).gap(8).bg(t.background).text_color(t.foreground).text_size(13)
+        .child(div().flex_none().text_color(t.foreground).child(project ? projectName(item) : accountName(item)))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(project ? item.path : item))
+        .when(project && Boolean(item.space), (el) => el.child(div().flex_none().text_size(11).text_color(t.accent).child("open")))
+        .when(project, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(where(item))))
+        .when(!project && item === state.accounts?.account, (el) => el.child(div().flex_none().text_size(11).text_color(t.accent).child("project default")));
+    };
+    const empty = state.picking && shown.length === 0 && (state.picking === "account" || list.state === "ready") ? "Nothing matches the filter." : null;
+    const hint = state.picking ? "↑/↓ move · Enter picks · Tab next · Esc back to the message" : "Tab picks a project, then an account · Enter opens the chat · Esc closes and keeps the message";
+    return v_flex().id("new-chat").size_full().min_h(0).p(24).items_center().justify_center().bg(t.background).text_color(t.foreground).text_size(13)
       .track_focus(this.h)
       .on_key_down((e, cx) => this.draftKey(e, cx))
-      .child(div().id("new-chat-title").flex_none().font_semibold().child("New chat"))
-      .child(Input.new(state.prompt).h(32).flex_none().px(10).items_center().rounded(6).border_1().border_color(state.picking ? t.border : t.accent).bg(t.background).text_color(t.foreground))
-      .child(h_flex().id("new-chat-chip-row").flex_none().h(28).gap(8).items_center().child(chip))
-      .child(div().id("new-chat-note").flex_none().h(32).text_size(12).text_color(state.note || list.state === "missing" ? t.blocked : t.dim).whitespace_normal().child(note ?? empty ?? ""))
-      .child(v_flex().id("new-chat-projects").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll).gap(2)
-        .children(shown.map(row)))
-      .child(div().id("new-chat-hint").flex_none().text_size(11).text_color(t.dim)
-        .child(state.picking ? "↑/↓ move · Enter picks · Tab back to the message · Esc closes" : "Tab picks a project · Enter opens the chat · Esc closes and keeps the message"));
+      .child(v_flex().id("new-chat-box").w_full().max_w(DRAFT_WIDTH).min_h(0).gap(8)
+        .child(div().id("new-chat-title").flex_none().font_semibold().text_size(16).child("New chat"))
+        .child(Input.new(state.prompt).h(40).flex_none().px(12).items_center().rounded(8).border_1().border_color(state.picking ? t.border : t.accent).bg(t.background).text_color(t.foreground))
+        .child(h_flex().id("new-chat-chip-row").flex_none().h(28).gap(8).items_center().child(projectChip).when(Boolean(accountChip), (el) => el.child(accountChip)))
+        .child(div().id("new-chat-note").flex_none().min_h(32).text_size(12).text_color(state.note || list.state === "missing" ? t.blocked : t.dim).whitespace_normal().child(note ?? empty ?? ""))
+        .child(v_flex().id("new-chat-rows").flex_none().h(DRAFT_ROWS * (PROJECT_ROW + 2)).overflow_y_scroll().track_scroll(this.scroll).gap(2)
+          .children(shown.map(row)))
+        .child(div().id("new-chat-hint").flex_none().text_size(11).text_color(t.dim).child(hint)));
   }
 
   openContinue(overlay, request, cx) {
@@ -2666,7 +2744,8 @@ export default class AgentChat extends View {
   }
 
   render() {
-    if (this.launcher) return this.drafting ? this.draftView() : this.continuing ? this.continueView() : div();
+    if (this.drafting) return this.draftView();
+    if (this.launcher) return this.continuing ? this.continueView() : div();
     const t = palette(theme());
     this.observe();
     if (this.feed && this.feed.version !== this.seen) this.refresh();

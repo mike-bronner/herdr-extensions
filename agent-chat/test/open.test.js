@@ -62,7 +62,7 @@ test("openTarget takes a folder and a machine for a new space, with no machine o
 });
 
 test("openTarget refuses a request with no space or folder, with both, with an unlisted space, a relative or control-character folder, or a machine that is not text", () => {
-  for (const request of [null, undefined, "s1", [], {}, { space: "s1", folder: "/work" }, { machine: "vps" }]) {
+  for (const request of [null, undefined, "s1", [], {}, { space: "s1", folder: "/work" }, { space: "s1", pane: "p1" }, { folder: "/work", pane: "p1" }, { machine: "vps" }]) {
     assert.deepEqual(openTarget(request, SPACES, null), { refused: "request" }, JSON.stringify(request));
   }
   assert.deepEqual(openTarget({ space: "gone" }, SPACES, null), { refused: "space", space: "gone" });
@@ -78,7 +78,8 @@ test("refusedText names each refusal", () => {
   assert.match(refusedText({ refused: "space", space: "gone" }), /does not list the space "gone", so no chat tab was opened/);
   assert.match(refusedText({ refused: "folder" }), /not an absolute path or a path under ~, so no space was opened/);
   assert.match(refusedText({ refused: "machine" }), /not a machine name, so no space was opened/);
-  assert.match(refusedText({ refused: "request" }), /names neither one space nor one folder/);
+  const reasons = ["space", "pane", "folder", "machine", "prompt", "account", "request"].map((refused) => refusedText({ refused, space: "gone", pane: "gone" }));
+  assert.equal(new Set(reasons).size, reasons.length, "each refusal has its own reason");
 });
 
 test("a space's request opens one new tab in that space whose only pane is a new chat in the space's folder on this computer", async () => {
@@ -239,4 +240,114 @@ test("a first message goes into the start offer the new chat takes, in a space's
   assert.ok((await openChat({ request: { space: "s1", prompt: " " }, io: blank.io })).failure);
   assert.deepEqual(blank.state.runs, []);
   assert.equal(blank.state.store[START_KEY], undefined);
+});
+
+const PANES = [{ pane: "p1", tab: "tab1", terminal: "t1" }, { pane: "draft-9", tab: "vps/tab7", mod: "agent-chat" }, { pane: "lost", tab: "tab-gone" }];
+
+test("openTarget takes a draft request to a New chat tab in the active space, else to a new space at this computer's home, and refuses a draft with anything else", () => {
+  const active = SPACES.map((space) => ({ ...space, active: space.id === "vps/s2" }));
+  assert.deepEqual(openTarget({ draft: true }, active, null), { kind: "tab", space: "vps/s2", draft: true });
+  for (const spaces of [SPACES, SPACES.map((space) => ({ ...space, active: false })), [], null]) {
+    assert.deepEqual(openTarget({ draft: true }, spaces, null), { kind: "space", folder: "~", machine: null, draft: true }, JSON.stringify(spaces));
+  }
+  for (const request of [{ draft: false }, { draft: "yes" }, { draft: true, space: "s1" }, { draft: true, prompt: "Hi" }, { draft: true, folder: "/work" }]) {
+    assert.deepEqual(openTarget(request, active, null), { refused: "request" }, JSON.stringify(request));
+  }
+});
+
+test("a draft request opens a tab whose only pane is the New chat pane, offers no chat start and records no hosted chat", async () => {
+  const { io, state } = fakeHerdr({ spaces: SPACES.map((space) => ({ ...space, active: space.id === "s1" })) });
+  assert.deepEqual(await openChat({ request: { draft: true }, io }), { draft: true });
+  assert.deepEqual(state.runs, [["tab.new", { space: "s1", mod: "agent-chat", props: { draft: true } }]]);
+  assert.equal(state.store[START_KEY], undefined);
+  assert.equal(state.store[HOSTED_KEY], undefined);
+});
+
+test("a draft request with no active space opens a new space at this computer's home, puts the New chat tab in it, and closes its terminal tab", async () => {
+  const { io, state } = fakeHerdr({ spaces: [] });
+  assert.deepEqual(await openChat({ request: { draft: true }, io }), { draft: true });
+  assert.deepEqual(state.runs, [
+    ["space.new", { folder: "~", machine: "" }],
+    ["tab.new", { space: "s8", mod: "agent-chat", props: { draft: true } }],
+    ["tab.close", { id: "tab8", confirmed: true }],
+  ]);
+  assert.equal(state.store[START_KEY], undefined);
+});
+
+test("when Herdr cannot open the New chat tab, or lists no tab beside a new space's terminal tab, the outcome says why and the terminal tab stays", async () => {
+  const refused = fakeHerdr({ spaces: [], refuses: { "tab.new": "layout unavailable" } });
+  assert.deepEqual(await openChat({ request: { draft: true }, io: refused.io }), { failure: "Herdr could not open a New chat tab: layout unavailable" });
+  assert.deepEqual(refused.state.runs.map(([name]) => name), ["space.new", "tab.new"]);
+  const hidden = fakeHerdr({ spaces: [], makesTab: false });
+  const outcome = await openChat({ request: { draft: true }, io: hidden.io });
+  assert.equal(outcome.draft, true);
+  assert.ok(outcome.failure);
+  assert.deepEqual(hidden.state.runs.map(([name]) => name), ["space.new", "tab.new"]);
+});
+
+test("openTarget takes a pane request to the pane's own space, its machine and its folder, and refuses a pane Herdr does not list in a space", () => {
+  assert.deepEqual(openTarget({ pane: "draft-9", prompt: "Hi" }, SPACES, null, PANES), { kind: "pane", pane: "draft-9", space: "vps/s2", machine: "vps", folder: "~/site", prompt: "Hi" });
+  for (const pane of ["lost", "nope", "", 4]) assert.deepEqual(openTarget({ pane }, SPACES, null, PANES), { refused: "pane", pane }, JSON.stringify(pane));
+  assert.deepEqual(openTarget({ pane: "draft-9" }, SPACES, null), { refused: "pane", pane: "draft-9" }, "with no pane list nothing is found");
+});
+
+test("a pane request opens the chat beside that pane, records it as hosted, and then closes the pane, so the chat takes its place in the same tab", async () => {
+  const { io, state } = fakeHerdr();
+  state.panes = [...PANES];
+  io.run = ((run) => (name, args) => {
+    run(name, args);
+    if (name === "pane.split") state.panes = [...state.panes, { pane: "vps/chat-2", tab: "vps/tab7", mod: "agent-chat" }];
+  })(io.run);
+  const outcome = await openChat({ request: { pane: "draft-9", prompt: "Fix it", account: "/home/me/.claude-work" }, io });
+  assert.deepEqual(outcome, { pane: "vps/chat-2", session: SESSION });
+  assert.deepEqual(state.runs, [
+    ["pane.split", { direction: "right", pane: "draft-9", mod: "agent-chat", props: { session: SESSION, machine: "vps" } }],
+    ["pane.close", { pane: "draft-9" }],
+  ]);
+  assert.deepEqual(startOf(state), { folder: "~/site", prompt: "Fix it", account: "/home/me/.claude-work", at: NOW });
+  assert.deepEqual(state.store[HOSTED_KEY], { "vps/chat-2": { session: SESSION, machine: "vps" } });
+});
+
+test("a pane request keeps the pane when the split fails, when the chat pane never shows, or says so when the pane cannot close", async () => {
+  const refused = fakeHerdr({ refuses: { "pane.split": "no room" } });
+  refused.state.panes = [...PANES];
+  assert.deepEqual(await openChat({ request: { pane: "draft-9", prompt: "Hi" }, io: refused.io }), { failure: "Herdr could not open a chat pane: no room" });
+  assert.equal(startOf(refused.state), null, "the start offer is taken back");
+
+  const hidden = fakeHerdr();
+  hidden.state.panes = [...PANES];
+  const unseen = await openChat({ request: { pane: "draft-9", prompt: "Hi" }, io: hidden.io });
+  assert.equal(unseen.session, SESSION);
+  assert.ok(unseen.failure);
+  assert.deepEqual(hidden.state.runs.map(([name]) => name), ["pane.split"], "the pane stays while the chat is not seen");
+
+  const stuck = fakeHerdr({ refuses: { "pane.close": "busy" } });
+  stuck.state.panes = [...PANES];
+  stuck.io.run = ((run) => (name, args) => {
+    if (name === "pane.split") stuck.state.panes = [...stuck.state.panes, { pane: "vps/chat-2", tab: "vps/tab7", mod: "agent-chat" }];
+    return run(name, args);
+  })(stuck.io.run);
+  const kept = await openChat({ request: { pane: "draft-9", prompt: "Hi" }, io: stuck.io });
+  assert.equal(kept.pane, "vps/chat-2");
+  assert.match(kept.failure, /busy/);
+  assert.deepEqual(stuck.state.store[HOSTED_KEY], { "vps/chat-2": { session: SESSION, machine: "vps" } });
+});
+
+test("openTarget carries an absolute account folder on every chat shape, and refuses one that is not", () => {
+  assert.equal(openTarget({ space: "s1", account: "/Users/me/.claude-work" }, SPACES, null).account, "/Users/me/.claude-work");
+  assert.equal(openTarget({ folder: "/work/new", account: "/Users/me/.claude-work" }, SPACES, null).account, "/Users/me/.claude-work");
+  assert.equal("account" in openTarget({ space: "s1" }, SPACES, null), false);
+  for (const account of ["", "relative/.claude", "/a\u0007", 4, null]) {
+    assert.deepEqual(openTarget({ space: "s1", account }, SPACES, null), { refused: "account" }, JSON.stringify(account));
+    assert.deepEqual(openTarget({ folder: "/work/new", account }, SPACES, null), { refused: "account" }, JSON.stringify(account));
+  }
+});
+
+test("an account goes into the start offer the new chat takes, in a space's new tab and in a new space alike", async () => {
+  const tab = fakeHerdr();
+  await openChat({ request: { space: "s1", prompt: "Hi", account: "/Users/me/.claude-work" }, io: tab.io });
+  assert.deepEqual(startOf(tab.state), { folder: "/work/demo", prompt: "Hi", account: "/Users/me/.claude-work", at: NOW });
+  const space = fakeHerdr();
+  await openChat({ request: { folder: "~/site", machine: "vps", account: "/home/me/.claude" }, io: space.io });
+  assert.deepEqual(startOf(space.state), { folder: "~/site", account: "/home/me/.claude", at: NOW });
 });

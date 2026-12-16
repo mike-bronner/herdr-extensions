@@ -125,9 +125,21 @@ function readTranscript() {
   else process.exitCode = 1;
 }
 
+function readAccounts() {
+  const { join } = require("path");
+  const { statSync } = require("fs");
+  const [folder, wait] = process.argv.slice(1);
+  const home = require("os").homedir();
+  const cwd = folder === "~" ? home : folder.startsWith("~/") ? join(home, folder.slice(2)) : folder;
+  const isDir = (dir) => statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
+  const [account, ...others] = accountDirs(cwd, wait, true);
+  process.stdout.write(JSON.stringify({ account, accounts: [account, ...others.filter(isDir)] }));
+}
+
 const script = (main) => `const accountDirs = ${accountDirs}; (${main})()`;
 export const recordArgs = (pid, cwd = null) => ["-e", script(readRecord), String(pid), absolute(cwd) ? cwd : "", String(MISE_WAIT_MS)];
 export const transcriptArgs = (id, cwd) => ["-e", script(readTranscript), id, cwd, String(MISE_WAIT_MS)];
+export const accountsArgs = (folder) => ["-e", script(readAccounts), folder, String(MISE_WAIT_MS)];
 
 export async function transcriptAccount(id, cwd, machine, io) {
   if (!UUID.test(id ?? "") || !absolute(cwd)) return null;

@@ -67,7 +67,7 @@ const { PREVIEWS, THUMB, WINDOW, indexOf, windowStart } = await import("../mods/
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
-const { EXIT_WAIT_MS, transcriptArgs } = await import("../mods/agent-chat/continue.js");
+const { EXIT_WAIT_MS, accountsArgs, transcriptArgs } = await import("../mods/agent-chat/continue.js");
 const { HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
 const { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, REFRESH_OVERLAY, listNote } = await import("../mods/agent-chat/newchat.js");
@@ -6896,134 +6896,274 @@ const PROJECTS = {
     { path: "/srv/tools", machine: "edge", kind: "worktree", space: "gone" },
   ],
 };
+const DRAFT_PANE = "draft-1";
+const DRAFT_TAB = "tab-draft";
+const ACCOUNTS = { account: "/Users/me/.claude-work", accounts: ["/Users/me/.claude-work", "/Users/me/.claude", "/Users/me/.claude-insight"] };
+const draftSpaces = () => chatSpaces().map((space) => (space.id === "s1" ? { ...space, tabs: [...space.tabs, { id: DRAFT_TAB, active: true }] } : space));
 
-async function newChatPopup({ finder = true, list = PROJECTS } = {}) {
+async function newChatDraft({ finder = true, list = PROJECTS, accounts = () => ({ code: 0, stdout: JSON.stringify(ACCOUNTS), stderr: "" }) } = {}) {
   const opened = [];
+  const execs = [];
   globalThis.host.openOverlay = (spec) => {
     opened.push(spec);
     return `ov-made-${opened.length}`;
+  };
+  globalThis.host.exec = async (command, args, options) => {
+    execs.push([command, args, options]);
+    return accounts(args, options);
   };
   if (finder) {
     mkdirSync(join(h, ".config", "herdr-app", "mods", "project-finder"), { recursive: true });
     writeFileSync(join(h, ".config", "herdr-app", "mods", "project-finder", "mod.json"), "{}");
   }
   if (list !== null) store[PROJECTS_KEY] = list;
-  liveSpaces = chatSpaces();
+  liveSpaces = draftSpaces();
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: DRAFT_PANE, terminal: null, mod: "agent-chat", tab: DRAFT_TAB }];
   closed.length = 0;
-  const { view, cx } = await open({ overlay: "ov-new" }, await copyOf(`new-chat-popup-${(paneCount += 1)}`));
+  commands = [];
+  const { view, cx } = await open({ draft: true, pane: DRAFT_PANE }, await copyOf(`new-chat-draft-${(paneCount += 1)}`));
   draw(view);
-  return { view, cx, opened, prompt: view.drafting.prompt, filter: view.drafting.filter };
+  return { view, cx, opened, execs, prompt: view.drafting.prompt, filter: view.drafting.filter };
 }
 
 const typeInto = (input, text, cx) => {
   input.text = text;
   input.handlers.change({}, cx);
 };
-const popupKey = (view, key, cx) => {
+const draftKeyOn = (view, key, cx) => {
   draw(view);
   keyOn("new-chat", key, cx);
 };
-const popupClick = (view, id, cx) => {
+const draftClick = (view, id, cx) => {
   draw(view);
   globalThis.handlers.find(([k, , at]) => k === "on_click" && at === id)[1]({}, cx);
 };
-const projectRows = (view) => {
+const rowsOf = (view, kind) => {
   draw(view);
-  return globalThis.handlers.filter(([k, , id]) => k === "on_click" && /^new-chat-project-\d+$/.test(id)).map(([, , id]) => id);
+  return globalThis.handlers.filter(([k, , id]) => k === "on_click" && new RegExp(`^new-chat-${kind}-\\d+$`).test(id)).map(([, , id]) => id);
 };
+const projectRows = (view) => rowsOf(view, "project");
+const accountRows = (view) => rowsOf(view, "account");
 const opensOf = (opened) => opened.filter((spec) => spec.mod === "agent-chat");
+const tabCloses = () => commands.filter(([name]) => name === "tab.close");
+const pickProjectAt = async (view, n, cx) => {
+  draftClick(view, "new-chat-chip", cx);
+  draftClick(view, `new-chat-project-${n}`, cx);
+  await settle();
+};
 
-test("the New chat popup opens with the prompt focused, the project chip empty and no list shown, and asks project-finder to refresh its list", async () => {
-  const { view, prompt, filter, opened } = await newChatPopup();
+test("the palette's New chat and agent-inbox's + open request make a New chat tab whose pane is the New chat pane, in the active space", async () => {
+  chatMachine();
+  const tab = await openFrom({ draft: true });
+  assert.deepEqual(tab, { space: "s1", mod: "agent-chat", props: { draft: true } });
+  assert.deepEqual(notes, []);
+  assert.deepEqual(closed, ["ov-open"]);
+  const { view } = await newChatDraft();
+  assert.ok(view.drafting, "a pane with the draft prop is the New chat pane");
+  assert.equal(view.chat, undefined, "it starts no chat");
+});
+
+test("with no active space, the draft open request opens a new space at home with the New chat tab in it", async () => {
+  await openFrom({ draft: true }, { list: [] });
+  assert.deepEqual(commands.map(([name, args]) => [name, name === "tab.new" ? args.props : args]), [
+    ["space.new", { folder: "~", machine: "" }],
+    ["tab.new", { draft: true }],
+    ["tab.close", { id: "tab8", confirmed: true }],
+  ]);
+  assert.deepEqual(notes, []);
+});
+
+test("the New chat pane opens with the prompt focused, the project chip empty, no account chip and no list, asks project-finder to refresh, and opens no popup", async () => {
+  const { view, prompt, filter, opened, execs } = await newChatDraft();
   assert.ok(prompt.focused > 0);
   assert.equal(filter.focused, 0);
   assert.equal(view.drafting.project, null);
   assert.deepEqual(projectRows(view), []);
   assert.ok(globalThis.handlers.some(([k, , id]) => k === "on_click" && id === "new-chat-chip"));
+  assert.ok(!globalThis.handlers.some(([, , id]) => id === "new-chat-account"), "no account chip before a project is picked");
   assert.deepEqual(opened, [REFRESH_OVERLAY]);
+  assert.deepEqual(execs, []);
   assert.deepEqual(closed, []);
+  assert.deepEqual(commands, []);
 });
 
-test("another mod opens the popup as a bare agent-chat overlay, which is what the palette's mod.open gives it, and a later open starts with the chip empty again", async () => {
-  const first = await newChatPopup();
-  popupKey(first.view, "tab", first.cx);
-  first.filter.handlers.submit({}, first.cx);
-  assert.ok(first.view.drafting.project);
-  const again = await newChatPopup();
-  assert.equal(again.view.drafting.project, null);
-  assert.ok(again.prompt.focused > 0);
+test("the pane takes the keyboard again on Herdr's focus command and on its delayed refocus, on the prompt or on the filter while a list is open", async () => {
+  const sent = ["focus"];
+  globalThis.host.nextCommand = () => (sent.length ? Promise.resolve(sent.shift()) : new Promise(() => {}));
+  const { view, cx, prompt, filter } = await newChatDraft();
+  assert.equal(prompt.focused, 2, "the pane focuses the prompt when it opens and again on the focus command");
+  cx.later();
+  assert.equal(prompt.focused, 3);
+  draftKeyOn(view, "tab", cx);
+  const filterBefore = filter.focused;
+  const promptPicking = prompt.focused;
+  cx.later();
+  assert.equal(filter.focused, filterBefore + 1);
+  assert.equal(prompt.focused, promptPicking);
+});
+
+test("an agent-chat overlay with neither open nor continue, as an old mod.open gives, closes itself and opens nothing", async () => {
+  const opened = [];
+  globalThis.host.openOverlay = (spec) => opened.push(spec);
+  const { view } = await open({ overlay: "ov-bare" }, await copyOf(`bare-${(paneCount += 1)}`));
+  assert.deepEqual(closed, ["ov-bare"]);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(commands, []);
+  assert.equal(view.drafting, undefined);
 });
 
 test("Tab shows every machine's projects with open spaces first, typing filters them, and arrows and Enter pick one, fill the chip and return focus to the prompt", async () => {
-  const { view, cx, prompt, filter } = await newChatPopup();
-  popupKey(view, "tab", cx);
+  const { view, cx, prompt, filter } = await newChatDraft();
+  draftKeyOn(view, "tab", cx);
   assert.ok(filter.focused > 0);
   assert.deepEqual(projectRows(view), ["new-chat-project-0", "new-chat-project-1", "new-chat-project-2", "new-chat-project-3"]);
-  assert.deepEqual(view.shownProjects().map((p) => [p.path, p.machine, p.space]), [
+  assert.deepEqual(view.shownRows().map((p) => [p.path, p.machine, p.space]), [
     ["/work/demo", null, "s1"],
     ["~/site", "vps", "vps/s2"],
     ["/work/api", null, null],
     ["/srv/tools", "edge", null],
   ]);
   typeInto(filter, "work", cx);
-  assert.deepEqual(view.shownProjects().map((p) => p.path), ["/work/demo", "/work/api"]);
+  assert.deepEqual(view.shownRows().map((p) => p.path), ["/work/demo", "/work/api"]);
   assert.equal(projectRows(view).length, 2);
   const focusedBefore = prompt.focused;
-  popupKey(view, "down", cx);
+  draftKeyOn(view, "down", cx);
   filter.handlers.submit({}, cx);
   assert.deepEqual(view.drafting.project, { path: "/work/api", machine: null, kind: "project", space: null });
-  assert.equal(view.drafting.picking, false);
+  assert.equal(view.drafting.picking, null);
   assert.ok(prompt.focused > focusedBefore);
   assert.deepEqual(projectRows(view), []);
 });
 
-test("a click on the chip shows the list, a click on a project picks it, and Tab leaves the list without changing the pick", async () => {
-  const { view, cx, prompt } = await newChatPopup();
-  popupClick(view, "new-chat-chip", cx);
-  assert.equal(projectRows(view).length, 4);
-  popupClick(view, "new-chat-project-1", cx);
-  assert.equal(view.drafting.project.path, "~/site");
-  assert.deepEqual(projectRows(view), []);
-  popupKey(view, "tab", cx);
-  popupKey(view, "down", cx);
-  const focusedBefore = prompt.focused;
-  popupKey(view, "tab", cx);
-  assert.equal(view.drafting.project.path, "~/site");
-  assert.ok(prompt.focused > focusedBefore);
-  assert.deepEqual(projectRows(view), []);
+test("a picked project's account picker lists the Claude accounts on the project's machine and starts on the account a new chat there would use", async () => {
+  const { view, cx, execs } = await newChatDraft();
+  await pickProjectAt(view, 1, cx);
+  assert.deepEqual(execs.map(([command, args, options]) => [command, args, options.on]), [["node", accountsArgs("~/site"), "vps"]]);
+  assert.equal(view.drafting.account, null, "nothing picked yet");
+  draw(view);
+  assert.ok(globalThis.handlers.some(([k, , id]) => k === "on_click" && id === "new-chat-account"));
+  draftClick(view, "new-chat-account", cx);
+  assert.equal(view.drafting.picking, "account");
+  assert.deepEqual(view.shownRows(), ACCOUNTS.accounts);
+  assert.equal(accountRows(view).length, 3);
+  assert.equal(view.drafting.selected, ACCOUNTS.account, "the list starts on the project's own account");
 });
 
-test("Enter with a message and a project opens the chat through the open request, with the message as its first turn, clears the draft and closes the popup", async () => {
-  const { view, cx, prompt, opened } = await newChatPopup();
+test("Tab goes from the prompt to the project list, then to the account list once a project's accounts are known, then back to the prompt", async () => {
+  const { view, cx, prompt } = await newChatDraft();
+  draftKeyOn(view, "tab", cx);
+  draftKeyOn(view, "tab", cx);
+  assert.equal(view.drafting.picking, null, "with no project there is no account list to go to");
+  await pickProjectAt(view, 0, cx);
+  draftKeyOn(view, "tab", cx);
+  assert.equal(view.drafting.picking, "project");
+  draftKeyOn(view, "down", cx);
+  draftKeyOn(view, "tab", cx);
+  assert.equal(view.drafting.picking, "account");
+  assert.equal(view.drafting.project.path, "/work/demo", "Tab leaves the project list without a pick");
+  const before = prompt.focused;
+  draftKeyOn(view, "tab", cx);
+  assert.equal(view.drafting.picking, null);
+  assert.ok(prompt.focused > before);
+});
+
+test("arrows and Enter, or a click, pick another account, and picking another project starts its account list over", async () => {
+  const { view, cx } = await newChatDraft();
+  await pickProjectAt(view, 0, cx);
+  draftClick(view, "new-chat-account", cx);
+  draftKeyOn(view, "down", cx);
+  view.drafting.filter.handlers.submit({}, cx);
+  assert.equal(view.drafting.account, "/Users/me/.claude");
+  draftClick(view, "new-chat-account", cx);
+  draftClick(view, "new-chat-account-2", cx);
+  assert.equal(view.drafting.account, "/Users/me/.claude-insight");
+  draftClick(view, "new-chat-account", cx);
+  typeInto(view.drafting.filter, "insight", cx);
+  assert.deepEqual(view.shownRows(), ["/Users/me/.claude-insight"]);
+  draftKeyOn(view, "escape", cx);
+  await pickProjectAt(view, 1, cx);
+  assert.equal(view.drafting.account, null);
+  assert.equal(view.drafting.accounts.account, ACCOUNTS.account);
+});
+
+test("an account list that arrives after another project was picked is dropped", async () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const replies = { "/work/demo": { account: "/Users/me/.claude-demo", accounts: [] }, "/work/api": { account: "/Users/me/.claude-api", accounts: [] } };
+  const { view, cx } = await newChatDraft({ accounts: async (args) => {
+    if (args[2] === "/work/demo") await held;
+    return { code: 0, stdout: JSON.stringify(replies[args[2]]), stderr: "" };
+  } });
+  draftClick(view, "new-chat-chip", cx);
+  draftClick(view, "new-chat-project-0", cx);
+  await pickProjectAt(view, 2, cx);
+  release();
+  await settle();
+  assert.equal(view.drafting.project.path, "/work/api");
+  assert.equal(view.drafting.accounts.account, "/Users/me/.claude-api");
+});
+
+test("Enter for a project in another space opens the chat there through the open request, with the message and the picked account, clears the draft and closes the New chat tab", async () => {
+  const { view, cx, prompt, opened } = await newChatDraft();
   typeInto(prompt, "Fix the build", cx);
-  popupClick(view, "new-chat-chip", cx);
-  popupClick(view, "new-chat-project-0", cx);
+  await pickProjectAt(view, 1, cx);
+  draftClick(view, "new-chat-account", cx);
+  draftClick(view, "new-chat-account-1", cx);
   prompt.handlers.submit({}, cx);
-  assert.deepEqual(opensOf(opened), [{ ...OPEN_OVERLAY, props: { open: { space: "s1", prompt: "Fix the build" } } }]);
-  assert.deepEqual(closed, ["ov-new"]);
+  assert.deepEqual(opensOf(opened), [{ ...OPEN_OVERLAY, props: { open: { space: "vps/s2", prompt: "Fix the build", account: "/Users/me/.claude" } } }]);
+  assert.deepEqual(tabCloses(), [["tab.close", { id: DRAFT_TAB, confirmed: true }]]);
   assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), null);
   prompt.handlers.submit({}, cx);
   assert.equal(opensOf(opened).length, 1, "a second Enter opens nothing more");
+  assert.equal(tabCloses().length, 1);
 });
 
-test("Enter opens a new space for a project with no open space, or whose listed space Herdr no longer shows, on the project's machine", async () => {
-  const fresh = await newChatPopup();
-  typeInto(fresh.prompt, "Hi", fresh.cx);
-  popupClick(fresh.view, "new-chat-chip", fresh.cx);
-  popupClick(fresh.view, "new-chat-project-3", fresh.cx);
-  fresh.prompt.handlers.submit({}, fresh.cx);
-  assert.deepEqual(opensOf(fresh.opened).map((spec) => spec.props.open), [{ folder: "/srv/tools", machine: "edge", prompt: "Hi" }]);
+test("Enter with the account left alone opens the chat under the account the project uses, in a new space for a project with no open space", async () => {
+  const { view, cx, prompt, opened } = await newChatDraft();
+  typeInto(prompt, "Hi", cx);
+  await pickProjectAt(view, 3, cx);
+  prompt.handlers.submit({}, cx);
+  assert.deepEqual(opensOf(opened).map((spec) => spec.props.open), [{ folder: "/srv/tools", machine: "edge", prompt: "Hi", account: ACCOUNTS.account }]);
+  assert.equal(tabCloses().length, 1);
+});
 
-  const closedSince = await newChatPopup();
+test("Enter opens a new space on the project's machine for a project whose listed space Herdr no longer shows", async () => {
+  const closedSince = await newChatDraft();
   typeInto(closedSince.prompt, "Hi", closedSince.cx);
-  popupClick(closedSince.view, "new-chat-chip", closedSince.cx);
-  popupClick(closedSince.view, "new-chat-project-0", closedSince.cx);
-  liveSpaces = chatSpaces().filter((space) => space.id !== "s1");
+  await pickProjectAt(closedSince.view, 1, closedSince.cx);
+  liveSpaces = draftSpaces().filter((space) => space.id !== "vps/s2");
   closedSince.prompt.handlers.submit({}, closedSince.cx);
-  assert.deepEqual(opensOf(closedSince.opened).map((spec) => spec.props.open), [{ folder: "/work/demo", machine: null, prompt: "Hi" }]);
+  assert.deepEqual(opensOf(closedSince.opened).map((spec) => spec.props.open), [{ folder: "~/site", machine: "vps", prompt: "Hi", account: ACCOUNTS.account }]);
 });
 
-test("the popup's first message reaches the new chat as its first turn once the chat reaches its host", async () => {
+test("Enter for the project whose space holds the New chat tab turns the pane into the chat in place and closes no tab", async () => {
+  const { view, cx, prompt, opened } = await newChatDraft();
+  typeInto(prompt, "Fix the build", cx);
+  await pickProjectAt(view, 0, cx);
+  prompt.handlers.submit({}, cx);
+  assert.deepEqual(opensOf(opened), [{ ...OPEN_OVERLAY, props: { open: { pane: DRAFT_PANE, prompt: "Fix the build", account: ACCOUNTS.account } } }]);
+  assert.deepEqual(tabCloses(), []);
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), null);
+});
+
+test("when the accounts cannot be listed, the pane says so and Enter opens the chat with no account, under the project's own", async () => {
+  for (const accounts of [() => ({ code: 1, stdout: "", stderr: "no node" }), () => { throw new Error("exec gone"); }]) {
+    const { view, cx, prompt, opened } = await newChatDraft({ accounts });
+    typeInto(prompt, "Hi", cx);
+    await pickProjectAt(view, 1, cx);
+    assert.equal(view.drafting.accounts.failed, true);
+    draw(view);
+    assert.ok(!globalThis.handlers.some(([k, , id]) => k === "on_click" && id === "new-chat-account"), "there is no list to open");
+    assert.notEqual(view.draftNote(view.draftList()), null);
+    draftKeyOn(view, "tab", cx);
+    draftKeyOn(view, "tab", cx);
+    assert.equal(view.drafting.picking, null);
+    prompt.handlers.submit({}, cx);
+    assert.deepEqual(opensOf(opened).map((spec) => spec.props.open), [{ space: "vps/s2", prompt: "Hi" }]);
+  }
+});
+
+test("the New chat pane's first message reaches the new chat as its first turn once the chat reaches its host", async () => {
   chatMachine({ messages: [sdkReply(1)] });
   const tab = await openFrom({ space: "s1", prompt: "Fix the build" });
   const id = tab.props.session;
@@ -7034,72 +7174,105 @@ test("the popup's first message reaches the new chat as its first turn once the 
   assert.equal(globalThis.box.text, "");
 });
 
+test("the picked account reaches the chat's host, which hc run starts under that account folder", async () => {
+  const calls = chatMachine({ messages: [sdkReply(1)] });
+  const tab = await openFrom({ space: "s1", prompt: "Hi", account: "/Users/me/.claude-insight" });
+  const { view } = await open(tab.props);
+  await until(() => view.chat.attached);
+  const run = calls.find(([kind, args]) => kind === "hc" && args[0] === "run")[1];
+  assert.deepEqual(run.slice(run.indexOf("--config-dir")), ["--config-dir", "/Users/me/.claude-insight"]);
+});
+
 test("Enter with no project creates nothing and shows the project list, and Enter with an empty message creates nothing", async () => {
-  const { view, cx, prompt, opened } = await newChatPopup();
+  const { view, cx, prompt, opened } = await newChatDraft();
   typeInto(prompt, "Fix the build", cx);
   prompt.handlers.submit({}, cx);
   assert.deepEqual(opensOf(opened), []);
-  assert.deepEqual(closed, []);
-  assert.equal(view.drafting.picking, true);
+  assert.equal(view.drafting.picking, "project");
   assert.equal(projectRows(view).length, 4);
   view.drafting.filter.handlers.submit({}, cx);
+  await settle();
   typeInto(prompt, "   ", cx);
   prompt.handlers.submit({}, cx);
   assert.deepEqual(opensOf(opened), []);
+  assert.deepEqual(commands, []);
   assert.deepEqual(closed, []);
 });
 
-test("Esc closes the popup and creates nothing, and the next open shows the same draft with the chip empty", async () => {
-  const first = await newChatPopup();
+test("Esc closes an open list first, then closes the New chat tab and creates nothing, and the next pane shows the same message with the chip empty", async () => {
+  const first = await newChatDraft();
   typeInto(first.prompt, "Half a thought", first.cx);
-  popupClick(first.view, "new-chat-chip", first.cx);
-  popupClick(first.view, "new-chat-project-0", first.cx);
-  popupKey(first.view, "escape", first.cx);
-  assert.deepEqual(closed, ["ov-new"]);
+  await pickProjectAt(first.view, 0, first.cx);
+  draftKeyOn(first.view, "tab", first.cx);
+  draftKeyOn(first.view, "escape", first.cx);
+  assert.equal(first.view.drafting.picking, null);
+  assert.deepEqual(tabCloses(), []);
+  draftKeyOn(first.view, "escape", first.cx);
+  assert.deepEqual(tabCloses(), [["tab.close", { id: DRAFT_TAB, confirmed: true }]]);
   assert.deepEqual(opensOf(first.opened), []);
-  const again = await newChatPopup();
+  const again = await newChatDraft();
   assert.equal(again.prompt.value(), "Half a thought");
   assert.equal(again.view.drafting.project, null);
 });
 
-test("with project-finder missing the popup says so, asks it for nothing, and Enter creates nothing", async () => {
-  const { view, cx, prompt, opened } = await newChatPopup({ finder: false, list: null });
+test("closing the New chat tab creates nothing and keeps the message for the next pane", async () => {
+  const first = await newChatDraft();
+  typeInto(first.prompt, "Kept for later", first.cx);
+  await pickProjectAt(first.view, 1, first.cx);
+  await first.view.close();
+  assert.deepEqual(opensOf(first.opened), []);
+  assert.deepEqual(commands, []);
+  const again = await newChatDraft();
+  assert.equal(again.prompt.value(), "Kept for later");
+  assert.equal(again.view.drafting.project, null);
+});
+
+test("when Herdr does not list the New chat tab, Esc closes nothing and says why", async () => {
+  const { view, cx } = await newChatDraft();
+  livePanes = livePanes.filter((p) => p.pane !== DRAFT_PANE);
+  draftKeyOn(view, "escape", cx);
+  assert.deepEqual(tabCloses(), []);
+  assert.equal(notes.length, 1);
+});
+
+test("with project-finder missing the pane says so, asks it for nothing, and Enter creates nothing", async () => {
+  const { view, cx, prompt, opened } = await newChatDraft({ finder: false, list: null });
   assert.deepEqual(opened, []);
   assert.ok(draw(view).includes(listNote("missing")));
   typeInto(prompt, "Hi", cx);
   prompt.handlers.submit({}, cx);
-  popupKey(view, "tab", cx);
+  draftKeyOn(view, "tab", cx);
   assert.deepEqual(projectRows(view), []);
   assert.ok(draw(view).includes(listNote("missing")), "the reason stays in view while the list is open");
   view.drafting.filter.handlers.submit({}, cx);
   prompt.handlers.submit({}, cx);
   assert.deepEqual(opensOf(opened), []);
-  assert.deepEqual(closed, []);
+  assert.deepEqual(commands, []);
 });
 
-test("with no project list yet or an empty one the popup says why, and Enter creates nothing", async () => {
+test("with no project list yet or an empty one the pane says why, and Enter creates nothing", async () => {
   for (const [list, state] of [[null, "none"], [{ at: null, projects: [] }, "searching"], [{ at: 5, projects: [] }, "empty"]]) {
     delete store[PROJECTS_KEY];
-    const { view, cx, prompt, opened } = await newChatPopup({ list });
-    popupKey(view, "tab", cx);
+    const { view, cx, prompt, opened } = await newChatDraft({ list });
+    draftKeyOn(view, "tab", cx);
     assert.ok(draw(view).includes(listNote(state)), state);
     view.drafting.filter.handlers.submit({}, cx);
     typeInto(prompt, "Hi", cx);
     prompt.handlers.submit({}, cx);
     assert.deepEqual(opensOf(opened), [], state);
-    assert.deepEqual(closed, [], state);
+    assert.deepEqual(commands, [], state);
   }
 });
 
-test("the popup shows project-finder's list as soon as it is shared while the popup is open", async () => {
-  const { view, cx } = await newChatPopup({ list: null });
-  popupKey(view, "tab", cx);
+test("the pane shows project-finder's list as soon as it is shared while the pane is open", async () => {
+  const { view, cx } = await newChatDraft({ list: null });
+  draftKeyOn(view, "tab", cx);
   assert.deepEqual(projectRows(view), []);
   store[PROJECTS_KEY] = PROJECTS;
   assert.equal(projectRows(view).length, 4);
 });
 
-test("when the open request fails before a chat tab opens, the first message goes back to the popup's draft, and a newer draft is kept", async () => {
+test("when the open request fails before a chat tab opens, the first message goes back to the New chat draft, and a newer draft is kept", async () => {
   await openFrom({ space: "gone", prompt: "Fix the build" });
   assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Fix the build");
   assert.equal(notes.length, 1);
@@ -7111,42 +7284,27 @@ test("when the open request fails before a chat tab opens, the first message goe
   assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), null, "a chat that opened keeps its message");
 });
 
-test("when Herdr cannot open project-finder's refresh, a popup with no list says that rather than that a search runs", async () => {
+test("when Herdr cannot open project-finder's refresh, a pane with no list says that rather than that a search runs", async () => {
   mkdirSync(join(h, ".config", "herdr-app", "mods", "project-finder"), { recursive: true });
   writeFileSync(join(h, ".config", "herdr-app", "mods", "project-finder", "mod.json"), "{}");
   globalThis.host.openOverlay = () => {
     throw new Error("no such mod");
   };
-  const { view } = await open({ overlay: "ov-new" }, await copyOf(`new-chat-popup-${(paneCount += 1)}`));
+  const { view } = await open({ draft: true, pane: DRAFT_PANE }, await copyOf(`new-chat-draft-${(paneCount += 1)}`));
   const shown = draw(view);
   assert.ok(shown.includes("no such mod"));
   assert.ok(!shown.includes(listNote("none")));
 });
 
-test("when Herdr cannot open the chat, the popup stays open with its draft and says why", async () => {
-  const { view, cx, prompt } = await newChatPopup();
+test("when Herdr cannot open the chat, the pane stays open with its draft, closes no tab and says why", async () => {
+  const { view, cx, prompt } = await newChatDraft();
   typeInto(prompt, "Fix the build", cx);
-  popupClick(view, "new-chat-chip", cx);
-  popupClick(view, "new-chat-project-0", cx);
+  await pickProjectAt(view, 1, cx);
   globalThis.host.openOverlay = () => {
     throw new Error("overlay refused");
   };
   prompt.handlers.submit({}, cx);
-  assert.deepEqual(closed, []);
+  assert.deepEqual(tabCloses(), []);
   assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Fix the build");
   assert.ok(draw(view).includes("overlay refused"));
-});
-
-test("the popup's delayed refocus puts the keyboard back on the prompt, or on the filter while the list is open", async () => {
-  const { view, cx, prompt, filter } = await newChatPopup();
-  assert.equal(typeof cx.later, "function");
-  const promptBefore = prompt.focused;
-  cx.later();
-  assert.equal(prompt.focused, promptBefore + 1);
-  popupKey(view, "tab", cx);
-  const filterBefore = filter.focused;
-  const promptPicking = prompt.focused;
-  cx.later();
-  assert.equal(filter.focused, filterBefore + 1);
-  assert.equal(prompt.focused, promptPicking);
 });

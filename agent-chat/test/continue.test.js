@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { EXIT_STEP_MS, MISE_WAIT_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, promptLine, recordArgs, shellStays, transcriptAccount, transcriptArgs, startOf, switchLabel } from "../mods/agent-chat/continue.js";
+import { EXIT_STEP_MS, MISE_WAIT_MS, EXIT_WAIT_MS, PROMPT_CHARS, SWITCH_LABEL, accountsArgs, agoText, claudeState, continueTarget, continueText, exitArgs, exitClaude, findSession, promptLine, recordArgs, shellStays, transcriptAccount, transcriptArgs, startOf, switchLabel } from "../mods/agent-chat/continue.js";
 import { TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 import { installText } from "../mods/agent-chat/install.js";
 
@@ -547,6 +547,45 @@ test("the transcript script names a long folder's project folder as the host's s
   const host = join(dirname(new URL(import.meta.url).pathname), "..", "mods", "agent-chat", "host", "host.mjs");
   const listed = spawnSync(process.execPath, [host, "sessions", "--cwd", deep, "--config-dir", account], { env: { PATH: dirname(process.execPath), HOME: c.home }, encoding: "utf8" });
   assert.deepEqual(JSON.parse(listed.stdout).sessions.map((session) => session.session_id), [ID]);
+});
+
+function accountsCase(t) {
+  const c = recordCase(t);
+  const list = (folder, env = {}) => {
+    const run = spawnSync(process.execPath, accountsArgs(folder), { env: { PATH: `${c.bin}:${dirname(process.execPath)}`, HOME: c.home, ...env }, encoding: "utf8" });
+    return run.status === 0 ? JSON.parse(run.stdout) : { status: run.status, stderr: run.stderr };
+  };
+  return { ...c, list };
+}
+
+test("the accounts script names the account mise sets for the project's folder first, then CLAUDE_CONFIG_DIR, ~/.claude and every ~/.claude-* account with a projects folder", (t) => {
+  const c = accountsCase(t);
+  const mise = join(c.base, "mise-claude");
+  const given = join(c.base, "given");
+  for (const dir of [mise, given, join(c.home, ".claude"), join(c.home, ".claude-work", "projects"), join(c.home, ".claude-empty", "sessions")]) mkdirSync(dir, { recursive: true });
+  c.mise(`printf '{"CLAUDE_CONFIG_DIR": "${mise}"}' ; printf '%s' "$PWD" > '${join(c.base, "mise-at")}'`);
+  assert.deepEqual(c.list(c.project, { CLAUDE_CONFIG_DIR: given }), { account: mise, accounts: [mise, given, join(c.home, ".claude"), join(c.home, ".claude-work")] });
+  assert.equal(readFileSync(join(c.base, "mise-at"), "utf8"), c.project, "mise runs in the project's folder");
+});
+
+test("the accounts script expands a project folder under ~ with the machine's home, and without mise or CLAUDE_CONFIG_DIR the account is ~/.claude", (t) => {
+  const c = accountsCase(t);
+  mkdirSync(join(c.home, "site"));
+  const seen = join(c.base, "mise-at");
+  c.mise(`printf '%s' "$PWD" > '${seen}'; exit 1`);
+  assert.deepEqual(c.list("~/site"), { account: join(c.home, ".claude"), accounts: [join(c.home, ".claude")] }, "the account a new chat would use is named even before its folder exists");
+  assert.equal(readFileSync(seen, "utf8"), join(c.home, "site"));
+  mkdirSync(join(c.home, ".claude-work", "projects"), { recursive: true });
+  assert.deepEqual(c.list("~").accounts, [join(c.home, ".claude"), join(c.home, ".claude-work")]);
+  assert.equal(readFileSync(seen, "utf8"), c.home);
+});
+
+test("the accounts script leaves out a CLAUDE_CONFIG_DIR that does not exist unless it is the project's own account", (t) => {
+  const c = accountsCase(t);
+  mkdirSync(join(c.home, ".claude"));
+  assert.deepEqual(c.list(c.project, { CLAUDE_CONFIG_DIR: join(c.base, "missing") }), { account: join(c.base, "missing"), accounts: [join(c.base, "missing"), join(c.home, ".claude")] });
+  c.mise(`printf '{"CLAUDE_CONFIG_DIR": "${join(c.home, ".claude")}"}'`);
+  assert.deepEqual(c.list(c.project, { CLAUDE_CONFIG_DIR: join(c.base, "missing") }), { account: join(c.home, ".claude"), accounts: [join(c.home, ".claude")] });
 });
 
 test("transcriptAccount runs the transcript script on the session's machine for a session id and keeps only a reply that names that id and an absolute folder", async () => {

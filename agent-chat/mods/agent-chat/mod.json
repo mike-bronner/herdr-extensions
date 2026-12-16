@@ -2,8 +2,7 @@
   "place": "none",
   "title": "Agent chat",
   "focusable": true,
-  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 640, "height": 400 },
   "palette": [
-    { "title": "New chat in a project", "command": "mod.open", "args": { "name": "agent-chat" }, "words": "claude chat agent new project prompt message" }
+    { "title": "New chat", "command": "tab.new", "args": { "mod": "agent-chat", "props": { "draft": true } }, "words": "claude chat agent new project prompt message account" }
   ]
 }
