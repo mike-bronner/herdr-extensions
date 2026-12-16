@@ -312,7 +312,7 @@ cargo clippy --all-targets
 App mod:
 
 ```sh
-node --test tests/app-mod/discover.test.mjs tests/app-mod/picker.test.mjs tests/app-mod/remote.test.mjs tests/app-mod/cache.test.mjs
+node --test tests/app-mod/discover.test.mjs tests/app-mod/picker.test.mjs tests/app-mod/remote.test.mjs tests/app-mod/cache.test.mjs tests/app-mod/main.test.mjs
 herdr-app check mods/project-finder
 ```
 

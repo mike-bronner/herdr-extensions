@@ -4,12 +4,9 @@ import { FIXED_WORKTREE_DIRS } from "../../mods/project-finder/discover.js";
 import {
   EMPTY_LIST_HEIGHT,
   HELD_NOTE,
-  KEY_CONTEXT,
   LABEL_WIDTH,
   LIST_ROWS,
   ROW_HEIGHT,
-  TAB_ACTIONS,
-  TAB_BINDINGS,
   applySelection,
   buildEntries,
   filtered,
@@ -465,19 +462,4 @@ test("an unreadable or malformed settings.json leaves only the fixed containers"
     const s = readSettings(null, text, HOME);
     assert.deepEqual([s.dirs, s.roots, s.problems], [[...FIXED_WORKTREE_DIRS], [], []]);
   }
-});
-
-test("tab and shift-tab bind under the finder's own context, inside the filter input and outside it", () => {
-  assert.equal(KEY_CONTEXT, "ProjectFinder");
-  assert.deepEqual(TAB_BINDINGS, [
-    { keystroke: "tab", action: "project_finder_toggle_down", context: "ProjectFinder > Input" },
-    { keystroke: "shift-tab", action: "project_finder_toggle_up", context: "ProjectFinder > Input" },
-    { keystroke: "tab", action: "project_finder_toggle_down", context: "ProjectFinder" },
-    { keystroke: "shift-tab", action: "project_finder_toggle_up", context: "ProjectFinder" },
-  ]);
-  assert.ok(TAB_BINDINGS.every((b) => b.context.startsWith(KEY_CONTEXT)));
-});
-
-test("the tab action moves down and the shift-tab action moves up", () => {
-  assert.deepEqual(TAB_ACTIONS, { project_finder_toggle_down: 1, project_finder_toggle_up: -1 });
 });
