@@ -28,7 +28,7 @@ export const h_flex = () => el("h_flex");
 export const Input = { new: () => el("input") };
 export const Scrollbar = { vertical: () => el("scrollbar") };
 export const ScrollHandle = { new: () => ({ scroll_to_item() {} }) };
-export const InputState = { new: () => { globalThis.built.push("input-state"); return { on() {}, focus() {}, value: () => "" }; } };`,
+export const InputState = { new: () => { globalThis.built.push("input-state"); const input = { focused: 0, on() {}, focus() { input.focused += 1; }, value: () => "" }; globalThis.input = input; return input; } };`,
   herdr: ["spaces", "panes", "machines", "run", "exec", "home", "appHome", "theme", "props", "closeOverlay", "readTextFile", "notify", "checking", "shared", "setShared"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
@@ -80,7 +80,7 @@ beforeEach(() => {
 const cx = {
   notify() {},
   focus_handle: () => { globalThis.built.push("focus-handle"); return { focus() {} }; },
-  timer: { after() {} },
+  timer: { after: (ms, fn) => { state.later = fn; } },
   spawn: (task) => state.spawned.push(task(cx)),
 };
 
@@ -136,6 +136,14 @@ test("the picker spawns nothing while the app checks the mod", () => {
   state.checking = true;
   open();
   assert.deepEqual(state.spawned, []);
+});
+
+test("the picker focuses its filter again when its delayed refocus fires", () => {
+  open();
+  const before = globalThis.input.focused;
+  assert.equal(typeof state.later, "function");
+  state.later();
+  assert.equal(globalThis.input.focused, before + 1);
 });
 
 test("a refresh prop other than true opens the picker", () => {

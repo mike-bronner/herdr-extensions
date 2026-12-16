@@ -7136,3 +7136,17 @@ test("when Herdr cannot open the chat, the popup stays open with its draft and s
   assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Fix the build");
   assert.ok(draw(view).includes("overlay refused"));
 });
+
+test("the popup's delayed refocus puts the keyboard back on the prompt, or on the filter while the list is open", async () => {
+  const { view, cx, prompt, filter } = await newChatPopup();
+  assert.equal(typeof cx.later, "function");
+  const promptBefore = prompt.focused;
+  cx.later();
+  assert.equal(prompt.focused, promptBefore + 1);
+  popupKey(view, "tab", cx);
+  const filterBefore = filter.focused;
+  const promptPicking = prompt.focused;
+  cx.later();
+  assert.equal(filter.focused, filterBefore + 1);
+  assert.equal(prompt.focused, promptPicking);
+});
