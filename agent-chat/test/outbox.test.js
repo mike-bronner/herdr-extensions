@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ARGUMENT_BYTES, BANG_BYTES, MESSAGE_BYTES, PENDING_BYTES, PENDING_ITEMS, SEND_TIMEOUT_MS, commandOf, createOutbox, deliver, escapedLength, inboxName, pieces, sendCall } from "../mods/agent-chat/outbox.js";
+import { ARGUMENT_BYTES, BANG_BYTES, MESSAGE_BYTES, PENDING_BYTES, PENDING_ITEMS, SEND_TIMEOUT_MS, commandOf, createOutbox, deliver, escapedLength, inboxName, pieces, sendCall, sendNowCommand } from "../mods/agent-chat/outbox.js";
 import { BACKOFF_MS } from "../mods/agent-chat/source.js";
 
 const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
@@ -142,7 +142,7 @@ test("a sent message shows at once as sending, with its text and paths, and the 
   const outbox = createOutbox();
   const command = user(1, "Run the tests.", ["/work/a.txt"]);
   outbox.add(command);
-  assert.deepEqual(pending(outbox), [{ id: `pending-${command.id}`, detail: "Run the tests. /work/a.txt", state: "sending", why: null, missing: null, paused: false }]);
+  assert.deepEqual(pending(outbox), [{ id: `pending-${command.id}`, qid: command.id, detail: "Run the tests. /work/a.txt", state: "sending", why: null, missing: null, paused: false, now: false, rushing: false, rushWhy: null }]);
   assert.equal(outbox.turns()[0].prompt.command, undefined, "a message is no shell command");
   outbox.line({ seq: 2, kind: "sent", qids: [command.id], uuid: "m1", now: false, context: 0 });
   assert.deepEqual(states(outbox), [[command.id, "sent"]]);
@@ -213,6 +213,7 @@ test("a withdrawn message is marked withdrawn and kept, unless the host put it b
   outbox.line({ seq: 5, kind: "withdrawn", qids: [back.id], uuid: "m2", requeued: true, context: 0 });
   outbox.line({ seq: 6, kind: "queue", paused: true, items: [{ qid: back.id, text: back.text, paths: [] }] });
   assert.deepEqual(states(outbox), [[lost.id, "withdrawn"], [back.id, "queued"]]);
+  assert.equal(pending(outbox).find((row) => row.qid === back.id).now, false, "a requeued message is no longer sent now");
   outbox.line({ seq: 7, kind: "taken", qids: [lost.id], uuid: "m1", replay_uuid: "r1" });
   assert.deepEqual(states(outbox), [[back.id, "queued"]]);
 });
@@ -222,7 +223,7 @@ test("a refused ack marks the row refused with the host's error and missing path
   const command = user(1, "See this", ["/work/gone.txt"]);
   outbox.add(command);
   outbox.line({ seq: 2, kind: "ack", cmd_id: command.id, cmd: "user", ok: false, error: "missing-path", message: null, paths: ["/work/gone.txt"] });
-  assert.deepEqual(pending(outbox), [{ id: `pending-${command.id}`, detail: "See this /work/gone.txt", state: "refused", why: "missing-path", missing: ["/work/gone.txt"], paused: false }]);
+  assert.deepEqual(pending(outbox), [{ id: `pending-${command.id}`, qid: command.id, detail: "See this /work/gone.txt", state: "refused", why: "missing-path", missing: ["/work/gone.txt"], paused: false, now: false, rushing: false, rushWhy: null }]);
   const full = user(2);
   outbox.add(full);
   outbox.line({ seq: 3, kind: "ack", cmd_id: full.id, cmd: "user", ok: false, error: "queue-full", message: null, paths: null });
@@ -387,4 +388,65 @@ test("the outbox is busy while a row is sending, queued, sent or running, and no
   outbox.add(second);
   outbox.fail(second.id, "send-failed");
   assert.equal(outbox.busy(), false, "refused");
+});
+
+const queueOf = (...commands) => commands.map((command) => ({ qid: command.id, text: command.text, paths: [] }));
+
+test("send now builds a send_now command for one queued item", () => {
+  assert.deepEqual(sendNowCommand(qid(3), { id: ID, from: FROM, at: 5 }), { protocol: 1, id: ID, from: FROM, at: 5, cmd: "send_now", qid: qid(3) });
+});
+
+test("send now marks only a queued item as sending now, once, and leaves the other queued items queued in order", () => {
+  const outbox = createOutbox();
+  const [first, second, third] = [user(1), user(2), user(3)];
+  for (const command of [first, second, third]) outbox.add(command);
+  outbox.line({ seq: 2, kind: "queue", paused: false, items: queueOf(first, second, third) });
+  const rush = sendNowCommand(second.id, { id: qid(50), from: FROM, at: 6 });
+  assert.equal(outbox.rush(rush), true);
+  assert.equal(outbox.rush(sendNowCommand(second.id, { id: qid(51), from: FROM, at: 7 })), false, "a second press while the first is out does nothing");
+  assert.deepEqual(pending(outbox).map(({ qid: id, state, rushing }) => [id, state, rushing]), [[first.id, "queued", false], [second.id, "queued", true], [third.id, "queued", false]]);
+  outbox.line({ seq: 3, kind: "queue", paused: false, items: queueOf(first, third) });
+  outbox.line({ seq: 4, kind: "sent", qids: [second.id], uuid: "m1", now: true, context: 0 });
+  outbox.line({ seq: 5, kind: "ack", cmd_id: rush.id, cmd: "send_now", ok: true, result: { state: "sent" } });
+  assert.deepEqual(pending(outbox).map(({ qid: id, state, now, rushing }) => [id, state, now, rushing]), [[first.id, "queued", false, false], [second.id, "sent", true, false], [third.id, "queued", false, false]]);
+});
+
+test("send now refuses an item that is not queued", () => {
+  const outbox = createOutbox();
+  const sending = user(1);
+  outbox.add(sending);
+  assert.equal(outbox.rush(sendNowCommand(sending.id, { id: qid(50), from: FROM, at: 6 })), false, "an item still sending");
+  assert.equal(outbox.rush(sendNowCommand(qid(9), { id: qid(51), from: FROM, at: 6 })), false, "an item the outbox does not hold");
+  outbox.line({ seq: 2, kind: "sent", qids: [sending.id], uuid: "m1", now: false, context: 0 });
+  assert.equal(outbox.rush(sendNowCommand(sending.id, { id: qid(52), from: FROM, at: 6 })), false, "an item already sent");
+  assert.equal(pending(outbox)[0].now, false, "a send at the end of a turn is not a send now");
+});
+
+test("a refused or undelivered send now leaves the item queued with the reason, and it can be sent now again", () => {
+  const outbox = createOutbox();
+  const item = user(1);
+  outbox.add(item);
+  outbox.line({ seq: 2, kind: "queue", paused: false, items: queueOf(item) });
+  const refused = sendNowCommand(item.id, { id: qid(50), from: FROM, at: 6 });
+  outbox.rush(refused);
+  outbox.line({ seq: 3, kind: "ack", cmd_id: refused.id, cmd: "send_now", ok: false, error: "unknown-qid", message: null });
+  assert.deepEqual(pending(outbox).map(({ state, rushing, rushWhy }) => [state, rushing, rushWhy]), [["queued", false, "unknown-qid"]]);
+  const lost = sendNowCommand(item.id, { id: qid(51), from: FROM, at: 7 });
+  assert.equal(outbox.rush(lost), true);
+  assert.equal(pending(outbox)[0].rushWhy, null, "a new press clears the old reason");
+  outbox.rushFailed(lost.id, "write-failed");
+  assert.deepEqual(pending(outbox).map(({ state, rushing, rushWhy }) => [state, rushing, rushWhy]), [["queued", false, "write-failed"]]);
+});
+
+test("an already-sent answer to send now keeps the item as the host's sent line left it", () => {
+  const outbox = createOutbox();
+  const item = user(1);
+  outbox.add(item);
+  outbox.line({ seq: 2, kind: "queue", paused: false, items: queueOf(item) });
+  const rush = sendNowCommand(item.id, { id: qid(50), from: FROM, at: 6 });
+  outbox.rush(rush);
+  outbox.line({ seq: 3, kind: "queue", paused: false, items: [] });
+  outbox.line({ seq: 4, kind: "sent", qids: [item.id], uuid: "m1", now: false, context: 0 });
+  outbox.line({ seq: 5, kind: "ack", cmd_id: rush.id, cmd: "send_now", ok: false, error: "already-sent", message: null });
+  assert.deepEqual(pending(outbox).map(({ state, rushing, rushWhy }) => [state, rushing, rushWhy]), [["sent", false, null]]);
 });

@@ -13,7 +13,7 @@ import { HOST_MS, readHost } from "./hostview.js";
 import { HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, selfHosted, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { openChat } from "./open.js";
-import { commandOf, createOutbox, deliver } from "./outbox.js";
+import { commandOf, createOutbox, deliver, sendNowCommand } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
 import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
@@ -85,6 +85,7 @@ const NOT_SENT = {
   "send-failed": "the send to the remote machine failed",
   claude: "Claude Code refused it",
   upgrading: "the agent-chat host restarts on the current version",
+  "unknown-qid": "the queue no longer holds it",
 };
 
 function heldFailure(held, act) {
@@ -94,10 +95,20 @@ function heldFailure(held, act) {
   return { error: "switch", reason: `Herdr could not check whether a terminal runs this session, so ${done}: ${held.reason}` };
 }
 
-function pendingText({ state, why, missing, paused }) {
+function sentNowText({ working, card }) {
+  if (!working) return "Sent now. It starts a new turn.";
+  return card ? "Sent now, without stopping the turn. Claude takes it once the open card is answered and its step ends." : "Sent now, without stopping the turn. Claude takes it after its current step.";
+}
+
+function pendingText({ state, why, missing, paused, now, rushing, rushWhy }, turn) {
   if (state === "starting") return "Waiting for Claude Code to start. It goes out once Claude Code is ready.";
   if (state === "sending") return "Sending…";
-  if (state === "queued") return paused ? "Queued. The queue is paused after a stop, so it goes out with your next message." : "Queued. It goes to Claude when the current turn ends.";
+  if (state === "queued" && rushing) return "Sending now…";
+  if (state === "queued") {
+    const failed = rushWhy ? `Not sent now: ${NOT_SENT[rushWhy] ?? rushWhy}. ` : "";
+    return `${failed}${paused ? "Queued. The queue is paused after a stop, so it goes out with your next message." : "Queued. It goes to Claude when the current turn ends."}`;
+  }
+  if (state === "sent" && now) return sentNowText(turn);
   if (state === "sent") return "Sent. Waiting for Claude to take it.";
   if (state === "running") return "Running…";
   if (state === "waiting") return "Waiting for the running ! line to finish.";
@@ -1445,6 +1456,32 @@ export default class AgentChat extends View {
     return this.list.slice(windowStart(this.list.length, this.state.shown)).map((row) => callState(row.item, now)).some((call) => call?.status === "running" && call.ms !== null);
   }
 
+  selectedQueued() {
+    const at = indexOf(this.list, this.state.selected);
+    const pending = this.list[at === -1 ? this.list.length - 1 : at]?.item?.pending;
+    return pending?.state === "queued" && !pending.rushing ? pending.qid : null;
+  }
+
+  sendNow(qid, cx) {
+    const outbox = this.outbox;
+    const refused = this.upgrading ? "upgrading" : this.chat.end ? "ended" : outbox ? null : "detached";
+    if (refused) {
+      this.compose = { ...this.compose, note: `Not sent now: ${NOT_SENT[refused]}.` };
+      cx.notify();
+      return;
+    }
+    const command = sendNowCommand(qid, { id: randomUUID(), from: this.from, at: Date.now() });
+    if (!outbox.rush(command)) return;
+    this.chatChanged({}, cx);
+    const { id, machine } = this.chat;
+    cx.spawn(async (cx) => {
+      const failed = await deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed }).catch(() => "send-failed");
+      if (!failed || this.closed) return;
+      outbox.rushFailed(command.id, failed);
+      this.chatChanged({}, cx);
+    });
+  }
+
   stopTurn(cx) {
     if (this.compose.stopping || !this.working() || withPaths(this.box.value(), this.files).trim()) return;
     this.compose = { ...this.compose, stopping: true, note: null };
@@ -1643,12 +1680,14 @@ export default class AgentChat extends View {
       return;
     }
     const action = keyAction(event);
-    if (!action || (action === "answer" && !card) || ((action === "compose" || action === "stop") && !this.box) || (action === "session" && !this.chat)) return;
+    const queued = action === "send-now" ? this.selectedQueued() : null;
+    if (!action || (action === "answer" && !card) || ((action === "compose" || action === "stop") && !this.box) || (action === "session" && !this.chat) || (action === "send-now" && !queued)) return;
     cx.stop_propagation();
     if (action === "answer") this.zone = "card";
     else if (action === "compose") this.box.focus();
     else if (action === "stop") this.stopTurn(cx);
     else if (action === "session") this.togglePanel(cx);
+    else if (action === "send-now") this.sendNow(queued, cx);
     else this.apply(action);
     cx.notify();
   }
@@ -2025,7 +2064,16 @@ export default class AgentChat extends View {
   pendingLine(t, key, pending) {
     const marked = pending.state === "refused" || pending.state === "withdrawn";
     const waiting = pending.state === "sending" && Boolean(this.startingState());
-    return div().id(waiting ? `pending-start-${key}` : `pending-line-${key}`).text_size(12).text_color(marked ? t.blocked : t.dim).whitespace_normal().child(pendingText(waiting ? { ...pending, state: "starting" } : pending));
+    const line = div().id(waiting ? `pending-start-${key}` : `pending-line-${key}`).text_size(12).text_color(marked ? t.blocked : t.dim).whitespace_normal().child(pendingText(waiting ? { ...pending, state: "starting" } : pending, { working: this.working(), card: Boolean(this.activeCard()) }));
+    if (pending.state !== "queued" || pending.rushing) return line;
+    const send = div().id(`send-now-${key}`).flex_none().text_size(12).text_color(t.accent).cursor_pointer()
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.state = { ...this.state, selected: key };
+        this.sendNow(pending.qid, cx);
+      })
+      .child("Send now (s)");
+    return v_flex().gap(4).child(line).child(send);
   }
 
   markdown(t, key, item, slots, size) {

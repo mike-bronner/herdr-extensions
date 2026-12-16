@@ -151,6 +151,11 @@ that contract.
     **Clear** (the ×, or Cmd+Shift+Backspace) empties both.
   - A message sent while Claude works waits in the host's queue, and its
     row says so. It moves into the transcript once Claude takes it.
+  - **Send now** on a queued row, or `s` when the row is selected, sends
+    that message at once without stopping the turn. Claude Code takes it
+    after its current step, as it does with a message typed in the
+    terminal during a turn. The row then says it was sent now, and the
+    other queued messages stay queued in their order.
   - A line that starts with `!` runs in a shell on the session's machine.
     Its output goes to Claude with your next message.
   - Typing `/` lists the commands the session's Claude Code reports. Before
@@ -440,6 +445,7 @@ chat pane opened after that shows a **Host terminal** toggle at the top.
 | `m` | Show all of a long open row |
 | `v` | Switch an open call between the readable view and JSON |
 | `x` | Stop Claude's turn |
+| `s` | Send the selected queued message now |
 | `a` or Tab | Go to the question or approval card |
 | `i` | Go to the message box |
 | `p` | Open the session panel |

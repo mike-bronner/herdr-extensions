@@ -1231,6 +1231,116 @@ test("a message sent while Claude runs shows as queued, follows the host's queue
   assert.equal(view.working(), false);
 });
 
+const QUEUED = ["a1b2c3d4-0000-4000-8000-000000000001", "a1b2c3d4-0000-4000-8000-000000000002", "a1b2c3d4-0000-4000-8000-000000000003"];
+const queuedItems = (qids) => qids.map((qid, n) => ({ qid, text: `Queued ${QUEUED.indexOf(qid) + 1}`, paths: [], at: n + 1 }));
+const pendingOf = (view, qid) => view.feed.turns().find((turn) => turn.prompt?.pending?.qid === qid)?.prompt.pending;
+
+async function queuedPane() {
+  const opened = await sessionPane({ state: "running" });
+  hostAppend(SESSION_ID, [{ kind: "queue", paused: false, items: queuedItems(QUEUED) }], { queue: { paused: false, items: queuedItems(QUEUED) } });
+  await opened.view.source.tick();
+  draw(opened.view);
+  return opened;
+}
+
+test("Send now on a queued row writes send_now for that item, and the host's sent line shows it sent now while the others stay queued in order", async () => {
+  const { view, cx } = await queuedPane();
+  assert.deepEqual(QUEUED.map((qid) => Boolean(on("on_click", `send-now-pending-${qid}`))), [true, true, true], "each queued row has the control");
+  clickOn(`send-now-pending-${QUEUED[1]}`, cx);
+  await until(() => inboxOf().length === 1);
+  const [name] = inboxOf();
+  const [, at, id] = INBOX_NAME.exec(name);
+  assert.deepEqual(inboxCommand(name), { protocol: 1, id, from: view.from, at: Number(at), cmd: "send_now", qid: QUEUED[1] });
+  assert.equal(pendingOf(view, QUEUED[1]).rushing, true);
+  draw(view);
+  assert.equal(on("on_click", `send-now-pending-${QUEUED[1]}`), undefined, "a row sending now offers no second press");
+  hostAppend(SESSION_ID, [{ kind: "queue", paused: false, items: queuedItems([QUEUED[0], QUEUED[2]]) }, { kind: "sent", qids: [QUEUED[1]], uuid: "m1", now: true, context: 0 }, { kind: "ack", cmd_id: id, cmd: "send_now", from: view.from, ok: true, result: { state: "sent" } }], { queue: { paused: false, items: queuedItems([QUEUED[0], QUEUED[2]]) } });
+  await view.source.tick();
+  assert.deepEqual(pendingRows(view), [["Queued 1", "queued"], ["Queued 2", "sent"], ["Queued 3", "queued"]]);
+  assert.equal(pendingOf(view, QUEUED[1]).now, true, "the row knows it went out mid-turn");
+  assert.equal(view.working(), true, "the turn goes on");
+  assert.ok(!inboxOf().some((file) => inboxCommand(file).cmd === "interrupt"), "no interrupt is written");
+  draw(view);
+  assert.deepEqual(QUEUED.map((qid) => Boolean(on("on_click", `send-now-pending-${qid}`))), [true, false, true], "the sent row no longer offers Send now");
+});
+
+test("s sends the selected queued row now, and does nothing on a row that is not queued", async () => {
+  const { view, cx } = await queuedPane();
+  view.state = { ...view.state, selected: `pending-${QUEUED[2]}` };
+  press(view, cx, "s");
+  await until(() => inboxOf().length === 1);
+  assert.deepEqual([inboxCommand(inboxOf()[0]).cmd, inboxCommand(inboxOf()[0]).qid], ["send_now", QUEUED[2]]);
+  press(view, cx, "s");
+  view.state = { ...view.state, selected: view.list[0].key };
+  assert.equal(view.list[0].item.pending, undefined, "the first row is the host's reply");
+  press(view, cx, "s");
+  await settle();
+  assert.equal(inboxOf().length, 1, "a second s on the row already sending now and an s on a reply write nothing");
+});
+
+test("a send now the host refuses leaves the row queued with the reason, and it can be sent now again", async () => {
+  const { view, cx } = await queuedPane();
+  clickOn(`send-now-pending-${QUEUED[0]}`, cx);
+  await until(() => inboxOf().length === 1);
+  const { id } = inboxCommand(inboxOf()[0]);
+  hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: id, cmd: "send_now", from: view.from, ok: false, error: "unknown-qid", message: null }]);
+  await view.source.tick();
+  assert.deepEqual([pendingOf(view, QUEUED[0]).state, pendingOf(view, QUEUED[0]).rushing, pendingOf(view, QUEUED[0]).rushWhy], ["queued", false, "unknown-qid"]);
+  draw(view);
+  clickOn(`send-now-pending-${QUEUED[0]}`, cx);
+  await until(() => inboxOf().length === 2);
+});
+
+async function refusedSendNow(view, cx) {
+  const target = `pending-${QUEUED[1]}`;
+  draw(view);
+  clickOn(`send-now-${target}`, cx);
+  assert.ok(view.compose.note, "the control reached the refusal");
+  view.compose = { ...view.compose, note: null };
+  view.state = { ...view.state, selected: target };
+  assert.equal(view.selectedQueued(), QUEUED[1], "s targets the queued row");
+  press(view, cx, "s");
+  assert.ok(view.compose.note, "s reached the refusal");
+  await settle();
+  assert.deepEqual(inboxOf(), [], "nothing reaches the inbox");
+  assert.deepEqual([pendingOf(view, QUEUED[1]).state, pendingOf(view, QUEUED[1]).rushing], ["queued", false], "the row stays queued and not in flight");
+}
+
+test("Send now and s write nothing and leave the row queued while the host restarts on the current version", async () => {
+  const { view, cx } = await queuedPane();
+  view.upgrading = true;
+  await refusedSendNow(view, cx);
+});
+
+test("Send now and s write nothing and leave the row queued once the session has ended", async () => {
+  const { view, cx } = await queuedPane();
+  hostAppend(SESSION_ID, [{ kind: "exit", code: 0, signal: null, reason: "stopped", error: null, unsent: queuedItems(QUEUED) }], { ended: { at: 1, code: 0, reason: "stopped", unsent: queuedItems(QUEUED) } });
+  await until(() => view.chat.end);
+  await refusedSendNow(view, cx);
+});
+
+test("Send now and s write nothing and leave the row queued while the pane is detached from its host", async () => {
+  const { view, cx } = await queuedPane();
+  view.outbox = null;
+  await refusedSendNow(view, cx);
+});
+
+test("a send now whose inbox write fails leaves the row queued with write-failed", async () => {
+  const { view, cx } = await queuedPane();
+  const write = globalThis.host.writeTextFile;
+  globalThis.host.writeTextFile = async (...a) => {
+    if (a[0].startsWith(join(hostDir(), "in"))) throw new Error("disk full");
+    return write(...a);
+  };
+  try {
+    clickOn(`send-now-pending-${QUEUED[0]}`, cx);
+    await until(() => pendingOf(view, QUEUED[0]).rushWhy === "write-failed");
+  } finally {
+    globalThis.host.writeTextFile = write;
+  }
+  assert.deepEqual([pendingOf(view, QUEUED[0]).state, pendingOf(view, QUEUED[0]).rushing], ["queued", false]);
+});
+
 test("a message the host refuses stays in the chat, marked refused, with the files it could not find", async () => {
   const { view, cx } = await sessionPane();
   typeIn("Read it", cx);
