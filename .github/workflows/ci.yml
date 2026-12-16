@@ -41,6 +41,7 @@ jobs:
           - folder: copy-indicator
           - folder: agent-chat
           - folder: agent-inbox
+          - folder: glass-layout
           - folder: notification-badge
             pattern: tests/*.test.mjs
           - folder: project-finder
