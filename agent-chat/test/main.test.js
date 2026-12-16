@@ -11,6 +11,7 @@ import { SLIDE_MS } from "../mods/agent-chat/card.js";
 const element = `
 const make = () => {
   let id = null;
+  let ink;
   const calls = [];
   const el = new Proxy(function () {}, {
     get: (_t, k) => {
@@ -23,6 +24,8 @@ const make = () => {
         if (k === "id") id = args[0];
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push(String(args[0]));
+        if (k === "text_color") ink = args[0];
+        if (k === "child" && typeof args[0] === "string") globalThis.inked?.push([args[0], ink]);
         if (k === "frames") globalThis.drawn.push("spinner");
         if (k === "bg") globalThis.paints?.push([id, args[0]]);
         if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "bottom", "size_full", "overflow_hidden", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
@@ -256,6 +259,7 @@ async function open(props, Chat = AgentChat) {
 function draw(view) {
   globalThis.drawn = [];
   globalThis.paints = [];
+  globalThis.inked = [];
   globalThis.boxes = [];
   globalThis.handlers = [];
   globalThis.markdown = [];
@@ -3936,6 +3940,18 @@ test("an approval card names at most a bounded list of rules, with a count of th
   assert.deepEqual([view.cards[0].rules.length, view.cards[0].more], [SHOWN_RULES, 2]);
   const shown = draw(view);
   assert.ok(shown.includes(`Tool${SHOWN_RULES - 1}`) && !shown.includes(`Tool${SHOWN_RULES}`));
+});
+
+test("an approval card draws an edit's added lines in the theme's success color and its removed lines in its blocked color", async () => {
+  globalThis.host.theme = () => ({ background: "#ffffff", foreground: "#1f2328", muted: "#57606a", accent: "#0969da", blocked: "#cf222e", ansi2: "#1a7f37" });
+  const t = palette(globalThis.host.theme());
+  const { view } = await approving("p-24", { tool_name: "Edit", display_name: "Edit", input: { file_path: "/work/a.txt", old_string: "gone one\ngone two", new_string: "came one\ncame two" } });
+  draw(view);
+  const inkOf = (text) => globalThis.inked.filter(([drawn]) => drawn === text).map(([, ink]) => ink);
+  assert.equal(typeof t.ok, "string", "the palette defines a success color");
+  assert.notEqual(t.ok, t.blocked, "success and blocked are different colors");
+  for (const text of ["+ came one", "+ came two"]) assert.deepEqual(inkOf(text), [t.ok], text);
+  for (const text of ["- gone one", "- gone two"]) assert.deepEqual(inkOf(text), [t.blocked], text);
 });
 
 test("shortening an over-limit deny note clears the card's limit note", async () => {
