@@ -9,27 +9,31 @@ const said = (error) => String(error?.message ?? error);
 const text = (value) => typeof value === "string" && value !== "";
 const listOf = (value) => (Array.isArray(value) ? value.filter((item) => item !== null && typeof item === "object") : []);
 const homeFolder = (folder) => folder === "~" || (typeof folder === "string" && folder.startsWith("~/") && absolute(folder.slice(1)));
+export const spaceFolder = (folder) => absolute(folder) || homeFolder(folder);
 const machineOf = (space) => (text(space.machine) ? space.machine : null);
 
 export function openTarget(request, spaces, focused) {
   if (request === null || typeof request !== "object" || Array.isArray(request)) return { refused: "request" };
-  const { space, folder, machine } = request;
+  const { space, folder, machine, prompt } = request;
   if ((space === undefined) === (folder === undefined)) return { refused: "request" };
+  if (prompt !== undefined && !(typeof prompt === "string" && prompt.trim())) return { refused: "prompt" };
+  const first = prompt === undefined ? {} : { prompt };
   if (space !== undefined) {
     const found = text(space) ? listOf(spaces).find((item) => item.id === space) : null;
     if (!found) return { refused: "space", space };
     const here = focused?.space === found.id && absolute(focused.cwd);
-    return { kind: "tab", space: found.id, machine: machineOf(found), folder: here ? focused.cwd : text(found.folder) ? found.folder : null };
+    return { kind: "tab", space: found.id, machine: machineOf(found), folder: here ? focused.cwd : text(found.folder) ? found.folder : null, ...first };
   }
-  if (!absolute(folder) && !homeFolder(folder)) return { refused: "folder" };
+  if (!spaceFolder(folder)) return { refused: "folder" };
   if (machine !== undefined && machine !== null && typeof machine !== "string") return { refused: "machine" };
-  return { kind: "space", folder, machine: text(machine) ? machine : null };
+  return { kind: "space", folder, machine: text(machine) ? machine : null, ...first };
 }
 
 export function refusedText(target) {
   if (target.refused === "space") return `Herdr does not list the space ${JSON.stringify(target.space)}, so no chat tab was opened.`;
   if (target.refused === "folder") return "The new space's folder is not an absolute path or a path under ~, so no space was opened.";
   if (target.refused === "machine") return "The new space's machine is not a machine name, so no space was opened.";
+  if (target.refused === "prompt") return "The chat's first message is not text, so nothing was opened.";
   return "The request to open a chat names neither one space nor one folder, so nothing was opened.";
 }
 
@@ -41,7 +45,7 @@ async function waitFor(io, find) {
   }
 }
 
-async function newSpace({ folder, machine }, io) {
+async function newSpace({ folder, machine, prompt }, io) {
   const before = new Set(listOf(io.spaces()).map((space) => space.id));
   try {
     io.run("space.new", { folder, machine: machine ?? "" });
@@ -53,13 +57,13 @@ async function newSpace({ folder, machine }, io) {
     return added.length === 1 && text(listOf(added[0].tabs)[0]?.id) ? added[0] : null;
   });
   if (!space) return { failure: `Herdr did not show the new space for ${folder}, so no chat was opened.` };
-  return { space: space.id, machine: machineOf(space), folder, terminalTab: space.tabs[0].id };
+  return { space: space.id, machine: machineOf(space), folder, prompt, terminalTab: space.tabs[0].id };
 }
 
-async function chatTab({ space, machine, folder }, io) {
+async function chatTab({ space, machine, folder, prompt }, io) {
   const session = io.uuid();
   const before = io.panes();
-  io.setShared(START_KEY, offerStart(io.shared(START_KEY), session, { folder }, io.now()));
+  io.setShared(START_KEY, offerStart(io.shared(START_KEY), session, prompt === undefined ? { folder } : { folder, prompt }, io.now()));
   try {
     io.run("tab.new", { space, mod: "agent-chat", props: { session, machine } });
   } catch (error) {

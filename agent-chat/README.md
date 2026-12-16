@@ -13,8 +13,9 @@ This folder has two mods:
   holds the measurements it rests on.
 - `mods/agent-chat-pane`: a copy of Herdr's `sheet-pane` header with a
   Chat | Terminal switch, and the palette's **Continue in chat** and **New
-  chat tab**. These are the ways into a chat, beside the `open` request that
-  other mods use (see "Open a tab or space with a chat").
+  chat tab**. These are the ways into a chat, beside the **New chat in a
+  project** popup (see "Start a chat in a project") and the `open` request
+  that other mods use (see "Open a tab or space with a chat").
 
 Other mods can read each chat's status. "Chat status for other mods" below is
 that contract.
@@ -188,8 +189,9 @@ with it. agent-inbox's tests check that its copy agrees with `pair.js`.
 
 ## Start a chat
 
-A chat starts from a terminal, on this computer or on another machine, or in
-a new tab or space of its own (see "Open a tab or space with a chat").
+A chat starts from a terminal, on this computer or on another machine, in a
+project you pick (see "Start a chat in a project"), or in a new tab or space
+of its own (see "Open a tab or space with a chat").
 Use the header's Chat button on the terminal (see "The header switch"), or
 focus the terminal and run **Continue in chat** from the command palette.
 The palette's **Continue in chat** shows the sessions of the terminal's
@@ -225,6 +227,56 @@ question or permission waits, and no message waits to be sent.
 When the link to a remote machine drops, the chat shows **Reconnecting**
 and goes on where it stopped once the link is back.
 
+## Start a chat in a project
+
+Run **New chat in a project** from the command palette. A popup opens at the
+top of the window.
+
+1. Type the chat's first message. The message field has the keyboard when
+   the popup opens.
+2. Press Tab, or click the project chip under the message, to show the
+   project list. The chip is empty each time the popup opens.
+3. Type to filter the list. Use ↑ and ↓ to move, and Enter to pick. A click
+   on a project picks it too. The pick fills the chip, and the keyboard goes
+   back to the message. Tab leaves the list without a pick.
+4. Press Enter to open the chat.
+
+- The chat opens in a new tab of the project's open space. When no space is
+  open for the project, or Herdr no longer shows its space, the chat opens in
+  a new space for the project's folder, on the project's machine. The chat
+  takes focus.
+- The message is the chat's first turn. It waits until the chat reaches its
+  host, as a message you type into a starting chat does.
+- Enter with no project shows the project list and opens nothing. Enter with
+  an empty message opens nothing.
+- Esc closes the popup and opens nothing. The message stays, and shows again
+  the next time the popup opens. A click beside the popup does the same.
+- When the chat cannot open, a notice says why. When this happens before the
+  chat tab opens, the message goes back to the popup.
+
+The list comes from the project-finder mod: every machine's projects, with
+the projects that have an open space first. Each time the popup opens, it asks
+project-finder to search again, and the list updates while the popup is open.
+When project-finder is not installed, has not shared a list yet, or found no
+projects, the popup says so, and Enter opens nothing.
+
+### For other mods
+
+Another mod opens the popup with Herdr's `mod.open` command, the same as the
+palette entry:
+
+```js
+run("mod.open", { name: "agent-chat" });
+```
+
+- The popup takes its place and size from `overlay` in agent-chat's
+  `mod.json`.
+- `mod.open` closes the popup when it is already open.
+- An `agent-chat` overlay that has neither `open` nor `continue` in its props
+  is this popup too, wherever it opens.
+- The popup opens the chat with the `open` request below, with the message as
+  its `prompt`.
+
 ## Open a tab or space with a chat
 
 The palette's **New chat tab** opens a new tab in the focused pane's space.
@@ -256,11 +308,17 @@ openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height
 | `space` | A new tab in that space, by its id as `spaces()` lists it. The tab's only pane is a new chat, in the folder and on the machine described above. |
 | `folder`, and `machine` if you want | A new space for that folder, through `space.new`. A new chat tab heads it, and its first terminal tab closes. `folder` is an absolute path or a path under `~` on that machine. `machine` is a name from `hc machine ls`. Leave it out, or give `null` or `""`, for this computer. The chat runs on the machine Herdr lists for the new space. |
 
+- Either shape takes `prompt` too, if you want: the text of the chat's first
+  message. The new chat sends it as its first turn once it reaches its host.
+  A `prompt` that is not text, or holds only white space, is refused.
+
 - The overlay does its work and closes itself. A window overlay that is 1
   pixel and has no frame shows nothing and leaves the keyboard where it is.
 - The new tab and the new space take focus, as `tab.new` and `space.new` do.
 - When the request is malformed, the space is not listed, or a Herdr command
-  fails, a notice says why, and the steps after it do not run. A new space
+  fails, a notice says why, and the steps after it do not run. When this
+  happens before the chat tab opens, a `prompt` goes back to the New chat
+  popup's message, unless that message already holds text. A new space
   closes its terminal tab only when `spaces()` lists another tab in that
   space. Otherwise it keeps the terminal tab, and a notice says why.
 - A Herdr mod command cannot carry arguments, which is why `open` travels as

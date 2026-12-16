@@ -491,7 +491,7 @@ test("during a check the header listens for no command", async () => {
   assert.equal(waiting.length, 0);
 });
 
-test("the palette entries of the two mods are the header's Continue in chat and New chat tab, and the header records the version of Herdr's sheet-pane mod it was cloned from", () => {
+test("the header's palette entries are Continue in chat and New chat tab, the chat's one entry opens its own popup at the top of the window, and the header records the version of Herdr's sheet-pane mod it was cloned from", () => {
   const manifest = JSON.parse(readFileSync(new URL("../mods/agent-chat-pane/mod.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.cloned_from, { name: "sheet-pane", version: "0.1.19" });
   assert.deepEqual(manifest.palette.map(({ title, command, args }) => ({ title, command, args })), [
@@ -499,7 +499,8 @@ test("the palette entries of the two mods are the header's Continue in chat and 
     { title: "New chat tab", command: "agent-chat-pane.newtab", args: undefined },
   ]);
   const chat = JSON.parse(readFileSync(new URL("../mods/agent-chat/mod.json", import.meta.url), "utf8"));
-  assert.equal(chat.palette, undefined);
+  assert.deepEqual(chat.palette.map(({ command, args }) => ({ command, args })), [{ command: "mod.open", args: { name: "agent-chat" } }]);
+  assert.deepEqual([chat.overlay.kind, chat.overlay.at], ["popup", "top"]);
 });
 
 test("Continue in chat from the focused terminal's header copy opens the agent-chat dialog with that terminal, pane, space and folder", () => {

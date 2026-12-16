@@ -214,3 +214,29 @@ test("when the terminal tab cannot close, the chat stays open and the outcome sa
   });
   assert.deepEqual(state.store[HOSTED_KEY], { "chat-1": { session: SESSION, machine: null } });
 });
+
+test("openTarget carries a first message on both shapes, and refuses one that is not text or holds only white space", () => {
+  assert.deepEqual(openTarget({ space: "s1", prompt: "Fix the build" }, SPACES, null), { kind: "tab", space: "s1", machine: null, folder: "/work/demo", prompt: "Fix the build" });
+  assert.deepEqual(openTarget({ folder: "~/site", machine: "vps", prompt: "Hi" }, SPACES, null), { kind: "space", folder: "~/site", machine: "vps", prompt: "Hi" });
+  for (const prompt of ["", "  \n", 4, null, ["Hi"]]) {
+    assert.deepEqual(openTarget({ space: "s1", prompt }, SPACES, null), { refused: "prompt" }, JSON.stringify(prompt));
+    assert.deepEqual(openTarget({ folder: "/work/new", prompt }, SPACES, null), { refused: "prompt" }, JSON.stringify(prompt));
+  }
+  assert.notEqual(refusedText({ refused: "prompt" }), refusedText({ refused: "request" }));
+});
+
+test("a first message goes into the start offer the new chat takes, in a space's new tab and in a new space alike, and a refused one opens nothing", async () => {
+  const tab = fakeHerdr();
+  await openChat({ request: { space: "s1", prompt: "Fix the build" }, io: tab.io });
+  assert.deepEqual(startOf(tab.state), { folder: "/work/demo", prompt: "Fix the build", at: NOW });
+
+  const space = fakeHerdr();
+  await openChat({ request: { folder: "~/site", machine: "vps", prompt: "Hi" }, io: space.io });
+  assert.deepEqual(startOf(space.state), { folder: "~/site", prompt: "Hi", at: NOW });
+  assert.deepEqual(space.state.runs.map(([name]) => name), ["space.new", "tab.new", "tab.close"]);
+
+  const blank = fakeHerdr();
+  assert.ok((await openChat({ request: { space: "s1", prompt: " " }, io: blank.io })).failure);
+  assert.deepEqual(blank.state.runs, []);
+  assert.equal(blank.state.store[START_KEY], undefined);
+});

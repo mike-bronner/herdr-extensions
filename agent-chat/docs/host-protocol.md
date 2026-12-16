@@ -1719,7 +1719,9 @@ Whatever opens a chat pane hands the start over in the shared value
 `{"<id>": {"folder": <folder or null>, "at": <time>}}`. A resume start adds
 `"resume": true` and needs an absolute folder. It may add `"adopt":
 <account folder>`, which the pane passes to `run` as `--adopt` when it is
-absolute. Each write keeps the other
+absolute. A fresh start may add `"prompt": <text>`, the chat's first
+message: the pane sends it as a `user` command once it attaches, the same as
+a message typed while the chat starts. Each write keeps the other
 entries under **start hand-off** old. The opener then splits a chat pane
 with props `{session: <id>, machine}`. A takeover opens the chat in its own
 pane instead. When the pane does not show in

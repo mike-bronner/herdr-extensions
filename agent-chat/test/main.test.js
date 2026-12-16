@@ -70,6 +70,7 @@ const { BEAT_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS, transcriptArgs } = await import("../mods/agent-chat/continue.js");
 const { HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
+const { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, REFRESH_OVERLAY, listNote } = await import("../mods/agent-chat/newchat.js");
 const { filesKey } = await import("../mods/agent-chat/attach.js");
 const { REFRESH_MS, lostNote } = await import("../mods/agent-chat/keep.js");
 const { ATTACH_BYTES, RECHECK_MS, STALE_MS, TAIL_TIMEOUT_MS } = await import("../mods/agent-chat/source.js");
@@ -173,7 +174,7 @@ beforeEach((t) => {
       return null;
     },
     input: (options) => {
-      const state = { options, text: "", focused: 0, blurred: 0, handlers: {}, released: false,
+      const state = { options, text: options?.value ?? "", focused: 0, blurred: 0, handlers: {}, released: false,
         on(event, fn) { this.handlers[event] = fn; return true; },
         value() { return this.text; },
         set_value(text) { this.text = text; this.range = null; },
@@ -203,7 +204,7 @@ beforeEach((t) => {
 });
 
 function context() {
-  const cx = { tasks: [], timers: {}, notified: 0, stopped: 0, propagated: 0, propagate() { cx.propagated += 1; }, bind_keys(list) { if (bindRefusal) throw bindRefusal; everBound.push(list); return list.length; }, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, focus_handle: () => ({ focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } }), sleep: (ms = 0) => new Promise((r) => { const at = setTimeout(r, ms); if (ms >= 5000) at.unref(); }), timer: { every: (ms, fn) => { cx.timers[ms] = fn; cx.tick = fn; } }, spawn(body) { const p = Promise.resolve().then(() => body(cx)); cx.tasks.push(p); return p; } };
+  const cx = { tasks: [], timers: {}, notified: 0, stopped: 0, propagated: 0, propagate() { cx.propagated += 1; }, bind_keys(list) { if (bindRefusal) throw bindRefusal; everBound.push(list); return list.length; }, notify() { cx.notified += 1; }, stop_propagation() { cx.stopped += 1; }, focus_handle: () => ({ focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } }), sleep: (ms = 0) => new Promise((r) => { const at = setTimeout(r, ms); if (ms >= 5000) at.unref(); }), timer: { every: (ms, fn) => { cx.timers[ms] = fn; cx.tick = fn; }, after: (ms, fn) => { cx.later = fn; } }, spawn(body) { const p = Promise.resolve().then(() => body(cx)); cx.tasks.push(p); return p; } };
   return cx;
 }
 
@@ -6884,4 +6885,254 @@ test("an open Skill call shows the skill's text once it arrives after the call w
   assert.ok(before.includes("Launching skill: probe") && !before.includes("Late probe body."), "the open call shows its result and no skill text yet");
   await hostMoves(view, [{ kind: "sdk", msg: { type: "user", uuid: "late-probe", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text: "Late probe body." }] }, isSynthetic: true } }], { session_state: "running" });
   assert.ok(seen(view).includes("Late probe body."), "the same open call shows the text once it arrives");
+});
+
+const PROJECTS = {
+  at: 1,
+  projects: [
+    { path: "/work/demo", machine: null, kind: "project", space: "s1" },
+    { path: "/work/api", machine: null, kind: "project", space: null },
+    { path: "~/site", machine: "vps", kind: "project", space: "vps/s2" },
+    { path: "/srv/tools", machine: "edge", kind: "worktree", space: "gone" },
+  ],
+};
+
+async function newChatPopup({ finder = true, list = PROJECTS } = {}) {
+  const opened = [];
+  globalThis.host.openOverlay = (spec) => {
+    opened.push(spec);
+    return `ov-made-${opened.length}`;
+  };
+  if (finder) {
+    mkdirSync(join(h, ".config", "herdr-app", "mods", "project-finder"), { recursive: true });
+    writeFileSync(join(h, ".config", "herdr-app", "mods", "project-finder", "mod.json"), "{}");
+  }
+  if (list !== null) store[PROJECTS_KEY] = list;
+  liveSpaces = chatSpaces();
+  closed.length = 0;
+  const { view, cx } = await open({ overlay: "ov-new" }, await copyOf(`new-chat-popup-${(paneCount += 1)}`));
+  draw(view);
+  return { view, cx, opened, prompt: view.drafting.prompt, filter: view.drafting.filter };
+}
+
+const typeInto = (input, text, cx) => {
+  input.text = text;
+  input.handlers.change({}, cx);
+};
+const popupKey = (view, key, cx) => {
+  draw(view);
+  keyOn("new-chat", key, cx);
+};
+const popupClick = (view, id, cx) => {
+  draw(view);
+  globalThis.handlers.find(([k, , at]) => k === "on_click" && at === id)[1]({}, cx);
+};
+const projectRows = (view) => {
+  draw(view);
+  return globalThis.handlers.filter(([k, , id]) => k === "on_click" && /^new-chat-project-\d+$/.test(id)).map(([, , id]) => id);
+};
+const opensOf = (opened) => opened.filter((spec) => spec.mod === "agent-chat");
+
+test("the New chat popup opens with the prompt focused, the project chip empty and no list shown, and asks project-finder to refresh its list", async () => {
+  const { view, prompt, filter, opened } = await newChatPopup();
+  assert.ok(prompt.focused > 0);
+  assert.equal(filter.focused, 0);
+  assert.equal(view.drafting.project, null);
+  assert.deepEqual(projectRows(view), []);
+  assert.ok(globalThis.handlers.some(([k, , id]) => k === "on_click" && id === "new-chat-chip"));
+  assert.deepEqual(opened, [REFRESH_OVERLAY]);
+  assert.deepEqual(closed, []);
+});
+
+test("another mod opens the popup as a bare agent-chat overlay, which is what the palette's mod.open gives it, and a later open starts with the chip empty again", async () => {
+  const first = await newChatPopup();
+  popupKey(first.view, "tab", first.cx);
+  first.filter.handlers.submit({}, first.cx);
+  assert.ok(first.view.drafting.project);
+  const again = await newChatPopup();
+  assert.equal(again.view.drafting.project, null);
+  assert.ok(again.prompt.focused > 0);
+});
+
+test("Tab shows every machine's projects with open spaces first, typing filters them, and arrows and Enter pick one, fill the chip and return focus to the prompt", async () => {
+  const { view, cx, prompt, filter } = await newChatPopup();
+  popupKey(view, "tab", cx);
+  assert.ok(filter.focused > 0);
+  assert.deepEqual(projectRows(view), ["new-chat-project-0", "new-chat-project-1", "new-chat-project-2", "new-chat-project-3"]);
+  assert.deepEqual(view.shownProjects().map((p) => [p.path, p.machine, p.space]), [
+    ["/work/demo", null, "s1"],
+    ["~/site", "vps", "vps/s2"],
+    ["/work/api", null, null],
+    ["/srv/tools", "edge", null],
+  ]);
+  typeInto(filter, "work", cx);
+  assert.deepEqual(view.shownProjects().map((p) => p.path), ["/work/demo", "/work/api"]);
+  assert.equal(projectRows(view).length, 2);
+  const focusedBefore = prompt.focused;
+  popupKey(view, "down", cx);
+  filter.handlers.submit({}, cx);
+  assert.deepEqual(view.drafting.project, { path: "/work/api", machine: null, kind: "project", space: null });
+  assert.equal(view.drafting.picking, false);
+  assert.ok(prompt.focused > focusedBefore);
+  assert.deepEqual(projectRows(view), []);
+});
+
+test("a click on the chip shows the list, a click on a project picks it, and Tab leaves the list without changing the pick", async () => {
+  const { view, cx, prompt } = await newChatPopup();
+  popupClick(view, "new-chat-chip", cx);
+  assert.equal(projectRows(view).length, 4);
+  popupClick(view, "new-chat-project-1", cx);
+  assert.equal(view.drafting.project.path, "~/site");
+  assert.deepEqual(projectRows(view), []);
+  popupKey(view, "tab", cx);
+  popupKey(view, "down", cx);
+  const focusedBefore = prompt.focused;
+  popupKey(view, "tab", cx);
+  assert.equal(view.drafting.project.path, "~/site");
+  assert.ok(prompt.focused > focusedBefore);
+  assert.deepEqual(projectRows(view), []);
+});
+
+test("Enter with a message and a project opens the chat through the open request, with the message as its first turn, clears the draft and closes the popup", async () => {
+  const { view, cx, prompt, opened } = await newChatPopup();
+  typeInto(prompt, "Fix the build", cx);
+  popupClick(view, "new-chat-chip", cx);
+  popupClick(view, "new-chat-project-0", cx);
+  prompt.handlers.submit({}, cx);
+  assert.deepEqual(opensOf(opened), [{ ...OPEN_OVERLAY, props: { open: { space: "s1", prompt: "Fix the build" } } }]);
+  assert.deepEqual(closed, ["ov-new"]);
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), null);
+  prompt.handlers.submit({}, cx);
+  assert.equal(opensOf(opened).length, 1, "a second Enter opens nothing more");
+});
+
+test("Enter opens a new space for a project with no open space, or whose listed space Herdr no longer shows, on the project's machine", async () => {
+  const fresh = await newChatPopup();
+  typeInto(fresh.prompt, "Hi", fresh.cx);
+  popupClick(fresh.view, "new-chat-chip", fresh.cx);
+  popupClick(fresh.view, "new-chat-project-3", fresh.cx);
+  fresh.prompt.handlers.submit({}, fresh.cx);
+  assert.deepEqual(opensOf(fresh.opened).map((spec) => spec.props.open), [{ folder: "/srv/tools", machine: "edge", prompt: "Hi" }]);
+
+  const closedSince = await newChatPopup();
+  typeInto(closedSince.prompt, "Hi", closedSince.cx);
+  popupClick(closedSince.view, "new-chat-chip", closedSince.cx);
+  popupClick(closedSince.view, "new-chat-project-0", closedSince.cx);
+  liveSpaces = chatSpaces().filter((space) => space.id !== "s1");
+  closedSince.prompt.handlers.submit({}, closedSince.cx);
+  assert.deepEqual(opensOf(closedSince.opened).map((spec) => spec.props.open), [{ folder: "/work/demo", machine: null, prompt: "Hi" }]);
+});
+
+test("the popup's first message reaches the new chat as its first turn once the chat reaches its host", async () => {
+  chatMachine({ messages: [sdkReply(1)] });
+  const tab = await openFrom({ space: "s1", prompt: "Fix the build" });
+  const id = tab.props.session;
+  const { view } = await open(tab.props);
+  await until(() => view.chat.attached && inboxOf(id).length === 1);
+  const [written] = inboxOf(id).map((name) => JSON.parse(readFileSync(join(hostDir(id), "in", name), "utf8")));
+  assert.deepEqual([written.cmd, written.text], ["user", "Fix the build"]);
+  assert.equal(globalThis.box.text, "");
+});
+
+test("Enter with no project creates nothing and shows the project list, and Enter with an empty message creates nothing", async () => {
+  const { view, cx, prompt, opened } = await newChatPopup();
+  typeInto(prompt, "Fix the build", cx);
+  prompt.handlers.submit({}, cx);
+  assert.deepEqual(opensOf(opened), []);
+  assert.deepEqual(closed, []);
+  assert.equal(view.drafting.picking, true);
+  assert.equal(projectRows(view).length, 4);
+  view.drafting.filter.handlers.submit({}, cx);
+  typeInto(prompt, "   ", cx);
+  prompt.handlers.submit({}, cx);
+  assert.deepEqual(opensOf(opened), []);
+  assert.deepEqual(closed, []);
+});
+
+test("Esc closes the popup and creates nothing, and the next open shows the same draft with the chip empty", async () => {
+  const first = await newChatPopup();
+  typeInto(first.prompt, "Half a thought", first.cx);
+  popupClick(first.view, "new-chat-chip", first.cx);
+  popupClick(first.view, "new-chat-project-0", first.cx);
+  popupKey(first.view, "escape", first.cx);
+  assert.deepEqual(closed, ["ov-new"]);
+  assert.deepEqual(opensOf(first.opened), []);
+  const again = await newChatPopup();
+  assert.equal(again.prompt.value(), "Half a thought");
+  assert.equal(again.view.drafting.project, null);
+});
+
+test("with project-finder missing the popup says so, asks it for nothing, and Enter creates nothing", async () => {
+  const { view, cx, prompt, opened } = await newChatPopup({ finder: false, list: null });
+  assert.deepEqual(opened, []);
+  assert.ok(draw(view).includes(listNote("missing")));
+  typeInto(prompt, "Hi", cx);
+  prompt.handlers.submit({}, cx);
+  popupKey(view, "tab", cx);
+  assert.deepEqual(projectRows(view), []);
+  assert.ok(draw(view).includes(listNote("missing")), "the reason stays in view while the list is open");
+  view.drafting.filter.handlers.submit({}, cx);
+  prompt.handlers.submit({}, cx);
+  assert.deepEqual(opensOf(opened), []);
+  assert.deepEqual(closed, []);
+});
+
+test("with no project list yet or an empty one the popup says why, and Enter creates nothing", async () => {
+  for (const [list, state] of [[null, "none"], [{ at: null, projects: [] }, "searching"], [{ at: 5, projects: [] }, "empty"]]) {
+    delete store[PROJECTS_KEY];
+    const { view, cx, prompt, opened } = await newChatPopup({ list });
+    popupKey(view, "tab", cx);
+    assert.ok(draw(view).includes(listNote(state)), state);
+    view.drafting.filter.handlers.submit({}, cx);
+    typeInto(prompt, "Hi", cx);
+    prompt.handlers.submit({}, cx);
+    assert.deepEqual(opensOf(opened), [], state);
+    assert.deepEqual(closed, [], state);
+  }
+});
+
+test("the popup shows project-finder's list as soon as it is shared while the popup is open", async () => {
+  const { view, cx } = await newChatPopup({ list: null });
+  popupKey(view, "tab", cx);
+  assert.deepEqual(projectRows(view), []);
+  store[PROJECTS_KEY] = PROJECTS;
+  assert.equal(projectRows(view).length, 4);
+});
+
+test("when the open request fails before a chat tab opens, the first message goes back to the popup's draft, and a newer draft is kept", async () => {
+  await openFrom({ space: "gone", prompt: "Fix the build" });
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Fix the build");
+  assert.equal(notes.length, 1);
+  globalThis.localStorage.setItem(NEW_DRAFT_KEY, "Newer");
+  await openFrom({ space: "gone", prompt: "Fix the build" });
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Newer");
+  globalThis.localStorage.removeItem(NEW_DRAFT_KEY);
+  await openFrom({ space: "s1", prompt: "Opened" });
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), null, "a chat that opened keeps its message");
+});
+
+test("when Herdr cannot open project-finder's refresh, a popup with no list says that rather than that a search runs", async () => {
+  mkdirSync(join(h, ".config", "herdr-app", "mods", "project-finder"), { recursive: true });
+  writeFileSync(join(h, ".config", "herdr-app", "mods", "project-finder", "mod.json"), "{}");
+  globalThis.host.openOverlay = () => {
+    throw new Error("no such mod");
+  };
+  const { view } = await open({ overlay: "ov-new" }, await copyOf(`new-chat-popup-${(paneCount += 1)}`));
+  const shown = draw(view);
+  assert.ok(shown.includes("no such mod"));
+  assert.ok(!shown.includes(listNote("none")));
+});
+
+test("when Herdr cannot open the chat, the popup stays open with its draft and says why", async () => {
+  const { view, cx, prompt } = await newChatPopup();
+  typeInto(prompt, "Fix the build", cx);
+  popupClick(view, "new-chat-chip", cx);
+  popupClick(view, "new-chat-project-0", cx);
+  globalThis.host.openOverlay = () => {
+    throw new Error("overlay refused");
+  };
+  prompt.handlers.submit({}, cx);
+  assert.deepEqual(closed, []);
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Fix the build");
+  assert.ok(draw(view).includes("overlay refused"));
 });
