@@ -272,6 +272,17 @@ look in that tab bar:
   the panel capsule (34px a button, plus 20px) hides for the same reason.
   Once both are hidden, nothing holds the tabs at 160px: they get the room
   that is left. A hidden panel button is out of keyboard reach.
+- **Centered capsule.** In the toolbar style the tab capsule is centered on
+  the window, not on the room between the title and the buttons. The row
+  measures the title group, the button group and the capsule. It reads from
+  `layout()` how far the toolbar block is from the window's edges: the
+  shown fixed-width siblings of each row it sits in, held between their
+  `min` and `max`, plus each row's `gap` and divider width and each node's
+  padding. When the window's center would put the capsule over the title or
+  the buttons, the capsule stops 12px beside them. Until everything is
+  measured, or when a sibling has a share width, the layout holds no single
+  toolbar block, or a padding is not a number, the capsule stays centered
+  between the title and the buttons.
 
 ## Built from
 
@@ -330,6 +341,8 @@ props:
   which runs `sheet-tabs-browser.focus`.
 - `focus.js`: the key bindings under the key context `SheetTabsBrowser`, and
   `current` and `move`, which pick the focused control.
+- `center.js`: `windowInsets(root)` and `capsuleShift(...)`, which center the
+  toolbar style's tab capsule on the window.
 - `main.js` binds those keys once with `cx.bind_keys`, listens with
   `nextCommand()`, and tracks a focus handle on a hidden element. Every
   control's click and its Enter run the same action.
