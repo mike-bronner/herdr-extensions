@@ -72,7 +72,7 @@ const { stops } = await import("../mods/agent-chat/card.js");
 const { PREVIEWS, THUMB, WINDOW, fills, indexOf, palette, windowStart } = await import("../mods/agent-chat/panel.js");
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
-const { BEAT_MS } = await import("../mods/agent-chat/source.js");
+const { BEAT_MS, READ_LIMIT_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS, accountsArgs, transcriptArgs } = await import("../mods/agent-chat/continue.js");
 const { DRAFTS_KEY } = await import("../mods/agent-chat/open.js");
 const { HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, backText, claudeLine, killArgs, labelArgs, splitArgs, withHosted } = await import("../mods/agent-chat/switch.js");
@@ -8352,4 +8352,84 @@ test("when Herdr cannot open the chat, the pane stays open with its draft, close
   assert.deepEqual(tabCloses(), []);
   assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Fix the build");
   assert.ok(draw(view).includes("overlay refused"));
+});
+
+async function stalling(body) {
+  const real = Date.now;
+  const read = globalThis.host.readTextFile;
+  const exec = globalThis.host.exec;
+  const hung = [];
+  const at = { skew: 0, on: false };
+  const hangs = (path) => new Promise(() => hung.push(path));
+  globalThis.host.readTextFile = (path) => (at.on && path.startsWith(join(chatRoot, "hosts")) ? hangs(path) : read(path));
+  globalThis.host.exec = (command, args, options) => (at.on && args?.[1] === "tail" ? hangs(args[1]) : exec(command, args, options));
+  Date.now = () => real() + at.skew;
+  try {
+    await body({ hung, stall: () => { at.on = true; }, late: () => { at.skew = READ_LIMIT_MS * 2; } });
+  } finally {
+    Date.now = real;
+  }
+}
+
+function quickly(props) {
+  globalThis.shownProps = props;
+  const view = new AgentChat();
+  views.push(view);
+  const cx = context();
+  cx.sleep = () => new Promise((r) => setTimeout(r, 5));
+  view.init(props, cx);
+  return view;
+}
+
+const traceFolder = () => join(chatRoot, "trace");
+
+test("a local chat whose host read stalls writes its trace to agent-chat/trace/<id>.jsonl in the app home, outside hosts/", async (t) => {
+  chatMachine();
+  rmSync(traceFolder(), { recursive: true, force: true });
+  t.after(() => rmSync(traceFolder(), { recursive: true, force: true }));
+  const id = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c12";
+  hostWrites(id, [sdkReply(7)]);
+  await stalling(async ({ hung, stall, late }) => {
+    const view = quickly({ session: id, machine: null });
+    await until(() => seen(view).includes("Host reply 7"));
+    stall();
+    await until(() => hung.length > 0);
+    late();
+    const path = join(traceFolder(), `${id}.jsonl`);
+    await until(() => existsSync(path) && readFileSync(path, "utf8").includes("read-timeout"));
+    const given = readFileSync(path, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line)).find((event) => event.kind === "read-timeout");
+    assert.ok(given.path.startsWith(join(chatRoot, "hosts", id)));
+    assert.deepEqual(readdirSync(traceFolder()), [`${id}.jsonl`]);
+    assert.ok(writes.every((written) => !written.startsWith(join(chatRoot, "hosts"))));
+  });
+});
+
+test("a remote chat whose host stops answering writes no trace", async () => {
+  chatMachine();
+  rmSync(traceFolder(), { recursive: true, force: true });
+  const id = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c13";
+  await stalling(async ({ hung, stall, late }) => {
+    stall();
+    quickly({ session: id, machine: "vps" });
+    await until(() => hung.length > 0);
+    late();
+    await settle();
+    await settle();
+  });
+  assert.ok(!existsSync(traceFolder()));
+});
+
+test("a session prop that is not a lowercase UUID opens no chat and writes no trace, even with its host folder there and stalling", async () => {
+  chatMachine();
+  rmSync(traceFolder(), { recursive: true, force: true });
+  const id = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c14";
+  hostWrites(id, [sdkReply(7)]);
+  await stalling(async ({ stall, late }) => {
+    stall();
+    late();
+    quickly({ session: id.toUpperCase(), machine: null });
+    await settle();
+    await settle();
+  });
+  assert.ok(!existsSync(traceFolder()));
 });

@@ -1,5 +1,6 @@
 import { complete, utf8Length } from "./panel.js";
 import { createStream } from "./stream.js";
+import { quiet } from "./trace.js";
 
 export const HOST_PROTOCOL = 1;
 export const BEAT_MS = 2000;
@@ -13,6 +14,10 @@ export const ATTACH_BYTES = 1048576;
 export const TAIL_WAIT_MS = 20000;
 export const TAIL_TIMEOUT_MS = 30000;
 export const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000];
+export const READ_LIMIT_MS = 10000;
+export const WATCH_MS = 2500;
+export const IDLE_MS = 10000;
+export const WATCH_PASSES = 2;
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const asList = (value) => (Array.isArray(value) ? value : []);
@@ -62,7 +67,7 @@ export function streamSink(make = createStream, rest = {}) {
   };
 }
 
-export function createSource({ id, machine = null, root, host, sink = {}, io }) {
+export function createSource({ id, machine = null, root, host, sink = {}, io, trace = quiet }) {
   const dir = `${root}/hosts/${id}`;
   const remote = typeof machine === "string" && machine !== "";
   const report = (name, ...args) => (typeof sink[name] === "function" ? sink[name](...args) : undefined);
@@ -82,6 +87,11 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
   let failing = false;
   let stuck = false;
   let from = null;
+  let inside = null;
+  let beatAt = io.now();
+  let idle = false;
+  let unbeaten = 0;
+  const reading = new Set();
 
   const fresh = (run, first) => ({ run, first, offset: 0, bytes: 0, seq: first - 1 });
   const mark = () => (pos ? `${pos.run}:${pos.first}:${pos.bytes}:${pos.seq}` : null);
@@ -92,16 +102,21 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     return next;
   }
 
-  const guarded = (call, clears) => serial(async () => {
+  const guarded = (pass, call, clears) => serial(async () => {
     failed = false;
     from = mark();
+    inside = { pass, at: io.now() };
+    trace.note("enter", { pass });
     try {
       await call();
     } catch (error) {
       failed = true;
+      trace.anomaly("threw", { pass, error: String(error?.message ?? error), stack: String(error?.stack ?? "") });
       report("error", { path: dir, reason: "threw", error });
       ends();
     }
+    trace.note("exit", { pass, failed, ms: io.now() - inside.at });
+    inside = null;
     stuck = failed && mark() === from;
     if (over || failed === failing || (!failed && !clears)) return;
     failing = failed;
@@ -115,10 +130,37 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     report(name, value);
   }
 
+  function read(path) {
+    const entry = { path, at: io.now(), late: false, passes: 0 };
+    trace.note("read", { path });
+    const given = new Promise((_, reject) => {
+      entry.give = () => reject(new Error(`read of ${path} gave no answer in ${READ_LIMIT_MS} ms`));
+    });
+    reading.add(entry);
+    const answer = new Promise((resolve) => resolve(io.read(path)));
+    const settled = (outcome) => {
+      const fields = { path, outcome, ms: io.now() - entry.at };
+      if (entry.late) trace.anomaly("late", fields);
+      else trace.note("read-end", fields);
+    };
+    answer.then((text) => settled(typeof text === "string" ? "text" : "absent"), () => settled("error"));
+    return Promise.race([answer, given]).finally(() => reading.delete(entry));
+  }
+
+  function giveUp(now) {
+    for (const entry of reading) {
+      entry.passes += 1;
+      if (entry.late || entry.passes < WATCH_PASSES || now - entry.at < READ_LIMIT_MS) continue;
+      entry.late = true;
+      trace.anomaly("read-timeout", { path: entry.path, ms: now - entry.at, pass: inside?.pass ?? null });
+      entry.give();
+    }
+  }
+
   async function whole(path, limit) {
     let text;
     try {
-      text = await io.read(path);
+      text = await read(path);
     } catch (error) {
       failed = true;
       report("error", { path, reason: "unreadable", error });
@@ -358,7 +400,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
 
   function tick() {
     if (remote) return Promise.resolve();
-    return guarded(async () => {
+    return guarded("tick", async () => {
       try {
         if (!pos) return await attach();
         if (await useState()) {
@@ -378,17 +420,19 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     let restart = true;
     while (!over) {
       watch = io.watch(dir);
-      if (restart) await guarded(reload, true);
+      trace.note("watch");
+      if (restart) await guarded("reload", reload, true);
       let paths;
       try {
         paths = await watch;
       } catch {
         paths = null;
       }
+      trace.note("watched", { paths: paths?.length ?? null });
       if (over) return;
       restart = !paths?.length;
       if (paths === null) await io.sleep(BEAT_MS);
-      else if (paths.length) await guarded(() => batch(paths), false);
+      else if (paths.length) await guarded("batch", () => batch(paths), false);
     }
   }
 
@@ -396,7 +440,33 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     while (!over) {
       await io.sleep(BEAT_MS);
       await tick();
+      beatAt = io.now();
+      idle = false;
+      unbeaten = 0;
+      trace.note("beat");
     }
+  }
+
+  async function watchdog() {
+    while (!over) {
+      await io.sleep(WATCH_MS);
+      if (over) return;
+      const now = io.now();
+      giveUp(now);
+      unbeaten += 1;
+      if (!idle && unbeaten >= WATCH_PASSES && now - beatAt >= IDLE_MS) {
+        idle = true;
+        trace.anomaly("idle", { loop: "beat", ms: now - beatAt, pass: inside?.pass ?? null, in_pass_ms: inside ? now - inside.at : null });
+      }
+      trace.flush();
+    }
+  }
+
+  function local() {
+    return Promise.all([follow(), beat(), watchdog()]).catch((error) => {
+      trace.anomaly("start-failed", { error: String(error?.message ?? error), stack: String(error?.stack ?? "") });
+      throw error;
+    });
   }
 
   function tailArgs(from) {
@@ -484,7 +554,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
   }
 
   return {
-    start: () => (remote ? poll() : Promise.all([follow(), beat()])),
+    start: () => (remote ? poll() : local()),
     tick,
     close() {
       over = true;
