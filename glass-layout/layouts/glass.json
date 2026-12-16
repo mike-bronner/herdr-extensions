@@ -424,11 +424,7 @@
               "min": 280,
               "max": 900,
               "background": "background",
-              "radius": 12,
-              "border": {
-                "width": 1,
-                "color": "border"
-              },
+              "radius": 10,
               "shadow": "sm"
             },
             {

@@ -20,7 +20,7 @@ Left to right, top to bottom. Every color is a theme color by name, so light and
 - **The sheet**, an opaque card on `background`, radius 12, a 1px `border` line and a small shadow. 10px of glass sits to its right and under it.
   - **Panes:** the active tab's panes, 1px apart. The focused pane has a 1px `accent` line. Other panes fade by 15%. Each pane has a 32px header, the agent-chat pane header.
   - **Side panel, 368px** (280 to 900), hidden until a top bar button opens it, behind a 1px `border` line: Files, Changes or Browser.
-- **Pull requests, 368px** (280 to 900), its own opaque card beside the sheet with a 10px glass gap, drawn like the sheet.
+- **Pull requests, 368px** (280 to 900), its own opaque card beside the sheet with a 10px glass gap. branch-pr draws the card's 1px `border` line at radius 10, so the block adds only `background` and the small shadow at that radius, and the card has one frame.
 - **Desktop notifications, Dock badge and copy indicator:** blocks of no size at the end of the root.
 
 ### Themes
@@ -77,7 +77,7 @@ root (row, chrome, window blur)
 │  │  │  └─ panel       column 368px, hidden
 │  │  │     └─ panel-body  stack: files {bare}, changes {bare}, browser
 │  │  ├─ pull-requests-gap  10px
-│  │  ├─ pull-requests  block 368px  branch-pr (background, radius 12, border, shadow sm)
+│  │  ├─ pull-requests  block 368px  branch-pr (background, radius 10, shadow sm; branch-pr draws the border)
 │  │  └─ sheet-right-margin 10px
 │  └─ work-bottom       10px
 ├─ desktop-notifications  block 0px
