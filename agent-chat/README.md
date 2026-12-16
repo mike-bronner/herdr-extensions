@@ -96,13 +96,15 @@ that contract.
     as `[image]`.
 - Lists the agents below the message box: Claude first, with its current
   step, then each sub-agent and background task with what it does, its
-  status, tokens, estimated cost, estimated spend and run time.
-  - Tokens, cost, spend and run time each line up in their own column.
+  status, tokens, estimated spend and run time.
+  - Tokens, spend and run time each line up in their own column.
+  - A hover on the spend shows what it means, and the agent's estimated
+    cost. The hover shows the cost also when the spend is still a dash.
   - The cost is the agent's tokens at a dollars-per-token rate taken from
     Claude Code's own cost per model in each turn's result: the rate of
     the model the agent ran on, or the session's blended rate when that
-    model is unknown. It shows with `≈`, and as a dash until the first
-    result gives a rate.
+    model is unknown. It shows with `≈`, and the hover leaves it out until
+    the first result gives a rate.
   - The spend is the agent's whole run: the tokens of each of its
     messages, counted once, at the rate for that message's model. The
     host counts the tokens from Claude Code's own transcripts, the
