@@ -4,7 +4,6 @@ import { BEAT_MS, HOST_PROTOCOL, STALE_MS, TAIL_TIMEOUT_MS } from "./source.js";
 
 export const START_WAIT_MS = 30000;
 export const START_STEP_MS = 250;
-export const SHOW_HOST = "agent-chat.showHost";
 export const START_KEY = "agent-chat.start";
 export const START_MS = 30000;
 export const REASON_CHARS = 2048;
@@ -29,10 +28,6 @@ function parse(text) {
 
 export function sessionOf(props) {
   return typeof props?.session === "string" && UUID.test(props.session) ? { id: props.session, machine: remoteOf(props.machine) } : null;
-}
-
-export function showsHost(text) {
-  return parse(text)?.[SHOW_HOST] === true;
 }
 
 const textOrNull = (value) => value === null || typeof value === "string";
@@ -187,7 +182,7 @@ export async function launchChat({ id, machine = null, start = null, listed = fa
       show({ starting: false, failure: outcome });
       return null;
     }
-    show({ starting: false, address: outcome.address });
+    show({ starting: false });
   }
   return ready;
 }
@@ -285,7 +280,7 @@ export async function resumeChat({ id, machine = null, installer, io, show, keep
     installer.forget(machine);
     return { failure: outcome };
   }
-  return { ready, address: outcome.address };
+  return { ready };
 }
 
 const ENDED = {

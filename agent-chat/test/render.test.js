@@ -1,6 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
+import { existsSync, readFileSync } from "node:fs";
 
 const element = `const record = globalThis.chatRecord = globalThis.chatRecord ?? { calls: [] };
 const el = (kind, ...arg) => {
@@ -535,4 +536,82 @@ test("the Ended bar's unsent text copies whole, without the fence, and its view 
   const md = nodes.find((node) => node.kind === "markdown" && node.args[0] === "code-md-chat-ended-unsent-0");
   assert.ok(md.calls.some(([name, value]) => name === "raw_html" && value === false));
   assert.ok(md.calls.some(([name, handler]) => name === "on_link_click" && typeof handler === "function"));
+});
+
+const SYMBOLS = /[\p{Extended_Pictographic}\u2022\u00D7\u25A0-\u25FF\u2600-\u27BF]/u;
+const iconsIn = (node) => descendants(node).filter((each) => each.kind === "svg").map((each) => each.args[0]);
+const shipped = (path) => existsSync(new URL(`../mods/agent-chat/${path.slice("mods/agent-chat/".length)}`, import.meta.url));
+
+test("a call row's success and failure marks are shipped icons, one for each outcome, with no symbol character, and a running call has none", () => {
+  const { byId } = drawCalls({ chat: { hostState: "idle" } });
+  const [done, old, failed, running] = ["call-done-c-ok", "call-done-c-old", "call-error-c-bad", "call-running-c-run"].map((id) => byId.get(id));
+  for (const mark of [done, old, failed]) {
+    assert.equal(iconsIn(mark).length, 1, JSON.stringify(mark.ids));
+    assert.ok(shipped(iconsIn(mark)[0]), iconsIn(mark)[0]);
+    assert.doesNotMatch(textIn(mark), SYMBOLS);
+  }
+  assert.deepEqual(iconsIn(done), iconsIn(old));
+  assert.notDeepEqual(iconsIn(done), iconsIn(failed));
+  assert.deepEqual(iconsIn(running), []);
+});
+
+test("a ! line's outcome mark is a shipped icon, one for each outcome, with no symbol character in its text", () => {
+  const prompt = (id, status) => ({ id, kind: "prompt", display: "expanded", summary: "! x", detail: "! x", output: { text: "out", error: "", status, code: status === "error" ? 1 : 0, took: 5 } });
+  const { byId } = drawCalls({ list: [prompt("b-ok", "done"), prompt("b-bad", "error")] });
+  const done = byId.get("ran-done-b-ok");
+  const failed = byId.get("ran-error-b-bad");
+  for (const mark of [done, failed]) {
+    assert.equal(iconsIn(mark).length, 1);
+    assert.ok(shipped(iconsIn(mark)[0]), iconsIn(mark)[0]);
+    assert.doesNotMatch(textIn(mark), SYMBOLS);
+  }
+  assert.notDeepEqual(iconsIn(done), iconsIn(failed));
+});
+
+test("the Copy control and its copied mark each show a shipped icon and no symbol character", () => {
+  const list = [{ id: "c-sh", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls" }, result: "a", status: "done" }];
+  const { view, byId } = drawCalls({ list, open: ["c-sh"] });
+  const [button] = copiesIn(byId.get("detail-c-sh"));
+  const id = button.ids.find((each) => each.startsWith("copy-")).slice("copy-".length);
+  assert.equal(iconsIn(button).length, 1);
+  press(button, clipboard());
+  const nodes = descendants(view.render());
+  const mark = nodes.find((node) => node.ids.includes(`copied-${id}`));
+  assert.equal(iconsIn(mark).length, 1);
+  assert.notDeepEqual(iconsIn(mark), iconsIn(button), "the copied mark reads apart from the Copy control");
+  for (const node of [button, mark]) assert.doesNotMatch(textIn(node), SYMBOLS);
+  for (const path of [...iconsIn(button), ...iconsIn(mark)]) assert.ok(shipped(path), path);
+});
+
+test("no text in the full panel uses an emoji or a symbol mark, and every icon it draws ships with the mod", () => {
+  const { view } = open({ zoomed: true });
+  view.feed = feed([{ prompt: items()[0], items: [...items(), { id: "u2", kind: "prompt", display: "expanded", summary: "! x", detail: "! x", output: { text: "", error: "", status: "error", code: 1, took: 5 } }] }], crew());
+  view.state = { ...view.state, open: new Map(["u2", ...items().map((item) => item.id)].map((id) => [id, "all"])) };
+  const first = descendants(view.render());
+  const copy = first.flatMap((node) => node.ids).find((id) => id.startsWith("copy-"));
+  view.copied = { id: copy.slice("copy-".length) };
+  globalThis.chatRecord.calls = [];
+  const nodes = descendants(view.render());
+  for (const id of ["ran-error-u2", `copied-${copy.slice("copy-".length)}`, "agent-x2", "viewer-close"]) assert.ok(nodes.some((node) => node.ids.includes(id)), id);
+  assert.deepEqual(childTexts().filter((text) => SYMBOLS.test(text)), []);
+  const icons = nodes.filter((node) => node.kind === "svg").map((node) => node.args[0]);
+  for (const path of icons) assert.ok(shipped(path), path);
+});
+
+test("a question card's tab bar draws arrow icons that ship with the mod, and no arrow character in its text", () => {
+  const card = ask("toolu_t", [question(), question({ question: "Second?", header: "Other" })]);
+  const { view } = open({ cards: [card], answers: new Map([["toolu_t", freshState(card)]]) });
+  const tabs = descendants(view.render()).find((node) => node.ids.includes("card-toolu_t-tabs"));
+  const icons = iconsIn(tabs);
+  for (const name of ["arrow-left", "arrow-right"]) assert.ok(icons.includes(`mods/agent-chat/${name}.svg`), name);
+  for (const path of icons) assert.ok(shipped(path), path);
+  assert.doesNotMatch(textIn(tabs), /[\u2190-\u21FF]/u);
+});
+
+test("every icon the chat code names ships with the mod, the marks and both disclosure states included", () => {
+  const source = readFileSync(new URL("../mods/agent-chat/main.js", import.meta.url), "utf8");
+  const calls = [...source.matchAll(/\bicon\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g)].map((match) => match[1]);
+  const names = calls.flatMap((args) => [...args.matchAll(/"([^"]+)"/g)].map((match) => match[1]));
+  for (const name of ["circle-check", "circle-x", "circle-question-mark", "chevron-right", "chevron-down", "square", "square-check", "circle", "circle-dot", "dot", "check", "copy", "pencil", "arrow-left", "arrow-right"]) assert.ok(names.includes(name), name);
+  for (const name of names) assert.ok(existsSync(new URL(`../mods/agent-chat/${name}.svg`, import.meta.url)), name);
 });

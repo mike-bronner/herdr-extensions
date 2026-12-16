@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInstaller } from "../mods/agent-chat/install.js";
-import { ERROR_CHARS, HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, SHOW_HOST, START_HOOKS, START_MS, START_STEP_MS, START_WAIT_MS, UNSENT_CHARS, chatText, createStarting, endText, folderIn, launchChat, listSessions, offerStart, readSessions, resumable, resumeChat, resumeText, runArgs, sessionOf, showsHost, startChat, startHost, startingText, takeStart, unsentOf, unsentShown } from "../mods/agent-chat/launch.js";
+import { ERROR_CHARS, HOOK_NAME_CHARS, READ_LINES, REASON_CHARS, START_HOOKS, START_MS, START_STEP_MS, START_WAIT_MS, UNSENT_CHARS, chatText, createStarting, endText, folderIn, launchChat, listSessions, offerStart, readSessions, resumable, resumeChat, resumeText, runArgs, sessionOf, startChat, startHost, startingText, takeStart, unsentOf, unsentShown } from "../mods/agent-chat/launch.js";
 import { BEAT_MS, STALE_MS, TAIL_TIMEOUT_MS } from "../mods/agent-chat/source.js";
 
 const SOURCE = fileURLToPath(new URL("../mods/agent-chat/host/", import.meta.url));
@@ -114,12 +114,6 @@ test("pane props name a session only with a lowercase UUID, and a machine only a
   assert.deepEqual(sessionOf({ session: ID, machine: "" }), { id: ID, machine: null });
   for (const session of [ID.toUpperCase(), `${ID}x`, "../x", 7, null, undefined]) assert.equal(sessionOf({ session, machine: null }), null, String(session));
   assert.equal(sessionOf({ terminal: "t1" }), null);
-});
-
-test("the showHost setting is on only for a literal true in settings.json", () => {
-  assert.equal(SHOW_HOST, "agent-chat.showHost");
-  assert.equal(showsHost(JSON.stringify({ [SHOW_HOST]: true })), true);
-  for (const text of [JSON.stringify({ [SHOW_HOST]: "true" }), JSON.stringify({ [SHOW_HOST]: 1 }), "{}", "not json", null, "null"]) assert.equal(showsHost(text), false, String(text));
 });
 
 test("the host's folder is the space's folder, with ~ expanded, or the machine's home", () => {
@@ -411,7 +405,7 @@ test("a launch checks the install on the machine first, then runs hc run, and re
   assert.deepEqual(ready, { ok: true, root: ROOT, host: HOST, version: OWN.version });
   assert.deepEqual(order, ["exec version", "hc run"]);
   assert.deepEqual(io.execs[0], { command: "node", args: [HOST, "version"], options: { on: null } });
-  assert.deepEqual(shown.filter((patch) => "starting" in patch), [{ starting: true }, { starting: false, address: "t35" }]);
+  assert.deepEqual(shown.filter((patch) => "starting" in patch), [{ starting: true }, { starting: false }]);
 });
 
 test("a launch while another caller's version check never settles installs the host itself and starts", { timeout: 10000 }, async () => {
@@ -439,7 +433,7 @@ test("a launch while another caller's version check never settles installs the h
   assert.deepEqual(ready, { ok: true, root: ROOT, host: HOST, version: OWN.version });
   assert.deepEqual(shown.filter((patch) => "install" in patch).map((patch) => patch.install.state), ["checking", "installing", "ready"]);
   assert.deepEqual(kinds(io).filter((kind) => kind === "run"), ["run"]);
-  assert.deepEqual(shown.at(-1), { starting: false, address: "t35" });
+  assert.deepEqual(shown.at(-1), { starting: false });
 });
 
 test("a launch with no start to make only checks the install, and runs no hc", async () => {
@@ -660,7 +654,7 @@ const resumeOf = (io, machine = null) => resumeChat({ id: ID, machine, installer
 test("a resume checks the install, reads state.json, asks sessions, keeps the unsent messages, then runs hc run with --resume in state.json's folder", async () => {
   const io = resumeIo();
   const outcome = await resumeOf(io);
-  assert.deepEqual(outcome, { ready: { ok: true, root: ROOT, host: HOST, version: OWN.version }, address: "t35" });
+  assert.deepEqual(outcome, { ready: { ok: true, root: ROOT, host: HOST, version: OWN.version } });
   assert.deepEqual(io.order, ["exec version", "read", "exec sessions", "keep", "hc run", "read"]);
   assert.deepEqual(io.execs.find((call) => call.args[1] === "sessions"), { command: "node", args: [HOST, "sessions", "--cwd", "/work/demo"], options: { on: null, timeout: TAIL_TIMEOUT_MS } });
   assert.deepEqual(io.kept, [UNSENT]);
@@ -680,7 +674,8 @@ test("a resume checks the install again even when this mod copy found it ready b
 
 test("a resume does not take the old run's state.json as its start, and waits a beat at a time for the new run", async () => {
   const io = resumeIo({ newAt: 2 * BEAT_MS });
-  assert.equal((await resumeOf(io)).address, "t35");
+  assert.deepEqual(await resumeOf(io), { ready: { ok: true, root: ROOT, host: HOST, version: OWN.version } });
+  assert.deepEqual(io.hcs.find((args) => args[0] === "run"), runArgs({ id: ID, cwd: "/work/demo", host: HOST, resume: true }));
   const after = io.order.slice(io.order.indexOf("hc run") + 1);
   assert.deepEqual(after.slice(0, 2), ["read", "hc get"], "the old run's state.json is not a start");
   assert.ok(io.sleeps.includes(BEAT_MS));
@@ -701,7 +696,8 @@ test("a resume of a lost host keeps its queued items and resumes it", async () =
   const items = [{ qid: "q2", text: "Queued", paths: [], at: 1 }];
   const io = resumeIo({ state: { ...ENDED_STATE, ended: null, beat_at: 0, queue: { paused: false, items } } });
   io.clock = STALE_MS + 1;
-  assert.equal((await resumeOf(io)).address, "t35");
+  assert.deepEqual(await resumeOf(io), { ready: { ok: true, root: ROOT, host: HOST, version: OWN.version } });
+  assert.deepEqual(io.hcs.find((args) => args[0] === "run"), runArgs({ id: ID, cwd: "/work/demo", host: HOST, resume: true }));
   assert.deepEqual(io.kept, [[{ qid: "q2", text: "Queued", paths: [] }]]);
 });
 
@@ -741,10 +737,11 @@ test("a resume whose install fails starts nothing and says why", async () => {
   assert.deepEqual(io.hcs, []);
 });
 
+const REMOTE_READY = { ready: { ok: true, root: "~/.config/herdr-app/agent-chat", host: REMOTE_HOST, version: OWN.version } };
+
 test("a remote resume reads state through tail --from latest there, asks sessions there, and runs hc run with --on, absolute paths and --resume", async () => {
   const io = resumeIo({ state: { ...ENDED_STATE, cwd: "/home/me/site" } });
-  const outcome = await resumeOf(io, "vps");
-  assert.equal(outcome.address, "t35");
+  assert.deepEqual(await resumeOf(io, "vps"), REMOTE_READY);
   assert.deepEqual(io.execs.find((call) => call.args[1] === "tail"), { command: "node", args: [REMOTE_HOST, "tail", "--id", ID, "--from", "latest"], options: { on: "vps", timeout: TAIL_TIMEOUT_MS } });
   assert.deepEqual(io.execs.find((call) => call.args[1] === "sessions"), { command: "node", args: [REMOTE_HOST, "sessions", "--cwd", "/home/me/site"], options: { on: "vps", timeout: TAIL_TIMEOUT_MS } });
   assert.deepEqual(io.hcs.find((args) => args[0] === "run"), runArgs({ id: ID, machine: "vps", cwd: "/home/me/site", host: `/home/me/${REMOTE_HOST}`, resume: true }));
@@ -755,7 +752,7 @@ test("a remote resume of a host that tail reports alive only reattaches", async 
   const io = resumeIo();
   const exec = io.exec;
   io.exec = async (command, args, options) => (args[1] === "tail" ? { code: 0, stdout: JSON.stringify({ protocol: 1, run: 3, lines: [], state: { ...ENDED_STATE, ended: null }, alive: true }), stderr: "" } : exec(command, args, options));
-  assert.equal((await resumeOf(io, "vps")).address, undefined);
+  assert.deepEqual(await resumeOf(io, "vps"), REMOTE_READY);
   assert.deepEqual(io.hcs, []);
 });
 
