@@ -2052,3 +2052,91 @@ test("Herdr's focus command puts the keyboard on the agents list with the cursor
   side.agentKey({ key: "down", modifiers: { platform: true } }, context);
   assert.deepEqual([context.stopped, context.notified], [1, 2], "Cmd-Down goes on to Herdr");
 });
+
+function focusSide() {
+  globalThis.host.props = () => ({ part: "agents" });
+  globalThis.host.checking = () => false;
+  let wake = null;
+  globalThis.host.nextCommand = () => new Promise((r) => { wake = r; });
+  const jobs = [];
+  const timers = [];
+  const state = { focused: false };
+  const context = { notified: 0, notify() { context.notified += 1; }, stop_propagation() {},
+    timer: { after() {}, every: (ms, tick) => { const task = { ms, tick, cancelled: false, cancel() { task.cancelled = true; } }; timers.push(task); return task; } },
+    spawn: (job) => jobs.push(job), focus_handle: () => ({ is_focused: () => state.focused, focus() { state.focused = true; } }) };
+  const side = new SheetSide();
+  side.init({}, context);
+  const own = timers.length;
+  const draw = () => { const drawn = paint(); side.agentList(theme, false); return drawn; };
+  draw();
+  jobs.at(-1)(context);
+  const send = async (command) => { wake(command); await new Promise((r) => setImmediate(r)); };
+  return { side, context, state, draw, send, watches: () => timers.slice(own) };
+}
+
+test("when the keyboard leaves the agents list, the ring goes at once with no other redraw, and comes back on the cursor's control when the keyboard returns", async () => {
+  const { side, context, state, draw, send, watches } = focusSide();
+  await send("focus");
+  assert.equal(watches().length, 1, "taking the keyboard starts one focus watch");
+  draw();
+  side.agentKey({ key: "down", modifiers: {} }, context);
+  draw();
+  const at = side.agents.at.id;
+  assert.notEqual(at, "agent-t1", "the cursor moved off the first agent");
+  assert.equal(side.agents.ringed(at), true);
+  const [watch] = watches();
+  const before = context.notified;
+  watch.tick(context);
+  assert.equal(context.notified, before, "while the keyboard stays, the watch redraws nothing");
+  assert.equal(watch.cancelled, false);
+  state.focused = false;
+  watch.tick(context);
+  assert.equal(context.notified, before + 1, "the keyboard leaving redraws the list");
+  assert.equal(watch.cancelled, true, "and ends the watch");
+  draw();
+  assert.equal(side.agents.ringed(at), false, "with the keyboard gone, no ring shows");
+  await send("focus");
+  assert.equal(watches().length, 2, "the keyboard coming back starts a new watch");
+  assert.equal(watches()[1].cancelled, false);
+  draw();
+  assert.equal(side.agents.at.id, at, "the cursor stays where it was");
+  assert.equal(side.agents.ringed(at), true, "and the ring shows on it again");
+});
+
+test("a click or a key in the agents list starts the focus watch, one at a time, and a keyboard taken by a click draws the ring at the next tick", () => {
+  const { side, context, state, draw, watches } = focusSide();
+  const press = draw().nodes.get("sheet-agents-list").calls.find(([k, button]) => k === "on_mouse_down" && button === "left")[2];
+  press({}, context);
+  assert.equal(watches().length, 1, "a click starts a watch");
+  press({}, context);
+  side.agentKey({ key: "down", modifiers: {} }, context);
+  assert.equal(watches().length, 1, "and no second one while it runs");
+  state.focused = true;
+  const before = context.notified;
+  watches()[0].tick(context);
+  assert.equal(context.notified, before + 1, "the keyboard arriving with no ring drawn redraws the list");
+  draw();
+  assert.equal(side.agents.ringed(side.agents.at.id), true);
+  state.focused = false;
+  watches()[0].tick(context);
+  assert.equal(watches()[0].cancelled, true);
+  side.agentKey({ key: "down", modifiers: {} }, context);
+  assert.equal(watches().length, 2, "a key starts a new watch once the old one ended");
+});
+
+test("a click in the agents list that never takes the keyboard ends its watch at the first tick with no redraw, and the next click or key starts a fresh one", () => {
+  const { context, draw, watches, side } = focusSide();
+  const press = draw().nodes.get("sheet-agents-list").calls.find(([k, button]) => k === "on_mouse_down" && button === "left")[2];
+  press({}, context);
+  assert.equal(watches().length, 1);
+  const before = context.notified;
+  watches()[0].tick(context);
+  assert.equal(context.notified, before, "no ring was drawn and the keyboard never came, so nothing redraws");
+  assert.equal(watches()[0].cancelled, true, "and the watch ends");
+  press({}, context);
+  assert.equal(watches().length, 2, "a new click starts a fresh watch");
+  watches()[1].tick(context);
+  assert.equal(watches()[1].cancelled, true);
+  side.agentKey({ key: "down", modifiers: {} }, context);
+  assert.equal(watches().length, 3, "and so does a key");
+});

@@ -8,6 +8,7 @@ import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememb
 
 const NEW_CHAT = "agent-inbox-new-chat";
 const EXPAND = "sheet-agents-expand";
+const FOCUS_WATCH_MS = 100;
 const openNewChat = () => openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { draft: true } } });
 
 export default class SheetSide extends View {
@@ -29,12 +30,24 @@ export default class SheetSide extends View {
           this.agents.resolve();
           this.focus.focus();
           cx.notify();
+          this.watchFocus(cx);
         }
       });
     }
   }
 
+  watchFocus(cx) {
+    this.focusWatch ??= cx.timer.every(FOCUS_WATCH_MS, cx => {
+      const focused = this.focus.is_focused();
+      if (focused !== this.agents.keyboard) cx.notify();
+      if (focused) return;
+      this.focusWatch.cancel();
+      this.focusWatch = null;
+    });
+  }
+
   agentKey(e, cx) {
+    this.watchFocus(cx);
     if (!this.agents.key(e, cx)) return;
     cx.stop_propagation();
     cx.notify();
@@ -155,6 +168,7 @@ export default class SheetSide extends View {
     return v_flex().id("sheet-agents-list").size_full().min_h(0).text_size(13)
       .when(Boolean(this.focus), el => el.track_focus(this.focus))
       .on_key_down((e, cx) => this.agentKey(e, cx))
+      .on_mouse_down("left", (_e, cx) => this.watchFocus(cx))
       .child(this.heading(t, narrow ? "" : this.agentsTitle(t)).mx(narrow ? 0 : 8).mt(6)
         .when(narrow, el => el.justify_center().px(0)).child(this.newChat(t)))
       .when(!narrow && allAgents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
