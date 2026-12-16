@@ -439,7 +439,7 @@ to a process group.
 
 **Readable output.** The host prints one line per log line on its own
 terminal, such as `14:02:11 request Bash: touch x.txt`, cut to 200
-characters. Only the chat's host view reads it (see "The host view").
+characters. `hc read <address>` shows it.
 
 ## The log
 
@@ -2025,15 +2025,6 @@ the session, starts nothing and gives a notice.
 While a switch of the session runs, or a terminal holds the session,
 Resume and New chat start nothing.
 
-### The host view
-
-A development aid that shows the host terminal's output inside the chat.
-It exists only when Herdr's `settings.json` holds `"agent-chat.showHost":
-true`. While it is open, the pane runs `hc read <address> --lines 40`, and
-again 2 s after each read, and keeps the last 8192 characters. A pane that
-did not start the host finds its terminal with `hc ls --json --all --label
-agent-chat.session=<id>`, the `live` one first.
-
 ## The memory bound
 
 All mods share one script VM capped at 256 MiB, so nothing the mod holds
@@ -2048,7 +2039,6 @@ may grow with a session's length. Per chat it holds:
   `!` lines.
 - one card per open request, and at most **tasks** rows in the agents
   strip, each step cut to 80 characters.
-- with the host view open, the last 8192 characters of one `hc read`.
 
 The host side stays bounded too: no partials, polled Bash output or
 `thinking_tokens` in the log, at most **outputs** polled tasks, every line

@@ -512,19 +512,6 @@ test("a chat pane that takes a start offer records itself as hosted once Herdr l
 const SHOW_ON = JSON.stringify({ zoom: 1, "agent-chat.showHost": true });
 const hcCalls = (calls, verb) => calls.filter(([kind, args]) => kind === "hc" && (!verb || args[0] === verb)).map(([, args]) => args);
 
-const hostToggle = () => globalThis.handlers.find(([k, , at]) => k === "on_click" && at === "chat-host-toggle")?.[1];
-
-function gatedContext() {
-  const cx = context();
-  cx.sleeps = [];
-  cx.gates = [];
-  cx.sleep = (ms) => {
-    cx.sleeps.push(ms);
-    return new Promise((r) => cx.gates.push(r));
-  };
-  return cx;
-}
-
 test("hc run labels the host with its session only, whether agent-chat.showHost is on, off or unset", async () => {
   for (const settingsText of [SHOW_ON, JSON.stringify({ zoom: 1, "agent-chat.showHost": false }), null]) {
     const calls = chatMachine({ settingsText });
@@ -536,162 +523,17 @@ test("hc run labels the host with its session only, whether agent-chat.showHost 
   }
 });
 
-test("with showHost on, a new chat reads the host terminal at the address hc run gave, only once the host view is opened", async () => {
-  const calls = chatMachine({ settingsText: SHOW_ON, words: "14:02:11 request Bash: touch x.txt\n" });
-  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
-  const { view } = await open(split.props);
-  await until(() => seen(view).includes("Host reply 1"));
-  draw(view);
-  const toggle = hostToggle();
-  assert.ok(toggle);
-  await settle();
-  assert.deepEqual(hcCalls(calls).map((args) => args[0]), ["run"]);
-  toggle(null, gatedContext());
-  await until(() => hcCalls(calls, "read").length === 1);
-  assert.deepEqual(hcCalls(calls).slice(1), [["read", "t35", "--lines", "40"]]);
-  await until(() => draw(view).includes("14:02:11 request Bash: touch x.txt"));
-});
-
-test("with showHost on, a restored chat pane finds its host terminal through the session label, preferring a live one", async () => {
-  const calls = chatMachine({ settingsText: SHOW_ON, words: "restored host output\n" });
-  const id = "2a9e4b7d-8c11-4d6f-9b8a-7c119e215f0c";
-  hostWrites(id, [sdkReply(7)]);
-  const answer = globalThis.host.hc;
-  globalThis.host.hc = async (args) => {
-    if (args[0] !== "ls") return answer(args);
-    calls.push(["hc", args]);
-    return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t9", state: "finished" }, { address: "t44", state: "live" }, { address: "t50", state: "finished" }] }), stderr: "" };
-  };
-  const { view } = await open({ session: id, machine: null });
-  await until(() => seen(view).includes("Host reply 7"));
-  draw(view);
-  hostToggle()(null, gatedContext());
-  await until(() => hcCalls(calls, "read").length === 1);
-  assert.deepEqual(hcCalls(calls), [["ls", "--json", "--all", "--label", `agent-chat.session=${id}`], ["read", "t44", "--lines", "40"]]);
-  await until(() => draw(view).includes("restored host output"));
-});
-
-test("a host view opened again during a slow read starts no second read, and never draws the stale result", async () => {
-  const calls = chatMachine({ settingsText: SHOW_ON });
-  const held = [];
-  const answer = globalThis.host.hc;
-  globalThis.host.hc = async (args) => {
-    if (args[0] !== "read") return answer(args);
-    calls.push(["hc", args]);
-    const text = await new Promise((r) => held.push(r));
-    return { code: 0, stdout: text, stderr: "" };
-  };
-  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
-  const { view } = await open(split.props);
-  await until(() => seen(view).includes("Host reply 1"));
-  draw(view);
-  const cx = gatedContext();
-  hostToggle()(null, cx);
-  await until(() => held.length === 1);
-  draw(view);
-  hostToggle()(null, cx);
-  draw(view);
-  hostToggle()(null, cx);
-  await settle();
-  assert.equal(hcCalls(calls, "read").length, 1);
-  held[0]("stale host output");
-  await until(() => held.length === 2);
-  assert.ok(!draw(view).includes("stale host output"));
-  assert.deepEqual(hcCalls(calls).slice(1), [["read", "t35", "--lines", "40"], ["read", "t35", "--lines", "40"]]);
-  held[1]("fresh host output");
-  await until(() => draw(view).includes("fresh host output"));
-  assert.ok(!draw(view).includes("stale host output"));
-  assert.equal(hcCalls(calls, "read").length, 2);
-});
-
-test("a host view closed and opened again while its loop sleeps leaves only the new loop reading", async () => {
-  const calls = chatMachine({ settingsText: SHOW_ON });
-  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
-  const { view } = await open(split.props);
-  await until(() => seen(view).includes("Host reply 1"));
-  const reads = () => hcCalls(calls, "read").length;
-  draw(view);
-  const cx = gatedContext();
-  hostToggle()(null, cx);
-  await until(() => cx.gates.length === 1);
-  assert.equal(reads(), 1);
-  hostToggle()(null, cx);
-  hostToggle()(null, cx);
-  await until(() => cx.gates.length === 2);
-  assert.equal(reads(), 2);
-  cx.gates[0]();
-  await settle();
-  assert.equal(reads(), 2);
-  assert.equal(cx.sleeps.length, 2);
-});
-
-test("after a failed hc read, the next read looks the host up again by its session label", async () => {
-  const calls = chatMachine({ settingsText: SHOW_ON });
-  const answer = globalThis.host.hc;
-  let failures = 1;
-  globalThis.host.hc = async (args) => {
-    if (args[0] !== "read" || failures === 0) return answer(args);
-    failures -= 1;
-    calls.push(["hc", args]);
-    return { code: 1, stdout: "", stderr: "no terminal" };
-  };
-  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
-  const id = split.props.session;
-  const { view } = await open(split.props);
-  await until(() => seen(view).includes("Host reply 1"));
-  draw(view);
-  const cx = gatedContext();
-  hostToggle()(null, cx);
-  await until(() => cx.gates.length === 1);
-  cx.gates[0]();
-  await until(() => hcCalls(calls).length === 3);
-  assert.deepEqual(hcCalls(calls).slice(1), [["read", "t35", "--lines", "40"], ["ls", "--json", "--all", "--label", `agent-chat.session=${id}`]]);
-});
-
-test("with showHost off or unset, a chat pane has no host view and calls no hc read", async () => {
-  for (const settingsText of [JSON.stringify({ zoom: 1, "agent-chat.showHost": false }), JSON.stringify({ "agent-chat.showHost": "yes" }), "not json", null]) {
+test("whatever agent-chat.showHost holds, a chat pane draws no host terminal section and reads no host terminal", async () => {
+  for (const settingsText of [SHOW_ON, JSON.stringify({ zoom: 1, "agent-chat.showHost": false }), JSON.stringify({ "agent-chat.showHost": "yes" }), "not json", null]) {
     const calls = chatMachine({ settingsText });
     const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
     const { view } = await open(split.props);
     await until(() => seen(view).includes("Host reply 1"));
     await settle();
     draw(view);
-    assert.equal(hostToggle(), undefined, String(settingsText));
     assert.ok(!globalThis.tree.some((pair) => pair.includes("chat-host")), String(settingsText));
     assert.deepEqual(hcCalls(calls).map((args) => args[0]), ["run"], String(settingsText));
   }
-});
-
-test("the host view refreshes every 2000 ms only while it is open and its pane lives, and holds at most the last 8192 characters", async () => {
-  const calls = chatMachine({ settingsText: SHOW_ON, words: `${"a".repeat(100)}${"b".repeat(8192)}` });
-  const split = await launchFrom({ space: "s1", tab: "tab1", pane: "p1", terminal: "t1" });
-  const { view } = await open(split.props);
-  await until(() => seen(view).includes("Host reply 1"));
-  const reads = () => hcCalls(calls, "read").length;
-  draw(view);
-  const cx = gatedContext();
-  hostToggle()(null, cx);
-  await until(() => cx.gates.length === 1);
-  assert.equal(reads(), 1);
-  draw(view);
-  assert.ok(globalThis.drawn.includes("b".repeat(8192)));
-  assert.ok(!globalThis.drawn.some((text) => text.includes("ab")));
-  cx.gates[0]();
-  await until(() => cx.gates.length === 2);
-  assert.equal(reads(), 2);
-  hostToggle()(null, cx);
-  cx.gates[1]();
-  await settle();
-  assert.equal(reads(), 2);
-  assert.ok(!draw(view).includes("b".repeat(8192)));
-  hostToggle()(null, cx);
-  await until(() => cx.gates.length === 3);
-  assert.equal(reads(), 3);
-  await view.close();
-  cx.gates[2]();
-  await settle();
-  assert.equal(reads(), 3);
-  assert.deepEqual(cx.sleeps, [2000, 2000, 2000]);
 });
 
 test("a host that exits before its state.json shows a failed start with the host's reason, and the next start checks the install again", async () => {
@@ -3940,7 +3782,6 @@ test("Resume checks the install, runs hc run with --resume in state.json's folde
   assert.deepEqual(view.files, ["/work/a.md"]);
   draw(view);
   assert.ok(hasId("chat-composer") && !hasId("chat-ended"));
-  assert.equal(view.chat.address, "t36");
 });
 
 test("a Resume that fails says why and keeps the unsent messages in the box once, and a second Resume does not add them again", async () => {
@@ -6796,7 +6637,7 @@ test("an older local host whose chat is quiet gets a stop, and the mod resumes t
   hostResumes([historyPrompt(1), sdkReply(1)]);
   hostAppend(SESSION_ID, [], { version: OWN.version });
   start({ code: 0, stdout: JSON.stringify({ address: "t36" }), stderr: "" });
-  await until(() => view.chat.attached && !view.chat.end && view.chat.address === "t36");
+  await until(() => hcCalls(calls, "run").length === 1 && view.chat.attached && !view.chat.end);
   assert.deepEqual(hcCalls(calls, "run").at(-1).slice(-7), ["--", "node", chatHostPath, "run", "--id", SESSION_ID, "--resume"]);
   assert.equal(hcCalls(calls, "run").length, 1);
   await hostMoves(view, [], {});
@@ -6895,7 +6736,7 @@ test("an older remote host whose chat is quiet gets a stop through send on its m
     },
   });
   finish({ code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 2, gap: false, lines: [{ seq: 1, at: 1, ...exitOf("stopped") }], live: null, state: ended, alive: false, init: null }), stderr: "" });
-  await until(() => view.chat.attached && !view.chat.end && view.chat.address === "t36");
+  await until(() => hcCalls(calls, "run").length === 1 && view.chat.attached && !view.chat.end);
   assert.deepEqual(hcCalls(calls, "run"), [[
     "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${SESSION_ID.slice(0, 29)}`, "--cwd", "/home/me/site", "--on", "vps",
     "--label", `agent-chat.session=${SESSION_ID}`,

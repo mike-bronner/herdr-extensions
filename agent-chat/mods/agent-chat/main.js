@@ -8,8 +8,7 @@ import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, saved
 import { outcomeOf, replyOf } from "./asked.js";
 import { answerOf, answered, cardKey, cardStep, chatPane, finish, freshState, hiddenQuestion, lastOpen, newChatPane, stillOpen, stopOf, stops, tabbed, tabOf, toTab, typed, unsentWhy, withoutCards } from "./card.js";
 import { createInstaller, installText } from "./install.js";
-import { START_KEY, START_MS, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
-import { HOST_MS, readHost } from "./hostview.js";
+import { START_KEY, START_MS, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, selfHosted, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { openChat } from "./open.js";
@@ -45,7 +44,6 @@ const SPENT_TIP = "Estimate: this agent's spend over its whole run, each turn's 
 const MEASURE = 620;
 const COPIED_MS = 1500;
 const CHIP = 64;
-const HOST_HEIGHT = 240;
 const CHIP_NAME_WIDTH = 120;
 const FILE_ICON = "mods/agent-chat/file.svg";
 const PAPERCLIP_ICON = "mods/agent-chat/paperclip.svg";
@@ -336,8 +334,7 @@ export default class AgentChat extends View {
   }
 
   openChat(session, cx, listed = false) {
-    this.chat = { ...session, install: null, starting: false, failure: null, attached: false, end: null, address: null, showHost: false };
-    this.hostView = { open: false, run: 0, shown: null, reading: false };
+    this.chat = { ...session, install: null, starting: false, failure: null, attached: false, end: null };
     this.parts = new WeakMap();
     this.views = new WeakMap();
     this.previews = previewsOf();
@@ -376,8 +373,6 @@ export default class AgentChat extends View {
         setShared(START_KEY, rest);
         cx.spawn(async (cx) => this.hostSelf(session, cx));
       }
-      const settingsText = await Promise.resolve().then(() => readTextFile(`${appHome()}/settings.json`)).catch(() => null);
-      this.chatChanged({ showHost: showsHost(settingsText) }, cx);
       const ready = await launchChat({
         ...session,
         start,
@@ -700,7 +695,7 @@ export default class AgentChat extends View {
         if (this.closed) return;
         if (outcome.failure) return show({ busy: false, failure: outcome.failure });
         this.source?.close();
-        this.chatChanged({ end: null, resume: null, attached: false, link: true, put: false, ...(outcome.address ? { address: outcome.address } : {}) }, cx);
+        this.chatChanged({ end: null, resume: null, attached: false, link: true, put: false }, cx);
         this.attachChat(outcome.ready, cx);
       } finally {
         this.upgrading = false;
@@ -1778,51 +1773,8 @@ export default class AgentChat extends View {
     cx.notify();
   }
 
-  toggleHost(cx) {
-    const view = this.hostView;
-    view.open = !view.open;
-    view.run += 1;
-    view.shown = null;
-    if (view.open && !view.reading) {
-      const run = view.run;
-      cx.spawn(async (cx) => this.followHost(run, cx));
-    }
-    cx.notify();
-  }
-
-  async followHost(run, cx) {
-    const view = this.hostView;
-    while (view.run === run && view.open && !this.closed) {
-      view.reading = true;
-      const shown = await readHost({ id: this.chat.id, address: this.chat.address, hc: (args) => hc(args) });
-      view.reading = false;
-      if (!view.open || this.closed) return;
-      if (view.run !== run) {
-        run = view.run;
-        continue;
-      }
-      this.chat.address = shown.address;
-      view.shown = shown;
-      cx.notify();
-      await cx.sleep(HOST_MS);
-    }
-  }
-
-  hostPanel(t) {
-    const { open, shown } = this.hostView;
-    const note = !shown ? "Reading the host terminal…" : shown.failed ? "Herdr could not read the host terminal." : shown.address ? null : "No host terminal for this session yet.";
-    return v_flex().id("chat-host").flex_none().border_b(1).border_color(t.border).text_size(12)
-      .child(div().id("chat-host-toggle").px(12).py(4).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
-        .on_click((_e, cx) => this.toggleHost(cx))
-        .child(open ? "▾ Host terminal" : "▸ Host terminal"))
-      .when(open, (el) => el.child(div().id("chat-host-output").max_h(HOST_HEIGHT).overflow_y_scroll().px(12).pb(6).text_color(t.muted)
-        .when(Boolean(note), (out) => out.child(note))
-        .when(!note, (out) => out.font_family("monospace").whitespace_normal().child(say(shown.text)))));
-  }
-
   async close() {
     this.closed = true;
-    if (this.hostView) this.hostView.run += 1;
     this.source?.close();
     this.feed = null;
   }
@@ -2687,7 +2639,6 @@ export default class AgentChat extends View {
       .on_key_down((e, cx) => this.key(e, cx))
       .on_mouse_down("left", () => this.h.focus())
       .when(Boolean(this.box), (el) => el.on_drop((event, cx) => this.dropAnywhere(event?.paths, cx)))
-      .when(Boolean(this.chat?.showHost), (el) => el.child(this.hostPanel(t)))
       .child(this.body(t))
       .when(Boolean(starting && this.list?.length), (el) => el.child(this.startingLine(t, starting)))
       .children(this.dock(t))

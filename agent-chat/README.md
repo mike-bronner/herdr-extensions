@@ -424,10 +424,6 @@ offers only the side the pane does not show now.
   at a time, so neither direction starts Claude Code before the other side
   has ended.
 
-To see the host's own terminal output while you develop, add
-`"agent-chat.showHost": true` to `~/.config/herdr-app/settings.json`. Each
-chat pane opened after that shows a **Host terminal** toggle at the top.
-
 ### Keys in the chat
 
 | Key | What it does |
