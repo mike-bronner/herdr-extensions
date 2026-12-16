@@ -26,6 +26,12 @@ that contract.
   another machine Herdr reaches. The session runs in a host under
   herdr-core, so it keeps running when you close the Herdr window, and the
   chat attaches to it again when you open it.
+- Ends the session's host and its Claude Code when you close the last tab
+  or pane that shows the chat. About 10 to 15 seconds after the close, a
+  running chat pane or `agent-chat-pane` header ends the host with
+  `hc kill`. A host that a switch or a takeover hands over, or that another
+  chat pane still shows, keeps running (see "A closed chat pane" in
+  `docs/host-protocol.md`).
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
   - Your prompts show as chat bubbles on the right, in a very pale blue.
     Each of Claude's replies shows as the same bubble on the left, in a

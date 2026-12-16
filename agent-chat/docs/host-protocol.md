@@ -17,7 +17,8 @@ Host protocol version: **1**.
 - **The mod** is `mods/agent-chat`. It installs and starts hosts, writes
   commands, reads what the hosts write, and draws the chat.
 - **herdr-core** keeps a host alive across Herdr app restarts. A core
-  restart or a reboot ends it.
+  restart or a reboot ends it. The mod ends a host that no chat pane shows
+  (see "A closed chat pane").
 
 The mod starts a host with `hc`:
 
@@ -1874,6 +1875,73 @@ lost lock, leaves `ended` null. The mod treats it as ended with reason
 Before it takes the end as final, the mod reads the log to its end, so no
 line goes missing. Remotely it leaves out `--wait` and reads on until a
 reply has no lines or it has read the `exit` line.
+
+### A closed chat pane
+
+The host outlives the pane that started it, so the mod ends a host that no
+chat pane shows. Every chat pane, New chat pane and `agent-chat-pane`
+header copy sweeps every **sweep**. A sweep reads `terminals()`, `panes()`,
+`machines()` and the shared values, and finds the hosts without a pane:
+
+- live terminals labelled `agent-chat.session=<id>` with a lowercase UUID,
+- whose `<id>` no chat pane shows. A chat pane shows the session that its
+  `agent-chat.hosted` entry names,
+- on a machine whose layout `machines()` reports `ready`. A machine is the
+  part of the terminal's address before `/`, or this computer when it has
+  none.
+
+A sweep finds nothing, and forgets what it saw, when any of these holds:
+
+- `panes()` does not list the sweeping copy's own pane, as when the window
+  goes away.
+- An `agent-chat.switching` or `agent-chat.taking` entry is younger than
+  **switch run**.
+- A chat pane has no `agent-chat.hosted` entry, no `agent-chat.drafts`
+  entry and no `agent-chat.empty` entry, such as a takeover or a start that
+  has not recorded its session.
+
+A takeover pane that ends with no session marks itself in the shared value
+`agent-chat.empty`, an object keyed by pane id, `{"<pane>": true}`. It
+ends that way when it gets no hand-off, when the switch fails or refuses,
+when it lists the folder's sessions for a pick, or after Back to terminal.
+The mark says that the pane shows no session, so the sweep goes on. The
+pane drops its mark when it starts a session, and when it closes. While
+it lists sessions for a pick, it keeps its terminal's `agent-chat.taking`
+entry fresh, so a second Chat there starts nothing, and that entry still
+holds the sweep until the pick or Back to terminal.
+
+The sweep ends only terminals labelled `agent-chat.session`. The terminal
+that the user handed to a takeover, and every terminal a switch makes,
+carry `agent-chat.terminal` instead, so the sweep never ends them.
+
+Before each of its sweeps, a chat pane that shows a session and has no
+`agent-chat.hosted` entry writes its entry again, with its takeover token
+when it came from a takeover. A New chat pane without its
+`agent-chat.drafts` entry, and an ended takeover pane without its
+`agent-chat.empty` entry, writes that entry again. An entry can go missing
+because every write keeps only the entries of panes that `panes()` lists at
+that moment, such as while a remote machine's layout loads. So a missing
+entry holds the sweep only until that pane's next sweep. A takeover pane
+that has not yet ended holds the sweep until it ends.
+
+A host that each sweep has found for **orphan**, with no gap longer than
+**orphan** between two sweeps, ends with `hc kill <address>`. The host takes
+the signal path of "Exit". The copy first records the address in the shared
+value `agent-chat.ending`, an object keyed by address, `{"<address>":
+<time>}`, and no copy ends that address again for **ending**.
+
+Herdr keeps a closed window's layout, so a pane that comes back after a
+window close or an app restart still shows its session, and its host keeps
+running. A copy runs only while the window is open, so nothing ends then.
+When the closed tab held the last chat pane and the layout has no
+`agent-chat-pane` header, the host ends at the next sweep of a chat pane
+that opens later.
+
+| Name | Value | What it bounds |
+|---|---|---|
+| sweep | 5 s | Time between two sweeps of one copy |
+| orphan | 10 s | Time a host goes without a pane before a sweep ends it |
+| ending | 60 s | Time other copies leave a host alone after one copy ended it |
 
 ### Ended, with Resume
 

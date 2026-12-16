@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, TextareaState, TextView } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, machines, nextCommand, notify, openOverlay, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { exists, mkdir, readFile, readdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
@@ -19,6 +19,7 @@ import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand,
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
 import { createSource, streamSink } from "./source.js";
 import { upgradeDue } from "./upgrade.js";
+import { EMPTY_KEY, SWEEP_MS, sweep } from "./sweep.js";
 import { createTasks, sessionCrew, sessionHeading } from "./tasks.js";
 import { createStream } from "./stream.js";
 import { STARTING_LIST, endsSession, isCommandsChanged, matching, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
@@ -268,6 +269,7 @@ function openWith(request, cx) {
 export default class AgentChat extends View {
   init(_props, cx) {
     const p = props() ?? {};
+    if (!p.overlay && !checking()) this.sweepHosts(cx);
     if (p.draft === true && !p.overlay) return this.openDraft(cx);
     this.launcher = Boolean(p.overlay);
     if (this.launcher) {
@@ -308,6 +310,31 @@ export default class AgentChat extends View {
     const session = sessionOf(p);
     if (session) return this.openChat(session, cx);
     if (UUID.test(p.takeover ?? "")) this.openTakeover(p.takeover, cx);
+  }
+
+  sweepHosts(cx) {
+    let seen = new Map();
+    const io = { own: () => props()?.pane, terminals: () => terminals(), panes: () => panes(), machines: () => machines(), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), hc: (args) => hc(args), now: () => Date.now() };
+    cx.timer.every(SWEEP_MS, () => {
+      if (this.closed) return;
+      this.recordSelf();
+      seen = sweep(seen, io);
+    });
+  }
+
+  recordSelf() {
+    const { pane: own, takeover } = props() ?? {};
+    if (typeof own !== "string" || own === "") return;
+    if (this.drafting) {
+      if (shared(DRAFTS_KEY)?.[own] !== true) this.listMark(DRAFTS_KEY, true);
+      return;
+    }
+    if (!this.chat) {
+      if (this.takeoverEnded() && shared(EMPTY_KEY)?.[own] !== true) this.listMark(EMPTY_KEY, true);
+      return;
+    }
+    const next = selfHosted(shared(HOSTED_KEY), panes(), own, this.chat.id, this.chat.machine, UUID.test(takeover ?? "") ? takeover : null);
+    if (next) setShared(HOSTED_KEY, next);
   }
 
   async hostSelf(session, cx) {
@@ -474,6 +501,7 @@ export default class AgentChat extends View {
 
   takeoverStart({ id, start, made }, cx, listed = true) {
     const { entry, token } = this.takeover;
+    this.dropEmpty();
     setShared(START_KEY, offerStart(shared(START_KEY), id, start, Date.now()));
     setShared(HOSTED_KEY, withHosted(shared(HOSTED_KEY), panes(), entry.chat, id, entry.machine, token));
     this.takeoverChanged({ sessions: null, busy: false, parking: true, made }, cx);
@@ -491,6 +519,11 @@ export default class AgentChat extends View {
       return this.takeoverChanged({ busy: false, sessions: null, refused: claude }, cx);
     }
     this.takeoverStart({ ...startOf(picked, over.cwd, randomUUID), made: over.made }, cx, false);
+  }
+
+  takeoverEnded() {
+    const over = this.takeover;
+    return Boolean(over && (over.failure || over.refused || over.sessions || over.back));
   }
 
   takeoverChanged(patch, cx) {
@@ -642,7 +675,7 @@ export default class AgentChat extends View {
     filter.on("submit", (_e, cx) => this.pickRow(null, cx));
     this.focusDraft();
     if (checking()) return;
-    this.listDraft(true);
+    this.listMark(DRAFTS_KEY, true);
     cx.timer.after(FOCUS_AGAIN_MS, () => this.focusDraft());
     cx.spawn(async (cx) => {
       for (;;) {
@@ -665,14 +698,18 @@ export default class AgentChat extends View {
     });
   }
 
-  listDraft(listed) {
+  listMark(key, listed) {
     const own = props()?.pane;
     if (typeof own !== "string" || own === "") return;
     const live = new Set(panes().map((p) => p.pane));
-    const kept = Object.fromEntries(Object.entries(shared(DRAFTS_KEY) ?? {}).filter(([pane, on]) => on === true && pane !== own && live.has(pane)));
+    const kept = Object.fromEntries(Object.entries(shared(key) ?? {}).filter(([pane, on]) => on === true && pane !== own && live.has(pane)));
     try {
-      setShared(DRAFTS_KEY, listed ? { ...kept, [own]: true } : kept);
+      setShared(key, listed ? { ...kept, [own]: true } : kept);
     } catch {}
+  }
+
+  dropEmpty() {
+    if (shared(EMPTY_KEY)?.[props()?.pane] === true) this.listMark(EMPTY_KEY, false);
   }
 
   focusDraft() {
@@ -2102,7 +2139,8 @@ export default class AgentChat extends View {
 
   async close() {
     this.closed = true;
-    if (this.drafting && !checking()) this.listDraft(false);
+    if (this.drafting && !checking()) this.listMark(DRAFTS_KEY, false);
+    if (!checking()) this.dropEmpty();
     this.source?.close();
     this.feed = null;
   }

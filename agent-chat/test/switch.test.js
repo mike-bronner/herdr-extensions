@@ -31,6 +31,23 @@ test("selfHosted records a listed chat pane that has no entry yet, and nothing f
   assert.equal(selfHosted({}, panes, "gone", ID, null), null);
 });
 
+test("selfHosted keeps a takeover pane's token in the entry it writes back, so tookOver finds the pane again", () => {
+  const value = selfHosted({}, [CHAT], "chat1", ID, "vps", OTHER);
+  assert.deepEqual(value, { chat1: { session: ID, machine: "vps", takeover: OTHER } });
+  assert.deepEqual(tookOver(value, [CHAT], OTHER), { pane: "chat1", id: ID, machine: "vps" });
+});
+
+test("selfHosted replaces a malformed entry for its pane, since the sweep reads a malformed entry as none", () => {
+  assert.deepEqual(selfHosted({ chat1: { session: "x", machine: null } }, [CHAT], "chat1", ID, null), { chat1: { session: ID, machine: null } });
+  assert.deepEqual(selfHosted({ chat1: null }, [CHAT], "chat1", ID, "vps"), { chat1: { session: ID, machine: "vps" } });
+});
+
+test("selfHosted never overwrites a well-formed entry for its pane that names another session, with or without a takeover token", () => {
+  assert.equal(selfHosted({ chat1: { session: OTHER, machine: null } }, [CHAT], "chat1", ID, null), null);
+  assert.equal(selfHosted({ chat1: { session: OTHER, machine: "vps" } }, [CHAT], "chat1", ID, null, OTHER), null);
+  assert.equal(selfHosted({ chat1: { session: OTHER, machine: null, takeover: ID } }, [CHAT], "chat1", ID, "vps", ID), null);
+});
+
 test("withHosted records a chat pane's session and machine, and keeps only well-formed entries of agent-chat panes Herdr still lists", () => {
   const panes = [CHAT, { pane: "chat2", terminal: null, mod: "agent-chat", tab: "tab1" }, { pane: "p1", terminal: "t1", tab: "tab1" }];
   const value = {

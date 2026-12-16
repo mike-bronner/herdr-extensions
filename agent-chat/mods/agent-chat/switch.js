@@ -41,8 +41,8 @@ export function withHosted(value, panes, pane, session, machine, takeover = null
   return { ...Object.fromEntries(kept), [pane]: { session, machine, ...(takeover ? { takeover } : {}) } };
 }
 
-export function selfHosted(value, panes, pane, session, machine) {
-  return chatPanes(panes).has(pane) && !Object.hasOwn(recordOf(value), pane) ? withHosted(value, panes, pane, session, machine) : null;
+export function selfHosted(value, panes, pane, session, machine, takeover = null) {
+  return chatPanes(panes).has(pane) && !hostedEntry(recordOf(value)[pane]) ? withHosted(value, panes, pane, session, machine, takeover) : null;
 }
 
 export function tookOver(value, panes, takeover) {

@@ -1,8 +1,9 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, focused, hc, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme, home, window } from "herdr";
+import { checking, focused, hc, machines, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme, home, window } from "herdr";
 import { randomUUID } from "crypto";
 import { HANDBACK_MS, HOSTED_KEY, SEEN_LABEL, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
+import { SWEEP_MS, sweep } from "./sweep.js";
 
 const SPLIT_MS = 500;
 const SPLIT_STEP_MS = 50;
@@ -163,6 +164,11 @@ export default class Pane extends View {
     this.seen = false;
     if (checking()) return;
     cx.timer.every(HANDBACK_MS, (cx) => this.watch(cx));
+    let seen = new Map();
+    const io = { own: () => props()?.pane, terminals: () => terminals(), panes: () => panes(), machines: () => machines(), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), hc: (args) => hc(args), now: () => Date.now() };
+    cx.timer.every(SWEEP_MS, () => {
+      seen = sweep(seen, io);
+    });
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();

@@ -48,7 +48,7 @@ const stubs = {
     export const ScrollHandle = { new: () => globalThis.scroll };
     export const Scrollbar = { vertical: (name) => { const el = make(); el.id("scrollbar:" + name); return el; } };
     export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
-  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "nextCommand", "notify", "openOverlay", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
+  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
   "fs/promises": `export { writeFile } from "node:fs/promises"; import { access, mkdir as nodeMkdir, readFile as nodeReadFile, readdir as nodeReaddir, unlink as nodeUnlink } from "node:fs/promises";
     export const exists = (path) => access(path).then(() => true, () => false);
@@ -75,7 +75,7 @@ const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/p
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS, accountsArgs, transcriptArgs } = await import("../mods/agent-chat/continue.js");
 const { DRAFTS_KEY } = await import("../mods/agent-chat/open.js");
-const { HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
+const { HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, backText, claudeLine, killArgs, labelArgs, splitArgs, withHosted } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
 const { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, REFRESH_OVERLAY, listNote } = await import("../mods/agent-chat/newchat.js");
 const { filesKey } = await import("../mods/agent-chat/attach.js");
@@ -83,6 +83,7 @@ const { REFRESH_MS, lostNote } = await import("../mods/agent-chat/keep.js");
 const { ATTACH_BYTES, RECHECK_MS, STALE_MS, TAIL_TIMEOUT_MS } = await import("../mods/agent-chat/source.js");
 const { LEAD_ID, STEP_LENGTH, cleanStep, crewHeading, stepOf } = await import("../mods/agent-chat/doing.js");
 const { modeLabel } = await import("../mods/agent-chat/controls.js");
+const { EMPTY_KEY, ORPHAN_MS, SWEEP_MS } = await import("../mods/agent-chat/sweep.js");
 
 const everBound = [];
 const views = [];
@@ -171,6 +172,7 @@ beforeEach((t) => {
     settings: () => ({ zoom: 1 }),
     playSound: (sound) => { sounds.push(sound); return null; },
     panes: () => livePanes,
+    machines: () => [{ name: null, layout: "ready" }],
     spaces: () => liveSpaces,
     readTextFile: async (path) => (existsSync(path) ? readFileSync(path, "utf8") : null),
     writeTextFile: async (path, text, expected) => {
@@ -816,6 +818,151 @@ test("a chat pane for a session with no host folder shows Session not found", as
   chatMachine();
   const { view } = await open({ session: "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d", machine: null });
   await until(() => draw(view).includes("Session not found"));
+});
+
+test("a chat copy ends the host of a chat whose pane closed once it has been gone for ORPHAN_MS, and keeps its own session's host", async (t) => {
+  chatMachine();
+  const own = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  const closedSession = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11";
+  store[HOSTED_KEY] = { chat1: { session: own, machine: null } };
+  live = [{ address: "t8", state: "live", labels: { "agent-chat.session": own } }, { address: "t9", state: "live", labels: { "agent-chat.session": closedSession } }];
+  const killed = [];
+  globalThis.host.hc = async (args) => { killed.push(args); return { code: 0, stdout: "", stderr: "" }; };
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { cx } = await open({ session: own, machine: null, pane: "chat1" });
+  cx.timers[SWEEP_MS](cx);
+  t.mock.timers.tick(ORPHAN_MS);
+  cx.timers[SWEEP_MS](cx);
+  await settle();
+  t.mock.timers.reset();
+  assert.deepEqual(killed.filter(([verb]) => verb === "kill"), [["kill", "t9"]]);
+});
+
+const killsOnly = (killed) => async (args) => {
+  if (args[0] !== "kill") return { code: 1, stdout: "", stderr: "no hc" };
+  killed.push(args);
+  return { code: 0, stdout: "", stderr: "" };
+};
+
+test("a chat copy whose pane has no hosted entry writes it back from the session it shows before it sweeps, so an orphan host still ends", async (t) => {
+  chatMachine();
+  const own = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  const orphan = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11";
+  live = [{ address: "t8", state: "live", labels: { "agent-chat.session": own } }, { address: "t9", state: "live", labels: { "agent-chat.session": orphan } }];
+  const killed = [];
+  globalThis.host.hc = killsOnly(killed);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { cx } = await open({ session: own, machine: null, pane: "chat1" });
+  assert.equal(store[HOSTED_KEY]?.chat1, undefined);
+  cx.timers[SWEEP_MS](cx);
+  assert.deepEqual(store[HOSTED_KEY].chat1, { session: own, machine: null });
+  t.mock.timers.tick(ORPHAN_MS);
+  cx.timers[SWEEP_MS](cx);
+  await settle();
+  t.mock.timers.reset();
+  assert.deepEqual(killed, [["kill", "t9"]]);
+});
+
+test("a hosted write while a remote chat pane is unlisted drops its entry, and once the remote layout is back the remote copy writes it again, so the sweep ends the remote orphan and keeps every shown host", async (t) => {
+  chatMachine();
+  const near = { session: "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d", machine: null, pane: "chat1" };
+  const far = { session: "4c3a9e21-0d6f-4b8a-8c11-5f0c2a9e1b7d", machine: "vps", pane: "vps/chat5" };
+  const orphan = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11";
+  const farPane = { pane: far.pane, terminal: null, mod: "agent-chat", tab: "vps/tab2" };
+  let layout = "ready";
+  globalThis.host.machines = () => [{ name: null, layout: "ready" }, { name: "vps", layout }];
+  livePanes = [...livePanes, farPane];
+  live = [
+    { address: "t8", state: "live", labels: { "agent-chat.session": near.session } },
+    { address: "vps/t8", state: "live", labels: { "agent-chat.session": far.session } },
+    { address: "vps/t9", state: "live", labels: { "agent-chat.session": orphan } },
+  ];
+  store[HOSTED_KEY] = { chat1: { session: near.session, machine: null }, [far.pane]: { session: far.session, machine: "vps" } };
+  const killed = [];
+  globalThis.host.hc = killsOnly(killed);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const nearCopy = await open(near);
+  const farCopy = await open(far);
+  const sweepOf = (copy, props) => {
+    globalThis.shownProps = props;
+    copy.cx.timers[SWEEP_MS](copy.cx);
+  };
+  layout = "loading";
+  livePanes = livePanes.filter((p) => p !== farPane);
+  store[HOSTED_KEY] = withHosted(store[HOSTED_KEY], livePanes, "chat1", near.session, null);
+  assert.equal(store[HOSTED_KEY][far.pane], undefined);
+  layout = "ready";
+  livePanes = [...livePanes, farPane];
+  sweepOf(nearCopy, near);
+  sweepOf(farCopy, far);
+  assert.deepEqual(store[HOSTED_KEY][far.pane], { session: far.session, machine: "vps" });
+  t.mock.timers.tick(ORPHAN_MS);
+  sweepOf(nearCopy, near);
+  sweepOf(farCopy, far);
+  await settle();
+  t.mock.timers.reset();
+  assert.deepEqual(killed, [["kill", "vps/t9"]]);
+});
+
+test("a restored takeover pane whose hosted entry went missing writes it back with its takeover token, so the next restore still finds its chat", async () => {
+  chatMachine();
+  const token = "7c115f0c-2a9e-4b7d-8c11-0d6f4b8a9e21";
+  const id = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  store[HOSTED_KEY] = { chat1: { session: id, machine: null, takeover: token } };
+  const { view, cx } = await open({ takeover: token, pane: "chat1" });
+  await until(() => view.chat?.id === id);
+  store[HOSTED_KEY] = {};
+  cx.timers[SWEEP_MS](cx);
+  assert.deepEqual(store[HOSTED_KEY], { chat1: { session: id, machine: null, takeover: token } });
+  const again = await open({ takeover: token, pane: "chat1" });
+  await until(() => again.view.chat?.id === id);
+});
+
+test("a chat pane whose takeover prop is not a UUID writes back its hosted entry with no takeover key", async () => {
+  chatMachine();
+  const id = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  const { cx } = await open({ session: id, machine: null, pane: "chat1", takeover: "not-a-uuid" });
+  assert.equal(store[HOSTED_KEY]?.chat1, undefined);
+  cx.timers[SWEEP_MS](cx);
+  assert.deepEqual(store[HOSTED_KEY].chat1, { session: id, machine: null });
+});
+
+test("a takeover pane that has no chat yet and has not ended writes nothing before its sweep", async () => {
+  chatMachine();
+  const { view, cx } = await open({ takeover: "7c115f0c-2a9e-4b7d-8c11-0d6f4b8a9e21", pane: "chat1" });
+  assert.ok(view.takeover && !view.chat && !view.takeover.failure);
+  const before = structuredClone(store);
+  cx.timers[SWEEP_MS](cx);
+  assert.deepEqual(store, before);
+});
+
+test("a closed chat copy's sweep timer ends nothing, even a host orphaned past ORPHAN_MS", async (t) => {
+  chatMachine();
+  const own = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  const orphan = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11";
+  store[HOSTED_KEY] = { chat1: { session: own, machine: null } };
+  live = [{ address: "t8", state: "live", labels: { "agent-chat.session": own } }, { address: "t9", state: "live", labels: { "agent-chat.session": orphan } }];
+  const killed = [];
+  globalThis.host.hc = killsOnly(killed);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { view, cx } = await open({ session: own, machine: null, pane: "chat1" });
+  await view.close();
+  cx.timers[SWEEP_MS](cx);
+  t.mock.timers.tick(ORPHAN_MS);
+  cx.timers[SWEEP_MS](cx);
+  await settle();
+  t.mock.timers.reset();
+  assert.deepEqual(killed, []);
+});
+
+test("a New chat pane sweeps hosts too, and neither a launcher overlay nor a check starts a sweep", async () => {
+  const draft = await open({ draft: true, pane: "chat1" }, await copyOf("sweep-draft"));
+  assert.equal(typeof draft.cx.timers[SWEEP_MS], "function");
+  const overlay = await open({ overlay: "ov-sweep" });
+  assert.equal(overlay.cx.timers[SWEEP_MS], undefined);
+  globalThis.host.checking = () => true;
+  const checked = await open({ session: "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d", machine: null, pane: "chat1" });
+  assert.equal(checked.cx.timers[SWEEP_MS], undefined);
 });
 
 test("a chat pane holds only the bounded window of a long log", async () => {
@@ -5134,7 +5281,7 @@ const typedExit = (terminal, idle = true) => ["send", "--json", ...(idle ? ["--i
 const MISMATCH = { code: 1, stdout: JSON.stringify({ error: { kind: "status_mismatch" } }), stderr: "" };
 const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-async function takeoverFrom(target, { claude = "zsh", setup = null, auto = false } = {}) {
+async function takeoverFrom(target, { claude = "zsh", setup = null, auto = false, own = false } = {}) {
   const { chatInPlace } = await import("../mods/agent-chat-pane/main.js");
   const Built = await copyOf(`takeover-${(paneCount += 1)}`);
   const chat = `${target.machine ? `${target.machine}/` : ""}chat-t-${paneCount}`;
@@ -5142,14 +5289,16 @@ async function takeoverFrom(target, { claude = "zsh", setup = null, auto = false
   livePanes = [{ pane: target.pane, terminal: target.terminal, tab: target.tab, cwd: target.cwd }];
   liveSpaces = chatSpaces();
   commands = [];
-  const copies = { chat: null, pane: chat, token: null };
+  const copies = { chat: null, pane: chat, token: null, cx: null, props: null };
   const build = (props) => {
     globalThis.shownProps = props;
     building.now = true;
     try {
       const view = new Built();
       views.push(view);
-      view.init(props, herdrContext());
+      copies.cx = herdrContext();
+      copies.props = props;
+      view.init(props, copies.cx);
       return view;
     } finally {
       building.now = false;
@@ -5160,7 +5309,7 @@ async function takeoverFrom(target, { claude = "zsh", setup = null, auto = false
     if (name === "pane.split") {
       livePanes = [...livePanes, { pane: chat, terminal: null, mod: "agent-chat", tab: target.tab }];
       copies.token = args.props.takeover;
-      copies.chat = build(args.props);
+      copies.chat = build(own ? { ...args.props, pane: chat } : args.props);
     }
     if (name === "pane.close" || name === "terminal.park") {
       livePanes = livePanes.filter((p) => p.pane !== args.pane && (name !== "terminal.park" || p.terminal !== args.terminal));
@@ -6070,6 +6219,104 @@ test("a takeover pane that gets no hand-off says so and offers no action, and a 
   await until(() => restored.chat?.attached);
   assert.equal(restored.takeover, null);
   assert.deepEqual([hcRuns(calls), exitSends(calls), commands], [[], [], []]);
+});
+
+const ORPHAN_ID = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11";
+const sessionHost = (address, session) => ({ address, state: "live", labels: { "agent-chat.session": session } });
+const killsInto = (killed) => {
+  const hc = globalThis.host.hc;
+  globalThis.host.hc = async (args) => (args[0] === "kill" ? (killed.push(args), { code: 0, stdout: "", stderr: "" }) : hc(args));
+};
+
+test("a takeover pane that gets no hand-off marks that it shows no session, so the sweep ends an orphan host and keeps a shown host and a switch terminal", async (t) => {
+  continueMachine(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  liveSpaces = chatSpaces();
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1" }, { pane: "chat-lost", terminal: null, mod: "agent-chat", tab: "tab1" }];
+  store[HOSTED_KEY] = { chat1: { session: PICKED_ID, machine: null } };
+  live = [{ ...listedTerminal("t1", "zsh"), labels: { "agent-chat.terminal": CONTINUE_ID } }, sessionHost("t8", PICKED_ID), sessionHost("t9", ORPHAN_ID)];
+  const killed = [];
+  killsInto(killed);
+  const props = { takeover: CONTINUE_ID, pane: "chat-lost" };
+  const { view, cx } = await open(props);
+  cx.timers[SWEEP_MS](cx);
+  assert.equal(store[EMPTY_KEY], undefined, "a takeover that has not ended holds the sweep");
+  t.mock.timers.tick(11000);
+  await until(() => view.takeover.failure);
+  assert.equal(view.takeover.failure, "lost");
+  globalThis.shownProps = props;
+  cx.timers[SWEEP_MS](cx);
+  assert.deepEqual(store[EMPTY_KEY], { "chat-lost": true });
+  t.mock.timers.tick(ORPHAN_MS);
+  cx.timers[SWEEP_MS](cx);
+  await settle();
+  t.mock.timers.reset();
+  assert.deepEqual(killed, [["kill", "t9"]]);
+  await view.close();
+  assert.deepEqual(store[EMPTY_KEY], {});
+});
+
+test("a takeover pane whose switch fails with no session marks that it shows no session, so the sweep ends an orphan host and keeps a shown host and the terminal the user handed over", async (t) => {
+  const calls = continueMachine(t, { sessions: () => {
+    throw new Error("disk gone");
+  } });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", own: true, setup: () => exitsOn(calls) });
+  await until(() => copies.chat.takeover?.failure);
+  assert.ok(!copies.chat.chat);
+  livePanes = [...livePanes, { pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1" }];
+  store[HOSTED_KEY] = { chat1: { session: PICKED_ID, machine: null } };
+  live = [{ ...listedTerminal("t1", "zsh"), labels: { "agent-chat.terminal": CONTINUE_ID } }, sessionHost("t8", PICKED_ID), sessionHost("t9", ORPHAN_ID)];
+  const killed = [];
+  killsInto(killed);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  globalThis.shownProps = copies.props;
+  copies.cx.timers[SWEEP_MS](copies.cx);
+  assert.deepEqual(store[EMPTY_KEY], { [copies.pane]: true });
+  t.mock.timers.tick(ORPHAN_MS);
+  copies.cx.timers[SWEEP_MS](copies.cx);
+  await settle();
+  t.mock.timers.reset();
+  assert.deepEqual(killed, [["kill", "t9"]]);
+});
+
+test("a takeover pane whose switch refuses marks that it shows no session", async (t) => {
+  const calls = continueMachine(t);
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", own: true, setup: () => exitsOn(calls, { own: true }) });
+  await until(() => copies.chat.takeover?.refused);
+  assert.ok(!copies.chat.chat && !copies.chat.takeover.failure);
+  globalThis.shownProps = copies.props;
+  copies.cx.timers[SWEEP_MS](copies.cx);
+  assert.deepEqual(store[EMPTY_KEY], { [copies.pane]: true });
+});
+
+test("a take-back pane that Herdr can neither put in the terminal's place nor close marks that it shows no session", async (t) => {
+  const calls = continueMachine(t, { sessions: () => [continueEntry(CONTINUE_ID)] });
+  const copies = await takeoverFrom(TAKE_LOCAL, { auto: true, own: true, setup: () => {
+    live = [{ ...listedTerminal("t1", "zsh"), argv: ["/bin/sh", "-c", "line", "sh", TAKE_LOCAL.cwd, CONTINUE_ID, ""] }];
+    const run = globalThis.host.run;
+    globalThis.host.run = (name, args) => {
+      if (name === "pane.swap" || name === "pane.close") throw new Error("not in the same tab");
+      return run(name, args);
+    };
+  } });
+  await until(() => copies.chat.takeover?.back);
+  assert.ok(!copies.chat.chat && !copies.chat.takeover.refused && !copies.chat.takeover.failure);
+  assert.deepEqual(hcRuns(calls), []);
+  globalThis.shownProps = copies.props;
+  copies.cx.timers[SWEEP_MS](copies.cx);
+  assert.deepEqual(store[EMPTY_KEY], { [copies.pane]: true });
+});
+
+test("a takeover pane that lists sessions for a pick drops its no-session mark once the pick starts a chat", async (t) => {
+  continueMachine(t);
+  const copies = await takeoverFrom(TAKE_LOCAL, { own: true });
+  await until(() => copies.chat.takeover?.sessions);
+  globalThis.shownProps = copies.props;
+  copies.cx.timers[SWEEP_MS](copies.cx);
+  assert.deepEqual(store[EMPTY_KEY], { [copies.pane]: true });
+  await copies.chat.takeoverPick(copies.chat.takeover.sessions[0], copies.cx);
+  assert.deepEqual(store[EMPTY_KEY], {});
+  assert.equal(store[HOSTED_KEY][copies.pane].session, copies.chat.chat.id);
 });
 
 test("Continue in chat's new chat records its new pane as a hosted chat pane with its session and machine", async () => {
@@ -7820,6 +8067,23 @@ test("the New chat pane lists itself as a draft while open, so only it can be re
   assert.deepEqual(store[DRAFTS_KEY], { [DRAFT_PANE]: true }, "a pane Herdr no longer lists is dropped");
   await view.close();
   assert.deepEqual(store[DRAFTS_KEY], {});
+});
+
+test("a New chat pane whose draft mark went missing writes it back before it sweeps, so an orphan host still ends", async (t) => {
+  const orphan = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11";
+  live = [{ address: "t9", state: "live", labels: { "agent-chat.session": orphan } }];
+  const killed = [];
+  globalThis.host.hc = killsOnly(killed);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { cx } = await newChatDraft();
+  store[DRAFTS_KEY] = {};
+  cx.timers[SWEEP_MS](cx);
+  assert.deepEqual(store[DRAFTS_KEY], { [DRAFT_PANE]: true });
+  t.mock.timers.tick(ORPHAN_MS);
+  cx.timers[SWEEP_MS](cx);
+  await settle();
+  t.mock.timers.reset();
+  assert.deepEqual(killed, [["kill", "t9"]]);
 });
 
 test("closing the New chat tab when it is the last tab of one of your spaces opens a terminal tab there first, so the space stays", async () => {

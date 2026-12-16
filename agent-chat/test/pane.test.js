@@ -33,7 +33,7 @@ const make = (label = null) => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(path); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make();`,
-  herdr: ["checking", "focused", "hc", "home", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "window"]
+  herdr: ["checking", "focused", "hc", "home", "machines", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "window"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -43,6 +43,7 @@ export async function resolve(specifier, context, next) {
 }`)}`);
 
 const { CONTINUE_SIZE, OPEN_OVERLAY, default: Pane, continueChat, newChatTab } = await import("../mods/agent-chat-pane/main.js");
+const { ORPHAN_MS, SWEEP_MS } = await import("../mods/agent-chat-pane/sweep.js");
 const { HANDBACK_MS, SEEN_LABEL, SESSION_LABEL, SWITCHING_MS, SWITCH_LABEL, SWITCH_MS, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } = await import("../mods/agent-chat-pane/pair.js");
 
 const claude = { name: "Claude Code", agent: true, icon: "icons/claude.svg", tint: false };
@@ -91,6 +92,7 @@ beforeEach(() => {
     nextCommand: () => new Promise((resolve) => waiting.push(resolve)),
     notify: (n) => { notes.push(n); return "n"; },
     panes: () => livePanes.map((p) => ({ ...p })),
+    machines: () => [{ name: null, layout: "ready" }],
     props: () => shownProps,
     settings: () => appSettings,
     run: (name, args) => { commands.push([name, args]); return null; },
@@ -890,14 +892,29 @@ test("handback fires once, on the first gone after Claude Code was seen running,
   assert.deepEqual(handback(true, null), { seen: false, fire: false });
 });
 
-test("each header copy watches its terminal on a HANDBACK_MS timer of 1 s, and none watches during a check", () => {
+test("each header copy watches its terminal on a HANDBACK_MS timer of 1 s and sweeps hosts on a SWEEP_MS timer, and none runs during a check", () => {
   assert.equal(HANDBACK_MS, 1000);
   draw("p2");
-  assert.deepEqual(timers.map(({ ms }) => ms), [1000]);
+  assert.deepEqual(timers.map(({ ms }) => ms), [HANDBACK_MS, SWEEP_MS]);
   timers = [];
   checkingNow = true;
   draw("p2");
   assert.deepEqual(timers, []);
+});
+
+test("a header copy ends a chat host once its chat pane has been gone for ORPHAN_MS, and keeps a host whose chat pane is still listed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  livePanes = [term(), plain(), chat({ pane: "chat2" })];
+  liveTerminals = [chatHostAt(), chatHostAt({ address: "t8", labels: { "agent-chat.session": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d" } })];
+  store["agent-chat.hosted"] = { chat1: { session: SESSION, machine: null }, chat2: { session: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", machine: null } };
+  draw("p2");
+  const sweepTimer = timers.find(({ ms }) => ms === SWEEP_MS);
+  sweepTimer.body(sweepTimer.cx);
+  t.mock.timers.tick(ORPHAN_MS);
+  sweepTimer.body(sweepTimer.cx);
+  await flush();
+  assert.deepEqual(labelled, [["kill", "t9"]]);
+  t.mock.timers.reset();
 });
 
 test("once Claude Code exits in a terminal the switch made, the header takes the session back by itself through Chat's own hand-off, marked auto, and only once", async () => {
