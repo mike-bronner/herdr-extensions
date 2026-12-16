@@ -22,7 +22,7 @@ const element = `const el = (kind, arg) => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => el('div'); export const svg = (path) => el('svg', path); export const image = (path) => el('image', path);`,
   "gpui-base": `${element} export const h_flex = () => el('h_flex'); export const v_flex = () => el('v_flex'); export const Button = { new: (id) => el('button').id(id) }; export const Scrollbar = { horizontal: (id) => el('scrollbar', id) }; export const ScrollHandle = { new: () => ({ scrolled: [], scroll_to_item(i) { this.scrolled.push(i); } }) };`,
-  herdr: ["spaces", "panes", "checking", "run", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings", "layoutOptions", "nextCommand"]
+  herdr: ["spaces", "panes", "checking", "run", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings", "layoutOptions", "nextCommand", "props"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -85,6 +85,7 @@ function reset(fields = {}) {
     layout: () => layoutWith(),
     settings: () => ({ zoom: 1 }),
     layoutOptions: () => ({}),
+    props: () => null,
     nextCommand: () => new Promise((resolve) => { commandQueue.push(resolve); }),
     ...fields,
   };
@@ -126,9 +127,10 @@ const CONTAINERS = ["sheet-tab-row", "tab-capsule", "tab-scroll", "panel-capsule
 const controlIds = (root) => all(root).flatMap((n) => n.ids ?? []).filter((id) => !CONTAINERS.includes(id) && !id.startsWith("tab-slot-"));
 const STATUS_LABELS = ["Working", "Needs you", "Done"];
 
-function view(props = {}, cx = makeCx()) {
+function view(props = null, cx = makeCx()) {
+  host.props = () => props;
   const tabs = new Tabs();
-  tabs.init(props, cx);
+  tabs.init(null, cx);
   return tabs;
 }
 
@@ -285,6 +287,44 @@ test("the toolbar style shows the space name and its status subtitle at the lead
   assert.ok(!sheet.includes("orbit-web"));
   assert.ok(!sheet.some((s) => s.includes(" tabs")));
 });
+
+test("the style comes from the block's props(), as Herdr delivers it, and never from init's argument", () => {
+  const styleOf = (fromProps, fromInit) => {
+    host.props = () => fromProps;
+    const tabs = new Tabs();
+    tabs.init(fromInit, makeCx());
+    return find(tabs.render(makeCx()), "tab-capsule") ? "toolbar" : "sheet";
+  };
+  assert.equal(styleOf(TOOLBAR, null), "toolbar");
+  assert.equal(styleOf(null, TOOLBAR), "sheet");
+  assert.equal(styleOf({}, TOOLBAR), "sheet");
+});
+
+const longActive = (icon) => ({
+  spaces: () => [{ id: "s1", active: true, name: "orbit-web", tabs: [
+    { id: "a", active: false, named: true, name: "Saved filters", status: null },
+    { id: "r", active: true, named: true, name: "Review passkeys PR, with a name long enough to truncate", status: null },
+  ] }],
+  panes: () => [{ pane: "p1", tab: "r", program: { name: "claude", key: "claude", agent: true, ...icon } }],
+});
+const pathTo = (node, arg) => node?.arg === arg ? [node] : (node?.kids ?? []).flatMap((kid) => {
+  const below = pathTo(kid, arg);
+  return below.length ? [node, ...below] : [];
+});
+
+for (const [style, props] of STYLES) {
+  for (const [kind, icon] of [["a tinted svg", { icon: "icons/claude.svg", tint: true }], ["an image", { icon: "icons/claude.png" }]]) {
+    test(`in ${style}, an active tab whose name truncates in a narrow row keeps its program icon, drawn as ${kind}, from shrinking`, () => {
+      for (const width of [640, 560, 480]) {
+        reset(longActive(icon));
+        const cx = makeCx();
+        const trail = pathTo(find(renderAt(view(props, cx), cx, width), "tab-r"), icon.icon);
+        assert.ok(trail.length > 1, `${width}: icon drawn`);
+        assert.ok(trail.slice(1).some((n) => n.calls.some(([call]) => call === "flex_none")), `${width}: icon does not shrink`);
+      }
+    });
+  }
+}
 
 test("a zoomed tab says so in the toolbar style", () => {
   host.spaces = () => [{ id: "s1", active: true, tabs: [{ id: "z", active: true, named: true, name: "z", status: null, zoomed: true }] }];
@@ -531,8 +571,9 @@ test("the tab row binds its keys as exact keystroke, action and context triples 
 test("a fresh copy binds the keys on its first init and not again on a second", async () => {
   const { default: Fresh } = await import(`${MAIN}?bind-once`);
   const cx = makeCx();
-  new Fresh().init({}, cx);
-  new Fresh().init(TOOLBAR, cx);
+  new Fresh().init(null, cx);
+  host.props = () => TOOLBAR;
+  new Fresh().init(null, cx);
   assert.deepEqual(cx.bound, [BINDINGS]);
 });
 
@@ -540,7 +581,7 @@ test("a check run binds no keys and waits for no commands", async () => {
   const { default: Fresh } = await import(`${MAIN}?checking`);
   host.checking = () => true;
   const cx = makeCx();
-  new Fresh().init({}, cx);
+  new Fresh().init(null, cx);
   assert.deepEqual(cx.bound, []);
   assert.deepEqual(cx.tasks, []);
 });
@@ -549,7 +590,7 @@ test("when binding the keys fails, the key handler still moves the ring and acti
   const { default: Fresh } = await import(`${MAIN}?bind-fails`);
   const cx = makeCx({ bind: () => { throw new Error("no keymap"); } });
   const tabs = new Fresh();
-  tabs.init({}, cx);
+  tabs.init(null, cx);
   cx.handle.focus();
   const keyDown = (keystroke) => handler(find(tabs.render(cx), "toolbar-keys"), "on_key_down")({ keystroke, key: keystroke }, cx);
   keyDown("left");

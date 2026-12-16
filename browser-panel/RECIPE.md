@@ -333,8 +333,9 @@ props:
 - `main.js` binds those keys once with `cx.bind_keys`, listens with
   `nextCommand()`, and tracks a focus handle on a hidden element. Every
   control's click and its Enter run the same action.
-- `main.js` reads `props.style` in `init`. `"toolbar"` draws the toolbar
-  style. It exports `statusMark` and `subtitle`.
+- `main.js` reads the block's `style` prop in `init` with `props()` from
+  `herdr`, because Herdr passes null as a block view's first `init` argument.
+  `"toolbar"` draws the toolbar style. It exports `statusMark` and `subtitle`.
 - Its own art points at `mods/sheet-tabs-browser/`: the two foot shapes,
   `browser.svg`, and copies of the window-button icons `win-min.svg`,
   `win-max.svg`, `win-restore.svg` and `win-close.svg`, which `sheet-tabs`

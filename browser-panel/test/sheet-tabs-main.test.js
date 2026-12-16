@@ -22,7 +22,7 @@ const element = `const el = (kind, arg) => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => el('div'); export const svg = (path) => el('svg', path); export const image = (path) => el('image', path);`,
   "gpui-base": `${element} export const h_flex = () => el('h_flex'); export const v_flex = () => el('v_flex'); export const Button = { new: (id) => el('button', id) }; export const Scrollbar = { horizontal: (id) => el('scrollbar', id) }; export const ScrollHandle = { new: () => ({ scroll_to_item() {} }) };`,
-  herdr: ["spaces", "panes", "checking", "run", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings", "layoutOptions", "nextCommand"]
+  herdr: ["spaces", "panes", "checking", "run", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings", "layoutOptions", "nextCommand", "props"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -75,6 +75,7 @@ function reset(fields = {}) {
     layout: () => layoutWith(),
     settings: () => ({ zoom: 1 }),
     layoutOptions: () => ({}),
+    props: () => null,
     nextCommand: () => new Promise(() => {}),
     ...fields,
   };
@@ -100,7 +101,7 @@ const PANELS = ["files", "changes", "browser"];
 
 function view() {
   const tabs = new Tabs();
-  tabs.init({}, cx);
+  tabs.init(null, cx);
   return tabs;
 }
 

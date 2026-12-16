@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, v_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
+import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, props } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { panelIds } from "./panels.js";
 import { ACTIONS, BINDINGS, KEYS, KEY_CONTEXT, current, move } from "./focus.js";
@@ -64,8 +64,8 @@ function savedPanels() {
 }
 
 export default class Tabs extends View {
-  init(props, cx) {
-    this.toolbar = props?.style === "toolbar";
+  init(_props, cx) {
+    this.toolbar = props()?.style === "toolbar";
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
@@ -411,7 +411,7 @@ export default class Tabs extends View {
         .when(!c.active, el => el.hover(s => s.bg(t.hover)))
         .text_color(c.active ? t.foreground : t.muted)
         .accessibility_label(name).tooltip(name), c, i, shown, space)
-        .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(c.active ? t.foreground : t.muted) : image(program.icon).size(14)))
+        .when(Boolean(program?.icon), el => el.child((program.tint ? svg(program.icon).size(14).text_color(c.active ? t.foreground : t.muted) : image(program.icon).size(14)).flex_none()))
         .child(div().min_w(0).max_w(180).truncate().child(name))
         .when(Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent).accessibility_label("Zoomed")))
         .when(Boolean(mark), el => el.child(mark))
