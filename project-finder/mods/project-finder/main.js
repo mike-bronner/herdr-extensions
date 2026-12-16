@@ -78,6 +78,8 @@ export default class ProjectFinder extends View {
       try {
         const setup = await readSetup();
         await refreshProjects(setup, readCache(localStorage.getItem(CACHE_KEY), setup.machines) ?? [], io);
+      } catch (error) {
+        notify({ title: "Project Finder", body: `Refresh failed: ${error?.message ?? error}`, level: "warning" });
       } finally {
         this.close();
       }

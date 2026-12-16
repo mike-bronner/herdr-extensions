@@ -303,10 +303,13 @@ openOverlay({ mod: "project-finder", kind: "window", frame: "none", width: 1, he
 - **Refresh:** open the overlay above. It shows nothing, searches every
   machine as the picker does, and closes itself.
   - It publishes the saved list at once, with current spaces, and again as
-    each machine answers. `at` stays the same until every machine has
-    answered.
+    each machine answers.
+  - `at` changes only when a refresh has heard from every machine, and never
+    moves back, even when two refreshes overlap.
   - A machine that cannot be searched keeps its saved projects.
-  - The same `key` replaces a refresh that still runs.
+  - Opening it again with the same `key` replaces the open overlay, so only
+    one is open at a time.
+  - If the refresh itself fails, it shows a warning and closes.
 - The picker updates the value the same way each time it opens.
 - `space` is current when the value is published. Check that `spaces()` still
   lists it before you use it.
@@ -348,7 +351,7 @@ cargo clippy --all-targets
 App mod:
 
 ```sh
-node --test tests/app-mod/discover.test.mjs tests/app-mod/picker.test.mjs tests/app-mod/remote.test.mjs tests/app-mod/cache.test.mjs tests/app-mod/share.test.mjs
+node --test tests/app-mod/*.test.mjs
 herdr-app check mods/project-finder
 ```
 

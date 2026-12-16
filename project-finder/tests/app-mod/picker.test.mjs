@@ -75,6 +75,15 @@ test("a space whose only pane is a chat matches by its folder, whatever Herdr na
   }
 });
 
+test("a space with no terminal and no folder is no project's open space, whatever its name", () => {
+  for (const name of ["~", "shop", "repo"]) {
+    for (const folder of [null, ""]) {
+      const bare = { ...space("s1", "/x/repo", { name }), folder };
+      for (const panes of [[], [chatPane("s1")]]) assert.deepEqual(openSpaces([bare], panes, ["/x/repo", "/x"]), [], `${name} ${folder} ${panes.length}`);
+    }
+  }
+});
+
 test("a space with a terminal still matches by the terminal's folder, not by its own folder", () => {
   const spaces = [space("s1", "/x/repo"), space("h", "/x/repo", { name: "~" })];
   const panes = [chatPane("s1"), pane("s1", "/x/other/src"), pane("h", "/x/repo")];

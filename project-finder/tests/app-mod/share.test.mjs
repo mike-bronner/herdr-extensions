@@ -134,6 +134,22 @@ test("a refresh with no earlier refresh, or an unreadable one, publishes no time
   }
 });
 
+test("two refreshes that overlap never publish an older time after a newer one", async () => {
+  const w = world({ before: { at: 111, projects: [] } });
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const slow = { ...w.io, exec: async (command, args, options = {}) => (options.on === "devbox" ? gate.then(() => w.io.exec(command, args, options)) : w.io.exec(command, args, options)) };
+  const fast = { ...w.io, now: () => NOW * 1000 + 5000 };
+  const first = refreshProjects(w.setup, [], slow);
+  await refreshProjects(w.setup, [], fast);
+  release();
+  await first;
+  const stamps = w.published.map((p) => p.value.at);
+  assert.ok(stamps.includes(NOW * 1000 + 5000));
+  stamps.forEach((at, i) => assert.ok(i === 0 || at >= stamps[i - 1], JSON.stringify(stamps)));
+  assert.equal(stamps.at(-1), NOW * 1000 + 5000);
+});
+
 test("a refreshed list names the open space of a project whose space has only a chat pane", async () => {
   const w = world({ before: undefined, spaces: [({ box }) => space("chat", join(box, "infra"), { machine: "devbox" })], panes: [chatPane("chat")] });
   await refreshProjects(w.setup, [], w.io);

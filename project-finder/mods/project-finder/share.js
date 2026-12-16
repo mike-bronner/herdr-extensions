@@ -15,19 +15,21 @@ export function projectList(rows, open) {
 
 export const lastRefresh = (value) => (Number.isFinite(value?.at) ? value.at : null);
 
+const later = (a, b) => (a === null ? b : b === null ? a : Math.max(a, b));
+
 export async function refreshProjects(setup, records, io, onResult = () => {}) {
-  const at = lastRefresh(io.shared(PROJECTS_KEY));
-  const publish = (when) => {
+  const publish = (when = null) => {
     const { rows } = cachedView(records, setup.machines);
-    io.setShared(PROJECTS_KEY, { at: when, projects: projectList(rows, openSpaces(io.spaces(), io.panes(), rows)) });
+    const at = later(lastRefresh(io.shared(PROJECTS_KEY)), when);
+    io.setShared(PROJECTS_KEY, { at, projects: projectList(rows, openSpaces(io.spaces(), io.panes(), rows)) });
   };
-  publish(at);
+  publish();
   const found = await discoverAll(setup, io.exec, (result) => {
     if (result.failed === undefined) {
       records = mergeResult(records, result);
       io.saveCache(cacheText(records));
     }
-    publish(at);
+    publish();
     onResult(result, records);
   });
   publish(io.now());
