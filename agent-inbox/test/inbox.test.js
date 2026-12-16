@@ -1698,6 +1698,8 @@ test("a card with no figures yet keeps its head line and draws no project, branc
 
 const textsIn = (node) => typeof node === "string" ? [node] : (node?.children ?? []).flatMap(textsIn);
 const cardLines = (nodes, address) => nodes.get(`agent-${address}`).children[0].children.map(textsIn);
+const holds = (node, id) => node?.id === id || (node?.children ?? []).some((child) => holds(child, id));
+const cardLine = (nodes, address, at) => nodes.get(`agent-${address}`).children[0].children[at];
 
 test("line 1 of a card holds only its title and elapsed time, with no agent icon, place or machine, and a remote agent's machine leads line 2 before the project", () => {
   live.store[HOSTED_KEY] = {};
@@ -1727,9 +1729,8 @@ test("a remote agent with no figures yet still shows its machine on line 2", () 
 });
 
 test("line 2 groups the count figures and the no upstream mark apart from the project and branch, after them", () => {
-  const holds = (node, id) => node?.id === id || (node?.children ?? []).some((child) => holds(child, id));
   const { nodes } = carded({ t1: gitFigures({ changes: 1, unpushed: 1, upstream: false }) });
-  const groups = nodes.get("agent-t1").children[0].children[1].children;
+  const groups = cardLine(nodes, "t1", 1).children;
   const groupOf = (id) => groups.findIndex((group) => holds(group, id));
   const branch = groupOf("branch-t1");
   const counts = ["uncommitted-t1", "unpushed-t1", "upstream-t1"].map(groupOf);
@@ -1754,6 +1755,28 @@ test("line 1 draws the helper fold control only for an agent with helpers, and o
   const over = paint(false, list);
   assert.ok(over.ids.includes("pin-t2"));
   assert.deepEqual(cardLines(over.nodes, "t2")[0], rest.slice(0, 1));
+});
+
+test("an agent's helper fold control sits on line 1 and not line 2, and on hover line 1 holds the pin and the fold with the title as its only text", () => {
+  live.store[HOSTED_KEY] = {};
+  live.agents = [agent({ title: "fix login" })];
+  live.panes = [termPane()];
+  live.terminals = [{ address: "t3", parent: "t1", state: "live", status: "working", name: "scout" }];
+  const list = newList();
+  list.figures = { of: () => gitFigures() };
+  const plain = paint(false, list);
+  assert.ok(plain.ids.includes("helper-t1-t3"));
+  assert.ok(holds(cardLine(plain.nodes, "t1", 0), "helper-fold-t1"));
+  assert.ok(holds(cardLine(plain.nodes, "t1", 1), "branch-t1"));
+  assert.ok(!holds(cardLine(plain.nodes, "t1", 1), "helper-fold-t1"));
+  list.hovered = "t1";
+  const over = paint(false, list);
+  const [head, figures] = [0, 1].map((at) => cardLine(over.nodes, "t1", at));
+  for (const id of ["pin-t1", "helper-fold-t1"]) {
+    assert.ok(holds(head, id), id);
+    assert.ok(!holds(figures, id), id);
+  }
+  assert.deepEqual(textsIn(head), ["fix login"]);
 });
 
 test("the folded rail draws no figures, even when the store holds them", () => {

@@ -79,12 +79,13 @@ sidebar for every agent, not only for chats.
 ## The card
 
 Each card has a border, a gap from the next card, and the terminals' background
-color.
+color. The focused card has the theme's accent color in its place, and all of
+its text, icons and status marks take the theme's accent foreground color.
 
 1. The title, the age and the status mark. An agent with helpers also has the
    helper fold. Hover shows the pin, or an Ended card's buttons, in place of
-   the age. The title is the only text in the theme's foreground color, and an
-   idle or ended card's title is muted.
+   the age. On a card that is not focused, the title is the only text in the
+   theme's foreground color, and an idle or ended card's title is muted.
 2. The machine for a remote agent, then the project and the branch on the
    left. On the right, the count of uncommitted files and the count of
    unpushed commits, each only when it is above zero. The counts stay as dim as
