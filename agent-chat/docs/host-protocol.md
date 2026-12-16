@@ -1039,6 +1039,8 @@ pending rows over **pending**. Then:
   with the error.
 - `queue` lines set their items to queued, and add rows for items another
   pane sent.
+- **Send now** on a queued row writes `send_now` with the row's `qid`. A
+  refused ack or a failed write leaves the row queued, with the reason.
 - `sent` sets its rows to sent, and `taken` removes them.
 - `withdrawn` marks its rows withdrawn, or queued when `requeued` is true.
 - A send the mod could not deliver marks its row refused. A later line

@@ -1,7 +1,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, TextareaState, TextView } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { exists, mkdir, readFile, readdir, unlink, writeFile } from "fs/promises";
+import { exists, mkdir, readFile, readdir, stat, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
 import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
@@ -14,7 +14,7 @@ import { HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { DRAFTS_KEY, openChat } from "./open.js";
 import { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, PROJECT_FINDER, REFRESH_OVERLAY, accountName, listNote, matchingAccounts, matchingProjects, newChatRequest, ownPlace, projectAccounts, projectKey, projectName, projectsOf } from "./newchat.js";
-import { commandOf, createOutbox, deliver } from "./outbox.js";
+import { commandOf, createOutbox, deliver, sendNowCommand } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
 import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
@@ -25,6 +25,7 @@ import { createStream } from "./stream.js";
 import { STARTING_LIST, endsSession, isCommandsChanged, matching, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
 import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, sendButton, usageShown } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
+import { panelKey, sessionFacts } from "./session.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
 import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, callState, crewLine, codeFence, detailView, failureOf, fenced, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tookText, windowStart } from "./panel.js";
@@ -59,6 +60,10 @@ const CONTROL_ICONS = { model: "mods/agent-chat/bot.svg", effort: "mods/agent-ch
 const CHEVRON_ICON = "mods/agent-chat/chevron-down.svg";
 const BRANCH_ICON = "mods/agent-chat/git-branch.svg";
 const LATEST_ICON = "mods/agent-chat/arrow-down.svg";
+const SESSION_ICON = "mods/agent-chat/info.svg";
+const SESSION_WIDTH = 320;
+const SESSION_LABEL_WIDTH = 64;
+const OPEN_MS = 10000;
 const ringIcon = (step) => `mods/agent-chat/ring-${step}.svg`;
 const COMPOSE_HINT = "Message Claude Code…";
 const COMPOSE_PAD = 4;
@@ -85,6 +90,7 @@ const NOT_SENT = {
   "send-failed": "the send to the remote machine failed",
   claude: "Claude Code refused it",
   upgrading: "the agent-chat host restarts on the current version",
+  "unknown-qid": "the queue no longer holds it",
 };
 
 function heldFailure(held, act) {
@@ -94,10 +100,20 @@ function heldFailure(held, act) {
   return { error: "switch", reason: `Herdr could not check whether a terminal runs this session, so ${done}: ${held.reason}` };
 }
 
-function pendingText({ state, why, missing, paused }) {
+function sentNowText({ working, card }) {
+  if (!working) return "Sent now. It starts a new turn.";
+  return card ? "Sent now, without stopping the turn. Claude takes it once the open card is answered and its step ends." : "Sent now, without stopping the turn. Claude takes it after its current step.";
+}
+
+function pendingText({ state, why, missing, paused, now, rushing, rushWhy }, turn) {
   if (state === "starting") return "Waiting for Claude Code to start. It goes out once Claude Code is ready.";
   if (state === "sending") return "Sending…";
-  if (state === "queued") return paused ? "Queued. The queue is paused after a stop, so it goes out with your next message." : "Queued. It goes to Claude when the current turn ends.";
+  if (state === "queued" && rushing) return "Sending now…";
+  if (state === "queued") {
+    const failed = rushWhy ? `Not sent now: ${NOT_SENT[rushWhy] ?? rushWhy}. ` : "";
+    return `${failed}${paused ? "Queued. The queue is paused after a stop, so it goes out with your next message." : "Queued. It goes to Claude when the current turn ends."}`;
+  }
+  if (state === "sent" && now) return sentNowText(turn);
   if (state === "sent") return "Sent. Waiting for Claude to take it.";
   if (state === "running") return "Running…";
   if (state === "waiting") return "Waiting for the running ! line to finish.";
@@ -242,6 +258,8 @@ export default class AgentChat extends View {
       return;
     }
     this.h = cx.focus_handle();
+    this.panelFocus = cx.focus_handle();
+    this.panel = null;
     this.scroll = ScrollHandle.new();
     this.state = { selected: null, follow: true, shown: WINDOW, open: new Map(), raw: new Set() };
     this.feed = null;
@@ -1548,6 +1566,7 @@ export default class AgentChat extends View {
 
   menuAction(act, cx) {
     const items = this.menuItems();
+    if (act === "close" && this.panel) return cx.propagate();
     if (!items.length && !(act === "close" && this.menuLoading())) return cx.propagate();
     const at = this.menuAt(items);
     if (act === "pick") return this.pickCommand(items[at].name, cx);
@@ -1722,6 +1741,32 @@ export default class AgentChat extends View {
     return this.list.slice(windowStart(this.list.length, this.state.shown)).map((row) => callState(row.item, now)).some((call) => call?.status === "running" && call.ms !== null);
   }
 
+  selectedQueued() {
+    const at = indexOf(this.list, this.state.selected);
+    const pending = this.list[at === -1 ? this.list.length - 1 : at]?.item?.pending;
+    return pending?.state === "queued" && !pending.rushing ? pending.qid : null;
+  }
+
+  sendNow(qid, cx) {
+    const outbox = this.outbox;
+    const refused = this.upgrading ? "upgrading" : this.chat.end ? "ended" : outbox ? null : "detached";
+    if (refused) {
+      this.compose = { ...this.compose, note: `Not sent now: ${NOT_SENT[refused]}.` };
+      cx.notify();
+      return;
+    }
+    const command = sendNowCommand(qid, { id: randomUUID(), from: this.from, at: Date.now() });
+    if (!outbox.rush(command)) return;
+    this.chatChanged({}, cx);
+    const { id, machine } = this.chat;
+    cx.spawn(async (cx) => {
+      const failed = await deliver({ command, session: id, machine, ...this.hosted, io: this.inboxIo(cx), still: () => !this.closed }).catch(() => "send-failed");
+      if (!failed || this.closed) return;
+      outbox.rushFailed(command.id, failed);
+      this.chatChanged({}, cx);
+    });
+  }
+
   stopTurn(cx) {
     if (this.compose.stopping || !this.working() || withPaths(this.box.value(), this.files).trim()) return;
     this.compose = { ...this.compose, stopping: true, note: null };
@@ -1891,6 +1936,11 @@ export default class AgentChat extends View {
       else if (action) this.panViewer(action.dx, action.dy, cx);
       return;
     }
+    if (this.panel && event?.key === "escape") {
+      cx.stop_propagation();
+      this.closePanel(cx);
+      return;
+    }
     if (this.composing) {
       if (event?.key !== "escape") return;
       cx.stop_propagation();
@@ -1915,13 +1965,94 @@ export default class AgentChat extends View {
       return;
     }
     const action = keyAction(event);
-    if (!action || (action === "answer" && !card) || ((action === "compose" || action === "stop") && !this.box)) return;
+    const queued = action === "send-now" ? this.selectedQueued() : null;
+    if (!action || (action === "answer" && !card) || ((action === "compose" || action === "stop") && !this.box) || (action === "session" && !this.chat) || (action === "send-now" && !queued)) return;
     cx.stop_propagation();
     if (action === "answer") this.zone = "card";
     else if (action === "compose") this.box.focus();
     else if (action === "stop") this.stopTurn(cx);
+    else if (action === "session") this.togglePanel(cx);
+    else if (action === "send-now") this.sendNow(queued, cx);
     else this.apply(action);
     cx.notify();
+  }
+
+  togglePanel(cx) {
+    if (this.panel) return this.closePanel(cx);
+    this.panel = { back: this.composing ? "box" : this.filesFocus?.is_focused() ? "files" : "chat" };
+    this.panelFocus.focus();
+    cx.notify();
+  }
+
+  closePanel(cx) {
+    const back = this.chat?.end ? "chat" : this.panel?.back;
+    this.panel = null;
+    if (back === "box" && this.box) this.box.focus();
+    else if (back === "files" && this.filesFocus) this.filesFocus.focus();
+    else this.h.focus();
+    cx.notify();
+  }
+
+  panelKeyDown(event, cx) {
+    cx.stop_propagation();
+    const act = panelKey(event);
+    if (act === "close") this.closePanel(cx);
+    else if (act === "open") this.openFolder(cx);
+  }
+
+  openFolder(cx) {
+    const folder = sessionFacts(this.chat).find((fact) => fact.link)?.value;
+    if (!folder) return;
+    cx.spawn(async () => {
+      const opened = (await stat(folder).catch(() => null))?.isDirectory() ? await exec("/usr/bin/open", ["-a", "Finder", folder], { timeout: OPEN_MS }).catch(() => null) : null;
+      if (opened?.code !== 0) notify({ title: "Agent chat", body: `The session's folder ${folder} could not be opened.`, level: "error" });
+    });
+  }
+
+  sessionPanel(t) {
+    const shown = this.controlValues();
+    const facts = sessionFacts({ ...this.chat, model: shown.model?.label ?? null, mode: modeLabel(shown.mode) });
+    return h_flex().id("chat-session-float").absolute().top(8).left(12).right(12).justify_end()
+      .child(v_flex().id("chat-session-panel").flex_shrink(1).min_w(0).w(SESSION_WIDTH).max_h_2_3().overflow_y_scroll().p(10).gap(8).rounded(10).border_1().border_color(t.border).bg(t.raised).shadow_sm()
+        .track_focus(this.panelFocus)
+        .on_key_down((e, cx) => this.panelKeyDown(e, cx))
+        .on_mouse_down("left", (_e, cx) => {
+          cx.stop_propagation();
+          this.panelFocus.focus();
+          cx.notify();
+        })
+        .on_click((_e, cx) => cx.stop_propagation())
+        .child(h_flex().items_center().justify_between().gap(8)
+          .child(div().text_size(12).font_medium().text_color(t.foreground).child("Session"))
+          .child(div().id("chat-session-close").px(6).rounded(6).text_size(14).text_color(t.muted).cursor_pointer()
+            .accessibility_label("Close the session panel")
+            .tooltip("Close · Esc")
+            .hover((s) => s.text_color(t.foreground))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.closePanel(cx);
+            })
+            .child("×")))
+        .children([this.sessionFacts(t, facts)]));
+  }
+
+  sessionFacts(t, facts) {
+    return v_flex().id("chat-session-facts").gap(4).text_size(12)
+      .children(facts.map(({ key, label, value, link }) => h_flex().id(`chat-session-${key}`).gap(8).items_start().min_w(0)
+        .child(div().flex_none().w(SESSION_LABEL_WIDTH).text_color(t.dim).child(label))
+        .child(link
+          ? div().id(`chat-session-${key}-link`).flex_1().min_w(0).whitespace_normal().text_color(t.accent).cursor_pointer()
+            .accessibility_label(`Open ${value}`)
+            .tooltip("Open the folder · Enter")
+            .hover((s) => s.text_color(t.foreground))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.openFolder(cx);
+            })
+            .child(value)
+          : div().id(`chat-session-${key}-value`).flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(value))));
   }
 
   click(key, cx) {
@@ -2219,7 +2350,16 @@ export default class AgentChat extends View {
   pendingLine(t, key, pending) {
     const marked = pending.state === "refused" || pending.state === "withdrawn";
     const waiting = pending.state === "sending" && Boolean(this.startingState());
-    return div().id(waiting ? `pending-start-${key}` : `pending-line-${key}`).text_size(12).text_color(marked ? t.blocked : t.dim).whitespace_normal().child(pendingText(waiting ? { ...pending, state: "starting" } : pending));
+    const line = div().id(waiting ? `pending-start-${key}` : `pending-line-${key}`).text_size(12).text_color(marked ? t.blocked : t.dim).whitespace_normal().child(pendingText(waiting ? { ...pending, state: "starting" } : pending, { working: this.working(), card: Boolean(this.activeCard()) }));
+    if (pending.state !== "queued" || pending.rushing) return line;
+    const send = div().id(`send-now-${key}`).flex_none().text_size(12).text_color(t.accent).cursor_pointer()
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.state = { ...this.state, selected: key };
+        this.sendNow(pending.qid, cx);
+      })
+      .child("Send now (s)");
+    return v_flex().gap(4).child(line).child(send);
   }
 
   markdown(t, key, item, slots, size) {
@@ -2516,6 +2656,7 @@ export default class AgentChat extends View {
 
   chipKeyDown(event, cx) {
     cx.stop_propagation();
+    if (this.panel && event?.key === "escape") return this.closePanel(cx);
     const action = chipKey(event);
     if (!action) return;
     const step = chipStep(this.files.length, this.chipAt, action);
@@ -2676,6 +2817,7 @@ export default class AgentChat extends View {
           .child(this.controlChips(t))
           .children(this.usageMeter(t))
           .child(div().flex_1())
+          .child(button("chat-compose-session", SESSION_ICON, this.panel ? "Close the session panel" : "Open the session panel", "Session · p in the chat", true, (cx) => this.togglePanel(cx)).when(Boolean(this.panel), (el) => el.bg(t.hover)))
           .when(Boolean(text || this.files.length), (el) => el.child(button("chat-compose-clear", CLEAR_ICON, "Clear the message", "Clear · ⌘⇧⌫", true, (cx) => this.clearDraft(cx))))
           .child(this.sendButton(t, sendIcon, send, (cx) => (send.act === "stop" ? this.stopTurn(cx) : this.sendChat(cx))))))
       .when(Boolean(branch), (el) => el.child(h_flex().id("chat-branch").justify_end().gap(4).items_center().px(4).text_size(11).text_color(t.dim)
@@ -2836,6 +2978,7 @@ export default class AgentChat extends View {
       .child(this.body(t))
       .when(Boolean(starting && this.list?.length), (el) => el.child(this.startingLine(t, starting)))
       .children(this.dock(t))
+      .when(Boolean(this.panel && this.chat), (el) => el.child(this.sessionPanel(t)))
       .when(Boolean(this.viewer), (el) => el.child(this.viewing(t)));
   }
 }

@@ -32,6 +32,8 @@ export function commandOf(text, paths, { id, from, at }) {
   return { ...base, cmd: "user", text: value, paths: files, now: false };
 }
 
+export const sendNowCommand = (qid, { id, from, at }) => ({ protocol: HOST_PROTOCOL, id, from, at, cmd: "send_now", qid });
+
 const unitBytes = (code) => (code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4);
 
 export function pieces(text, max = ARGUMENT_BYTES) {
@@ -127,6 +129,18 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
     trim();
   }
 
+  function rush(command) {
+    const entry = entries.get(command.qid);
+    if (entry?.state !== "queued" || entry.rushing) return false;
+    set(entry, { rushing: command.id, rushWhy: null });
+    return true;
+  }
+
+  function rushFailed(id, why) {
+    const entry = [...entries.values()].find((found) => found.rushing === id);
+    if (entry) set(entry, { rushing: null, rushWhy: why });
+  }
+
   function fail(qid, why) {
     const entry = entries.get(qid);
     if (entry?.state === "sending") set(entry, { state: "refused", why });
@@ -160,6 +174,10 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
   }
 
   function ack(line) {
+    if (line.cmd === "send_now") {
+      if (line.ok === false && line.error !== "already-sent") rushFailed(line.cmd_id, typeof line.error === "string" ? line.error : "refused");
+      return;
+    }
     const entry = entries.get(line.cmd_id);
     if (!entry || !["sending", "refused"].includes(entry.state)) return;
     if (line.ok === false) return set(entry, { state: "refused", why: typeof line.error === "string" ? line.error : "refused", missing: asList(line.paths).filter((path) => typeof path === "string") });
@@ -185,7 +203,7 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
     if (entry.kind === "sent") {
       each(entry.qids, (found) => {
         leaving.delete(found.qid);
-        set(found, { state: "sent", why: null, missing: null });
+        set(found, { state: "sent", why: null, missing: null, now: entry.now === true, rushing: null, rushWhy: null });
       });
     }
     dropLeaving();
@@ -194,7 +212,7 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
       paused = entry.paused === true;
       queue(entry.items);
     } else if (entry.kind === "taken") each(entry.qids, (found) => entries.delete(found.qid));
-    else if (entry.kind === "withdrawn") each(entry.qids, (found) => set(found, { state: entry.requeued === true ? "queued" : "withdrawn", why: null }));
+    else if (entry.kind === "withdrawn") each(entry.qids, (found) => set(found, { state: entry.requeued === true ? "queued" : "withdrawn", why: null, now: false }));
     else if (entry.kind === "bang") bang(entry);
     else if (entry.kind === "bang_result") entries.delete(entry.qid);
     trim();
@@ -219,7 +237,7 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
 
   function itemOf(entry) {
     const detail = entry.kind === "bang" ? `! ${entry.command}` : withPaths(entry.text, entry.paths);
-    return { id: `pending-${entry.qid}`, kind: "prompt", display: "expanded", summary: oneLine(detail), detail, ...(entry.kind === "bang" && entry.command ? { command: entry.command } : {}), pending: { state: entry.state, why: entry.why, missing: entry.missing, paused: entry.state === "queued" && paused } };
+    return { id: `pending-${entry.qid}`, kind: "prompt", display: "expanded", summary: oneLine(detail), detail, ...(entry.kind === "bang" && entry.command ? { command: entry.command } : {}), pending: { qid: entry.qid, state: entry.state, why: entry.why, missing: entry.missing, paused: entry.state === "queued" && paused, now: entry.now === true, rushing: Boolean(entry.rushing), rushWhy: entry.rushWhy ?? null } };
   }
 
   function turns() {
@@ -232,6 +250,8 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
   return {
     check,
     add,
+    rush,
+    rushFailed,
     fail,
     end,
     line,
