@@ -368,19 +368,22 @@ test("rows group into Needs you, Done, Working and Idle in that order, an empty 
   assert.ok(!some.drawn.some(([, text]) => text === "Working"));
 });
 
-test("each row leads with its agent's own title, alone in its tab or not, then its space and tab as space · tab", () => {
+test("each row leads with its agent's own title, alone in its tab or not, and keeps its space and tab as space · tab for its tooltip, or as its title when it has no title of its own", () => {
   live.agents = [agent({ title: "fix login" }), agent({ address: "t2", pane: "p2", tab: "tab2", tab_name: "api" })];
   live.panes = [termPane({ title: "zsh" }), termPane({ pane: "p2", terminal: "t2", tab: "tab2" }), chatPane(), chatPane({ pane: "chat2", tab: "tab3" })];
   const second = "7c2d9e14-5a3b-4f6c-8d1e-9b0a2c3d4e5f";
   live.store[HOSTED_KEY] = { chat1: { session: SESSION }, chat2: { session: second } };
   live.terminals = [host(), host({ address: "t10", labels: { [SESSION_LABEL]: second }, report: { title: "Plan the invoices" } })];
-  const { log } = paint();
+  const { log, tips } = paint();
   const texts = (address) => rowOf(log, address).filter(([kind]) => kind === "text").map(([, text]) => text);
-  assert.deepEqual(texts("t1").slice(0, 2), ["fix login", "acme-shop · 1"], "beside a chat in its tab, the agent's own title, then where it lives");
-  assert.deepEqual(texts("t9").slice(0, 2), ["Fix the checkout test", "acme-shop · 1"], "the chat in the same tab");
+  const tip = (address) => tips.find(([id]) => id === `agent-${address}`)[1];
+  for (const [address, title, place] of [["t1", "fix login", "acme-shop · 1"], ["t9", "Fix the checkout test", "acme-shop · 1"], ["t10", "Plan the invoices", "billing · 1"]]) {
+    assert.equal(texts(address)[0], title, address);
+    assert.ok(!texts(address).includes(place), address);
+    assert.ok(tip(address).includes(place), address);
+  }
   assert.equal(texts("t2")[0], "acme-shop · api", "a named tab alone says only where it lives");
   assert.ok(!texts("t2").includes("api"));
-  assert.deepEqual(texts("t10").slice(0, 2), ["Plan the invoices", "billing · 1"], "a chat alone in another space's tab leads with its own title");
 });
 
 function clocked(t, start) {
@@ -465,7 +468,7 @@ function endChat(list) {
   return paint(false, list);
 }
 
-test("a chat whose host ended after the list saw it live gets a row under Ended, below Idle, with its last title and the chat icon", () => {
+test("a chat whose host ended after the list saw it live gets a row under Ended, below Idle, with its last title, and the chat icon on the rail", () => {
   live.agents = [agent({ status: "idle" })];
   const list = newList();
   const { ids, drawn, log, icons } = endChat(list);
@@ -474,8 +477,9 @@ test("a chat whose host ended after the list saw it live gets a row under Ended,
   assert.deepEqual(live.order, ["t1", ENDED]);
   list.idleOpen = true;
   const open = paint(false, list);
-  assert.deepEqual(rowOf(open.log, ENDED).filter(([kind]) => kind === "text").map(([, text]) => text).slice(0, 2), ["Fix the checkout test", "acme-shop · 1"]);
-  assert.ok(icons.includes(CHAT_PROGRAM.icon));
+  assert.equal(rowOf(open.log, ENDED).find(([kind]) => kind === "text")[1], "Fix the checkout test");
+  assert.ok(!icons.includes(CHAT_PROGRAM.icon));
+  assert.ok(paint(true, list).icons.includes(CHAT_PROGRAM.icon));
   assert.ok(rowOf(log, ENDED));
 });
 
@@ -665,10 +669,12 @@ test("the place reads only the space name when the tab has no name or spaces() d
   live.spaces = [{ id: "s1", name: "acme-shop", machine: null, tabs: [{ id: "tab1", index: 1, name: "" }] }];
   live.panes = [termPane(), termPane({ pane: "p2", terminal: "t2", tab: "tab-gone" })];
   live.agents = [agent({ tab_name: "", title: "fix login" }), agent({ address: "t2", pane: "p2", tab: "tab-gone", tab_name: "", title: "claude" })];
-  const { log } = paint();
-  assert.deepEqual(rowTexts(log, "t1").slice(0, 2), ["fix login", "acme-shop"]);
-  assert.ok(rowTexts(log, "t2").includes("acme-shop"));
-  for (const address of ["t1", "t2"]) assert.ok(!rowTexts(log, address).some((text) => text.includes(" · ")), address);
+  const { log, tips } = paint();
+  assert.equal(rowTexts(log, "t1")[0], "fix login");
+  for (const address of ["t1", "t2"]) {
+    assert.ok(tips.find(([id]) => id === `agent-${address}`)[1].startsWith("acme-shop · "), address);
+    assert.ok(!rowTexts(log, address).some((text) => text.includes(" · ")), address);
+  }
 });
 
 test("the rail tooltip is the place, and a row's tooltip is the place followed by the agent's own title", () => {
@@ -1067,6 +1073,38 @@ test("a branch with no upstream is marked as having none instead of holding zero
   assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ branch: "feature", upstream: false, unpushed: null }));
   git(folder, "checkout", "-q", "--detach");
   assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ branch: null, detached: true, upstream: false, unpushed: null }));
+});
+
+test("a branch with no configured upstream measures its unpushed commits against git's push destination when that remote branch exists, and is marked as having none when it does not", async (t) => {
+  const { clone } = repos(t);
+  const folder = clone("acme-shop");
+  git(folder, "config", "push.default", "current");
+  git(folder, "checkout", "-q", "-b", "feature");
+  writeFileSync(join(folder, "b.txt"), "b\n");
+  git(folder, "add", "b.txt");
+  git(folder, "commit", "-q", "-m", "feature work");
+  globalThis.host.exec = realExec();
+  assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ branch: "feature", upstream: false, unpushed: null }), "no remote branch yet");
+  git(folder, "push", "-q", "origin", "feature");
+  assert.throws(() => git(folder, "config", "branch.feature.merge"));
+  assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ branch: "feature" }));
+  writeFileSync(join(folder, "c.txt"), "c\n");
+  git(folder, "add", "c.txt");
+  git(folder, "commit", "-q", "-m", "more work");
+  assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ branch: "feature", unpushed: 1 }));
+});
+
+test("a configured upstream wins over git's push destination when both exist", async (t) => {
+  const { clone } = repos(t);
+  const folder = clone("acme-shop");
+  git(folder, "config", "push.default", "current");
+  git(folder, "checkout", "-q", "-b", "feature", "--track", "origin/main");
+  writeFileSync(join(folder, "b.txt"), "b\n");
+  git(folder, "add", "b.txt");
+  git(folder, "commit", "-q", "-m", "feature work");
+  git(folder, "push", "-q", "origin", "feature");
+  globalThis.host.exec = realExec();
+  assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ branch: "feature", unpushed: 1 }));
 });
 
 test("a linked worktree takes its main repository's name as its project", async (t) => {
@@ -1656,6 +1694,53 @@ test("a card with no figures yet keeps its head line and draws no project, branc
   const { log, ids } = carded({});
   assert.match(rowTexts(log, "t1")[0], /acme-shop/);
   for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1"]) assert.ok(!ids.includes(id), id);
+});
+
+const textsIn = (node) => typeof node === "string" ? [node] : (node?.children ?? []).flatMap(textsIn);
+const cardLines = (nodes, address) => nodes.get(`agent-${address}`).children[0].children.map(textsIn);
+
+test("line 1 of a card holds only its title and elapsed time, with no agent icon, place or machine, and a remote agent's machine leads line 2 before the project", () => {
+  live.store[HOSTED_KEY] = {};
+  live.agents = [agent({ title: "fix login" }), agent({ address: "devbox/t4", pane: "p4", title: "ship api" })];
+  live.panes = [termPane(), termPane({ pane: "p4", terminal: "devbox/t4" })];
+  live.terminals = [];
+  const { nodes, icons, ids, tips } = carded({ t1: gitFigures(), "devbox/t4": gitFigures({ project: "api" }) });
+  for (const [address, title] of [["t1", "fix login"], ["devbox/t4", "ship api"]]) {
+    const [head] = cardLines(nodes, address);
+    assert.equal(head[0], title, address);
+    assert.equal(head.length, 2, `${address}: the title and the elapsed time`);
+    assert.ok(tips.find(([id]) => id === `agent-${address}`)[1].includes("acme-shop · 1"), address);
+  }
+  assert.deepEqual(cardLines(nodes, "devbox/t4")[1].slice(0, 2), ["devbox", "api"]);
+  hasTip(tips, "machine-devbox/t4");
+  assert.ok(!ids.includes("machine-t1"));
+  assert.ok(!icons.includes(claude.icon));
+});
+
+test("a remote agent with no figures yet still shows its machine on line 2", () => {
+  live.store[HOSTED_KEY] = {};
+  live.agents = [agent({ address: "devbox/t4", pane: "p4", title: "ship api" })];
+  live.panes = [termPane({ pane: "p4", terminal: "devbox/t4" })];
+  live.terminals = [];
+  const { nodes } = carded({});
+  assert.deepEqual(cardLines(nodes, "devbox/t4")[1], ["devbox"]);
+});
+
+test("line 1 draws the helper fold control only for an agent with helpers, and on hover the pin takes the elapsed time's place", () => {
+  live.store[HOSTED_KEY] = {};
+  live.agents = [agent(), agent({ address: "t2", pane: "p2" })];
+  live.panes = [termPane(), termPane({ pane: "p2", terminal: "t2" })];
+  live.terminals = [{ address: "t3", parent: "t1", state: "live", status: "working", name: "scout" }];
+  const list = newList();
+  const plain = paint(false, list);
+  assert.ok(plain.ids.includes("helper-fold-t1"));
+  assert.ok(plain.ids.includes("helper-t1-t3"));
+  assert.ok(!plain.ids.includes("helper-fold-t2"));
+  const [rest] = cardLines(plain.nodes, "t2");
+  list.hovered = "t2";
+  const over = paint(false, list);
+  assert.ok(over.ids.includes("pin-t2"));
+  assert.deepEqual(cardLines(over.nodes, "t2")[0], rest.slice(0, 1));
 });
 
 test("the folded rail draws no figures, even when the store holds them", () => {

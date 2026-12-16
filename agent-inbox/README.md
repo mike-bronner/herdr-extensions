@@ -29,9 +29,9 @@ sidebar for every agent, not only for chats.
 - A helper's status lifts its parent's card into that helper's section, such as
   Needs you. The card's own mark still shows the parent's status.
 - Starts each card with the agent's own title: a chat's title, such as its
-  first prompt, or the title a terminal agent reports. `space · tab` follows
-  in dim text, so you never need the spaces list to find it.
-- Falls back to the tab's label when the agent has no title of its own. A
+  first prompt, or the title a terminal agent reports. Hover the card for
+  `space · tab`, so you never need the spaces list to find it.
+- Falls back to `space · tab` when the agent has no title of its own. A
   program name, a folder path, a `user@host` or the terminal's address does
   not count as a title.
 - On an Ended card, hover to get its buttons:
@@ -57,8 +57,8 @@ sidebar for every agent, not only for chats.
   changes. In Needs you, the agent that has waited longest is first. The order
   survives a restart of the app.
 - Ignores Herdr's agents sort setting, and has no sort button.
-- A chat card has the chat icon, counts in the list's heading, and takes a pin
-  as a terminal agent does.
+- A chat card counts in the list's heading, and takes a pin as a terminal
+  agent does. On the rail it has the chat icon.
 - The **+** button in the list's heading opens
   [`agent-chat`](../agent-chat)'s New chat pane in a new tab. Type the first
   message, pick the project and, if you want, the Claude account, and press
@@ -81,21 +81,25 @@ sidebar for every agent, not only for chats.
 Each card has a border, a gap from the next card, and the terminals' background
 color.
 
-1. The agent's icon, its title, `space · tab` in dim text, the machine for a
-   remote agent, the helper fold, the age and the status mark. Hover shows the
-   pin, or an Ended card's buttons, in place of the age.
-2. The project and the branch on the left. On the right, the count of
-   uncommitted files and the count of unpushed commits, each only when it is
-   above zero. Hover a figure for its name.
+1. The title, the age and the status mark. An agent with helpers also has the
+   helper fold. Hover shows the pin, or an Ended card's buttons, in place of
+   the age. The title is the only text in the theme's foreground color, and an
+   idle or ended card's title is muted.
+2. The machine for a remote agent, then the project and the branch on the
+   left. On the right, the count of uncommitted files and the count of
+   unpushed commits, each only when it is above zero. The counts stay as dim as
+   the branch. Hover a figure for its name.
    - The list reads the folder the agent's program runs in, on the agent's
      machine. When Herdr does not tell that folder, it reads the terminal's
      folder.
    - A detached HEAD shows `detached` in place of the branch.
-   - A branch with no upstream shows `no upstream` on the right, in place of
-     the unpushed count.
+   - Unpushed commits count against the branch's upstream. A branch with no
+     upstream counts against git's push destination (`@{push}`), when that
+     remote branch exists, as with `push.autoSetupRemote`. A branch with
+     neither shows `no upstream` on the right, in place of the count.
    - A folder outside git shows only the folder's name.
-   - The line stays empty until the first read finishes, or when the list
-     knows no folder for the agent.
+   - Apart from the machine, the line stays empty until the first read
+     finishes, or when the list knows no folder for the agent.
    - On a narrow sidebar, the project, the branch and `no upstream` shorten
      with an ellipsis, and the line never runs past the card's edge.
 

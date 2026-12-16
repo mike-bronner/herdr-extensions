@@ -45,7 +45,11 @@ export async function readFigures(on, cwd) {
   }
   if (common.code !== 0 || status.code !== 0) throw new Error(common.stderr || status.stderr || "git failed");
   const repo = common.stdout.trim();
-  return { figures: figuresFrom(repo, status.stdout), repo };
+  const figures = figuresFrom(repo, status.stdout);
+  if (figures.upstream || !figures.branch) return { figures, repo };
+  const ahead = await exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{push}"], { cwd, on });
+  const counts = ahead.code === 0 ? /^(\d+)\s+\d+$/.exec(ahead.stdout.trim()) : null;
+  return { figures: counts ? { ...figures, upstream: true, unpushed: Number(counts[1]) } : figures, repo };
 }
 
 export class AgentFigures {
