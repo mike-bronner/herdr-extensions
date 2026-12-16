@@ -107,6 +107,17 @@ test("an open under checking binds nothing, and the next real open still binds",
   assert.deepEqual(real.cx.bound, [TAB_BINDINGS]);
 });
 
+test("open binds tab to toggle down and shift-tab to toggle up, inside the filter input and outside it, and nothing else", async () => {
+  const { cx } = open(await appRun());
+  const triples = cx.bound.flat().map(({ context, keystroke, action }) => [context, keystroke, action]);
+  assert.deepEqual(triples.sort(), [
+    ["ProjectFinder > Input", "shift-tab", "project_finder_toggle_up"],
+    ["ProjectFinder > Input", "tab", "project_finder_toggle_down"],
+    ["ProjectFinder", "shift-tab", "project_finder_toggle_up"],
+    ["ProjectFinder", "tab", "project_finder_toggle_down"],
+  ]);
+});
+
 test("the panel root declares the context every tab binding names, and handles every bound action", async () => {
   const { view } = open(await appRun());
   const calls = rootCalls(view);
@@ -170,4 +181,15 @@ test("tab and shift-tab on an empty list change nothing and do not throw", async
   shiftTab(filteredOut.view, filteredOut.cx);
   assert.deepEqual(filteredOut.checked(), [false, false]);
   assert.equal(filteredOut.view.at, 0);
+});
+
+test("tab on a filtered list checks the entry behind the cursor row and no other entry", async () => {
+  const { view, cx, checked } = await listed(3);
+  view.input.text = "p2";
+  view.input.handlers.change({}, cx);
+  assert.deepEqual(view.shown.map((r) => r.index), [2]);
+  assert.equal(view.at, 0);
+  tab(view, cx);
+  assert.deepEqual(checked(), [false, false, true]);
+  assert.equal(view.at, 0);
 });
