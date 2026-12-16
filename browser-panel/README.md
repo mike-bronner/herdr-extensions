@@ -107,6 +107,10 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
   - Escape gives the keyboard back to the pane below.
   - The focused control shows a ring in the theme's accent color. The ring
     shows only while the keyboard is in the row.
+  - In the sheet style, the active tab sits on the program's own background,
+    or on the theme background. When the accent is below 3:1 against that
+    background, the ring on the tab and its close button turns black or
+    white, whichever contrasts more.
 - **Toolbar style.** Set `"style": "toolbar"` in the block's props:
   `"content": { "mod": "sheet-tabs-browser", "props": { "style": "toolbar" } }`.
   - The space name and a subtitle sit at the leading edge. The subtitle

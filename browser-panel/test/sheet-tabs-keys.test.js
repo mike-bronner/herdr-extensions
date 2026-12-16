@@ -35,7 +35,7 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 let stored;
 globalThis.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, String(value)) };
 const MAIN = "../mods/sheet-tabs-browser/main.js";
-const { default: Tabs, statusMark, subtitle } = await import(MAIN);
+const { default: Tabs, statusMark, subtitle, contrast } = await import(MAIN);
 const { BINDINGS, KEY_CONTEXT, current, move } = await import("../mods/sheet-tabs-browser/focus.js");
 
 const COLORS = ["background", "foreground", "muted", "dim", "accent", "working", "blocked", "done", "raised", "hover", "selected", "border"];
@@ -635,6 +635,52 @@ for (const [style, props] of STYLES) {
     assert.deepEqual(commands, []);
   });
 }
+
+test("contrast gives the WCAG ratio of two colours, in either order", () => {
+  assert.equal(contrast("#000000", "#ffffff"), 21);
+  assert.equal(contrast("#ffffff", "#000000"), 21);
+  assert.equal(contrast("#777777", "#777777"), 1);
+  assert.ok(Math.abs(contrast("#767676", "#ffffff") - 4.54) < 0.01);
+});
+
+const hex = (n) => n.toString(16).padStart(2, "0");
+const GROUNDS = [
+  ...Array.from({ length: 18 }, (_, i) => `#${hex(i * 15).repeat(3)}`),
+  "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#00ffff", "#ff00ff",
+  "#3366cc", "#e0a030", "#1e1e2e", "#fdf6e3", "#0052ac", "#8dc4ff", "#000080",
+];
+const ACCENTS = ["#0052ac", "#8dc4ff", "#000080", "#777777"];
+const ringColor = (node) => node.calls.filter(([call]) => call === "border_color").at(-1)?.[1];
+
+test("in the sheet style, the ring on the active tab and its close button reaches 3:1 against the program's background, light or dark", () => {
+  assert.ok(ACCENTS.every((accent) => GROUNDS.some((ground) => contrast(accent, ground) < 3)));
+  for (const accent of ACCENTS) {
+    for (const ground of GROUNDS) {
+      const { tabs, cx } = focusedView({}, { theme: () => ({ ...fullTheme, accent }), panes: () => [{ id: "p1", tab: "b", program_background: ground }] });
+      for (const id of ["tab-b", "close-b"]) {
+        if (id === "close-b") press(tabs, cx, "right");
+        assert.equal(ringOn(tabs, cx), id);
+        const color = ringColor(find(tabs.render(cx), id));
+        assert.ok(contrast(color, ground) >= 3, JSON.stringify({ accent, ground, id, color }));
+      }
+    }
+  }
+});
+
+test("in the sheet style, the ring on the active tab reaches 3:1 against the theme background when no program colours the sheet", () => {
+  for (const [accent, background] of [["#000005", "#000001"], ["#f0f0f0", "#ffffff"], ["#0052ac", "#1e1e2e"]]) {
+    const { tabs, cx } = focusedView({}, { theme: () => ({ ...fullTheme, accent, background }) });
+    const color = ringColor(find(tabs.render(cx), "tab-b"));
+    assert.ok(contrast(color, background) >= 3, JSON.stringify({ accent, background, color }));
+  }
+});
+
+test("in the sheet style, a tab row without the keyboard draws no ring, even on a program's background", () => {
+  reset({ panes: () => [{ id: "p1", tab: "b", program_background: "#101010" }] });
+  const cx = makeCx();
+  const root = view({}, cx).render(cx);
+  assert.deepEqual(all(root).filter((n) => n.calls?.some(([call]) => call === "border_color")).flatMap((n) => n.ids), []);
+});
 
 test("in the sheet style, a row too narrow for the close button and the panel buttons leaves them out of keyboard reach", () => {
   const { tabs, cx } = focusedView({});

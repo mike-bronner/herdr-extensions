@@ -253,6 +253,10 @@ look in that tab bar:
   runs `pane.go` down. Only the controls the row shows are reachable: a narrow
   row leaves out the close button and the panel buttons it hides. The focused
   control gets a 2px `accent` border, only while the row has the keyboard.
+  In the sheet style, the active tab and its close button sit on the sheet's
+  ground, `program_background` or else the theme `background`. When `accent`
+  is below 3:1 against that ground, their ring is black or white instead,
+  whichever has the higher WCAG contrast.
 - **Toolbar style**, in `sheet-tabs-browser` with the prop
   `"style": "toolbar"`. Any other value, or no prop, keeps the sheet style.
   The space name sits at the leading edge over a subtitle, such as

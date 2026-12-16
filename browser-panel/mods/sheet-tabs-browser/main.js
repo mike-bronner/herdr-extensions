@@ -37,12 +37,22 @@ export function subtitle(tabs) {
   return [`${tabs.length} ${tabs.length === 1 ? "tab" : "tabs"}`, count("blocked") && `${count("blocked")} ${count("blocked") === 1 ? "needs" : "need"} you`, count("working") && `${count("working")} working`].filter(Boolean).join(" · ");
 }
 
-function inkOn(hex) {
+function luminance(hex) {
   const lin = v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
   const [r, g, b] = [1, 3, 5].map(i => lin(parseInt(hex.slice(i, i + 2), 16)));
-  const light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return (light + 0.05) / 0.05 >= 1.05 / (light + 0.05) ? "#000000" : "#ffffff";
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
+
+export function contrast(a, b) {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+function inkOn(hex) {
+  return contrast(hex, "#000000") >= contrast(hex, "#ffffff") ? "#000000" : "#ffffff";
+}
+
+const ringOn = (accent, ground) => contrast(accent, ground) >= 3 ? accent : inkOn(ground);
 
 function mix(background, foreground, weight) {
   return "#" + [1, 3, 5].map(i => {
@@ -294,7 +304,7 @@ export default class Tabs extends View {
     const narrowTab = tabWidth < 145;
     const panelButtons = panelIcons ? Object.keys(PANELS).filter(id => panels.includes(id)) : [];
     const { ring, act, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active && !narrowTab, panelButtons, panelOn });
-    const focusRing = el => el.border_2().border_color(t.accent);
+    const focusRing = (el, ground) => el.border_2().border_color(ground ? ringOn(t.accent, ground) : t.accent);
     const inset = (id, px) => px - (ring(id) ? 2 : 0);
 
     const stop = (_e, cx) => cx.stop_propagation();
@@ -311,6 +321,7 @@ export default class Tabs extends View {
       const program = lead?.program;
       const name = label(c, lead);
       const programSheet = c.active && sheetColor;
+      const ground = c.active && (sheetColor ?? t.background);
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
       const id = `tab-${c.id}`, close = `close-${c.id}`;
@@ -319,7 +330,7 @@ export default class Tabs extends View {
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
         .text_color(ink)
-        .when(ring(id), focusRing), c, i, shown, space)
+        .when(ring(id), el => focusRing(el, ground)), c, i, shown, space)
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
           .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))))
         .child(div().min_w(0).max_w(170).truncate().child(name))
@@ -329,7 +340,7 @@ export default class Tabs extends View {
         .when(c.active && !squeeze, el => el.child(div().id(close).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
           .accessibility_label("Close tab").tooltip("Close tab")
           .on_mouse_down("left", stop).on_click(act(close)).child(svg("mods/pane/close.svg").size(12))
-          .when(ring(close), el => focusRing(el.rounded(4)))));
+          .when(ring(close), el => focusRing(el.rounded(4), ground))));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(c.active && !compact, el => el.px(9))
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
