@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, FAILURE_LIMIT, FAILURE_LINES, PAGE, WINDOW, activity, callState, failureOf, ranState, tookText, allot, localImage, palette, say, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, latest, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, FAILURE_LIMIT, FAILURE_LINES, PAGE, WINDOW, activity, callState, failureOf, ranState, tookText, allot, localImage, palette, say, fenced, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, latest, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 
@@ -99,6 +99,21 @@ test("localImage resolves a relative path against the entry's working folder, an
   assert.deepEqual(pieces("![a](docs/a.png)", HOME), [{ text: "![a](docs/a.png)" }]);
 });
 
+test("fenced splits each fenced code block out of the text, with its body to copy and its language", () => {
+  assert.deepEqual(fenced("Run this:\n\n```bash title\nnpm test\nnpm run lint\n```\n\nThen this."), [
+    { text: "Run this:\n" },
+    { text: "```bash title\nnpm test\nnpm run lint\n```", code: "npm test\nnpm run lint", info: "bash" },
+    { text: "\nThen this." },
+  ]);
+  assert.deepEqual(fenced("````md\n```js\nx\n```\n````"), [{ text: "````md\n```js\nx\n```\n````", code: "```js\nx\n```", info: "md" }], "a longer fence holds a shorter one");
+  assert.deepEqual(fenced("  ```\n  a\n    b\n c\n  ```"), [{ text: "  ```\n  a\n    b\n c\n  ```", code: "a\n  b\nc", info: "" }], "the fence's indent comes off each line, and no more");
+  assert.deepEqual(fenced("Partial:\n```py\nprint(1)"), [{ text: "Partial:" }, { text: "```py\nprint(1)", code: "print(1)", info: "py" }], "a fence still open runs to the end");
+  assert.deepEqual(fenced("```\na\n```\n\n~~~\nb\n~~~"), [{ text: "```\na\n```", code: "a", info: "" }, { text: "~~~\nb\n~~~", code: "b", info: "" }], "blank lines between blocks make no text part");
+  assert.deepEqual(fenced("```\n```"), [{ text: "```\n```", code: "", info: "" }]);
+  for (const text of ["Use ```js x``` inline", "    ```\n    indented code\n    ```", "", "plain"]) assert.deepEqual(fenced(text), [{ text }], text);
+  assert.deepEqual(fenced(null), []);
+});
+
 test("pieces lifts a local image that stands on its own line, and leaves every other image in the text", () => {
   assert.deepEqual(pieces("Before\n![shot](/shots/a.png)\nAfter", HOME), [{ text: "Before" }, { path: "/shots/a.png", line: "![shot](/shots/a.png)" }, { text: "After" }]);
   assert.deepEqual(pieces("![a](</shots/my shot.png>)", HOME), [{ path: "/shots/my shot.png", line: "![a](</shots/my shot.png>)" }]);
@@ -110,10 +125,10 @@ test("pieces lifts a local image that stands on its own line, and leaves every o
     "> ![x](/shots/a.png)",
     "![x](/shots/a.png) ![y](/shots/b.png)",
     "![x](shots/a.png)",
-    "```\n![x](/shots/a.png)\n```",
-    "~~~~\n```\n![x](/shots/a.png)\n~~~~",
   ]) assert.deepEqual(pieces(markdown, HOME), [{ text: markdown }], markdown);
-  assert.deepEqual(pieces("```\ncode\n```\n![x](/shots/a.png)", HOME), [{ text: "```\ncode\n```" }, { path: "/shots/a.png", line: "![x](/shots/a.png)" }]);
+  assert.deepEqual(pieces("```\n![x](/shots/a.png)\n```", HOME), [{ text: "```\n![x](/shots/a.png)\n```", code: "![x](/shots/a.png)", info: "" }]);
+  assert.deepEqual(pieces("~~~~\n```\n![x](/shots/a.png)\n~~~~", HOME), [{ text: "~~~~\n```\n![x](/shots/a.png)\n~~~~", code: "```\n![x](/shots/a.png)", info: "" }]);
+  assert.deepEqual(pieces("```\ncode\n```\n![x](/shots/a.png)", HOME), [{ text: "```\ncode\n```", code: "code", info: "" }, { path: "/shots/a.png", line: "![x](/shots/a.png)" }]);
   assert.deepEqual(pieces("", HOME), [{ text: "" }]);
   assert.deepEqual(pieces(null, HOME), []);
 });
@@ -418,7 +433,7 @@ const noJson = (blocks) => {
 test("detailView shows a Bash call as its description, its command and its output", () => {
   const blocks = detailView(call("Bash", { command: "git status --short", description: "Show working tree status", timeout: 120000 }, "M agent-chat/README.md"));
   assert.deepEqual(blocks[0], { text: "Show working tree status", markdown: true });
-  assert.deepEqual(labelled(blocks, "Command"), { label: "Command", text: "git status --short", code: true });
+  assert.deepEqual(labelled(blocks, "Command"), { label: "Command", text: "git status --short", code: true, lang: "bash" });
   assert.deepEqual(pairsOf(blocks), [["Timeout", "120000"]]);
   assert.deepEqual(labelled(blocks, "Output"), { label: "Output", text: "M agent-chat/README.md", code: true, result: true });
   noJson(blocks);
@@ -525,6 +540,8 @@ test("bounded caps a detail by lines and characters across its blocks, and all s
   assert.deepEqual(bounded(exact), { blocks: exact, more: 0 });
   const all = [{ text: long, code: true }];
   assert.deepEqual(bounded(all, true), { blocks: all, more: 0 });
+  assert.equal(cut.blocks[1].full, long, "a cut block keeps its whole text to copy");
+  assert.equal(wide.blocks[0].full, "x".repeat(DETAIL_LIMIT + 7));
   const split = bounded([{ text: "a\n".repeat(DETAIL_LINES - 1), code: true }, { text: "b\nc\nd", code: true }]);
   assert.deepEqual([split.blocks.length, split.more], [1, "b\nc\nd".length]);
 });
@@ -662,6 +679,7 @@ test("a streaming Bash result shows its newest lines, or its newest characters, 
   const shown = cut.blocks.find((block) => block.label === "Output").text.split("\n");
   assert.deepEqual(shown, Array.from({ length: RESULT_LINES }, (_, i) => `out ${30 - RESULT_LINES + i}`));
   assert.equal(cut.more, output.length - shown.join("\n").length);
+  assert.equal(cut.blocks.find((block) => block.label === "Output").full, output, "the newest lines shown still copy as the whole output");
   assert.equal(bounded(detailView(running), true).blocks.find((block) => block.label === "Output").text, output);
   const line = `${"z".repeat(RESULT_LIMIT * 2)}end`;
   const wide = bounded(detailView({ ...running, result: line })).blocks.find((block) => block.label === "Output").text;

@@ -117,21 +117,45 @@ export function localImage(target, home, cwd) {
   return path.startsWith("/") && !path.startsWith("//") && !path.includes("\0") && PICTURE.test(path) ? normal(path) : null;
 }
 
-export function pieces(markdown, home, cwd) {
+export function fenced(markdown) {
   const out = [];
-  const text = (line) => {
-    const last = out[out.length - 1];
-    if (last && "text" in last) last.text += `\n${line}`;
-    else out.push({ text: line });
-  };
   let fence = null;
+  let block = null;
   for (const line of typeof markdown === "string" ? markdown.split("\n") : []) {
     const at = fenceAt(fence, line);
+    if (block) {
+      block.text += `\n${line}`;
+      if (at.fence) block.lines.push(line.replace(new RegExp(`^ {0,${block.indent}}`), ""));
+      else block = null;
+    } else if (at.fence) {
+      block = { text: line, lines: [], indent: /^ */.exec(line)[0].length, info: line.trim().slice(at.fence.length).trim().split(/\s+/)[0] };
+      out.push(block);
+    } else if (out.length && !out[out.length - 1].lines) {
+      out[out.length - 1].text += `\n${line}`;
+    } else {
+      out.push({ text: line });
+    }
     fence = at.fence;
-    const image = at.code ? null : IMAGE_LINE.exec(line);
-    const path = image ? localImage(image[1] ?? image[2], home, cwd) : null;
-    if (path) out.push({ path, line });
-    else text(line);
+  }
+  const parts = out.map((part) => (part.lines ? { text: part.text, code: part.lines.join("\n"), info: part.info } : part));
+  return parts.length > 1 ? parts.filter((part) => "code" in part || part.text.trim()) : parts;
+}
+
+export function pieces(markdown, home, cwd) {
+  const out = [];
+  for (const part of fenced(markdown)) {
+    if ("code" in part) {
+      out.push(part);
+      continue;
+    }
+    for (const line of part.text.split("\n")) {
+      const image = IMAGE_LINE.exec(line);
+      const path = image ? localImage(image[1] ?? image[2], home, cwd) : null;
+      const last = out[out.length - 1];
+      if (path) out.push({ path, line });
+      else if (last && "text" in last && !("code" in last)) last.text += `\n${line}`;
+      else out.push({ text: line });
+    }
   }
   return out;
 }
@@ -207,7 +231,7 @@ const diff = (title, before, after) => ({
 const TODO = { completed: "☑", in_progress: "◐" };
 
 const SPECS = {
-  Bash: { prose: ["description"], code: ["command"], result: "Output" },
+  Bash: { prose: ["description"], code: ["command"], lang: "bash", result: "Output" },
   Read: { pairs: ["file_path"], result: "Content" },
   Write: { pairs: ["file_path"], code: ["content"] },
   Edit: { pairs: ["file_path"], extra: (input) => [diff("Change", input.old_string, input.new_string)], skip: ["old_string", "new_string"] },
@@ -248,7 +272,7 @@ function callView(item) {
   for (const key of take(spec.prose, filled)) blocks.push({ text: input[key], markdown: true, ...(key === "description" ? {} : { label: label(key) }) });
   const pairs = take(spec.pairs, (value) => pairable(value) && value !== "").map((key) => [label(key), short(input[key])]);
   if (pairs.length) blocks.push({ pairs });
-  for (const key of take(spec.code, filled)) blocks.push({ label: label(key), text: input[key], code: true });
+  for (const key of take(spec.code, filled)) blocks.push({ label: label(key), text: input[key], code: true, ...(spec.lang ? { lang: spec.lang } : {}) });
   if (spec.extra) blocks.push(...spec.extra(input).filter((block) => block.text));
   blocks.push(...fields(input, used));
   const data = Object.hasOwn(SPECS, item.name) ? null : parsed(item.result);
@@ -319,7 +343,7 @@ export function bounded(blocks, all = false, most = { lines: DETAIL_LINES, chars
   const growing = blocks.find((block) => block.result && block.newest);
   const start = growing ? newestAt(growing.text, RESULT_LINES, RESULT_LIMIT) : 0;
   if (start > 0) {
-    const shown = bounded(blocks.map((block) => (block === growing ? { ...block, text: block.text.slice(start), newest: false } : block)), false, most);
+    const shown = bounded(blocks.map((block) => (block === growing ? { ...block, text: block.text.slice(start), full: block.full ?? block.text, newest: false } : block)), false, most);
     return { blocks: shown.blocks, more: shown.more + start };
   }
   const tail = blocks.find((block) => block.result);
@@ -343,7 +367,7 @@ export function bounded(blocks, all = false, most = { lines: DETAIL_LINES, chars
       continue;
     }
     const end = cutAt(block.text, lines, chars);
-    out.push(end < block.text.length ? { ...block, text: block.text.slice(0, end) } : block);
+    out.push(end < block.text.length ? { ...block, text: block.text.slice(0, end), full: block.full ?? block.text } : block);
     more += block.text.length - end;
     lines -= block.text.slice(0, end).split("\n").length;
     chars -= end;

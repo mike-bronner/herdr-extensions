@@ -944,6 +944,7 @@ test("a shell command recorded with its output shows as one ! command entry hold
   assert.deepEqual(byId(turns, "b-1:0").output, { text: "⛅️ wrangler 4.163.0\nSuccessfully logged out.", error: "" });
   assert.deepEqual(turns[0].items.map((item) => item.id), ["b-1:0"]);
   assert.deepEqual([byId(turns, "b-2:0").detail, byId(turns, "b-2:0").output], ["! rm /x/capture", { text: "", error: "" }]);
+  assert.deepEqual([byId(turns, "b-1:0").command, byId(turns, "b-2:0").command], ["npx --yes wrangler@4 logout", "rm /x/capture"], "each ! entry keeps its command alone, to show as a shell block");
   assert.deepEqual(row(turns, "b-3:0"), ["note", "folded", "Command output: Output too large (60.4KB). Full output saved to: /x/tool-results/b.txt", "Output too large (60.4KB). Full output saved to: /x/tool-results/b.txt"]);
   assert.deepEqual(noTag(turns), []);
 });
@@ -968,6 +969,7 @@ test("a slash command shows as one entry naming the command and its arguments, h
   assert.deepEqual(items(turns).map((item) => [item.id, item.kind, item.summary]), [["c-1:0", "prompt", "/reload-plugins"], ["c-4:0", "prompt", "/review 42"]]);
   assert.deepEqual(byId(turns, "c-1:0").output, { text: "Reloaded: 6 plugins · 31 skills · 21 agents\n`herdr-agent-chat@herdr-extensions` re-read from its folder: `plugin`", error: "" });
   assert.deepEqual(byId(turns, "c-4:0").output, { text: "Review queued", error: "No pull request 42" });
+  assert.ok(!("command" in byId(turns, "c-4:0")), "a slash command is no shell command");
   assert.deepEqual(tagged(turns), []);
 });
 

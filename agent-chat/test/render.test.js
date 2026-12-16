@@ -4,13 +4,14 @@ import { register } from "node:module";
 
 const element = `const record = globalThis.chatRecord = globalThis.chatRecord ?? { calls: [] };
 const el = (kind, ...arg) => {
-  const node = { kind, ids: [], kids: [] };
+  const node = { kind, args: arg, ids: [], kids: [], calls: [] };
   record.calls.push([kind, ...arg]);
   const e = new Proxy(node, { get(t, name) {
     if (name in t) return t[name];
     if (name === "then") return undefined;
     return (...a) => {
       record.calls.push([name, ...a]);
+      t.calls.push([name, ...a]);
       if (name === "id") t.ids.push(a[0]);
       if (name === "child") t.kids.push(a[0]);
       if (name === "children") t.kids.push(...(Array.isArray(a[0]) ? a[0] : [a[0]]));
@@ -49,6 +50,7 @@ const { freshState } = await import("../mods/agent-chat/card.js");
 const { freshApproval } = await import("../mods/agent-chat/approval.js");
 const { cardOf } = await import("../mods/agent-chat/requests.js");
 const { FIT } = await import("../mods/agent-chat/viewer.js");
+const { codeFence } = await import("../mods/agent-chat/panel.js");
 
 const COLORS = ["background", "foreground", "muted", "dim", "accent", "border", "surface", "raised", "selection", "selected", "hover", "working", "blocked"];
 const fullTheme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i).padStart(6, "0")}`]));
@@ -397,4 +399,140 @@ test("a ! line with no output still shows its outcome beside its no-output line,
   assert.ok(failed.includes("ran-error-b-empty") && failed.includes("output-b-empty"), JSON.stringify(failed));
   const plain = drawCalls({ list: [prompt({ text: "", error: "" })] }).inRow("b-empty");
   assert.ok(plain.includes("output-b-empty") && !plain.some((id) => id.startsWith("ran-")), JSON.stringify(plain));
+});
+
+function clipboard() {
+  const cx = { copied: [], stopped: 0, notified: 0, wakes: [] };
+  return Object.assign(cx, {
+    write_to_clipboard: (text) => cx.copied.push(text),
+    stop_propagation: () => { cx.stopped += 1; },
+    notify: () => { cx.notified += 1; },
+    spawn: (body) => body({ sleep: () => new Promise((wake) => cx.wakes.push(wake)), notify: () => { cx.notified += 1; } }),
+  });
+}
+
+const copiesIn = (node) => descendants(node).filter((each) => each.ids.some((id) => id.startsWith("copy-")));
+const press = (node, cx) => node.calls.find(([name]) => name === "on_click").at(-1)(null, cx);
+const fencesIn = (node) => descendants(node).filter((each) => each.kind === "markdown").map((each) => each.args[1]);
+
+function copyAll(node) {
+  const cx = clipboard();
+  for (const button of copiesIn(node)) press(button, cx);
+  return cx;
+}
+
+test("a Bash call shows its command as a bash code block and its output in a block of its own, and each copies alone, the output whole", () => {
+  const output = Array.from({ length: 40 }, (_, n) => `line ${n}`).join("\n");
+  const list = [{ id: "c-sh", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls -la /work", description: "List" }, result: output, status: "done", took: 5 }];
+  const { byId } = drawCalls({ list, open: ["c-sh"] });
+  const detail = byId.get("detail-c-sh");
+  assert.ok(fencesIn(detail).includes(codeFence("ls -la /work", "bash")), JSON.stringify(fencesIn(detail)));
+  assert.ok(!textIn(detail).includes(output), "the output is cut in the view");
+  assert.deepEqual(copyAll(detail).copied.sort(), [output, "ls -la /work"].sort());
+});
+
+test("copying shows a brief mark on that control only, keeps the row as it was, and the mark goes once its time is up", async () => {
+  const list = [{ id: "c-sh", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls" }, result: "a\nb", status: "done" }];
+  const { view, byId } = drawCalls({ list, open: ["c-sh"] });
+  const [first, second] = copiesIn(byId.get("detail-c-sh"));
+  const mark = (node) => `copied-${node.ids.find((id) => id.startsWith("copy-")).slice("copy-".length)}`;
+  const before = view.state;
+  const cx = clipboard();
+  press(first, cx);
+  assert.equal(cx.stopped, 1, "the click does not reach the row");
+  assert.equal(view.state, before, "the row stays open and selected as it was");
+  const drawn = () => new Set(descendants(view.render()).flatMap((node) => node.ids));
+  assert.ok(drawn().has(mark(first)));
+  assert.ok(!drawn().has(mark(second)));
+  const shown = cx.notified;
+  cx.wakes.shift()();
+  await new Promise((done) => setImmediate(done));
+  assert.ok(!drawn().has(mark(first)));
+  assert.ok(cx.notified > shown, "the panel redraws when the mark goes");
+});
+
+test("a newer copy keeps its mark when an older one's time runs out", async () => {
+  const list = [{ id: "c-sh", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls" }, result: "a\nb", status: "done" }];
+  const { view, byId } = drawCalls({ list, open: ["c-sh"] });
+  const [first, second] = copiesIn(byId.get("detail-c-sh"));
+  const cx = clipboard();
+  press(first, cx);
+  press(second, cx);
+  cx.wakes.shift()();
+  await new Promise((done) => setImmediate(done));
+  const ids = new Set(descendants(view.render()).flatMap((node) => node.ids));
+  assert.ok(ids.has(`copied-${second.ids.find((id) => id.startsWith("copy-")).slice("copy-".length)}`));
+});
+
+test("every fenced code block in a reply, a prompt and a folded detail copies its code without the fence", () => {
+  const list = [
+    { id: "p-code", kind: "prompt", display: "expanded", summary: "Fix", detail: "Fix this:\n```js\nlet a = 1;\n```" },
+    { id: "a-code", kind: "reply", display: "expanded", summary: "Try", detail: "Try:\n\n```sh\nnpm test\n```\n\nThen:\n\n~~~\nnpm run lint\n~~~" },
+    { id: "s-code", kind: "tool", display: "folded", name: "Skill", summary: "Skill", input: { skill: "x" }, result: "ok", status: "done", loaded: "Run:\n```bash\nmake\n```" },
+  ];
+  const { byId } = drawCalls({ list, open: ["s-code"] });
+  assert.deepEqual(copyAll(byId.get("you-p-code")).copied, ["let a = 1;"]);
+  assert.deepEqual(copyAll(byId.get("reply-a-code")).copied, ["npm test", "npm run lint"]);
+  assert.ok(fencesIn(byId.get("reply-a-code")).some((text) => text.includes("Try:")), "the text around the blocks still shows");
+  assert.ok(copyAll(byId.get("detail-s-code")).copied.includes("make"));
+});
+
+test("a ! line shows its command as a bash code block in its bubble, copied apart from its output and error output", () => {
+  const list = [{ id: "b-cmd", kind: "prompt", display: "expanded", summary: "! git status", detail: "! git status", command: "git status", output: { text: "clean", error: "warn", status: "done", took: 3 } }];
+  const { byId, inRow } = drawCalls({ list });
+  const bubble = byId.get("you-b-cmd");
+  assert.ok(fencesIn(bubble).includes(codeFence("git status", "bash")), JSON.stringify(fencesIn(bubble)));
+  assert.deepEqual(copyAll(bubble).copied.sort(), ["clean", "git status", "warn"]);
+  assert.ok(inRow("b-cmd").includes("ran-done-b-cmd"), "the outcome mark still shows");
+});
+
+test("a prompt whose command is missing or not text shows its text as before", () => {
+  for (const command of [undefined, null, "", 3]) {
+    const list = [{ id: "b-x", kind: "prompt", display: "expanded", summary: "! ls", detail: "! ls", command, output: { text: "a", error: "" } }];
+    const { byId } = drawCalls({ list });
+    assert.ok(fencesIn(byId.get("you-b-x")).includes("! ls"), String(command));
+  }
+});
+
+test("every markdown view keeps raw HTML off and links inert, code blocks included", () => {
+  const list = [
+    { id: "a-code", kind: "reply", display: "expanded", summary: "Try", detail: "<b>x</b> [link](https://tracker.test)\n```sh\nnpm test\n```" },
+    { id: "b-cmd", kind: "prompt", display: "expanded", summary: "! ls", detail: "! ls", command: "ls", output: { text: "a", error: "" } },
+    { id: "c-sh", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls", description: "List `it`" }, result: "a", status: "done", loaded: "```\nx\n```" },
+  ];
+  const trees = [descendants(render({ cards: [] }).render()), descendants(drawCalls({ list, open: ["c-sh"] }).view.render())];
+  const views = trees.flat().filter((node) => node.kind === "markdown");
+  assert.ok(views.some((node) => node.args[0].startsWith("code-md-")), "code blocks are among them");
+  for (const node of views) {
+    assert.ok(node.calls.some(([name, value]) => name === "raw_html" && value === false), node.args[0]);
+    assert.ok(node.calls.some(([name, handler]) => name === "on_link_click" && typeof handler === "function"), node.args[0]);
+  }
+});
+
+test("a ! line's command reserves no thumbnail for an image line in it, so an older row's thumbnail still draws", () => {
+  const list = [
+    { id: "a-old", kind: "reply", display: "expanded", summary: "Shot", detail: "![old](/shots/old.png)" },
+    { id: "b-img", kind: "prompt", display: "expanded", summary: "! echo", detail: "! echo\n![a](/abs/x.png)", command: "echo\n![a](/abs/x.png)", output: { text: "", error: "" } },
+  ];
+  const { view } = open({ feed: feed([{ prompt: list[0], items: list }]), cards: [] });
+  const ids = descendants(view.render()).flatMap((node) => node.ids);
+  const row = view.list.find((each) => each.item.id === "b-img");
+  assert.equal(view.previewCount(row), 0);
+  assert.ok(ids.some((id) => id.startsWith("img-a-old")), JSON.stringify(ids.filter((id) => id.startsWith("img-"))));
+  assert.ok(!ids.some((id) => id.startsWith("img-b-img")));
+});
+
+test("the Ended bar's unsent text copies whole, without the fence, and its view keeps raw HTML off and links inert", () => {
+  const text = `${"x".repeat(600)}\n<b>y</b>`;
+  const { view } = open({ cards: [] });
+  view.chat = { ...view.chat, end: { kind: "ended", reason: "session-not-found", unsent: [{ qid: null, text, paths: ["/work/a.md"] }] } };
+  const nodes = descendants(view.render());
+  const button = nodes.find((node) => node.ids.includes("copy-chat-ended-unsent-0"));
+  assert.ok(button);
+  const cx = clipboard();
+  press(button, cx);
+  assert.deepEqual(cx.copied, [`${text}\n/work/a.md`]);
+  const md = nodes.find((node) => node.kind === "markdown" && node.args[0] === "code-md-chat-ended-unsent-0");
+  assert.ok(md.calls.some(([name, value]) => name === "raw_html" && value === false));
+  assert.ok(md.calls.some(([name, handler]) => name === "on_link_click" && typeof handler === "function"));
 });

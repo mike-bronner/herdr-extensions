@@ -27,7 +27,7 @@ import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, sendButton, usageShown } fr
 import { FOLDER, createPreviews } from "./preview.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, callState, crewLine, codeFence, detailView, failureOf, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tookText, windowStart } from "./panel.js";
+import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, callState, crewLine, codeFence, detailView, failureOf, fenced, folded, follow, iconOf, indexOf, inert, keyAction, latest, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tookText, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CLOCK_MS = 1000;
@@ -47,6 +47,7 @@ const CREW_RAN_WIDTH = 48;
 const COST_TIP = "Estimate: the tokens shown at Claude Code's cost per token for this model. Not total spend.";
 const SPENT_TIP = "Estimate: this agent's spend over its whole run, each turn's tokens at Claude Code's cost per token for its model.";
 const MEASURE = 620;
+const COPIED_MS = 1500;
 const CHIP = 64;
 const HOST_HEIGHT = 240;
 const CHIP_NAME_WIDTH = 120;
@@ -123,6 +124,9 @@ const stoppedNote = (kept) => (kept ? `Stopped. Claude Code keeps ${kept === 1 ?
 const terminalOnly = (name) => `/${name} does not run in the chat. Run it in Claude Code in a terminal.`;
 
 const column = () => v_flex().w_full().max_w(MEASURE).mx_auto().min_w(0);
+
+const prose = (id, markdown, size) => TextView.markdown(id, inert(markdown)).raw_html(false).on_link_click(() => {})
+  .text_size(size).w_full().min_w(0).scrollable(false).selectable(true);
 
 const shownAs = (card) => (card.unreadable ? `${card.id}?` : card.id);
 
@@ -2091,6 +2095,7 @@ export default class AgentChat extends View {
     const images = imagesOf(item).length;
     if (folded(item)) return row.open ? images : 0;
     if (item.kind === "question" || item.kind === "error") return 0;
+    if (textOf(item.command)) return images;
     return images + this.partsOf(item).filter((part) => part.path).length;
   }
 
@@ -2142,7 +2147,7 @@ export default class AgentChat extends View {
     if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
     if (item.kind === "prompt") return base.mt(14).mb(6).child(h_flex().w_full().justify_end().child(v_flex().id(`you-${key}`).min_w(0).max_w_4_5()
       .gap(8).px(12).py(8).rounded(14).rounded_br(4).bg(t.selection).text_color(t.foreground)
-      .children(item.detail ? this.markdown(t, key, item, slots, 14) : [])
+      .children(textOf(item.command) ? [this.codeBlock(t, `cmd-${key}`, { text: codeFence(item.command, "bash"), code: item.command, info: "bash" }, 14)] : item.detail ? this.markdown(t, key, item, slots, 14) : [])
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
       .when(ranWith(item), (el) => el.child(this.ranOutput(t, row)))
       .when(Boolean(item.pending), (el) => el.child(this.pendingLine(t, key, item.pending)))));
@@ -2184,9 +2189,8 @@ export default class AgentChat extends View {
 
   markdown(t, key, item, slots, size) {
     return this.partsOf(item).map((part, at) => {
-      const id = at ? `md-${key}#${at}` : `md-${key}`;
-      const text = () => TextView.markdown(id, inert(part.path ? part.line : part.text)).raw_html(false).on_link_click(() => {})
-        .text_size(size).w_full().min_w(0).scrollable(false).selectable(true);
+      if ("code" in part) return this.codeBlock(t, `${key}#${at}`, part, size);
+      const text = () => prose(at ? `md-${key}#${at}` : `md-${key}`, part.path ? part.line : part.text, size);
       return (part.path ? this.thumb(t, `img-${key}#${at}`, part.path, slots) : null) ?? text();
     });
   }
@@ -2244,13 +2248,51 @@ export default class AgentChat extends View {
         .child(div().flex_none().w(96).truncate().text_color(t.dim).child(say(name)))
         .child(div().flex_1().min_w(0).text_color(t.foreground).whitespace_normal().child(say(value)))));
     }
-    const body = block.json || block.markdown
-      ? TextView.markdown(`detail-md-${id}`, inert(block.json ? codeFence(block.text, "json") : block.text)).raw_html(false).on_link_click(() => {})
-        .text_size(12).w_full().min_w(0).scrollable(false).selectable(true)
-      : div().font_family("monospace").whitespace_normal().child(say(block.text));
-    return v_flex().gap(2)
-      .when(Boolean(say(block.label)), (el) => el.child(div().text_size(11).text_color(t.dim).child(say(block.label))))
-      .child(body);
+    const label = say(block.label);
+    if (block.markdown) {
+      return v_flex().gap(2)
+        .when(Boolean(label), (el) => el.child(div().text_size(11).text_color(t.dim).child(label)))
+        .children(fenced(block.text).map((part, at) => ("code" in part ? this.codeBlock(t, `${id}#${at}`, part, 12) : prose(at ? `detail-md-${id}#${at}` : `detail-md-${id}`, part.text, 12))));
+    }
+    const lang = block.json ? "json" : say(block.lang);
+    return v_flex().id(`code-${id}`).gap(2)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(label))
+        .when(Boolean(say(block.full ?? block.text)), (el) => el.child(this.copyButton(t, id, block.full ?? block.text))))
+      .child(lang ? prose(`detail-md-${id}`, codeFence(block.text, lang), 12) : div().font_family("monospace").whitespace_normal().child(say(block.text)));
+  }
+
+  codeBlock(t, id, { text, code, info }, size) {
+    return v_flex().id(`code-${id}`).w_full().min_w(0).gap(2)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(say(info)))
+        .when(Boolean(say(code)), (el) => el.child(this.copyButton(t, id, code))))
+      .child(prose(`code-md-${id}`, text, size));
+  }
+
+  copyButton(t, id, text) {
+    const copied = this.copied?.id === id;
+    return div().id(`copy-${id}`).flex_none().px(6).rounded(4).text_size(11).cursor_pointer()
+      .text_color(copied ? t.accent : t.dim).hover((s) => s.text_color(t.foreground))
+      .accessibility_label("Copy")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.copy(id, say(text), cx);
+      })
+      .child(copied ? div().id(`copied-${id}`).child("✓ Copied") : "Copy");
+  }
+
+  copy(id, text, cx) {
+    cx.write_to_clipboard(text);
+    const mark = { id };
+    this.copied = mark;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await cx.sleep(COPIED_MS);
+      if (this.copied !== mark) return;
+      this.copied = null;
+      cx.notify();
+    });
   }
 
   question(t, row) {
@@ -2518,6 +2560,7 @@ export default class AgentChat extends View {
     const { end, resume, machine } = this.chat;
     const offered = resumable(end);
     const listed = offered ? [] : unsentShown(end);
+    const whole = offered ? [] : unsentList(end.unsent).map((item) => [item.text, ...item.paths].join("\n"));
     const kept = !offered ? listed.length : this.chat.put ? 0 : this.leftOver(end.unsent).length;
     const note = resume?.failure ? resumeText(resume.failure, machine) : resume?.busy ? installText(resume.install, machine) ?? "Resuming the session…" : null;
     return v_flex().id("chat-ended").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(6)
@@ -2525,8 +2568,7 @@ export default class AgentChat extends View {
         .child(div().id("chat-ended-reason").flex_1().min_w(0).text_size(12).text_color(t.foreground).whitespace_normal().child(endText(end, kept)))
         .when(offered, (el) => el.child(this.endButton(t, "chat-resume", "Resume", resume?.busy, (cx) => this.resume(cx))))
         .when(end.reason === "session-not-found", (el) => el.child(this.endButton(t, "chat-new", "New chat", this.chat.fresh, (cx) => this.newChat(cx)))))
-      .children(listed.map((text, n) => TextView.markdown(`chat-ended-unsent-${n}`, codeFence(text)).raw_html(false).on_link_click(() => {})
-        .text_size(12).w_full().min_w(0).scrollable(false).selectable(true)))
+      .children(listed.map((text, n) => this.codeBlock(t, `chat-ended-unsent-${n}`, { text: codeFence(text), code: whole[n], info: "" }, 12)))
       .when(Boolean(note), (el) => el.child(div().id("chat-ended-note").text_size(12).text_color(resume?.failure ? t.blocked : t.dim).whitespace_normal().child(note))));
   }
 

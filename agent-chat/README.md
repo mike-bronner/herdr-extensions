@@ -34,8 +34,13 @@ that contract.
     smaller, lighter text, so the replies stand out. A sub-agent's replies
     are smaller and lighter than Claude's own.
   - The chat is about 80 characters wide at most, centered in a wide pane.
-  - A shell line shows as `! command`, with its output under it. Long
-    output shows its first lines, and **Show all**, or `m`, shows the rest.
+  - A shell line shows its command in a shell code block with syntax
+    highlighting, and its output under it. Long output shows its first
+    lines, and **Show all**, or `m`, shows the rest.
+  - Each code block has a **Copy** button that puts its code on the
+    clipboard, without the fence. A shell command and its output each
+    have their own, and output copies whole even when it shows cut. The
+    button says "Copied" for a moment.
   - A shell line you ran from the pane says whether it worked, its exit
     code when it failed, and how long it ran. A shell line read back from
     the session's history shows no outcome, because the history does not
@@ -64,7 +69,8 @@ that contract.
   - The text a skill loads stays inside its Skill call. Open the call
     to read it.
   - An open call shows its input and result in readable form: Bash shows
-    the command and its output, Read, Write and Edit show the file and the
+    the command in a shell code block with syntax highlighting and its
+    output in a block of its own, Read, Write and Edit show the file and the
     change, and any other tool shows its input as names and values.
   - **JSON**, or `v`, shows an open call as JSON in a code block.
     **Readable view**, or `v` again, goes back.

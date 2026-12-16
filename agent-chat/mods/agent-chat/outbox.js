@@ -219,7 +219,7 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
 
   function itemOf(entry) {
     const detail = entry.kind === "bang" ? `! ${entry.command}` : withPaths(entry.text, entry.paths);
-    return { id: `pending-${entry.qid}`, kind: "prompt", display: "expanded", summary: oneLine(detail), detail, pending: { state: entry.state, why: entry.why, missing: entry.missing, paused: entry.state === "queued" && paused } };
+    return { id: `pending-${entry.qid}`, kind: "prompt", display: "expanded", summary: oneLine(detail), detail, ...(entry.kind === "bang" && entry.command ? { command: entry.command } : {}), pending: { state: entry.state, why: entry.why, missing: entry.missing, paused: entry.state === "queued" && paused } };
   }
 
   function turns() {

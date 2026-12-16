@@ -454,12 +454,13 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
       return;
     }
     const shell = plain.startsWith("<bash-input>");
+    const command = shell ? tag(plain, "bash-input") : "";
     const task = SCHEDULED.exec(plain);
     const text = saidIn(plain, pasted);
     const key = saidIn(clean(trimmed, false), pasted);
     const name = task ? /\bname="([^"]*)"/.exec(task[1])?.[1] : "";
     const summary = task ? `Scheduled task${name ? `: ${name}` : ""}` : key || "Image";
-    const item = add(context, index, "prompt", "expanded", summary, text, { ...pics, ...cwdOf(context) });
+    const item = add(context, index, "prompt", "expanded", summary, text, { ...pics, ...cwdOf(context), ...(command ? { command } : {}) });
     if (context.agentId === null) claim(item, key);
     if (context.agentId !== null || !(shell || /^<command-(name|message)>/.test(plain))) return;
     ran = item;

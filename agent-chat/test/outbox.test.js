@@ -143,6 +143,7 @@ test("a sent message shows at once as sending, with its text and paths, and the 
   const command = user(1, "Run the tests.", ["/work/a.txt"]);
   outbox.add(command);
   assert.deepEqual(pending(outbox), [{ id: `pending-${command.id}`, detail: "Run the tests. /work/a.txt", state: "sending", why: null, missing: null, paused: false }]);
+  assert.equal(outbox.turns()[0].prompt.command, undefined, "a message is no shell command");
   outbox.line({ seq: 2, kind: "sent", qids: [command.id], uuid: "m1", now: false, context: 0 });
   assert.deepEqual(states(outbox), [[command.id, "sent"]]);
   outbox.line({ seq: 3, kind: "ack", cmd_id: command.id, cmd: "user", from: FROM, ok: true, result: { state: "sent" } });
@@ -276,6 +277,7 @@ test("a ! line shows at once, waits or runs as the host says, and leaves when it
   const command = user(1, "!git status");
   outbox.add(command);
   assert.deepEqual(pending(outbox).map(({ detail, state }) => [detail, state]), [["! git status", "sending"]]);
+  assert.equal(outbox.turns()[0].prompt.command, "git status", "the ! line keeps its command alone, to show as a shell block");
   outbox.line({ seq: 2, kind: "ack", cmd_id: command.id, cmd: "bang", ok: true, result: { state: "waiting" } });
   assert.deepEqual(states(outbox), [[command.id, "waiting"]]);
   outbox.line({ seq: 3, kind: "bang", qid: command.id, command: "git status" });
