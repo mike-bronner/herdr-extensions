@@ -238,9 +238,10 @@ function withId(opts) {
 }
 
 function parseRun(args) {
-  const opts = withId(parseArgs(args, { "--id": "id", "--model": "model", "--permission-mode": "permissionMode", "--claude": "claude", "--adopt": "adopt" }, { "--resume": "resume" }));
+  const opts = withId(parseArgs(args, { "--id": "id", "--model": "model", "--permission-mode": "permissionMode", "--claude": "claude", "--adopt": "adopt", "--config-dir": "configDir" }, { "--resume": "resume" }));
   if (opts.permissionMode !== undefined && !MODES.includes(opts.permissionMode)) throw new Error(`--permission-mode must be one of ${MODES.join(", ")}`);
   if (opts.adopt !== undefined && (!opts.resume || !usable(opts.adopt))) throw new Error("--adopt must be an absolute path, given with --resume");
+  if (opts.configDir !== undefined && !usable(opts.configDir)) throw new Error("--config-dir must be an absolute path");
   return opts;
 }
 
@@ -1434,6 +1435,7 @@ async function run(args) {
     return refuse(2, error.message);
   }
   loadMise(process.cwd());
+  if (opts.configDir) process.env.CLAUDE_CONFIG_DIR = opts.configDir;
   let version, sdk, claudeCodeVersion;
   try {
     version = JSON.parse(readFileSync(join(HERE, "version.json"), "utf8"));

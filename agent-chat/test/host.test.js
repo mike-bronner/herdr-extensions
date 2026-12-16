@@ -228,7 +228,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.14.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.15.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -1034,6 +1034,25 @@ test("with no mise, run starts with the environment it was given", async (t) => 
   assert.equal(state(ctx).config_dir, "/given");
 });
 
+test("--config-dir runs Claude Code under that account folder, over the folder's mise CLAUDE_CONFIG_DIR and the one run was given", async (t) => {
+  const ctx = setup(t);
+  const picked = join(ctx.base, "picked");
+  const env = { ...fakeMise(ctx, `printf '{"CLAUDE_CONFIG_DIR": "/from-mise", "FROM_MISE": "yes"}'`), CLAUDE_CONFIG_DIR: "/given" };
+  const result = await host(ctx, ["run", "--id", ID, "--config-dir", picked], { env });
+  assert.equal(result.code, 0);
+  assert.deepEqual([result.record[0].env.CLAUDE_CONFIG_DIR, result.record[0].env.FROM_MISE], [picked, "yes"], "the rest of the folder's environment still applies");
+  assert.equal(state(ctx).config_dir, picked);
+});
+
+test("the session-record check reads the sessions folder of the --config-dir account", async (t) => {
+  const ctx = setup(t);
+  const picked = join(ctx.base, "picked");
+  claudeRecords(ctx, { [`${process.pid}.json`]: { pid: process.pid, sessionId: ID } }, picked);
+  const result = await host(ctx, ["run", "--id", ID, "--config-dir", picked]);
+  assert.equal(result.code, 3);
+  assert.deepEqual(result.record, []);
+});
+
 test("with no CLAUDE_CONFIG_DIR and no mise, state.json records ~/.claude as the account folder", async (t) => {
   const ctx = setup(t);
   const result = await host(ctx, ["run", "--id", ID]);
@@ -1380,6 +1399,8 @@ for (const [label, args] of [
   ["an unknown permission mode", ["run", "--id", ID, "--permission-mode", "yolo"]],
   ["--adopt without --resume", ["run", "--id", ID, "--adopt", "/x/.claude"]],
   ["a relative --adopt", ["run", "--id", ID, "--resume", "--adopt", "x/.claude"]],
+  ["a relative --config-dir", ["run", "--id", ID, "--config-dir", "x/.claude"]],
+  ["a --config-dir with a control character", ["run", "--id", ID, "--config-dir", "/x/.claude\n"]],
   ["an unknown subcommand", ["walk", "--id", ID]],
   ["no subcommand", []],
 ]) {

@@ -366,6 +366,21 @@ test("a start labels the host with its session only", async () => {
   }
 });
 
+test("a new start that names an account folder runs its host under that account with --config-dir, here and remote, and a relative folder or none adds no flag", async () => {
+  for (const [machine, ready] of [[null, { ok: true, root: ROOT, host: HOST }], ["vps", { ok: true, root: "~/.config/herdr-app/agent-chat", host: REMOTE_HOST }]]) {
+    const io = hostIo();
+    await startChat({ id: ID, machine, start: { folder: "/work/demo", account: "/Users/me/.claude-work" }, ready, io });
+    const run = io.hcs[0];
+    assert.deepEqual(run.slice(-2), ["--config-dir", "/Users/me/.claude-work"], String(machine));
+    assert.ok(run.indexOf("--config-dir") > run.indexOf("--"), "the flag goes to the host, not to hc");
+  }
+  for (const account of [undefined, null, "", "x/.claude"]) {
+    const io = hostIo();
+    await startChat({ id: ID, start: { folder: "/work/demo", account }, ready: { ok: true, root: ROOT, host: HOST }, io });
+    assert.ok(!io.hcs[0].includes("--config-dir"), JSON.stringify(account));
+  }
+});
+
 test("a local start runs from the space's folder, or from home when the space has none", async () => {
   const ready = { ok: true, root: ROOT, host: HOST };
   const io = hostIo();

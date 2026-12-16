@@ -52,7 +52,7 @@ export function folderIn(folder, home) {
   return folder.startsWith("~/") ? `${home}${folder.slice(1)}` : folder;
 }
 
-export function runArgs({ id, machine = null, cwd, host, resume = false, adopt = null }) {
+export function runArgs({ id, machine = null, cwd, host, resume = false, adopt = null, account = null }) {
   return [
     "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id.slice(0, 29)}`, "--cwd", cwd,
     ...(machine ? ["--on", machine] : []),
@@ -60,6 +60,7 @@ export function runArgs({ id, machine = null, cwd, host, resume = false, adopt =
     "--", "node", host, "run", "--id", id,
     ...(resume ? ["--resume"] : []),
     ...(resume && absolute(adopt) ? ["--adopt", adopt] : []),
+    ...(absolute(account) ? ["--config-dir", account] : []),
   ];
 }
 
@@ -108,10 +109,10 @@ async function lastWords(io, address) {
   }
 }
 
-export async function startHost({ id, machine = null, root, host, cwd, io, resume = false, after = null, adopt = null }) {
+export async function startHost({ id, machine = null, root, host, cwd, io, resume = false, after = null, adopt = null, account = null }) {
   let result;
   try {
-    result = await io.hc(runArgs({ id, machine, cwd, host, resume, adopt }));
+    result = await io.hc(runArgs({ id, machine, cwd, host, resume, adopt, account }));
   } catch (error) {
     return { ok: false, error: "hc", reason: lastOf(said(error)) || null };
   }
@@ -167,7 +168,7 @@ export async function startChat({ id, machine = null, start, ready, io, listed =
   ]);
   if (!home) return { ok: false, error: "home", reason: null };
   const host = machine ? `${home}/${ready.host}` : ready.host;
-  if (!start.resume) return startHost({ id, machine, root: ready.root, host, cwd: folderIn(start.folder, home), io });
+  if (!start.resume) return startHost({ id, machine, root: ready.root, host, cwd: folderIn(start.folder, home), io, account: start.account });
   if (after === null) return { ok: false, error: "state", reason: null };
   if (runs !== false) return { ok: false, error: runs ? "running" : "sessions", reason: null };
   return startHost({ id, machine, root: ready.root, host, cwd: start.folder, io, resume: true, after, adopt: start.adopt });

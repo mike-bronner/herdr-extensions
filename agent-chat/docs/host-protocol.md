@@ -22,7 +22,7 @@ Host protocol version: **1**.
 The mod starts a host with `hc`:
 
 ```
-hc run --bg --json --no-parent --outlive-parent --name ac-<id29> --cwd <folder> [--on <machine>] --label agent-chat.session=<id> -- node <root>/host/<version>/host.mjs run --id <id> [--resume [--adopt <account folder>]]
+hc run --bg --json --no-parent --outlive-parent --name ac-<id29> --cwd <folder> [--on <machine>] --label agent-chat.session=<id> -- node <root>/host/<version>/host.mjs run --id <id> [--resume [--adopt <account folder>]] [--config-dir <account folder>]
 ```
 
 - `<root>` is the agent-chat folder on that machine (see "The folder"), as
@@ -185,7 +185,7 @@ measured as the text's JSON-escaped form, as it appears in a log line.
 ## `run`
 
 ```
-node host.mjs run --id <id> [--resume] [--adopt <folder>] [--model <model>] [--permission-mode <mode>] [--claude <path>]
+node host.mjs run --id <id> [--resume] [--adopt <folder>] [--config-dir <folder>] [--model <model>] [--permission-mode <mode>] [--claude <path>]
 ```
 
 - `--id` is required. Without `--resume`, the host starts a new Claude Code
@@ -201,6 +201,11 @@ node host.mjs run --id <id> [--resume] [--adopt <folder>] [--model <model>] [--p
   with `--resume`. The resume copies the transcript from it first (see
   "History"). The mod passes it when a chat takes over a terminal whose
   Claude Code ran under that account.
+- `--config-dir` names the account folder to run under, as an absolute path
+  with no control character. The host sets `CLAUDE_CONFIG_DIR` to it after
+  it loads the folder's environment, so it wins over the folder's mise
+  value and the one `hc run` gave. The mod passes it when the New chat pane
+  starts a chat under a picked account.
 - `--claude` names the `claude` program as a path to a file. Without it,
   the host takes the first executable `claude` in the absolute folders of
   its `PATH`, then `~/.local/bin/claude`.
@@ -230,6 +235,7 @@ mise never stops a chat from opening.
 `run` does this for its working folder at the end of step 1 below, so the
 session-record check, the transcript of a resume, the search for `claude`
 and Claude Code itself all use the folder's `CLAUDE_CONFIG_DIR` and `PATH`.
+A `--config-dir` replaces that `CLAUDE_CONFIG_DIR` for all of them.
 `sessions` does it for its `--cwd`. Both name the account folder that
 results, `CLAUDE_CONFIG_DIR` as an absolute path or else `~/.claude`, as
 `config_dir`: `run` in `state.json`, and `sessions` in its reply.
@@ -237,7 +243,8 @@ results, `CLAUDE_CONFIG_DIR` as an absolute path or else `~/.claude`, as
 ### Startup, in order
 
 1. Check the arguments. On a bad argument, print the reason on stderr and
-   exit with code 2. Then load the folder's environment.
+   exit with code 2. Then load the folder's environment, and set
+   `CLAUDE_CONFIG_DIR` to `--config-dir` when given.
 2. Read `version.json` next to `host.mjs`, load the SDK, and read
    `claudeCodeVersion` from the SDK's own `package.json`. If any of these
    fails, print the reason and exit with code 4.
@@ -1721,7 +1728,9 @@ Whatever opens a chat pane hands the start over in the shared value
 <account folder>`, which the pane passes to `run` as `--adopt` when it is
 absolute. A fresh start may add `"prompt": <text>`, the chat's first
 message: the pane sends it as a `user` command once it attaches, the same as
-a message typed while the chat starts. Each write keeps the other
+a message typed while the chat starts. A fresh start may add `"account":
+<account folder>`, which the pane passes to `run` as `--config-dir` when it
+is absolute. Each write keeps the other
 entries under **start hand-off** old. The opener then splits a chat pane
 with props `{session: <id>, machine}`. A takeover opens the chat in its own
 pane instead. When the pane does not show in
