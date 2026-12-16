@@ -1,19 +1,20 @@
 # agent-inbox
 
 A mod for [Herdr.app](https://herdr.dev): the sidebar's agents list as an
-inbox. Each terminal agent and each open agent chat has one row, and the agents
+inbox. Each terminal agent and each open agent chat has one card, and the agents
 that need you are always on top.
 
-It is a copy of Herdr 0.1.21's `sheet-side` sidebar mod with chat rows added.
+It is a copy of Herdr 0.1.21's `sheet-side` sidebar mod,
+with chats added and each agent drawn as a card.
 It lives apart from [`agent-chat`](../agent-chat), because the list is a
 sidebar for every agent, not only for chats.
 
 ## What it does
 
-- Shows one row for each agent: each terminal agent Herdr lists, and each open
+- Shows one card for each agent: each terminal agent Herdr lists, and each open
   agent chat pane when [`agent-chat`](../agent-chat) is installed. A pane that
-  runs no agent has no row.
-- Groups the rows into sections, most urgent first. A section with no rows is
+  runs no agent has no card.
+- Groups the cards into sections, most urgent first. A section with no cards is
   not shown.
   1. **Needs you:** the agent waits for you.
   2. **Done:** the agent finished a turn you have not seen. It moves to Idle
@@ -23,17 +24,17 @@ sidebar for every agent, not only for chats.
   4. **Idle:** folded until you open it, as in Herdr. The list remembers
      whether it is open, also after a restart.
   5. **Ended:** a chat whose agent ended, for example after you exit Claude
-     Code. The row stays until you close the chat's tab.
-- Pinned rows stay in a Pinned section above the others, as in Herdr.
-- A helper's status lifts its parent's row into that helper's section, such as
-  Needs you. The row's own mark still shows the parent's status.
-- Starts each row with the agent's own title: a chat's title, such as its
+     Code. The card stays until you close the chat's tab.
+- Pinned cards stay in a Pinned section above the others, as in Herdr.
+- A helper's status lifts its parent's card into that helper's section, such as
+  Needs you. The card's own mark still shows the parent's status.
+- Starts each card with the agent's own title: a chat's title, such as its
   first prompt, or the title a terminal agent reports. `space · tab` follows
   in dim text, so you never need the spaces list to find it.
 - Falls back to the tab's label when the agent has no title of its own. A
   program name, a folder path, a `user@host` or the terminal's address does
   not count as a title.
-- On an Ended row, hover to get its buttons:
+- On an Ended card, hover to get its buttons:
   - **Resume** continues the chat's session in that chat, and focuses the
     chat. It asks agent-chat to resume the session that agent-chat records
     for the chat's pane. agent-chat shows why when the chat cannot resume.
@@ -51,13 +52,13 @@ sidebar for every agent, not only for chats.
     closes that space.
   - While the heading is open, **Close all** closes every space it lists.
   - The idle time starts again when something runs in the space.
-- Keeps the order in each section steady. A row that comes into a section goes
-  after the rows already there, so no row moves when another agent's status
+- Keeps the order in each section steady. A card that comes into a section goes
+  after the cards already there, so no card moves when another agent's status
   changes. In Needs you, the agent that has waited longest is first. The order
   survives a restart of the app.
 - Ignores Herdr's agents sort setting, and has no sort button.
-- Draws the rows as Herdr's `sheet-side` does. A chat row has the chat icon,
-  counts in the list's heading, and takes a pin as a terminal agent does.
+- A chat card has the chat icon, counts in the list's heading, and takes a pin
+  as a terminal agent does.
 - The **+** button in the list's heading opens
   [`agent-chat`](../agent-chat)'s New chat pane in a new tab. Type the first
   message, pick the project and, if you want, the Claude account, and press
@@ -69,11 +70,38 @@ sidebar for every agent, not only for chats.
     agent-chat's README says under "For other mods".
   - On the rail, when the sidebar is folded, the button stays at the top of
     the agents list.
-- A click on a row focuses the agent's pane. For a chat, that is the chat pane.
+- A click on a card focuses the agent's pane. For a chat, that is the chat pane.
 - A chat counts as an agent of its tab. So a terminal agent in the same tab
   reads its own title, as it does beside a second terminal agent.
 - Reads each chat's status from the contract in agent-chat's README, "Chat
   status for other mods". It imports no agent-chat code.
+
+## The card
+
+Each card has a border, a gap from the next card, and a bar on its left in the
+color of the agent's status. An Ended card's bar is gray.
+
+1. The agent's icon, its title, `space · tab` in dim text, the machine for a
+   remote agent, the helper fold, the age and the status mark. Hover shows the
+   pin, or an Ended card's buttons, in place of the age.
+2. The project, the branch, the count of uncommitted files and the count of
+   unpushed commits, read in the agent's folder on the agent's machine. Hover
+   a figure for its name.
+   - A detached HEAD shows `detached` in place of the branch.
+   - A branch with no upstream shows `no upstream` in place of the unpushed
+     count.
+   - A folder outside git shows only the folder's name.
+   - The line stays empty until the first read finishes, or when the list
+     knows no folder for the agent.
+   - On a narrow sidebar, the project, the branch and `no upstream` shorten
+     with an ellipsis, and the line never runs past the card's edge.
+
+The list reads git when it first sees a folder, when an agent stops working,
+when a local repository changes, and every 30 seconds, all while the window is
+visible, focused or not. A hidden window runs no git, in the cards or in the
+spaces list. A repository that changes while the window is hidden is read within
+a second of the window showing again, in the cards and in the spaces list.
+Drawing the list runs no git. The folded rail stays as it was, with no cards.
 
 ## Close a space
 
@@ -169,14 +197,14 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 ## Requirements
 
 - Herdr.app. The list is a copy of Herdr 0.1.21's `sheet-side`.
-- [`agent-chat`](../agent-chat) for the chat rows. Without it, the list shows
+- [`agent-chat`](../agent-chat) for the chat cards. Without it, the list shows
   the terminal agents only.
 - For the **+** button, an `agent-chat` with the New chat pane (see
   agent-chat's README, "Start a chat in a project"). Install it in the app's
   mods before you copy this agent-inbox there.
   - An older agent-chat refuses the request, so a click opens nothing and a
     notice says the request names neither a space nor a folder.
-- For one-click **Resume** on an Ended row, an `agent-chat` that handles the
+- For one-click **Resume** on an Ended card, an `agent-chat` that handles the
   `resume` request (see agent-chat's README, "For other mods" under "Open a
   tab or space with a chat").
   - An older agent-chat ignores the request. The button then only focuses the
@@ -186,17 +214,17 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 
 - The list keeps its own local storage. The first time it runs, the Idle
   section, the Idle spaces heading, helper folds, agent ages, the order in
-  each section and the chats it has seen start fresh. Until a row changes
-  section, the rows keep space, tab and pane order. A chat that ended before
-  that first run has no row.
+  each section and the chats it has seen start fresh. Until a card changes
+  section, the cards keep space, tab and pane order. A chat that ended before
+  that first run has no card.
 - It does not get Herdr's later changes to `sheet-side`.
 - A chat's status is not checked for a session on another machine. Herdr may
-  not list that machine's host terminal to mods, and then the chat has no row.
+  not list that machine's host terminal to mods, and then the chat has no card.
 - Only a chat on this computer goes under Ended, and only once the list has
-  seen it with a live host. A chat that is still starting has no row yet.
-- A terminal agent has no Ended row. Herdr lists only terminals whose program
-  reports a status, so the row goes when the agent's program exits.
-- An Ended row has no pin, because its host terminal is gone.
+  seen it with a live host. A chat that is still starting has no card yet.
+- A terminal agent has no Ended card. Herdr lists only terminals whose program
+  reports a status, so the card goes when the agent's program exits.
+- An Ended card has no pin, because its host terminal is gone.
 - The idle time starts when the list first sees a space quiet, so it starts
   again after a restart of the app.
 - A shell's own background jobs do not show to the list. A shell that shows

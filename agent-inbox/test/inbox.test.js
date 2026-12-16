@@ -4,14 +4,21 @@ import { register } from "node:module";
 import { readFileSync, readdirSync } from "node:fs";
 
 const element = `
+const NODE = Symbol.for("stub.node");
+const nodeOf = (value) => value?.[NODE] ?? value;
 const make = () => {
   let id = null;
+  const node = { id: null, calls: [], children: [] };
   const el = new Proxy(function () {}, {
     get: (_t, k) => {
       if (k === "then") return undefined;
+      if (k === NODE) return node;
       return (...args) => {
-        if (k === "id") { id = args[0]; globalThis.ids.push(id); globalThis.log.push(["id", id]); }
+        if (k === "id") { id = args[0]; node.id = id; globalThis.ids.push(id); globalThis.log.push(["id", id]); globalThis.nodes?.set(id, node); }
         if (k === "when") return args[0] ? args[1](el) : el;
+        if (k === "child") node.children.push(nodeOf(args[0]));
+        else if (k === "children") node.children.push(...[...args[0]].map(nodeOf));
+        else node.calls.push([k, ...args]);
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) { globalThis.drawn.push([id, String(args[0])]); globalThis.log.push(["text", String(args[0])]); }
         if (k === "on_click") globalThis.clicks.set(id, args[0]);
         if (k === "tooltip") globalThis.tips.push([id, args[0]]);
@@ -89,15 +96,16 @@ const theme = new Proxy({}, { get: (_t, k) => String(k) });
 
 const newList = (persist = false) => new AgentList({ timer: { every() {} }, spawn() {} }, persist);
 
-function paint(rail = false, list = newList()) {
+function paint(rail = false, list = newList(), t = theme) {
+  globalThis.nodes = new Map();
   globalThis.ids = [];
   globalThis.drawn = [];
   globalThis.icons = [];
   globalThis.log = [];
   globalThis.clicks = new Map();
   globalThis.tips = [];
-  list.rows(theme, rail);
-  return { ids: globalThis.ids, drawn: globalThis.drawn, icons: globalThis.icons, clicks: globalThis.clicks, log: globalThis.log, tips: globalThis.tips };
+  list.rows(t, rail);
+  return { nodes: globalThis.nodes, ids: globalThis.ids, drawn: globalThis.drawn, icons: globalThis.icons, clicks: globalThis.clicks, log: globalThis.log, tips: globalThis.tips };
 }
 
 function rowOf(log, address) {
@@ -982,4 +990,653 @@ test("the list reads the setting again every 30 seconds, so a changed idle time 
   tick(context);
   await Promise.all(pending);
   assert.ok(paint(false, list).ids.includes("idle-space-s2"), "10 minutes meets the new idle time");
+});
+
+const { execFile, execFileSync } = await import("node:child_process");
+const { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const { AgentFigures, FALLBACK, locate, readFigures } = await import("../mods/agent-inbox/figures.js");
+
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: gitEnv, stdio: "pipe" }).toString();
+const realExec = (calls = []) => (command, args, { cwd, on }) => {
+  calls.push({ command, args, cwd, on });
+  return new Promise((resolve, reject) => execFile(command, args, { cwd, env: gitEnv }, (error, stdout, stderr) => {
+    if (error && typeof error.code !== "number") reject(error);
+    else resolve({ code: error ? error.code : 0, stdout, stderr });
+  }));
+};
+
+function repos(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-inbox-figures-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const upstream = join(root, "acme-shop.git");
+  git(root, "init", "-q", "--bare", "-b", "main", upstream);
+  const seed = join(root, "seed");
+  git(root, "clone", "-q", upstream, seed);
+  writeFileSync(join(seed, "README.md"), "hello\n");
+  git(seed, "add", "README.md");
+  git(seed, "commit", "-q", "-m", "first");
+  git(seed, "push", "-q", "origin", "main");
+  const clone = (name) => {
+    const path = join(root, name);
+    git(root, "clone", "-q", upstream, path);
+    return path;
+  };
+  return { root, clone };
+}
+
+const gitFigures = (extra) => ({ project: "acme-shop", git: true, branch: "main", detached: false, changes: 0, upstream: true, unpushed: 0, ...extra });
+
+test("a repo with changes holds its repository's name, its branch, its uncommitted change count and its unpushed commit count", async (t) => {
+  const { clone } = repos(t);
+  const folder = clone("acme-shop");
+  writeFileSync(join(folder, "a.txt"), "a\n");
+  git(folder, "add", "a.txt");
+  git(folder, "commit", "-q", "-m", "local");
+  writeFileSync(join(folder, "README.md"), "changed\n");
+  writeFileSync(join(folder, "new.txt"), "new\n");
+  writeFileSync(join(folder, "staged.txt"), "staged\n");
+  git(folder, "add", "staged.txt");
+  const calls = [];
+  globalThis.host.exec = realExec(calls);
+  const { figures, repo } = await readFigures(null, folder);
+  assert.deepEqual(figures, gitFigures({ changes: 3, unpushed: 1 }));
+  assert.equal(repo, join(folder, ".git"));
+  assert.ok(calls.every((call) => call.cwd === folder && call.on === null));
+});
+
+test("a clean repo in step with its upstream holds zero changes and zero unpushed, and a folder below the top reads the same repo", async (t) => {
+  const { clone } = repos(t);
+  const folder = clone("work-copy");
+  mkdirSync(join(folder, "src"));
+  globalThis.host.exec = realExec();
+  assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ project: "work-copy" }));
+  assert.deepEqual((await readFigures(null, join(folder, "src"))).figures, gitFigures({ project: "work-copy" }));
+});
+
+test("a branch with no upstream is marked as having none instead of holding zero unpushed, and a detached HEAD has no branch and the detached mark", async (t) => {
+  const { clone } = repos(t);
+  const folder = clone("acme-shop");
+  git(folder, "checkout", "-q", "-b", "feature");
+  writeFileSync(join(folder, "b.txt"), "b\n");
+  git(folder, "add", "b.txt");
+  git(folder, "commit", "-q", "-m", "feature work");
+  globalThis.host.exec = realExec();
+  assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ branch: "feature", upstream: false, unpushed: null }));
+  git(folder, "checkout", "-q", "--detach");
+  assert.deepEqual((await readFigures(null, folder)).figures, gitFigures({ branch: null, detached: true, upstream: false, unpushed: null }));
+});
+
+test("a linked worktree takes its main repository's name as its project", async (t) => {
+  const { root, clone } = repos(t);
+  const folder = clone("acme-shop");
+  const tree = join(root, "cards");
+  git(folder, "worktree", "add", "-q", "-b", "cards", tree);
+  globalThis.host.exec = realExec();
+  assert.deepEqual((await readFigures(null, tree)).figures, gitFigures({ branch: "cards", upstream: false, unpushed: null }));
+});
+
+test("a folder outside git holds its folder's name as its project and no branch or counts", async (t) => {
+  const { root } = repos(t);
+  const folder = join(root, "notes");
+  mkdirSync(folder);
+  globalThis.host.exec = realExec();
+  const { figures, repo } = await readFigures(null, folder);
+  assert.deepEqual(figures, { project: "notes", git: false, branch: null, detached: false, changes: null, upstream: null, unpushed: null });
+  assert.equal(repo, null);
+});
+
+test("a git call that cannot run or fails for another reason gives no figures, and the last figures read stay", async () => {
+  const list = new AgentFigures();
+  const pending = [];
+  const cx = { spawn: (job) => pending.push(job(cx)), notify() {} };
+  live.terminals = [{ address: "t1", state: "live", cwd: "/work/acme" }];
+  const known = gitFigures({ changes: 2 });
+  globalThis.host.exec = async (_c, args) => args.includes("status")
+    ? { code: 0, stdout: "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n1 .M N... 100644 100644 100644 a a README.md\n? new.txt\n", stderr: "" }
+    : { code: 0, stdout: "/work/acme-shop/.git\n", stderr: "" };
+  globalThis.host.watchFolder = () => Object.assign(new Promise(() => {}), { cancel() {} });
+  list.tick([agent()], inputs(), cx);
+  await Promise.all(pending);
+  assert.deepEqual(list.of(agent()), known);
+  for (const broken of [
+    async () => { throw new Error("machine unreachable"); },
+    async () => ({ code: 128, stdout: "", stderr: "fatal: detected dubious ownership" }),
+    async (_c, args) => args.includes("status") ? { code: 0, stdout: "1 .M N... README.md\n", stderr: "" } : { code: 0, stdout: "/work/acme-shop/.git\n", stderr: "" },
+  ]) {
+    globalThis.host.exec = broken;
+    await assert.rejects(readFigures(null, "/work/acme"));
+    pending.length = 0;
+    list.refresh(["[null,\"/work/acme\"]"], cx);
+    await Promise.all(pending);
+    assert.deepEqual(list.of(agent()), known);
+  }
+});
+
+test("each agent is read in its own terminal's folder on its own machine, a chat in its host's folder, and an ended chat in its space's folder", () => {
+  live.terminals = [{ address: "t1", state: "live", cwd: "/work/acme" }, { address: "devbox/t4", state: "live", cwd: "/srv/api" }, host({ cwd: "/work/chat" })];
+  live.panes = [termPane({ cwd: "/elsewhere" }), chatPane(), termPane({ pane: "p7", terminal: "t7", tab: "tab3", cwd: "/work/billing" })];
+  live.spaces = [...live.spaces, { id: "s3", name: "api", machine: "devbox", tabs: [{ id: "tab4", index: 1, name: "1" }] }];
+  assert.deepEqual(locate(agent(), inputs()), { machine: null, cwd: "/work/acme" });
+  assert.deepEqual(locate(agent({ address: "devbox/t4", pane: "p4", space: "s3", tab: "tab4" }), inputs()), { machine: "devbox", cwd: "/srv/api" });
+  assert.deepEqual(locate(agent({ address: "t9", pane: "chat1" }), inputs()), { machine: null, cwd: "/work/chat" });
+  assert.deepEqual(locate(agent({ address: "t7", pane: "p7", space: "s2", tab: "tab3" }), inputs()), { machine: null, cwd: "/work/billing" });
+  assert.deepEqual(locate(agent({ address: "ended:chat1", pane: "chat1" }), inputs()), { machine: null, cwd: "/elsewhere" });
+  assert.equal(locate(agent({ address: "ended:chat9", pane: "chat9", space: "gone" }), inputs()), null);
+});
+
+test("figures are read once for a new folder, again when the agent moves to another folder or stops working, and otherwise only after the fallback interval", () => {
+  const list = new AgentFigures();
+  live.terminals = [{ address: "t1", state: "live", cwd: "/work/acme" }, { address: "t2", state: "live", cwd: "/work/acme" }];
+  const both = [agent(), agent({ address: "t2", pane: "p2" })];
+  const acme = JSON.stringify([null, "/work/acme"]);
+  const due = (now, agents = both) => [...list.due(agents, inputs(), now)];
+  assert.deepEqual(due(0), [acme], "one read for two agents in one folder");
+  list.checked[acme] = 0;
+  assert.deepEqual(due(1000), [], "no new read on the next tick");
+  assert.deepEqual(due(FALLBACK), [], "not before the fallback interval");
+  assert.deepEqual(due(FALLBACK + 1), [acme], "after the fallback interval");
+  list.checked[acme] = FALLBACK * 5;
+  assert.deepEqual(due(FALLBACK * 5), [], "no read inside the interval");
+  assert.deepEqual(due(FALLBACK * 5, [agent({ status: "idle" }), both[1]]), [acme], "the agent stopped working");
+  assert.deepEqual(due(FALLBACK * 5, [agent({ status: "idle" }), both[1]]), [], "only on the change of status");
+  live.terminals[0].cwd = "/work/billing";
+  assert.deepEqual(due(FALLBACK * 5), [JSON.stringify([null, "/work/billing"])], "the agent moved to another folder");
+});
+
+test("the list draws with no git call, however often it redraws, and the timer reads the figures into the list, then again when the repository changes", async (t) => {
+  const { clone } = repos(t);
+  const folder = clone("acme-shop");
+  live.terminals = [{ address: "t1", state: "live", cwd: folder }];
+  const calls = [];
+  globalThis.host.exec = realExec(calls);
+  const watches = [];
+  globalThis.host.watchFolder = (path) => {
+    let fire;
+    const watch = Object.assign(new Promise((resolve) => { fire = resolve; }), { cancel() {} });
+    watches.push({ path, fire: () => fire([path]) });
+    return watch;
+  };
+  const pending = [];
+  const ticks = [];
+  const notes = [];
+  const context = { timer: { every: (ms, tick) => ticks.push([ms, tick]) }, spawn: (job) => pending.push(job(context)), notify: () => notes.push(true) };
+  const list = new AgentList(context, true);
+  await Promise.all(pending);
+  for (let i = 0; i < 5; i++) paint(false, list);
+  assert.equal(calls.length, 0);
+  assert.equal(list.figures.of(agent()), null);
+  const [, tick] = ticks.find(([ms]) => ms === 1000);
+  pending.length = 0;
+  tick(context);
+  await Promise.all(pending);
+  assert.deepEqual(list.figures.of(agent()), gitFigures());
+  assert.equal(notes.length, 1);
+  const read = calls.length;
+  for (let i = 0; i < 5; i++) paint(false, list);
+  assert.equal(calls.length, read);
+  assert.deepEqual(watches.map((w) => w.path), [join(folder, ".git")]);
+  writeFileSync(join(folder, "a.txt"), "a\n");
+  git(folder, "add", "a.txt");
+  git(folder, "commit", "-q", "-m", "local");
+  pending.length = 0;
+  watches[0].fire();
+  await new Promise((resolve) => setImmediate(resolve));
+  await Promise.all(pending);
+  assert.deepEqual(list.figures.of(agent()), gitFigures({ unpushed: 1 }));
+});
+
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+const keyOf = (cwd, machine = null) => JSON.stringify([machine, cwd]);
+const at = (address, cwd) => {
+  live.terminals = [...live.terminals.filter((t) => t.address !== address), { address, state: "live", cwd }];
+  return agent({ address, pane: address });
+};
+
+function figuresRig() {
+  const rig = { calls: [], held: [], watches: [], notes: [], peak: 0, hold: false, changes: {}, repoOf: (cwd) => `${cwd.replace(/\/src$/, "")}/.git` };
+  globalThis.host.exec = (_command, args, { cwd, on }) => {
+    rig.calls.push({ args, cwd, on });
+    const answer = () => args.includes("status")
+      ? { code: 0, stdout: `# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n${"? new.txt\n".repeat(rig.changes[cwd] ?? 0)}`, stderr: "" }
+      : rig.repoOf(cwd) ? { code: 0, stdout: `${rig.repoOf(cwd)}\n`, stderr: "" } : { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
+    if (!rig.hold) return Promise.resolve(answer());
+    return new Promise((resolve) => {
+      rig.held.push({ cwd, release: () => resolve(answer()) });
+      rig.peak = Math.max(rig.peak, rig.inFlight().length);
+    });
+  };
+  globalThis.host.watchFolder = (path) => {
+    const record = { path, cancelled: false };
+    const watch = new Promise((resolve, reject) => { record.fire = () => resolve([path]); record.fail = () => reject(new Error("cannot watch")); });
+    watch.cancel = () => { record.cancelled = true; };
+    record.watch = watch;
+    rig.watches.push(record);
+    return watch;
+  };
+  rig.cx = { spawn: (job) => { job(rig.cx); }, notify: () => rig.notes.push(true) };
+  rig.list = new AgentFigures();
+  rig.tick = (agents) => rig.list.tick(agents, inputs(), rig.cx);
+  rig.inFlight = () => [...new Set(rig.held.map((h) => h.cwd))];
+  rig.release = () => rig.held.splice(0).forEach((h) => h.release());
+  rig.read = (cwd) => rig.calls.filter((c) => c.cwd === cwd).length;
+  rig.left = (key) => [key in rig.list.figures, key in rig.list.checked, key in rig.list.repos];
+  return rig;
+}
+
+test("when an agent leaves, its folder's figures, check time and repository go, and the watcher stops only when the last folder on that repository goes", async () => {
+  const rig = figuresRig();
+  live.terminals = [];
+  const one = at("t1", "/work/acme");
+  const two = at("t2", "/work/acme/src");
+  const three = at("t3", "/work/billing");
+  rig.tick([one, two, three]);
+  await settle();
+  assert.deepEqual(rig.watches.map((w) => w.path), ["/work/acme/.git", "/work/billing/.git"]);
+  assert.deepEqual(rig.left(keyOf("/work/acme/src")), [true, true, true]);
+  rig.tick([one, three]);
+  assert.deepEqual(rig.left(keyOf("/work/acme/src")), [false, false, false]);
+  assert.deepEqual(rig.left(keyOf("/work/acme")), [true, true, true]);
+  assert.deepEqual(rig.watches.map((w) => w.cancelled), [false, false], "another folder still uses the repository");
+  rig.tick([three]);
+  assert.deepEqual(rig.left(keyOf("/work/acme")), [false, false, false]);
+  assert.deepEqual(rig.watches.map((w) => w.cancelled), [true, false]);
+  assert.ok(!rig.list.watching.has("/work/acme/.git"));
+  assert.ok(rig.list.watching.has("/work/billing/.git"));
+});
+
+test("an agent that leaves while its folder's read is in flight leaves no figures, check time, repository or watcher, and no redraw", async () => {
+  const rig = figuresRig();
+  rig.hold = true;
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  assert.deepEqual(rig.inFlight(), ["/work/acme"]);
+  rig.tick([]);
+  rig.release();
+  await settle();
+  assert.deepEqual(rig.left(keyOf("/work/acme")), [false, false, false]);
+  assert.equal(rig.watches.length, 0);
+  assert.equal(rig.notes.length, 0);
+});
+
+test("a folder whose agent leaves before its check starts runs no git and leaves nothing behind, whether it waited in a running batch or in the queue", async () => {
+  const rig = figuresRig();
+  rig.hold = true;
+  const agents = ["a", "b", "c", "d", "e", "f"].map((name, i) => at(`t${i + 1}`, `/work/${name}`));
+  rig.tick(agents);
+  await settle();
+  assert.deepEqual(rig.inFlight(), ["/work/a", "/work/b", "/work/c", "/work/d"]);
+  rig.tick(agents.filter((_, i) => i !== 4));
+  const late = at("t7", "/work/g");
+  rig.tick([...agents.filter((_, i) => i !== 4), late]);
+  rig.tick(agents.filter((_, i) => i !== 4));
+  rig.hold = false;
+  rig.release();
+  await settle();
+  for (const cwd of ["/work/e", "/work/g"]) {
+    assert.equal(rig.read(cwd), 0, cwd);
+    assert.deepEqual(rig.left(keyOf(cwd)), [false, false, false], cwd);
+    assert.ok(!rig.watches.some((w) => w.path === `${cwd}/.git`), cwd);
+  }
+  assert.ok(rig.list.figures[keyOf("/work/f")], "the folder that stayed is still read");
+});
+
+test("a read that gives the same figures as before does not redraw the list, and a read that gives new figures does", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  assert.equal(rig.notes.length, 1);
+  rig.list.refresh([keyOf("/work/acme")], rig.cx);
+  await settle();
+  assert.equal(rig.read("/work/acme"), 4);
+  assert.equal(rig.notes.length, 1);
+  rig.changes["/work/acme"] = 2;
+  rig.list.refresh([keyOf("/work/acme")], rig.cx);
+  await settle();
+  assert.equal(rig.notes.length, 2);
+});
+
+test("an agent on a remote machine is read on that machine, gets no repository entry and is never watched", async () => {
+  const rig = figuresRig();
+  const remote = at("devbox/t4", "/srv/api");
+  rig.tick([remote]);
+  await settle();
+  assert.ok(rig.calls.length > 0 && rig.calls.every((c) => c.on === "devbox"));
+  assert.ok(rig.list.figures[keyOf("/srv/api", "devbox")]);
+  assert.deepEqual(rig.list.repos, {});
+  assert.equal(rig.watches.length, 0);
+});
+
+test("a repository watch that fails is dropped, so the next read watches the repository again", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  assert.ok(rig.list.watching.has("/work/acme/.git"));
+  rig.watches[0].fail();
+  await settle();
+  assert.ok(!rig.list.watching.has("/work/acme/.git"));
+  rig.list.refresh([keyOf("/work/acme")], rig.cx);
+  await settle();
+  assert.deepEqual(rig.watches.map((w) => w.path), ["/work/acme/.git", "/work/acme/.git"]);
+  assert.ok(rig.list.watching.has("/work/acme/.git"));
+});
+
+test("a watch that fires after its folder has left the repository reads nothing and stops watching", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  rig.repoOf = () => null;
+  rig.list.refresh([keyOf("/work/acme")], rig.cx);
+  await settle();
+  assert.equal(rig.list.figures[keyOf("/work/acme")].git, false);
+  const reads = rig.calls.length;
+  rig.watches[0].fire();
+  await settle();
+  assert.equal(rig.calls.length, reads);
+  assert.equal(rig.watches.length, 1);
+  assert.ok(!rig.list.watching.has("/work/acme/.git"));
+});
+
+test("an old watcher that fires after its agent came back on the same repository adds no watch, runs no git and leaves the current watcher in place", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  rig.tick([]);
+  rig.tick([one]);
+  await settle();
+  assert.deepEqual(rig.watches.map((w) => w.cancelled), [true, false]);
+  assert.equal(rig.list.watching.get("/work/acme/.git"), rig.watches[1].watch);
+  const reads = rig.calls.length;
+  rig.watches[0].fire();
+  await settle();
+  assert.equal(rig.watches.length, 2);
+  assert.equal(rig.calls.length, reads);
+  assert.equal(rig.list.watching.get("/work/acme/.git"), rig.watches[1].watch);
+  assert.ok(!rig.watches[1].cancelled);
+});
+
+test("a read that fails does not redraw the list, whether the folder had figures before or not", async () => {
+  const rig = figuresRig();
+  const working = globalThis.host.exec;
+  let failed = 0;
+  const broken = async () => { failed++; throw new Error("machine unreachable"); };
+  const one = at("t1", "/work/acme");
+  globalThis.host.exec = broken;
+  rig.tick([one]);
+  await settle();
+  assert.ok(failed > 0);
+  assert.equal(rig.list.of(one), null);
+  assert.equal(rig.notes.length, 0);
+  globalThis.host.exec = working;
+  rig.list.refresh([keyOf("/work/acme")], rig.cx);
+  await settle();
+  assert.equal(rig.notes.length, 1);
+  const known = rig.list.of(one);
+  rig.changes["/work/acme"] = 2;
+  failed = 0;
+  globalThis.host.exec = broken;
+  rig.list.refresh([keyOf("/work/acme")], rig.cx);
+  await settle();
+  assert.ok(failed > 0);
+  assert.deepEqual(rig.list.of(one), known);
+  assert.equal(rig.notes.length, 1);
+});
+
+test("one watch fire on a repository that two folders share reads both folders, through one watcher", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  const two = at("t2", "/work/acme/src");
+  rig.tick([one, two]);
+  await settle();
+  assert.equal(rig.watches.length, 1);
+  rig.watches[0].fire();
+  await settle();
+  assert.equal(rig.read("/work/acme"), 4);
+  assert.equal(rig.read("/work/acme/src"), 4);
+  assert.deepEqual(rig.watches.map((w) => w.path), ["/work/acme/.git", "/work/acme/.git"]);
+});
+
+test("a refresh reads at most four folders at once, and still reads a folder that comes due while a run is going", async () => {
+  const rig = figuresRig();
+  rig.hold = true;
+  const agents = ["a", "b", "c", "d", "e", "f"].map((name, i) => at(`t${i + 1}`, `/work/${name}`));
+  rig.tick(agents);
+  await settle();
+  assert.equal(rig.inFlight().length, 4);
+  const late = at("t7", "/work/g");
+  rig.tick([...agents, late]);
+  while (rig.held.length) {
+    rig.release();
+    await settle();
+  }
+  assert.equal(rig.peak, 4);
+  for (const name of ["a", "b", "c", "d", "e", "f", "g"]) assert.ok(rig.list.figures[keyOf(`/work/${name}`)], name);
+});
+
+test("the timer runs no git while the window is hidden, and reads the figures while it is visible without focus", async () => {
+  const rig = figuresRig();
+  live.terminals = [{ address: "t1", state: "live", cwd: "/work/acme" }];
+  const ticks = [];
+  const context = { timer: { every: (ms, tick) => ticks.push([ms, tick]) }, spawn: (job) => { job(context); }, notify() {} };
+  const list = new AgentList(context, true);
+  await settle();
+  const [, tick] = ticks.find(([ms]) => ms === 1000);
+  globalThis.host.window = () => ({ visible: false, active: false });
+  tick(context);
+  await settle();
+  assert.equal(rig.calls.length, 0);
+  globalThis.host.window = () => ({ visible: true, active: false });
+  tick(context);
+  await settle();
+  assert.ok(rig.read("/work/acme") > 0);
+  assert.deepEqual(list.figures.of(agent()), { ...gitFigures(), project: "acme" });
+});
+
+test("a repository change while the window is hidden runs no git, not even for a folder whose agent left meanwhile, and the first tick once the window shows reads the folder still in use", async () => {
+  const rig = figuresRig();
+  live.terminals = [];
+  live.agents = [at("t1", "/work/acme"), at("t2", "/work/acme/src")];
+  const ticks = [];
+  const context = { timer: { every: (ms, tick) => ticks.push([ms, tick]) }, spawn: (job) => { job(context); }, notify() {} };
+  const list = new AgentList(context, true);
+  await settle();
+  const [, tick] = ticks.find(([ms]) => ms === 1000);
+  tick(context);
+  await settle();
+  assert.equal(rig.watches.length, 1);
+  assert.equal(list.figures.of(live.agents[0]).changes, 0);
+  const reads = rig.calls.length;
+  globalThis.host.window = () => ({ visible: false, active: false });
+  live.agents = [live.agents[0]];
+  rig.changes["/work/acme"] = 2;
+  rig.watches[0].fire();
+  await settle();
+  tick(context);
+  await settle();
+  assert.equal(rig.calls.length, reads, "no git while hidden");
+  globalThis.host.window = () => ({ visible: true, active: false });
+  tick(context);
+  await settle();
+  assert.equal(rig.calls.length, reads + 2, "one read on the first visible tick");
+  assert.equal(rig.read("/work/acme/src"), 2, "the folder whose agent left is not read again");
+  assert.equal(list.figures.of(live.agents[0]).changes, 2);
+});
+
+test("a figures watcher that fires while the window is hidden runs no git, is armed again as the current watcher, and a later fire with the window visible reads fresh figures", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  const reads = rig.calls.length;
+  globalThis.host.window = () => ({ visible: false, active: false });
+  rig.watches[0].fire();
+  await settle();
+  assert.equal(rig.calls.length, reads);
+  assert.equal(rig.watches.length, 2);
+  assert.equal(rig.list.watching.get("/work/acme/.git"), rig.watches[1].watch);
+  assert.ok(!rig.watches[1].cancelled);
+  globalThis.host.window = () => ({ visible: true, active: false });
+  rig.changes["/work/acme"] = 2;
+  rig.watches[1].fire();
+  await settle();
+  assert.ok(rig.calls.length > reads);
+  assert.equal(rig.list.figures[keyOf("/work/acme")].changes, 2);
+  assert.equal(rig.list.watching.get("/work/acme/.git"), rig.watches[2].watch);
+});
+
+const { SpaceList } = await import("../mods/agent-inbox/spaces.js");
+
+test("the spaces list's repository watcher reads at once while the window is visible, runs no git while it is hidden, and the first tick once the window shows reads the repository", async () => {
+  live.spaces = [{ id: "s1", name: "acme-shop", machine: null, folder: "/work/acme", tabs: [{ id: "tab1", index: 1, name: "1" }] }];
+  live.panes = [];
+  const state = { head: "main", calls: 0 };
+  globalThis.host.checking = () => false;
+  globalThis.host.machines = () => [];
+  globalThis.host.exec = (_command, args) => {
+    state.calls++;
+    const stdout = args.includes("--show-toplevel") ? "/work/acme\n"
+      : args.includes("--git-common-dir") ? "/work/acme/.git\n"
+      : args.includes("symbolic-ref") ? `refs/heads/${state.head}\n` : "0\t0\n";
+    return Promise.resolve({ code: 0, stdout, stderr: "" });
+  };
+  const watches = [];
+  globalThis.host.watchFolder = (path) => {
+    let fire;
+    const watch = Object.assign(new Promise((resolve) => { fire = () => resolve([path]); }), { cancel() {} });
+    watches.push({ path, fire });
+    return watch;
+  };
+  const ticks = [];
+  const context = { timer: { every: (ms, tick) => ticks.push([ms, tick]) }, spawn: (job) => { job(context); }, notify() {} };
+  const list = new SpaceList(context, false);
+  await settle();
+  const [, tick] = ticks.find(([ms]) => ms === 250);
+  tick(context);
+  await settle();
+  const key = keyOf("/work/acme");
+  assert.equal(list.git[key].branch, "main");
+  assert.deepEqual(watches.map((w) => w.path), ["/work/acme/.git"]);
+  state.head = "fix/login";
+  let reads = state.calls;
+  watches[0].fire();
+  await settle();
+  assert.ok(state.calls > reads, "a visible fire reads without waiting for a tick");
+  assert.equal(list.git[key].branch, "fix/login");
+  assert.equal(watches.length, 2);
+  globalThis.host.window = () => ({ visible: false, active: false });
+  state.head = "main";
+  reads = state.calls;
+  watches[1].fire();
+  await settle();
+  tick(context);
+  await settle();
+  assert.equal(state.calls, reads, "no git while hidden");
+  assert.equal(watches.length, 3);
+  assert.equal(list.git[key].branch, "fix/login");
+  globalThis.host.window = () => ({ visible: true, active: false });
+  tick(context);
+  await settle();
+  assert.ok(state.calls > reads, "the first visible tick reads the repository");
+  assert.equal(list.git[key].branch, "main");
+  reads = state.calls;
+  tick(context);
+  await settle();
+  assert.equal(state.calls, reads, "the catch-up reads once");
+});
+
+function carded(figures) {
+  const list = newList();
+  list.figures = { of: (a) => figures[a.address] ?? null };
+  return paint(false, list);
+}
+const tipOf = (tips, id) => tips.filter(([at]) => at === id).map(([, text]) => text);
+const hasTip = (tips, id) => {
+  const tip = tipOf(tips, id);
+  assert.equal(tip.length, 1, id);
+  assert.equal(typeof tip[0], "string", id);
+  assert.ok(tip[0].length > 0, id);
+};
+const headLine = () => rowTexts(carded({}).log, "t1");
+
+test("each card, a terminal agent's and a chat's, draws its head line and then a line with the project, the branch, the uncommitted count and the unpushed count from the figures store", () => {
+  const { log, tips, icons, ids } = carded({
+    t1: gitFigures({ project: "acme-shop", branch: "fix/login", changes: 3, unpushed: 2 }),
+    t9: gitFigures({ project: "billing", branch: "main", changes: 0, unpushed: 0 }),
+  });
+  const head = headLine();
+  assert.ok(head.length > 0);
+  assert.deepEqual(rowTexts(log, "t1"), [...head, "acme-shop", "fix/login", "3", "2"]);
+  assert.deepEqual(rowTexts(log, "t9").slice(-4), ["billing", "main", "0", "0"]);
+  assert.deepEqual(rowTexts(log, "t9")[0], "Fix the checkout test");
+  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1", "branch-t9", "uncommitted-t9", "unpushed-t9"]) hasTip(tips, id);
+  for (const id of ["upstream-t1", "upstream-t9"]) assert.ok(!ids.includes(id), id);
+  for (const icon of ["git-branch", "pencil", "arrow-up"]) {
+    assert.ok(icons.includes(`mods/agent-inbox/${icon}.svg`), icon);
+    assert.ok(readFileSync(new URL(`../mods/agent-inbox/${icon}.svg`, import.meta.url), "utf8").startsWith("<svg"), icon);
+  }
+});
+
+test("a card on a branch with no upstream draws the no upstream mark with one tooltip in place of the unpushed figure", () => {
+  const { tips, ids, drawn } = carded({ t1: gitFigures({ changes: 1, upstream: false, unpushed: null }) });
+  assert.ok(!ids.includes("unpushed-t1"));
+  assert.ok(ids.includes("upstream-t1"));
+  assert.equal(textsOf(drawn, "upstream-t1").length, 1);
+  for (const id of ["branch-t1", "uncommitted-t1", "upstream-t1"]) hasTip(tips, id);
+});
+
+test("a card on a detached HEAD draws the branch element with one tooltip, and its mark and tooltip differ from a card on a branch", () => {
+  const detached = carded({ t1: gitFigures({ branch: null, detached: true }) });
+  const onBranch = carded({ t1: gitFigures() });
+  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1"]) hasTip(detached.tips, id);
+  assert.notEqual(tipOf(detached.tips, "branch-t1")[0], tipOf(onBranch.tips, "branch-t1")[0]);
+  const [project, mark, ...counts] = rowTexts(detached.log, "t1").slice(-4);
+  const [sameProject, name, ...sameCounts] = rowTexts(onBranch.log, "t1").slice(-4);
+  assert.equal(project, sameProject);
+  assert.ok(mark);
+  assert.notEqual(mark, name);
+  assert.deepEqual(counts, sameCounts);
+});
+
+test("a card for an agent outside git shows its folder's name and no branch or counts", () => {
+  const { log, ids } = carded({ t1: { project: "notes", git: false, branch: null, detached: false, changes: null, upstream: null, unpushed: null } });
+  assert.deepEqual(rowTexts(log, "t1"), [...headLine(), "notes"]);
+  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1"]) assert.ok(!ids.includes(id), id);
+});
+
+test("a card with no figures yet keeps its head line and draws no project, branch or count", () => {
+  const { log, ids } = carded({});
+  assert.match(rowTexts(log, "t1")[0], /acme-shop/);
+  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1"]) assert.ok(!ids.includes(id), id);
+});
+
+test("the folded rail draws no figures, even when the store holds them", () => {
+  const list = newList();
+  list.figures = { of: () => gitFigures({ changes: 3, unpushed: 2 }) };
+  const { ids, drawn, icons } = paint(true, list);
+  assert.ok(!ids.some((id) => /^(branch|uncommitted|unpushed)-/.test(id)));
+  assert.ok(!drawn.some(([, text]) => text === "main" || /upstream/i.test(text)));
+  assert.ok(!icons.some((icon) => icon.startsWith("mods/agent-inbox/") && icon !== "mods/agent-inbox/message-square.svg"));
+});
+
+const callOf = (node, method) => node.calls.findLast(([k]) => k === method)?.slice(1);
+const nodes = (node) => (typeof node === "object" && node ? node.children.flatMap((kid) => typeof kid === "object" && kid ? [kid] : []) : []);
+
+test("the card's status bar takes the status key for working, blocked, done and idle, the border key for ended, and dim for an unknown status", () => {
+  localStorage.setItem("idle.open", "true");
+  live.store[HOSTED_KEY] = {};
+  live.terminals = [];
+  const without = new Proxy({}, { get: (_t, k) => (k === "starting" ? undefined : String(k)) });
+  for (const [status, key] of [["working", "working"], ["blocked", "blocked"], ["done", "done"], ["idle", "idle"], ["ended", "border"], ["starting", "dim"]]) {
+    live.agents = [agent({ status })];
+    const card = paint(false, newList(), without).nodes.get("agent-t1");
+    const bar = nodes(card)[0];
+    assert.deepEqual(callOf(bar, "bg"), [key], status);
+  }
 });
