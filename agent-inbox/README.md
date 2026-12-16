@@ -33,13 +33,24 @@ sidebar for every agent, not only for chats.
 - Falls back to the tab's label when the agent has no title of its own. A
   program name, a folder path, a `user@host` or the terminal's address does
   not count as a title.
-- On an Ended row, hover to get two buttons:
+- On an Ended row, hover to get its buttons:
   - **Resume** continues the chat's session in that chat, and focuses the
     chat. It asks agent-chat to resume the session that agent-chat records
     for the chat's pane. agent-chat shows why when the chat cannot resume.
     When agent-chat records no session for the pane, the button only focuses
     the chat.
   - **Close** closes the chat's tab.
+  - **Close space** closes the chat's whole space. It shows only when
+    nothing else runs in that space, as "Close a space" below says.
+- Lists spaces that stay quiet for the idle time under an **Idle spaces**
+  heading, below Ended. The idle time is 30 minutes, unless you set it (see
+  Settings).
+  - The heading starts folded. The list remembers whether it is open, also
+    after a restart.
+  - A click on a space selects it. Hover a space to get **Close**, which
+    closes that space.
+  - While the heading is open, **Close all** closes every space it lists.
+  - The idle time starts again when something runs in the space.
 - Keeps the order in each section steady. A row that comes into a section goes
   after the rows already there, so no row moves when another agent's status
   changes. In Needs you, the agent that has waited longest is first. The order
@@ -63,6 +74,37 @@ sidebar for every agent, not only for chats.
   reads its own title, as it does beside a second terminal agent.
 - Reads each chat's status from the contract in agent-chat's README, "Chat
   status for other mods". It imports no agent-chat code.
+
+## Close a space
+
+Nothing closes by itself. A space closes only when you click **Close space**,
+**Close** or **Close all**. The list offers a space only when it can see that
+nothing runs there:
+
+- Each pane in the space is an ended chat or a shell that runs no program.
+- No terminal agent and no live chat is in the space.
+- The space is on this computer.
+
+The list never offers these spaces:
+
+- The home space: the space named `~`, a space whose folder is your home
+  folder, or a space with a pane in your home folder.
+- A space with a pane the list cannot read, such as another mod's pane, a
+  terminal with no program shown, or a chat that is still starting.
+- A space with a tab that lists no pane.
+
+At the click, the list checks the space again, and closes nothing if
+something runs there now.
+
+## Settings
+
+Add the setting to `~/.config/herdr-app/settings.json`:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `agent-inbox.idleMinutes` | `30` | Minutes a space stays quiet before it shows under Idle spaces. Any number above 0. |
+
+The list reads the file when it starts and every 30 seconds.
 
 ## Install
 
@@ -143,9 +185,10 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 ## Limits
 
 - The list keeps its own local storage. The first time it runs, the Idle
-  section, helper folds, agent ages, the order in each section and the chats
-  it has seen start fresh. Until a row changes section, the rows keep space,
-  tab and pane order. A chat that ended before that first run has no row.
+  section, the Idle spaces heading, helper folds, agent ages, the order in
+  each section and the chats it has seen start fresh. Until a row changes
+  section, the rows keep space, tab and pane order. A chat that ended before
+  that first run has no row.
 - It does not get Herdr's later changes to `sheet-side`.
 - A chat's status is not checked for a session on another machine. Herdr may
   not list that machine's host terminal to mods, and then the chat has no row.
@@ -154,6 +197,10 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 - A terminal agent has no Ended row. Herdr lists only terminals whose program
   reports a status, so the row goes when the agent's program exits.
 - An Ended row has no pin, because its host terminal is gone.
+- The idle time starts when the list first sees a space quiet, so it starts
+  again after a restart of the app.
+- A shell's own background jobs do not show to the list. A shell that shows
+  no program counts as quiet.
 
 ## Tests
 

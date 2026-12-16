@@ -27,7 +27,7 @@ const make = () => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make(); export const v_flex = () => make(); export const ScrollHandle = { new: () => ({}) };`,
-  herdr: ["agents", "terminals", "panes", "focused", "spaces", "hc", "run", "shared", "setShared", "setAgentOrder", "window", "layoutOptions", "checking", "keys", "layout", "openOverlay", "props", "theme", "updates", "closeOverlay", "exec", "machines", "watchFolder"]
+  herdr: ["agents", "terminals", "panes", "focused", "spaces", "hc", "run", "shared", "setShared", "setAgentOrder", "window", "layoutOptions", "checking", "keys", "layout", "openOverlay", "props", "theme", "updates", "closeOverlay", "exec", "machines", "watchFolder", "home", "appHome", "readTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -78,13 +78,16 @@ beforeEach(() => {
     setAgentOrder: (order) => { live.order = order; return null; },
     window: () => ({ visible: true, active: true }),
     layoutOptions: () => ({}),
+    home: () => "/Users/mike",
+    appHome: () => "/Users/mike/.config/herdr-app",
+    readTextFile: () => { throw new Error("no settings file"); },
   };
 });
 
 const inputs = () => ({ panes: live.panes, terminals: live.terminals, spaces: live.spaces, hosted: live.store[HOSTED_KEY] });
 const theme = new Proxy({}, { get: (_t, k) => String(k) });
 
-const newList = (persist = false) => new AgentList({ timer: { every() {} } }, persist);
+const newList = (persist = false) => new AgentList({ timer: { every() {} }, spawn() {} }, persist);
 
 function paint(rail = false, list = newList()) {
   globalThis.ids = [];
@@ -729,4 +732,254 @@ test("a click on the plus button asks agent-chat for a New chat pane with its dr
       assert.deepEqual(live.commands, [], `${at}: agent-chat picks the space, so no Herdr command runs here`);
     }
   }
+});
+
+const { closableSpaces, idleTime, IDLE_SETTING, DEFAULT_IDLE_MINUTES } = await import("../mods/agent-inbox/cleanup.js");
+const zsh = { key: "zsh", name: "zsh", shell: true, agent: false };
+const shellPane = (extra = {}) => ({ pane: "p5", terminal: "t5", tab: "tab3", title: "zsh", name: null, program: zsh, status: "idle", cwd: "/work/billing", focused: false, ...extra });
+const SEEN = { chat1: { session: SESSION, title: "Fix the checkout test" } };
+const closable = (seen = SEEN) => [...closableSpaces({ ...inputs(), agents: live.agents }, seen, globalThis.host.home())].sort();
+
+const SPACES = [{ id: "s1", name: "acme-shop", machine: null, tabs: [{ id: "tab1", index: 1, name: "1" }, { id: "tab2", index: 2, name: "api" }] }, { id: "s2", name: "billing", machine: null, tabs: [{ id: "tab3", index: 1, name: "1" }] }];
+
+function quietSpaces() {
+  live.spaces = SPACES.map((space) => ({ ...space }));
+  live.store[HOSTED_KEY] = { chat1: { session: SESSION, machine: null } };
+  live.agents = [];
+  live.terminals = [];
+  live.panes = [chatPane(), shellPane({ pane: "p4", terminal: "t4", tab: "tab2", cwd: "/work/acme" }), shellPane()];
+}
+
+test("a space whose panes are only ended chats and idle shells can be closed, and one where another agent or a busy terminal runs cannot", () => {
+  quietSpaces();
+  assert.deepEqual(closable(), ["s1", "s2"], "an ended chat alone, and an idle shell alone");
+  const blocked = (why, change) => {
+    quietSpaces();
+    change();
+    assert.deepEqual(closable(), ["s2"], why);
+  };
+  blocked("a terminal agent in the space", () => { live.agents = [agent()]; live.panes.push(termPane()); });
+  blocked("a terminal agent Herdr lists for the space", () => { live.agents = [agent({ pane: "p-hidden" })]; });
+  blocked("an agent program in a pane", () => live.panes.push(termPane({ pane: "p6", terminal: "t6", tab: "tab2" })));
+  blocked("another live chat", () => {
+    live.panes.push(chatPane({ pane: "chat2", tab: "tab2" }));
+    live.store[HOSTED_KEY] = { ...live.store[HOSTED_KEY], chat2: { session: OTHER, machine: null } };
+    live.terminals = [host({ address: "t8", labels: { [SESSION_LABEL]: OTHER }, status: "idle" })];
+  });
+  blocked("a terminal running a program", () => live.panes.push(shellPane({ pane: "p6", terminal: "t6", tab: "tab2", program: { key: "vim", name: "vim", shell: false, agent: false } })));
+  blocked("a shell that works", () => live.panes.push(shellPane({ pane: "p6", terminal: "t6", tab: "tab2", status: "working" })));
+  quietSpaces();
+  live.panes.push(shellPane({ pane: "p6", terminal: "t6", tab: "tab2", cwd: "/work/acme" }));
+  live.panes.push(chatPane({ pane: "chat2", tab: "tab2" }));
+  live.store[HOSTED_KEY] = { ...live.store[HOSTED_KEY], chat2: { session: OTHER, machine: null } };
+  assert.deepEqual(closable({ ...SEEN, chat2: { session: OTHER, title: null } }), ["s1", "s2"], "a second ended chat and an idle shell beside it");
+});
+
+test("a space whose activity cannot be read, or the home space, is never offered for closing", () => {
+  const never = (why, change, seen = SEEN) => {
+    quietSpaces();
+    change();
+    assert.deepEqual(closable(seen), ["s2"], why);
+  };
+  never("a chat the list never saw live", () => {}, {});
+  never("a chat hosted on another machine", () => { live.store[HOSTED_KEY] = { chat1: { session: SESSION, machine: "box" } }; });
+  never("a chat with no hosted session", () => { live.store[HOSTED_KEY] = {}; });
+  never("a live chat with an unknown status", () => { live.terminals = [host({ status: "error" })]; });
+  never("a terminal with no program", () => live.panes.push(shellPane({ pane: "p6", terminal: "t6", tab: "tab2", program: null })));
+  never("a pane of another mod", () => live.panes.push({ pane: "web1", terminal: null, mod: "browser", tab: "tab2" }));
+  never("a pane that is neither a terminal nor a mod", () => live.panes.push({ pane: "x1", terminal: null, tab: "tab2" }));
+  never("a space on another machine", () => { live.spaces = [{ ...live.spaces[0], machine: "box" }, live.spaces[1]]; });
+  never("a space with no tab list", () => { live.spaces = [{ ...live.spaces[0], tabs: undefined }, live.spaces[1]]; });
+  never("the home space by its label", () => { live.spaces = [{ ...live.spaces[0], name: "~" }, live.spaces[1]]; });
+  never("the home space by its folder", () => { live.spaces = [{ ...live.spaces[0], folder: "/Users/mike" }, live.spaces[1]]; });
+  never("a space with a pane in the home folder", () => live.panes.push(shellPane({ pane: "p6", terminal: "t6", tab: "tab2", cwd: "/Users/mike" })));
+  quietSpaces();
+  live.panes = [chatPane(), shellPane()];
+  assert.deepEqual(closable(), ["s2"], "a tab with no pane listed");
+  quietSpaces();
+  live.panes = live.panes.slice(0, 2);
+  assert.deepEqual(closable(), ["s1"], "a space with no pane listed");
+  quietSpaces();
+  live.spaces = [{ ...live.spaces[0], tabs: [] }, live.spaces[1]];
+  live.panes = [shellPane()];
+  assert.deepEqual(closable(), ["s2"], "a space with no tab");
+  for (const value of [null, undefined, ""]) {
+    globalThis.host.home = () => value;
+    quietSpaces();
+    assert.deepEqual(closable(), [], `no home folder: ${value}`);
+  }
+});
+
+function hoverQuietEnded() {
+  quietSpaces();
+  live.terminals = [host()];
+  const list = newList();
+  paint(false, list);
+  live.terminals = [];
+  paint(false, list);
+  list.hovered = ENDED;
+  const drawn = paint(false, list);
+  live.commands = [];
+  return { list, ...drawn };
+}
+
+test("an Ended row offers Close space when nothing else runs in its space, and a click closes that space", () => {
+  const { ids, clicks } = hoverQuietEnded();
+  assert.ok(ids.includes(`close-space-${ENDED}`));
+  clicks.get(`close-space-${ENDED}`)({}, cx);
+  assert.deepEqual(live.commands, [["space.close", { id: "s1" }]]);
+});
+
+test("an Ended row offers no Close space while another agent or a busy terminal is in its space", () => {
+  const { list } = hoverQuietEnded();
+  live.agents = [agent()];
+  live.panes.push(termPane());
+  assert.ok(!paint(false, list).ids.includes(`close-space-${ENDED}`), "a terminal agent");
+  live.agents = [];
+  live.panes = [chatPane(), shellPane({ tab: "tab2", program: { key: "vim", name: "vim", shell: false, agent: false } })];
+  assert.ok(!paint(false, list).ids.includes(`close-space-${ENDED}`), "a terminal running a program");
+});
+
+test("Close space checks the space again at the click, and closes nothing once something runs there", () => {
+  const { clicks } = hoverQuietEnded();
+  live.panes.push(shellPane({ pane: "p6", terminal: "t6", tab: "tab2", status: "working" }));
+  clicks.get(`close-space-${ENDED}`)({}, cx);
+  assert.deepEqual(live.commands, []);
+});
+
+const MINUTE = 60000;
+const IDLE_HEADING = "agent-section-idle-spaces";
+
+function idleSetup(t) {
+  const clock = clocked(t, 1000);
+  live.agents = [];
+  live.terminals = [];
+  live.store[HOSTED_KEY] = {};
+  live.panes = [shellPane()];
+  return clock;
+}
+
+test("a space with no agent and no busy terminal shows under the idle heading once it has been quiet for the idle time", (t) => {
+  const clock = idleSetup(t);
+  const list = newList();
+  assert.ok(!paint(false, list).ids.includes(IDLE_HEADING), "just seen quiet");
+  clock.now += DEFAULT_IDLE_MINUTES * MINUTE - 1;
+  assert.ok(!paint(false, list).ids.includes(IDLE_HEADING), "a ms short of the idle time");
+  clock.now += 1;
+  const { ids, clicks } = paint(false, list);
+  assert.ok(ids.includes(IDLE_HEADING), "at the idle time");
+  assert.ok(!ids.includes("idle-space-s2"), "the heading starts folded");
+  clicks.get(IDLE_HEADING)({}, cx);
+  assert.ok(paint(false, list).ids.includes("idle-space-s2"), "opened");
+});
+
+test("activity in a space restarts its idle time, and a space that cannot be closed never shows under the idle heading", (t) => {
+  const clock = idleSetup(t);
+  const list = newList();
+  list.idleSpacesOpen = true;
+  paint(false, list);
+  clock.now += 20 * MINUTE;
+  live.panes = [shellPane({ status: "working" })];
+  paint(false, list);
+  live.panes = [shellPane()];
+  paint(false, list);
+  clock.now += 20 * MINUTE;
+  assert.ok(!paint(false, list).ids.includes("idle-space-s2"), "quiet 20 minutes since the shell worked");
+  clock.now += 10 * MINUTE;
+  assert.ok(paint(false, list).ids.includes("idle-space-s2"), "quiet 30 minutes");
+  live.spaces = [live.spaces[0], { ...live.spaces[1], name: "~" }];
+  clock.now += 60 * MINUTE;
+  assert.ok(!paint(false, list).ids.includes(IDLE_HEADING), "the home space");
+});
+
+test("each idle space closes on its own, and Close all closes every idle space listed", (t) => {
+  const clock = idleSetup(t);
+  live.panes = [shellPane(), shellPane({ pane: "p6", terminal: "t6", tab: "tab1", cwd: "/work/acme" }), shellPane({ pane: "p4", terminal: "t4", tab: "tab2", cwd: "/work/acme" })];
+  const list = newList();
+  list.idleSpacesOpen = true;
+  paint(false, list);
+  clock.now += DEFAULT_IDLE_MINUTES * MINUTE;
+  list.hovered = "space:s2";
+  const { ids, clicks } = paint(false, list);
+  assert.ok(ids.includes("idle-space-s1") && ids.includes("idle-space-s2"));
+  live.commands = [];
+  clicks.get("close-idle-s2")({}, cx);
+  assert.deepEqual(live.commands, [["space.close", { id: "s2" }]]);
+  live.commands = [];
+  clicks.get("close-idle-spaces")({}, cx);
+  assert.deepEqual(live.commands, [["space.close", { id: "s1" }], ["space.close", { id: "s2" }]]);
+  live.commands = [];
+  live.panes.push(shellPane({ pane: "p7", terminal: "t7", tab: "tab2", status: "working" }));
+  clicks.get("close-idle-spaces")({}, cx);
+  assert.deepEqual(live.commands, [["space.close", { id: "s2" }]], "Close all checks each space again at the click");
+});
+
+test("the idle heading's open or folded state persists across a restart, and Close all shows only while it is open", (t) => {
+  const clock = idleSetup(t);
+  const first = newList(true);
+  paint(false, first);
+  clock.now += DEFAULT_IDLE_MINUTES * MINUTE;
+  const folded = paint(false, first);
+  assert.ok(!folded.ids.includes("close-idle-spaces"));
+  folded.clicks.get(IDLE_HEADING)({}, cx);
+  assert.equal(memory.get("spaces.idle.open"), "true");
+  const second = newList(true);
+  paint(false, second);
+  clock.now += DEFAULT_IDLE_MINUTES * MINUTE;
+  const open = paint(false, second);
+  assert.ok(open.ids.includes("idle-space-s2") && open.ids.includes("close-idle-spaces"), "a new list opens it again");
+  open.clicks.get(IDLE_HEADING)({}, cx);
+  assert.equal(memory.get("spaces.idle.open"), "false");
+});
+
+test("the idle time is 30 minutes by default and takes a positive number of minutes from the setting", () => {
+  assert.equal(IDLE_SETTING, "agent-inbox.idleMinutes");
+  const fallback = DEFAULT_IDLE_MINUTES * MINUTE;
+  for (const text of [null, "", "not json", "[]", "{}", JSON.stringify({ [IDLE_SETTING]: "10" }), JSON.stringify({ [IDLE_SETTING]: 0 }), JSON.stringify({ [IDLE_SETTING]: -5 }), JSON.stringify({ [IDLE_SETTING]: null }), '{"agent-inbox.idleMinutes": 1e999}']) {
+    assert.equal(idleTime(text), fallback, String(text));
+  }
+  assert.equal(idleTime(JSON.stringify({ [IDLE_SETTING]: 10 })), 10 * MINUTE);
+  assert.equal(idleTime(JSON.stringify({ zoom: 1, [IDLE_SETTING]: 0.5 })), MINUTE / 2);
+});
+
+test("the list reads the idle time from the app's settings.json, and an unreadable file keeps the default", async (t) => {
+  const clock = idleSetup(t);
+  const reads = [];
+  globalThis.host.readTextFile = (path) => { reads.push(path); return JSON.stringify({ [IDLE_SETTING]: 5 }); };
+  const pending = [];
+  const notes = [];
+  const context = { timer: { every() {} }, spawn: (job) => pending.push(job({ notify: () => notes.push(true) })) };
+  const list = new AgentList(context, true);
+  await Promise.all(pending);
+  assert.deepEqual(reads, ["/Users/mike/.config/herdr-app/settings.json"]);
+  assert.equal(notes.length, 1);
+  list.idleSpacesOpen = true;
+  paint(false, list);
+  clock.now += 5 * MINUTE;
+  assert.ok(paint(false, list).ids.includes("idle-space-s2"), "quiet for the set 5 minutes");
+  globalThis.host.readTextFile = () => { throw new Error("gone"); };
+  pending.length = 0;
+  list.loadIdleTime(context);
+  await Promise.all(pending);
+  assert.equal(list.idleMs, DEFAULT_IDLE_MINUTES * MINUTE);
+});
+
+test("the list reads the setting again every 30 seconds, so a changed idle time applies without a restart", async (t) => {
+  const clock = idleSetup(t);
+  const pending = [];
+  const ticks = [];
+  const context = { timer: { every: (ms, tick) => ticks.push([ms, tick]) }, spawn: (job) => pending.push(job(context)), notify() {} };
+  const list = new AgentList(context, true);
+  await Promise.all(pending);
+  list.idleSpacesOpen = true;
+  paint(false, list);
+  clock.now += 10 * MINUTE;
+  assert.ok(!paint(false, list).ids.includes("idle-space-s2"), "10 minutes is short of the default");
+  globalThis.host.readTextFile = () => JSON.stringify({ [IDLE_SETTING]: 10 });
+  const [ms, tick] = ticks.find(([ms]) => ms === 30000);
+  assert.equal(ms, 30000);
+  pending.length = 0;
+  tick(context);
+  await Promise.all(pending);
+  assert.ok(paint(false, list).ids.includes("idle-space-s2"), "10 minutes meets the new idle time");
 });

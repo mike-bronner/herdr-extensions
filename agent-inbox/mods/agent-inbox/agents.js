@@ -1,7 +1,8 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, shared, setShared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agents, appHome, terminals, panes, focused, spaces, hc, home, readTextFile, run, shared, setShared, setAgentOrder, window, layoutOptions } from "herdr";
 import { HOSTED_KEY, RESUME_KEY, hostedOf, seenChats, withChats } from "./chats.js";
+import { closableSpaces, idleTime } from "./cleanup.js";
 
 const rank = { blocked: 5, done: 4, working: 3, idle: 2, ended: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -17,6 +18,7 @@ function resumeChat(pane) {
 }
 
 export const allAgents = (seen = stored("chats.seen"), live = liveChats()) => withChats(agents(), live, seen);
+const closable = (seen, live = liveChats()) => closableSpaces({ ...live, agents: agents() }, seen, home());
 
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
 
@@ -112,8 +114,71 @@ export class AgentList {
     this.changed = stored("agents.changed");
     this.entered = stored("agents.entered");
     this.seen = stored("chats.seen");
+    this.quiet = {};
+    this.idleMs = idleTime(null);
+    this.idleSpacesOpen = localStorage.getItem("spaces.idle.open") === "true";
 
-    if (persist) cx.timer.every(30000, cx => { if (window()?.visible && allAgents().length) cx.notify(); });
+    if (persist) {
+      this.loadIdleTime(cx);
+      cx.timer.every(30000, cx => {
+        this.loadIdleTime(cx);
+        if (window()?.visible && (allAgents().length || Object.keys(this.quiet).length)) cx.notify();
+      });
+    }
+  }
+
+  loadIdleTime(cx) {
+    cx.spawn(async cx => {
+      const text = await Promise.resolve().then(() => readTextFile(`${appHome()}/settings.json`)).catch(() => null);
+      const idleMs = idleTime(text);
+      if (idleMs === this.idleMs) return;
+      this.idleMs = idleMs;
+      cx.notify();
+    });
+  }
+
+  watchQuiet(ids, now) {
+    this.quiet = Object.fromEntries([...ids].map(id => [id, this.quiet[id] ?? now]));
+  }
+
+  closeSpaces(ids) {
+    const quiet = closable(this.seen);
+    for (const id of ids) if (quiet.has(id)) run("space.close", { id });
+  }
+
+  idleSpaces(t, now) {
+    const idle = spaces().filter(s => now - (this.quiet[s.id] ?? now) >= this.idleMs);
+    if (!idle.length) return [];
+    const open = this.idleSpacesOpen;
+    const header = h_flex().id("agent-section-idle-spaces").mt(4).h(26).px(8).gap(7).flex_none().items_center().text_size(11.5)
+      .text_color(t.muted).child(div().font_medium().truncate().child("Idle spaces"))
+      .child(div().text_color(t.dim).child(String(idle.length)))
+      .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
+      .on_click((_e, cx) => {
+        this.idleSpacesOpen = !open;
+        if (this.persist) localStorage.setItem("spaces.idle.open", String(this.idleSpacesOpen));
+        cx.notify();
+      })
+      .child(div().flex_1())
+      .when(open, el => el.child(div().id("close-idle-spaces").px(5).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
+        .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Close every idle space")
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.closeSpaces(idle.map(s => s.id));
+        })
+        .child("Close all")))
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim));
+    return [header, ...(open ? idle.map(s => h_flex().id(`idle-space-${s.id}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
+      .hover(st => st.bg(t.hover)).cursor_pointer()
+      .on_hover((over, cx) => {
+        if (over) this.hovered = `space:${s.id}`;
+        else if (this.hovered === `space:${s.id}`) this.hovered = null;
+        cx.notify();
+      })
+      .on_click(() => run("space.select", { id: s.id }))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(s.name ?? ""))
+      .when(this.hovered === `space:${s.id}`, el => el.child(this.action(t, `close-idle-${s.id}`, "mods/workspace-chrome/x.svg", "Close the space", () => this.closeSpaces([s.id]))))
+      .when(this.hovered !== `space:${s.id}`, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(age(now - this.quiet[s.id]))))) : [])];
   }
 
   restorePins(all) {
@@ -203,7 +268,7 @@ export class AgentList {
     }
   }
 
-  row(t, a, label, members, now, folded, forced) {
+  row(t, a, label, members, now, folded, forced, quietSpaces) {
     const toggle = (_e, cx) => {
       cx.stop_propagation();
       saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
@@ -242,7 +307,8 @@ export class AgentList {
         .when(folded, btn => btn.child(String(members.length)))))
       .when(this.hovered === a.address && ended, el => el
         .child(this.action(t, `resume-${a.address}`, "mods/agent-inbox/play.svg", "Resume the chat", () => resumeChat(a.pane)))
-        .child(this.action(t, `close-${a.address}`, "mods/workspace-chrome/x.svg", "Close the tab", () => run("tab.close", { id: a.tab }))))
+        .child(this.action(t, `close-${a.address}`, "mods/workspace-chrome/x.svg", "Close the tab", () => run("tab.close", { id: a.tab })))
+        .when(quietSpaces.has(a.space), el => el.child(this.action(t, `close-space-${a.address}`, "mods/agent-inbox/folder-x.svg", "Close the space", () => this.closeSpaces([a.space])))))
       .when(this.hovered === a.address && !ended, el => el.child(
         div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -285,6 +351,8 @@ export class AgentList {
     const now = Date.now();
     const live = liveChats();
     this.see(live, now);
+    const quiet = closable(this.seen, live);
+    this.watchQuiet(quiet, now);
     const list = allAgents(this.seen, live).map(agent => {
       const request = this.pendingPins.get(agent.address);
       if (!request?.visible) return agent;
@@ -338,7 +406,7 @@ export class AgentList {
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(item);
       else groups.push({ id, label: sections[item.section], members: [item], state: item.section });
     }
-    return groups.flatMap(({ id, label, members, state }) => {
+    return [...groups.flatMap(({ id, label, members, state }) => {
       const idle = state === "idle";
       const open = idle ? this.idleOpen : !this.folded.has(id);
       const header = h_flex().id(`agent-section-${id}`).mt(4).h(26).px(8).gap(7).flex_none().items_center().text_size(11.5)
@@ -360,9 +428,9 @@ export class AgentList {
         const kids = helpers.get(a.address);
         const forced = kids.some(k => k.status === "blocked");
         const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
-        return [this.row(t, a, titles.get(a.address), kids, now, folded, forced),
+        return [this.row(t, a, titles.get(a.address), kids, now, folded, forced, quiet),
           ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed)))];
       }) : [])];
-    });
+    }), ...this.idleSpaces(t, now)];
   }
 }
