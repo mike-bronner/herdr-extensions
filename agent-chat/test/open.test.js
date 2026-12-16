@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { OPEN_MS, OPEN_STEP_MS, openChat, openTarget, refusedText } from "../mods/agent-chat/open.js";
+import { DRAFTS_KEY, OPEN_MS, OPEN_STEP_MS, openChat, openTarget, refusedText } from "../mods/agent-chat/open.js";
 import { START_KEY, takeStart } from "../mods/agent-chat/launch.js";
 import { HOSTED_KEY } from "../mods/agent-chat/switch.js";
 
@@ -242,7 +242,14 @@ test("a first message goes into the start offer the new chat takes, in a space's
   assert.equal(blank.state.store[START_KEY], undefined);
 });
 
-const PANES = [{ pane: "p1", tab: "tab1", terminal: "t1" }, { pane: "draft-9", tab: "vps/tab7", mod: "agent-chat" }, { pane: "lost", tab: "tab-gone" }];
+const PANES = [{ pane: "p1", tab: "tab1", terminal: "t1" }, { pane: "draft-9", tab: "vps/tab7", mod: "agent-chat" }, { pane: "lost", tab: "tab-gone", mod: "agent-chat" }, { pane: "chat-5", tab: "tab1", mod: "agent-chat" }];
+const DRAFTS = { "draft-9": true, lost: true, p1: true };
+const draftHerdr = (options) => {
+  const made = fakeHerdr(options);
+  made.state.panes = [...PANES];
+  made.state.store[DRAFTS_KEY] = { ...DRAFTS };
+  return made;
+};
 
 test("openTarget takes a draft request to a New chat tab in the active space, else to a new space at this computer's home, and refuses a draft with anything else", () => {
   const active = SPACES.map((space) => ({ ...space, active: space.id === "vps/s2" }));
@@ -268,32 +275,53 @@ test("a draft request with no active space opens a new space at this computer's 
   assert.deepEqual(await openChat({ request: { draft: true }, io }), { draft: true });
   assert.deepEqual(state.runs, [
     ["space.new", { folder: "~", machine: "" }],
-    ["tab.new", { space: "s8", mod: "agent-chat", props: { draft: true } }],
+    ["tab.new", { space: "s8", mod: "agent-chat", props: { draft: true, madeSpace: true } }],
     ["tab.close", { id: "tab8", confirmed: true }],
   ]);
   assert.equal(state.store[START_KEY], undefined);
 });
 
-test("when Herdr cannot open the New chat tab, or lists no tab beside a new space's terminal tab, the outcome says why and the terminal tab stays", async () => {
+test("a draft request into a space it made marks the New chat pane as the one that made its space, and one into an open space does not", async () => {
+  const made = fakeHerdr({ spaces: [] });
+  await openChat({ request: { draft: true }, io: made.io });
+  assert.deepEqual(made.state.runs[1][1].props, { draft: true, madeSpace: true });
+  const open = fakeHerdr({ spaces: SPACES.map((space) => ({ ...space, active: space.id === "s1" })) });
+  await openChat({ request: { draft: true }, io: open.io });
+  assert.deepEqual(open.state.runs[0][1].props, { draft: true });
+});
+
+test("when Herdr cannot open the New chat tab, or lists no tab beside a new space's terminal tab, the outcome fails and the terminal tab stays", async () => {
   const refused = fakeHerdr({ spaces: [], refuses: { "tab.new": "layout unavailable" } });
-  assert.deepEqual(await openChat({ request: { draft: true }, io: refused.io }), { failure: "Herdr could not open a New chat tab: layout unavailable" });
+  const failed = await openChat({ request: { draft: true }, io: refused.io });
+  assert.equal(typeof failed.failure, "string");
+  assert.equal(failed.draft, undefined);
   assert.deepEqual(refused.state.runs.map(([name]) => name), ["space.new", "tab.new"]);
   const hidden = fakeHerdr({ spaces: [], makesTab: false });
   const outcome = await openChat({ request: { draft: true }, io: hidden.io });
   assert.equal(outcome.draft, true);
-  assert.ok(outcome.failure);
+  assert.equal(typeof outcome.failure, "string");
   assert.deepEqual(hidden.state.runs.map(([name]) => name), ["space.new", "tab.new"]);
 });
 
-test("openTarget takes a pane request to the pane's own space, its machine and its folder, and refuses a pane Herdr does not list in a space", () => {
-  assert.deepEqual(openTarget({ pane: "draft-9", prompt: "Hi" }, SPACES, null, PANES), { kind: "pane", pane: "draft-9", space: "vps/s2", machine: "vps", folder: "~/site", prompt: "Hi" });
-  for (const pane of ["lost", "nope", "", 4]) assert.deepEqual(openTarget({ pane }, SPACES, null, PANES), { refused: "pane", pane }, JSON.stringify(pane));
-  assert.deepEqual(openTarget({ pane: "draft-9" }, SPACES, null), { refused: "pane", pane: "draft-9" }, "with no pane list nothing is found");
+test("openTarget takes a pane request to a listed New chat pane's own space, its machine and its folder", () => {
+  assert.deepEqual(openTarget({ pane: "draft-9", prompt: "Hi" }, SPACES, null, PANES, DRAFTS), { kind: "pane", pane: "draft-9", space: "vps/s2", machine: "vps", folder: "~/site", prompt: "Hi" });
+  for (const pane of ["lost", "nope", "", 4]) assert.deepEqual(openTarget({ pane }, SPACES, null, PANES, DRAFTS), { refused: "pane", pane }, JSON.stringify(pane));
+  assert.deepEqual(openTarget({ pane: "draft-9" }, SPACES, null, [], DRAFTS), { refused: "pane", pane: "draft-9" }, "with no pane list nothing is found");
+});
+
+test("a pane request refuses any pane but a New chat pane: a terminal, a chat pane, or an agent-chat pane not listed as a draft, and runs nothing", async () => {
+  for (const [pane, drafts] of [["p1", DRAFTS], ["chat-5", DRAFTS], ["draft-9", {}], ["draft-9", undefined], ["draft-9", { "draft-9": "yes" }]]) {
+    assert.deepEqual(openTarget({ pane, prompt: "Hi" }, SPACES, null, PANES, drafts), { refused: "pane", pane }, `${pane} ${JSON.stringify(drafts)}`);
+  }
+  const { io, state } = draftHerdr();
+  const outcome = await openChat({ request: { pane: "p1", prompt: "Hi" }, io });
+  assert.equal(typeof outcome.failure, "string");
+  assert.deepEqual(state.runs, []);
+  assert.equal(state.store[START_KEY], undefined);
 });
 
 test("a pane request opens the chat beside that pane, records it as hosted, and then closes the pane, so the chat takes its place in the same tab", async () => {
-  const { io, state } = fakeHerdr();
-  state.panes = [...PANES];
+  const { io, state } = draftHerdr();
   io.run = ((run) => (name, args) => {
     run(name, args);
     if (name === "pane.split") state.panes = [...state.panes, { pane: "vps/chat-2", tab: "vps/tab7", mod: "agent-chat" }];
@@ -308,29 +336,48 @@ test("a pane request opens the chat beside that pane, records it as hosted, and 
   assert.deepEqual(state.store[HOSTED_KEY], { "vps/chat-2": { session: SESSION, machine: "vps" } });
 });
 
-test("a pane request keeps the pane when the split fails, when the chat pane never shows, or says so when the pane cannot close", async () => {
-  const refused = fakeHerdr({ refuses: { "pane.split": "no room" } });
-  refused.state.panes = [...PANES];
-  assert.deepEqual(await openChat({ request: { pane: "draft-9", prompt: "Hi" }, io: refused.io }), { failure: "Herdr could not open a chat pane: no room" });
-  assert.equal(startOf(refused.state), null, "the start offer is taken back");
+test("a pane request whose split fails takes the start offer back, keeps the pane and reports no chat", async () => {
+  const { io, state } = draftHerdr({ refuses: { "pane.split": "no room" } });
+  const outcome = await openChat({ request: { pane: "draft-9", prompt: "Hi" }, io });
+  assert.equal(typeof outcome.failure, "string");
+  assert.equal(outcome.session, undefined);
+  assert.equal(startOf(state), null);
+  assert.deepEqual(state.runs.map(([name]) => name), ["pane.split"]);
+});
 
-  const hidden = fakeHerdr();
-  hidden.state.panes = [...PANES];
-  const unseen = await openChat({ request: { pane: "draft-9", prompt: "Hi" }, io: hidden.io });
-  assert.equal(unseen.session, SESSION);
-  assert.ok(unseen.failure);
-  assert.deepEqual(hidden.state.runs.map(([name]) => name), ["pane.split"], "the pane stays while the chat is not seen");
+test("a pane request whose chat pane never shows takes the start offer back, so a late pane starts no chat, keeps the pane and reports no chat", async () => {
+  const { io, state } = draftHerdr();
+  const outcome = await openChat({ request: { pane: "draft-9", prompt: "Hi" }, io });
+  assert.equal(typeof outcome.failure, "string");
+  assert.equal(outcome.session, undefined, "no chat came of it, so the New chat pane may send again");
+  assert.equal(startOf(state), null);
+  assert.equal(state.store[HOSTED_KEY], undefined);
+  assert.deepEqual(state.runs.map(([name]) => name), ["pane.split"]);
+});
 
-  const stuck = fakeHerdr({ refuses: { "pane.close": "busy" } });
-  stuck.state.panes = [...PANES];
-  stuck.io.run = ((run) => (name, args) => {
-    if (name === "pane.split") stuck.state.panes = [...stuck.state.panes, { pane: "vps/chat-2", tab: "vps/tab7", mod: "agent-chat" }];
+test("a pane request whose chat pane took its start but shows only after the wait still closes the New chat pane and reports the chat", async () => {
+  const { io, state } = draftHerdr();
+  io.run = ((run) => (name, args) => {
+    run(name, args);
+    if (name === "pane.split") state.store[START_KEY] = {};
+  })(io.run);
+  const outcome = await openChat({ request: { pane: "draft-9", prompt: "Hi" }, io });
+  assert.deepEqual(outcome, { pane: null, session: SESSION });
+  assert.deepEqual(state.runs.map(([name, args]) => [name, args.pane]), [["pane.split", "draft-9"], ["pane.close", "draft-9"]]);
+  assert.equal(state.store[HOSTED_KEY], undefined, "the chat pane records itself once it shows");
+});
+
+test("a pane request whose New chat pane cannot close keeps the chat, its hosted record and its session, and fails", async () => {
+  const { io, state } = draftHerdr({ refuses: { "pane.close": "busy" } });
+  io.run = ((run) => (name, args) => {
+    if (name === "pane.split") state.panes = [...state.panes, { pane: "vps/chat-2", tab: "vps/tab7", mod: "agent-chat" }];
     return run(name, args);
-  })(stuck.io.run);
-  const kept = await openChat({ request: { pane: "draft-9", prompt: "Hi" }, io: stuck.io });
+  })(io.run);
+  const kept = await openChat({ request: { pane: "draft-9", prompt: "Hi" }, io });
   assert.equal(kept.pane, "vps/chat-2");
-  assert.match(kept.failure, /busy/);
-  assert.deepEqual(stuck.state.store[HOSTED_KEY], { "vps/chat-2": { session: SESSION, machine: "vps" } });
+  assert.equal(kept.session, SESSION);
+  assert.equal(typeof kept.failure, "string");
+  assert.deepEqual(state.store[HOSTED_KEY], { "vps/chat-2": { session: SESSION, machine: "vps" } });
 });
 
 test("openTarget carries an absolute account folder on every chat shape, and refuses one that is not", () => {

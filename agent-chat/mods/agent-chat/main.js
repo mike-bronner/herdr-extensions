@@ -12,7 +12,7 @@ import { START_KEY, START_MS, UUID, absolute, chatText, createStarting, endText,
 import { HOST_MS, readHost } from "./hostview.js";
 import { HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, selfHosted, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
-import { openChat } from "./open.js";
+import { DRAFTS_KEY, openChat } from "./open.js";
 import { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, PROJECT_FINDER, REFRESH_OVERLAY, accountName, listNote, matchingAccounts, matchingProjects, newChatRequest, ownPlace, projectAccounts, projectKey, projectName, projectsOf } from "./newchat.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
@@ -222,6 +222,11 @@ async function startBeside({ pane, session, machine, start }, cx) {
   if (why) setShared(START_KEY, takeStart(shared(START_KEY), session, Date.now()).rest);
   if (opened) setShared(HOSTED_KEY, withHosted(shared(HOSTED_KEY), panes(), opened, session, machine));
   return { pane: opened, why };
+}
+
+function openWith(request, cx) {
+  const io = { spaces: () => spaces(), panes: () => panes(), focused: () => focused(), run: (name, args) => run(name, args), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), sleep: (ms) => cx.sleep(ms), now: () => Date.now(), uuid: () => randomUUID() };
+  return openChat({ request, io }).catch((error) => ({ failure: `Herdr could not open the chat: ${String(error?.message ?? error)}` }));
 }
 
 export default class AgentChat extends View {
@@ -573,8 +578,7 @@ export default class AgentChat extends View {
   openNew(overlay, request, cx) {
     cx.spawn(async (cx) => {
       await cx.sleep(0);
-      const io = { spaces: () => spaces(), panes: () => panes(), focused: () => focused(), run: (name, args) => run(name, args), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), sleep: (ms) => cx.sleep(ms), now: () => Date.now(), uuid: () => randomUUID() };
-      const outcome = await openChat({ request, io }).catch((error) => ({ failure: `Herdr could not open the chat: ${String(error?.message ?? error)}` }));
+      const outcome = await openWith(request, cx);
       const kept = Boolean(outcome.failure) && !outcome.session && typeof request?.prompt === "string" && !readDraft(NEW_DRAFT_KEY);
       if (kept) saveDraft(NEW_DRAFT_KEY, request.prompt);
       if (outcome.failure) notify({ title: "Agent chat", body: kept ? `${outcome.failure} Your message is back in New chat.` : outcome.failure, level: "error" });
@@ -598,6 +602,7 @@ export default class AgentChat extends View {
     filter.on("submit", (_e, cx) => this.pickRow(null, cx));
     this.focusDraft();
     if (checking()) return;
+    this.listDraft(true);
     cx.timer.after(FOCUS_AGAIN_MS, () => this.focusDraft());
     cx.spawn(async (cx) => {
       for (;;) {
@@ -618,6 +623,16 @@ export default class AgentChat extends View {
       }
       this.drafted({ installed, refresh }, cx);
     });
+  }
+
+  listDraft(listed) {
+    const own = props()?.pane;
+    if (typeof own !== "string" || own === "") return;
+    const live = new Set(panes().map((p) => p.pane));
+    const kept = Object.fromEntries(Object.entries(shared(DRAFTS_KEY) ?? {}).filter(([pane, on]) => on === true && pane !== own && live.has(pane)));
+    try {
+      setShared(DRAFTS_KEY, listed ? { ...kept, [own]: true } : kept);
+    } catch {}
   }
 
   focusDraft() {
@@ -717,12 +732,16 @@ export default class AgentChat extends View {
   }
 
   closeDraft() {
-    const { tab } = ownPlace(panes(), spaces(), props()?.pane);
-    if (!tab) return notify({ title: "Agent chat", body: "Herdr does not list this New chat tab, so it stays open.", level: "error" });
+    const failed = (body) => notify({ title: "Agent chat", body, level: "error" });
+    const { tab, space } = ownPlace(panes(), spaces(), props()?.pane);
+    if (!tab || !space) return failed("Herdr does not list this New chat tab, so it stays open.");
+    const tabs = spaces().find((item) => item.id === space)?.tabs ?? [];
+    const last = !tabs.some((entry) => typeof entry?.id === "string" && entry.id !== "" && entry.id !== tab);
     try {
+      if (last && props()?.madeSpace !== true) run("tab.new", { space, focus: false });
       run("tab.close", { id: tab, confirmed: true });
     } catch (error) {
-      notify({ title: "Agent chat", body: `Herdr could not close the New chat tab: ${String(error?.message ?? error)}`, level: "error" });
+      failed(`Herdr could not close the New chat tab: ${String(error?.message ?? error)}`);
     }
   }
 
@@ -737,6 +756,7 @@ export default class AgentChat extends View {
       this.startPick("project", cx);
       return this.drafted({ note: this.draftList().state === "ready" ? "Pick a project for the chat first." : null }, cx);
     }
+    if (asked.inPlace) return this.sendInPlace(asked.open, cx);
     try {
       openOverlay({ ...OPEN_OVERLAY, props: { open: asked.open } });
     } catch (error) {
@@ -744,7 +764,22 @@ export default class AgentChat extends View {
     }
     state.sent = true;
     saveDraft(NEW_DRAFT_KEY, "");
-    if (!asked.inPlace) this.closeDraft();
+    this.closeDraft();
+  }
+
+  sendInPlace(request, cx) {
+    const state = this.drafting;
+    this.drafted({ sent: true, note: null }, cx);
+    return cx.spawn(async (cx) => {
+      const outcome = await openWith(request, cx);
+      if (outcome.session) {
+        saveDraft(NEW_DRAFT_KEY, "");
+        state.prompt.set_value("");
+      }
+      if (this.closed) return;
+      this.drafted({ sent: false, note: outcome.failure ?? null }, cx);
+      this.focusDraft();
+    });
   }
 
   draftKey(e, cx) {
@@ -1942,6 +1977,7 @@ export default class AgentChat extends View {
 
   async close() {
     this.closed = true;
+    if (this.drafting && !checking()) this.listDraft(false);
     if (this.hostView) this.hostView.run += 1;
     this.source?.close();
     this.feed = null;

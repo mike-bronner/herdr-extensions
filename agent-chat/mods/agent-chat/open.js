@@ -4,6 +4,7 @@ import { HOSTED_KEY, withHosted } from "./switch.js";
 
 export const OPEN_MS = 3000;
 export const OPEN_STEP_MS = 50;
+export const DRAFTS_KEY = "agent-chat.drafts";
 
 const said = (error) => String(error?.message ?? error);
 const text = (value) => typeof value === "string" && value !== "";
@@ -19,7 +20,7 @@ function tabTarget(found, focused) {
   return { space: found.id, machine: machineOf(found), folder: here ? focused.cwd : text(found.folder) ? found.folder : null };
 }
 
-export function openTarget(request, spaces, focused, panes = []) {
+export function openTarget(request, spaces, focused, panes = [], drafts = {}) {
   if (request === null || typeof request !== "object" || Array.isArray(request)) return { refused: "request" };
   const { space, folder, machine, prompt, account, pane, draft } = request;
   if (draft !== undefined) {
@@ -32,10 +33,11 @@ export function openTarget(request, spaces, focused, panes = []) {
   if (account !== undefined && !absolute(account)) return { refused: "account" };
   const first = { ...(prompt === undefined ? {} : { prompt }), ...(account === undefined ? {} : { account }) };
   if (pane !== undefined) {
-    const tab = text(pane) ? listOf(panes).find((item) => item.pane === pane)?.tab : null;
-    const found = text(tab) ? listOf(spaces).find((item) => listOf(item.tabs).some((entry) => entry.id === tab)) : null;
-    if (!found) return { refused: "pane", pane };
-    return { kind: "pane", pane, ...tabTarget(found, focused), ...first };
+    const found = text(pane) && drafts?.[pane] === true ? listOf(panes).find((item) => item.pane === pane && item.mod === "agent-chat") : null;
+    const tab = found?.tab;
+    const space = text(tab) ? listOf(spaces).find((item) => listOf(item.tabs).some((entry) => entry.id === tab)) : null;
+    if (!space) return { refused: "pane", pane };
+    return { kind: "pane", pane, ...tabTarget(space, focused), ...first };
   }
   if (space !== undefined) {
     const found = text(space) ? listOf(spaces).find((item) => item.id === space) : null;
@@ -49,7 +51,7 @@ export function openTarget(request, spaces, focused, panes = []) {
 
 export function refusedText(target) {
   if (target.refused === "space") return `Herdr does not list the space ${JSON.stringify(target.space)}, so no chat tab was opened.`;
-  if (target.refused === "pane") return `Herdr does not list the pane ${JSON.stringify(target.pane)} in a space, so no chat was opened in its place.`;
+  if (target.refused === "pane") return `The pane ${JSON.stringify(target.pane)} is not a New chat pane that Herdr lists in a space, so no chat was opened in its place.`;
   if (target.refused === "folder") return "The new space's folder is not an absolute path or a path under ~, so no space was opened.";
   if (target.refused === "machine") return "The new space's machine is not a machine name, so no space was opened.";
   if (target.refused === "prompt") return "The chat's first message is not text, so nothing was opened.";
@@ -81,9 +83,9 @@ async function newSpace({ kind, ...target }, io) {
   return { ...target, space: space.id, machine: machineOf(space), terminalTab: space.tabs[0].id };
 }
 
-function draftTab({ space }, io) {
+function draftTab({ space, terminalTab }, io) {
   try {
-    io.run("tab.new", { space, mod: "agent-chat", props: { draft: true } });
+    io.run("tab.new", { space, mod: "agent-chat", props: terminalTab ? { draft: true, madeSpace: true } : { draft: true } });
   } catch (error) {
     return { failure: `Herdr could not open a New chat tab: ${said(error)}` };
   }
@@ -103,8 +105,14 @@ async function chatTab({ space, machine, folder, prompt, account, pane: replaced
     return { failure: `Herdr could not open a chat ${replaced ? "pane" : "tab"}: ${said(error)}` };
   }
   const pane = await waitFor(io, () => newChatPane(before, io.panes()));
-  if (!pane) return replaced ? { pane: null, session, failure: "Herdr did not show the chat pane in time, so the New chat pane stays open beside it." } : { pane: null, session };
-  io.setShared(HOSTED_KEY, withHosted(io.shared(HOSTED_KEY), io.panes(), pane, session, machine));
+  if (!pane && replaced) {
+    const offer = takeStart(io.shared(START_KEY), session, io.now());
+    if (offer.start) {
+      io.setShared(START_KEY, offer.rest);
+      return { failure: "Herdr did not show the chat pane in time, so no chat was started and the New chat pane stays." };
+    }
+  }
+  if (pane) io.setShared(HOSTED_KEY, withHosted(io.shared(HOSTED_KEY), io.panes(), pane, session, machine));
   if (!replaced) return { pane, session };
   try {
     io.run("pane.close", { pane: replaced });
@@ -115,7 +123,7 @@ async function chatTab({ space, machine, folder, prompt, account, pane: replaced
 }
 
 export async function openChat({ request, io }) {
-  const target = openTarget(request, io.spaces(), io.focused(), io.panes());
+  const target = openTarget(request, io.spaces(), io.focused(), io.panes(), io.shared(DRAFTS_KEY));
   if (target.refused) return { failure: refusedText(target) };
   const where = target.kind === "space" ? await newSpace(target, io) : target;
   if (where.failure) return where;

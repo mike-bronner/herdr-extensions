@@ -271,6 +271,14 @@ and a Claude account chip under it.
   closes.
 - When the project's space is the space the New chat tab is in, the chat
   takes the New chat pane's place in that tab. No extra tab is left.
+  - When the chat cannot open there, the pane stays with its message, says
+    why, and Enter can send again. When Herdr does not show the chat pane in
+    time, the pane takes its start back, so a chat pane that shows later
+    starts nothing.
+- When the New chat tab closes, it closes its space too only when that space
+  was made for it (+ with no active space). In any other space it closes only
+  the tab. When it is the last tab there, a terminal tab opens first, so the
+  space stays.
 - The chat runs on the project's machine, under the account the chip shows.
 - The message is the chat's first turn. It waits until the chat reaches its
   host, as a message you type into a starting chat does.
@@ -328,6 +336,9 @@ openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height
   `tab.new { mod: "agent-chat", props: { draft: true } }`.
 - The pane opens the chat with the `open` request below, with the message as
   its `prompt` and the account as its `account`.
+- For a project in the pane's own space, the pane runs the `pane` form of
+  that request itself, rather than through an overlay, so it hears whether
+  the chat opened.
 
 ## Open a tab or space with a chat
 
@@ -359,7 +370,7 @@ openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height
 | --- | --- |
 | `space` | A new tab in that space, by its id as `spaces()` lists it. The tab's only pane is a new chat, in the folder and on the machine described above. |
 | `folder`, and `machine` if you want | A new space for that folder, through `space.new`. A new chat tab heads it, and its first terminal tab closes. `folder` is an absolute path or a path under `~` on that machine. `machine` is a name from `hc machine ls`. Leave it out, or give `null` or `""`, for this computer. The chat runs on the machine Herdr lists for the new space. |
-| `pane` | A new chat in that pane's place, by its id as `panes()` lists it. The chat opens beside the pane, in the folder and on the machine of the pane's space, and the pane then closes. When Herdr does not show the chat pane in time, the pane stays. |
+| `pane` | A new chat in a New chat pane's place, by its id as `panes()` lists it. Any other pane, such as a terminal or a chat, is refused. The chat opens beside the pane, in the folder and on the machine of the pane's space, and the pane then closes. When Herdr does not show the chat pane in time, the start is taken back and the pane stays. |
 | `draft: true`, alone | A New chat pane (see "Start a chat in a project"), in a new tab of the active space, or in a new space for this computer's home folder when no space is active. |
 
 - The `space`, `folder` and `pane` shapes take these too, if you want:

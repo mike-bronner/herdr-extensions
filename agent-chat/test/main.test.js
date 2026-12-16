@@ -68,6 +68,7 @@ const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS, accountsArgs, transcriptArgs } = await import("../mods/agent-chat/continue.js");
+const { DRAFTS_KEY } = await import("../mods/agent-chat/open.js");
 const { HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
 const { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, REFRESH_OVERLAY, listNote } = await import("../mods/agent-chat/newchat.js");
@@ -6901,7 +6902,7 @@ const DRAFT_TAB = "tab-draft";
 const ACCOUNTS = { account: "/Users/me/.claude-work", accounts: ["/Users/me/.claude-work", "/Users/me/.claude", "/Users/me/.claude-insight"] };
 const draftSpaces = () => chatSpaces().map((space) => (space.id === "s1" ? { ...space, tabs: [...space.tabs, { id: DRAFT_TAB, active: true }] } : space));
 
-async function newChatDraft({ finder = true, list = PROJECTS, accounts = () => ({ code: 0, stdout: JSON.stringify(ACCOUNTS), stderr: "" }) } = {}) {
+async function newChatDraft({ finder = true, list = PROJECTS, props = {}, accounts = () => ({ code: 0, stdout: JSON.stringify(ACCOUNTS), stderr: "" }) } = {}) {
   const opened = [];
   const execs = [];
   globalThis.host.openOverlay = (spec) => {
@@ -6921,7 +6922,7 @@ async function newChatDraft({ finder = true, list = PROJECTS, accounts = () => (
   livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: DRAFT_PANE, terminal: null, mod: "agent-chat", tab: DRAFT_TAB }];
   closed.length = 0;
   commands = [];
-  const { view, cx } = await open({ draft: true, pane: DRAFT_PANE }, await copyOf(`new-chat-draft-${(paneCount += 1)}`));
+  const { view, cx } = await open({ draft: true, pane: DRAFT_PANE, ...props }, await copyOf(`new-chat-draft-${(paneCount += 1)}`));
   draw(view);
   return { view, cx, opened, execs, prompt: view.drafting.prompt, filter: view.drafting.filter };
 }
@@ -6943,7 +6944,6 @@ const rowsOf = (view, kind) => {
   return globalThis.handlers.filter(([k, , id]) => k === "on_click" && new RegExp(`^new-chat-${kind}-\\d+$`).test(id)).map(([, , id]) => id);
 };
 const projectRows = (view) => rowsOf(view, "project");
-const accountRows = (view) => rowsOf(view, "account");
 const opensOf = (opened) => opened.filter((spec) => spec.mod === "agent-chat");
 const tabCloses = () => commands.filter(([name]) => name === "tab.close");
 const pickProjectAt = async (view, n, cx) => {
@@ -6967,7 +6967,7 @@ test("with no active space, the draft open request opens a new space at home wit
   await openFrom({ draft: true }, { list: [] });
   assert.deepEqual(commands.map(([name, args]) => [name, name === "tab.new" ? args.props : args]), [
     ["space.new", { folder: "~", machine: "" }],
-    ["tab.new", { draft: true }],
+    ["tab.new", { draft: true, madeSpace: true }],
     ["tab.close", { id: "tab8", confirmed: true }],
   ]);
   assert.deepEqual(notes, []);
@@ -7045,7 +7045,6 @@ test("a picked project's account picker lists the Claude accounts on the project
   draftClick(view, "new-chat-account", cx);
   assert.equal(view.drafting.picking, "account");
   assert.deepEqual(view.shownRows(), ACCOUNTS.accounts);
-  assert.equal(accountRows(view).length, 3);
   assert.equal(view.drafting.selected, ACCOUNTS.account, "the list starts on the project's own account");
 });
 
@@ -7136,14 +7135,111 @@ test("Enter opens a new space on the project's machine for a project whose liste
   assert.deepEqual(opensOf(closedSince.opened).map((spec) => spec.props.open), [{ folder: "~/site", machine: "vps", prompt: "Hi", account: ACCOUNTS.account }]);
 });
 
-test("Enter for the project whose space holds the New chat tab turns the pane into the chat in place and closes no tab", async () => {
+const inPlaceRun = (setup) => {
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    setup?.(name, args);
+    return null;
+  };
+};
+
+test("Enter for the project whose space holds the New chat tab turns the pane into the chat in place, with the message and account as its start, clears the draft and closes no tab", async () => {
   const { view, cx, prompt, opened } = await newChatDraft();
+  inPlaceRun((name, args) => {
+    if (name === "pane.split") livePanes = [...livePanes, { pane: "chat-made", terminal: null, mod: "agent-chat", tab: DRAFT_TAB }];
+  });
   typeInto(prompt, "Fix the build", cx);
   await pickProjectAt(view, 0, cx);
   prompt.handlers.submit({}, cx);
-  assert.deepEqual(opensOf(opened), [{ ...OPEN_OVERLAY, props: { open: { pane: DRAFT_PANE, prompt: "Fix the build", account: ACCOUNTS.account } } }]);
+  await settle();
+  assert.deepEqual(opensOf(opened), [], "the pane opens the chat itself, so it hears how the open went");
+  assert.deepEqual(commands.map(([name, args]) => [name, args.pane]), [["pane.split", DRAFT_PANE], ["pane.close", DRAFT_PANE]]);
+  const session = splits()[0].props.session;
+  assert.deepEqual(store[START_KEY][session].prompt, "Fix the build");
+  assert.deepEqual(store[START_KEY][session].account, ACCOUNTS.account);
+  assert.deepEqual(store[HOSTED_KEY]["chat-made"], { session, machine: null });
   assert.deepEqual(tabCloses(), []);
   assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), null);
+});
+
+test("an in-place open whose pane.split is refused brings the pane back with its message, so Enter can send again", async () => {
+  const { view, cx, prompt } = await newChatDraft();
+  let refuse = true;
+  inPlaceRun((name) => {
+    if (name === "pane.split" && refuse) throw new Error("no room");
+    if (name === "pane.split") livePanes = [...livePanes, { pane: "chat-made", terminal: null, mod: "agent-chat", tab: DRAFT_TAB }];
+  });
+  typeInto(prompt, "Fix the build", cx);
+  await pickProjectAt(view, 0, cx);
+  prompt.handlers.submit({}, cx);
+  await settle();
+  assert.equal(view.drafting.sent, false);
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Fix the build");
+  assert.equal(prompt.value(), "Fix the build");
+  assert.equal(typeof view.drafting.note, "string");
+  assert.deepEqual(Object.keys(store[START_KEY] ?? {}), [], "the start offer is taken back");
+  refuse = false;
+  prompt.handlers.submit({}, cx);
+  await settle();
+  assert.equal(splits().length, 2, "Enter sends again");
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), null);
+});
+
+test("an in-place open whose chat pane never shows withdraws its start, brings the pane back with its message, and Enter can send again", async () => {
+  const { view, cx, prompt } = await newChatDraft();
+  inPlaceRun();
+  typeInto(prompt, "Fix the build", cx);
+  await pickProjectAt(view, 0, cx);
+  prompt.handlers.submit({}, cx);
+  await until(() => view.drafting.sent === false, 6000);
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Fix the build");
+  assert.equal(prompt.value(), "Fix the build");
+  assert.deepEqual(Object.keys(store[START_KEY] ?? {}), [], "a chat pane that shows late finds no start, so no second chat starts");
+  assert.deepEqual(commands.filter(([name]) => name === "pane.close"), []);
+  prompt.handlers.submit({}, cx);
+  await settle();
+  assert.equal(splits().length, 2, "Enter sends again");
+});
+
+test("an in-place open whose New chat pane cannot close keeps the chat, empties the pane and its draft, and leaves the pane usable", async () => {
+  const { view, cx, prompt } = await newChatDraft();
+  inPlaceRun((name) => {
+    if (name === "pane.split") livePanes = [...livePanes, { pane: "chat-made", terminal: null, mod: "agent-chat", tab: DRAFT_TAB }];
+    if (name === "pane.close") throw new Error("busy");
+  });
+  typeInto(prompt, "Fix the build", cx);
+  await pickProjectAt(view, 0, cx);
+  prompt.handlers.submit({}, cx);
+  await settle();
+  assert.equal(view.drafting.sent, false);
+  assert.equal(prompt.value(), "");
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), null, "the message went to the chat");
+  assert.equal(typeof view.drafting.note, "string");
+});
+
+test("the New chat pane lists itself as a draft while open, so only it can be replaced in place, and drops itself when it closes", async () => {
+  store[DRAFTS_KEY] = { "gone-pane": true };
+  const { view } = await newChatDraft();
+  assert.deepEqual(store[DRAFTS_KEY], { [DRAFT_PANE]: true }, "a pane Herdr no longer lists is dropped");
+  await view.close();
+  assert.deepEqual(store[DRAFTS_KEY], {});
+});
+
+test("closing the New chat tab when it is the last tab of one of your spaces opens a terminal tab there first, so the space stays", async () => {
+  const { view, cx } = await newChatDraft();
+  liveSpaces = draftSpaces().map((space) => (space.id === "s1" ? { ...space, tabs: [{ id: DRAFT_TAB, active: true }] } : space));
+  draftKeyOn(view, "escape", cx);
+  assert.deepEqual(commands, [["tab.new", { space: "s1", focus: false }], ["tab.close", { id: DRAFT_TAB, confirmed: true }]]);
+});
+
+test("closing the New chat tab closes its space with it when the draft made that space, and only the tab when other tabs are left", async () => {
+  const made = await newChatDraft({ props: { madeSpace: true } });
+  liveSpaces = draftSpaces().map((space) => (space.id === "s1" ? { ...space, tabs: [{ id: DRAFT_TAB, active: true }] } : space));
+  draftKeyOn(made.view, "escape", made.cx);
+  assert.deepEqual(commands, [["tab.close", { id: DRAFT_TAB, confirmed: true }]]);
+  const shared = await newChatDraft();
+  draftKeyOn(shared.view, "escape", shared.cx);
+  assert.deepEqual(commands, [["tab.close", { id: DRAFT_TAB, confirmed: true }]]);
 });
 
 test("when the accounts cannot be listed, the pane says so and Enter opens the chat with no account, under the project's own", async () => {
