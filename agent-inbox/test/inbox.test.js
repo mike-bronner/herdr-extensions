@@ -712,11 +712,12 @@ const saidBy = (said, id) => said.filter(([at]) => at === id).map(([, kind, valu
 
 const ACTIVE_SPACES = () => [{ ...live.spaces[0] }, { ...live.spaces[1], active: true }];
 
-test("a click on the plus button opens agent-chat's New chat popup through mod.open, in the full list and on the rail, with or without an active space", () => {
+test("a click on the plus button asks agent-chat for a New chat pane with its draft open request, in the full list and on the rail, with or without an active space", () => {
   for (const spaces of [ACTIVE_SPACES(), live.spaces.map((s) => ({ ...s, active: false })), []]) {
     live.spaces = spaces;
     for (const narrow of [false, true]) {
       live.commands = [];
+      live.overlays = [];
       const { ids, icons, clicks, said } = sidebar(narrow);
       const at = `${spaces.length} spaces, active ${spaces.some((s) => s.active)}, narrow ${narrow}`;
       assert.ok(ids.includes(NEW_CHAT), `${at}: the button is drawn`);
@@ -724,18 +725,8 @@ test("a click on the plus button opens agent-chat's New chat popup through mod.o
       assert.deepEqual(saidBy(said, NEW_CHAT).map(([kind]) => kind), ["role", "accessibility_label"], at);
       assert.equal(saidBy(said, NEW_CHAT)[0][1], "button", at);
       clicks.get(NEW_CHAT)();
-      assert.deepEqual(live.commands, [["mod.open", { name: "agent-chat" }]], at);
+      assert.deepEqual(live.overlays, [{ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { draft: true } } }], at);
+      assert.deepEqual(live.commands, [], `${at}: agent-chat picks the space, so no Herdr command runs here`);
     }
-  }
-});
-
-test("the plus button opens no chat in the active space: it opens no agent-chat overlay and asks Herdr for no tab or space", () => {
-  live.spaces = ACTIVE_SPACES();
-  for (const narrow of [false, true]) {
-    live.commands = [];
-    const { clicks } = sidebar(narrow);
-    clicks.get(NEW_CHAT)();
-    assert.deepEqual(live.overlays, [], `narrow ${narrow}: no overlay opens`);
-    assert.deepEqual(live.commands.filter(([name]) => name !== "mod.open"), [], `narrow ${narrow}: no other Herdr command runs`);
   }
 });

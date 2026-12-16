@@ -48,14 +48,14 @@ sidebar for every agent, not only for chats.
 - Draws the rows as Herdr's `sheet-side` does. A chat row has the chat icon,
   counts in the list's heading, and takes a pin as a terminal agent does.
 - The **+** button in the list's heading opens
-  [`agent-chat`](../agent-chat)'s New chat popup. Type the first message,
-  pick the project, and press Enter. The chat opens in that project, not in
-  the space you are in. agent-chat's README, "Start a chat in a project",
-  tells how the popup works.
-  - The button works with or without an open space.
-  - It opens the popup with `run("mod.open", { name: "agent-chat" })`, as
-    agent-chat's README says under "For other mods". A second click closes
-    the popup.
+  [`agent-chat`](../agent-chat)'s New chat pane in a new tab. Type the first
+  message, pick the project and, if you want, the Claude account, and press
+  Enter. The chat opens in that project, not in the space you are in.
+  agent-chat's README, "Start a chat in a project", tells how the pane works.
+  - The pane opens in a new tab of the active space. With no active space,
+    it opens in a new space for this computer's home folder.
+  - The button sends agent-chat's `open` request with `{ draft: true }`, as
+    agent-chat's README says under "For other mods".
   - On the rail, when the sidebar is folded, the button stays at the top of
     the agents list.
 - A click on a row focuses the agent's pane. For a chat, that is the chat pane.
@@ -129,13 +129,11 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 - Herdr.app. The list is a copy of Herdr 0.1.21's `sheet-side`.
 - [`agent-chat`](../agent-chat) for the chat rows. Without it, the list shows
   the terminal agents only.
-- For the **+** button, an `agent-chat` with the New chat popup (see
+- For the **+** button, an `agent-chat` with the New chat pane (see
   agent-chat's README, "Start a chat in a project"). Install it in the app's
   mods before you copy this agent-inbox there.
-  - An older agent-chat has no popup, so a click opens no chat. Herdr then
-    opens nothing, or opens agent-chat's **Continue in chat** window, which
-    asks you to focus a terminal first. Close that window with its **Close**
-    button.
+  - An older agent-chat refuses the request, so a click opens nothing and a
+    notice says the request names neither a space nor a folder.
 - For one-click **Resume** on an Ended row, an `agent-chat` that handles the
   `resume` request (see agent-chat's README, "For other mods" under "Open a
   tab or space with a chat").

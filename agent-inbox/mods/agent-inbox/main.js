@@ -123,7 +123,7 @@ export default class SheetSide extends View {
 
   newChat(t) {
     const label = "Start a new chat";
-    return this.button(t, "agent-inbox-new-chat", "plus", label, () => run("mod.open", { name: "agent-chat" }))
+    return this.button(t, "agent-inbox-new-chat", "plus", label, () => openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { draft: true } } }))
       .role("button").accessibility_label(label);
   }
 
