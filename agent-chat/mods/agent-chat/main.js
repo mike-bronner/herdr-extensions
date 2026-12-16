@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, TextareaState, TextView } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, hc, home, nextCommand, notify, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { exists, mkdir, readFile, readdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
@@ -8,10 +8,11 @@ import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, saved
 import { outcomeOf, replyOf } from "./asked.js";
 import { answerOf, answered, cardKey, cardStep, chatPane, finish, freshState, hiddenQuestion, lastOpen, newChatPane, stillOpen, stopOf, stops, tabbed, tabOf, toTab, typed, unsentWhy, withoutCards } from "./card.js";
 import { createInstaller, installText } from "./install.js";
-import { START_KEY, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
+import { START_KEY, START_MS, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, showsHost, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOST_MS, readHost } from "./hostview.js";
-import { HOSTED_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
+import { HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, selfHosted, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
+import { openChat } from "./open.js";
 import { commandOf, createOutbox, deliver } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
 import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
@@ -219,7 +220,9 @@ export default class AgentChat extends View {
     const p = props() ?? {};
     this.launcher = Boolean(p.overlay);
     if (this.launcher) {
-      if (!checking()) this.openContinue(p.overlay, p.continue, cx);
+      if (checking()) return;
+      if (p.open !== undefined) return this.openNew(p.overlay, p.open, cx);
+      this.openContinue(p.overlay, p.continue, cx);
       return;
     }
     this.h = cx.focus_handle();
@@ -246,6 +249,19 @@ export default class AgentChat extends View {
     const session = sessionOf(p);
     if (session) return this.openChat(session, cx);
     if (UUID.test(p.takeover ?? "")) this.openTakeover(p.takeover, cx);
+  }
+
+  async hostSelf(session, cx) {
+    const own = props()?.pane;
+    if (typeof own !== "string" || own === "") return;
+    for (let waited = 0; waited < START_MS && !this.closed; waited += SPLIT_STEP_MS) {
+      if (chatPane(panes(), own)) {
+        const next = selfHosted(shared(HOSTED_KEY), panes(), own, session.id, session.machine);
+        if (next) setShared(HOSTED_KEY, next);
+        return;
+      }
+      await cx.sleep(SPLIT_STEP_MS);
+    }
   }
 
   makeComposer(key, cx) {
@@ -326,13 +342,18 @@ export default class AgentChat extends View {
     cx.spawn(async (cx) => {
       await cx.sleep(0);
       for (;;) {
-        if (await nextCommand() === "switch") this.switchAsked(cx);
+        const command = await nextCommand();
+        if (command === "switch") this.switchAsked(cx);
+        if (command === "resume") this.resumeAsked(cx);
       }
     });
     cx.spawn(async (cx) => {
       await cx.sleep(0);
       const { start, rest } = takeStart(shared(START_KEY), session.id, Date.now());
-      if (start) setShared(START_KEY, rest);
+      if (start) {
+        setShared(START_KEY, rest);
+        cx.spawn(async (cx) => this.hostSelf(session, cx));
+      }
       const settingsText = await Promise.resolve().then(() => readTextFile(`${appHome()}/settings.json`)).catch(() => null);
       this.chatChanged({ showHost: showsHost(settingsText) }, cx);
       const ready = await launchChat({
@@ -532,6 +553,16 @@ export default class AgentChat extends View {
     const io = { run: (name, args) => run(name, args), hc: (args) => hc(args) };
     Promise.resolve().then(() => claudeState(terminals(), entry.terminal, io.hc)).catch(() => "unknown")
       .then((state) => state === "gone" && closeTerminal(entry, io).then((ended) => ended || parkTerminal(entry.terminal)));
+  }
+
+  openNew(overlay, request, cx) {
+    cx.spawn(async (cx) => {
+      await cx.sleep(0);
+      const io = { spaces: () => spaces(), panes: () => panes(), focused: () => focused(), run: (name, args) => run(name, args), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), sleep: (ms) => cx.sleep(ms), now: () => Date.now(), uuid: () => randomUUID() };
+      const outcome = await openChat({ request, io }).catch((error) => ({ failure: `Herdr could not open the chat: ${String(error?.message ?? error)}` }));
+      if (outcome.failure) notify({ title: "Agent chat", body: outcome.failure, level: "error" });
+      closeOverlay(overlay);
+    });
   }
 
   openContinue(overlay, request, cx) {
@@ -1333,13 +1364,25 @@ export default class AgentChat extends View {
     });
   }
 
+  askedHere(key, now) {
+    const own = chatPane(panes(), props()?.pane) ?? hostedPane(shared(HOSTED_KEY), panes(), this.chat.id);
+    const { pane, rest } = takeSwitch(shared(key), own, this.chat.id, now);
+    if (pane) setShared(key, rest);
+    return pane;
+  }
+
+  resumeAsked(cx) {
+    if (this.closed || !this.askedHere(RESUME_KEY, Date.now())) return;
+    if (resumable(this.chat.end)) return this.resume(cx);
+    const body = this.chat.end ? "This chat's session cannot be resumed, so it was not resumed. The chat says why." : "This chat's session still runs, so there is nothing to resume.";
+    notify({ title: "Agent chat", body, level: "info" });
+  }
+
   switchAsked(cx) {
     if (this.closed) return;
     const now = Date.now();
-    const own = chatPane(panes(), props()?.pane) ?? hostedPane(shared(HOSTED_KEY), panes(), this.chat.id);
-    const { pane, rest } = takeSwitch(shared(SWITCH_KEY), own, this.chat.id, now);
+    const pane = this.askedHere(SWITCH_KEY, now);
     if (!pane) return;
-    setShared(SWITCH_KEY, rest);
     const { id, machine } = this.chat;
     if (this.switching || switchingNow(shared(SWITCHING_KEY), id, now)) {
       notify({ title: "Agent chat", body: switchText({ failure: "busy" }, machine), level: "info" });

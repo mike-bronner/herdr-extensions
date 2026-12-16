@@ -68,7 +68,7 @@ const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS, transcriptArgs } = await import("../mods/agent-chat/continue.js");
-const { SWITCHING_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
+const { HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, backText, claudeLine, killArgs, labelArgs, splitArgs } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
 const { filesKey } = await import("../mods/agent-chat/attach.js");
 const { REFRESH_MS, lostNote } = await import("../mods/agent-chat/keep.js");
@@ -398,6 +398,114 @@ test("a new chat on a remote machine checks the install there first and passes -
     "--label", `agent-chat.session=${id}`,
     "--", "node", `/home/me/.config/herdr-app/agent-chat/host/${OWN.version}/host.mjs`, "run", "--id", id,
   ]);
+});
+
+async function openFrom(request, { list = chatSpaces(), focus = null, makes = true, tabs = true } = {}) {
+  liveSpaces = list;
+  focusedNow = focus;
+  commands = [];
+  globalThis.host.run = (name, args) => {
+    commands.push([name, args]);
+    if (name === "space.new") liveSpaces = [...liveSpaces, { id: args.machine ? `${args.machine}/s8` : "s8", machine: args.machine || null, folder: args.folder, tabs: [{ id: args.machine ? `${args.machine}/tab8` : "tab8" }] }];
+    if (tabs && name === "tab.new") liveSpaces = liveSpaces.map((space) => (space.id === args.space ? { ...space, tabs: [...(space.tabs ?? []), { id: "new-tab" }] } : space));
+    if (makes && name === "tab.new" && args.mod === "agent-chat") livePanes = [...livePanes, { pane: `chat-tab-${(paneCount += 1)}`, terminal: null, mod: "agent-chat", tab: "new-tab" }];
+    return null;
+  };
+  await open({ overlay: "ov-open", open: request }, await copyOf(`open-${(paneCount += 1)}`));
+  return commands.find(([name]) => name === "tab.new")?.[1] ?? null;
+}
+
+test("the open launcher opens a new tab in the given space whose only pane is a new chat, which starts a fresh host in the space's folder, and then closes itself", async () => {
+  const calls = chatMachine({ messages: [sdkReply(1)] });
+  const tab = await openFrom({ space: "s1" });
+  assert.deepEqual(closed, ["ov-open"]);
+  assert.deepEqual(notes, []);
+  assert.match(tab.props.session, UUID);
+  assert.deepEqual(commands.map(([name]) => name), ["tab.new"]);
+  assert.deepEqual(tab, { space: "s1", mod: "agent-chat", props: { session: tab.props.session, machine: null } });
+  const id = tab.props.session;
+  const { view } = await open(tab.props);
+  await until(() => seen(view).includes("Host reply 1"));
+  const run = calls.find(([kind, args]) => kind === "hc" && args[0] === "run")[1];
+  assert.deepEqual(run, [
+    "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--name", `ac-${id.slice(0, 29)}`, "--cwd", "/work/demo",
+    "--label", `agent-chat.session=${id}`,
+    "--", "node", chatHostPath, "run", "--id", id,
+  ]);
+});
+
+test("the open launcher starts a remote space's chat on that machine, in the space's folder there", async () => {
+  const calls = chatMachine({ writes: false, state: "live" });
+  globalThis.host.exec = async (command, args, options) => {
+    calls.push(["exec", command, args, options]);
+    if (args[1] === "version") return { code: 0, stdout: JSON.stringify({ ...OWN, node: "v24.1.0" }), stderr: "" };
+    if (args[0] === "-p") return { code: 0, stdout: "/home/me\n", stderr: "" };
+    if (args.includes("--wait")) return new Promise(() => {});
+    return { code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, state: { protocol: 1, run: 1, first_seq: 1, segments: [] }, lines: [], alive: true }), stderr: "" };
+  };
+  const tab = await openFrom({ space: "vps/s2" });
+  assert.deepEqual(tab, { space: "vps/s2", mod: "agent-chat", props: { session: tab.props.session, machine: "vps" } });
+  await open(tab.props);
+  await until(() => calls.some(([kind, args]) => kind === "hc" && args[0] === "run"));
+  const run = calls.find(([kind, args]) => kind === "hc" && args[0] === "run")[1];
+  assert.deepEqual(run.slice(7, 12), ["--cwd", "/home/me/site", "--on", "vps", "--label"]);
+});
+
+test("the open launcher opens a new space for a folder, headed by a new chat tab, and closes the space's terminal tab", async () => {
+  const tab = await openFrom({ folder: "/work/fresh" });
+  assert.deepEqual(commands, [
+    ["space.new", { folder: "/work/fresh", machine: "" }],
+    ["tab.new", { space: "s8", mod: "agent-chat", props: { session: tab.props.session, machine: null } }],
+    ["tab.close", { id: "tab8", confirmed: true }],
+  ]);
+  assert.deepEqual(store[START_KEY][tab.props.session], { folder: "/work/fresh", at: store[START_KEY][tab.props.session].at });
+  assert.deepEqual(closed, ["ov-open"]);
+  assert.deepEqual(notes, []);
+  const remote = await openFrom({ folder: "~/site", machine: "vps" });
+  assert.equal(remote.space, "vps/s8");
+  assert.equal(remote.props.machine, "vps");
+});
+
+test("the open launcher keeps a new space's terminal tab and gives a notice when Herdr lists no chat tab in that space", async () => {
+  await openFrom({ folder: "/work/fresh" }, { tabs: false });
+  assert.deepEqual(commands.map(([name]) => name), ["space.new", "tab.new"]);
+  assert.deepEqual(notes.map(({ body, level }) => [body, level]), [["Herdr does not list a chat tab in the new space, so its terminal tab stays open.", "error"]]);
+  assert.deepEqual(closed, ["ov-open"]);
+});
+
+test("a refused or failed open shows its reason as a notice and still closes the launcher", async () => {
+  assert.equal(await openFrom({ space: "gone" }), null);
+  assert.deepEqual(commands, []);
+  assert.deepEqual(notes.map(({ body, level }) => [body, level]), [['Herdr does not list the space "gone", so no chat tab was opened.', "error"]]);
+  assert.deepEqual(closed, ["ov-open"]);
+  notes.length = 0;
+  globalThis.host.spaces = () => {
+    throw new Error("layout gone");
+  };
+  assert.equal(await openFrom({ space: "s1" }), null);
+  assert.deepEqual(notes.map(({ body, level }) => [body, level]), [["Herdr could not open the chat: layout gone", "error"]]);
+  assert.deepEqual(closed, ["ov-open", "ov-open"]);
+});
+
+test("a chat pane that takes a start offer records itself as hosted once Herdr lists it, as when the opener stopped waiting for it, and keeps an entry already there", async () => {
+  chatMachine({ messages: [sdkReply(1)] });
+  const tab = await openFrom({ space: "s1" }, { makes: false });
+  assert.deepEqual(notes, [], "a pane listed late is no failure");
+  assert.equal(store[HOSTED_KEY], undefined);
+  await open({ ...tab.props, pane: "chat-late" });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(store[HOSTED_KEY], undefined, "nothing is recorded before Herdr lists the pane");
+  livePanes = [...livePanes, { pane: "chat-late", terminal: null, mod: "agent-chat", tab: "new-tab" }];
+  await until(() => store[HOSTED_KEY]?.["chat-late"]);
+  assert.deepEqual(store[HOSTED_KEY]["chat-late"], { session: tab.props.session, machine: null });
+
+  const token = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  const kept = await openFrom({ space: "s1" }, { makes: false });
+  livePanes = [...livePanes, { pane: "chat-kept", terminal: null, mod: "agent-chat", tab: "new-tab" }];
+  store[HOSTED_KEY] = { ...store[HOSTED_KEY], "chat-kept": { session: kept.props.session, machine: null, takeover: token } };
+  await open({ ...kept.props, pane: "chat-kept" });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual(store[HOSTED_KEY]["chat-kept"], { session: kept.props.session, machine: null, takeover: token });
 });
 
 const SHOW_ON = JSON.stringify({ zoom: 1, "agent-chat.showHost": true });
@@ -5917,6 +6025,125 @@ test("two chat panes on one session: a switch request for pane B is taken only b
   assert.ok(b.switching);
   assert.deepEqual(store["agent-chat.switch"], {});
   await until(() => controlFiles("stop").length === 1);
+});
+
+const RESUME_UNSENT = { at: 1, code: 0, reason: "stopped", unsent: [UNSENT_ITEM] };
+const tell = (listening, command) => listening.splice(0).forEach((resolve) => resolve(command));
+const askResume = (pane, session = SESSION_ID, at = Date.now()) => (store[RESUME_KEY] = { [pane]: { session, at } });
+
+function resumeHere(panes = [SWITCH_PANE]) {
+  livePanes = panes.map((pane) => ({ pane, terminal: null, mod: "agent-chat", tab: "tab1" }));
+  store[HOSTED_KEY] = { [SWITCH_PANE]: { session: SESSION_ID, machine: null } };
+}
+
+test("the resume command runs the Ended bar's Resume only in the chat whose pane and session the request names, while the request is fresh", async () => {
+  const listening = listen();
+  const { view, calls } = await endedPane([exitOf("stopped", [UNSENT_ITEM])], RESUME_UNSENT);
+  resumeHere();
+  resuming(calls);
+  for (const [pane, session, at, why] of [["chat-b", SESSION_ID, Date.now(), "another pane"], [SWITCH_PANE, NEW_SESSION, Date.now(), "another session"], [SWITCH_PANE, SESSION_ID, Date.now() - SWITCH_MS, "a stale request"]]) {
+    askResume(pane, session, at);
+    tell(listening, "resume");
+    await settle();
+    assert.deepEqual(hostRuns(calls), [], why);
+    assert.ok(view.chat.end && !view.chat.resume, why);
+  }
+  assert.deepEqual(notes, []);
+  askResume(SWITCH_PANE);
+  tell(listening, "switch");
+  await settle();
+  assert.deepEqual(hostRuns(calls), [], "the switch command leaves a resume request alone");
+  assert.deepEqual(Object.keys(store[RESUME_KEY]), [SWITCH_PANE]);
+  tell(listening, "resume");
+  await until(() => view.chat.attached && !view.chat.end && seen(view).includes("Host reply 1"));
+  assert.deepEqual(hostRuns(calls), [SESSION_ID]);
+  assert.deepEqual(store[RESUME_KEY], {});
+  assert.equal(globalThis.box.text, "Then run the tests.", "the unsent message goes back in the box, as the Ended bar's Resume puts it");
+  assert.deepEqual(notes, []);
+});
+
+test("of two chat panes on one ended session, a resume request for pane B is taken only by the copy in pane B", async () => {
+  const { view: a, calls } = await endedPane([exitOf("stopped")], STOPPED);
+  const { view: b } = await open({ session: SESSION_ID, machine: null, pane: "chat-b" });
+  await until(() => b.chat.end);
+  resumeHere([SWITCH_PANE, "chat-b"]);
+  resuming(calls);
+  askResume("chat-b");
+  globalThis.shownProps = { session: SESSION_ID, machine: null, pane: SWITCH_PANE };
+  a.resumeAsked(context());
+  await settle();
+  assert.ok(!a.chat.resume);
+  assert.deepEqual(Object.keys(store[RESUME_KEY]), ["chat-b"]);
+  globalThis.shownProps = { session: SESSION_ID, machine: null, pane: "chat-b" };
+  b.resumeAsked(context());
+  assert.ok(b.chat.resume?.busy);
+  assert.deepEqual(store[RESUME_KEY], {});
+  await until(() => b.chat.attached && !b.chat.end);
+  assert.deepEqual(hostRuns(calls), [SESSION_ID]);
+  assert.ok(a.chat.end);
+  assert.deepEqual(notes, []);
+});
+
+test("a resume request for a chat whose session still runs, or whose session Claude Code no longer has, starts nothing and gives a notice that says why", async () => {
+  const running = await sessionPane();
+  resumeHere();
+  askResume(SWITCH_PANE);
+  running.view.resumeAsked(context());
+  await settle();
+  assert.deepEqual(notes.map(({ body, level }) => [body, level]), [["This chat's session still runs, so there is nothing to resume.", "info"]]);
+  assert.deepEqual(store[RESUME_KEY], {});
+  assert.deepEqual(hostRuns(running.calls), []);
+
+  notes = [];
+  const missing = await endedPane([exitOf("session-not-found")], { at: 1, code: 6, reason: "session-not-found", unsent: [] });
+  resumeHere();
+  resuming(missing.calls);
+  askResume(SWITCH_PANE);
+  missing.view.resumeAsked(context());
+  await settle();
+  assert.deepEqual(notes.map(({ body }) => body), ["This chat's session cannot be resumed, so it was not resumed. The chat says why."]);
+  assert.deepEqual(hostRuns(missing.calls), []);
+  assert.ok(!missing.view.chat.resume);
+});
+
+test("a resume request while a switch holds the session, or while another host runs it, starts nothing and says why in the Ended bar, as Resume does", async () => {
+  const held = await endedPane([exitOf("stopped")], STOPPED);
+  resumeHere();
+  resuming(held.calls);
+  store["agent-chat.switching"] = { [SESSION_ID]: Date.now() };
+  askResume(SWITCH_PANE);
+  held.view.resumeAsked(context());
+  await until(() => held.view.chat.resume?.failure);
+  assert.match(held.view.chat.resume.failure.reason, /^A switch of this session to a terminal has not reported its end, so it was not resumed\./);
+  assert.ok(draw(held.view).includes(held.view.chat.resume.failure.reason));
+  assert.deepEqual(hostRuns(held.calls), []);
+
+  store["agent-chat.switching"] = {};
+  const elsewhere = await endedPane([exitOf("stopped")], STOPPED);
+  resumeHere();
+  resuming(elsewhere.calls, { sessions: () => ({ code: 0, stdout: JSON.stringify({ sessions: [{ session_id: SESSION_ID, host: "alive" }] }), stderr: "" }) });
+  askResume(SWITCH_PANE);
+  elsewhere.view.resumeAsked(context());
+  await until(() => elsewhere.view.chat.resume?.failure);
+  assert.equal(elsewhere.view.chat.resume.failure.error, "running");
+  draw(elsewhere.view);
+  assert.ok(hasId("chat-ended-note"));
+  assert.deepEqual(hostRuns(elsewhere.calls), []);
+  assert.deepEqual(notes, []);
+});
+
+test("a resume request for a pane Herdr no longer lists is taken by no chat and starts nothing", async () => {
+  const listening = listen();
+  const { view, calls } = await endedPane([exitOf("stopped")], STOPPED);
+  resumeHere([]);
+  resuming(calls);
+  askResume(SWITCH_PANE);
+  tell(listening, "resume");
+  await settle();
+  assert.deepEqual(hostRuns(calls), []);
+  assert.ok(view.chat.end && !view.chat.resume);
+  assert.deepEqual(Object.keys(store[RESUME_KEY]), [SWITCH_PANE]);
+  assert.deepEqual(notes, []);
 });
 
 test("New chat holds the carried draft in exactly one new chat: a refused split clears it and allows another try, a refused swap or close keeps the new chat and refuses a second New chat, and the ended chat keeps its own draft", async () => {

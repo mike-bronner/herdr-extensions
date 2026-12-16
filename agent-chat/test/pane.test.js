@@ -42,7 +42,7 @@ export async function resolve(specifier, context, next) {
   return next(specifier, context);
 }`)}`);
 
-const { CONTINUE_SIZE, default: Pane, continueChat } = await import("../mods/agent-chat-pane/main.js");
+const { CONTINUE_SIZE, OPEN_OVERLAY, default: Pane, continueChat, newChatTab } = await import("../mods/agent-chat-pane/main.js");
 const { HANDBACK_MS, SEEN_LABEL, SESSION_LABEL, SWITCHING_MS, SWITCH_LABEL, SWITCH_MS, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } = await import("../mods/agent-chat-pane/pair.js");
 
 const claude = { name: "Claude Code", agent: true, icon: "icons/claude.svg", tint: false };
@@ -491,11 +491,12 @@ test("during a check the header listens for no command", async () => {
   assert.equal(waiting.length, 0);
 });
 
-test("the one palette entry of the two mods is the header's Continue in chat, and the header records the version of Herdr's sheet-pane mod it was cloned from", () => {
+test("the palette entries of the two mods are the header's Continue in chat and New chat tab, and the header records the version of Herdr's sheet-pane mod it was cloned from", () => {
   const manifest = JSON.parse(readFileSync(new URL("../mods/agent-chat-pane/mod.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.cloned_from, { name: "sheet-pane", version: "0.1.19" });
   assert.deepEqual(manifest.palette.map(({ title, command, args }) => ({ title, command, args })), [
     { title: "Continue in chat", command: "agent-chat-pane.continue", args: undefined },
+    { title: "New chat tab", command: "agent-chat-pane.newtab", args: undefined },
   ]);
   const chat = JSON.parse(readFileSync(new URL("../mods/agent-chat/mod.json", import.meta.url), "utf8"));
   assert.equal(chat.palette, undefined);
@@ -555,6 +556,48 @@ test("the header copy's continue command runs Continue in chat", async () => {
   waiting.shift()("continue");
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(overlays.length, 1);
+});
+
+test("New chat tab from the focused pane's header copy opens the agent-chat launcher, hidden, for the focused pane's space, on a terminal or a chat", () => {
+  assert.deepEqual(OPEN_OVERLAY, { mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1 });
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1", cwd: "/home/me/work" };
+  newChatTab();
+  focusedNow = { space: "vps/s2", tab: "vps/tab7", pane: "vps/chat3", terminal: null, cwd: null };
+  shownProps = { pane: "vps/chat3" };
+  newChatTab();
+  assert.deepEqual(overlays, [{ ...OPEN_OVERLAY, props: { open: { space: "s1" } } }, { ...OPEN_OVERLAY, props: { open: { space: "vps/s2" } } }]);
+  assert.deepEqual(commands, []);
+  assert.deepEqual(notes, []);
+});
+
+test("New chat tab acts only in the focused pane's own header copy, and says why when Herdr names no space or refuses the launcher", () => {
+  focusedNow = { space: "s1", tab: "tab1", pane: "p2", terminal: "t2", cwd: "/home/me" };
+  newChatTab();
+  focusedNow = { space: "s1", tab: "tab1", pane: null, terminal: null, cwd: null };
+  newChatTab();
+  assert.deepEqual(overlays, []);
+  assert.deepEqual(notes, []);
+  focusedNow = { space: null, tab: "tab1", pane: "p1", terminal: "t1", cwd: null };
+  newChatTab();
+  assert.deepEqual(overlays, []);
+  assert.deepEqual(notes.map(({ level }) => level), ["error"]);
+  assert.match(notes[0].body, /which space/);
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1", cwd: null };
+  overlayRefusal = new Error("ui busy");
+  newChatTab();
+  assert.equal(notes.length, 2);
+  assert.match(notes[1].body, /could not open a chat tab: ui busy/);
+});
+
+test("the header copy's newtab command runs New chat tab", async () => {
+  focusedNow = { space: "s1", tab: "tab1", pane: "p1", terminal: "t1", cwd: "/home/me/work" };
+  const view = new Pane();
+  const cx = { notify() {}, spawn: (body) => body(cx), sleep: async () => {}, timer: { every() {} } };
+  view.init(shownProps, cx);
+  await Promise.resolve();
+  waiting.shift()("newtab");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(overlays.map((spec) => spec.props), [{ open: { space: "s1" } }]);
 });
 
 const HOSTED_ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
