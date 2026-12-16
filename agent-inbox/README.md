@@ -106,9 +106,12 @@ its text, icons and status marks take the theme's accent foreground color.
 
 The list reads git when it first sees a folder, when an agent stops working,
 when a local repository changes, and every 30 seconds, all while the window is
-visible, focused or not. A hidden window runs no git, in the cards or in the
-spaces list. A repository that changes while the window is hidden is read within
-a second of the window showing again, in the cards and in the spaces list.
+visible, focused or not. A hidden window runs no git in the cards. In the
+spaces list, a hidden window reads only a folder the list has never read, once,
+so a space made while the window is hidden or in the background shows with its
+details and not "Loading…". A repository that changes while the window is
+hidden is read within a second of the window showing again, in the cards and in
+the spaces list.
 Drawing the list runs no git. The folded rail stays as it was, with no cards.
 
 ## Source-list style

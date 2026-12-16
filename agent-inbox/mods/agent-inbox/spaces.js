@@ -106,7 +106,7 @@ export class SpaceList {
     if (checking()) return;
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
-    cx.timer.every(250, cx => { if (window()?.visible) this.checkNew(cx); });
+    cx.timer.every(250, cx => window()?.visible ? this.checkNew(cx) : this.checkUnseen(cx));
   }
 
   save(key, value) {
@@ -120,6 +120,17 @@ export class SpaceList {
     const due = this.due(now, sp, panes(), ms);
     if (due.size) this.refreshGit(due, cx);
     if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now, ms)) cx.notify();
+  }
+
+  checkUnseen(cx) {
+    const now = Date.now();
+    const sp = spaces();
+    const unseen = new Set(spaceLocations(sp, panes()).locations
+      .filter((l) => l.cwd && !(l.key in this.git) && !(l.key in this.checked)).map((l) => l.key));
+    if (unseen.size) this.refreshGit(unseen, cx);
+    const fresh = sp.filter((s) => !this.shown.has(s.id));
+    for (const s of fresh) this.born[s.id] ??= now;
+    if (fresh.length) cx.notify();
   }
 
   due(now, sp, ps, ms) {

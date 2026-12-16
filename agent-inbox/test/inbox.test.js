@@ -1615,6 +1615,134 @@ test("the spaces list's repository watcher reads at once while the window is vis
   assert.equal(state.calls, reads, "the catch-up reads once");
 });
 
+function hiddenSpaces(t) {
+  const clock = { now: 1000 };
+  t.mock.method(Date, "now", () => clock.now);
+  live.spaces = [{ id: "s1", name: "acme-shop", machine: null, folder: "/work/acme", tabs: [{ id: "tab1", index: 1, name: "1" }] }];
+  live.panes = [];
+  const state = { calls: [], notes: 0 };
+  globalThis.host.checking = () => false;
+  globalThis.host.machines = () => [];
+  globalThis.host.window = () => ({ visible: false, active: false });
+  globalThis.host.watchFolder = () => Object.assign(new Promise(() => {}), { cancel() {} });
+  globalThis.host.exec = (_command, args, { cwd }) => {
+    state.calls.push(cwd);
+    const stdout = args.includes("--show-toplevel") ? `${cwd}\n`
+      : args.includes("--git-common-dir") ? `${cwd}/.git\n`
+      : args.includes("symbolic-ref") ? `refs/heads/${cwd === "/work/acme" ? "main" : "fix/login"}\n`
+      : cwd === "/work/acme" ? "0\t0\n" : "2\t0\n";
+    return Promise.resolve({ code: 0, stdout, stderr: "" });
+  };
+  const ticks = [];
+  const context = { timer: { every: (ms, tick) => ticks.push([ms, tick]) }, spawn: (job) => { job(context); }, notify: () => { state.notes++; } };
+  const list = new SpaceList(context, false);
+  const [, tick] = ticks.find(([ms]) => ms === 250);
+  return { clock, state, list, tick: async () => { tick(context); await settle(); } };
+}
+
+test("in a hidden window, the spaces list reads a space made after launch once, redraws, and draws it with its branch, and a tick with nothing new runs no git and no redraw", async (t) => {
+  const rig = hiddenSpaces(t);
+  await rig.tick();
+  assert.deepEqual([...new Set(rig.state.calls)], ["/work/acme"], "a folder never read is read while hidden");
+  await rig.tick();
+  const reads = rig.state.calls.length;
+  const notes = rig.state.notes;
+  await rig.tick();
+  assert.equal(rig.state.calls.length, reads, "nothing new runs no git");
+  assert.equal(rig.state.notes, notes, "nothing new draws nothing");
+  live.spaces = [...live.spaces, { id: "s2", name: "billing", machine: null, folder: "/work/billing", tabs: [{ id: "tab2", index: 1, name: "1" }] }];
+  assert.ok(!paint(false, rig.list, theme, live.spaces).ids.includes("space-s2"), "a new space waits for its details");
+  await rig.tick();
+  assert.deepEqual(rig.state.calls.slice(reads).filter((cwd, i, all) => all.indexOf(cwd) === i), ["/work/billing"]);
+  assert.ok(rig.state.notes > notes, "the read asks for a redraw");
+  const { ids, drawn } = paint(false, rig.list, theme, live.spaces);
+  assert.ok(ids.includes("space-s2"));
+  assert.ok(drawn.some(([, text]) => text === "fix/login"));
+  assert.ok(drawn.some(([, text]) => text === "\u21912"));
+  const after = rig.state.calls.length;
+  const drawnNotes = rig.state.notes;
+  await rig.tick();
+  assert.equal(rig.state.calls.length, after, "the new space is read once");
+  assert.equal(rig.state.notes, drawnNotes, "no redraw once the space shows");
+});
+
+test("in a hidden window, a new space with no folder is redrawn each tick until it shows, without a read", async (t) => {
+  const rig = hiddenSpaces(t);
+  await rig.tick();
+  const reads = rig.state.calls.length;
+  live.spaces = [...live.spaces, { id: "s2", name: "scratch", machine: null, folder: null, tabs: [{ id: "tab2", index: 1, name: "1" }] }];
+  let notes = rig.state.notes;
+  await rig.tick();
+  assert.equal(rig.state.notes, notes + 1, "a waiting space asks for a redraw");
+  assert.ok(!paint(false, rig.list, theme, live.spaces).ids.includes("space-s2"));
+  rig.clock.now += 1600;
+  notes = rig.state.notes;
+  await rig.tick();
+  assert.equal(rig.state.notes, notes + 1);
+  assert.ok(paint(false, rig.list, theme, live.spaces).ids.includes("space-s2"), "the space shows once its wait is over");
+  notes = rig.state.notes;
+  await rig.tick();
+  assert.equal(rig.state.notes, notes, "no redraw once the space shows");
+  assert.equal(rig.state.calls.length, reads, "a space with no folder runs no git");
+});
+
+function stalledOrFailed(answer) {
+  const tops = [];
+  const exec = globalThis.host.exec;
+  globalThis.host.exec = (command, args, options) => {
+    if (options.cwd !== "/work/billing") return exec(command, args, options);
+    if (args.includes("--show-toplevel")) tops.push(options.cwd);
+    return answer(args, options.cwd);
+  };
+  live.spaces = [...live.spaces, { id: "s2", name: "billing", machine: null, folder: "/work/billing", tabs: [{ id: "tab2", index: 1, name: "1" }] }];
+  return tops;
+}
+
+test("in a hidden window, a new space's read that never returns is not started again on later ticks, and the space shows once its wait is over", async (t) => {
+  const rig = hiddenSpaces(t);
+  await rig.tick();
+  const tops = stalledOrFailed(() => new Promise(() => {}));
+  for (let i = 0; i < 4; i++) await rig.tick();
+  assert.deepEqual(tops, ["/work/billing"], "the running read is not started again");
+  assert.ok(!paint(false, rig.list, theme, live.spaces).ids.includes("space-s2"));
+  rig.clock.now += 1600;
+  await rig.tick();
+  assert.ok(paint(false, rig.list, theme, live.spaces).ids.includes("space-s2"), "the space shows once its wait is over");
+  assert.deepEqual(tops, ["/work/billing"]);
+});
+
+test("in a hidden window, a new space's slow read is not started again on later ticks, and when it returns the space shows with its branch", async (t) => {
+  const rig = hiddenSpaces(t);
+  await rig.tick();
+  const held = [];
+  const tops = stalledOrFailed((args, cwd) => {
+    if (args.includes("symbolic-ref")) return Promise.resolve({ code: 0, stdout: "refs/heads/fix/login\n", stderr: "" });
+    if (args.includes("rev-list")) return Promise.resolve({ code: 0, stdout: "2\t0\n", stderr: "" });
+    const stdout = args.includes("--show-toplevel") ? `${cwd}\n` : `${cwd}/.git\n`;
+    return new Promise((resolve) => held.push(() => resolve({ code: 0, stdout, stderr: "" })));
+  });
+  for (let i = 0; i < 4; i++) await rig.tick();
+  assert.equal(held.length, 2, "the read is held");
+  held.forEach((release) => release());
+  await settle();
+  await rig.tick();
+  assert.deepEqual(tops, ["/work/billing"], "the folder is read once");
+  const { ids, drawn } = paint(false, rig.list, theme, live.spaces);
+  assert.ok(ids.includes("space-s2"));
+  assert.ok(drawn.some(([, text]) => text === "fix/login"));
+});
+
+test("in a hidden window, a new space's read that fails is not tried again on later ticks, and the space shows", async (t) => {
+  const rig = hiddenSpaces(t);
+  await rig.tick();
+  const tops = stalledOrFailed(() => Promise.resolve({ code: 128, stdout: "", stderr: "fatal: unable to access the folder" }));
+  await rig.tick();
+  assert.deepEqual(tops, ["/work/billing"]);
+  assert.ok(paint(false, rig.list, theme, live.spaces).ids.includes("space-s2"), "a failed read shows the space");
+  for (let i = 0; i < 4; i++) await rig.tick();
+  assert.deepEqual(tops, ["/work/billing"], "a failed read is not tried again while hidden");
+});
+
 function carded(figures) {
   const list = newList();
   list.figures = { of: (a) => figures[a.address] ?? null };
