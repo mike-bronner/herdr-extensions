@@ -175,6 +175,13 @@ export function toggle(entries, at) {
   else check(entries, at);
 }
 
+export const KEY_CONTEXT = "ProjectFinder";
+export const TAB_ACTIONS = { project_finder_toggle_down: 1, project_finder_toggle_up: -1 };
+export const TAB_BINDINGS = [`${KEY_CONTEXT} > Input`, KEY_CONTEXT].flatMap((context) => [
+  { keystroke: "tab", action: "project_finder_toggle_down", context },
+  { keystroke: "shift-tab", action: "project_finder_toggle_up", context },
+]);
+
 export function setAll(entries, indices, selected) {
   if (selected) return indices.forEach((at) => check(entries, at));
   for (const kind of ["worktree", "repo"]) {

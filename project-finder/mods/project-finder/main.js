@@ -1,11 +1,12 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, Scrollbar } from "gpui-base";
 import { spaces, panes, machines, run, exec, home, appHome, theme, props, closeOverlay, readTextFile, notify, checking } from "herdr";
-import { HELD_NOTE, KIND_CELL, ROW_HEIGHT, applySelection, discoverAll, filtered, held, heldCount, listHeight, machineCell, nameMarks, openSpaces, rowCells, searchPlan, setAll, skipNote, toggle } from "./picker.js";
+import { HELD_NOTE, KEY_CONTEXT, KIND_CELL, ROW_HEIGHT, TAB_ACTIONS, TAB_BINDINGS, applySelection, discoverAll, filtered, held, heldCount, listHeight, machineCell, nameMarks, openSpaces, rowCells, searchPlan, setAll, skipNote, toggle } from "./picker.js";
 import { CACHE_KEY, cacheText, cachedView, mergeResult, readCache, refreshed } from "./cache.js";
 
 const NAME = "project-finder";
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+let tabBound = false;
 
 export default class ProjectFinder extends View {
   init(_props, cx) {
@@ -38,6 +39,7 @@ export default class ProjectFinder extends View {
     this.input.focus();
     this.scroll = ScrollHandle.new();
     if (checking()) return;
+    this.bindTab(cx);
     cx.timer.after(600, () => this.input.focus());
     cx.spawn(async (cx) => {
       try {
@@ -49,6 +51,16 @@ export default class ProjectFinder extends View {
       cx.notify();
       this.input.focus();
     });
+  }
+
+  bindTab(cx) {
+    if (tabBound) return;
+    try {
+      cx.bind_keys(TAB_BINDINGS);
+      tabBound = true;
+    } catch (error) {
+      notify({ title: "Project Finder", body: `Tab cannot toggle rows: ${error?.message ?? error}`, level: "warning" });
+    }
   }
 
   async load(cx) {
@@ -136,10 +148,7 @@ export default class ProjectFinder extends View {
     const k = e.key;
     const control = e.modifiers.control;
     if (k === "escape" || (control && (k === "c" || k === "g"))) return this.close();
-    if (k === "tab") {
-      this.toggleAt(this.at);
-      this.move(e.modifiers.shift ? -1 : 1);
-    } else if (control && k === "a") setAll(this.entries ?? [], this.shown.map((r) => r.index), true);
+    if (control && k === "a") setAll(this.entries ?? [], this.shown.map((r) => r.index), true);
     else if (control && k === "d") setAll(this.entries ?? [], this.shown.map((r) => r.index), false);
     else if (k === "up" || (control && k === "p")) this.move(-1);
     else if (k === "down" || (control && k === "n")) this.move(1);
@@ -216,8 +225,15 @@ export default class ProjectFinder extends View {
       ? ""
       : `${this.shown.length === entries.length ? entries.length : `${this.shown.length}/${entries.length}`} projects · ${checked} checked${heldRows ? ` · ${heldRows} held` : ""}`;
     const heading = (label, width) => div().when(width !== undefined, (d) => d.w(width).flex_none()).when(width === undefined, (d) => d.flex_1()).child(label);
-    return v_flex()
-      .id("project-finder")
+    const root = Object.entries(TAB_ACTIONS).reduce(
+      (el, [action, by]) => el.on_action(action, (_e, cx) => {
+        this.toggleAt(this.at);
+        this.move(by);
+        cx.notify();
+      }),
+      v_flex().id("project-finder").key_context(KEY_CONTEXT),
+    );
+    return root
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .w_full()
