@@ -8,7 +8,7 @@ Every commit to `main` ships. There are no tagged or versioned releases.
 
 | Folder | What it is |
 | --- | --- |
-| [`browser-panel`](browser-panel) | A live browser panel beside the terminal, with a Browser button in the tab bar. Two mods. |
+| [`browser-panel`](browser-panel) | A live browser panel beside the terminal, with a Browser button in the tab bar. Three mods. |
 | [`copy-indicator`](copy-indicator) | A small "✓ Copied" pill beside the pointer on every copy. |
 | [`notification-badge`](notification-badge) | A Dock badge and Notification Center banners when an agent needs you. macOS only. |
 | [`project-finder`](project-finder) | The app mod in `mods/project-finder`: pick git repos and worktrees from a fuzzy list and open them as spaces. |
