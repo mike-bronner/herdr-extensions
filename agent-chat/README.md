@@ -487,8 +487,11 @@ offers only the side the pane does not show now.
   shell, under the `CLAUDE_CONFIG_DIR` the chat's host used, so the terminal
   keeps the chat's Claude account. A session with no message yet starts as a new Claude Code session under
   the same id instead. The
-  chat pane closes once Claude Code runs in the terminal. Use it to go back
-  to plain Claude Code at any time.
+  chat pane closes once Claude Code runs in the terminal, or once the
+  session's transcript or Claude Code's process record shows that the
+  terminal took the session. When neither shows within 20 seconds, the
+  terminal stays open beside the chat, and a notice says so. Use it to go
+  back to plain Claude Code at any time.
 - **Continue in chat** (the chat icon) on a terminal pane puts a chat pane
   in the terminal's place at once. It types `/exit` into Claude Code, only
   while Claude Code is idle or done, and waits up to 30 seconds for it to
@@ -526,7 +529,11 @@ offers only the side the pane does not show now.
   **Back to terminal** starts Claude Code on that session in a new
   terminal in the pane's place, puts your terminal away, and types nothing
   into it. When that new terminal fails, it closes the new terminal, shows a
-  notice, and puts your terminal back. When Herdr can neither close nor
+  notice, and puts your terminal back. When it cannot confirm Claude Code
+  in the new terminal within 20 seconds, it leaves that terminal open
+  beside yours and shows a notice instead, because Claude Code may run
+  there. Once it has confirmed Claude Code there, it never closes that
+  terminal, also when you close the chat pane while it starts. When Herdr can neither close nor
   kill the new terminal, the notice names it, and it stays open, also when
   you close the pane while it starts. When another chat pane runs that
   session, as after a second Chat on the terminal, it starts nothing and

@@ -13,6 +13,7 @@ export const SWITCHING_MS = 120000;
 export const END_WAIT_MS = 30000;
 export const SHOW_WAIT_MS = 10000;
 export const CLAUDE_WAIT_MS = 20000;
+export const TAKEN_STEP_MS = 1000;
 export const SWITCH_STEP_MS = 50;
 export const SWITCH_CHARS = 500;
 
@@ -130,6 +131,34 @@ async function waitFor(check, ms, io) {
   }
 }
 
+const later = (after, before) => Number.isFinite(after) && Number.isFinite(before) && after > before;
+export const tookSession = (before, after) => before != null && Boolean(after) && (before === false || later(after.at, before.at) || (before.held === false && after.held === true));
+
+async function claudeConfirmed({ address, id, machine, cwd, configDir, hostOf, io }) {
+  let host;
+  let base;
+  let due = 0;
+  const entryOf = async () => {
+    if (host === undefined) host = await Promise.resolve().then(hostOf).catch(() => null);
+    const read = absolute(host) ? await readSessions({ machine, host, io, cwd, configDir }) : null;
+    return read ? read.sessions.find((entry) => entry.id === id) ?? false : null;
+  };
+  const took = async () => {
+    if (base == null) return false;
+    const after = await entryOf();
+    due = io.now() + TAKEN_STEP_MS;
+    return tookSession(base, after);
+  };
+  const confirmed = async () => {
+    if ((await claudeState(io.terminals(), address, io.hc)) === "running") return true;
+    if (base !== undefined) return io.now() >= due && took();
+    base = await entryOf();
+    due = io.now() + TAKEN_STEP_MS;
+    return false;
+  };
+  return Boolean((await waitFor(confirmed, CLAUDE_WAIT_MS, io)) || (await took()));
+}
+
 export async function switchToTerminal({ id, machine = null, pane, chat, io }) {
   if (!UUID.test(id ?? "")) return { failure: "session" };
   const tab = tabOf(io.panes(), io.spaces(), pane, machine);
@@ -201,8 +230,10 @@ export async function switchToTerminal({ id, machine = null, pane, chat, io }) {
     if (!(await waitFor(() => chat.end(), END_WAIT_MS, io))) return drop({ failure: "running" });
     if (!["ended", "missing"].includes(chat.end().kind)) return drop({ failure: "host" });
   }
-  const runs = await waitFor(async () => (await claudeState(io.terminals(), address, io.hc)) === "running", CLAUDE_WAIT_MS, io);
-  if (!runs) return drop({ failure: "claude" });
+  if (!(await claudeConfirmed({ address, id, machine, cwd, configDir, hostOf: () => host, io }))) {
+    if (zoomedOf(opened.pane)) tryRun("pane.zoom", { pane: opened.pane });
+    return { failure: "claude", address };
+  }
   try {
     io.run("pane.close", { pane });
   } catch (error) {
@@ -235,7 +266,7 @@ export function switchText(outcome, machine) {
   if (outcome.failure === "shown") return `Herdr did not show terminal ${outcome.address} in this tab within ${SHOW_WAIT_MS / 1000} s.${outcome.ended ? " The switch ended that terminal, and the chat stays open." : " The switch could not end it, so the chat stays open beside it."}`;
   if (outcome.failure === "address") return `Herdr named the new terminal ${outcome.address}, which is not an address on ${where(machine)}.${dropped(outcome)}`;
   if (outcome.failure === "label") return `hc could not label terminal ${outcome.address}${why}.${dropped(outcome)}`;
-  if (outcome.failure === "claude") return `Claude Code did not start in terminal ${outcome.address} within ${CLAUDE_WAIT_MS / 1000} s.${dropped(outcome)}`;
+  if (outcome.failure === "claude") return `The chat could not confirm within ${CLAUDE_WAIT_MS / 1000} s that Claude Code runs in terminal ${outcome.address}. Claude Code may run there, so the terminal stays open beside the chat. Check the terminal before you close it.`;
   if (outcome.failure === "close") return `Herdr could not close the chat pane${why}. The terminal is open beside it.`;
   return `The switch to a terminal failed${why}.`;
 }
@@ -309,7 +340,7 @@ export const hostedElsewhere = (value, panes, session, pane) => {
   return Object.entries(recordOf(value)).some(([id, entry]) => id !== pane && live.has(id) && entry?.session === session);
 };
 
-export async function claudeBack({ entry, own, io, still }) {
+export async function claudeBack({ entry, own, io, still, hostOf = () => null }) {
   const { chat, machine } = entry;
   const tab = listOf(io.panes()).find((p) => p.pane === chat)?.tab;
   if (!tab) return { failure: "pane" };
@@ -360,9 +391,10 @@ export async function claudeBack({ entry, own, io, still }) {
     else swapped = tryRun("pane.swap", { pane: opened.pane, target: chat });
     const labelled = await hcRun(io, labelArgs(address, own.id));
     if (labelled?.code !== 0) return drop({ failure: "label", reason: cut(hcSaid(labelled)) });
-    if (!(await waitFor(async () => (await claudeState(io.terminals(), address, io.hc)) === "running", CLAUDE_WAIT_MS, io))) return drop({ failure: "claude" });
-    if (!still()) return drop({ failure: "closed" });
-    return { address };
+    const confirmed = await claudeConfirmed({ address, id: own.id, machine, cwd: own.cwd, configDir: own.configDir ?? null, hostOf, io });
+    if (confirmed && still()) return { address };
+    if (zoomedOf(opened.pane)) tryRun("pane.zoom", { pane: opened.pane });
+    return { failure: confirmed ? "closed" : "claude", address, kept: true };
   } catch (error) {
     return drop({ failure: "error", reason: cut(said(error)) });
   }
@@ -371,7 +403,9 @@ export async function claudeBack({ entry, own, io, still }) {
 export function backText(outcome) {
   const why = outcome.reason ? `: ${outcome.reason}` : "";
   if (outcome.failure === "hosted") return "An agent-chat pane hosts this session, so Back started no Claude Code. The terminal is back in its place.";
-  const failed = outcome.failure === "claude" ? `Claude Code did not start in a new terminal within ${CLAUDE_WAIT_MS / 1000} s` : `Herdr could not start Claude Code in a new terminal${why}`;
+  if (outcome.kept && outcome.failure === "closed") return `Claude Code runs in terminal ${outcome.address}, but the chat closed or changed while Back started it. The terminal stays open with the session.`;
+  if (outcome.kept) return `The chat could not confirm within ${CLAUDE_WAIT_MS / 1000} s that Claude Code runs in terminal ${outcome.address}. Claude Code may run there, so that terminal stays open beside your terminal. Check it before you close it.`;
+  const failed = `Herdr could not start Claude Code in a new terminal${why}`;
   if (outcome.address && !outcome.ended) return `${failed}. The switch could not close terminal ${outcome.address}, so it stays open beside your terminal and can still run the session.`;
   return `${failed}, so the terminal is back in its place without it.`;
 }

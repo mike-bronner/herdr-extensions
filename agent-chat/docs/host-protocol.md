@@ -1970,10 +1970,23 @@ names takes it, and marks the switch in `agent-chat.switching`, keyed by
 3. Labels the terminal `agent-chat.terminal=<session id>` with `hc label`.
 4. Sends `stop`, and waits up to **end wait** for the host to end.
 5. Waits up to **Claude wait** until Claude Code runs in the terminal, then
-   closes the chat pane.
+   closes the chat pane. Claude Code runs when Herdr names it, or when
+   `sessions --cwd <folder> --config-dir <account folder>` shows that it
+   took the session after the host ended. The switch reads `sessions` once
+   when Herdr first does not name Claude Code, then each **taken step**.
+   The session counts as taken when its `modified_at` is later than in that
+   first read, when its `held` was `false` there and is `true` now, or when
+   the first read did not list it and a later one does. A failed read, or
+   a value missing on either side, counts as nothing. Herdr's foreground is
+   the foreground process group's leader, which in this terminal is the
+   `/bin/sh` of the line, so its foreground name and argv do not name
+   Claude Code there.
 
-A failure after the split closes the switch's own terminal and puts the
-chat back, so Claude Code never runs beside the host.
+A failure before the host has ended closes the switch's own terminal and
+puts the chat back, so Claude Code never runs beside the host. When the
+Claude wait runs out after the host ended, the switch closes nothing,
+because Claude Code may run in the terminal. It ends the terminal's zoom,
+so the terminal stays open beside the chat, and gives a notice.
 
 **Chat, from a terminal.** The header marks the terminal in
 `agent-chat.taking`, keyed by terminal address, splits an `agent-chat` pane
@@ -2013,7 +2026,16 @@ hands over `{terminal, pane, chat, machine, cwd, at}` in
 
 When a step fails, the pane offers **Back to terminal**, which brings
 Claude Code back on the session in a new terminal, with the line above, no
-host pid, and the account folder its record was found in.
+host pid, and the account folder its record was found in. It confirms
+Claude Code in that terminal as step 5 of "Terminal, from a chat" does,
+reading `sessions` through the host the install check found. Without a
+host, only Herdr can confirm it. When the Claude wait runs out, Back closes
+nothing, ends the new terminal's zoom so it stays beside the chat, and
+gives a notice. Back never closes a terminal whose Claude Code it
+confirmed: when the chat closed or its takeover changed during the wait,
+the terminal stays open out of zoom, with a notice. A later Chat on that
+terminal refuses while Herdr shows Claude Code there or a Claude Code
+process holds the session, so the session never gets a second process.
 
 **Chat, by itself, once Claude Code exits.** Each `agent-chat-pane` header
 copy watches its own terminal every **take-back step**, through
@@ -2023,7 +2045,9 @@ switch's `/bin/sh` argv with a session id in its sixth item. It reads
 Claude Code's state the way step 1 of "Continue in chat" reads it from
 `terminals()`: `running` when the terminal's agent report or program names
 Claude, `gone` when it names another program, and unknown when it names
-none. A header copy that has seen `running` and then reads `gone` starts
+none. A switch that confirmed Claude Code only through `sessions` leaves
+nothing for the copy to see, so no take-back follows there. A header copy
+that has seen `running` and then reads `gone` starts
 the switch above once, as the Chat button does, with `"auto": true` in its
 `agent-chat.takeover` entry, and `"fill": true` when the terminal is alone
 in its tab or zoomed. An unknown read keeps what the copy has seen.
@@ -2078,6 +2102,7 @@ the session, starts nothing and gives a notice.
 | end wait | 30 s | Wait for the host to end after the switch's `stop` |
 | show wait | 10 s | Wait for the new terminal to show in Herdr's pane list |
 | Claude wait | 20 s | Wait for Claude Code to run in the new terminal |
+| taken step | 1 s | Time between two `sessions` reads while the Claude wait cannot confirm Claude Code |
 | exit wait | 30 s | Wait for Claude Code to exit after the send of `/exit` returns |
 | take-back step | 1 s | Time between two reads of a switch terminal by its header copy |
 
