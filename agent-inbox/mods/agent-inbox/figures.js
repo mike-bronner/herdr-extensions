@@ -8,7 +8,8 @@ const listOf = value => Array.isArray(value) ? value.filter(item => item !== nul
 const folder = value => typeof value === "string" && value !== "" ? value : null;
 
 export function locate(agent, { terminals, panes, spaces }) {
-  const own = folder(listOf(terminals).find(t => t.address === agent.address)?.cwd)
+  const terminal = listOf(terminals).find(t => t.address === agent.address);
+  const own = folder(terminal?.foreground?.cwd) ?? folder(terminal?.cwd)
     ?? folder(listOf(panes).find(p => p.pane === agent.pane)?.cwd);
   if (own) return { machine: agent.address.includes("/") ? agent.address.split("/")[0] : null, cwd: own };
   const space = listOf(spaces).find(s => s.id === agent.space);

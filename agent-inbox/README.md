@@ -78,18 +78,21 @@ sidebar for every agent, not only for chats.
 
 ## The card
 
-Each card has a border, a gap from the next card, and a bar on its left in the
-color of the agent's status. An Ended card's bar is gray.
+Each card has a border, a gap from the next card, and the terminals' background
+color.
 
 1. The agent's icon, its title, `space · tab` in dim text, the machine for a
    remote agent, the helper fold, the age and the status mark. Hover shows the
    pin, or an Ended card's buttons, in place of the age.
-2. The project, the branch, the count of uncommitted files and the count of
-   unpushed commits, read in the agent's folder on the agent's machine. Hover
-   a figure for its name.
+2. The project and the branch on the left. On the right, the count of
+   uncommitted files and the count of unpushed commits, each only when it is
+   above zero. Hover a figure for its name.
+   - The list reads the folder the agent's program runs in, on the agent's
+     machine. When Herdr does not tell that folder, it reads the terminal's
+     folder.
    - A detached HEAD shows `detached` in place of the branch.
-   - A branch with no upstream shows `no upstream` in place of the unpushed
-     count.
+   - A branch with no upstream shows `no upstream` on the right, in place of
+     the unpushed count.
    - A folder outside git shows only the folder's name.
    - The line stays empty until the first read finishes, or when the list
      knows no folder for the agent.

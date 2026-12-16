@@ -79,30 +79,28 @@ function mark(t, status, compact = false) {
   return status === "done" ? slot.child(dot.bg(t.done)) : slot;
 }
 
-const card = { border: 1, pad: 5, bar: 3, gap: 7 };
-const treeIndent = card.border + card.pad + card.bar + card.gap + 20;
-
-const accent = (t, status) => status === "ended" ? t.border : (t[status] ?? t.dim);
+const card = { border: 1, pad: 5 };
+const treeIndent = card.border + card.pad + 20;
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 function figure(t, id, icon, n, label) {
-  return h_flex().id(id).gap(2).flex_none().items_center().text_color(n > 0 ? t.foreground : t.dim).tooltip(label)
+  return h_flex().id(id).gap(2).flex_none().items_center().text_color(t.foreground).tooltip(label)
     .child(svg(icon).size(11)).child(String(n));
 }
 
 function figuresLine(t, address, f) {
   const line = h_flex().h(16).min_w(0).overflow_hidden().gap(8).items_center().text_size(11.5).text_color(t.dim);
   if (!f) return line;
-  return line.child(div().min_w(0).truncate().text_color(t.muted).child(f.project))
-    .when(f.git, el => el
-      .child(h_flex().id(`branch-${address}`).min_w(0).gap(3).items_center().tooltip(f.detached ? "Detached HEAD" : "Branch")
-        .child(svg("mods/agent-inbox/git-branch.svg").size(11).flex_none())
-        .child(div().min_w(0).truncate().child(f.detached ? "detached" : f.branch)))
-      .child(figure(t, `uncommitted-${address}`, "mods/agent-inbox/pencil.svg", f.changes, plural(f.changes, "uncommitted change", "uncommitted changes")))
-      .child(f.upstream
-        ? figure(t, `unpushed-${address}`, "mods/agent-inbox/arrow-up.svg", f.unpushed, plural(f.unpushed, "unpushed commit", "unpushed commits"))
-        : div().id(`upstream-${address}`).min_w(0).truncate().tooltip("No upstream branch").child("no upstream")));
+  const left = h_flex().flex_1().min_w(0).gap(8).items_center().child(div().min_w(0).truncate().text_color(t.muted).child(f.project))
+    .when(f.git, el => el.child(h_flex().id(`branch-${address}`).min_w(0).gap(3).items_center().tooltip(f.detached ? "Detached HEAD" : "Branch")
+      .child(svg("mods/agent-inbox/git-branch.svg").size(11).flex_none())
+      .child(div().min_w(0).truncate().child(f.detached ? "detached" : f.branch))));
+  const right = h_flex().flex_shrink_1().min_w(0).gap(8).items_center()
+    .when(f.changes > 0, el => el.child(figure(t, `uncommitted-${address}`, "mods/agent-inbox/pencil.svg", f.changes, plural(f.changes, "uncommitted change", "uncommitted changes"))))
+    .when(f.unpushed > 0, el => el.child(figure(t, `unpushed-${address}`, "mods/agent-inbox/arrow-up.svg", f.unpushed, plural(f.unpushed, "unpushed commit", "unpushed commits"))))
+    .when(f.git && !f.upstream, el => el.child(div().id(`upstream-${address}`).min_w(0).truncate().tooltip("No upstream branch").child("no upstream")));
+  return line.child(left).child(right);
 }
 
 function stored(key) {
@@ -313,8 +311,8 @@ export class AgentList {
     const color = (a.status === "idle" || a.status === "ended") && !a.focused ? t.muted : t.foreground;
     const ended = a.status === "ended";
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
-    return h_flex().id(`agent-${a.address}`).mt(4).pl(card.pad).pr(8).py(card.pad).gap(card.gap).rounded(8).flex_none().items_stretch()
-      .border(card.border).border_color(t.border)
+    return h_flex().id(`agent-${a.address}`).mt(4).pl(card.pad).pr(8).py(card.pad).rounded(8).flex_none().items_stretch()
+      .border(card.border).border_color(t.border).bg(t.background)
       .when(a.focused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
       .tooltip([where, own, machine].filter(Boolean).join(" · "))
@@ -324,7 +322,6 @@ export class AgentList {
         cx.notify();
       })
       .on_click(() => run("pane.focus", { pane: a.pane }))
-      .child(div().w(card.bar).flex_none().rounded(2).bg(accent(t, a.status)))
       .child(v_flex().flex_1().min_w(0).gap(2).child(h_flex().h(20).gap(7).items_center()
         .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
           .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))

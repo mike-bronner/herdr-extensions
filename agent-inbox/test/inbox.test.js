@@ -1127,6 +1127,32 @@ test("each agent is read in its own terminal's folder on its own machine, a chat
   assert.equal(locate(agent({ address: "ended:chat9", pane: "chat9", space: "gone" }), inputs()), null);
 });
 
+test("an agent whose program runs in another folder than its terminal's shell is read in the program's folder, and falls back to the terminal's folder, then its pane's, when Herdr tells no program folder", () => {
+  live.terminals = [
+    { address: "t1", state: "live", cwd: "/work/shell", foreground: { pid: 2, name: "claude", argv: ["claude"], cwd: "/work/acme" } },
+    { address: "devbox/t4", state: "live", cwd: "/srv/shell", foreground: { pid: 3, name: "claude", argv: ["claude"], cwd: "/srv/api" } },
+    { address: "t2", state: "live", cwd: "/work/billing", foreground: null },
+    { address: "t3", state: "live", cwd: "/work/shop", foreground: { pid: 4, name: "zsh", argv: ["zsh"], cwd: "" } },
+    { address: "t5", state: "live" },
+  ];
+  live.panes = [termPane({ pane: "p5", terminal: "t5", cwd: "/work/pane" })];
+  live.spaces = [...live.spaces, { id: "s3", name: "api", machine: "devbox", tabs: [{ id: "tab4", index: 1, name: "1" }] }];
+  assert.deepEqual(locate(agent(), inputs()), { machine: null, cwd: "/work/acme" });
+  assert.deepEqual(locate(agent({ address: "devbox/t4", pane: "p4", space: "s3", tab: "tab4" }), inputs()), { machine: "devbox", cwd: "/srv/api" });
+  assert.deepEqual(locate(agent({ address: "t2", pane: "p2" }), inputs()), { machine: null, cwd: "/work/billing" });
+  assert.deepEqual(locate(agent({ address: "t3", pane: "p3" }), inputs()), { machine: null, cwd: "/work/shop" });
+  assert.deepEqual(locate(agent({ address: "t5", pane: "p5" }), inputs()), { machine: null, cwd: "/work/pane" });
+});
+
+test("an agent whose program changes folder is read again in the new folder", () => {
+  const list = new AgentFigures();
+  live.terminals = [{ address: "t1", state: "live", cwd: "/work/shell", foreground: { pid: 2, name: "claude", argv: ["claude"], cwd: "/work/acme" } }];
+  assert.deepEqual([...list.due([agent()], inputs(), 0)], [JSON.stringify([null, "/work/acme"])]);
+  list.checked[JSON.stringify([null, "/work/acme"])] = 0;
+  live.terminals[0].foreground.cwd = "/work/billing";
+  assert.deepEqual([...list.due([agent()], inputs(), 1000)], [JSON.stringify([null, "/work/billing"])]);
+});
+
 test("figures are read once for a new folder, again when the agent moves to another folder or stops working, and otherwise only after the fallback interval", () => {
   const list = new AgentFigures();
   live.terminals = [{ address: "t1", state: "live", cwd: "/work/acme" }, { address: "t2", state: "live", cwd: "/work/acme" }];
@@ -1565,43 +1591,59 @@ const hasTip = (tips, id) => {
 };
 const headLine = () => rowTexts(carded({}).log, "t1");
 
-test("each card, a terminal agent's and a chat's, draws its head line and then a line with the project, the branch, the uncommitted count and the unpushed count from the figures store", () => {
+test("each card, a terminal agent's and a chat's, draws its head line and then a line with the project, the branch and the counts from the figures store that are above zero", () => {
   const { log, tips, icons, ids } = carded({
     t1: gitFigures({ project: "acme-shop", branch: "fix/login", changes: 3, unpushed: 2 }),
     t9: gitFigures({ project: "billing", branch: "main", changes: 0, unpushed: 0 }),
   });
   const head = headLine();
   assert.ok(head.length > 0);
-  assert.deepEqual(rowTexts(log, "t1"), [...head, "acme-shop", "fix/login", "3", "2"]);
-  assert.deepEqual(rowTexts(log, "t9").slice(-4), ["billing", "main", "0", "0"]);
+  assert.deepEqual(rowTexts(log, "t1").slice(0, head.length + 2), [...head, "acme-shop", "fix/login"]);
+  assert.deepEqual(rowTexts(log, "t9").slice(-2), ["billing", "main"]);
   assert.deepEqual(rowTexts(log, "t9")[0], "Fix the checkout test");
-  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1", "branch-t9", "uncommitted-t9", "unpushed-t9"]) hasTip(tips, id);
-  for (const id of ["upstream-t1", "upstream-t9"]) assert.ok(!ids.includes(id), id);
+  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1", "branch-t9"]) hasTip(tips, id);
+  for (const id of ["upstream-t1", "upstream-t9", "uncommitted-t9", "unpushed-t9"]) assert.ok(!ids.includes(id), id);
   for (const icon of ["git-branch", "pencil", "arrow-up"]) {
     assert.ok(icons.includes(`mods/agent-inbox/${icon}.svg`), icon);
     assert.ok(readFileSync(new URL(`../mods/agent-inbox/${icon}.svg`, import.meta.url), "utf8").startsWith("<svg"), icon);
   }
 });
 
-test("a card on a branch with no upstream draws the no upstream mark with one tooltip in place of the unpushed figure", () => {
-  const { tips, ids, drawn } = carded({ t1: gitFigures({ changes: 1, upstream: false, unpushed: null }) });
-  assert.ok(!ids.includes("unpushed-t1"));
-  assert.ok(ids.includes("upstream-t1"));
-  assert.equal(textsOf(drawn, "upstream-t1").length, 1);
-  for (const id of ["branch-t1", "uncommitted-t1", "upstream-t1"]) hasTip(tips, id);
+test("a card draws the uncommitted figure only while it has uncommitted changes, and the unpushed figure only while it has unpushed commits", () => {
+  const changed = carded({ t1: gitFigures({ changes: 1, unpushed: 0 }) });
+  assert.ok(changed.ids.includes("uncommitted-t1"));
+  assert.ok(!changed.ids.includes("unpushed-t1"));
+  assert.ok(!changed.icons.includes("mods/agent-inbox/arrow-up.svg"));
+  const ahead = carded({ t1: gitFigures({ changes: 0, unpushed: 1 }) });
+  assert.ok(!ahead.ids.includes("uncommitted-t1"));
+  assert.ok(ahead.ids.includes("unpushed-t1"));
+  assert.ok(!ahead.icons.includes("mods/agent-inbox/pencil.svg"));
+  const clean = carded({ t1: gitFigures({ changes: 0, unpushed: 0 }) });
+  for (const id of ["uncommitted-t1", "unpushed-t1", "upstream-t1"]) assert.ok(!clean.ids.includes(id), id);
+  assert.ok(clean.ids.includes("branch-t1"));
+});
+
+test("a card on a branch with no upstream draws the no upstream mark with one tooltip in place of the unpushed figure, also with no uncommitted changes", () => {
+  for (const changes of [1, 0]) {
+    const { tips, ids, drawn } = carded({ t1: gitFigures({ changes, upstream: false, unpushed: null }) });
+    assert.ok(!ids.includes("unpushed-t1"), String(changes));
+    assert.ok(ids.includes("upstream-t1"), String(changes));
+    assert.equal(textsOf(drawn, "upstream-t1").length, 1);
+    assert.equal(ids.includes("uncommitted-t1"), changes > 0);
+    for (const id of ["branch-t1", "upstream-t1", ...(changes ? ["uncommitted-t1"] : [])]) hasTip(tips, id);
+  }
 });
 
 test("a card on a detached HEAD draws the branch element with one tooltip, and its mark and tooltip differ from a card on a branch", () => {
   const detached = carded({ t1: gitFigures({ branch: null, detached: true }) });
   const onBranch = carded({ t1: gitFigures() });
-  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1"]) hasTip(detached.tips, id);
+  hasTip(detached.tips, "branch-t1");
   assert.notEqual(tipOf(detached.tips, "branch-t1")[0], tipOf(onBranch.tips, "branch-t1")[0]);
-  const [project, mark, ...counts] = rowTexts(detached.log, "t1").slice(-4);
-  const [sameProject, name, ...sameCounts] = rowTexts(onBranch.log, "t1").slice(-4);
+  const [project, mark] = rowTexts(detached.log, "t1").slice(-2);
+  const [sameProject, name] = rowTexts(onBranch.log, "t1").slice(-2);
   assert.equal(project, sameProject);
   assert.ok(mark);
   assert.notEqual(mark, name);
-  assert.deepEqual(counts, sameCounts);
 });
 
 test("a card for an agent outside git shows its folder's name and no branch or counts", () => {
@@ -1623,20 +1665,4 @@ test("the folded rail draws no figures, even when the store holds them", () => {
   assert.ok(!ids.some((id) => /^(branch|uncommitted|unpushed)-/.test(id)));
   assert.ok(!drawn.some(([, text]) => text === "main" || /upstream/i.test(text)));
   assert.ok(!icons.some((icon) => icon.startsWith("mods/agent-inbox/") && icon !== "mods/agent-inbox/message-square.svg"));
-});
-
-const callOf = (node, method) => node.calls.findLast(([k]) => k === method)?.slice(1);
-const nodes = (node) => (typeof node === "object" && node ? node.children.flatMap((kid) => typeof kid === "object" && kid ? [kid] : []) : []);
-
-test("the card's status bar takes the status key for working, blocked, done and idle, the border key for ended, and dim for an unknown status", () => {
-  localStorage.setItem("idle.open", "true");
-  live.store[HOSTED_KEY] = {};
-  live.terminals = [];
-  const without = new Proxy({}, { get: (_t, k) => (k === "starting" ? undefined : String(k)) });
-  for (const [status, key] of [["working", "working"], ["blocked", "blocked"], ["done", "done"], ["idle", "idle"], ["ended", "border"], ["starting", "dim"]]) {
-    live.agents = [agent({ status })];
-    const card = paint(false, newList(), without).nodes.get("agent-t1");
-    const bar = nodes(card)[0];
-    assert.deepEqual(callOf(bar, "bg"), [key], status);
-  }
 });
