@@ -51,9 +51,9 @@ const { freshState } = await import("../mods/agent-chat/card.js");
 const { freshApproval } = await import("../mods/agent-chat/approval.js");
 const { cardOf } = await import("../mods/agent-chat/requests.js");
 const { FIT } = await import("../mods/agent-chat/viewer.js");
-const { codeFence } = await import("../mods/agent-chat/panel.js");
+const { codeFence, palette } = await import("../mods/agent-chat/panel.js");
 
-const COLORS = ["background", "foreground", "muted", "dim", "accent", "border", "surface", "raised", "selection", "selected", "hover", "working", "blocked"];
+const COLORS = ["background", "foreground", "muted", "dim", "accent", "border", "surface", "raised", "selection", "selected", "hover", "working", "blocked", "ansi2"];
 const fullTheme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i).padStart(6, "0")}`]));
 const now = Date.now();
 
@@ -577,6 +577,36 @@ test("a ! line's outcome mark is a shipped icon, one for each outcome, with no s
   assert.notDeepEqual(iconsIn(done), iconsIn(failed));
 });
 
+const markIn = (node) => {
+  const mark = descendants(node).find((each) => each.kind === "svg");
+  return { icon: mark.args[0], color: mark.calls.findLast(([name]) => name === "text_color")?.[1] };
+};
+
+test("a done call or ! run shows a plain check mark in the success color, and a failed one a plain x mark in the failure color", () => {
+  const t = palette(fullTheme);
+  assert.ok(t.ok !== t.dim && t.ok !== t.blocked && t.ok !== t.foreground, "the theme gives success its own color");
+  const success = { icon: "mods/agent-chat/check.svg", color: t.ok };
+  const failure = { icon: "mods/agent-chat/x.svg", color: t.blocked };
+  const { byId } = drawCalls();
+  assert.deepEqual(markIn(byId.get("call-done-c-ok")), success);
+  assert.deepEqual(markIn(byId.get("call-done-c-old")), success);
+  assert.deepEqual(markIn(byId.get("call-error-c-bad")), failure);
+  const prompt = (id, status) => ({ id, kind: "prompt", display: "expanded", summary: "! x", detail: "! x", output: { text: "out", error: "", status, code: status === "error" ? 1 : 0, took: 5 } });
+  const ran = drawCalls({ list: [prompt("b-ok", "done"), prompt("b-bad", "error")] }).byId;
+  assert.deepEqual(markIn(ran.get("ran-done-b-ok")), success);
+  assert.deepEqual(markIn(ran.get("ran-error-b-bad")), failure);
+});
+
+test("a finished agent in the crew shows a plain check mark in the success color, a failed one a plain x mark in the failure color, and a waiting one keeps its question mark", () => {
+  const t = palette(fullTheme);
+  const agent = (agentId, status, waiting) => ({ agentId, type: "worker", description: "Work", status, started: now - 9000, last: now - 1000, tokens: 20, depth: 1, ...(waiting ? { waiting } : {}) });
+  const { view } = open({ feed: feed([{ prompt: items()[0], items: items() }], [agent("d1", "done"), agent("f1", "error"), agent("w1", "done", "needs you")]), cards: [] });
+  const byId = new Map(descendants(view.render()).flatMap((node) => node.ids.map((id) => [id, node])));
+  assert.deepEqual(markIn(byId.get("agent-d1")), { icon: "mods/agent-chat/check.svg", color: t.ok });
+  assert.deepEqual(markIn(byId.get("agent-f1")), { icon: "mods/agent-chat/x.svg", color: t.blocked });
+  assert.deepEqual(markIn(byId.get("agent-w1")), { icon: "mods/agent-chat/circle-question-mark.svg", color: t.blocked });
+});
+
 test("the Copy control and its copied mark each show a shipped icon and no symbol character", () => {
   const list = [{ id: "c-sh", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls" }, result: "a", status: "done" }];
   const { view, byId } = drawCalls({ list, open: ["c-sh"] });
@@ -621,6 +651,6 @@ test("every icon the chat code names ships with the mod, the marks and both disc
   const source = readFileSync(new URL("../mods/agent-chat/main.js", import.meta.url), "utf8");
   const calls = [...source.matchAll(/\bicon\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g)].map((match) => match[1]);
   const names = calls.flatMap((args) => [...args.matchAll(/"([^"]+)"/g)].map((match) => match[1]));
-  for (const name of ["circle-check", "circle-x", "circle-question-mark", "chevron-right", "chevron-down", "square", "square-check", "circle", "circle-dot", "dot", "check", "copy", "pencil", "arrow-left", "arrow-right"]) assert.ok(names.includes(name), name);
+  for (const name of ["x", "circle-question-mark", "chevron-right", "chevron-down", "square", "square-check", "circle", "circle-dot", "dot", "check", "copy", "pencil", "arrow-left", "arrow-right"]) assert.ok(names.includes(name), name);
   for (const name of names) assert.ok(existsSync(new URL(`../mods/agent-chat/${name}.svg`, import.meta.url)), name);
 });

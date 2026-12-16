@@ -662,13 +662,14 @@ const COLORS = ["background", "foreground", "muted", "dim", "accent", "border", 
 test("palette gives a color for every key the panel reads when the theme is null, empty or holds null or unusable fields", () => {
   for (const theme of [null, undefined, {}, Object.fromEntries(COLORS.map((key) => [key, null])), { foreground: 3, background: "red" }]) {
     const t = palette(theme);
-    for (const key of COLORS) assert.match(t[key], /^#[0-9a-fA-F]+$/, `${key} of ${JSON.stringify(theme)}`);
+    for (const key of [...COLORS, "ok"]) assert.match(t[key], /^#[0-9a-fA-F]+$/, `${key} of ${JSON.stringify(theme)}`);
   }
 });
 
-test("palette keeps the theme's own colors", () => {
+test("palette keeps the theme's own colors, and takes success from the theme's green", () => {
   const theme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i).padStart(6, "0")}`]));
-  assert.deepEqual(palette(theme), theme);
+  assert.deepEqual(palette({ ...theme, ansi2: "#00ff00" }), { ...theme, ok: "#00ff00" });
+  assert.equal(palette(theme).ok, theme.foreground, "a theme with no green gives success the ink color");
 });
 
 test("say keeps a string and a finite number as text, and turns every other value into empty text", () => {

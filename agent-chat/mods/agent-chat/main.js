@@ -73,8 +73,9 @@ const OPEN_MS = 10000;
 const ringIcon = (step) => `mods/agent-chat/ring-${step}.svg`;
 const icon = (name) => `mods/agent-chat/${name}.svg`;
 const disclosure = (open) => icon(open ? "chevron-down" : "chevron-right");
-const MARK_ICONS = { done: icon("circle-check"), error: icon("circle-x"), failed: icon("circle-x"), waiting: icon("circle-question-mark") };
+const MARK_ICONS = { done: icon("check"), error: icon("x"), failed: icon("x"), waiting: icon("circle-question-mark") };
 const markIcon = (status) => MARK_ICONS[status] ?? MARK_ICONS.done;
+const markColor = (t, status, other) => (status === "done" ? t.ok : status === "error" || status === "failed" ? t.blocked : other);
 const COMPOSE_HINT = "Message Claude Code…";
 const SCROLLBAR_WIDTH = 12;
 const COMPOSE_PAD = 4;
@@ -2346,7 +2347,7 @@ export default class AgentChat extends View {
   ranMark(t, key, ran) {
     const parts = [ran.status === "error" ? "Failed" : "Done", ran.status === "error" && ran.code !== null ? `exit code ${ran.code}` : "", tookText(ran.ms)].filter(Boolean);
     return h_flex().id(`ran-${ran.status}-${key}`).gap(4).items_center().text_size(11).text_color(ran.status === "error" ? t.blocked : t.dim)
-      .child(svg(markIcon(ran.status)).flex_none().size(11))
+      .child(svg(markIcon(ran.status)).flex_none().size(11).text_color(markColor(t, ran.status, t.dim)))
       .child(parts.join(" · "));
   }
 
@@ -2412,7 +2413,7 @@ export default class AgentChat extends View {
     const time = tookText(call.ms);
     return h_flex().id(`call-${call.status}-${key}`).flex_none().gap(6).items_center()
       .when(Boolean(time), (el) => el.child(div().id(`took-${key}`).flex_none().text_color(t.dim).child(time)))
-      .when(call.status !== "running", (el) => el.child(svg(markIcon(call.status)).flex_none().size(10).text_color(call.status === "error" ? t.blocked : t.dim)));
+      .when(call.status !== "running", (el) => el.child(svg(markIcon(call.status)).flex_none().size(10).text_color(markColor(t, call.status, t.dim))));
   }
 
   failureLine(t, key, failure) {
@@ -3015,7 +3016,7 @@ export default class AgentChat extends View {
 
   crewRow(t, agent, line) {
     return h_flex().id(`agent-${agent.agentId}`).flex_none().h(CREW_ROW_HEIGHT).pl(Number.isFinite(agent.depth) ? Math.max(0, agent.depth - 1) * 12 : 0).gap(6).items_center().text_size(12).text_color(t.dim)
-      .child(line.status === "running" ? div().flex_none().w(10).text_color(t.working).frames(SPINNER, 90) : svg(markIcon(line.status)).flex_none().size(10).text_color(line.status === "done" ? t.dim : t.blocked))
+      .child(line.status === "running" ? div().flex_none().w(10).text_color(t.working).frames(SPINNER, 90) : svg(markIcon(line.status)).flex_none().size(10).text_color(markColor(t, line.status, t.blocked)))
       .child(svg(iconOf({ kind: "agent" })).flex_none().size(12))
       .child(div().id(`agent-${agent.agentId}-name`).flex_none().max_w(CREW_NAME_WIDTH).min_w(0).truncate().text_color(t.foreground).child(line.name))
       .child(div().flex_1().min_w(0).truncate().child(say(line.what)))

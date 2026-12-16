@@ -9,7 +9,7 @@ const PAPER = ["background", "surface", "raised", "selection", "selected", "hove
 export function palette(theme) {
   const color = (key) => (typeof theme?.[key] === "string" && theme[key].startsWith("#") ? theme[key] : null);
   const ink = color("foreground") ?? "#808080", paper = color("background") ?? "#00000000";
-  return Object.fromEntries([...INK.map((key) => [key, color(key) ?? ink]), ...PAPER.map((key) => [key, color(key) ?? paper])]);
+  return Object.fromEntries([...INK.map((key) => [key, color(key) ?? ink]), ...PAPER.map((key) => [key, color(key) ?? paper]), ["ok", color("ansi2") ?? ink]]);
 }
 
 export const say = (value) => (typeof value === "string" ? value : typeof value === "number" && Number.isFinite(value) ? String(value) : "");
