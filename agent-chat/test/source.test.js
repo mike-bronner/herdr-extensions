@@ -716,7 +716,7 @@ test("a pane that attaches while a ! line runs takes its command from state.json
   host.append(jsonl([{ seq: 2, at: 1, kind: "bang_result", qid: QID, code: 0, signal: null, stdout: "ok 12", stderr: "warn", stdout_cut: 0, stderr_cut: 0, timed_out: false, duration_ms: 5 }]));
   await source.tick();
   const items = sink.stream().turns().flatMap((turn) => turn.items);
-  assert.deepEqual(items.map((item) => [item.kind, item.detail, item.output]), [["prompt", "! make test", { text: "ok 12", error: "warn" }]]);
+  assert.deepEqual(items.map((item) => [item.kind, item.detail, item.output]), [["prompt", "! make test", { text: "ok 12", error: "warn", status: "done", code: 0, took: 5 }]]);
 });
 
 test("the stream sink hands ! lines and their results to the stream, and other host kinds to nothing", () => {
@@ -724,8 +724,13 @@ test("the stream sink hands ! lines and their results to the stream, and other h
   sink.line({ seq: 1, at: 1, kind: "bang", qid: "q1", command: "ls" });
   sink.line({ seq: 2, at: 1, kind: "queue", paused: false, items: [{ qid: "q2", text: "Never a row here.", paths: [] }] });
   sink.line({ seq: 3, at: 1, kind: "bang_result", qid: "q1", code: 0, signal: null, stdout: "a.txt", stderr: "" });
+  sink.line({ seq: 4, at: 1, kind: "bang", qid: "q3", command: "ls gone" });
+  sink.line({ seq: 5, at: 1, kind: "bang_result", qid: "q3", code: 1, signal: null, stdout: "", stderr: "No such file" });
   const items = sink.stream().turns().flatMap((turn) => turn.items);
-  assert.deepEqual(items.map((item) => [item.detail, item.output]), [["! ls", { text: "a.txt", error: "" }]]);
+  assert.deepEqual(items.map((item) => [item.detail, item.output]), [
+    ["! ls", { text: "a.txt", error: "", status: "done", code: 0 }],
+    ["! ls gone", { text: "", error: "No such file", status: "error", code: 1 }],
+  ]);
 });
 
 const asked = (seq) => ({ seq, at: 1, kind: "request", request_id: `r${seq}`, type: "question", tool_name: "AskUserQuestion", input: { questions: [] } });

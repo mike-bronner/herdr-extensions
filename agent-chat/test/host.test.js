@@ -73,7 +73,7 @@ function setup(t, { sdk = true, limits = {} } = {}) {
         process.kill(pid, "SIGKILL");
       } catch {}
     }
-    rmSync(base, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const version = join(base, "root", "host", "1.4.0");
   mkdirSync(version, { recursive: true });
