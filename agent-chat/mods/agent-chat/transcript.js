@@ -63,6 +63,11 @@ function unwrap(text, shown = true) {
 const MEDIA = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const ranOutcome = (outcome) => (!isObject(outcome) ? {} : {
+  ...(outcome.status === "done" || outcome.status === "error" ? { status: outcome.status } : {}),
+  ...(Number.isInteger(outcome.code) ? { code: outcome.code } : {}),
+  ...(Number.isFinite(outcome.took) && outcome.took >= 0 ? { took: outcome.took } : {}),
+});
 const asText = (value) => (typeof value === "string" ? value : "");
 const asList = (value) => (Array.isArray(value) ? value : []);
 const USAGE = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
@@ -387,6 +392,8 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
     if (item.kind === "agent" && asText(meta.agentId)) link(item, meta.agentId, context.agentId);
     const launched = item.kind === "agent" && (meta.isAsync === true || meta.status === "async_launched");
     item.status = failed ? "error" : launched ? "running" : "done";
+    const took = Date.parse(context.timestamp ?? "") - Date.parse(item.timestamp ?? "");
+    if (!launched && took >= 0) item.took = took;
     if (launched && !failed) {
       item.background = true;
       ended(item, item.id);
@@ -483,7 +490,7 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
     }
     const join = (before, after) => [before, NO_OUTPUT.includes(after) ? "" : after].filter(Boolean).join("\n");
     const { text = "", error = "" } = ran.output ?? {};
-    ran.output = { text: join(text, outputOf(source, ["local-command-stdout", "bash-stdout"])), error: join(error, outputOf(source, ["local-command-stderr", "bash-stderr"])) };
+    ran.output = { text: join(text, outputOf(source, ["local-command-stdout", "bash-stdout"])), error: join(error, outputOf(source, ["local-command-stderr", "bash-stderr"])), ...ranOutcome(context.outcome) };
     if (/^<bash-(input|stdout|stderr)>/.test(source)) ran = null;
   }
 
@@ -667,7 +674,7 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
     if (item?.kind === "agent" && item.agentId === null && !linked.has(agentId)) link(item, agentId, owners.get(call) ?? null);
   }
 
-  function accept(entry) {
+  function accept(entry, outcome = null) {
     lineCount += 1;
     if (!isObject(entry)) return;
     const uuid = asText(entry.uuid);
@@ -688,7 +695,7 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
       const at = Date.parse(asText(entry.timestamp));
       if (Number.isFinite(at)) [lead.woke, asleep] = [at, false];
     }
-    const context = { entry, uuid, line: lineCount, timestamp: asText(entry.timestamp) || null, agentId: sidechain, list: sidechain === null ? main : stream(sidechain) };
+    const context = { entry, outcome, uuid, line: lineCount, timestamp: asText(entry.timestamp) || null, agentId: sidechain, list: sidechain === null ? main : stream(sidechain) };
     try {
       track(context);
       if ((entry.type === "user" || entry.type === "assistant") && isObject(entry.message)) (entry.type === "user" ? userEntry : assistantEntry)(context);

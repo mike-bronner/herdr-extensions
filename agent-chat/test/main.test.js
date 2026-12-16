@@ -1261,7 +1261,7 @@ test("a ! line in a session pane writes a bang command, shows at once, and becom
   await view.source.tick();
   assert.deepEqual(pendingRows(view), []);
   const row = view.feed.turns().flatMap((turn) => turn.items).find((item) => item.detail === "! git status");
-  assert.deepEqual(row.output, { text: "nothing to commit", error: "" });
+  assert.deepEqual(row.output, { text: "nothing to commit", error: "", status: "done", code: 0, took: 12 });
 });
 
 test("a session pane refuses at once a message over the host's limit, and one sent before the pane is attached, keeping the text in the box", async () => {

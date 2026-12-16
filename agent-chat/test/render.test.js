@@ -286,3 +286,115 @@ test("the panel passes no null value when cards, card answers, previews and atta
     assert.deepEqual(badCalls(), [], JSON.stringify(Object.keys(setup)));
   }
 });
+
+const startedAt = new Date(now - 3000).toISOString();
+const calls = () => [
+  { id: "c-ok", kind: "tool", display: "folded", name: "Read", summary: "Read: /a", input: { file_path: "/a" }, result: "a", status: "done", took: 1200, timestamp: startedAt },
+  { id: "p-1", kind: "prompt", display: "expanded", summary: "Next", detail: "Next" },
+  { id: "c-old", kind: "tool", display: "folded", name: "Read", summary: "Read: /b", input: { file_path: "/b" }, result: "b", status: "done", timestamp: null },
+  { id: "p-2", kind: "prompt", display: "expanded", summary: "Next", detail: "Next" },
+  { id: "c-bad", kind: "tool", display: "folded", name: "Bash", summary: "Bash: false", input: { command: "false" }, result: "Exit code 1\nno such file", status: "error", took: 300, timestamp: startedAt },
+  { id: "p-3", kind: "prompt", display: "expanded", summary: "Next", detail: "Next" },
+  { id: "c-run", kind: "tool", display: "folded", name: "Bash", summary: "Bash: sleep", input: { command: "sleep 9" }, result: null, status: "running", timestamp: startedAt },
+];
+
+function drawCalls({ list = calls(), open: opened = [], chat = {} } = {}) {
+  const { view } = open({ feed: feed([{ prompt: list[0], items: list }]), cards: [] });
+  view.state = { ...view.state, open: new Map(opened.map((key) => [key, "open"])), raw: new Set() };
+  view.chat = { ...view.chat, ...chat };
+  const nodes = descendants(view.render());
+  const byId = new Map(nodes.flatMap((node) => node.ids.map((id) => [id, node])));
+  const inRow = (key) => descendants(byId.get(`row-${key}`)).flatMap((node) => node.ids);
+  return { view, byId, inRow };
+}
+
+const textIn = (node) => descendants(node).flatMap((each) => each.kids.filter((kid) => typeof kid === "string")).join("\n");
+
+test("a finished call row carries a success mark and its run time, and one with no timing carries the mark alone", () => {
+  const { inRow } = drawCalls();
+  assert.ok(inRow("c-ok").includes("call-done-c-ok"));
+  assert.ok(inRow("c-ok").includes("took-c-ok"));
+  assert.ok(inRow("c-old").includes("call-done-c-old"));
+  assert.ok(!inRow("c-old").includes("took-c-old"), "no made-up run time for a call with no timing");
+});
+
+test("a failed call row carries a failure mark and its run time, and shows its error output while folded", () => {
+  const { byId, inRow } = drawCalls();
+  assert.ok(inRow("c-bad").includes("call-error-c-bad"));
+  assert.ok(inRow("c-bad").includes("took-c-bad"));
+  assert.match(textIn(byId.get("failure-c-bad")), /no such file/);
+});
+
+test("an open failed call shows its error in its detail instead of the folded excerpt", () => {
+  const { byId, inRow } = drawCalls({ open: ["c-bad"] });
+  assert.ok(!inRow("c-bad").includes("failure-c-bad"));
+  assert.match(textIn(byId.get("detail-c-bad")), /no such file/);
+});
+
+test("a running call shows its time so far only while the session works, and none once the chat ended or went idle", () => {
+  assert.ok(drawCalls({ chat: { hostState: "running", end: null } }).inRow("c-run").includes("took-c-run"));
+  for (const chat of [{ hostState: "running", end: { reason: "exit" } }, { hostState: "idle", end: null }]) {
+    const { inRow } = drawCalls({ chat });
+    assert.ok(inRow("c-run").includes("call-running-c-run"), JSON.stringify(chat));
+    assert.ok(!inRow("c-run").includes("took-c-run"), JSON.stringify(chat));
+  }
+});
+
+test("each call inside an open run carries its own mark, run time and error output under its own key", () => {
+  const list = calls().filter((item) => item.kind !== "prompt");
+  const { view, byId, inRow } = drawCalls({ list, open: ["run-c-ok"], chat: { hostState: "idle" } });
+  const run = view.list.find((row) => row.item.kind === "run");
+  assert.ok(run?.open);
+  assert.ok(inRow("c-ok").includes("took-c-ok") && inRow("c-ok").includes("call-done-c-ok"));
+  assert.ok(inRow("c-bad").includes("call-error-c-bad"));
+  assert.match(textIn(byId.get("failure-c-bad")), /no such file/);
+  assert.ok(!inRow(run.key).some((id) => id.startsWith("call-")), "the run's own row carries no call mark");
+});
+
+test("a ! line with a known outcome shows it in its bubble, and one read back from history without one shows none", () => {
+  const list = [
+    { id: "b-fail", kind: "prompt", display: "expanded", summary: "! false", detail: "! false", output: { text: "", error: "nope", status: "error", code: 1, took: 20 } },
+    { id: "b-old", kind: "prompt", display: "expanded", summary: "! ls", detail: "! ls", output: { text: "a", error: "" } },
+  ];
+  const { inRow } = drawCalls({ list });
+  assert.ok(inRow("b-fail").includes("ran-error-b-fail"));
+  assert.ok(!inRow("b-old").some((id) => id.startsWith("ran-")));
+});
+
+test("the one-second clock redraws while a shown call runs in a working session, and not once the call or the session stopped", () => {
+  const ticks = (list, chat) => {
+    const { view } = drawCalls({ list, chat });
+    let notified = 0;
+    view.crew = () => [];
+    view.clock({ notify: () => { notified += 1; }, spawn() {} });
+    return notified;
+  };
+  const running = calls().filter((item) => item.id === "c-run");
+  const ended = calls().filter((item) => item.id === "c-ok");
+  assert.equal(ticks(running, { hostState: "running", end: null }), 1);
+  assert.equal(ticks(running, { hostState: "running", end: { reason: "exit" } }), 0);
+  assert.equal(ticks(ended, { hostState: "running", end: null }), 0);
+  assert.equal(ticks(running.map((item) => ({ ...item, timestamp: null })), { hostState: "running", end: null }), 0, "a running call with no start time shows no time to redraw");
+});
+
+test("the clock does not redraw for a running call above the shown window", () => {
+  const { view } = drawCalls({ list: [...calls().filter((item) => item.id === "c-run"), ...Array.from({ length: 6 }, (_, n) => ({ id: `w-${n}`, kind: "reply", display: "expanded", summary: "r", detail: "r" }))], chat: { hostState: "running", end: null } });
+  const notified = () => {
+    let count = 0;
+    view.crew = () => [];
+    view.clock({ notify: () => { count += 1; }, spawn() {} });
+    return count;
+  };
+  assert.equal(notified(), 1);
+  view.state = { ...view.state, shown: 3 };
+  assert.ok(view.list.findIndex((row) => row.key === "c-run") < view.list.length - 3);
+  assert.equal(notified(), 0);
+});
+
+test("a ! line with no output still shows its outcome beside its no-output line, and one with no status shows none", () => {
+  const prompt = (output) => ({ id: "b-empty", kind: "prompt", display: "expanded", summary: "! true", detail: "! true", output });
+  const failed = drawCalls({ list: [prompt({ text: "", error: "", status: "error", code: 1, took: 5 })] }).inRow("b-empty");
+  assert.ok(failed.includes("ran-error-b-empty") && failed.includes("output-b-empty"), JSON.stringify(failed));
+  const plain = drawCalls({ list: [prompt({ text: "", error: "" })] }).inRow("b-empty");
+  assert.ok(plain.includes("output-b-empty") && !plain.some((id) => id.startsWith("ran-")), JSON.stringify(plain));
+});

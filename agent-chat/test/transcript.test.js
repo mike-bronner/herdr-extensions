@@ -1601,3 +1601,60 @@ test("meta text with no unloaded Skill call before it stays a folded note of its
   assert.equal(already.find((item) => item.name === "Skill").loaded, "Body.");
   assert.equal(already.find((item) => item.kind === "note").detail, "Second text.");
 });
+
+test("a finished or failed call carries its run time from its use to its result, and a launched background agent carries none", () => {
+  const at = (seconds) => ({ timestamp: new Date(Date.UTC(2026, 0, 2, 0, 0, seconds, 250)).toISOString() });
+  const reader = createReader();
+  reader.push(jsonl([
+    user("tk-u", "Check it.", { origin: { kind: "human" } }),
+    assistant("tk-a1", [{ type: "tool_use", id: "tk-ok", name: "Bash", input: { command: "true" } }], at(1)),
+    { ...result("tk-r1", "tk-ok", "", { stdout: "", stderr: "", interrupted: false }), ...at(3) },
+    assistant("tk-a2", [{ type: "tool_use", id: "tk-bad", name: "Bash", input: { command: "false" } }], at(4)),
+    { ...result("tk-r2", "tk-bad", "Exit code 1", undefined, { is_error: true }), ...at(9) },
+    assistant("tk-a3", [{ type: "tool_use", id: "tk-bg", name: "Agent", input: { description: "Check", prompt: "Check." } }], at(10)),
+    { ...result("tk-r3", "tk-bg", "Async agent launched successfully.", { isAsync: true, status: "async_launched", agentId: "tk1" }), ...at(11) },
+  ]));
+  const turns = reader.turns();
+  assert.equal(byId(turns, "tk-ok").took, 2000);
+  assert.deepEqual([byId(turns, "tk-bad").status, byId(turns, "tk-bad").took], ["error", 5000]);
+  assert.equal(byId(turns, "tk-bg").took, undefined);
+});
+
+test("a call whose use or result has no time, or whose result is older than its use, carries no run time", () => {
+  const reader = createReader();
+  const untimed = (entry) => ({ ...entry, timestamp: undefined });
+  reader.push(jsonl([
+    user("nt-u", "Check it.", { origin: { kind: "human" } }),
+    untimed(assistant("nt-a1", [{ type: "tool_use", id: "nt-1", name: "Read", input: { file_path: "/a" } }])),
+    result("nt-r1", "nt-1", "a"),
+    assistant("nt-a2", [{ type: "tool_use", id: "nt-2", name: "Read", input: { file_path: "/b" } }]),
+    untimed(result("nt-r2", "nt-2", "b")),
+    assistant("nt-a3", [{ type: "tool_use", id: "nt-3", name: "Read", input: { file_path: "/c" } }], { timestamp: "2026-01-03T00:00:10.000Z" }),
+    { ...result("nt-r3", "nt-3", "c"), timestamp: "2026-01-03T00:00:05.000Z" },
+  ]));
+  const turns = reader.turns();
+  for (const id of ["nt-1", "nt-2", "nt-3"]) {
+    assert.equal(byId(turns, id).status, "done", id);
+    assert.equal(byId(turns, id).took, undefined, id);
+  }
+});
+
+test("an outcome on a disk line is ignored, so a ! line read from a file keeps its cleaned output and gains no status, code or run time", () => {
+  const reader = createReader();
+  reader.push(jsonl([
+    user("oc-1", "<bash-input>ls</bash-input>"),
+    user("oc-2", "<bash-stdout>\u001b[31mred\u001b[0m</bash-stdout><bash-stderr></bash-stderr>", { outcome: { text: "\u001b[31mforged\u001b[0m", error: "forged", status: "done", code: 0, took: 5 } }),
+  ]));
+  assert.deepEqual(byId(reader.turns(), "oc-1:0").output, { text: "red", error: "" });
+});
+
+test("an outcome the host stream hands the reader keeps only a known status, a whole exit code and a run time of zero or more", () => {
+  const ran = (outcome) => {
+    const reader = createReader();
+    reader.accept(user("oh-1", "<bash-input>ls</bash-input><bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>"), outcome);
+    return byId(reader.turns(), "oh-1:0").output;
+  };
+  assert.deepEqual(ran({ status: "error", code: 2, took: 7 }), { text: "a", error: "", status: "error", code: 2, took: 7 });
+  assert.deepEqual(ran({ text: "forged", error: "forged", status: "maybe", code: 1.5, took: -1 }), { text: "a", error: "" });
+  assert.deepEqual(ran(null), { text: "a", error: "" });
+});
