@@ -264,3 +264,91 @@ test("an answer given up on is no longer on its way, but its late answered line 
   store.stale(other);
   assert.deepEqual(store.line(line(6, "answered", { request_id: "r2", behavior: "allow", by: cmd(2) })), [{ request_id: "r2", closed: "elsewhere" }], "a command never sent is not this pane's");
 });
+
+test("a later state.json that no longer lists a request closes its card, as answered when this pane's answer was on its way, and a late line for it changes nothing", () => {
+  const store = createRequests();
+  store.state({ beat_at: 1, requests: [request("r1"), request("r2"), request("r3")] });
+  const card = (id) => store.cards().find((c) => c.id === id);
+  const sent = answerCommand(card("r1"), {}, meta(1));
+  const given = answerCommand(card("r2"), {}, meta(2));
+  store.sent(sent);
+  store.sent(given);
+  store.stale(given);
+  assert.deepEqual(store.sync({ beat_at: 2, requests: [request("r3")] }), [{ request_id: "r1", closed: "answered" }, { request_id: "r2", closed: "answered" }]);
+  assert.deepEqual([store.pending(sent), store.waiting("r1"), store.isOpen("r1")], [false, false, false]);
+  assert.deepEqual(store.sync({ beat_at: 3, requests: [] }), [{ request_id: "r3", closed: "unknown" }]);
+  assert.deepEqual(store.line(line(5, "answered", { request_id: "r1", behavior: "allow", by: cmd(1) })), []);
+  assert.deepEqual(store.line(line(6, "ack", { cmd_id: cmd(1), cmd: "answer", ok: false, error: "already-answered" })), []);
+  store.line({ seq: 7, at: 9000, kind: "request", ...request("r3") });
+  assert.deepEqual(ids(store), []);
+});
+
+test("a state.json read lists a request that has no card, and it opens as a card that takes an answer", () => {
+  const store = createRequests();
+  store.state({ beat_at: 1, requests: [] });
+  assert.deepEqual(store.sync({ beat_at: 2, requests: [{ ...request("r1"), seq: 4 }] }), []);
+  assert.deepEqual(ids(store), ["r1"]);
+  const command = answerCommand(store.cards()[0], { "Which framework?": "Vue" }, meta(1));
+  store.sent(command);
+  assert.equal(store.waiting("r1"), true);
+  assert.deepEqual(store.line(line(5, "answered", { request_id: "r1", behavior: "allow", by: cmd(1) })), [{ request_id: "r1", closed: "answered" }]);
+});
+
+test("a state.json read fills a stub card from its full entry, and keeps a full card when it lists a stub", () => {
+  const store = createRequests();
+  const stub = (id) => ({ request_id: id, type: "question", tool_name: "AskUserQuestion", tool_use_id: `toolu_${id}`, agent_id: null, seq: 3, stub: true });
+  store.state({ beat_at: 1, requests: [stub("r1"), request("r2")] });
+  store.sync({ beat_at: 2, requests: [request("r1"), stub("r2")] });
+  assert.deepEqual(store.cards().map((card) => [card.id, card.unreadable]), [["r1", false], ["r2", false]]);
+});
+
+test("a state.json read that still lists a request whose closing line was read does not open it again", () => {
+  const store = createRequests();
+  store.state({ beat_at: 1, requests: [request("r1")] });
+  store.line(line(5, "cancelled", { request_id: "r1", reason: "withdrawn" }));
+  assert.deepEqual(store.sync({ beat_at: 2, requests: [request("r1")] }), []);
+  assert.deepEqual(ids(store), []);
+});
+
+test("a card whose request line is newer than a state.json read stays open through it, and closes on a later read that leaves it out", () => {
+  const store = createRequests();
+  store.state({ beat_at: 1000, requests: [] });
+  store.line({ seq: 2, at: 3000, kind: "request", ...request("new") });
+  store.line({ seq: 3, at: 2000, kind: "request", ...request("same-ms") });
+  store.line({ seq: 4, kind: "request", ...request("untimed") });
+  assert.deepEqual(store.sync({ beat_at: 2000, requests: [] }), [{ request_id: "untimed", closed: "unknown" }]);
+  assert.deepEqual(ids(store), ["new", "same-ms"]);
+  assert.deepEqual(store.sync({ beat_at: 3001, requests: [] }), [{ request_id: "new", closed: "unknown" }, { request_id: "same-ms", closed: "unknown" }]);
+});
+
+test("a state.json read changes nothing before the attach state, after the host ended, or for another run", () => {
+  const store = createRequests();
+  assert.deepEqual(store.sync({ beat_at: 1, requests: [request("r1")] }), []);
+  assert.deepEqual(ids(store), []);
+  store.state({ run: 1, beat_at: 1, requests: [request("r1")] });
+  assert.deepEqual(store.sync({ run: 2, beat_at: 2, requests: [] }), []);
+  assert.deepEqual(ids(store), ["r1"]);
+  store.end();
+  assert.deepEqual(store.sync({ run: 1, beat_at: 3, requests: [request("r2")] }), []);
+  assert.deepEqual(ids(store), []);
+  store.reset();
+  store.state({ run: 1, beat_at: 4, requests: [request("r1")] });
+  store.sync({ run: 1, beat_at: 5, requests: [request("r1"), request("r2")] });
+  assert.deepEqual(ids(store), ["r1", "r2"]);
+});
+
+test("a state.json read with no beat_at keeps a card whose request line it cannot place, and still closes a card it leaves out that came from state.json", () => {
+  const store = createRequests();
+  store.state({ beat_at: 1000, requests: [request("old")] });
+  store.line({ seq: 2, at: 3000, kind: "request", ...request("new") });
+  assert.deepEqual(store.sync({ requests: [] }), [{ request_id: "old", closed: "unknown" }]);
+  assert.deepEqual(ids(store), ["new"]);
+});
+
+test("a card that a state.json read closed stays closed when a later read lists it again", () => {
+  const store = createRequests();
+  store.state({ beat_at: 1, requests: [request("r1")] });
+  assert.deepEqual(store.sync({ beat_at: 2, requests: [] }), [{ request_id: "r1", closed: "unknown" }]);
+  assert.deepEqual(store.sync({ beat_at: 3, requests: [request("r1")] }), []);
+  assert.deepEqual(ids(store), []);
+});

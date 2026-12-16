@@ -55,7 +55,10 @@ export function createRequests() {
   const mine = new Map();
   const late = new Map();
   const known = new Set();
+  const shut = new Set();
+  const born = new Map();
   let fresh = true;
+  let over = false;
   let since = -Infinity;
   let run = null;
 
@@ -64,6 +67,8 @@ export function createRequests() {
   function close(id, why) {
     if (!open.has(id)) return [];
     open.delete(id);
+    born.delete(id);
+    shut.add(id);
     for (const map of [mine, late]) for (const [cmd, request] of [...map]) if (request === id) map.delete(cmd);
     return [{ request_id: id, closed: why }];
   }
@@ -72,8 +77,9 @@ export function createRequests() {
     const card = cardOf(line);
     if (!card) return;
     const was = open.get(card.id);
-    if (was ? !was.stub : known.has(card.id) || (Number.isFinite(line.at) && line.at < since)) return;
+    if (was ? !was.stub : known.has(card.id) || shut.has(card.id) || (Number.isFinite(line.at) && line.at < since)) return;
     open.set(card.id, card);
+    if (!was && Number.isFinite(line.at)) born.set(card.id, line.at);
   }
 
   function ack(line) {
@@ -111,8 +117,19 @@ export function createRequests() {
     return true;
   }
 
+  function sync(next) {
+    if (fresh || over || !isObject(next) || next.run !== run) return [];
+    const listed = new Map(asList(next.requests).map(cardOf).filter(Boolean).map((card) => [card.id, card]));
+    for (const [id, card] of listed) if (!shut.has(id) && (!open.has(id) || (open.get(id).stub && !card.stub))) open.set(id, card);
+    const asOf = Number.isFinite(next.beat_at) ? next.beat_at : -Infinity;
+    const mineFor = (id) => waiting(id) || [...late.values()].includes(id);
+    return [...open.keys()].filter((id) => !listed.has(id) && !(born.get(id) >= asOf)).flatMap((id) => close(id, mineFor(id) ? "answered" : "unknown"));
+  }
+
   function end() {
+    over = true;
     open.clear();
+    born.clear();
     mine.clear();
     late.clear();
   }
@@ -120,12 +137,15 @@ export function createRequests() {
   function reset() {
     open.clear();
     known.clear();
+    born.clear();
+    over = false;
     fresh = true;
     since = -Infinity;
   }
 
   return {
     state,
+    sync,
     line,
     end,
     reset,

@@ -860,3 +860,332 @@ test("locally a failed stub read is tried again only while state.json lists the 
   assert.deepEqual(record.named("request"), []);
   assert.equal(io.most, 1);
 });
+
+test("each read ends by handing on the state.json it read, after the log lines that read took in", async () => {
+  const host = hostFolder();
+  const { record, source } = await started(host);
+  assert.equal(record.events.at(-1)[0], "synced");
+  host.append(jsonl([note(2)]));
+  host.patch({ session_state: "running" });
+  record.events.length = 0;
+  await source.tick();
+  const names = record.events.map(([name]) => name);
+  assert.ok(names.indexOf("state") < names.indexOf("line") && names.indexOf("line") < names.lastIndexOf("synced"));
+  assert.equal(record.named("synced").at(-1)[0].session_state, "running");
+});
+
+test("a line whose handler throws costs only that line, and the next read hands on the lines after it", async () => {
+  const host = hostFolder();
+  const io = localIo(host);
+  const seqs = [];
+  let thrown = false;
+  const sink = {
+    line: (line) => {
+      seqs.push(line.seq);
+      if (line.seq === 3 && !thrown) {
+        thrown = true;
+        throw new Error("handler failed");
+      }
+    },
+  };
+  const source = createSource({ id: ID, root: ROOT, sink, io });
+  source.start();
+  await settle();
+  host.append(jsonl([note(2), note(3), note(4)]));
+  await source.tick();
+  assert.ok(thrown);
+  await source.tick();
+  assert.deepEqual(seqs, [1, 2, 3, 4]);
+});
+
+function failingOnce(record, name, when) {
+  let thrown = false;
+  const sink = new Proxy(record.sink, {
+    get: (target, key) => (...args) => {
+      target[key](...args);
+      if (key === name && !thrown && when(...args)) {
+        thrown = true;
+        throw new Error(`${name} handler failed`);
+      }
+    },
+  });
+  return { sink, thrown: () => thrown };
+}
+
+async function startedWith(host, sink, io = localIo(host)) {
+  const source = createSource({ id: ID, root: ROOT, sink, io });
+  source.start();
+  await settle();
+  return { io, source };
+}
+
+const beat = async (io) => {
+  const sleeps = io.sleeps.filter((sleep) => sleep.ms === BEAT_MS);
+  sleeps.at(-1).wake();
+  await settle();
+};
+
+test("a line handler that throws in a watch batch leaves the watch loop following later lines, and the beat reports the link back", async () => {
+  const host = hostFolder();
+  const record = recorder();
+  const failing = failingOnce(record, "line", (line) => line.seq === 2);
+  const { io } = await startedWith(host, failing.sink);
+  host.append(jsonl([note(2)]));
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  assert.ok(failing.thrown());
+  assert.deepEqual(record.named("link"), [[false]]);
+  assert.deepEqual(record.named("error").map(([error]) => [error.reason, error.error?.message]), [["threw", "line handler failed"]]);
+  host.append(jsonl([note(3)]));
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+  assert.deepEqual(record.named("link"), [[false]]);
+  await beat(io);
+  assert.deepEqual(record.named("link"), [[false], [true]]);
+});
+
+test("a state handler that throws on the beat leaves the beat loop applying later state and lines, and the next sync carries the new state", async () => {
+  const host = hostFolder();
+  const record = recorder();
+  const failing = failingOnce(record, "state", (state) => state.session_state === "running");
+  const { io } = await startedWith(host, failing.sink);
+  host.patch({ session_state: "running" });
+  await beat(io);
+  assert.ok(failing.thrown());
+  assert.deepEqual(record.named("link"), [[false]]);
+  host.append(jsonl([note(2)]));
+  host.patch({ session_state: "idle", requests: [{ seq: 2, stub: false }] });
+  await beat(io);
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.deepEqual(record.named("synced").at(-1)[0].requests, [{ seq: 2, stub: false }]);
+  assert.deepEqual(record.named("link"), [[false], [true]]);
+});
+
+test("a state.json or segment read that rejects once leaves the reader applying later state and lines, and reports the link down then back", async () => {
+  for (const failsOn of [`${DIR}/state.json`, segmentPath(1)]) {
+    const host = hostFolder();
+    const io = localIo(host);
+    const read = io.read;
+    let fail = false;
+    io.read = (path) => (fail && path === failsOn ? ((fail = false), Promise.reject(new Error("EIO"))) : read(path));
+    const record = recorder();
+    await startedWith(host, record.sink, io);
+    host.append(jsonl([note(2)]));
+    fail = true;
+    await beat(io);
+    assert.equal(fail, false);
+    assert.deepEqual(record.named("link"), [[false]]);
+    host.append(jsonl([note(3)]));
+    host.patch({ session_state: "running" });
+    await beat(io);
+    assert.deepEqual(record.seqs(), [1, 2, 3]);
+    assert.equal(record.named("synced").at(-1)[0].session_state, "running");
+    assert.deepEqual(record.named("link"), [[false], [true]]);
+  }
+});
+
+test("a failure on every read reports the link down once, and each beat waits a full beat before it reads again", async () => {
+  const host = hostFolder();
+  const record = recorder();
+  const sink = new Proxy(record.sink, {
+    get: (target, key) => (...args) => {
+      target[key](...args);
+      if (key === "state") throw new Error("state handler failed");
+    },
+  });
+  const { io } = await startedWith(host, sink);
+  for (let round = 0; round < 5; round += 1) {
+    const reads = io.reads.length;
+    const sleeps = io.sleeps.length;
+    await settle();
+    assert.deepEqual([io.reads.length, io.sleeps.length], [reads, sleeps]);
+    await beat(io);
+    assert.ok(io.reads.length > reads);
+    assert.deepEqual(io.sleeps.slice(sleeps).map((sleep) => sleep.ms), [BEAT_MS]);
+  }
+  assert.deepEqual(record.named("link"), [[false]]);
+});
+
+test("a clean reload after a failed pass reports the link back without waiting for a beat", async () => {
+  const host = hostFolder();
+  const record = recorder();
+  const failing = failingOnce(record, "line", (line) => line.seq === 2);
+  const { io } = await startedWith(host, failing.sink);
+  host.append(jsonl([note(2)]));
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  assert.deepEqual(record.named("link"), [[false]]);
+  const sleeps = io.sleeps.length;
+  io.watches.at(-1).resolve([]);
+  await settle();
+  assert.deepEqual(record.named("link"), [[false], [true]]);
+  assert.equal(io.sleeps.length, sleeps);
+});
+
+async function remoteWith(replies, sink) {
+  const io = remoteIo(replies);
+  const source = createSource({ id: ID, machine: MACHINE, root: "~/.config/herdr-app/agent-chat", host: HOST, sink, io });
+  source.start();
+  await settle();
+  return { io, source };
+}
+
+test("remotely a line or synced handler that throws once leaves the poll applying later lines and state, and reports the link down then back after one backoff", async () => {
+  const throwsOn = { line: (line) => line.seq === 1, synced: () => true };
+  for (const [name, when] of Object.entries(throwsOn)) {
+    const record = recorder();
+    const failing = failingOnce(record, name, when);
+    const idle = remoteState({ session_state: "idle" });
+    const { io } = await remoteWith([latest(), page([note(1)]), page([]), page([note(2)], { state: idle }), page([], { state: idle })], failing.sink);
+    assert.ok(failing.thrown(), name);
+    assert.deepEqual(record.seqs(), [1, 2], name);
+    assert.equal(record.named("state").at(-1)[0].session_state, "idle", name);
+    assert.equal(record.named("synced").at(-1)[0].session_state, "idle", name);
+    assert.deepEqual(record.named("error").map(([error]) => error.reason), ["threw"], name);
+    assert.deepEqual(record.named("link"), [[false], [true]], name);
+    assert.deepEqual(io.sleeps, [BACKOFF_MS[0]], name);
+    assert.deepEqual(record.named("ended"), [], name);
+  }
+});
+
+const alwaysThrowing = (record, name) => new Proxy(record.sink, {
+  get: (target, key) => (...args) => {
+    target[key](...args);
+    if (key === name) throw new Error(`${name} handler failed`);
+  },
+});
+
+test("a synced or state handler that throws on every read still ends a local chat whose state.json has ended set", async () => {
+  for (const name of ["synced", "state"]) {
+    const host = hostFolder();
+    const record = recorder();
+    const { io } = await startedWith(host, alwaysThrowing(record, name));
+    host.patch({ ended: { reason: "stopped", code: 0, unsent: [] } });
+    await beat(io);
+    assert.deepEqual(record.named("ended").map(([end]) => end.reason), ["stopped"], name);
+  }
+});
+
+test("a synced or state handler that throws on every reply still ends a remote chat, with the reason state.json gives or as lost", async () => {
+  for (const name of ["synced", "state"]) {
+    for (const [fields, reason] of [[{ ended: { reason: "stopped", code: 0, unsent: [] } }, "stopped"], [{}, "lost"]]) {
+      const record = recorder();
+      await remoteWith([latest(), page([], { state: remoteState(fields), alive: false })], alwaysThrowing(record, name));
+      assert.deepEqual(record.named("ended").map(([end]) => end.reason), [reason], `${name} ${reason}`);
+    }
+  }
+});
+
+test("a synced, state or line handler that throws on every read still ends a local chat whose heartbeat went stale as lost", async () => {
+  for (const name of ["synced", "state", "line"]) {
+    const host = hostFolder({ beat_at: 1000 });
+    const record = recorder();
+    const { io, source } = await startedWith(host, alwaysThrowing(record, name));
+    io.clock = 1001 + STALE_MS;
+    await source.tick();
+    io.clock += RECHECK_MS;
+    await source.tick();
+    assert.deepEqual(record.named("ended").map(([end]) => end.reason), ["lost"], name);
+  }
+});
+
+const STOPPED = { at: 1, code: 0, reason: "stopped", unsent: [] };
+const exitLine = (seq) => ({ seq, at: 1, kind: "exit", code: 0, signal: null, reason: "claude-exited", error: null, unsent: [] });
+const endedAfterLines = (record) => record.events.findIndex(([name]) => name === "ended") > record.events.findLastIndex(([name]) => name === "line");
+
+test("a line handler that throws once while an ended host's log replays hands on every line, then ends once", async () => {
+  const host = hostFolder({ segments: [[note(1), note(2), note(3)]], ended: STOPPED });
+  const record = recorder();
+  const failing = failingOnce(record, "line", (line) => line.seq === 1);
+  const { io } = await startedWith(host, failing.sink);
+  assert.ok(failing.thrown());
+  await beat(io);
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+  assert.deepEqual(record.named("ended").map(([end]) => end.reason), ["stopped"]);
+  assert.ok(endedAfterLines(record));
+});
+
+test("a segment read that rejects once while an ended host's log replays hands on every line, then ends once", async () => {
+  const host = hostFolder({ segments: [[note(1), note(2), note(3)]], ended: STOPPED });
+  const io = localIo(host);
+  const read = io.read;
+  let fail = true;
+  io.read = (path) => (fail && path === segmentPath(1) ? ((fail = false), Promise.reject(new Error("EIO"))) : read(path));
+  const record = recorder();
+  await startedWith(host, record.sink, io);
+  assert.equal(fail, false);
+  await beat(io);
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+  assert.deepEqual(record.named("ended").map(([end]) => end.reason), ["stopped"]);
+  assert.ok(endedAfterLines(record));
+});
+
+test("remotely a line handler that throws once on a page from an ended host hands on every line, then ends once", async () => {
+  const state = remoteState({ ended: STOPPED });
+  const record = recorder();
+  const failing = failingOnce(record, "line", (line) => line.seq === 1);
+  await remoteWith([latest({ state, alive: false }), page([note(1), note(2)], { state, alive: false }), page([note(2)], { state, alive: false }), page([], { state, alive: false })], failing.sink);
+  assert.ok(failing.thrown());
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.deepEqual(record.named("ended").map(([end]) => end.reason), ["stopped"]);
+  assert.ok(endedAfterLines(record));
+});
+
+test("remotely a state handler that throws once on the first reply from an ended host still reads the log before the end", async () => {
+  const state = remoteState({ ended: STOPPED });
+  const record = recorder();
+  const failing = failingOnce(record, "state", () => true);
+  await remoteWith([latest({ state, alive: false }), latest({ state, alive: false }), page([note(1), note(2)], { state, alive: false }), page([], { state, alive: false })], failing.sink);
+  assert.ok(failing.thrown());
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.deepEqual(record.named("ended").map(([end]) => end.reason), ["stopped"]);
+  assert.ok(endedAfterLines(record));
+});
+
+test("a line handler that throws on every line still ends a local chat on its exit line, or once the ended log is read", async () => {
+  const exiting = hostFolder();
+  const exitRecord = recorder();
+  const exited = await startedWith(exiting, alwaysThrowing(exitRecord, "line"));
+  exiting.append(jsonl([note(2), exitLine(3)]));
+  await beat(exited.io);
+  await beat(exited.io);
+  assert.deepEqual(exitRecord.seqs(), [1, 2, 3]);
+  assert.deepEqual(exitRecord.named("ended").map(([end]) => end.reason), ["claude-exited"]);
+
+  const ended = hostFolder({ segments: [[note(1), note(2), note(3)]], ended: STOPPED });
+  const endRecord = recorder();
+  const stopped = await startedWith(ended, alwaysThrowing(endRecord, "line"));
+  await beat(stopped.io);
+  await beat(stopped.io);
+  assert.deepEqual(endRecord.seqs(), [1, 2, 3]);
+  assert.deepEqual(endRecord.named("ended").map(([end]) => end.reason), ["stopped"]);
+  assert.ok(endedAfterLines(endRecord));
+});
+
+test("a line handler that throws on every line still ends a remote chat on its exit line, once the ended log is read, or as lost", async () => {
+  const exitRecord = recorder();
+  await remoteWith([latest(), page([note(1), exitLine(2)]), page([exitLine(2)])], alwaysThrowing(exitRecord, "line"));
+  assert.deepEqual(exitRecord.seqs(), [1, 2]);
+  assert.deepEqual(exitRecord.named("ended").map(([end]) => end.reason), ["claude-exited"]);
+
+  for (const [fields, reason] of [[{ ended: STOPPED }, "stopped"], [{}, "lost"]]) {
+    const state = remoteState(fields);
+    const record = recorder();
+    await remoteWith([latest({ state, alive: false }), page([note(1), note(2)], { state, alive: false }), page([note(2)], { state, alive: false }), page([], { state, alive: false })], alwaysThrowing(record, "line"));
+    assert.deepEqual(record.seqs(), [1, 2], reason);
+    assert.deepEqual(record.named("ended").map(([end]) => end.reason), [reason], reason);
+    assert.ok(endedAfterLines(record), reason);
+  }
+});
+
+test("a state handler that throws on every read still ends a local chat whose ended log can never be read", async () => {
+  const host = hostFolder();
+  const record = recorder();
+  const { io } = await startedWith(host, alwaysThrowing(record, "state"));
+  host.append(jsonl([note(2)]));
+  host.patch({ ended: STOPPED });
+  await beat(io);
+  await beat(io);
+  assert.deepEqual(record.named("ended").map(([end]) => end.reason), ["stopped"]);
+});

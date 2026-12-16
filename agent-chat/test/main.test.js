@@ -7595,6 +7595,94 @@ test("an answer the host acks in time keeps its card hidden when the wait ends",
   assert.deepEqual([view.answers.get("q-46").sending, view.answers.get("q-46").note ?? null], [true, null]);
 });
 
+function hostState(patch) {
+  const path = join(hostDir(), "state.json");
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), beat_at: Date.now() + 5000, ...patch }));
+}
+
+function holdWait(cx) {
+  const real = cx.sleep;
+  const held = { wake: null };
+  cx.sleep = (ms) => (ms === ANSWER_WAIT_MS ? new Promise((resolve) => (held.wake = resolve)) : real(ms));
+  return held;
+}
+
+test("an answered question whose answered and ack lines the pane missed closes on the next state.json read, and the answer wait does not bring it back", async () => {
+  const { view, cx } = await asking("q-70");
+  const held = holdWait(cx);
+  clickOn("card-q-70-stop-0", cx);
+  await until(() => answerFiles().length === 1 && held.wake);
+  hostState({ session_state: "running", requests: [] });
+  await view.source.tick();
+  assert.deepEqual([view.cards, view.answers.has("q-70")], [[], false]);
+  held.wake();
+  await settle();
+  await view.source.tick();
+  assert.deepEqual([view.cards, view.shownCards(), view.answers.has("q-70")], [[], [], false]);
+  assert.equal(answerFiles().length, 1);
+});
+
+test("an open question the host closed while the pane missed its lines closes on the next state.json read with a note", async () => {
+  const { view } = await asking("q-71");
+  hostState({ session_state: "running", requests: [] });
+  await view.source.tick();
+  assert.deepEqual(view.cards, []);
+  assert.ok(view.compose.note);
+});
+
+test("a lingering card the host no longer lists gives way to a new question, and Enter answers the new one", async () => {
+  const { view, cx } = await asking("q-72");
+  const held = holdWait(cx);
+  clickOn("card-q-72-stop-0", cx);
+  await until(() => answerFiles().length === 1 && held.wake);
+  held.wake();
+  await until(() => view.answers.get("q-72").sending === false);
+  hostAppend(SESSION_ID, [askCall("q-73"), asksNow("q-73")], { session_state: "requires_action", requests: [askRequest("q-73")] });
+  hostState({});
+  await view.source.tick();
+  assert.deepEqual(view.cards.map((card) => card.id), ["q-73"]);
+  view.key({ key: "enter", modifiers: {} }, cx);
+  await until(() => answerFiles().length === 2);
+  assert.equal(answerFiles().at(-1).request_id, "q-73");
+});
+
+test("a new question that arrives while an older one is still open becomes the active card, so Enter and a click answer the new one", async () => {
+  const { view, cx } = await asking("q-74");
+  hostAppend(SESSION_ID, [askCall("q-75"), asksNow("q-75")], { session_state: "requires_action", requests: [askRequest("q-74"), askRequest("q-75")] });
+  await view.source.tick();
+  assert.deepEqual([view.cards.map((card) => card.id), view.active, view.zone], [["q-74", "q-75"], "q-75", "card"]);
+  view.key({ key: "enter", modifiers: {} }, cx);
+  await until(() => answerFiles().length === 1);
+  assert.equal(answerFiles()[0].request_id, "q-75");
+  hostAppend(SESSION_ID, [askCall("q-76"), asksNow("q-76")], { requests: [askRequest("q-74"), askRequest("q-75"), askRequest("q-76")] });
+  await view.source.tick();
+  draw(view);
+  clickOn("card-q-76-stop-1", cx);
+  await until(() => answerFiles().length === 2);
+  assert.deepEqual(answerFiles().map((command) => command.request_id).sort(), ["q-75", "q-76"]);
+});
+
+test("a question that only state.json lists, with no request line, shows a card that takes an answer", async () => {
+  const { view, cx } = await sessionPane();
+  hostState({ session_state: "requires_action", requests: [{ ...askRequest("q-77"), seq: 9 }] });
+  await view.source.tick();
+  assert.deepEqual([view.cards.map((card) => card.id), view.active], [["q-77"], "q-77"]);
+  draw(view);
+  clickOn("card-q-77-stop-0", cx);
+  await until(() => answerFiles().length === 1);
+  assert.equal(answerFiles()[0].request_id, "q-77");
+});
+
+test("a question whose request line is newer than the state.json read stays open through it", async () => {
+  const { view } = await asking("q-78");
+  hostAppend(SESSION_ID, [], { requests: [] });
+  await view.source.tick();
+  assert.deepEqual(view.cards.map((card) => card.id), ["q-78"]);
+  hostState({ requests: [] });
+  await view.source.tick();
+  assert.deepEqual(view.cards, []);
+});
+
 const sdkUse = (n, name, input) => ({ kind: "sdk", msg: { type: "assistant", uuid: `use-${n}`, parent_tool_use_id: null, message: { id: `m-use-${n}`, role: "assistant", content: [{ type: "tool_use", id: `toolu_run${n}`, name, input }] } } });
 const sdkDone = (n, content, extra = {}) => ({ kind: "sdk", msg: { type: "user", uuid: `done-${n}`, parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_run${n}`, content }] }, ...extra } });
 

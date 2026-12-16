@@ -1208,6 +1208,7 @@ export default class AgentChat extends View {
         changed({ end: { kind: "refused", reason: error.message || null } });
       },
       request: (line) => this.requestLine(requests.line(line), cx),
+      synced: (state) => this.requestLine(requests.sync(state), cx),
       link: (up) => changed({ link: up }),
       reset: () => {
         outbox.reset();
@@ -1292,7 +1293,7 @@ export default class AgentChat extends View {
   setCards(found, cx) {
     if (found.map(shownAs).join(" ") === this.cards.map(shownAs).join(" ")) return;
     const was = new Map(this.cards.map((card) => [card.id, card]));
-    const arrived = found.some((card) => !this.answers.has(card.id));
+    const arrived = found.findLast((card) => !this.answers.has(card.id));
     for (const card of found) if (!this.answers.has(card.id) || Boolean(was.get(card.id)?.unreadable) !== Boolean(card.unreadable)) this.answers.set(card.id, freshCard(card));
     for (const id of [...this.answers.keys()]) if (!found.some((card) => card.id === id)) this.answers.delete(id);
     this.cards = found;
@@ -1302,7 +1303,8 @@ export default class AgentChat extends View {
       this.input.blur();
       this.h.focus();
     }
-    if (!found.some((card) => card.id === this.active)) this.active = found[0]?.id ?? null;
+    if (arrived) this.active = arrived.id;
+    else if (!found.some((card) => card.id === this.active)) this.active = found[0]?.id ?? null;
     if (arrived) this.zone = "card";
     if (!found.length) this.zone = "feed";
     cx.notify();

@@ -140,8 +140,11 @@ that contract.
   - The card slides back down behind the box as soon as you answer, and the question's row
     shows again when Claude Code takes the answer. When the host refuses
     the answer, the answer cannot be sent, or the host does not confirm it
-    within 30 seconds, the card comes back with the reason. When another chat pane answered first, Claude withdrew the
+    within 30 seconds, the card comes back with the reason, but only while the host still lists the question. When another chat pane answered first, Claude withdrew the
     question, or the host ended, the card slides down and the chat says why.
+  - The cards follow the host's open requests on every read of its `state.json`. A card the host no longer lists
+    closes, and a request the host lists with no card opens one, even when the pane missed the host's log lines.
+  - A new card takes the keys, so Enter answers the newest question.
 - Shows each permission request as an approval card, which slides up and
   down the same way. It names the tool, and
   the agent when a sub-agent asks, and shows the input in short form: the
@@ -277,7 +280,12 @@ the current host by itself, once nothing would be lost: no turn runs, no
 question or permission waits, and no message waits to be sent.
 
 When the link to a remote machine drops, the chat shows **Reconnecting**
-and goes on where it stopped once the link is back.
+and goes on where it stopped once the link is back. A chat shows
+**Reconnecting** too when it fails to read or apply its host's log or
+`state.json`. It skips what failed and reads again: a chat on this computer
+on its next beat, two seconds later, and a remote chat after the same wait
+as a dropped link. The line goes away after a read with no failure. A
+session that ends still shows its end, even while the chat keeps failing.
 
 ## Start a chat in a project
 

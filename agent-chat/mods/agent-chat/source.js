@@ -78,14 +78,35 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
   let watch = null;
   let missed = new Set();
   let chain = Promise.resolve();
+  let failed = false;
+  let failing = false;
+  let stuck = false;
+  let from = null;
 
   const fresh = (run, first) => ({ run, first, offset: 0, bytes: 0, seq: first - 1 });
+  const mark = () => (pos ? `${pos.run}:${pos.first}:${pos.bytes}:${pos.seq}` : null);
 
   function serial(call) {
     const next = chain.then(() => (over ? undefined : call()));
     chain = next.catch(() => {});
     return next;
   }
+
+  const guarded = (call, clears) => serial(async () => {
+    failed = false;
+    from = mark();
+    try {
+      await call();
+    } catch (error) {
+      failed = true;
+      report("error", { path: dir, reason: "threw", error });
+      ends();
+    }
+    stuck = failed && mark() === from;
+    if (over || failed === failing || (!failed && !clears)) return;
+    failing = failed;
+    report("link", !failed);
+  });
 
   function finish(name, value) {
     if (over) return;
@@ -99,6 +120,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     try {
       text = await io.read(path);
     } catch (error) {
+      failed = true;
       report("error", { path, reason: "unreadable", error });
       return undefined;
     }
@@ -164,9 +186,16 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     missed = new Set();
   }
 
-  function settle() {
-    if (exited) return finish("ended", exited);
-    if (isObject(state?.ended)) finish("ended", { reason: state.ended.reason ?? null, code: state.ended.code ?? null, unsent: asList(state.ended.unsent), error: null, signal: null });
+  function ends(gone = false, unread = failed && (!pos || behind())) {
+    if (exited) finish("ended", exited);
+    else if (unread && !(stuck && mark() === from)) return;
+    else if (isObject(state?.ended)) finish("ended", { reason: state.ended.reason ?? null, code: state.ended.code ?? null, unsent: asList(state.ended.unsent), error: null, signal: null });
+    else if (gone) lost();
+  }
+
+  function settle(gone = false) {
+    ends(gone);
+    if (!over && state) report("synced", state);
   }
 
   const lost = () => finish("ended", { reason: "lost", code: null, unsent: asList(state?.queue?.items), error: null, signal: null });
@@ -185,11 +214,10 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
   async function readSegment() {
     const text = await whole(`${dir}/log/${segmentName(pos.first)}`, SEGMENT_BYTES);
     if (typeof text !== "string") return false;
-    const done = complete(text.slice(pos.offset));
-    pos.offset += done.length;
-    pos.bytes += utf8Length(done);
     let moved = false;
-    for (const raw of done.split("\n")) {
+    for (const raw of complete(text.slice(pos.offset)).split("\n").slice(0, -1)) {
+      pos.offset += raw.length + 1;
+      pos.bytes += utf8Length(raw) + 1;
       if (!raw) continue;
       let line;
       try {
@@ -330,24 +358,27 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
 
   function tick() {
     if (remote) return Promise.resolve();
-    return serial(async () => {
-      if (!pos) return attach();
-      if (await useState()) {
-        await readStubs(due(), state.segments);
-        if (behind() || isObject(state.ended)) await readLog();
-        if (state.session_state === "running") await readLive();
-        await readInit();
-        settle();
+    return guarded(async () => {
+      try {
+        if (!pos) return await attach();
+        if (await useState()) {
+          await readStubs(due(), state.segments);
+          if (behind() || isObject(state.ended)) await readLog();
+          if (state.session_state === "running") await readLive();
+          await readInit();
+          settle();
+        }
+      } finally {
+        check(io.now());
       }
-      check(io.now());
-    });
+    }, true);
   }
 
   async function follow() {
     let restart = true;
     while (!over) {
       watch = io.watch(dir);
-      if (restart) await serial(reload);
+      if (restart) await guarded(reload, true);
       let paths;
       try {
         paths = await watch;
@@ -357,7 +388,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
       if (over) return;
       restart = !paths?.length;
       if (paths === null) await io.sleep(BEAT_MS);
-      else if (paths.length) await serial(() => batch(paths));
+      else if (paths.length) await guarded(() => batch(paths), false);
     }
   }
 
@@ -415,31 +446,40 @@ export function createSource({ id, machine = null, root, host, sink = {}, io }) 
     if (isObject(reply.live)) takeLive(reply.live);
     else if (moved) showLive();
     if (!exited && lines.length) return;
-    settle();
-    if (!over && reply.alive === false) lost();
+    settle(reply.alive === false);
   }
 
   async function poll() {
     let misses = 0;
     while (!over) {
       let reply;
+      from = mark();
       try {
         reply = await call(pos ? pos.seq + 1 : "latest");
-      } catch {
+        if (over) return;
+        if (reply.missing) return finish("missing", { id, machine });
+        if (reply.refused !== undefined) return finish("error", { reason: "refused", message: reply.refused });
+        if (reply.mismatch !== undefined) return finish("mismatch", reply.mismatch);
+        const attached = pos !== null;
+        await receive(reply);
+        if (attached && !over && missed.size) await tailStubs(due());
+      } catch (error) {
+        if (over) return;
+        if (reply !== undefined) {
+          report("error", { path: dir, reason: "threw", error });
+          const lines = asList(reply.lines);
+          ends(reply.alive === false && !lines.length, pos === null || lines.length > 0);
+          if (over) return;
+          stuck = mark() === from;
+        }
         if (misses === 0) report("link", false);
         await io.sleep(BACKOFF_MS[Math.min(misses, BACKOFF_MS.length - 1)]);
         misses += 1;
         continue;
       }
-      if (over) return;
       if (misses) report("link", true);
       misses = 0;
-      if (reply.missing) return finish("missing", { id, machine });
-      if (reply.refused !== undefined) return finish("error", { reason: "refused", message: reply.refused });
-      if (reply.mismatch !== undefined) return finish("mismatch", reply.mismatch);
-      const attached = pos !== null;
-      await receive(reply);
-      if (attached && !over && missed.size) await tailStubs(due());
+      stuck = false;
     }
   }
 

@@ -1836,7 +1836,14 @@ only checks the install and attaches. It never starts a second host.
    `request` or `task_*` line whose `at` is before that `state.json`'s
    `beat_at` is one that `state.json` already accounts for, so it opens no
    card and changes no row. A stub whose `seq` lies before the read range
-   is read by its `seq`.
+   is read by its `seq`. After each read of `state.json` and the log lines
+   that read takes in, the mod checks its cards against `state.requests`.
+   It opens a card for each listed request that has none, unless a log line
+   closed that request already. It closes each card whose request the list
+   leaves out, unless the card's `request` line has an `at` at or after
+   that `state.json`'s `beat_at`. A `state.json` with no `beat_at` closes
+   no card whose `request` line has an `at`. So a card follows the host even when the
+   mod misses an `answered`, `cancelled` or `ack` line.
 4. Follow the log:
    - Locally: watch `<root>/hosts/<id>` with `watchFolder`. On each batch,
      read on from the offset reached in the current segment, then each
@@ -1858,6 +1865,26 @@ When `exec` rejects or times out for a remote session, the mod shows
 "Reconnecting" and tries `tail` again from its last `seq` plus 1 after 1,
 2, 4, 8, 16, then every 30 s. A dropped link never marks the session
 ended. Rows stay, and commands not yet delivered stay as sending rows.
+
+Locally, a read of a host file that rejects, or a line or `state.json` that
+the mod fails to apply, also shows "Reconnecting". The mod skips the line
+that failed, keeps its watch and its beat, and reads again on the next watch
+batch or beat. A beat or full reload with no failure takes "Reconnecting"
+away. A failure that repeats shows it once, and the beat still waits
+**beat** between reads.
+
+Remotely, a `tail` reply whose line or `state.json` the mod fails to apply
+shows "Reconnecting" the same way. The mod skips the line that failed and
+tries `tail` again from its last `seq` plus 1 after the same waits as a
+dropped link. A reply applied with no failure takes "Reconnecting" away.
+
+A failure to apply never hides a dead host. The mod checks for the end
+before it checks its cards, and checks it again after a failure. After a
+failure it takes an `ended` state or a dead host as final only when the log
+has no line left to read: locally when the reader has the bytes
+`state.json` lists, remotely when the reply carried no lines. Two failures
+in a row that leave the reader's place unchanged also end the chat. An
+`exit` line ends it at once.
 
 ### A dead host
 
