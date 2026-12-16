@@ -111,6 +111,44 @@ spaces list. A repository that changes while the window is hidden is read within
 a second of the window showing again, in the cards and in the spaces list.
 Drawing the list runs no git. The folded rail stays as it was, with no cards.
 
+## Source-list style
+
+A layout can draw the list as a Mac source list in place of cards. Set
+`"style": "source-list"` in the agents block's props:
+
+```json
+"content": { "mod": "agent-inbox", "props": { "part": "agents", "style": "source-list" } }
+```
+
+- Each agent is a flat row, with no border and no background. The focused
+  agent's row has the theme's accent color, as a focused card does.
+- The list's heading is smaller, semibold and muted.
+- Each status keeps a mark of its own shape, so color is never its only
+  signal: `!` for Needs you, a filled dot for Done, a spinner for Working, a
+  ring for Idle, and a dash for Ended.
+- Everything else is as in the card style: sections, sorting, pins, helpers,
+  hover buttons, the figures line and Idle spaces.
+- Without the prop, or with any other value, the list draws cards.
+
+## Keyboard
+
+The list takes the keyboard in both styles.
+
+- Move onto the list with Herdr's `pane.go` keys, such as `cmd-alt-left`. The
+  cursor starts on the first agent, and a ring in the theme's accent color
+  shows it. On the focused agent's row the ring takes the accent foreground
+  color.
+- **Up** and **Down** move a line at a time: the **+** button, a section
+  heading, an agent, a helper, an idle space.
+- **Left** and **Right** move along a line's controls: an agent, its helper
+  fold, then its pin, or an Ended chat's Resume, Close and Close space. The
+  cursor's line shows its hover buttons.
+- **Tab** and **Shift-Tab** step through every control in order.
+- **Enter** or **Space** does what a click does.
+- Leave the list with the `pane.go` keys. Keys with Cmd, Ctrl, Alt or Fn go
+  on to Herdr.
+- The ring shows only while the list has the keyboard.
+
 ## Close a space
 
 Nothing closes by itself. A space closes only when you click **Close space**,
