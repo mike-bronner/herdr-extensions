@@ -6,6 +6,7 @@ export const SWITCH_MS = 10000;
 export const SWITCHING_MS = 120000;
 export const SWITCH_LABEL = "agent-chat.terminal";
 export const HANDBACK_MS = 1000;
+export const PROBE_MS = 5000;
 
 const listOf = (panes) => (Array.isArray(panes) ? panes : []).filter((p) => p && typeof p === "object");
 
@@ -73,7 +74,30 @@ export function claudeIn(terminals, terminal) {
 }
 
 export function handback(seen, state) {
-  if (state === "running") return { seen: true, fire: false };
-  if (state === "gone") return { seen: false, fire: seen };
-  return { seen: state === "unknown" && seen, fire: false };
+  if (state === "running") return { seen: "claude", fire: false };
+  if (state === "gone" && seen === "claude") return { seen: false, fire: true };
+  return { seen: state === null ? false : seen, fire: false };
+}
+
+export function lineback(seen, state) {
+  if (state === "running") return { seen: seen || "line", fire: false, settled: false };
+  if (state === "gone") return { seen: false, fire: Boolean(seen), settled: true };
+  return { seen, fire: false, settled: false };
+}
+
+function parsed(raw) {
+  try {
+    return recordOf(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+const lineArgv = (argv) => argv[0] === "/bin/sh" && argv[1] === "-c" && argv[3] === "sh" && UUID.test(argv[5] ?? "");
+
+export function lineIn(result) {
+  const core = result?.code === 0 ? parsed(result.stdout) : {};
+  const argv = core.state === "live" ? core.foreground?.argv : null;
+  if (!Array.isArray(argv) || argv.length === 0) return "unknown";
+  return lineArgv(argv) ? "running" : "gone";
 }

@@ -578,7 +578,12 @@ offers only the side the pane does not show now.
   away.
 - Once Claude Code exits in a terminal that **Continue in a terminal**
   opened, such as after `/exit`, the chat takes the session back by
-  itself, within about a second, on this computer or on another machine.
+  itself, within a few seconds, on this computer or on another machine.
+  This holds also when Herdr names only a shell in that terminal while
+  Claude Code runs there. The chat then sees the exit when the terminal's
+  start-up `/bin/sh` line gives way to the login shell. It reads the
+  terminal for this only while the session waits, and stops once it takes
+  the session back or the terminal closes.
   It finds the session's transcript in whichever Claude account folder
   holds it, and the chat's host copies it into its own account.
   It types nothing into the terminal. A chat pane opens beside the

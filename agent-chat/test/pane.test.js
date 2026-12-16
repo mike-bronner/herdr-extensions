@@ -1,7 +1,10 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const element = `
 const make = (label = null) => {
@@ -33,7 +36,7 @@ const make = (label = null) => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(path); }; export const image = (path) => { globalThis.icons.push(path); return make(); };`,
   "gpui-base": `${element} export const h_flex = () => make();`,
-  herdr: ["checking", "focused", "hc", "home", "machines", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "window"]
+  herdr: ["checking", "exec", "focused", "hc", "home", "machines", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "window"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -44,7 +47,7 @@ export async function resolve(specifier, context, next) {
 
 const { CONTINUE_SIZE, OPEN_OVERLAY, default: Pane, continueChat, newChatTab } = await import("../mods/agent-chat-pane/main.js");
 const { ORPHAN_MS, SWEEP_MS } = await import("../mods/agent-chat-pane/sweep.js");
-const { HANDBACK_MS, SEEN_LABEL, SESSION_LABEL, SWITCHING_MS, SWITCH_LABEL, SWITCH_MS, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } = await import("../mods/agent-chat-pane/pair.js");
+const { HANDBACK_MS, PROBE_MS, SEEN_LABEL, SESSION_LABEL, SWITCHING_MS, SWITCH_LABEL, SWITCH_MS, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, lineIn, lineback, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } = await import("../mods/agent-chat-pane/pair.js");
 
 const claude = { name: "Claude Code", agent: true, icon: "icons/claude.svg", tint: false };
 const term = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "tab1", title: "claude", name: null, cwd: "/home/me/work", status: "working", program: claude, focused: false, zoomed: false, ...extra });
@@ -58,7 +61,7 @@ const allAt = (status) => {
   return [term({ status }), chat(), plain({ status })];
 };
 
-let liveTerminals, timers, livePanes, liveSpaces, store, commands, focusedNow, shownProps, waiting, checkingNow, appSettings, notes, overlays, overlayRefusal, labelled, labelResult, appWindow;
+let liveTerminals, timers, livePanes, liveSpaces, store, commands, focusedNow, shownProps, waiting, checkingNow, appSettings, notes, overlays, overlayRefusal, labelled, labelResult, appWindow, execs;
 
 beforeEach(() => {
   livePanes = [term(), chat(), plain()];
@@ -76,10 +79,17 @@ beforeEach(() => {
   overlays = [];
   overlayRefusal = null;
   labelled = [];
+  execs = [];
   labelResult = () => Promise.resolve({ code: 0, stdout: "", stderr: "" });
   appWindow = { active: true, visible: true };
   globalThis.host = {
     hc: (args) => { labelled.push(args); return labelResult(args); },
+    exec: (command, args, options) => {
+      execs.push([command, args, options]);
+      if (command !== "/bin/sh" || args[2] !== "sh") return Promise.reject(new Error("not an hc line"));
+      labelled.push(args.slice(3));
+      return labelResult(args.slice(3));
+    },
     window: () => appWindow,
     openOverlay: (spec) => {
       if (overlayRefusal) throw overlayRefusal;
@@ -882,14 +892,30 @@ test("claudeIn reads Claude Code's state only in a live terminal that a switch m
   for (const [terminals, terminal] of [[[switched(CLAUDE_RUNS)], "t3"], [[switched(CLAUDE_RUNS)], null], [null, "t2"], [[null, 5], "t2"]]) assert.equal(claudeIn(terminals, terminal), null, JSON.stringify([terminals, terminal]));
 });
 
+const fires = (steps) => {
+  let seen = false;
+  return steps.map(([read, state]) => {
+    const next = (read === "line" ? lineback : handback)(seen, state);
+    seen = next.seen;
+    return next.fire;
+  });
+};
+
 test("handback fires once, on the first gone after Claude Code was seen running, keeps what it saw through an unknown read, and forgets it when the terminal stops counting", () => {
-  assert.deepEqual(handback(false, "running"), { seen: true, fire: false });
-  assert.deepEqual(handback(true, "running"), { seen: true, fire: false });
-  assert.deepEqual(handback(true, "gone"), { seen: false, fire: true });
-  assert.deepEqual(handback(false, "gone"), { seen: false, fire: false });
-  assert.deepEqual(handback(true, "unknown"), { seen: true, fire: false });
-  assert.deepEqual(handback(false, "unknown"), { seen: false, fire: false });
-  assert.deepEqual(handback(true, null), { seen: false, fire: false });
+  const herdr = (...states) => states.map((state) => ["herdr", state]);
+  assert.deepEqual(fires(herdr("running", "running", "gone", "gone")), [false, false, true, false]);
+  assert.deepEqual(fires(herdr("gone", "unknown", "gone")), [false, false, false]);
+  assert.deepEqual(fires(herdr("running", "unknown", "unknown", "gone")), [false, false, false, true]);
+  assert.deepEqual(fires(herdr("running", null, "gone")), [false, false, false]);
+});
+
+test("a seen switch line fires once on the read that shows it ended, holds through Herdr's shell readings and unknown reads, and a line never seen fires nothing", () => {
+  assert.deepEqual(fires([["herdr", "gone"], ["line", "running"], ["herdr", "gone"], ["line", "unknown"], ["herdr", "unknown"], ["line", "running"], ["line", "gone"], ["line", "gone"]]), [false, false, false, false, false, false, true, false]);
+  assert.deepEqual(fires([["herdr", "gone"], ["line", "gone"], ["herdr", "gone"]]), [false, false, false]);
+  assert.deepEqual(fires([["herdr", "running"], ["herdr", "unknown"], ["line", "gone"]]), [false, false, true]);
+  assert.deepEqual(fires([["line", "running"], ["herdr", null], ["line", "gone"]]), [false, false, false]);
+  assert.equal(lineback(false, "gone").settled, true, "an ended line is read no more");
+  assert.equal(lineback("line", "unknown").settled, false);
 });
 
 test("each header copy watches its terminal on a HANDBACK_MS timer of 1 s and sweeps hosts on a SWEEP_MS timer, and none runs during a check", () => {
@@ -1015,6 +1041,507 @@ test("while a switch of the terminal to a chat runs, as after Chat typed /exit, 
   await flush();
   assert.deepEqual(splits(), []);
   assert.deepEqual(notes, []);
+});
+
+const WRAPPER_SH = { report: null, program: { key: "sh", shell: true, agent: false } };
+const LINE_ARGV = ["/bin/sh", "-c", "line", "sh", "/home/me", HOSTED_ID, "", "/home/me/.claude-work"];
+const gotten = (foreground, state = "live") => ({ code: 0, stdout: JSON.stringify({ state, pid: 4100, foreground: foreground && { pid: 4100, ...foreground } }), stderr: "" });
+const LINE_RUNS = gotten({ name: "sh", argv: LINE_ARGV });
+const LOGIN_SHELL = gotten({ name: "zsh", argv: ["/bin/zsh", "-l"] });
+const gets = () => labelled.filter(([verb]) => verb === "get");
+let foregroundNow;
+
+function reading(read) {
+  foregroundNow = read;
+  labelResult = (args) => (args[0] === "get" ? (typeof foregroundNow === "function" ? foregroundNow(args) : Promise.resolve(foregroundNow)) : Promise.resolve({ code: 0, stdout: "", stderr: "" }));
+}
+
+test("once Claude Code exits in a switch terminal whose foreground reads as the switch's /bin/sh, the header takes the session back by itself through Chat's own hand-off, marked auto, and only once", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  for (let i = 0; i < 4; i += 1) await tick();
+  assert.deepEqual(splits(), [], "nothing starts while the switch's line still runs Claude Code");
+  assert.deepEqual(gets()[0], ["get", "--json", "t2"]);
+  reading(LOGIN_SHELL);
+  liveTerminals = [switched(SHELL_BACK)];
+  await tick();
+  await until(() => store["agent-chat.takeover"]);
+  const token = splits()[0][1].props.takeover;
+  assert.deepEqual(commands, [["pane.split", { direction: "right", pane: "p2", mod: "agent-chat", props: { takeover: token } }]], "the chat copy zooms and swaps only once its checks pass");
+  const { at, ...entry } = store["agent-chat.takeover"][token];
+  assert.deepEqual(entry, { terminal: "t2", pane: "p2", chat: "chatW", machine: null, cwd: "/home/me", auto: true, fill: true });
+  store["agent-chat.taking"] = {};
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.equal(splits().length, 1);
+});
+
+test("a remote switch terminal whose foreground reads as the switch's /bin/sh is taken back by itself once Claude Code exits, with its machine in the hand-off", async () => {
+  livePanes = [plain({ pane: "vps/p3", terminal: "vps/t7", tab: "vps/tab7", cwd: "/home/me/site" })];
+  liveTerminals = [switched(WRAPPER_SH, { address: "vps/t7" })];
+  reading(LINE_RUNS);
+  const run = globalThis.host.run;
+  globalThis.host.run = (name, args) => {
+    splitShows("vps/chatW", "vps/tab7")(name);
+    return run(name, args);
+  };
+  draw("vps/p3");
+  await tick();
+  await tick();
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(gets()[0], ["get", "--json", "vps/t7"]);
+  reading(LOGIN_SHELL);
+  await tick();
+  await until(() => store["agent-chat.takeover"]);
+  const { at, ...entry } = Object.values(store["agent-chat.takeover"])[0];
+  assert.deepEqual(entry, { terminal: "vps/t7", pane: "vps/p3", chat: "vps/chatW", machine: "vps", cwd: "/home/me/site", auto: true, fill: true });
+});
+
+test("while the switch's line still runs Claude Code, the header takes nothing back and touches the terminal with nothing but reads, whether Herdr names a shell or no program", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  for (const now of [WRAPPER_SH, SHELL_BACK, NO_AGENT]) {
+    liveTerminals = [switched(now)];
+    const before = gets().length;
+    for (let i = 0; i < 3; i += 1) await tick();
+    assert.ok(gets().length > before, `the header reads on while Herdr reads ${now.program.key}`);
+  }
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(commands, []);
+  assert.deepEqual(store["agent-chat.takeover"], undefined);
+  assert.deepEqual(labelled.filter(([verb]) => verb !== "get"), []);
+});
+
+test("a failed, unreadable or finished foreground read after the switch's line was seen takes nothing back, and the take-back still follows once the line is seen to end", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  for (const read of [{ code: 1, stdout: "", stderr: "boom" }, { code: 0, stdout: "not json", stderr: "" }, gotten(null), gotten({ name: "sh", argv: [] }), gotten({ name: "zsh", argv: ["/bin/zsh", "-l"] }, "finished")]) {
+    reading(read);
+    await tick();
+  }
+  reading(() => Promise.reject(new Error("hc gone")));
+  await tick();
+  assert.deepEqual(splits(), []);
+  reading(LOGIN_SHELL);
+  await tick();
+  await until(() => store["agent-chat.takeover"]);
+  assert.equal(Object.values(store["agent-chat.takeover"])[0].auto, true);
+});
+
+test("a header that never saw the switch's line run, as after Herdr restarts at the login shell, takes nothing back and reads the foreground once", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(SHELL_BACK)];
+  reading(LOGIN_SHELL);
+  watching();
+  for (let i = 0; i < 4; i += 1) await tick();
+  assert.deepEqual(splits(), []);
+  assert.equal(gets().length, 1);
+});
+
+test("the header reads the foreground only while a switched session waits for its take-back: never for a terminal the user started or while Herdr names Claude Code, and no more once the line has ended or the terminal closed", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(CLAUDE_RUNS, { labels: {}, argv: ["/bin/zsh", "-l"] })];
+  reading(LINE_RUNS);
+  watching();
+  for (let i = 0; i < 3; i += 1) await tick();
+  liveTerminals = [switched(SHELL_BACK, { labels: {}, argv: ["/bin/zsh", "-l"] })];
+  for (let i = 0; i < 3; i += 1) await tick();
+  liveTerminals = [switched(CLAUDE_RUNS)];
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.deepEqual(gets(), [], "no read for a user's terminal or while Herdr names Claude Code");
+  liveTerminals = [switched(WRAPPER_SH)];
+  await tick();
+  await tick();
+  liveTerminals = [];
+  const closed = gets().length;
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.equal(gets().length, closed, "no read once the terminal closed");
+  liveTerminals = [switched(WRAPPER_SH)];
+  await tick();
+  reading(LOGIN_SHELL);
+  await tick();
+  await until(() => store["agent-chat.takeover"]);
+  const taken = gets().length;
+  store["agent-chat.taking"] = {};
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.equal(gets().length, taken, "no read once the take-back started");
+});
+
+test("today's take-back of a terminal where Herdr names Claude Code fires on its exit with no foreground read first, and a later read of the ended line takes nothing back again", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(CLAUDE_RUNS)];
+  reading(LOGIN_SHELL);
+  watching();
+  await tick();
+  liveTerminals = [switched(SHELL_BACK)];
+  await tick();
+  await until(() => store["agent-chat.takeover"]);
+  assert.deepEqual(gets(), []);
+  store["agent-chat.taking"] = {};
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.equal(splits().length, 1);
+  assert.equal(gets().length, 1);
+});
+
+test("the header starts no second foreground read while one is still out", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  let answer;
+  reading(() => new Promise((resolve) => { answer = resolve; }));
+  watching();
+  for (let i = 0; i < 4; i += 1) await tick();
+  assert.equal(gets().length, 1);
+  answer(LINE_RUNS);
+  await flush();
+  await tick();
+  assert.equal(gets().length, 2);
+});
+
+const held = () => {
+  const answers = [];
+  reading(() => new Promise((resolve) => answers.push(resolve)));
+  return answers;
+};
+const takeovers = () => Object.keys(store["agent-chat.takeover"] ?? {});
+
+test("a foreground read that answers after Herdr names Claude Code again starts no take-back, and Claude Code's later exit still takes the session back once", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  const answers = held();
+  await tick();
+  assert.equal(answers.length, 1);
+  liveTerminals = [switched(CLAUDE_RUNS)];
+  await tick();
+  answers[0](LOGIN_SHELL);
+  await flush();
+  await tick();
+  await flush();
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(takeovers(), []);
+  liveTerminals = [switched(SHELL_BACK)];
+  reading(LOGIN_SHELL);
+  await tick();
+  await until(() => takeovers().length === 1);
+  store["agent-chat.taking"] = {};
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.equal(splits().length, 1);
+});
+
+test("a foreground read that never settles is given up after PROBE_MS, the header reads again, and the late answer takes nothing back", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  const answers = held();
+  await tick();
+  const hung = gets().length;
+  for (let i = 0; i < 3; i += 1) await tick();
+  t.mock.timers.tick(PROBE_MS - 1);
+  await tick();
+  assert.equal(gets().length, hung, "no second read while the first is out and inside its limit");
+  t.mock.timers.tick(1);
+  reading(LINE_RUNS);
+  await tick();
+  assert.equal(gets().length, hung + 1, "a new read once the limit passed");
+  answers[0](LOGIN_SHELL);
+  await flush();
+  for (let i = 0; i < 2; i += 1) await tick();
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(takeovers(), []);
+  reading(LOGIN_SHELL);
+  await tick();
+  await until(() => takeovers().length === 1);
+  t.mock.timers.reset();
+});
+
+test("a given-up read that answers before any new read starts takes nothing back", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  const answers = held();
+  await tick();
+  t.mock.timers.tick(PROBE_MS);
+  answers[0](LOGIN_SHELL);
+  await flush();
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(takeovers(), []);
+  t.mock.timers.reset();
+});
+
+test("after a take-back, a closed switch terminal whose id is switched again is read again, and its next exit takes the session back a second time", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  reading(LOGIN_SHELL);
+  await tick();
+  await until(() => takeovers().length === 1);
+  store["agent-chat.taking"] = {};
+  for (let i = 0; i < 2; i += 1) await tick();
+  const settled = gets().length;
+  livePanes = [plain()];
+  liveTerminals = [];
+  await tick();
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  await tick();
+  assert.ok(gets().length > settled, "the switched-again terminal is read again");
+  reading(LOGIN_SHELL);
+  await tick();
+  await until(() => takeovers().length === 2);
+  assert.equal(splits().length, 2);
+});
+
+for (const [kind, move] of [
+  ["closed", () => { liveTerminals = []; }],
+  ["moved to another terminal", () => { livePanes = [plain({ terminal: "t3" })]; liveTerminals = [switched(WRAPPER_SH, { address: "t3" })]; }],
+]) {
+  test(`a foreground read that answers after its terminal ${kind} takes nothing back, and a later switch terminal is still read`, async () => {
+    livePanes = [plain()];
+    liveTerminals = [switched(WRAPPER_SH)];
+    reading(LINE_RUNS);
+    watching();
+    await tick();
+    const answers = held();
+    await tick();
+    move();
+    await tick();
+    answers[0](LOGIN_SHELL);
+    await flush();
+    const address = livePanes[0].terminal;
+    if (liveTerminals.length === 0) liveTerminals = [switched(WRAPPER_SH)];
+    reading(LINE_RUNS);
+    const before = gets().length;
+    await tick();
+    assert.deepEqual(gets().slice(before), [["get", "--json", address]]);
+    assert.deepEqual(splits(), []);
+    assert.deepEqual(takeovers(), []);
+  });
+}
+
+test("a foreground read left open across a move to another switch terminal holds off a second read until it answers, and the new terminal is then read and taken back once", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  const answers = held();
+  await tick();
+  const open = gets().length;
+  assert.equal(answers.length, 1);
+  assert.deepEqual(gets().at(-1), ["get", "--json", "t2"]);
+  livePanes = [plain({ terminal: "t3" })];
+  liveTerminals = [switched(WRAPPER_SH, { address: "t3" })];
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.equal(gets().length, open, "no second read while the read from before the move is open");
+  answers[0](LOGIN_SHELL);
+  await flush();
+  reading(LINE_RUNS);
+  await tick();
+  assert.deepEqual(gets().slice(open), [["get", "--json", "t3"]]);
+  assert.deepEqual(takeovers(), []);
+  reading(LOGIN_SHELL);
+  await tick();
+  await until(() => takeovers().length === 1);
+  store["agent-chat.taking"] = {};
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.deepEqual(takeovers().map((token) => store["agent-chat.takeover"][token].terminal), ["t3"]);
+  assert.equal(splits().length, 1);
+});
+
+test("lineIn reads the switch line as running, any other live foreground argv as ended, and a read with no live foreground argv as unknown", () => {
+  assert.equal(lineIn(LINE_RUNS), "running");
+  const ended = [
+    ["/bin/sh", "-c", "x", "sh", "/h", "not-a-uuid"],
+    ["/bin/sh", "-c", "line", "bash", "/home/me", HOSTED_ID],
+    ["/bin/sh", "-c", "line", "sh", "/home/me"],
+    ["/bin/sh", "-x", "line", "sh", "/home/me", HOSTED_ID],
+    ["/bin/zsh", "-c", "line", "sh", "/home/me", HOSTED_ID],
+    ["/bin/zsh", "-l"],
+  ];
+  for (const argv of ended) assert.equal(lineIn(gotten({ name: "sh", argv })), "gone", JSON.stringify(argv));
+  const unknown = [
+    { code: 1, stdout: LOGIN_SHELL.stdout, stderr: "boom" },
+    { code: 0, stdout: "not json", stderr: "" },
+    gotten({ name: "zsh", argv: ["/bin/zsh", "-l"] }, "finished"),
+    gotten(null),
+    gotten({ name: "sh", argv: [] }),
+    gotten({ name: "sh", argv: "/bin/zsh -l" }),
+    null,
+  ];
+  for (const result of unknown) assert.equal(lineIn(result), "unknown", JSON.stringify(result));
+});
+
+test("the foreground read runs hc get through /bin/sh with Herdr ending it at PROBE_MS, and finds hc on PATH or else in ~/.local/bin", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  const [command, args, options] = execs[0];
+  assert.equal(command, "/bin/sh");
+  assert.deepEqual(options, { timeout: PROBE_MS });
+  assert.deepEqual(args.slice(2), ["sh", "get", "--json", "t2"]);
+  const root = mkdtempSync(join(tmpdir(), "agent-chat-pane-hc-"));
+  try {
+    const fake = (dir, name) => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "hc"), `#!/bin/sh\necho ${name} "$@"\n`);
+      chmodSync(join(dir, "hc"), 0o755);
+    };
+    fake(join(root, "bin"), "path");
+    fake(join(root, "home", ".local", "bin"), "home");
+    const run = (PATH) => spawnSync(command, args, { env: { PATH, HOME: join(root, "home") }, encoding: "utf8" }).stdout.trim();
+    assert.equal(run(`${join(root, "bin")}:/usr/bin:/bin`), "path get --json t2");
+    assert.equal(run("/usr/bin:/bin"), "home get --json t2");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a foreground read that never answers is ended at PROBE_MS each time, over several limits, with no two reads open at once and no take-back", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  const reads = [];
+  let overlaps = 0;
+  reading(() => {
+    const now = Date.now();
+    for (const read of reads) if (!read.ended && now - read.start >= read.timeout) {
+      read.ended = true;
+      read.end(new Error("timed out"));
+    }
+    overlaps += reads.filter((read) => !read.ended).length;
+    return new Promise((_resolve, reject) => reads.push({ start: now, timeout: execs.at(-1)[2]?.timeout, end: reject, ended: false }));
+  });
+  for (let i = 0; i < (4 * PROBE_MS) / HANDBACK_MS; i += 1) {
+    t.mock.timers.tick(HANDBACK_MS);
+    await tick();
+  }
+  assert.ok(reads.length > 2, "the header reads again after each limit");
+  assert.ok(reads.every((read) => read.timeout === PROBE_MS), "Herdr ends every read at PROBE_MS");
+  assert.equal(overlaps, 0, "each read had reached its limit before the next one started");
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(takeovers(), []);
+  t.mock.timers.reset();
+});
+
+test("a foreground read that answers after its pane moved to a terminal that is not a switch terminal takes nothing back, while the old switch terminal still shows its login shell", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  const answers = held();
+  await tick();
+  assert.equal(answers.length, 1);
+  liveTerminals = [switched(SHELL_BACK), { address: "t3", state: "live", labels: {}, argv: ["/bin/zsh", "-l"], ...SHELL_BACK }];
+  livePanes = [plain({ terminal: "t3" })];
+  answers[0](LOGIN_SHELL);
+  await flush();
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(takeovers(), []);
+});
+
+test("a foreground read whose start lies ahead of the clock, as after the clock was set back, is given up: the next step reads again and the old answer takes nothing back", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  const answers = held();
+  await tick();
+  const hung = gets().length;
+  await tick();
+  assert.equal(gets().length, hung, "no second read while the first is out");
+  t.mock.timers.setTime(1_000_000 - 60_000);
+  await tick();
+  assert.ok(gets().length > hung, "a new read once the clock went back");
+  answers[0](LOGIN_SHELL);
+  await flush();
+  await tick();
+  assert.deepEqual(splits(), []);
+  assert.deepEqual(takeovers(), []);
+  t.mock.timers.reset();
+});
+
+for (const [kind, before] of [
+  ["Claude Code that Herdr named", [switched(CLAUDE_RUNS), switched(SHELL_BACK, { address: "t3" })]],
+  ["the switch line a read showed", [switched(WRAPPER_SH), switched(WRAPPER_SH, { address: "t3" })]],
+]) {
+  test(`${kind} in one switch terminal starts no take-back once the pane moves straight to another switch terminal`, async () => {
+    livePanes = [plain()];
+    liveTerminals = before;
+    reading(LINE_RUNS);
+    watching();
+    await tick();
+    await tick();
+    livePanes = [plain({ terminal: "t3" })];
+    reading(LOGIN_SHELL);
+    for (let i = 0; i < 4; i += 1) await tick();
+    await flush();
+    assert.deepEqual(splits(), []);
+    assert.deepEqual(takeovers(), []);
+    assert.deepEqual(commands, []);
+  });
+}
+
+test("a pane that moved to another switch terminal takes that terminal back once Claude Code exits there", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(CLAUDE_RUNS), switched(CLAUDE_RUNS, { address: "t3" })];
+  reading(LINE_RUNS);
+  watching();
+  await tick();
+  livePanes = [plain({ terminal: "t3" })];
+  await tick();
+  liveTerminals = [switched(CLAUDE_RUNS), switched(SHELL_BACK, { address: "t3" })];
+  await tick();
+  await until(() => takeovers().length === 1);
+  assert.equal(Object.values(store["agent-chat.takeover"])[0].terminal, "t3");
+});
+
+test("two header copies drawn on one switch terminal take the session back exactly once", async () => {
+  livePanes = [plain()];
+  liveTerminals = [switched(WRAPPER_SH)];
+  reading(LINE_RUNS);
+  watching();
+  draw("p2");
+  const copies = timers.filter(({ ms }) => ms === HANDBACK_MS);
+  assert.ok(copies.length > 1);
+  for (const { body, cx } of copies) {
+    const before = gets().length;
+    body(cx);
+    await flush();
+    assert.ok(gets().length > before, "each copy reads the foreground before Claude Code exits");
+  }
+  reading(LOGIN_SHELL);
+  await tick();
+  await until(() => takeovers().length === 1);
+  for (let i = 0; i < 3; i += 1) await tick();
+  store["agent-chat.taking"] = {};
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.equal(splits().length, 1);
+  assert.equal(takeovers().length, 1);
 });
 
 test("chatHost finds the live host terminal that carries the session's label, on this computer or another machine, and nothing for a finished host, another session or a malformed session", () => {

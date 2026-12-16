@@ -2171,20 +2171,46 @@ terminal refuses while Herdr shows Claude Code there or a Claude Code
 process holds the session, so the session never gets a second process.
 
 **Chat, by itself, once Claude Code exits.** Each `agent-chat-pane` header
-copy watches its own terminal every **take-back step**, through
-`terminals()` alone. It watches only a live terminal that a switch made:
-one with an `agent-chat.terminal` label that holds a session id, or the
-switch's `/bin/sh` argv with a session id in its sixth item. It reads
-Claude Code's state the way step 1 of "Continue in chat" reads it from
-`terminals()`: `running` when the terminal's agent report or program names
-Claude, `gone` when it names another program, and unknown when it names
-none. A switch that confirmed Claude Code only through `sessions` leaves
-nothing for the copy to see, so no take-back follows there. A header copy
-that has seen `running` and then reads `gone` starts
-the switch above once, as the Chat button does, with `"auto": true` in its
-`agent-chat.takeover` entry, and `"fill": true` when the terminal is alone
-in its tab or zoomed. An unknown read keeps what the copy has seen.
-A terminal that stops counting as a switch terminal clears it. While a
+copy watches its own terminal every **take-back step**. It watches only a
+live terminal that a switch made: one with an `agent-chat.terminal` label
+that holds a session id, or the switch's `/bin/sh` argv with a session id
+in its sixth item. It reads Claude Code's state the way step 1 of
+"Continue in chat" reads it from `terminals()`: `running` when the
+terminal's agent report or program names Claude, `gone` when it names
+another program, and unknown when it names none. A header copy that has
+seen `running` and then reads `gone` starts the switch above once, as the
+Chat button does, with `"auto": true` in its `agent-chat.takeover` entry,
+and `"fill": true` when the terminal is alone in its tab or zoomed. An
+unknown read keeps what the copy has seen.
+
+A switch that confirmed Claude Code only through `sessions` leaves
+`terminals()` naming a shell, because Herdr's foreground there is the
+line's `/bin/sh`. So while `terminals()` reads `gone` or unknown, and the
+copy has not fired from a `running` it saw there, the copy also reads the
+terminal with `hc get --json <terminal>`, one read at a time. It runs
+`hc` on this computer through Herdr's `exec`, from `PATH` or else
+`~/.local/bin`, with a timeout of the **probe limit**, so Herdr ends
+a read that hangs. When the foreground argv is the line's (`/bin/sh`,
+`-c`, then `sh` third and a session id fifth), the line still runs, and
+the copy counts Claude Code as seen. When the live foreground argv is
+anything else, the line has reached `exec "$s" -l`, so Claude Code has
+exited. A copy that saw the line then starts the switch above once, as
+for `gone`. A failed read, or a read with no foreground argv, keeps what
+the copy has seen. Once a read shows the line ended, the copy reads that
+terminal no more, so these reads run only while a switched session waits
+for its take-back. A read that has not answered within the probe
+limit is ended, and the next take-back step reads again. A read whose start
+lies ahead of the clock, as after the clock was set back, is given up the
+same way. The copy
+drops an answer that comes after the probe limit, after a newer read
+started, after its pane moved to another terminal, or once `terminals()`
+no longer counts the terminal as a switch terminal or names Claude Code
+there again.
+
+A terminal that stops counting as a switch terminal clears what the copy
+has seen and lets it read again. So does a move of the pane to another
+terminal: what the copy saw in one terminal never starts a take-back for
+another. While a
 switch of the terminal to a chat runs, as after Chat typed `/exit`, the
 copy starts nothing and shows no notice.
 
@@ -2238,6 +2264,7 @@ the session, starts nothing and gives a notice.
 | taken step | 1 s | Time between two `sessions` reads while the Claude wait cannot confirm Claude Code |
 | exit wait | 30 s | Wait for Claude Code to exit after the send of `/exit` returns |
 | take-back step | 1 s | Time between two reads of a switch terminal by its header copy |
+| probe limit | 5 s | Wait for one `hc get` read of a switch terminal's foreground, at which Herdr ends it and the header copy reads again |
 
 While a switch of the session runs, or a terminal holds the session,
 Resume and New chat start nothing.

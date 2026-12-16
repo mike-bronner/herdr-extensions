@@ -1,12 +1,14 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, focused, hc, machines, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme, home, window } from "herdr";
+import { checking, exec, focused, hc, machines, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme, home, window } from "herdr";
 import { randomUUID } from "crypto";
-import { HANDBACK_MS, HOSTED_KEY, SEEN_LABEL, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
+import { HANDBACK_MS, HOSTED_KEY, PROBE_MS, SEEN_LABEL, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, lineIn, lineback, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
 import { SWEEP_MS, sweep } from "./sweep.js";
 
 const SPLIT_MS = 500;
 const SPLIT_STEP_MS = 50;
+const HC_LINE = 'PATH="$PATH:$HOME/.local/bin" exec hc "$@"';
+const probeOpen = (at, now) => at !== null && now - at >= 0 && now - at < PROBE_MS;
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -161,7 +163,10 @@ export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
     this.toolsWidth = 0;
+    this.watched = null;
     this.seen = false;
+    this.settled = null;
+    this.probing = null;
     if (checking()) return;
     cx.timer.every(HANDBACK_MS, (cx) => this.watch(cx));
     let seen = new Map();
@@ -181,10 +186,31 @@ export default class Pane extends View {
 
   watch(cx) {
     const p = this.me();
-    const { seen, fire } = handback(this.seen, claudeIn(terminals(), p?.terminal));
+    if (p?.terminal !== this.watched) Object.assign(this, { watched: p?.terminal, seen: false, settled: null });
+    const state = claudeIn(terminals(), p?.terminal);
+    const { seen, fire } = handback(this.seen, state);
     this.seen = seen;
+    if (state === null) this.settled = null;
     if (fire) cx.spawn(async (cx) => chatInPlace(p, cx, true));
+    else if (state === "gone" || state === "unknown") this.probe(p.terminal, cx);
     this.look(p);
+  }
+
+  probe(terminal, cx) {
+    if (this.settled === terminal || probeOpen(this.probing, Date.now())) return;
+    const at = Date.now();
+    this.probing = at;
+    Promise.resolve().then(() => exec("/bin/sh", ["-c", HC_LINE, "sh", "get", "--json", terminal], { timeout: PROBE_MS })).catch(() => null).then((result) => {
+      if (this.probing !== at) return;
+      this.probing = null;
+      const p = this.me();
+      const state = claudeIn(terminals(), terminal);
+      if (!probeOpen(at, Date.now()) || p?.terminal !== terminal || state === null || state === "running") return;
+      const { seen, fire, settled } = lineback(this.seen, lineIn(result));
+      this.seen = seen;
+      if (settled) this.settled = terminal;
+      if (fire) cx.spawn(async (cx) => chatInPlace(p, cx, true));
+    });
   }
 
   host(p) {
