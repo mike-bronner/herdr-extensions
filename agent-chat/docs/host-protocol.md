@@ -1902,9 +1902,36 @@ in a row that leave the reader's place unchanged also end the chat. An
 The host is dead when any of these holds:
 
 - The log has an `exit` line, or `state.ended` is set.
-- Remotely, `tail` reports `alive: false`.
+- Remotely, `tail` reports `alive: false`, and Herdr shows no live host
+  terminal.
 - Locally, `beat_at` is older than **stale** on two reads at least 5 s
-  apart, so a computer that just woke from sleep does not count.
+  apart, so a computer that just woke from sleep does not count, and Herdr
+  shows no live host terminal.
+
+The live host terminal is a terminal in `terminals()` whose state is `live`,
+whose label `agent-chat.session` is `<id>`, and whose address is on the
+session's machine: no `<machine>/` prefix for a local session, and that
+prefix for a remote one. While that terminal is live, a stale heartbeat or
+`alive: false` is not an end. The mod shows "Reconnecting", goes on reading,
+and checks the terminal again at every **beat** locally, or at every `tail`
+reply remotely. Remotely it keeps `--wait` meanwhile. A fresh heartbeat, or
+a reply with `alive: true`, takes "Reconnecting" away. There is no time
+limit: the chat waits as long as Herdr shows the terminal live. When the
+terminal is gone, finished or not shown, or `terminals()` fails, the mod
+takes the end as before. An `exit` line or `state.ended` ends the chat even
+while the terminal is live.
+
+"Reconnecting" has three causes: a failed read or apply, a dropped link, and
+this wait on a live host terminal. It goes away only when none of them is
+left. A `state.json` or reply that shows another `run`, or a `gap`, does not
+end the wait.
+
+Locally, a `state.json` that is gone after the mod attached does not end the
+chat while the host terminal is live. The mod keeps the last `beat_at` it
+read, so once that goes stale it shows "Reconnecting" and waits as above.
+Once the terminal is gone, it ends the chat as `lost`. Remotely, `tail`
+exits 3 for a folder with no `state.json`, and the mod shows "Session not
+found".
 
 A host that died without `exit`, such as at a core restart, a reboot or a
 lost lock, leaves `ended` null. The mod treats it as ended with reason

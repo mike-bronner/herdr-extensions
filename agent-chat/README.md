@@ -315,6 +315,13 @@ on its next beat, two seconds later, and a remote chat after the same wait
 as a dropped link. The line goes away after a read with no failure. A
 session that ends still shows its end, even while the chat keeps failing.
 
+A host whose heartbeat stops, such as just after the computer wakes from
+sleep, does not end the chat while Herdr still shows the host's terminal
+live. The chat shows **Reconnecting**, keeps reading, and goes on once the
+heartbeat is back, for as long as that terminal stays live. The chat ends as
+lost once the terminal is gone. To stop a host that stays stuck this way,
+close the chat pane: the sweep for closed chat panes then ends the host.
+
 A read on this computer that gets no answer in 10 seconds counts as a failed
 read, so one stuck read cannot stop the chat. If that read answers later, the
 chat ignores the answer. When a read gets stuck or answers late, a handler

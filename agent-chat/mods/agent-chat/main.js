@@ -17,7 +17,7 @@ import { commandOf, createOutbox, deliver, sendNowCommand } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
 import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
-import { createSource, streamSink } from "./source.js";
+import { createSource, hostRunning, streamSink } from "./source.js";
 import { createTrace } from "./trace.js";
 import { upgradeDue } from "./upgrade.js";
 import { EMPTY_KEY, SWEEP_MS, sweep } from "./sweep.js";
@@ -1267,6 +1267,7 @@ export default class AgentChat extends View {
         exec: (command, args, options) => exec(command, args, options),
         sleep: (ms) => cx.sleep(ms),
         now: () => Date.now(),
+        hosting: () => hostRunning(terminals(), id, machine),
       },
       trace: machine || !UUID.test(id) ? undefined : createTrace({
         path: `${appHome()}/agent-chat/trace/${id}.jsonl`,

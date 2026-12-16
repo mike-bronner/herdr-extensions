@@ -22,6 +22,10 @@ export const WATCH_PASSES = 2;
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const asList = (value) => (Array.isArray(value) ? value : []);
 const SEGMENT = /\/log\/(\d{12})\.jsonl$/;
+const SESSION_LABEL = "agent-chat.session";
+const machineOf = (address) => (address.includes("/") ? address.slice(0, address.indexOf("/")) : null);
+
+export const hostRunning = (terminals, id, machine = null) => asList(terminals).some((entry) => isObject(entry) && entry.state === "live" && typeof entry.address === "string" && entry.address !== "" && entry.labels?.[SESSION_LABEL] === id && machineOf(entry.address) === (machine || null));
 
 export const segmentName = (first) => `${String(first).padStart(12, "0")}.jsonl`;
 
@@ -85,6 +89,9 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
   let chain = Promise.resolve();
   let failed = false;
   let failing = false;
+  let dropped = false;
+  let waiting = false;
+  let linked = true;
   let stuck = false;
   let from = null;
   let inside = null;
@@ -118,10 +125,24 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     trace.note("exit", { pass, failed, ms: io.now() - inside.at });
     inside = null;
     stuck = failed && mark() === from;
-    if (over || failed === failing || (!failed && !clears)) return;
-    failing = failed;
-    report("link", !failed);
+    if (!over && failed !== failing && (failed || clears)) failing = failed;
+    link();
   });
+
+  function link() {
+    const up = !failing && !dropped && !waiting;
+    if (over || up === linked) return;
+    linked = up;
+    report("link", up);
+  }
+
+  async function hosting() {
+    try {
+      return (await io.hosting?.()) === true;
+    } catch {
+      return false;
+    }
+  }
 
   function finish(name, value) {
     if (over) return;
@@ -389,13 +410,17 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     settle();
   }
 
-  function check(now) {
+  async function check(now) {
     if (over || !Number.isFinite(state?.beat_at) || now - state.beat_at <= STALE_MS) {
       staleAt = null;
+      waiting = false;
       return;
     }
     if (staleAt === null) staleAt = now;
-    else if (now - staleAt >= RECHECK_MS) lost();
+    else if (now - staleAt >= RECHECK_MS) {
+      waiting = await hosting();
+      if (!waiting) lost();
+    }
   }
 
   function tick() {
@@ -411,7 +436,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
           settle();
         }
       } finally {
-        check(io.now());
+        await check(io.now());
       }
     }, true);
   }
@@ -491,7 +516,9 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
   }
 
   async function receive(reply) {
-    dying = reply.alive === false || isObject(reply.state?.ended);
+    waiting = reply.alive === false && (await hosting());
+    const gone = reply.alive === false && !waiting;
+    dying = gone || isObject(reply.state?.ended);
     if (!pos) {
       if (!isObject(reply.state) || !takeState(reply.state)) return;
       const first = startOf(reply.state.segments) ?? (Number.isInteger(reply.state.first_seq) ? reply.state.first_seq : 1);
@@ -516,7 +543,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     if (isObject(reply.live)) takeLive(reply.live);
     else if (moved) showLive();
     if (!exited && lines.length) return;
-    settle(reply.alive === false);
+    settle(gone);
   }
 
   async function poll() {
@@ -538,16 +565,18 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
         if (reply !== undefined) {
           report("error", { path: dir, reason: "threw", error });
           const lines = asList(reply.lines);
-          ends(reply.alive === false && !lines.length, pos === null || lines.length > 0);
+          ends(reply.alive === false && !waiting && !lines.length, pos === null || lines.length > 0);
           if (over) return;
           stuck = mark() === from;
         }
-        if (misses === 0) report("link", false);
+        dropped = true;
+        link();
         await io.sleep(BACKOFF_MS[Math.min(misses, BACKOFF_MS.length - 1)]);
         misses += 1;
         continue;
       }
-      if (misses) report("link", true);
+      dropped = false;
+      link();
       misses = 0;
       stuck = false;
     }

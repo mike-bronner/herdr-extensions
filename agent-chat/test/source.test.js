@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { ATTACH_BYTES, BACKOFF_MS, BEAT_MS, HOST_PROTOCOL, IDLE_MS, INIT_BYTES, LIVE_BYTES, READ_LIMIT_MS, RECHECK_MS, SEGMENT_BYTES, STALE_MS, STATE_BYTES, TAIL_TIMEOUT_MS, TAIL_WAIT_MS, WATCH_MS, createSource, segmentName, startOf, streamSink } from "../mods/agent-chat/source.js";
+import { ATTACH_BYTES, BACKOFF_MS, BEAT_MS, HOST_PROTOCOL, IDLE_MS, INIT_BYTES, LIVE_BYTES, READ_LIMIT_MS, RECHECK_MS, SEGMENT_BYTES, STALE_MS, STATE_BYTES, TAIL_TIMEOUT_MS, TAIL_WAIT_MS, WATCH_MS, createSource, hostRunning, segmentName, startOf, streamSink } from "../mods/agent-chat/source.js";
 import { createTrace } from "../mods/agent-chat/trace.js";
 import { createStream } from "../mods/agent-chat/stream.js";
 
@@ -1388,4 +1388,231 @@ test("a local loop that rejects with a trace attached still makes start reject, 
   await settle();
   const failed = lines().find((event) => event.kind === "start-failed");
   assert.equal(failed.error, "watch refused");
+});
+
+async function hostedLocal(host, hosting) {
+  const io = localIo(host);
+  io.hosting = hosting;
+  const record = recorder();
+  const source = createSource({ id: ID, root: ROOT, sink: record.sink, io });
+  source.start();
+  await settle();
+  return { io, record, source };
+}
+
+async function hostedRemote(replies, hosting) {
+  const io = remoteIo(replies);
+  io.hosting = hosting;
+  const record = recorder();
+  const source = createSource({ id: ID, machine: MACHINE, root: "~/.config/herdr-app/agent-chat", host: HOST, sink: record.sink, io });
+  source.start();
+  await settle();
+  return { io, record, source };
+}
+
+async function staleTwice(io, source) {
+  io.clock = STALE_MS + 1;
+  await source.tick();
+  io.clock += RECHECK_MS;
+  await source.tick();
+}
+
+const lostEnd = (unsent = []) => [[{ reason: "lost", code: null, unsent, error: null, signal: null }]];
+
+test("hostRunning finds a live terminal labelled with the session on the chat's own machine, and nothing else", () => {
+  const labelled = (address, extra = {}) => ({ address, state: "live", labels: { "agent-chat.session": ID }, ...extra });
+  assert.equal(hostRunning([labelled("t9")], ID), true);
+  assert.equal(hostRunning([labelled("vps/t9")], ID, MACHINE), true);
+  assert.equal(hostRunning([labelled("t9")], ID, MACHINE), false);
+  assert.equal(hostRunning([labelled("vps/t9")], ID), false);
+  assert.equal(hostRunning([labelled("other/t9")], ID, MACHINE), false);
+  assert.equal(hostRunning([labelled("t9", { state: "finished" })], ID), false);
+  assert.equal(hostRunning([labelled("t9", { labels: { "agent-chat.session": "another" } })], ID), false);
+  assert.equal(hostRunning([labelled("t9", { labels: {} }), labelled("")], ID), false);
+  for (const terminals of [null, undefined, "t9", [null, 7]]) assert.equal(hostRunning(terminals, ID), false);
+});
+
+test("a stale heartbeat whose host terminal is still live shows Reconnecting instead of an end, and applies later lines once the heartbeat resumes", async () => {
+  const host = hostFolder({ beat_at: 0 });
+  const { io, record, source } = await hostedLocal(host, () => true);
+  await staleTwice(io, source);
+  assert.deepEqual(record.named("ended"), []);
+  assert.deepEqual(record.named("link"), [[false]]);
+  host.append(jsonl([note(2)]));
+  host.patch({ beat_at: io.clock });
+  await source.tick();
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.deepEqual(record.named("link"), [[false], [true]]);
+  assert.deepEqual(record.named("ended"), []);
+});
+
+test("a stale heartbeat whose host terminal stays live for hours never ends the chat, keeps reading, and still ends it once the terminal is gone", async () => {
+  let live = true;
+  const items = [{ qid: "q", text: "Left over", paths: [], at: 1 }];
+  const host = hostFolder({ beat_at: 0, queue: { paused: false, items } });
+  const { io, record, source } = await hostedLocal(host, () => live);
+  await staleTwice(io, source);
+  for (let waited = 0; waited < 6 * 3600000; waited += 60000) {
+    io.clock += 60000;
+    await source.tick();
+  }
+  host.append(jsonl([note(2)]));
+  await source.tick();
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.deepEqual(record.named("ended"), []);
+  assert.deepEqual(record.named("link"), [[false]]);
+  live = false;
+  io.clock += BEAT_MS;
+  await source.tick();
+  assert.deepEqual(record.named("ended"), lostEnd(items));
+});
+
+test("with no live host terminal, no terminal check, or a check that fails, a stale heartbeat still ends the chat as lost at the recheck", async () => {
+  const checks = { gone: () => false, absent: undefined, throws: () => { throw new Error("no terminals"); }, rejects: async () => { throw new Error("no terminals"); }, unclear: () => "live" };
+  for (const [name, hosting] of Object.entries(checks)) {
+    const host = hostFolder({ beat_at: 0 });
+    const { io, record, source } = await hostedLocal(host, hosting);
+    io.clock = STALE_MS + 1;
+    await source.tick();
+    io.clock += RECHECK_MS - 1;
+    await source.tick();
+    assert.deepEqual(record.named("ended"), [], name);
+    io.clock += 1;
+    await source.tick();
+    assert.deepEqual(record.named("ended"), lostEnd(), name);
+  }
+});
+
+test("an ended state.json or an exit line ends the chat at once even while its host terminal is live and its heartbeat stale", async () => {
+  const ended = hostFolder({ beat_at: 0 });
+  const first = await hostedLocal(ended, () => true);
+  await staleTwice(first.io, first.source);
+  ended.patch({ ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await first.source.tick();
+  assert.deepEqual(first.record.named("ended"), [[{ reason: "stopped", code: 0, unsent: [], error: null, signal: null }]]);
+  const exiting = hostFolder({ beat_at: 0 });
+  const second = await hostedLocal(exiting, () => true);
+  await staleTwice(second.io, second.source);
+  exiting.append(jsonl([{ seq: 2, at: 1, kind: "exit", reason: "claude-exited", code: 0, unsent: [] }]));
+  await second.source.tick();
+  assert.deepEqual(second.record.named("ended").map(([end]) => end.reason), ["claude-exited"]);
+});
+
+test("remotely an alive false reply whose host terminal is live shows Reconnecting, keeps long-polling, and applies later lines once alive returns", async () => {
+  const { io, record } = await hostedRemote([latest(), page([], { alive: false }), page([], { alive: false }), page([note(1)]), page([])], () => true);
+  assert.deepEqual(record.named("ended"), []);
+  assert.deepEqual(record.seqs(), [1]);
+  assert.deepEqual(record.named("link"), [[false], [true]]);
+  assert.ok(io.calls.slice(1).every((call) => call.args.includes("--wait")));
+  assert.equal(io.calls.length, 6);
+});
+
+test("remotely a host terminal that stays live through many alive false replies never ends the chat, and its end comes once the terminal is gone", async () => {
+  let live = true;
+  const stale = Array.from({ length: 50 }, () => page([], { alive: false }));
+  const replies = [latest(), ...stale, () => {
+    live = false;
+    return Promise.resolve({ code: 0, stdout: JSON.stringify(page([], { alive: false })), stderr: "" });
+  }];
+  const { io, record } = await hostedRemote(replies, () => live);
+  assert.deepEqual(record.named("link"), [[false]]);
+  assert.deepEqual(record.named("ended"), lostEnd());
+  assert.equal(io.calls.length, 52);
+  assert.ok(io.calls.slice(1).every((call) => call.args.includes("--wait")));
+});
+
+test("remotely with no live host terminal, or a check that fails, alive false still ends the chat as lost on that reply", async () => {
+  const checks = { gone: () => false, absent: undefined, throws: () => { throw new Error("no terminals"); } };
+  for (const [name, hosting] of Object.entries(checks)) {
+    const { io, record } = await hostedRemote([latest(), page([], { alive: false })], hosting);
+    assert.deepEqual(record.named("ended"), lostEnd(), name);
+    assert.equal(io.calls.length, 2, name);
+  }
+});
+
+test("remotely an ended state or an exit line ends the chat even while its host terminal is live", async () => {
+  const state = remoteState({ ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  const stopped = await hostedRemote([latest(), page([], { alive: false, state })], () => true);
+  assert.deepEqual(stopped.record.named("ended").map(([end]) => end.reason), ["stopped"]);
+  const exiting = await hostedRemote([latest(), page([], { alive: false }), page([{ seq: 1, at: 1, kind: "exit", reason: "claude-exited", code: 0, unsent: [] }], { alive: false })], () => true);
+  assert.deepEqual(exiting.record.named("ended").map(([end]) => end.reason), ["claude-exited"]);
+});
+
+test("a stale heartbeat whose host terminal is live keeps the link down after a stalled read settles, and brings it back once when the heartbeat resumes", async () => {
+  const host = hostFolder({ beat_at: 0 });
+  const { io, held } = stalling(host);
+  io.hosting = () => true;
+  const record = recorder();
+  await startedWith(host, record.sink, io);
+  io.clock = STALE_MS + 1;
+  await beat(io);
+  io.clock += RECHECK_MS;
+  await beat(io);
+  assert.deepEqual(record.named("link"), [[false]]);
+  io.stall = `${DIR}/state.json`;
+  await beat(io);
+  assert.deepEqual(held.map((read) => read.path), [`${DIR}/state.json`]);
+  await watchdog(io, io.clock + READ_LIMIT_MS);
+  await watchdog(io, io.clock);
+  assert.deepEqual(record.named("error").map(([error]) => error.reason), ["unreadable"]);
+  held[0].settle();
+  host.append(jsonl([note(2)]));
+  await beat(io);
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.deepEqual(record.named("link"), [[false]]);
+  host.patch({ beat_at: io.clock });
+  await beat(io);
+  await beat(io);
+  assert.deepEqual(record.named("link"), [[false], [true]]);
+  assert.deepEqual(record.named("ended"), []);
+});
+
+test("remotely a failed poll that clears while alive false and a live host terminal remain keeps the link down, and alive true brings it back once", async () => {
+  const waiting = await hostedRemote([latest(), page([], { alive: false }), new Error("down"), page([], { alive: false })], () => true);
+  assert.deepEqual(waiting.io.sleeps, [BACKOFF_MS[0]]);
+  assert.equal(waiting.io.calls.length, 5);
+  assert.deepEqual(waiting.record.named("link"), [[false]]);
+  assert.deepEqual(waiting.record.named("ended"), []);
+  const back = await hostedRemote([latest(), page([], { alive: false }), new Error("down"), page([], { alive: false }), page([]), page([])], () => true);
+  assert.deepEqual(back.record.named("link"), [[false], [true]]);
+  assert.deepEqual(back.record.named("ended"), []);
+});
+
+test("remotely an alive false reply with a gap or another run keeps the link down while the host terminal is live", async () => {
+  const moved = remoteState({ run: 2 });
+  for (const [fields, attach] of [[{ gap: true }, {}], [{ run: 2, state: moved }, { run: 2, state: moved }]]) {
+    const { io, record } = await hostedRemote([latest(), page([], { alive: false }), page([note(9)], { alive: false, ...fields }), latest({ alive: false, ...attach })], () => true);
+    assert.deepEqual(record.named("reset"), [[]]);
+    assert.equal(io.calls[3].args[5], "latest");
+    assert.deepEqual(record.named("link"), [[false]]);
+    assert.deepEqual(record.named("ended"), []);
+  }
+});
+
+test("a run change while a stale heartbeat waits on a live host terminal keeps the link down", async () => {
+  const host = hostFolder({ beat_at: 0 });
+  const { io, record, source } = await hostedLocal(host, () => true);
+  await staleTwice(io, source);
+  host.files.set(segmentPath(1), jsonl([note(1, "new run")]));
+  host.patch({ run: 2 });
+  io.watches.at(-1).resolve([`${DIR}/state.json`]);
+  await settle();
+  assert.deepEqual(record.named("reset"), [[]]);
+  assert.equal(source.position().run, 2);
+  assert.deepEqual(record.named("link"), [[false]]);
+});
+
+test("a state.json gone after attach while the host terminal is live shows Reconnecting once the last heartbeat goes stale, and ends as lost once the terminal is gone", async () => {
+  let live = true;
+  const host = hostFolder({ beat_at: 0 });
+  const { io, record, source } = await hostedLocal(host, () => live);
+  host.files.delete(`${DIR}/state.json`);
+  await staleTwice(io, source);
+  assert.deepEqual(record.named("missing"), []);
+  assert.deepEqual(record.named("ended"), []);
+  assert.deepEqual(record.named("link"), [[false]]);
+  live = false;
+  io.clock += BEAT_MS;
+  await source.tick();
+  assert.deepEqual(record.named("ended"), lostEnd());
 });

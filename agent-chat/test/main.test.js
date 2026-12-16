@@ -4545,6 +4545,44 @@ test("a local host whose heartbeat stays stale is ended as lost, with the Ended 
   assert.ok(hasId("chat-ended") && hasId("chat-resume") && !hasId("chat-composer"));
 });
 
+test("a local host whose heartbeat stays stale while Herdr shows its terminal live shows Reconnecting, and ends as lost once the terminal is gone", async () => {
+  const { view } = await sessionPane();
+  const hostTerminal = { address: "t9", state: "live", labels: { "agent-chat.session": SESSION_ID } };
+  live = [...live, hostTerminal];
+  const path = join(hostDir(), "state.json");
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), beat_at: Date.now() - STALE_MS - 1000 }));
+  await view.source.tick();
+  const real = Date.now;
+  Date.now = () => real() + RECHECK_MS;
+  try {
+    await view.source.tick();
+    await until(() => view.chat.link === false);
+    assert.equal(view.chat.end, null);
+    draw(view);
+    assert.ok(hasId("chat-link") && hasId("chat-composer") && !hasId("chat-ended"));
+    live = live.map((entry) => (entry === hostTerminal ? { ...entry, state: "finished" } : entry));
+    await view.source.tick();
+  } finally {
+    Date.now = real;
+  }
+  await until(() => view.chat.end);
+  assert.equal(view.chat.end.reason, "lost");
+});
+
+test("a remote host that tail reports not alive while Herdr shows its terminal live on that machine shows Reconnecting, not an end", async () => {
+  let answer;
+  live = [...live, { address: "vps/t9", state: "live", labels: { "agent-chat.session": SESSION_ID } }];
+  const { view } = await remotePane({ wait: () => new Promise((resolve) => (answer = resolve)) });
+  await until(() => answer);
+  const first = answer;
+  const state = { protocol: 1, version: OWN.version, id: SESSION_ID, run: 1, beat_at: 1, session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, ended: null };
+  first({ code: 0, stdout: JSON.stringify({ protocol: 1, run: 1, from: 1, next: 1, gap: false, lines: [], live: null, state, alive: false, init: null }), stderr: "" });
+  await until(() => view.chat.link === false && answer !== first);
+  assert.equal(view.chat.end, null);
+  draw(view);
+  assert.ok(hasId("chat-link") && hasId("chat-composer") && !hasId("chat-ended"));
+});
+
 test("a remote host that tail reports not alive is ended as lost, with the Ended bar", async () => {
   let answer;
   const { view } = await remotePane({ wait: () => new Promise((resolve) => (answer = resolve)) });
