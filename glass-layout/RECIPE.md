@@ -18,7 +18,7 @@ Left to right, top to bottom. Every color is a theme color by name, so light and
   - **Footer, 32px:** the machine picker and the settings button.
 - **Top bar, 46px**, on glass, in sheet-tabs-browser's toolbar style: the space name over a status subtitle, the tabs, New tab, and the Files, Changes and Browser buttons. Dragging an empty part moves the window.
 - **The sheet**, an opaque card on `background`, radius 12, a 1px `border` line and a small shadow. 10px of glass sits to its right and under it.
-  - **Panes:** the active tab's panes, 1px apart. The focused pane has a 1px `accent` line. Other panes fade by 15%. Each pane has a 32px header, the agent-chat pane header.
+  - **Panes:** the active tab's panes, inset 4px from the card's edge and 4px apart, each with radius 8, so their corners nest inside the card's 12. A lone pane is framed the same way. Its inset does not show, because the sheet, the main block, the pane and the pane's resting border all paint the same opaque `background`. The focused pane has a 1px `accent` line that follows those corners. Other panes fade by 15%. Each pane has a 32px header, the agent-chat pane header.
   - **Side panel, 368px** (280 to 900), hidden until a top bar button opens it, behind a 1px `border` line: Files, Changes or Browser.
 - **Pull requests, 368px** (280 to 900), its own opaque card beside the sheet with a 10px glass gap. branch-pr draws the card's 1px `border` line at radius 10, so the block adds only `background` and the small shadow at that radius, and the card has one frame.
 - **Desktop notifications, Dock badge and copy indicator:** blocks of no size at the end of the root.
@@ -51,7 +51,7 @@ The mods do the work, so they behave as their own folders describe. What the lay
 
 - **Agent status** shows in the agents list and the tab bar as each mod draws it: working in `working`, needs you in `blocked`, done in `done`, idle in `idle`. Each status also has its own section heading, icon or badge, so color is never the only sign.
 - **Settings > Look** has the same four options as "mine":
-  - **Pane gaps:** Off, 4, 8 or 12. Off keeps the panes in one sheet with 1px lines. With a gap, the sheet turns clear, each pane becomes its own rounded card with a 1px `border` line, and the side panel becomes its own card too. The glass shows in the gaps.
+  - **Pane gaps:** Off, 4, 8 or 12. Off keeps the panes in one sheet, inset 4px and 4px apart. With a gap, the sheet turns clear, each pane becomes its own rounded card with a 1px `border` line, and the side panel becomes its own card too. The glass shows in the gaps.
   - **Sidebar button:** fold to a rail, or hide.
   - **Space marks:** a colored square with the first letter (the default here), or a color dot.
   - **Helpers:** start shown, or folded.
@@ -104,6 +104,7 @@ The mods, and where each one comes from:
 ## Watch out
 
 - **Bar height.** The top bar and the sidebar top stay at 46px, as in mine, not B's 56px. The toolbar style's tallest parts fit in 46px: its two-line title, 15px semibold over 11px, is about 34px, and its 36px tab capsule leaves 5px above and below, which covers the tab scrollbar's 4px below the capsule.
+- **Rounded panes give up program backgrounds.** With Pane gaps off, the panes have radius 8, and Herdr paints a program's own background into the terminal padding only in square panes. So a full-screen program with its own background shows a band of the theme's background in the 14 by 12px padding, and the pane header keeps the theme color instead of taking the program's. Mike chose the rounded corners over this.
 - **Rounded corners under blur.** Herdr ignores `corners` (the corner cut) when the window blurs. So the sheet, the cards and the gapped panes use `radius`, `border` and `shadow`, and nothing in this layout uses `corners`.
 - **Content stays opaque.** Text on content must not depend on the desktop. Keep `background`, `surface` and the pane background opaque in both themes. Only `chrome`, `canvas` and the overlay colors (`hover`, `selected`, `raised`, `border`, `input`) have alpha.
 - **Do not paint `chrome` over `chrome`.** Each layer of translucent `chrome` adds opacity, so a node that repaints it looks darker than the sidebar. That is why the pane gaps choices set the sheet and the main block to `canvas`, which is clear.
