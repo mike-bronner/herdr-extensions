@@ -74,6 +74,7 @@ const { filesKey } = await import("../mods/agent-chat/attach.js");
 const { REFRESH_MS, lostNote } = await import("../mods/agent-chat/keep.js");
 const { ATTACH_BYTES, RECHECK_MS, STALE_MS, TAIL_TIMEOUT_MS } = await import("../mods/agent-chat/source.js");
 const { LEAD_ID, STEP_LENGTH, cleanStep, crewHeading, stepOf } = await import("../mods/agent-chat/doing.js");
+const { modeLabel } = await import("../mods/agent-chat/controls.js");
 
 const everBound = [];
 const views = [];
@@ -2110,7 +2111,7 @@ test("the composer is one box with the input on top and a bottom row of attach, 
   const { view } = await sessionPane();
   draw(view);
   assert.deepEqual(kidsOf("chat-compose-field"), ["chat-compose-box", "chat-composer-row"]);
-  assert.deepEqual(kidsOf("chat-composer-row"), ["chat-compose-files", "chat-control-row", "chat-compose-send"], "no context or cost before Claude Code reports them");
+  assert.deepEqual(kidsOf("chat-composer-row"), ["chat-compose-files", "chat-control-row", "chat-compose-session", "chat-compose-send"], "no context or cost before Claude Code reports them");
   assert.deepEqual(kidsOf("chat-control-row"), ["chat-control-model", "chat-control-effort", "chat-control-mode"]);
   for (const icon of ["bot", "sparkles", "shield", "chevron-down", "paperclip"]) assert.ok(drawnIcons().includes(`mods/agent-chat/${icon}.svg`), icon);
   assert.ok(globalThis.drawn.includes("Message Claude Code…"));
@@ -2130,7 +2131,7 @@ test("every icon the chat draws is a file in the mod", async () => {
   at(0, 100, 4300);
   draw(view);
   const icons = drawnIcons();
-  for (const icon of ["git-branch", "arrow-down", "arrow-up", "x"]) assert.ok(icons.includes(`mods/agent-chat/${icon}.svg`), icon);
+  for (const icon of ["git-branch", "arrow-down", "arrow-up", "x", "info"]) assert.ok(icons.includes(`mods/agent-chat/${icon}.svg`), icon);
   for (const icon of icons) assert.ok(existsSync(new URL(`../mods/agent-chat/${icon.slice("mods/agent-chat/".length)}`, import.meta.url)), icon);
   for (let step = 0; step <= 8; step += 1) assert.ok(existsSync(new URL(`../mods/agent-chat/ring-${step}.svg`, import.meta.url)), `ring ${step}`);
 });
@@ -2150,10 +2151,220 @@ test("the composer's bottom row shows the context used as a ring and a percent, 
   hostAppend(SESSION_ID, [{ kind: "sdk", msg: { type: "result", subtype: "success", uuid: "r-usage", total_cost_usd: 6.8912, modelUsage: { "claude-opus-5-5": { contextWindow: 1000000 } } } }]);
   await view.source.tick();
   draw(view);
-  assert.deepEqual(kidsOf("chat-composer-row"), ["chat-compose-files", "chat-control-row", "chat-usage", "chat-compose-send"]);
+  assert.deepEqual(kidsOf("chat-composer-row"), ["chat-compose-files", "chat-control-row", "chat-usage", "chat-compose-session", "chat-compose-send"]);
   assert.deepEqual(kidsOf("chat-usage"), ["chat-usage-context", "chat-usage-cost"]);
   assert.ok(globalThis.drawn.includes("48%") && globalThis.drawn.includes("$6.89"));
   assert.ok(drawnIcons().includes("mods/agent-chat/ring-4.svg"));
+});
+
+async function panelPane() {
+  const folder = join(h, "work");
+  mkdirSync(folder);
+  const pane = await sessionPane({ patch: { cwd: folder, branch: "feat/panel", session_id: SESSION_ID, model: "claude-opus-5-5", permission_mode: "plan" } });
+  const opens = [];
+  globalThis.host.exec = async (command, args) => {
+    pane.calls.push(["exec", command, args]);
+    if (command === "/usr/bin/open") return opens.shift() ?? { code: 0, stdout: "", stderr: "" };
+    return { code: 1, stdout: "", stderr: "unexpected" };
+  };
+  const opened = () => pane.calls.filter(([kind, command]) => kind === "exec" && command === "/usr/bin/open").map(([, , args]) => args);
+  return { ...pane, folder, opens, opened };
+}
+
+const panelKeyDown = (key, cx = context()) => {
+  handler("on_key_down", "chat-session-panel")({ key, modifiers: {} }, cx);
+  return cx;
+};
+
+test("the session button opens a panel that floats over the chat, takes the focus, and closes on the button or its x, giving the focus back", async () => {
+  const { view, cx } = await panelPane();
+  draw(view);
+  assert.ok(!hasId("chat-session-panel"));
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  assert.ok(hasId("chat-session-panel"));
+  assert.ok(kidsOf("agent-chat").includes("chat-session-float") && globalThis.styles.some(([id, k]) => id === "chat-session-float" && k === "absolute"), "the panel floats over the pane");
+  assert.ok(hasId("chat-wheel") && hasId("chat-composer"), "the chat and the box stay drawn under it");
+  assert.equal(view.panelFocus.is_focused(), true);
+  view.h.focused = false;
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  assert.ok(!hasId("chat-session-panel"));
+  assert.equal(view.h.is_focused(), true);
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  view.h.focused = false;
+  clickOn("chat-session-close", cx);
+  draw(view);
+  assert.ok(!hasId("chat-session-panel"));
+  assert.equal(view.h.is_focused(), true);
+});
+
+test("p in the chat opens the session panel, which keeps every key from the chat, and Esc or p in it closes it and gives the focus back", async () => {
+  const { view, cx } = await panelPane();
+  press(view, cx, "p");
+  draw(view);
+  assert.ok(hasId("chat-session-panel"));
+  assert.equal(view.panelFocus.is_focused(), true);
+  const selected = view.state.selected;
+  for (const key of ["j", "k", "x", "i", "a"]) assert.equal(panelKeyDown(key).stopped, 1, key);
+  assert.equal(view.state.selected, selected);
+  assert.ok(hasId("chat-session-panel"));
+  view.h.focused = false;
+  const esc = panelKeyDown("escape");
+  assert.equal(esc.stopped, 1);
+  assert.equal(view.panel, null);
+  assert.equal(view.h.is_focused(), true);
+  press(view, cx, "p");
+  draw(view);
+  view.h.focused = false;
+  panelKeyDown("p");
+  assert.equal(view.panel, null);
+  assert.equal(view.h.is_focused(), true);
+});
+
+test("p in a pane with no chat opens no session panel and passes the key on", async () => {
+  const { view } = await open({});
+  const keyed = context();
+  press(view, keyed, "p");
+  assert.equal(view.panel, null);
+  assert.equal(keyed.stopped, 0);
+});
+
+test("Esc while the message box has the focus closes the session panel first, and the box keeps the focus and its text", async () => {
+  const { view, cx } = await panelPane();
+  globalThis.box.handlers.focus({}, cx);
+  typeIn("Half a message", cx);
+  draw(view);
+  clickOn("chat-compose-session", cx);
+  assert.equal(view.panelFocus.is_focused(), true);
+  const { focused, blurred } = globalThis.box;
+  const esc = context();
+  view.key({ key: "escape", modifiers: {} }, esc);
+  assert.equal(esc.stopped, 1);
+  assert.equal(view.panel, null);
+  assert.equal(globalThis.box.blurred, blurred, "the box's own Esc did not run");
+  assert.equal(globalThis.box.focused, focused + 1, "the focus goes back to the box");
+  assert.equal(globalThis.box.text, "Half a message");
+});
+
+test("Esc on the attachments closes the session panel first, and the attachments keep the focus and their pick", async () => {
+  const { view, cx } = await panelPane();
+  handler("on_drop", "agent-chat")({ paths: ["/a.txt", "/b.txt"] }, cx);
+  draw(view);
+  boxKeyDown("alt-tab", cx);
+  assert.equal(view.chipAt, 1);
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  view.filesFocus.focused = false;
+  const esc = context();
+  handler("on_key_down", "chat-files")({ key: "escape", modifiers: {} }, esc);
+  assert.equal(view.panel, null);
+  assert.equal(view.chipAt, 1, "the attachments' own Esc did not run");
+  assert.equal(view.filesFocus.is_focused(), true);
+});
+
+test("with the command list open, Esc closes the session panel first and leaves the list open", async () => {
+  const { view, cx } = await remotePane();
+  typeIn("/", cx);
+  await settle();
+  typeIn("/mo", cx);
+  draw(view);
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  assert.ok(hasId("chat-commands-loading"));
+  assert.notEqual(keyPress("escape", cx), "list", "the list passes Esc on while the panel is open");
+  view.key({ key: "escape", modifiers: {} }, context());
+  draw(view);
+  assert.equal(view.panel, null);
+  assert.ok(hasId("chat-commands-loading"));
+  assert.equal(keyPress("escape", cx), "list");
+});
+
+test("the session panel shows the folder, branch, model, mode and session id from the pane's state, and leaves out what the state lacks", async () => {
+  const { view, cx, folder } = await panelPane();
+  clickOn("chat-compose-session", cx);
+  const text = draw(view).split("\n");
+  for (const key of ["folder", "branch", "model", "mode", "session"]) assert.ok(hasId(`chat-session-${key}`), key);
+  assert.deepEqual(kidsOf("chat-session-panel").filter((id) => id.startsWith("chat-session-")), ["chat-session-facts"], "the session facts sit in their own section");
+  for (const value of [folder, "feat/panel", view.controlValues().model.label, modeLabel("plan"), SESSION_ID]) assert.ok(text.includes(value), value);
+  hostAppend(SESSION_ID, [], { branch: null });
+  await view.source.tick();
+  draw(view);
+  assert.ok(!hasId("chat-session-branch"));
+  assert.ok(hasId("chat-session-folder"));
+});
+
+test("the folder in the session panel is a link that opens the folder on a click or Enter, and a folder that is gone or will not open gives an error", async () => {
+  const { view, cx, folder, opens, opened } = await panelPane();
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  clickOn("chat-session-folder-link", cx);
+  await until(() => opened().length === 1);
+  assert.deepEqual(opened(), [["-a", "Finder", folder]], "open always shows the folder in Finder, so a package folder is never launched");
+  panelKeyDown("enter", cx);
+  await until(() => opened().length === 2);
+  await settle();
+  assert.deepEqual(notes, []);
+  opens.push({ code: 1, stdout: "", stderr: "no" });
+  panelKeyDown("enter", cx);
+  await until(() => notes.length === 1);
+  assert.equal(notes[0].level, "error");
+  hostAppend(SESSION_ID, [], { cwd: join(h, "gone") });
+  await view.source.tick();
+  draw(view);
+  clickOn("chat-session-folder-link", cx);
+  await until(() => notes.length === 2);
+  assert.equal(opened().length, 3, "a folder that is gone is never handed to open");
+  assert.equal(notes[1].level, "error");
+});
+
+test("a session folder that is a file is never handed to open, on a click or Enter, and each try gives one error notice", async () => {
+  const { view, cx, opened } = await panelPane();
+  const file = join(h, "notes.txt");
+  writeFileSync(file, "x");
+  hostAppend(SESSION_ID, [], { cwd: file });
+  await view.source.tick();
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  clickOn("chat-session-folder-link", cx);
+  await until(() => notes.length === 1);
+  assert.equal(notes[0].level, "error");
+  panelKeyDown("enter", cx);
+  await until(() => notes.length === 2);
+  assert.equal(notes[1].level, "error");
+  await settle();
+  assert.deepEqual(opened(), []);
+  assert.equal(notes.length, 2);
+});
+
+test("when the session ends while the panel is open from the message box, closing the panel gives the focus to the chat, not the box", async () => {
+  const { view, cx } = await panelPane();
+  globalThis.box.handlers.focus({}, cx);
+  draw(view);
+  clickOn("chat-compose-session", cx);
+  hostAppend(SESSION_ID, [], { ended: { reason: "exited", at: Date.now() } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  draw(view);
+  assert.ok(!hasId("chat-composer"));
+  const { focused } = globalThis.box;
+  view.h.focused = false;
+  view.key({ key: "escape", modifiers: {} }, context());
+  assert.equal(view.panel, null);
+  assert.equal(globalThis.box.focused, focused);
+  assert.equal(view.h.is_focused(), true);
+});
+
+test("a remote session's folder shows in the session panel as text, with no link, and Enter opens nothing", async () => {
+  const { view, cx, calls } = await remotePane({ state: { cwd: "/srv/site" } });
+  clickOn("chat-compose-session", cx);
+  const text = draw(view).split("\n");
+  assert.ok(text.includes("/srv/site"));
+  assert.ok(!globalThis.handlers.some(([k, , id]) => k === "on_click" && id === "chat-session-folder-link"));
+  panelKeyDown("enter", cx);
+  await settle();
+  assert.ok(!calls.some(([kind, command]) => kind === "exec" && command === "/usr/bin/open"));
 });
 
 test("the composer shows only the cost when a result has no context window, and only the context when it has no cost", async () => {

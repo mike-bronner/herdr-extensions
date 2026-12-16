@@ -169,6 +169,16 @@ that contract.
 - Shows the context used and the session cost beside them, once Claude Code
   reports them at the end of a turn. The cost is the `total_cost_usd` of
   Claude Code's last turn result.
+- Has a session panel. The info button in the box's bottom row, or `p` in
+  the chat, opens it over the chat, and the button, its ×, `p` or Esc
+  closes it. Closing it gives the focus back to where it was. While it is
+  open, Esc closes it first and does nothing else.
+  - It shows the session's folder, git branch, model, permission mode and
+    session id, as far as the pane knows them.
+  - On a session on this computer, the folder is a link that shows it in
+    Finder, on a click or Enter. A folder that is gone, is not a folder or
+    does not open gives an error notice. On another machine, the folder
+    shows as text.
 - Shows the git branch of the session's folder below the box. The host reads
   it at start and after each turn, on the session's machine.
 - Stays at the bottom as new rows arrive. Scroll up to read, and it stops
@@ -432,6 +442,14 @@ chat pane opened after that shows a **Host terminal** toggle at the top.
 | `x` | Stop Claude's turn |
 | `a` or Tab | Go to the question or approval card |
 | `i` | Go to the message box |
+| `p` | Open the session panel |
+
+### Keys in the session panel
+
+| Key | What it does |
+| --- | --- |
+| Enter or Space | Open the session's folder |
+| Esc or `p` | Close the panel |
 
 ### Keys in the full image view
 

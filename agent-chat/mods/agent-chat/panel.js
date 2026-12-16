@@ -520,6 +520,7 @@ export function keyAction(event) {
     m: "more", v: "raw",
     a: "answer", tab: "answer",
     i: "compose", x: "stop",
+    p: "session",
   }[key] ?? null;
 }
 
