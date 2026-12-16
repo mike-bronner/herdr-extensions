@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerFor, answerOf, answered, cardKey, cardStep, chatPane, finish, freshState, lastOpen, questionsOf, stillOpen, stopOf, tabOf, stops, tabbed, toTab, typed, unsentWhy, withoutCards } from "../mods/agent-chat/card.js";
+import { SLIDE_MS, answerFor, answerOf, answered, cardKey, cardStep, chatPane, finish, freshSlide, freshState, lastOpen, questionsOf, slideHeight, slideStep, stillOpen, stopOf, tabOf, stops, tabbed, toTab, typed, unsentWhy, withoutCards } from "../mods/agent-chat/card.js";
 
 const pick = { question: "Which framework?", header: "Framework", multiSelect: false, options: [{ label: "React", description: "Components" }, { label: "Vue", description: "Progressive", preview: "<App />\n  <Nav />" }] };
 const many = { question: "Which checks?", header: "Checks", multiSelect: true, options: [{ label: "Lint", description: "Style" }, { label: "Types", description: "" }, { label: "Tests", description: "Unit" }] };
@@ -245,4 +245,46 @@ test("stillOpen keeps an answered question until its row, at any depth, is no lo
   assert.deepEqual(stillOpen(done, []).map((card) => card.id), ["q-1", "q-2", "q-3"], "a row not read yet keeps it");
   const none = [];
   assert.equal(stillOpen(none, turns), none);
+});
+
+test("slideStep keeps a new card out of sight until it is measured, then open at its height", () => {
+  const arrived = slideStep(freshSlide(), [card], 1000);
+  assert.deepEqual(arrived.cards, [card]);
+  assert.equal(slideHeight(arrived), 0);
+  assert.equal(slideHeight({ ...arrived, height: 240 }), 240);
+});
+
+test("slideStep keeps a closed card drawn while it slides down, and drops it once the slide is over", () => {
+  const open = { ...slideStep(freshSlide(), [card], 1000), height: 240 };
+  const leaving = slideStep(open, [], 2000);
+  assert.deepEqual([leaving.cards, leaving.gone, slideHeight(leaving)], [[card], 2000, 0]);
+  assert.equal(slideStep(leaving, [], 2000 + SLIDE_MS - 1), leaving);
+  assert.deepEqual(slideStep(leaving, [], 2000 + SLIDE_MS), freshSlide());
+  assert.equal(slideStep(freshSlide(), [], 3000).cards.length, 0);
+});
+
+test("slideStep opens a card that comes back while it slides down at the height it had", () => {
+  const leaving = slideStep({ ...slideStep(freshSlide(), [card], 1000), height: 240 }, [], 2000);
+  const back = slideStep(leaving, [card], 2050);
+  assert.deepEqual([back.gone, slideHeight(back)], [null, 240]);
+});
+
+test("slideStep starts a different card from out of sight, and keeps the height when a card of the set leaves", () => {
+  const other = { ...card, id: "toolu_2", request_id: "toolu_2" };
+  const open = { ...slideStep(freshSlide(), [card], 1000), height: 240 };
+  const replaced = slideStep(open, [other], 1100);
+  assert.deepEqual([replaced.cards, slideHeight(replaced)], [[other], 0]);
+  assert.notEqual(replaced.round, open.round);
+  const both = { ...slideStep(open, [card, other], 1100), height: 400 };
+  const one = slideStep(both, [card], 1200);
+  assert.deepEqual([slideHeight(one), one.round], [400, both.round]);
+});
+
+test("slideStep keeps the height and round when a card joins cards that stay open", () => {
+  const other = { ...card, id: "toolu_2", request_id: "toolu_2" };
+  const open = { ...slideStep(freshSlide(), [card], 1000), height: 240 };
+  const joined = slideStep(open, [card, other], 1100);
+  assert.deepEqual([joined.cards, joined.round, slideHeight(joined)], [[card, other], open.round, 240]);
+  const swapped = slideStep({ ...joined, height: 400 }, [other, { ...card, id: "toolu_3", request_id: "toolu_3" }], 1200);
+  assert.deepEqual([swapped.round, slideHeight(swapped)], [open.round, 400]);
 });

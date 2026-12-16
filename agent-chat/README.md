@@ -111,7 +111,8 @@ that contract.
     session's file and each sub-agent's file, and keeps the totals in
     `state.json` across restarts. It shows with `≈`, and as a dash until
     a rate exists.
-- Shows each question Claude asks as a card above the box, with every
+- Shows each question Claude asks as a raised card that slides up from
+  behind the message box and floats over the bottom of the chat, with every
   option, its description and its preview, single or multiple choice, and
   a row to type your own answer. A sub-agent's question names that agent.
   - A click on a single-choice option, or Enter on any option, answers the
@@ -124,12 +125,13 @@ that contract.
     and the last answer sends them all. On a multiple-choice question that
     is not the last, the button reads **Next**.
   - **Cancel question** denies the question.
-  - The card leaves the chat as soon as you answer, and the question's row
+  - The card slides back down behind the box as soon as you answer, and the question's row
     shows again when Claude Code takes the answer. When the host refuses
     the answer, the answer cannot be sent, or the host does not confirm it
     within 30 seconds, the card comes back with the reason. When another chat pane answered first, Claude withdrew the
-    question, or the host ended, the card closes and the chat says why.
-- Shows each permission request as an approval card. It names the tool, and
+    question, or the host ended, the card slides down and the chat says why.
+- Shows each permission request as an approval card, which slides up and
+  down the same way. It names the tool, and
   the agent when a sub-agent asks, and shows the input in short form: the
   Bash command, the file path, and an edit's removed and added lines, then
   every other input field.
@@ -139,7 +141,8 @@ that contract.
     offers Always allow only when the request has one.
   - **Deny** refuses the call and sends the note you typed to Claude.
     **Deny and stop** also ends Claude's turn.
-- Has a message box that sends Markdown to Claude.
+- Has a message box that sends Markdown to Claude. A shadow along its top
+  edge shows that it sits above the chat.
   - Drop files anywhere on the pane, or pick them with the paperclip
     (Cmd+O), to attach them. Each attachment shows as a thumbnail in the
     box. Hover it and click its × to remove it. A send adds the attached

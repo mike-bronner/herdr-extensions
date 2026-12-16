@@ -6,7 +6,7 @@ import { Buffer } from "buffer";
 import { createHash, randomUUID } from "crypto";
 import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
 import { outcomeOf, replyOf } from "./asked.js";
-import { answerOf, answered, cardKey, cardStep, chatPane, finish, freshState, hiddenQuestion, lastOpen, newChatPane, stillOpen, stopOf, stops, tabbed, tabOf, toTab, typed, unsentWhy, withoutCards } from "./card.js";
+import { SLIDE_MS, answerOf, answered, cardKey, cardStep, chatPane, finish, freshSlide, freshState, hiddenQuestion, lastOpen, newChatPane, slideHeight, slideStep, stillOpen, stopOf, stops, tabbed, tabOf, toTab, typed, unsentWhy, withoutCards } from "./card.js";
 import { createInstaller, installText } from "./install.js";
 import { START_KEY, START_MS, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
 import { HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, retaking, selfHosted, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
@@ -60,6 +60,14 @@ const BRANCH_ICON = "mods/agent-chat/git-branch.svg";
 const LATEST_ICON = "mods/agent-chat/arrow-down.svg";
 const SESSION_ICON = "mods/agent-chat/info.svg";
 const SESSION_WIDTH = 320;
+const CARD_SHADOW_ROOM = 16;
+const CARD_GAP = 8;
+const END_GAP = 12;
+const PILL_GAP = 8;
+const SLIDE_SLACK_MS = 16;
+const DOCK_SHADOW_ROWS = 12;
+const DOCK_SHADOW_ALPHA = 0x2a;
+const DOCK_SHADOW = Array.from({ length: DOCK_SHADOW_ROWS }, (_v, n) => `#000000${Math.round(DOCK_SHADOW_ALPHA * ((n + 1) / DOCK_SHADOW_ROWS) ** 2).toString(16).padStart(2, "0")}`);
 const SESSION_LABEL_WIDTH = 64;
 const OPEN_MS = 10000;
 const ringIcon = (step) => `mods/agent-chat/ring-${step}.svg`;
@@ -284,6 +292,9 @@ export default class AgentChat extends View {
     this.viewBox = null;
     this.home = home();
     this.cards = [];
+    this.slide = freshSlide();
+    this.lift = 0;
+    this.stageHeight = 0;
     this.answeredHere = [];
     this.answers = new Map();
     this.active = null;
@@ -1388,6 +1399,7 @@ export default class AgentChat extends View {
 
   cardClick(id, at, action, cx) {
     this.h.focus();
+    if (!this.shownCards().some((card) => card.id === id)) return;
     this.cardAct(id, action, cx, at);
     cx.notify();
   }
@@ -2122,7 +2134,7 @@ export default class AgentChat extends View {
         })
         .child(`Show ${Math.min(WINDOW, start)} earlier`)))
       .children(this.rowsOf(t, shown, start, selected))
-      .child(div().id("chat-end").h(12)))
+      .child(div().id("chat-end").h(END_GAP + this.lift)))
       .child(div().id("chat-scrollbar").absolute().top(0).bottom(0).right(0).w(SCROLLBAR_WIDTH)
         .on_mouse_down("left", (_e, cx) => this.grab(cx))
         .on_window_mouse_move((e, cx) => {
@@ -2133,7 +2145,7 @@ export default class AgentChat extends View {
   }
 
   latestPill(t) {
-    return h_flex().absolute().left(0).right(0).bottom(8).justify_center()
+    return h_flex().id("chat-latest-row").absolute().left(0).right(0).bottom(PILL_GAP + this.lift).justify_center()
       .child(h_flex().id("chat-latest").flex_none().gap(4).items_center().px(10).py(3).rounded_full().border_1().border_color(t.border).bg(t.raised).shadow_sm()
         .text_size(12).text_color(t.foreground).cursor_pointer()
         .accessibility_label("Jump to the latest message")
@@ -2501,16 +2513,73 @@ export default class AgentChat extends View {
       .when(Boolean(reply?.preview), (el) => el.child(div().px(10).py(8).rounded(6).bg(t.surface).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(reply.preview)));
   }
 
-  cardList(t) {
-    const active = this.activeCard();
-    const keys = this.zone === "card" && !this.composing && !this.filesFocus.is_focused();
-    return v_flex().id("chat-cards").flex_none().max_h_2_3().overflow_y_scroll().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(8)
-      .child(div().text_size(11).text_color(t.dim).child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter answers · Esc back to chat` : this.composing ? "Press Esc to leave the message box, then a or Tab to answer" : "Press a or Tab to answer"))
-      .children(this.shownCards().map((card) => (card.kind !== "permission" ? this.card : this.approvalCard).call(this, t, card, keys && card.id === active?.id))));
+  cardFloat(t, cx) {
+    const was = this.slide;
+    this.slide = slideStep(was, this.shownCards(), Date.now());
+    const { cards, gone, round } = this.slide;
+    if (!cards.length) return [];
+    const live = gone === null;
+    if (live) this.slide = { ...this.slide, active: this.activeCard()?.id ?? null, keys: this.zone === "card" && !this.composing && !this.filesFocus.is_focused() };
+    else if (was.gone === null) this.slideEnd(cx);
+    this.slide = { ...this.slide, answers: new Map(cards.map((card) => [card.id, this.answers.get(card.id) ?? this.slide.answers.get(card.id)])) };
+    const { keys } = this.slide;
+    const active = cards.find((card) => card.id === this.slide.active) ?? null;
+    const hint = div().id("chat-cards-hint").text_size(11).text_color(t.dim).whitespace_normal()
+      .child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter answers · Esc back to chat` : this.composing ? "Press Esc to leave the message box, then a or Tab to answer" : "Press a or Tab to answer");
+    return [div().id("chat-cards-float").absolute().left(0).right(0).bottom(0).overflow_hidden()
+      .h(slideHeight(this.slide))
+      .transition("height", { duration: SLIDE_MS, easing: live ? "ease-out" : "ease-in" })
+      .child(v_flex().id(`chat-cards:${round}`).absolute().top(0).left(0).right(0).px(12).pt(CARD_SHADOW_ROOM).pb(CARD_GAP).overflow_y_scroll()
+        .when(this.stageHeight > 0, (el) => el.max_h(Math.floor((this.stageHeight * 2) / 3)))
+        .on_size_change((size, cx) => this.measureCards(size, cx))
+        .on_mouse_down("left", (_e, cx) => {
+          cx.stop_propagation();
+          this.h.focus();
+        })
+        .on_click((_e, cx) => cx.stop_propagation())
+        .child(column().gap(CARD_GAP)
+          .children(cards.map((card) => (card.kind !== "permission" ? this.card : this.approvalCard).call(this, t, card, keys && card.id === active?.id).shadow_lg()
+            .when(card.id === active?.id, (el) => el.child(hint))))))];
+  }
+
+  slideEnd(cx) {
+    cx.spawn(async (cx) => {
+      await cx.sleep(SLIDE_MS + SLIDE_SLACK_MS);
+      if (!this.closed) cx.notify();
+    });
+  }
+
+  measureCards(size, cx) {
+    const height = size.height / this.uiZoom();
+    if (height === this.slide.height) return;
+    this.slide = { ...this.slide, height };
+    cx.notify();
+  }
+
+  measureStage(size, cx) {
+    const height = size.height / this.uiZoom();
+    if (height === this.stageHeight) return;
+    this.stageHeight = height;
+    cx.notify();
+  }
+
+  stage(t, cx) {
+    const float = this.cardFloat(t, cx);
+    const lift = slideHeight(this.slide);
+    if (lift !== this.lift && this.stick.pinned) this.toEnd = true;
+    this.lift = lift;
+    return v_flex().id("chat-stage").relative().flex_1().min_h(0)
+      .on_size_change((size, cx) => this.measureStage(size, cx))
+      .child(this.body(t))
+      .children(float);
+  }
+
+  drawnState(card) {
+    return this.slide.answers.get(card.id) ?? freshCard(card);
   }
 
   card(t, card, keyed) {
-    const state = this.answers.get(card.id) ?? freshState(card);
+    const state = this.drawnState(card);
     const tab = card.unreadable ? 0 : tabOf(card, state);
     const here = (n) => keyed && state.cursor === n;
     const at = (match) => stopOf(card, match, tab);
@@ -2554,7 +2623,7 @@ export default class AgentChat extends View {
   }
 
   approvalCard(t, card, keyed) {
-    const state = this.answers.get(card.id) ?? freshApproval();
+    const state = this.drawnState(card);
     const stops = approvalStops(card);
     const at = (match) => stops.findIndex((stop) => (match.note ? stop.note : stop.choice === match.choice));
     const here = (n) => keyed && state.cursor === n;
@@ -2710,7 +2779,10 @@ export default class AgentChat extends View {
 
   dock(t) {
     const crew = this.crew();
-    return [...(this.shownCards().length ? [this.cardList(t)] : []), ...this.entry(t), ...(crew.length ? this.strip(t, crew) : [])];
+    const docked = [...this.entry(t), ...(crew.length ? this.strip(t, crew) : [])];
+    return docked.length ? [v_flex().id("chat-dock").relative().min_h(0).bg(t.background)
+      .child(v_flex().id("chat-dock-shadow").absolute().left(0).right(0).top(-DOCK_SHADOW_ROWS).h(DOCK_SHADOW_ROWS).children(DOCK_SHADOW.map((color, n) => div().id(`chat-dock-shadow-${n}`).h(1).bg(color))))
+      .children(docked)] : [];
   }
 
   entry(t) {
@@ -2953,19 +3025,19 @@ export default class AgentChat extends View {
       .child(div().id(`agent-${agent.agentId}-ran`).flex_none().w(CREW_RAN_WIDTH).text_right().when(Boolean(line.ran), (el) => el.child(line.ran)));
   }
 
-  render() {
+  render(cx) {
     if (this.drafting) return this.draftView();
     if (this.launcher) return this.continuing ? this.continueView() : div();
     const t = palette(theme());
     this.observe();
     if (this.feed && this.feed.version !== this.seen) this.refresh();
     const starting = this.startingState();
-    return v_flex().id("agent-chat").relative().size_full().min_h(0).bg(t.background).text_color(t.foreground)
+    return v_flex().id("agent-chat").relative().size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground)
       .track_focus(this.h)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_mouse_down("left", () => this.h.focus())
       .when(Boolean(this.box), (el) => el.on_drop((event, cx) => this.dropAnywhere(event?.paths, cx)))
-      .child(this.body(t))
+      .child(this.stage(t, cx))
       .when(Boolean(starting && this.list?.length), (el) => el.child(this.startingLine(t, starting)))
       .children(this.dock(t))
       .when(Boolean(this.panel && this.chat), (el) => el.child(this.sessionPanel(t)))

@@ -170,3 +170,19 @@ export function chatPane(panes, pane) {
   const me = listOf(panes).find((p) => p.pane === pane);
   return me?.mod === "agent-chat" ? pane : null;
 }
+
+export const SLIDE_MS = 180;
+
+export const freshSlide = () => ({ cards: [], gone: null, height: null, round: 0, active: null, keys: false, answers: new Map() });
+
+export function slideStep(slide, shown, now) {
+  if (shown.length) {
+    const replaced = slide.cards.length && !shown.some((card) => slide.cards.some((was) => was.id === card.id));
+    return { ...slide, cards: shown, gone: null, ...(replaced ? { height: null, round: slide.round + 1 } : {}) };
+  }
+  if (!slide.cards.length) return slide;
+  if (slide.gone === null) return { ...slide, gone: now };
+  return now - slide.gone < SLIDE_MS ? slide : freshSlide();
+}
+
+export const slideHeight = (slide) => (slide.gone === null && slide.height !== null ? slide.height : 0);

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { SHOWN_RULES } from "../mods/agent-chat/approval.js";
+import { SLIDE_MS } from "../mods/agent-chat/card.js";
 
 const element = `
 const make = () => {
@@ -20,7 +21,7 @@ const make = () => {
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push(String(args[0]));
         if (k === "frames") globalThis.drawn.push("spinner");
-        if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "size_full", "overflow_hidden", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
+        if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "bottom", "size_full", "overflow_hidden", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "key_context" || k === "tooltip" || k === "accessibility_label" || k === "disabled") globalThis.styles.push([id, k, ...args]);
         if (String(id).startsWith("chat-compose-") && ["p", "right", "text_size", "line_height"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "on_click" || k === "on_hover" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change" || k === "on_window_mouse_move") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
@@ -2875,6 +2876,18 @@ const askCall = (id, questions = [COLOR]) => ({ kind: "sdk", msg: { type: "assis
 const asksNow = (id, questions, extra) => ({ kind: "request", at: Date.now() + 1000, ...askRequest(id, questions, extra) });
 const answerFiles = () => inboxOf().map(inboxCommand).filter((command) => command.cmd === "answer");
 
+const floatOpen = () => globalThis.styles.some(([id, k, value]) => id === "chat-cards-float" && k === "h" && value > 0);
+const measureCards = (cx, height = 240) => globalThis.handlers.findLast(([kind, , id]) => kind === "on_size_change" && String(id).startsWith("chat-cards:"))[1]({ width: 400, height }, cx);
+
+async function slidOut(view, text) {
+  const leaving = draw(view);
+  assert.ok(leaving.includes(text) && !floatOpen(), "the card slides down out of sight before it goes");
+  await new Promise((resolve) => setTimeout(resolve, SLIDE_MS + 20));
+  const after = draw(view);
+  assert.ok(!globalThis.tree.some(([, kid]) => kid === "chat-cards-float"), "the card is gone once it has slid out");
+  return after;
+}
+
 async function asking(id, questions = [COLOR], extra = {}) {
   const pane = await sessionPane();
   hostAppend(SESSION_ID, [askCall(id, questions), asksNow(id, questions, extra)], { session_state: "requires_action", requests: [askRequest(id, questions, extra)] });
@@ -2967,12 +2980,12 @@ test("a multi-select's Send with no option picked writes nothing and keeps the c
   assert.equal(view.answers.get("q-5").sending, false);
 });
 
-test("an answered question leaves the chat at once, stays hidden after the host's answered line, and shows as answered once Claude Code takes the answer", async () => {
+test("an answered question slides out of the chat at once, stays hidden after the host's answered line, and shows as answered once Claude Code takes the answer", async () => {
   const { view, cx } = await asking("q-6");
   clickOn("card-q-6-stop-0", cx);
   await until(() => answerFiles().length === 1);
   assert.equal(view.zone, "feed", "with no card left to answer, the keys go back to the chat");
-  const left = draw(view);
+  const left = await slidOut(view, "Which color do you prefer?");
   assert.ok(!left.includes("Which color do you prefer?"), "the question leaves the chat and the agent strip before the host answers");
   assert.ok(!left.includes("waiting for you") && !left.includes("asking a question"), "the agent strip no longer shows Claude waiting on the answered question");
   const [{ id }] = answerFiles();
@@ -3001,6 +3014,209 @@ test("an answer that lost the first-answer race closes the card with a note, and
   assert.ok(draw(view).includes(view.compose.note), "the note shows in the chat");
 });
 
+test("a question card floats over the transcript, slides up from beneath the message box once measured, and still takes an answer", async () => {
+  const { view, cx } = await asking("q-50");
+  assert.ok(draw(view).includes(COLOR_TEXT));
+  const kids = kidsOf("agent-chat");
+  assert.ok(kidsOf("chat-stage").includes("chat-cards-float"), "the card sits over the transcript, not in a band of its own");
+  assert.ok(kids.indexOf("chat-stage") < kids.indexOf("chat-dock") && kidsOf("chat-dock").includes("chat-composer"), "the message box draws above the card");
+  assert.equal(floatOpen(), false, "the card starts out of sight");
+  measureCards(cx);
+  draw(view);
+  assert.equal(floatOpen(), true, "the card slides up once its size is known");
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  const panel = kidsOf("agent-chat");
+  assert.ok(panel.indexOf("chat-session-float") > panel.indexOf("chat-dock"), "the session panel stays on top");
+  clickOn("card-q-50-stop-0", cx);
+  await until(() => answerFiles().length === 1);
+  assert.equal(answerFiles()[0].request_id, "q-50");
+});
+
+test("an open card keeps the transcript's end and the Latest pill above it, and the pill still takes the view to the end", async () => {
+  const { view, cx } = await asking("q-54");
+  measureCards(cx);
+  scrolled = [];
+  draw(view);
+  const float = globalThis.styles.findLast(([id, k]) => id === "chat-cards-float" && k === "h")[2];
+  assert.ok(float > 0);
+  assert.ok(globalThis.styles.findLast(([id, k]) => id === "chat-end" && k === "h")[2] >= float, "the end of the transcript can scroll above the card");
+  assert.deepEqual(scrolled, [endOf(view)], "a following chat asks for its end again when the card opens");
+  handler("on_scroll_wheel", "chat-wheel")({ delta: { x: 0, y: 30 } }, cx);
+  at(0, 100, 4300);
+  draw(view);
+  const lifted = globalThis.styles.findLast(([id, k]) => id === "chat-cards-float" && k === "h")[2];
+  assert.ok(lifted > 0);
+  assert.ok(globalThis.styles.findLast(([id, k]) => id === "chat-latest-row" && k === "bottom")[2] >= lifted, "the Latest pill sits above the open card");
+  clickOn("chat-latest", cx);
+  scrolled = [];
+  draw(view);
+  assert.deepEqual(scrolled, [endOf(view)], "the pill moves the view to the end");
+});
+
+test("a following chat goes back to its end when its card leaves, and a chat scrolled up stays where it is when a card opens", async () => {
+  const { view, cx } = await asking("q-56");
+  measureCards(cx);
+  draw(view);
+  assert.ok(floatOpen());
+  clickOn("card-q-56-stop-0", cx);
+  await until(() => answerFiles().length === 1);
+  scrolled = [];
+  draw(view);
+  assert.ok(!floatOpen(), "the answered card slides down");
+  assert.deepEqual(scrolled, [endOf(view)], "the following chat asks for its end again as the card leaves");
+
+  const up = await asking("q-57");
+  handler("on_scroll_wheel", "chat-wheel")({ delta: { x: 0, y: 30 } }, up.cx);
+  at(0, 100, 4300);
+  draw(up.view);
+  assert.equal(up.view.stick.pinned, false);
+  measureCards(up.cx);
+  scrolled = [];
+  draw(up.view);
+  assert.ok(floatOpen(), "the card opens");
+  assert.deepEqual(scrolled, [], "a chat scrolled up is not moved to its end");
+  assert.equal(up.view.stick.pinned, false);
+});
+
+test("the message box holds a shadow strip that sits above its top edge", async () => {
+  const { view } = await sessionPane();
+  draw(view);
+  assert.ok(kidsOf("chat-dock").includes("chat-dock-shadow"), "the dock holds the shadow strip");
+  const shadow = globalThis.styles.filter(([id]) => id === "chat-dock-shadow");
+  assert.ok(shadow.some(([, k]) => k === "absolute"), "the strip floats over what is behind it");
+  assert.ok(shadow.find(([, k]) => k === "top")[2] < 0, "the strip sits above the dock");
+  assert.ok(kidsOf("chat-dock-shadow").length > 0, "the strip has rows");
+});
+
+test("a withdrawn question keeps its tab and picks drawn while its card slides down", async () => {
+  const { view, cx } = await asking("q-55", [COLOR, CHECKS]);
+  measureCards(cx);
+  draw(view);
+  clickOn("card-q-55-stop-0", cx);
+  draw(view);
+  assert.equal(view.answers.get("q-55").tab, 1, "the pick moves the card on to the next question");
+  clickOn("card-q-55-stop-0", cx);
+  draw(view);
+  assert.ok(kidsOf("card-q-55").includes("card-q-55-q-1") && drawnIcons().some((path) => path.includes("square-check")));
+  hostAppend(SESSION_ID, [{ kind: "cancelled", request_id: "q-55", reason: "withdrawn" }], { requests: [] });
+  await view.source.tick();
+  assert.equal(view.answers.has("q-55"), false);
+  draw(view);
+  assert.ok(!floatOpen(), "the card slides down");
+  assert.ok(kidsOf("card-q-55").includes("card-q-55-q-1"), "the sliding card stays on the question it was on");
+  assert.ok(drawnIcons().some((path) => path.includes("square-check")), "the sliding card still shows its picks");
+});
+
+test("a withdrawn approval keeps the deny note typed into it drawn while its card slides down", async () => {
+  const { view, cx } = await approving("p-30");
+  measureCards(cx);
+  draw(view);
+  clickOn("card-p-30-note-row", cx);
+  globalThis.input.text = "Use tmp/ instead.";
+  globalThis.input.handlers.change({}, cx);
+  draw(view);
+  hostAppend(SESSION_ID, [{ kind: "cancelled", request_id: "p-30", reason: "withdrawn" }], { requests: [] });
+  await view.source.tick();
+  assert.equal(view.answers.has("p-30"), false);
+  const leaving = draw(view);
+  assert.ok(!floatOpen(), "the card slides down");
+  assert.ok(leaving.includes("Use tmp/ instead."), "the sliding card still shows the typed note");
+});
+
+function pickMarks() {
+  const drawn = globalThis.drawn;
+  const labels = [COLOR, CHECKS].flatMap((question) => question.options.map((option) => option.label));
+  const end = drawn.findLastIndex((item) => labels.includes(item));
+  assert.ok(end > 0, "a question card is drawn");
+  return drawn.slice(0, end + 1).filter((item) => item.startsWith("svg:")).map((item) => item.slice("svg:mods/agent-chat/".length, -".svg".length)).filter((name) => ["circle", "circle-dot", "square", "square-check"].includes(name));
+}
+
+test("a question answered by a click slides down with the clicked option drawn as picked, when spawn runs its body at once as in Herdr", async () => {
+  const { view } = await asking("q-58");
+  const cx = herdrContext();
+  measureCards(cx);
+  draw(view);
+  assert.deepEqual(pickMarks(), ["circle", "circle"], "no option is picked before the click");
+  clickOn("card-q-58-stop-1", cx);
+  assert.equal(view.answers.get("q-58").sending, true, "the answer is on its way before the next draw");
+  draw(view);
+  assert.ok(!floatOpen(), "the answered card slides down");
+  assert.deepEqual(pickMarks(), ["circle", "circle-dot"], "the sliding card shows the clicked option as picked");
+  hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-58", behavior: "allow", always: false, rules: [], interrupt: false, by: "11111111-2222-4333-8444-555555555555" }], { session_state: "running", requests: [] });
+  await view.source.tick();
+  assert.equal(view.answers.has("q-58"), false);
+  draw(view);
+  assert.deepEqual(pickMarks(), ["circle", "circle-dot"], "the clicked option stays picked once the host closes the question mid-slide");
+  await until(() => answerFiles().length === 1);
+});
+
+test("a two-question card whose last answer is a click slides down on its last question, with every question drawn as answered and the click drawn as picked", async () => {
+  const { view } = await asking("q-59", [CHECKS, COLOR]);
+  const cx = herdrContext();
+  measureCards(cx);
+  draw(view);
+  clickOn("card-q-59-stop-0", cx);
+  draw(view);
+  clickOn("card-q-59-next", cx);
+  draw(view);
+  assert.deepEqual(pickMarks(), ["square-check", "square", "circle", "circle"], "the card is on its second question, which has no answer yet");
+  clickOn("card-q-59-stop-1", cx);
+  draw(view);
+  assert.ok(!floatOpen(), "the answered card slides down");
+  assert.ok(kidsOf("card-q-59").includes("card-q-59-q-1"), "the sliding card stays on its last question");
+  assert.deepEqual(pickMarks(), ["square-check", "square-check", "circle", "circle-dot"], "the sliding card shows both questions answered and the clicked option picked");
+  await until(() => answerFiles().length === 1);
+  assert.deepEqual(answerFiles()[0].answers, { "Which checks?": "Lint", "Which color do you prefer?": "Blue" });
+});
+
+test("a card that replaces every open card is drawn in a new card column", async () => {
+  const { view, cx } = await asking("q-60");
+  measureCards(cx);
+  draw(view);
+  const column = () => globalThis.handlers.findLast(([kind, , id]) => kind === "on_size_change" && String(id).startsWith("chat-cards:"))[2];
+  const before = column();
+  hostAppend(SESSION_ID, [{ kind: "cancelled", request_id: "q-60", reason: "withdrawn" }, askCall("q-61"), asksNow("q-61")], { session_state: "requires_action", requests: [askRequest("q-61")] });
+  await view.source.tick();
+  assert.deepEqual(view.cards.map((card) => card.id), ["q-61"]);
+  draw(view);
+  assert.ok(kidsOf("chat-cards-float").includes(column()));
+  assert.notEqual(column(), before, "the new card gets a column of its own");
+});
+
+test("a withdrawn question slides its card down out of sight, and a click on the card while it slides does nothing", async () => {
+  const { view, cx } = await asking("q-51");
+  measureCards(cx);
+  draw(view);
+  hostAppend(SESSION_ID, [{ kind: "cancelled", request_id: "q-51", reason: "withdrawn" }], { requests: [] });
+  await view.source.tick();
+  const note = view.compose.note;
+  assert.ok(note);
+  assert.ok(draw(view).includes(COLOR_TEXT) && !floatOpen(), "the card slides down");
+  assert.ok(globalThis.tree.some(([, kid]) => kid === "chat-cards-hint"), "the sliding card keeps its key hint");
+  clickOn("card-q-51-stop-0", cx);
+  assert.equal(view.compose.note, note, "the sliding card takes no click");
+  await slidOut(view, COLOR_TEXT);
+});
+
+test("a card that slides down asks for one more draw once the slide is over, which takes it out of the pane", async () => {
+  const { view, cx } = await asking("q-53");
+  measureCards(cx);
+  draw(view);
+  hostAppend(SESSION_ID, [{ kind: "cancelled", request_id: "q-53", reason: "withdrawn" }], { requests: [] });
+  await view.source.tick();
+  const frame = context();
+  globalThis.drawn = [];
+  globalThis.tree = [];
+  view.render(frame);
+  assert.ok(globalThis.tree.some(([, kid]) => kid === "chat-cards-float"));
+  assert.equal(frame.tasks.length, 1, "the slide-out asks for one later draw");
+  await Promise.all(frame.tasks);
+  assert.equal(frame.notified, 1);
+  draw(view);
+  assert.ok(!globalThis.tree.some(([, kid]) => kid === "chat-cards-float"), "the redraw takes the card out");
+});
+
 test("a question the host cancels closes its card with a note, whether Claude withdrew it or the host ended", async () => {
   for (const reason of ["withdrawn", "host-ended"]) {
     const { view } = await asking(`q-8-${reason}`);
@@ -3015,7 +3231,7 @@ test("a refused answer brings the hidden card back with the host's reason and le
   const { view, cx } = await asking("q-9");
   clickOn("card-q-9-stop-0", cx);
   await until(() => answerFiles().length === 1);
-  assert.ok(!draw(view).includes("Which color do you prefer?"));
+  assert.ok(!(await slidOut(view, "Which color do you prefer?")).includes("Which color do you prefer?"));
   const [{ id }] = answerFiles();
   hostAppend(SESSION_ID, [{ kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: false, error: "bad-answer", message: null, paths: null }]);
   await view.source.tick();
@@ -3172,7 +3388,7 @@ test("a reread of the same run while an answer is on its way shows the card as s
   assert.deepEqual(view.cards.map((card) => card.id), ["q-25"]);
   assert.deepEqual(view.answers.get("q-25").picks, [[]], "the reread opened the card again");
   assert.equal(view.answers.get("q-25").sending, true);
-  assert.ok(!draw(view).includes("Which color do you prefer?"), "a card still sending stays hidden");
+  assert.ok(!(await slidOut(view, "Which color do you prefer?")).includes("Which color do you prefer?"), "a card still sending stays hidden");
   hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-25", behavior: "allow", always: false, rules: [], interrupt: false, by: id }, { kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: true, result: {} }], { first_seq: 1, session_state: "running", requests: [] });
   await view.source.tick();
   assert.deepEqual(view.cards, []);
@@ -3477,6 +3693,7 @@ test("the host's answered line for this pane's answer closes the approval card w
   await view.source.tick();
   assert.deepEqual(view.cards, []);
   assert.equal(view.compose.note, null);
+  await slidOut(view, "touch x.txt");
 });
 
 test("an approval card closes with a note when another pane answered first, when it lost the race, and when the host cancels it", async () => {
@@ -7096,7 +7313,7 @@ test("a sent answer that gets neither an ack nor an answered line brings its car
   clickOn("card-q-45-stop-0", cx);
   await until(() => answerFiles().length === 1 && wake);
   assert.equal(view.answers.get("q-45").sending, true);
-  assert.ok(!draw(view).includes(COLOR_TEXT));
+  assert.ok(!(await slidOut(view, COLOR_TEXT)).includes(COLOR_TEXT));
   wake();
   await until(() => view.answers.get("q-45").sending === false);
   assert.match(view.answers.get("q-45").note, /may not have arrived/);
