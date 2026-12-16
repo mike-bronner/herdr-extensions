@@ -287,6 +287,14 @@ on its next beat, two seconds later, and a remote chat after the same wait
 as a dropped link. The line goes away after a read with no failure. A
 session that ends still shows its end, even while the chat keeps failing.
 
+A read on this computer that gets no answer in 10 seconds counts as a failed
+read, so one stuck read cannot stop the chat. If that read answers later, the
+chat ignores the answer. When a read gets stuck or answers late, a handler
+throws, or the chat's beat stops for 10 seconds, the chat writes its last few hundred read and beat events to
+`~/.config/herdr-app/agent-chat/trace/<session id>.jsonl`. It goes on writing
+there for a minute after each stall, then stops. A chat that reads with no
+stall writes nothing there.
+
 ## Start a chat in a project
 
 Run **New chat** from the command palette. A New chat tab opens in the space

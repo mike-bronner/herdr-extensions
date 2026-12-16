@@ -18,6 +18,7 @@ import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLa
 import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
 import { createSource, streamSink } from "./source.js";
+import { createTrace } from "./trace.js";
 import { upgradeDue } from "./upgrade.js";
 import { EMPTY_KEY, SWEEP_MS, sweep } from "./sweep.js";
 import { createTasks, sessionCrew, sessionHeading } from "./tasks.js";
@@ -1266,6 +1267,11 @@ export default class AgentChat extends View {
         sleep: (ms) => cx.sleep(ms),
         now: () => Date.now(),
       },
+      trace: machine || !UUID.test(id) ? undefined : createTrace({
+        path: `${appHome()}/agent-chat/trace/${id}.jsonl`,
+        now: () => Date.now(),
+        io: { mkdir: (path) => mkdir(path, { recursive: true }), read: (path) => readTextFile(path), write: (path, text, expected) => writeTextFile(path, text, expected) },
+      }),
     });
     cx.spawn(async () => this.source.start());
     if (!held.length) return;

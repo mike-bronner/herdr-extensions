@@ -1873,6 +1873,17 @@ batch or beat. A beat or full reload with no failure takes "Reconnecting"
 away. A failure that repeats shows it once, and the beat still waits
 **beat** between reads.
 
+A local read that gives no answer for 10 s counts as a read that rejects.
+The mod checks its reads every 2.5 s and gives one up only after two checks
+saw it, so a check that wakes late, such as after a sleep, gives up no read.
+A read that answers after it was given up changes nothing. When a read is
+given up or answers late, a handler throws, or the beat makes no pass for
+10 s, the mod writes its last 300 read, watch and beat events to
+`<root>/trace/<id>.jsonl`, outside `hosts/`, and goes on writing there for
+60 s after the last such event. With no such event it writes nothing there. A
+trace write of its own that gets no answer for 10 s is given up at the next
+event or check, so a stuck write never stops the trace.
+
 Remotely, a `tail` reply whose line or `state.json` the mod fails to apply
 shows "Reconnecting" the same way. The mod skips the line that failed and
 tries `tail` again from its last `seq` plus 1 after the same waits as a

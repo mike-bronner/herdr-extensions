@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { ATTACH_BYTES, BACKOFF_MS, BEAT_MS, HOST_PROTOCOL, INIT_BYTES, LIVE_BYTES, RECHECK_MS, SEGMENT_BYTES, STALE_MS, STATE_BYTES, TAIL_TIMEOUT_MS, TAIL_WAIT_MS, createSource, segmentName, startOf, streamSink } from "../mods/agent-chat/source.js";
+import { ATTACH_BYTES, BACKOFF_MS, BEAT_MS, HOST_PROTOCOL, IDLE_MS, INIT_BYTES, LIVE_BYTES, READ_LIMIT_MS, RECHECK_MS, SEGMENT_BYTES, STALE_MS, STATE_BYTES, TAIL_TIMEOUT_MS, TAIL_WAIT_MS, WATCH_MS, createSource, segmentName, startOf, streamSink } from "../mods/agent-chat/source.js";
+import { createTrace } from "../mods/agent-chat/trace.js";
 import { createStream } from "../mods/agent-chat/stream.js";
 
 const ROOT = "/home/me/.config/herdr-app/agent-chat";
@@ -1193,4 +1194,198 @@ test("a state handler that throws on every read still ends a local chat whose en
   await beat(io);
   await beat(io);
   assert.deepEqual(record.named("ended").map(([end]) => end.reason), ["stopped"]);
+});
+
+function stalling(host) {
+  const io = localIo(host);
+  const read = io.read;
+  const held = [];
+  io.stall = null;
+  io.read = (path) => {
+    if (path !== io.stall) return read(path);
+    io.stall = null;
+    const text = host.files.get(path) ?? null;
+    return new Promise((resolve) => held.push({ path, settle: () => resolve(text) }));
+  };
+  return { io, held };
+}
+
+const watchdog = async (io, clock) => {
+  io.clock = clock;
+  io.sleeps.filter((sleep) => sleep.ms === WATCH_MS).at(-1).wake();
+  await settle();
+};
+
+test("a state.json or segment read that never settles is given up at the read limit, shows Reconnecting, and later lines and state still apply", async () => {
+  for (const stalls of [`${DIR}/state.json`, segmentPath(1)]) {
+    const host = hostFolder();
+    const { io, held } = stalling(host);
+    const record = recorder();
+    await startedWith(host, record.sink, io);
+    host.append(jsonl([note(2)]));
+    io.stall = stalls;
+    await beat(io);
+    assert.deepEqual(held.map((read) => read.path), [stalls]);
+    await watchdog(io, READ_LIMIT_MS - 1);
+    await watchdog(io, READ_LIMIT_MS - 1);
+    assert.deepEqual(record.named("link"), [], stalls);
+    await watchdog(io, READ_LIMIT_MS);
+    assert.deepEqual(record.named("link"), [[false]], stalls);
+    host.append(jsonl([note(3)]));
+    host.patch({ session_state: "running" });
+    await beat(io);
+    assert.deepEqual(record.seqs(), [1, 2, 3], stalls);
+    assert.equal(record.named("synced").at(-1)[0].session_state, "running", stalls);
+    assert.deepEqual(record.named("link"), [[false], [true]], stalls);
+  }
+});
+
+test("a state.json or segment read that settles after the read limit applies nothing over the newer lines and state", async () => {
+  for (const stalls of [`${DIR}/state.json`, segmentPath(1)]) {
+    const host = hostFolder();
+    const { io, held } = stalling(host);
+    const record = recorder();
+    const { source } = await startedWith(host, record.sink, io);
+    host.append(jsonl([note(2)]));
+    io.stall = stalls;
+    await beat(io);
+    await watchdog(io, READ_LIMIT_MS);
+    await watchdog(io, READ_LIMIT_MS);
+    host.cut([note(3)]);
+    host.patch({ session_state: "running" });
+    await beat(io);
+    assert.deepEqual(record.seqs(), [1, 2, 3], stalls);
+    const seen = record.events.length;
+    const at = source.position();
+    held[0].settle();
+    await settle();
+    assert.equal(record.events.length, seen, stalls);
+    assert.deepEqual(source.position(), at, stalls);
+    host.append(jsonl([note(4)]));
+    await beat(io);
+    assert.deepEqual(record.seqs(), [1, 2, 3, 4], stalls);
+    assert.equal(record.named("synced").at(-1)[0].session_state, "running", stalls);
+  }
+});
+
+function traced(host) {
+  const files = new Map();
+  const path = `${ROOT}/trace/${ID}.jsonl`;
+  const { io, held } = stalling(host);
+  const trace = createTrace({
+    path,
+    now: () => io.clock,
+    io: {
+      mkdir: async () => {},
+      read: async (at) => files.get(at) ?? null,
+      write: async (at, text) => void files.set(at, text),
+    },
+  });
+  const lines = () => (files.get(path) ?? "").trimEnd().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  return { io, held, trace, files, lines };
+}
+
+test("a chat that reads without a stall writes no trace", async () => {
+  const host = hostFolder();
+  const { io, trace, files } = traced(host);
+  const source = createSource({ id: ID, root: ROOT, sink: recorder().sink, io, trace });
+  source.start();
+  await settle();
+  for (let round = 1; round <= 10; round += 1) {
+    io.clock = round * BEAT_MS;
+    host.append(jsonl([note(round + 1)]));
+    await beat(io);
+    await watchdog(io, round * BEAT_MS + 1);
+  }
+  assert.equal(files.size, 0);
+});
+
+test("a stalled read writes a trace in its own folder that names the read, the beat it held up and their times, and later its late answer", async () => {
+  const host = hostFolder();
+  const { io, held, trace, files, lines } = traced(host);
+  const source = createSource({ id: ID, root: ROOT, sink: recorder().sink, io, trace });
+  source.start();
+  await settle();
+  io.stall = `${DIR}/state.json`;
+  io.clock = 100;
+  await beat(io);
+  await watchdog(io, 100 + READ_LIMIT_MS / 2);
+  assert.equal(files.size, 0);
+  await watchdog(io, 100 + READ_LIMIT_MS);
+  assert.deepEqual([...files.keys()], [`${ROOT}/trace/${ID}.jsonl`]);
+  const given = lines().find((event) => event.path === `${DIR}/state.json` && event.ms >= READ_LIMIT_MS);
+  assert.ok(given);
+  assert.equal(given.at, 100 + READ_LIMIT_MS);
+  assert.equal(given.pass, "tick");
+  assert.ok(lines().some((event) => event.loop === "beat" && event.ms >= READ_LIMIT_MS));
+  assert.ok(lines().some((event) => event.path === `${DIR}/state.json` && event.at === 100));
+  io.clock = 100 + READ_LIMIT_MS * 2;
+  held[0].settle();
+  await settle();
+  assert.ok(lines().some((event) => event.path === `${DIR}/state.json` && event.ms === READ_LIMIT_MS * 2));
+});
+
+test("a read that a single late watchdog check finds past the read limit is still held, and the next check gives it up", async () => {
+  const host = hostFolder();
+  const { io, held } = stalling(host);
+  const record = recorder();
+  await startedWith(host, record.sink, io);
+  io.stall = `${DIR}/state.json`;
+  await beat(io);
+  assert.deepEqual(held.map((read) => read.path), [`${DIR}/state.json`]);
+  await watchdog(io, READ_LIMIT_MS * 3);
+  assert.deepEqual(record.named("link"), []);
+  assert.deepEqual(record.named("error"), []);
+  await watchdog(io, READ_LIMIT_MS * 3);
+  assert.deepEqual(record.named("link"), [[false]]);
+  assert.deepEqual(record.named("error").map(([error]) => [error.path, error.reason]), [[`${DIR}/state.json`, "unreadable"]]);
+});
+
+test("a beat that a single late watchdog check finds past the idle time records no idle and writes no trace, and the next check records idle for the beat loop", async () => {
+  const host = hostFolder();
+  const { io, trace, files, lines } = traced(host);
+  const source = createSource({ id: ID, root: ROOT, sink: recorder().sink, io, trace });
+  source.start();
+  await settle();
+  await watchdog(io, IDLE_MS * 3);
+  assert.equal(files.size, 0);
+  assert.deepEqual(lines().filter((event) => event.kind === "idle"), []);
+  await watchdog(io, IDLE_MS * 3);
+  assert.deepEqual(lines().filter((event) => event.kind === "idle").map((event) => event.loop), ["beat"]);
+});
+
+test("a handler that throws with a trace attached records threw with its pass and error, and the chat reports as it does without a trace", async () => {
+  const host = hostFolder();
+  const { io, trace, lines } = traced(host);
+  const record = recorder();
+  const failing = failingOnce(record, "line", (line) => line.seq === 2);
+  const source = createSource({ id: ID, root: ROOT, sink: failing.sink, io, trace });
+  source.start();
+  await settle();
+  host.append(jsonl([note(2)]));
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  assert.deepEqual(record.named("error").map(([error]) => [error.reason, error.error?.message]), [["threw", "line handler failed"]]);
+  assert.deepEqual(record.named("link"), [[false]]);
+  const threw = lines().find((event) => event.kind === "threw");
+  assert.deepEqual([threw.pass, threw.error], ["batch", "line handler failed"]);
+  host.append(jsonl([note(3)]));
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  await beat(io);
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+  assert.deepEqual(record.named("link"), [[false], [true]]);
+});
+
+test("a local loop that rejects with a trace attached still makes start reject, and the trace holds start-failed with the error", async () => {
+  const host = hostFolder();
+  const { io, trace, lines } = traced(host);
+  io.watch = () => {
+    throw new Error("watch refused");
+  };
+  const source = createSource({ id: ID, root: ROOT, sink: recorder().sink, io, trace });
+  await assert.rejects(source.start(), /watch refused/);
+  await settle();
+  const failed = lines().find((event) => event.kind === "start-failed");
+  assert.equal(failed.error, "watch refused");
 });
