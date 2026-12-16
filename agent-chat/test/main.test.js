@@ -7177,12 +7177,29 @@ test("an in-place open whose pane.split is refused brings the pane back with its
   assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Fix the build");
   assert.equal(prompt.value(), "Fix the build");
   assert.equal(typeof view.drafting.note, "string");
-  assert.deepEqual(Object.keys(store[START_KEY] ?? {}), [], "the start offer is taken back");
+  assert.equal(store[START_KEY]?.[splits()[0].props.session], undefined, "the start offer is taken back");
   refuse = false;
   prompt.handlers.submit({}, cx);
   await settle();
   assert.equal(splits().length, 2, "Enter sends again");
   assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), null);
+});
+
+test("text typed while an in-place open waits is saved when no chat comes of it, so Esc keeps the newest text for the next pane", async () => {
+  const { view, cx, prompt } = await newChatDraft();
+  inPlaceRun((name) => {
+    if (name === "pane.split") throw new Error("no room");
+  });
+  typeInto(prompt, "Fix the build", cx);
+  await pickProjectAt(view, 0, cx);
+  prompt.handlers.submit({}, cx);
+  assert.equal(view.drafting.sent, true, "the open has not answered yet");
+  typeInto(prompt, "Fix the build, then lint", cx);
+  await until(() => view.drafting.sent === false);
+  draftKeyOn(view, "escape", cx);
+  assert.deepEqual(tabCloses(), [["tab.close", { id: DRAFT_TAB, confirmed: true }]]);
+  assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), prompt.value());
+  assert.equal(prompt.value(), "Fix the build, then lint");
 });
 
 test("an in-place open whose chat pane never shows withdraws its start, brings the pane back with its message, and Enter can send again", async () => {
@@ -7194,7 +7211,7 @@ test("an in-place open whose chat pane never shows withdraws its start, brings t
   await until(() => view.drafting.sent === false, 6000);
   assert.equal(globalThis.localStorage.getItem(NEW_DRAFT_KEY), "Fix the build");
   assert.equal(prompt.value(), "Fix the build");
-  assert.deepEqual(Object.keys(store[START_KEY] ?? {}), [], "a chat pane that shows late finds no start, so no second chat starts");
+  assert.equal(store[START_KEY]?.[splits()[0].props.session], undefined, "a chat pane that shows late finds no start, so no second chat starts");
   assert.deepEqual(commands.filter(([name]) => name === "pane.close"), []);
   prompt.handlers.submit({}, cx);
   await settle();

@@ -772,11 +772,10 @@ export default class AgentChat extends View {
     this.drafted({ sent: true, note: null }, cx);
     return cx.spawn(async (cx) => {
       const outcome = await openWith(request, cx);
-      if (outcome.session) {
-        saveDraft(NEW_DRAFT_KEY, "");
-        state.prompt.set_value("");
-      }
+      if (outcome.session) saveDraft(NEW_DRAFT_KEY, "");
       if (this.closed) return;
+      if (outcome.session) state.prompt.set_value("");
+      else saveDraft(NEW_DRAFT_KEY, state.prompt.value());
       this.drafted({ sent: false, note: outcome.failure ?? null }, cx);
       this.focusDraft();
     });
