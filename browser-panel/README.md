@@ -114,6 +114,8 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
   - The tabs sit in a capsule that scrolls when they do not fit. Each tab
     shows its status as a shape: a spinner while working, a `!` badge when it
     needs you, a check when done.
+  - The capsule is centered on the window when there is room. Otherwise it
+    stops beside the title or the buttons, never over them.
   - Files, Changes and Browser are icon buttons with no visible text. Each
     has a spoken label and a tooltip. The shown panel's button has a dot
     under its icon.

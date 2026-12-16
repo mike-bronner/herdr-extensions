@@ -37,6 +37,7 @@
           },
           "main": {
             "background": "canvas",
+            "padding": 0,
             "content": {
               "pane": {
                 "gap": 4,
@@ -69,6 +70,7 @@
           },
           "main": {
             "background": "canvas",
+            "padding": 0,
             "content": {
               "pane": {
                 "gap": 8,
@@ -101,6 +103,7 @@
           },
           "main": {
             "background": "canvas",
+            "padding": 0,
             "content": {
               "pane": {
                 "gap": 12,
@@ -315,11 +318,13 @@
                 {
                   "id": "main",
                   "type": "block",
-                  "background": "border",
+                  "background": "background",
+                  "padding": 4,
                   "content": {
                     "tab": "active",
                     "pane": {
-                      "gap": 1,
+                      "gap": 4,
+                      "radius": 8,
                       "background": "background",
                       "border": {
                         "width": 1,
@@ -424,11 +429,7 @@
               "min": 280,
               "max": 900,
               "background": "background",
-              "radius": 12,
-              "border": {
-                "width": 1,
-                "color": "border"
-              },
+              "radius": 10,
               "shadow": "sm"
             },
             {

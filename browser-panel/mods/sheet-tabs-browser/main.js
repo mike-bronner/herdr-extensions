@@ -4,6 +4,7 @@ import { spaces, panes, checking, run, openOverlay, theme, window, shared, setSh
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { panelIds } from "./panels.js";
 import { ACTIONS, BINDINGS, KEYS, KEY_CONTEXT, current, move } from "./focus.js";
+import { capsuleShift, windowInsets } from "./center.js";
 
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -73,6 +74,7 @@ export default class Tabs extends View {
     this.at = null;
     this.atIndex = null;
     this.focus = cx.focus_handle();
+    this.sizes = {};
     if (checking()) return;
     this.bindKeys(cx);
     cx.spawn(async (cx) => {
@@ -268,7 +270,7 @@ export default class Tabs extends View {
     const right = compact ? 4 : 12;
     this.syncPanel(space, panel, body, panels, cx);
     const panelOn = id => Boolean(panel && !panel.hidden && body?.active === id);
-    const row = { t, space, shown, active, allPanes, sidebar, w, panels, panelOn, windows, rowWidth, captions, restore, compact, left, right };
+    const row = { t, root, space, shown, active, allPanes, sidebar, w, panels, panelOn, windows, rowWidth, captions, restore, compact, left, right };
     return (this.toolbar ? this.renderToolbar(row) : this.renderSheet(row))
       .on_size_change(({ width }, cx) => {
         if (width === this.rowWidth) return;
@@ -371,7 +373,7 @@ export default class Tabs extends View {
           .child(button("close-window", windowIcon("close"), "Close window", !windows, captionSize)))));
   }
 
-  renderToolbar({ t, space, shown, active, allPanes, sidebar, w, panels, panelOn, windows, rowWidth, compact, left, right }) {
+  renderToolbar({ t, root, space, shown, active, allPanes, sidebar, w, panels, panelOn, windows, rowWidth, compact, left, right }) {
     const offered = Object.keys(PANELS).filter(id => panels.includes(id));
     const captionWidth = w?.buttons ? (compact ? 3 * 20 + 2 * 4 : 3 * (windows ? 28 : 22) + 2 * 8) + 12 : 0;
     const room = rowWidth - left - right - (sidebar?.hidden ? 32 + 12 : 0) - captionWidth;
@@ -381,6 +383,15 @@ export default class Tabs extends View {
     const panelButtons = showPanels ? offered : [];
     const tabWidth = room - (showPanels ? panelWidth : 0) - (showTitle ? TOOLBAR_TITLE : 0) - 2 * 12 - 32 - 10;
     const { ring, act, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active, panelButtons, panelOn });
+    const hasLead = Boolean(sidebar?.hidden) || showTitle, hasTrail = panelButtons.length > 0 || Boolean(w?.buttons);
+    const measured = key => this.sizes[key] / settings().zoom;
+    const shift = capsuleShift({ insets: windowInsets(root), width: rowWidth, left, right,
+      lead: hasLead ? measured("lead") : 0, trail: hasTrail ? measured("trail") : 0, capsule: measured("capsule") });
+    const measure = key => ({ width }, cx) => {
+      if (this.sizes[key] === width) return;
+      this.sizes[key] = width;
+      cx.notify();
+    };
     const stop = (_e, cx) => cx.stop_propagation();
     const iconButton = (id, icon, label, on = false) => div().id(id).relative().h(28).w(32).flex_none().flex().items_center().justify_center()
       .rounded(14).border_2().border_color(ring(id) ? t.accent : CLEAR).when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.foreground)
@@ -427,12 +438,14 @@ export default class Tabs extends View {
       .child(svg(`mods/sheet-tabs-browser/win-${name}.svg`).size(windows && !compact ? 16 : 14));
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right).gap(12).items_center()
       .child(keys)
-      .when(Boolean(sidebar?.hidden), el => el.child(iconButton("restore-sidebar", "mods/workspace-chrome/sidebar.svg", "Show sidebar")))
-      .when(showTitle, el => el.child(v_flex().id("toolbar-title").flex_none().max_w(TOOLBAR_TITLE - 12).min_w(0).justify_center()
-        .child(div().text_size(15).font_semibold().text_color(t.foreground).truncate().child(space?.name ?? "Herdr"))
-        .child(div().text_size(11).text_color(t.muted).truncate().child(subtitle(shown)))))
+      .when(hasLead, el => el.child(h_flex().id("toolbar-lead").flex_none().gap(12).items_center().on_size_change(measure("lead"))
+        .when(Boolean(sidebar?.hidden), el => el.child(iconButton("restore-sidebar", "mods/workspace-chrome/sidebar.svg", "Show sidebar")))
+        .when(showTitle, el => el.child(v_flex().id("toolbar-title").flex_none().max_w(TOOLBAR_TITLE - 12).min_w(0).justify_center()
+          .child(div().text_size(15).font_semibold().text_color(t.foreground).truncate().child(space?.name ?? "Herdr"))
+          .child(div().text_size(11).text_color(t.muted).truncate().child(subtitle(shown)))))))
       .child(div().flex_1())
-      .child(capsule().id("tab-capsule").flex_initial().min_w(0)
+      .child(capsule().id("tab-capsule").flex_initial().min_w(0).on_size_change(measure("capsule"))
+        .when(shift > 0, el => el.ml(shift)).when(shift < 0, el => el.mr(-shift))
         .child(div().relative().flex_initial().min_w(0)
           .child(h_flex().id("tab-scroll").min_w(0).gap(2).items_center().overflow_x_scroll().track_scroll(this.scroll)
             .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
@@ -440,11 +453,12 @@ export default class Tabs extends View {
           .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().bottom(-4).left(0).right(0).h(6))))
         .child(iconButton("tab-new", "mods/workspace-chrome/plus.svg", "New tab")))
       .child(div().flex_1())
-      .when(panelButtons.length > 0, el => el.child(capsule().id("panel-capsule").flex_none()
-        .children(panelButtons.map(id => iconButton(`panel-${id}`, PANELS[id][1], PANELS[id][0], panelOn(id))))))
-      .when(Boolean(w?.buttons), el => el.child(h_flex().gap(compact ? 4 : 8).flex_none().items_center()
-        .child(windowButton("minimize", "min", "Minimize"))
-        .child(windowButton("maximize", w.maximized ? "restore" : "max", w.maximized ? "Restore" : "Maximize"))
-        .child(windowButton("close-window", "close", "Close window"))));
+      .when(hasTrail, el => el.child(h_flex().id("toolbar-trail").flex_none().gap(12).items_center().on_size_change(measure("trail"))
+        .when(panelButtons.length > 0, el => el.child(capsule().id("panel-capsule").flex_none()
+          .children(panelButtons.map(id => iconButton(`panel-${id}`, PANELS[id][1], PANELS[id][0], panelOn(id))))))
+        .when(Boolean(w?.buttons), el => el.child(h_flex().gap(compact ? 4 : 8).flex_none().items_center()
+          .child(windowButton("minimize", "min", "Minimize"))
+          .child(windowButton("maximize", w.maximized ? "restore" : "max", w.maximized ? "Restore" : "Maximize"))
+          .child(windowButton("close-window", "close", "Close window"))))));
   }
 }

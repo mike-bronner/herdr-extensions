@@ -422,8 +422,8 @@ export class AgentList {
     return ring(h_flex().id(id).mt(flat ? 1 : 4).pl(inset(flat ? 8 : card.pad, on, edge)).pr(inset(8, on, edge)).py(inset(flat ? 5 : card.pad, on, edge))
       .rounded(flat ? 7 : 8).flex_none().items_stretch()
       .when(!flat, el => el.border(card.border).border_color(t.border).bg(a.focused ? t.accent : t.background))
-      .when(flat && a.focused, el => el.bg(t.accent))
-      .when(!a.focused, el => el.hover(s => s.bg(t.hover))).cursor_pointer()
+      .when(flat, el => el.bg(a.focused ? t.accent : t.hover))
+      .when(!a.focused, el => el.hover(s => s.bg(flat ? t.selected : t.hover))).cursor_pointer()
       .tooltip([where, own, machine].filter(Boolean).join(" · "))
       .on_hover((over, cx) => {
         if (over) this.hovered = a.address;

@@ -1810,6 +1810,27 @@ test("a drawn Ended row carries its mark in the source-list style and an empty m
   }
 });
 
+test("in the source-list style a resting, a hovered and a focused agent row each look different, and a focused row keeps its look under the pointer", () => {
+  live.agents = [agent(), agent({ address: "t2", pane: "p2", tab: "tab2", tab_index: 2, tab_name: "api", seq: 2, focused: true })];
+  const { nodes } = paint(false, newList(), theme, { flat: true });
+  const fills = (node) => node.calls.filter(([k]) => k === "bg").map(([, color]) => color);
+  const hoverFills = (node) => node.calls.filter(([k]) => k === "hover").map(([, declare]) => {
+    const seen = [];
+    const style = new Proxy({}, { get: (_t, k) => (...args) => { if (k === "bg") seen.push(args[0]); return style; } });
+    declare(style);
+    return seen;
+  });
+  const resting = nodes.get("agent-t1");
+  const focusedRow = nodes.get("agent-t2");
+  assert.deepEqual(hoverFills(resting).map((s) => s.length), [1], "a resting row draws one hover fill");
+  const [rest] = fills(resting);
+  const [[hover]] = hoverFills(resting);
+  const [focus] = fills(focusedRow);
+  assert.equal(fills(focusedRow).length, 1, "a focused row draws one fill");
+  assert.equal(new Set([rest, hover, focus]).size, 3, `resting ${rest}, hovered ${hover} and focused ${focus} differ`);
+  assert.deepEqual(hoverFills(focusedRow), [], "a focused row keeps its fill under the pointer");
+});
+
 test("on an empty list every key goes on to Herdr, nothing throws and the cursor stays unset", () => {
   live.agents = [];
   live.terminals = [];

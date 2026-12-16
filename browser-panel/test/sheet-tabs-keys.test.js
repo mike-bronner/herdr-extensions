@@ -123,7 +123,7 @@ const texts = (node) => (typeof node === "string" ? [node] : (node?.kids ?? []).
 const handler = (node, name, arg) => node.calls.find(([call, first]) => call === name && (arg === undefined || first === arg)).at(arg === undefined ? 1 : 2);
 const label = (node) => node.calls.find(([call]) => call === "accessibility_label")?.[1];
 const labelled = (node) => all(node).filter((n) => n.calls && label(n)).map((n) => [n, label(n)]);
-const CONTAINERS = ["sheet-tab-row", "tab-capsule", "tab-scroll", "panel-capsule", "toolbar-keys"];
+const CONTAINERS = ["sheet-tab-row", "toolbar-lead", "tab-capsule", "tab-scroll", "toolbar-trail", "panel-capsule", "toolbar-keys"];
 const controlIds = (root) => all(root).flatMap((n) => n.ids ?? []).filter((id) => !CONTAINERS.includes(id) && !id.startsWith("tab-slot-"));
 const STATUS_LABELS = ["Working", "Needs you", "Done"];
 
@@ -242,6 +242,99 @@ test("in the toolbar style, a tab at or before the active one that changes size 
     assert.deepEqual(tabs.scroll.scrolled, [5], id);
   }
   assert.ok(!find(root, "tab-t6").calls.some(([call]) => call === "on_size_change"));
+});
+
+const toolbarBlock = (layout) => {
+  layout.children[1].children[0].content.props = TOOLBAR;
+  return layout;
+};
+
+function measured(tabs, cx, sizes) {
+  const root = renderAt(tabs, cx, sizes.row);
+  for (const [id, width] of [["toolbar-lead", sizes.lead], ["toolbar-trail", sizes.trail], ["tab-capsule", sizes.capsule]]) {
+    handler(find(root, id), "on_size_change")({ width }, cx);
+  }
+  return tabs.render(cx);
+}
+
+const margins = (node) => node.calls.filter(([call]) => call === "ml" || call === "mr");
+
+test("in the toolbar style, the tab capsule moves to the window's center once the row, the title, the buttons and the capsule are measured", () => {
+  host.layout = () => toolbarBlock(layoutWith());
+  const cx = makeCx();
+  const tabs = view(TOOLBAR, cx);
+  assert.deepEqual(margins(find(tabs.render(cx), "tab-capsule")), []);
+  const root = measured(tabs, cx, { row: 1400, lead: 220, trail: 122, capsule: 300 });
+  assert.deepEqual(margins(find(root, "tab-capsule")), [["mr", 365]]);
+});
+
+test("in the toolbar style, the capsule's move reads measured sizes at the window's zoom", () => {
+  host.layout = () => toolbarBlock(layoutWith());
+  host.settings = () => ({ zoom: 2 });
+  const cx = makeCx();
+  const root = measured(view(TOOLBAR, cx), cx, { row: 2800, lead: 440, trail: 244, capsule: 600 });
+  assert.deepEqual(margins(find(root, "tab-capsule")), [["mr", 365]]);
+});
+
+test("in the toolbar style, a narrow row keeps the capsule beside the title instead of over it", () => {
+  host.layout = () => toolbarBlock(layoutWith());
+  const cx = makeCx();
+  const root = measured(view(TOOLBAR, cx), cx, { row: 1000, lead: 220, trail: 122, capsule: 300 });
+  assert.ok(find(root, "toolbar-title"));
+  assert.deepEqual(margins(find(root, "tab-capsule")), [["mr", 287]]);
+});
+
+test("in the toolbar style, the capsule stays centered between its neighbours when the layout does not place the toolbar block", () => {
+  const cx = makeCx();
+  const root = measured(view(TOOLBAR, cx), cx, { row: 1400, lead: 220, trail: 122, capsule: 300 });
+  assert.deepEqual(margins(find(root, "tab-capsule")), []);
+});
+
+test("in the toolbar style, a fixed block right of the toolbar's column moves the capsule right until it stops beside the buttons", () => {
+  host.layout = () => {
+    const layout = toolbarBlock(layoutWith());
+    layout.children.push({ id: "dock", type: "block", size: { px: 1200 }, content: { mod: "dock" } });
+    return layout;
+  };
+  const cx = makeCx();
+  const root = measured(view(TOOLBAR, cx), cx, { row: 1400, lead: 220, trail: 122, capsule: 300 });
+  assert.deepEqual(margins(find(root, "tab-capsule")), [["ml", 687]]);
+});
+
+test("in the toolbar style, with the sidebar hidden, the capsule centers on a window that starts at the row's left edge", () => {
+  host.layout = () => toolbarBlock(layoutWith({ sidebarHidden: true }));
+  const cx = makeCx();
+  const root = measured(view(TOOLBAR, cx), cx, { row: 1400, lead: 264, trail: 122, capsule: 300 });
+  assert.ok(find(find(root, "toolbar-lead"), "restore-sidebar"));
+  assert.deepEqual(margins(find(root, "tab-capsule")), [["mr", 141]]);
+});
+
+test("in the toolbar style, a row too narrow for the title draws no lead group and ignores its earlier width", () => {
+  host.layout = () => toolbarBlock(layoutWith());
+  const cx = makeCx();
+  const tabs = view(TOOLBAR, cx);
+  measured(tabs, cx, { row: 1400, lead: 220, trail: 122, capsule: 300 });
+  const narrow = renderAt(tabs, cx, 500);
+  assert.equal(find(narrow, "toolbar-lead"), null);
+  handler(find(narrow, "toolbar-trail"), "on_size_change")({ width: 122 }, cx);
+  handler(find(narrow, "tab-capsule"), "on_size_change")({ width: 200 }, cx);
+  assert.deepEqual(margins(find(tabs.render(cx), "tab-capsule")), [["mr", 119]]);
+});
+
+test("in the toolbar style, a size report asks for a redraw only when the width changes", () => {
+  host.layout = () => toolbarBlock(layoutWith());
+  const cx = makeCx();
+  let notified = 0;
+  cx.notify = () => { notified++; };
+  const root = view(TOOLBAR, cx).render(cx);
+  for (const id of ["tab-capsule", "toolbar-lead", "toolbar-trail"]) {
+    notified = 0;
+    handler(find(root, id), "on_size_change")({ width: 240 }, cx);
+    handler(find(root, id), "on_size_change")({ width: 240 }, cx);
+    assert.equal(notified, 1, id);
+    handler(find(root, id), "on_size_change")({ width: 250 }, cx);
+    assert.equal(notified, 2, id);
+  }
 });
 
 const fourStatuses = () => [{ id: "s1", active: true, tabs: [
