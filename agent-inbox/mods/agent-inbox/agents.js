@@ -80,6 +80,10 @@ function mark(t, status, compact = false) {
 }
 
 const card = { border: 1, pad: 5 };
+const onAccent = t => {
+  const ink = t.accent_foreground;
+  return { ...t, foreground: ink, muted: ink, dim: ink, working: ink, blocked: ink, done: ink, idle: ink, unknown: ink, hover: ink + "26" };
+};
 const treeIndent = card.border + card.pad;
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -309,13 +313,13 @@ export class AgentList {
     const where = whereOf(a);
     const own = label && label !== a.tab_name ? label : null;
     const title = own || where || label;
-    const color = (a.status === "idle" || a.status === "ended") && !a.focused ? t.muted : t.foreground;
+    const ink = a.focused ? onAccent(t) : t;
+    const color = (a.status === "idle" || a.status === "ended") && !a.focused ? t.muted : ink.foreground;
     const ended = a.status === "ended";
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
     return h_flex().id(`agent-${a.address}`).mt(4).pl(card.pad).pr(8).py(card.pad).rounded(8).flex_none().items_stretch()
-      .border(card.border).border_color(t.border).bg(t.background)
-      .when(a.focused, el => el.bg(t.selected))
-      .hover(s => s.bg(t.hover)).cursor_pointer()
+      .border(card.border).border_color(t.border).bg(a.focused ? t.accent : t.background)
+      .when(!a.focused, el => el.hover(s => s.bg(t.hover))).cursor_pointer()
       .tooltip([where, own, machine].filter(Boolean).join(" · "))
       .on_hover((over, cx) => {
         if (over) this.hovered = a.address;
@@ -326,28 +330,28 @@ export class AgentList {
       .child(v_flex().flex_1().min_w(0).gap(2).child(h_flex().h(20).gap(7).items_center()
         .child(div().flex_1().min_w(0).truncate().text_color(color).child(title))
         .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
-          .text_size(11.5).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
+          .text_size(11.5).text_color(folded ? ink[helperStatus] ?? ink.dim : ink.dim)
           .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
-            .hover(s => s.bg(t.hover))
+            .hover(s => s.bg(ink.hover))
             .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
           .when(folded, btn => btn.child(String(members.length)))))
         .when(this.hovered === a.address && ended, el => el
-          .child(this.action(t, `resume-${a.address}`, "mods/agent-inbox/play.svg", "Resume the chat", () => resumeChat(a.pane)))
-          .child(this.action(t, `close-${a.address}`, "mods/workspace-chrome/x.svg", "Close the tab", () => run("tab.close", { id: a.tab })))
-          .when(quietSpaces.has(a.space), el => el.child(this.action(t, `close-space-${a.address}`, "mods/agent-inbox/folder-x.svg", "Close the space", () => this.closeSpaces([a.space])))))
+          .child(this.action(ink, `resume-${a.address}`, "mods/agent-inbox/play.svg", "Resume the chat", () => resumeChat(a.pane)))
+          .child(this.action(ink, `close-${a.address}`, "mods/workspace-chrome/x.svg", "Close the tab", () => run("tab.close", { id: a.tab })))
+          .when(quietSpaces.has(a.space), el => el.child(this.action(ink, `close-space-${a.address}`, "mods/agent-inbox/folder-x.svg", "Close the space", () => this.closeSpaces([a.space])))))
         .when(this.hovered === a.address && !ended, el => el.child(
-          div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
-            .hover(s => s.bg(t.hover).text_color(t.foreground))
+          div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(ink.dim).cursor_pointer()
+            .hover(s => s.bg(ink.hover).text_color(ink.foreground))
             .tooltip(a.pinned ? "Unpin" : "Pin to the top")
             .on_click((_e, cx) => {
               cx.stop_propagation();
               this.togglePin(a, cx);
             })
             .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
-        .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-        .child(mark(t, a.status, !a.pinned)))
-      .child(figuresLine(t, a.address, machine, this.figures.of(a))));
+        .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(ink.dim).child(duration)))
+        .child(mark(ink, a.status, !a.pinned)))
+      .child(figuresLine(ink, a.address, machine, this.figures.of(a))));
   }
 
   action(t, id, icon, label, act) {

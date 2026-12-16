@@ -1726,6 +1726,19 @@ test("a remote agent with no figures yet still shows its machine on line 2", () 
   assert.deepEqual(cardLines(nodes, "devbox/t4")[1], ["devbox"]);
 });
 
+test("line 2 groups the count figures and the no upstream mark apart from the project and branch, after them", () => {
+  const holds = (node, id) => node?.id === id || (node?.children ?? []).some((child) => holds(child, id));
+  const { nodes } = carded({ t1: gitFigures({ changes: 1, unpushed: 1, upstream: false }) });
+  const groups = nodes.get("agent-t1").children[0].children[1].children;
+  const groupOf = (id) => groups.findIndex((group) => holds(group, id));
+  const branch = groupOf("branch-t1");
+  const counts = ["uncommitted-t1", "unpushed-t1", "upstream-t1"].map(groupOf);
+  assert.ok(branch >= 0);
+  assert.ok(textsIn(groups[branch]).includes("acme-shop"));
+  assert.ok(counts.every((at) => at === counts[0]), String(counts));
+  assert.ok(counts[0] > branch);
+});
+
 test("line 1 draws the helper fold control only for an agent with helpers, and on hover the pin takes the elapsed time's place", () => {
   live.store[HOSTED_KEY] = {};
   live.agents = [agent(), agent({ address: "t2", pane: "p2" })];
