@@ -1119,7 +1119,7 @@ test("each agent is read in its own terminal's folder on its own machine, a chat
   assert.equal(locate(agent({ address: "ended:chat9", pane: "chat9", space: "gone" }), inputs()), null);
 });
 
-test("figures are read once for a new folder, again when the agent moves to another folder or stops working, and otherwise only after the fallback interval while the window is active", () => {
+test("figures are read once for a new folder, again when the agent moves to another folder or stops working, and otherwise only after the fallback interval, whether the window has focus or not", () => {
   const list = new AgentFigures();
   live.terminals = [{ address: "t1", state: "live", cwd: "/work/acme" }, { address: "t2", state: "live", cwd: "/work/acme" }];
   const both = [agent(), agent({ address: "t2", pane: "p2" })];
@@ -1131,7 +1131,11 @@ test("figures are read once for a new folder, again when the agent moves to anot
   assert.deepEqual(due(FALLBACK), [], "not before the fallback interval");
   assert.deepEqual(due(FALLBACK + 1), [acme], "after the fallback interval");
   globalThis.host.window = () => ({ visible: true, active: false });
-  assert.deepEqual(due(FALLBACK * 5), [], "no fallback read while the window is not active");
+  list.checked[acme] = FALLBACK + 1;
+  assert.deepEqual(due(FALLBACK * 2 + 1), [], "not before the fallback interval in a window without focus");
+  assert.deepEqual(due(FALLBACK * 2 + 2), [acme], "after the fallback interval in a visible window without focus");
+  list.checked[acme] = FALLBACK * 5;
+  assert.deepEqual(due(FALLBACK * 5), [], "no read inside the interval");
   assert.deepEqual(due(FALLBACK * 5, [agent({ status: "idle" }), both[1]]), [acme], "the agent stopped working");
   assert.deepEqual(due(FALLBACK * 5, [agent({ status: "idle" }), both[1]]), [], "only on the change of status");
   live.terminals[0].cwd = "/work/billing";
@@ -1178,6 +1182,210 @@ test("the list draws with no git call, however often it redraws, and the timer r
   await new Promise((resolve) => setImmediate(resolve));
   await Promise.all(pending);
   assert.deepEqual(list.figures.of(agent()), gitFigures({ unpushed: 1 }));
+});
+
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+const keyOf = (cwd, machine = null) => JSON.stringify([machine, cwd]);
+const at = (address, cwd) => {
+  live.terminals = [...live.terminals.filter((t) => t.address !== address), { address, state: "live", cwd }];
+  return agent({ address, pane: address });
+};
+
+function figuresRig() {
+  const rig = { calls: [], held: [], watches: [], notes: [], peak: 0, hold: false, changes: {}, repoOf: (cwd) => `${cwd.replace(/\/src$/, "")}/.git` };
+  globalThis.host.exec = (_command, args, { cwd, on }) => {
+    rig.calls.push({ args, cwd, on });
+    const answer = () => args.includes("status")
+      ? { code: 0, stdout: `# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n${"? new.txt\n".repeat(rig.changes[cwd] ?? 0)}`, stderr: "" }
+      : rig.repoOf(cwd) ? { code: 0, stdout: `${rig.repoOf(cwd)}\n`, stderr: "" } : { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
+    if (!rig.hold) return Promise.resolve(answer());
+    return new Promise((resolve) => {
+      rig.held.push({ cwd, release: () => resolve(answer()) });
+      rig.peak = Math.max(rig.peak, rig.inFlight().length);
+    });
+  };
+  globalThis.host.watchFolder = (path) => {
+    const record = { path, cancelled: false };
+    const watch = new Promise((resolve, reject) => { record.fire = () => resolve([path]); record.fail = () => reject(new Error("cannot watch")); });
+    watch.cancel = () => { record.cancelled = true; };
+    rig.watches.push(record);
+    return watch;
+  };
+  rig.cx = { spawn: (job) => { job(rig.cx); }, notify: () => rig.notes.push(true) };
+  rig.list = new AgentFigures();
+  rig.tick = (agents) => rig.list.tick(agents, inputs(), rig.cx);
+  rig.inFlight = () => [...new Set(rig.held.map((h) => h.cwd))];
+  rig.release = () => rig.held.splice(0).forEach((h) => h.release());
+  rig.read = (cwd) => rig.calls.filter((c) => c.cwd === cwd).length;
+  rig.left = (key) => [key in rig.list.figures, key in rig.list.checked, key in rig.list.repos];
+  return rig;
+}
+
+test("when an agent leaves, its folder's figures, check time and repository go, and the watcher stops only when the last folder on that repository goes", async () => {
+  const rig = figuresRig();
+  live.terminals = [];
+  const one = at("t1", "/work/acme");
+  const two = at("t2", "/work/acme/src");
+  const three = at("t3", "/work/billing");
+  rig.tick([one, two, three]);
+  await settle();
+  assert.deepEqual(rig.watches.map((w) => w.path), ["/work/acme/.git", "/work/billing/.git"]);
+  assert.deepEqual(rig.left(keyOf("/work/acme/src")), [true, true, true]);
+  rig.tick([one, three]);
+  assert.deepEqual(rig.left(keyOf("/work/acme/src")), [false, false, false]);
+  assert.deepEqual(rig.left(keyOf("/work/acme")), [true, true, true]);
+  assert.deepEqual(rig.watches.map((w) => w.cancelled), [false, false], "another folder still uses the repository");
+  rig.tick([three]);
+  assert.deepEqual(rig.left(keyOf("/work/acme")), [false, false, false]);
+  assert.deepEqual(rig.watches.map((w) => w.cancelled), [true, false]);
+  assert.ok(!rig.list.watching.has("/work/acme/.git"));
+  assert.ok(rig.list.watching.has("/work/billing/.git"));
+});
+
+test("an agent that leaves while its folder's read is in flight leaves no figures, check time, repository or watcher, and no redraw", async () => {
+  const rig = figuresRig();
+  rig.hold = true;
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  assert.deepEqual(rig.inFlight(), ["/work/acme"]);
+  rig.tick([]);
+  rig.release();
+  await settle();
+  assert.deepEqual(rig.left(keyOf("/work/acme")), [false, false, false]);
+  assert.equal(rig.watches.length, 0);
+  assert.equal(rig.notes.length, 0);
+});
+
+test("a folder whose agent leaves before its check starts runs no git and leaves nothing behind, whether it waited in a running batch or in the queue", async () => {
+  const rig = figuresRig();
+  rig.hold = true;
+  const agents = ["a", "b", "c", "d", "e", "f"].map((name, i) => at(`t${i + 1}`, `/work/${name}`));
+  rig.tick(agents);
+  await settle();
+  assert.deepEqual(rig.inFlight(), ["/work/a", "/work/b", "/work/c", "/work/d"]);
+  rig.tick(agents.filter((_, i) => i !== 4));
+  const late = at("t7", "/work/g");
+  rig.tick([...agents.filter((_, i) => i !== 4), late]);
+  rig.tick(agents.filter((_, i) => i !== 4));
+  rig.hold = false;
+  rig.release();
+  await settle();
+  for (const cwd of ["/work/e", "/work/g"]) {
+    assert.equal(rig.read(cwd), 0, cwd);
+    assert.deepEqual(rig.left(keyOf(cwd)), [false, false, false], cwd);
+    assert.ok(!rig.watches.some((w) => w.path === `${cwd}/.git`), cwd);
+  }
+  assert.ok(rig.list.figures[keyOf("/work/f")], "the folder that stayed is still read");
+});
+
+test("a read that gives the same figures as before does not redraw the list, and a read that gives new figures does", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  assert.equal(rig.notes.length, 1);
+  rig.list.refresh([keyOf("/work/acme")], rig.cx);
+  await settle();
+  assert.equal(rig.read("/work/acme"), 4);
+  assert.equal(rig.notes.length, 1);
+  rig.changes["/work/acme"] = 2;
+  rig.list.refresh([keyOf("/work/acme")], rig.cx);
+  await settle();
+  assert.equal(rig.notes.length, 2);
+});
+
+test("an agent on a remote machine is read on that machine, gets no repository entry and is never watched", async () => {
+  const rig = figuresRig();
+  const remote = at("devbox/t4", "/srv/api");
+  rig.tick([remote]);
+  await settle();
+  assert.ok(rig.calls.length > 0 && rig.calls.every((c) => c.on === "devbox"));
+  assert.ok(rig.list.figures[keyOf("/srv/api", "devbox")]);
+  assert.deepEqual(rig.list.repos, {});
+  assert.equal(rig.watches.length, 0);
+});
+
+test("a repository watch that fails is dropped, so the next read watches the repository again", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  assert.ok(rig.list.watching.has("/work/acme/.git"));
+  rig.watches[0].fail();
+  await settle();
+  assert.ok(!rig.list.watching.has("/work/acme/.git"));
+  rig.list.refresh([keyOf("/work/acme")], rig.cx);
+  await settle();
+  assert.deepEqual(rig.watches.map((w) => w.path), ["/work/acme/.git", "/work/acme/.git"]);
+  assert.ok(rig.list.watching.has("/work/acme/.git"));
+});
+
+test("a watch that fires after its folder has left the repository reads nothing and stops watching", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  rig.tick([one]);
+  await settle();
+  rig.repoOf = () => null;
+  rig.list.refresh([keyOf("/work/acme")], rig.cx);
+  await settle();
+  assert.equal(rig.list.figures[keyOf("/work/acme")].git, false);
+  const reads = rig.calls.length;
+  rig.watches[0].fire();
+  await settle();
+  assert.equal(rig.calls.length, reads);
+  assert.equal(rig.watches.length, 1);
+  assert.ok(!rig.list.watching.has("/work/acme/.git"));
+});
+
+test("one watch fire on a repository that two folders share reads both folders, through one watcher", async () => {
+  const rig = figuresRig();
+  const one = at("t1", "/work/acme");
+  const two = at("t2", "/work/acme/src");
+  rig.tick([one, two]);
+  await settle();
+  assert.equal(rig.watches.length, 1);
+  rig.watches[0].fire();
+  await settle();
+  assert.equal(rig.read("/work/acme"), 4);
+  assert.equal(rig.read("/work/acme/src"), 4);
+  assert.deepEqual(rig.watches.map((w) => w.path), ["/work/acme/.git", "/work/acme/.git"]);
+});
+
+test("a refresh reads at most four folders at once, and still reads a folder that comes due while a run is going", async () => {
+  const rig = figuresRig();
+  rig.hold = true;
+  const agents = ["a", "b", "c", "d", "e", "f"].map((name, i) => at(`t${i + 1}`, `/work/${name}`));
+  rig.tick(agents);
+  await settle();
+  assert.equal(rig.inFlight().length, 4);
+  const late = at("t7", "/work/g");
+  rig.tick([...agents, late]);
+  while (rig.held.length) {
+    rig.release();
+    await settle();
+  }
+  assert.equal(rig.peak, 4);
+  for (const name of ["a", "b", "c", "d", "e", "f", "g"]) assert.ok(rig.list.figures[keyOf(`/work/${name}`)], name);
+});
+
+test("the timer runs no git while the window is hidden, and reads the figures while it is visible without focus", async () => {
+  const rig = figuresRig();
+  live.terminals = [{ address: "t1", state: "live", cwd: "/work/acme" }];
+  const ticks = [];
+  const context = { timer: { every: (ms, tick) => ticks.push([ms, tick]) }, spawn: (job) => { job(context); }, notify() {} };
+  const list = new AgentList(context, true);
+  await settle();
+  const [, tick] = ticks.find(([ms]) => ms === 1000);
+  globalThis.host.window = () => ({ visible: false, active: false });
+  tick(context);
+  await settle();
+  assert.equal(rig.calls.length, 0);
+  globalThis.host.window = () => ({ visible: true, active: false });
+  tick(context);
+  await settle();
+  assert.ok(rig.read("/work/acme") > 0);
+  assert.deepEqual(list.figures.of(agent()), { ...gitFigures(), project: "acme" });
 });
 
 function carded(figures) {

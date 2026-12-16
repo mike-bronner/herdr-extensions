@@ -1,4 +1,4 @@
-import { exec, watchFolder, window } from "herdr";
+import { exec, watchFolder } from "herdr";
 import { base, both, place, repoName } from "./spaces.js";
 
 export const FALLBACK = 30000;
@@ -54,6 +54,7 @@ export class AgentFigures {
     this.repos = {};
     this.keys = {};
     this.statuses = {};
+    this.used = new Set();
     this.pending = new Set();
     this.watching = new Map();
   }
@@ -66,7 +67,6 @@ export class AgentFigures {
     const keys = {};
     const statuses = {};
     const due = new Set();
-    const active = Boolean(window()?.active);
     for (const agent of list) {
       const where = locate(agent, live);
       if (!where) continue;
@@ -75,7 +75,7 @@ export class AgentFigures {
       statuses[agent.address] = agent.status;
       if (!(key in this.checked)) due.add(key);
       else if (this.statuses[agent.address] === "working" && agent.status !== "working") due.add(key);
-      else if (active && now - this.checked[key] > FALLBACK) due.add(key);
+      else if (now - this.checked[key] > FALLBACK) due.add(key);
     }
     const used = new Set(Object.values(keys));
     for (const key of new Set([...Object.keys(this.checked), ...Object.keys(this.figures)])) {
@@ -89,6 +89,7 @@ export class AgentFigures {
       this.watching.delete(repo);
       pending.cancel();
     }
+    this.used = used;
     this.keys = keys;
     this.statuses = statuses;
     return due;
@@ -122,6 +123,7 @@ export class AgentFigures {
   }
 
   async check(key, cx) {
+    if (!this.used.has(key)) return false;
     const [on, cwd] = JSON.parse(key);
     this.checked[key] = Date.now();
     let read;
