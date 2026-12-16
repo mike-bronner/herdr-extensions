@@ -24,6 +24,7 @@ const make = () => {
         if (k === "id") id = args[0];
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.drawn.push(String(args[0]));
+        if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.texts?.push([id, String(args[0])]);
         if (k === "text_color") ink = args[0];
         if (k === "child" && typeof args[0] === "string") globalThis.inked?.push([args[0], ink]);
         if (k === "frames") globalThis.drawn.push("spinner");
@@ -72,7 +73,7 @@ const { ANSWER_WAIT_MS } = await import("../mods/agent-chat/requests.js");
 const copyOf = async (name) => (await import(`../mods/agent-chat/main.js?copy=${name}`)).default;
 const { START_KEY, START_MS, startingText } = await import("../mods/agent-chat/launch.js");
 const { stops } = await import("../mods/agent-chat/card.js");
-const { PREVIEWS, THUMB, WINDOW, fills, indexOf, palette, windowStart } = await import("../mods/agent-chat/panel.js");
+const { PREVIEWS, THUMB, WINDOW, costText, fills, indexOf, palette, windowStart } = await import("../mods/agent-chat/panel.js");
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
 const { BEAT_MS, READ_LIMIT_MS } = await import("../mods/agent-chat/source.js");
@@ -258,6 +259,7 @@ async function open(props, Chat = AgentChat) {
 
 function draw(view) {
   globalThis.drawn = [];
+  globalThis.texts = [];
   globalThis.paints = [];
   globalThis.inked = [];
   globalThis.boxes = [];
@@ -2218,6 +2220,7 @@ test("a session pane shows the model and mode from state.json, falls back to ini
 
 const controlDisabled = (key) => globalThis.styles.filter(([id, kind]) => id === `chat-control-${key}` && kind === "disabled").map(([, , value]) => value);
 const kidsOf = (id) => globalThis.tree.filter(([parent]) => parent === id).map(([, kid]) => kid);
+const textAt = (id) => globalThis.texts.filter(([at]) => at === id).map(([, text]) => text).join("");
 const drawnIcons = () => globalThis.drawn.filter((item) => item.startsWith("svg:mods/agent-chat/")).map((item) => item.slice(4));
 
 test("the composer is one box with the input on top and a bottom row of attach, the model, effort and mode pickers, and send, each picker with its icon", async () => {
@@ -2479,6 +2482,300 @@ test("a remote session's folder shows in the session panel as text, with no link
   panelKeyDown("enter", cx);
   await settle();
   assert.ok(!calls.some(([kind, command]) => kind === "exec" && command === "/usr/bin/open"));
+});
+
+const PANEL_PR = { status: "found", number: 42, title: "Show the session panel", state: "OPEN", author: "octocat", comments: 3, url: "https://github.com/acme/repo/pull/42" };
+const panelSections = () => kidsOf("chat-session-panel").filter((id) => id.startsWith("chat-session-"));
+
+test("the session panel shows a Git section with the upstream and its counts and the found pull request, and a local chat names no machine", async () => {
+  const { view, cx } = await panelPane();
+  hostAppend(SESSION_ID, [], { machine: "studio.local", upstream: { name: "origin/feat/panel", ahead: 2, behind: 1 }, pr: PANEL_PR });
+  await view.source.tick();
+  clickOn("chat-compose-session", cx);
+  const text = draw(view).split("\n");
+  assert.deepEqual(panelSections(), ["chat-session-facts", "chat-session-git"]);
+  assert.deepEqual(kidsOf("chat-session-git").filter((id) => id.startsWith("chat-session-")), ["chat-session-upstream", "chat-session-pr"]);
+  for (const value of ["Show the session panel", "origin/feat/panel"]) assert.ok(text.some((line) => line.includes(value)), value);
+  assert.ok(text.some((line) => line.includes("octocat")));
+  assert.ok(!text.some((line) => line.includes("studio.local")), "a local chat's machine is this computer");
+  const head = () => draw(view).split("\n").find((line) => line.includes("#42"));
+  const open = head();
+  hostAppend(SESSION_ID, [], { pr: { ...PANEL_PR, state: "MERGED" } });
+  await view.source.tick();
+  assert.notEqual(head(), open, "the pull request's state shows");
+  const upstream = () => draw(view).split("\n").find((line) => line.includes("origin/feat/panel"));
+  const level = upstream();
+  for (const counts of [{ ahead: 5, behind: 1 }, { ahead: 2, behind: 7 }]) {
+    hostAppend(SESSION_ID, [], { upstream: { name: "origin/feat/panel", ...counts } });
+    await view.source.tick();
+    assert.notEqual(upstream(), level, JSON.stringify(counts));
+  }
+  const comments = () => draw(view).split("\n").find((line) => line.includes("octocat"));
+  const three = comments();
+  hostAppend(SESSION_ID, [], { pr: { ...PANEL_PR, state: "MERGED", comments: 9 } });
+  await view.source.tick();
+  assert.notEqual(comments(), three, "the comment count shows");
+});
+
+test("the pull request link opens its URL on a click or o, and a URL that will not open gives an error", async () => {
+  const { view, cx, opens, opened } = await panelPane();
+  hostAppend(SESSION_ID, [], { pr: PANEL_PR });
+  await view.source.tick();
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  clickOn("chat-session-pr-link", cx);
+  await until(() => opened().length === 1);
+  assert.deepEqual(opened(), [[PANEL_PR.url]]);
+  panelKeyDown("o", cx);
+  await until(() => opened().length === 2);
+  await settle();
+  assert.deepEqual(notes, []);
+  opens.push({ code: 1, stdout: "", stderr: "no" });
+  panelKeyDown("o", cx);
+  await until(() => notes.length === 1);
+  assert.equal(notes[0].level, "error");
+});
+
+test("a pull request whose URL is not https shows its title as text, and neither a click nor o opens anything", async () => {
+  const { view, cx, opened } = await panelPane();
+  hostAppend(SESSION_ID, [], { pr: { ...PANEL_PR, url: "http://github.com/acme/repo/pull/42" } });
+  await view.source.tick();
+  clickOn("chat-compose-session", cx);
+  const text = draw(view).split("\n");
+  assert.ok(text.includes("Show the session panel"));
+  assert.ok(!hasId("chat-session-pr-link"));
+  panelKeyDown("o", cx);
+  await settle();
+  assert.deepEqual(opened(), []);
+});
+
+const PANEL_UNSAFE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/;
+
+test("bidi controls in the branch, folder, model and mode never reach the panel or the branch below the box, and the folder link opens the real folder", async () => {
+  const { view, cx, opened } = await panelPane();
+  const folder = join(h, "a\u202eb");
+  mkdirSync(folder);
+  hostAppend(SESSION_ID, [], { cwd: folder, branch: "feat/\u202epanel\u2066", model: "claude-\u202eopus", permission_mode: "plan\u200f" });
+  await view.source.tick();
+  await until(() => view.chat.folder === folder);
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  for (const id of ["chat-session-folder-link", "chat-session-branch-value", "chat-session-model-value", "chat-session-mode-value", "chat-branch-name"]) assert.ok(textAt(id) && !PANEL_UNSAFE.test(textAt(id)), id);
+  assert.equal(textAt("chat-session-branch-value"), "feat/panel");
+  assert.equal(textAt("chat-branch-name"), "feat/panel");
+  assert.equal(textAt("chat-session-folder-link"), join(h, "ab"));
+  clickOn("chat-session-folder-link", cx);
+  await until(() => opened().length === 1);
+  assert.deepEqual(opened(), [["-a", "Finder", folder]]);
+});
+
+test("bidi controls and separators in the host's model and mode never reach the model and mode buttons or the model list, and a pick still sends the raw model", async () => {
+  const { view, cx } = await sessionPane();
+  const model = "claude-\u202eopus\u2028x\u2029\u200e\u200f\u061c";
+  const mode = "plan\u202e\u2028x\u2029\u200e\u200f\u061c";
+  const models = [{ value: model, displayName: "Opus\u202e\u2066\u2028name\u2029\u200e\u200f\u061c" }, { value: "son\u202enet", displayName: "\u202e\u2066" }, { value: "\u202e\u200f", displayName: "\u2066" }];
+  await hostInit(view, { ...INIT_REPLY, models });
+  hostAppend(SESSION_ID, [], { model, permission_mode: mode });
+  await view.source.tick();
+  await until(() => view.chat.model === model && view.chat.mode === mode);
+  draw(view);
+  for (const id of ["chat-control-model-label", "chat-control-mode-label"]) assert.ok(textAt(id) && !PANEL_UNSAFE.test(textAt(id)), id);
+  clickOn("chat-control-model", cx);
+  draw(view);
+  for (const id of models.map((_entry, n) => `chat-control-option-${n}-label`)) assert.ok(textAt(id) && !PANEL_UNSAFE.test(textAt(id)), id);
+  clickOn("chat-control-option-0", cx);
+  await settle();
+  await until(() => controlFiles("set_model").length === 1);
+  assert.equal(controlFiles("set_model")[0].model, model);
+});
+
+test("a mode made only of bidi controls still draws a mode button label", async () => {
+  const { view } = await sessionPane();
+  hostAppend(SESSION_ID, [], { permission_mode: "\u202e" });
+  await view.source.tick();
+  await until(() => view.chat.mode === "\u202e");
+  draw(view);
+  assert.ok(textAt("chat-control-mode-label"));
+  assert.ok(!PANEL_UNSAFE.test(textAt("chat-control-mode-label")));
+});
+
+test("a folder holding a bidi override that will not open gives an error notice with no bidi control, and open still gets the real folder", async () => {
+  const { view, cx, opens, opened } = await panelPane();
+  const folder = join(h, "a\u202eb\u2028c\u2029d\u200e\u200f\u061c");
+  mkdirSync(folder);
+  hostAppend(SESSION_ID, [], { cwd: folder });
+  await view.source.tick();
+  await until(() => view.chat.folder === folder);
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  opens.push({ code: 1, stdout: "", stderr: "no" });
+  clickOn("chat-session-folder-link", cx);
+  await until(() => notes.length === 1);
+  assert.deepEqual(opened(), [["-a", "Finder", folder]]);
+  assert.equal(notes[0].level, "error");
+  assert.ok(notes[0].body.includes(join(h, "ab c d")));
+  assert.ok(!PANEL_UNSAFE.test(notes[0].body));
+});
+
+test("bidi controls and separators in the pull request's title and author never reach the panel", async () => {
+  const { view, cx } = await panelPane();
+  hostAppend(SESSION_ID, [], { pr: { ...PANEL_PR, title: "Fix \u202euser\u2066 admin\u2028now", author: "evil\u202dname\u2029" } });
+  await view.source.tick();
+  clickOn("chat-compose-session", cx);
+  const text = draw(view);
+  assert.ok(!/[\u202a-\u202e\u2066-\u2069\u2028\u2029]/.test(text));
+  assert.ok(text.split("\n").some((line) => /Fix\s*user\s*admin\s*now/.test(line)));
+  assert.ok(text.split("\n").some((line) => line.includes("evilname")));
+});
+
+test("a remote chat's Git section names the host's machine", async () => {
+  const { view, cx } = await remotePane({ state: { cwd: "/srv/site", machine: "vps.example", upstream: { name: "origin/main", ahead: 0, behind: 0 } } });
+  clickOn("chat-compose-session", cx);
+  const text = draw(view).split("\n");
+  assert.deepEqual(kidsOf("chat-session-git").filter((id) => id.startsWith("chat-session-")), ["chat-session-machine", "chat-session-upstream"]);
+  assert.ok(text.includes("vps.example"));
+});
+
+test("the session panel lists the session's sub-agents with their status in an Agents section, one row for each row of the crew strip", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: { tasks: [listedTask("a1"), listedTask("b1", { subagent_type: null, task_type: "local_bash", usage: null })] } });
+  await until(() => crewOf(view, "a1"));
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  assert.ok(panelSections().includes("chat-session-agents"));
+  const strip = view.crew().filter((agent) => agent.agentId !== LEAD_ID).map((agent) => `chat-session-agent-${agent.agentId}`);
+  assert.deepEqual(kidsOf("chat-session-agents").filter((id) => id.startsWith("chat-session-agent-")), strip);
+  hostAppend(SESSION_ID, [taskLine({ subtype: "task_notification", task_id: "a1", status: "completed" })]);
+  await view.source.tick();
+  await until(() => crewOf(view, "a1")?.status === "done");
+  draw(view);
+  assert.equal(textAt("chat-session-agent-a1-status"), crewOf(view, "a1").status, "the ended agent shows the strip's status");
+});
+
+test("a bidi override in a sub-agent's type never reaches its name in the Agents section or the strip", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: { tasks: [listedTask("a1", { subagent_type: "evil\u202ename\u2066" })] } });
+  await until(() => crewOf(view, "a1"));
+  clickOn("chat-compose-session", cx);
+  const text = draw(view);
+  assert.ok(!PANEL_UNSAFE.test(text));
+  assert.equal(textAt("chat-session-agent-a1-name"), "evilname");
+  assert.equal(textAt("agent-a1-name"), "evilname");
+});
+
+test("the session panel shows a Stats section with each model's tokens, the cost the strip adds up to, and the run time", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: { started_at: Date.now() - 125000, tasks: [listedTask("a1")] } });
+  const spend = { session_id: SESSION_ID, spend: { session: SESSION_ID, folder: "/projects/x", main: { offset: 1, ino: 1, recent: [], models: { "claude-opus-5-5": 9000 } }, agents: { a1: { offset: 1, ino: 2, recent: [], models: { "claude-haiku-5-5": 4000 }, tool_use_id: "toolu_a1" } } } };
+  const modelUsage = { "claude-opus-5-5": { inputTokens: 1000, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.5 }, "claude-haiku-5-5": { inputTokens: 1000, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.1 } };
+  hostAppend(SESSION_ID, [{ kind: "sdk", at: Date.now() + 1000, msg: { type: "result", subtype: "success", modelUsage } }], spend);
+  await view.source.tick();
+  await until(() => Number.isFinite(view.feed.stats().cost));
+  clickOn("chat-compose-session", cx);
+  const text = draw(view).split("\n");
+  assert.ok(panelSections().includes("chat-session-stats"));
+  assert.deepEqual(kidsOf("chat-session-stats").filter((id) => id.startsWith("chat-session-")), ["chat-session-model-0", "chat-session-model-1", "chat-session-cost", "chat-session-ran"]);
+  for (const model of ["claude-opus-5-5", "claude-haiku-5-5"]) assert.ok(text.includes(model), model);
+  const strip = view.crew().reduce((sum, agent) => sum + (agent.spent ?? 0), 0);
+  assert.ok(Math.abs(view.feed.stats().cost - strip) < 1e-12, "the cost is the strip's spends added up");
+  assert.ok(text.includes(costText(strip)));
+});
+
+test("a bidi override or isolate in a model name never reaches its row in the Stats section", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: { started_at: Date.now() - 125000 } });
+  const spend = { session_id: SESSION_ID, spend: { session: SESSION_ID, folder: "/projects/x", main: { offset: 1, ino: 1, recent: [], models: { "claude-\u202eopus\u2066-5-5\u200e\u200f\u061c\u2029": 9000 } }, agents: {} } };
+  hostAppend(SESSION_ID, [], spend);
+  await view.source.tick();
+  await until(() => view.feed.stats().models?.length === 1);
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  assert.ok(hasId("chat-session-model-0"));
+  assert.equal(textAt("chat-session-model-0-name"), "claude-opus-5-5");
+  assert.ok(!PANEL_UNSAFE.test(textAt("chat-session-model-0-name")));
+});
+
+test("while the session panel is open the clock re-draws it, so the run time moves, it stops at the end of the run, and a closed panel asks for no redraw", async (t) => {
+  const { view, cx } = await panelPane();
+  hostAppend(SESSION_ID, [], { started_at: Date.now() - 65000 });
+  await view.source.tick();
+  await until(() => Number.isFinite(view.chat.startedAt));
+  const tick = () => {
+    const ticks = cx.notified;
+    cx.timers[1000](cx);
+    return cx.notified - ticks;
+  };
+  assert.equal(view.crew().length + (view.timing() ? 1 : 0), 0, "nothing else on the pane asks the clock to draw");
+  assert.equal(tick(), 0);
+  clickOn("chat-compose-session", cx);
+  const ran = () => {
+    draw(view);
+    return textAt("chat-session-ran-value");
+  };
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const running = ran();
+  assert.ok(running);
+  t.mock.timers.tick(5000);
+  assert.equal(tick(), 1);
+  assert.notEqual(ran(), running, "the run time moves while the run goes");
+  t.mock.timers.reset();
+  hostAppend(SESSION_ID, [], { ended: { reason: "exited", at: Date.now() } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  assert.ok(Number.isFinite(view.chat.stopped));
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const before = ran();
+  assert.ok(before);
+  t.mock.timers.tick(5000);
+  assert.equal(tick(), 1, "the open panel still asks for a redraw");
+  assert.equal(ran(), before, "the run time no longer moves once the run ended");
+  t.mock.timers.reset();
+  panelKeyDown("escape", cx);
+  assert.equal(view.panel, null);
+  assert.equal(tick(), 0, "a closed panel asks the clock for no redraw");
+});
+
+test("a host that writes no machine, upstream, pr, tasks or spend, or null for each, gives a panel with only the session facts", async () => {
+  const { view, cx } = await panelPane();
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  assert.deepEqual(panelSections(), ["chat-session-facts"]);
+  hostAppend(SESSION_ID, [], { machine: null, upstream: null, pr: null, tasks: null, spend: null, started_at: null });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(panelSections(), ["chat-session-facts"]);
+  hostAppend(SESSION_ID, [], { pr: { status: "unavailable" }, upstream: { name: "origin/main" } });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(panelSections(), ["chat-session-facts"]);
+  const { view: remote, cx: remoteCx } = await remotePane({ state: { cwd: "/srv/site", machine: null, upstream: null, pr: null, tasks: null, spend: null } });
+  clickOn("chat-compose-session", remoteCx);
+  draw(remote);
+  assert.deepEqual(panelSections(), ["chat-session-facts"]);
+});
+
+test("Git, Agents and Stats that showed leave the panel once the host writes null for them, with no error", async () => {
+  const shown = { cwd: "/srv/site", session_id: SESSION_ID, machine: "vps.example", upstream: { name: "origin/main", ahead: 1, behind: 0 }, pr: PANEL_PR, tasks: [listedTask("a1")], spend: { session: SESSION_ID, folder: "/srv/site", main: { offset: 1, ino: 1, recent: [], models: { "claude-opus-5-5": 9000 } }, agents: {} }, started_at: Date.now() - 65000 };
+  const base = { protocol: 1, version: OWN.version, id: SESSION_ID, run: 1, pid: HOST_PID, beat_at: Date.now(), session_state: "idle", first_seq: 1, segments: [{ first: 1, bytes: 10 }], requests: [], queue: { paused: false, items: [] }, ended: null, ...shown };
+  const nulls = { machine: null, upstream: null, pr: null, tasks: null, spend: null, started_at: null };
+  const reply = (state) => ({ code: 0, stdout: JSON.stringify({ protocol: 1, run: state.run, from: 1, next: 1, gap: false, lines: [], live: null, state, alive: true, init: null }), stderr: "" });
+  let answer;
+  const { view, cx } = await remotePane({ state: shown, wait: () => new Promise((resolve) => (answer = resolve)) });
+  await until(() => view.feed.agents().length === 1 && answer);
+  clickOn("chat-compose-session", cx);
+  draw(view);
+  assert.deepEqual(panelSections(), ["chat-session-facts", "chat-session-git", "chat-session-agents", "chat-session-stats"]);
+  assert.deepEqual(kidsOf("chat-session-git").filter((id) => id.startsWith("chat-session-")), ["chat-session-machine", "chat-session-upstream", "chat-session-pr"]);
+  const sameRun = answer;
+  answer = null;
+  sameRun(reply({ ...base, ...nulls }));
+  await until(() => view.chat.pr === null && view.chat.startedAt === null && answer);
+  draw(view);
+  assert.deepEqual(panelSections(), ["chat-session-facts", "chat-session-agents"], "an agent the run listed stays listed, as the strip keeps it");
+  const exec = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => (args[1] === "tail" && !args.includes("--wait") ? reply({ ...base, ...nulls, run: 2 }) : exec(command, args, options));
+  answer(reply({ ...base, ...nulls, run: 2 }));
+  await until(() => view.feed.agents().length === 0);
+  draw(view);
+  assert.deepEqual(panelSections(), ["chat-session-facts"]);
+  assert.deepEqual(notes, []);
+  assert.ok(!view.chat.end);
 });
 
 test("the composer shows only the cost when a result has no context window, and only the context when it has no cost", async () => {

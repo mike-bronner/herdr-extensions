@@ -205,6 +205,34 @@ that contract.
     Finder, on a click or Enter. A folder that is gone, is not a folder or
     does not open gives an error notice. On another machine, the folder
     shows as text.
+  - A Git section shows the machine of a session on another machine, the
+    branch's upstream with the commits ahead and behind it, and the
+    branch's pull request: its number, state (open, closed or merged),
+    title, author and comment count. The counts come from the host's last
+    read, and the host never fetches.
+  - The pull request's title is a link that opens the pull request in the
+    browser, on a click or `o`. Only an `https://` link opens. A link that
+    does not open gives an error notice.
+  - Bidi override, embedding, isolate and mark characters are removed from
+    every value the panel shows from the host: the folder, branch, model,
+    mode, the Git values, the agents' names and steps, and the model names
+    in Stats. A line or paragraph separator shows as a space, so no value
+    can reorder or split the panel's text. The folder link still opens the
+    folder's real path. The branch, model and mode below the box, the
+    names in the model list, and the notice for a folder that will not
+    open get the same cleanup, and a model pick still sends the model's
+    real name.
+  - An Agents section lists every sub-agent and background task of the
+    session with its status, as the strip below the box shows it: running,
+    done, failed, or what it waits for. Unlike the strip, it keeps an ended
+    agent listed.
+  - A Stats section shows the tokens of each model over the whole session,
+    the estimated cost, and the run time of the host's current run. The
+    cost is the sum of the spend the strip shows for each agent, so it
+    shows only once each model has a rate.
+  - A host before 1.16.0 writes no machine, upstream or pull request, and a
+    value the host leaves empty or cannot read is left out. A section with
+    nothing to show is left out.
 - Shows the git branch of the session's folder below the box. The host reads
   it at start and after each turn, on the session's machine.
 - Stays at the bottom as new rows arrive. Scroll up to read, and it stops
@@ -601,6 +629,7 @@ offers only the side the pane does not show now.
 | Key | What it does |
 | --- | --- |
 | Enter or Space | Open the session's folder |
+| `o` | Open the pull request |
 | Esc or `p` | Close the panel |
 
 ### Keys in the full image view

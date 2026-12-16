@@ -2,10 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { LEAD_ID, crewHeading, waitingFor } from "../mods/agent-chat/doing.js";
-import { DONE_MS, FAILED_MS } from "../mods/agent-chat/panel.js";
+import { DONE_MS, FAILED_MS, crewLine } from "../mods/agent-chat/panel.js";
 import { TASK_LIMIT } from "../mods/agent-chat/stream.js";
 import { askerOf } from "../mods/agent-chat/requests.js";
-import { createTasks, sessionCrew, sessionHeading } from "../mods/agent-chat/tasks.js";
+import { agentLine, createTasks, sessionAgents, sessionCrew, sessionHeading } from "../mods/agent-chat/tasks.js";
 
 const BEAT = 1795430400000;
 const recorded = (name) => readFileSync(new URL(`./fixtures/stream/${name}.wire.jsonl`, import.meta.url), "utf8").split("\n").filter(Boolean).map((raw) => JSON.parse(raw)).filter((line) => line.dir === "out" && String(line.msg?.subtype).startsWith("task_"));
@@ -22,6 +22,14 @@ test("the first state.json of a run draws every listed task at once as a running
   const [agent, bash] = store.agents();
   assert.deepEqual([agent.agentId, agent.status, agent.type, agent.description, agent.started, agent.tokens], ["a1", "running", "workbench-dev-team:watson", "Task a1", BEAT - 5000, 1200]);
   assert.deepEqual([bash.agentId, bash.status, bash.type, bash.started, bash.tokens], ["b1", "running", "Bash", BEAT - 5000, null]);
+});
+
+test("a bidi override or separator in a task's subagent_type never reaches the agent's name", () => {
+  const store = createTasks();
+  store.state(state([listed("a1", { subagent_type: "evil\u202e\u2066name\u2028" }), listed("b1", { subagent_type: "\u202e", task_type: "local_bash" })]));
+  const [agent, bash] = store.agents();
+  assert.equal(crewLine(agent, BEAT).name, "evilname");
+  assert.equal(bash.type, "Bash", "a type of only bidi controls counts as none");
 });
 
 test("a later state.json of the same run changes no row, so the rows follow the log from then on", () => {
@@ -401,4 +409,55 @@ test("a row that waits with no open card is listed with the running rows, and th
   const carded = crewOf({ state: "requires_action", tasks, cards: [card] });
   assert.equal(sessionHeading(carded, [card]), crewHeading(carded), "a carded wait is counted and not listed as running");
   assert.equal(sessionHeading(carded, [card, approval("p-2")]), crewHeading(carded, 2));
+});
+
+test("stats sums each model's tokens over the main agent and every sub-agent, the most tokens first", () => {
+  const store = createTasks();
+  store.state(state([listed("a1")]));
+  store.counted(totals({ "claude-opus-5-5": 1000, "claude-haiku-5-5": 50 }, { a1: agentTotals({ "claude-haiku-5-5": 2000 }), gone: agentTotals({ "claude-opus-5-5": 500 }, { done: true }) }));
+  assert.deepEqual(store.stats().models, [{ model: "claude-haiku-5-5", tokens: 2050 }, { model: "claude-opus-5-5", tokens: 1500 }]);
+});
+
+test("the stats cost is the sum of the spend the strip shows for the main agent and each sub-agent", () => {
+  const store = createTasks();
+  store.state(state([listed("a1"), listed("b1")]));
+  store.counted(totals({ "claude-opus-5-5": 1000, "claude-haiku-5-5": 1000 }, { a1: agentTotals({ "claude-haiku-5-5": 2000 }), b1: agentTotals({ "claude-opus-5-5": 300 }) }));
+  assert.equal(store.stats().cost, null, "no cost before a rate exists, as the strip shows a dash");
+  store.line(sdk(result({ "claude-haiku-5-5": spent(0.01, 10000), "claude-opus-5-5": spent(3, 100000) }), BEAT + 1));
+  const strip = store.lead().spent + store.agents().reduce((sum, row) => sum + row.spent, 0);
+  assert.ok(Math.abs(store.stats().cost - strip) < 1e-12, `${store.stats().cost} against ${strip}`);
+});
+
+test("stats is empty with no cost when the host wrote no spend, or spend of another session", () => {
+  const store = createTasks();
+  assert.deepEqual(store.stats(), { models: [], cost: null });
+  store.counted({ session_id: SPEND_SESSION, spend: null });
+  assert.deepEqual(store.stats(), { models: [], cost: null });
+  store.counted({ ...totals({ "claude-opus-5-5": 1000 }), session_id: "99999999-2222-4333-8444-555555555555" });
+  assert.deepEqual(store.stats(), { models: [], cost: null });
+  store.counted(totals({ "claude-opus-5-5": "many", x: -3 }, { a1: { models: null } }));
+  assert.deepEqual(store.stats().models, []);
+});
+
+test("sessionAgents lists every sub-agent the session knows, an ended one past the strip's time included, with the strip's status", () => {
+  const tasks = [row("a1"), row("a2", { status: "done", last: BEAT - DONE_MS - 1 }), row("a3", { status: "error", last: BEAT - FAILED_MS - 1 })];
+  const agents = sessionAgents({ tasks, cards: [] });
+  assert.deepEqual(agents.map((agent) => agent.agentId), ["a1", "a2", "a3"]);
+  assert.deepEqual(agents.map((agent) => agentLine(agent, BEAT).status), ["running", "done", "failed"]);
+  const crew = crewOf({ tasks: tasks.slice(0, 1) }).filter((agent) => agent.agentId !== LEAD_ID);
+  assert.deepEqual(crew.map((agent) => agentLine(agent, BEAT)), agents.slice(0, 1).map((agent) => agentLine(agent, BEAT)), "a row both list shows reads the same");
+  assert.deepEqual(sessionAgents({ tasks: null, cards: null }), []);
+});
+
+test("sessionAgents marks a sub-agent that asked as waiting, the way the strip marks it", () => {
+  const tasks = [row("a1"), row("a2")];
+  const cards = [question("q-1"), approval("p-2", { agent_id: "a2" })];
+  const agents = sessionAgents({ tasks, cards });
+  const crew = crewOf({ state: "requires_action", tasks, cards });
+  const line = (list, id) => agentLine(list.find((agent) => agent.agentId === id), BEAT);
+  assert.equal(line(agents, "a2").status, "waiting");
+  assert.equal(line(agents, "a2").note, waitingFor(cards[1]));
+  assert.equal(line(agents, "a1").status, "running");
+  for (const id of ["a1", "a2"]) assert.deepEqual(line(agents, id), line(crew, id), id);
+  assert.deepEqual(agentLine(row("a9"), BEAT), crewLine(row("a9"), BEAT), "a row that waits on nothing is the strip's own line");
 });

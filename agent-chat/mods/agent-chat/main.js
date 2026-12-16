@@ -21,15 +21,15 @@ import { createSource, streamSink } from "./source.js";
 import { createTrace } from "./trace.js";
 import { upgradeDue } from "./upgrade.js";
 import { EMPTY_KEY, SWEEP_MS, sweep } from "./sweep.js";
-import { createTasks, sessionCrew, sessionHeading } from "./tasks.js";
+import { agentLine, createTasks, sessionAgents, sessionCrew, sessionHeading } from "./tasks.js";
 import { createStream } from "./stream.js";
 import { STARTING_LIST, endsSession, isCommandsChanged, matching, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
 import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, sendButton, usageShown } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
-import { panelKey, sessionFacts } from "./session.js";
+import { gitFacts, linkable, panelKey, plain, sessionFacts, statFacts } from "./session.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, bubbleOf, callState, crewLine, codeFence, detailView, failureOf, fenced, fills, folded, follow, iconOf, indexOf, inert, keyAction, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tookText, windowStart } from "./panel.js";
+import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, bubbleOf, callState, codeFence, costText, detailView, duration, failureOf, fenced, fills, folded, follow, iconOf, indexOf, inert, keyAction, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tokenText, tookText, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CLOCK_MS = 1000;
@@ -72,6 +72,7 @@ const DOCK_SHADOW_ALPHA = 0x2a;
 const DOCK_SHADOW = Array.from({ length: DOCK_SHADOW_ROWS }, (_v, n) => `#000000${Math.round(DOCK_SHADOW_ALPHA * ((n + 1) / DOCK_SHADOW_ROWS) ** 2).toString(16).padStart(2, "0")}`);
 const SESSION_LABEL_WIDTH = 64;
 const OPEN_MS = 10000;
+const PR_STATES = { OPEN: "Open", CLOSED: "Closed", MERGED: "Merged" };
 const ringIcon = (step) => `mods/agent-chat/ring-${step}.svg`;
 const icon = (name) => `mods/agent-chat/${name}.svg`;
 const disclosure = (open) => icon(open ? "chevron-down" : "chevron-right");
@@ -1045,7 +1046,7 @@ export default class AgentChat extends View {
         if (this.closed) return;
         if (outcome.failure) return show({ busy: false, failure: outcome.failure });
         this.source?.close();
-        this.chatChanged({ end: null, resume: null, attached: false, link: true, put: false }, cx);
+        this.chatChanged({ end: null, stopped: null, resume: null, attached: false, link: true, put: false }, cx);
         this.attachChat(outcome.ready, cx);
       } finally {
         this.upgrading = false;
@@ -1142,7 +1143,7 @@ export default class AgentChat extends View {
     const outbox = this.held?.outbox ?? createOutbox();
     this.held = null;
     const tasks = createTasks();
-    const feed = { ready: false, version: (this.feed?.version ?? 0) + 1, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => ({ ...sink.stream().lead(), ...tasks.lead() }), agents: () => tasks.agents(), result: () => sink.stream().session().result };
+    const feed = { ready: false, version: (this.feed?.version ?? 0) + 1, files: { main: null }, turns: () => [...sink.stream().turns(), ...outbox.turns()], lead: () => ({ ...sink.stream().lead(), ...tasks.lead() }), agents: () => tasks.agents(), stats: () => tasks.stats(), result: () => sink.stream().session().result };
     const changed = (patch = {}) => this.chatChanged(patch, cx);
     const learn = (take) => {
       take(this.known);
@@ -1171,8 +1172,8 @@ export default class AgentChat extends View {
         const counted = tasks.counted(state);
         if (requests.state(state)) this.requestCards(cx);
         const queued = outbox.state(state);
-        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, branch: textOf(state.branch) ?? null, configDir: absolute(state.config_dir) ? state.config_dir : null, ...(machine ? {} : { cwd: state.cwd }) };
-        const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session", "pid", "branch", "configDir"].some((key) => patch[key] !== this.chat[key]);
+        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, branch: plain(state.branch) || null, configDir: absolute(state.config_dir) ? state.config_dir : null, hostName: textOf(state.machine) ?? null, upstream: state.upstream ?? null, pr: state.pr ?? null, startedAt: Number.isFinite(state.started_at) ? state.started_at : null, ...(machine ? {} : { cwd: state.cwd }) };
+        const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session", "pid", "branch", "configDir", "hostName", "startedAt"].some((key) => patch[key] !== this.chat[key]) || ["upstream", "pr"].some((key) => JSON.stringify(patch[key]) !== JSON.stringify(this.chat[key] ?? null));
         if (!upgradeTried && upgradeDue(state, ready.version) && !outbox.busy() && !controls.busy()) {
           upgradeTried = true;
           this.upgradeHost(cx);
@@ -1188,14 +1189,14 @@ export default class AgentChat extends View {
         closeCards();
         const upgrading = this.upgrading && end.reason === "stopped";
         this.upgrading = upgrading;
-        changed({ end: { kind: "ended", ...end, ...(upgrading ? { upgrade: true } : {}) } });
+        changed({ end: { kind: "ended", ...end, ...(upgrading ? { upgrade: true } : {}) }, stopped: Date.now() });
         if (upgrading) this.resume(cx);
       },
       missing: () => {
         outbox.end("no-host");
         closeCards();
         this.upgrading = false;
-        changed({ end: { kind: "missing" } });
+        changed({ end: { kind: "missing" }, stopped: Date.now() });
       },
       mismatch: (protocol) => {
         closeCards();
@@ -1888,7 +1889,7 @@ export default class AgentChat extends View {
   }
 
   controlOptions(key, shown) {
-    if (key === "model") return this.models.map((entry) => ({ value: entry.value, label: entry.label, on: entry.value === shown.model?.value }));
+    if (key === "model") return this.models.map((entry) => ({ value: entry.value, label: plain(entry.label) || plain(entry.value) || "Model", on: entry.value === shown.model?.value }));
     if (key === "mode") return MODES.map((mode) => ({ value: mode, label: modeLabel(mode), on: mode === shown.mode }));
     const efforts = shown.model ? shown.model.efforts : this.models.length ? this.models.reduce((common, entry) => common.filter((level) => entry.efforts.includes(level)), EFFORTS) : [];
     return (efforts.length ? [null, ...efforts] : []).map((effort) => ({ value: effort, label: effortLabel(effort), on: effort === shown.effort }));
@@ -1942,7 +1943,7 @@ export default class AgentChat extends View {
     if (window()?.visible === false) return;
     this.observe();
     const heal = this.stick.pinned && this.list.length && !atEnd(this.scroll);
-    if (this.crew().length || heal || this.timing()) cx.notify();
+    if (this.crew().length || heal || this.timing() || this.panel) cx.notify();
     if (heal) this.recheck(cx);
   }
 
@@ -2079,15 +2080,25 @@ export default class AgentChat extends View {
     const act = panelKey(event);
     if (act === "close") this.closePanel(cx);
     else if (act === "open") this.openFolder(cx);
+    else if (act === "pr") this.openPr(cx);
+  }
+
+  openPr(cx) {
+    const url = gitFacts(this.chat).find((fact) => fact.key === "pr")?.url;
+    if (!url) return;
+    cx.spawn(async () => {
+      const opened = await exec("/usr/bin/open", [url], { timeout: OPEN_MS }).catch(() => null);
+      if (opened?.code !== 0) notify({ title: "Agent chat", body: `The pull request ${url} could not be opened.`, level: "error" });
+    });
   }
 
   openFolder(cx) {
-    const folder = sessionFacts(this.chat).find((fact) => fact.link)?.value;
+    const folder = linkable(this.chat.folder, this.chat.machine) ? this.chat.folder : null;
     if (!folder) return;
     cx.spawn(async () => {
       const folderFound = (await exec("/bin/test", ["-d", folder], { timeout: OPEN_MS }).catch(() => null))?.code === 0;
       const opened = folderFound ? await exec("/usr/bin/open", ["-a", "Finder", folder], { timeout: OPEN_MS }).catch(() => null) : null;
-      if (opened?.code !== 0) notify({ title: "Agent chat", body: `The session's folder ${folder} could not be opened.`, level: "error" });
+      if (opened?.code !== 0) notify({ title: "Agent chat", body: `The session's folder ${plain(folder)} could not be opened.`, level: "error" });
     });
   }
 
@@ -2116,7 +2127,71 @@ export default class AgentChat extends View {
               this.closePanel(cx);
             })
             .child("×")))
-        .children([this.sessionFacts(t, facts)]));
+        .children([this.sessionFacts(t, facts), ...this.panelSections(t)]));
+  }
+
+  panelSections(t) {
+    const now = Date.now();
+    const git = gitFacts(this.chat);
+    const agents = this.feed?.ready ? sessionAgents({ tasks: this.feed.agents(), cards: this.shownCards() }) : [];
+    const stats = statFacts({ stats: this.feed?.ready ? this.feed.stats() : null, started: this.chat.startedAt, stopped: this.chat.end ? this.chat.stopped : null, now });
+    return [
+      git.length && this.panelSection(t, "git", "Git", git.map((fact) => this.gitRow(t, fact))),
+      agents.length && this.panelSection(t, "agents", "Agents", agents.map((agent) => this.panelAgent(t, agent, agentLine(agent, now)))),
+      stats.length && this.panelSection(t, "stats", "Stats", stats.map((fact, at) => this.statRow(t, fact, at))),
+    ].filter(Boolean);
+  }
+
+  panelSection(t, key, title, rows) {
+    return v_flex().id(`chat-session-${key}`).gap(4).pt(8).border_t(1).border_color(t.border).text_size(12)
+      .child(div().text_size(11).font_medium().text_color(t.dim).child(title))
+      .children(rows);
+  }
+
+  panelRow(t, id, label, value) {
+    return h_flex().id(id).gap(8).items_start().min_w(0)
+      .child(div().flex_none().w(SESSION_LABEL_WIDTH).text_color(t.dim).child(label))
+      .child(value);
+  }
+
+  gitRow(t, fact) {
+    const id = `chat-session-${fact.key}`;
+    if (fact.key === "machine") return this.panelRow(t, id, fact.label, div().id(`${id}-value`).flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(fact.value));
+    if (fact.key === "upstream") return this.panelRow(t, id, fact.label, div().id(`${id}-value`).flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(`${fact.name} · ${fact.ahead} ahead · ${fact.behind} behind`));
+    const head = [`#${fact.number}`, PR_STATES[fact.state]].filter(Boolean).join(" · ");
+    const by = [fact.author, fact.comments === null ? null : `${fact.comments} ${fact.comments === 1 ? "comment" : "comments"}`].filter(Boolean).join(" · ");
+    const title = fact.title ?? (fact.url ? "Open the pull request" : null);
+    return this.panelRow(t, id, fact.label, v_flex().id(`${id}-value`).flex_1().min_w(0).gap(2)
+      .child(div().id(`${id}-head`).text_color(t.foreground).child(head))
+      .when(Boolean(title), (el) => el.child(fact.url
+        ? div().id(`${id}-link`).whitespace_normal().text_color(t.accent).cursor_pointer()
+          .accessibility_label(`Open pull request #${fact.number}`)
+          .tooltip("Open the pull request · o")
+          .hover((s) => s.text_color(t.foreground))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.openPr(cx);
+          })
+          .child(title)
+        : div().id(`${id}-title`).whitespace_normal().text_color(t.foreground).child(title)))
+      .when(Boolean(by), (el) => el.child(div().id(`${id}-by`).whitespace_normal().text_color(t.dim).child(by))));
+  }
+
+  panelAgent(t, agent, line) {
+    return h_flex().id(`chat-session-agent-${agent.agentId}`).gap(6).items_center().min_w(0).pl(Number.isFinite(agent.depth) ? Math.max(0, agent.depth - 1) * 12 : 0).text_color(t.dim)
+      .child(line.status === "running" ? div().flex_none().w(10).text_color(t.working).frames(SPINNER, 90) : svg(markIcon(line.status)).flex_none().size(10).text_color(markColor(t, line.status, t.blocked)))
+      .child(div().id(`chat-session-agent-${agent.agentId}-name`).flex_none().max_w(CREW_NAME_WIDTH).min_w(0).truncate().text_color(t.foreground).child(line.name))
+      .child(div().flex_1().min_w(0).truncate().child(say(line.what)))
+      .child(div().id(`chat-session-agent-${agent.agentId}-status`).flex_none().text_color(line.status === "failed" || line.status === "waiting" ? t.blocked : t.dim).child(line.note ?? line.status));
+  }
+
+  statRow(t, fact, at) {
+    if (fact.key === "model") return h_flex().id(`chat-session-model-${at}`).gap(8).min_w(0)
+      .child(div().id(`chat-session-model-${at}-name`).flex_1().min_w(0).truncate().text_color(t.dim).child(fact.label))
+      .child(div().flex_none().text_color(t.foreground).child(tokenText(fact.tokens)));
+    const value = fact.key === "cost" ? costText(fact.cost) : duration(fact.ms);
+    return this.panelRow(t, `chat-session-${fact.key}`, fact.label, div().id(`chat-session-${fact.key}-value`).flex_1().min_w(0).text_color(t.foreground).child(value));
   }
 
   sessionFacts(t, facts) {
@@ -2972,7 +3047,7 @@ export default class AgentChat extends View {
   controlChips(t) {
     const shown = this.controlValues();
     const live = this.controlsReady();
-    const labels = { model: shown.model?.label ?? "Model", effort: effortShort(shown.effort), mode: modeLabel(shown.mode) };
+    const labels = { model: plain(shown.model?.label) || "Model", effort: effortShort(shown.effort), mode: plain(modeLabel(shown.mode)) || "Mode" };
     const chip = (key) => {
       const busy = Boolean(this.controls?.sending(CONTROL_COMMANDS[key]));
       const ink = this.picker === key ? t.foreground : t.dim;
@@ -2991,7 +3066,7 @@ export default class AgentChat extends View {
           cx.notify();
         })
         .child(svg(CONTROL_ICONS[key]).flex_none().size(13).text_color(ink))
-        .child(div().min_w(0).truncate().child(labels[key]))
+        .child(div().id(`chat-control-${key}-label`).min_w(0).truncate().child(labels[key]))
         .child(busy ? div().flex_none().text_color(t.dim).frames(SPINNER, 90) : svg(CHEVRON_ICON).flex_none().size(12).text_color(t.dim));
     };
     return h_flex().id("chat-control-row").flex_shrink(1).min_w(0).gap(2).items_center().child(chip("model")).child(chip("effort")).child(chip("mode"));
@@ -3013,7 +3088,7 @@ export default class AgentChat extends View {
             this.pickControl(this.picker, option.value, cx);
           })
           .child(div().flex_none().w(12).text_color(t.accent).child(option.on ? "✓" : ""))
-          .child(div().flex_1().min_w(0).truncate().child(option.label))))))
+          .child(div().id(`chat-control-option-${n}-label`).flex_1().min_w(0).truncate().child(option.label))))))
       .when(Boolean(this.confirming && live), (el) => el.child(this.modeConfirm(t)))
       .when(waiting, (el) => el.child(div().id("chat-controls-wait").px(4).min_w(0).text_size(12).text_color(t.dim).whitespace_normal().child("You can change the model, effort and mode once Claude Code has started.")));
   }
@@ -3057,7 +3132,7 @@ export default class AgentChat extends View {
     return [
       div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(column().child(sessionHeading(crew, this.shownCards()))),
       v_flex().id("chat-agents-list").flex_shrink(1).min_h(0).max_h(CREW_ROWS * CREW_ROW_HEIGHT + CREW_PAD).px(12).pb(CREW_PAD).overflow_y_scroll()
-        .child(column().children(crew.map((agent) => this.crewRow(t, agent, agent.waiting ? { ...crewLine(agent, now), status: "waiting", note: agent.waiting } : crewLine(agent, now))))),
+        .child(column().children(crew.map((agent) => this.crewRow(t, agent, agentLine(agent, now))))),
     ];
   }
 

@@ -1,5 +1,6 @@
 import { cleanStep, crewHeading, leadAgent, waitingFor } from "./doing.js";
-import { activity } from "./panel.js";
+import { activity, crewLine } from "./panel.js";
+import { plain } from "./session.js";
 import { TASK_LIMIT } from "./stream.js";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -9,7 +10,7 @@ const finite = (value) => (Number.isFinite(value) ? value : null);
 const ENDED = new Set(["completed", "failed", "killed"]);
 const TASK_NAMES = new Map([["local_bash", "Bash"]]);
 
-const typeOf = (subagentType, taskType) => asText(subagentType) || TASK_NAMES.get(asText(taskType)) || asText(taskType);
+const typeOf = (subagentType, taskType) => plain(subagentType) || TASK_NAMES.get(asText(taskType)) || plain(taskType);
 const tokensOf = (usage) => finite(usage?.total_tokens);
 const MODEL_TOKENS = ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"];
 const costOf = (tokens, rate) => (Number.isFinite(tokens) && Number.isFinite(rate) ? tokens * rate : null);
@@ -109,10 +110,19 @@ export function createTasks(limit = TASK_LIMIT) {
     return tokens > 0 ? pool.reduce((sum, entry) => sum + entry.cost, 0) / tokens : null;
   }
 
+  const modelsOf = (read) => Object.entries(isObject(read?.models) ? read.models : {}).filter(([, tokens]) => Number.isFinite(tokens) && tokens > 0);
+
   function spentOf(read) {
-    const models = Object.entries(isObject(read?.models) ? read.models : {}).filter(([, tokens]) => Number.isFinite(tokens) && tokens > 0);
+    const models = modelsOf(read);
     const costs = models.map(([model, tokens]) => costOf(tokens, rate(model)));
     return costs.length && costs.every(Number.isFinite) ? costs.reduce((sum, cost) => sum + cost, 0) : null;
+  }
+
+  function stats() {
+    const reads = [usage?.main, ...Object.values(isObject(usage?.agents) ? usage.agents : {})];
+    const models = {};
+    for (const [model, tokens] of reads.flatMap(modelsOf)) models[model] = (models[model] ?? 0) + tokens;
+    return { models: Object.entries(models).map(([model, tokens]) => ({ model, tokens })).sort((a, b) => b.tokens - a.tokens), cost: spentOf({ models }) };
   }
 
   function readOf(row) {
@@ -158,6 +168,7 @@ export function createTasks(limit = TASK_LIMIT) {
       fresh = true;
     },
     lead: () => ({ ...lead, rate: rate(leadModel), spent: spentOf(usage?.main) }),
+    stats,
     agents: () => [...tasks.values()].map((row) => ({ ...row, cost: costOf(row.tokens, rate(row.model)), spent: spentOf(readOf(row)) })),
   };
 }
@@ -174,6 +185,16 @@ function askers(tasks, cards) {
   return asked;
 }
 
+function marked(tasks, cards) {
+  const list = asList(tasks).filter(isObject);
+  const asked = askers(list, cards);
+  return list.map((task) => (asked.has(task.agentId) ? { ...task, waiting: waitingFor(asked.get(task.agentId)), asked: true } : task));
+}
+
+export const sessionAgents = ({ tasks, cards }) => marked(tasks, asList(cards).filter(isObject));
+
+export const agentLine = (agent, now) => (agent.waiting ? { ...crewLine(agent, now), status: "waiting", note: agent.waiting } : crewLine(agent, now));
+
 export function sessionCrew({ turns, stat, state, cards, tasks, now }) {
   const open = asList(cards).filter(isObject);
   const own = open.find(ownCard) ?? null;
@@ -182,9 +203,7 @@ export function sessionCrew({ turns, stat, state, cards, tasks, now }) {
   const shown = asList(turns).some((turn) => !turn?.prompt?.queued) ? turns : [{ id: "start", prompt: null, items: [] }];
   const lead = leadAgent(shown, stat, status, own);
   const waiting = own ? waitingFor(own) : status === "blocked" ? lead.waiting : null;
-  const list = asList(tasks).filter(isObject);
-  const asked = askers(list, open);
-  const rows = list.map((task) => (asked.has(task.agentId) ? { ...task, waiting: waitingFor(asked.get(task.agentId)), asked: true } : task));
+  const rows = marked(tasks, open);
   return [...activity([{ ...lead, waiting, asked: Boolean(own), cost: costOf(lead.tokens, stat?.rate), spent: Number.isFinite(stat?.spent) ? stat.spent : null }], now), ...activity(rows, now)];
 }
 
