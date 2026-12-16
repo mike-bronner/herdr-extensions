@@ -122,11 +122,9 @@ export default class SheetSide extends View {
   }
 
   newChat(t) {
-    const space = spaces().find(s => s.active)?.id;
-    const label = space ? "Start a new chat" : "Start a new chat, once a space is open";
-    return this.button(t, "agent-inbox-new-chat", "plus", label, () => {
-      if (space) openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { space } } });
-    }).role("button").accessibility_label(label);
+    const label = "Start a new chat";
+    return this.button(t, "agent-inbox-new-chat", "plus", label, () => run("mod.open", { name: "agent-chat" }))
+      .role("button").accessibility_label(label);
   }
 
   agentList(t, narrow) {

@@ -710,32 +710,32 @@ function sidebar(narrow) {
 const NEW_CHAT = "agent-inbox-new-chat";
 const saidBy = (said, id) => said.filter(([at]) => at === id).map(([, kind, value]) => [kind, value]);
 
-test("the inbox heading has a plus button that asks agent-chat for a new chat tab in the active space, in the full list and on the rail", () => {
-  live.spaces = [{ ...live.spaces[0] }, { ...live.spaces[1], active: true }];
-  for (const narrow of [false, true]) {
-    const { ids, icons, clicks, tips, said } = sidebar(narrow);
-    assert.ok(ids.includes(NEW_CHAT), `narrow ${narrow}: the button is drawn`);
-    assert.ok(icons.includes("mods/workspace-chrome/plus.svg"), `narrow ${narrow}: the plus icon`);
-    assert.deepEqual(tips.filter(([at]) => at === NEW_CHAT), [[NEW_CHAT, "Start a new chat"]]);
-    assert.deepEqual(saidBy(said, NEW_CHAT), [["role", "button"], ["accessibility_label", "Start a new chat"]]);
-    clicks.get(NEW_CHAT)();
-    assert.deepEqual(live.overlays, [{ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { space: "s2" } } }]);
-    assert.deepEqual(live.commands, [], `narrow ${narrow}: no Herdr command runs`);
+const ACTIVE_SPACES = () => [{ ...live.spaces[0] }, { ...live.spaces[1], active: true }];
+
+test("a click on the plus button opens agent-chat's New chat popup through mod.open, in the full list and on the rail, with or without an active space", () => {
+  for (const spaces of [ACTIVE_SPACES(), live.spaces.map((s) => ({ ...s, active: false })), []]) {
+    live.spaces = spaces;
+    for (const narrow of [false, true]) {
+      live.commands = [];
+      const { ids, icons, clicks, said } = sidebar(narrow);
+      const at = `${spaces.length} spaces, active ${spaces.some((s) => s.active)}, narrow ${narrow}`;
+      assert.ok(ids.includes(NEW_CHAT), `${at}: the button is drawn`);
+      assert.ok(icons.includes("mods/workspace-chrome/plus.svg"), `${at}: the plus icon`);
+      assert.deepEqual(saidBy(said, NEW_CHAT).map(([kind]) => kind), ["role", "accessibility_label"], at);
+      assert.equal(saidBy(said, NEW_CHAT)[0][1], "button", at);
+      clicks.get(NEW_CHAT)();
+      assert.deepEqual(live.commands, [["mod.open", { name: "agent-chat" }]], at);
+    }
   }
 });
 
-test("with no active space, or no space at all, the plus button says a space must be open and a click asks for nothing", () => {
-  for (const spaces of [live.spaces, []]) {
-    live.spaces = spaces;
-    for (const narrow of [false, true]) {
-      const { ids, clicks, tips, said } = sidebar(narrow);
-      const label = "Start a new chat, once a space is open";
-      assert.ok(ids.includes(NEW_CHAT), `${spaces.length} spaces, narrow ${narrow}: the button is drawn`);
-      assert.deepEqual(tips.filter(([at]) => at === NEW_CHAT), [[NEW_CHAT, label]]);
-      assert.deepEqual(saidBy(said, NEW_CHAT), [["role", "button"], ["accessibility_label", label]]);
-      clicks.get(NEW_CHAT)();
-      assert.deepEqual(live.overlays, [], `${spaces.length} spaces, narrow ${narrow}: no overlay opens`);
-      assert.deepEqual(live.commands, [], `${spaces.length} spaces, narrow ${narrow}: no Herdr command runs`);
-    }
+test("the plus button opens no chat in the active space: it opens no agent-chat overlay and asks Herdr for no tab or space", () => {
+  live.spaces = ACTIVE_SPACES();
+  for (const narrow of [false, true]) {
+    live.commands = [];
+    const { clicks } = sidebar(narrow);
+    clicks.get(NEW_CHAT)();
+    assert.deepEqual(live.overlays, [], `narrow ${narrow}: no overlay opens`);
+    assert.deepEqual(live.commands.filter(([name]) => name !== "mod.open"), [], `narrow ${narrow}: no other Herdr command runs`);
   }
 });

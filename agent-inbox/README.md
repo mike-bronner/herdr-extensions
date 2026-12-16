@@ -47,14 +47,15 @@ sidebar for every agent, not only for chats.
 - Ignores Herdr's agents sort setting, and has no sort button.
 - Draws the rows as Herdr's `sheet-side` does. A chat row has the chat icon,
   counts in the list's heading, and takes a pin as a terminal agent does.
-- The **+** button in the list's heading starts a new chat. It asks
-  [`agent-chat`](../agent-chat) for a new tab in the space you are in, and
-  that tab's only pane is a new chat. agent-chat picks the folder and the
-  machine, and shows a notice when a step fails. The request is the `space`
-  form of agent-chat's `open` request, in its README's "Open a tab or space
-  with a chat".
-  - When no space is open, a click does nothing, and the tooltip says that a
-    space must be open first.
+- The **+** button in the list's heading opens
+  [`agent-chat`](../agent-chat)'s New chat popup. Type the first message,
+  pick the project, and press Enter. The chat opens in that project, not in
+  the space you are in. agent-chat's README, "Start a chat in a project",
+  tells how the popup works.
+  - The button works with or without an open space.
+  - It opens the popup with `run("mod.open", { name: "agent-chat" })`, as
+    agent-chat's README says under "For other mods". A second click closes
+    the popup.
   - On the rail, when the sidebar is folded, the button stays at the top of
     the agents list.
 - A click on a row focuses the agent's pane. For a chat, that is the chat pane.
@@ -128,11 +129,13 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 - Herdr.app. The list is a copy of Herdr 0.1.21's `sheet-side`.
 - [`agent-chat`](../agent-chat) for the chat rows. Without it, the list shows
   the terminal agents only.
-- For the **+** button, an `agent-chat` that handles the `open` request for
-  chat tabs (see agent-chat's README, "Open a tab or space with a chat").
-  Install it in the app's mods before you copy this agent-inbox there.
-  - An older agent-chat opens no chat tab. Each click leaves one more
-    invisible window open, and shows no notice.
+- For the **+** button, an `agent-chat` with the New chat popup (see
+  agent-chat's README, "Start a chat in a project"). Install it in the app's
+  mods before you copy this agent-inbox there.
+  - An older agent-chat has no popup, so a click opens no chat. Herdr then
+    opens nothing, or opens agent-chat's **Continue in chat** window, which
+    asks you to focus a terminal first. Close that window with its **Close**
+    button.
 - For one-click **Resume** on an Ended row, an `agent-chat` that handles the
   `resume` request (see agent-chat's README, "For other mods" under "Open a
   tab or space with a chat").
