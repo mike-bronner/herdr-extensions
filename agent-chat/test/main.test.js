@@ -23,7 +23,7 @@ const make = () => {
         if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "size_full", "overflow_hidden", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "key_context" || k === "tooltip" || k === "accessibility_label" || k === "disabled") globalThis.styles.push([id, k, ...args]);
         if (String(id).startsWith("chat-compose-") && ["p", "right", "text_size", "line_height"].includes(k)) globalThis.styles.push([id, k, ...args]);
-        if (k === "on_click" || k === "on_hover" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
+        if (k === "on_click" || k === "on_hover" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change" || k === "on_window_mouse_move") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
         return el;
       };
     },
@@ -3291,6 +3291,108 @@ for (const [what, id] of [["its last row grows", lastRow], ["the message box tak
   });
 }
 
+const reply = async (view, n) => {
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: sdkReply(n) }]);
+  await view.source.tick();
+};
+
+test("a following session pane asks for no scroll when it redraws and nothing has changed size, and asks for the end once a reply arrives", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  at(800, 100, 900);
+  draw(view);
+  scrolled = [];
+  cx.timers[1000](cx);
+  draw(view);
+  draw(view);
+  assert.deepEqual(scrolled, [], "redraws at the end ask for nothing");
+  await reply(view, 2);
+  draw(view);
+  assert.deepEqual(scrolled, [endOf(view)]);
+  at(860, 100, 960);
+  scrolled = [];
+  draw(view);
+  assert.deepEqual(scrolled, [], "once the end is reached, the next redraw asks for nothing");
+});
+
+test("a following session pane keeps following when its end request moved the view up and its newest row then grows before it looks again", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  at(800, 100, 900);
+  draw(view);
+  await reply(view, 2);
+  draw(view);
+  at(700, 100, 960);
+  handler("on_size_change", lastRow(view))({ width: 400, height: 160 }, cx);
+  scrolled = [];
+  draw(view);
+  assert.equal(view.stick.pinned, true);
+  assert.deepEqual(scrolled, [endOf(view)]);
+  assert.ok(!hasId("chat-latest"));
+});
+
+test("a following session pane keeps following and asks for its end once when the viewport grows, as when a card leaves the dock", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  at(800, 100, 900);
+  draw(view);
+  at(700, 160, 900);
+  handler("on_size_change", "chat-rows")({ width: 400, height: 160 }, cx);
+  scrolled = [];
+  draw(view);
+  assert.equal(view.stick.pinned, true);
+  assert.deepEqual(scrolled, [endOf(view)]);
+});
+
+test("a press on the scrollbar stops the follow, even while an end request is pending and rows grow", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  at(800, 100, 900);
+  draw(view);
+  await reply(view, 2);
+  draw(view);
+  handler("on_mouse_down", "chat-scrollbar")({ button: "left" }, cx);
+  at(700, 100, 960);
+  scrolled = [];
+  draw(view);
+  assert.equal(view.stick.pinned, false);
+  assert.deepEqual(scrolled, []);
+  assert.ok(hasId("chat-latest"));
+});
+
+test("a drag held over the scrollbar stops the follow, and a move with no button held or away from the bar does not", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  at(800, 100, 900);
+  draw(view);
+  const move = handler("on_window_mouse_move", "chat-scrollbar");
+  const bounds = { x: 384, y: 0, width: 16, height: 100 };
+  move({ position: { x: 390, y: 50 }, local_position: { x: 6, y: 50 }, bounds, modifiers: {} }, cx);
+  move({ position: { x: 200, y: 50 }, local_position: { x: -184, y: 50 }, bounds, modifiers: {}, pressed_button: "left" }, cx);
+  assert.equal(view.stick.pinned, true);
+  await reply(view, 2);
+  draw(view);
+  handler("on_window_mouse_move", "chat-scrollbar")({ position: { x: 390, y: 40 }, local_position: { x: 6, y: 40 }, bounds, modifiers: {}, pressed_button: "left" }, cx);
+  at(700, 100, 960);
+  scrolled = [];
+  draw(view);
+  assert.equal(view.stick.pinned, false);
+  assert.deepEqual(scrolled, []);
+});
+
+test("a session pane scrolled up by the scrollbar keeps its place while replies arrive and rows grow", async () => {
+  const { view, cx } = await sessionPane({ state: "running" });
+  at(800, 100, 900);
+  draw(view);
+  at(500, 100, 900);
+  cx.timers[1000](cx);
+  assert.equal(view.stick.pinned, false);
+  await reply(view, 2);
+  at(500, 100, 960);
+  handler("on_size_change", lastRow(view))({ width: 400, height: 160 }, cx);
+  scrolled = [];
+  draw(view);
+  cx.timers[1000](cx);
+  draw(view);
+  assert.deepEqual(scrolled, []);
+  assert.equal(view.stick.pinned, false);
+});
+
 const RULE = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "touch x.txt" }], behavior: "allow", destination: "localSettings" }, { type: "setMode", mode: "acceptEdits", destination: "session" }];
 const bashRequest = (id, extra = {}) => ({ request_id: id, type: "permission", tool_name: "Bash", display_name: "Bash", input: { command: "touch x.txt", description: "Make x.txt" }, description: "Make x.txt", suggestions: RULE, blocked_path: null, tool_use_id: `toolu_${id}`, parent_tool_use_id: null, agent_id: null, decision_reason_type: null, ...extra });
 const bashCall = (id) => ({ kind: "sdk", msg: { type: "assistant", uuid: `bash-${id}`, parent_tool_use_id: null, message: { id: `m-bash-${id}`, role: "assistant", content: [{ type: "tool_use", id: `toolu_${id}`, name: "Bash", input: { command: "touch x.txt", description: "Make x.txt" } }] } } });
@@ -6509,12 +6611,12 @@ async function longPane() {
   rmSync(hostDir(), { recursive: true, force: true });
   hostWrites(SESSION_ID, replies(0, WINDOW + 5));
   hostAppend(SESSION_ID, [], { pid: HOST_PID });
+  scrolled = [];
   const opened = await open({ session: SESSION_ID, machine: null });
   await until(() => seen(opened.view).includes(`Host reply ${WINDOW + 4}`));
+  assert.deepEqual(scrolled, [endOf(opened.view)], "a fresh pane asks for its end once while it opens");
   at(4000, 100, 4100);
-  scrolled = [];
   draw(opened.view);
-  assert.deepEqual(scrolled, [endOf(opened.view)], "a fresh pane follows the end");
   return opened;
 }
 

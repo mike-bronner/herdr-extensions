@@ -207,16 +207,27 @@ test("atEnd reads the end of a scroll area, and counts an unreadable one as at t
   assert.equal(atEnd({ offset() { throw new Error("released"); } }), true);
 });
 
-test("follow pins at the end, keeps a pin while the content grows under it, and drops it once the view moves up", () => {
+test("follow pins at the end, keeps a pin while the content grows under it, and drops it once the reader moves the view up", () => {
   const area = (y, view, content) => ({ offset: () => ({ x: 0, y }), viewport_size: () => ({ width: 1, height: view }), content_size: () => ({ width: 1, height: content }) });
-  assert.deepEqual(follow({ pinned: false, y: 100 }, area(400, 100, 500)), { pinned: true, y: 400 });
-  assert.deepEqual(follow({ pinned: true, y: 400 }, area(400, 100, 900)), { pinned: true, y: 400 });
-  assert.deepEqual(follow({ pinned: true, y: 400 }, area(500, 100, 900)), { pinned: true, y: 500 });
-  assert.deepEqual(follow({ pinned: true, y: 400 }, area(399, 100, 900)), { pinned: false, y: 399 });
-  assert.deepEqual(follow({ pinned: false, y: 200 }, area(300, 100, 900)), { pinned: false, y: 300 });
-  assert.deepEqual(follow({ pinned: true, y: null }, area(0, 100, 900)), { pinned: true, y: 0 });
-  assert.deepEqual(follow({ pinned: true, y: 400 }, area(300, 100, 400)), { pinned: true, y: 300 });
-  assert.deepEqual(follow({ pinned: false, y: 5 }, { offset() { throw new Error("released"); } }), { pinned: true, y: null });
+  const at = (y, view, content, pinned = true) => ({ pinned, y, view, content });
+  assert.deepEqual(follow(at(100, 100, 500, false), area(400, 100, 500)), at(400, 100, 500));
+  assert.deepEqual(follow(at(400, 100, 500), area(400, 100, 900)), at(400, 100, 900));
+  assert.deepEqual(follow(at(400, 100, 900), area(500, 100, 900)), at(500, 100, 900));
+  assert.deepEqual(follow(at(400, 100, 900), area(399, 100, 900)), at(399, 100, 900, false), "a move up with nothing resized is the reader's");
+  assert.deepEqual(follow(at(400, 100, 900), area(399, 100, 900), true), at(399, 100, 900, false), "an end request cannot move the view up when nothing resized");
+  assert.deepEqual(follow(at(400, 100, 900), area(300, 100, 960)), at(300, 100, 960, false), "a move up that no end request or shrink explains is the reader's, even as a row grows");
+  assert.deepEqual(follow(at(200, 100, 900, false), area(300, 100, 900)), at(300, 100, 900, false));
+  assert.deepEqual(follow(at(null, null, null), area(0, 100, 900)), at(0, 100, 900));
+  assert.deepEqual(follow(at(400, 100, 500), area(300, 100, 400)), at(300, 100, 400));
+  assert.deepEqual(follow(at(5, 100, 900, false), { offset() { throw new Error("released"); } }), at(null, null, null));
+});
+
+test("follow keeps the pin when the view moved up because of the layout, then a row grew before the next look", () => {
+  const area = (y, view, content) => ({ offset: () => ({ x: 0, y }), viewport_size: () => ({ width: 1, height: view }), content_size: () => ({ width: 1, height: content }) });
+  const at = (y, view, content, pinned = true) => ({ pinned, y, view, content });
+  assert.deepEqual(follow(at(800, 100, 900), area(700, 100, 960), true), at(700, 100, 960), "an end request after rows above folded or left the window; a scrollbar drag is caught by the bar itself, not here");
+  assert.deepEqual(follow(at(800, 100, 900), area(700, 160, 900)), at(700, 160, 900), "the viewport grew, so the view was held at the new end");
+  assert.deepEqual(follow(at(800, 100, 900), area(700, 100, 840)), at(700, 100, 840), "the content shrank, so the view was held at the new end");
 });
 
 test("keyAction maps the panel's keys and leaves chords to Herdr", () => {

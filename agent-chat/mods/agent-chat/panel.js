@@ -491,18 +491,20 @@ export function atEnd(scroll) {
   }
 }
 
-function topOf(scroll) {
+function placeOf(scroll) {
   try {
-    return scroll.offset().y;
+    return { y: scroll.offset().y, view: scroll.viewport_size().height, content: scroll.content_size().height };
   } catch {
-    return null;
+    return { y: null, view: null, content: null };
   }
 }
 
-export function follow(stick, scroll) {
-  const y = topOf(scroll);
-  if (atEnd(scroll)) return { pinned: true, y };
-  return { pinned: stick.pinned && !(y < stick.y), y };
+export function follow(stick, scroll, asked = false) {
+  const place = placeOf(scroll);
+  if (atEnd(scroll)) return { pinned: true, ...place };
+  const same = place.view === stick.view && place.content === stick.content;
+  const layout = asked || place.view > stick.view || place.content < stick.content;
+  return { pinned: stick.pinned && !(place.y < stick.y && (same || !layout)), ...place };
 }
 
 export function keyAction(event) {

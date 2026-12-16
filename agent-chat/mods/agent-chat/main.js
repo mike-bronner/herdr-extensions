@@ -68,6 +68,7 @@ const disclosure = (open) => icon(open ? "chevron-down" : "chevron-right");
 const MARK_ICONS = { done: icon("circle-check"), error: icon("circle-x"), failed: icon("circle-x"), waiting: icon("circle-question-mark") };
 const markIcon = (status) => MARK_ICONS[status] ?? MARK_ICONS.done;
 const COMPOSE_HINT = "Message Claude Code…";
+const SCROLLBAR_WIDTH = 12;
 const COMPOSE_PAD = 4;
 const COMPOSE_TEXT = 14;
 const COMPOSE_LINE = "20px";
@@ -143,6 +144,12 @@ const terminalOnly = (name) => `/${name} does not run in the chat. Run it in Cla
 
 const priced = (text) => Boolean(text) && text !== NO_COST;
 const spentTip = (line) => [priced(line.spent) && SPENT_TIP, priced(line.cost) && `${COST_TIP} ${line.cost}.`].filter(Boolean).join(" ");
+const within = (event) => {
+  const { x, y } = event?.local_position ?? {};
+  const { width, height } = event?.bounds ?? {};
+  return x >= 0 && y >= 0 && x <= width && y <= height;
+};
+
 const column = () => v_flex().w_full().max_w(MEASURE).mx_auto().min_w(0);
 
 const prose = (id, markdown, size) => TextView.markdown(id, inert(markdown)).raw_html(false).on_link_click(() => {})
@@ -270,7 +277,9 @@ export default class AgentChat extends View {
     this.list = [];
     this.seen = -1;
     this.reveal = null;
-    this.stick = { pinned: true, y: null };
+    this.stick = { pinned: true, y: null, view: null, content: null };
+    this.toEnd = true;
+    this.asked = false;
     this.view = FIT;
     this.viewBox = null;
     this.home = home();
@@ -1888,6 +1897,7 @@ export default class AgentChat extends View {
 
   refresh() {
     this.seen = this.feed?.version ?? -1;
+    this.toEnd = true;
     this.rebuild();
   }
 
@@ -1904,12 +1914,23 @@ export default class AgentChat extends View {
 
   observe() {
     const was = this.stick.pinned;
-    this.stick = follow(this.stick, this.scroll);
-    if (this.stick.pinned && !was) this.state = { ...this.state, shown: WINDOW };
+    this.stick = follow(this.stick, this.scroll, this.asked);
+    this.asked = false;
+    if (!this.stick.pinned || was) return;
+    this.state = { ...this.state, shown: WINDOW };
+    this.toEnd = true;
   }
 
   settle(cx) {
-    if (this.stick.pinned) cx.notify();
+    if (!this.stick.pinned) return;
+    this.toEnd = true;
+    cx.notify();
+  }
+
+  grab(cx) {
+    if (!this.stick.pinned) return;
+    this.stick = { ...this.stick, pinned: false };
+    cx.notify();
   }
 
   wheel(event) {
@@ -1923,6 +1944,7 @@ export default class AgentChat extends View {
     if (this.state.follow) {
       this.stick = { ...this.stick, pinned: true };
       this.state = { ...this.state, shown: WINDOW };
+      this.toEnd = true;
     }
     if (this.state.open !== before) this.rebuild();
     this.reveal = this.state.follow ? null : this.state.selected;
@@ -2084,8 +2106,11 @@ export default class AgentChat extends View {
     const shown = this.list.slice(start);
     const earlier = start > 0;
     const selected = indexOf(this.list, this.state.selected);
-    const at = this.reveal !== null ? indexOf(this.list, this.reveal) - start + (earlier ? 1 : 0) : this.stick.pinned ? shown.length + (earlier ? 1 : 0) : -1;
+    const follows = this.reveal === null && this.stick.pinned && (this.toEnd || !atEnd(this.scroll));
+    const at = this.reveal !== null ? indexOf(this.list, this.reveal) - start + (earlier ? 1 : 0) : follows ? shown.length + (earlier ? 1 : 0) : -1;
     if (at >= 0) this.scroll.scroll_to_item(at);
+    if (follows) this.toEnd = false;
+    this.asked ||= follows;
     this.reveal = null;
     return v_flex().id("chat-wheel").relative().flex_1().min_h(0).on_scroll_wheel((e) => this.wheel(e)).child(v_flex().id("chat-rows").absolute().inset_0().px(12).pt(8).overflow_y_scroll().track_scroll(this.scroll)
       .on_size_change((_size, cx) => this.settle(cx))
@@ -2098,7 +2123,12 @@ export default class AgentChat extends View {
         .child(`Show ${Math.min(WINDOW, start)} earlier`)))
       .children(this.rowsOf(t, shown, start, selected))
       .child(div().id("chat-end").h(12)))
-      .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
+      .child(div().id("chat-scrollbar").absolute().top(0).bottom(0).right(0).w(SCROLLBAR_WIDTH)
+        .on_mouse_down("left", (_e, cx) => this.grab(cx))
+        .on_window_mouse_move((e, cx) => {
+          if (e?.pressed_button === "left" && within(e)) this.grab(cx);
+        })
+        .child(Scrollbar.vertical("chat-rows").absolute().inset_0()))
       .when(!this.stick.pinned, (el) => el.child(this.latestPill(t)));
   }
 
