@@ -1179,3 +1179,63 @@ test("the list draws with no git call, however often it redraws, and the timer r
   await Promise.all(pending);
   assert.deepEqual(list.figures.of(agent()), gitFigures({ unpushed: 1 }));
 });
+
+function carded(figures) {
+  const list = newList();
+  list.figures = { of: (a) => figures[a.address] ?? null };
+  return paint(false, list);
+}
+const tipOf = (tips, id) => tips.filter(([at]) => at === id).map(([, text]) => text);
+
+test("each card, a terminal agent's and a chat's, draws its head line and then a line with the project, the branch, the uncommitted count and the unpushed count from the figures store", () => {
+  const { log, tips, icons } = carded({
+    t1: gitFigures({ project: "acme-shop", branch: "fix/login", changes: 3, unpushed: 2 }),
+    t9: gitFigures({ project: "billing", branch: "main", changes: 0, unpushed: 0 }),
+  });
+  assert.deepEqual(rowTexts(log, "t1"), ["acme-shop · 1", "<1m", "acme-shop", "fix/login", "3", "2"]);
+  assert.deepEqual(rowTexts(log, "t9").slice(-4), ["billing", "main", "0", "0"]);
+  assert.deepEqual(rowTexts(log, "t9")[0], "Fix the checkout test");
+  assert.deepEqual(tipOf(tips, "uncommitted-t1"), ["3 uncommitted changes"]);
+  assert.deepEqual(tipOf(tips, "unpushed-t1"), ["2 unpushed commits"]);
+  assert.deepEqual(tipOf(tips, "branch-t1"), ["Branch"]);
+  assert.deepEqual(tipOf(tips, "uncommitted-t9"), ["0 uncommitted changes"]);
+  assert.deepEqual(tipOf(tips, "unpushed-t9"), ["0 unpushed commits"]);
+  for (const icon of ["git-branch", "pencil", "arrow-up"]) {
+    assert.ok(icons.includes(`mods/agent-inbox/${icon}.svg`), icon);
+    assert.ok(readFileSync(new URL(`../mods/agent-inbox/${icon}.svg`, import.meta.url), "utf8").startsWith("<svg"), icon);
+  }
+});
+
+test("a card on a branch with no upstream says no upstream and draws no unpushed count, and one change reads in the singular", () => {
+  const { log, tips, ids } = carded({ t1: gitFigures({ changes: 1, upstream: false, unpushed: null }) });
+  assert.deepEqual(rowTexts(log, "t1").slice(-4), ["acme-shop", "main", "1", "no upstream"]);
+  assert.deepEqual(tipOf(tips, "uncommitted-t1"), ["1 uncommitted change"]);
+  assert.ok(!ids.includes("unpushed-t1"));
+});
+
+test("a card on a detached HEAD shows the detached mark in place of a branch", () => {
+  const { log, tips } = carded({ t1: gitFigures({ branch: null, detached: true }) });
+  assert.deepEqual(rowTexts(log, "t1").slice(-4), ["acme-shop", "detached", "0", "0"]);
+  assert.deepEqual(tipOf(tips, "branch-t1"), ["Detached HEAD"]);
+});
+
+test("a card for an agent outside git shows its folder's name and no branch or counts", () => {
+  const { log, ids } = carded({ t1: { project: "notes", git: false, branch: null, detached: false, changes: null, upstream: null, unpushed: null } });
+  assert.deepEqual(rowTexts(log, "t1"), ["acme-shop · 1", "<1m", "notes"]);
+  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1"]) assert.ok(!ids.includes(id), id);
+});
+
+test("a card with no figures yet keeps its head line and draws no project, branch or count", () => {
+  const { log, ids } = carded({});
+  assert.deepEqual(rowTexts(log, "t1"), ["acme-shop · 1", "<1m"]);
+  for (const id of ["branch-t1", "uncommitted-t1", "unpushed-t1"]) assert.ok(!ids.includes(id), id);
+});
+
+test("the folded rail draws no figures, even when the store holds them", () => {
+  const list = newList();
+  list.figures = { of: () => gitFigures({ changes: 3, unpushed: 2 }) };
+  const { ids, drawn, icons } = paint(true, list);
+  assert.ok(!ids.some((id) => /^(branch|uncommitted|unpushed)-/.test(id)));
+  assert.ok(!drawn.some(([, text]) => text === "main" || text === "no upstream"));
+  assert.ok(!icons.some((icon) => icon.startsWith("mods/agent-inbox/") && icon !== "mods/agent-inbox/message-square.svg"));
+});

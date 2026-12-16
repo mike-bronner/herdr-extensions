@@ -1,5 +1,5 @@
 import { div, image, svg } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, terminals, panes, focused, spaces, hc, home, readTextFile, run, shared, setShared, setAgentOrder, window, layoutOptions } from "herdr";
 import { HOSTED_KEY, RESUME_KEY, hostedOf, seenChats, withChats } from "./chats.js";
 import { closableSpaces, idleTime } from "./cleanup.js";
@@ -77,6 +77,29 @@ function mark(t, status, compact = false) {
   const dot = div().size(7).rounded_full();
   if (status === "idle") return slot.child(dot.border(1.5).border_color(t.idle ?? t.dim));
   return status === "done" ? slot.child(dot.bg(t.done)) : slot;
+}
+
+const accent = (t, status) => status === "ended" ? t.border : (t[status] ?? t.dim);
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function figure(t, id, icon, n, label) {
+  return h_flex().id(id).gap(2).flex_none().items_center().text_color(n > 0 ? t.foreground : t.dim).tooltip(label)
+    .child(svg(icon).size(11)).child(String(n));
+}
+
+function figuresLine(t, address, f) {
+  const line = h_flex().h(16).min_w(0).gap(8).items_center().text_size(11.5).text_color(t.dim);
+  if (!f) return line;
+  return line.child(div().min_w(0).truncate().text_color(t.muted).child(f.project))
+    .when(f.git, el => el
+      .child(h_flex().id(`branch-${address}`).min_w(0).gap(3).items_center().tooltip(f.detached ? "Detached HEAD" : "Branch")
+        .child(svg("mods/agent-inbox/git-branch.svg").size(11).flex_none())
+        .child(div().min_w(0).truncate().child(f.detached ? "detached" : f.branch)))
+      .child(figure(t, `uncommitted-${address}`, "mods/agent-inbox/pencil.svg", f.changes, plural(f.changes, "uncommitted change", "uncommitted changes")))
+      .child(f.upstream
+        ? figure(t, `unpushed-${address}`, "mods/agent-inbox/arrow-up.svg", f.unpushed, plural(f.unpushed, "unpushed commit", "unpushed commits"))
+        : div().flex_none().child("no upstream")));
 }
 
 function stored(key) {
@@ -287,7 +310,8 @@ export class AgentList {
     const color = (a.status === "idle" || a.status === "ended") && !a.focused ? t.muted : t.foreground;
     const ended = a.status === "ended";
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
-    return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
+    return h_flex().id(`agent-${a.address}`).mt(4).pl(5).pr(8).py(5).gap(7).rounded(8).flex_none().items_stretch()
+      .border(1).border_color(t.border)
       .when(a.focused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
       .tooltip([where, own, machine].filter(Boolean).join(" · "))
@@ -297,34 +321,37 @@ export class AgentList {
         cx.notify();
       })
       .on_click(() => run("pane.focus", { pane: a.pane }))
-      .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
-        .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
-      .child(h_flex().flex_1().min_w(0).items_center().gap(5)
-        .when(Boolean(own), el => el.child(div().min_w(0).max_w(112).truncate().text_color(color).child(own)))
-        .child(div().flex_1().min_w(0).truncate().text_color(own ? t.dim : color).child(where)))
-      .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
-      .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
-        .text_size(11.5).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
-        .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
-        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
-        .when(folded, btn => btn.child(String(members.length)))))
-      .when(this.hovered === a.address && ended, el => el
-        .child(this.action(t, `resume-${a.address}`, "mods/agent-inbox/play.svg", "Resume the chat", () => resumeChat(a.pane)))
-        .child(this.action(t, `close-${a.address}`, "mods/workspace-chrome/x.svg", "Close the tab", () => run("tab.close", { id: a.tab })))
-        .when(quietSpaces.has(a.space), el => el.child(this.action(t, `close-space-${a.address}`, "mods/agent-inbox/folder-x.svg", "Close the space", () => this.closeSpaces([a.space])))))
-      .when(this.hovered === a.address && !ended, el => el.child(
-        div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(a.pinned ? "Unpin" : "Pin to the top")
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.togglePin(a, cx);
-          })
-          .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
-      .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-      .child(mark(t, a.status, !a.pinned));
+      .child(div().w(3).flex_none().rounded(2).bg(accent(t, a.status)))
+      .child(v_flex().flex_1().min_w(0).gap(2).child(h_flex().h(20).gap(7).items_center()
+        .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
+          .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
+        .child(h_flex().flex_1().min_w(0).items_center().gap(5)
+          .when(Boolean(own), el => el.child(div().min_w(0).max_w(112).truncate().text_color(color).child(own)))
+          .child(div().flex_1().min_w(0).truncate().text_color(own ? t.dim : color).child(where)))
+        .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
+        .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
+          .text_size(11.5).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
+          .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
+            .hover(s => s.bg(t.hover).text_color(t.foreground))
+            .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
+          .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
+          .when(folded, btn => btn.child(String(members.length)))))
+        .when(this.hovered === a.address && ended, el => el
+          .child(this.action(t, `resume-${a.address}`, "mods/agent-inbox/play.svg", "Resume the chat", () => resumeChat(a.pane)))
+          .child(this.action(t, `close-${a.address}`, "mods/workspace-chrome/x.svg", "Close the tab", () => run("tab.close", { id: a.tab })))
+          .when(quietSpaces.has(a.space), el => el.child(this.action(t, `close-space-${a.address}`, "mods/agent-inbox/folder-x.svg", "Close the space", () => this.closeSpaces([a.space])))))
+        .when(this.hovered === a.address && !ended, el => el.child(
+          div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
+            .hover(s => s.bg(t.hover).text_color(t.foreground))
+            .tooltip(a.pinned ? "Unpin" : "Pin to the top")
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.togglePin(a, cx);
+            })
+            .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
+        .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
+        .child(mark(t, a.status, !a.pinned)))
+      .child(figuresLine(t, a.address, this.figures.of(a)).when(Boolean(pic), el => el.pl(22))));
   }
 
   action(t, id, icon, label, act) {
