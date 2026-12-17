@@ -48,9 +48,11 @@ that contract.
     to four-fifths of the reading width. A reply stays a bubble after
     Claude goes on to call a tool, start a sub-agent or send a message.
     Both tints are mixed into the theme's background, so they stay pale
-    in a light theme and subtle in a dark one. Thinking, tool calls,
-    commands and sub-agents have no bubble, so the conversation stands
-    out. Claude's errors have a muted background.
+    in a light theme and subtle in a dark one. When the theme's background
+    is translucent, as in the Glass themes, the chat paints the theme's
+    `surface` color in its place, and the tints mix into that. Thinking,
+    tool calls, commands and sub-agents have no bubble, so the
+    conversation stands out. Claude's errors have a muted background.
   - Claude's replies have the largest, darkest text. Folded lines have
     smaller, lighter text, so the replies stand out. A sub-agent's replies
     are smaller and lighter than Claude's own.

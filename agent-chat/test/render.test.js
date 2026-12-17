@@ -654,3 +654,35 @@ test("every icon the chat code names ships with the mod, the marks and both disc
   for (const name of ["x", "circle-question-mark", "chevron-right", "chevron-down", "square", "square-check", "circle", "circle-dot", "dot", "check", "copy", "pencil", "arrow-left", "arrow-right"]) assert.ok(names.includes(name), name);
   for (const name of names) assert.ok(existsSync(new URL(`../mods/agent-chat/${name}.svg`, import.meta.url)), name);
 });
+
+test("the enabled send button draws its icon in the theme's surface on a translucent background, and in the theme's background on an opaque one", () => {
+  for (const [background, ink] of [["#ffffff00", fullTheme.surface], ["#1c1c1e80", fullTheme.surface], [fullTheme.background, fullTheme.background], ["#000000ff", "#000000ff"]]) {
+    reset({ theme: () => ({ ...fullTheme, background }) });
+    const { view } = open({ text: "Hi" });
+    const byId = new Map(descendants(view.render()).flatMap((node) => node.ids.map((id) => [id, node])));
+    const send = byId.get("chat-compose-send");
+    assert.deepEqual(send.calls.filter(([name]) => name === "disabled"), [["disabled", false]], background);
+    assert.deepEqual(send.calls.filter(([name]) => name === "bg"), [["bg", fullTheme.foreground]], background);
+    assert.equal(markIn(send).color, ink, background);
+    assert.deepEqual(byId.get("agent-chat").calls.filter(([name]) => name === "bg"), [["bg", ink]], `${background}: the chat pane paints the same paper`);
+  }
+});
+
+test("on the Glass themes' clear background the enabled send button's icon is opaque and reads at 3:1 on the button", () => {
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  for (const glass of [{ background: "#ffffff00", surface: "#ffffff", foreground: "#1d1d1f" }, { background: "#1c1c1e00", surface: "#1c1c1e", foreground: "#f5f5f7" }]) {
+    reset({ theme: () => ({ ...fullTheme, ...glass }) });
+    const { view } = open({ text: "Hi" });
+    const send = new Map(descendants(view.render()).flatMap((node) => node.ids.map((id) => [id, node]))).get("chat-compose-send");
+    const icon = markIn(send).color, button = send.calls.find(([name]) => name === "bg")[1];
+    assert.match(icon, /^#[0-9a-f]{6}$/i, glass.background);
+    assert.ok(contrast(icon, button) >= 3, `${glass.background}: ${icon} on ${button}`);
+  }
+});

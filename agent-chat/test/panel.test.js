@@ -196,9 +196,18 @@ test("fills give the user's and the agent's bubbles distinct tints of the pane t
 });
 
 test("fills fall back to the theme's selection and surface when the pane color or the text color is not a solid hex color", () => {
-  for (const theme of [null, {}, { background: "#00000000", foreground: "#ffffff" }, { background: "#ffffff", foreground: "#000" }, { background: "#fff", foreground: "#000000" }, { background: "#ffffff80", foreground: "#000000" }]) {
+  for (const theme of [null, {}, { background: "#ffffff", foreground: "#000" }, { background: "#fff", foreground: "#000000" }]) {
     const t = palette({ ...theme, selection: "#123456", surface: "#654321" });
     assert.deepEqual(fills(t), { you: "#123456", agent: "#654321" }, JSON.stringify(theme));
+  }
+  for (const background of ["#00000000", "#ffffff80"]) assert.deepEqual(fills(palette({ background, foreground: "#000000", selection: "#123456" })), { you: "#123456", agent: background }, background);
+});
+
+test("fills tint the theme's surface when the theme's background is translucent and the surface is solid", () => {
+  for (const background of ["#ffffff00", "#1c1c1e80"]) {
+    const glass = fills(palette({ background, foreground: "#000000", surface: "#f0f0f0", selection: "#123456" }));
+    assert.deepEqual(glass, fills(palette({ background: "#f0f0f0", foreground: "#000000" })), background);
+    assert.notEqual(glass.agent, "#f0f0f0", `${background}: the agent bubble stands out from the surface it sits on`);
   }
 });
 
@@ -687,6 +696,24 @@ test("palette keeps the theme's own colors, and takes success from the theme's g
   const theme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i).padStart(6, "0")}`]));
   assert.deepEqual(palette({ ...theme, ansi2: "#00ff00" }), { ...theme, ok: "#00ff00" });
   assert.equal(palette(theme).ok, theme.foreground, "a theme with no green gives success the ink color");
+});
+
+test("palette paints the theme's surface for the background when the theme's background is translucent, so no paper or ink drawn in it is see-through", () => {
+  const theme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i).padStart(6, "0")}`]));
+  for (const background of ["#ffffff00", "#1c1c1e00", "#0a0b0c80", "#0A0B0CFE"]) {
+    assert.deepEqual(palette({ ...theme, background }), { ...theme, background: theme.surface, ok: theme.foreground }, background);
+    const bare = palette({ background, foreground: "#000000", surface: "#f0f0f0" });
+    for (const key of ["background", "raised", "selection", "selected", "hover", "border"]) assert.equal(bare[key], "#f0f0f0", `${background}: ${key} falls back to the surface`);
+  }
+});
+
+test("palette keeps an opaque or unparsed theme background as it is, and keeps a translucent one when the theme has no surface", () => {
+  for (const background of ["#0a0b0c", "#0a0b0cff", "#0A0B0CFF", "#abc"]) {
+    const t = palette({ background, foreground: "#000000", surface: "#f0f0f0" });
+    assert.deepEqual([t.background, t.raised, t.hover], [background, background, background], background);
+  }
+  assert.equal(palette({ background: "#ffffff00", foreground: "#000000" }).background, "#ffffff00");
+  assert.equal(palette({ foreground: "#000000", surface: "#f0f0f0" }).background, "#00000000", "a theme with no background keeps the clear default");
 });
 
 test("say keeps a string and a finite number as text, and turns every other value into empty text", () => {

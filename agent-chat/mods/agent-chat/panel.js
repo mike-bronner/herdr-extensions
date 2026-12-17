@@ -6,10 +6,12 @@ export const THUMB = 96;
 const INK = ["foreground", "muted", "dim", "accent", "working", "blocked"];
 const PAPER = ["background", "surface", "raised", "selection", "selected", "hover", "border"];
 
+const translucent = (color) => /^#[0-9a-f]{8}$/i.test(color ?? "") && !/ff$/i.test(color);
+
 export function palette(theme) {
   const color = (key) => (typeof theme?.[key] === "string" && theme[key].startsWith("#") ? theme[key] : null);
-  const ink = color("foreground") ?? "#808080", paper = color("background") ?? "#00000000";
-  return Object.fromEntries([...INK.map((key) => [key, color(key) ?? ink]), ...PAPER.map((key) => [key, color(key) ?? paper]), ["ok", color("ansi2") ?? ink]]);
+  const given = color("background"), ink = color("foreground") ?? "#808080", paper = (translucent(given) && color("surface")) || given || "#00000000";
+  return Object.fromEntries([...INK.map((key) => [key, color(key) ?? ink]), ...PAPER.map((key) => [key, key === "background" ? paper : color(key) ?? paper]), ["ok", color("ansi2") ?? ink]]);
 }
 
 const BLUE = [59, 130, 246];
