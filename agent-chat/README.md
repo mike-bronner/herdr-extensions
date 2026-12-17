@@ -141,7 +141,13 @@ that contract.
     `state.json` across restarts. It shows with `≈`, and as a dash until
     a rate exists.
 - Shows each question Claude asks as a raised card that slides up from
-  behind the message box and floats over the bottom of the chat, with every
+  behind the message box and pushes the chat up as it rises, so no entry
+  hides behind it. The chat above the card still scrolls from its first
+  entry to its last, and a chat that follows its end keeps its newest entry
+  in view as the card opens and closes. The card
+  sits flush on the message box, square where they meet, so the two read as
+  one shape. While the model list, the command menu or a note sits above the
+  box, the card keeps its rounded corners and a gap. The card shows every
   option, its description and its preview, single or multiple choice, and
   a row to type your own answer. A sub-agent's question names that agent.
   - A click on a single-choice option, or Enter on any option, answers the

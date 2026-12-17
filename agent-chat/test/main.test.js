@@ -29,7 +29,7 @@ const make = () => {
         if (k === "child" && typeof args[0] === "string") globalThis.inked?.push([args[0], ink]);
         if (k === "frames") globalThis.drawn.push("spinner");
         if (k === "bg") globalThis.paints?.push([id, args[0]]);
-        if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "bottom", "size_full", "overflow_hidden", "pl", "max_w", "size", "truncate"].includes(k)) globalThis.styles.push([id, k, ...args]);
+        if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "bottom", "size_full", "overflow_hidden", "pl", "pt", "pb", "max_w", "size", "truncate", "rounded", "rounded_t", "rounded_b", "border_t", "border_b"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "key_context" || k === "tooltip" || k === "accessibility_label" || k === "disabled") globalThis.styles.push([id, k, ...args]);
         if (String(id).startsWith("chat-compose-") && ["p", "right", "text_size", "line_height"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "on_click" || k === "on_hover" || k === "on_key_down" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change" || k === "on_window_mouse_move") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
@@ -3489,25 +3489,121 @@ test("a question card floats over the transcript, slides up from beneath the mes
   assert.equal(answerFiles()[0].request_id, "q-50");
 });
 
-test("an open card keeps the transcript's end and the Latest pill above it, and the pill still takes the view to the end", async () => {
+const hasStyle = (id, key) => globalThis.styles.some(([at, k]) => at === id && k === key);
+
+test("an open card takes its own room under the chat, so the chat area ends above the card and no entry runs under it", async () => {
   const { view, cx } = await asking("q-54");
+  draw(view);
+  const endWithout = globalThis.styles.findLast(([id, k]) => id === "chat-end" && k === "h")[2];
   measureCards(cx);
   scrolled = [];
   draw(view);
-  const float = globalThis.styles.findLast(([id, k]) => id === "chat-cards-float" && k === "h")[2];
-  assert.ok(float > 0);
-  assert.ok(globalThis.styles.findLast(([id, k]) => id === "chat-end" && k === "h")[2] >= float, "the end of the transcript can scroll above the card");
+  assert.ok(floatOpen());
+  const stage = kidsOf("chat-stage");
+  assert.ok(stage.indexOf("chat-wheel") < stage.indexOf("chat-cards-float"), "the card comes after the chat in the stage");
+  assert.ok(!hasStyle("chat-cards-float", "absolute") && hasStyle("chat-cards-float", "flex_none"), "the card keeps its own room in the stage instead of floating over the chat");
+  assert.ok(hasStyle("chat-wheel", "flex_1") && !hasStyle("chat-wheel", "absolute"), "the chat takes only the room above the card");
+  assert.ok(kidsOf("chat-wheel").includes("chat-rows") && hasStyle("chat-rows", "inset_0"), "the chat's rows stay inside the chat area");
+  assert.equal(globalThis.styles.findLast(([id, k]) => id === "chat-end" && k === "h")[2], endWithout, "the transcript needs no extra room to clear the card");
   assert.deepEqual(scrolled, [endOf(view)], "a following chat asks for its end again when the card opens");
+});
+
+test("with a card shown, the chat still scrolls to its first entry and brings its last entry fully into view above the card", async () => {
+  const { view, cx } = await sessionPane();
+  const chat = [2, 3, 4].flatMap((n) => [{ kind: "sdk", msg: sdkPrompt(n) }, { kind: "sdk", msg: sdkReply(n) }]);
+  hostAppend(SESSION_ID, [...chat, askCall("q-58"), asksNow("q-58")], { session_state: "requires_action", requests: [askRequest("q-58")] });
+  await view.source.tick();
+  draw(view);
+  measureCards(cx);
+  draw(view);
+  assert.ok(floatOpen());
+  assert.ok(view.list.length > 2, "the chat has entries to scroll through");
+  press(view, cx, "escape");
+  assert.equal(view.zone, "feed");
+  press(view, cx, "home");
+  scrolled = [];
+  draw(view);
+  assert.equal(scrolled.length, 1);
+  assert.equal(kidsOf("chat-rows")[scrolled[0]], `row-${view.list[windowStart(view.list.length, view.state.shown)].key}`, "the chat scrolls to its first entry");
+  assert.ok(hasStyle("chat-rows", "overflow_y_scroll"));
+  press(view, cx, "end");
+  scrolled = [];
+  draw(view);
+  assert.ok(floatOpen(), "the card is still shown");
+  assert.deepEqual(scrolled, [endOf(view)], "the chat scrolls to its end");
+  const rows = kidsOf("chat-rows");
+  assert.equal(rows[endOf(view)], "chat-end", "the end it scrolls to is the gap after the last entry");
+  assert.equal(rows[endOf(view) - 1], `row-${view.list.at(-1).key}`, "the last entry sits right above that gap");
+  assert.ok(styleOf("chat-end", "h") > 0);
+});
+
+test("the Latest pill sits inside the chat area above an open card, and still takes the view to the end", async () => {
+  const { view, cx } = await asking("q-59");
+  measureCards(cx);
+  draw(view);
   handler("on_scroll_wheel", "chat-wheel")({ delta: { x: 0, y: 30 } }, cx);
   at(0, 100, 4300);
   draw(view);
-  const lifted = globalThis.styles.findLast(([id, k]) => id === "chat-cards-float" && k === "h")[2];
-  assert.ok(lifted > 0);
-  assert.ok(globalThis.styles.findLast(([id, k]) => id === "chat-latest-row" && k === "bottom")[2] >= lifted, "the Latest pill sits above the open card");
+  assert.ok(floatOpen());
+  assert.ok(kidsOf("chat-wheel").includes("chat-latest-row"), "the pill belongs to the chat area, which ends above the card");
+  assert.ok(styleOf("chat-latest-row", "bottom") > 0, "the pill keeps a gap above the card");
   clickOn("chat-latest", cx);
   scrolled = [];
   draw(view);
   assert.deepEqual(scrolled, [endOf(view)], "the pill moves the view to the end");
+});
+
+test("when scrolled to its end, the chat's last entry ends above the line over the message box with space to spare", async () => {
+  const { view } = await sessionPane();
+  await hostInit(view);
+  scrolled = [];
+  draw(view);
+  const kids = kidsOf("agent-chat");
+  assert.equal(kids[kids.indexOf("chat-stage") + 1], "chat-dock", "the message box follows the chat, so the chat ends where the box begins");
+  assert.ok(!hasStyle("chat-dock", "absolute"), "the message box does not float over the chat");
+  assert.deepEqual(scrolled, [endOf(view)], "a following chat scrolls to its end");
+  const rows = kidsOf("chat-rows");
+  assert.equal(rows[endOf(view)], "chat-end", "the end is a gap after the last entry");
+  assert.equal(rows[endOf(view) - 1], `row-${view.list.at(-1).key}`);
+  const covered = -styleOf("chat-dock-shadow", "top");
+  assert.ok(covered > 0, "the box's shadow line reaches up over the chat's bottom edge");
+  assert.ok(styleOf("chat-end", "h") > 2 * covered, "the gap under the last entry clears the shadow line with more space left over than the line covers");
+});
+
+test("a following chat keeps its newest entry in view each time the chat area changes size as a card opens or closes, and a chat scrolled up is not moved", async () => {
+  const { view, cx } = await asking("q-60");
+  draw(view);
+  measureCards(cx);
+  draw(view);
+  assert.ok(floatOpen());
+  for (const height of [300, 200, 120]) {
+    scrolled = [];
+    handler("on_size_change", "chat-rows")({ width: 400, height }, cx);
+    draw(view);
+    assert.deepEqual(scrolled, [endOf(view)], `the chat asks for its end again at ${height}px as the card slides up`);
+  }
+  clickOn("card-q-60-stop-0", cx);
+  await until(() => answerFiles().length === 1);
+  draw(view);
+  for (const height of [200, 300]) {
+    scrolled = [];
+    handler("on_size_change", "chat-rows")({ width: 400, height }, cx);
+    draw(view);
+    assert.deepEqual(scrolled, [endOf(view)], `the chat asks for its end again at ${height}px as the card slides down`);
+  }
+
+  const up = await asking("q-61");
+  handler("on_scroll_wheel", "chat-wheel")({ delta: { x: 0, y: 30 } }, up.cx);
+  at(0, 100, 4300);
+  draw(up.view);
+  measureCards(up.cx);
+  draw(up.view);
+  scrolled = [];
+  handler("on_size_change", "chat-rows")({ width: 400, height: 80 }, up.cx);
+  draw(up.view);
+  assert.ok(floatOpen());
+  assert.deepEqual(scrolled, [], "the reading position stays where it was");
+  assert.equal(up.view.stick.pinned, false);
 });
 
 test("a following chat goes back to its end when its card leaves, and a chat scrolled up stays where it is when a card opens", async () => {
@@ -3535,14 +3631,135 @@ test("a following chat goes back to its end when its card leaves, and a chat scr
   assert.equal(up.view.stick.pinned, false);
 });
 
-test("the message box holds one subtle 4px shadow strip that sits right above its top edge", async () => {
+test("the message box holds one subtle shadow strip that sits right above its top edge", async () => {
   const { view } = await sessionPane();
   draw(view);
   assert.ok(kidsOf("chat-dock").includes("chat-dock-shadow"), "the dock holds the shadow strip");
   const shadow = globalThis.styles.filter(([id]) => id === "chat-dock-shadow");
   assert.ok(shadow.some(([, k]) => k === "absolute"), "the strip floats over what is behind it");
-  assert.equal(shadow.find(([, k]) => k === "h")[2], 4, "the strip is 4px tall");
-  assert.equal(shadow.find(([, k]) => k === "top")[2], -4, "the strip sits right above the dock");
+  const tall = shadow.find(([, k]) => k === "h")[2];
+  assert.ok(tall > 0, "the strip has height");
+  assert.equal(shadow.find(([, k]) => k === "top")[2], -tall, "the strip sits right above the dock");
+});
+
+const styleOf = (id, key) => globalThis.styles.findLast(([at, k]) => at === id && k === key)?.[2];
+const cardsId = () => globalThis.tree.find(([parent]) => parent === "chat-cards-float")[1];
+
+test("an open card sits flush on the message box as one shape, with square corners and no line or shadow strip at the join", async () => {
+  const { view, cx } = await asking("q-90");
+  await hostInit(view);
+  measureCards(cx);
+  draw(view);
+  assert.ok(floatOpen());
+  const kids = kidsOf("agent-chat");
+  assert.equal(kids[kids.indexOf("chat-stage") + 1], "chat-dock", "the dock follows the stage with nothing between them");
+  assert.equal(kidsOf("chat-stage").filter((id) => id !== "chat-dock-shadow").at(-1), "chat-cards-float", "the card float is the last thing in the stage, right above the message box");
+  assert.equal(styleOf(cardsId(), "pb"), 0, "no gap under the card");
+  assert.equal(kidsOf("chat-dock")[0], "chat-composer", "the message box is the top of the dock");
+  assert.equal(styleOf("chat-composer", "pt"), 0, "no gap above the message box");
+  assert.ok(!globalThis.tree.some(([, kid]) => kid === "chat-controls"), "nothing sits between the card and the message box");
+  assert.equal(styleOf("card-q-90", "rounded_b"), 0, "the card's bottom corners are square");
+  assert.equal(styleOf("card-q-90", "border_b"), 0, "the card draws no bottom line");
+  assert.equal(styleOf("chat-compose-field", "rounded_t"), 0, "the message box's top corners are square");
+  assert.equal(styleOf("chat-compose-field", "border_t"), 0, "the message box draws no top line");
+  assert.ok(!kidsOf("chat-dock").includes("chat-dock-shadow"), "no shadow strip runs across the join");
+  const stage = kidsOf("chat-stage");
+  assert.ok(stage.indexOf("chat-dock-shadow") < stage.indexOf("chat-cards-float"), "the shadow strip lies under the card, beside it");
+  assert.equal(styleOf("chat-dock-shadow", "bottom"), 0, "the shadow strip still sits right above the dock");
+  assert.ok(styleOf("chat-dock-shadow", "h") > 0, "the shadow strip shades the chat beside the card");
+  assert.equal(styleOf("card-q-90", "rounded"), styleOf("chat-compose-field", "rounded"), "the card's top corners and the message box's bottom corners share one radius");
+});
+
+test("a card stays joined to the message box while it slides down, and the box is rounded again once the card has gone", async () => {
+  const { view, cx } = await asking("q-91");
+  await hostInit(view);
+  measureCards(cx);
+  draw(view);
+  clickOn("card-q-91-stop-0", cx);
+  await until(() => answerFiles().length === 1);
+  draw(view);
+  assert.ok(!floatOpen() && globalThis.tree.some(([, kid]) => kid === "chat-cards-float"), "the card is sliding down");
+  assert.equal(styleOf("card-q-91", "rounded_b"), 0, "the sliding card stays square at the join");
+  assert.equal(styleOf("chat-compose-field", "rounded_t"), 0);
+  await new Promise((resolve) => setTimeout(resolve, SLIDE_MS + 20));
+  draw(view);
+  assert.ok(!globalThis.tree.some(([, kid]) => kid === "chat-cards-float"), "the card has gone");
+  assert.equal(styleOf("chat-compose-field", "rounded_t"), undefined, "the message box keeps its own rounded corners");
+  assert.equal(styleOf("chat-compose-field", "border_t"), undefined, "the message box keeps its top line");
+  assert.ok(styleOf("chat-composer", "pt") > 0, "the gap above the message box is back");
+  assert.ok(kidsOf("chat-dock").includes("chat-dock-shadow") && !kidsOf("chat-stage").includes("chat-dock-shadow"), "the shadow strip is back on the dock");
+});
+
+test("with no card shown, the message box keeps its rounded shape, its top line and its gap", async () => {
+  const { view } = await sessionPane();
+  await hostInit(view);
+  draw(view);
+  assert.ok(!globalThis.tree.some(([, kid]) => kid === "chat-cards-float"));
+  assert.ok(styleOf("chat-composer", "pt") > 0);
+  assert.ok(globalThis.tree.some(([, kid]) => kid === "chat-controls"));
+  assert.equal(styleOf("chat-compose-field", "rounded_t"), undefined);
+  assert.equal(styleOf("chat-compose-field", "border_t"), undefined);
+  assert.ok(kidsOf("chat-dock").includes("chat-dock-shadow"));
+});
+
+test("a card keeps its gap and rounded corners while something sits between it and the message box", async () => {
+  const { view, cx } = await asking("q-92");
+  await hostInit(view);
+  measureCards(cx);
+  view.picker = "model";
+  draw(view);
+  assert.ok(floatOpen());
+  assert.ok(globalThis.tree.some(([, kid]) => kid === "chat-control-list"), "the model list sits above the message box");
+  assert.ok(styleOf(cardsId(), "pb") > 0, "the card keeps its gap");
+  assert.equal(styleOf("card-q-92", "rounded_b"), undefined, "the card keeps its rounded corners");
+  assert.equal(styleOf("chat-compose-field", "rounded_t"), undefined, "the message box keeps its rounded corners");
+  assert.ok(kidsOf("chat-dock").includes("chat-dock-shadow"));
+});
+
+const APART = {
+  "a composer note": ({ view }) => { view.compose = { ...view.compose, note: "Something to say." }; },
+  "an open command menu": ({ view, cx }) => { typeIn("/", cx); assert.ok(view.menuItems().length > 0); },
+  "the command menu loading": ({ view, cx }) => { view.chat.machine = "remote"; view.commands = null; typeIn("/", cx); assert.ok(view.menuLoading()); },
+  "the Reconnecting line": ({ view }) => { view.chat.link = false; },
+  "a mode confirm": ({ view }) => { view.confirming = "bypassPermissions"; },
+  "a switch to the terminal": ({ view }) => { view.switching = true; },
+  "Back to terminal": ({ view }) => { view.takeover = { entry: { terminal: "t1", machine: null }, failure: "lost" }; assert.ok(view.backOffered()); },
+  "controls not ready": ({ view }) => { view.controls = null; assert.ok(!view.controlsReady()); },
+};
+
+for (const [what, setUp] of Object.entries(APART)) {
+  test(`a card keeps its gap and rounded corners, and the box keeps its shape and shadow, while ${what} keeps them apart`, async () => {
+    const pane = await asking("q-93");
+    await hostInit(pane.view);
+    setUp(pane);
+    measureCards(pane.cx);
+    draw(pane.view);
+    assert.ok(floatOpen());
+    assert.equal(pane.view.join, false);
+    assert.ok(styleOf(cardsId(), "pb") > 0, "the card keeps its gap");
+    assert.equal(styleOf("card-q-93", "rounded_b"), undefined, "the card keeps its rounded bottom corners");
+    assert.equal(styleOf("card-q-93", "border_b"), undefined, "the card keeps its bottom line");
+    assert.equal(styleOf("chat-compose-field", "rounded_t"), undefined, "the message box keeps its rounded top corners");
+    assert.equal(styleOf("chat-compose-field", "border_t"), undefined, "the message box keeps its top line");
+    assert.ok(kidsOf("chat-dock").includes("chat-dock-shadow"), "the shadow strip is on the dock");
+    assert.ok(!kidsOf("chat-stage").includes("chat-dock-shadow"));
+  });
+}
+
+test("with two cards joined to the message box, only the last card squares its bottom corners and drops its bottom line", async () => {
+  const pane = await sessionPane();
+  await hostInit(pane.view);
+  hostAppend(SESSION_ID, [askCall("q-94"), asksNow("q-94"), askCall("q-95"), asksNow("q-95")], { session_state: "requires_action", requests: [askRequest("q-94"), askRequest("q-95")] });
+  await pane.view.source.tick();
+  draw(pane.view);
+  measureCards(pane.cx);
+  draw(pane.view);
+  assert.ok(floatOpen());
+  assert.deepEqual(pane.view.cards.map((card) => card.request_id), ["q-94", "q-95"]);
+  assert.equal(styleOf("card-q-95", "rounded_b"), 0, "the last card is square at the join");
+  assert.equal(styleOf("card-q-95", "border_b"), 0);
+  assert.equal(styleOf("card-q-94", "rounded_b"), undefined, "the upper card keeps its rounded bottom corners");
+  assert.equal(styleOf("card-q-94", "border_b"), undefined, "the upper card keeps its bottom line");
 });
 
 test("a withdrawn question keeps its tab and picks drawn while its card slides down", async () => {

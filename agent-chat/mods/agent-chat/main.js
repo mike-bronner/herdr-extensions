@@ -67,7 +67,8 @@ const SESSION_ICON = "mods/agent-chat/info.svg";
 const SESSION_WIDTH = 320;
 const CARD_SHADOW_ROOM = 16;
 const CARD_GAP = 8;
-const END_GAP = 12;
+const SHAPE_RADIUS = 12;
+const END_GAP = 20;
 const PILL_GAP = 8;
 const SLIDE_SLACK_MS = 16;
 const DOCK_SHADOW_ROWS = 4;
@@ -305,6 +306,7 @@ export default class AgentChat extends View {
     this.cards = [];
     this.slide = freshSlide();
     this.lift = 0;
+    this.join = false;
     this.stageHeight = 0;
     this.answeredHere = [];
     this.answers = new Map();
@@ -2279,7 +2281,7 @@ export default class AgentChat extends View {
         })
         .child(`Show ${Math.min(WINDOW, start)} earlier`)))
       .children(this.rowsOf(t, shown, start, selected))
-      .child(div().id("chat-end").h(END_GAP + this.lift)))
+      .child(div().id("chat-end").h(END_GAP)))
       .child(div().id("chat-scrollbar").absolute().top(0).bottom(0).right(0).w(SCROLLBAR_WIDTH)
         .on_mouse_down("left", (_e, cx) => this.grab(cx))
         .on_window_mouse_move((e, cx) => {
@@ -2290,7 +2292,7 @@ export default class AgentChat extends View {
   }
 
   latestPill(t) {
-    return h_flex().id("chat-latest-row").absolute().left(0).right(0).bottom(PILL_GAP + this.lift).justify_center()
+    return h_flex().id("chat-latest-row").absolute().left(0).right(0).bottom(PILL_GAP).justify_center()
       .child(h_flex().id("chat-latest").flex_none().gap(4).items_center().px(10).py(3).rounded_full().border_1().border_color(t.border).bg(t.raised).shadow_sm()
         .text_size(12).text_color(t.foreground).cursor_pointer()
         .accessibility_label("Jump to the latest message")
@@ -2665,6 +2667,7 @@ export default class AgentChat extends View {
     const was = this.slide;
     this.slide = slideStep(was, this.shownCards(), Date.now());
     const { cards, gone, round } = this.slide;
+    this.join = cards.length > 0 && this.boxJoins();
     if (!cards.length) return [];
     const live = gone === null;
     if (live) this.slide = { ...this.slide, active: this.activeCard()?.id ?? null, keys: this.zone === "card" && !this.composing && !this.filesFocus.is_focused() };
@@ -2674,10 +2677,10 @@ export default class AgentChat extends View {
     const active = cards.find((card) => card.id === this.slide.active) ?? null;
     const hint = div().id("chat-cards-hint").text_size(11).text_color(t.dim).whitespace_normal()
       .child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter answers · Esc back to chat` : this.composing ? "Press Esc to leave the message box, then a or Tab to answer" : "Press a or Tab to answer");
-    return [div().id("chat-cards-float").absolute().left(0).right(0).bottom(0).overflow_hidden()
+    return [div().id("chat-cards-float").relative().flex_none().overflow_hidden()
       .h(slideHeight(this.slide))
       .transition("height", { duration: SLIDE_MS, easing: live ? "ease-out" : "ease-in" })
-      .child(v_flex().id(`chat-cards:${round}`).absolute().top(0).left(0).right(0).px(12).pt(CARD_SHADOW_ROOM).pb(CARD_GAP).overflow_y_scroll()
+      .child(v_flex().id(`chat-cards:${round}`).absolute().top(0).left(0).right(0).px(12).pt(CARD_SHADOW_ROOM).pb(this.join ? 0 : CARD_GAP).overflow_y_scroll()
         .when(this.stageHeight > 0, (el) => el.max_h(Math.floor((this.stageHeight * 2) / 3)))
         .on_size_change((size, cx) => this.measureCards(size, cx))
         .on_mouse_down("left", (_e, cx) => {
@@ -2686,8 +2689,19 @@ export default class AgentChat extends View {
         })
         .on_click((_e, cx) => cx.stop_propagation())
         .child(column().gap(CARD_GAP)
-          .children(cards.map((card) => (card.kind !== "permission" ? this.card : this.approvalCard).call(this, t, card, keys && card.id === active?.id).shadow_lg()
+          .children(cards.map((card, n) => (card.kind !== "permission" ? this.card : this.approvalCard).call(this, t, card, keys && card.id === active?.id).shadow_lg()
+            .when(this.join && n === cards.length - 1, (el) => el.rounded_b(0).border_b(0))
             .when(card.id === active?.id, (el) => el.child(hint))))))];
+  }
+
+  boxJoins() {
+    if (!this.chat || this.switching || this.backOffered() || this.chat.link === false || this.compose.note || !this.controlsReady()) return false;
+    const text = this.box.value();
+    return !this.picker && !this.confirming && !this.menuItems(text).length && !this.menuLoading(text);
+  }
+
+  dockShadow() {
+    return v_flex().id("chat-dock-shadow").absolute().left(0).right(0).h(DOCK_SHADOW_ROWS).children(DOCK_SHADOW.map((color, n) => div().id(`chat-dock-shadow-${n}`).h(1).bg(color)));
   }
 
   slideEnd(cx) {
@@ -2719,6 +2733,7 @@ export default class AgentChat extends View {
     return v_flex().id("chat-stage").relative().flex_1().min_h(0)
       .on_size_change((size, cx) => this.measureStage(size, cx))
       .child(this.body(t))
+      .when(this.join, (el) => el.child(this.dockShadow().bottom(0)))
       .children(float);
   }
 
@@ -2740,7 +2755,7 @@ export default class AgentChat extends View {
     const body = card.unreadable
       ? [div().id(`card-${card.id}-unreadable`).text_size(13).text_color(t.muted).whitespace_normal().child("This question is too large to show in the chat. You can cancel it.")]
       : [...(tabbed(card) ? [this.cardTabs(t, card, state, tab)] : []), this.cardQuestion(t, card, state, card.questions[tab], tab, here)];
-    return v_flex().id(`card-${card.id}`).px(12).py(10).gap(10).rounded(10).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
+    return v_flex().id(`card-${card.id}`).px(12).py(10).gap(10).rounded(SHAPE_RADIUS).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
       .child(div().text_size(11).text_color(t.dim).child(this.askedBy(card)))
       .children(body)
       .when(Boolean(state.note), (el) => el.child(div().id(`card-${card.id}-note`).text_size(12).text_color(t.blocked).whitespace_normal().child(state.note)))
@@ -2787,7 +2802,7 @@ export default class AgentChat extends View {
     const text = state.texts.deny;
     const color = { path: t.accent, text: t.muted, del: t.blocked, add: t.ok, code: t.foreground };
     const sign = { del: "- ", add: "+ " };
-    return v_flex().id(`card-${card.id}`).px(12).py(10).gap(8).rounded(10).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
+    return v_flex().id(`card-${card.id}`).px(12).py(10).gap(8).rounded(SHAPE_RADIUS).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
       .child(div().text_size(11).text_color(t.dim).whitespace_normal().child(state.sending ? "Sending your answer…" : `${who} asks to use ${card.tool_name}${asker?.description ? ` · ${asker.description}` : ""}`))
       .child(div().text_size(14).text_color(t.foreground).child(card.tool_name))
       .child(card.unreadable
@@ -2929,7 +2944,7 @@ export default class AgentChat extends View {
     const crew = this.crew();
     const docked = [...this.entry(t), ...(crew.length ? this.strip(t, crew) : [])];
     return docked.length ? [v_flex().id("chat-dock").relative().min_h(0).bg(t.background)
-      .child(v_flex().id("chat-dock-shadow").absolute().left(0).right(0).top(-DOCK_SHADOW_ROWS).h(DOCK_SHADOW_ROWS).children(DOCK_SHADOW.map((color, n) => div().id(`chat-dock-shadow-${n}`).h(1).bg(color))))
+      .when(!this.join, (el) => el.child(this.dockShadow().top(-DOCK_SHADOW_ROWS)))
       .children(docked)] : [];
   }
 
@@ -3011,12 +3026,13 @@ export default class AgentChat extends View {
     const items = this.menuItems(text);
     const loading = this.menuLoading(text);
     const branch = this.chat.branch;
-    return v_flex().id("chat-composer").flex_none().px(12).pt(4).pb(8).child(column().gap(6)
+    return v_flex().id("chat-composer").flex_none().px(12).pt(this.join ? 0 : 4).pb(8).child(column().gap(6)
       .when(Boolean(note), (el) => el.child(div().id("chat-composer-note").text_size(12).text_color(t.blocked).whitespace_normal().child(note)))
-      .child(this.controlPanels(t))
+      .when(!this.join, (el) => el.child(this.controlPanels(t)))
       .when(items.length > 0, (el) => el.child(this.commandList(t, items)))
       .when(loading, (el) => el.child(div().id("chat-commands-loading").px(8).py(3).rounded(8).border_1().border_color(t.border).bg(t.background).text_size(12).text_color(t.dim).child("Loading this session's commands…")))
-      .child(v_flex().id("chat-compose-field").px(10).pt(8).pb(6).gap(6).rounded(12).border_1().border_color(this.composing ? t.accent : t.border).bg(t.surface)
+      .child(v_flex().id("chat-compose-field").px(10).pt(8).pb(6).gap(6).rounded(SHAPE_RADIUS).border_1().border_color(this.composing ? t.accent : t.border).bg(t.surface)
+        .when(this.join, (el) => el.rounded_t(0).border_t(0))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => this.box.focus())
         .when(this.files.length > 0, (el) => el.child(div().pt(2).child(this.chipRow(t, "chat-files", this.files))))
