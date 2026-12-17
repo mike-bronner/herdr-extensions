@@ -18,7 +18,8 @@ import { commandOf, createOutbox, deliver, sendNowCommand } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
 import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
-import { createSource, hostRunning, streamSink } from "./source.js";
+import { BUILD, createSource, hostRunning, streamSink } from "./source.js";
+import { createCardTrace, traceIds } from "./cardtrace.js";
 import { createTrace } from "./trace.js";
 import { upgradeDue } from "./upgrade.js";
 import { EMPTY_KEY, SWEEP_MS, sweep } from "./sweep.js";
@@ -1216,7 +1217,10 @@ export default class AgentChat extends View {
       state: (state) => {
         tasks.state(state);
         const counted = tasks.counted(state);
-        if (requests.state(state)) this.requestCards(cx);
+        if (requests.state(state)) {
+          this.traceCards("state", () => (requests.cards().length ? { run: state.run ?? null, beat_at: state.beat_at ?? null, listed: traceIds(state.requests), cards: traceIds(requests.cards()) } : null));
+          this.requestCards(cx);
+        }
         const queued = outbox.state(state);
         const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, branch: plain(state.branch) || null, configDir: absolute(state.config_dir) ? state.config_dir : null, hostName: textOf(state.machine) ?? null, upstream: state.upstream ?? null, pr: state.pr ?? null, startedAt: Number.isFinite(state.started_at) ? state.started_at : null, ...(machine ? {} : { cwd: state.cwd }) };
         const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session", "pid", "branch", "configDir", "hostName", "startedAt"].some((key) => patch[key] !== this.chat[key]) || ["upstream", "pr"].some((key) => JSON.stringify(patch[key]) !== JSON.stringify(this.chat[key] ?? null));
@@ -1255,8 +1259,22 @@ export default class AgentChat extends View {
         this.upgrading = false;
         changed({ end: { kind: "refused", reason: error.message || null } });
       },
-      request: (line) => this.requestLine(requests.line(line), cx),
-      synced: (state) => this.requestLine(requests.sync(state), cx),
+      request: (line) => {
+        const events = requests.line(line);
+        this.traceCards("request", () => ({ via: machine ? "stub-tail" : "stub-file", seq: line?.seq ?? null, request_id: line?.request_id ?? null, line_at: line?.at ?? null, events, cards: traceIds(requests.cards()) }));
+        this.requestLine(events, cx);
+      },
+      synced: (state) => {
+        const events = requests.sync(state);
+        this.traceCards("sync", () => {
+          const fields = { run: state?.run ?? null, beat_at: state?.beat_at ?? null, listed: traceIds(state?.requests), events, cards: traceIds(requests.cards()), shown: traceIds(this.cards) };
+          const key = JSON.stringify([fields.run, fields.listed, events, fields.cards, fields.shown]);
+          if (key === this.syncKey || (this.syncKey === undefined && ![fields.listed, events, fields.cards, fields.shown].some((list) => list?.length))) return null;
+          this.syncKey = key;
+          return fields;
+        });
+        this.requestLine(events, cx);
+      },
       link: (up) => changed({ link: up }),
       reset: () => {
         outbox.reset();
@@ -1276,11 +1294,13 @@ export default class AgentChat extends View {
     });
     const sink = {
       ...base,
-      line: (line) => {
+      line: (line, via) => {
         base.line(line);
         outbox.line(line);
         tasks.line(line);
-        this.requestLine(requests.line(line), cx);
+        const events = requests.line(line);
+        this.traceCards("line", () => (line?.kind === "request" || events.length ? { via: via ?? null, seq: line.seq ?? null, line_kind: line.kind, request_id: line.request_id ?? null, line_at: line.at ?? null, events, cards: traceIds(requests.cards()) } : null));
+        this.requestLine(events, cx);
         this.controlLine(controls.line(line));
         starting.line(line);
         if (line.kind === "sdk" && isCommandsChanged(line.msg)) learn((known) => known.changed(line.msg));
@@ -1362,7 +1382,30 @@ export default class AgentChat extends View {
     else if (!found.some((card) => card.id === this.active)) this.active = found[0]?.id ?? null;
     if (arrived) this.zone = "card";
     if (!found.length) this.zone = "feed";
-    cx.notify();
+    let notify = "threw";
+    try {
+      cx.notify();
+      notify = "ok";
+    } catch (error) {
+      notify = `threw: ${String(error?.message ?? error)}`;
+      throw error;
+    } finally {
+      this.traceCards("setCards", () => ({ found: traceIds(found), active: this.active, zone: this.zone, notify }));
+    }
+  }
+
+  traceCards(kind, fields) {
+    try {
+      const id = this.chat?.id;
+      if (!UUID.test(id ?? "")) return;
+      const given = fields();
+      if (!given) return;
+      if (this.cardTrace?.id !== id) {
+        const pane = String(props()?.pane ?? "pane").replace(/[^\w-]/g, "_");
+        this.cardTrace = { id, trace: createCardTrace({ path: `${appHome()}/agent-chat/trace/cards/${id}.${pane}.${BUILD}.jsonl`, build: BUILD, now: () => Date.now(), io: { mkdir: (path) => mkdir(path, { recursive: true }), write: (path, text) => writeFile(path, Buffer.from(text)) } }) };
+      }
+      this.cardTrace.trace.note(kind, given);
+    } catch {}
   }
 
   requestCards(cx) {
@@ -2017,6 +2060,15 @@ export default class AgentChat extends View {
     const turns = (this.feed?.turns() ?? []).filter((turn) => !turn?.prompt?.queued);
     this.answeredHere = stillOpen(this.answeredHere, turns);
     this.list = withoutCards(rows(turns, this.state.open, this.working() && !this.chat.end), this.cards, this.answeredHere);
+    this.traceCards("open-row", () => {
+      const open = this.list.filter((row) => row.item?.kind === "question" && row.item.status === "open").map((row) => row.item.id);
+      const asked = this.requests?.cards() ?? [];
+      const fields = { rows: open, requested: open.filter((item) => asked.some((card) => card.id === item || card.tool_use_id === item)), requests: traceIds(asked), shown: traceIds(this.cards) };
+      const key = JSON.stringify(fields);
+      if (!open.length || key === this.openRowKey) return null;
+      this.openRowKey = key;
+      return fields;
+    });
     const stay = (key) => (key === null || indexOf(this.list, key) !== -1 ? key : this.list.find((row) => row.item.was === key)?.key ?? key);
     this.state = { ...this.state, selected: stay(this.state.selected) };
     this.reveal = this.reveal === null ? null : stay(this.reveal);

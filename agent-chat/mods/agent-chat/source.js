@@ -25,7 +25,7 @@ const SEGMENT = /\/log\/(\d{12})\.jsonl$/;
 const SESSION_LABEL = "agent-chat.session";
 const machineOf = (address) => (address.includes("/") ? address.slice(0, address.indexOf("/")) : null);
 const BUILDS = Symbol.for("agent-chat.builds");
-const BUILD = (globalThis[BUILDS] = (globalThis[BUILDS] ?? 0) + 1);
+export const BUILD = (globalThis[BUILDS] = (globalThis[BUILDS] ?? 0) + 1);
 const NEWEST = Symbol.for("agent-chat.newest-build");
 const LINKS = (globalThis[Symbol.for("agent-chat.links")] ??= new Set());
 
@@ -214,12 +214,12 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     }
   }
 
-  function hand(line) {
+  function hand(line, via) {
     if (!isObject(line) || !Number.isInteger(line.seq) || line.seq <= pos.seq) return false;
     pos.seq = line.seq;
     if (line.kind === "initialize") wantInit = true;
     if (line.kind === "exit") exited = { reason: line.reason ?? null, code: line.code ?? null, unsent: asList(line.unsent), error: typeof line.error === "string" ? line.error : null, signal: typeof line.signal === "string" ? line.signal : null };
-    report("line", line);
+    report("line", line, via);
     return true;
   }
 
@@ -299,7 +299,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
         report("error", { path: `${dir}/log/${segmentName(pos.first)}`, reason: "bad-line" });
         continue;
       }
-      moved = hand(line) || moved;
+      moved = hand(line, "file") || moved;
     }
     if (moved) showLive();
     return true;
@@ -512,7 +512,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     } else if (frame.at !== pos.bytes) return full();
     pos.offset += frame.text.length + 1;
     pos.bytes += utf8Length(frame.text) + 1;
-    hand(line);
+    hand(line, "push");
     if (line.kind === "initialize" && pushedInit) wantInit = false;
     showLive();
     settle();
@@ -634,7 +634,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     }
     const lines = asList(reply.lines);
     let moved = false;
-    for (const line of lines) moved = hand(line) || moved;
+    for (const line of lines) moved = hand(line, "tail") || moved;
     if (isObject(reply.state)) {
       const taken = takeState(reply.state);
       if (taken === null) return reset();
