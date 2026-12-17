@@ -6,7 +6,8 @@ the Agent SDK in stream-json mode, the way the Claude desktop app does.
 
 This folder has two mods:
 
-- `mods/agent-chat`: the chat pane. Its `host` folder holds the host,
+- `mods/agent-chat`: the chat pane, and the block copy that does the
+  chats' housekeeping (see "The block copy"). Its `host` folder holds the host,
   `host.mjs`, which the mod installs on each machine that runs a session.
   [docs/host-protocol.md](docs/host-protocol.md) is the contract between
   the mod and the host, and [docs/stream-findings.md](docs/stream-findings.md)
@@ -27,8 +28,9 @@ that contract.
   herdr-core, so it keeps running when you close the Herdr window, and the
   chat attaches to it again when you open it.
 - Ends the session's host and its Claude Code when you close the last tab
-  or pane that shows the chat. About 10 to 15 seconds after the close, a
-  running chat pane or `agent-chat-pane` header ends the host with
+  or pane that shows the chat. About 10 to 15 seconds after the close, the
+  layout's agent-chat block, a running chat pane or an `agent-chat-pane`
+  header ends the host with
   `hc kill`. A host that a switch or a takeover hands over, or that another
   chat pane still shows, keeps running. A host whose turn runs, or that
   waits on a question or a permission, keeps running too, and ends 10 to
@@ -277,11 +279,13 @@ own folder, so each reader keeps its own copy of this lookup.
   integer above 0, and the host's `herdr.seen` label is not that turn as
   text. Any other `idle` chat is idle. Any status but `idle`, `working` or
   `blocked` means the chat has no status.
-- **Seen:** `agent-chat-pane` sets `herdr.seen=<turn>` on the host terminal
-  while the chat pane has focus in the active window. A reader never sets
-  it.
+- **Seen:** the agent-chat block and the `agent-chat-pane` header set
+  `herdr.seen=<turn>` on the host terminal while the chat pane has focus in
+  the active window. A reader never sets it.
 
-`mods/agent-chat-pane/pair.js` holds agent-chat's own copy of the lookup.
+`mods/agent-chat/pair.js` holds agent-chat's own copy of the lookup, and
+`mods/agent-chat-pane/pair.js` is the same file, byte for byte. A test
+checks that the two agree.
 A change to any line above changes the contract: change each reader's copy
 with it. agent-inbox's tests check that its copy agrees with `pair.js`.
 
@@ -539,6 +543,33 @@ run("agent-chat.resume");
    conversation from Claude Code's transcript. The terminal pane stays as
    it is.
 
+## The block copy
+
+agent-chat ends the hosts of closed chats, takes a session back from a
+switch terminal, and marks a focused chat's turn as seen. Without a chat
+pane or an `agent-chat-pane` header in the layout, no copy is left to do
+that. So a layout places one more agent-chat copy as a hidden 0px block,
+as Herdr's own `desktop-notifications` and `dock-badge` sit. The block
+copy draws nothing and opens no chat. It runs:
+
+- the sweep that ends a host no chat pane shows, and the extra hosts of
+  one session, every 5 seconds,
+- the automatic take-back once Claude Code exits in a terminal that
+  **Continue in a terminal** opened, every second, for every pane,
+- the `herdr.seen` label of the chat that has focus in the active window,
+  every second.
+
+To add it, put this block in the `children` of the layout's root node:
+
+```json
+{ "id": "agent-chat", "type": "block", "content": { "mod": "agent-chat", "props": { "housekeeping": true } }, "size": { "px": 0 } }
+```
+
+The block works beside the `agent-chat-pane` header. Shared records keep
+the two from ending one host twice or taking one terminal back twice, and
+both write the host's own turn as seen. "The block copy" in
+[docs/host-protocol.md](docs/host-protocol.md) holds the details.
+
 ## The header switch
 
 The `agent-chat-pane` header draws as Herdr's `sheet-pane` header does: the
@@ -556,8 +587,9 @@ Two differences:
   you, and the dot when a turn ended while you were not looking. Herdr gives
   a chat pane no status, so the header reads it from the chat's host
   terminal. The dot clears once the chat pane has focus in the active
-  window: the header then sets Herdr's `herdr.seen` label on the host
-  terminal, so every Herdr window sees the turn as seen.
+  window: the header, and the agent-chat block when the layout has one,
+  then set Herdr's `herdr.seen` label on the host terminal, so every Herdr
+  window sees the turn as seen.
 
 It gives each session a Chat | Terminal switch. The switch shows while the
 pointer is on the header, beside the split, zoom and close buttons, and
@@ -752,6 +784,10 @@ stops typing.
    first with `layout.clone`. Without this step, the header has no Chat |
    Terminal switch and the palette has no **Continue in chat** or **New chat
    tab**, so only another mod's `open` request can open a chat.
+
+5. In your layout, add the agent-chat block (see "The block copy"), so the
+   hosts of closed chats end and switched sessions come back to a chat
+   also when no chat pane or `agent-chat-pane` header is left.
 
 You can also give your Herdr agent the address
 https://github.com/mike-bronner/herdr-extensions/tree/main/agent-chat and

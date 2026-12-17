@@ -36,9 +36,10 @@ function extras(hosts) {
   });
 }
 
-export function hostless({ own, terminals, panes, machines, hosted, drafts, empty, switching, taking, now }) {
+export function hostless({ own, block = false, terminals, panes, machines, hosted, drafts, empty, switching, taking, now }) {
   const all = listOf(panes);
-  if (!all.some((p) => p.pane === own) || marked(switching, now) || marked(taking, now)) return null;
+  const present = block === true ? all.length > 0 : all.some((p) => p.pane === own);
+  if (!present || marked(switching, now) || marked(taking, now)) return null;
   const shown = new Set();
   for (const { pane } of all.filter((p) => p.mod === "agent-chat")) {
     const session = recordOf(recordOf(hosted)[pane]).session;
@@ -72,6 +73,7 @@ export function sweep(seen, io) {
   const now = io.now();
   const found = hostless({
     own: io.own(),
+    block: io.block?.() === true,
     terminals: io.terminals(),
     panes: io.panes(),
     machines: io.machines(),

@@ -2069,8 +2069,9 @@ reply has no lines or it has read the `exit` line.
 ### A closed chat pane
 
 The host outlives the pane that started it, so the mod ends a host that no
-chat pane shows. Every chat pane, New chat pane and `agent-chat-pane`
-header copy sweeps every **sweep**. A sweep reads `terminals()`, `panes()`,
+chat pane shows. Every chat pane, New chat pane, `agent-chat-pane` header
+copy and agent-chat block copy (see "The block copy") sweeps every
+**sweep**. A sweep reads `terminals()`, `panes()`,
 `machines()` and the shared values, and finds the hosts without a pane:
 
 - live terminals labelled `agent-chat.session=<id>` with a lowercase UUID,
@@ -2088,7 +2089,8 @@ header copy sweeps every **sweep**. A sweep reads `terminals()`, `panes()`,
 A sweep finds nothing, and forgets what it saw, when any of these holds:
 
 - `panes()` does not list the sweeping copy's own pane, as when the window
-  goes away.
+  goes away. A block copy has no pane, so for it the rule is that `panes()`
+  lists no pane at all.
 - An `agent-chat.switching` or `agent-chat.taking` entry is younger than
   **switch run**.
 - A chat pane has no `agent-chat.hosted` entry, no `agent-chat.drafts`
@@ -2131,9 +2133,51 @@ value `agent-chat.ending`, an object keyed by address, `{"<address>":
 Herdr keeps a closed window's layout, so a pane that comes back after a
 window close or an app restart still shows its session, and its host keeps
 running. A copy runs only while the window is open, so nothing ends then.
-When the closed tab held the last chat pane and the layout has no
-`agent-chat-pane` header, the host ends at the next sweep of a chat pane
-that opens later.
+When the closed tab held the last chat pane, the layout's block copy or an
+`agent-chat-pane` header copy ends the host within **orphan** plus one
+**sweep**. A layout with neither ends it only at the next sweep of a chat
+pane that opens later.
+
+### The block copy
+
+A layout can place agent-chat as a hidden block, the way Herdr's
+`desktop-notifications` and `dock-badge` sit in 0px blocks. The block is
+a copy of agent-chat with the props `{"housekeeping": true}` and no pane.
+It draws an empty block and opens no chat. It runs the housekeeping that no
+chat pane can run once the last chat pane closes:
+
+- the sweep of "A closed chat pane" and "Duplicate hosts", every
+  **sweep**,
+- the automatic take-back of "Switch between chat and terminal", every
+  **take-back step**, for every pane whose terminal a switch made,
+- the `herdr.seen=<turn>` label of "Seen" below, every **take-back step**.
+
+A copy with `housekeeping` set and a `pane` or an `overlay` in its props
+is not a block copy. Add the block to the root node's `children`:
+
+```json
+{ "id": "agent-chat", "type": "block", "content": { "mod": "agent-chat", "props": { "housekeeping": true } }, "size": { "px": 0 } }
+```
+
+The block copy runs beside the `agent-chat-pane` header, so both can act
+on one host or one terminal:
+
+- Every copy records a host it ends in `agent-chat.ending` before it ends
+  it, so no second copy ends that host within **ending**.
+- A take-back records its terminal in `agent-chat.taking` before it splits
+  a chat pane, so a second copy starts nothing for that terminal.
+- Every writer of `herdr.seen` writes the host's own `turn` as it reads it
+  then, so two writers set the same value.
+
+Each Herdr window that shows the layout runs its own block copy. The
+same records keep those copies apart.
+
+**Seen.** While the active window's focused pane is a chat pane whose
+`agent-chat.hosted` entry names a live host, and that host's `turn` is not
+its `herdr.seen` label, the block copy runs `hc label <address>
+herdr.seen=<turn>` once for that turn. When the label does not take, it
+writes it again at the next **take-back step**. The `agent-chat-pane`
+header does the same for its own pane.
 
 | Name | Value | What it bounds |
 |---|---|---|
@@ -2330,13 +2374,15 @@ terminal refuses while Herdr shows Claude Code there or a Claude Code
 process holds the session, so the session never gets a second process.
 
 **Chat, by itself, once Claude Code exits.** Each `agent-chat-pane` header
-copy watches its own terminal every **take-back step**. It watches only a
+copy watches its own terminal every **take-back step**, and the block copy
+(see "The block copy") watches the terminal of every pane the same way.
+What follows says "the copy" for either. It watches only a
 live terminal that a switch made: one with an `agent-chat.terminal` label
 that holds a session id, or the switch's `/bin/sh` argv with a session id
 in its sixth item. It reads Claude Code's state the way step 1 of
 "Continue in chat" reads it from `terminals()`: `running` when the
 terminal's agent report or program names Claude, `gone` when it names
-another program, and unknown when it names none. A header copy that has
+another program, and unknown when it names none. A copy that has
 seen `running` and then reads `gone` starts the switch above once, as the
 Chat button does, with `"auto": true` in its `agent-chat.takeover` entry,
 and `"fill": true` when the terminal is alone in its tab or zoomed. An
@@ -2376,7 +2422,7 @@ copy starts nothing and shows no notice.
 An `auto` switch differs from Chat in these ways, so it never ends a Claude
 Code that runs again or starts a host beside one:
 
-- The header splits the chat pane beside the terminal and leaves it there.
+- The copy splits the chat pane beside the terminal and leaves it there.
   The chat copy zooms it (with `fill`) and swaps it into the terminal's
   place only after every check below passes.
 - It types nothing and reads no session record (`sessions/<pid>.json`). It refuses when Claude
@@ -2422,8 +2468,8 @@ the session, starts nothing and gives a notice.
 | Claude wait | 20 s | Wait for Claude Code to run in the new terminal |
 | taken step | 1 s | Time between two `sessions` reads while the Claude wait cannot confirm Claude Code |
 | exit wait | 30 s | Wait for Claude Code to exit after the send of `/exit` returns |
-| take-back step | 1 s | Time between two reads of a switch terminal by its header copy |
-| probe limit | 5 s | Wait for one `hc get` read of a switch terminal's foreground, at which Herdr ends it and the header copy reads again |
+| take-back step | 1 s | Time between two reads of a switch terminal by its header copy or the block copy |
+| probe limit | 5 s | Wait for one `hc get` read of a switch terminal's foreground, at which Herdr ends it and the copy reads again |
 
 While a switch of the session runs, or a terminal holds the session,
 Resume and New chat start nothing.

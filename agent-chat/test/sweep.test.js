@@ -344,6 +344,42 @@ for (const [name, m] of [["agent-chat", chatCopy], ["agent-chat-pane", headerCop
     assert.deepEqual(shown.killed, [], "a foreign terminal never makes agent-chat's own host look like a duplicate");
   });
 
+  test(`${name}: a block copy, which has no pane of its own, ends a host whose last chat pane closed while no chat pane shows`, async () => {
+    const w = closedChat();
+    w.own = null;
+    w.io.block = () => true;
+    await run(m, w, [0, m.ORPHAN_MS]);
+    assert.deepEqual(w.killed, [["kill", "t9"]]);
+  });
+
+  test(`${name}: a block copy finds nothing while panes() lists no pane, and a copy that is not a block still needs its own pane listed`, async () => {
+    const empty = closedChat();
+    empty.own = null;
+    empty.panes = [];
+    empty.io.block = () => true;
+    await run(m, empty, [0, m.ORPHAN_MS, m.ORPHAN_MS]);
+    assert.deepEqual(empty.killed, []);
+    const paneless = closedChat();
+    paneless.own = null;
+    await run(m, paneless, [0, m.ORPHAN_MS, m.ORPHAN_MS]);
+    assert.deepEqual(paneless.killed, [], "without the block flag a copy with no pane sweeps nothing");
+  });
+
+  test(`${name}: a block copy and a pane header copy sweeping the same store end a closed chat's host once`, async () => {
+    const w = closedChat();
+    const header = { ...w.io };
+    const block = { ...w.io, own: () => null, block: () => true };
+    let seenHeader = new Map();
+    let seenBlock = new Map();
+    for (const step of [0, m.SWEEP_MS, m.ORPHAN_MS, m.SWEEP_MS]) {
+      w.at += step;
+      seenBlock = m.sweep(seenBlock, block);
+      seenHeader = m.sweep(seenHeader, header);
+      await settle();
+    }
+    assert.deepEqual(w.killed, [["kill", "t9"]]);
+  });
+
   test(`${name}: a sweep with nothing to end reads only Herdr's in-memory lists and shared values, and runs no command`, async () => {
     const calls = [];
     const w = world({ terminals: [host("t8", A, "live", { created_ms: 2000 })], panes: chat1, hosted: shownA });

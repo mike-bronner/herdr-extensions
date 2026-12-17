@@ -8785,3 +8785,131 @@ test("a session prop that is not a lowercase UUID opens no chat and writes no tr
   });
   assert.ok(!existsSync(traceFolder()));
 });
+
+const { default: Header } = await import("../mods/agent-chat-pane/main.js");
+const { HANDBACK_MS } = await import("../mods/agent-chat/pair.js");
+const { blockCopy } = await import("../mods/agent-chat/main.js");
+const BLOCK = { housekeeping: true };
+const SHOWN = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+const CLOSED = "9e215f0c-2a9e-4b7d-8c11-0d6f4b8a7c11";
+const blockHost = (address, session, extra = {}) => ({ address, state: "live", labels: { "agent-chat.session": session }, status: "idle", turn: 0, ...extra });
+const hcLog = () => {
+  const calls = [];
+  globalThis.host.hc = async (args) => { calls.push(args); return { code: 0, stdout: "", stderr: "" }; };
+  return calls;
+};
+
+test("only a layout copy with housekeeping true and no pane or overlay is a block copy", () => {
+  assert.equal(blockCopy(BLOCK), true);
+  for (const props of [{}, null, { housekeeping: "yes" }, { housekeeping: true, pane: "chat1" }, { housekeeping: true, overlay: "ov-1" }]) assert.equal(blockCopy(props), false, JSON.stringify(props));
+});
+
+test("a block copy draws an empty block, opens and records nothing, runs the take-back step every HANDBACK_MS and the sweep every SWEEP_MS, and runs neither during a check", async () => {
+  const { view, cx } = await open(BLOCK);
+  assert.deepEqual(Object.keys(cx.timers).map(Number).sort((a, b) => a - b), [HANDBACK_MS, SWEEP_MS]);
+  assert.equal(draw(view), "");
+  assert.deepEqual(commands, []);
+  assert.deepEqual(store, {});
+  globalThis.host.checking = () => true;
+  const checked = await open(BLOCK);
+  assert.deepEqual(checked.cx.timers, {});
+});
+
+test("a block copy alone ends the host of a chat whose last pane closed, with no chat pane and no pane header left, and keeps a shown chat's host", async (t) => {
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }];
+  live = [blockHost("t8", CLOSED)];
+  const calls = hcLog();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { cx } = await open(BLOCK);
+  cx.timers[SWEEP_MS](cx);
+  t.mock.timers.tick(ORPHAN_MS);
+  cx.timers[SWEEP_MS](cx);
+  await settle();
+  assert.deepEqual(calls, [["kill", "t8"]]);
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1" }];
+  store[HOSTED_KEY] = { chat1: { session: SHOWN, machine: null } };
+  live = [blockHost("t9", SHOWN)];
+  t.mock.timers.tick(ORPHAN_MS);
+  cx.timers[SWEEP_MS](cx);
+  t.mock.timers.tick(ORPHAN_MS);
+  cx.timers[SWEEP_MS](cx);
+  await settle();
+  t.mock.timers.reset();
+  assert.deepEqual(calls, [["kill", "t8"]]);
+});
+
+test("a block copy takes a session back once Claude Code exits in a terminal a switch made, through Chat's own hand-off, marked auto", async () => {
+  const switchTerminal = (program) => ({ address: "t1", state: "live", labels: { "agent-chat.terminal": SHOWN }, ...program });
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1", cwd: "/work" }];
+  live = [switchTerminal({ report: { app: "claude-code" }, program: { key: "claude", agent: true } })];
+  const { cx } = await open(BLOCK);
+  cx.timers[HANDBACK_MS](cx);
+  live = [switchTerminal({ report: null, program: { key: "zsh", shell: true } })];
+  cx.timers[HANDBACK_MS](cx);
+  await settle();
+  const splitsMade = commands.filter(([name]) => name === "pane.split");
+  assert.equal(splitsMade.length, 1);
+  const token = splitsMade[0][1].props.takeover;
+  assert.deepEqual(splitsMade[0][1], { direction: "right", pane: "p1", mod: "agent-chat", props: { takeover: token } });
+  const { at, ...entry } = store["agent-chat.takeover"][token];
+  assert.deepEqual(entry, { terminal: "t1", pane: "p1", chat: "chat-split-1", machine: null, cwd: "/work", auto: true, fill: true });
+});
+
+test("a block copy sets herdr.seen to the turn of the chat focused in the active window, with no pane header", async () => {
+  livePanes = [{ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", focused: true }];
+  focusedNow = { pane: "chat1", terminal: null };
+  shownWindow = { visible: true, active: true };
+  store[HOSTED_KEY] = { chat1: { session: SHOWN, machine: null } };
+  live = [blockHost("t9", SHOWN, { turn: 2 })];
+  const calls = hcLog();
+  const { cx } = await open(BLOCK);
+  cx.timers[HANDBACK_MS](cx);
+  await settle();
+  assert.deepEqual(calls, [["label", "t9", "herdr.seen=2"]]);
+});
+
+test("with agent-chat-pane still the header, the block copy and the header copies end a closed chat's host once and write only the host's current turn as seen", async (t) => {
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1", focused: true }];
+  focusedNow = { pane: "chat1", terminal: null };
+  shownWindow = { visible: true, active: true };
+  store[HOSTED_KEY] = { chat1: { session: SHOWN, machine: null } };
+  live = [blockHost("t8", CLOSED), blockHost("t9", SHOWN, { turn: 2 })];
+  const calls = hcLog();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { cx } = await open(BLOCK);
+  const headers = ["p1", "chat1"].map((pane) => {
+    globalThis.shownProps = { pane };
+    const header = new Header();
+    const hcx = context();
+    hcx.spawn = () => Promise.resolve();
+    header.init({ pane }, hcx);
+    return { pane, hcx };
+  });
+  const round = () => {
+    cx.timers[HANDBACK_MS](cx);
+    cx.timers[SWEEP_MS](cx);
+    for (const { pane, hcx } of headers) {
+      globalThis.shownProps = { pane };
+      hcx.timers[HANDBACK_MS](hcx);
+      hcx.timers[SWEEP_MS](hcx);
+    }
+  };
+  round();
+  t.mock.timers.tick(ORPHAN_MS);
+  round();
+  await settle();
+  t.mock.timers.tick(SWEEP_MS);
+  round();
+  await settle();
+  const kills = calls.filter(([verb]) => verb === "kill");
+  const seen = () => calls.filter(([verb]) => verb === "label").map(([, address, label]) => `${address} ${label}`);
+  assert.deepEqual(kills, [["kill", "t8"]]);
+  assert.ok(seen().length >= 2, "the header and the block both write");
+  assert.deepEqual([...new Set(seen())], ["t9 herdr.seen=2"]);
+  live = [blockHost("t9", SHOWN, { turn: 3 })];
+  const before = seen().length;
+  round();
+  await settle();
+  t.mock.timers.reset();
+  assert.deepEqual([...new Set(seen().slice(before))], ["t9 herdr.seen=3"]);
+});

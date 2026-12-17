@@ -22,6 +22,8 @@ import { createSource, hostRunning, streamSink } from "./source.js";
 import { createTrace } from "./trace.js";
 import { upgradeDue } from "./upgrade.js";
 import { EMPTY_KEY, SWEEP_MS, sweep } from "./sweep.js";
+import { createKeeper } from "./keeper.js";
+import { HANDBACK_MS } from "./pair.js";
 import { agentLine, createTasks, sessionAgents, sessionCrew, sessionHeading } from "./tasks.js";
 import { createStream } from "./stream.js";
 import { STARTING_LIST, endsSession, isCommandsChanged, matching, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
@@ -269,9 +271,12 @@ function openWith(request, cx) {
   return openChat({ request, io }).catch((error) => ({ failure: `Herdr could not open the chat: ${String(error?.message ?? error)}` }));
 }
 
+export const blockCopy = (p) => p?.housekeeping === true && typeof p.pane !== "string" && !p.overlay;
+
 export default class AgentChat extends View {
   init(_props, cx) {
     const p = props() ?? {};
+    if (blockCopy(p)) return this.keepHouse(cx);
     if (!p.overlay && !checking()) this.sweepHosts(cx);
     if (p.draft === true && !p.overlay) return this.openDraft(cx);
     this.launcher = Boolean(p.overlay);
@@ -322,6 +327,20 @@ export default class AgentChat extends View {
       if (this.closed) return;
       this.recordSelf();
       seen = sweep(seen, io);
+    });
+  }
+
+  keepHouse(cx) {
+    this.block = true;
+    if (checking()) return;
+    const keeper = createKeeper({ panes: () => panes(), terminals: () => terminals(), spaces: () => spaces(), focused: () => focused(), window: () => window(), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), hc: (args) => hc(args), exec: (command, args, options) => exec(command, args, options), notify: (body) => notify({ title: "Agent chat", body, level: "error" }), split: (args) => split(args, cx), uuid: () => randomUUID(), now: () => Date.now() });
+    cx.timer.every(HANDBACK_MS, () => {
+      if (!this.closed) keeper.step();
+    });
+    let seen = new Map();
+    const io = { own: () => null, block: () => true, terminals: () => terminals(), panes: () => panes(), machines: () => machines(), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), hc: (args) => hc(args), now: () => Date.now() };
+    cx.timer.every(SWEEP_MS, () => {
+      if (!this.closed) seen = sweep(seen, io);
     });
   }
 
@@ -2225,6 +2244,7 @@ export default class AgentChat extends View {
 
   async close() {
     this.closed = true;
+    if (this.block) return;
     if (this.drafting && !checking()) this.listMark(DRAFTS_KEY, false);
     if (!checking()) this.dropEmpty();
     this.source?.close();
@@ -3154,6 +3174,7 @@ export default class AgentChat extends View {
   }
 
   render(cx) {
+    if (this.block) return div().id("agent-chat-block").size_full();
     if (this.drafting) return this.draftView();
     if (this.launcher) return this.continuing ? this.continueView() : div();
     const t = palette(theme());
