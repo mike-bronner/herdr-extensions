@@ -2159,7 +2159,9 @@ chat pane can run once the last chat pane closes:
   **sweep**,
 - the automatic take-back of "Switch between chat and terminal", every
   **take-back step**, for every pane whose terminal a switch made,
-- the `herdr.seen=<turn>` label of "Seen" below, every **take-back step**.
+- the `herdr.seen=<turn>` label of "Seen" below, every **take-back step**,
+- the header controls of "Header controls for Glass" below, for every
+  pane, every **header step**.
 
 A copy with `housekeeping` set and a `pane` or an `overlay` in its props
 is not a block copy. Add the block to the root node's `children`:
@@ -2194,6 +2196,115 @@ header does the same for its own pane.
 | orphan | 10 s | Time a host goes without a pane before a sweep ends it |
 | duplicate | 30 s | Time two or more hosts serve one session before a sweep ends the extra ones |
 | ending | 60 s | Time other copies leave a host alone after one copy ended it |
+
+### Header controls for Glass
+
+The Glass layout's header mod, `glass`, draws controls that other mods
+publish to shared keys. Its README, "Header controls from other mods",
+defines the format, and agent-chat follows it. agent-chat publishes as the
+mod `agent-chat`.
+
+**Who publishes.** Two kinds of copy run the same header step, every
+**header step**:
+
+- a chat pane's own copy, for its own pane only,
+- the block copy, for every pane in `panes()`.
+
+A copy publishes nothing while `window()?.visible` is not `true`, or while
+no node in `layout()` has a `header` whose `content.mod` is `glass`. It
+sweeps gone panes only while the window is visible. It reads and acts on
+clicks in every step.
+
+**What it publishes.** For each pane that is shown on this screen, by the
+Glass README's `shown()`:
+
+- A pane with a terminal that is not a chat pane gets one control:
+  `{id: "chat", icon: "mods/agent-chat/message-square.svg", tooltip:
+  "Continue in chat", action: "show-chat"}`.
+- A chat pane whose `agent-chat.hosted` entry names a session gets its
+  status mark, if any, then `{id: "terminal", icon:
+  "mods/agent-chat/terminal.svg", tooltip: "Continue in a terminal",
+  action: "show-terminal"}`. The status is the one "Chat status for other
+  mods" in the README defines. The mark has the id `status`:
+  - `working`: `{icon: "mods/workspace-chrome/spinner.svg", spin: true,
+    tone: "working", tooltip: "Working"}`,
+  - `blocked`: `{label: "Needs you", tone: "blocked", tooltip: "Claude
+    waits for you"}`,
+  - `done`: `{icon: "mods/agent-chat/done.svg", tone: "done", tooltip:
+    "Done"}`.
+- Any other pane gets none.
+
+The entry is `{expires: <now> + lease, controls}` under
+`glass.header.controls.agent-chat.<pane>`. The first write also adds
+`agent-chat` to `glass.header.publishers` when it is missing, and the pane
+to `agent-chat.header-panes` when it is missing.
+
+**When it writes.** Every write redraws the whole window, so a step writes
+only:
+
+- when the controls a shown pane should get differ from its entry, as on a
+  status change,
+- when a shown pane's entry has less than lease minus **renew** left. So
+  the entry renews **renew** after the last write, whichever copy wrote it.
+  A pane that shows again after more than **renew** gets a fresh entry in
+  the next step. When two copies publish one pane, the second finds the
+  entry fresh and writes nothing.
+- `null` to a shown pane's entry when the pane no longer gets controls, as
+  when its session ends.
+
+A pane that is not shown is never written. Its entry runs out after
+**lease**. Each step also sweeps `agent-chat.header-panes`: for each pane
+that `panes()` no longer lists, it writes `null` to its controls key and
+its click key, and then writes the list again without it. `close()` writes
+`null` to the copy's own pane, or, in the block copy, to every listed pane.
+No step writes `null` to a key that is already empty.
+
+**Clicks.** The `glass` header writes each click to
+`glass.header.click.agent-chat.<pane>` as `{id, pane, control, action,
+at}`. Each copy keeps the last click id it handled per pane:
+
+- The first time a copy meets a pane, it takes the record's current `id`
+  as handled, or none when there is no record. So a click from before a
+  restart runs nothing, and the first click on a pane met with no record
+  runs.
+- A record whose `id` is not a non-empty string is ignored.
+- A click acts only when the pane still offers a control with its
+  `action`.
+- Before it acts, a copy reads `agent-chat.header-clicks`, an object keyed
+  by pane id that holds the click id last acted on. When it already holds
+  this click's id, another copy acted, and this copy does nothing.
+  Otherwise the copy writes the id there, keeps only panes that
+  `panes()` lists, and acts.
+
+`show-chat` runs the same steps as the `agent-chat-pane` header's
+**Continue in chat** (see "Switch between chat and terminal"): it records
+the terminal in `agent-chat.taking`, splits a chat pane with props
+`{takeover: <token>}`, zooms it when the terminal was alone or zoomed,
+swaps it into the terminal's place and writes the `agent-chat.takeover`
+entry without `auto`. When `agent-chat.taking` already holds the terminal,
+as while the header's own **Continue in chat** runs, it starts nothing and
+shows a notice.
+
+`show-terminal` runs the same steps as the header's **Continue in a
+terminal**: it writes `agent-chat.switch` for the pane and runs the app
+command `agent-chat.switch`. The chat copy of that pane takes the entry
+once, and `agent-chat.switching` refuses a second switch of one session.
+
+| Name | Value | What it bounds |
+|---|---|---|
+| header step | 250 ms | Time between two header steps of one copy |
+| lease | 30 s | Time an entry stays drawn after its last write |
+| renew | 10 s | Time from one write of a shown pane's entry to its renewal |
+
+**The block copy's timer is not measured.** Herdr's `AGENTS.md` says a
+copy starts the first time it shows and its timers then run while it is
+hidden. Nobody has measured whether a 0px block counts as shown, so
+whether the block copy starts and runs its header step is not known. Herdr's
+own `dock-badge` and `desktop-notifications`, and this repo's
+`copy-indicator`, sit in 0px blocks and do all of their work from a
+`cx.timer`, so they work only if such a copy starts. A chat pane does not
+depend on the block: its own copy publishes and acts for it. A terminal
+pane does: without a running block copy, it gets no Chat control in Glass.
 
 ### Duplicate hosts
 

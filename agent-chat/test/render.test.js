@@ -23,7 +23,7 @@ const el = (kind, ...arg) => {
   } });
   return e;
 };`;
-const herdr = ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "machines", "nextCommand", "notify", "openOverlay", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"];
+const herdr = ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"];
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => el("div"); export const svg = (path) => el("svg", path); export const image = (path) => el("image", path);`,
   "gpui-base": `${element} export const v_flex = () => el("v_flex"); export const h_flex = () => el("h_flex");
@@ -69,6 +69,7 @@ function reset(fields = {}) {
     appHome: () => "/nowhere/herdr-app",
     checking: () => true,
     home: () => "/nowhere",
+    layout: () => null,
     panes: () => [{ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1" }],
     props: () => ({ session: "0d6f4b8a-7c11-4c3a-9e21-5f0c2b9d4e10", machine: null, pane: "chat1" }),
     settings: () => ({ zoom: 1 }),

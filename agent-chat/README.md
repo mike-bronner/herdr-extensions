@@ -580,7 +580,9 @@ copy draws nothing and opens no chat. It runs:
 - the automatic take-back once Claude Code exits in a terminal that
   **Continue in a terminal** opened, every second, for every pane,
 - the `herdr.seen` label of the chat that has focus in the active window,
-  every second.
+  every second,
+- the Chat | Terminal switch and the chat status in the Glass header, for
+  every pane, every 250 ms (see "Controls in the Glass header").
 
 To add it, put this block in the `children` of the layout's root node:
 
@@ -592,6 +594,38 @@ The block works beside the `agent-chat-pane` header. Shared records keep
 the two from ending one host twice or taking one terminal back twice, and
 both write the host's own turn as seen. "The block copy" in
 [docs/host-protocol.md](docs/host-protocol.md) holds the details.
+
+## Controls in the Glass header
+
+The Glass layout draws every pane header with its own `glass` mod, and other
+mods publish controls to it. agent-chat publishes the same Chat | Terminal
+switch that `agent-chat-pane` draws, and the status of each chat:
+
+- A terminal pane gets a **Continue in chat** button (the chat icon).
+- A chat pane that runs a session gets a **Continue in a terminal** button
+  (the terminal icon). Ahead of it comes the chat's status: the spinner
+  while Claude works, **Needs you** while it waits for you, and a dot when
+  a turn ended while you were not looking. An idle chat shows no mark.
+
+A click runs the same switch as the button in `agent-chat-pane`, as "The
+header switch" below describes.
+
+Two copies publish:
+
+- Each chat pane publishes for its own pane.
+- The block copy (see "The block copy") publishes for every pane. Only the
+  block copy can publish for a terminal pane, so without the block, a
+  terminal pane in Glass gets no **Continue in chat** button.
+
+agent-chat publishes only while the layout's pane header is the `glass`
+mod. In a layout whose header is `agent-chat-pane`, such as "mine", it
+publishes nothing, so it causes no redraw there. Each click switches
+once: the copies record each click they act on, and a switch already under
+way for that terminal or that session, such as one that an
+`agent-chat-pane` button started, refuses a second one.
+"Header controls for Glass" in [docs/host-protocol.md](docs/host-protocol.md)
+holds the details, the format comes from the Glass layout's README, and
+that section names what is not measured yet.
 
 ## The header switch
 

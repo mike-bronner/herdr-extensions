@@ -6,31 +6,57 @@ const listOf = (value) => (Array.isArray(value) ? value.filter((item) => item !=
 const probeOpen = (at, now) => at !== null && now - at >= 0 && now - at < PROBE_MS;
 const shownIn = (panes, terminal) => listOf(panes).find((p) => p.terminal === terminal) ?? null;
 
+const said = (error) => String(error?.message ?? error);
+
+function tryRun(io, name, args) {
+  try {
+    io.run(name, args);
+  } catch {}
+}
+
+export async function takeTerminal(p, io, auto) {
+  const terminal = p.terminal;
+  const space = listOf(io.spaces()).find((item) => listOf(item.tabs).some((tab) => tab.id === p.tab));
+  if (!space) return io.notify("Herdr does not list this terminal's tab in a space, so no chat was opened.");
+  if (takingNow(io.shared(TAKING_KEY), terminal, io.now())) {
+    if (!auto) io.notify("A switch of this terminal to a chat already runs. Wait for its outcome.", "info");
+    return;
+  }
+  io.setShared(TAKING_KEY, withTaking(io.shared(TAKING_KEY), terminal, io.now()));
+  const untake = () => io.setShared(TAKING_KEY, withoutTaking(io.shared(TAKING_KEY), terminal, io.now()));
+  const token = io.uuid();
+  const fill = listOf(io.panes()).filter((item) => item.tab === p.tab).length === 1 || Boolean(p.zoomed);
+  const { pane: chat, why } = await io.split({ direction: "right", pane: p.pane, mod: "agent-chat", props: { takeover: token } });
+  if (!chat) {
+    io.notify(why ? `Herdr could not open a chat pane: ${why}` : "Herdr could not open a chat pane.");
+    return untake();
+  }
+  if (!auto) {
+    if (fill && !listOf(io.panes()).find((item) => item.pane === chat)?.zoomed) tryRun(io, "pane.zoom", { pane: chat });
+    try {
+      io.run("pane.swap", { pane: chat, target: p.pane });
+    } catch (error) {
+      io.notify(`Herdr could not put the chat in the terminal's place: ${said(error)}. The terminal stays.`);
+      if (p.zoomed) tryRun(io, "pane.zoom", { pane: p.pane });
+      tryRun(io, "pane.close", { pane: chat });
+      return untake();
+    }
+  }
+  io.setShared(TAKEOVER_KEY, withTakeover(io.shared(TAKEOVER_KEY), token, { terminal, pane: p.pane, chat, machine: space.machine ?? null, cwd: p.cwd ?? null, auto, fill }, io.now()));
+}
+
 export function createKeeper(io) {
   const watched = new Map();
   const taking = new Set();
   let looked = null;
 
   async function take(p) {
-    const terminal = p.terminal;
-    if (taking.has(terminal)) return;
-    const space = listOf(io.spaces()).find((item) => listOf(item.tabs).some((tab) => tab.id === p.tab));
-    if (!space) return io.notify("Herdr does not list this terminal's tab in a space, so no chat was opened.");
-    if (takingNow(io.shared(TAKING_KEY), terminal, io.now())) return;
-    taking.add(terminal);
-    io.setShared(TAKING_KEY, withTaking(io.shared(TAKING_KEY), terminal, io.now()));
+    if (taking.has(p.terminal)) return;
+    taking.add(p.terminal);
     try {
-      const token = io.uuid();
-      const fill = listOf(io.panes()).filter((item) => item.tab === p.tab).length === 1 || Boolean(p.zoomed);
-      const { pane: chat, why } = await io.split({ direction: "right", pane: p.pane, mod: "agent-chat", props: { takeover: token } });
-      if (!chat) {
-        io.notify(why ? `Herdr could not open a chat pane: ${why}` : "Herdr could not open a chat pane.");
-        io.setShared(TAKING_KEY, withoutTaking(io.shared(TAKING_KEY), terminal, io.now()));
-        return;
-      }
-      io.setShared(TAKEOVER_KEY, withTakeover(io.shared(TAKEOVER_KEY), token, { terminal, pane: p.pane, chat, machine: space.machine ?? null, cwd: p.cwd ?? null, auto: true, fill }, io.now()));
+      await takeTerminal(p, io, true);
     } finally {
-      taking.delete(terminal);
+      taking.delete(p.terminal);
     }
   }
 

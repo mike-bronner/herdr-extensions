@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, TextareaState, TextView } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, hc, home, machines, nextCommand, notify, openOverlay, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, machines, nextCommand, notify, openOverlay, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { exists, mkdir, readFile, readdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { WebSocket } from "websocket";
@@ -23,6 +23,7 @@ import { createTrace } from "./trace.js";
 import { upgradeDue } from "./upgrade.js";
 import { EMPTY_KEY, SWEEP_MS, sweep } from "./sweep.js";
 import { createKeeper } from "./keeper.js";
+import { HEADER_MS, createHeader } from "./header.js";
 import { HANDBACK_MS } from "./pair.js";
 import { agentLine, createTasks, sessionAgents, sessionCrew, sessionHeading } from "./tasks.js";
 import { createStream } from "./stream.js";
@@ -279,7 +280,10 @@ export default class AgentChat extends View {
   init(_props, cx) {
     const p = props() ?? {};
     if (blockCopy(p)) return this.keepHouse(cx);
-    if (!p.overlay && !checking()) this.sweepHosts(cx);
+    if (!p.overlay && !checking()) {
+      this.sweepHosts(cx);
+      this.publishHeader(props()?.pane, cx);
+    }
     if (p.draft === true && !p.overlay) return this.openDraft(cx);
     this.launcher = Boolean(p.overlay);
     if (this.launcher) {
@@ -333,10 +337,23 @@ export default class AgentChat extends View {
     });
   }
 
+  herdrIo(cx) {
+    return { panes: () => panes(), terminals: () => terminals(), spaces: () => spaces(), focused: () => focused(), window: () => window(), layout: () => layout(), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), hc: (args) => hc(args), exec: (command, args, options) => exec(command, args, options), run: (name, args) => run(name, args), notify: (body, level = "error") => notify({ title: "Agent chat", body, level }), split: (args) => split(args, cx), uuid: () => randomUUID(), now: () => Date.now() };
+  }
+
+  publishHeader(own, cx) {
+    if (own !== null && (typeof own !== "string" || own === "")) return;
+    this.header = createHeader(this.herdrIo(cx), own);
+    cx.timer.every(HEADER_MS, () => {
+      if (!this.closed) this.header.step();
+    });
+  }
+
   keepHouse(cx) {
     this.block = true;
     if (checking()) return;
-    const keeper = createKeeper({ panes: () => panes(), terminals: () => terminals(), spaces: () => spaces(), focused: () => focused(), window: () => window(), shared: (key) => shared(key), setShared: (key, value) => setShared(key, value), hc: (args) => hc(args), exec: (command, args, options) => exec(command, args, options), notify: (body) => notify({ title: "Agent chat", body, level: "error" }), split: (args) => split(args, cx), uuid: () => randomUUID(), now: () => Date.now() });
+    const keeper = createKeeper(this.herdrIo(cx));
+    this.publishHeader(null, cx);
     cx.timer.every(HANDBACK_MS, () => {
       if (!this.closed) keeper.step();
     });
@@ -2252,6 +2269,7 @@ export default class AgentChat extends View {
 
   async close() {
     this.closed = true;
+    this.header?.close();
     if (this.block) return;
     if (this.drafting && !checking()) this.listMark(DRAFTS_KEY, false);
     if (!checking()) this.dropEmpty();

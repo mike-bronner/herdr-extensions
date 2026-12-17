@@ -1150,13 +1150,13 @@ function hostAppend(id, lines, patch = {}) {
 
 const HOST_PID = 4242;
 
-async function sessionPane({ state = "idle", requests = [], patch = {} } = {}) {
+async function sessionPane({ state = "idle", requests = [], patch = {}, props = {} } = {}) {
   const calls = chatMachine();
   rmSync(hostDir(), { recursive: true, force: true });
   hostWrites(SESSION_ID, [sdkReply(1)]);
   hostAppend(SESSION_ID, [], { session_state: state, requests, pid: HOST_PID, ...patch });
   mkdirSync(join(hostDir(), "in"), { recursive: true });
-  const opened = await open({ session: SESSION_ID, machine: null });
+  const opened = await open({ session: SESSION_ID, machine: null, ...props });
   await until(() => seen(opened.view).includes("Host reply 1"));
   draw(opened.view);
   return { ...opened, calls };
@@ -5611,6 +5611,29 @@ test("Terminal in a hosted chat pane's header puts a terminal gated on the host'
   assert.deepEqual(store["agent-chat.switching"], {});
 });
 
+test("a Glass Terminal click that the chat copy handles while agent-chat-pane's Terminal switch of that session runs starts no second switch and says one already runs", async () => {
+  const { terminalInPlace } = await import("../mods/agent-chat-pane/main.js");
+  const { HEADER_MS, clickKey } = await import("../mods/agent-chat/header.js");
+  const listening = listen();
+  const { view, cx, calls } = await sessionPane({ patch: { cwd: "/work/demo" }, props: { pane: SWITCH_PANE } });
+  switchMachine(calls, listening);
+  globalThis.host.layout = () => ({ header: { content: { mod: "glass" } } });
+  cx.timers[HEADER_MS](cx);
+  terminalInPlace(SWITCH_PANE);
+  await until(() => commands.some(([name]) => name === "pane.split"));
+  assert.equal(view.switching, true);
+  store[clickKey(SWITCH_PANE)] = { id: "c1", pane: SWITCH_PANE, control: "terminal", action: "show-terminal", at: Date.now() };
+  cx.timers[HEADER_MS](cx);
+  await until(() => notes.length === 1);
+  assert.deepEqual(notes.map(({ body, level }) => [body, level]), [["A switch of this session already runs. Wait for its outcome.", "info"]]);
+  assert.equal(commands.filter(([name]) => name === "agent-chat.switch").length, 2, "the header ran the same command as the button");
+  assert.equal(commands.filter(([name]) => name === "pane.split").length, 1, "one switch only");
+  hostAppend(SESSION_ID, [exitOf("stopped")], { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.switching === false);
+  assert.equal(commands.filter(([name]) => name === "pane.split").length, 1, "still one switch once the first ends");
+});
+
 for (const [label, patch] of [["a relative config_dir", { config_dir: "relative/x" }], ["no config_dir", {}]]) {
   test(`Terminal on a hosted chat whose state.json has ${label} starts Claude Code under the account folder the sessions reply names`, async () => {
     const { terminalInPlace } = await import("../mods/agent-chat-pane/main.js");
@@ -9127,6 +9150,7 @@ test("a session prop that is not a lowercase UUID opens no chat and writes no tr
 
 const { default: Header } = await import("../mods/agent-chat-pane/main.js");
 const { HANDBACK_MS } = await import("../mods/agent-chat/pair.js");
+const { HEADER_MS } = await import("../mods/agent-chat/header.js");
 const { blockCopy } = await import("../mods/agent-chat/main.js");
 const BLOCK = { housekeeping: true };
 const SHOWN = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
@@ -9143,9 +9167,9 @@ test("only a layout copy with housekeeping true and no pane or overlay is a bloc
   for (const props of [{}, null, { housekeeping: "yes" }, { housekeeping: true, pane: "chat1" }, { housekeeping: true, overlay: "ov-1" }]) assert.equal(blockCopy(props), false, JSON.stringify(props));
 });
 
-test("a block copy draws an empty block, opens and records nothing, runs the take-back step every HANDBACK_MS and the sweep every SWEEP_MS, and runs neither during a check", async () => {
+test("a block copy draws an empty block, opens and records nothing, runs the header step every HEADER_MS, the take-back step every HANDBACK_MS and the sweep every SWEEP_MS, and runs none of them during a check", async () => {
   const { view, cx } = await open(BLOCK);
-  assert.deepEqual(Object.keys(cx.timers).map(Number).sort((a, b) => a - b), [HANDBACK_MS, SWEEP_MS]);
+  assert.deepEqual(Object.keys(cx.timers).map(Number).sort((a, b) => a - b), [HEADER_MS, HANDBACK_MS, SWEEP_MS]);
   assert.equal(draw(view), "");
   assert.deepEqual(commands, []);
   assert.deepEqual(store, {});
@@ -9205,6 +9229,43 @@ test("a block copy sets herdr.seen to the turn of the chat focused in the active
   cx.timers[HANDBACK_MS](cx);
   await settle();
   assert.deepEqual(calls, [["label", "t9", "herdr.seen=2"]]);
+});
+
+const GLASS_TREE = { children: [{ type: "tabs", content: { pane: { header: { content: { mod: "glass" } } } } }] };
+const { controlsKey: headerControls, clickKey: headerClick } = await import("../mods/agent-chat/header.js");
+
+test("under the Glass header, the block copy's header step publishes the Chat control of a shown terminal and acts on its click through a split and a swap", async () => {
+  globalThis.host.layout = () => GLASS_TREE;
+  livePanes = [{ pane: "p1", terminal: "t1", tab: "tab1", cwd: "/work" }];
+  const { cx } = await open(BLOCK);
+  cx.timers[HEADER_MS](cx);
+  assert.equal(store["glass.header.publishers"].includes("agent-chat"), true);
+  assert.deepEqual(store[headerControls("p1")].controls.map((c) => c.id), ["chat"]);
+  store[headerClick("p1")] = { id: "c1", pane: "p1", control: "chat", action: "show-chat", at: Date.now() };
+  cx.timers[HEADER_MS](cx);
+  cx.timers[HEADER_MS](cx);
+  await settle();
+  const made = commands.filter(([name]) => name === "pane.split" || name === "pane.swap");
+  assert.deepEqual(made.map(([name, args]) => [name, args.pane]), [["pane.split", "p1"], ["pane.swap", "chat-split-1"]]);
+  await views.at(-1).close();
+  assert.equal(store[headerControls("p1")], null);
+});
+
+test("under the Glass header, a chat pane's own copy publishes its Terminal control and turns its click into agent-chat.switch, and withdraws it on close", async () => {
+  globalThis.host.layout = () => GLASS_TREE;
+  const own = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
+  store[HOSTED_KEY] = { chat1: { session: own, machine: null } };
+  const { view, cx } = await open({ session: own, machine: null, pane: "chat1" });
+  cx.timers[HEADER_MS](cx);
+  assert.equal(store[headerControls("p1")], undefined, "a chat copy publishes for its own pane only");
+  assert.deepEqual(store[headerControls("chat1")].controls.map((c) => c.id), ["terminal"]);
+  store[headerClick("chat1")] = { id: "c1", pane: "chat1", control: "terminal", action: "show-terminal", at: Date.now() };
+  cx.timers[HEADER_MS](cx);
+  cx.timers[HEADER_MS](cx);
+  assert.deepEqual(commands.filter(([name]) => name === "agent-chat.switch").length, 1);
+  assert.equal(store["agent-chat.switch"].chat1.session, own);
+  await view.close();
+  assert.equal(store[headerControls("chat1")], null);
 });
 
 test("with agent-chat-pane still the header, the block copy and the header copies end a closed chat's host once and write only the host's current turn as seen", async (t) => {
