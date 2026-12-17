@@ -224,6 +224,12 @@ export function isLight(color) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5;
 }
 
+const translucent = (color) => /^#[0-9a-f]{8}$/i.test(color ?? "") && !/ff$/i.test(color);
+
+export function grounded(theme) {
+  return translucent(theme.background) ? { ...theme, background: theme.surface } : theme;
+}
+
 export function level(percent, severity) {
   const byPercent = percent < 50 ? "low" : percent < 75 ? "medium" : percent < 90 ? "high" : "critical";
   if (severity == null || severity === "normal") return byPercent;

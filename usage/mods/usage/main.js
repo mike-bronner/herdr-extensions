@@ -4,7 +4,7 @@ import { exec, readTextFile, appHome, machines, checking, settings, theme, windo
 import {
   REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, keyOf, machineList, parseProbe, merge, waitMs, isDue, worst,
   limitLabel, percent, resetText, clock, creditsAmount, creditsDetail, notice, windowLabel, groupName, groupHeading, windowReset, codexCreditsText,
-  CAPPED, creditsReset, accountKey, heat, isLight, accountName, ownLabel, usedBy,
+  CAPPED, creditsReset, accountKey, heat, isLight, grounded, accountName, ownLabel, usedBy,
 } from "./usage.js";
 import { CLAUDE_LOGO, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./logos.js";
 
@@ -388,7 +388,7 @@ export default class Usage extends View {
       this.room = room;
       if (!checking()) cx.timer.after(0, () => this.fit());
     }
-    const t = theme();
+    const t = grounded(theme());
     const now = Date.now();
     const list = machineList(machines());
     const narrow = this.narrow();

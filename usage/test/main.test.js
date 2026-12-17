@@ -1224,6 +1224,15 @@ test("a card is filled with the theme color the terminal panes draw their backgr
   assert.equal(call(byId(view, "usage-local:a0"), "bg")[1], "#1e1f20");
 });
 
+test("a card is filled with the theme's surface when the theme's background is translucent, so a glass window never shows through it", async () => {
+  for (const background of ["#1e1f2000", "#1e1f2080"]) {
+    colors = { ...PALETTES.graphite, background, surface: "#1e1f21" };
+    replies[""] = answer([claude()]);
+    const { view } = await start();
+    assert.equal(call(byId(view, "usage-local:a0"), "bg")[1], "#1e1f21", background);
+  }
+});
+
 const fillOnPanel = async (palette) => {
   colors = palette;
   replies[""] = answer([claude()]);

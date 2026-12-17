@@ -5,7 +5,7 @@ import {
   REFRESH_MS, machineList, parseProbe, merge, waitMs, isDue, level, worst, limitLabel, countdown, clock, dayClock,
   resetText, formatMoney, creditsDetail, notice, windowLabel, limitName, groupHeading, windowReset, monthDay, codexCreditsText,
   groupName, creditsAmount, since, CAPPED, creditsReset, sonnetOnly, showsSonnet, accountKey, heat, heatPercent, isLight,
-  accountName, ownLabel, usedBy, appOf, isProvider,
+  accountName, ownLabel, usedBy, appOf, isProvider, grounded,
 } from "../mods/usage/usage.js";
 import { CLAUDE_LOGO, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "../mods/usage/logos.js";
 
@@ -847,4 +847,14 @@ test("the used-by line lists each app once, the provider's own app before Pi, an
   assert.equal(usedBy([{ agent: "opencode", source: null }]), null);
   assert.equal(usedBy([]), null);
   assert.deepEqual([appOf(code), appOf(pi), appOf({ agent: "kiro" }), appOf({})], ["Claude Code", "Pi", "the Kiro CLI", "Claude Code"]);
+});
+
+test("grounded swaps a translucent theme background for the theme's surface, and keeps an opaque one", () => {
+  const theme = (background) => ({ background, surface: "#0a0b0d", foreground: "#fefefe" });
+  for (const background of ["#0a0b0c00", "#0a0b0c80", "#0A0B0CFE"]) {
+    assert.deepEqual(grounded(theme(background)), { background: "#0a0b0d", surface: "#0a0b0d", foreground: "#fefefe" }, background);
+  }
+  for (const background of ["#0a0b0c", "#0a0b0cff", "#0A0B0CFF", undefined]) {
+    assert.deepEqual(grounded(theme(background)), theme(background), String(background));
+  }
 });

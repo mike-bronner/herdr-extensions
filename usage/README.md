@@ -150,7 +150,8 @@ Each account is named by what its plan is:
     after the marks. Hover it for the machine and the reason.
 - **Unfolded:** a line for each machine that cannot be read, then one card per
   account. Each card is filled with the same color as a terminal pane's
-  background.
+  background. When the theme's `background` is translucent, as in the Glass
+  themes, the cards take the theme's `surface` instead.
   - **Card head:** the account's mark, its title, the plan name in a pill, and
     its label. The label comes from the email address or the organization.
     Hover it to see the email address.
