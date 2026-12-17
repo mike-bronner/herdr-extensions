@@ -21,15 +21,7 @@ The previews are screen captures of a live test window with made-up spaces, agen
 
 Beside its own mod, Glass uses the mods of Mike's "mine" layout for spaces, agents, usage, tabs, files, changes, the browser panel, pull requests, desktop notifications, the Dock badge, the copy indicator, the machine picker and settings in the footer, and search.
 
-Glass does not use `agent-chat-pane`, the pane header of "mine". So Glass does not have these functions of agent-chat:
-
-- The status in a chat pane's header. Herdr gives a mod pane no status, and agent-chat-pane read it from the chat's host terminal. So a chat pane shows no spinner, no "Needs you" and no done dot.
-- The Chat | Terminal switch in a chat pane's header.
-- The palette's **Continue in chat** and **New chat tab**.
-- The seen mark. Focus on a chat pane does not tell agent-inbox that you saw its last turn, so a done chat stays done.
-- The closed-chat host sweep from a header. If no other chat pane is open, the host of a closed chat keeps running.
-
-agent-chat is adding a housekeeping block and header controls for Glass, and will publish its chat status to the Glass header. Until they land, these functions stay missing.
+Glass does not use `agent-chat-pane`, the pane header of "mine". Every pane header comes from the `glass` mod. Herdr gives a mod pane no status, so a chat pane's header shows a status, or a Chat | Terminal switch, only when a chat mod publishes one to it, as "Header controls from other mods" below says.
 
 ## The side panel buttons
 
@@ -51,7 +43,7 @@ The Files and Changes icons come from Herdr's `files` and `changes` mods, the Br
 
 ## The pane header
 
-Each pane, terminal or chat, gets its header from the `glass` mod. It shows the program icon, the name, and the folder and branch. A terminal pane also shows its status: a spinner while the agent works, "Needs you" when it waits for you, and a dot when it is done. A chat pane shows no status, as the list above says. A 1px line in the theme's `border` color runs along the edge that faces the terminal.
+Each pane, terminal or chat, gets its header from the `glass` mod. It shows the program icon, the name, and the folder and branch. A terminal pane also shows its status: a spinner while the agent works, "Needs you" when it waits for you, and a dot when it is done. A chat pane shows a status only when a chat mod publishes one, as the paragraph above says. A 1px line in the theme's `border` color runs along the edge that faces the terminal.
 
 - Point at the header to show its split right, split down, zoom and close buttons. Each acts on that header's pane. A zoomed pane shows a chip that unzooms it.
 - Click the header to focus its pane.
@@ -357,7 +349,7 @@ https://github.com/mike-bronner/herdr-extensions/tree/main/glass-layout.
 
    It copies the layout, its themes and its `glass` mod into `~/.config/herdr-app`, or into `HERDR_APP_HOME` when that is set. It also copies each mod of this repo that Glass uses, from that mod's own folder: `side-panels` from this folder, `agent-inbox`, `sheet-tabs-browser` and `browser` from `browser-panel`, `usage` and `copy-indicator`. Then it runs `herdr-app check` on each mod it copied. It replaces files of the same names, so your own `glass.json`, or a mod you changed with one of those names, is overwritten. It stops before it copies anything if one of those mod folders is a symlink, and leaves every other mod as it is. At the end it names the mods it cannot install.
 
-   If you already have a Glass layout whose pane header is `agent-chat-pane`, this step replaces that header with the `glass` mod. Your Glass then loses the functions the list above names, until agent-chat's work for Glass lands.
+   If you already have a Glass layout whose pane header is `agent-chat-pane`, this step replaces that header with the `glass` mod.
 
 3. Switch to it with `herdr-app do layout.switch '{"name":"glass"}'`, or pick "Glass" in Settings. Make sure `herdr-app status` lists no errors.
 

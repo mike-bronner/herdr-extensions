@@ -11,9 +11,13 @@ sidebar for every agent, not only for chats.
 
 ## What it does
 
+The chat features need the `agent-chat` mod, which is not on main yet. They
+turn on when `agent-chat` is installed in the app's mods: the chat cards, the
+Ended section, the **+** button and **Resume**. Without it, the list shows the
+terminal agents only and draws no **+** button.
+
 - Shows one card for each agent: each terminal agent Herdr lists, and each open
-  agent chat pane when `agent-chat` is installed. A pane that
-  runs no agent has no card.
+  agent chat pane. A pane that runs no agent has no card.
 - Groups the cards into sections, most urgent first. A section with no cards is
   not shown.
   1. **Needs you:** the agent waits for you.
@@ -59,22 +63,20 @@ sidebar for every agent, not only for chats.
 - Ignores Herdr's agents sort setting, and has no sort button.
 - A chat card counts in the list's heading, and takes a pin as a terminal
   agent does. On the rail it has the chat icon.
-- The **+** button in the list's heading opens
-  `agent-chat`'s New chat pane in a new tab. Type the first
-  message, pick the project and, if you want, the Claude account, and press
-  Enter. The chat opens in that project, not in the space you are in.
-  agent-chat's README, "Start a chat in a project", tells how the pane works.
-  - The pane opens in a new tab of the active space. With no active space,
-    it opens in a new space for this computer's home folder.
-  - The button sends agent-chat's `open` request with `{ draft: true }`, as
-    agent-chat's README says under "For other mods".
+- The **+** button in the list's heading asks `agent-chat` for a new chat.
+  It sends agent-chat's `open` request with `{ draft: true }`, and runs no
+  Herdr command itself.
+  - The list draws the button, and gives it a keyboard stop, only when it
+    finds `mods/agent-chat/main.js` in the app's folder as its agents block
+    starts.
   - On the rail, when the sidebar is folded, the button stays at the top of
     the agents list.
 - A click on a card focuses the agent's pane. For a chat, that is the chat pane.
 - A chat counts as an agent of its tab. So a terminal agent in the same tab
   reads its own title, as it does beside a second terminal agent.
-- Reads each chat's status from the contract in agent-chat's README, "Chat
-  status for other mods". It imports no agent-chat code.
+- Reads each chat's status from the live terminal that hosts the chat's
+  session: the one whose `agent-chat.session` label names the session that
+  agent-chat records for the chat's pane. It imports no agent-chat code.
 
 ## The card
 
@@ -145,8 +147,8 @@ The list takes the keyboard in both styles.
   cursor starts on the first agent, and a ring in the theme's accent color
   shows it. On the focused agent's row the ring takes the accent foreground
   color.
-- **Up** and **Down** move a line at a time: the **+** button, a section
-  heading, an agent, a helper, an idle space.
+- **Up** and **Down** move a line at a time: the **+** button when it shows, a
+  section heading, an agent, a helper, an idle space.
 - **Left** and **Right** move along a line's controls: an agent, its helper
   fold, then its pin, or an Ended chat's Resume, Close and Close space. The
   cursor's line shows its hover buttons.
@@ -250,18 +252,8 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 ## Requirements
 
 - Herdr.app. The list is a copy of Herdr 0.1.21's `sheet-side`.
-- `agent-chat` for the chat cards. Without it, the list shows
-  the terminal agents only. `agent-chat` is not in this repository yet.
-- For the **+** button, an `agent-chat` with the New chat pane (see
-  agent-chat's README, "Start a chat in a project"). Install it in the app's
-  mods before you copy this agent-inbox there.
-  - An older agent-chat refuses the request, so a click opens nothing and a
-    notice says the request names neither a space nor a folder.
-- For one-click **Resume** on an Ended card, an `agent-chat` that handles the
-  `resume` request (see agent-chat's README, "For other mods" under "Open a
-  tab or space with a chat").
-  - An older agent-chat ignores the request. The button then only focuses the
-    chat, and you click **Resume** in the chat's Ended bar.
+- `agent-chat` for the chat features, as "What it does" says. Without it, the
+  list shows the terminal agents only.
 
 ## Limits
 
@@ -288,7 +280,8 @@ herdr-app check ~/.config/herdr-app/mods/agent-inbox
 The tests stub Herdr's modules, so they need Node.js but not Herdr. One test
 checks that this mod's chat status lookup agrees with agent-chat's copy in
 `agent-chat/mods/agent-chat-pane/pair.js`. It runs when that file is in the
-clone, and is skipped when it is not.
+clone, and is skipped when it is not. Other tests check the lookup's results on
+their own, so it is covered in both cases.
 
 ```sh
 npm test
