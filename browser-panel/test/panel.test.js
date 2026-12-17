@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sessionName, resolveTarget, follow, targetKey, machineLabel, findSession, startCommand, remoteStartArgs, remoteStartResult, streamArgs, closeArgs, closeShown, sessionShown, feedKey, takesKeys, panelState, settledStart, blockShown, panelHolds, headerHeight, terminalFolder, terminalSpace, sessionFolder, autoStart, trackRun, endedQuickly, screenText } from "../mods/browser/panel.js";
+import { sessionName, resolveTarget, follow, targetKey, machineLabel, findSession, startCommand, remoteStartArgs, remoteStartResult, streamArgs, closeArgs, closeShown, frameShown, sessionShown, feedKey, takesKeys, panelState, settledStart, blockShown, panelHolds, headerHeight, terminalFolder, terminalSpace, sessionFolder, autoStart, trackRun, endedQuickly, screenText } from "../mods/browser/panel.js";
 
 const SPACES = [{ id: "sp-local", machine: null }, { id: "sp-remote", machine: "build_box" }];
 
@@ -719,6 +719,11 @@ test("autoStart does not start a terminal while a hide's close runs, or after it
     assert.equal(autoStart(startState({ close }), ready({ close })), false, close.status);
   }
   assert.equal(autoStart(startState(), ready({ close: undefined })), true);
+});
+
+test("frameShown keeps the panel's own frame unless the layout's props ask for bare", () => {
+  assert.equal(frameShown({ bare: true }), false);
+  for (const props of [null, undefined, {}, { bare: false }, { bare: "true" }, { style: "toolbar" }]) assert.equal(frameShown(props), true, JSON.stringify(props));
 });
 
 test("closeShown shows the close button only while hovered over a running session in a panel it can hide", () => {

@@ -95,6 +95,62 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
 - After the switch, each space's remembered panel resets once, because each
   mod keeps its own storage.
 
+## sheet-tabs-browser options
+
+- **Keyboard.** Every control in the tab row works by keyboard, in every
+  style. Give the row the keyboard with **Focus tab row** in the command
+  palette, or with `pane.go` up from the pane below.
+  - Tab and Shift-Tab move between the groups: Show sidebar, the tabs, the
+    panel buttons, the window buttons.
+  - Left and Right move inside a group.
+  - Enter and Space press the focused control.
+  - Escape gives the keyboard back to the pane below.
+  - The focused control shows a ring in the theme's accent color. The ring
+    shows only while the keyboard is in the row.
+  - In the sheet style, the active tab sits on the program's own background,
+    or on the theme background. When the accent is below 3:1 against that
+    background, the ring on the tab and its close button turns black or
+    white, whichever contrasts more.
+  - When the theme's `background` is translucent, as in the Glass themes,
+    both styles paint the theme's `surface` wherever they would paint
+    `background`: the active tab and the ink of the `!` badge.
+- **Toolbar style.** Set `"style": "toolbar"` in the block's props:
+  `"content": { "mod": "sheet-tabs-browser", "props": { "style": "toolbar" } }`.
+  - The space name and a subtitle sit at the leading edge. The subtitle
+    counts the tabs, the tabs that need you and the working tabs.
+  - The tabs sit in a capsule that scrolls when they do not fit. Each tab
+    shows its status as a shape: a spinner while working, a `!` badge when it
+    needs you, a check when done.
+  - The capsule is centered on the window when there is room. Otherwise it
+    stops beside the title or the buttons, never over them.
+  - Files, Changes and Browser are icon buttons with no visible text. Each
+    has a spoken label and a tooltip. The shown panel's button has a dot
+    under its icon.
+  - As the row narrows, the title goes first, then the panel buttons.
+  - Without the prop, or with any other value, the row keeps the sheet style.
+- **Side panels from another mod.** When the layout also places a block that
+  runs the `side-panels` mod, as Glass does, the tab row draws no panel
+  buttons and no window buttons in either style. It leaves the panel, each
+  space's panel choice and the window buttons to that mod, which draws the
+  window buttons last in the row. Tab from the row's last group gives the
+  keyboard to that mod's first group, and Shift-Tab from its first group to
+  that mod's last group. When that mod gives the keyboard back, Tab lands
+  on the row's first group, Show sidebar included, and Shift-Tab on its last
+  group. Glass ships the mod in
+  `glass-layout/mods/side-panels`.
+
+## browser options
+
+- **Bare.** Set `"bare": true` in the block's props when the layout already
+  frames the panel, such as a rounded card:
+  `"content": { "mod": "browser", "props": { "bare": true } }`.
+  - The panel draws no border, radius or background of its own, so the card
+    is the only frame.
+  - The page's bottom corners take radius 11, which fits inside a card of
+    radius 12 with a 1px border line.
+  - Without the prop, or with any other value, the panel keeps its own
+    frame.
+
 ## What it runs, reads and connects to
 
 - **Runs programs** on the terminal's machine: `agent-browser`, `sh` scripts
@@ -142,7 +198,7 @@ and a snippet for a project's `AGENTS.md`.
   by drawing only the page part of the frame and sending the viewport again,
   at 2x and at 1x.
 - Tested with Herdr 0.1.18 and agent-browser 0.44.0. `sheet-tabs-browser`
-  passes `herdr-app check` on Herdr 0.1.19.
+  passes `herdr-app check` on Herdr 0.1.19 and 0.1.21.
 - Forward is never dimmed.
 - The tab row clones must be redone by hand after Herdr updates `sheet-tabs`
   or `tabs`. Each clone's `mod.json` records, in `cloned_from`, the mod and

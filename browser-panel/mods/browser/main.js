@@ -1,9 +1,9 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, hc, run, focused, spaces, panes, machines, theme, window, layout, checking, settings } from "herdr";
+import { exec, hc, run, focused, spaces, panes, machines, theme, window, layout, checking, settings, props } from "herdr";
 import { DISCOVER, parseDiscovery } from "./discovery.js";
 import { installPlan, needsSudoCheck, installStep, installFailure, installDone, outputTail, settledInstall } from "./install.js";
-import { follow, targetKey, panelState, settledStart, blockShown, headerHeight, machineLabel, startCommand, remoteStartArgs, remoteStartResult, streamArgs, closeArgs, closeShown, sessionShown, panelHolds, feedKey, takesKeys, findSession, terminalFolder, terminalSpace, sessionFolder, autoStart, trackRun, screenText } from "./panel.js";
+import { follow, targetKey, panelState, settledStart, blockShown, headerHeight, machineLabel, startCommand, remoteStartArgs, remoteStartResult, streamArgs, closeArgs, closeShown, frameShown, sessionShown, panelHolds, feedKey, takesKeys, findSession, terminalFolder, terminalSpace, sessionFolder, autoStart, trackRun, screenText } from "./panel.js";
 import { DETECT, parseDetection, herdArgs, parseHerdSites, pickAddress, recall, remember, readMemory, place } from "./address.js";
 import { slug, normalizeUrl, mouseMessage, wheelMessage, keyMessages, textMessages, followUrl, viewportFor, resizeStep, retryDelay, addressAtRest, pageTitle } from "./page.js";
 import { connector } from "./connect.js";
@@ -570,7 +570,7 @@ export default class Browser extends View {
         .when(this.keysShown, (el) => el.child(h_flex().id("browser-keys").h(24).flex_none().mx(8).mb(6).px(10).gap(6).items_center().rounded(6).bg(t.solid).text_color(t.solid_foreground).text_size(12)
           .child(div().font_semibold().child("Keys go to the page"))
           .child(div().truncate().child("Herdr shortcuts too. Click outside the picture to give them back.")))))
-      .child(div().id("browser-page").flex_1().min_h(0).rounded_b(9).overflow_hidden().bg(t.surface)
+      .child(div().id("browser-page").flex_1().min_h(0).rounded_b(frameShown(props()) ? 9 : 11).overflow_hidden().bg(t.surface)
         .child(this.screen(t, state)));
   }
 
@@ -680,7 +680,9 @@ export default class Browser extends View {
     this.keysShown = this.takesKeys();
     const t = theme();
     const title = state.kind === "running" ? pageTitle(this.feed?.tabs, this.feed?.url ?? state.url) : "";
-    return v_flex().id("browser").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
+    return v_flex().id("browser").size_full().min_h(0).overflow_hidden()
+      .when(frameShown(props()), (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .text_color(t.foreground).text_size(13)
       .child(h_flex().id("browser-header").h(headerHeight(layout())).flex_none().px(10).gap(8).items_center().overflow_hidden().border_b(1).border_color(t.border).text_size(12)
         .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
         .child(div().flex_none().font_semibold().child("Browser"))

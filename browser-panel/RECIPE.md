@@ -11,7 +11,8 @@ button in the tab bar opens and closes it.
 
 The panel is one block in the layout's `panel-body` stack, so it takes the
 `panel` column's width and full height. Its frame has a 1px `border` line,
-radius 10, on `background`. Text is 13px `foreground`. Top to bottom:
+radius 10, on `background`. With `bare: true` in its props it has no frame of
+its own, and the layout's card frames it. Text is 13px `foreground`. Top to bottom:
 
 - **Header**, the same as a terminal pane's header: as high as the layout's
   pane header (`"pane": { "header": { "height": … } }`), or 30px when the
@@ -53,7 +54,8 @@ radius 10, on `background`. Text is 13px `foreground`. Top to bottom:
   page" in semibold, then "Herdr shortcuts too. Click outside the picture to
   give them back."
 - **Page**: the live picture, flush with the panel's sides and bottom, on
-  `surface`. Its bottom corners follow the panel's radius. While the page takes
+  `surface`. Its bottom corners follow the panel's radius: 9 inside the
+  panel's own frame, 11 when bare. While the page takes
   the keyboard, a 2px `accent` line runs round it. The picture keeps the
   page's own proportions and is centered in this area. Over it, in 12px
   `dim`, it can say "Connecting…", "Waiting for the page to paint…", "Cannot
@@ -244,6 +246,67 @@ look in that tab bar:
   so the active tab keeps at least 110px. The Browser button counts in both
   steps: its label needs 86px of room, as the Changes label does, and its icon
   32px. All the panel buttons change together.
+- **Keyboard**, in `sheet-tabs-browser`, in both styles. **Focus tab row** in
+  the command palette, or `pane.go` up from the pane below, gives the row the
+  keyboard. The ring starts on the active tab. Tab and Shift-Tab move between
+  the groups (Show sidebar, the tabs with the new tab button, the panel
+  buttons, the window buttons) and wrap at the ends. Left and Right move inside
+  a group and stop at its ends. Enter and Space do what a click does. Escape
+  runs `pane.go` down. Only the controls the row shows are reachable: a narrow
+  row leaves out the close button and the panel buttons it hides. The focused
+  control gets a 2px `accent` border, only while the row has the keyboard.
+  In the sheet style, the active tab and its close button sit on the sheet's
+  ground, `program_background` or else the theme `background`. When `accent`
+  is below 3:1 against that ground, their ring is black or white instead,
+  whichever has the higher WCAG contrast.
+- **Toolbar style**, in `sheet-tabs-browser` with the prop
+  `"style": "toolbar"`. Any other value, or no prop, keeps the sheet style.
+  The space name sits at the leading edge over a subtitle, such as
+  "3 tabs · 2 need you · 1 working". The tabs and the new tab button sit in a
+  capsule. A tab shows its status as a shape with a spoken label: a spinner
+  ("Working"), a `!` badge ("Needs you"), or `circle-check.svg` ("Done"). A
+  zoomed tab shows `unzoom.svg` ("Zoomed"). Files, Changes and Browser are
+  icon buttons in a second capsule, with no visible text: each has a spoken
+  label and a tooltip. The shown panel's button has a 4px `accent` dot under
+  its icon, and its spoken label ends in ", shown" (in the sheet style too).
+  Every other function is as in the sheet style.
+- **Side panels from another mod**, in `sheet-tabs-browser`, in both styles.
+  When any node of the layout runs the `side-panels` mod
+  (`glass-layout/mods/side-panels`), the row draws no panel buttons and no
+  window buttons, sends no `panel` command and saves no panel choice: that
+  mod owns them, and draws the window buttons last. Tab from the row's last
+  group runs `side-panels.focus`, and Shift-Tab from its first runs
+  `side-panels.focus-last`, instead of wrapping. The row's
+  `sheet-tabs-browser.focus-first` and `sheet-tabs-browser.focus-last` put
+  the ring on the entry control of its first or last group, and that mod
+  runs them for Tab and Shift-Tab back into the row. `focus`, from the
+  palette or `pane.go`, puts the ring on the active tab.
+- **Narrow toolbar.** The tab capsule shrinks and its tabs scroll, with a
+  horizontal scrollbar. A size change scrolls the active tab back into view.
+  A tab at or before the active one that changes size does the same. The
+  active tab is capped at the measured room between the title and the
+  buttons, less the capsule's own padding, border and new tab button, so the
+  strip never cuts its rounded ends. Until the title, the buttons and the
+  capsule are all measured, an estimate from the fixed widths below caps it.
+  The tabs draw no shadow, because the strip that scrolls them would clip a
+  shadow square. The title
+  (232px with its gap) hides when the tabs would get less than 160px, then
+  the panel capsule (34px a button, plus 20px) hides for the same reason.
+  Once both are hidden, nothing holds the tabs at 160px: they get the room
+  that is left. A hidden panel button is out of keyboard reach.
+- **Centered capsule.** In the toolbar style the tab capsule is centered on
+  the window, not on the room between the title and the buttons. The row
+  measures the title group, the button group and the capsule. It reads from
+  `layout()` how far the toolbar block is from the window's edges: the
+  shown fixed-width siblings of each row it sits in, held between their
+  `min` and `max`, plus each row's `gap` and divider width and each node's
+  padding. When the window's center would put the capsule over the title or
+  the buttons, the capsule stops 12px beside them. The centering counts the
+  tabs scrolled out of sight as part of the capsule, so its margin never
+  takes the room those tabs need. Until everything is
+  measured, or when a sibling has a share width, the layout holds no single
+  toolbar block, or a padding is not a number, the capsule stays centered
+  between the title and the buttons.
 
 ## Built from
 
@@ -298,19 +361,33 @@ props:
   button in the narrow-row widths, and adds the Browser button after Changes.
 - A `workspace.panels` that is not a list reads as Files and Changes.
 - `main.js` and `sidebar.js` hold none of the shipped code comments.
+- `mod.json` adds `"focusable": true` and a palette entry, **Focus tab row**,
+  which runs `sheet-tabs-browser.focus`.
+- `focus.js`: the key bindings under the key context `SheetTabsBrowser`, and
+  `current`, `move` and `edge`, which pick the focused control.
+- `center.js`: `windowInsets(root)` and `capsuleShift(...)`, which center the
+  toolbar style's tab capsule on the window, and `capsuleRoom(...)`, the room
+  between the title and the buttons that caps the active tab.
+- `main.js` binds those keys once with `cx.bind_keys`, listens with
+  `nextCommand()`, and tracks a focus handle on a hidden element. Every
+  control's click and its Enter run the same action.
+- `main.js` reads the block's `style` prop in `init` with `props()` from
+  `herdr`, because Herdr passes null as a block view's first `init` argument.
+  `"toolbar"` draws the toolbar style. It exports `statusMark` and `subtitle`.
 - Its own art points at `mods/sheet-tabs-browser/`: the two foot shapes,
   `browser.svg`, and copies of the window-button icons `win-min.svg`,
   `win-max.svg`, `win-restore.svg` and `win-close.svg`, which `sheet-tabs`
   takes from `mods/tabs/`.
 - It still uses shipped art (`mods/files/file.svg`,
   `mods/changes/changes.svg`, `mods/pane/close.svg`, `mods/pane/unzoom.svg`,
-  `mods/workspace-chrome/spinner.svg`, `plus.svg` and `sidebar.svg`) and the
-  shipped `menu` and `new-menu` overlays.
+  `mods/workspace-chrome/spinner.svg`, `circle-check.svg`, `plus.svg` and
+  `sidebar.svg`) and the shipped `menu` and `new-menu` overlays.
 - `herdr` functions: `spaces`, `panes`, `checking`, `run`, `openOverlay`,
   `theme`, `window`, `shared`, `setShared`, `layout`, `layoutOptions`,
-  `settings`. Also `localStorage` (`panels`, the panel picked for each space).
+  `settings`, `nextCommand`. Also `localStorage` (`panels`, the panel picked
+  for each space).
 - Commands: those of `tabs-browser` below, plus `layout.resize` for the
-  sidebar.
+  sidebar and `pane.go` for Escape.
 
 **`mods/tabs-browser`**, `mod.json` with `cloned_from` `tabs` 0.1.18: a copy of
 Herdr's shipped `tabs` mod with these changes only:
@@ -454,11 +531,13 @@ a clone of https://github.com/mike-bronner/herdr-extensions.
 - The layout must be the person's own file. Herdr's own layouts are
   read-only and replaced on every start.
 - After the switch to a clone, each space's remembered panel resets
-  once, because `localStorage` belongs to each mod.
+  once, because `localStorage` belongs to each mod. Herdr also keeps it per
+  props, so turning the toolbar style on or off resets it once too.
 - The names are fixed in code. `browser` is the mod folder, the block id, the
   `mods/browser/` icon paths and the `mods/browser-frames` folder.
-  `sheet-tabs-browser` and `tabs-browser` are in their own art paths. Renaming
-  a mod means changing these strings and the layout.
+  `sheet-tabs-browser` and `tabs-browser` are in their own art paths, and
+  `sheet-tabs-browser` is in its palette command. Renaming a mod means
+  changing these strings and the layout.
 - The tab bar clones do not follow Herdr's updates. After Herdr updates its
   `sheet-tabs` or `tabs` mod, copy the new files into the clone, apply the
   changes listed in Built from again, and update `cloned_from`.
@@ -480,7 +559,8 @@ a clone of https://github.com/mike-bronner/herdr-extensions.
 - A remote machine reached through another machine (`via`) cannot be shown.
 - There is no `keys.json`.
 - Tested with Herdr 0.1.18 and agent-browser 0.44.0. `sheet-tabs-browser`
-  passes `herdr-app check` on Herdr 0.1.19. Other versions are not verified.
+  passes `herdr-app check` on Herdr 0.1.19 and 0.1.21. Other versions are not
+  verified.
 
 ## Done when
 

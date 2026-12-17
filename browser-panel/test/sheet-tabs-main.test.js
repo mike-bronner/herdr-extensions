@@ -21,8 +21,8 @@ const element = `const el = (kind, arg) => {
 };`;
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => el('div'); export const svg = (path) => el('svg', path); export const image = (path) => el('image', path);`,
-  "gpui-base": `${element} export const h_flex = () => el('h_flex'); export const Button = { new: (id) => el('button', id) }; export const Scrollbar = { horizontal: (id) => el('scrollbar', id) }; export const ScrollHandle = { new: () => ({ scroll_to_item() {} }) };`,
-  herdr: ["spaces", "panes", "checking", "run", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings", "layoutOptions"]
+  "gpui-base": `${element} export const h_flex = () => el('h_flex'); export const v_flex = () => el('v_flex'); export const Button = { new: (id) => el('button', id) }; export const Scrollbar = { horizontal: (id) => el('scrollbar', id) }; export const ScrollHandle = { new: () => ({ scroll_to_item() {}, content_size: () => ({ width: 0, height: 0 }) }) };`,
+  herdr: ["spaces", "panes", "checking", "run", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings", "layoutOptions", "nextCommand", "props"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -75,13 +75,16 @@ function reset(fields = {}) {
     layout: () => layoutWith(),
     settings: () => ({ zoom: 1 }),
     layoutOptions: () => ({}),
+    props: () => null,
+    nextCommand: () => new Promise(() => {}),
     ...fields,
   };
   globalThis.host = host;
 }
 beforeEach(() => reset());
 
-const cx = { timer: { after() {} }, notify() {}, stop_propagation() {} };
+const handle = { focus() {}, is_focused: () => false };
+const cx = { timer: { after() {} }, notify() {}, stop_propagation() {}, focus_handle: () => handle, bind_keys() {}, spawn() {} };
 
 function find(node, id) {
   if (node?.ids?.includes(id)) return node;
@@ -98,7 +101,7 @@ const PANELS = ["files", "changes", "browser"];
 
 function view() {
   const tabs = new Tabs();
-  tabs.init();
+  tabs.init(null, cx);
   return tabs;
 }
 
@@ -239,3 +242,28 @@ test("the Browser button needs more room before the row shows icons, and more ag
   assert.ok(withBrowser.labels > without.labels, JSON.stringify({ without, withBrowser }));
   assert.ok(withBrowser.labels - without.labels > withBrowser.icons - without.icons, JSON.stringify({ without, withBrowser }));
 });
+
+const painted = (node) => (node && typeof node === "object" ? [...node.calls.flatMap(([, ...args]) => args.filter((v) => typeof v === "string")), ...node.kids.flatMap(painted)] : []);
+const twoTabs = () => [{ id: "s1", active: true, name: "orbit-web", tabs: [
+  { id: "a", active: true, named: true, name: "build", status: null },
+  { id: "b", active: false, named: true, name: "review", status: "blocked" },
+] }];
+
+for (const [style, props] of [["sheet", null], ["toolbar", { style: "toolbar" }]]) {
+  test(`the ${style} style paints the theme's surface, and never its background, when that background is translucent`, () => {
+    const clear = { ...fullTheme, background: "#0a0b0c00", surface: "#0a0b0d" };
+    reset({ theme: () => clear, props: () => props, spaces: twoTabs });
+    const used = painted(renderAt(view(), 1200));
+    assert.ok(!used.includes(clear.background));
+    assert.ok(used.includes(clear.surface));
+  });
+
+  test(`the ${style} style keeps painting an opaque background, written with or without an ff alpha`, () => {
+    for (const background of ["#0a0b0c", "#0a0b0cff"]) {
+      reset({ theme: () => ({ ...fullTheme, background, surface: "#0a0b0d" }), props: () => props, spaces: twoTabs });
+      const used = painted(renderAt(view(), 1200));
+      assert.ok(used.includes(background), background);
+      assert.ok(!used.includes("#0a0b0d"), background);
+    }
+  });
+}

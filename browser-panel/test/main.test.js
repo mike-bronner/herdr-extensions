@@ -5,7 +5,7 @@ import { register } from "node:module";
 const stubs = {
   "gpui-kit": "const c = new Proxy(function () {}, { get: (_t, k) => k === 'then' ? undefined : () => c, apply: () => c }); export class View {} export const div = () => c; export const image = () => c; export const svg = () => c;",
   "gpui-base": "const c = new Proxy(function () {}, { get: (_t, k) => k === 'then' ? undefined : () => c, apply: () => c }); export const v_flex = () => c; export const h_flex = () => c; export const Input = { new: () => c }; export const InputState = { new: () => { let v = ''; const handlers = {}; const s = { handlers, range: null, focused: false, on(name, h) { handlers[name] = h; }, value: () => v, set_value(x) { v = x; }, set_selected_range(r) { s.range = r; }, focus() { if (s.focused) return; s.focused = true; handlers.focus?.({}, { notify() {} }); }, blur() { if (!s.focused) return; s.focused = false; handlers.blur?.({}, { notify() {} }); } }; return s; } };",
-  herdr: ["exec", "run", "focused", "spaces", "panes", "machines", "theme", "window", "layout", "checking", "settings", "hc", "appHome", "readTextFile", "watchFolder"]
+  herdr: ["exec", "run", "focused", "spaces", "panes", "machines", "theme", "window", "layout", "checking", "settings", "hc", "appHome", "readTextFile", "watchFolder", "props"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
   websocket: "export const WebSocket = { connect: async () => { throw new Error('no socket'); } };",
 };
@@ -47,6 +47,7 @@ beforeEach(() => {
     checking: () => false,
     window: () => ({ visible }),
     settings: () => ({ zoom: 1 }),
+    props: () => null,
     layout: () => null,
     run: (name, args) => { commands.push([name, args]); return null; },
     machines: () => [{ name: null, layout: "ready" }],
