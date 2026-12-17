@@ -32,7 +32,7 @@ import { FOLDER, createPreviews } from "./preview.js";
 import { gitFacts, linkable, panelKey, plain, sessionFacts, statFacts } from "./session.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, bubbleOf, callState, codeFence, codeType, costText, detailView, duration, failureOf, fenced, fills, folded, follow, iconOf, indexOf, inert, keyAction, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tokenText, tookText, windowStart } from "./panel.js";
+import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, bubbleOf, callState, codeFence, codeType, costText, detailView, duration, failureOf, fenced, fills, folded, follow, iconOf, imagePaths, indexOf, inert, keyAction, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tokenText, tookText, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CLOCK_MS = 1000;
@@ -2392,9 +2392,17 @@ export default class AgentChat extends View {
   partsOf(item) {
     const cached = this.parts.get(item);
     if (cached && cached.text === item.detail) return cached.parts;
-    const parts = pieces(item.detail, this.home, item.cwd);
-    this.parts.set(item, { text: item.detail, parts });
+    const remote = Boolean(this.chat?.machine);
+    const parts = pieces(item.detail, remote ? null : this.home, remote ? null : item.cwd).map((part) => (remote && part.path ? { text: part.line } : part));
+    const drawn = new Set(parts.map((part) => part.path).filter(Boolean));
+    const paths = !remote && item.kind === "prompt" && !textOf(item.command) ? imagePaths(item.detail).filter((path) => !drawn.has(path)) : [];
+    this.parts.set(item, { text: item.detail, parts, paths });
     return parts;
+  }
+
+  pathsOf(item) {
+    this.partsOf(item);
+    return this.parts.get(item).paths;
   }
 
   viewOf(item, raw) {
@@ -2411,7 +2419,7 @@ export default class AgentChat extends View {
     if (folded(item)) return row.open ? images : 0;
     if (item.kind === "question" || item.kind === "error") return 0;
     if (textOf(item.command)) return images;
-    return images + this.partsOf(item).filter((part) => part.path).length;
+    return images + this.partsOf(item).filter((part) => part.path).length + this.pathsOf(item).length;
   }
 
   thumb(t, id, source, slots) {
@@ -2432,6 +2440,11 @@ export default class AgentChat extends View {
   thumbs(t, key, images, slots) {
     return h_flex().flex_wrap().gap(6)
       .children(images.map((source, at) => this.thumb(t, `img-${key}-${at}`, source, slots) ?? div().text_size(12).text_color(t.dim).child("[image]")));
+  }
+
+  pathThumbs(t, key, paths, slots, el) {
+    const shown = paths.map((path, at) => this.thumb(t, `path-${key}-${at}`, path, slots)).filter(Boolean);
+    return shown.length ? el.child(h_flex().id(`paths-${key}`).flex_wrap().gap(6).children(shown)) : el;
   }
 
   startingLine(t, state) {
@@ -2464,6 +2477,7 @@ export default class AgentChat extends View {
       .gap(8).px(12).py(8).rounded(14).rounded_br(4).bg(paint.you).text_color(t.foreground)
       .children(textOf(item.command) ? [this.codeBlock(t, `cmd-${key}`, { text: codeFence(item.command, "bash"), code: item.command, info: "bash", type: "shell" }, 14)] : item.detail ? this.markdown(t, key, item, slots, 14) : [])
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
+      .when(this.pathsOf(item).length > 0, (el) => this.pathThumbs(t, key, this.pathsOf(item), slots, el))
       .when(ranWith(item), (el) => el.child(this.ranOutput(t, row)))
       .when(Boolean(item.pending), (el) => el.child(this.pendingLine(t, key, item.pending)))));
     if (item.kind === "question") return base.my(6).child(this.question(t, row));

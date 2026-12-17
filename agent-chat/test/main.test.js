@@ -7603,6 +7603,128 @@ test("in a session pane, only the newest images in the shown rows get thumbnails
   assert.deepEqual(checked("ln"), shots.slice(3).sort());
 });
 
+const sdkTyped = (uuid, text) => ({ type: "user", uuid, isReplay: true, message: { role: "user", content: text } });
+
+test("in a session pane, a prompt that names a local image by its path, quoted or bare and with spaces, shows its thumbnail under the text, which stays as typed", async () => {
+  const quoted = join(h, "Screenshot 2026-12-17 at 9.13.38 AM.png");
+  const bare = join(h, "Shot 2 at 9 AM.png");
+  writeFileSync(quoted, png(40, 20));
+  writeFileSync(bare, png(30, 30));
+  const typed = `herdr keeps loosing connection to herdr-core "${quoted}"`;
+  const second = `and this one ${bare} too`;
+  const { view } = await imagePane([sdkTyped("u1", typed), sdkTyped("u2", second), sdkText("a1", "Done.")], "Done.");
+  await until(() => {
+    draw(view);
+    return new Set(pictures()).size === 2;
+  });
+  const links = readdirSync(keptFolder()).map((name) => join(keptFolder(), name));
+  assert.deepEqual(links.map((link) => readlinkSync(link)).sort(), [bare, quoted].sort());
+  const promptKeys = globalThis.markdown.filter(([, md]) => md === typed || md === second).map(([id]) => id.slice(3));
+  assert.equal(promptKeys.length, 2, "both prompts keep their text exactly as typed, path included");
+  for (const key of promptKeys) assert.ok(hasId(`path-${key}-0`), `the prompt ${key} shows the thumbnail of its path`);
+  const linkOf = (path) => `image:${FOLDER}/${links.find((link) => readlinkSync(link) === path).split("/").at(-1)}`;
+  assert.deepEqual(pictures(), [linkOf(quoted), linkOf(bare)]);
+});
+
+test("in a session pane, a prompt path to a missing file, a non-image file, an image-named file that is no image, or text that only looks like a path shows no thumbnail and no error", async () => {
+  const plainText = join(h, "notes.txt");
+  const fake = join(h, "fake.png");
+  writeFileSync(plainText, "plain text");
+  writeFileSync(fake, "not a picture");
+  const gone = join(h, "gone shot.png");
+  const typed = `Look at "${gone}", ${plainText}, ${fake}, folder/shot.png and https://tracker.test/p.png`;
+  const { view, calls } = await imagePane([sdkTyped("u1", typed), sdkText("a1", "Done.")], "Done.");
+  await until(() => calls.filter(([name]) => name === "stat").length >= 2);
+  await settle();
+  draw(view);
+  assert.deepEqual(pictures(), []);
+  assert.ok(globalThis.markdown.some(([, md]) => md === typed), "the text stays as typed");
+  assert.ok(!globalThis.tree.some(([, kid]) => String(kid).startsWith("path-") || String(kid).startsWith("paths-")), "no thumbnail or empty strip is drawn");
+  assert.ok(!seen(view).includes("[image]"), "no placeholder stands in for a path");
+  assert.deepEqual(notes, [], "no note reports an error");
+  assert.doesNotMatch(draw(view), /error|failed|could not|refused/i, "the drawn view holds no error text");
+  const statted = [...new Set(calls.filter(([name]) => name === "stat").map((call) => call.at(-1)))].sort();
+  assert.deepEqual(statted, [fake, gone].sort(), "only paths named as images are checked, and only on this computer");
+  assert.ok(!calls.some((call) => call.some((arg) => String(arg).includes("tracker.test") || String(arg).includes("notes.txt"))));
+});
+
+async function checkedPane(messages, shown, path) {
+  const pane = await imagePane(messages, shown);
+  await settle();
+  draw(pane.view);
+  const touched = (command) => pane.calls.filter(([name, ...args]) => name === command && args.includes(path)).length;
+  return { ...pane, touched };
+}
+
+test("in a session pane, a reply that names a local image by its bare path shows no path thumbnail and never checks the file", async () => {
+  const shot = join(h, "reply shot.png");
+  writeFileSync(shot, png(20, 20));
+  const { touched } = await checkedPane([sdkText("a1", `Saved it to ${shot} for you.`), sdkText("a2", "Done.")], "Done.", shot);
+  assert.ok(!hasIdFrom("path-"));
+  assert.equal(touched("stat") + touched("ln"), 0);
+  assert.deepEqual(pictures(), []);
+});
+
+test("in a session pane, a ! prompt that names a local image shows its command with no path thumbnail and never checks the file", async () => {
+  const shot = join(h, "bang shot.png");
+  writeFileSync(shot, png(20, 20));
+  const { view, touched } = await checkedPane([sdkTyped("u1", `<bash-input>open ${shot}</bash-input>`), sdkText("a1", "Done.")], "Done.", shot);
+  assert.ok(seen(view).includes(`open ${shot}`) && hasIdFrom("code-cmd-"), "the prompt shows as its command");
+  assert.ok(!hasIdFrom("path-"));
+  assert.equal(touched("stat") + touched("ln"), 0);
+  assert.deepEqual(pictures(), []);
+});
+
+test("in a session pane, a prompt that holds a Markdown image line and the same path in its text draws one picture and checks the file once", async () => {
+  const shot = join(h, "both shot.png");
+  writeFileSync(shot, png(20, 20));
+  const { view, calls } = await imagePane([sdkTyped("u1", `See ${shot} here:\n![s](<${shot}>)`), sdkText("a1", "Done.")], "Done.");
+  await until(() => {
+    draw(view);
+    return pictures().length > 0;
+  });
+  await settle();
+  draw(view);
+  assert.equal(pictures().length, 1);
+  assert.equal(calls.filter(([name, ...args]) => name === "stat" && args.includes(shot)).length, 1);
+  assert.ok(!hasIdFrom("path-"));
+});
+
+function remoteLines(msgs) {
+  let sent = false;
+  const reply = { protocol: 1, run: 1, from: 1, next: msgs.length + 1, gap: false, lines: msgs.map((msg, at) => ({ seq: at + 1, at: 1, kind: "sdk", msg })), live: null, alive: true, init: null };
+  return () => (sent ? new Promise(() => {}) : ((sent = true), { code: 0, stdout: JSON.stringify(reply), stderr: "" }));
+}
+
+const checkedHere = (calls, path) => calls.some(([kind, command, args]) => kind === "exec" && (command === "stat" || command === "ln") && args.some((arg) => String(arg).includes(path)));
+
+test("in a remote session pane, a prompt path is never looked up on this computer and shows no thumbnail", async () => {
+  const shot = join(h, "remote shot.png");
+  writeFileSync(shot, png(20, 20));
+  const typed = `See "${shot}"`;
+  const { view, calls } = await remotePane({ wait: remoteLines([sdkTyped("u1", typed)]) });
+  await until(() => globalThis.markdown.some(([, md]) => md === typed) || (draw(view), false));
+  await settle();
+  draw(view);
+  assert.deepEqual(pictures(), []);
+  assert.ok(!checkedHere(calls, shot), "the remote path is never checked here");
+});
+
+test("in a remote session pane, a Markdown image line with an absolute or home path is never looked up on this computer and stays text", async () => {
+  const shot = join(h, "remote md.png");
+  writeFileSync(shot, png(20, 20));
+  writeFileSync(join(h, "x.png"), png(20, 20));
+  const { view, calls } = await remotePane({ wait: remoteLines([sdkText("a1", `![s](<${shot}>)`), sdkText("a2", "![s](~/x.png)"), sdkText("a3", "Done.")]) });
+  await until(() => seen(view).includes("Done."));
+  await settle();
+  draw(view);
+  assert.deepEqual(pictures(), []);
+  assert.ok(!checkedHere(calls, shot) && !checkedHere(calls, "x.png"), "neither path is checked here");
+  const shownText = globalThis.markdown.map(([, md]) => md);
+  assert.ok(shownText.includes(`!\\[s](<${shot}>)`), "the absolute line stays text");
+  assert.ok(shownText.includes("!\\[s](~/x.png)"), "the home line stays text");
+});
+
 async function fullView(width, height) {
   const shot = join(h, "shot.png");
   writeFileSync(shot, png(width, height));

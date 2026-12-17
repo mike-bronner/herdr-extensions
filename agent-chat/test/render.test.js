@@ -650,6 +650,19 @@ test("a ! line's command reserves no thumbnail for an image line in it, so an ol
   assert.ok(!ids.some((id) => id.startsWith("img-b-img")));
 });
 
+test("a reply that names an image path reserves no thumbnail, and a prompt with the same text reserves one", () => {
+  const detail = "Saved it to /shots/a.png for you.";
+  const list = [
+    { id: "a-reply", kind: "reply", display: "expanded", summary: "Saved", detail },
+    { id: "b-prompt", kind: "prompt", display: "expanded", summary: "Saved", detail },
+  ];
+  const { view } = open({ feed: feed([{ prompt: list[1], items: list }]), cards: [] });
+  view.render();
+  const count = (id) => view.previewCount(view.list.find((each) => each.item.id === id));
+  assert.equal(count("a-reply"), 0);
+  assert.equal(count("b-prompt"), 1);
+});
+
 test("the Ended bar's unsent text copies whole, without the fence, and its view keeps raw HTML off and links inert", () => {
   const text = `${"x".repeat(600)}\n<b>y</b>`;
   const { view } = open({ cards: [] });

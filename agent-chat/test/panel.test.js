@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, FAILURE_LIMIT, FAILURE_LINES, PAGE, WINDOW, activity, callState, failureOf, ranState, tookText, allot, localImage, palette, say, fenced, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, bubbleOf, fills, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, FAILURE_LIMIT, FAILURE_LINES, PAGE, WINDOW, activity, callState, failureOf, ranState, tookText, allot, imagePaths, localImage, palette, say, fenced, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, bubbleOf, fills, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 
@@ -112,6 +112,24 @@ test("fenced splits each fenced code block out of the text, with its body to cop
   assert.deepEqual(fenced("```\n```"), [{ text: "```\n```", code: "", info: "" }]);
   for (const text of ["Use ```js x``` inline", "    ```\n    indented code\n    ```", "", "plain"]) assert.deepEqual(fenced(text), [{ text }], text);
   assert.deepEqual(fenced(null), []);
+});
+
+test("imagePaths finds each absolute picture path in a text, quoted, bare or shell-escaped, with spaces in the name", () => {
+  const shot = "/Users/mike/Downloads/Screenshot 2026-12-17 at 9.13.38 AM.png";
+  assert.deepEqual(imagePaths(`herdr keeps loosing connection to herdr-core "${shot}"`), [shot]);
+  assert.deepEqual(imagePaths(`look at ${shot} now`), [shot]);
+  assert.deepEqual(imagePaths(`look at ${shot}.`), [shot]);
+  assert.deepEqual(imagePaths("drag /Users/mike/Screenshot\\ 2026\\ AM.png in"), ["/Users/mike/Screenshot 2026 AM.png"]);
+  assert.deepEqual(imagePaths("(/tmp/x.JPG) '/tmp/a.jpeg' \"/tmp/Mike's shot.png\" `/tmp/c.webp`\n/tmp/../tmp/d.gif and /tmp/e.svg"), ["/tmp/x.JPG", "/tmp/a.jpeg", "/tmp/Mike's shot.png", "/tmp/c.webp", "/tmp/d.gif", "/tmp/e.svg"]);
+  assert.deepEqual(imagePaths(`"${shot}" and again ${shot}`), [shot], "a path named twice shows once");
+  assert.deepEqual(imagePaths("Compare /tmp/notes.txt with /tmp/b.png"), ["/tmp/b.png"], "a bare path never runs across a space into the next path");
+});
+
+test("imagePaths finds nothing in text that only looks like a picture path", () => {
+  for (const text of ["folder/shot.png", "https://tracker.test/p.png", "//server/share/p.png", "/tmp/a.png.bak", "/tmp/notes.txt", "/tmp/shot.heic.txt", "/tmp/dir/", "x/tmp/a.png", "\"/tmp/a\0.png\"", "", "plain words"]) {
+    assert.deepEqual(imagePaths(text), [], text);
+  }
+  assert.deepEqual(imagePaths(null), []);
 });
 
 test("pieces lifts a local image that stands on its own line, and leaves every other image in the text", () => {

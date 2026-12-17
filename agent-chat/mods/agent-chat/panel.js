@@ -129,6 +129,23 @@ export function localImage(target, home, cwd) {
   return path.startsWith("/") && !path.startsWith("//") && !path.includes("\0") && PICTURE.test(path) ? normal(path) : null;
 }
 
+const QUOTED_PATH = /(["'`])(\/(?:(?!\1)[^\n])*?)\1/g;
+const BARE_PATH = /\/(?:\\.|[^\s\\"'`<>]|[^\S\n](?![\s/]))*?\.(?:png|jpe?g|gif|webp|svg)(?=$|[\s"'`)\]>,;:!?]|\.(?:\s|$))/iy;
+
+export function imagePaths(text) {
+  if (typeof text !== "string") return [];
+  const found = [];
+  for (const match of text.matchAll(QUOTED_PATH)) found.push([match.index, match[2]]);
+  for (const match of text.matchAll(/(?<=^|[\s([<])\//gm)) {
+    BARE_PATH.lastIndex = match.index;
+    const bare = BARE_PATH.exec(text);
+    if (bare) found.push([match.index, bare[0].replace(/\\(.)/g, "$1")]);
+  }
+  const paths = found.sort((a, b) => a[0] - b[0]).map(([, path]) => path)
+    .filter((path) => !path.startsWith("//") && !path.includes("\0") && PICTURE.test(path)).map(normal);
+  return [...new Set(paths)];
+}
+
 export function fenced(markdown) {
   const out = [];
   let fence = null;

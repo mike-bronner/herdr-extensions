@@ -118,6 +118,16 @@ that contract.
     JPEG, GIF, WebP or SVG file on this computer. The path can be absolute,
     `~/`, `file://`, or relative to the session's folder. The pane never
     loads an image from the network.
+  - A prompt that names an image file by its absolute path shows a
+    thumbnail of that file under the prompt's text, which stays as typed.
+    The path can be in quotes or bare, with spaces in the name, or with
+    shell-escaped spaces such as `Screenshot\ 1.png`. The file must end in
+    `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` and hold an image.
+    A missing file, a file of any other kind, or a relative path
+    shows nothing extra.
+  - In a remote session, the pane does not look up a Markdown image or a
+    prompt's path on this computer. The Markdown line stays text, and the
+    prompt shows no thumbnail.
   - The pane refuses a file that declares more than 16384 pixels on a side
     or 40 million pixels in all, and an SVG that refers to anything outside
     itself. Those show as their Markdown text.
