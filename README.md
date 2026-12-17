@@ -13,6 +13,8 @@ Every commit to `main` ships. There are no tagged or versioned releases.
 | [`notification-badge`](notification-badge) | A Dock badge and Notification Center banners when an agent needs you. macOS only. |
 | [`project-finder`](project-finder) | The app mod in `mods/project-finder`: pick git repos and worktrees from a fuzzy list and open them as spaces. |
 | [`usage`](usage) | Plan usage for every Claude Code and Codex account on this computer and every connected remote, in the sidebar under the agents list. |
+| [`agent-inbox`](agent-inbox) | The sidebar's agents list as an inbox: one card for each terminal agent, in status sections with the agents that need you on top. |
+| [`glass-layout`](glass-layout) | A whole-window layout that looks like a Mac app with Liquid Glass: a frosted sidebar and top bar, opaque rounded cards, and light and dark themes that pass 4.5:1. It uses the mods above, plus its own `glass` mod for the pane headers and `side-panels` mod for the side panel buttons, and `glass-layout/install.sh` installs them all in one step. |
 
 To install a mod, give your Herdr agent the folder's address, such as
 https://github.com/mike-bronner/herdr-extensions/tree/main/copy-indicator. The
