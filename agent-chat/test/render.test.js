@@ -429,6 +429,90 @@ test("a finished run group shows no spinner on its own row", () => {
   }
 });
 
+const lost = { hostState: "idle", end: { kind: "ended", reason: "session-not-found", unsent: [] } };
+const resumableEnd = { hostState: "idle", end: { kind: "ended", reason: "claude-exited", unsent: [] } };
+const ICONS = { check: "mods/agent-chat/check.svg", x: "mods/agent-chat/x.svg" };
+const interruptedIcon = () => markPath(drawCalls({ list: running(), chat: lost }).byId.get("mark-r-tool"));
+const runningCrew = () => [{ agentId: "s1", type: "worker", description: "Work", doing: "Typing", status: "running", started: now - 4000, last: now, tokens: 20, depth: 1 }];
+const hasIcon = (node, path) => descendants(node).some((each) => each.kind === "svg" && each.args[0] === path);
+
+function drawCrew(chat) {
+  const { view } = open({ feed: feed([{ prompt: items()[0], items: items() }], runningCrew()), cards: [] });
+  view.chat = { ...view.chat, ...chat };
+  const strip = descendants(view.render()).find((node) => node.ids.includes("agent-s1"));
+  const panel = view.panelAgent(palette(fullTheme), runningCrew()[0], { name: "worker", what: "Typing", status: "running" });
+  return { strip, panel };
+}
+
+const groupRow = (chat) => {
+  const [tool, , shell] = running();
+  const { view, byId } = drawCalls({ list: [finish(tool, "done"), shell, { id: "p-r", kind: "prompt", display: "expanded", summary: "after", detail: "after" }], chat });
+  const run = view.list.find((row) => row.item.kind === "run");
+  assert.equal(run.item.status, "running");
+  return byId.get(`row-${run.key}`);
+};
+
+test("the interrupted mark is a shipped icon apart from the check and the x", () => {
+  const icon = interruptedIcon();
+  assert.ok(icon && shipped(icon), icon);
+  assert.notEqual(icon, ICONS.check);
+  assert.notEqual(icon, ICONS.x);
+});
+
+test("in an ended chat that cannot be resumed, a running tool call, shell run and agent each show the interrupted mark in the mark slot and no spinner", () => {
+  const { byId, inRow } = drawCalls({ list: running(), chat: lost });
+  for (const key of ["r-tool", "r-shell", "r-agent"]) {
+    assert.ok(!spins(byId.get(`row-${key}`)), key);
+    assert.equal(markPath(byId.get(`mark-${key}`)), interruptedIcon(), key);
+    assert.ok(inRow(key).includes(`call-interrupted-${key}`), key);
+  }
+});
+
+test("the interrupted mark sits in a mark slot of the same width as the spinner, check and x", () => {
+  const [tool, , shell, , agent] = running();
+  const list = [tool, { id: "p-a", kind: "prompt", display: "expanded", summary: "a", detail: "a" }, finish(shell, "done"), { id: "p-b", kind: "prompt", display: "expanded", summary: "b", detail: "b" }, finish(agent, "error")];
+  const slots = drawCalls({ list, chat: working }).byId;
+  const interrupted = drawCalls({ list: running(), chat: lost }).byId.get("mark-r-tool");
+  assert.equal(slotWidth(interrupted).length, 1);
+  for (const key of ["r-tool", "r-shell", "r-agent"]) assert.deepEqual(slotWidth(interrupted), slotWidth(slots.get(`mark-${key}`)), key);
+  assert.ok(interrupted.calls.some(([name]) => name === "flex_none"));
+});
+
+test("in an ended chat that cannot be resumed, a running run group shows the interrupted mark on its own row and no spinner", () => {
+  const row = groupRow(lost);
+  assert.ok(!spins(row));
+  assert.ok(hasIcon(row, interruptedIcon()));
+});
+
+test("in an ended chat that cannot be resumed, a running crew row in the strip and the session panel shows the interrupted mark and no spinner", () => {
+  const { strip, panel } = drawCrew(lost);
+  for (const row of [strip, panel]) {
+    assert.ok(!spins(row));
+    assert.equal(markIn(row).icon, interruptedIcon());
+  }
+});
+
+test("in a working chat or an ended chat that can still be resumed, running calls, run groups and crew rows keep their spinner and show no interrupted mark", () => {
+  for (const chat of [working, resumableEnd, { hostState: "idle", end: null }]) {
+    const label = JSON.stringify(chat);
+    const { byId } = drawCalls({ list: running(), chat });
+    for (const key of ["r-tool", "r-shell", "r-agent"]) assert.ok(spins(byId.get(`mark-${key}`)), `${key} ${label}`);
+    const row = groupRow(chat);
+    const { strip, panel } = drawCrew(chat);
+    for (const each of [row, strip, panel]) {
+      assert.ok(spins(each), label);
+      assert.ok(!hasIcon(each, interruptedIcon()), label);
+    }
+  }
+});
+
+test("a call that finished before the chat ended keeps its check or x in an ended chat that cannot be resumed", () => {
+  const [tool, , shell] = running();
+  const { byId } = drawCalls({ list: [finish(tool, "done"), { id: "p-a", kind: "prompt", display: "expanded", summary: "a", detail: "a" }, finish(shell, "error")], chat: lost });
+  assert.equal(markPath(byId.get("mark-r-tool")), ICONS.check);
+  assert.equal(markPath(byId.get("mark-r-shell")), ICONS.x);
+});
+
 test("each call inside an open run carries its own mark, run time and error output under its own key", () => {
   const list = calls().filter((item) => item.kind !== "prompt");
   const { view, byId, inRow } = drawCalls({ list, open: ["run-c-ok"], chat: { hostState: "idle" } });

@@ -92,6 +92,13 @@ that contract.
     a sub-agent ran in the background, the line shows no time.
   - While the session works, a running call counts its time so far. A
     call left running in an ended or idle session shows no time.
+  - When a chat ended and its session cannot be resumed, nothing will
+    finish a call that was still running. Such a call, a run that holds
+    it, and a sub-agent left running show a still dash icon in place of
+    the spinner, in the muted color. The dash means the call was
+    interrupted: it neither worked nor failed. It sits where the check
+    and the cross sit, so the times still line up. While the session
+    works, or can still be resumed, running calls keep their spinner.
   - A folded failed call shows the first lines of its error under its
     line, such as the exit code and the error output of a Bash command.
     Open the call to see the whole error.
@@ -257,7 +264,7 @@ that contract.
     real name.
   - An Agents section lists every sub-agent and background task of the
     session with its status, as the strip below the box shows it: running,
-    done, failed, or what it waits for. Unlike the strip, it keeps an ended
+    done, failed, interrupted, or what it waits for. Unlike the strip, it keeps an ended
     agent listed.
   - A Stats section shows the tokens of each model over the whole session,
     the estimated cost, and the run time of the host's current run. The

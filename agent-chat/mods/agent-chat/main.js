@@ -80,10 +80,10 @@ const PR_STATES = { OPEN: "Open", CLOSED: "Closed", MERGED: "Merged" };
 const ringIcon = (step) => `mods/agent-chat/ring-${step}.svg`;
 const icon = (name) => `mods/agent-chat/${name}.svg`;
 const disclosure = (open) => icon(open ? "chevron-down" : "chevron-right");
-const MARK_ICONS = { done: icon("check"), error: icon("x"), failed: icon("x"), waiting: icon("circle-question-mark") };
+const MARK_ICONS = { done: icon("check"), error: icon("x"), failed: icon("x"), waiting: icon("circle-question-mark"), interrupted: icon("minus") };
 const markIcon = (status) => MARK_ICONS[status] ?? MARK_ICONS.done;
 const CALL_MARK = 10;
-const markColor = (t, status, other) => (status === "done" ? t.ok : status === "error" || status === "failed" ? t.blocked : other);
+const markColor = (t, status, other) => (status === "done" ? t.ok : status === "error" || status === "failed" ? t.blocked : status === "interrupted" ? t.dim : other);
 const COMPOSE_HINT = "Message Claude Code…";
 const SCROLLBAR_WIDTH = 12;
 const COMPOSE_PAD = 4;
@@ -1825,6 +1825,10 @@ export default class AgentChat extends View {
     return this.chat.hostState === "running" || this.chat.hostState === "requires_action";
   }
 
+  shownStatus(status) {
+    return status === "running" && this.chat?.end?.kind === "ended" && !resumable(this.chat.end) ? "interrupted" : status;
+  }
+
   liveNow() {
     return this.chat && !this.chat.end && this.working() ? Date.now() : null;
   }
@@ -2204,11 +2208,12 @@ export default class AgentChat extends View {
   }
 
   panelAgent(t, agent, line) {
+    const status = this.shownStatus(line.status);
     return h_flex().id(`chat-session-agent-${agent.agentId}`).gap(6).items_center().min_w(0).pl(Number.isFinite(agent.depth) ? Math.max(0, agent.depth - 1) * 12 : 0).text_color(t.dim)
-      .child(line.status === "running" ? div().flex_none().w(10).text_color(t.working).frames(SPINNER, 90) : svg(markIcon(line.status)).flex_none().size(10).text_color(markColor(t, line.status, t.blocked)))
+      .child(status === "running" ? div().flex_none().w(10).text_color(t.working).frames(SPINNER, 90) : svg(markIcon(status)).flex_none().size(10).text_color(markColor(t, status, t.blocked)))
       .child(div().id(`chat-session-agent-${agent.agentId}-name`).flex_none().max_w(CREW_NAME_WIDTH).min_w(0).truncate().text_color(t.foreground).child(line.name))
       .child(div().flex_1().min_w(0).truncate().child(say(line.what)))
-      .child(div().id(`chat-session-agent-${agent.agentId}-status`).flex_none().text_color(line.status === "failed" || line.status === "waiting" ? t.blocked : t.dim).child(line.note ?? line.status));
+      .child(div().id(`chat-session-agent-${agent.agentId}-status`).flex_none().text_color(line.status === "failed" || line.status === "waiting" ? t.blocked : t.dim).child(line.note ?? status));
   }
 
   statRow(t, fact, at) {
@@ -2541,10 +2546,12 @@ export default class AgentChat extends View {
     const status = statusText(item);
     const icon = iconOf(item);
     const call = callState(item, this.liveNow());
+    const mark = this.shownStatus(item.status);
     const failure = row.open ? null : failureOf(item);
     const line = h_flex().h(24).pl(8).pr(8 + SCROLLBAR_WIDTH).gap(6).items_center().text_size(11).text_color(focus ? t.foreground : t.dim).hover((s) => s.text_color(focus ? t.foreground : t.muted))
       .child(svg(disclosure(row.open)).flex_none().size(10))
-      .when(item.status === "running" && !call, (el) => el.child(div().flex_none().text_color(t.working).frames(SPINNER, 90)))
+      .when(mark === "running" && !call, (el) => el.child(div().flex_none().text_color(t.working).frames(SPINNER, 90)))
+      .when(mark === "interrupted" && !call, (el) => el.child(svg(markIcon(mark)).flex_none().size(CALL_MARK).text_color(markColor(t, mark, t.dim))))
       .when(Boolean(icon), (el) => el.child(svg(icon).flex_none().size(11)))
       .child(div().flex_1().min_w(0).truncate().child(say(item.summary)))
       .when(Boolean(status) && item.status !== "running", (el) => el.child(div().flex_none().text_color(item.status === "error" ? t.blocked : t.dim).child(status)))
@@ -2573,10 +2580,11 @@ export default class AgentChat extends View {
 
   callMark(t, key, call) {
     const time = tookText(call.ms);
-    return h_flex().id(`call-${call.status}-${key}`).flex_none().gap(6).items_center()
+    const status = this.shownStatus(call.status);
+    return h_flex().id(`call-${status}-${key}`).flex_none().gap(6).items_center()
       .when(Boolean(time), (el) => el.child(div().id(`took-${key}`).flex_none().text_color(t.dim).child(time)))
       .child(h_flex().id(`mark-${key}`).flex_none().w(CALL_MARK).justify_center()
-        .child(call.status === "running" ? div().flex_none().text_color(t.working).frames(SPINNER, 90) : svg(markIcon(call.status)).flex_none().size(CALL_MARK).text_color(markColor(t, call.status, t.dim))));
+        .child(status === "running" ? div().flex_none().text_color(t.working).frames(SPINNER, 90) : svg(markIcon(status)).flex_none().size(CALL_MARK).text_color(markColor(t, status, t.dim))));
   }
 
   failureLine(t, key, failure) {
@@ -3194,12 +3202,13 @@ export default class AgentChat extends View {
   }
 
   crewRow(t, agent, line) {
+    const status = this.shownStatus(line.status);
     return h_flex().id(`agent-${agent.agentId}`).flex_none().h(CREW_ROW_HEIGHT).pl(Number.isFinite(agent.depth) ? Math.max(0, agent.depth - 1) * 12 : 0).gap(6).items_center().text_size(12).text_color(t.dim)
-      .child(line.status === "running" ? div().flex_none().w(10).text_color(t.working).frames(SPINNER, 90) : svg(markIcon(line.status)).flex_none().size(10).text_color(markColor(t, line.status, t.blocked)))
+      .child(status === "running" ? div().flex_none().w(10).text_color(t.working).frames(SPINNER, 90) : svg(markIcon(status)).flex_none().size(10).text_color(markColor(t, status, t.blocked)))
       .child(svg(iconOf({ kind: "agent" })).flex_none().size(12))
       .child(div().id(`agent-${agent.agentId}-name`).flex_none().max_w(CREW_NAME_WIDTH).min_w(0).truncate().text_color(t.foreground).child(line.name))
       .child(div().flex_1().min_w(0).truncate().child(say(line.what)))
-      .when(line.status !== "running", (el) => el.child(div().flex_none().text_color(line.status === "done" ? t.dim : t.blocked).child(line.note ?? line.status)))
+      .when(status !== "running", (el) => el.child(div().flex_none().text_color(status === "done" || status === "interrupted" ? t.dim : t.blocked).child(line.note ?? status)))
       .child(div().id(`agent-${agent.agentId}-tokens`).flex_none().w(CREW_TOKENS_WIDTH).text_right().when(Boolean(line.tokens), (el) => el.child(line.tokens)))
       .child(div().id(`agent-${agent.agentId}-spent`).flex_none().w(CREW_COST_WIDTH).text_right().when(Boolean(line.spent), (el) => el.child(line.spent)).when(Boolean(spentTip(line)), (el) => el.tooltip(spentTip(line))))
       .child(div().id(`agent-${agent.agentId}-ran`).flex_none().w(CREW_RAN_WIDTH).text_right().when(Boolean(line.ran), (el) => el.child(line.ran)));
