@@ -18,7 +18,8 @@ Host protocol version: **1**.
   commands, reads what the hosts write, and draws the chat.
 - **herdr-core** keeps a host alive across Herdr app restarts. A core
   restart or a reboot ends it. The mod ends a host that no chat pane shows
-  (see "A closed chat pane").
+  (see "A closed chat pane"), and every host but one for a session that
+  has two or more (see "Duplicate hosts").
 
 The mod starts a host with `hc`:
 
@@ -1953,7 +1954,12 @@ header copy sweeps every **sweep**. A sweep reads `terminals()`, `panes()`,
   `agent-chat.hosted` entry names,
 - on a machine whose layout `machines()` reports `ready`. A machine is the
   part of the terminal's address before `/`, or this computer when it has
-  none.
+  none,
+- that are quiet: the terminal's `status` in `terminals()` is `idle`,
+  `done`, or null or missing. The host reports `working` while a turn runs
+  and `blocked` while a question or a permission waits (see "Status in
+  Herdr"). Any other value counts as busy. A sweep does not count a busy
+  host as found, so its time without a pane starts again once it is quiet.
 
 A sweep finds nothing, and forgets what it saw, when any of these holds:
 
@@ -1977,7 +1983,9 @@ holds the sweep until the pick or Back to terminal.
 
 The sweep ends only terminals labelled `agent-chat.session`. The terminal
 that the user handed to a takeover, and every terminal a switch makes,
-carry `agent-chat.terminal` instead, so the sweep never ends them.
+carry `agent-chat.terminal` instead, so the sweep never ends them. Nor does
+it end any other terminal, such as a herdr-chat host or a terminal that
+runs Claude Code, whatever its name, program or other labels.
 
 Before each of its sweeps, a chat pane that shows a session and has no
 `agent-chat.hosted` entry writes its entry again, with its takeover token
@@ -1989,8 +1997,9 @@ that moment, such as while a remote machine's layout loads. So a missing
 entry holds the sweep only until that pane's next sweep. A takeover pane
 that has not yet ended holds the sweep until it ends.
 
-A host that each sweep has found for **orphan**, with no gap longer than
-**orphan** between two sweeps, ends with `hc kill <address>`. The host takes
+A host that each sweep has found for **orphan**, or for **duplicate** when
+"Duplicate hosts" found it, with no gap longer than **orphan** between two
+sweeps, ends with `hc kill <address>`. The host takes
 the signal path of "Exit". The copy first records the address in the shared
 value `agent-chat.ending`, an object keyed by address, `{"<address>":
 <time>}`, and no copy ends that address again for **ending**.
@@ -2006,7 +2015,33 @@ that opens later.
 |---|---|---|
 | sweep | 5 s | Time between two sweeps of one copy |
 | orphan | 10 s | Time a host goes without a pane before a sweep ends it |
+| duplicate | 30 s | Time two or more hosts serve one session before a sweep ends the extra ones |
 | ending | 60 s | Time other copies leave a host alone after one copy ended it |
+
+### Duplicate hosts
+
+The same sweep also finds extra hosts for one session, such as hosts left
+from a crash, a mod reload, an older mod build, or two starts that raced.
+It groups the hosts that a chat pane shows, under the same rules as
+above, by machine and `<id>`. In a group of two or more, it keeps the
+terminal with the greatest `created_ms` in `terminals()` and finds the
+rest. A busy host is not found, as above.
+
+The newest host is the one that holds `lock`. A host that starts while
+another holds the lock refuses with code 3 during its startup, which ends
+inside **duplicate**. So a newer host that is still live after
+**duplicate** took the lock, and every older host has lost it.
+
+A group finds no host when any terminal in it has no number in
+`created_ms`, or when two terminals share the greatest one, because the
+sweep cannot tell which host writes. Hosts of one `<id>` on two machines
+are not duplicates, because each machine has its own folder and lock. An
+orphan group, whose `<id>` no chat pane shows, ends whole as above.
+
+A sweep reads only `terminals()`, `panes()`, `machines()` and shared
+values, which Herdr holds in memory. It reads no file and runs no command
+until it ends a host. So with nothing to end, a sweep costs the same while
+the window is hidden as the copy's other timers.
 
 ### Ended, with Resume
 

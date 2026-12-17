@@ -30,8 +30,17 @@ that contract.
   or pane that shows the chat. About 10 to 15 seconds after the close, a
   running chat pane or `agent-chat-pane` header ends the host with
   `hc kill`. A host that a switch or a takeover hands over, or that another
-  chat pane still shows, keeps running (see "A closed chat pane" in
-  `docs/host-protocol.md`).
+  chat pane still shows, keeps running. A host whose turn runs, or that
+  waits on a question or a permission, keeps running too, and ends 10 to
+  15 seconds after its turn ends.
+- Ends extra hosts for one session. When two or more hosts serve the same
+  session on one machine for 30 seconds, as after a crash, a mod reload or
+  a start race, the sweep keeps the newest and ends the rest. A host that
+  outlives its startup lock check holds the session's lock, so the newest
+  is the one that writes. When the newest cannot be told, it ends none.
+  The sweep ends only hosts that agent-chat started, never herdr-chat's or
+  a terminal's Claude Code (see "A closed chat pane" and "Duplicate hosts"
+  in `docs/host-protocol.md`).
 - Shows your prompts and Claude's replies in full, rendered as Markdown.
   - Your prompts show as chat bubbles on the right, in a very pale blue.
     Each of Claude's replies shows as the same bubble on the left, in a
@@ -320,7 +329,9 @@ sleep, does not end the chat while Herdr still shows the host's terminal
 live. The chat shows **Reconnecting**, keeps reading, and goes on once the
 heartbeat is back, for as long as that terminal stays live. The chat ends as
 lost once the terminal is gone. To stop a host that stays stuck this way,
-close the chat pane: the sweep for closed chat panes then ends the host.
+close the chat pane: the sweep for closed chat panes then ends the host,
+unless Herdr still shows it as working or waiting on an answer. End such a
+host with `hc kill`.
 
 A read on this computer that gets no answer in 10 seconds counts as a failed
 read, so one stuck read cannot stop the chat. If that read answers later, the

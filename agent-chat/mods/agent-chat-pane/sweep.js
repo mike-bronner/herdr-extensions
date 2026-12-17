@@ -1,5 +1,6 @@
 export const SWEEP_MS = 5000;
 export const ORPHAN_MS = 10000;
+export const DUPLICATE_MS = 30000;
 export const ENDING_MS = 60000;
 export const ENDING_KEY = "agent-chat.ending";
 export const EMPTY_KEY = "agent-chat.empty";
@@ -18,6 +19,22 @@ const fresh = (at, now, ms) => Number.isFinite(at) && now - at >= 0 && now - at 
 const marked = (value, now) => Object.values(recordOf(value)).some((at) => fresh(at, now, MARK_MS));
 const machineOf = (address) => (address.includes("/") ? address.slice(0, address.indexOf("/")) : null);
 const sessionOf = (terminal) => terminal.labels?.[SESSION_LABEL];
+const QUIET = new Set([null, undefined, "idle", "done"]);
+const busy = (terminal) => !QUIET.has(terminal.status);
+
+function extras(hosts) {
+  const groups = new Map();
+  for (const host of hosts) {
+    const key = `${machineOf(host.address)} ${sessionOf(host)}`;
+    groups.set(key, [...(groups.get(key) ?? []), host]);
+  }
+  return [...groups.values()].filter((group) => group.length > 1).flatMap((group) => {
+    if (!group.every((host) => Number.isFinite(host.created_ms))) return [];
+    const newest = Math.max(...group.map((host) => host.created_ms));
+    const kept = group.filter((host) => host.created_ms === newest);
+    return kept.length === 1 ? group.filter((host) => host !== kept[0]) : [];
+  });
+}
 
 export function hostless({ own, terminals, panes, machines, hosted, drafts, empty, switching, taking, now }) {
   const all = listOf(panes);
@@ -29,8 +46,11 @@ export function hostless({ own, terminals, panes, machines, hosted, drafts, empt
     else if (recordOf(drafts)[pane] !== true && recordOf(empty)[pane] !== true) return null;
   }
   const ready = new Set(listOf(machines).filter((m) => m.layout === "ready").map((m) => m.name ?? null));
-  return listOf(terminals).filter((t) => t.state === "live" && typeof t.address === "string" && t.address !== ""
-    && UUID.test(sessionOf(t) ?? "") && !shown.has(sessionOf(t)) && ready.has(machineOf(t.address)));
+  const hosts = listOf(terminals).filter((t) => t.state === "live" && typeof t.address === "string" && t.address !== ""
+    && UUID.test(sessionOf(t) ?? "") && ready.has(machineOf(t.address)));
+  const orphans = hosts.filter((t) => !shown.has(sessionOf(t))).map((t) => ({ ...t, wait: ORPHAN_MS }));
+  const duplicates = extras(hosts.filter((t) => shown.has(sessionOf(t)))).map((t) => ({ ...t, wait: DUPLICATE_MS }));
+  return [...orphans, ...duplicates].filter((t) => !busy(t));
 }
 
 export function sighted(seen, found, ending, now) {
@@ -39,7 +59,7 @@ export function sighted(seen, found, ending, now) {
     const before = seen.get(address);
     return [address, { first: before && now - before.last <= ORPHAN_MS ? before.first : now, last: now }];
   }));
-  const end = found.map(({ address }) => address).filter((address) => now - next.get(address).first >= ORPHAN_MS && !fresh(recordOf(ending)[address], now, ENDING_MS));
+  const end = found.filter(({ address, wait }) => now - next.get(address).first >= wait && !fresh(recordOf(ending)[address], now, ENDING_MS)).map(({ address }) => address);
   return { seen: next, end };
 }
 

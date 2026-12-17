@@ -8,7 +8,7 @@ import { SESSION_LABEL, SWITCH_LABEL } from "../mods/agent-chat-pane/pair.js";
 
 const A = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const B = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
-const host = (address, session, state = "live") => ({ address, state, labels: { [SESSION_LABEL]: session } });
+const host = (address, session, state = "live", extra = {}) => ({ address, state, labels: { [SESSION_LABEL]: session }, ...extra });
 
 function world({ terminals, panes, hosted = {}, store = {}, machines = [{ name: null, layout: "ready" }], own = "p1" }) {
   const w = {
@@ -35,8 +35,8 @@ function world({ terminals, panes, hosted = {}, store = {}, machines = [{ name: 
 
 const settle = () => new Promise((r) => setImmediate(r));
 
-async function run(m, w, steps) {
-  let seen = new Map();
+async function run(m, w, steps, from = new Map()) {
+  let seen = from;
   for (const step of steps) {
     w.at += step;
     seen = m.sweep(seen, w.io);
@@ -44,6 +44,8 @@ async function run(m, w, steps) {
   }
   return seen;
 }
+
+const every = (m, ms) => Array.from({ length: Math.ceil(ms / m.SWEEP_MS) }, () => m.SWEEP_MS);
 
 const closedChat = () => world({ terminals: [host("t9", A)], panes: [] });
 
@@ -216,5 +218,138 @@ for (const [name, m] of [["agent-chat", chatCopy], ["agent-chat-pane", headerCop
     w.io.hc = () => { throw new Error("hc gone"); };
     await run(m, w, [0, m.ORPHAN_MS]);
     assert.ok(Number.isFinite(w.store[m.ENDING_KEY].t9));
+  });
+
+  const shownA = { chat1: { session: A, machine: null } };
+  const chat1 = [{ pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab2" }];
+
+  test(`${name}: of two hosts for a shown session, the sweep keeps the newest and ends the older once both stay for DUPLICATE_MS`, async () => {
+    const w = world({ terminals: [host("t8", A, "live", { created_ms: 2000 }), host("t9", A, "live", { created_ms: 1000 })], panes: chat1, hosted: shownA });
+    const seen = await run(m, w, [0, ...every(m, m.DUPLICATE_MS - m.SWEEP_MS)]);
+    assert.deepEqual(w.killed, [], "a duplicate gets the longer grace, so a starting host can still refuse and exit");
+    await run(m, w, [m.SWEEP_MS], seen);
+    assert.deepEqual(w.killed, [["kill", "t9"]], "a newer host outlives its startup lock check only by holding the lock, so the older one is the stray");
+  });
+
+  test(`${name}: of three hosts for a shown session, the two older ones end`, async () => {
+    const w = world({ terminals: [host("t7", A, "live", { created_ms: 3000 }), host("t8", A, "live", { created_ms: 5000 }), host("t9", A, "live", { created_ms: 4000 })], panes: chat1, hosted: shownA });
+    await run(m, w, [0, ...every(m, m.DUPLICATE_MS)]);
+    assert.deepEqual(w.killed.sort(), [["kill", "t7"], ["kill", "t9"]]);
+  });
+
+  test(`${name}: a duplicate that leaves during the grace ends nothing, and a lone host of a shown session is never a duplicate`, async () => {
+    const w = world({ terminals: [host("t8", A, "live", { created_ms: 2000 }), host("t9", A, "live", { created_ms: 1000 })], panes: chat1, hosted: shownA });
+    const seen = await run(m, w, [0, m.SWEEP_MS]);
+    w.terminals = [w.terminals[1]];
+    await run(m, w, every(m, 2 * m.DUPLICATE_MS), seen);
+    assert.deepEqual(w.killed, []);
+  });
+
+  test(`${name}: hosts of one session on two machines are not duplicates`, async () => {
+    const machines = [{ name: null, layout: "ready" }, { name: "vps", layout: "ready" }];
+    const w = world({ terminals: [host("t8", A, "live", { created_ms: 2000 }), host("vps/t9", A, "live", { created_ms: 1000 })], panes: chat1, hosted: shownA, machines });
+    await run(m, w, [0, ...every(m, 2 * m.DUPLICATE_MS)]);
+    assert.deepEqual(w.killed, []);
+  });
+
+  test(`${name}: duplicates on a remote machine end through the machine address`, async () => {
+    const machines = [{ name: null, layout: "ready" }, { name: "vps", layout: "ready" }];
+    const w = world({ terminals: [host("vps/t8", A, "live", { created_ms: 2000 }), host("vps/t9", A, "live", { created_ms: 1000 })], panes: chat1, hosted: { chat1: { session: A, machine: "vps" } }, machines });
+    await run(m, w, [0, ...every(m, m.DUPLICATE_MS)]);
+    assert.deepEqual(w.killed, [["kill", "vps/t9"]]);
+  });
+
+  test(`${name}: duplicates end nothing when the newest cannot be told, by a tie or a missing start time`, async () => {
+    for (const times of [[2000, 2000], [2000, undefined], [2000, "1000"]]) {
+      const w = world({ terminals: [host("t8", A, "live", { created_ms: times[0] }), host("t9", A, "live", { created_ms: times[1] })], panes: chat1, hosted: shownA });
+      await run(m, w, [0, ...every(m, 2 * m.DUPLICATE_MS)]);
+      assert.deepEqual(w.killed, [], JSON.stringify(times));
+    }
+    const three = world({ terminals: [host("t7", A, "live", { created_ms: 1000 }), host("t8", A, "live", { created_ms: 2000 }), host("t9", A, "live", { created_ms: 2000 })], panes: chat1, hosted: shownA });
+    await run(m, three, [0, ...every(m, 2 * m.DUPLICATE_MS)]);
+    assert.deepEqual(three.killed, [], "a tie for newest keeps the whole group");
+  });
+
+  test(`${name}: an orphan host that is mid-turn or waiting on an answer stays, and ends ORPHAN_MS after it goes quiet`, async () => {
+    for (const status of ["working", "blocked"]) {
+      const w = world({ terminals: [host("t9", A, "live", { status })], panes: [] });
+      let seen = await run(m, w, [0, ...every(m, 3 * m.ORPHAN_MS)]);
+      assert.deepEqual(w.killed, [], status);
+      w.terminals = [host("t9", A, "live", { status: "idle" })];
+      seen = await run(m, w, [m.SWEEP_MS, m.SWEEP_MS], seen);
+      assert.deepEqual(w.killed, [], `${status}: the grace starts when the host goes quiet`);
+      await run(m, w, [m.SWEEP_MS], seen);
+      assert.deepEqual(w.killed, [["kill", "t9"]], status);
+    }
+  });
+
+  test(`${name}: an orphan host whose status is idle, done or unreported ends, and one with a status the sweep does not know stays`, async () => {
+    for (const status of ["idle", "done", null, undefined]) {
+      const w = world({ terminals: [host("t9", A, "live", { status })], panes: [] });
+      await run(m, w, [0, m.ORPHAN_MS]);
+      assert.deepEqual(w.killed, [["kill", "t9"]], String(status));
+    }
+    for (const status of ["thinking", "error", { app: "agent-chat", state: "idle" }, ""]) {
+      const w = world({ terminals: [host("t9", A, "live", { status })], panes: [] });
+      await run(m, w, [0, ...every(m, 2 * m.ORPHAN_MS)]);
+      assert.deepEqual(w.killed, [], JSON.stringify(status));
+    }
+  });
+
+  test(`${name}: an older duplicate that is mid-turn or waiting stays until it goes quiet`, async () => {
+    for (const status of ["working", "blocked"]) {
+      const w = world({ terminals: [host("t8", A, "live", { created_ms: 2000 }), host("t9", A, "live", { created_ms: 1000, status })], panes: chat1, hosted: shownA });
+      const seen = await run(m, w, [0, ...every(m, 2 * m.DUPLICATE_MS)]);
+      assert.deepEqual(w.killed, [], status);
+      w.terminals[1] = host("t9", A, "live", { created_ms: 1000, status: "idle" });
+      const quiet = await run(m, w, [m.SWEEP_MS, ...every(m, m.DUPLICATE_MS - m.SWEEP_MS)], seen);
+      assert.deepEqual(w.killed, [], `${status}: the grace starts again when the host goes quiet`);
+      await run(m, w, [m.SWEEP_MS], quiet);
+      assert.deepEqual(w.killed, [["kill", "t9"]], status);
+    }
+  });
+
+  test(`${name}: a busy newest host is still the one kept, so its quiet older duplicate ends and it never does`, async () => {
+    const w = world({ terminals: [host("t8", A, "live", { created_ms: 2000, status: "working" }), host("t9", A, "live", { created_ms: 1000, status: "idle" })], panes: chat1, hosted: shownA });
+    await run(m, w, [0, ...every(m, 2 * m.DUPLICATE_MS)]);
+    assert.deepEqual(w.killed, [["kill", "t9"]]);
+  });
+
+  test(`${name}: when a duplicate pair loses its pane, the older host ends at once and the kept host gets its full ORPHAN_MS`, async () => {
+    const w = world({ terminals: [host("t8", A, "live", { created_ms: 2000 }), host("t9", A, "live", { created_ms: 1000 })], panes: chat1, hosted: shownA });
+    let seen = await run(m, w, [0, m.SWEEP_MS, m.SWEEP_MS, m.SWEEP_MS]);
+    assert.deepEqual(w.killed, []);
+    w.panes = w.panes.filter((p) => p.pane !== "chat1");
+    seen = await run(m, w, [m.SWEEP_MS], seen);
+    assert.deepEqual(w.killed, [["kill", "t9"]], "the older host was already sighted past ORPHAN_MS");
+    seen = await run(m, w, [m.SWEEP_MS], seen);
+    assert.deepEqual(w.killed, [["kill", "t9"]], "the kept host's grace starts when the pane closes");
+    await run(m, w, [m.SWEEP_MS], seen);
+    assert.deepEqual(w.killed, [["kill", "t9"], ["kill", "t8"]]);
+  });
+
+  test(`${name}: terminals that agent-chat did not start are never ended, quiet or busy, with or without a session id`, async () => {
+    const foreign = [
+      { address: "t3", state: "live", argv: ["claude"], status: "idle", labels: { "herdr.space": "sp1" } },
+      { address: "t4", state: "live", argv: ["node", "host.mjs", "run"], status: "idle", name: "hc-chat", labels: { "herdr-chat.session": A }, created_ms: 1000 },
+      { address: "t5", state: "live", argv: ["node", "host.mjs", "run"], status: "working", labels: { "herdr-chat.session": A }, created_ms: 900 },
+      { address: "t6", state: "live", argv: ["claude", "--resume", A], status: "done", name: `ac-${A.slice(0, 29)}`, created_ms: 800 },
+      { address: "t2", state: "live", status: "idle", labels: { [SWITCH_LABEL]: A }, created_ms: 700 },
+    ];
+    const orphaned = world({ terminals: foreign, panes: [] });
+    await run(m, orphaned, [0, ...every(m, 2 * m.DUPLICATE_MS)]);
+    assert.deepEqual(orphaned.killed, []);
+    const shown = world({ terminals: [host("t8", A, "live", { created_ms: 100 }), ...foreign], panes: chat1, hosted: shownA });
+    await run(m, shown, [0, ...every(m, 2 * m.DUPLICATE_MS)]);
+    assert.deepEqual(shown.killed, [], "a foreign terminal never makes agent-chat's own host look like a duplicate");
+  });
+
+  test(`${name}: a sweep with nothing to end reads only Herdr's in-memory lists and shared values, and runs no command`, async () => {
+    const calls = [];
+    const w = world({ terminals: [host("t8", A, "live", { created_ms: 2000 })], panes: chat1, hosted: shownA });
+    for (const [key, fn] of Object.entries(w.io)) w.io[key] = (...args) => { calls.push(key); return fn(...args); };
+    await run(m, w, every(m, 2 * m.DUPLICATE_MS));
+    assert.deepEqual(w.killed, []);
+    assert.deepEqual([...new Set(calls)].sort(), ["machines", "now", "own", "panes", "shared", "terminals"]);
   });
 }
