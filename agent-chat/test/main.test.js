@@ -3534,14 +3534,14 @@ test("a following chat goes back to its end when its card leaves, and a chat scr
   assert.equal(up.view.stick.pinned, false);
 });
 
-test("the message box holds a shadow strip that sits above its top edge", async () => {
+test("the message box holds one subtle 4px shadow strip that sits right above its top edge", async () => {
   const { view } = await sessionPane();
   draw(view);
   assert.ok(kidsOf("chat-dock").includes("chat-dock-shadow"), "the dock holds the shadow strip");
   const shadow = globalThis.styles.filter(([id]) => id === "chat-dock-shadow");
   assert.ok(shadow.some(([, k]) => k === "absolute"), "the strip floats over what is behind it");
-  assert.ok(shadow.find(([, k]) => k === "top")[2] < 0, "the strip sits above the dock");
-  assert.ok(kidsOf("chat-dock-shadow").length > 0, "the strip has rows");
+  assert.equal(shadow.find(([, k]) => k === "h")[2], 4, "the strip is 4px tall");
+  assert.equal(shadow.find(([, k]) => k === "top")[2], -4, "the strip sits right above the dock");
 });
 
 test("a withdrawn question keeps its tab and picks drawn while its card slides down", async () => {

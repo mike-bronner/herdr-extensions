@@ -471,7 +471,7 @@ const noJson = (blocks) => {
 test("detailView shows a Bash call as its description, its command and its output", () => {
   const blocks = detailView(call("Bash", { command: "git status --short", description: "Show working tree status", timeout: 120000 }, "M agent-chat/README.md"));
   assert.deepEqual(blocks[0], { text: "Show working tree status", markdown: true });
-  assert.deepEqual(labelled(blocks, "Command"), { label: "Command", text: "git status --short", code: true, lang: "bash" });
+  assert.deepEqual(labelled(blocks, "Command"), { label: "Command", text: "git status --short", code: true, lang: "bash", type: "shell" });
   assert.deepEqual(pairsOf(blocks), [["Timeout", "120000"]]);
   assert.deepEqual(labelled(blocks, "Output"), { label: "Output", text: "M agent-chat/README.md", code: true, result: true });
   noJson(blocks);
@@ -485,11 +485,11 @@ test("detailView shows a Read, a Write and an Edit by file, with the content or 
   assert.deepEqual(pairsOf(write), [["File", "/work/notes.txt"]]);
   assert.deepEqual([labelled(write, "Content").text, labelled(write, "Result").text], ["one\ntwo", "File created successfully at: /work/notes.txt"]);
   const edit = detailView(call("Edit", { replace_all: false, file_path: "/work/keys.json", old_string: "a\nb", new_string: "c" }, "The file /work/keys.json has been updated successfully."));
-  assert.deepEqual(labelled(edit, "Change"), { label: "Change", text: "- a\n- b\n+ c", code: true });
+  assert.deepEqual(labelled(edit, "Change"), { label: "Change", text: "- a\n- b\n+ c", code: true, type: "diff" });
   assert.deepEqual(pairsOf(edit), [["File", "/work/keys.json"], ["Replace all", "no"]]);
   assert.ok(!texts(edit).some((text) => text.includes("old_string")));
   const multi = detailView(call("MultiEdit", { file_path: "/work/a.js", edits: [{ old_string: "x", new_string: "y" }, { old_string: "p", new_string: "q", replace_all: true }] }));
-  assert.deepEqual(multi.filter((block) => block.label?.startsWith("Change")).map((block) => [block.label, block.text]), [["Change 1", "- x\n+ y"], ["Change 2", "- p\n+ q"]]);
+  assert.deepEqual(multi.filter((block) => block.label?.startsWith("Change")).map((block) => [block.label, block.text, block.type]), [["Change 1", "- x\n+ y", "diff"], ["Change 2", "- p\n+ q", "diff"]]);
 });
 
 test("detailView shows Grep and Glob by pattern and path, with their matches", () => {

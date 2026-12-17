@@ -496,6 +496,47 @@ test("a ! line shows its command as a bash code block in its bubble, copied apar
   assert.ok(inRow("b-cmd").includes("ran-done-b-cmd"), "the outcome mark still shows");
 });
 
+function headerOf(byId, id) {
+  const frame = byId.get(`code-${id}`);
+  const head = frame.kids[0];
+  const button = byId.get(`copy-${id}`);
+  return { frame, head, type: textIn(byId.get(`code-type-${id}`)), button, inHead: descendants(head).includes(button) };
+}
+
+test("every code block opens with a header row that names its content type and holds its Copy button", () => {
+  const list = [
+    { id: "p-paste", kind: "prompt", display: "expanded", summary: "Fix", detail: "Fix this:\n```\npasted line\n```" },
+    { id: "a-lang", kind: "reply", display: "expanded", summary: "Try", detail: "Try:\n\n```js\nlet a = 1;\n```" },
+    { id: "b-sh", kind: "prompt", display: "expanded", summary: "! git status", detail: "! git status", command: "git status", output: { text: "clean", error: "" } },
+    { id: "c-sh", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls -la" }, result: "a", status: "done" },
+  ];
+  const { byId } = drawCalls({ list, open: ["c-sh"] });
+  for (const [id, type, code] of [["p-paste#1", "plain text", "pasted line"], ["a-lang#1", "js", "let a = 1;"], ["cmd-b-sh", "shell", "git status"], ["c-sh-0", "Command · shell", "ls -la"]]) {
+    const header = headerOf(byId, id);
+    assert.ok(header.head.ids.includes(`code-head-${id}`), `${id} starts with its header`);
+    assert.equal(header.type, type, id);
+    assert.ok(header.inHead, `${id} keeps its Copy button in the header`);
+    assert.ok(!header.frame.kids.includes(header.button), `${id} has no Copy button on a line of its own`);
+    const cx = clipboard();
+    press(header.button, cx);
+    assert.deepEqual(cx.copied, [code], id);
+  }
+});
+
+test("a code block's content type falls back to plain text when its fence names none", () => {
+  const list = [{ id: "a-blank", kind: "reply", display: "expanded", summary: "Try", detail: "```\none\n```\n\n~~~\ntwo\n~~~" }];
+  const { byId } = drawCalls({ list });
+  assert.deepEqual(["a-blank#0", "a-blank#1"].map((id) => headerOf(byId, id).type), ["plain text", "plain text"]);
+});
+
+test("the chat rows reach the pane's left and right edges with no side padding", () => {
+  const { byId } = drawCalls();
+  const rows = byId.get("chat-rows");
+  assert.ok(rows, "the chat rows draw");
+  const sides = rows.calls.filter(([name]) => ["p", "px", "pl", "pr"].includes(name));
+  assert.deepEqual(sides, [], JSON.stringify(sides));
+});
+
 test("a prompt whose command is missing or not text shows its text as before", () => {
   for (const command of [undefined, null, "", 3]) {
     const list = [{ id: "b-x", kind: "prompt", display: "expanded", summary: "! ls", detail: "! ls", command, output: { text: "a", error: "" } }];

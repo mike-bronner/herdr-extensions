@@ -238,12 +238,13 @@ const diff = (title, before, after) => ({
   label: title,
   text: [...String(before ?? "").split("\n").map((row) => `- ${row}`), ...String(after ?? "").split("\n").map((row) => `+ ${row}`)].join("\n"),
   code: true,
+  type: "diff",
 });
 
 const TODO = { completed: "☑", in_progress: "◐" };
 
 const SPECS = {
-  Bash: { prose: ["description"], code: ["command"], lang: "bash", result: "Output" },
+  Bash: { prose: ["description"], code: ["command"], lang: "bash", type: "shell", result: "Output" },
   Read: { pairs: ["file_path"], result: "Content" },
   Write: { pairs: ["file_path"], code: ["content"] },
   Edit: { pairs: ["file_path"], extra: (input) => [diff("Change", input.old_string, input.new_string)], skip: ["old_string", "new_string"] },
@@ -284,7 +285,7 @@ function callView(item) {
   for (const key of take(spec.prose, filled)) blocks.push({ text: input[key], markdown: true, ...(key === "description" ? {} : { label: label(key) }) });
   const pairs = take(spec.pairs, (value) => pairable(value) && value !== "").map((key) => [label(key), short(input[key])]);
   if (pairs.length) blocks.push({ pairs });
-  for (const key of take(spec.code, filled)) blocks.push({ label: label(key), text: input[key], code: true, ...(spec.lang ? { lang: spec.lang } : {}) });
+  for (const key of take(spec.code, filled)) blocks.push({ label: label(key), text: input[key], code: true, ...(spec.lang ? { lang: spec.lang } : {}), ...(spec.type ? { type: spec.type } : {}) });
   if (spec.extra) blocks.push(...spec.extra(input).filter((block) => block.text));
   blocks.push(...fields(input, used));
   const data = Object.hasOwn(SPECS, item.name) ? null : parsed(item.result);
@@ -393,6 +394,8 @@ export function outputView(item, all = false) {
   const blocks = [["Output", item.output.text], ["Error output", item.output.error]].filter(([, text]) => filled(text)).map(([label, text]) => ({ label, text, code: true }));
   return bounded(blocks, all, { lines: RESULT_LINES, chars: RESULT_LIMIT });
 }
+
+export const codeType = (info) => say(info).trim() || "plain text";
 
 export function codeFence(text, info = "") {
   let longest = 0;

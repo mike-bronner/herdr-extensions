@@ -29,7 +29,7 @@ import { FOLDER, createPreviews } from "./preview.js";
 import { gitFacts, linkable, panelKey, plain, sessionFacts, statFacts } from "./session.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, bubbleOf, callState, codeFence, costText, detailView, duration, failureOf, fenced, fills, folded, follow, iconOf, indexOf, inert, keyAction, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tokenText, tookText, windowStart } from "./panel.js";
+import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, bubbleOf, callState, codeFence, codeType, costText, detailView, duration, failureOf, fenced, fills, folded, follow, iconOf, indexOf, inert, keyAction, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tokenText, tookText, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CLOCK_MS = 1000;
@@ -67,8 +67,8 @@ const CARD_GAP = 8;
 const END_GAP = 12;
 const PILL_GAP = 8;
 const SLIDE_SLACK_MS = 16;
-const DOCK_SHADOW_ROWS = 12;
-const DOCK_SHADOW_ALPHA = 0x2a;
+const DOCK_SHADOW_ROWS = 4;
+const DOCK_SHADOW_ALPHA = 0x1a;
 const DOCK_SHADOW = Array.from({ length: DOCK_SHADOW_ROWS }, (_v, n) => `#000000${Math.round(DOCK_SHADOW_ALPHA * ((n + 1) / DOCK_SHADOW_ROWS) ** 2).toString(16).padStart(2, "0")}`);
 const SESSION_LABEL_WIDTH = 64;
 const OPEN_MS = 10000;
@@ -2247,7 +2247,7 @@ export default class AgentChat extends View {
     if (follows) this.toEnd = false;
     this.asked ||= follows;
     this.reveal = null;
-    return v_flex().id("chat-wheel").relative().flex_1().min_h(0).on_scroll_wheel((e) => this.wheel(e)).child(v_flex().id("chat-rows").absolute().inset_0().px(12).pt(8).overflow_y_scroll().track_scroll(this.scroll)
+    return v_flex().id("chat-wheel").relative().flex_1().min_h(0).on_scroll_wheel((e) => this.wheel(e)).child(v_flex().id("chat-rows").absolute().inset_0().pt(8).overflow_y_scroll().track_scroll(this.scroll)
       .on_size_change((_size, cx) => this.settle(cx))
       .when(earlier, (el) => el.child(div().id("chat-earlier").py(6).text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
         .on_click((_e, cx) => {
@@ -2437,7 +2437,7 @@ export default class AgentChat extends View {
     if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
     if (item.kind === "prompt") return base.mt(14).mb(6).child(h_flex().w_full().justify_end().child(v_flex().id(`you-${key}`).min_w(0).max_w_4_5()
       .gap(8).px(12).py(8).rounded(14).rounded_br(4).bg(paint.you).text_color(t.foreground)
-      .children(textOf(item.command) ? [this.codeBlock(t, `cmd-${key}`, { text: codeFence(item.command, "bash"), code: item.command, info: "bash" }, 14)] : item.detail ? this.markdown(t, key, item, slots, 14) : [])
+      .children(textOf(item.command) ? [this.codeBlock(t, `cmd-${key}`, { text: codeFence(item.command, "bash"), code: item.command, info: "bash", type: "shell" }, 14)] : item.detail ? this.markdown(t, key, item, slots, 14) : [])
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
       .when(ranWith(item), (el) => el.child(this.ranOutput(t, row)))
       .when(Boolean(item.pending), (el) => el.child(this.pendingLine(t, key, item.pending)))));
@@ -2503,7 +2503,7 @@ export default class AgentChat extends View {
     const icon = iconOf(item);
     const call = callState(item, this.liveNow());
     const failure = row.open ? null : failureOf(item);
-    const line = h_flex().h(24).px(8).gap(6).items_center().text_size(11).text_color(focus ? t.foreground : t.dim).hover((s) => s.text_color(focus ? t.foreground : t.muted))
+    const line = h_flex().h(24).pl(8).pr(8 + SCROLLBAR_WIDTH).gap(6).items_center().text_size(11).text_color(focus ? t.foreground : t.dim).hover((s) => s.text_color(focus ? t.foreground : t.muted))
       .child(svg(disclosure(row.open)).flex_none().size(10))
       .when(item.status === "running", (el) => el.child(div().flex_none().text_color(t.working).frames(SPINNER, 90)))
       .when(Boolean(icon), (el) => el.child(svg(icon).flex_none().size(11)))
@@ -2557,19 +2557,21 @@ export default class AgentChat extends View {
         .children(fenced(block.text).map((part, at) => ("code" in part ? this.codeBlock(t, `${id}#${at}`, part, 12) : prose(at ? `detail-md-${id}#${at}` : `detail-md-${id}`, part.text, 12))));
     }
     const lang = block.json ? "json" : say(block.lang);
-    return v_flex().id(`code-${id}`).gap(2)
-      .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(label))
-        .when(Boolean(say(block.full ?? block.text)), (el) => el.child(this.copyButton(t, id, block.full ?? block.text))))
-      .child(lang ? prose(`detail-md-${id}`, codeFence(block.text, lang), 12) : div().font_family("monospace").whitespace_normal().child(say(block.text)));
+    const type = say(block.type) || codeType(lang);
+    return this.codeFrame(t, id, label ? `${label} · ${type}` : type, block.full ?? block.text,
+      lang ? prose(`detail-md-${id}`, codeFence(block.text, lang), 12) : div().px(10).py(6).font_family("monospace").whitespace_normal().child(say(block.text)));
   }
 
-  codeBlock(t, id, { text, code, info }, size) {
-    return v_flex().id(`code-${id}`).w_full().min_w(0).gap(2)
-      .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(say(info)))
+  codeBlock(t, id, { text, code, info, type }, size) {
+    return this.codeFrame(t, id, say(type) || codeType(info), code, prose(`code-md-${id}`, text, size));
+  }
+
+  codeFrame(t, id, type, code, body) {
+    return v_flex().id(`code-${id}`).w_full().min_w(0).rounded(6).border_1().border_color(t.border).overflow_hidden()
+      .child(h_flex().id(`code-head-${id}`).gap(8).items_center().px(8).py(2).border_b(1).border_color(t.border)
+        .child(div().id(`code-type-${id}`).flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(type))
         .when(Boolean(say(code)), (el) => el.child(this.copyButton(t, id, code))))
-      .child(prose(`code-md-${id}`, text, size));
+      .child(body);
   }
 
   copyButton(t, id, text) {

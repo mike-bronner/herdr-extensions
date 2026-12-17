@@ -60,8 +60,12 @@ that contract.
   - A shell line shows its command in a shell code block with syntax
     highlighting, and its output under it. Long output shows its first
     lines, and **Show all**, or `m`, shows the rest.
-  - Each code block has a **Copy** button that puts its code on the
-    clipboard, without the fence. A shell command and its output each
+  - Each code block has a header row that names its content type: the
+    fence's language, "shell" for a shell command, "diff" for an edit's
+    change, or "plain text" when none is known. A tool call's block also names its field, such as
+    "Command · shell".
+  - The header holds the block's **Copy** button, which puts its code on
+    the clipboard, without the fence. A shell command and its output each
     have their own, and output copies whole even when it shows cut. The
     button says "Copied", with a check icon, for a moment.
   - A shell line you ran from the pane says whether it worked, its exit
