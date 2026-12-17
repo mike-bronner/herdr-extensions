@@ -409,6 +409,12 @@ and a Claude account chip under it.
 - The chat runs on the project's machine, under the account the chip shows.
 - The message is the chat's first turn. It waits until the chat reaches its
   host, as a message you type into a starting chat does.
+- The new chat's message box has the keyboard, so you can type the next
+  message at once. This holds for every new chat: from New chat, New chat
+  tab, the open request, Continue in chat, Chat in a terminal's header, and
+  an Ended bar's New chat. A chat that resumes a session, a Chat switch onto
+  the terminal's own Claude Code session, and a pane that opens again on its
+  chat leave the keyboard where it is.
 
 ### The account chip
 

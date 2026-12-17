@@ -481,6 +481,7 @@ export default class AgentChat extends View {
         setShared(START_KEY, rest);
         cx.spawn(async (cx) => this.hostSelf(session, cx));
       }
+      if (start && !start.resume && session.id !== this.takeover?.own?.id) this.focusBox(cx);
       if (typeof start?.prompt === "string" && start.prompt.trim()) {
         this.setDraft(start.prompt);
         this.sendChat(cx);
@@ -497,6 +498,11 @@ export default class AgentChat extends View {
       if (ready) return this.attachChat(ready, cx);
       if (this.returnHeld()) this.chatChanged({}, cx);
     });
+  }
+
+  focusBox(cx) {
+    this.box.focus();
+    cx.timer.after(FOCUS_AGAIN_MS, () => this.box.focus());
   }
 
   openTakeover(token, cx) {

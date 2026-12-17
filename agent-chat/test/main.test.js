@@ -8631,6 +8631,113 @@ test("the pane takes the keyboard again on Herdr's focus command and on its dela
   assert.equal(prompt.focused, promptPicking);
 });
 
+for (const [path, made] of [
+  ["the palette's New chat tab", () => openFrom({ space: "s1" })],
+  ["the open request for a folder", () => openFrom({ folder: "/work/demo" })],
+  ["the New chat pane for a project in another space", () => openFrom({ space: "s1", prompt: "Fix the build" })],
+  ["Continue in chat on a terminal whose folder has no session", () => launchFrom(LOCAL_TERMINAL)],
+]) {
+  test(`a new chat from ${path} opens with its message box focused, and focuses it again on its delayed refocus`, async () => {
+    chatMachine();
+    const { props } = await made();
+    const { view, cx } = await open(props);
+    assert.equal(view.box.focused, 1);
+    cx.later();
+    assert.equal(view.box.focused, 2);
+  });
+}
+
+test("the New chat pane's in-place open hands the keyboard to the chat that replaces it, whose message box still has focus once the first message is sent", async () => {
+  const { view, cx, prompt } = await newChatDraft();
+  inPlaceRun((name) => {
+    if (name === "pane.split") livePanes = [...livePanes, { pane: "chat-made", terminal: null, mod: "agent-chat", tab: DRAFT_TAB }];
+  });
+  typeInto(prompt, "Fix the build", cx);
+  await pickProjectAt(view, 0, cx);
+  prompt.handlers.submit({}, cx);
+  await settle();
+  chatMachine({ messages: [sdkReply(1)] });
+  const [{ props }] = splits();
+  const chat = await open(props);
+  await until(() => chat.view.chat.attached && inboxOf(props.session).length === 1);
+  assert.equal(chat.view.box.text, "", "the first message left the box");
+  assert.equal(chat.view.box.focused, 1);
+  assert.equal(chat.view.box.blurred, 0);
+  chat.cx.later();
+  assert.equal(chat.view.box.focused, 2);
+});
+
+test("an Ended bar's New chat opens the fresh chat with its message box focused", async () => {
+  const { cx } = await endedPane([exitOf("session-not-found")], { at: 1, code: 6, reason: "session-not-found", unsent: [] });
+  newChatMachine();
+  clickOn("chat-new", cx);
+  await until(() => commands.some(([name]) => name === "pane.close"));
+  const [[, split]] = commands;
+  const fresh = await open(split.props);
+  assert.equal(fresh.view.box.focused, 1);
+});
+
+test("New chat from Chat in a terminal pane's header opens the chat with its message box focused, and focuses it again on its delayed refocus", async (t) => {
+  continueMachine(t);
+  const copies = await takeoverFrom(TAKE_LOCAL);
+  await until(() => copies.chat.takeover?.sessions);
+  draw(copies.chat);
+  const click = context();
+  clickOn("continue-new", click);
+  await until(() => copies.chat.chat?.attached);
+  assert.equal(copies.chat.box.focused, 1);
+  click.later();
+  assert.equal(copies.chat.box.focused, 2);
+});
+
+test("New chat from Continue in chat's list opens the chat with its message box focused", async (t) => {
+  const calls = continueMachine(t);
+  const copies = await continueFrom({ ...LOCAL_TERMINAL, cwd: RESUME_CWD });
+  await until(() => copies.overlay.continuing.sessions);
+  draw(copies.overlay);
+  clickOn("continue-new", context());
+  await until(() => hcRuns(calls).length === 1);
+  assert.notEqual(copies.chat.chat.id, CONTINUE_ID);
+  assert.equal(copies.chat.box.focused, 1);
+});
+
+test("a chat pane reopened on its session, or reopened after its start was taken, leaves the message box unfocused", async () => {
+  const existing = await sessionPane();
+  assert.equal(existing.view.box.focused, 0);
+  assert.equal(existing.cx.later, undefined);
+  chatMachine();
+  const split = await launchFrom(LOCAL_TERMINAL);
+  const first = await open(split.props);
+  await until(() => first.view.chat.attached);
+  const again = await open(split.props);
+  await until(() => again.view.chat.attached);
+  assert.equal(first.view.box.focused, 1);
+  assert.equal(again.view.box.focused, 0);
+  assert.equal(again.cx.later, undefined);
+});
+
+test("a session resumed from Continue in chat's list leaves the message box unfocused", async (t) => {
+  const calls = continueMachine(t);
+  const copies = await continueFrom({ ...LOCAL_TERMINAL, cwd: RESUME_CWD });
+  await until(() => copies.overlay.continuing.sessions);
+  draw(copies.overlay);
+  clickOn("continue-row-0", context());
+  await until(() => copies.chat?.chat?.attached);
+  assert.ok(hcRuns(calls)[0].includes("--resume"));
+  assert.equal(copies.chat.box.focused, 0);
+});
+
+test("Chat on a terminal whose own Claude Code session the folder does not list yet switches that session to the chat and leaves the message box unfocused", async (t) => {
+  const calls = continueMachine(t, { sessions: () => [continueEntry(CONTINUE_ID)], record: OWN_RECORD });
+  const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => exitsOn(calls) });
+  await until(() => copies.chat.chat?.attached);
+  const [run] = hcRuns(calls);
+  assert.equal(run[run.indexOf("--id") + 1], PICKED_ID, "the chat runs the terminal's own session");
+  assert.ok(!run.includes("--resume"), "the session starts with no resume, as a new one would");
+  assert.equal(copies.chat.box.focused, 0);
+  assert.equal(copies.cx.later, undefined);
+});
+
 test("an agent-chat overlay with neither open nor continue, as an old mod.open gives, closes itself and opens nothing", async () => {
   const opened = [];
   globalThis.host.openOverlay = (spec) => opened.push(spec);
