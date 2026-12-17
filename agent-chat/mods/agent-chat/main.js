@@ -82,6 +82,7 @@ const icon = (name) => `mods/agent-chat/${name}.svg`;
 const disclosure = (open) => icon(open ? "chevron-down" : "chevron-right");
 const MARK_ICONS = { done: icon("check"), error: icon("x"), failed: icon("x"), waiting: icon("circle-question-mark") };
 const markIcon = (status) => MARK_ICONS[status] ?? MARK_ICONS.done;
+const CALL_MARK = 10;
 const markColor = (t, status, other) => (status === "done" ? t.ok : status === "error" || status === "failed" ? t.blocked : other);
 const COMPOSE_HINT = "Message Claude Code…";
 const SCROLLBAR_WIDTH = 12;
@@ -2529,7 +2530,7 @@ export default class AgentChat extends View {
     const failure = row.open ? null : failureOf(item);
     const line = h_flex().h(24).pl(8).pr(8 + SCROLLBAR_WIDTH).gap(6).items_center().text_size(11).text_color(focus ? t.foreground : t.dim).hover((s) => s.text_color(focus ? t.foreground : t.muted))
       .child(svg(disclosure(row.open)).flex_none().size(10))
-      .when(item.status === "running", (el) => el.child(div().flex_none().text_color(t.working).frames(SPINNER, 90)))
+      .when(item.status === "running" && !call, (el) => el.child(div().flex_none().text_color(t.working).frames(SPINNER, 90)))
       .when(Boolean(icon), (el) => el.child(svg(icon).flex_none().size(11)))
       .child(div().flex_1().min_w(0).truncate().child(say(item.summary)))
       .when(Boolean(status) && item.status !== "running", (el) => el.child(div().flex_none().text_color(item.status === "error" ? t.blocked : t.dim).child(status)))
@@ -2560,7 +2561,8 @@ export default class AgentChat extends View {
     const time = tookText(call.ms);
     return h_flex().id(`call-${call.status}-${key}`).flex_none().gap(6).items_center()
       .when(Boolean(time), (el) => el.child(div().id(`took-${key}`).flex_none().text_color(t.dim).child(time)))
-      .when(call.status !== "running", (el) => el.child(svg(markIcon(call.status)).flex_none().size(10).text_color(markColor(t, call.status, t.dim))));
+      .child(h_flex().id(`mark-${key}`).flex_none().w(CALL_MARK).justify_center()
+        .child(call.status === "running" ? div().flex_none().text_color(t.working).frames(SPINNER, 90) : svg(markIcon(call.status)).flex_none().size(CALL_MARK).text_color(markColor(t, call.status, t.dim))));
   }
 
   failureLine(t, key, failure) {

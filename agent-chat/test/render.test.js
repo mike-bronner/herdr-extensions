@@ -353,6 +353,82 @@ test("a running call shows its time so far only while the session works, and non
   }
 });
 
+const running = () => [
+  { id: "r-tool", kind: "tool", display: "folded", name: "Read", summary: "Read: /c", input: { file_path: "/c" }, result: null, status: "running", timestamp: startedAt },
+  { id: "p-4", kind: "prompt", display: "expanded", summary: "Next", detail: "Next" },
+  { id: "r-shell", kind: "tool", display: "folded", name: "Bash", summary: "Bash: sleep", input: { command: "sleep 9" }, result: null, status: "running", timestamp: startedAt },
+  { id: "p-5", kind: "prompt", display: "expanded", summary: "Next", detail: "Next" },
+  { id: "r-agent", kind: "agent", display: "folded", name: "Agent", summary: "Agent: Draft", input: { prompt: "Draft" }, result: null, status: "running", timestamp: startedAt },
+];
+const finish = (item, status) => ({ ...item, status, took: 900, result: status === "error" ? "Exit code 1\nboom" : "ok" });
+const spins = (node) => descendants(node).some((each) => each.calls.some(([name]) => name === "frames"));
+const markPath = (node) => descendants(node).find((each) => each.kind === "svg")?.args[0];
+const slotWidth = (node) => node.calls.filter(([name]) => name === "w");
+const working = { hostState: "running", end: null };
+
+test("a running tool call, shell run and crew agent each show a spinner in the mark slot after their run time, and no other spinner on the row", () => {
+  const { byId, inRow } = drawCalls({ list: running(), chat: working });
+  for (const key of ["r-tool", "r-shell", "r-agent"]) {
+    const ids = inRow(key);
+    assert.ok(ids.indexOf(`took-${key}`) >= 0 && ids.indexOf(`took-${key}`) < ids.indexOf(`mark-${key}`), `${key}: ${JSON.stringify(ids)}`);
+    const slot = byId.get(`mark-${key}`);
+    assert.ok(spins(slot), key);
+    assert.equal(markPath(slot), undefined, key);
+    const inSlot = new Set(descendants(slot));
+    const outside = descendants(byId.get(`row-${key}`)).filter((node) => !inSlot.has(node));
+    assert.ok(!outside.some((node) => node.calls.some(([name]) => name === "frames")), `${key} has one spinner, in its mark slot`);
+  }
+});
+
+test("the mark slot is the same for a spinner, a check and an x, so running and finished times line up", () => {
+  const [tool, , shell, , agent] = running();
+  const list = [tool, { id: "p-a", kind: "prompt", display: "expanded", summary: "a", detail: "a" }, finish(shell, "done"), { id: "p-b", kind: "prompt", display: "expanded", summary: "b", detail: "b" }, finish(agent, "error")];
+  const { byId } = drawCalls({ list, chat: working });
+  const [spinner, check, x] = ["r-tool", "r-shell", "r-agent"].map((key) => byId.get(`mark-${key}`));
+  assert.ok(spins(spinner) && markPath(check)?.endsWith("check.svg") && markPath(x)?.endsWith("x.svg"));
+  assert.equal(slotWidth(spinner).length, 1, "the slot sets its own width");
+  assert.deepEqual(slotWidth(check), slotWidth(spinner));
+  assert.deepEqual(slotWidth(x), slotWidth(spinner));
+  for (const slot of [spinner, check, x]) assert.ok(slot.calls.some(([name]) => name === "flex_none"), "the slot neither grows nor shrinks");
+});
+
+test("when a running item finishes, its spinner gives way to the check or the x in the same slot", () => {
+  for (const [status, icon] of [["done", "check.svg"], ["error", "x.svg"]]) {
+    const before = drawCalls({ list: running(), chat: working });
+    assert.ok(spins(before.byId.get("mark-r-shell")), status);
+    const after = drawCalls({ list: running().map((item) => (item.id === "r-shell" ? finish(item, status) : item)), chat: working });
+    const slot = after.byId.get("mark-r-shell");
+    assert.ok(!spins(slot), status);
+    assert.ok(markPath(slot)?.endsWith(icon), status);
+    assert.ok(after.inRow("r-shell").includes(`call-${status}-r-shell`) && after.inRow("r-shell").includes("took-r-shell"), status);
+  }
+});
+
+const runRow = (status) => {
+  const [tool, , shell] = running();
+  const list = [finish(tool, "done"), status === "running" ? shell : finish(shell, status), { id: "p-r", kind: "prompt", display: "expanded", summary: "after", detail: "after" }];
+  const { view, byId } = drawCalls({ list, chat: working });
+  const run = view.list.find((row) => row.item.kind === "run");
+  assert.ok(run, "the two adjacent calls group into a run");
+  assert.equal(run.item.status, status);
+  const nodes = descendants(byId.get(`row-${run.key}`));
+  return { spinners: nodes.filter((node) => node.calls.some(([name]) => name === "frames")).length, ids: nodes.flatMap((node) => node.ids) };
+};
+
+test("a run group with a running call shows one spinner on its own row, and no call mark or mark slot", () => {
+  const { spinners, ids } = runRow("running");
+  assert.equal(spinners, 1);
+  assert.ok(!ids.some((id) => id.startsWith("mark-") || id.startsWith("call-")), JSON.stringify(ids));
+});
+
+test("a finished run group shows no spinner on its own row", () => {
+  for (const status of ["done", "error"]) {
+    const { spinners, ids } = runRow(status);
+    assert.equal(spinners, 0, status);
+    assert.ok(!ids.some((id) => id.startsWith("mark-") || id.startsWith("call-")), JSON.stringify(ids));
+  }
+});
+
 test("each call inside an open run carries its own mark, run time and error output under its own key", () => {
   const list = calls().filter((item) => item.kind !== "prompt");
   const { view, byId, inRow } = drawCalls({ list, open: ["run-c-ok"], chat: { hostState: "idle" } });
@@ -593,7 +669,7 @@ const SYMBOLS = /[\p{Extended_Pictographic}\u2022\u00D7\u25A0-\u25FF\u2600-\u27B
 const iconsIn = (node) => descendants(node).filter((each) => each.kind === "svg").map((each) => each.args[0]);
 const shipped = (path) => existsSync(new URL(`../mods/agent-chat/${path.slice("mods/agent-chat/".length)}`, import.meta.url));
 
-test("a call row's success and failure marks are shipped icons, one for each outcome, with no symbol character, and a running call has none", () => {
+test("a call row's success and failure marks are shipped icons, one for each outcome, with no symbol character, and a running call has no icon, only its spinner", () => {
   const { byId } = drawCalls({ chat: { hostState: "idle" } });
   const [done, old, failed, running] = ["call-done-c-ok", "call-done-c-old", "call-error-c-bad", "call-running-c-run"].map((id) => byId.get(id));
   for (const mark of [done, old, failed]) {
@@ -604,6 +680,7 @@ test("a call row's success and failure marks are shipped icons, one for each out
   assert.deepEqual(iconsIn(done), iconsIn(old));
   assert.notDeepEqual(iconsIn(done), iconsIn(failed));
   assert.deepEqual(iconsIn(running), []);
+  assert.ok(spins(running));
 });
 
 test("a ! line's outcome mark is a shipped icon, one for each outcome, with no symbol character in its text", () => {
