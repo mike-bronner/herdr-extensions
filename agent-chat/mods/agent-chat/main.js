@@ -2497,7 +2497,7 @@ export default class AgentChat extends View {
       .on_click((_e, cx) => this.click(key, cx));
     if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
     if (item.kind === "prompt") return base.mt(14).mb(6).child(h_flex().w_full().justify_end().child(v_flex().id(`you-${key}`).min_w(0).max_w_4_5()
-      .gap(8).px(12).py(8).rounded(14).rounded_br(4).bg(paint.you).text_color(t.foreground)
+      .gap(8).px(12).py(8).rounded(14).rounded_br(2).bg(paint.you).text_color(t.foreground)
       .children(textOf(item.command) ? [this.codeBlock(t, `cmd-${key}`, { text: codeFence(item.command, "bash"), code: item.command, info: "bash", type: "shell" }, 14)] : item.detail ? this.markdown(t, key, item, slots, 14) : [])
       .when(imagesOf(item).length > 0, (el) => el.child(this.thumbs(t, key, imagesOf(item), slots)))
       .when(this.pathsOf(item).length > 0, (el) => this.pathThumbs(t, key, this.pathsOf(item), slots, el))
@@ -2508,7 +2508,7 @@ export default class AgentChat extends View {
     if (item.kind === "error") return base.my(4).child((nested ? v_flex().px(10) : v_flex().px(12).py(8).rounded(10).bg(t.surface)).text_size(13).text_color(t.blocked).whitespace_normal().child(say(item.detail)));
     const bubble = v_flex().id(`reply-${key}`).gap(8).px(nested ? 10 : 12);
     const reply = bubble.text_color(nested ? t.muted : t.foreground).children(this.markdown(t, key, item, slots, nested ? 13 : 15));
-    return base.my(4).child(bubbleOf(row) ? h_flex().w_full().justify_start().child(reply.min_w(0).max_w_4_5().py(8).rounded(14).rounded_bl(4).bg(paint.agent)) : reply);
+    return base.my(4).child(bubbleOf(row) ? h_flex().w_full().justify_start().child(reply.min_w(0).max_w_4_5().py(8).rounded(14).rounded_bl(2).bg(paint.agent)) : reply);
   }
 
   ranOutput(t, row) {
