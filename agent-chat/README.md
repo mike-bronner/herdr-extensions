@@ -824,6 +824,20 @@ and remotely through `host.mjs tail`, which it runs on that machine. The folder 
 tool call's full input, so it is readable by your user only.
 [docs/host-protocol.md](docs/host-protocol.md) is that contract.
 
+A chat on this computer also gets each line, `state.json` and live text
+pushed over a WebSocket, so a reply shows without waiting on the folder
+watch. The host listens on `127.0.0.1` only, and serves a link only after
+its client sends the token that the host writes in `state.json`. The files
+stay the record: on a missed frame, a dropped link or a link that cannot
+open, the chat reads the files, and the watch and the beat run as before.
+A remote chat never uses the link and long-polls `host.mjs tail`.
+
+Every pairing of host and mod versions keeps a working chat. A host before
+1.18.0 names no link, and the chat follows it through its files. A mod
+from before the push ignores the link and follows a newer host the same
+way. When Herdr loads a newer build of the mod, the new build closes the
+links that the older build left open.
+
 ## Tests
 
 The tests stub Herdr's modules, so they need Node.js but not Herdr. The host

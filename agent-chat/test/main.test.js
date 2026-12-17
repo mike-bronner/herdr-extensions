@@ -54,6 +54,7 @@ const stubs = {
     export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
   herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
+  websocket: `export const WebSocket = { connect: (...a) => (globalThis.host?.connect ? globalThis.host.connect(...a) : Promise.reject(new Error("no socket in this test"))) };`,
   "fs/promises": `export { writeFile } from "node:fs/promises"; import { access, mkdir as nodeMkdir, readFile as nodeReadFile, readdir as nodeReaddir, unlink as nodeUnlink } from "node:fs/promises";
     export const exists = (path) => access(path).then(() => true, () => false);
     export const readFile = async (path, ...rest) => { const text = await nodeReadFile(globalThis.mapPath ? globalThis.mapPath(path) : path, ...rest); await globalThis.readHold?.(path); return text; };

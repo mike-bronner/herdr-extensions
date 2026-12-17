@@ -1,6 +1,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { accessSync, chmodSync, constants, copyFileSync, cpSync, createReadStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, watch, writeFileSync, writeSync } from "node:fs";
+import { createServer } from "node:http";
 import { homedir, hostname } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -68,6 +69,10 @@ const LIMITS = {
   spendChunk: MIB,
   spendStep: 64 * KIB,
   spendRecent: 8,
+  pushWindow: 4,
+  pushAuth: 5000,
+  pushClients: 8,
+  pushFrame: 64 * KIB,
 };
 
 const STDERR_KEPT = 8 * KIB;
@@ -500,7 +505,7 @@ function describe(line) {
   return `${clock(line.at)} ${line.kind} ${String(detail?.() ?? "").replace(/\s+/g, " ")}`.slice(0, 200).trimEnd();
 }
 
-function createLog(dir, state, wrote) {
+export function createLog(dir, state, wrote, pushed = () => {}) {
   const folder = join(dir, "log");
   let seq = 0;
   let fd = null;
@@ -508,17 +513,19 @@ function createLog(dir, state, wrote) {
   return (entry) => {
     const number = seq + 1;
     const line = fitLine({ seq: number, at: Date.now(), ...entry });
-    const text = `${JSON.stringify(line)}\n`;
-    const length = bytes(text);
+    const text = JSON.stringify(line);
+    const length = bytes(text) + 1;
     if (!state.segments.length || state.segments.at(-1).bytes + length > LIMITS.segment) {
       const next = openSync(name(number), "a", PRIVATE);
       if (fd !== null) closeSync(fd);
       fd = next;
       state.segments.push({ first: number, bytes: 0 });
     }
-    writeSync(fd, text);
+    writeSync(fd, `${text}\n`);
     seq = number;
-    state.segments.at(-1).bytes += length;
+    const segment = state.segments.at(-1);
+    pushed({ first: segment.first, at: segment.bytes, text });
+    segment.bytes += length;
     while (state.segments.length > 1 && state.segments.reduce((sum, segment) => sum + segment.bytes, 0) > LIMITS.runLog) {
       rmSync(name(state.segments.shift().first), { force: true });
       state.first_seq = state.segments[0].first;
@@ -596,7 +603,7 @@ function createNotices(log) {
   };
 }
 
-function createLive(dir, run) {
+function createLive(dir, run, pushed = () => {}) {
   let rev = 0;
   let message = null;
   let thinking = null;
@@ -620,7 +627,9 @@ function createLive(dir, run) {
       fit(block, Math.max(0, bytes(block.text) - excess));
     }
     rev++;
-    writeJson(dir, "live.json", doc());
+    const file = doc();
+    writeJson(dir, "live.json", file);
+    pushed(file);
   };
   const later = () => {
     if (!timer) timer = setTimeout(write, Math.max(0, last + LIMITS.liveRate - Date.now()));
@@ -684,6 +693,138 @@ function createLive(dir, run) {
       message = null;
       outputs.length = 0;
       write();
+    },
+  };
+}
+
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const WS = { text: 1, binary: 2, close: 8, ping: 9, pong: 10 };
+
+function wsFrame(opcode, payload) {
+  const extra = payload.length < 126 ? 0 : payload.length < 65536 ? 2 : 8;
+  const head = Buffer.alloc(2 + extra);
+  head[0] = 0x80 | opcode;
+  head[1] = extra === 0 ? payload.length : extra === 2 ? 126 : 127;
+  if (extra === 2) head.writeUInt16BE(payload.length, 2);
+  if (extra === 8) head.writeBigUInt64BE(BigInt(payload.length), 2);
+  return Buffer.concat([head, payload]);
+}
+
+export function wsFrames(buffer, max) {
+  const frames = [];
+  let at = 0;
+  while (buffer.length - at >= 2) {
+    const [first, second] = [buffer[at], buffer[at + 1]];
+    if ((first & 0xf0) !== 0x80 || !(second & 0x80)) throw new Error("not a whole, masked client frame");
+    let length = second & 0x7f;
+    let offset = at + 2;
+    if (length === 126) {
+      if (buffer.length < offset + 2) break;
+      length = buffer.readUInt16BE(offset);
+      offset += 2;
+    } else if (length === 127) {
+      if (buffer.length < offset + 8) break;
+      const big = buffer.readBigUInt64BE(offset);
+      length = big > BigInt(max) ? Infinity : Number(big);
+      offset += 8;
+    }
+    if (length > max) throw new Error("frame too large");
+    if (buffer.length < offset + 4 + length) break;
+    const mask = buffer.subarray(offset, offset + 4);
+    const payload = Buffer.from(buffer.subarray(offset + 4, offset + 4 + length));
+    for (let index = 0; index < length; index += 1) payload[index] ^= mask[index & 3];
+    frames.push({ opcode: first & 0x0f, payload });
+    at = offset + 4 + length;
+  }
+  return { frames, rest: buffer.subarray(at) };
+}
+
+export function createPush({ run, protocol, version, limits = LIMITS }) {
+  const token = randomBytes(32).toString("hex");
+  const expected = Buffer.from(token);
+  const peers = new Set();
+  const waits = { headersTimeout: limits.pushAuth, requestTimeout: limits.pushAuth, connectionsCheckingInterval: Math.max(50, Math.floor(limits.pushAuth / 5)) };
+  const server = createServer(waits, (request, response) => response.writeHead(426, { Connection: "close" }).end());
+  server.maxConnections = limits.pushClients;
+  const drop = (peer, code) => {
+    peers.delete(peer);
+    clearTimeout(peer.timer);
+    if (code === undefined) return peer.socket.destroy();
+    const reason = Buffer.alloc(2);
+    reason.writeUInt16BE(code);
+    peer.socket.end(wsFrame(WS.close, reason));
+  };
+  const deliver = (peer, t, fields) => {
+    if (peer.sent - peer.acked >= limits.pushWindow) {
+      peer.behind = true;
+      return;
+    }
+    peer.sent += 1;
+    peer.socket.write(wsFrame(WS.text, Buffer.from(JSON.stringify({ t, n: peer.sent, run, ...fields }))));
+  };
+  const take = (peer, text) => {
+    let message;
+    try {
+      message = JSON.parse(text);
+    } catch {
+      return drop(peer, 1007);
+    }
+    if (!peer.welcomed) {
+      const given = Buffer.from(typeof message?.token === "string" ? message.token : "");
+      if (message?.t !== "hello" || given.length !== expected.length || !timingSafeEqual(given, expected)) return drop(peer, 1008);
+      peer.welcomed = true;
+      clearTimeout(peer.timer);
+      return deliver(peer, "welcome", { protocol, version });
+    }
+    if (message?.t !== "ack" || !Number.isInteger(message.n) || message.n <= peer.acked || message.n > peer.sent) return;
+    peer.acked = message.n;
+    if (peer.behind) {
+      peer.behind = false;
+      deliver(peer, "resync", {});
+    }
+  };
+  const read = (peer, data) => {
+    let parsed;
+    try {
+      parsed = wsFrames(Buffer.concat([peer.buffer, data]), limits.pushFrame);
+    } catch {
+      return drop(peer, 1002);
+    }
+    peer.buffer = parsed.rest;
+    for (const { opcode, payload } of parsed.frames) {
+      if (!peers.has(peer)) return;
+      if (opcode === WS.text || opcode === WS.binary) take(peer, payload.toString("utf8"));
+      else if (opcode === WS.ping) peer.socket.write(wsFrame(WS.pong, payload));
+      else if (opcode === WS.close) drop(peer, 1000);
+      else if (opcode !== WS.pong) drop(peer, 1002);
+    }
+  };
+  server.on("upgrade", (request, socket) => {
+    const key = request.headers["sec-websocket-key"];
+    const fit = request.method === "GET" && request.url === "/" && String(request.headers.upgrade).toLowerCase() === "websocket" && request.headers["sec-websocket-version"] === "13" && typeof key === "string" && Buffer.from(key, "base64").length === 16;
+    if (!fit) return socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.setNoDelay(true);
+    const peer = { socket, buffer: Buffer.alloc(0), sent: 0, acked: 0, behind: false, welcomed: false };
+    peer.timer = setTimeout(() => drop(peer, 1008), limits.pushAuth);
+    peers.add(peer);
+    socket.on("data", (data) => read(peer, data));
+    socket.on("error", () => drop(peer));
+    socket.on("close", () => drop(peer));
+  });
+  return {
+    listen: () => new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve({ port: server.address().port, token }));
+    }),
+    address: () => server.address(),
+    send(t, fields) {
+      for (const peer of peers) if (peer.welcomed) deliver(peer, t, fields);
+    },
+    close() {
+      for (const peer of peers) drop(peer);
+      server.close();
     },
   };
 }
@@ -1543,8 +1684,10 @@ async function run(args) {
   };
   for (const name of SIGNALS) process.on(name, catchSignal);
   const defaults = await settingsDefaults(sdk, process.cwd());
+  const wire = createPush({ run: runNumber, protocol: version.protocol, version: version.version });
+  const target = await wire.listen().catch(() => null);
   const now = Date.now();
-  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), config_dir: resolve(claudeFolder()), machine: hostname(), branch: null, upstream: null, pr: null, model: opts.model ?? defaults.model, permission_mode: opts.permissionMode ?? defaults.mode, effort: defaults.effort, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, ended: null };
+  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), config_dir: resolve(claudeFolder()), machine: hostname(), branch: null, upstream: null, pr: null, model: opts.model ?? defaults.model, permission_mode: opts.permissionMode ?? defaults.mode, effort: defaults.effort, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, push: target, ended: null };
   let pending = null;
   let lost = false;
   const saveState = () => {
@@ -1561,6 +1704,7 @@ async function run(args) {
     }
     fitSpend(doc, LIMITS.state);
     writeJson(dir, "state.json", doc);
+    wire.send("state", { state: doc });
   };
   const status = createStatus(state.cwd);
   let talk = null;
@@ -1608,9 +1752,9 @@ async function run(args) {
   };
   facts();
   const refresh = setInterval(facts, LIMITS.refresh);
-  const log = createLog(dir, state, changed);
+  const log = createLog(dir, state, changed, (fields) => wire.send("line", fields));
   const notices = createNotices(log);
-  const live = createLive(dir, runNumber);
+  const live = createLive(dir, runNumber, (file) => wire.send("live", { live: file }));
   const outputs = createOutputs({ query: () => q, live, heard: hear });
   const claude = findClaude(opts.claude);
   log({ kind: "start", protocol: version.protocol, version: version.version, run: runNumber, id: opts.id, session_id: session, resume: opts.resume, cwd: state.cwd, claude, sdk: version.sdk, node: process.version });
@@ -1628,6 +1772,7 @@ async function run(args) {
     stopTools();
     clearImmediate(pending);
     live.stop();
+    wire.close();
     loseLock({ lost: true });
   };
   const beat = setInterval(() => {
@@ -1698,7 +1843,9 @@ async function run(args) {
         return failure(error, stderr);
       }
       if (lost) return null;
-      writeJson(dir, "init.json", fitInit(response));
+      const init = fitInit(response);
+      writeJson(dir, "init.json", init);
+      wire.send("init", { init });
       if (MODES.includes(response.current_permission_mode) && response.current_permission_mode !== state.permission_mode) {
         state.permission_mode = response.current_permission_mode;
         changed();
@@ -1789,7 +1936,9 @@ async function run(args) {
   state.queue.items = [];
   countSpend();
   state.ended = { at: Date.now(), code: outcome.code, reason: outcome.reason, unsent };
+  state.push = null;
   saveState();
+  wire.close();
   rmSync(lock, { force: true });
   return outcome.code;
 }

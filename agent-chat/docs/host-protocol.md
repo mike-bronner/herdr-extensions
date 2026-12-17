@@ -183,6 +183,10 @@ uses is stated there.
 | settle | 400 ms | Wait after a `result` before the host sets `idle`, when Claude Code sends no `session_state_changed` |
 | quiet | 90 s | Time a running turn may pass with no output from Claude Code before the host writes a notice |
 | interrupt wait | 8 s | Time Claude Code has to end the turn after `interrupt`, before the host ends Claude Code |
+| push window | 4 frames | Frames a push link may hold that its client has not acked |
+| push hello | 5 s | Wait for a push client's request, then for its hello |
+| push clients | 8 | Push links a host holds at one time |
+| push frame | 64 KiB | One frame a push client sends |
 
 Sizes are bytes of UTF-8. The text sizes of **message** and **pending** are
 measured as the text's JSON-escaped form, as it appears in a log line.
@@ -764,6 +768,7 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   "pending_context": 0,
   "tasks": [],
   "spend": null,
+  "push": {"port": 52114, "token": "9f2c…"},
   "ended": null
 }
 ```
@@ -909,6 +914,10 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   - A new run keeps the old `state.json` `spend` when its `session` is the
     session the run starts or resumes. Totals of another session or folder
     count again from the start.
+- `push` names the run's push link as `{port, token}`: a port on
+  `127.0.0.1` and 64 hex digits. It is null when the host cannot listen,
+  and it becomes null in the same write that sets `ended`. A host before
+  1.18.0 writes none. See "Push".
 - `ended` is null while the host runs. At exit it becomes `{at, code,
   reason, unsent}`, and `beat_at` stops changing. A lost host leaves
   `ended` null, and its `queue.items` is then the record of its unsent
@@ -943,6 +952,91 @@ How the mod uses it:
   initialize response for minutes.
 - **The controls.** The model, mode and effort pickers take their choices
   from `init.json` `models`, and stay off until Claude Code has started.
+
+## Push
+
+A host also pushes what it writes over a WebSocket, so a chat on the same
+computer gets a line without waiting on its folder watch. The files stay
+the record of truth. The link carries copies only, and the mod reads the
+files whenever it cannot trust the link.
+
+### The listener
+
+- At start the host listens on `127.0.0.1` on a free port, and on no
+  other address. It names the port and a random 32-byte token in
+  `state.json` `push`. Only the host's user can read `state.json`, so only
+  that user's processes learn the token.
+- The listener takes an upgrade of `GET /` with `Sec-WebSocket-Version: 13`
+  and a 16-byte key. It answers any other upgrade with 400, and a plain
+  request with 426.
+- It holds at most **push clients** connections at one time. A
+  connection that has not sent its whole request within **push hello** is
+  closed, so stalled connections cannot hold every slot.
+- At the end of the run the host writes `state.json` with `ended` set and
+  `push` null, then closes every link and the listener.
+
+### Frames
+
+Each message is one JSON text frame. A client sends two kinds:
+
+- `{"t": "hello", "token": "<token>"}` as its first message, within
+  **push hello**. The host closes a link with code 1008, and sends it
+  nothing, when the first message is not a hello with this run's token, or
+  when no message comes in time.
+- `{"t": "ack", "n": <n>}` after it applied frame `n`. An ack of a frame
+  not sent, or of a frame at or before the last ack, changes nothing.
+
+Text that is not JSON closes the link with 1007. A frame over **push
+frame**, a fragmented frame and an unmasked frame close it with 1002.
+
+The host sends these kinds. Each frame also carries `n`, which numbers the
+link's frames from 1, and `run`:
+
+| `t` | Fields | When |
+|---|---|---|
+| `welcome` | `protocol`, `version` | As frame 1, in answer to the hello |
+| `line` | `first`, `at`, `text` | After each log line it writes. `text` is the line without its line break, `first` is the first `seq` of its segment, and `at` is its byte offset in that segment |
+| `state` | `state` | After each `state.json` write, with the document as written |
+| `live` | `live` | After each `live.json` write |
+| `init` | `init` | After each `init.json` write |
+| `resync` | none | When an ack frees the window after the host dropped frames |
+
+A link may hold at most **push window** frames that its client has not
+acked. The host drops each frame past that, and sends one `resync` in their
+place once an ack frees room.
+
+### How the mod uses it
+
+- A chat on this computer opens the link that `state.json` `push` names,
+  at `ws://127.0.0.1:<port>/`, through Herdr's `websocket` module, and
+  sends the hello. It opens no link for a remote session, for a
+  `state.json` with no valid `push`, or for an ended run.
+- It applies each frame on the same serial chain as its watch and its
+  beat, then acks it.
+- A `line` frame whose `seq` is the next one, and whose `first` and `at`
+  match the place the mod has read up to, gives the line and moves that
+  place. A line that opens a new segment has `first` equal to its `seq`
+  and `at` 0. A line the mod has read already is skipped.
+- These make the mod read the files, as a full reload does: each welcome,
+  a gap in `n`, a gap in the line `seq`s, a `first` or `at` that does not
+  match, a `line` whose `text` is not a log line, a `resync`, and a frame
+  of another `run`.
+- A first frame that is not a welcome, as frame 1, of the mod's own
+  protocol closes the link.
+- When a link drops after its welcome, the mod reads the files. After a
+  link drops or cannot open, the next `state.json` the mod reads opens a
+  new one after 1, 2, 4, 8, 16, then every 30 s. A welcome starts the waits
+  again from 1 s.
+- The folder watch and the beat run as they do with no link. A link that
+  never opens, or drops, shows no "Reconnecting".
+- When Herdr loads a newer build of the mod, the older build's objects can
+  live on and keep their links open. Each build of `source.js` numbers
+  itself in a count that all builds in Herdr's runtime share. Before a
+  build opens a link, it closes every link an older build left open. A
+  build older than the newest one that opened a link opens no link, and a
+  link of an older build that is still opening is closed as soon as it
+  opens. A build that loads but opens no link, such as a broken save that
+  leaves the older build running, closes nothing and stops no build.
 
 ## The inbox
 
@@ -1752,6 +1846,22 @@ The host compares the Claude Code version in the initialize response with
 number. An older Claude Code gets a `warn` notice from `host` right after
 the `initialize` line, and the host still runs it.
 
+### Push across versions
+
+`push` is an optional field and the push link is an addition, so the
+protocol stays 1, and every pairing of host and mod versions keeps the
+files.
+
+- A host before 1.18.0 writes no `push`. A newer mod opens no link to it
+  and follows it through the files alone.
+- A mod from before push ignores `push`. It follows a newer host through
+  the files, which the host writes the same with or without a link.
+- A mod whose link gets a welcome of another protocol closes the link and
+  stays on the files.
+- A remote session never uses push, whatever its host writes. The remote
+  host still listens on its own loopback address, and the mod long-polls
+  with `tail` as before.
+
 ### Restart of an older host
 
 An attached chat restarts a host whose `state.json` `version` is older than
@@ -1865,7 +1975,8 @@ only checks the install and attaches. It never starts a second host.
      them or the folder. Every **beat** a timer also reads `state.json`,
      and the log when `segments` shows more than the mod has read, because
      Herdr may reclaim an idle watch. A new watch after a cancelled or
-     failed one reloads everything.
+     failed one reloads everything. When `state.json` names a push link,
+     the mod also takes each line and file from it (see "Push").
    - Remotely: a loop of `tail --from <next> --wait 20000 --live-rev <rev>`
      with an `exec` timeout of 30 s. It adds `--with-init` after a reply
      whose lines held an `initialize` line, until a reply carries `init`.

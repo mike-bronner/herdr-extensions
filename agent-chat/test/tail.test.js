@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -602,9 +603,9 @@ function realExec(ctx) {
   };
 }
 
-function followed(ctx) {
+function followed(ctx, extra = {}) {
   const events = [];
-  const io = realExec(ctx);
+  const io = Object.assign(realExec(ctx), extra);
   const sink = new Proxy({}, { get: (_, name) => (...args) => events.push([name, ...args]) });
   const source = createSource({ id: ID, machine: "vps", root: "~/.config/herdr-app/agent-chat", host: ctx.host, sink, io });
   source.start();
@@ -636,4 +637,112 @@ test("source.js's remote reader long-polls a real running host and ends with its
   const end = await waitFor(reader.ended, 15000);
   assert.deepEqual(end, ["ended", { reason: "signal", code: 0, unsent: [], error: null, signal: "SIGTERM" }]);
   assert.deepEqual(reader.seqs(), logOf(ctx).map((line) => line.seq));
+});
+
+function held(ctx) {
+  const go = join(ctx.base, `go-${randomUUID()}`);
+  const after = { type: "assistant", parent_tool_use_id: null, session_id: ID, uuid: randomUUID(), message: { id: "msg_after", role: "assistant", content: [{ type: "text", text: "after" }] } };
+  const run = runHost(ctx, fakeWire(ctx, [{ dir: "await", msg: go }, { dir: "out", msg: after }]), { hold: true });
+  return { run, go: () => writeFileSync(go, ""), wrote: () => logOf(ctx).find((line) => line.msg?.uuid === after.uuid) };
+}
+
+function nodeSocket(url, frames) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    const inbox = [];
+    const waiters = [];
+    let closed = false;
+    socket.addEventListener("message", (event) => {
+      frames.push(JSON.parse(event.data));
+      const waiter = waiters.shift();
+      if (waiter) waiter.resolve(event.data);
+      else inbox.push(event.data);
+    });
+    socket.addEventListener("close", () => {
+      closed = true;
+      for (const waiter of waiters.splice(0)) waiter.reject(new Error("closed"));
+    });
+    socket.addEventListener("error", reject);
+    socket.addEventListener("open", () => resolve({
+      read: () => (inbox.length ? Promise.resolve(inbox.shift()) : closed ? Promise.reject(new Error("closed")) : new Promise((done, fail) => waiters.push({ resolve: done, reject: fail }))),
+      write: async (text) => socket.send(text),
+      close: async () => socket.close(),
+    }));
+  });
+}
+
+function localReader(ctx, { watch = 100, push = false } = {}) {
+  const events = [];
+  const frames = [];
+  const io = {
+    connects: [],
+    read: (path) => readFile(path, "utf8").catch(() => null),
+    watch() {
+      let cancel;
+      const promise = new Promise((resolve) => {
+        const timer = watch === null ? null : setTimeout(() => resolve([]), watch);
+        cancel = () => {
+          clearTimeout(timer);
+          resolve([]);
+        };
+      });
+      promise.cancel = cancel;
+      return promise;
+    },
+    sleep: (ms) => (watch === null ? new Promise(() => {}) : sleep(Math.min(ms, 50))),
+    now: () => Date.now(),
+  };
+  if (push) io.connect = (url) => (io.connects.push(url), nodeSocket(url, frames));
+  const sink = new Proxy({}, { get: (_, name) => (...args) => events.push([name, ...args]) });
+  const source = createSource({ id: ID, root: join(ctx.base, "root"), sink, io });
+  source.start();
+  return { io, events, frames, source, seqs: () => events.filter(([name]) => name === "line").map(([, line]) => line.seq) };
+}
+
+test("a remote reader of a real host that names a push link opens no link, and long-polls with tail as before", async (t) => {
+  const ctx = setup(t);
+  const host = held(ctx);
+  const target = await waitFor(() => JSON.parse(readFileSync(join(ctx.dir, "state.json"), "utf8")).push);
+  assert.ok(Number.isInteger(target.port) && target.token);
+  const connects = [];
+  const reader = followed(ctx, { connect: (url) => connects.push(url) });
+  t.after(() => reader.source.close());
+  await waitFor(() => reader.seqs().length === logOf(ctx).length && reader.io.calls.length >= 2, 15000);
+  host.go();
+  const line = await waitFor(host.wrote);
+  await waitFor(() => reader.seqs().includes(line.seq), 15000);
+  assert.deepEqual(connects, []);
+  assert.deepEqual(reader.io.calls.slice(1).map((call) => [call.command, call.args.slice(1, 4), call.args.includes("--wait")]), reader.io.calls.slice(1).map(() => ["node", ["tail", "--id", ID], true]));
+  assert.deepEqual(reader.seqs(), logOf(ctx).map((entry) => entry.seq));
+});
+
+test("a local reader without push, as an older mod build reads, follows a real host that names a push link through its files", async (t) => {
+  const ctx = setup(t);
+  const host = held(ctx);
+  await waitFor(() => JSON.parse(readFileSync(join(ctx.dir, "state.json"), "utf8")).push);
+  const reader = localReader(ctx);
+  t.after(() => reader.source.close());
+  await waitFor(() => reader.seqs().length === logOf(ctx).length && reader.seqs().length > 0);
+  host.go();
+  const line = await waitFor(host.wrote);
+  await waitFor(() => reader.seqs().includes(line.seq));
+  assert.deepEqual(reader.seqs(), logOf(ctx).map((entry) => entry.seq));
+  assert.equal(reader.events.filter(([name]) => name === "state").at(-1)[1].protocol, 1);
+});
+
+test("a local reader with push gets a real host's next line through the link, with no folder watch and no beat", async (t) => {
+  const ctx = setup(t);
+  const host = held(ctx);
+  const target = await waitFor(() => JSON.parse(readFileSync(join(ctx.dir, "state.json"), "utf8")).push);
+  const reader = localReader(ctx, { watch: null, push: true });
+  t.after(() => reader.source.close());
+  await waitFor(() => reader.frames.some((frame) => frame.t === "welcome"));
+  await waitFor(() => reader.seqs().length === logOf(ctx).length);
+  assert.deepEqual(reader.io.connects, [`ws://127.0.0.1:${target.port}/`]);
+  host.go();
+  const line = await waitFor(host.wrote);
+  await waitFor(() => reader.seqs().includes(line.seq));
+  assert.ok(reader.frames.some((frame) => frame.t === "line" && JSON.parse(frame.text).seq === line.seq));
+  const seqs = reader.seqs();
+  assert.deepEqual(seqs, [...new Set(seqs)].sort((a, b) => a - b));
 });

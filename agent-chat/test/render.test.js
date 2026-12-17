@@ -35,6 +35,7 @@ const stubs = {
     export const Scrollbar = { vertical: (name) => el("Scrollbar", name) };
     export const TextView = { markdown: (id, text) => el("markdown", id, text) };`,
   herdr: herdr.map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
+  websocket: `export const WebSocket = { connect: (...a) => (globalThis.host?.connect ? globalThis.host.connect(...a) : Promise.reject(new Error("no socket in this test"))) };`,
   "fs/promises": `export * from "node:fs/promises"; export const exists = async () => false;`,
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};

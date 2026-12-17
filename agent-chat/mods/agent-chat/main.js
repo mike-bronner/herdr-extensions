@@ -3,6 +3,7 @@ import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar, Textarea, T
 import { appHome, checking, closeOverlay, exec, focused, hc, home, machines, nextCommand, notify, openOverlay, panes, pickFiles, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { exists, mkdir, readFile, readdir, unlink, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
+import { WebSocket } from "websocket";
 import { createHash, randomUUID } from "crypto";
 import { attach, chipKey, chipStep, detach, fileName, filesKey, saveFiles, savedFiles, withPaths } from "./attach.js";
 import { outcomeOf, replyOf } from "./asked.js";
@@ -1265,6 +1266,7 @@ export default class AgentChat extends View {
         read: (path) => readTextFile(path),
         watch: (dir) => watchFolder(dir),
         exec: (command, args, options) => exec(command, args, options),
+        connect: (url) => WebSocket.connect(url),
         sleep: (ms) => cx.sleep(ms),
         now: () => Date.now(),
         hosting: () => hostRunning(terminals(), id, machine),

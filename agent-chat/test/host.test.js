@@ -231,7 +231,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.17.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.18.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -4025,4 +4025,262 @@ test("with many sub-agent files, the run's state.json stays within the state lim
   assert.ok(written.length <= 48 * KIB, String(written.length));
   assert.deepEqual(JSON.parse(written).spend.main.models, { "claude-opus-5-5": 100 });
   assert.ok(Object.keys(JSON.parse(written).spend.agents).length > 0);
+});
+
+const PUSH_LIMITS = { pushWindow: 4, pushAuth: 200, pushClients: 8, pushFrame: 1024 };
+
+function pushClient(port, address = "127.0.0.1") {
+  const socket = new WebSocket(`ws://${address}:${port}/`);
+  const frames = [];
+  socket.addEventListener("message", (event) => frames.push(JSON.parse(event.data)));
+  return {
+    socket,
+    frames,
+    opened: new Promise((resolve, reject) => {
+      socket.addEventListener("open", resolve);
+      socket.addEventListener("error", reject);
+    }),
+    closed: new Promise((resolve) => socket.addEventListener("close", (event) => resolve(event.code))),
+    send: (value) => socket.send(typeof value === "string" ? value : JSON.stringify(value)),
+    next: (count) => waitFor(() => frames.length >= count && frames.slice()),
+  };
+}
+
+async function pushServer(t, limits = PUSH_LIMITS) {
+  const { createPush } = await import(join(SOURCE, "host.mjs"));
+  const push = createPush({ run: 3, protocol: 1, version: "9.9.9", limits });
+  const target = await push.listen();
+  t.after(() => push.close());
+  return { push, ...target };
+}
+
+const outsideAddresses = async () => {
+  const { networkInterfaces } = await import("node:os");
+  return Object.values(networkInterfaces()).flat().filter((entry) => entry && !entry.internal && entry.family === "IPv4").map((entry) => entry.address);
+};
+
+const refused = async (address, port) => {
+  const { connect } = await import("node:net");
+  return new Promise((resolve) => {
+    const socket = connect({ host: address, port });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once("error", () => resolve(true));
+  });
+};
+
+test("the push listener binds the loopback address only, and no other interface of the machine reaches it", async (t) => {
+  const { push, port } = await pushServer(t);
+  assert.equal(push.address().address, "127.0.0.1");
+  assert.equal(push.address().port, port);
+  for (const address of await outsideAddresses()) assert.equal(await refused(address, port), true, address);
+});
+
+test("a client that sends this host's token gets a welcome as frame 1, naming the run, the protocol and the host version", async (t) => {
+  const { port, token } = await pushServer(t);
+  assert.match(token, /^[0-9a-f]{64}$/);
+  const client = pushClient(port);
+  await client.opened;
+  client.send({ t: "hello", token });
+  assert.deepEqual(await client.next(1), [{ t: "welcome", n: 1, run: 3, protocol: 1, version: "9.9.9" }]);
+  client.socket.close();
+});
+
+for (const [name, hello, code] of [
+  ["a wrong token", (token) => ({ t: "hello", token: token.replace(/^./, (c) => (c === "a" ? "b" : "a")) }), 1008],
+  ["a token of another length", (token) => ({ t: "hello", token: `${token}0` }), 1008],
+  ["no token", () => ({ t: "hello" }), 1008],
+  ["an ack before any hello", () => ({ t: "ack", n: 1 }), 1008],
+  ["text that is not JSON", () => "hello", 1007],
+]) {
+  test(`the push listener refuses a client with ${name}: it closes the link and sends it nothing`, async (t) => {
+    const { push, port, token } = await pushServer(t);
+    const client = pushClient(port);
+    await client.opened;
+    client.send(hello(token));
+    assert.equal(await client.closed, code);
+    push.send("line", { first: 1, at: 0, text: "{}" });
+    await sleep(50);
+    assert.deepEqual(client.frames, []);
+  });
+}
+
+test("the push listener closes a client that sends no hello within the hello wait, and sends it nothing", async (t) => {
+  const { push, port } = await pushServer(t);
+  const client = pushClient(port);
+  await client.opened;
+  const opened = Date.now();
+  push.send("state", { state: {} });
+  assert.equal(await client.closed, 1008);
+  assert.ok(Date.now() - opened >= PUSH_LIMITS.pushAuth - 20);
+  assert.deepEqual(client.frames, []);
+});
+
+test("the push listener answers a plain request with 426, and an upgrade to another path or of another version or key with 400", async (t) => {
+  const { port } = await pushServer(t);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 426);
+  const { request } = await import("node:http");
+  const upgrade = (path, headers = {}) => new Promise((resolve, reject) => {
+    const sent = request({ host: "127.0.0.1", port, path, headers: { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": Buffer.alloc(16, 7).toString("base64"), ...headers } });
+    sent.on("response", (response) => resolve(response.statusCode));
+    sent.on("upgrade", (response, socket) => {
+      socket.destroy();
+      resolve(response.statusCode);
+    });
+    sent.on("error", reject);
+    sent.end();
+  });
+  assert.equal(await upgrade("/"), 101);
+  assert.equal(await upgrade("/other"), 400);
+  assert.equal(await upgrade("/", { "Sec-WebSocket-Version": "8" }), 400);
+  assert.equal(await upgrade("/", { "Sec-WebSocket-Key": "short" }), 400);
+});
+
+test("pushed frames go only to welcomed clients, numbered 1, 2, 3 per client, each naming the run", async (t) => {
+  const { push, port, token } = await pushServer(t);
+  const early = pushClient(port);
+  await early.opened;
+  early.send({ t: "hello", token });
+  await early.next(1);
+  const silent = pushClient(port);
+  await silent.opened;
+  push.send("line", { first: 1, at: 0, text: '{"seq":1}' });
+  const late = pushClient(port);
+  await late.opened;
+  late.send({ t: "hello", token });
+  await late.next(1);
+  push.send("live", { live: { rev: 2 } });
+  assert.deepEqual(await early.next(3), [
+    { t: "welcome", n: 1, run: 3, protocol: 1, version: "9.9.9" },
+    { t: "line", n: 2, run: 3, first: 1, at: 0, text: '{"seq":1}' },
+    { t: "live", n: 3, run: 3, live: { rev: 2 } },
+  ]);
+  assert.deepEqual(await late.next(2), [{ t: "welcome", n: 1, run: 3, protocol: 1, version: "9.9.9" }, { t: "live", n: 2, run: 3, live: { rev: 2 } }]);
+  assert.deepEqual(silent.frames, []);
+  for (const client of [early, silent, late]) client.socket.close();
+});
+
+test("a client may hold at most the window of unacked frames: the host drops the rest, and the ack that frees the window brings a resync", async (t) => {
+  const { push, port, token } = await pushServer(t);
+  const client = pushClient(port);
+  await client.opened;
+  client.send({ t: "hello", token });
+  await client.next(1);
+  for (let seq = 1; seq <= 6; seq += 1) push.send("line", { first: 1, at: seq, text: `{"seq":${seq}}` });
+  await client.next(PUSH_LIMITS.pushWindow);
+  await sleep(100);
+  assert.deepEqual(client.frames.map((frame) => [frame.t, frame.n]), [["welcome", 1], ["line", 2], ["line", 3], ["line", 4]]);
+  client.send({ t: "ack", n: 9 });
+  client.send({ t: "ack", n: 0 });
+  await sleep(50);
+  assert.equal(client.frames.length, 4, "an ack past what was sent, or not past the last ack, frees nothing");
+  client.send({ t: "ack", n: 2 });
+  const frames = await client.next(5);
+  assert.deepEqual(frames.at(-1), { t: "resync", n: 5, run: 3 });
+  push.send("line", { first: 1, at: 7, text: '{"seq":7}' });
+  push.send("line", { first: 1, at: 8, text: '{"seq":8}' });
+  assert.deepEqual((await client.next(6)).at(-1), { t: "line", n: 6, run: 3, first: 1, at: 7, text: '{"seq":7}' });
+  await sleep(50);
+  assert.equal(client.frames.length, 6, "frames 3 to 6 fill the window again, so line 8 is dropped");
+  client.send({ t: "ack", n: 6 });
+  assert.deepEqual((await client.next(7)).at(-1), { t: "resync", n: 7, run: 3 });
+  client.socket.close();
+});
+
+test("the push listener closes a client whose frame passes the frame limit", async (t) => {
+  const { port, token } = await pushServer(t);
+  const client = pushClient(port);
+  await client.opened;
+  client.send({ t: "hello", token, pad: "x".repeat(PUSH_LIMITS.pushFrame) });
+  assert.equal(await client.closed, 1002);
+  assert.deepEqual(client.frames, []);
+});
+
+test("wsFrames reads masked frames split anywhere, and refuses an unmasked or fragmented frame", async () => {
+  const { wsFrames } = await import(join(SOURCE, "host.mjs"));
+  const masked = (opcode, text, fin = true) => {
+    const payload = Buffer.from(text);
+    const mask = Buffer.from([1, 2, 3, 4]);
+    const head = payload.length < 126 ? Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | payload.length]) : Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | 126, payload.length >> 8, payload.length & 255]);
+    return Buffer.concat([head, mask, Buffer.from(payload.map((byte, index) => byte ^ mask[index & 3]))]);
+  };
+  const both = Buffer.concat([masked(1, "héllo"), masked(1, "y".repeat(300))]);
+  for (let cut = 0; cut <= both.length; cut += 1) {
+    const first = wsFrames(both.subarray(0, cut), 1024);
+    const second = wsFrames(Buffer.concat([first.rest, both.subarray(cut)]), 1024);
+    assert.deepEqual([...first.frames, ...second.frames].map((frame) => [frame.opcode, frame.payload.toString()]), [[1, "héllo"], [1, "y".repeat(300)]]);
+    assert.equal(second.rest.length, 0);
+  }
+  assert.throws(() => wsFrames(Buffer.from([0x81, 0x01, 0x41]), 1024));
+  assert.throws(() => wsFrames(masked(1, "part", false), 1024));
+  assert.throws(() => wsFrames(masked(1, "y".repeat(300)), 100));
+});
+
+test("a running host names its push port and token in state.json, pushes each log line and state to a welcomed client as it writes them, and closes the listener when it ends", async (t) => {
+  const { ctx } = await session(t, []);
+  const target = await waitFor(() => state(ctx).push);
+  assert.ok(Number.isInteger(target.port) && target.port > 0);
+  assert.match(target.token, /^[0-9a-f]{64}$/);
+  for (const address of await outsideAddresses()) assert.equal(await refused(address, target.port), true, address);
+  const client = pushClient(target.port);
+  await client.opened;
+  client.send({ t: "hello", token: target.token });
+  const [welcome] = await client.next(1);
+  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.18.0" });
+  client.socket.addEventListener("message", (event) => client.send({ t: "ack", n: JSON.parse(event.data).n }));
+  const id = command(ctx, { cmd: "unqueue", qid: randomUUID() });
+  const pushed = await waitFor(() => client.frames.find((frame) => frame.t === "line" && JSON.parse(frame.text).cmd_id === id));
+  const line = log(ctx).find((entry) => entry.cmd_id === id);
+  assert.deepEqual(JSON.parse(pushed.text), line);
+  const segment = readFileSync(join(folder(ctx), "log", `${String(pushed.first).padStart(12, "0")}.jsonl`));
+  assert.equal(segment.subarray(pushed.at, pushed.at + bytes(pushed.text) + 1).toString(), `${pushed.text}\n`);
+  assert.equal(pushed.run, 1);
+  await waitFor(() => client.frames.some((frame) => frame.t === "state" && frame.n > pushed.n));
+  command(ctx, { cmd: "stop" });
+  await client.closed;
+  assert.equal(state(ctx).ended.reason, "stopped");
+  assert.equal(state(ctx).push, null);
+  assert.deepEqual(client.frames.map((frame) => frame.n), client.frames.map((_, index) => index + 1));
+  assert.equal(await refused("127.0.0.1", target.port), true);
+});
+
+test("the push listener drops a connection that never finishes its headers within the hello wait, and frees its slot", async (t) => {
+  const { port, token } = await pushServer(t, { ...PUSH_LIMITS, pushClients: 1 });
+  const { connect } = await import("node:net");
+  const opened = Date.now();
+  const stalled = connect({ host: "127.0.0.1", port });
+  await new Promise((resolve) => stalled.once("connect", resolve));
+  stalled.write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+  let answer = "";
+  stalled.on("data", (data) => (answer += data));
+  await new Promise((resolve) => stalled.once("close", resolve));
+  assert.match(answer, /^HTTP\/1\.1 408 /);
+  const took = Date.now() - opened;
+  assert.ok(took < PUSH_LIMITS.pushAuth * 3, `${took} ms`);
+  const client = pushClient(port);
+  await client.opened;
+  client.send({ t: "hello", token });
+  assert.deepEqual((await client.next(1))[0].t, "welcome");
+  client.socket.close();
+});
+
+test("createLog names each pushed line's byte offset in its segment, counting a non-ASCII line in UTF-8 bytes", async (t) => {
+  const { createLog } = await import(join(SOURCE, "host.mjs"));
+  const dir = mkdtempSync(join(tmpdir(), "agent-chat-log-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "log"));
+  const state = { segments: [], first_seq: 1 };
+  const frames = [];
+  const log = createLog(dir, state, () => {}, (frame) => frames.push(frame));
+  log({ kind: "notice", level: "info", source: "host", text: "Héllo 😀 ✓ — ünïcödé" });
+  log({ kind: "notice", level: "info", source: "host", text: "plain" });
+  assert.equal(frames.length, 2);
+  assert.ok(frames[0].text.length < bytes(frames[0].text), "the first line holds multi-byte characters");
+  assert.deepEqual([frames[0].first, frames[0].at, frames[1].first], [1, 0, 1]);
+  assert.equal(frames[1].at, bytes(frames[0].text) + 1);
+  const segment = readFileSync(join(dir, "log", "000000000001.jsonl"));
+  assert.equal(segment.subarray(frames[1].at).toString(), `${frames[1].text}\n`);
+  assert.equal(JSON.parse(frames[1].text).text, "plain");
 });

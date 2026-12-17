@@ -24,6 +24,10 @@ const asList = (value) => (Array.isArray(value) ? value : []);
 const SEGMENT = /\/log\/(\d{12})\.jsonl$/;
 const SESSION_LABEL = "agent-chat.session";
 const machineOf = (address) => (address.includes("/") ? address.slice(0, address.indexOf("/")) : null);
+const BUILDS = Symbol.for("agent-chat.builds");
+const BUILD = (globalThis[BUILDS] = (globalThis[BUILDS] ?? 0) + 1);
+const NEWEST = Symbol.for("agent-chat.newest-build");
+const LINKS = (globalThis[Symbol.for("agent-chat.links")] ??= new Set());
 
 export const hostRunning = (terminals, id, machine = null) => asList(terminals).some((entry) => isObject(entry) && entry.state === "live" && typeof entry.address === "string" && entry.address !== "" && entry.labels?.[SESSION_LABEL] === id && machineOf(entry.address) === (machine || null));
 
@@ -98,6 +102,10 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
   let beatAt = io.now();
   let idle = false;
   let unbeaten = 0;
+  let wire = null;
+  let wireAt = 0;
+  let wireFails = 0;
+  let pushedInit = false;
   const reading = new Set();
 
   const fresh = (run, first) => ({ run, first, offset: 0, bytes: 0, seq: first - 1 });
@@ -233,6 +241,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     if (pos && next.run !== pos.run) return null;
     state = next;
     report("state", next);
+    dial();
     return true;
   }
 
@@ -247,6 +256,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     exited = null;
     dying = false;
     missed = new Set();
+    pushedInit = false;
   }
 
   function ends(gone = false, unread = failed && (!pos || behind())) {
@@ -353,8 +363,8 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     takeLive(await object("live.json", LIVE_BYTES));
   }
 
-  async function useState() {
-    const next = await object("state.json", STATE_BYTES);
+  async function useState(given) {
+    const next = given === undefined ? await object("state.json", STATE_BYTES) : isObject(given) && given;
     if (!next) return false;
     const taken = takeState(next);
     if (taken === null) {
@@ -487,6 +497,96 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     }
   }
 
+  function pushLine(frame) {
+    let line = null;
+    try {
+      line = typeof frame.text === "string" ? JSON.parse(frame.text) : null;
+    } catch {}
+    if (!isObject(line) || !Number.isInteger(line.seq) || !Number.isInteger(frame.first) || !Number.isInteger(frame.at)) return full();
+    if (line.seq <= pos.seq) return;
+    if (line.seq !== pos.seq + 1) return full();
+    if (frame.first !== pos.first) {
+      if (frame.first !== line.seq || frame.at !== 0) return full();
+      heard.delete(frame.first);
+      Object.assign(pos, { first: frame.first, offset: 0, bytes: 0 });
+    } else if (frame.at !== pos.bytes) return full();
+    pos.offset += frame.text.length + 1;
+    pos.bytes += utf8Length(frame.text) + 1;
+    hand(line);
+    if (line.kind === "initialize" && pushedInit) wantInit = false;
+    showLive();
+    settle();
+  }
+
+  async function pushed(frame) {
+    if (!pos) return attach();
+    if (frame.run !== pos.run || frame.t === "resync") return full();
+    if (frame.t === "line") return pushLine(frame);
+    if (frame.t === "live") return takeLive(frame.live);
+    if (frame.t === "init" && isObject(frame.init)) {
+      wantInit = false;
+      pushedInit = true;
+      return report("init", frame.init);
+    }
+    if (frame.t !== "state" || !(await useState(frame.state))) return;
+    if (isObject(state.ended)) await readLog();
+    await readInit();
+    settle();
+  }
+
+  function dial() {
+    const target = state?.push;
+    if (remote || over || wire || typeof io.connect !== "function" || isObject(state?.ended) || io.now() < wireAt) return;
+    if (!isObject(target) || !Number.isInteger(target.port) || target.port <= 0 || target.port > 65535 || typeof target.token !== "string" || !target.token) return;
+    if ((globalThis[NEWEST] ?? 0) > BUILD) return;
+    globalThis[NEWEST] = BUILD;
+    for (const other of LINKS) if (other.build < BUILD) other.close();
+    const link = { socket: null, n: 0, build: BUILD, retired: false };
+    link.close = () => {
+      link.retired = true;
+      Promise.resolve(link.socket?.close()).catch(() => {});
+    };
+    LINKS.add(link);
+    wire = link;
+    listen(link, target);
+  }
+
+  async function listen(link, target) {
+    try {
+      link.socket = await io.connect(`ws://127.0.0.1:${target.port}/`);
+      if (over || link.retired) return;
+      await link.socket.write(JSON.stringify({ t: "hello", token: target.token }));
+      while (!over && !link.retired) {
+        const frame = JSON.parse(await link.socket.read());
+        if (over || link.retired) return;
+        if (!isObject(frame) || !Number.isInteger(frame.n)) throw new Error("bad frame");
+        if (link.n === 0) {
+          if (frame.t !== "welcome" || frame.n !== 1 || frame.protocol !== HOST_PROTOCOL) throw new Error("no welcome");
+          wireFails = 0;
+          trace.note("push-welcome");
+          await guarded("welcome", reload, true);
+        } else {
+          const gap = frame.n !== link.n + 1;
+          if (gap) trace.anomaly("push-gap", { expected: link.n + 1, got: frame.n });
+          await guarded("push", () => (gap ? full() : pushed(frame)), false);
+        }
+        link.n = frame.n;
+        await link.socket.write(JSON.stringify({ t: "ack", n: frame.n }));
+      }
+    } catch (error) {
+      if (!over) trace.note("push-closed", { error: String(error?.message ?? error) });
+    } finally {
+      if (wire === link) wire = null;
+      LINKS.delete(link);
+      Promise.resolve(link.socket?.close()).catch(() => {});
+      if (!over && !link.retired) {
+        wireAt = io.now() + BACKOFF_MS[Math.min(wireFails, BACKOFF_MS.length - 1)];
+        wireFails += 1;
+        if (link.n > 0) guarded("dropped", reload, true);
+      }
+    }
+  }
+
   function local() {
     return Promise.all([follow(), beat(), watchdog()]).catch((error) => {
       trace.anomaly("start-failed", { error: String(error?.message ?? error), stack: String(error?.stack ?? "") });
@@ -588,6 +688,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     close() {
       over = true;
       watch?.cancel();
+      wire?.close();
     },
     position: () => (pos ? { ...pos } : null),
   };

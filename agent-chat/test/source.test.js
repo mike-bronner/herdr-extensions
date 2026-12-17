@@ -1616,3 +1616,291 @@ test("a state.json gone after attach while the host terminal is live shows Recon
   await source.tick();
   assert.deepEqual(record.named("ended"), lostEnd());
 });
+
+const PUSH = { port: 4100, token: "f".repeat(64) };
+
+function sockets() {
+  const made = [];
+  async function connect(url) {
+    const socket = { url, sent: [], inbox: [], waiters: [], closed: false, n: 0 };
+    socket.write = async (text) => {
+      if (socket.closed) throw new Error("closed");
+      socket.sent.push(JSON.parse(text));
+    };
+    socket.read = () => {
+      if (socket.inbox.length) return Promise.resolve(socket.inbox.shift());
+      if (socket.closed) return Promise.reject(new Error("closed"));
+      return new Promise((resolve, reject) => socket.waiters.push({ resolve, reject }));
+    };
+    socket.frame = (frame) => {
+      socket.n = frame.n ?? socket.n + 1;
+      const text = JSON.stringify({ run: 1, ...frame, n: socket.n });
+      const waiter = socket.waiters.shift();
+      if (waiter) waiter.resolve(text);
+      else socket.inbox.push(text);
+    };
+    socket.drop = () => {
+      socket.closed = true;
+      for (const waiter of socket.waiters.splice(0)) waiter.reject(new Error("closed"));
+    };
+    socket.close = async () => socket.drop();
+    socket.acks = () => socket.sent.filter((message) => message.t === "ack").map((message) => message.n);
+    made.push(socket);
+    return socket;
+  }
+  return { made, connect };
+}
+
+function appended(host, line) {
+  const first = host.newest();
+  const at = bytes(host.files.get(segmentPath(first)));
+  const text = JSON.stringify(line);
+  host.append(`${text}\n`);
+  return { t: "line", first, at, text };
+}
+
+async function pushing(host, { welcome = true } = {}) {
+  const io = localIo(host);
+  const net = sockets();
+  io.connect = net.connect;
+  const record = recorder();
+  const source = createSource({ id: ID, root: ROOT, sink: record.sink, io });
+  source.start();
+  await settle();
+  const socket = net.made[0];
+  if (welcome && socket) {
+    socket.frame({ t: "welcome", protocol: HOST_PROTOCOL, version: "1.18.0" });
+    await settle();
+  }
+  return { io, net, record, source, socket };
+}
+
+test("a local source opens the push link the state names on the loopback address, and says hello with the state's token", async () => {
+  const host = hostFolder({ push: PUSH });
+  const { net, socket } = await pushing(host, { welcome: false });
+  assert.equal(net.made.length, 1);
+  assert.equal(socket.url, "ws://127.0.0.1:4100/");
+  assert.deepEqual(socket.sent, [{ t: "hello", token: PUSH.token }]);
+});
+
+test("a line the host pushes reaches the sink at once, with no watch batch, no beat and no file read", async () => {
+  const host = hostFolder({ push: PUSH });
+  const { io, record, source, socket } = await pushing(host);
+  const before = io.reads.length;
+  socket.frame(appended(host, note(2, "pushed ✓")));
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.equal(record.named("line").at(-1)[0].text, "pushed ✓");
+  assert.deepEqual(io.reads.slice(before), []);
+  assert.ok(io.watches.every((watch) => !watch.cancelled), "no watch fired or was replaced");
+  assert.equal(source.position().bytes, bytes(host.files.get(segmentPath(1))));
+  assert.deepEqual(socket.acks(), [1, 2]);
+  await source.tick();
+  assert.ok(!io.reads.slice(before).includes(segmentPath(1)), "the timer finds nothing left to read in the log");
+  assert.deepEqual(record.seqs(), [1, 2]);
+});
+
+test("pushed live, state and init frames reach the sink with no file read", async () => {
+  const host = hostFolder({ push: PUSH });
+  const { io, record, socket } = await pushing(host);
+  const before = io.reads.length;
+  socket.frame({ t: "live", live: { protocol: HOST_PROTOCOL, run: 1, rev: 7, message: null } });
+  socket.frame({ t: "state", state: { ...host.state, session_state: "running" } });
+  socket.frame({ t: "init", init: { commands: ["x"] } });
+  await settle();
+  assert.equal(record.named("live").at(-1)[0].rev, 7);
+  assert.equal(record.named("state").at(-1)[0].session_state, "running");
+  assert.deepEqual(record.named("init").at(-1), [{ commands: ["x"] }]);
+  assert.deepEqual(io.reads.slice(before), []);
+});
+
+test("an init frame spares the init.json read the initialize line would ask for", async () => {
+  const host = hostFolder({ push: PUSH });
+  const { io, socket } = await pushing(host);
+  const before = io.reads.length;
+  socket.frame({ t: "init", init: { commands: [] } });
+  socket.frame(appended(host, { seq: 2, at: 1, kind: "initialize" }));
+  socket.frame({ t: "state", state: host.state });
+  await settle();
+  assert.ok(!io.reads.slice(before).includes(`${DIR}/init.json`));
+});
+
+test("a pushed line the files already gave is not handed on twice", async () => {
+  const host = hostFolder({ push: PUSH });
+  const { record, source, socket } = await pushing(host);
+  const frame = appended(host, note(2));
+  await source.tick();
+  socket.frame(frame);
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.deepEqual(socket.acks(), [1, 2]);
+});
+
+for (const [name, expected, after, lose] of [
+  ["a gap in the frame numbers", [1, 2], [1, 2, 3], (host, socket) => socket.frame({ ...appended(host, note(2)), n: socket.n + 2 })],
+  ["a gap in the line seqs", [1, 2, 3], [1, 2, 3, 4], (host, socket) => {
+    appended(host, note(2));
+    socket.frame(appended(host, note(3)));
+  }],
+  ["a line at another byte offset than the one read up to", [1, 2], [1, 2, 3], (host, socket) => socket.frame({ ...appended(host, note(2)), at: 3 })],
+  ["a resync frame", [1, 2, 3], [1, 2, 3, 4], (host, socket) => {
+    appended(host, note(2));
+    appended(host, note(3));
+    socket.frame({ t: "resync" });
+  }],
+  ["a line frame whose text is not a log line", [1, 2], [1, 2, 3], (host, socket) => {
+    appended(host, note(2));
+    socket.frame({ t: "line", first: 1, at: 0, text: "not json" });
+  }],
+]) {
+  test(`${name} makes the source read the log files, so no line is lost, doubled or out of order`, async () => {
+    const host = hostFolder({ push: PUSH });
+    const { io, record, socket } = await pushing(host);
+    const before = io.reads.length;
+    lose(host, socket);
+    await settle();
+    assert.ok(io.reads.slice(before).includes(segmentPath(1)), "the source read the log");
+    assert.deepEqual(record.seqs(), expected);
+    assert.equal(socket.acks().at(-1), socket.n);
+    socket.frame(appended(host, note(expected.length + 1)));
+    await settle();
+    assert.deepEqual(record.seqs(), after);
+  });
+}
+
+test("a pushed line that opens a new segment moves the source onto it", async () => {
+  const host = hostFolder({ push: PUSH });
+  const { io, record, source, socket } = await pushing(host);
+  const before = io.reads.length;
+  const text = JSON.stringify(note(2));
+  host.cut([note(2)]);
+  socket.frame({ t: "line", first: 2, at: 0, text });
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2]);
+  assert.deepEqual(io.reads.slice(before), []);
+  assert.deepEqual({ first: source.position().first, bytes: source.position().bytes }, { first: 2, bytes: bytes(text) + 1 });
+});
+
+test("pushed lines reach the sink in the order they came, and each frame is acked by its number", async () => {
+  const host = hostFolder({ push: PUSH });
+  const { record, socket } = await pushing(host);
+  for (const seq of [2, 3, 4, 5]) socket.frame(appended(host, note(seq)));
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2, 3, 4, 5]);
+  assert.deepEqual(socket.acks(), [1, 2, 3, 4, 5]);
+});
+
+test("a dropped link reads the files at once, and after the backoff the next state opens a new link that reads again on its welcome", async () => {
+  const host = hostFolder({ push: PUSH });
+  const { io, net, record, source, socket } = await pushing(host);
+  appended(host, note(2));
+  socket.drop();
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2]);
+  await source.tick();
+  assert.equal(net.made.length, 1, "no new link before the backoff");
+  io.clock += BACKOFF_MS[0];
+  await source.tick();
+  assert.equal(net.made.length, 2);
+  const again = net.made[1];
+  assert.deepEqual(again.sent, [{ t: "hello", token: PUSH.token }]);
+  appended(host, note(3));
+  again.frame({ t: "welcome", protocol: HOST_PROTOCOL });
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+  again.frame(appended(host, note(4)));
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2, 3, 4]);
+  assert.deepEqual(again.acks(), [1, 2]);
+});
+
+for (const [name, first] of [
+  ["a welcome of another protocol", { t: "welcome", n: 1, protocol: HOST_PROTOCOL + 1 }],
+  ["a first frame that is not a welcome", { t: "state", n: 1 }],
+  ["a welcome that is not frame 1", { t: "welcome", n: 2, protocol: HOST_PROTOCOL }],
+]) {
+  test(`${name} closes the link, takes nothing from it, and leaves the files in use`, async () => {
+    const host = hostFolder({ push: PUSH });
+    const { io, record, socket } = await pushing(host, { welcome: false });
+    socket.frame(first);
+    await settle();
+    assert.equal(socket.closed, true);
+    assert.deepEqual(socket.acks(), []);
+    host.append(jsonl([note(2)]));
+    io.watches.at(-1).resolve([segmentPath(1)]);
+    await settle();
+    assert.deepEqual(record.seqs(), [1, 2]);
+  });
+}
+
+for (const [name, fields] of [
+  ["names no push link", {}],
+  ["names a push port out of range", { push: { port: 70000, token: "x" } }],
+  ["names a push link with no token", { push: { port: 4100, token: "" } }],
+  ["shows the session ended", { push: PUSH, ended: { at: 1, code: 0, reason: "stopped", unsent: [] } }],
+]) {
+  test(`a local source opens no push link when state.json ${name}`, async () => {
+    const host = hostFolder(fields);
+    const { net } = await pushing(host, { welcome: false });
+    assert.equal(net.made.length, 0);
+  });
+}
+
+test("closing the source closes its push link", async () => {
+  const host = hostFolder({ push: PUSH });
+  const { source, socket } = await pushing(host);
+  source.close();
+  await settle();
+  assert.equal(socket.closed, true);
+});
+
+test("a push link that cannot open leaves the chat on its files, and the next state after the backoff tries again", async () => {
+  const host = hostFolder({ push: PUSH });
+  const io = localIo(host);
+  const urls = [];
+  io.connect = async (url) => {
+    urls.push(url);
+    throw new Error("connection refused");
+  };
+  const { record, source } = await started(host, { io });
+  assert.deepEqual(urls, ["ws://127.0.0.1:4100/"]);
+  host.append(jsonl([note(2)]));
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  assert.deepEqual(record.seqs(), [1, 2]);
+  await source.tick();
+  assert.equal(urls.length, 1, "no new try before the backoff");
+  io.clock += BACKOFF_MS[0];
+  host.append(jsonl([note(3)]));
+  await source.tick();
+  assert.equal(urls.length, 2);
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+  assert.deepEqual(record.named("error"), []);
+});
+
+test("an older host that writes no push link keeps a newer mod's chat on its files", async () => {
+  const host = hostFolder({ version: "1.17.0" });
+  const { io, net, record, source } = await pushing(host, { welcome: false });
+  host.append(jsonl([note(2)]));
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  host.append(jsonl([note(3)]));
+  await source.tick();
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+  assert.equal(net.made.length, 0);
+  assert.deepEqual(record.named("error"), []);
+});
+
+test("a remote source opens no push link even when the host's state names one, and long-polls with tail as before", async () => {
+  const state = remoteState({ push: PUSH });
+  const io = remoteIo([latest({ state }), page([note(1), note(2)], { state }), page([note(3)], { state })]);
+  const urls = [];
+  io.connect = async (url) => urls.push(url);
+  const record = recorder();
+  createSource({ id: ID, machine: MACHINE, root: "~/.config/herdr-app/agent-chat", host: HOST, sink: record.sink, io }).start();
+  await settle();
+  assert.deepEqual(urls, []);
+  assert.deepEqual(record.seqs(), [1, 2, 3]);
+  assert.deepEqual(io.calls.slice(1).map((call) => call.args.slice(2, 6)), [["--id", ID, "--from", "1"], ["--id", ID, "--from", "3"], ["--id", ID, "--from", "4"]]);
+  assert.ok(io.calls.slice(1).every((call) => call.args.includes("--wait")));
+});
