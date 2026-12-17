@@ -1,0 +1,1 @@
+{ "place": "none", "title": "Side panels", "focusable": true, "palette": [{ "title": "Focus side panel buttons", "command": "side-panels.focus", "words": "keyboard files changes browser pull requests" }] }

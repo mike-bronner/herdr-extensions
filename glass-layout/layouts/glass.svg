@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 92">
+  <rect width="144" height="92" rx="8" fill="black"/>
+  <rect width="144" height="92" rx="8" fill="white" opacity=".11"/>
+  <g fill="white" opacity=".14">
+    <rect x="62" y="5" width="40" height="8" rx="4"/>
+    <rect x="112" y="5" width="27" height="8" rx="4"/>
+    <rect x="5" y="15" width="22" height="5" rx="2"/>
+  </g>
+  <path fill="white" opacity=".2" d="M34 17h66a4 4 0 0 1 4 4v63a4 4 0 0 1-4 4H34a4 4 0 0 1-4-4V21a4 4 0 0 1 4-4zm78 0h23a4 4 0 0 1 4 4v63a4 4 0 0 1-4 4h-23a4 4 0 0 1-4-4V21a4 4 0 0 1 4-4z"/>
+  <path fill="none" stroke="black" opacity=".45" d="M68 17v71"/>
+  <rect x="5" y="25" width="22" height="5" rx="2" fill="white" opacity=".22"/>
+  <g fill="white" opacity=".5">
+    <path d="M31 6h14v2H31zm0 4h9v2h-9zM8 27h14v1H8zm0 5h16v1H8zm0 5h12v1H8zm0 13h10v1H8zm0 5h16v1H8zm0 5h13v1H8zm0 22h9v1H8zm0 5h14v1H8zM65 8h10v2H65zm14 0h9v2h-9zm36 0h4v2h-4zm6 0h4v2h-4zm6 0h4v2h-4zm6 0h4v2h-4z"/>
+  </g>
+  <path fill="white" opacity=".28" d="M34 22h22v2H34zm0 6h29v2H34zm0 6h26v2H34zm0 6h20v2H34zm38-18h26v2H72zm0 6h20v2H72zm0 6h24v2H72zm40-12h20v2h-20zm0 6h24v2h-24zm0 6h16v2h-16zm0 8h22v2h-22z"/>
+</svg>

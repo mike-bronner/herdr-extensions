@@ -1,0 +1,134 @@
+# Glass
+
+Mike's Herdr window restyled as a Mac app with Liquid Glass. The sidebar and the top bar are frosted glass that shows the desktop through it. The panes, the side panel and the pull requests sit on opaque, rounded cards. Light and dark each have their own theme. Every text color passes 4.5:1 on the cards in both. Text on the glass is not checked, because the glass is strongly translucent and its contrast depends on the desktop. It runs the mods of the "mine" layout except `agent-chat-pane`, plus its own `glass` mod for the parts that belong to the layout. Today that mod draws the pane headers. Without `agent-chat-pane`, Glass lacks the functions that README.md lists, such as the Chat | Terminal switch. The look comes from the layout, its two themes and the `glass` mod, plus a small fallback in three of the other mods: they paint `surface` where they would paint the clear `background`.
+
+![Glass](preview.png)
+
+The preview shows the light theme. `preview-dark.png` shows the dark one. Both are screen captures of a live test window with made-up spaces, agents and pull requests, so the glass is real: another window sat behind it, and the sidebar and the top bar show it blurred.
+
+## What you see
+
+Left to right, top to bottom. Every color is a theme color by name, so light and dark follow the system.
+
+- **The window:** no system title bar. The macOS window buttons sit at 12, 16. The window blurs the desktop behind it. The root paints `canvas`, which is clear, and each glass area paints `chrome` once: the sidebar's top, lists and footer, and the work column. The usage block paints nothing, because the usage mod paints its own `chrome`.
+- **Sidebar, 268px**, on glass. It folds to a 44px rail or hides, under Settings > Look > Sidebar button.
+  - **Top, 46px:** Search or run, and the sidebar button. Dragging it moves the window.
+  - **Spaces and Agents**, one above the other, each at least 90px. The agents list uses agent-inbox's source-list style. The 1px line between them is invisible until the pointer is on it, then it turns `accent`. Drag it to share the height.
+  - **Usage, 70px:** plan usage for each signed-in account.
+  - **Footer, 32px:** the machine picker and the settings button.
+- **Top bar, 46px**, on glass, a row of two blocks. Dragging an empty part of either moves the window.
+  - **Tabs**, in sheet-tabs-browser's toolbar style: the space name over a status subtitle, the tabs and New tab. The tab capsule centers on the window, because the side panel buttons' block has a fixed width that the toolbar counts.
+  - **Side panel buttons, 156px**, from this folder's `side-panels` mod: Files, Changes, Browser and Pull requests as 32px icon buttons in one capsule, with 12px of glass after it. The four buttons are one group: at most one of the side panel and the Pull requests card shows, opening one closes the other, and a second press on the open one closes it. The open button has a 4px `accent` dot under its icon. On Windows and Linux the mod also draws Minimize, Maximize and Close after the capsule, last in the top bar and last in Tab order, and widens its block once to fit them. Tab past its last group runs `sheet-tabs-browser.focus-first`, and Shift-Tab before its first runs `sheet-tabs-browser.focus-last`, so the cycle reaches every group of the tab row. sheet-tabs-browser draws no panel buttons and no window buttons when the layout places this mod. Each space's panel choice lives in this mod's `localStorage`, which Herdr keeps per mod. The choices used to live in sheet-tabs-browser's, so after the update to this mod each space's saved panel resets once.
+- **The sheet**, an opaque card on `surface`, radius 12, a 1px `border` line and a small shadow. 10px of glass sits above it, to its right and under it.
+  - **Panes:** the active tab's panes, inset 4px from the card's edge and 4px apart, each with radius 8, so their corners nest inside the card's 12. A lone pane is framed the same way. Its inset does not show, because the main block paints nothing and the sheet, the pane and the pane's resting border all paint the same opaque `surface`. The focused pane has a 1px `accent` line that follows those corners. Other panes fade by 15%. Each pane, terminal or chat, has a 32px header from the `glass` mod: the program icon, the name, the folder and branch, a terminal pane's status (a chat pane has none), and on hover the split right, split down, zoom and close buttons. It draws the controls other mods publish for that pane through the shared store ahead of any status, as README.md's "Header controls from other mods" describes. A 1px `border` line runs along the header's edge that faces the terminal, the bottom edge for a header on top. It is one edge only, so it meets the pane's straight sides and never its rounded corners.
+  - **Side panel, 368px** (280 to 900), hidden until a top bar button opens it, behind a 1px `border` line: Files, Changes or Browser. All three run bare, so the sheet is their only frame.
+- **Pull requests, 368px** (280 to 900), its own opaque card beside the sheet with a 10px glass gap. The top bar's Pull requests button shows and hides the card and its gap together. branch-pr draws the card's 1px `border` line at radius 10, so the block adds only `surface` and the small shadow at that radius, and the card has one frame.
+- **Desktop notifications, Dock badge and copy indicator:** blocks of no size at the end of the root.
+
+### Themes
+
+`themes/glass-light.json` and `themes/glass-dark.json`. The glass is `chrome` at 40% alpha in both, so the blurred desktop shows clearly through the sidebar and the top bar. The tab capsule is `raised` at 50% alpha. `canvas` and `background` are fully clear. Everything that holds content is opaque and painted with `surface`.
+
+| Color | Light | Dark |
+| --- | --- | --- |
+| `chrome` (glass) | `#f2f2f466` | `#26262a66` |
+| `surface` | `#ffffff` | `#1c1c1e` |
+| `background` (clear) | `#ffffff00` | `#1c1c1e00` |
+| `popover` | `#ffffff` | `#2c2c2e` |
+| `raised` | `#ffffff80` | `#3a3a3e80` |
+| `hover` / `selected` | `#0000000d` / `#0000001a` | `#ffffff12` / `#ffffff21` |
+| `border` / `input` | `#0000001a` / `#00000029` | `#ffffff1f` / `#ffffff2e` |
+| `foreground` | `#1d1d1f` | `#f5f5f7` |
+| `muted`, `dim`, `idle`, `unknown` | `#545459` | `#bfbfc3` |
+| `accent`, `solid`, `ring`, `done` (dark `#8ec4ff`) | `#0052ac` | `#8dc4ff` |
+| `accent_foreground`, `solid_foreground` | `#ffffff` | `#0b1220` |
+| `working` | `#794b00` | `#f0c060` |
+| `blocked` | `#a51f18` | `#ffa9a1` |
+| `terminal_foreground` | `#25272c` | `#e3e3e6` |
+
+Terminal background, foreground, selection and cursor: light `#ffffff`, `#1d1d1f`, `#cfe0fa`, `#1d1d1f`; dark `#1c1c1e`, `#f5f5f7`, `#2f4466`, `#f5f5f7`. The 16 ANSI colors are in the theme files.
+
+## How it behaves
+
+The mods do the work, so they behave as their own folders describe. What the layout adds:
+
+- **Agent status** shows in the agents list and the tab bar as each mod draws it: working in `working`, needs you in `blocked`, done in `done`, idle in `idle`. Each status also has its own section heading, icon or badge, so color is never the only sign.
+- **Settings > Look** has the same four options as "mine":
+  - **Pane gaps:** Off, 4, 8 or 12. Off keeps the panes in one sheet, inset 4px and 4px apart. With a gap, the sheet turns clear, each pane becomes its own rounded card with a 1px `border` line, and the side panel becomes its own card too. The glass shows in the gaps.
+  - **Sidebar button:** fold to a rail, or hide.
+  - **Space marks:** a colored square with the first letter (the default here), or a color dot.
+  - **Helpers:** start shown, or folded.
+- **Keys and clicks** are the mods' own. The side panel buttons show and hide the side panel and pick Files, Changes or Browser in it, or show the Pull requests card instead.
+
+## Built from
+
+```
+root (row, canvas, window blur)
+├─ sidebar (column, 268px, min 44, max 480)
+│  ├─ sidebar-top       block 46px  sheet-side {part: top}     chrome, window drag
+│  ├─ sidebar-lists     column, chrome, 1px clear divider, accent on hover
+│  │  ├─ spaces         block       sheet-side {part: spaces}
+│  │  └─ agents         block       agent-inbox {part: agents, style: source-list}
+│  ├─ usage             block 70px  usage (the mod paints its own chrome)
+│  └─ sidebar-footer    block 32px  sheet-side {part: foot}    chrome
+├─ work (column, chrome)
+│  ├─ top-bar (row, 46px)
+│  │  ├─ tabs           block       sheet-tabs-browser {style: toolbar}  window drag
+│  │  └─ side-panels    block 156px side-panels  window drag
+│  ├─ work-body (row, padding 10px above and below)
+│  │  ├─ sheet-left-margin  10px, hidden
+│  │  ├─ sheet (row, surface, radius 12, border, shadow sm)
+│  │  │  ├─ main        tab: active, panes with glass pane headers
+│  │  │  └─ panel       column 368px, hidden
+│  │  │     └─ panel-body  stack: files {bare}, changes {bare}, browser {bare}
+│  │  ├─ pull-requests-gap  10px
+│  │  ├─ pull-requests  block 368px  branch-pr (surface, radius 10, shadow sm; branch-pr draws the border)
+│  │  └─ sheet-right-margin 10px
+├─ desktop-notifications  block 0px
+├─ dock-badge             block 0px
+└─ copy-indicator         block 0px
+```
+
+The mods, and where each one comes from:
+
+| Mod | Source |
+| --- | --- |
+| `glass` | `mods/glass` in this folder: the layout's own mod. |
+| `side-panels` | `mods/side-panels` in this folder: the side panel buttons, which drive this layout's `panel` and `pull-requests` nodes. |
+| `sheet-side`, `files`, `changes` | Herdr ships them. |
+| `agent-inbox` | [`agent-inbox`](../agent-inbox) in this repo. The `style: source-list` prop needs an `agent-inbox` that has it. |
+| `sheet-tabs-browser`, `browser` | [`browser-panel`](../browser-panel) in this repo. The `style: toolbar` prop needs a `sheet-tabs-browser` that has it, and the `bare` prop needs a `browser` that has it. |
+| `usage` | [`usage`](../usage) in this repo. |
+| `copy-indicator` | [`copy-indicator`](../copy-indicator) in this repo. |
+| `desktop-notifications` | benjaminsicard's [herdr-mods](https://github.com/benjaminsicard/herdr-mods). |
+| `dock-badge` | The earlier Dock badge mod. |
+| `branch-pr` | Only in Mike's own `~/.config/herdr-app/mods`. It is not in this repo or in any public folder. |
+
+[`notification-badge`](../notification-badge)'s `agent-alerts` does the work of both `desktop-notifications` and `dock-badge` in one block. To use it, put one `agent-alerts` block in place of those two.
+
+## Watch out
+
+- **Bar height.** The top bar and the sidebar top stay at 46px, as in mine, not B's 56px. The toolbar style's tallest parts fit in 46px: its two-line title, 15px semibold over 11px, is about 34px, and its 36px tab capsule leaves 5px above and below, which covers the tab scrollbar's 4px below the capsule.
+- **Rounded panes give up program backgrounds.** With Pane gaps off, the panes have radius 8, and Herdr paints a program's own background into the terminal padding only in square panes. So a full-screen program with its own background shows a band of the theme's background in the 14 by 12px padding, and the pane header keeps the theme color instead of taking the program's. Mike chose the rounded corners over this.
+- **No child background in a rounded card's corner.** Herdr does not clip a child to its parent's radius. A child that paints a background over the whole card, such as the main block, fills the card's corners square outside the curve. So the main block paints nothing, and the sheet's own rounded `surface` shows in its 4px inset. Check every rounded card corner in a zoomed 2x crop, in light and dark, with split panes and with the side panel open.
+- **Rounded corners under blur.** Herdr ignores `corners` (the corner cut) when the window blurs. So the sheet, the cards and the gapped panes use `radius`, `border` and `shadow`, and nothing in this layout uses `corners`.
+- **Content stays opaque.** Text on content must not depend on the desktop. Keep `surface` and the terminal background opaque in both themes, and paint every card and pane frame with `surface`. Only `background`, `chrome`, `canvas` and the overlay colors (`hover`, `selected`, `raised`, `border`, `input`) have alpha.
+- **A clear `background` lets the desktop in.** Herdr fills the whole window with the theme's `colors.background` before it draws anything, so the glass shows the desktop only while that color is clear. Its RGB still matches `surface`, in case something reads it without its alpha. The theme's top-level terminal `background` must stay `#rrggbb`: Herdr refuses the layout if it has an alpha.
+- **Mods that paint `background` need a fallback.** `sheet-tabs-browser`, `agent-inbox` and `usage` use the theme's `surface` wherever they would paint `background`, but only when `background` is translucent, so other layouts look as before. An older copy of one of them paints a clear active tab pill, a clear `!` on the needs-you badge, clear usage cards or clear agent cards. Herdr's own `prompt` and `picker` inputs paint `background` too: on Glass they show the dialog's `popover` color behind their border.
+- **Do not paint `chrome` over `chrome`.** Each layer of translucent `chrome` adds opacity, so a node that repaints it looks darker than the sidebar. That is why the root is clear, the usage block paints nothing under the usage mod's own `chrome`, and the pane gaps choices set the sheet and the main block to `canvas`.
+- **A shadow needs room inside its parent.** Herdr clips a node to its parent, so a card's shadow stops in a straight line at the parent's edge. The work-body row has 10px of padding above and below, so the cards' shadows fade out inside it. A separate 10px row under the cards cuts them off.
+- **One frame per card in the side panel.** The sheet frames the panel. So Files, Changes and Browser run with `bare: true`, and none of them draws a second border or radius inside the sheet.
+- **Glass before contrast.** Mike chose a strongly translucent glass over guaranteed contrast on it. At 40% `chrome`, text in the sidebar and the top bar can fall below 4.5:1 over a very dark desktop in light, or a very light desktop in dark. The tests check text only on the opaque cards: plain, hovered and selected rows. The keyboard focus ring, `ring` or `accent`, and `accent_foreground` on an `accent`-filled focused row pass 3:1 there. The terminal's ANSI colors are not checked. To get guaranteed contrast on the glass back, raise the `chrome` alpha until a test of text on glass over a black and a white desktop passes, about 92% in light and 94% in dark.
+- **The toolbar and source-list styles** need a `sheet-tabs-browser` that knows `style: toolbar` and an `agent-inbox` that knows `style: source-list`. An older copy ignores the prop and draws its plain look. So does a `sheet-tabs-browser` that reads the style from `init`'s first argument, because Herdr passes null there. This repo's copy reads it with `props()`. An older `sheet-tabs-browser` also does not know the `side-panels` mod, so it draws its own panel buttons beside the side panel buttons, and the two fight over each space's panel. One without `focus-first` and `focus-last` ignores them, so Tab and Shift-Tab out of the side panel buttons stay there. The previews were drawn with this repo's copies of both mods and the current theme colors.
+- **`herdr-app shot` captures no glass.** It draws the window without the desktop behind it, and `screencapture -l` draws the blur as a flat grey. To see the glass, capture the screen with the window in front of something coloured.
+- **A scratch Herdr home needs a short path.** Herdr's sockets live in `HERDR_APP_HOME` and `XDG_RUNTIME_DIR`, and macOS allows 103 bytes for a socket path. Under a long folder the window starts but serves no commands.
+- **Notifications in a test window.** A test window with real `desktop-notifications` or `dock-badge` sends real banners and badges. Use stand-in mods that draw an empty block.
+
+## Done when
+
+- `node --test` in this folder passes. It checks that the layout keeps every block of "mine" with its mod, that it names no agent-chat mod, that the themes it names ship here, that the side panel buttons open one side panel at a time, remember each space's choice and work by keyboard, that on Windows and Linux the window buttons come last in the top bar and in Tab order, that the tab capsule still centers on the window, that the pane header acts on its own pane and draws its line on the edge that faces the terminal, that it draws and withdraws the controls other mods publish and hands their clicks back, that `install.sh` installs every mod from its own folder, and the WCAG contrast of both themes on the opaque cards: 4.5:1 for text, hovered and selected rows included, and 3:1 for the focus ring. It does not check text on the glass.
+- `herdr-app check` passes for each mod the layout names.
+- With `install.sh` run into a Herdr home, `layout.switch {"name": "glass"}` shows it, and `herdr-app status` reports `"layout": "glass"` and no errors.
+- Settings lists "Glass" beside "mine", with its own preview picture, and "mine" still switches back.
+- With the system in light and in dark mode, the window takes `glass-light` and `glass-dark`, and the desktop shows through the sidebar and the top bar but not through the cards.
+- Pane gaps at 8 shows each pane as its own rounded card on glass.

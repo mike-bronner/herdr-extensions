@@ -1,0 +1,369 @@
+# glass-layout
+
+A layout for [Herdr.app](https://herdr.dev) that looks like a Mac app with Liquid Glass. The sidebar and the top bar are frosted glass over the desktop. The panes, the side panel and the pull requests sit on opaque, rounded cards. It has a light and a dark theme. The glass is 40% `chrome`, so the blurred desktop shows clearly through it. Every text color passes 4.5:1 on the cards in both themes. Text on the glass can fall below 4.5:1 over a very dark or very light desktop: the layout trades that contrast for the glass.
+
+![Glass, light](preview.png)
+
+![Glass, dark](preview-dark.png)
+
+The previews are screen captures of a live test window with made-up spaces, agents and pull requests. Another window sat behind it, so the glass in them is real.
+
+## What is in the folder
+
+- `layouts/glass.json`: the layout. Settings names it "Glass".
+- `layouts/glass.svg`: the small picture Settings shows for it.
+- `themes/glass-light.json` and `themes/glass-dark.json`: the two themes. The layout picks one by the system's light or dark mode.
+- `mods/glass`: the layout's own mod, for everything that belongs to the layout. Today it draws the header of every pane, terminal or chat.
+- `mods/side-panels`: the Files, Changes, Browser and Pull requests buttons at the end of the top bar. See "The side panel buttons" below.
+- `install.sh`: the install step.
+- `RECIPE.md`: the brief to build the layout from scratch, with every size and color.
+- `test/`: checks that the layout keeps the functions listed below, that the side panel buttons work, that the pane header works and draws the controls other mods publish, that the install step installs every mod, that the cards stay opaque, and that both themes pass WCAG contrast on the cards. Run `node --test` in this folder.
+
+Beside its own mod, Glass uses the mods of Mike's "mine" layout for spaces, agents, usage, tabs, files, changes, the browser panel, pull requests, desktop notifications, the Dock badge, the copy indicator, the machine picker and settings in the footer, and search.
+
+Glass does not use `agent-chat-pane`, the pane header of "mine". So Glass does not have these functions of agent-chat:
+
+- The status in a chat pane's header. Herdr gives a mod pane no status, and agent-chat-pane read it from the chat's host terminal. So a chat pane shows no spinner, no "Needs you" and no done dot.
+- The Chat | Terminal switch in a chat pane's header.
+- The palette's **Continue in chat** and **New chat tab**.
+- The seen mark. Focus on a chat pane does not tell agent-inbox that you saw its last turn, so a done chat stays done.
+- The closed-chat host sweep from a header. If no other chat pane is open, the host of a closed chat keeps running.
+
+agent-chat is adding a housekeeping block and header controls for Glass, and will publish its chat status to the Glass header. Until they land, these functions stay missing.
+
+## The side panel buttons
+
+The `side-panels` mod draws four icon buttons in a capsule at the end of the top bar: Files, Changes, Browser and Pull requests. It lives in this folder because it drives Glass's own nodes: the `panel` column and its `panel-body` stack, and the `pull-requests` card with its `pull-requests-gap`.
+
+- The four buttons are one group. At most one of the side panel and the Pull requests card shows at a time. Opening one closes the other, and a second press on the open one closes it.
+- The gap beside the card hides and shows with the card.
+- A layout that starts with the panel and the card both shown keeps only the panel.
+- Each space remembers its choice, the card included. Herdr keeps `localStorage` per mod, and these choices moved from `sheet-tabs-browser` to `side-panels`. So after this update each space's saved panel resets once: the first time you open a space, no panel shows until you pick one again.
+- The open button has a dot under its icon, and its spoken label ends in ", shown". Each button has a spoken label and a tooltip.
+- Browser shows only when `panel-body` holds a `browser` block, Pull requests only when the layout has a `pull-requests` node, and Files and Changes only when the workspace picked them.
+- On Windows and Linux, where Glass draws the window buttons itself, Minimize, Maximize and Close come after the four buttons, last in the top bar. The mod widens its block once to make room for them. On macOS the system draws the window buttons at the left, and the block stays 156px.
+- Keyboard: **Focus side panel buttons** in the command palette gives the buttons the keyboard. Left and Right move inside a group, Enter and Space press a button, and Escape gives the keyboard to the pane below. Tab and Shift-Tab cycle through every group in the top bar: Show sidebar when the sidebar is hidden, the tabs, the four buttons, then the window buttons where they show. Tab past the last group here goes to the tab row's first group, and Shift-Tab from the four buttons goes to the tab row's last group. From the tab row, Tab past its last group comes to the four buttons, and Shift-Tab from its first group comes to the last group here: the window buttons where they show, or else the four buttons.
+- The panel and the card appear and hide at once. Herdr layout nodes take no animation.
+
+When a layout places `side-panels`, `sheet-tabs-browser` draws no panel buttons and no window buttons of its own, and leaves both to this mod. In a layout without it, `sheet-tabs-browser` keeps its own Files, Changes and Browser buttons and its window buttons.
+
+The Files and Changes icons come from Herdr's `files` and `changes` mods, the Browser icon from `sheet-tabs-browser`, and the Pull requests icon from `branch-pr`.
+
+## The pane header
+
+Each pane, terminal or chat, gets its header from the `glass` mod. It shows the program icon, the name, and the folder and branch. A terminal pane also shows its status: a spinner while the agent works, "Needs you" when it waits for you, and a dot when it is done. A chat pane shows no status, as the list above says. A 1px line in the theme's `border` color runs along the edge that faces the terminal.
+
+- Point at the header to show its split right, split down, zoom and close buttons. Each acts on that header's pane. A zoomed pane shows a chip that unzooms it.
+- Click the header to focus its pane.
+- From the keyboard, Herdr's own pane keys act on the focused pane: the keys bound to `pane.split:right`, `pane.split:down`, `pane.zoom` and `pane.close` in Settings > Keyboard. Mike's config binds them to `cmd-d`, `cmd-shift-d`, `cmd-shift-enter` and `cmd-shift-w`.
+- Other mods can add their own controls to a pane's header. The next section describes how.
+
+## Header controls from other mods
+
+Herdr lets only the layout's header mod draw a pane's header. So a mod that wants a control in that header, such as a Chat | Terminal switch or a status mark, publishes it to Herdr's shared store, and the `glass` header draws it. The header holds no logic of its own for these controls. It draws what is published and hands each click back to the publisher.
+
+### Publish
+
+1. Add your mod's folder name to the list at `shared("glass.header.publishers")`, an array of mod names. Add it only when it is missing, and keep the other names.
+2. Write one entry per pane to `glass.header.controls.<mod>.<pane>`, where `<mod>` is your mod's folder name and `<pane>` is the pane id from `panes()` or `props().pane`:
+
+   ```js
+   { expires: 1765990000000, controls: [ /* controls, drawn left to right */ ] }
+   ```
+
+   - `expires`: a time in milliseconds since the epoch, as `Date.now()` gives. The header draws the entry only while `Date.now()` is less than it.
+   - `controls`: an array of controls, described below.
+3. Renew the entry only while its pane is shown on this screen and the window is visible. Use `expires: Date.now() + 30_000`, and renew every 10 seconds from a `cx.timer`. In each tick, skip every pane that is not shown, and skip every pane while `window()?.visible` is not `true`. Never renew an entry that nobody can see.
+4. Publish fresh as soon as a pane shows again, or the window is visible again:
+   - A pane mod that publishes for its own pane checks in `render`, and publishes from a task it starts there. Herdr's docs say that mods re-render when `spaces()` changes, and that `render` is where to restart when `window()?.visible` turns true. In each tick that skips the pane, also note the pane as not shown, so that `render` publishes when it next finds the pane shown.
+   - A copy with no pane of its own, such as one in a 0px block, checks on a short tick instead. Whether a 0px copy starts, and so whether that tick runs, is not measured. [A publisher with no pane of its own](#a-publisher-with-no-pane-of-its-own) describes it.
+   - Unmeasured: nobody has measured whether Herdr calls `render` on a hidden copy or a 0px copy when `spaces()` changes, when a shared value changes, or when the window turns visible. Neither shape depends on it. If `render` does not come, the pane mod publishes on its next 10-second tick, and the 0px copy never waits for `render`.
+5. To withdraw your controls from a pane, write `null` to its key. Do it in your view's `close(cx)` too.
+
+Each publisher writes only its own keys, so several mods can publish for one pane without overwriting each other. The header shows each publisher's controls as one group, in the order of the publisher list. If two mods add themselves to the publisher list at the same moment and one name is lost, step 1 on the next renewal adds it again. Mod names may use only letters, digits, `_` and `-`.
+
+### When a pane is shown
+
+A pane is shown on this screen when its tab is the active tab of the active space. If that tab is zoomed, only the zoomed pane is shown:
+
+```js
+const shown = pane => {
+  const p = panes().find(item => item.pane === pane);
+  const tab = spaces().find(space => space.active)?.tabs.find(item => item.id === p?.tab);
+  return Boolean(tab?.active && (!tab.zoomed || p.zoomed));
+};
+```
+
+The header draws only shown panes, so a hidden pane needs no controls. Herdr keeps a hidden copy alive and runs its timers: a pane mod in another tab or behind a zoom still ticks. Every `setShared` redraws the whole window, every mod in it. So each renewal costs one redraw of the window, and a renewal for a hidden pane is a redraw that nobody sees.
+
+`shown()` answers for this screen only, because Herdr keeps the active space, the active tab and zoom per screen (`herdr.d.ts`, `TabInfo`). A copy on another Herdr client renews for its own screen.
+
+### When the window is not visible
+
+`window()?.visible` is false while the platform does not present the window. On macOS that is when it is minimized, hidden, fully covered, on another Space or on a sleeping display (`herdr.d.ts`, `window()`). Herdr keeps running mod timers then, so a renewal would be a redraw that nobody sees. Pause renewal for every pane while `window()?.visible` is not `true`, as Herdr's own docs advise for any poll. `window()` is null when there is no window, such as during `herdr-app check`, so read it with `?.`. When it turns true again, publish fresh for each shown pane: in `render` for a pane mod, on the next tick for a copy with no pane of its own.
+
+### The gap on return
+
+A pane that stays hidden longer than the lease loses its entry, and so does every pane while the window stays not visible longer than the lease. When the pane shows again, the header first draws it without your controls. It draws them on the redraw that your fresh publish causes: one frame later when you publish from `render`, and within one tick when you publish from a timer.
+
+### The lease, and when `close()` does not run
+
+Herdr calls `close()` when a copy's pane, tab or slot goes, and on quit. It does not call it for a hidden copy, for a copy in an inactive tab, or after a crash or a forced quit. So `close()` alone does not withdraw your controls. The lease covers those cases: nobody renews the entry, and a shown header stops drawing it within 2 seconds after `expires`. A header that is not shown does not redraw for it, and draws without it when it shows again.
+
+The entry itself stays in Herdr's saved store. So when you publish, write `null` to the entries of the panes you published for that `panes()` no longer lists. A copy knows only its own pane, so keep the pane ids you publish for under a shared key of your own, as the examples do.
+
+### A control
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string, required | Unique among your controls for this pane. Clicks name it. If two controls share an `id`, the header draws the first one it can draw and drops any later one. A control the header drops for another reason does not hold its `id`. |
+| `label` | string | Text drawn in the control. |
+| `icon` | string | An SVG path under `~/.config/herdr-app`, such as `mods/<mod>/icon.svg`. Drawn 14px and tinted, like the header's own buttons. |
+| `tooltip` | string | Shown while the pointer is on the control. Required when there is no `label`. |
+| `action` | string | Makes the control a button. A click hands this value back to you. Without it, the control is a mark that takes no click. |
+| `on` | boolean | Makes the button a toggle. `true` draws it pressed in: on a filled plate with a 1px outline, in medium weight. Hover and press change only the fill and the text color, so the outline and the weight still show the on state under the pointer. A screen reader hears the name followed by "on" or "off". |
+| `tone` | `"working"`, `"blocked"` or `"done"` | Draws the control in that theme color, for status marks. Give it a label or an icon as well, so color is never the only sign. |
+| `spin` | boolean | Spins the icon, for a working mark. |
+
+The header drops a control with no `id`, a control with neither `label` nor `icon`, an icon-only control with no `tooltip`, and a control whose `id` an earlier drawn control already has. It drops an entry whose `expires` is not a finite number, such as a string or `NaN`, or whose `controls` is not an array. It skips a publisher name that is not a string, and draws a name that is in the list twice only once. A screen reader announces the `label`, or else the `tooltip`. Buttons look like the header's split, zoom and close buttons, with the same hover and pressed states. A pressed button takes a stronger fill than the plate of an on toggle, so a press never looks like the on state.
+
+### Clicks
+
+A click on a button writes one record to `glass.header.click.<mod>.<pane>`, where `<pane>` is the pane whose header was clicked:
+
+```js
+{ id: "1765990000000-3", pane: "p4", control: "terminal", action: "show-terminal", at: 1765990000000 }
+```
+
+- The header keeps one record for each publisher and pane: the latest click on that pane. A click on one pane never replaces a click on another pane. A second click on the same pane before you handle the first replaces it, so act on the record you read, not on a count of clicks.
+- `id` is new for every click. Act on a record only when its `id` differs from the last one you handled for that pane.
+- `pane` is the pane whose header was clicked. `control` and `action` come from your control. `at` is the click time, from `Date.now()`.
+- Setting a shared value redraws every mod. So read the record in `render`, and act on it in a task you start there.
+- Act in one copy only: the copy whose own pane is the record's pane, or one copy you choose.
+- When your copy starts, take each record's current `id` as handled. The store is saved, so the last click from before a restart is still there.
+
+The click route does not use `<mod>.<command>`. That command reaches shown copies only, and `nextCommand()` gives no arguments, so it cannot name the pane. Nobody has measured whether a copy in a 0px block counts as shown. The click route needs no command, so a click reaches a running copy that is hidden. It was designed around that question, not measured:
+
+- A pane mod that publishes for its own pane is a shown copy whenever its header is clicked, because the header sits on that pane. It reads the record in `render`. [Example publisher](#example-publisher) is this case.
+- A copy that publishes for other panes and may itself be hidden, such as one in a 0px block, reads each pane's record on its `cx.timer` tick, because Herdr keeps a started copy's timers running while it is hidden. Whether a 0px copy starts at all, and so whether that tick runs, is not measured. Whether a hidden copy redraws on a shared change is not measured. [A publisher with no pane of its own](#a-publisher-with-no-pane-of-its-own) describes this case.
+
+### Example publisher
+
+A pane mod that shows a Chat | Terminal switch, and a working mark while it works, in its own pane's header. It is the shown-copy case: it reads its clicks in `render`. It renews only while its pane is shown and the window is visible, publishes as soon as the pane shows again or the window is visible again, and clears the entries of panes that are gone:
+
+```js
+import { View, div } from "gpui-kit";
+import { panes, props, shared, setShared, spaces, window } from "herdr";
+
+const MOD = "my-chat";
+const PUBLISHERS = "glass.header.publishers";
+const MINE = `${MOD}.header-panes`;
+const controlsKey = pane => `glass.header.controls.${MOD}.${pane}`;
+const clickKey = pane => `glass.header.click.${MOD}.${pane}`;
+
+const shown = pane => {
+  const p = panes().find(item => item.pane === pane);
+  const tab = spaces().find(space => space.active)?.tabs.find(item => item.id === p?.tab);
+  return Boolean(tab?.active && (!tab.zoomed || p.zoomed));
+};
+
+export default class MyChat extends View {
+  init(_props, cx) {
+    this.mode = "chat";
+    this.working = false;
+    this.shown = false;
+    this.handled = shared(clickKey(props()?.pane))?.id;
+    cx.timer.every(10_000, () => {
+      if (window()?.visible && shown(props()?.pane)) this.publish();
+      else this.shown = false;
+    });
+  }
+
+  publish() {
+    const pane = props()?.pane;
+    if (!pane) return;
+    const names = shared(PUBLISHERS);
+    const list = Array.isArray(names) ? names : [];
+    if (!list.includes(MOD)) setShared(PUBLISHERS, [...list, MOD]);
+    this.sweep(pane);
+    setShared(controlsKey(pane), {
+      expires: Date.now() + 30_000,
+      controls: [
+        { id: "chat", label: "Chat", action: "show-chat", on: this.mode === "chat" },
+        { id: "terminal", label: "Terminal", action: "show-terminal", on: this.mode === "terminal" },
+        ...(this.working ? [{ id: "working", icon: "mods/workspace-chrome/spinner.svg", spin: true, tone: "working", tooltip: "Working" }] : []),
+      ],
+    });
+  }
+
+  sweep(pane) {
+    const live = new Set(panes().map(p => p.pane));
+    const mine = shared(MINE);
+    const before = Array.isArray(mine) ? mine : [];
+    for (const gone of before.filter(id => !live.has(id))) {
+      setShared(controlsKey(gone), null);
+      setShared(clickKey(gone), null);
+    }
+    const after = [...new Set([...before.filter(id => live.has(id)), pane])];
+    if (after.join() !== before.join()) setShared(MINE, after);
+  }
+
+  render(cx) {
+    const pane = props()?.pane;
+    const visible = Boolean(window()?.visible) && shown(pane);
+    const click = shared(clickKey(pane));
+    const fresh = Boolean(click && click.id !== this.handled);
+    if (fresh) this.handled = click.id;
+    if (fresh || (visible && !this.shown)) {
+      cx.spawn(async (cx) => {
+        if (fresh) this.mode = click.action === "show-terminal" ? "terminal" : "chat";
+        this.publish();
+        cx.notify();
+      });
+    }
+    this.shown = visible;
+    return div().size_full().child(this.mode === "chat" ? "the chat" : "the terminal");
+  }
+
+  async close() {
+    const pane = props()?.pane;
+    if (pane) setShared(controlsKey(pane), null);
+  }
+}
+```
+
+Publish again whenever a control's state changes, as `render` does after a click, so the header shows the new state at once.
+
+### A publisher with no pane of its own
+
+A mod can publish for other panes from one copy that has no pane of its own: a block of 0px, with props such as `{"housekeeping": true}` and no `pane`. That copy may itself be hidden, and it cannot rely on `render`. Nobody has measured whether Herdr renders a hidden or 0px copy when `spaces()` changes, when a shared value changes, or when the window turns visible. So the copy does all of its work on one short `cx.timer` tick, such as every 250 ms.
+
+Unmeasured: Herdr's `AGENTS.md` says that a copy starts the first time it shows, and that a started copy's timers keep running while it is hidden. Nobody has measured whether a 0px block counts as shown. So nobody knows whether a 0px block's copy starts, or whether its timer runs. This shape depends on that timer. Check that the tick runs in your Herdr before you rely on this shape.
+
+In each tick:
+
+1. List the panes it publishes for from `panes()`, such as each pane whose `mod` is your mod.
+2. Sweep the gone panes. Keep the panes you publish for in a list under a shared key of your own, such as `<mod>.header-panes`. For each pane in that list that `panes()` no longer lists, write `null` to its controls key and to its click key. Then write the list again without those panes.
+3. Read each pane's click key. When the copy first meets a pane, take the record's current `id` as handled, because the store keeps the last click from before a restart. When a record's `id` differs from the last one handled for that pane, act on it.
+4. A pane counts as shown when `window()?.visible` is true and `shown(pane)` is true. Publish a shown pane when it was not shown at the last tick, or when you acted on a click for it, and add the pane to your list. A pane that is not shown gets its new state when it shows again.
+5. Every 10 seconds, renew only the panes that are shown while the window is visible. Leave the entries of all other panes to run out.
+
+These reads redraw nothing: `panes()`, `spaces()`, `window()` and `shared()`. Herdr names a shared write and `cx.notify()` as what redraws. So a tick that finds nothing new costs no redraw, and the copy writes only when a pane shows, a click arrives, a renewal is due or a pane is gone. A 0px copy draws nothing, so it never calls `cx.notify()`.
+
+Publish from one shape per mod: either a pane mod for its own pane, or one copy with no pane for all of them. Both shapes write the same keys. In `close()`, write `null` to the controls of every pane in your list.
+
+### Example publisher with no pane of its own
+
+A 0px block of the `my-chat` mod that publishes the Chat | Terminal switch for every `my-chat` pane. It acts on a click by keeping the pane's mode and publishing the new state. How the pane itself learns of the change is your mod's own business:
+
+```js
+import { View, div } from "gpui-kit";
+import { panes, shared, setShared, spaces, window } from "herdr";
+
+const MOD = "my-chat";
+const PUBLISHERS = "glass.header.publishers";
+const MINE = `${MOD}.header-panes`;
+const controlsKey = pane => `glass.header.controls.${MOD}.${pane}`;
+const clickKey = pane => `glass.header.click.${MOD}.${pane}`;
+const list = value => (Array.isArray(value) ? value : []);
+
+const shown = pane => {
+  const p = panes().find(item => item.pane === pane);
+  const tab = spaces().find(space => space.active)?.tabs.find(item => item.id === p?.tab);
+  return Boolean(tab?.active && (!tab.zoomed || p.zoomed));
+};
+
+export default class MyChatHousekeeping extends View {
+  init(_props, cx) {
+    this.handled = new Map();
+    this.modes = new Map();
+    this.seen = new Set();
+    this.renewed = Date.now();
+    cx.timer.every(250, () => this.tick());
+  }
+
+  tick() {
+    const live = panes().filter(p => p.mod === MOD).map(p => p.pane);
+    this.sweep(live);
+    const visible = Boolean(window()?.visible);
+    const renew = Date.now() - this.renewed >= 10_000;
+    if (renew) this.renewed = Date.now();
+    for (const pane of live) {
+      const click = shared(clickKey(pane));
+      const fresh = this.handled.has(pane) && Boolean(click) && click.id !== this.handled.get(pane);
+      this.handled.set(pane, click?.id);
+      if (fresh) this.modes.set(pane, click.action === "show-terminal" ? "terminal" : "chat");
+      const now = visible && shown(pane);
+      if (now && (fresh || renew || !this.seen.has(pane))) this.publish(pane);
+      if (now) this.seen.add(pane);
+      else this.seen.delete(pane);
+    }
+  }
+
+  sweep(live) {
+    for (const pane of this.handled.keys()) {
+      if (!live.includes(pane)) [this.handled, this.modes, this.seen].forEach(known => known.delete(pane));
+    }
+    const before = list(shared(MINE));
+    const gone = before.filter(pane => !live.includes(pane));
+    for (const pane of gone) {
+      setShared(controlsKey(pane), null);
+      setShared(clickKey(pane), null);
+    }
+    if (gone.length) setShared(MINE, before.filter(pane => live.includes(pane)));
+  }
+
+  publish(pane) {
+    const names = list(shared(PUBLISHERS));
+    if (!names.includes(MOD)) setShared(PUBLISHERS, [...names, MOD]);
+    const mine = list(shared(MINE));
+    if (!mine.includes(pane)) setShared(MINE, [...mine, pane]);
+    const mode = this.modes.get(pane) ?? "chat";
+    setShared(controlsKey(pane), {
+      expires: Date.now() + 30_000,
+      controls: [
+        { id: "chat", label: "Chat", action: "show-chat", on: mode === "chat" },
+        { id: "terminal", label: "Terminal", action: "show-terminal", on: mode === "terminal" },
+      ],
+    });
+  }
+
+  render() {
+    return div();
+  }
+
+  async close() {
+    for (const pane of list(shared(MINE))) setShared(controlsKey(pane), null);
+  }
+}
+```
+
+## Install
+
+Your Herdr agent can install it for you. Give it this folder's address,
+https://github.com/mike-bronner/herdr-extensions/tree/main/glass-layout.
+
+1. Clone the repo:
+
+   ```sh
+   git clone https://github.com/mike-bronner/herdr-extensions.git
+   ```
+
+2. Run the install step:
+
+   ```sh
+   sh herdr-extensions/glass-layout/install.sh
+   ```
+
+   It copies the layout, its themes and its `glass` mod into `~/.config/herdr-app`, or into `HERDR_APP_HOME` when that is set. It also copies each mod of this repo that Glass uses, from that mod's own folder: `side-panels` from this folder, `agent-inbox`, `sheet-tabs-browser` and `browser` from `browser-panel`, `usage` and `copy-indicator`. Then it runs `herdr-app check` on each mod it copied. It replaces files of the same names, so your own `glass.json`, or a mod you changed with one of those names, is overwritten. It stops before it copies anything if one of those mod folders is a symlink, and leaves every other mod as it is. At the end it names the mods it cannot install.
+
+   If you already have a Glass layout whose pane header is `agent-chat-pane`, this step replaces that header with the `glass` mod. Your Glass then loses the functions the list above names, until agent-chat's work for Glass lands.
+
+3. Switch to it with `herdr-app do layout.switch '{"name":"glass"}'`, or pick "Glass" in Settings. Make sure `herdr-app status` lists no errors.
+
+Herdr ships `sheet-side`, `files` and `changes`. Three mods Glass uses are not in this repo, so the install step cannot bring them:
+
+- `desktop-notifications` from benjaminsicard's [herdr-mods](https://github.com/benjaminsicard/herdr-mods), and the earlier `dock-badge` mod. [`notification-badge`](../notification-badge)'s `agent-alerts` does both: to use it, replace those two blocks in the layout with one `agent-alerts` block.
+- `branch-pr`, the Pull requests card. Without it the card has nothing to show.
+
+Your own layout stays as it was. `ctrl-shift-l` switches back. To remove Glass, delete `glass.json` and `glass.svg` from `layouts/`, the two themes, and the `glass` and `side-panels` mods.

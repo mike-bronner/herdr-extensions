@@ -1,0 +1,98 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const read = (path) => JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"));
+const layout = read("layouts/glass.json");
+const themes = Object.values(layout.theme).map((name) => [name, read(`themes/${name}.json`)]);
+
+const parse = (hex) => {
+  assert.match(hex, /^#[0-9a-f]{6}([0-9a-f]{2})?$/i, `${hex} is not #rrggbb or #rrggbbaa`);
+  const n = (i) => parseInt(hex.slice(i, i + 2), 16) / 255;
+  return { rgb: [n(1), n(3), n(5)], alpha: hex.length === 9 ? n(7) : 1 };
+};
+const over = (hex, ground) => {
+  const { rgb, alpha } = parse(hex);
+  return rgb.map((c, i) => alpha * c + (1 - alpha) * ground[i]);
+};
+const luminance = (rgb) => {
+  const [r, g, b] = rgb.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const ratio = (a, b) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+const find = (node, id) => node.id === id ? node : (node.children ?? []).map((c) => find(c, id)).find(Boolean);
+
+const TEXT = ["foreground", "muted", "dim", "idle", "unknown", "accent", "working", "blocked", "done"];
+const grounds = (c) => ({ "a content card": parse(c.surface).rgb });
+const rows = (c) => {
+  const card = parse(c.surface).rgb;
+  return {
+    "a hovered row on a content card": over(c.hover, card),
+    "a selected row on a content card": over(c.selected, card),
+  };
+};
+
+test("the layout names a light and a dark theme, and both ship in themes/", () => {
+  assert.deepEqual(Object.keys(layout.theme).sort(), ["dark", "light"]);
+  assert.equal(themes.length, 2);
+});
+
+for (const [name, theme] of themes) {
+  const c = theme.colors;
+
+  test(`${name}: the content grounds are opaque, so their text never depends on the desktop`, () => {
+    for (const id of ["sheet", "main", "pull-requests"]) {
+      const key = find(layout, id).background ?? find(layout, "sheet").background;
+      assert.equal(parse(c[key]).alpha, 1, `${id} paints ${key} = ${c[key]}`);
+    }
+    const pane = find(layout, "main").content.pane.background;
+    assert.equal(parse(c[pane]).alpha, 1, `panes paint ${pane} = ${c[pane]}`);
+  });
+
+  for (const [ground, rgb] of Object.entries(grounds(c))) {
+    test(`${name}: every text color passes 4.5:1 on ${ground}`, () => {
+      for (const key of TEXT) {
+        const r = ratio(parse(c[key]).rgb, rgb);
+        assert.ok(r >= 4.5, `${key} ${c[key]} is ${r.toFixed(2)}:1`);
+      }
+    });
+  }
+
+  for (const [ground, rgb] of Object.entries(rows(c))) {
+    test(`${name}: every text color passes 4.5:1 on ${ground}`, () => {
+      for (const key of TEXT) {
+        const r = ratio(parse(c[key]).rgb, rgb);
+        assert.ok(r >= 4.5, `${key} ${c[key]} is ${r.toFixed(2)}:1`);
+      }
+    });
+  }
+
+  test(`${name}: the keyboard focus ring passes 3:1 on every ground and every row, and accent_foreground passes 3:1 on accent`, () => {
+    for (const [ground, rgb] of Object.entries({ ...grounds(c), ...rows(c) })) {
+      for (const key of ["ring", "accent"]) {
+        const r = ratio(parse(c[key]).rgb, rgb);
+        assert.ok(r >= 3, `${key} ${c[key]} is ${r.toFixed(2)}:1 on ${ground}`);
+      }
+    }
+    const r = ratio(parse(c.accent_foreground).rgb, parse(c.accent).rgb);
+    assert.ok(r >= 3, `accent_foreground on accent is ${r.toFixed(2)}:1`);
+  });
+
+  test(`${name}: ink on filled colors passes 4.5:1`, () => {
+    for (const [ink, fill] of [["accent_foreground", "accent"], ["solid_foreground", "solid"], ["surface", "blocked"]]) {
+      const r = ratio(parse(c[ink]).rgb, parse(c[fill]).rgb);
+      assert.ok(r >= 4.5, `${ink} on ${fill} is ${r.toFixed(2)}:1`);
+    }
+  });
+
+  test(`${name}: terminal text passes 4.5:1 on the terminal background`, () => {
+    for (const key of ["foreground", "terminal_foreground"]) {
+      const ink = key === "foreground" ? theme.foreground : c[key];
+      const r = ratio(parse(ink).rgb, parse(theme.background).rgb);
+      assert.ok(r >= 4.5, `${key} ${ink} is ${r.toFixed(2)}:1`);
+    }
+  });
+}
