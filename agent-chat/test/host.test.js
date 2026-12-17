@@ -231,7 +231,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.18.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.19.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -1317,6 +1317,24 @@ test("Claude Code gets CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1 over the host's o
   await ask(ctx, { cmd: "bang", command: 'printf "$CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"' });
   const result = await waitFor(() => kinds(log(ctx), "bang_result")[0]);
   assert.equal(result.stdout, "0");
+});
+
+for (const args of [["run", "--id", ID], ["run", "--id", ID, "--resume"]]) {
+  test(`Claude Code gets WORKBENCH_ATTENDED_HOST=herdr-agent-chat over the host's own value: ${args.join(" ")}`, async (t) => {
+    const ctx = setup(t);
+    const [{ argv, env: child }] = (await host(ctx, args, { env: { WORKBENCH_ATTENDED_HOST: "terminal" } })).record;
+    assert.equal(flag(argv, "resume"), args.includes("--resume") ? ID : undefined);
+    assert.equal(child.WORKBENCH_ATTENDED_HOST, "herdr-agent-chat");
+  });
+}
+
+test("a ! line keeps the host's own WORKBENCH_ATTENDED_HOST while Claude Code gets herdr-agent-chat", async (t) => {
+  const { ctx, run } = await session(t, [], { env: { PATH: TEST_PATH, WORKBENCH_ATTENDED_HOST: "terminal" } });
+  const [{ env: child }] = run.record();
+  assert.equal(child.WORKBENCH_ATTENDED_HOST, "herdr-agent-chat");
+  await ask(ctx, { cmd: "bang", command: 'printf "$WORKBENCH_ATTENDED_HOST"' });
+  const result = await waitFor(() => kinds(log(ctx), "bang_result")[0]);
+  assert.equal(result.stdout, "terminal");
 });
 
 function fakeMise(ctx, script, bin = join(ctx.base, "bin")) {
@@ -4228,7 +4246,7 @@ test("a running host names its push port and token in state.json, pushes each lo
   await client.opened;
   client.send({ t: "hello", token: target.token });
   const [welcome] = await client.next(1);
-  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.18.0" });
+  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.19.0" });
   client.socket.addEventListener("message", (event) => client.send({ t: "ack", n: JSON.parse(event.data).n }));
   const id = command(ctx, { cmd: "unqueue", qid: randomUUID() });
   const pushed = await waitFor(() => client.frames.find((frame) => frame.t === "line" && JSON.parse(frame.text).cmd_id === id));

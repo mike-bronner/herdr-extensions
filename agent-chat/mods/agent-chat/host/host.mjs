@@ -1833,7 +1833,7 @@ async function run(args) {
           extraArgs: { "replay-user-messages": null },
           canUseTool: (toolName, toolInput, options) => talk.request(toolName, toolInput, options),
           stderr: takeStderr,
-          env: { ...childEnv(), CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
+          env: { ...childEnv(), CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", WORKBENCH_ATTENDED_HOST: "herdr-agent-chat" },
         },
       });
       let response;

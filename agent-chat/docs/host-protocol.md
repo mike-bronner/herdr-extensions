@@ -366,7 +366,8 @@ the inbox, and these options:
   "warn"` and `source: "claude-stderr"`. The host also keeps the newest
   8 KiB of stderr to tell why Claude Code failed.
 - `env`: the child environment below, with
-  `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` added.
+  `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` and
+  `WORKBENCH_ATTENDED_HOST=herdr-agent-chat` added.
 
 The host reads the folder's settings before it starts Claude Code, with the
 SDK's `resolveSettings` for the same `settingSources` and `cwd`, after
@@ -403,6 +404,14 @@ Code session that started the host nor the identity of the host's
 terminal. Everything else passes through. `!` lines get the same
 environment. The host adds `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` for
 Claude Code only.
+
+The host also sets `WORKBENCH_ATTENDED_HOST=herdr-agent-chat` for Claude
+Code only, over any value in its own environment, for a new session and a
+resume alike. The SDK starts Claude Code with
+`CLAUDE_CODE_ENTRYPOINT=sdk-ts` and `CLAUDE_CODE_CHILD_SESSION=1`, so
+workbench-core would read the session as an unattended `-p` run and refuse
+actions the user types in the chat, such as a release. workbench-core
+0.74.0 and later read a session that starts with this value as attended.
 
 ### Exit
 
