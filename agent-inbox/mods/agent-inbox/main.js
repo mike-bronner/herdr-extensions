@@ -1,12 +1,13 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { checking, keys, layout, nextCommand, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
+import { appHome, checking, keys, layout, nextCommand, openOverlay, props, readTextFile, run, spaces, theme, updates, window } from "herdr";
 import { AgentList, allAgents, ring, sourceList } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 const NEW_CHAT = "agent-inbox-new-chat";
+const CHAT_MOD = "mods/agent-chat/main.js";
 const EXPAND = "sheet-agents-expand";
 const FOCUS_WATCH_MS = 100;
 const openNewChat = () => openOverlay({ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { draft: true } } });
@@ -26,6 +27,13 @@ export default class SheetSide extends View {
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
       this.focus = cx.focus_handle();
+      this.chat = false;
+      cx.spawn(async cx => {
+        const text = await Promise.resolve().then(() => readTextFile(`${appHome()}/${CHAT_MOD}`)).catch(() => null);
+        if (typeof text !== "string") return;
+        this.chat = true;
+        cx.notify();
+      });
       if (persist) cx.spawn(async cx => {
         for (;;) {
           if (await nextCommand() !== "focus") continue;
@@ -164,7 +172,7 @@ export default class SheetSide extends View {
   }
 
   agentList(t, narrow) {
-    const lead = [{ id: NEW_CHAT, controls: [{ id: NEW_CHAT, act: openNewChat }] }];
+    const lead = this.chat ? [{ id: NEW_CHAT, controls: [{ id: NEW_CHAT, act: openNewChat }] }] : [];
     const tail = narrow ? [{ id: EXPAND, controls: [{ id: EXPAND, act: toggleSidebar }] }] : [];
     const rows = this.agents.rows(t, narrow, { flat: this.flat, keyboard: Boolean(this.focus?.is_focused()), lead, tail });
     return v_flex().id("sheet-agents-list").size_full().min_h(0).text_size(13)
@@ -172,7 +180,7 @@ export default class SheetSide extends View {
       .on_key_down((e, cx) => this.agentKey(e, cx))
       .on_mouse_down("left", (_e, cx) => this.watchFocus(cx))
       .child(this.heading(t, narrow ? "" : this.agentsTitle(t)).mx(narrow ? 0 : 8).mt(6)
-        .when(narrow, el => el.justify_center().px(0)).child(this.newChat(t)))
+        .when(narrow, el => el.justify_center().px(0)).when(Boolean(this.chat), el => el.child(this.newChat(t))))
       .when(!narrow && allAgents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))

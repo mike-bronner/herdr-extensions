@@ -145,6 +145,29 @@ test("the chat status lookup in agent-inbox matches agent-chat-pane's pair.js on
   for (const record of [{ chat1: { session: SESSION } }, { chat1: { session: "nope" } }, null, [], { chat1: null }]) assert.equal(hostedOf(record, "chat1"), pair.hostedOf(record, "chat1"));
 });
 
+test("the chat status lookup reads each host shape on its own: working and blocked as they are, an idle host done only after a positive whole turn it has not seen, and nothing for any other status", () => {
+  const cases = [
+    [host(), "working"], [host({ status: "blocked" }), "blocked"],
+    [host({ status: "idle", turn: 2 }), "done"], [host({ status: "idle", turn: 2, labels: { [SESSION_LABEL]: SESSION, [SEEN_LABEL]: "2" } }), "idle"],
+    [host({ status: "idle", turn: 2, labels: null }), "done"], [host({ status: "idle", turn: 3, labels: { [SEEN_LABEL]: "2" } }), "done"],
+    [host({ status: "idle", turn: 0 }), "idle"], [host({ status: "idle", turn: -1 }), "idle"], [host({ status: "idle", turn: 2.5 }), "idle"], [host({ status: "idle", turn: "2" }), "idle"], [host({ status: "idle", turn: undefined }), "idle"],
+    [host({ status: "done" }), null], [host({ status: "error" }), null], [host({ status: null }), null], [host({ status: undefined }), null], [{ address: "t0", state: "live" }, null], [null, null], [undefined, null],
+  ];
+  for (const [shape, status] of cases) assert.equal(chatStatus(shape), status, JSON.stringify(shape));
+});
+
+test("the chat host lookup finds only a live terminal labelled with the session, and the hosted lookup returns a pane's session only when it is a UUID", () => {
+  assert.equal(chatHost([{ address: "t0", state: "live" }, host()], SESSION)?.address, "t9");
+  assert.equal(chatHost([null, 7, { state: "live" }, host()], SESSION)?.address, "t9");
+  for (const [list, session] of [[[host({ state: "finished" })], SESSION], [[host({ labels: { [SESSION_LABEL]: OTHER } })], SESSION], [[host({ labels: null })], SESSION], [[host()], "nope"], [[host()], null], [[], SESSION], [null, SESSION], [undefined, SESSION], [{ t9: host() }, SESSION]]) {
+    assert.equal(chatHost(list, session), null, JSON.stringify([list, session]));
+  }
+  assert.equal(hostedOf({ chat1: { session: SESSION, machine: null } }, "chat1"), SESSION);
+  for (const record of [null, undefined, [], {}, "chat1", { chat1: null }, { chat1: {} }, { chat1: { session: "nope" } }, { chat1: { session: 7 } }, { chat2: { session: SESSION } }, [{ session: SESSION }]]) {
+    assert.equal(hostedOf(record, "chat1"), null, JSON.stringify(record));
+  }
+});
+
 test("each open chat pane becomes an agent row with its host's status, its own pane, its space and tab, the host's title and the chat icon", () => {
   assert.deepEqual(chatAgents(inputs()), [{
     address: "t9", pane: "chat1", space: "s1", space_name: "acme-shop", tab: "tab1", tab_index: 1, tab_name: "1",
@@ -709,7 +732,25 @@ test("an idle row is drawn only when idle.open is stored as \"true\"", () => {
   }
 });
 
-function sidebar(narrow) {
+const CHAT_MAIN = "/Users/mike/.config/herdr-app/mods/agent-chat/main.js";
+
+async function chatSide(read) {
+  globalThis.host.props = () => ({ part: "agents" });
+  globalThis.host.checking = () => true;
+  const reads = [];
+  globalThis.host.readTextFile = (path) => { reads.push(path); return read(path); };
+  const jobs = [];
+  const context = { notified: 0, notify() { context.notified += 1; }, spawn: (job) => jobs.push(job), timer: { every() {}, after() {} },
+    focus_handle: () => ({ is_focused: () => true, focus() {} }) };
+  const side = new SheetSide();
+  side.init({}, context);
+  await Promise.all(jobs.map((job) => job(context)));
+  return { side, context, reads };
+}
+
+const installed = (path) => Promise.resolve(path === CHAT_MAIN ? "export default class {}" : null);
+
+function sidebar(narrow, side) {
   globalThis.ids = [];
   globalThis.drawn = [];
   globalThis.icons = [];
@@ -719,8 +760,6 @@ function sidebar(narrow) {
   globalThis.said = [];
   live.overlays = [];
   globalThis.host.openOverlay = (spec) => { live.overlays.push(spec); return null; };
-  const side = new SheetSide();
-  side.agents = newList();
   side.agentList(theme, narrow);
   return { ids: globalThis.ids, icons: globalThis.icons, clicks: globalThis.clicks, tips: globalThis.tips, said: globalThis.said };
 }
@@ -730,13 +769,14 @@ const saidBy = (said, id) => said.filter(([at]) => at === id).map(([, kind, valu
 
 const ACTIVE_SPACES = () => [{ ...live.spaces[0] }, { ...live.spaces[1], active: true }];
 
-test("a click on the plus button asks agent-chat for a New chat pane with its draft open request, in the full list and on the rail, with or without an active space", () => {
+test("a click on the plus button asks agent-chat for a New chat pane with its draft open request, in the full list and on the rail, with or without an active space", async () => {
+  const { side } = await chatSide(installed);
   for (const spaces of [ACTIVE_SPACES(), live.spaces.map((s) => ({ ...s, active: false })), []]) {
     live.spaces = spaces;
     for (const narrow of [false, true]) {
       live.commands = [];
       live.overlays = [];
-      const { ids, icons, clicks, said } = sidebar(narrow);
+      const { ids, icons, clicks, said } = sidebar(narrow, side);
       const at = `${spaces.length} spaces, active ${spaces.some((s) => s.active)}, narrow ${narrow}`;
       assert.ok(ids.includes(NEW_CHAT), `${at}: the button is drawn`);
       assert.ok(icons.includes("mods/workspace-chrome/plus.svg"), `${at}: the plus icon`);
@@ -745,6 +785,40 @@ test("a click on the plus button asks agent-chat for a New chat pane with its dr
       clicks.get(NEW_CHAT)();
       assert.deepEqual(live.overlays, [{ mod: "agent-chat", kind: "window", frame: "none", width: 1, height: 1, props: { open: { draft: true } } }], at);
       assert.deepEqual(live.commands, [], `${at}: agent-chat picks the space, so no Herdr command runs here`);
+    }
+  }
+});
+
+test("with agent-chat's mod installed, the agents heading draws the new chat button and the keyboard reaches it before the first section, in the full list and on the rail", async () => {
+  const { side, context, reads } = await chatSide(installed);
+  assert.deepEqual(reads, [CHAT_MAIN]);
+  assert.equal(context.notified, 1, "finding the mod redraws the list");
+  for (const narrow of [false, true]) {
+    const { ids } = sidebar(narrow, side);
+    assert.ok(ids.includes(NEW_CHAT), `narrow ${narrow}: the button is drawn`);
+    assert.equal(side.agents.controls()[0].id, NEW_CHAT, `narrow ${narrow}: the button is the first keyboard stop`);
+  }
+});
+
+test("without agent-chat's mod, or when its folder cannot be read, the agents heading draws no new chat button and the keyboard has no stop for it, in the full list and on the rail", async () => {
+  const reads = {
+    "an absent file": () => Promise.resolve(null),
+    "a rejected read": () => Promise.reject(new Error("unreadable")),
+    "a read that throws": () => { throw new Error("unreadable"); },
+    "a read that returns no text": () => Promise.resolve(undefined),
+  };
+  for (const [name, read] of Object.entries(reads)) {
+    const { side, context } = await chatSide(read);
+    assert.equal(context.notified, 0, `${name}: nothing to redraw`);
+    for (const narrow of [false, true]) {
+      live.overlays = [];
+      const { ids } = sidebar(narrow, side);
+      assert.ok(!ids.includes(NEW_CHAT), `${name}, narrow ${narrow}: no button`);
+      assert.ok(!side.agents.controls().some((c) => c.id === NEW_CHAT), `${name}, narrow ${narrow}: no keyboard stop`);
+      side.agents.resolve();
+      for (let i = 0; i < 50 && side.agents.key({ key: "tab", modifiers: { shift: true } }, cx); i += 1);
+      assert.notEqual(side.agents.at.id, NEW_CHAT, `${name}, narrow ${narrow}: Shift-Tab stops short of it`);
+      assert.deepEqual(live.overlays, [], `${name}, narrow ${narrow}: nothing opens agent-chat`);
     }
   }
 });
@@ -2150,14 +2224,12 @@ test("the Idle spaces heading, Close all, each idle space and its Close are reac
   assert.equal(list.idleSpacesOpen, false, "Enter on the heading folds it");
 });
 
-test("on the rail each agent and the expand control are reached by keyboard, and Enter on the expand control opens the sidebar", () => {
+test("on the rail each agent and the expand control are reached by keyboard, and Enter on the expand control opens the sidebar", async () => {
+  const { side } = await chatSide(installed);
   live.store.layout = "mine";
   globalThis.host.layout = () => ({ id: "root", children: [{ id: "sidebar", size: { px: 44 } }] });
   globalThis.host.window = () => ({ visible: true, platform: "linux" });
   globalThis.host.layoutOptions = () => ({});
-  const side = new SheetSide();
-  side.agents = newList();
-  side.focus = { is_focused: () => true, focus() {} };
   paint();
   side.agentList(theme, true);
   side.agents.resolve();
