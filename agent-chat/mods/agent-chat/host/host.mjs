@@ -2148,16 +2148,36 @@ async function* transcriptEntries(path, halted) {
   }
 }
 
-async function liveChain(path, halted) {
+const contentBlocks = (entry) => (entry.isSidechain !== true && Array.isArray(entry.message?.content) ? entry.message.content.filter(isObject) : []);
+const callIds = (entry) => contentBlocks(entry).filter((block) => block.type === "tool_use" && typeof block.id === "string").map((block) => block.id);
+
+function resultIds(entry) {
+  const blocks = contentBlocks(entry);
+  const answers = blocks.length > 0 && blocks.length === entry.message.content.length && blocks.every((block) => block.type === "tool_result" && typeof block.tool_use_id === "string");
+  return answers ? blocks.map((block) => block.tool_use_id) : [];
+}
+
+export async function liveChain(path, halted) {
   const parents = new Map();
+  const calls = new Map();
+  const results = new Map();
   let leaf = null;
   for await (const entry of transcriptEntries(path, halted)) {
     if (typeof entry.uuid !== "string") continue;
     parents.set(entry.uuid, entry.type === "system" && entry.subtype === "compact_boundary" ? entry.logicalParentUuid : entry.parentUuid);
     if ((entry.type === "user" || entry.type === "assistant") && entry.isSidechain !== true) leaf = entry.uuid;
+    const ids = entry.type === "assistant" ? callIds(entry) : entry.type === "user" ? resultIds(entry) : [];
+    if (ids.length) (entry.type === "assistant" ? calls : results).set(entry.uuid, ids);
   }
   const live = new Set();
   for (let uuid = leaf; parents.has(uuid) && !live.has(uuid); uuid = parents.get(uuid)) live.add(uuid);
+  const called = new Set([...live].flatMap((uuid) => calls.get(uuid) ?? []));
+  const answered = new Set([...live].flatMap((uuid) => results.get(uuid) ?? []));
+  for (const [uuid, ids] of results) {
+    if (live.has(uuid) || !ids.every((id) => called.has(id) && !answered.has(id))) continue;
+    live.add(uuid);
+    for (const id of ids) answered.add(id);
+  }
   return live;
 }
 

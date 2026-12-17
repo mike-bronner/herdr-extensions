@@ -231,7 +231,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.16.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.17.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -848,6 +848,102 @@ test("a rewound transcript replays only the chain from the newest user or assist
   await host(ctx, ["run", "--id", ID, "--resume"]);
   assert.deepEqual(uuidsOf(log(ctx)), [1, 2, 5, 6].map(entryId));
   assert.deepEqual(endOf(log(ctx)), { kind: "history_end", count: 4, skipped: 0 });
+});
+
+const call = (id) => ({ type: "tool_use", id, name: "Bash", input: { command: "true" } });
+const answer = (id) => ({ type: "tool_result", tool_use_id: id, content: `ok ${id}` });
+
+async function chainOf(t, entries) {
+  const { liveChain } = await import(join(SOURCE, "host.mjs"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-chat-chain-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "transcript.jsonl");
+  writeFileSync(path, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  return [...(await liveChain(path, () => false))].sort();
+}
+
+test("the host writes the off-chain results of parallel tool calls as history lines under their calls, in file order, with their tool_use_result and the history_end count", async (t) => {
+  const ctx = setup(t);
+  const tool = { stdout: "ok", stderr: "", interrupted: false };
+  writeTranscript(ctx, ID, [
+    userEntry(1, "go", { parentUuid: null }),
+    assistantEntry(2, [call("toolu_a")], { parentUuid: entryId(1) }),
+    assistantEntry(3, [call("toolu_b")], { parentUuid: entryId(2) }),
+    assistantEntry(4, [call("toolu_c")], { parentUuid: entryId(3) }),
+    userEntry(5, [answer("toolu_b")], { parentUuid: entryId(3), toolUseResult: tool }),
+    userEntry(6, [answer("toolu_a")], { parentUuid: entryId(2) }),
+    { type: "attachment", attachment: { type: "hook_success" }, parentUuid: entryId(6), uuid: entryId(7), sessionId: ID },
+    userEntry(8, [answer("toolu_c")], { parentUuid: entryId(4) }),
+    assistantEntry(9, undefined, { parentUuid: entryId(8) }),
+  ]);
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  const replayed = historyOf(log(ctx));
+  assert.deepEqual(replayed.map((msg) => msg.uuid), [1, 2, 3, 4, 5, 6, 8, 9].map(entryId));
+  assert.deepEqual(replayed.filter((msg) => msg.type === "user").slice(1).map((msg) => msg.message.content), [[answer("toolu_b")], [answer("toolu_a")], [answer("toolu_c")]]);
+  assert.deepEqual(replayed[4].tool_use_result, tool);
+  assert.deepEqual(endOf(log(ctx)), { kind: "history_end", count: 8, skipped: 0 });
+});
+
+test("the host replays the valid entries with no warn notice when user entries carry no message, a null message or null content, since only the host process writes the notice and history_end", async (t) => {
+  const ctx = setup(t);
+  const bare = (n, extra) => ({ isSidechain: false, type: "user", uuid: entryId(n), parentUuid: entryId(2), sessionId: ID, ...extra });
+  writeTranscript(ctx, ID, [
+    userEntry(1, "go", { parentUuid: null }),
+    assistantEntry(2, [call("toolu_a")], { parentUuid: entryId(1) }),
+    bare(3, {}),
+    bare(4, { message: null }),
+    bare(5, { message: { role: "user", content: null } }),
+    userEntry(6, [answer("toolu_a")], { parentUuid: entryId(2) }),
+    assistantEntry(7, undefined, { parentUuid: entryId(6) }),
+  ]);
+  await host(ctx, ["run", "--id", ID, "--resume"]);
+  assert.deepEqual(uuidsOf(log(ctx)), [1, 2, 6, 7].map(entryId));
+  assert.deepEqual(endOf(log(ctx)), { kind: "history_end", count: 4, skipped: 0 });
+  assert.deepEqual(kinds(log(ctx), "notice"), []);
+});
+
+test("liveChain adds an off-chain entry that answers several live calls, but not one that also answers a call never made, nor a later duplicate", async (t) => {
+  const live = await chainOf(t, [
+    userEntry(1, "go", { parentUuid: null }),
+    assistantEntry(2, [call("toolu_a"), call("toolu_b")], { parentUuid: entryId(1) }),
+    userEntry(3, [answer("toolu_a"), answer("toolu_x")], { parentUuid: entryId(2) }),
+    userEntry(4, [answer("toolu_a"), answer("toolu_b")], { parentUuid: entryId(2) }),
+    userEntry(5, [answer("toolu_b")], { parentUuid: entryId(2) }),
+    assistantEntry(6, undefined, { parentUuid: entryId(2) }),
+  ]);
+  assert.deepEqual(live, [1, 2, 4, 6].map(entryId));
+});
+
+test("liveChain adds no off-chain entry with a non-string tool_use_id, an answer to a call whose id is not a string, or a null block, and does not throw", async (t) => {
+  const live = await chainOf(t, [
+    userEntry(1, "go", { parentUuid: null }),
+    assistantEntry(2, [call("toolu_a"), { type: "tool_use", id: 7, name: "Bash", input: {} }, null], { parentUuid: entryId(1) }),
+    userEntry(3, [{ type: "tool_result", tool_use_id: 7, content: "x" }], { parentUuid: entryId(2) }),
+    userEntry(4, [answer("7")], { parentUuid: entryId(2) }),
+    userEntry(5, [answer("toolu_a"), null], { parentUuid: entryId(2) }),
+    assistantEntry(6, undefined, { parentUuid: entryId(2) }),
+  ]);
+  assert.deepEqual(live, [1, 2, 6].map(entryId));
+});
+
+test("liveChain adds an off-chain tool result only when every block answers a live call the chain leaves unanswered, so rewound, duplicate, mixed and sidechain results stay out", async (t) => {
+  const live = await chainOf(t, [
+    userEntry(1, "first", { parentUuid: null }),
+    assistantEntry(2, [call("toolu_1")], { parentUuid: entryId(1) }),
+    userEntry(3, [answer("toolu_1")], { parentUuid: entryId(2) }),
+    userEntry(4, "abandoned", { parentUuid: entryId(3) }),
+    assistantEntry(5, [call("toolu_2")], { parentUuid: entryId(4) }),
+    userEntry(6, [answer("toolu_2")], { parentUuid: entryId(5) }),
+    userEntry(7, [answer("toolu_1")], { parentUuid: entryId(2) }),
+    userEntry(8, "rewritten", { parentUuid: entryId(3) }),
+    assistantEntry(9, [call("toolu_3"), call("toolu_4"), call("toolu_5")], { parentUuid: entryId(8) }),
+    userEntry(10, [answer("toolu_4"), { type: "text", text: "extra" }], { parentUuid: entryId(9) }),
+    userEntry(11, [answer("toolu_4")], { parentUuid: entryId(9), isSidechain: true }),
+    userEntry(12, [answer("toolu_5")], { parentUuid: entryId(9) }),
+    userEntry(13, [answer("toolu_5")], { parentUuid: entryId(9) }),
+    userEntry(14, [answer("toolu_3")], { parentUuid: entryId(9) }),
+  ]);
+  assert.deepEqual(live, [1, 2, 3, 8, 9, 12, 14].map(entryId));
 });
 
 test("the chain walk stops at a parent the transcript does not hold and at a parent it already visited", async (t) => {

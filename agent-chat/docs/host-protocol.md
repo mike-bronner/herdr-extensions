@@ -1573,6 +1573,19 @@ each compaction.
   A missing or non-string parent ends the walk too. Each entry joins the
   chain at most once, so a malformed transcript cannot loop the walk. This
   leaves out the turns a rewind abandoned, as Claude Code does.
+- The chain then takes in the side-branch tool results. When Claude makes
+  parallel tool calls, Claude Code writes one `assistant` entry per call
+  and links the result of an earlier call to that call's entry, so the
+  result sits off the chain. The first read also keeps the `tool_use` ids
+  of each `assistant` entry, and the `tool_use_id`s of each `user` entry
+  whose content is a non-empty list of `tool_result` blocks with string
+  ids. Sidechain entries, and entries with no message or no content list,
+  are passed over. Such a `user` entry off the chain joins it when each id it
+  answers is a `tool_use` on the chain that no chain entry answers yet.
+  When several entries answer the same call, only the first in file order
+  joins. A result from a rewound turn answers no call on the chain, so it
+  stays out. Entries below a side-branch result, such as its attachments,
+  do not join.
 - The second read writes one `history` line per live-chain entry of type
   `user` or `assistant`, and per `system/compact_boundary`, in file order.
   Other entries are passed over.
