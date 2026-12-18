@@ -319,7 +319,13 @@
             {
               "id": "sheet-split",
               "type": "row",
-              "gap": 10,
+              "gap": 9,
+              "divider": {
+                "width": 1,
+                "color": "#00000000",
+                "hover": "accent",
+                "active": "accent"
+              },
               "children": [
                 {
                   "id": "sheet",

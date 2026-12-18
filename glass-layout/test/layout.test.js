@@ -59,10 +59,17 @@ test("the boundary between the sheet and the side panel can be dragged, within t
   assert.equal(holder("pull-requests").resizable, false);
 });
 
-test("the gap before the side panel is its row's gap, the same size as the gap before Pull requests, so it shows and hides with the panel", () => {
-  assert.equal(holder("panel").gap, byId.get("pull-requests-gap").size.px);
+test("the gap before the side panel is its row's gap and divider, the same size as the gap before Pull requests, so it shows and hides with the panel", () => {
+  const row = holder("panel");
+  assert.equal(row.gap + row.divider.width, byId.get("pull-requests-gap").size.px);
   assert.equal(byId.get("panel-gap"), undefined);
-  assert.equal(holder("panel").divider ?? null, null);
+});
+
+test("the boundary's line is clear at rest and shows only while the pointer is over it or dragging it", () => {
+  const { divider } = holder("panel");
+  assert.match(divider.color, /^#[0-9a-f]{6}00$/i);
+  assert.ok(divider.hover && !/^#[0-9a-f]{6}00$/i.test(divider.hover));
+  assert.ok(divider.active && !/^#[0-9a-f]{6}00$/i.test(divider.active));
 });
 
 test("the side panel card draws its own frame: surface, radius 10, a 1px border line and the small shadow", () => {
