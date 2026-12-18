@@ -504,21 +504,72 @@ test("the palette's focus command puts the keyboard on the open pill, and no oth
   assert.equal(ringOn(panels), "panel-browser");
 });
 
-test("when binding the keys fails, the key handler still moves between the pills, opens one, and leaves down", async () => {
+async function unbound() {
   const { default: Fresh } = await import("../mods/side-panels/main.js?bind-fails");
-  reset();
   cx = makeCx({ bind: () => { throw new Error("no keymap"); } });
   const panels = new Fresh();
   panels.init(null, cx);
+  return panels;
+}
+
+const keyDown = (root, keystroke) => call(find(root, "side-panels"), "on_key_down")[1]({ keystroke, key: keystroke }, cx);
+
+function typed(root, keystroke) {
+  keyDown(root, keystroke);
+  const holder = find(root, holders(root)[0]);
+  const click = holds(holder)?.is_focused() && (keystroke === "enter" || keystroke === "space") && call(holder, "on_click");
+  if (click) click[1]({}, cx);
+}
+
+test("when binding the keys fails, the keys still move between the pills, Enter and Space open and close a pill once per press, and Escape leaves down", async () => {
+  reset();
+  const panels = await unbound();
   cx.handle.focus();
-  const keyDown = (keystroke) => call(find(panels.render(cx), "side-panels"), "on_key_down")[1]({ keystroke, key: keystroke }, cx);
-  keyDown("right");
-  keyDown("enter");
+  typed(panels.render(cx), "right");
+  typed(panels.render(cx), "enter");
   assert.deepEqual(open(), ["changes"]);
+  assert.deepEqual(commands.filter(([name]) => name === "layout.show").length, 1);
   commands = [];
-  keyDown("x");
-  keyDown("escape");
+  typed(panels.render(cx), "space");
+  assert.deepEqual(open(), []);
+  assert.deepEqual(commands, [["layout.hide", { id: "panel" }]]);
+  commands = [];
+  typed(panels.render(cx), "x");
+  typed(panels.render(cx), "escape");
   assert.deepEqual(commands, [["pane.go", { direction: "down" }]]);
+});
+
+test("when binding the keys fails, Enter and Space on a pill or window button that holds the keyboard leave the activation to its click", async () => {
+  for (const [keystrokes, id, command] of [[[], "panel-changes", "layout.hide"], [["tab"], "minimize", "window.minimize"]]) {
+    for (const keystroke of ["enter", "space"]) {
+      reset({ panelHidden: false, panel: "changes" });
+      win = drawn("linux");
+      const panels = await unbound();
+      cx.handle.focus();
+      for (const move of keystrokes) typed(panels.render(cx), move);
+      const root = panels.render(cx);
+      assert.deepEqual(holders(root), [id]);
+      assert.ok(call(find(root, id), "on_click"), id);
+      commands = [];
+      keyDown(root, keystroke);
+      assert.deepEqual(commands, [], `${id} ${keystroke}`);
+      call(find(root, id), "on_click")[1]({}, cx);
+      assert.deepEqual(commands.map(([name]) => name), [command], `${id} ${keystroke}`);
+    }
+  }
+});
+
+test("when binding the keys fails and the keyboard lands on the key holder before a frame rings a button, Enter activates once from the key handler", async () => {
+  reset({ panelHidden: false, panel: "changes" });
+  win = drawn("linux");
+  const panels = await unbound();
+  const root = panels.render(cx);
+  await deliver("focus-last");
+  assert.deepEqual(holders(root), ["side-panel-keys"]);
+  assert.equal(call(find(root, "side-panel-keys"), "on_click"), undefined);
+  commands = [];
+  typed(root, "enter");
+  assert.deepEqual(commands, [["window.minimize", undefined]]);
 });
 
 test("with the keys bound, the key handler leaves every key to the bound actions, so one press acts once", () => {

@@ -224,7 +224,10 @@ export default class SidePanels extends View {
       .child(svg(`mods/sheet-tabs-browser/win-${name}.svg`).size(windows ? 16 : 14));
     return Object.entries(ACTIONS).reduce((el, [name, command]) => el.on_action(name, (_e, cx) => this.key(command, cx)),
       h_flex().id("side-panels").relative().size_full().pr(12).gap(12).items_center().justify_end().key_context(KEY_CONTEXT))
-      .on_key_down((e, cx) => { if (this.keysUnbound && KEYS[e.keystroke]) this.key(KEYS[e.keystroke], cx); })
+      .on_key_down((e, cx) => {
+        const command = KEYS[e.keystroke];
+        if (this.keysUnbound && command && (command !== "activate" || holder === null)) this.key(command, cx);
+      })
       .child(div().id("side-panel-keys").absolute().size(0).when(holder === null, el => el.track_focus(this.focus)))
       .when(this.ids.length > 0, el => el.child(h_flex().id("panel-capsule").h(36).px(4).gap(2).flex_none().items_center().rounded(18)
         .bg(t.raised).border_1().border_color(t.border).shadow_sm()
