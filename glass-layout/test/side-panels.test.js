@@ -35,7 +35,7 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 let stored;
 globalThis.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, String(value)) };
 const { default: SidePanels } = await import("../mods/side-panels/main.js");
-const { BINDINGS, openFill } = await import("../mods/side-panels/group.js");
+const { BINDINGS, landing, openFill } = await import("../mods/side-panels/group.js");
 
 const COLORS = ["background", "surface", "foreground", "muted", "accent", "raised", "hover", "selected", "border"];
 const theme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i + 1).padStart(6, "0")}`]));
@@ -98,6 +98,8 @@ function reset(shape) {
   space = "s1";
   lagging = false;
   placed = null;
+  landing.grip = null;
+  landing.pills = null;
   tree = glass(shape);
   host = {
     spaces: () => ["s1", "s2"].map((id) => ({ id, active: id === space, tabs: [] })),
@@ -769,52 +771,109 @@ test("a press the grip cannot measure, or on a panel without a px size, a min or
 const settle = () => new Promise(setImmediate);
 const fireTimers = () => { for (const fire of timers.splice(0)) fire(cx); };
 
-function pillsAndGrip(gripFirst) {
+function landingCopies(gripFirst) {
   reset({ panelHidden: false, panel: "changes" });
   cx = makeCx();
-  const pills = new SidePanels();
-  const grip = gripFirst ? gripView() : null;
-  pills.init(null, cx);
-  const copies = [grip ?? gripView(), pills];
-  for (const copy of copies) copy.render(cx);
+  const copies = {};
+  for (const name of gripFirst ? ["grip", "pills"] : ["pills", "grip"]) {
+    const copy = name === "grip" ? gripView() : new SidePanels();
+    if (name === "pills") copy.init(null, cx);
+    copies[name] = { copy, waits: queue.at(-1) };
+  }
+  for (const { copy } of Object.values(copies)) copy.render(cx);
   commands = [];
-  return { gripWaits: queue[gripFirst ? 0 : 1] };
+  return copies;
 }
+
+async function send(copies, names, command) {
+  for (const name of names) {
+    const { waits } = copies[name];
+    queue.splice(queue.indexOf(waits), 1);
+    waits(command);
+    await settle();
+    copies[name].waits = queue.at(-1);
+  }
+}
+
+const ORDERS = [["grip", "pills"], ["pills", "grip"]];
 
 test("when pane.go gives the grip the keyboard, the grip hands it on to the left once, with no layout command", async () => {
   for (const gripFirst of [false, true]) {
-    const { gripWaits } = pillsAndGrip(gripFirst);
-    queue.splice(queue.indexOf(gripWaits), 1);
-    gripWaits("focus");
-    await settle();
+    const copies = landingCopies(gripFirst);
+    await send(copies, ["grip"], "focus");
     assert.deepEqual(commands, [], `grip first: ${gripFirst}`);
     fireTimers();
     assert.deepEqual(commands, [["pane.go", { direction: "left" }]], `grip first: ${gripFirst}`);
     assert.equal(cx.handle.is_focused(), false);
     assert.equal(queue.length, 2, "the grip waits for its next command");
+    fireTimers();
+    assert.equal(commands.length, 1, "the grip hands on once");
   }
 });
 
 test("a focus command that reaches every copy, as the palette and Tab out of the tab row send it, leaves the keyboard on the pills and the grip sends nothing", async () => {
   for (const gripFirst of [false, true]) {
-    pillsAndGrip(gripFirst);
-    for (const waiting of queue.splice(0)) waiting("focus");
-    await settle();
-    fireTimers();
-    assert.equal(cx.handle.is_focused(), true, `grip first: ${gripFirst}`);
-    assert.deepEqual(commands, [], `grip first: ${gripFirst}`);
+    for (const order of ORDERS) {
+      const copies = landingCopies(gripFirst);
+      await send(copies, order, "focus");
+      fireTimers();
+      assert.equal(cx.handle.is_focused(), true, `${order}`);
+      assert.deepEqual(commands, [], `${order}`);
+    }
   }
 });
 
-test("the grip hands nothing on for a command other than focus", async () => {
-  const { gripWaits } = pillsAndGrip(false);
-  queue.splice(queue.indexOf(gripWaits), 1);
-  gripWaits("focus-last");
-  await settle();
-  for (const command of ["refresh", "leave"]) {
-    queue.pop()(command);
-    await settle();
+test("when the pills move the keyboard on with Tab, Shift-Tab or Escape before the grip's wait runs out, the grip still sends nothing", async () => {
+  const moves = [["tab", ["sheet-tabs-browser.focus-first", undefined]], ["shift-tab", ["sheet-tabs-browser.focus-last", undefined]], ["escape", ["pane.go", { direction: "down" }]]];
+  for (const [keystroke, sent] of moves) {
+    for (const order of ORDERS) {
+      const copies = landingCopies(false);
+      await send(copies, order, "focus");
+      key(copies.pills.copy, keystroke);
+      cx.handle.focused = false;
+      fireTimers();
+      assert.deepEqual(commands, [sent], `${keystroke}, ${order}`);
+    }
   }
+});
+
+test("a broadcast focus pairs with one landing only: a later pane.go onto the grip is handed on again", async () => {
+  for (const order of ORDERS) {
+    const copies = landingCopies(false);
+    await send(copies, order, "focus");
+    fireTimers();
+    await send(copies, ["grip"], "focus");
+    fireTimers();
+    assert.deepEqual(commands, [["pane.go", { direction: "left" }]], `${order}`);
+  }
+});
+
+test("a pills copy that closed while it held a focus mark no longer stops the grip from handing the keyboard on", async () => {
+  const copies = landingCopies(false);
+  await send(copies, ["pills"], "focus");
+  await copies.pills.copy.close();
+  timers.splice(0);
+  await send(copies, ["grip"], "focus");
+  fireTimers();
+  assert.deepEqual(commands, [["pane.go", { direction: "left" }]]);
+});
+
+test("a grip copy that closed while it waited to hand on does not swallow the pills' next focus", async () => {
+  const copies = landingCopies(false);
+  await send(copies, ["grip"], "focus");
+  await copies.grip.copy.close();
+  timers.splice(0);
+  copies.grip = { copy: gripView(), waits: queue.at(-1) };
+  await send(copies, ["pills", "grip"], "focus");
+  fireTimers();
+  assert.deepEqual(commands, []);
+  assert.equal(cx.handle.is_focused(), true);
+});
+
+test("the grip hands nothing on for a command other than focus", async () => {
+  const copies = landingCopies(false);
+  await send(copies, ["grip"], "focus-last");
+  for (const command of ["refresh", "leave"]) await send(copies, ["grip"], command);
   fireTimers();
   assert.deepEqual(commands, []);
   assert.equal(cx.handle.is_focused(), false);

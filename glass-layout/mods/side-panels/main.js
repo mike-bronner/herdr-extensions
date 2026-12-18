@@ -2,10 +2,9 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, checking, run, theme, shared, layout, window, nextCommand, props } from "herdr";
 import { dragWidth, startDrag } from "./grip.js";
-import { ACTIONS, BINDINGS, BLOCK, CAPTIONS, KEYS, KEY_CONTEXT, PANELS, captionSize, captionsWidth, findNode, offered, openFill, placedBlock, savedChoices, shownOf } from "./group.js";
+import { ACTIONS, BINDINGS, BLOCK, CAPTIONS, KEYS, KEY_CONTEXT, PANELS, captionSize, captionsWidth, findNode, landing, offered, openFill, placedBlock, savedChoices, shownOf } from "./group.js";
 
 const CLEAR = "#00000000";
-const pillHandles = new Set();
 let keysBound = false;
 
 export default class SidePanels extends View {
@@ -15,7 +14,6 @@ export default class SidePanels extends View {
     this.drag = null;
     if (this.grip) return this.passFocusOn(cx);
     this.focus = cx.focus_handle();
-    pillHandles.add(this.focus);
     this.at = null;
     this.ids = [];
     this.captions = [];
@@ -27,6 +25,7 @@ export default class SidePanels extends View {
       for (;;) {
         const command = await nextCommand();
         if (command !== "focus" && command !== "focus-last") continue;
+        if (command === "focus") this.tookFocus(cx);
         this.at = command === "focus-last" ? this.captions[0] ?? null : null;
         this.focus.focus();
         cx.notify();
@@ -39,15 +38,34 @@ export default class SidePanels extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         if (await nextCommand() !== "focus") continue;
+        if (landing.pills) {
+          landing.pills = null;
+          continue;
+        }
+        const wait = { by: this, taken: false };
+        landing.grip = wait;
         cx.timer.after(100, () => {
-          if (![...pillHandles].some(handle => handle.is_focused())) run("pane.go", { direction: "left" });
+          if (landing.grip === wait) landing.grip = null;
+          if (!wait.taken) run("pane.go", { direction: "left" });
         });
       }
     });
   }
 
+  tookFocus(cx) {
+    if (landing.grip) {
+      landing.grip.taken = true;
+      landing.grip = null;
+      return;
+    }
+    const mark = { by: this };
+    landing.pills = mark;
+    cx.timer.after(100, () => { if (landing.pills === mark) landing.pills = null; });
+  }
+
   async close() {
-    pillHandles.delete(this.focus);
+    if (landing.grip?.by === this) landing.grip = null;
+    if (landing.pills?.by === this) landing.pills = null;
   }
 
   bindKeys(cx) {
