@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 
 const element = `const el = (kind, arg) => {
-  const node = { kind, arg, kids: [], ids: [], calls: [] };
+  const node = { kind, arg, kids: [], ids: [], calls: [], styles: {} };
   const e = new Proxy(node, { get(t, name) {
     if (name in t) return t[name];
     if (name === "then") return undefined;
@@ -13,7 +13,7 @@ const element = `const el = (kind, arg) => {
       if (name === "child") t.kids.push(a[0]);
       if (name === "children") t.kids.push(...a[0]);
       if (name === "when" && a[0]) return a[1](e);
-      if (name === "hover") a[0](el("style"));
+      if (name === "hover" || name === "focus") a[0](t.styles[name] = el("style"));
       return e;
     };
   } });
@@ -172,7 +172,7 @@ function click(panels, id) {
 
 function key(panels, keystroke) {
   const { action } = BINDINGS.find((b) => b.keystroke === keystroke);
-  call(find(panels.render(cx), "side-panel-keys"), "on_action", action)[2]({ action }, cx);
+  call(find(panels.render(cx), "side-panels"), "on_action", action)[2]({ action }, cx);
 }
 
 const saved = () => JSON.parse(stored.get("panels") ?? "{}");
@@ -338,29 +338,79 @@ test("with the keyboard, the arrows move between the pills, Enter and Space open
   assert.deepEqual(commands, [["pane.go", { direction: "down" }], ["sheet-tabs-browser.focus-first", undefined], ["sheet-tabs-browser.focus-last", undefined]]);
 });
 
-test("the focused pill alone carries the focus ring, and it starts on the open pill", () => {
-  reset({ panelHidden: false, panel: "changes" });
-  const panels = view();
-  const plain = panels.render(cx);
-  cx.handle.focus();
-  const ringed = panels.render(cx);
-  const looks = (root, id) => JSON.stringify(call(find(root, `panel-${id}`), "border_color"));
-  assert.deepEqual(GROUP.filter((id) => looks(plain, id) !== looks(ringed, id)), ["changes"]);
-});
-
 const ids = (el) => [...(el?.ids ?? []), ...(el?.kids ?? []).flatMap(ids)];
 const controls = (el) => ids(el).filter((id) => id.startsWith("panel-") && id !== "panel-capsule" || WINDOW_BUTTONS.some(([button]) => button === id));
+const border = (el) => el?.calls.filter(([name]) => name === "border_color").at(-1)?.[1];
+const holds = (el) => call(el, "track_focus")?.[1];
+const painted = (el) => holds(el)?.is_focused() && border(el.styles.focus) !== undefined ? border(el.styles.focus) : border(el);
+const frame = (root) => controls(root).map((id) => [id, painted(find(root, id))]);
+const holders = (el) => [...(holds(el) ? el.ids : []), ...(el?.kids ?? []).flatMap(holders)];
 
-function ringOn(panels) {
-  const ringed = panels.render(cx);
+function lit(looks, panels) {
+  const focused = cx.handle.focused;
   cx.handle.focused = false;
   const plain = panels.render(cx);
-  cx.handle.focused = true;
-  const looks = (root, id) => JSON.stringify(call(find(root, id), "border_color"));
-  const on = controls(ringed).filter((id) => looks(ringed, id) !== looks(plain, id));
+  cx.handle.focused = focused;
+  return looks.filter(([id, look]) => look !== painted(find(plain, id))).map(([id]) => id);
+}
+
+function ringOn(panels) {
+  const on = lit(frame(panels.render(cx)), panels);
   assert.equal(on.length, 1, JSON.stringify(on));
   return on[0];
 }
+
+test("the focused pill alone carries the focus ring, and it starts on the open pill", () => {
+  reset({ panelHidden: false, panel: "changes" });
+  const panels = view();
+  assert.deepEqual(lit(frame(panels.render(cx)), panels), []);
+  cx.handle.focus();
+  assert.equal(ringOn(panels), "panel-changes");
+});
+
+test("when the keyboard leaves the pills, by pane.go, a click on another pane or Escape, the next frame draws no focus ring, with no render in between", () => {
+  for (const shown of [MAC, drawn("windows")]) {
+    for (const at of [[], ["tab"]]) {
+      reset({ panelHidden: false, panel: "changes" });
+      win = shown;
+      const panels = view();
+      cx.handle.focus();
+      for (const keystroke of at) key(panels, keystroke);
+      const root = panels.render(cx);
+      assert.equal(lit(frame(root), panels).length, 1, `${shown.platform} ${at}`);
+      cx.handle.focused = false;
+      assert.deepEqual(lit(frame(root), panels), [], `${shown.platform} ${at}`);
+    }
+  }
+});
+
+test("every frame gives the keyboard handle to exactly one element inside the block that holds the keys, focused or not", () => {
+  reset({ panelHidden: false, panel: "browser" });
+  win = drawn("linux");
+  const panels = view();
+  for (const keystrokes of [[], ["right"], ["tab"], ["tab", "right"]]) {
+    cx.handle.focused = false;
+    const resting = panels.render(cx);
+    assert.deepEqual(holders(resting), ["side-panel-keys"], `${keystrokes}`);
+    cx.handle.focus();
+    for (const keystroke of keystrokes) key(panels, keystroke);
+    const root = panels.render(cx);
+    assert.equal(call(root, "key_context")?.[1], BINDINGS[0].context);
+    assert.equal(holders(root).length, 1, `${keystrokes}`);
+    assert.equal(holds(find(root, holders(root)[0])), cx.handle);
+    assert.equal(holders(root)[0], ringOn(panels), `${keystrokes}`);
+  }
+});
+
+test("with no pills and no window buttons, the focused block still gives the keyboard handle to its key holder", () => {
+  reset();
+  node(tree, "work-body").children[0].children.pop();
+  const panels = view();
+  cx.handle.focus();
+  const root = panels.render(cx);
+  assert.deepEqual(controls(root), []);
+  assert.deepEqual(holders(root), ["side-panel-keys"]);
+});
 
 async function deliver(command) {
   queue.shift()(command);
@@ -461,7 +511,7 @@ test("when binding the keys fails, the key handler still moves between the pills
   const panels = new Fresh();
   panels.init(null, cx);
   cx.handle.focus();
-  const keyDown = (keystroke) => call(find(panels.render(cx), "side-panel-keys"), "on_key_down")[1]({ keystroke, key: keystroke }, cx);
+  const keyDown = (keystroke) => call(find(panels.render(cx), "side-panels"), "on_key_down")[1]({ keystroke, key: keystroke }, cx);
   keyDown("right");
   keyDown("enter");
   assert.deepEqual(open(), ["changes"]);
@@ -475,7 +525,7 @@ test("with the keys bound, the key handler leaves every key to the bound actions
   reset();
   const panels = view();
   cx.handle.focus();
-  const keyDown = (keystroke) => call(find(panels.render(cx), "side-panel-keys"), "on_key_down")[1]({ keystroke, key: keystroke }, cx);
+  const keyDown = (keystroke) => call(find(panels.render(cx), "side-panels"), "on_key_down")[1]({ keystroke, key: keystroke }, cx);
   keyDown("right");
   keyDown("enter");
   keyDown("escape");
