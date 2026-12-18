@@ -43,6 +43,15 @@ test("the panel stack holds files, changes and the browser, and the panel can op
   assert.ok(byId.get("panel"), "no panel node for the toolbar buttons to show");
 });
 
+test("the side panel sits outside the sheet, after its own gap, and both start hidden", () => {
+  const body = byId.get("work-body").children.map((c) => c.id);
+  assert.ok(!nodes(byId.get("sheet")).some((n) => n.id === "panel"), "the panel is inside the sheet");
+  assert.equal(body.indexOf("panel-gap") + 1, body.indexOf("panel"));
+  assert.ok(body.indexOf("sheet") < body.indexOf("panel-gap"));
+  assert.equal(byId.get("panel-gap").hidden, true);
+  assert.equal(byId.get("panel").hidden, true);
+});
+
 test("the top bar asks sheet-tabs-browser for its toolbar style", () => {
   assert.equal(byId.get("tabs").content.props?.style, "toolbar");
 });

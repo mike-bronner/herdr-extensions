@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, checking, run, theme, shared, layout, window, nextCommand } from "herdr";
-import { ACTIONS, BINDINGS, BLOCK, CAPTIONS, CARD, CARD_NODES, KEYS, KEY_CONTEXT, PANELS, captionSize, captionsWidth, findNode, offered, placedBlock, savedChoices, shownOf } from "./group.js";
+import { ACTIONS, BINDINGS, BLOCK, CAPTIONS, CARD, CARD_NODES, KEYS, KEY_CONTEXT, PANEL_NODES, PANELS, captionSize, captionsWidth, findNode, offered, placedBlock, savedChoices, shownOf } from "./group.js";
 
 const CLEAR = "#00000000";
 const both = seen => seen.panel && seen.card;
@@ -14,6 +14,7 @@ export default class SidePanels extends View {
     this.ids = [];
     this.captions = [];
     this.cardNodes = [];
+    this.panelNodes = [];
     this.state = { panel: false, card: false, active: null };
     this.pending = null;
     this.repaired = false;
@@ -96,10 +97,10 @@ export default class SidePanels extends View {
     });
     const from = this.state, card = value === CARD, panel = Boolean(value) && !card;
     if (from.card && !card) for (const id of this.cardNodes) run("layout.hide", { id });
-    if (from.panel && !panel) run("layout.hide", { id: "panel" });
+    if (from.panel && !panel) for (const id of this.panelNodes) run("layout.hide", { id });
     if (panel) {
       run("layout.select", { stack: "panel-body", child: value });
-      run("layout.show", { id: "panel" });
+      for (const id of this.panelNodes) run("layout.show", { id });
     }
     if (card) for (const id of this.cardNodes) run("layout.show", { id });
     this.state = { panel, card, active: panel ? value : from.active };
@@ -142,6 +143,7 @@ export default class SidePanels extends View {
     const picked = shared("workspace.panels");
     this.ids = offered(Array.isArray(picked) ? picked : ["files", "changes"], body, card);
     this.cardNodes = CARD_NODES.filter(id => findNode(root, id));
+    this.panelNodes = PANEL_NODES.filter(id => findNode(root, id));
     const w = window();
     this.captions = w?.buttons ? Object.keys(CAPTIONS) : [];
     if (w?.buttons) this.fit(root, w);

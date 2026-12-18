@@ -25,10 +25,10 @@ Glass does not use `agent-chat-pane`, the pane header of "mine". Every pane head
 
 ## The side panel buttons
 
-The `side-panels` mod draws four icon buttons in a capsule at the end of the top bar: Files, Changes, Browser and Pull requests. It lives in this folder because it drives Glass's own nodes: the `panel` column and its `panel-body` stack, and the `pull-requests` card with its `pull-requests-gap`.
+The `side-panels` mod draws four icon buttons in a capsule at the end of the top bar: Files, Changes, Browser and Pull requests. It lives in this folder because it drives Glass's own nodes: the `panel` card with its `panel-gap` and its `panel-body` stack, and the `pull-requests` card with its `pull-requests-gap`.
 
 - The four buttons are one group. At most one of the side panel and the Pull requests card shows at a time. Opening one closes the other, and a second press on the open one closes it.
-- The gap beside the card hides and shows with the card.
+- The gap beside each card hides and shows with that card, so with no panel open the sheet fills the space.
 - A layout that starts with the panel and the card both shown keeps only the panel.
 - Each space remembers its choice, the card included. Herdr keeps `localStorage` per mod, and these choices moved from `sheet-tabs-browser` to `side-panels`. So after this update each space's saved panel resets once: the first time you open a space, no panel shows until you pick one again.
 - The open button has a dot under its icon, and its spoken label ends in ", shown". Each button has a spoken label and a tooltip.

@@ -1,5 +1,6 @@
 export const CARD = "pull-requests";
 export const CARD_NODES = ["pull-requests-gap", CARD];
+export const PANEL_NODES = ["panel-gap", "panel"];
 export const PANELS = {
   files: ["Files", "mods/files/file.svg"],
   changes: ["Changes", "mods/changes/changes.svg"],

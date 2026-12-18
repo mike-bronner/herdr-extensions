@@ -42,7 +42,7 @@ const theme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i + 1).
 const STACKED = ["files", "changes", "browser"];
 const GROUP = [...STACKED, "pull-requests"];
 
-function glass({ panel = "files", panelHidden = true, cardHidden = false, card = true, gap = true, stacked = STACKED } = {}) {
+function glass({ panel = "files", panelHidden = true, cardHidden = false, card = true, gap = true, panelGap = true, stacked = STACKED } = {}) {
   return {
     id: "root",
     type: "row",
@@ -56,9 +56,10 @@ function glass({ panel = "files", panelHidden = true, cardHidden = false, card =
         { id: "work-body", type: "row", children: [
           { id: "sheet", type: "row", children: [
             { id: "main", type: "block", content: { tab: "active" } },
-            { id: "panel", type: "column", hidden: panelHidden, children: [
-              { id: "panel-body", type: "stack", active: panel, children: stacked.map((id) => ({ id, type: "block", content: { mod: id } })) },
-            ] },
+          ] },
+          ...(panelGap ? [{ id: "panel-gap", type: "row", hidden: panelHidden, children: [] }] : []),
+          { id: "panel", type: "column", hidden: panelHidden, children: [
+            { id: "panel-body", type: "stack", active: panel, children: stacked.map((id) => ({ id, type: "block", content: { mod: id } })) },
           ] },
           ...(card && gap ? [{ id: "pull-requests-gap", type: "row", hidden: cardHidden, children: [] }] : []),
           ...(card ? [{ id: "pull-requests", type: "block", hidden: cardHidden, content: { mod: "branch-pr" } }] : []),
@@ -190,6 +191,41 @@ test("opening any panel closes the pull-requests card and its gap", () => {
     assert.deepEqual(open(), [id], id);
     assert.equal(node(tree, "pull-requests-gap").hidden, true, id);
   }
+});
+
+test("each panel opens with its gap, and closing it, or opening the pull-requests card, hides that gap", () => {
+  for (const id of STACKED) {
+    reset({ cardHidden: true });
+    const panels = view();
+    click(panels, id);
+    assert.equal(node(tree, "panel-gap").hidden, false, id);
+    click(panels, id);
+    assert.equal(node(tree, "panel-gap").hidden, true, `${id} closed`);
+    click(panels, id);
+    click(panels, "pull-requests");
+    assert.equal(node(tree, "panel-gap").hidden, true, `${id} then pull-requests`);
+  }
+});
+
+test("switching to a space with no saved choice while a panel is open closes the panel and its gap", () => {
+  reset({ cardHidden: true });
+  const panels = view();
+  click(panels, "changes");
+  space = "s2";
+  panels.render(cx);
+  panels.render(cx);
+  assert.deepEqual(open(), []);
+  assert.equal(node(tree, "panel-gap").hidden, true);
+});
+
+test("a panel with no gap node opens and closes, and no command names a node the layout lacks", () => {
+  reset({ panelGap: false, cardHidden: true });
+  const panels = view();
+  for (const id of ["files", "pull-requests", "browser", "browser"]) click(panels, id);
+  assert.deepEqual(open(), []);
+  const ids = commands.map(([, args]) => args.id ?? args.stack);
+  assert.ok(ids.includes("panel"));
+  assert.deepEqual(ids.filter((id) => !node(tree, id)), []);
 });
 
 test("every click leaves at most one side panel open, and a second click on the open pill closes it", () => {
