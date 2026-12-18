@@ -62,6 +62,16 @@ test("the top bar holds the tabs and, at its end, the side panel buttons, which 
   assert.ok(existsSync(here("mods/side-panels/main.js")), "mods/side-panels/main.js is missing");
 });
 
+test("every row above the cards in the work column moves the window when dragged", () => {
+  const work = byId.get("work").children;
+  const above = work.slice(0, work.findIndex((c) => c.id === "work-body"));
+  assert.ok(above.some((c) => c.id === "top-bar"));
+  for (const row of above) {
+    const blocks = row.children?.length ? row.children : [row];
+    for (const block of blocks) assert.equal(block.window_drag, true, `${block.id} does not move the window`);
+  }
+});
+
 test("the tab capsule still centres on the window: its insets count the sidebar on the left and the side panel buttons on the right", () => {
   assert.deepEqual(windowInsets(layout), { left: byId.get("sidebar").size.px, right: byId.get("side-panels").size.px });
 });

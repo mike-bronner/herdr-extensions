@@ -257,10 +257,20 @@
       "resizable": false,
       "children": [
         {
+          "id": "top-bar-gap",
+          "type": "row",
+          "size": {
+            "px": 11
+          },
+          "resizable": false,
+          "window_drag": true,
+          "children": []
+        },
+        {
           "id": "top-bar",
           "type": "row",
           "size": {
-            "px": 46
+            "px": 42
           },
           "resizable": false,
           "children": [
@@ -293,7 +303,7 @@
           "type": "row",
           "resizable": false,
           "padding": [
-            10,
+            3,
             0
           ],
           "children": [
@@ -447,6 +457,15 @@
               "children": []
             }
           ]
+        },
+        {
+          "id": "work-foot",
+          "type": "row",
+          "size": {
+            "px": 7
+          },
+          "resizable": false,
+          "children": []
         }
       ]
     },
