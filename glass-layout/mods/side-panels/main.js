@@ -154,11 +154,10 @@ export default class SidePanels extends View {
     const pill = id => {
       const [label, icon] = PANELS[id];
       const on = this.on(id);
-      return div().id(`panel-${id}`).relative().h(28).w(32).flex_none().flex().items_center().justify_center()
+      return div().id(`panel-${id}`).h(28).w(32).flex_none().flex().items_center().justify_center()
         .rounded(14).border_2().border_color(focused && this.at === id ? t.accent : CLEAR).when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.foreground)
         .hover(s => s.bg(t.hover)).accessibility_label(on ? `${label}, shown` : label).tooltip(label)
-        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.toggle(id, cx); }).child(svg(icon).size(15))
-        .when(on, el => el.child(div().absolute().bottom(1).left(12).size(4).rounded(2).bg(t.accent)));
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.toggle(id, cx); }).child(svg(icon).size(15));
     };
     const keys = Object.entries(ACTIONS).reduce((el, [name, command]) => el.on_action(name, (_e, cx) => this.key(command, cx)),
       div().id("side-panel-keys").absolute().size(0).key_context(KEY_CONTEXT).track_focus(this.focus))

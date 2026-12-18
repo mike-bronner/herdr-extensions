@@ -287,15 +287,15 @@ test("only the open pill says it is shown", () => {
   }
 });
 
-test("the open pill, Pull requests included, carries a mark beside its icon that no closed pill has", () => {
+test("the open pill, Pull requests included, draws no mark beside its icon and stands out only by its own fill", () => {
   for (const id of GROUP) {
     reset({ cardHidden: true });
     const panels = view();
     click(panels, id);
     const root = panels.render(cx);
-    const marks = GROUP.map((other) => find(root, `panel-${other}`).kids.length);
-    const closed = Math.min(...marks);
-    assert.deepEqual(marks.map((n) => n > closed), GROUP.map((other) => other === id), id);
+    const pill = (other) => find(root, `panel-${other}`);
+    assert.deepEqual(GROUP.map((other) => pill(other).kids.length), GROUP.map(() => pill(id).kids.length), id);
+    assert.deepEqual(GROUP.map((other) => Boolean(call(pill(other), "bg"))), GROUP.map((other) => other === id), id);
   }
 });
 
