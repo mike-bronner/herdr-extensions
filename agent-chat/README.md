@@ -161,10 +161,10 @@ that contract.
   behind the message box and pushes the chat up as it rises, so no entry
   hides behind it. The chat above the card still scrolls from its first
   entry to its last, and a chat that follows its end keeps its newest entry
-  in view as the card opens and closes. The card
-  sits flush on the message box, square where they meet, so the two read as
-  one shape. While the model list, the command menu or a note sits above the
-  box, the card keeps its rounded corners and a gap. The card shows every
+  in view as the card opens and closes. The card lies in front of the chat,
+  with its shadow on it, and behind the message box panel, which hides the
+  card's lower edge. The message box looks the same with a card open as with
+  none. The card shows every
   option, its description and its preview, single or multiple choice, and
   a row to type your own answer. A sub-agent's question names that agent.
   - A click on a single-choice option, or Enter on any option, answers the
