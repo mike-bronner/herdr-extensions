@@ -81,6 +81,20 @@ for (const [name, theme] of themes) {
     assert.ok(r >= 3, `accent_foreground on accent is ${r.toFixed(2)}:1`);
   });
 
+  test(`${name}: every color the pane frame names, and the halo the tab row and side panel buttons paint, is in the theme`, () => {
+    const pane = find(layout, "main").content.pane;
+    for (const key of [pane.background, pane.border.color, pane.focus.color, "halo"]) {
+      assert.ok(Object.hasOwn(c, key), `${key} is missing`);
+    }
+  });
+
+  test(`${name}: the frosted focus halo on a pane passes 3:1 on the content card`, { todo: "Mike chose a frosted halo over 3:1 contrast" }, () => {
+    const card = parse(c.surface).rgb;
+    const key = find(layout, "main").content.pane.focus.color;
+    const r = ratio(over(c[key], card), card);
+    assert.ok(r >= 3, `${key} ${c[key]} is ${r.toFixed(2)}:1`);
+  });
+
   test(`${name}: ink on filled colors passes 4.5:1`, () => {
     for (const [ink, fill] of [["accent_foreground", "accent"], ["solid_foreground", "solid"], ["surface", "blocked"]]) {
       const r = ratio(parse(c[ink]).rgb, parse(c[fill]).rgb);

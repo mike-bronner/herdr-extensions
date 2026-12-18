@@ -12,6 +12,7 @@ const TAB_HEIGHT = 35;
 const TOOLBAR_TABS = 160;
 const TOOLBAR_TITLE = 232;
 const CLEAR = "#00000000";
+const HALO = 4;
 const PANELS = { files: ["Files", "mods/files/file.svg"], changes: ["Changes", "mods/changes/changes.svg"], browser: ["Browser", "mods/sheet-tabs-browser/browser.svg"] };
 let keysBound = false;
 
@@ -411,7 +412,7 @@ export default class Tabs extends View {
     const { ring, act, keyed, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active, panelButtons, panelOn });
     const hasLead = Boolean(sidebar?.hidden) || showTitle, hasTrail = panelButtons.length > 0 || Boolean(w?.buttons);
     const row = { width: rowWidth, left, right, lead: hasLead ? this.sizes.lead : 0, trail: hasTrail ? this.sizes.trail : 0 };
-    const chrome = this.sizes.capsule - this.sizes.tabs;
+    const chrome = this.sizes.capsule - this.sizes.tabs + 2 * HALO;
     const activeWidth = [capsuleRoom(row) - chrome, tabWidth].find(Number.isFinite);
     const clipped = this.scroll.content_size().width - this.sizes.tabs;
     const shift = capsuleShift({ ...row, insets: windowInsets(root), capsule: this.sizes.capsule + (clipped > 0 ? clipped : 0) });
@@ -421,12 +422,13 @@ export default class Tabs extends View {
       cx.notify();
     };
     const stop = (_e, cx) => cx.stop_propagation();
-    const focusRing = (el, focused = s => s) => el.track_focus(this.focus).focus(s => focused(s.border_color(t.accent)));
-    const iconButton = (id, icon, label, on = false) => div().id(id).relative().h(28).w(32).flex_none().flex().items_center().justify_center()
-      .rounded(14).border_2().border_color(CLEAR).when(ring(id), focusRing).when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.foreground)
-      .hover(s => s.bg(t.hover)).accessibility_label(on ? `${label}, shown` : label).tooltip(label)
-      .on_mouse_down("left", stop).on_click(act(id)).child(svg(icon).size(15))
-      .when(on, el => el.child(div().absolute().bottom(1).left(12).size(4).rounded(2).bg(t.accent)));
+    const halo = (el, id, radius, focused = s => s) => el.when(ring(id), el => el.m(-HALO).border(HALO).border_color(CLEAR).rounded(radius + HALO)
+      .track_focus(this.focus).focus(s => focused(s.border_color(t.halo ?? t.accent))));
+    const iconButton = (id, icon, label, on = false) => halo(div().id(id).flex_none(), id, 14)
+      .accessibility_label(on ? `${label}, shown` : label).tooltip(label).on_mouse_down("left", stop).on_click(act(id))
+      .child(div().relative().h(28).w(32).flex().items_center().justify_center().rounded(14)
+        .when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.foreground).hover(s => s.bg(t.hover)).child(svg(icon).size(15))
+        .when(on, el => el.child(div().absolute().bottom(3).left(14).size(4).rounded(2).bg(t.accent))));
     const capsule = () => h_flex().h(36).px(4).gap(2).items_center().rounded(18)
       .bg(t.raised).border_1().border_color(t.border).shadow_sm();
     const glyph = c => {
@@ -443,28 +445,27 @@ export default class Tabs extends View {
       const name = label(c, lead);
       const mark = glyph(c);
       const id = `tab-${c.id}`, close = `close-${c.id}`;
-      return this.tabMouse(h_flex().id(id).h(28).px(10).gap(6).flex_none().items_center().rounded(14).text_size(13)
+      return this.tabMouse(halo(h_flex().id(id).flex_none(), id, 14)
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
-        .border_2().border_color(CLEAR).when(ring(id), focusRing)
-        .when(c.active, el => el.bg(t.background).font_medium()
-          .when(Number.isFinite(activeWidth), el => el.max_w(Math.max(0, activeWidth))))
-        .when(!c.active, el => el.hover(s => s.bg(t.hover)))
-        .text_color(c.active ? t.foreground : t.muted)
+        .when(c.active && Number.isFinite(activeWidth), el => el.max_w(Math.max(0, activeWidth) + (ring(id) ? 2 * HALO : 0)))
         .accessibility_label(name).tooltip(name), c, i, shown, space)
-        .when(Boolean(program?.icon), el => el.child((program.tint ? svg(program.icon).size(14).text_color(c.active ? t.foreground : t.muted) : image(program.icon).size(14)).flex_none()))
-        .child(div().min_w(0).max_w(180).truncate().child(name))
-        .when(Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent).accessibility_label("Zoomed")))
-        .when(Boolean(mark), el => el.child(mark))
-        .when(c.active, el => el.child(div().id(close).flex_none().rounded(8).border_2().border_color(CLEAR)
-          .when(ring(close), el => focusRing(el, s => s.bg(t.hover).text_color(t.foreground))).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .accessibility_label("Close tab").tooltip("Close tab")
-          .on_mouse_down("left", stop).on_click(act(close)).child(svg("mods/pane/close.svg").size(11))));
+        .child(h_flex().min_w(0).h(28).px(12).gap(6).items_center().rounded(14).text_size(13)
+          .when(c.active, el => el.bg(t.background).font_medium())
+          .when(!c.active, el => el.hover(s => s.bg(t.hover)))
+          .text_color(c.active ? t.foreground : t.muted)
+          .when(Boolean(program?.icon), el => el.child((program.tint ? svg(program.icon).size(14).text_color(c.active ? t.foreground : t.muted) : image(program.icon).size(14)).flex_none()))
+          .child(div().min_w(0).max_w(180).truncate().child(name))
+          .when(Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent).accessibility_label("Zoomed")))
+          .when(Boolean(mark), el => el.child(mark))
+          .when(c.active, el => el.child(halo(div().id(close).flex_none(), close, 8, s => s.text_color(t.foreground)).text_color(t.muted)
+            .accessibility_label("Close tab").tooltip("Close tab").on_mouse_down("left", stop).on_click(act(close))
+            .child(div().p(2).rounded(8).hover(s => s.bg(t.hover).text_color(t.foreground)).child(svg("mods/pane/close.svg").size(11))))));
     };
-    const windowButton = (id, name, label) => div().id(id).size(compact ? 20 : windows ? 28 : 22).flex_none().flex().items_center().justify_center()
-      .rounded(windows ? 6 : 11).when(!windows, el => el.bg(t.raised)).border_2().border_color(CLEAR).when(ring(id), focusRing)
-      .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+    const windowButton = (id, name, label) => halo(div().id(id).flex_none(), id, windows ? 6 : 11)
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(act(id))
-      .child(svg(`mods/sheet-tabs-browser/win-${name}.svg`).size(windows && !compact ? 16 : 14));
+      .child(div().size(compact ? 20 : windows ? 28 : 22).flex().items_center().justify_center().rounded(windows ? 6 : 11)
+        .when(!windows, el => el.bg(t.raised)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+        .child(svg(`mods/sheet-tabs-browser/win-${name}.svg`).size(windows && !compact ? 16 : 14)));
     return keyed(h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right).gap(12).items_center())
       .child(keys)
       .when(hasLead, el => el.child(h_flex().id("toolbar-lead").flex_none().gap(12).items_center().on_size_change(measure("lead"))
@@ -475,14 +476,14 @@ export default class Tabs extends View {
       .child(div().flex_1())
       .child(capsule().id("tab-capsule").flex_initial().min_w(0).on_size_change(measure("capsule"))
         .when(shift > 0, el => el.ml(shift)).when(shift < 0, el => el.mr(-shift))
-        .child(div().relative().flex_initial().min_w(0)
-          .child(h_flex().id("tab-scroll").min_w(0).gap(2).items_center().overflow_x_scroll().track_scroll(this.scroll)
+        .child(div().relative().flex_initial().min_w(0).mx(-HALO)
+          .child(h_flex().id("tab-scroll").min_w(0).px(HALO).gap(2).items_center().overflow_x_scroll().track_scroll(this.scroll)
             .on_size_change(({ width }, cx) => {
               this.sizes.tabs = width / settings().zoom;
               if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); }
             })
             .children(shown.map(segment)))
-          .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().bottom(-4).left(0).right(0).h(6))))
+          .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().bottom(-4).left(HALO).right(HALO).h(6))))
         .child(iconButton("tab-new", "mods/workspace-chrome/plus.svg", "New tab")))
       .child(div().flex_1())
       .when(hasTrail, el => el.child(h_flex().id("toolbar-trail").flex_none().gap(12).items_center().on_size_change(measure("trail"))

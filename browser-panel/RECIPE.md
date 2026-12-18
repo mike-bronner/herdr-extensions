@@ -254,7 +254,12 @@ look in that tab bar:
   a group and stop at its ends. Enter and Space do what a click does. Escape
   runs `pane.go` down. Only the controls the row shows are reachable: a narrow
   row leaves out the close button and the panel buttons it hides. The focused
-  control gets a 2px `accent` border, only while the row has the keyboard.
+  control gets a 2px `accent` border in the sheet style, only while the row
+  has the keyboard. In the toolbar style it gets a 4px halo outside the
+  control instead, in the theme's `halo` color, or `accent` when the theme
+  has none. A margin of the same width pulled back keeps the control in
+  place, and the tab strip pads each end by 4px inside a holder pulled back
+  as far, so the strip does not cut the halo of its first or last tab.
   In the sheet style, the active tab and its close button sit on the sheet's
   ground, `program_background` or else the theme `background`. When `accent`
   is below 3:1 against that ground, their ring is black or white instead,

@@ -120,6 +120,7 @@ function find(node, id) {
   return null;
 }
 
+const face = (node) => node.kids[0];
 const all = (node) => (node && typeof node === "object" ? [node, ...(node.kids ?? []).flatMap(all)] : []);
 const texts = (node) => (typeof node === "string" ? [node] : (node?.kids ?? []).flatMap(texts));
 const handler = (node, name, arg) => node.calls.find(([call, first]) => call === name && (arg === undefined || first === arg)).at(arg === undefined ? 1 : 2);
@@ -206,11 +207,11 @@ test("the shown panel's button says so in its spoken label in both styles, and i
     assert.deepEqual(["files", "changes", "browser"].map((id) => label(find(root, `panel-${id}`))), ["Files", "Changes, shown", "Browser"], style);
   }
   const root = view(TOOLBAR).render(makeCx());
-  const kids = (id) => find(root, `panel-${id}`).kids.length;
+  const kids = (id) => face(find(root, `panel-${id}`)).kids.length;
   assert.deepEqual([kids("files"), kids("changes"), kids("browser")], [1, 2, 1]);
   reset();
   const hidden = view(TOOLBAR).render(makeCx());
-  assert.deepEqual(["files", "changes", "browser"].map((id) => find(hidden, `panel-${id}`).kids.length), [1, 1, 1]);
+  assert.deepEqual(["files", "changes", "browser"].map((id) => face(find(hidden, `panel-${id}`)).kids.length), [1, 1, 1]);
 });
 
 const manyTabs = () => [{ id: "s1", active: true, name: "orbit-web", tabs: Array.from({ length: 8 }, (_, i) => (
@@ -230,6 +231,48 @@ test("in the toolbar style, the tabs scroll as the row narrows: the title goes f
   }
   press(tabs, cx, "tab");
   assert.equal(ringOn(tabs, cx), "tab-t5");
+});
+
+test("in the toolbar style, the ring is a halo outside the ringed control: its band sits in a margin of the same width pulled back, so no face moves or resizes, and the active tab's cap grows by the band", () => {
+  const { tabs, cx } = focusedView(TOOLBAR, {
+    layout: () => toolbarBlock(layoutWith({ sidebarHidden: true })),
+    window: () => ({ platform: "windows", titlebar: "none", buttons: true, maximized: false, fullscreen: false }),
+  });
+  renderAt(tabs, cx, 1400);
+  const faces = (root) => controlIds(root).map((id) => JSON.stringify(face(find(root, id)).calls.map((call) => call[0] === "child" ? ["child"] : call)));
+  const seen = new Set();
+  for (const keys of [[], ["right"], ["right", "right"], ["right", "right", "right"], ["tab"], ["tab", "tab"], ["shift-tab"]]) {
+    tabs.at = null;
+    tabs.atIndex = null;
+    cx.handle.focus();
+    for (const key of keys) press(tabs, cx, key);
+    const id = ringOn(tabs, cx);
+    seen.add(id);
+    const root = tabs.render(cx);
+    cx.handle.focused = false;
+    const plain = tabs.render(cx);
+    cx.handle.focused = true;
+    const ringed = find(root, id);
+    const band = callArg(ringed, "border");
+    assert.ok(band > 0, id);
+    assert.equal(callArg(ringed, "m"), -band, id);
+    assert.equal(holds(ringed), cx.handle, id);
+    assert.deepEqual(faces(root), faces(plain), id);
+    if (id === "tab-b") assert.equal(maxWidth(ringed) - maxWidth(find(plain, id)), 2 * band);
+  }
+  assert.ok(["tab-b", "close-b", "tab-new", "panel-files", "minimize", "restore-sidebar"].every((id) => seen.has(id)), JSON.stringify([...seen]));
+});
+
+test("in the toolbar style, a halo on the first or last tab is not clipped by the strip: the strip pads each end by the band and its holder pulls back by as much, inside the capsule's own padding", () => {
+  const { tabs, cx } = focusedView(TOOLBAR);
+  const root = tabs.render(cx);
+  const band = callArg(find(root, "tab-b"), "border");
+  const strip = find(root, "tab-scroll"), capsule = find(root, "tab-capsule");
+  const holder = capsule.kids.find((kid) => kid.kids.includes(strip));
+  assert.ok(band > 0);
+  assert.equal(callArg(strip, "px"), band);
+  assert.equal(callArg(holder, "mx"), -band);
+  assert.ok(callArg(capsule, "px") >= band);
 });
 
 test("in the toolbar style, the tab strip has a scrollbar and brings the active tab back into view when its size changes", () => {
@@ -396,8 +439,8 @@ test("in the toolbar style, before anything in the row is measured, only the act
   for (const id of ["tab-a", "tab-c"]) assert.equal(maxWidth(find(root, id)), undefined, id);
   const row = find(root, "sheet-tab-row"), capsule = find(root, "tab-capsule"), panels = find(root, "panel-capsule");
   const lead = maxWidth(find(root, "toolbar-title"));
-  const trail = across(panels, panels.kids.reduce((sum, button) => sum + callArg(button, "w"), 0));
-  const chrome = across(capsule, callArg(find(capsule, "tab-new"), "w"));
+  const trail = across(panels, panels.kids.reduce((sum, button) => sum + callArg(face(button), "w"), 0));
+  const chrome = across(capsule, callArg(face(find(capsule, "tab-new")), "w"));
   assert.ok(lead > 0 && trail > 0);
   assert.ok(cap + chrome <= capsuleRoom({ width: 1000, left: callArg(row, "pl"), right: callArg(row, "pr"), lead, trail }), JSON.stringify({ cap, chrome, lead, trail }));
 });

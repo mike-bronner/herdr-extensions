@@ -148,6 +148,17 @@ test("the main block shows the active tab's panes with the Glass layout mod's pa
   assert.ok(existsSync(here("mods/glass/main.js")), "mods/glass/main.js is missing");
 });
 
+test("under every Pane gaps choice, a pane's focus line is as wide as its resting border and differs from it in colour, so a focus move never resizes a terminal", () => {
+  const base = byId.get("main").content.pane;
+  const gaps = layout.options.pane_gaps;
+  for (const value of gaps.choices.map((c) => c.value)) {
+    const pane = { ...base, ...gaps.set[value]?.main?.content?.pane };
+    assert.ok(pane.border && pane.focus, `pane gaps ${value} has no border or focus`);
+    assert.equal(pane.focus.width, pane.border.width, `pane gaps ${value}`);
+    assert.notEqual(pane.focus.color, pane.border.color, `pane gaps ${value}`);
+  }
+});
+
 test("the layout names no agent-chat mod", () => {
   const named = nodes(layout).flatMap((n) => [n.content?.mod, n.content?.pane?.header?.content?.mod]).filter(Boolean);
   assert.deepEqual(named.filter((m) => m.startsWith("agent-chat")), []);

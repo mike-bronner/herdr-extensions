@@ -147,6 +147,7 @@ function find(el, id) {
   return null;
 }
 
+const face = (el) => el.kids[0];
 const call = (el, name, arg) => el.calls.find(([n, first]) => n === name && (arg === undefined || first === arg));
 const spoken = (el) => call(el, "accessibility_label")?.[1];
 const pills = (el) => [...(el?.ids ?? []).filter((id) => id.startsWith("panel-") && id !== "panel-capsule"), ...(el?.kids ?? []).flatMap(pills)];
@@ -268,7 +269,7 @@ test("the open pill, Pull requests included, draws no mark beside its icon and s
     const panels = view();
     click(panels, id);
     const root = panels.render(cx);
-    const pill = (other) => find(root, `panel-${other}`);
+    const pill = (other) => face(find(root, `panel-${other}`));
     assert.deepEqual(GROUP.map((other) => pill(other).kids.map((kid) => kid.kind)), GROUP.map(() => ["svg"]), id);
     assert.deepEqual(GROUP.map((other) => Boolean(call(pill(other), "bg"))), GROUP.map((other) => other === id), id);
   }
@@ -288,7 +289,7 @@ test("the open pill paints the fill the selected tab paints, in a theme whose ba
   const panels = view();
   click(panels, "changes");
   const root = panels.render(cx);
-  assert.equal(call(find(root, "panel-changes"), "bg")[1], openFill(glassy));
+  assert.equal(call(face(find(root, "panel-changes")), "bg")[1], openFill(glassy));
   assert.notEqual(openFill(glassy), glassy.background);
 });
 
@@ -298,7 +299,7 @@ test("every closed pill answers the pointer, and the open pill keeps its own fil
     const panels = view();
     click(panels, id);
     const root = panels.render(cx);
-    assert.deepEqual(GROUP.map((other) => Boolean(call(find(root, `panel-${other}`), "hover"))), GROUP.map((other) => other !== id), id);
+    assert.deepEqual(GROUP.map((other) => Boolean(call(face(find(root, `panel-${other}`)), "hover"))), GROUP.map((other) => other !== id), id);
   }
 });
 
@@ -342,7 +343,8 @@ const ids = (el) => [...(el?.ids ?? []), ...(el?.kids ?? []).flatMap(ids)];
 const controls = (el) => ids(el).filter((id) => id.startsWith("panel-") && id !== "panel-capsule" || WINDOW_BUTTONS.some(([button]) => button === id));
 const border = (el) => el?.calls.filter(([name]) => name === "border_color").at(-1)?.[1];
 const holds = (el) => call(el, "track_focus")?.[1];
-const painted = (el) => holds(el)?.is_focused() && border(el.styles.focus) !== undefined ? border(el.styles.focus) : border(el);
+const shown = (color) => /^#[0-9a-f]{6}00$/i.test(color ?? "") ? undefined : color;
+const painted = (el) => shown(holds(el)?.is_focused() && border(el.styles.focus) !== undefined ? border(el.styles.focus) : border(el));
 const frame = (root) => controls(root).map((id) => [id, painted(find(root, id))]);
 const holders = (el) => [...(holds(el) ? el.ids : []), ...(el?.kids ?? []).flatMap(holders)];
 
@@ -366,6 +368,27 @@ test("the focused pill alone carries the focus ring, and it starts on the open p
   assert.deepEqual(lit(frame(panels.render(cx)), panels), []);
   cx.handle.focus();
   assert.equal(ringOn(panels), "panel-changes");
+});
+
+test("the ring is a halo outside the ringed pill or window button: its band sits in a margin of the same width pulled back, so no face moves or resizes, and it fits inside the pill capsule's padding", () => {
+  for (const [shown, keys] of [[MAC, []], [drawn("windows"), ["tab"]]]) {
+    reset({ panelHidden: false, panel: "changes" });
+    win = shown;
+    const panels = view();
+    const faces = (root) => controls(root).map((id) => JSON.stringify(face(find(root, id)).calls));
+    const plain = panels.render(cx);
+    cx.handle.focus();
+    for (const keystroke of keys) key(panels, keystroke);
+    const root = panels.render(cx);
+    const ringed = find(root, ringOn(panels));
+    const band = call(ringed, "border")[1];
+    assert.ok(band > 0, shown.platform);
+    assert.equal(call(ringed, "m")[1], -band, shown.platform);
+    assert.equal(holds(ringed), cx.handle, shown.platform);
+    assert.ok(call(ringed, "on_click"), shown.platform);
+    assert.deepEqual(faces(root), faces(plain), shown.platform);
+    assert.ok(call(find(root, "panel-capsule"), "px")[1] >= band, shown.platform);
+  }
 });
 
 test("when the keyboard leaves the pills, by pane.go, a click on another pane or Escape, the next frame draws no focus ring, with no render in between", () => {

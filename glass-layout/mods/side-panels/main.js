@@ -5,6 +5,7 @@ import { dragWidth, startDrag } from "./grip.js";
 import { ACTIONS, BINDINGS, BLOCK, CAPTIONS, KEYS, KEY_CONTEXT, PANELS, captionSize, captionsWidth, findNode, landing, offered, openFill, placedBlock, savedChoices, shownOf } from "./group.js";
 
 const CLEAR = "#00000000";
+const HALO = 4;
 let keysBound = false;
 
 export default class SidePanels extends View {
@@ -206,22 +207,25 @@ export default class SidePanels extends View {
     const focused = this.focus.is_focused();
     if (focused && !this.ids.includes(this.at) && !this.captions.includes(this.at)) this.at = this.firstPill() ?? this.captions[0] ?? null;
     const holder = focused && (this.ids.includes(this.at) || this.captions.includes(this.at)) ? this.at : null;
-    const ring = (el, id) => el.border_2().border_color(CLEAR).when(holder === id, el => el.track_focus(this.focus).focus(s => s.border_color(t.accent)));
+    const ring = (id, element, radius, face) => div().id(element).flex_none().child(face.rounded(radius))
+      .when(holder === id, el => el.m(-HALO).border(HALO).border_color(CLEAR).rounded(radius + HALO)
+        .track_focus(this.focus).focus(s => s.border_color(t.halo ?? t.accent)));
     const stop = (_e, cx) => cx.stop_propagation();
     const pill = id => {
       const [label, icon] = PANELS[id];
       const on = this.on(id);
-      return ring(div().id(`panel-${id}`).h(28).w(32).flex_none().flex().items_center().justify_center()
-        .rounded(14), id).when(on, el => el.bg(openFill(t))).text_color(on ? t.accent : t.foreground)
-        .when(!on, el => el.hover(s => s.bg(t.hover))).accessibility_label(on ? `${label}, shown` : label).tooltip(label)
-        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.toggle(id, cx); }).child(svg(icon).size(15));
+      return ring(id, `panel-${id}`, 14, div().h(28).w(32).flex().items_center().justify_center()
+        .when(on, el => el.bg(openFill(t))).text_color(on ? t.accent : t.foreground)
+        .when(!on, el => el.hover(s => s.bg(t.hover))).child(svg(icon).size(15)))
+        .accessibility_label(on ? `${label}, shown` : label).tooltip(label)
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.toggle(id, cx); });
     };
     const windows = w?.platform === "windows", size = captionSize(w?.platform);
-    const caption = (id, name, label) => ring(div().id(id).size(size).flex_none().flex().items_center().justify_center()
-      .rounded(windows ? 6 : size / 2).when(!windows, el => el.bg(t.raised)), id)
-      .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).accessibility_label(label).tooltip(label)
-      .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run(CAPTIONS[id]); })
-      .child(svg(`mods/sheet-tabs-browser/win-${name}.svg`).size(windows ? 16 : 14));
+    const caption = (id, name, label) => ring(id, id, windows ? 6 : size / 2, div().size(size).flex().items_center().justify_center()
+      .when(!windows, el => el.bg(t.raised)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+      .child(svg(`mods/sheet-tabs-browser/win-${name}.svg`).size(windows ? 16 : 14)))
+      .accessibility_label(label).tooltip(label)
+      .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run(CAPTIONS[id]); });
     return Object.entries(ACTIONS).reduce((el, [name, command]) => el.on_action(name, (_e, cx) => this.key(command, cx)),
       h_flex().id("side-panels").relative().size_full().pr(12).gap(12).items_center().justify_end().key_context(KEY_CONTEXT))
       .on_key_down((e, cx) => {

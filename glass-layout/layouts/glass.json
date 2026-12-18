@@ -42,8 +42,8 @@
                 "gap": 4,
                 "radius": 12,
                 "border": {
-                  "width": 1,
-                  "color": "border"
+                  "width": 4,
+                  "color": "surface"
                 }
               }
             }
@@ -65,8 +65,8 @@
                 "gap": 8,
                 "radius": 12,
                 "border": {
-                  "width": 1,
-                  "color": "border"
+                  "width": 4,
+                  "color": "surface"
                 }
               }
             }
@@ -88,8 +88,8 @@
                 "gap": 12,
                 "radius": 12,
                 "border": {
-                  "width": 1,
-                  "color": "border"
+                  "width": 4,
+                  "color": "surface"
                 }
               }
             }
@@ -336,12 +336,12 @@
                           "radius": 8,
                           "background": "surface",
                           "border": {
-                            "width": 1,
+                            "width": 4,
                             "color": "surface"
                           },
                           "focus": {
-                            "width": 1,
-                            "color": "accent"
+                            "width": 4,
+                            "color": "halo_surface"
                           },
                           "focus_lone": false,
                           "veil": 0.15,
