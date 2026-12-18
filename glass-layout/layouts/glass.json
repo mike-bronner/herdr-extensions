@@ -317,113 +317,111 @@
               "children": []
             },
             {
-              "id": "sheet",
+              "id": "sheet-split",
               "type": "row",
-              "background": "surface",
+              "gap": 10,
               "children": [
                 {
-                  "id": "main",
-                  "type": "block",
-                  "padding": 4,
-                  "content": {
-                    "tab": "active",
-                    "pane": {
-                      "gap": 4,
-                      "radius": 8,
-                      "background": "surface",
-                      "border": {
-                        "width": 1,
-                        "color": "surface"
-                      },
-                      "focus": {
-                        "width": 1,
-                        "color": "accent"
-                      },
-                      "focus_lone": false,
-                      "veil": 0.15,
-                      "lone": true,
-                      "header": {
-                        "content": {
-                          "mod": "glass"
-                        },
-                        "program_background": true,
-                        "height": 32
-                      }
-                    }
-                  }
-                }
-              ],
-              "radius": 12,
-              "border": {
-                "width": 1,
-                "color": "border"
-              },
-              "shadow": "sm"
-            },
-            {
-              "id": "panel-gap",
-              "type": "row",
-              "size": {
-                "px": 10
-              },
-              "hidden": true,
-              "children": []
-            },
-            {
-              "id": "panel",
-              "type": "column",
-              "hidden": true,
-              "size": {
-                "px": 368
-              },
-              "min": 280,
-              "max": 900,
-              "children": [
-                {
-                  "id": "panel-body",
-                  "type": "stack",
-                  "active": "files",
+                  "id": "sheet",
+                  "type": "row",
+                  "background": "surface",
                   "children": [
                     {
-                      "id": "files",
+                      "id": "main",
                       "type": "block",
+                      "padding": 4,
                       "content": {
-                        "mod": "files",
-                        "props": {
-                          "bare": true
-                        }
-                      }
-                    },
-                    {
-                      "id": "changes",
-                      "type": "block",
-                      "content": {
-                        "mod": "changes",
-                        "props": {
-                          "bare": true
-                        }
-                      }
-                    },
-                    {
-                      "id": "browser",
-                      "type": "block",
-                      "content": {
-                        "mod": "browser",
-                        "props": {
-                          "bare": true
+                        "tab": "active",
+                        "pane": {
+                          "gap": 4,
+                          "radius": 8,
+                          "background": "surface",
+                          "border": {
+                            "width": 1,
+                            "color": "surface"
+                          },
+                          "focus": {
+                            "width": 1,
+                            "color": "accent"
+                          },
+                          "focus_lone": false,
+                          "veil": 0.15,
+                          "lone": true,
+                          "header": {
+                            "content": {
+                              "mod": "glass"
+                            },
+                            "program_background": true,
+                            "height": 32
+                          }
                         }
                       }
                     }
-                  ]
+                  ],
+                  "radius": 12,
+                  "border": {
+                    "width": 1,
+                    "color": "border"
+                  },
+                  "shadow": "sm"
+                },
+                {
+                  "id": "panel",
+                  "type": "column",
+                  "hidden": true,
+                  "size": {
+                    "px": 368
+                  },
+                  "min": 280,
+                  "max": 900,
+                  "children": [
+                    {
+                      "id": "panel-body",
+                      "type": "stack",
+                      "active": "files",
+                      "children": [
+                        {
+                          "id": "files",
+                          "type": "block",
+                          "content": {
+                            "mod": "files",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "changes",
+                          "type": "block",
+                          "content": {
+                            "mod": "changes",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "browser",
+                          "type": "block",
+                          "content": {
+                            "mod": "browser",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "background": "surface",
+                  "radius": 10,
+                  "border": {
+                    "width": 1,
+                    "color": "border"
+                  },
+                  "shadow": "sm"
                 }
-              ],
-              "background": "surface",
-              "radius": 10,
-              "border": {
-                "width": 1,
-                "color": "border"
-              },
-              "shadow": "sm"
+              ]
             },
             {
               "id": "pull-requests-gap",

@@ -18,6 +18,7 @@ export default class SidePanels extends View {
     this.state = { panel: false, card: false, active: null };
     this.pending = null;
     this.repaired = false;
+    this.aligning = null;
     if (checking()) return;
     this.bindKeys(cx);
     cx.spawn(async (cx) => {
@@ -98,15 +99,22 @@ export default class SidePanels extends View {
     const from = this.state, card = value === CARD, panel = Boolean(value) && !card;
     if (from.card && !card) for (const id of this.cardNodes) run("layout.hide", { id });
     if (from.panel && !panel) for (const id of this.panelNodes) run("layout.hide", { id });
-    if (panel) {
-      run("layout.select", { stack: "panel-body", child: value });
-      for (const id of this.panelNodes) run("layout.show", { id });
-    }
-    if (card) for (const id of this.cardNodes) run("layout.show", { id });
+    if (panel && from.active !== value) run("layout.select", { stack: "panel-body", child: value });
+    if (panel && !from.panel) for (const id of this.panelNodes) run("layout.show", { id });
+    if (card && !from.card) for (const id of this.cardNodes) run("layout.show", { id });
     this.state = { panel, card, active: panel ? value : from.active };
   }
 
-  sync(space, seen, cx) {
+  align(root, seen) {
+    const off = [...this.cardNodes.map(id => [id, !seen.card]), ...this.panelNodes.map(id => [id, !seen.panel])]
+      .filter(([id, hidden]) => Boolean(findNode(root, id)?.hidden) !== hidden);
+    const key = JSON.stringify(off);
+    if (key === this.aligning) return;
+    this.aligning = key;
+    for (const [id, hidden] of off) run(hidden ? "layout.hide" : "layout.show", { id });
+  }
+
+  sync(space, seen, cx, root) {
     if (space?.id !== this.space) {
       const switching = this.space !== undefined;
       this.space = space?.id;
@@ -131,6 +139,7 @@ export default class SidePanels extends View {
       return;
     }
     this.repaired = false;
+    this.align(root, seen);
     if (!space) return;
     const now = shownOf(seen), stored = savedChoices()[space.id];
     if (now !== null || typeof stored !== "string" || this.ids.includes(stored)) this.save(space.id, now);
@@ -147,7 +156,7 @@ export default class SidePanels extends View {
     const w = window();
     this.captions = w?.buttons ? Object.keys(CAPTIONS) : [];
     if (w?.buttons) this.fit(root, w);
-    this.sync(spaces().find(s => s.active), { panel: Boolean(panel && !panel.hidden), card: Boolean(card && !card.hidden), active: body?.active ?? null }, cx);
+    this.sync(spaces().find(s => s.active), { panel: Boolean(panel && !panel.hidden), card: Boolean(card && !card.hidden), active: body?.active ?? null }, cx, root);
     const focused = this.focus.is_focused();
     if (focused && !this.ids.includes(this.at) && !this.captions.includes(this.at)) this.at = this.firstPill() ?? this.captions[0] ?? null;
     const stop = (_e, cx) => cx.stop_propagation();

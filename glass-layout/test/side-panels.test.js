@@ -42,7 +42,7 @@ const theme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i + 1).
 const STACKED = ["files", "changes", "browser"];
 const GROUP = [...STACKED, "pull-requests"];
 
-function glass({ panel = "files", panelHidden = true, cardHidden = false, card = true, gap = true, panelGap = true, stacked = STACKED } = {}) {
+function glass({ panel = "files", panelHidden = true, cardHidden = false, card = true, gap = true, gapHidden = cardHidden, stacked = STACKED } = {}) {
   return {
     id: "root",
     type: "row",
@@ -54,14 +54,15 @@ function glass({ panel = "files", panelHidden = true, cardHidden = false, card =
           { id: "side-panels", type: "block", size: { px: 156 }, content: { mod: "side-panels" } },
         ] },
         { id: "work-body", type: "row", children: [
-          { id: "sheet", type: "row", children: [
-            { id: "main", type: "block", content: { tab: "active" } },
+          { id: "sheet-split", type: "row", gap: 10, children: [
+            { id: "sheet", type: "row", children: [
+              { id: "main", type: "block", content: { tab: "active" } },
+            ] },
+            { id: "panel", type: "column", hidden: panelHidden, children: [
+              { id: "panel-body", type: "stack", active: panel, children: stacked.map((id) => ({ id, type: "block", content: { mod: id } })) },
+            ] },
           ] },
-          ...(panelGap ? [{ id: "panel-gap", type: "row", hidden: panelHidden, children: [] }] : []),
-          { id: "panel", type: "column", hidden: panelHidden, children: [
-            { id: "panel-body", type: "stack", active: panel, children: stacked.map((id) => ({ id, type: "block", content: { mod: id } })) },
-          ] },
-          ...(card && gap ? [{ id: "pull-requests-gap", type: "row", hidden: cardHidden, children: [] }] : []),
+          ...(card && gap ? [{ id: "pull-requests-gap", type: "row", hidden: gapHidden, children: [] }] : []),
           ...(card ? [{ id: "pull-requests", type: "block", hidden: cardHidden, content: { mod: "branch-pr" } }] : []),
         ] },
       ] },
@@ -100,6 +101,7 @@ function reset(shape) {
       if (lagging) return;
       if (name === "layout.show" || name === "layout.hide") node(tree, args.id).hidden = name === "layout.hide";
       if (name === "layout.select") node(tree, args.stack).active = args.child;
+      if (name === "layout.resize") node(tree, args.id).size = { px: args.px };
     },
     theme: () => theme,
     shared: () => null,
@@ -193,21 +195,7 @@ test("opening any panel closes the pull-requests card and its gap", () => {
   }
 });
 
-test("each panel opens with its gap, and closing it, or opening the pull-requests card, hides that gap", () => {
-  for (const id of STACKED) {
-    reset({ cardHidden: true });
-    const panels = view();
-    click(panels, id);
-    assert.equal(node(tree, "panel-gap").hidden, false, id);
-    click(panels, id);
-    assert.equal(node(tree, "panel-gap").hidden, true, `${id} closed`);
-    click(panels, id);
-    click(panels, "pull-requests");
-    assert.equal(node(tree, "panel-gap").hidden, true, `${id} then pull-requests`);
-  }
-});
-
-test("switching to a space with no saved choice while a panel is open closes the panel and its gap", () => {
+test("switching to a space with no saved choice while a panel is open closes the panel", () => {
   reset({ cardHidden: true });
   const panels = view();
   click(panels, "changes");
@@ -215,17 +203,6 @@ test("switching to a space with no saved choice while a panel is open closes the
   panels.render(cx);
   panels.render(cx);
   assert.deepEqual(open(), []);
-  assert.equal(node(tree, "panel-gap").hidden, true);
-});
-
-test("a panel with no gap node opens and closes, and no command names a node the layout lacks", () => {
-  reset({ panelGap: false, cardHidden: true });
-  const panels = view();
-  for (const id of ["files", "pull-requests", "browser", "browser"]) click(panels, id);
-  assert.deepEqual(open(), []);
-  const ids = commands.map(([, args]) => args.id ?? args.stack);
-  assert.ok(ids.includes("panel"));
-  assert.deepEqual(ids.filter((id) => !node(tree, id)), []);
 });
 
 test("every click leaves at most one side panel open, and a second click on the open pill closes it", () => {
@@ -294,7 +271,7 @@ test("the open pill, Pull requests included, draws no mark beside its icon and s
     click(panels, id);
     const root = panels.render(cx);
     const pill = (other) => find(root, `panel-${other}`);
-    assert.deepEqual(GROUP.map((other) => pill(other).kids.length), GROUP.map(() => pill(id).kids.length), id);
+    assert.deepEqual(GROUP.map((other) => pill(other).kids.map((kid) => kid.kind)), GROUP.map(() => ["svg"]), id);
     assert.deepEqual(GROUP.map((other) => Boolean(call(pill(other), "bg"))), GROUP.map((other) => other === id), id);
   }
 });
@@ -457,13 +434,14 @@ for (const platform of ["windows", "linux"]) {
   test(`on ${platform}, the block widens itself once to make room for the window buttons`, () => {
     reset({ cardHidden: true });
     win = drawn(platform);
+    const authored = node(tree, "side-panels").size.px;
     const panels = view();
     panels.render(cx);
     panels.render(cx);
     const resizes = commands.filter(([name]) => name === "layout.resize");
     assert.equal(resizes.length, 1);
     assert.equal(resizes[0][1].id, "side-panels");
-    assert.ok(resizes[0][1].px > node(tree, "side-panels").size.px);
+    assert.ok(resizes[0][1].px > authored);
   });
 
   test(`on ${platform}, Tab goes from the pills to the window buttons and then to the tab row's first group, and Shift-Tab from the pills goes to the tab row's last group`, () => {
@@ -629,4 +607,84 @@ test("with no active space the row renders, a press saves nothing, and the first
   panels.render(cx);
   assert.deepEqual(commands, []);
   assert.deepEqual(open(), ["files"]);
+});
+
+test("a layout that shows the pull-requests card but not its gap shows the gap at the first render, and sends it once while the layout lags", () => {
+  reset({ cardHidden: false, gapHidden: true });
+  view();
+  assert.deepEqual(commands, [["layout.show", { id: "pull-requests-gap" }]]);
+  assert.equal(node(tree, "pull-requests-gap").hidden, false);
+  reset({ cardHidden: false, gapHidden: true });
+  lagging = true;
+  const lagged = view();
+  lagged.render(cx);
+  lagged.render(cx);
+  assert.deepEqual(commands, [["layout.show", { id: "pull-requests-gap" }]]);
+});
+
+test("a switch to a space whose saved choice is the shown card brings a hidden gap back in step with the card", () => {
+  reset({ cardHidden: false });
+  stored.set("panels", JSON.stringify({ s1: "pull-requests", s2: "pull-requests" }));
+  const panels = view();
+  node(tree, "pull-requests-gap").hidden = true;
+  commands = [];
+  space = "s2";
+  panels.render(cx);
+  panels.render(cx);
+  assert.deepEqual(commands, [["layout.show", { id: "pull-requests-gap" }]]);
+  assert.deepEqual(open(), ["pull-requests"]);
+});
+
+test("with no press, the row sends no layout command across a first render, a re-render, a switch to a space whose saved choice is already shown, and a mod reload", async () => {
+  const { BLOCK, captionsWidth } = await import("../mods/side-panels/group.js");
+  const cases = [
+    [{ cardHidden: true }, null, MAC],
+    [{ cardHidden: true, panelHidden: false, panel: "changes" }, "changes", MAC],
+    [{ cardHidden: false }, "pull-requests", MAC],
+    [{ cardHidden: true, panelHidden: false, panel: "browser" }, "browser", drawn("windows")],
+  ];
+  for (const [shape, choice, shown] of cases) {
+    reset(shape);
+    win = shown;
+    node(tree, "side-panels").size = { px: BLOCK + captionsWidth(shown.platform) };
+    stored.set("panels", JSON.stringify({ s1: choice, s2: choice }));
+    const panels = view();
+    panels.render(cx);
+    space = "s2";
+    panels.render(cx);
+    panels.render(cx);
+    const { default: Reloaded } = await import(`../mods/side-panels/main.js?reload-${commands.length}-${choice}`);
+    const again = new Reloaded();
+    again.init(null, cx);
+    again.render(cx);
+    again.render(cx);
+    assert.deepEqual(commands, [], `${choice} on ${shown.platform}`);
+  }
+});
+
+test("the repair that keeps the panel when both open hides the card and its gap, and sends nothing for the panel that is already shown", () => {
+  reset({ panelHidden: false, panel: "files", cardHidden: false });
+  view();
+  assert.deepEqual(commands, [["layout.hide", { id: "pull-requests-gap" }], ["layout.hide", { id: "pull-requests" }]]);
+});
+
+test("no press sends a command and then its opposite, or a command for a node already in the asked state", () => {
+  for (const from of [null, ...GROUP]) {
+    for (const id of GROUP) {
+      reset({ cardHidden: true });
+      const panels = view();
+      if (from) click(panels, from);
+      const before = JSON.stringify(tree);
+      commands = [];
+      click(panels, id);
+      const asked = commands.filter(([name]) => name === "layout.show" || name === "layout.hide").map(([name, args]) => args.id);
+      assert.deepEqual(asked.filter((n, i) => asked.indexOf(n) !== i), [], `${from} then ${id}`);
+      const was = JSON.parse(before);
+      for (const [name, args] of commands) {
+        if (name === "layout.show") assert.equal(node(was, args.id).hidden, true, `${from} then ${id}: show ${args.id}`);
+        if (name === "layout.hide") assert.notEqual(node(was, args.id).hidden, true, `${from} then ${id}: hide ${args.id}`);
+        if (name === "layout.select") assert.notEqual(node(was, args.stack).active, args.child, `${from} then ${id}: select ${args.child}`);
+      }
+    }
+  }
 });

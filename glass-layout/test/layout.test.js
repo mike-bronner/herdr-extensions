@@ -43,13 +43,43 @@ test("the panel stack holds files, changes and the browser, and the panel can op
   assert.ok(byId.get("panel"), "no panel node for the toolbar buttons to show");
 });
 
-test("the side panel sits outside the sheet, after its own gap, and both start hidden", () => {
-  const body = byId.get("work-body").children.map((c) => c.id);
+const holder = (id) => nodes(layout).find((n) => n.children?.some((c) => c.id === id));
+
+test("the side panel is its own card after the sheet, in a row whose only other child is the sheet, and starts hidden", () => {
   assert.ok(!nodes(byId.get("sheet")).some((n) => n.id === "panel"), "the panel is inside the sheet");
-  assert.equal(body.indexOf("panel-gap") + 1, body.indexOf("panel"));
-  assert.ok(body.indexOf("sheet") < body.indexOf("panel-gap"));
-  assert.equal(byId.get("panel-gap").hidden, true);
+  assert.deepEqual(holder("panel").children.map((c) => c.id), ["sheet", "panel"]);
+  assert.equal(holder("panel").type, "row");
   assert.equal(byId.get("panel").hidden, true);
+});
+
+test("the boundary between the sheet and the side panel can be dragged, within the panel's limits, while Pull requests keeps a fixed width", () => {
+  const panel = byId.get("panel");
+  assert.notEqual(holder("panel").resizable, false);
+  assert.ok(panel.min < panel.size.px && panel.size.px < panel.max);
+  assert.equal(holder("pull-requests").resizable, false);
+});
+
+test("the gap before the side panel is its row's gap, the same size as the gap before Pull requests, so it shows and hides with the panel", () => {
+  assert.equal(holder("panel").gap, byId.get("pull-requests-gap").size.px);
+  assert.equal(byId.get("panel-gap"), undefined);
+  assert.equal(holder("panel").divider ?? null, null);
+});
+
+test("the side panel card draws its own frame: surface, radius 10, a 1px border line and the small shadow", () => {
+  const panel = byId.get("panel");
+  assert.equal(panel.background, "surface");
+  assert.equal(panel.radius, 10);
+  assert.deepEqual(panel.border, { width: 1, color: "border" });
+  assert.equal(panel.shadow, "sm");
+});
+
+test("no Pane gaps choice restyles the side panel, and the sheet has no divider in the layout or in any choice", () => {
+  const gaps = layout.options.pane_gaps.set;
+  for (const [value, patch] of Object.entries(gaps)) {
+    assert.ok(!Object.hasOwn(patch, "panel"), `pane gaps ${value} sets the panel`);
+    assert.ok(!Object.hasOwn(patch.sheet ?? {}, "divider"), `pane gaps ${value} sets a sheet divider`);
+  }
+  assert.ok(!Object.hasOwn(byId.get("sheet"), "divider"));
 });
 
 test("the top bar asks sheet-tabs-browser for its toolbar style", () => {
