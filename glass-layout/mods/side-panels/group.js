@@ -22,6 +22,8 @@ export function offered(enabled, body, card) {
   return Object.keys(PANELS).filter(id => id === CARD ? Boolean(card) : id === "browser" ? browser : enabled.includes(id));
 }
 
+export const openFill = t => /^#[0-9a-f]{8}$/i.test(t.background ?? "") && !/ff$/i.test(t.background) ? t.surface : t.background;
+
 export const shownOf = ({ panel, card, active }) => panel ? active ?? null : card ? CARD : null;
 
 export function savedChoices() {

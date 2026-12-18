@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, checking, run, theme, shared, layout, window, nextCommand } from "herdr";
-import { ACTIONS, BINDINGS, BLOCK, CAPTIONS, CARD, CARD_NODES, KEYS, KEY_CONTEXT, PANEL_NODES, PANELS, captionSize, captionsWidth, findNode, offered, placedBlock, savedChoices, shownOf } from "./group.js";
+import { ACTIONS, BINDINGS, BLOCK, CAPTIONS, CARD, CARD_NODES, KEYS, KEY_CONTEXT, PANEL_NODES, PANELS, captionSize, captionsWidth, findNode, offered, openFill, placedBlock, savedChoices, shownOf } from "./group.js";
 
 const CLEAR = "#00000000";
 const both = seen => seen.panel && seen.card;
@@ -155,8 +155,8 @@ export default class SidePanels extends View {
       const [label, icon] = PANELS[id];
       const on = this.on(id);
       return div().id(`panel-${id}`).h(28).w(32).flex_none().flex().items_center().justify_center()
-        .rounded(14).border_2().border_color(focused && this.at === id ? t.accent : CLEAR).when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.foreground)
-        .hover(s => s.bg(t.hover)).accessibility_label(on ? `${label}, shown` : label).tooltip(label)
+        .rounded(14).border_2().border_color(focused && this.at === id ? t.accent : CLEAR).when(on, el => el.bg(openFill(t))).text_color(on ? t.accent : t.foreground)
+        .when(!on, el => el.hover(s => s.bg(t.hover))).accessibility_label(on ? `${label}, shown` : label).tooltip(label)
         .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.toggle(id, cx); }).child(svg(icon).size(15));
     };
     const keys = Object.entries(ACTIONS).reduce((el, [name, command]) => el.on_action(name, (_e, cx) => this.key(command, cx)),

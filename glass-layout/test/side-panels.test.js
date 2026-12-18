@@ -35,9 +35,9 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 let stored;
 globalThis.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, String(value)) };
 const { default: SidePanels } = await import("../mods/side-panels/main.js");
-const { BINDINGS } = await import("../mods/side-panels/group.js");
+const { BINDINGS, openFill } = await import("../mods/side-panels/group.js");
 
-const COLORS = ["background", "foreground", "muted", "accent", "raised", "hover", "selected", "border"];
+const COLORS = ["background", "surface", "foreground", "muted", "accent", "raised", "hover", "selected", "border"];
 const theme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i + 1).padStart(6, "0")}`]));
 const STACKED = ["files", "changes", "browser"];
 const GROUP = [...STACKED, "pull-requests"];
@@ -296,6 +296,34 @@ test("the open pill, Pull requests included, draws no mark beside its icon and s
     const pill = (other) => find(root, `panel-${other}`);
     assert.deepEqual(GROUP.map((other) => pill(other).kids.length), GROUP.map(() => pill(id).kids.length), id);
     assert.deepEqual(GROUP.map((other) => Boolean(call(pill(other), "bg"))), GROUP.map((other) => other === id), id);
+  }
+});
+
+test("the open pill takes the theme's background as its fill, and the surface instead when that background lets the desktop through", () => {
+  const surface = theme.surface;
+  for (const [background, fill] of [["#123456", "#123456"], ["#123456ff", "#123456ff"], ["#12345600", surface], ["#12345680", surface]]) {
+    assert.equal(openFill({ ...theme, background }), fill, background);
+  }
+});
+
+test("the open pill paints the fill the selected tab paints, in a theme whose background is translucent", () => {
+  reset({ cardHidden: true });
+  const glassy = { ...theme, background: `${theme.background}00` };
+  host.theme = () => glassy;
+  const panels = view();
+  click(panels, "changes");
+  const root = panels.render(cx);
+  assert.equal(call(find(root, "panel-changes"), "bg")[1], openFill(glassy));
+  assert.notEqual(openFill(glassy), glassy.background);
+});
+
+test("every closed pill answers the pointer, and the open pill keeps its own fill under it, as the selected tab does", () => {
+  for (const id of GROUP) {
+    reset({ cardHidden: true });
+    const panels = view();
+    click(panels, id);
+    const root = panels.render(cx);
+    assert.deepEqual(GROUP.map((other) => Boolean(call(find(root, `panel-${other}`), "hover"))), GROUP.map((other) => other !== id), id);
   }
 });
 
