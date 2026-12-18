@@ -668,12 +668,13 @@ test("with the pills and the grip both placed, neither sends a layout command ac
   }
 });
 
-test("hovering the grip shows the bar, and leaving it hides the bar again, with no command", () => {
+test("hovering the grip shows the bar in the foreground colour, and leaving it hides the bar again, with no command", () => {
   reset({ panelHidden: false });
   cx = makeCx();
   const grip = gripView();
   gripHandler(grip, "on_hover")(true, cx);
   assert.equal(gripBar(grip), true);
+  assert.equal(call(find(grip.render(cx), "side-panel-grip-bar"), "bg")[1], theme.foreground);
   gripHandler(grip, "on_hover")(false, cx);
   assert.equal(gripBar(grip), false);
   assert.deepEqual(commands, []);

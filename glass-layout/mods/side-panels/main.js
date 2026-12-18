@@ -152,7 +152,7 @@ export default class SidePanels extends View {
       .on_mouse_down("left", (event, cx) => this.press(event, cx))
       .on_window_mouse_move((event, cx) => this.move(event, cx))
       .on_window_mouse_up("left", (_event, cx) => this.release(cx))
-      .when(this.hovered || Boolean(this.drag), el => el.child(div().id("side-panel-grip-bar").w(4).h(36).rounded(2).bg(t.muted)));
+      .when(this.hovered || Boolean(this.drag), el => el.child(div().id("side-panel-grip-bar").w(4).h(36).rounded(2).bg(t.foreground)));
   }
 
   render(cx) {
