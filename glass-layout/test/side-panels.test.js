@@ -87,7 +87,9 @@ const drawn = (platform) => ({ platform, titlebar: "none", buttons: true, maximi
 const WINDOW_BUTTONS = [["minimize", "window.minimize"], ["maximize", "window.maximize"], ["close-window", "window.close"]];
 
 let host, tree, commands, space, lagging, timers, queue, win, placed;
+const handles = [];
 function reset(shape) {
+  for (const handle of handles) handle.focused = false;
   stored = new Map();
   commands = [];
   timers = [];
@@ -120,6 +122,7 @@ beforeEach(() => reset());
 
 function makeCx({ bind } = {}) {
   const handle = { focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } };
+  handles.push(handle);
   const cx = {
     handle,
     timer: { after: (_ms, fire) => timers.push(fire) },
@@ -647,7 +650,7 @@ test("the grip copy draws only the grip: no pills, no window buttons, the left-r
   assert.equal(gripBar(grip), false);
 });
 
-test("with the pills and the grip both placed, neither sends a layout command across renders and a space switch, the grip takes no commands, and only the pills widen their own block once", async () => {
+test("with the pills and the grip both placed, neither sends a layout command across renders and a space switch, and only the pills widen their own block once", async () => {
   const { BLOCK, captionsWidth } = await import("../mods/side-panels/group.js");
   for (const gripFirst of [false, true]) {
     reset({ panelHidden: false, panel: "changes", gripFirst });
@@ -658,7 +661,7 @@ test("with the pills and the grip both placed, neither sends a layout command ac
     placed = { grip: true };
     grip.init(null, cx);
     placed = null;
-    assert.equal(queue.length, 0, "the grip waits for commands");
+    assert.equal(queue.length, 1, "the grip waits for one command at a time");
     const pills = new SidePanels();
     pills.init(null, cx);
     for (const copy of [grip, pills, grip, pills]) copy.render(cx);
@@ -761,4 +764,58 @@ test("a press the grip cannot measure, or on a panel without a px size, a min or
   gripPress(gripless, 500);
   gripMove(gripless, 400);
   assert.deepEqual(commands, []);
+});
+
+const settle = () => new Promise(setImmediate);
+const fireTimers = () => { for (const fire of timers.splice(0)) fire(cx); };
+
+function pillsAndGrip(gripFirst) {
+  reset({ panelHidden: false, panel: "changes" });
+  cx = makeCx();
+  const pills = new SidePanels();
+  const grip = gripFirst ? gripView() : null;
+  pills.init(null, cx);
+  const copies = [grip ?? gripView(), pills];
+  for (const copy of copies) copy.render(cx);
+  commands = [];
+  return { gripWaits: queue[gripFirst ? 0 : 1] };
+}
+
+test("when pane.go gives the grip the keyboard, the grip hands it on to the left once, with no layout command", async () => {
+  for (const gripFirst of [false, true]) {
+    const { gripWaits } = pillsAndGrip(gripFirst);
+    queue.splice(queue.indexOf(gripWaits), 1);
+    gripWaits("focus");
+    await settle();
+    assert.deepEqual(commands, [], `grip first: ${gripFirst}`);
+    fireTimers();
+    assert.deepEqual(commands, [["pane.go", { direction: "left" }]], `grip first: ${gripFirst}`);
+    assert.equal(cx.handle.is_focused(), false);
+    assert.equal(queue.length, 2, "the grip waits for its next command");
+  }
+});
+
+test("a focus command that reaches every copy, as the palette and Tab out of the tab row send it, leaves the keyboard on the pills and the grip sends nothing", async () => {
+  for (const gripFirst of [false, true]) {
+    pillsAndGrip(gripFirst);
+    for (const waiting of queue.splice(0)) waiting("focus");
+    await settle();
+    fireTimers();
+    assert.equal(cx.handle.is_focused(), true, `grip first: ${gripFirst}`);
+    assert.deepEqual(commands, [], `grip first: ${gripFirst}`);
+  }
+});
+
+test("the grip hands nothing on for a command other than focus", async () => {
+  const { gripWaits } = pillsAndGrip(false);
+  queue.splice(queue.indexOf(gripWaits), 1);
+  gripWaits("focus-last");
+  await settle();
+  for (const command of ["refresh", "leave"]) {
+    queue.pop()(command);
+    await settle();
+  }
+  fireTimers();
+  assert.deepEqual(commands, []);
+  assert.equal(cx.handle.is_focused(), false);
 });

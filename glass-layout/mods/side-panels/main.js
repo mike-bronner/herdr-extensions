@@ -5,6 +5,7 @@ import { dragWidth, startDrag } from "./grip.js";
 import { ACTIONS, BINDINGS, BLOCK, CAPTIONS, KEYS, KEY_CONTEXT, PANELS, captionSize, captionsWidth, findNode, offered, openFill, placedBlock, savedChoices, shownOf } from "./group.js";
 
 const CLEAR = "#00000000";
+const pillHandles = new Set();
 let keysBound = false;
 
 export default class SidePanels extends View {
@@ -12,8 +13,9 @@ export default class SidePanels extends View {
     this.grip = props()?.grip === true;
     this.hovered = false;
     this.drag = null;
-    if (this.grip) return;
+    if (this.grip) return this.passFocusOn(cx);
     this.focus = cx.focus_handle();
+    pillHandles.add(this.focus);
     this.at = null;
     this.ids = [];
     this.captions = [];
@@ -30,6 +32,22 @@ export default class SidePanels extends View {
         cx.notify();
       }
     });
+  }
+
+  passFocusOn(cx) {
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if (await nextCommand() !== "focus") continue;
+        cx.timer.after(100, () => {
+          if (![...pillHandles].some(handle => handle.is_focused())) run("pane.go", { direction: "left" });
+        });
+      }
+    });
+  }
+
+  async close() {
+    pillHandles.delete(this.focus);
   }
 
   bindKeys(cx) {
