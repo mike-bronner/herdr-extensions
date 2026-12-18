@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import { ATTACH_BYTES, BACKOFF_MS, BEAT_MS, HOST_PROTOCOL, IDLE_MS, INIT_BYTES, LIVE_BYTES, READ_LIMIT_MS, RECHECK_MS, SEGMENT_BYTES, STALE_MS, STATE_BYTES, TAIL_TIMEOUT_MS, TAIL_WAIT_MS, WATCH_MS, createSource, hostRunning, segmentName, startOf, streamSink } from "../mods/agent-chat/source.js";
 import { createTrace } from "../mods/agent-chat/trace.js";
 import { createStream } from "../mods/agent-chat/stream.js";
+import { answerCommand, createRequests } from "../mods/agent-chat/requests.js";
 
 const ROOT = "/home/me/.config/herdr-app/agent-chat";
 const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
@@ -1659,12 +1660,12 @@ function appended(host, line) {
   return { t: "line", first, at, text };
 }
 
-async function pushing(host, { welcome = true } = {}) {
+async function pushing(host, { welcome = true, sink } = {}) {
   const io = localIo(host);
   const net = sockets();
   io.connect = net.connect;
   const record = recorder();
-  const source = createSource({ id: ID, root: ROOT, sink: record.sink, io });
+  const source = createSource({ id: ID, root: ROOT, sink: sink ?? record.sink, io });
   source.start();
   await settle();
   const socket = net.made[0];
@@ -1876,6 +1877,90 @@ test("a push link that cannot open leaves the chat on its files, and the next st
   assert.equal(urls.length, 2);
   assert.deepEqual(record.seqs(), [1, 2, 3]);
   assert.deepEqual(record.named("error"), []);
+});
+
+const STATE = `${DIR}/state.json`;
+const stateNow = (host) => JSON.parse(host.files.get(STATE));
+const askLine = (seq, id) => ({ seq, at: 1, kind: "request", request_id: id, type: "question", tool_name: "AskUserQuestion", input: { questions: [{ question: "Which?", header: "Pick", multiSelect: false, options: [{ label: "A" }, { label: "B" }] }] }, tool_use_id: `toolu_${id}`, parent_tool_use_id: null, agent_id: null });
+
+for (const [name, move] of [
+  ["further on in the same segment", (host) => appended(host, note(2))],
+  ["in a newer segment that holds fewer bytes", (host) => host.cut([note(2)])],
+]) {
+  test(`a pushed state older than the state.json the source read, which ends its log ${name}, is not handed on, and each sync carries the newer state`, async () => {
+    const host = hostFolder({ push: PUSH, segments: [[note(1, "x".repeat(200))]] });
+    const { io, record, socket } = await pushing(host);
+    host.patch({ beat_at: 227 });
+    const older = stateNow(host);
+    move(host);
+    host.patch({ beat_at: 228, session_state: "running" });
+    io.watches.at(-1).resolve([STATE]);
+    await settle();
+    assert.equal(record.named("state").at(-1)[0].beat_at, 228);
+    record.events.length = 0;
+    socket.frame({ t: "state", state: older });
+    socket.frame({ t: "state", state: { ...older } });
+    await settle();
+    assert.deepEqual(record.named("state"), []);
+    assert.deepEqual(record.named("synced").map(([state]) => [state.beat_at, state.session_state]), [[228, "running"], [228, "running"]]);
+    socket.frame({ t: "state", state: { ...stateNow(host), beat_at: 229, session_state: "idle" } });
+    await settle();
+    assert.deepEqual(record.named("state").map(([state]) => state.beat_at), [229], "a state at the same log position applies");
+  });
+}
+
+test("a state.json read older than a state the push link gave is not handed on, and the read still goes on", async () => {
+  const host = hostFolder({ push: PUSH });
+  const { record, source, socket } = await pushing(host);
+  const older = host.files.get(STATE);
+  const frame = appended(host, note(2));
+  host.patch({ beat_at: 228 });
+  socket.frame(frame);
+  socket.frame({ t: "state", state: stateNow(host) });
+  await settle();
+  host.files.set(STATE, older);
+  record.events.length = 0;
+  await source.tick();
+  assert.deepEqual(record.named("state"), []);
+  assert.deepEqual(record.named("synced").map(([state]) => state.beat_at), [228]);
+  assert.equal(source.position().seq, 2);
+});
+
+test("a question's state, then an older state without it, then its request line, then the newer state again leaves its card open and answerable", async () => {
+  const host = hostFolder({ push: PUSH, beat_at: 226 });
+  const requests = createRequests();
+  const events = [];
+  const sink = {
+    state: (state) => requests.state(state),
+    synced: (state) => events.push(...requests.sync(state)),
+    line: (line) => events.push(...requests.line(line)),
+    request: (line) => events.push(...requests.line(line)),
+  };
+  const { io, socket } = await pushing(host, { sink });
+  host.patch({ beat_at: 227 });
+  const older = stateNow(host);
+  const { kind, ...listed } = askLine(2, "r1");
+  appended(host, { kind, ...listed });
+  host.patch({ beat_at: 228, session_state: "requires_action", requests: [listed] });
+  const newer = stateNow(host);
+  io.watches.at(-1).resolve([STATE]);
+  await settle();
+  assert.equal(requests.isOpen("r1"), true);
+  socket.frame({ t: "state", state: older });
+  socket.frame({ t: "state", state: older });
+  await settle();
+  assert.equal(requests.isOpen("r1"), true, "the older state leaves the card open");
+  io.watches.at(-1).resolve([segmentPath(1)]);
+  await settle();
+  socket.frame({ t: "state", state: newer });
+  await settle();
+  assert.deepEqual([requests.isOpen("r1"), events], [true, []]);
+  const command = answerCommand(requests.cards()[0], { "Which?": "A" }, { id: "00000000-0000-4000-8000-000000000001", from: ID, at: 1 });
+  requests.sent(command);
+  assert.equal(requests.waiting("r1"), true);
+  socket.frame(appended(host, { seq: 3, at: 1, kind: "answered", request_id: "r1", behavior: "allow", by: command.id }));
+  await settle();
+  assert.deepEqual(events, [{ request_id: "r1", closed: "answered" }]);
 });
 
 test("an older host that writes no push link keeps a newer mod's chat on its files", async () => {

@@ -56,6 +56,7 @@ export function createRequests() {
   const late = new Map();
   const known = new Set();
   const shut = new Set();
+  const guessed = new Set();
   const born = new Map();
   let fresh = true;
   let over = false;
@@ -92,6 +93,7 @@ export function createRequests() {
 
   function line(entry) {
     if (!isObject(entry)) return [];
+    if (entry.kind === "answered" || entry.kind === "cancelled") guessed.delete(entry.request_id);
     if (entry.kind === "request") request(entry);
     else if (entry.kind === "answered") {
       const id = entry.request_id;
@@ -120,10 +122,13 @@ export function createRequests() {
   function sync(next) {
     if (fresh || over || !isObject(next) || next.run !== run) return [];
     const listed = new Map(asList(next.requests).map(cardOf).filter(Boolean).map((card) => [card.id, card]));
+    const back = [...listed.keys()].filter((id) => guessed.delete(id) && shut.delete(id));
     for (const [id, card] of listed) if (!shut.has(id) && (!open.has(id) || (open.get(id).stub && !card.stub))) open.set(id, card);
     const asOf = Number.isFinite(next.beat_at) ? next.beat_at : -Infinity;
     const mineFor = (id) => waiting(id) || [...late.values()].includes(id);
-    return [...open.keys()].filter((id) => !listed.has(id) && !(born.get(id) >= asOf)).flatMap((id) => close(id, mineFor(id) ? "answered" : "unknown"));
+    const closed = [...open.keys()].filter((id) => !listed.has(id) && !(born.get(id) >= asOf)).flatMap((id) => close(id, mineFor(id) ? "answered" : "unknown"));
+    for (const event of closed) if (event.closed === "unknown") guessed.add(event.request_id);
+    return [...back.map((id) => ({ request_id: id, reopened: true })), ...closed];
   }
 
   function end() {
@@ -137,6 +142,7 @@ export function createRequests() {
   function reset() {
     open.clear();
     known.clear();
+    guessed.clear();
     born.clear();
     over = false;
     fresh = true;

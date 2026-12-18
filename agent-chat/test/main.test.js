@@ -3471,6 +3471,64 @@ test("an answer that lost the first-answer race closes the card with a note, and
   assert.ok(draw(view).includes(view.compose.note), "the note shows in the chat");
 });
 
+test("a card a state.json read closed comes back with no closed note when a newer read lists its request again, and still takes an answer", async () => {
+  const { view, cx } = await sessionPane({ state: "requires_action", requests: [{ ...askRequest("q-back"), seq: 1 }] });
+  await until(() => view.cards.length === 1);
+  hostAppend(SESSION_ID, [], { requests: [] });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.cards, []);
+  assert.ok(view.compose.note, "the closed card leaves a note");
+  hostAppend(SESSION_ID, [], { requests: [{ ...askRequest("q-back"), seq: 1 }] });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.cards.map((card) => card.request_id), ["q-back"]);
+  assert.equal(view.compose.note, null);
+  clickOn("card-q-back-stop-0", cx);
+  await until(() => answerFiles().length === 1);
+  assert.deepEqual(answerFiles().map(({ request_id, cmd }) => ({ request_id, cmd })), [{ request_id: "q-back", cmd: "answer" }]);
+});
+
+test("a card that comes back clears no closed note that belongs to another card", async () => {
+  const listed = (id) => ({ ...askRequest(id), seq: 1 });
+  const { view } = await sessionPane({ state: "requires_action", requests: [listed("q-a"), listed("q-b")] });
+  await until(() => view.cards.length === 2);
+  hostAppend(SESSION_ID, [], { requests: [] });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.cards, []);
+  const shown = view.compose.note;
+  assert.ok(shown, "the closed cards leave a note");
+  hostAppend(SESSION_ID, [], { requests: [listed("q-a")] });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.cards.map((card) => card.request_id), ["q-a"]);
+  assert.equal(view.compose.note, shown, "the note of the card still closed stays");
+});
+
+test("a card that comes back clears no note of another kind, such as a lost first-answer race", async () => {
+  const listed = (id) => ({ ...askRequest(id), seq: 1 });
+  const { view, cx } = await sessionPane({ state: "requires_action", requests: [listed("q-c"), listed("q-d")] });
+  await until(() => view.cards.length === 2);
+  hostAppend(SESSION_ID, [], { requests: [listed("q-d")] });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.cards.map((card) => card.request_id), ["q-d"]);
+  clickOn("card-q-d-stop-0", cx);
+  await until(() => answerFiles().length === 1);
+  const [{ id }] = answerFiles();
+  hostAppend(SESSION_ID, [{ kind: "answered", request_id: "q-d", behavior: "allow", always: false, rules: [], interrupt: false, by: "11111111-2222-4333-8444-555555555555" }, { kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: false, error: "already-answered", message: null, paths: null }], { requests: [] });
+  await view.source.tick();
+  draw(view);
+  const lost = view.compose.note;
+  assert.ok(lost, "the lost race leaves a note");
+  hostAppend(SESSION_ID, [], { requests: [listed("q-c")] });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.cards.map((card) => card.request_id), ["q-c"]);
+  assert.equal(view.compose.note, lost);
+});
+
 test("a question card floats over the transcript, slides up from beneath the message box once measured, and still takes an answer", async () => {
   const { view, cx } = await asking("q-50");
   assert.ok(draw(view).includes(COLOR_TEXT));

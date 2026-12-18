@@ -1038,6 +1038,15 @@ place once an ack frees room.
   again from 1 s.
 - The folder watch and the beat run as they do with no link. A link that
   never opens, or drops, shows no "Reconnecting".
+- A watch batch can read `state.json` before the link gives the `state`
+  frames the host sent earlier, so the mod orders every state it gets by
+  the end of the log it lists: the `first` of its newest segment, then that
+  segment's `bytes`. The mod drops a state of its own `run` whose log ends
+  before that of the state it holds, from the link or from a file read,
+  and keeps the state it holds. The host writes a log line before each
+  change of `requests`, so two states with the same log end list the same
+  requests. `beat_at` is no order key, because two writes in the same
+  millisecond share it.
 - When Herdr loads a newer build of the mod, the older build's objects can
   live on and keep their links open. Each build of `source.js` numbers
   itself in a count that all builds in Herdr's runtime share. Before a

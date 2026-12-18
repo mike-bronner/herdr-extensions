@@ -1427,7 +1427,10 @@ export default class AgentChat extends View {
         this.answers.set(event.request_id, { ...now, sending: false, note: `The host refused this answer (${event.refused}). Try again, or ${card?.kind === "permission" ? "deny the request" : "cancel the question"}.` });
         this.cardBack(card);
       } else if (event.closed === "answered" && card?.kind === "question") this.answeredHere.push(card);
-      else if (CLOSED[event.closed]) this.compose = { ...this.compose, note: CLOSED[event.closed](asked(card)) };
+      else if (CLOSED[event.closed]) {
+        this.compose = { ...this.compose, note: CLOSED[event.closed](asked(card)) };
+        this.unknownNote = event.closed === "unknown" ? { id: event.request_id, note: this.compose.note } : null;
+      } else if (event.reopened && this.unknownNote?.id === event.request_id && this.compose.note === this.unknownNote.note) this.compose = { ...this.compose, note: null };
     }
     this.requestCards(cx);
   }

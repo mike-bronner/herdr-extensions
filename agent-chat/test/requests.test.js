@@ -345,10 +345,44 @@ test("a state.json read with no beat_at keeps a card whose request line it canno
   assert.deepEqual(ids(store), ["new"]);
 });
 
-test("a card that a state.json read closed stays closed when a later read lists it again", () => {
+test("a card that a state.json read closed comes back when a later read lists it again, and takes an answer", () => {
   const store = createRequests();
   store.state({ beat_at: 1, requests: [request("r1")] });
   assert.deepEqual(store.sync({ beat_at: 2, requests: [] }), [{ request_id: "r1", closed: "unknown" }]);
+  assert.deepEqual(store.sync({ beat_at: 3, requests: [request("r1")] }), [{ request_id: "r1", reopened: true }]);
+  assert.deepEqual(ids(store), ["r1"]);
+  assert.deepEqual(store.sync({ beat_at: 4, requests: [request("r1")] }), [], "a card that is back opens once");
+  const command = answerCommand(store.cards()[0], { "Which framework?": "Vue" }, meta(1));
+  store.sent(command);
+  assert.equal(store.waiting("r1"), true);
+  assert.deepEqual(store.line(line(5, "answered", { request_id: "r1", behavior: "allow", by: cmd(1) })), [{ request_id: "r1", closed: "answered" }]);
+  assert.deepEqual(store.sync({ beat_at: 6, requests: [request("r1")] }), [], "a card its answered line closed does not come back");
+});
+
+test("a card a state.json read closed before a reset opens from the next attach state, and a later read listing it reports no second return", () => {
+  const store = createRequests();
+  store.state({ beat_at: 1, requests: [request("r1")] });
+  assert.deepEqual(store.sync({ beat_at: 2, requests: [] }), [{ request_id: "r1", closed: "unknown" }]);
+  store.reset();
+  store.state({ beat_at: 3, requests: [request("r1")] });
+  assert.deepEqual(ids(store), ["r1"]);
+  assert.deepEqual(store.sync({ beat_at: 4, requests: [request("r1")] }), []);
+  assert.deepEqual(ids(store), ["r1"]);
+});
+
+test("a card that a state.json read closed stays closed once a log line closes its request, or once the pane's own answer closed it", () => {
+  for (const kind of ["cancelled", "answered"]) {
+    const store = createRequests();
+    store.state({ beat_at: 1, requests: [request("r1")] });
+    store.sync({ beat_at: 2, requests: [] });
+    store.line(line(5, kind, { request_id: "r1", reason: "withdrawn", behavior: "allow", by: cmd(9) }));
+    assert.deepEqual(store.sync({ beat_at: 3, requests: [request("r1")] }), [], kind);
+    assert.deepEqual(ids(store), [], kind);
+  }
+  const store = createRequests();
+  store.state({ beat_at: 1, requests: [request("r1")] });
+  store.sent(answerCommand(store.cards()[0], {}, meta(1)));
+  assert.deepEqual(store.sync({ beat_at: 2, requests: [] }), [{ request_id: "r1", closed: "answered" }]);
   assert.deepEqual(store.sync({ beat_at: 3, requests: [request("r1")] }), []);
   assert.deepEqual(ids(store), []);
 });

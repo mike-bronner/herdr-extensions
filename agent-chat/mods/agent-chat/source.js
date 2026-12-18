@@ -54,6 +54,17 @@ function segmentOf(segments, seq) {
 
 const requestAt = (line, seqs) => isObject(line) && line.kind === "request" && seqs.includes(line.seq);
 
+function logEnd(state) {
+  const valid = asList(state?.segments).filter((segment) => isObject(segment) && Number.isInteger(segment.first) && Number.isFinite(segment.bytes));
+  return valid.reduce((end, segment) => (segment.first > end.first ? segment : end), { first: 0, bytes: 0 });
+}
+
+function olderState(next, than) {
+  if (!isObject(than) || next.run !== than.run) return false;
+  const [a, b] = [logEnd(next), logEnd(than)];
+  return a.first < b.first || (a.first === b.first && a.bytes < b.bytes);
+}
+
 export function streamSink(make = createStream, rest = {}) {
   let stream = make();
   return {
@@ -239,6 +250,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
       return false;
     }
     if (pos && next.run !== pos.run) return null;
+    if (olderState(next, state)) return true;
     state = next;
     report("state", next);
     dial();
