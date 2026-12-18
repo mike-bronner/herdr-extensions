@@ -9356,48 +9356,20 @@ test("a session prop that is not a lowercase UUID opens no chat and writes no tr
   assert.ok(!existsSync(traceFolder()));
 });
 
-const cardTraceFolder = () => join(traceFolder(), "cards");
-const cardTraceOf = (pane) => readdirSync(cardTraceFolder()).filter((name) => name.startsWith(`${SESSION_ID}.${pane}.`)).map((name) => ({ name, events: readFileSync(join(cardTraceFolder(), name), "utf8").trimEnd().split("\n").flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } }) }));
-
-async function tracedQuestion(t, pane, id) {
-  rmSync(cardTraceFolder(), { recursive: true, force: true });
-  t.after(() => rmSync(cardTraceFolder(), { recursive: true, force: true }));
-  const opened = await sessionPane({ props: { pane } });
-  hostAppend(SESSION_ID, [askCall(id), asksNow(id)], { session_state: "requires_action", requests: [askRequest(id)] });
-  await opened.view.source.tick();
-  draw(opened.view);
-  return opened;
-}
-
-test("a question request reaching a chat pane writes card trace lines for the request line and its path, the cards list, setCards with its notify outcome, and the build", async (t) => {
-  const { view } = await tracedQuestion(t, "p-trace", "q-trace");
-  assert.deepEqual(view.cards.map((card) => card.request_id), ["q-trace"]);
-  await until(() => existsSync(cardTraceFolder()) && cardTraceOf("p-trace").some(({ events }) => events.some((event) => event.kind === "setCards")));
-  const [{ name, events }] = cardTraceOf("p-trace");
-  const line = events.find((event) => event.kind === "line" && event.request_id === "q-trace");
-  assert.ok(["file", "push"].includes(line.via));
-  assert.deepEqual(line.cards, ["q-trace"]);
-  const set = events.find((event) => event.kind === "setCards" && event.found.includes("q-trace"));
-  assert.equal(set.notify, "ok");
-  assert.ok(Number.isInteger(line.build) && line.build > 0);
-  assert.equal(name, `${SESSION_ID}.p-trace.${line.build}.jsonl`);
-  assert.ok(events.every((event) => event.build === line.build && event.builds >= event.build));
-});
-
-test("a setCards whose cx.notify throws still throws, and its card trace line records the throw", async (t) => {
-  const { view } = await tracedQuestion(t, "p-throw", "q-throw");
+test("a question card that opens, redraws and closes on a stale cx leaves nothing in the trace folder, and the stale cx's throw still reaches the caller", async (t) => {
+  rmSync(traceFolder(), { recursive: true, force: true });
+  t.after(() => rmSync(traceFolder(), { recursive: true, force: true }));
+  const { view } = await sessionPane({ props: { pane: "p-quiet" } });
+  hostAppend(SESSION_ID, [askCall("q-quiet"), asksNow("q-quiet")], { session_state: "requires_action", requests: [askRequest("q-quiet")] });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.cards.map((card) => card.request_id), ["q-quiet"]);
+  view.rebuild();
   const stale = { notify() { throw new Error("stale cx"); } };
   assert.throws(() => view.setCards([], stale), /stale cx/);
-  await until(() => cardTraceOf("p-throw").some(({ events }) => events.some((event) => event.kind === "setCards" && event.notify === "threw: stale cx")));
-});
-
-test("a rebuild that draws a question row as open while its request is open writes an open-row trace line naming the request", async (t) => {
-  const { view } = await tracedQuestion(t, "p-row", "q-row");
-  view.cards = [];
-  view.rebuild();
-  await until(() => cardTraceOf("p-row").some(({ events }) => events.some((event) => event.kind === "open-row")));
-  const row = cardTraceOf("p-row")[0].events.find((event) => event.kind === "open-row");
-  assert.deepEqual([row.rows, row.requested, row.requests, row.shown], [["toolu_q-row"], ["toolu_q-row"], ["q-row"], []]);
+  await settle();
+  await settle();
+  assert.ok(!existsSync(traceFolder()));
 });
 
 const { default: Header } = await import("../mods/agent-chat-pane/main.js");
