@@ -7872,6 +7872,18 @@ const grow = async (view, from, to) => {
   await view.source.tick();
 };
 
+test("once the chat is taller than its area, the gap under the last entry and every entry keep their height instead of shrinking to fit", async () => {
+  const { view } = await longPane();
+  await grow(view, WINDOW + 5, WINDOW + 6);
+  scrolled = [];
+  draw(view);
+  assert.deepEqual(scrolled, [endOf(view)], "a following chat asks for its end as a new row arrives");
+  const rows = kidsOf("chat-rows");
+  assert.equal(rows[endOf(view)], "chat-end");
+  assert.ok(rows.includes("chat-earlier") && rows.length > WINDOW, "the chat holds more than its area shows");
+  assert.deepEqual(rows.filter((id) => !hasStyle(id, "flex_none")), [], "no child of the scrolling chat gives up height to the overflow");
+});
+
 test("in a session pane with more than 150 rows, a wheel turn up stops the follow, so new rows move nothing, and End follows the end again with the 150-row window", async () => {
   const { view, cx } = await longPane();
   handler("on_scroll_wheel", "chat-wheel")({ delta: { x: 0, y: 30 } }, cx);

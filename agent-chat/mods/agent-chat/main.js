@@ -2357,7 +2357,7 @@ export default class AgentChat extends View {
     this.reveal = null;
     return v_flex().id("chat-wheel").relative().flex_1().min_h(0).on_scroll_wheel((e) => this.wheel(e)).child(v_flex().id("chat-rows").absolute().inset_0().pt(8).overflow_y_scroll().track_scroll(this.scroll)
       .on_size_change((_size, cx) => this.settle(cx))
-      .when(earlier, (el) => el.child(div().id("chat-earlier").py(6).text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .when(earlier, (el) => el.child(div().id("chat-earlier").flex_none().py(6).text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
         .on_click((_e, cx) => {
           this.stick = { ...this.stick, pinned: false };
           this.state = { ...this.state, shown: this.state.shown + WINDOW, follow: false };
@@ -2365,7 +2365,7 @@ export default class AgentChat extends View {
         })
         .child(`Show ${Math.min(WINDOW, start)} earlier`)))
       .children(this.rowsOf(t, shown, start, selected))
-      .child(div().id("chat-end").h(END_GAP)))
+      .child(div().id("chat-end").flex_none().h(END_GAP)))
       .child(div().id("chat-scrollbar").absolute().top(0).bottom(0).right(0).w(SCROLLBAR_WIDTH)
         .on_mouse_down("left", (_e, cx) => this.grab(cx))
         .on_window_mouse_move((e, cx) => {
@@ -2551,7 +2551,7 @@ export default class AgentChat extends View {
   row(t, row, selected, slots = { left: 0 }, paint = fills(t)) {
     const { item, key } = row;
     const focus = selected && this.h.is_focused();
-    const base = div().id(`row-${key}`).w_full().max_w(MEASURE).mx_auto().min_w(0).pl(row.depth * 16).rounded(6).border_l(2)
+    const base = div().id(`row-${key}`).flex_none().w_full().max_w(MEASURE).mx_auto().min_w(0).pl(row.depth * 16).rounded(6).border_l(2)
       .border_color(selected ? (focus ? t.accent : t.border) : "#00000000")
       .on_size_change((_size, cx) => this.settle(cx))
       .on_click((_e, cx) => this.click(key, cx));
