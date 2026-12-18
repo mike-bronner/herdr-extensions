@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 
 const element = `const el = (kind, arg) => {
-  const node = { kind, arg, kids: [], ids: [], calls: [] };
+  const node = { kind, arg, kids: [], ids: [], calls: [], styles: {} };
   const e = new Proxy(node, { get(t, name) {
     if (name in t) return t[name];
     if (name === "then") return undefined;
@@ -13,7 +13,7 @@ const element = `const el = (kind, arg) => {
       if (name === "child") t.kids.push(a[0]);
       if (name === "children") t.kids.push(...a[0]);
       if (name === "when" && a[0]) return a[1](e);
-      if (name === "hover") a[0](el("style"));
+      if (name === "hover" || name === "focus") a[0](t.styles[name] = el("style"));
       return e;
     };
   } });
@@ -142,14 +142,22 @@ function renderAt(tabs, cx, width) {
 }
 
 function press(tabs, cx, keystroke) {
-  const keys = find(tabs.render(cx), "toolbar-keys");
+  const row = find(tabs.render(cx), "sheet-tab-row");
   const binding = BINDINGS.find((b) => b.keystroke === keystroke);
-  handler(keys, "on_action", binding.action)({ action: binding.action }, cx);
+  handler(row, "on_action", binding.action)({ action: binding.action }, cx);
 }
 
+const holds = (node) => node?.calls.find(([call]) => call === "track_focus")?.[1];
+const holders = (root) => all(root).filter((n) => n.calls && holds(n)).flatMap((n) => n.ids);
+const painted = (node) => [...node.calls, ...(holds(node)?.is_focused() ? node.styles.focus?.calls ?? [] : [])];
+const lastArg = (calls, name) => calls.filter(([call]) => call === name).at(-1)?.[1];
+const ringColor = (node) => lastArg(painted(node), "border_color");
+const visible = (color) => color !== undefined && !/^#[0-9a-f]{6}00$/i.test(color);
+const rings = (root) => controlIds(root).filter((id) => visible(ringColor(find(root, id))));
+
 function looks(node) {
-  const skip = ["id", "accessibility_label", "tooltip", "child", "children", "on_click", "on_mouse_down", "on_mouse_up", "when", "hover"];
-  return JSON.stringify(node.calls.filter(([name]) => !skip.includes(name)).map((call) => call.map((v) => (typeof v === "function" ? "fn" : v))));
+  const skip = ["id", "accessibility_label", "tooltip", "child", "children", "on_click", "on_mouse_down", "on_mouse_up", "when", "hover", "focus", "track_focus"];
+  return JSON.stringify(painted(node).filter(([name]) => !skip.includes(name)).map((call) => call.map((v) => (typeof v === "function" ? "fn" : v))));
 }
 
 function ringed(tabs, cx) {
@@ -157,7 +165,9 @@ function ringed(tabs, cx) {
   cx.handle.focused = false;
   const plain = tabs.render(cx);
   cx.handle.focused = true;
-  return controlIds(root).filter((id) => looks(find(root, id)) !== looks(find(plain, id)));
+  const changed = controlIds(root).filter((id) => looks(find(root, id)) !== looks(find(plain, id)));
+  assert.deepEqual(rings(root), changed);
+  return changed;
 }
 
 function focusedView(props, fields) {
@@ -689,13 +699,50 @@ for (const [style, props] of STYLES) {
     assert.deepEqual(controlIds(after).filter((id) => looks(find(after, id)) !== looks(find(before, id))), ["tab-b"]);
   });
 
-  test(`in ${style}, the keys element tracks the focus handle under the mod's key context`, () => {
+  test(`in ${style}, the row holds the mod's key context and actions, and without the keyboard its keys element tracks the focus handle`, () => {
     const cx = makeCx();
-    const keys = find(view(props, cx).render(cx), "toolbar-keys");
-    assert.deepEqual(keys.calls.find(([call]) => call === "key_context"), ["key_context", "SheetTabsBrowser"]);
-    assert.equal(keys.calls.find(([call]) => call === "track_focus")[1], cx.handle);
-    assert.deepEqual(keys.calls.filter(([call]) => call === "on_action").map(([, action]) => action).sort(),
+    const root = view(props, cx).render(cx);
+    assert.deepEqual(root.calls.find(([call]) => call === "key_context"), ["key_context", "SheetTabsBrowser"]);
+    assert.deepEqual(root.calls.filter(([call]) => call === "on_action").map(([, action]) => action).sort(),
       [...new Set(BINDINGS.map((b) => b.action))].sort());
+    assert.deepEqual(holders(root), ["toolbar-keys"]);
+    assert.equal(holds(find(root, "toolbar-keys")), cx.handle);
+  });
+
+  test(`in ${style}, every frame gives the focus handle to exactly one element inside the row, and with the keyboard that element is the ringed control`, () => {
+    const { tabs, cx } = focusedView(props, {
+      layout: () => layoutWith({ sidebarHidden: true }),
+      window: () => ({ platform: "windows", titlebar: "none", buttons: true, maximized: false, fullscreen: false }),
+    });
+    renderAt(tabs, cx, 1400);
+    for (const keys of [[], ["right"], ["right", "right", "right"], ["tab"], ["tab", "tab"], ["shift-tab"]]) {
+      cx.handle.focused = false;
+      assert.deepEqual(holders(tabs.render(cx)), ["toolbar-keys"], `${keys}`);
+      cx.handle.focus();
+      for (const key of keys) press(tabs, cx, key);
+      const root = tabs.render(cx);
+      assert.equal(holders(root).length, 1, `${keys}`);
+      assert.equal(holds(find(root, holders(root)[0])), cx.handle, `${keys}`);
+      assert.equal(holders(root)[0], ringOn(tabs, cx), `${keys}`);
+    }
+  });
+
+  test(`in ${style}, when the keyboard leaves the row, by pane.go, a click elsewhere, Escape or Tab out, the next frame draws no ring, with no render in between`, () => {
+    const windows = () => ({ platform: "windows", titlebar: "none", buttons: true, maximized: false, fullscreen: false });
+    const { tabs, cx } = focusedView(props, { layout: () => layoutWith({ sidePanels: true, sidebarHidden: true }), window: windows });
+    renderAt(tabs, cx, 1400);
+    for (const keys of [[], ["right"], ["right", "right", "right"], ["shift-tab"], ["escape"], ["tab"]]) {
+      cx.handle.focus();
+      tabs.at = null;
+      tabs.atIndex = null;
+      commands = [];
+      for (const key of keys) press(tabs, cx, key);
+      const root = tabs.render(cx);
+      assert.equal(rings(root).length, 1, `${keys}`);
+      cx.handle.focused = false;
+      assert.deepEqual(rings(root), [], `${keys}`);
+    }
+    assert.deepEqual(commands.map(([name]) => name), ["side-panels.focus"]);
   });
 
   test(`in ${style}, the focus ring starts on the active tab, and the arrows walk the tab group without leaving it`, () => {
@@ -774,9 +821,9 @@ for (const [style, props] of STYLES) {
 
   test(`in ${style}, with the keys bound, the key handler leaves every key to the bound actions, so one press moves once`, () => {
     const { tabs, cx } = focusedView(props);
-    const keys = find(tabs.render(cx), "toolbar-keys");
-    handler(keys, "on_key_down")({ keystroke: "right", key: "right" }, cx);
-    handler(keys, "on_key_down")({ keystroke: "enter", key: "enter" }, cx);
+    const row = find(tabs.render(cx), "sheet-tab-row");
+    handler(row, "on_key_down")({ keystroke: "right", key: "right" }, cx);
+    handler(row, "on_key_down")({ keystroke: "enter", key: "enter" }, cx);
     assert.equal(ringOn(tabs, cx), "tab-b");
     assert.deepEqual(commands, []);
   });
@@ -796,7 +843,6 @@ const GROUNDS = [
   "#3366cc", "#e0a030", "#1e1e2e", "#fdf6e3", "#0052ac", "#8dc4ff", "#000080",
 ];
 const ACCENTS = ["#0052ac", "#8dc4ff", "#000080", "#777777"];
-const ringColor = (node) => node.calls.filter(([call]) => call === "border_color").at(-1)?.[1];
 
 test("in the sheet style, the ring on the active tab and its close button reaches 3:1 against the program's background, light or dark", () => {
   assert.ok(ACCENTS.every((accent) => GROUNDS.some((ground) => contrast(accent, ground) < 3)));
@@ -871,13 +917,56 @@ test("a check run binds no keys and waits for no commands", async () => {
   assert.deepEqual(cx.tasks, []);
 });
 
+for (const [style, props] of STYLES) {
+  test(`in ${style}, with the keys unbound, Enter or Space on a focused control activates it exactly once, and never from the key handler while a control with a click handler holds the keyboard`, async () => {
+    const { default: Fresh } = await import(`${MAIN}?unbound-${props.style ?? "sheet"}`);
+    const windows = () => ({ platform: "windows", titlebar: "none", buttons: true, maximized: false, fullscreen: false });
+    const effects = () => [commands.length, overlays.length];
+    const settle = (tabs, cx, id) => {
+      reset({ layout: () => layoutWith({ sidebarHidden: true }), window: windows, props: () => props });
+      const cx2 = cx ?? makeCx({ bind: () => { throw new Error("no keymap"); } });
+      const t = tabs ?? new Fresh();
+      if (!tabs) t.init(null, cx2);
+      renderAt(t, cx2, 1400);
+      cx2.handle.focus();
+      t.at = id;
+      t.render(cx2);
+      commands = [];
+      overlays = [];
+      return { tabs: t, cx: cx2 };
+    };
+    const { tabs, cx } = settle(null, null, null);
+    const ids = tabs.controls.map((c) => c.id);
+    assert.ok(ids.some((id) => id.startsWith("tab-") && id !== "tab-new") && ids.includes("tab-new") && ids.includes("minimize"), JSON.stringify(ids));
+    for (const id of ids) {
+      for (const keystroke of ["enter", "space"]) {
+        settle(tabs, cx, id);
+        const root = tabs.render(cx);
+        const holder = find(root, holders(root)[0]);
+        assert.equal(holder.ids[0], id);
+        const click = holder.calls.find(([call]) => call === "on_click")?.[1];
+        handler(root, "on_key_down")({ keystroke, key: keystroke }, cx);
+        if (click) {
+          assert.deepEqual(effects(), [0, 0], `${id} ${keystroke}`);
+          click({}, cx);
+        }
+        const pressed = effects();
+        settle(tabs, cx, id);
+        tabs.controls.find((c) => c.id === id).activate(cx);
+        assert.deepEqual(pressed, effects(), `${id} ${keystroke}`);
+        assert.ok(pressed[0] + pressed[1] > 0, `${id} ${keystroke}`);
+      }
+    }
+  });
+}
+
 test("when binding the keys fails, the key handler still moves the ring and activates controls", async () => {
   const { default: Fresh } = await import(`${MAIN}?bind-fails`);
   const cx = makeCx({ bind: () => { throw new Error("no keymap"); } });
   const tabs = new Fresh();
   tabs.init(null, cx);
   cx.handle.focus();
-  const keyDown = (keystroke) => handler(find(tabs.render(cx), "toolbar-keys"), "on_key_down")({ keystroke, key: keystroke }, cx);
+  const keyDown = (keystroke) => handler(find(tabs.render(cx), "sheet-tab-row"), "on_key_down")({ keystroke, key: keystroke }, cx);
   keyDown("left");
   keyDown("enter");
   assert.deepEqual(commands, [["tab.select", { id: "a" }]]);

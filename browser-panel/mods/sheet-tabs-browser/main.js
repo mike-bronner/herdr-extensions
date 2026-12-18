@@ -219,7 +219,7 @@ export default class Tabs extends View {
     this.controls = [
       ...(sidebar?.hidden ? [{ id: "restore-sidebar", group: "sidebar", activate: toggleSidebar }] : []),
       ...shown.flatMap((c, tab) => [
-        { id: `tab-${c.id}`, group: "tabs", tab, entry: c.active, activate: () => run("tab.select", { id: c.id }) },
+        { id: `tab-${c.id}`, group: "tabs", tab, entry: c.active, mouse: true, activate: () => run("tab.select", { id: c.id }) },
         ...(closable(c) ? [{ id: `close-${c.id}`, group: "tabs", tab, activate: () => run("tab.close", { id: c.id }) }] : []),
       ]),
       { id: "tab-new", group: "tabs", activate: newTab },
@@ -235,12 +235,15 @@ export default class Tabs extends View {
       this.at = current(this.controls, this.at, this.atIndex);
       this.atIndex = this.controls.findIndex(c => c.id === this.at);
     }
+    const held = focused && this.controls.some(c => c.id === this.at);
+    const clicks = held && !this.controls.find(c => c.id === this.at).mouse;
     const command = (el, [name, cmd]) => el.on_action(name, (_e, cx) => this.key(cmd, cx));
     return {
-      ring: id => focused && this.at === id,
+      ring: id => held && this.at === id,
       act: id => (_e, cx) => { cx.stop_propagation(); this.controls.find(c => c.id === id)?.activate(cx); },
-      keys: Object.entries(ACTIONS).reduce(command, div().id("toolbar-keys").absolute().size(0).key_context(KEY_CONTEXT).track_focus(this.focus))
-        .on_key_down((e, cx) => { if (this.keysUnbound && KEYS[e.keystroke]) this.key(KEYS[e.keystroke], cx); }),
+      keyed: el => Object.entries(ACTIONS).reduce(command, el.key_context(KEY_CONTEXT))
+        .on_key_down((e, cx) => { if (this.keysUnbound && KEYS[e.keystroke] && !(clicks && KEYS[e.keystroke] === "activate")) this.key(KEYS[e.keystroke], cx); }),
+      keys: div().id("toolbar-keys").absolute().size(0).when(!held, el => el.track_focus(this.focus)),
     };
   }
 
@@ -314,8 +317,9 @@ export default class Tabs extends View {
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
     const narrowTab = tabWidth < 145;
     const panelButtons = panelIcons ? Object.keys(PANELS).filter(id => panels.includes(id)) : [];
-    const { ring, act, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active && !narrowTab, panelButtons, panelOn });
-    const focusRing = (el, ground) => el.border_2().border_color(ground ? ringOn(t.accent, ground) : t.accent);
+    const { ring, act, keyed, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active && !narrowTab, panelButtons, panelOn });
+    const focusRing = (el, ground) => el.border_2().border_color(CLEAR).track_focus(this.focus)
+      .focus(s => s.border_color(ground ? ringOn(t.accent, ground) : t.accent));
     const inset = (id, px) => px - (ring(id) ? 2 : 0);
 
     const stop = (_e, cx) => cx.stop_propagation();
@@ -371,7 +375,7 @@ export default class Tabs extends View {
     };
     const windowIcon = name => svg(`mods/sheet-tabs-browser/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
-    return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
+    return keyed(h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right))
       .child(keys)
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6)
@@ -404,7 +408,7 @@ export default class Tabs extends View {
     const showTitle = showPanels && room >= TOOLBAR_TABS + panelWidth + TOOLBAR_TITLE;
     const panelButtons = showPanels ? offered : [];
     const tabWidth = room - (showPanels ? panelWidth : 0) - (showTitle ? TOOLBAR_TITLE : 0) - 2 * 12 - 32 - 12;
-    const { ring, act, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active, panelButtons, panelOn });
+    const { ring, act, keyed, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active, panelButtons, panelOn });
     const hasLead = Boolean(sidebar?.hidden) || showTitle, hasTrail = panelButtons.length > 0 || Boolean(w?.buttons);
     const row = { width: rowWidth, left, right, lead: hasLead ? this.sizes.lead : 0, trail: hasTrail ? this.sizes.trail : 0 };
     const chrome = this.sizes.capsule - this.sizes.tabs;
@@ -417,8 +421,9 @@ export default class Tabs extends View {
       cx.notify();
     };
     const stop = (_e, cx) => cx.stop_propagation();
+    const focusRing = (el, focused = s => s) => el.track_focus(this.focus).focus(s => focused(s.border_color(t.accent)));
     const iconButton = (id, icon, label, on = false) => div().id(id).relative().h(28).w(32).flex_none().flex().items_center().justify_center()
-      .rounded(14).border_2().border_color(ring(id) ? t.accent : CLEAR).when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.foreground)
+      .rounded(14).border_2().border_color(CLEAR).when(ring(id), focusRing).when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.foreground)
       .hover(s => s.bg(t.hover)).accessibility_label(on ? `${label}, shown` : label).tooltip(label)
       .on_mouse_down("left", stop).on_click(act(id)).child(svg(icon).size(15))
       .when(on, el => el.child(div().absolute().bottom(1).left(12).size(4).rounded(2).bg(t.accent)));
@@ -440,7 +445,7 @@ export default class Tabs extends View {
       const id = `tab-${c.id}`, close = `close-${c.id}`;
       return this.tabMouse(h_flex().id(id).h(28).px(10).gap(6).flex_none().items_center().rounded(14).text_size(13)
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
-        .border_2().border_color(ring(id) ? t.accent : CLEAR)
+        .border_2().border_color(CLEAR).when(ring(id), focusRing)
         .when(c.active, el => el.bg(t.background).font_medium()
           .when(Number.isFinite(activeWidth), el => el.max_w(Math.max(0, activeWidth))))
         .when(!c.active, el => el.hover(s => s.bg(t.hover)))
@@ -450,17 +455,17 @@ export default class Tabs extends View {
         .child(div().min_w(0).max_w(180).truncate().child(name))
         .when(Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent).accessibility_label("Zoomed")))
         .when(Boolean(mark), el => el.child(mark))
-        .when(c.active, el => el.child(div().id(close).flex_none().rounded(8).border_2().border_color(ring(close) ? t.accent : CLEAR)
-          .when(ring(close), el => el.bg(t.hover).text_color(t.foreground)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+        .when(c.active, el => el.child(div().id(close).flex_none().rounded(8).border_2().border_color(CLEAR)
+          .when(ring(close), el => focusRing(el, s => s.bg(t.hover).text_color(t.foreground))).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
           .accessibility_label("Close tab").tooltip("Close tab")
           .on_mouse_down("left", stop).on_click(act(close)).child(svg("mods/pane/close.svg").size(11))));
     };
     const windowButton = (id, name, label) => div().id(id).size(compact ? 20 : windows ? 28 : 22).flex_none().flex().items_center().justify_center()
-      .rounded(windows ? 6 : 11).when(!windows, el => el.bg(t.raised)).border_2().border_color(ring(id) ? t.accent : CLEAR)
+      .rounded(windows ? 6 : 11).when(!windows, el => el.bg(t.raised)).border_2().border_color(CLEAR).when(ring(id), focusRing)
       .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(act(id))
       .child(svg(`mods/sheet-tabs-browser/win-${name}.svg`).size(windows && !compact ? 16 : 14));
-    return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right).gap(12).items_center()
+    return keyed(h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right).gap(12).items_center())
       .child(keys)
       .when(hasLead, el => el.child(h_flex().id("toolbar-lead").flex_none().gap(12).items_center().on_size_change(measure("lead"))
         .when(Boolean(sidebar?.hidden), el => el.child(iconButton("restore-sidebar", "mods/workspace-chrome/sidebar.svg", "Show sidebar")))
