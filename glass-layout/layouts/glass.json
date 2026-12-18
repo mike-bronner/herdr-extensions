@@ -319,13 +319,6 @@
             {
               "id": "sheet-split",
               "type": "row",
-              "gap": 9,
-              "divider": {
-                "width": 1,
-                "color": "#00000000",
-                "hover": "accent",
-                "active": "accent"
-              },
               "children": [
                 {
                   "id": "sheet",
@@ -373,84 +366,99 @@
                 },
                 {
                   "id": "panel",
-                  "type": "column",
-                  "hidden": true,
+                  "type": "row",
+                  "resizable": false,
                   "size": {
-                    "px": 368
+                    "px": 378
                   },
-                  "min": 280,
-                  "max": 900,
+                  "min": 290,
+                  "max": 910,
                   "children": [
                     {
-                      "id": "panel-body",
-                      "type": "stack",
-                      "active": "files",
+                      "id": "panel-grip",
+                      "type": "block",
+                      "size": {
+                        "px": 10
+                      },
+                      "content": {
+                        "mod": "side-panels",
+                        "props": {
+                          "grip": true
+                        }
+                      }
+                    },
+                    {
+                      "id": "panel-card",
+                      "type": "column",
                       "children": [
                         {
-                          "id": "files",
-                          "type": "block",
-                          "content": {
-                            "mod": "files",
-                            "props": {
-                              "bare": true
+                          "id": "panel-body",
+                          "type": "stack",
+                          "active": "pull-requests",
+                          "children": [
+                            {
+                              "id": "files",
+                              "type": "block",
+                              "content": {
+                                "mod": "files",
+                                "props": {
+                                  "bare": true
+                                }
+                              },
+                              "radius": 10,
+                              "border": {
+                                "width": 1,
+                                "color": "border"
+                              }
+                            },
+                            {
+                              "id": "changes",
+                              "type": "block",
+                              "content": {
+                                "mod": "changes",
+                                "props": {
+                                  "bare": true
+                                }
+                              },
+                              "radius": 10,
+                              "border": {
+                                "width": 1,
+                                "color": "border"
+                              }
+                            },
+                            {
+                              "id": "browser",
+                              "type": "block",
+                              "content": {
+                                "mod": "browser",
+                                "props": {
+                                  "bare": true
+                                }
+                              },
+                              "radius": 10,
+                              "border": {
+                                "width": 1,
+                                "color": "border"
+                              }
+                            },
+                            {
+                              "id": "pull-requests",
+                              "type": "block",
+                              "content": {
+                                "mod": "branch-pr"
+                              }
                             }
-                          }
-                        },
-                        {
-                          "id": "changes",
-                          "type": "block",
-                          "content": {
-                            "mod": "changes",
-                            "props": {
-                              "bare": true
-                            }
-                          }
-                        },
-                        {
-                          "id": "browser",
-                          "type": "block",
-                          "content": {
-                            "mod": "browser",
-                            "props": {
-                              "bare": true
-                            }
-                          }
+                          ]
                         }
-                      ]
+                      ],
+                      "background": "surface",
+                      "radius": 10,
+                      "shadow": "sm"
                     }
-                  ],
-                  "background": "surface",
-                  "radius": 10,
-                  "border": {
-                    "width": 1,
-                    "color": "border"
-                  },
-                  "shadow": "sm"
+                  ]
                 }
-              ]
-            },
-            {
-              "id": "pull-requests-gap",
-              "type": "row",
-              "size": {
-                "px": 10
-              },
-              "children": []
-            },
-            {
-              "id": "pull-requests",
-              "type": "block",
-              "content": {
-                "mod": "branch-pr"
-              },
-              "size": {
-                "px": 368
-              },
-              "min": 280,
-              "max": 900,
-              "background": "surface",
-              "radius": 10,
-              "shadow": "sm"
+              ],
+              "resizable": false
             },
             {
               "id": "sheet-right-margin",

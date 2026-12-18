@@ -44,7 +44,7 @@ for (const [name, theme] of themes) {
   const c = theme.colors;
 
   test(`${name}: the content grounds are opaque, so their text never depends on the desktop`, () => {
-    for (const id of ["sheet", "main", "pull-requests"]) {
+    for (const id of ["sheet", "main", "panel-card"]) {
       const key = find(layout, id).background ?? find(layout, "sheet").background;
       assert.equal(parse(c[key]).alpha, 1, `${id} paints ${key} = ${c[key]}`);
     }

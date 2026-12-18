@@ -1,24 +1,24 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, checking, run, theme, shared, layout, window, nextCommand } from "herdr";
-import { ACTIONS, BINDINGS, BLOCK, CAPTIONS, CARD, CARD_NODES, KEYS, KEY_CONTEXT, PANEL_NODES, PANELS, captionSize, captionsWidth, findNode, offered, openFill, placedBlock, savedChoices, shownOf } from "./group.js";
+import { spaces, checking, run, theme, shared, layout, window, nextCommand, props } from "herdr";
+import { dragWidth, startDrag } from "./grip.js";
+import { ACTIONS, BINDINGS, BLOCK, CAPTIONS, KEYS, KEY_CONTEXT, PANELS, captionSize, captionsWidth, findNode, offered, openFill, placedBlock, savedChoices, shownOf } from "./group.js";
 
 const CLEAR = "#00000000";
-const both = seen => seen.panel && seen.card;
 let keysBound = false;
 
 export default class SidePanels extends View {
   init(_props, cx) {
+    this.grip = props()?.grip === true;
+    this.hovered = false;
+    this.drag = null;
+    if (this.grip) return;
     this.focus = cx.focus_handle();
     this.at = null;
     this.ids = [];
     this.captions = [];
-    this.cardNodes = [];
-    this.panelNodes = [];
-    this.state = { panel: false, card: false, active: null };
+    this.state = { panel: false, active: null };
     this.pending = null;
-    this.repaired = false;
-    this.aligning = null;
     if (checking()) return;
     this.bindKeys(cx);
     cx.spawn(async (cx) => {
@@ -96,25 +96,14 @@ export default class SidePanels extends View {
       this.pending = null;
       cx.notify();
     });
-    const from = this.state, card = value === CARD, panel = Boolean(value) && !card;
-    if (from.card && !card) for (const id of this.cardNodes) run("layout.hide", { id });
-    if (from.panel && !panel) for (const id of this.panelNodes) run("layout.hide", { id });
+    const from = this.state, panel = Boolean(value);
+    if (from.panel && !panel) run("layout.hide", { id: "panel" });
     if (panel && from.active !== value) run("layout.select", { stack: "panel-body", child: value });
-    if (panel && !from.panel) for (const id of this.panelNodes) run("layout.show", { id });
-    if (card && !from.card) for (const id of this.cardNodes) run("layout.show", { id });
-    this.state = { panel, card, active: panel ? value : from.active };
+    if (panel && !from.panel) run("layout.show", { id: "panel" });
+    this.state = { panel, active: panel ? value : from.active };
   }
 
-  align(root, seen) {
-    const off = [...this.cardNodes.map(id => [id, !seen.card]), ...this.panelNodes.map(id => [id, !seen.panel])]
-      .filter(([id, hidden]) => Boolean(findNode(root, id)?.hidden) !== hidden);
-    const key = JSON.stringify(off);
-    if (key === this.aligning) return;
-    this.aligning = key;
-    for (const [id, hidden] of off) run(hidden ? "layout.hide" : "layout.show", { id });
-  }
-
-  sync(space, seen, cx, root) {
+  sync(space, seen, cx) {
     if (space?.id !== this.space) {
       const switching = this.space !== undefined;
       this.space = space?.id;
@@ -122,41 +111,61 @@ export default class SidePanels extends View {
       this.state = seen;
       const stored = space ? savedChoices()[space.id] : null;
       const want = this.ids.includes(stored) ? stored : null;
-      if (space && switching && (both(seen) || want !== shownOf(seen))) {
-        this.repaired = both(seen);
+      if (space && switching && want !== shownOf(seen)) {
         this.show(want, cx);
         return;
       }
     }
-    if (this.pending && (both(seen) || this.pending.want !== shownOf(seen))) return;
+    if (this.pending && this.pending.want !== shownOf(seen)) return;
     this.pending = null;
     this.state = seen;
-    if (both(seen)) {
-      if (!this.repaired) {
-        this.repaired = true;
-        this.show(seen.active, cx);
-      }
-      return;
-    }
-    this.repaired = false;
-    this.align(root, seen);
     if (!space) return;
     const now = shownOf(seen), stored = savedChoices()[space.id];
     if (now !== null || typeof stored !== "string" || this.ids.includes(stored)) this.save(space.id, now);
   }
 
+  press(event, cx) {
+    cx.stop_propagation();
+    if (checking()) return;
+    this.drag = startDrag(layout(), event);
+    cx.notify();
+  }
+
+  move(event, cx) {
+    if (!this.drag) return;
+    if (event.pressed_button !== "left") return this.release(cx);
+    const px = dragWidth(this.drag, event.position.x);
+    if (px === this.drag.sent) return;
+    this.drag.sent = px;
+    run("layout.resize", { id: "panel", px });
+  }
+
+  release(cx) {
+    if (!this.drag) return;
+    this.drag = null;
+    cx.notify();
+  }
+
+  renderGrip(t) {
+    return div().id("side-panel-grip").size_full().flex().items_center().justify_center().cursor_col_resize()
+      .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
+      .on_mouse_down("left", (event, cx) => this.press(event, cx))
+      .on_window_mouse_move((event, cx) => this.move(event, cx))
+      .on_window_mouse_up("left", (_event, cx) => this.release(cx))
+      .when(this.hovered || Boolean(this.drag), el => el.child(div().id("side-panel-grip-bar").w(4).h(36).rounded(2).bg(t.muted)));
+  }
+
   render(cx) {
     const t = theme();
+    if (this.grip) return this.renderGrip(t);
     const root = layout();
-    const panel = findNode(root, "panel"), body = findNode(root, "panel-body"), card = findNode(root, CARD);
+    const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
     const picked = shared("workspace.panels");
-    this.ids = offered(Array.isArray(picked) ? picked : ["files", "changes"], body, card);
-    this.cardNodes = CARD_NODES.filter(id => findNode(root, id));
-    this.panelNodes = PANEL_NODES.filter(id => findNode(root, id));
+    this.ids = panel ? offered(Array.isArray(picked) ? picked : ["files", "changes"], body) : [];
     const w = window();
     this.captions = w?.buttons ? Object.keys(CAPTIONS) : [];
     if (w?.buttons) this.fit(root, w);
-    this.sync(spaces().find(s => s.active), { panel: Boolean(panel && !panel.hidden), card: Boolean(card && !card.hidden), active: body?.active ?? null }, cx, root);
+    this.sync(spaces().find(s => s.active), { panel: Boolean(panel && !panel.hidden), active: body?.active ?? null }, cx);
     const focused = this.focus.is_focused();
     if (focused && !this.ids.includes(this.at) && !this.captions.includes(this.at)) this.at = this.firstPill() ?? this.captions[0] ?? null;
     const stop = (_e, cx) => cx.stop_propagation();

@@ -22,7 +22,7 @@ const element = `const el = (kind, arg) => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => el('div'); export const svg = (path) => el('svg', path);`,
   "gpui-base": `${element} export const h_flex = () => el('h_flex');`,
-  herdr: ["spaces", "checking", "run", "theme", "shared", "layout", "window", "nextCommand"]
+  herdr: ["spaces", "checking", "run", "theme", "shared", "layout", "window", "nextCommand", "props"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -42,8 +42,10 @@ const theme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i + 1).
 const STACKED = ["files", "changes", "browser"];
 const GROUP = [...STACKED, "pull-requests"];
 
-function glass({ panel = "files", panelHidden = true, cardHidden = false, card = true, gap = true, gapHidden = cardHidden, stacked = STACKED } = {}) {
-  return {
+const GRIP = { id: "panel-grip", type: "block", size: { px: 10 }, content: { mod: "side-panels", props: { grip: true } } };
+
+function glass({ panel = "files", panelHidden = true, card = true, stacked = card ? GROUP : STACKED, gripFirst = false } = {}) {
+  const root = {
     id: "root",
     type: "row",
     children: [
@@ -54,20 +56,21 @@ function glass({ panel = "files", panelHidden = true, cardHidden = false, card =
           { id: "side-panels", type: "block", size: { px: 156 }, content: { mod: "side-panels" } },
         ] },
         { id: "work-body", type: "row", children: [
-          { id: "sheet-split", type: "row", gap: 10, children: [
+          { id: "sheet-split", type: "row", resizable: false, children: [
             { id: "sheet", type: "row", children: [
               { id: "main", type: "block", content: { tab: "active" } },
             ] },
-            { id: "panel", type: "column", hidden: panelHidden, children: [
+            { id: "panel", type: "row", hidden: panelHidden, size: { px: 378 }, min: 290, max: 910, children: [
+              { ...GRIP },
               { id: "panel-body", type: "stack", active: panel, children: stacked.map((id) => ({ id, type: "block", content: { mod: id } })) },
             ] },
           ] },
-          ...(card && gap ? [{ id: "pull-requests-gap", type: "row", hidden: gapHidden, children: [] }] : []),
-          ...(card ? [{ id: "pull-requests", type: "block", hidden: cardHidden, content: { mod: "branch-pr" } }] : []),
         ] },
       ] },
     ],
   };
+  if (gripFirst) root.children[1].children.reverse();
+  return root;
 }
 
 function node(root, id) {
@@ -83,7 +86,7 @@ const MAC = { platform: "macos", titlebar: "none", buttons: false, maximized: fa
 const drawn = (platform) => ({ platform, titlebar: "none", buttons: true, maximized: false, fullscreen: false });
 const WINDOW_BUTTONS = [["minimize", "window.minimize"], ["maximize", "window.maximize"], ["close-window", "window.close"]];
 
-let host, tree, commands, space, lagging, timers, queue, win;
+let host, tree, commands, space, lagging, timers, queue, win, placed;
 function reset(shape) {
   stored = new Map();
   commands = [];
@@ -92,6 +95,7 @@ function reset(shape) {
   win = MAC;
   space = "s1";
   lagging = false;
+  placed = null;
   tree = glass(shape);
   host = {
     spaces: () => ["s1", "s2"].map((id) => ({ id, active: id === space, tabs: [] })),
@@ -108,6 +112,7 @@ function reset(shape) {
     layout: () => tree,
     window: () => win,
     nextCommand: () => new Promise((resolve) => { queue.push(resolve); }),
+    props: () => placed,
   };
   globalThis.host = host;
 }
@@ -150,10 +155,7 @@ function view() {
 }
 
 function open() {
-  const shown = [];
-  if (!node(tree, "panel").hidden) shown.push(node(tree, "panel-body").active);
-  if (node(tree, "pull-requests") && !node(tree, "pull-requests").hidden) shown.push("pull-requests");
-  return shown;
+  return node(tree, "panel").hidden ? [] : [node(tree, "panel-body").active];
 }
 
 const press = (el, id) => call(find(el, `panel-${id}`), "on_click")[1]({}, cx);
@@ -170,43 +172,29 @@ function key(panels, keystroke) {
 
 const saved = () => JSON.parse(stored.get("panels") ?? "{}");
 
-test("a Pull requests pill follows the panel pills when the layout has a pull-requests card", () => {
+test("a Pull requests pill follows the panel pills when the panel stack holds pull-requests", () => {
   assert.deepEqual(pills(view().render(cx)), GROUP.map((id) => `panel-${id}`));
 });
 
-test("a layout with no pull-requests card shows no Pull requests pill", () => {
+test("a panel stack with no pull-requests block shows no Pull requests pill", () => {
   reset({ card: false });
   assert.deepEqual(pills(view().render(cx)), STACKED.map((id) => `panel-${id}`));
 });
 
-test("the Pull requests pill shows the pull-requests card, with its gap, and closes the open panel", () => {
-  reset({ panelHidden: false, panel: "changes", cardHidden: true });
-  click(view(), "pull-requests");
-  assert.deepEqual(open(), ["pull-requests"]);
-  assert.equal(node(tree, "pull-requests-gap").hidden, false);
-});
-
-test("opening any panel closes the pull-requests card and its gap", () => {
-  for (const id of STACKED) {
+test("switching to a space with no saved choice while any panel is open closes the panel", () => {
+  for (const id of GROUP) {
     reset();
-    click(view(), id);
-    assert.deepEqual(open(), [id], id);
-    assert.equal(node(tree, "pull-requests-gap").hidden, true, id);
+    const panels = view();
+    click(panels, id);
+    space = "s2";
+    panels.render(cx);
+    panels.render(cx);
+    assert.deepEqual(open(), [], id);
   }
 });
 
-test("switching to a space with no saved choice while a panel is open closes the panel", () => {
-  reset({ cardHidden: true });
-  const panels = view();
-  click(panels, "changes");
-  space = "s2";
-  panels.render(cx);
-  panels.render(cx);
-  assert.deepEqual(open(), []);
-});
-
 test("every click leaves at most one side panel open, and a second click on the open pill closes it", () => {
-  reset({ cardHidden: true });
+  reset();
   const panels = view();
   for (const id of [...GROUP, "browser", "files", "pull-requests", "changes", "pull-requests", "files"]) {
     click(panels, id);
@@ -217,12 +205,11 @@ test("every click leaves at most one side panel open, and a second click on the 
   click(panels, "pull-requests");
   click(panels, "pull-requests");
   assert.deepEqual(open(), []);
-  assert.equal(node(tree, "pull-requests-gap").hidden, true);
 });
 
 test("two clicks with no render between them leave exactly one side panel open, and a second click on the same pill closes it", () => {
   for (const [first, second] of [["files", "pull-requests"], ["pull-requests", "changes"], ["changes", "browser"]]) {
-    reset({ cardHidden: true });
+    reset();
     const panels = view();
     const row = panels.render(cx);
     press(row, first);
@@ -231,7 +218,7 @@ test("two clicks with no render between them leave exactly one side panel open, 
     assert.deepEqual(open(), [second], `${first} then ${second}`);
   }
   for (const id of GROUP) {
-    reset({ cardHidden: true });
+    reset();
     const panels = view();
     const row = panels.render(cx);
     press(row, id);
@@ -241,18 +228,24 @@ test("two clicks with no render between them leave exactly one side panel open, 
   }
 });
 
-test("while the layout has not yet applied a click, the next click still closes what the first one opened", () => {
-  reset({ cardHidden: true });
+test("while the layout has not yet applied a click, the next clicks build on it: a switch only selects, and a press on the open pill closes the panel", () => {
+  reset();
   const panels = view();
   lagging = true;
-  click(panels, "files");
+  click(panels, "changes");
   click(panels, "pull-requests");
-  assert.deepEqual(commands.filter(([name, args]) => name === "layout.hide" && args.id === "panel"), [["layout.hide", { id: "panel" }]]);
+  click(panels, "pull-requests");
+  assert.deepEqual(commands, [
+    ["layout.select", { stack: "panel-body", child: "changes" }],
+    ["layout.show", { id: "panel" }],
+    ["layout.select", { stack: "panel-body", child: "pull-requests" }],
+    ["layout.hide", { id: "panel" }],
+  ]);
 });
 
 test("only the open pill says it is shown", () => {
   for (const id of GROUP) {
-    reset({ cardHidden: true });
+    reset();
     const panels = view();
     const closed = panels.render(cx);
     click(panels, id);
@@ -266,7 +259,7 @@ test("only the open pill says it is shown", () => {
 
 test("the open pill, Pull requests included, draws no mark beside its icon and stands out only by its own fill", () => {
   for (const id of GROUP) {
-    reset({ cardHidden: true });
+    reset();
     const panels = view();
     click(panels, id);
     const root = panels.render(cx);
@@ -284,7 +277,7 @@ test("the open pill takes the theme's background as its fill, and the surface in
 });
 
 test("the open pill paints the fill the selected tab paints, in a theme whose background is translucent", () => {
-  reset({ cardHidden: true });
+  reset();
   const glassy = { ...theme, background: `${theme.background}00` };
   host.theme = () => glassy;
   const panels = view();
@@ -296,7 +289,7 @@ test("the open pill paints the fill the selected tab paints, in a theme whose ba
 
 test("every closed pill answers the pointer, and the open pill keeps its own fill under it, as the selected tab does", () => {
   for (const id of GROUP) {
-    reset({ cardHidden: true });
+    reset();
     const panels = view();
     click(panels, id);
     const root = panels.render(cx);
@@ -304,57 +297,8 @@ test("every closed pill answers the pointer, and the open pill keeps its own fil
   }
 });
 
-test("a layout that opens a panel and the pull-requests card together keeps only the panel", () => {
-  reset({ panelHidden: false, panel: "browser", cardHidden: false });
-  view().render(cx);
-  assert.deepEqual(open(), ["browser"]);
-});
-
-test("a layout that starts with both open, in a space that saved the card, keeps only the panel and saves the panel as the space's choice", () => {
-  reset({ panelHidden: false, panel: "changes", cardHidden: false });
-  stored.set("panels", JSON.stringify({ s1: "pull-requests" }));
-  const panels = view();
-  panels.render(cx);
-  assert.deepEqual(open(), ["changes"]);
-  assert.equal(saved().s1, "changes");
-});
-
-test("while both stay open, the repair that keeps the panel is sent once, however often the row renders", () => {
-  reset({ panelHidden: false, panel: "files", cardHidden: false });
-  lagging = true;
-  const panels = view();
-  const first = [...commands];
-  panels.render(cx);
-  for (const fire of timers.splice(0)) fire(cx);
-  panels.render(cx);
-  panels.render(cx);
-  assert.ok(first.some(([name, args]) => name === "layout.hide" && args.id === "pull-requests"));
-  assert.deepEqual(commands, first);
-});
-
-test("a card with no gap node opens and closes, and no command names a node the layout lacks", () => {
-  reset({ gap: false, cardHidden: true });
-  const panels = view();
-  for (const id of ["pull-requests", "files", "pull-requests", "pull-requests"]) click(panels, id);
-  assert.deepEqual(open(), []);
-  const ids = commands.map(([, args]) => args.id ?? args.stack);
-  assert.ok(ids.includes("pull-requests"));
-  assert.deepEqual(ids.filter((id) => !node(tree, id)), []);
-});
-
-test("switching to a space with no saved choice while the card is open closes the card and its gap", () => {
-  reset({ cardHidden: true });
-  const panels = view();
-  click(panels, "pull-requests");
-  space = "s2";
-  panels.render(cx);
-  panels.render(cx);
-  assert.deepEqual(open(), []);
-  assert.equal(node(tree, "pull-requests-gap").hidden, true);
-});
-
-test("switching to a space that last showed the pull-requests card shows it again, and the other space gets its own panel back", () => {
-  reset({ cardHidden: true });
+test("switching to a space that last showed Pull requests shows it again, and the other space gets its own panel back", () => {
+  reset();
   const panels = view();
   click(panels, "files");
   space = "s2";
@@ -371,7 +315,7 @@ test("switching to a space that last showed the pull-requests card shows it agai
 });
 
 test("with the keyboard, the arrows move between the pills, Enter and Space open and close like a click, Escape leaves down, and Tab goes to the tab row's first group and Shift-Tab to its last", () => {
-  reset({ panelHidden: false, panel: "files", cardHidden: true });
+  reset({ panelHidden: false, panel: "files" });
   const panels = view();
   cx.handle.focus();
   for (let i = 0; i < GROUP.length; i++) key(panels, "right");
@@ -390,7 +334,7 @@ test("with the keyboard, the arrows move between the pills, Enter and Space open
 });
 
 test("the focused pill alone carries the focus ring, and it starts on the open pill", () => {
-  reset({ panelHidden: false, panel: "changes", cardHidden: true });
+  reset({ panelHidden: false, panel: "changes" });
   const panels = view();
   const plain = panels.render(cx);
   cx.handle.focus();
@@ -420,7 +364,7 @@ async function deliver(command) {
 
 for (const platform of ["windows", "linux"]) {
   test(`on ${platform}, the window buttons come last in the block, after the pills, and each runs its window command`, () => {
-    reset({ cardHidden: true });
+    reset();
     win = drawn(platform);
     const root = view().render(cx);
     assert.deepEqual(controls(root), [...GROUP.map((id) => `panel-${id}`), ...WINDOW_BUTTONS.map(([id]) => id)]);
@@ -432,7 +376,7 @@ for (const platform of ["windows", "linux"]) {
   });
 
   test(`on ${platform}, the block widens itself once to make room for the window buttons`, () => {
-    reset({ cardHidden: true });
+    reset();
     win = drawn(platform);
     const authored = node(tree, "side-panels").size.px;
     const panels = view();
@@ -445,7 +389,7 @@ for (const platform of ["windows", "linux"]) {
   });
 
   test(`on ${platform}, Tab goes from the pills to the window buttons and then to the tab row's first group, and Shift-Tab from the pills goes to the tab row's last group`, () => {
-    reset({ panelHidden: false, panel: "changes", cardHidden: true });
+    reset({ panelHidden: false, panel: "changes" });
     win = drawn(platform);
     const panels = view();
     cx.handle.focus();
@@ -470,7 +414,7 @@ for (const platform of ["windows", "linux"]) {
 }
 
 test("where the window draws its own buttons, the block draws none, does not resize, and Tab from the pills goes straight to the tab row's first group", () => {
-  reset({ cardHidden: true });
+  reset();
   const panels = view();
   const root = panels.render(cx);
   assert.deepEqual(controls(root), GROUP.map((id) => `panel-${id}`));
@@ -482,7 +426,7 @@ test("where the window draws its own buttons, the block draws none, does not res
 
 test("the focus-last command puts the keyboard on the window buttons when they show, and on the pills when they do not", async () => {
   for (const [shown, want] of [[drawn("windows"), "minimize"], [MAC, "panel-pull-requests"]]) {
-    reset({ cardHidden: false });
+    reset({ panelHidden: false, panel: "pull-requests" });
     win = shown;
     const panels = view();
     await deliver("focus-last");
@@ -492,7 +436,7 @@ test("the focus-last command puts the keyboard on the window buttons when they s
 });
 
 test("the palette's focus command puts the keyboard on the open pill, and no other command takes focus", async () => {
-  reset({ panelHidden: false, panel: "browser", cardHidden: true });
+  reset({ panelHidden: false, panel: "browser" });
   win = drawn("windows");
   const panels = view();
   await deliver("refresh");
@@ -507,7 +451,7 @@ test("the palette's focus command puts the keyboard on the open pill, and no oth
 
 test("when binding the keys fails, the key handler still moves between the pills, opens one, and leaves down", async () => {
   const { default: Fresh } = await import("../mods/side-panels/main.js?bind-fails");
-  reset({ cardHidden: true });
+  reset();
   cx = makeCx({ bind: () => { throw new Error("no keymap"); } });
   const panels = new Fresh();
   panels.init(null, cx);
@@ -523,7 +467,7 @@ test("when binding the keys fails, the key handler still moves between the pills
 });
 
 test("with the keys bound, the key handler leaves every key to the bound actions, so one press acts once", () => {
-  reset({ cardHidden: true });
+  reset();
   const panels = view();
   cx.handle.focus();
   const keyDown = (keystroke) => call(find(panels.render(cx), "side-panel-keys"), "on_key_down")[1]({ keystroke, key: keystroke }, cx);
@@ -535,7 +479,7 @@ test("with the keys bound, the key handler leaves every key to the bound actions
 });
 
 test("switching to a space whose saved choice the layout no longer offers opens nothing, sends nothing and keeps the saved choice", () => {
-  for (const [shape, choice] of [[{ stacked: ["files", "changes"], cardHidden: true }, "browser"], [{ card: false }, "pull-requests"]]) {
+  for (const [shape, choice] of [[{ stacked: ["files", "changes"] }, "browser"], [{ card: false }, "pull-requests"]]) {
     reset(shape);
     stored.set("panels", JSON.stringify({ s2: choice }));
     const panels = view();
@@ -549,27 +493,8 @@ test("switching to a space whose saved choice the layout no longer offers opens 
   }
 });
 
-test("switching to a space while the layout shows both the panel and the card sends the repair once, however often the row renders", () => {
-  reset({ cardHidden: true });
-  stored.set("panels", JSON.stringify({ s2: "changes" }));
-  const panels = view();
-  lagging = true;
-  node(tree, "panel").hidden = false;
-  node(tree, "pull-requests").hidden = false;
-  node(tree, "pull-requests-gap").hidden = false;
-  commands = [];
-  space = "s2";
-  for (let i = 0; i < 3; i++) {
-    panels.render(cx);
-    for (const fire of timers.splice(0)) fire(cx);
-  }
-  const repairs = commands.filter(([name, args]) => name === "layout.hide" && args.id === "pull-requests");
-  assert.equal(repairs.length, 1);
-  assert.ok(commands.some(([name, args]) => name === "layout.select" && args.child === "changes"));
-});
-
 test("when the layout never applies a press, the pills follow the real state once the wait runs out", () => {
-  reset({ cardHidden: true });
+  reset();
   const panels = view();
   const closed = spoken(find(panels.render(cx), "panel-files"));
   lagging = true;
@@ -580,7 +505,7 @@ test("when the layout never applies a press, the pills follow the real state onc
 });
 
 test("the wait from an earlier press runs out without clearing a newer press that is still pending", () => {
-  reset({ cardHidden: true });
+  reset();
   const panels = view();
   const closed = spoken(find(panels.render(cx), "panel-changes"));
   lagging = true;
@@ -594,7 +519,7 @@ test("the wait from an earlier press runs out without clearing a newer press tha
 });
 
 test("with no active space the row renders, a press saves nothing, and the first space that becomes active gets no repair", () => {
-  reset({ cardHidden: true });
+  reset();
   stored.set("panels", JSON.stringify({ s1: "changes" }));
   space = null;
   const panels = view();
@@ -609,39 +534,13 @@ test("with no active space the row renders, a press saves nothing, and the first
   assert.deepEqual(open(), ["files"]);
 });
 
-test("a layout that shows the pull-requests card but not its gap shows the gap at the first render, and sends it once while the layout lags", () => {
-  reset({ cardHidden: false, gapHidden: true });
-  view();
-  assert.deepEqual(commands, [["layout.show", { id: "pull-requests-gap" }]]);
-  assert.equal(node(tree, "pull-requests-gap").hidden, false);
-  reset({ cardHidden: false, gapHidden: true });
-  lagging = true;
-  const lagged = view();
-  lagged.render(cx);
-  lagged.render(cx);
-  assert.deepEqual(commands, [["layout.show", { id: "pull-requests-gap" }]]);
-});
-
-test("a switch to a space whose saved choice is the shown card brings a hidden gap back in step with the card", () => {
-  reset({ cardHidden: false });
-  stored.set("panels", JSON.stringify({ s1: "pull-requests", s2: "pull-requests" }));
-  const panels = view();
-  node(tree, "pull-requests-gap").hidden = true;
-  commands = [];
-  space = "s2";
-  panels.render(cx);
-  panels.render(cx);
-  assert.deepEqual(commands, [["layout.show", { id: "pull-requests-gap" }]]);
-  assert.deepEqual(open(), ["pull-requests"]);
-});
-
 test("with no press, the row sends no layout command across a first render, a re-render, a switch to a space whose saved choice is already shown, and a mod reload", async () => {
   const { BLOCK, captionsWidth } = await import("../mods/side-panels/group.js");
   const cases = [
-    [{ cardHidden: true }, null, MAC],
-    [{ cardHidden: true, panelHidden: false, panel: "changes" }, "changes", MAC],
-    [{ cardHidden: false }, "pull-requests", MAC],
-    [{ cardHidden: true, panelHidden: false, panel: "browser" }, "browser", drawn("windows")],
+    [{}, null, MAC],
+    [{ panelHidden: false, panel: "changes" }, "changes", MAC],
+    [{ panelHidden: false, panel: "pull-requests" }, "pull-requests", MAC],
+    [{ panelHidden: false, panel: "browser" }, "browser", drawn("windows")],
   ];
   for (const [shape, choice, shown] of cases) {
     reset(shape);
@@ -662,16 +561,10 @@ test("with no press, the row sends no layout command across a first render, a re
   }
 });
 
-test("the repair that keeps the panel when both open hides the card and its gap, and sends nothing for the panel that is already shown", () => {
-  reset({ panelHidden: false, panel: "files", cardHidden: false });
-  view();
-  assert.deepEqual(commands, [["layout.hide", { id: "pull-requests-gap" }], ["layout.hide", { id: "pull-requests" }]]);
-});
-
 test("no press sends a command and then its opposite, or a command for a node already in the asked state", () => {
   for (const from of [null, ...GROUP]) {
     for (const id of GROUP) {
-      reset({ cardHidden: true });
+      reset();
       const panels = view();
       if (from) click(panels, from);
       const before = JSON.stringify(tree);
@@ -687,4 +580,184 @@ test("no press sends a command and then its opposite, or a command for a node al
       }
     }
   }
+});
+
+const SHEET_SIZING = ["layout.show", "layout.hide", "layout.toggle", "layout.resize"];
+
+test("switching from any open panel to any other, by press or by space, only selects the stack child, so the panel keeps its width and the sheet never resizes", () => {
+  for (const from of GROUP) {
+    for (const to of GROUP.filter((id) => id !== from)) {
+      reset();
+      const panels = view();
+      click(panels, from);
+      commands = [];
+      click(panels, to);
+      assert.deepEqual(commands, [["layout.select", { stack: "panel-body", child: to }]], `${from} then ${to}`);
+      assert.deepEqual(open(), [to], `${from} then ${to}`);
+
+      reset({ panelHidden: false, panel: from });
+      stored.set("panels", JSON.stringify({ s1: from, s2: to }));
+      const spaced = view();
+      space = "s2";
+      spaced.render(cx);
+      spaced.render(cx);
+      assert.deepEqual(commands.filter(([name]) => SHEET_SIZING.includes(name)), [], `space ${from} then ${to}`);
+      assert.deepEqual(open(), [to], `space ${from} then ${to}`);
+    }
+  }
+});
+
+test("after the panel is dragged to a new width, every panel opens and switches at that width, with no command that sizes a node", () => {
+  reset();
+  const panels = view();
+  node(tree, "panel").size = { px: 512 };
+  for (const id of [...GROUP, "files", "pull-requests", "pull-requests"]) click(panels, id);
+  assert.deepEqual(commands.filter(([name]) => name === "layout.resize"), []);
+  assert.deepEqual(node(tree, "panel").size, { px: 512 });
+  assert.deepEqual(new Set(commands.flatMap(([, args]) => args.id ?? [])), new Set(["panel"]));
+});
+
+function gripView() {
+  placed = { grip: true };
+  const grip = new SidePanels();
+  grip.init(null, cx);
+  placed = null;
+  return grip;
+}
+
+const gripHandler = (grip, name, arg) => {
+  const found = call(grip.render(cx), name, arg);
+  return found[found.length - 1];
+};
+const gripBar = (grip) => Boolean(find(grip.render(cx), "side-panel-grip-bar"));
+const gripPress = (grip, x, width = GRIP.size.px) => gripHandler(grip, "on_mouse_down", "left")({ position: { x, y: 300 }, button: "left", ...(width ? { bounds: { x: 0, y: 0, width, height: 600 } } : {}) }, cx);
+const gripMove = (grip, x, held = true) => gripHandler(grip, "on_window_mouse_move")({ position: { x, y: 300 }, ...(held ? { pressed_button: "left" } : {}) }, cx);
+const gripRelease = (grip) => gripHandler(grip, "on_window_mouse_up", "left")({ position: { x: 0, y: 0 }, button: "left" }, cx);
+const resizes = () => commands.filter(([name]) => name === "layout.resize").map(([, args]) => [args.id, args.px]);
+const START = 378, MIN = 290, MAX = 910;
+
+test("the grip copy draws only the grip: no pills, no window buttons, the left-right resize cursor, and no bar at rest", () => {
+  reset({ panelHidden: false });
+  win = drawn("windows");
+  view();
+  const grip = gripView();
+  const root = grip.render(cx);
+  assert.deepEqual(controls(root), []);
+  assert.ok(call(root, "cursor_col_resize"));
+  assert.equal(gripBar(grip), false);
+});
+
+test("with the pills and the grip both placed, neither sends a layout command across renders and a space switch, the grip takes no commands, and only the pills widen their own block once", async () => {
+  const { BLOCK, captionsWidth } = await import("../mods/side-panels/group.js");
+  for (const gripFirst of [false, true]) {
+    reset({ panelHidden: false, panel: "changes", gripFirst });
+    stored.set("panels", JSON.stringify({ s1: "changes", s2: "changes" }));
+    win = drawn("windows");
+    cx = makeCx();
+    const grip = new SidePanels();
+    placed = { grip: true };
+    grip.init(null, cx);
+    placed = null;
+    assert.equal(queue.length, 0, "the grip waits for commands");
+    const pills = new SidePanels();
+    pills.init(null, cx);
+    for (const copy of [grip, pills, grip, pills]) copy.render(cx);
+    space = "s2";
+    for (const copy of [grip, pills, grip, pills]) copy.render(cx);
+    assert.deepEqual(commands, [["layout.resize", { id: "side-panels", px: BLOCK + captionsWidth("windows") }]], `grip first: ${gripFirst}`);
+  }
+});
+
+test("hovering the grip shows the bar, and leaving it hides the bar again, with no command", () => {
+  reset({ panelHidden: false });
+  cx = makeCx();
+  const grip = gripView();
+  gripHandler(grip, "on_hover")(true, cx);
+  assert.equal(gripBar(grip), true);
+  gripHandler(grip, "on_hover")(false, cx);
+  assert.equal(gripBar(grip), false);
+  assert.deepEqual(commands, []);
+});
+
+test("a press on the grip alone sends nothing, and pointer moves with no press in the grip send nothing", () => {
+  reset({ panelHidden: false });
+  cx = makeCx();
+  let stopped = false;
+  cx.stop_propagation = () => { stopped = true; };
+  const grip = gripView();
+  gripMove(grip, 400);
+  gripPress(grip, 500);
+  assert.equal(stopped, true);
+  assert.deepEqual(commands, []);
+});
+
+test("dragging the grip left widens the panel and dragging right narrows it, following the pointer outside the grip", () => {
+  reset({ panelHidden: false });
+  cx = makeCx();
+  const grip = gripView();
+  gripPress(grip, 500);
+  gripMove(grip, 450);
+  gripMove(grip, 520);
+  assert.deepEqual(resizes(), [["panel", START + 50], ["panel", START - 20]]);
+});
+
+test("a drag keeps the panel within its min and max, and sends nothing while it stays pinned at a limit", () => {
+  reset({ panelHidden: false });
+  cx = makeCx();
+  const grip = gripView();
+  gripPress(grip, 500);
+  for (const x of [-2000, -3000, 4000, 5000]) gripMove(grip, x);
+  assert.deepEqual(resizes(), [["panel", MAX], ["panel", MIN]]);
+});
+
+test("under UI zoom the panel follows the pointer: a move counts in layout px, measured from the grip's drawn width", () => {
+  reset({ panelHidden: false });
+  cx = makeCx();
+  const grip = gripView();
+  gripPress(grip, 500, GRIP.size.px * 1.25);
+  gripMove(grip, 450);
+  gripMove(grip, 550);
+  assert.deepEqual(resizes(), [["panel", START + 40], ["panel", START - 40]]);
+});
+
+test("the bar stays while dragging after the pointer leaves the grip, and the drag ends on release or on a move with no button held", () => {
+  reset({ panelHidden: false });
+  cx = makeCx();
+  const grip = gripView();
+  gripHandler(grip, "on_hover")(true, cx);
+  gripPress(grip, 500);
+  gripHandler(grip, "on_hover")(false, cx);
+  assert.equal(gripBar(grip), true);
+  gripMove(grip, 480);
+  gripRelease(grip);
+  assert.equal(gripBar(grip), false);
+  gripMove(grip, 400);
+  gripPress(grip, 500);
+  gripMove(grip, 300, false);
+  gripMove(grip, 200);
+  assert.deepEqual(resizes(), [["panel", START + 20]]);
+  assert.equal(gripBar(grip), false);
+});
+
+test("a press the grip cannot measure, or on a panel without a px size, a min or a max, starts no drag", () => {
+  const shapes = [{ size: { weight: 1 } }, { min: undefined }, { max: undefined }, { min: MAX, max: MIN }];
+  for (const patch of shapes) {
+    reset({ panelHidden: false });
+    cx = makeCx();
+    Object.assign(node(tree, "panel"), patch);
+    const grip = gripView();
+    gripPress(grip, 500);
+    gripMove(grip, 400);
+    assert.deepEqual(commands, [], JSON.stringify(patch));
+  }
+  reset({ panelHidden: false });
+  cx = makeCx();
+  const unpainted = gripView();
+  gripPress(unpainted, 500, 0);
+  gripMove(unpainted, 400);
+  node(tree, "panel").children.shift();
+  const gripless = gripView();
+  gripPress(gripless, 500);
+  gripMove(gripless, 400);
+  assert.deepEqual(commands, []);
 });

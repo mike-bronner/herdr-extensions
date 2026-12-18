@@ -25,18 +25,19 @@ Glass does not use `agent-chat-pane`, the pane header of "mine". Every pane head
 
 ## The side panel buttons
 
-The `side-panels` mod draws four icon buttons in a capsule at the end of the top bar: Files, Changes, Browser and Pull requests. It lives in this folder because it drives Glass's own nodes: the `panel` card with its `panel-body` stack, and the `pull-requests` card with its `pull-requests-gap`.
+The `side-panels` mod draws four icon buttons in a capsule at the end of the top bar: Files, Changes, Browser and Pull requests. It lives in this folder because it drives Glass's own nodes: the `panel` row, which holds the grip and the side panel card, and the card's `panel-body` stack, which holds Files, Changes, Browser and Pull requests.
 
-- The four buttons are one group. At most one of the side panel and the Pull requests card shows at a time. Opening one closes the other, and a second press on the open one closes it.
-- The gap beside each card hides and shows with that card, so with no panel open the sheet fills the space. The panel's gap is the `gap` of the row it shares with the sheet, so it can never show without the panel. When the layout shows the Pull requests card without its `pull-requests-gap`, such as after a saved click, the mod shows the gap to match.
-- The mod sends a layout command only when something must change: a press, a switch to a space whose saved choice is not what shows, a card that shows with the panel, or a gap out of step with its card. A render, a reload or a switch to a space whose choice already shows sends none.
-- A layout that starts with the panel and the card both shown keeps only the panel.
+- The four buttons are one group, and the four panels share one card. A press on a closed button opens its panel, or switches the open card to it, and a second press on the open one closes the card.
+- A switch between two panels only picks the stack child. The card keeps its width, so the sheet and its terminals never resize on a switch. Opening and closing the card resizes the sheet once.
+- The panels share one width, the `panel` row's size. Dragging the grip beside any of them sets it for all four. Herdr keeps it with the layout's other clicks, so it survives a restart.
+- The mod sends a layout command only when something must change: a press, a drag of the grip, or a switch to a space whose saved choice is not what shows. A render, a reload or a switch to a space whose choice already shows sends none.
 - Each space remembers its choice, the card included. Herdr keeps `localStorage` per mod, and these choices moved from `sheet-tabs-browser` to `side-panels`. So after this update each space's saved panel resets once: the first time you open a space, no panel shows until you pick one again.
 - The open button has a filled background, and its spoken label ends in ", shown". Each button has a spoken label and a tooltip.
-- Browser shows only when `panel-body` holds a `browser` block, Pull requests only when the layout has a `pull-requests` node, and Files and Changes only when the workspace picked them.
+- Browser and Pull requests show only when `panel-body` holds a `browser` or `pull-requests` block, and Files and Changes only when the workspace picked them.
 - On Windows and Linux, where Glass draws the window buttons itself, Minimize, Maximize and Close come after the four buttons, last in the top bar. The mod widens its block once to make room for them. On macOS the system draws the window buttons at the left, and the block stays 156px.
 - Keyboard: **Focus side panel buttons** in the command palette gives the buttons the keyboard. Left and Right move inside a group, Enter and Space press a button, and Escape gives the keyboard to the pane below. Tab and Shift-Tab cycle through every group in the top bar: Show sidebar when the sidebar is hidden, the tabs, the four buttons, then the window buttons where they show. Tab past the last group here goes to the tab row's first group, and Shift-Tab from the four buttons goes to the tab row's last group. From the tab row, Tab past its last group comes to the four buttons, and Shift-Tab from its first group comes to the last group here: the window buttons where they show, or else the four buttons.
-- The panel and the card appear and hide at once. Herdr layout nodes take no animation.
+- The card appears and hides at once. Herdr layout nodes take no animation.
+- The grip: Glass places `side-panels` a second time, with the prop `grip: true`, in the 10px block between the sheet and the card. That copy draws a short rounded bar only while the pointer is over the gap or dragging, and shows the left-right resize cursor. A press and drag there sets the card between 280 and 900px, and the drag follows the pointer outside the gap until the release. The copy covers nothing but its own gap. It sends no other command, binds no keys and takes no palette command. Herdr's own boundary drag is off on both sides of the gap.
 
 When a layout places `side-panels`, `sheet-tabs-browser` draws no panel buttons and no window buttons of its own, and leaves both to this mod. In a layout without it, `sheet-tabs-browser` keeps its own Files, Changes and Browser buttons and its window buttons.
 

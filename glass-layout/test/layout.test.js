@@ -21,6 +21,7 @@ const FUNCTIONS = [
   ["changes", "changes", "changes"],
   ["browser panel", "browser", "browser"],
   ["pull requests", "pull-requests", "branch-pr"],
+  ["the side panel grip", "panel-grip", "side-panels"],
   ["desktop notifications", "desktop-notifications", "desktop-notifications"],
   ["Dock badge", "dock-badge", "dock-badge"],
   ["copy indicator", "copy-indicator", "copy-indicator"],
@@ -37,53 +38,65 @@ for (const [name, id, mod, part] of FUNCTIONS) {
   });
 }
 
-test("the panel stack holds files, changes and the browser, and the panel can open", () => {
-  assert.deepEqual(byId.get("panel-body").children.map((c) => c.id), ["files", "changes", "browser"]);
+test("the panel stack holds files, changes, the browser and Pull requests, so a switch between them only picks a stack child", () => {
+  assert.deepEqual(byId.get("panel-body").children.map((c) => c.id), ["files", "changes", "browser", "pull-requests"]);
   assert.equal(byId.get("panel-body").type, "stack");
   assert.ok(byId.get("panel"), "no panel node for the toolbar buttons to show");
 });
 
 const holder = (id) => nodes(layout).find((n) => n.children?.some((c) => c.id === id));
 
-test("the side panel is its own card after the sheet, in a row whose only other child is the sheet, and starts hidden", () => {
+test("the side panel sits after the sheet, in a row whose only other child is the sheet, and starts open on Pull requests", () => {
   assert.ok(!nodes(byId.get("sheet")).some((n) => n.id === "panel"), "the panel is inside the sheet");
   assert.deepEqual(holder("panel").children.map((c) => c.id), ["sheet", "panel"]);
   assert.equal(holder("panel").type, "row");
-  assert.equal(byId.get("panel").hidden, true);
+  assert.notEqual(byId.get("panel").hidden, true);
+  assert.equal(byId.get("panel-body").active, "pull-requests");
 });
 
-test("the boundary between the sheet and the side panel can be dragged, within the panel's limits, while Pull requests keeps a fixed width", () => {
-  const panel = byId.get("panel");
-  assert.notEqual(holder("panel").resizable, false);
+test("the panel holds the grip and then the card, so the grip shows and hides with the panel and sits in the gap beside the sheet", () => {
+  assert.deepEqual(byId.get("panel").children.map((c) => c.id), ["panel-grip", "panel-card"]);
+  assert.equal(byId.get("panel").type, "row");
+  assert.equal(holder("panel-body").id, "panel-card");
+});
+
+test("the grip resizes the panel within 280 to 900px of card, and Herdr's own boundary drag is off on both sides of it", () => {
+  const panel = byId.get("panel"), grip = byId.get("panel-grip").size.px;
+  assert.equal(byId.get("panel-grip").content.props.grip, true);
+  assert.equal(panel.min - grip, 280);
+  assert.equal(panel.max - grip, 900);
   assert.ok(panel.min < panel.size.px && panel.size.px < panel.max);
-  assert.equal(holder("pull-requests").resizable, false);
+  assert.equal(holder("panel").resizable, false);
+  assert.equal(panel.resizable, false);
 });
 
-test("the gap before the side panel is its row's gap and divider, the same size as the gap before Pull requests, so it shows and hides with the panel", () => {
-  const row = holder("panel");
-  assert.equal(row.gap + row.divider.width, byId.get("pull-requests-gap").size.px);
-  assert.equal(byId.get("panel-gap"), undefined);
+test("the gap before the panel is the grip alone, as wide as the margin after it, with no row gap, divider or gap node", () => {
+  assert.equal(byId.get("panel-grip").size.px, byId.get("sheet-right-margin").size.px);
+  for (const id of ["sheet-split", "panel"]) {
+    assert.ok(!Object.hasOwn(byId.get(id), "gap"), `${id} has a gap`);
+    assert.ok(!Object.hasOwn(byId.get(id), "divider"), `${id} has a divider`);
+  }
+  for (const id of ["panel-gap", "pull-requests-gap"]) assert.equal(byId.get(id), undefined, id);
 });
 
-test("the boundary's line is clear at rest and shows only while the pointer is over it or dragging it", () => {
-  const { divider } = holder("panel");
-  assert.match(divider.color, /^#[0-9a-f]{6}00$/i);
-  assert.ok(divider.hover && !/^#[0-9a-f]{6}00$/i.test(divider.hover));
-  assert.ok(divider.active && !/^#[0-9a-f]{6}00$/i.test(divider.active));
-});
-
-test("the side panel card draws its own frame: surface, radius 10, a 1px border line and the small shadow", () => {
-  const panel = byId.get("panel");
-  assert.equal(panel.background, "surface");
-  assert.equal(panel.radius, 10);
-  assert.deepEqual(panel.border, { width: 1, color: "border" });
-  assert.equal(panel.shadow, "sm");
+test("the side panel card draws one frame per child: the card paints surface, radius 10 and the small shadow, Files, Changes and Browser draw the 1px border, and Pull requests draws its own", () => {
+  const card = byId.get("panel-card");
+  assert.equal(card.background, "surface");
+  assert.equal(card.radius, 10);
+  assert.equal(card.shadow, "sm");
+  assert.ok(!Object.hasOwn(card, "border"));
+  for (const id of ["files", "changes", "browser"]) {
+    assert.deepEqual(byId.get(id).border, { width: 1, color: "border" }, id);
+    assert.equal(byId.get(id).radius, card.radius, id);
+  }
+  assert.ok(!Object.hasOwn(byId.get("pull-requests"), "border"));
+  assert.ok(!Object.hasOwn(byId.get("panel-grip"), "background"));
 });
 
 test("no Pane gaps choice restyles the side panel, and the sheet has no divider in the layout or in any choice", () => {
   const gaps = layout.options.pane_gaps.set;
   for (const [value, patch] of Object.entries(gaps)) {
-    assert.ok(!Object.hasOwn(patch, "panel"), `pane gaps ${value} sets the panel`);
+    for (const id of ["panel", "panel-grip", "panel-card"]) assert.ok(!Object.hasOwn(patch, id), `pane gaps ${value} sets ${id}`);
     assert.ok(!Object.hasOwn(patch.sheet ?? {}, "divider"), `pane gaps ${value} sets a sheet divider`);
   }
   assert.ok(!Object.hasOwn(byId.get("sheet"), "divider"));
