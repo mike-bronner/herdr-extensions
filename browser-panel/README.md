@@ -109,7 +109,8 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
     shows only while the keyboard is in the row. In the toolbar style the
     ring is a 4px halo outside the control, in the theme's `halo` color when
     the theme has one (the Glass themes do), else in `accent`. The control
-    does not move when the halo shows.
+    does not move when the halo shows, and the controls sit 4px apart, so a
+    filled neighbour never covers part of the halo.
   - In the sheet style, the active tab sits on the program's own background,
     or on the theme background. When the accent is below 3:1 against that
     background, the ring on the tab and its close button turns black or

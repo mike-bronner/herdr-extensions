@@ -51,7 +51,7 @@ const layoutWith = ({ ids = ["files", "changes", "browser"], hidden = true, acti
     { id: "sidebar", type: "column", hidden: sidebarHidden, size: { px: 268 }, children: [] },
     { id: "work", type: "column", children: [
       { id: "tabs", type: "block", content: { mod: "sheet-tabs-browser" } },
-      ...(sidePanels ? [{ id: "side-panels", type: "block", size: { px: 156 }, content: { mod: "side-panels" } }] : []),
+      ...(sidePanels ? [{ id: "side-panels", type: "block", size: { px: 162 }, content: { mod: "side-panels" } }] : []),
       { id: "work-body", type: "row", children: [
         { id: "main", type: "block", content: { tab: "active" } },
         { id: "panel", type: "column", hidden, children: [
@@ -233,10 +233,10 @@ test("in the toolbar style, the tabs scroll as the row narrows: the title goes f
   assert.equal(ringOn(tabs, cx), "tab-t5");
 });
 
-test("in the toolbar style, the ring is a halo outside the ringed control: its band sits in a margin of the same width pulled back, so no face moves or resizes, and the active tab's cap grows by the band", () => {
+for (const platform of ["windows", "linux"]) test(`in the toolbar style on ${platform}, the ring is a halo outside the ringed control: its band sits in a margin of the same width pulled back, so no face moves or resizes, and the active tab's cap grows by the band`, () => {
   const { tabs, cx } = focusedView(TOOLBAR, {
     layout: () => toolbarBlock(layoutWith({ sidebarHidden: true })),
-    window: () => ({ platform: "windows", titlebar: "none", buttons: true, maximized: false, fullscreen: false }),
+    window: () => ({ platform, titlebar: "none", buttons: true, maximized: false, fullscreen: false }),
   });
   renderAt(tabs, cx, 1400);
   const faces = (root) => controlIds(root).map((id) => JSON.stringify(face(find(root, id)).calls.map((call) => call[0] === "child" ? ["child"] : call)));
@@ -263,16 +263,59 @@ test("in the toolbar style, the ring is a halo outside the ringed control: its b
   assert.ok(["tab-b", "close-b", "tab-new", "panel-files", "minimize", "restore-sidebar"].every((id) => seen.has(id)), JSON.stringify([...seen]));
 });
 
-test("in the toolbar style, a halo on the first or last tab is not clipped by the strip: the strip pads each end by the band and its holder pulls back by as much, inside the capsule's own padding", () => {
+test("in the toolbar style, a halo on any tab is not clipped by the strip: the strip pads each end and its top and bottom by the band, its holder pulls back by as much, and the capsule has room for the face and the band", () => {
   const { tabs, cx } = focusedView(TOOLBAR);
   const root = tabs.render(cx);
-  const band = callArg(find(root, "tab-b"), "border");
+  const ringed = find(root, "tab-b");
+  const band = callArg(ringed, "border");
   const strip = find(root, "tab-scroll"), capsule = find(root, "tab-capsule");
   const holder = capsule.kids.find((kid) => kid.kids.includes(strip));
   assert.ok(band > 0);
   assert.equal(callArg(strip, "px"), band);
   assert.equal(callArg(holder, "mx"), -band);
+  assert.equal(callArg(strip, "py"), band);
+  assert.equal(callArg(holder, "my"), -band);
   assert.ok(callArg(capsule, "px") >= band);
+  assert.ok(callArg(capsule, "h") >= callArg(face(ringed), "h") + 2 * band);
+});
+
+test("in the toolbar style, the tab scrollbar keeps its place along the capsule's bottom edge now that the strip's holder reaches the band past the faces", () => {
+  host.spaces = manyTabs;
+  const cx = makeCx();
+  const root = view(TOOLBAR, cx).render(cx);
+  const strip = find(root, "tab-scroll"), capsule = find(root, "tab-capsule");
+  const holder = capsule.kids.find((kid) => kid.kids.includes(strip));
+  const bar = holder.kids.find((kid) => kid.kind === "scrollbar");
+  const faceHeight = callArg(face(find(root, "tab-t5")), "h");
+  assert.equal(faceHeight + 2 * callArg(strip, "py"), callArg(capsule, "h"));
+  assert.equal(callArg(bar, "bottom"), 0);
+  assert.equal(callArg(bar, "left"), callArg(strip, "px"));
+  assert.equal(callArg(bar, "right"), callArg(strip, "px"));
+});
+
+const parentOf = (node, target) => node?.kids?.includes(target) ? node : (node?.kids ?? []).reduce((found, kid) => found ?? parentOf(kid, target), null);
+
+test("in the toolbar style, a ringed control beside a filled one keeps its whole band: every row that holds it spaces the faces at least the band apart, the strip's end into New tab included", () => {
+  const { tabs, cx } = focusedView(TOOLBAR, { layout: () => toolbarBlock(layoutWith({ hidden: false, active: "changes" })) });
+  renderAt(tabs, cx, 1400);
+  for (const [keys, expected] of [[["left"], "tab-a"], [["tab"], "panel-files"]]) {
+    tabs.at = null;
+    tabs.atIndex = null;
+    cx.handle.focus();
+    for (const key of keys) press(tabs, cx, key);
+    assert.equal(ringOn(tabs, cx), expected);
+    const root = tabs.render(cx);
+    const ringed = find(root, expected), row = parentOf(root, ringed);
+    const band = callArg(ringed, "border");
+    const next = row.kids[row.kids.indexOf(ringed) + 1];
+    assert.ok(band > 0, expected);
+    assert.ok(callArg(face(next), "bg"), `${expected}: its neighbour has no fill`);
+    assert.ok(callArg(row, "gap") >= band, `${expected}: gap ${callArg(row, "gap")} under band ${band}`);
+  }
+  const root = tabs.render(cx);
+  const strip = find(root, "tab-scroll"), capsule = find(root, "tab-capsule");
+  const holder = capsule.kids.find((kid) => kid.kids.includes(strip));
+  assert.ok(callArg(capsule, "gap") + callArg(holder, "mx") + callArg(strip, "px") >= callArg(find(root, "panel-files"), "border"));
 });
 
 test("in the toolbar style, the tab strip has a scrollbar and brings the active tab back into view when its size changes", () => {
@@ -339,7 +382,7 @@ const glassBar = () => ({
     { id: "work", type: "column", children: [
       { id: "top-bar", type: "row", children: [
         { id: "tabs", type: "block", content: { mod: "sheet-tabs-browser", props: TOOLBAR } },
-        { id: "side-panels", type: "block", size: { px: 156 }, content: { mod: "side-panels" } },
+        { id: "side-panels", type: "block", size: { px: 162 }, content: { mod: "side-panels" } },
       ] },
     ] },
   ],
@@ -356,7 +399,7 @@ function capsuleCenter(root, { row, lead, capsule }) {
 }
 
 const GLASS_WINDOW = 1600;
-const glassSizes = { row: GLASS_WINDOW - 268 - 156, lead: 116, capsule: 303 };
+const glassSizes = { row: GLASS_WINDOW - 268 - 162, lead: 116, capsule: 303 };
 
 function measuredAt(tabs, cx, zoom, sizes) {
   host.settings = () => ({ zoom });

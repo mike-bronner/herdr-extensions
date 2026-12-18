@@ -45,7 +45,7 @@
     "blocked": "#a51f18",
     "done": "#0052ac",
     "ring": "#0052ac",
-    "halo": "#ccdcee8c",
+    "halo": "#0052ac8f",
     "halo_surface": "#7f9cc459",
     "terminal_foreground": "#25272c"
   }

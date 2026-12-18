@@ -159,6 +159,14 @@ test("under every Pane gaps choice, a pane's focus line is as wide as its restin
   }
 });
 
+test("the panes reach the sheet's edge with no inset, and their corners nest inside the sheet's: the pane radius is the sheet's less its border, and the panes keep their space between them", () => {
+  const sheet = byId.get("sheet"), main = byId.get("main");
+  assert.deepEqual(holder("main").id, "sheet");
+  assert.equal(main.padding ?? 0, 0);
+  assert.equal(main.content.pane.radius, sheet.radius - sheet.border.width - (main.padding ?? 0));
+  assert.ok(main.content.pane.gap > 0);
+});
+
 test("the layout names no agent-chat mod", () => {
   const named = nodes(layout).flatMap((n) => [n.content?.mod, n.content?.pane?.header?.content?.mod]).filter(Boolean);
   assert.deepEqual(named.filter((m) => m.startsWith("agent-chat")), []);

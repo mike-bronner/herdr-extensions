@@ -233,7 +233,7 @@ export default class SidePanels extends View {
         if (this.keysUnbound && command && (command !== "activate" || holder === null)) this.key(command, cx);
       })
       .child(div().id("side-panel-keys").absolute().size(0).when(holder === null, el => el.track_focus(this.focus)))
-      .when(this.ids.length > 0, el => el.child(h_flex().id("panel-capsule").h(36).px(4).gap(2).flex_none().items_center().rounded(18)
+      .when(this.ids.length > 0, el => el.child(h_flex().id("panel-capsule").h(36).px(4).gap(HALO).flex_none().items_center().rounded(18)
         .bg(t.raised).border_1().border_color(t.border).shadow_sm()
         .children(this.ids.map(pill))))
       .when(this.captions.length > 0, el => el.child(h_flex().id("window-buttons").gap(8).flex_none().items_center()

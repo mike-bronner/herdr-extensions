@@ -35,7 +35,7 @@ export function savedChoices() {
 
 export const landing = { grip: null, pills: null };
 
-export const BLOCK = 156;
+export const BLOCK = 162;
 
 export const CAPTIONS = { minimize: "window.minimize", maximize: "window.maximize", "close-window": "window.close" };
 

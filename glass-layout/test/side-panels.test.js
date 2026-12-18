@@ -53,7 +53,7 @@ function glass({ panel = "files", panelHidden = true, card = true, stacked = car
       { id: "work", type: "column", children: [
         { id: "top-bar", type: "row", children: [
           { id: "tabs", type: "block", content: { mod: "sheet-tabs-browser", props: { style: "toolbar" } } },
-          { id: "side-panels", type: "block", size: { px: 156 }, content: { mod: "side-panels" } },
+          { id: "side-panels", type: "block", size: { px: 162 }, content: { mod: "side-panels" } },
         ] },
         { id: "work-body", type: "row", children: [
           { id: "sheet-split", type: "row", resizable: false, children: [
@@ -371,7 +371,7 @@ test("the focused pill alone carries the focus ring, and it starts on the open p
 });
 
 test("the ring is a halo outside the ringed pill or window button: its band sits in a margin of the same width pulled back, so no face moves or resizes, and it fits inside the pill capsule's padding", () => {
-  for (const [shown, keys] of [[MAC, []], [drawn("windows"), ["tab"]]]) {
+  for (const [shown, keys, expected] of [[MAC, [], "panel-changes"], [MAC, ["right"], "panel-browser"], [drawn("windows"), ["tab"], "minimize"], [drawn("linux"), ["tab"], "minimize"]]) {
     reset({ panelHidden: false, panel: "changes" });
     win = shown;
     const panels = view();
@@ -380,7 +380,9 @@ test("the ring is a halo outside the ringed pill or window button: its band sits
     cx.handle.focus();
     for (const keystroke of keys) key(panels, keystroke);
     const root = panels.render(cx);
-    const ringed = find(root, ringOn(panels));
+    const id = ringOn(panels);
+    assert.equal(id, expected, shown.platform);
+    const ringed = find(root, id);
     const band = call(ringed, "border")[1];
     assert.ok(band > 0, shown.platform);
     assert.equal(call(ringed, "m")[1], -band, shown.platform);
@@ -389,6 +391,39 @@ test("the ring is a halo outside the ringed pill or window button: its band sits
     assert.deepEqual(faces(root), faces(plain), shown.platform);
     assert.ok(call(find(root, "panel-capsule"), "px")[1] >= band, shown.platform);
   }
+});
+
+const parentOf = (el, target) => el?.kids?.includes(target) ? el : (el?.kids ?? []).reduce((found, kid) => found ?? parentOf(kid, target), null);
+
+test("a ringed pill or window button beside a filled one keeps its whole band: its row spaces the faces at least the band apart, so the later neighbour's fill never covers the ring", () => {
+  for (const [shown, keys, expected] of [[MAC, ["left"], "panel-files"], [drawn("linux"), ["tab"], "minimize"], [drawn("windows"), ["tab", "right"], "maximize"]]) {
+    reset({ panelHidden: false, panel: "changes" });
+    win = shown;
+    const panels = view();
+    cx.handle.focus();
+    for (const keystroke of keys) key(panels, keystroke);
+    const id = ringOn(panels);
+    assert.equal(id, expected, shown.platform);
+    const root = panels.render(cx);
+    const ringed = find(root, id), row = parentOf(root, ringed);
+    const band = call(ringed, "border")[1];
+    const next = row.kids[row.kids.indexOf(ringed) + 1];
+    assert.ok(band > 0, shown.platform);
+    assert.ok(call(face(next), "bg") || call(face(next), "hover"), `${id}: its neighbour has no fill`);
+    assert.ok(call(row, "gap")[1] >= band, `${id}: gap ${call(row, "gap")[1]} under band ${band}`);
+  }
+});
+
+test("the side panel buttons' block is as wide as the pill capsule at its spacing, plus the glass after it", async () => {
+  const { BLOCK } = await import("../mods/side-panels/group.js");
+  reset({ panelHidden: false, panel: "changes" });
+  win = MAC;
+  const root = view().render(cx);
+  const capsule = find(root, "panel-capsule");
+  const faces = capsule.kids.reduce((sum, pill) => sum + call(face(pill), "w")[1], 0);
+  const across = faces + call(capsule, "gap")[1] * (capsule.kids.length - 1) + 2 * call(capsule, "px")[1] + (call(capsule, "border_1") ? 2 : 0);
+  assert.equal(capsule.kids.length, 4);
+  assert.equal(BLOCK, across + call(find(root, "side-panels"), "pr")[1]);
 });
 
 test("when the keyboard leaves the pills, by pane.go, a click on another pane or Escape, the next frame draws no focus ring, with no render in between", () => {

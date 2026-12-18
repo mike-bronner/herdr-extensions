@@ -88,7 +88,7 @@ for (const [name, theme] of themes) {
     }
   });
 
-  test(`${name}: the frosted focus halo on a pane passes 3:1 on the content card`, { todo: "Mike chose a frosted halo over 3:1 contrast" }, () => {
+  test(`${name}: the frosted focus halo on a pane passes 3:1 on the content card`, { todo: "an accepted gap: Mike accepted the pane halo below 3:1 (vault decisions/2026-12-18-glass-subtle-pane-focus-halo.md)" }, () => {
     const card = parse(c.surface).rgb;
     const key = find(layout, "main").content.pane.focus.color;
     const r = ratio(over(c[key], card), card);

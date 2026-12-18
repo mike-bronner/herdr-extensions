@@ -289,7 +289,7 @@
               "id": "side-panels",
               "type": "block",
               "size": {
-                "px": 156
+                "px": 162
               },
               "window_drag": true,
               "content": {
@@ -328,12 +328,12 @@
                     {
                       "id": "main",
                       "type": "block",
-                      "padding": 4,
+                      "padding": 0,
                       "content": {
                         "tab": "active",
                         "pane": {
                           "gap": 4,
-                          "radius": 8,
+                          "radius": 11,
                           "background": "surface",
                           "border": {
                             "width": 4,

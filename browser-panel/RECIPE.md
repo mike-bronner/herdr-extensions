@@ -258,8 +258,12 @@ look in that tab bar:
   has the keyboard. In the toolbar style it gets a 4px halo outside the
   control instead, in the theme's `halo` color, or `accent` when the theme
   has none. A margin of the same width pulled back keeps the control in
-  place, and the tab strip pads each end by 4px inside a holder pulled back
-  as far, so the strip does not cut the halo of its first or last tab.
+  place. The tab strip pads each end, its top and its bottom by 4px inside
+  a holder pulled back as far, so the strip, which clips on both axes
+  although it scrolls only sideways, cuts no tab's halo. The capsules space
+  their controls 4px apart, as wide as the halo, so a later neighbour with a
+  fill, such as the active tab, a shown panel button or a hovered control,
+  never paints over the ring.
   In the sheet style, the active tab and its close button sit on the sheet's
   ground, `program_background` or else the theme `background`. When `accent`
   is below 3:1 against that ground, their ring is black or white instead,

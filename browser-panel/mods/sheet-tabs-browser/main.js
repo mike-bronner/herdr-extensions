@@ -404,11 +404,11 @@ export default class Tabs extends View {
     const offered = Object.keys(PANELS).filter(id => panels.includes(id));
     const captionWidth = w?.buttons ? (compact ? 3 * 20 + 2 * 4 : 3 * (windows ? 28 : 22) + 2 * 8) + 12 : 0;
     const room = rowWidth - left - right - (sidebar?.hidden ? 32 + 12 : 0) - captionWidth;
-    const panelWidth = offered.length ? offered.length * 34 + 8 + 12 : 0;
+    const panelWidth = offered.length ? offered.length * (32 + HALO) - HALO + 10 + 12 : 0;
     const showPanels = room >= TOOLBAR_TABS + panelWidth;
     const showTitle = showPanels && room >= TOOLBAR_TABS + panelWidth + TOOLBAR_TITLE;
     const panelButtons = showPanels ? offered : [];
-    const tabWidth = room - (showPanels ? panelWidth : 0) - (showTitle ? TOOLBAR_TITLE : 0) - 2 * 12 - 32 - 12;
+    const tabWidth = room - (showPanels ? panelWidth : 0) - (showTitle ? TOOLBAR_TITLE : 0) - 2 * 12 - 32 - 10 - HALO;
     const { ring, act, keyed, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active, panelButtons, panelOn });
     const hasLead = Boolean(sidebar?.hidden) || showTitle, hasTrail = panelButtons.length > 0 || Boolean(w?.buttons);
     const row = { width: rowWidth, left, right, lead: hasLead ? this.sizes.lead : 0, trail: hasTrail ? this.sizes.trail : 0 };
@@ -429,7 +429,7 @@ export default class Tabs extends View {
       .child(div().relative().h(28).w(32).flex().items_center().justify_center().rounded(14)
         .when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.foreground).hover(s => s.bg(t.hover)).child(svg(icon).size(15))
         .when(on, el => el.child(div().absolute().bottom(3).left(14).size(4).rounded(2).bg(t.accent))));
-    const capsule = () => h_flex().h(36).px(4).gap(2).items_center().rounded(18)
+    const capsule = () => h_flex().h(36).px(4).gap(HALO).items_center().rounded(18)
       .bg(t.raised).border_1().border_color(t.border).shadow_sm();
     const glyph = c => {
       const mark = statusMark(c.status);
@@ -476,14 +476,14 @@ export default class Tabs extends View {
       .child(div().flex_1())
       .child(capsule().id("tab-capsule").flex_initial().min_w(0).on_size_change(measure("capsule"))
         .when(shift > 0, el => el.ml(shift)).when(shift < 0, el => el.mr(-shift))
-        .child(div().relative().flex_initial().min_w(0).mx(-HALO)
-          .child(h_flex().id("tab-scroll").min_w(0).px(HALO).gap(2).items_center().overflow_x_scroll().track_scroll(this.scroll)
+        .child(div().relative().flex_initial().min_w(0).mx(-HALO).my(-HALO)
+          .child(h_flex().id("tab-scroll").min_w(0).px(HALO).py(HALO).gap(HALO).items_center().overflow_x_scroll().track_scroll(this.scroll)
             .on_size_change(({ width }, cx) => {
               this.sizes.tabs = width / settings().zoom;
               if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); }
             })
             .children(shown.map(segment)))
-          .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().bottom(-4).left(HALO).right(HALO).h(6))))
+          .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().bottom(HALO - 4).left(HALO).right(HALO).h(6))))
         .child(iconButton("tab-new", "mods/workspace-chrome/plus.svg", "New tab")))
       .child(div().flex_1())
       .when(hasTrail, el => el.child(h_flex().id("toolbar-trail").flex_none().gap(12).items_center().on_size_change(measure("trail"))
