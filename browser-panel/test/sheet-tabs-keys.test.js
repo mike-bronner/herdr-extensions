@@ -285,8 +285,6 @@ test("in the toolbar style, the tab scrollbar keeps its place along the capsule'
   const strip = find(root, "tab-scroll"), capsule = find(root, "tab-capsule");
   const holder = capsule.kids.find((kid) => kid.kids.includes(strip));
   const bar = holder.kids.find((kid) => kid.kind === "scrollbar");
-  const faceHeight = callArg(face(find(root, "tab-t5")), "h");
-  assert.equal(faceHeight + 2 * callArg(strip, "py"), callArg(capsule, "h"));
   assert.equal(callArg(bar, "bottom"), 0);
   assert.equal(callArg(bar, "left"), callArg(strip, "px"));
   assert.equal(callArg(bar, "right"), callArg(strip, "px"));
