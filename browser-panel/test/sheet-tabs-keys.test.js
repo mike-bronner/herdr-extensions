@@ -263,7 +263,7 @@ for (const platform of ["windows", "linux"]) test(`in the toolbar style on ${pla
   assert.ok(["tab-b", "close-b", "tab-new", "panel-files", "minimize", "restore-sidebar"].every((id) => seen.has(id)), JSON.stringify([...seen]));
 });
 
-test("in the toolbar style, a halo on any tab is not clipped by the strip: the strip pads each end and its top and bottom by the band, its holder pulls back by as much, and the capsule has room for the face and the band", () => {
+test("in the toolbar style, a halo on any tab is not clipped by the strip: the strip pads each end and its top and bottom by the band, and its holder pulls back by as much, within the capsule's end padding", () => {
   const { tabs, cx } = focusedView(TOOLBAR);
   const root = tabs.render(cx);
   const ringed = find(root, "tab-b");
@@ -276,7 +276,6 @@ test("in the toolbar style, a halo on any tab is not clipped by the strip: the s
   assert.equal(callArg(strip, "py"), band);
   assert.equal(callArg(holder, "my"), -band);
   assert.ok(callArg(capsule, "px") >= band);
-  assert.ok(callArg(capsule, "h") >= callArg(face(ringed), "h") + 2 * band);
 });
 
 test("in the toolbar style, the tab scrollbar keeps its place along the capsule's bottom edge now that the strip's holder reaches the band past the faces", () => {

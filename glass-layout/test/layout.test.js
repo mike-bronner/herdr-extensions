@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { windowInsets } from "../../browser-panel/mods/sheet-tabs-browser/center.js";
+import { BLOCK } from "../mods/side-panels/group.js";
 
 const here = (path) => new URL(`../${path}`, import.meta.url);
 const layout = JSON.parse(readFileSync(here("layouts/glass.json"), "utf8"));
@@ -120,6 +121,10 @@ test("every row above the cards in the work column moves the window when dragged
     const blocks = row.children?.length ? row.children : [row];
     for (const block of blocks) assert.equal(block.window_drag, true, `${block.id} does not move the window`);
   }
+});
+
+test("the side panel buttons' block ships as wide as the side-panels mod's own block, which macOS keeps, since the mod resizes it only to add window buttons", () => {
+  assert.equal(byId.get("side-panels").size.px, BLOCK);
 });
 
 test("the tab capsule still centres on the window: its insets count the sidebar on the left and the side panel buttons on the right", () => {
