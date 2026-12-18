@@ -127,7 +127,7 @@ function makeCx({ bind } = {}) {
   handles.push(handle);
   const cx = {
     handle,
-    timer: { after: (_ms, fire) => timers.push(fire) },
+    timer: { after: (ms, fire) => timers.push({ ms, fire }) },
     notify() {},
     stop_propagation() {},
     focus_handle: () => handle,
@@ -505,7 +505,7 @@ test("when the layout never applies a press, the pills follow the real state onc
   lagging = true;
   click(panels, "files");
   assert.notEqual(spoken(find(panels.render(cx), "panel-files")), closed);
-  for (const fire of timers.splice(0)) fire(cx);
+  for (const { fire } of timers.splice(0)) fire(cx);
   assert.equal(spoken(find(panels.render(cx), "panel-files")), closed);
 });
 
@@ -516,7 +516,7 @@ test("the wait from an earlier press runs out without clearing a newer press tha
   lagging = true;
   click(panels, "files");
   click(panels, "changes");
-  const [earlier, newer] = timers.splice(0);
+  const [earlier, newer] = timers.splice(0).map(({ fire }) => fire);
   earlier(cx);
   assert.notEqual(spoken(find(panels.render(cx), "panel-changes")), closed);
   newer(cx);
@@ -769,7 +769,7 @@ test("a press the grip cannot measure, or on a panel without a px size, a min or
 });
 
 const settle = () => new Promise(setImmediate);
-const fireTimers = () => { for (const fire of timers.splice(0)) fire(cx); };
+const fireTimers = () => { for (const { fire } of timers.splice(0)) fire(cx); };
 
 function landingCopies(gripFirst) {
   reset({ panelHidden: false, panel: "changes" });
@@ -868,6 +868,23 @@ test("a grip copy that closed while it waited to hand on does not swallow the pi
   fireTimers();
   assert.deepEqual(commands, []);
   assert.equal(cx.handle.is_focused(), true);
+});
+
+test("the grip's hand-off wait and the pills' landing mark each last the 100ms pairing window", async () => {
+  const copies = landingCopies(false);
+  await send(copies, ["grip"], "focus");
+  assert.deepEqual(timers.map(({ ms }) => ms), [100]);
+  fireTimers();
+  await send(copies, ["pills"], "focus");
+  assert.deepEqual(timers.map(({ ms }) => ms), [100]);
+});
+
+test("a grip copy that closed while it waited to hand on sends no pane.go when its wait runs out", async () => {
+  const copies = landingCopies(false);
+  await send(copies, ["grip"], "focus");
+  await copies.grip.copy.close();
+  fireTimers();
+  assert.deepEqual(commands, []);
 });
 
 test("the grip hands nothing on for a command other than focus", async () => {

@@ -46,7 +46,7 @@ export default class SidePanels extends View {
         landing.grip = wait;
         cx.timer.after(100, () => {
           if (landing.grip === wait) landing.grip = null;
-          if (!wait.taken) run("pane.go", { direction: "left" });
+          if (!wait.taken && !this.closed) run("pane.go", { direction: "left" });
         });
       }
     });
@@ -64,6 +64,7 @@ export default class SidePanels extends View {
   }
 
   async close() {
+    this.closed = true;
     if (landing.grip?.by === this) landing.grip = null;
     if (landing.pills?.by === this) landing.pills = null;
   }
