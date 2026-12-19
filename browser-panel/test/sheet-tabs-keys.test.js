@@ -512,8 +512,9 @@ function feedback(layout, { natural, hidden }, rounds) {
     const title = maxWidth(find(root, "toolbar-title")), cap = maxWidth(find(root, "tab-t5"));
     const shown = Math.min(natural, cap);
     const chrome = across(capsule, callArg(face(find(capsule, "tab-new")), "w"));
+    const lead = find(root, "toolbar-lead"), restore = find(lead, "restore-sidebar");
     states.push(JSON.stringify({ title, cap, margins: margins(capsule) }));
-    sizes = { lead: title, capsule: shown + chrome, strip: shown + 2 * callArg(find(root, "tab-scroll"), "px") };
+    sizes = { lead: (restore ? callArg(face(restore), "w") + callArg(lead, "gap") : 0) + title, capsule: shown + chrome, strip: shown + 2 * callArg(find(root, "tab-scroll"), "px") };
   }
   return states;
 }
@@ -538,6 +539,14 @@ test("in the toolbar style, with a long space name and a crowded tab strip in a 
   assertSettles(dockRight, false);
 });
 
+test("in the toolbar style, with the sidebar hidden, a long space name and a crowded tab strip, feeding the restore button, its gap and the heading back as the lead and the capsule its rendered width settles within a few rounds, and one more round changes nothing", () => {
+  assertSettles(() => {
+    const layout = glassBar();
+    layout.children[0].hidden = true;
+    return layout;
+  }, true);
+});
+
 function stripMeasured(tabs, cx, sizes) {
   tabs.scroll.content = { width: sizes.content ?? sizes.strip, height: 28 };
   handler(find(measured(tabs, cx, sizes), "tab-scroll"), "on_size_change")({ width: sizes.strip }, cx);
@@ -557,6 +566,33 @@ test("in the toolbar style, the active tab is held to the room the capsule has b
     return width;
   });
   assert.equal(widths[0] - widths[1], 100);
+});
+
+test("in the toolbar style, with the sidebar hidden and the title shown, the active tab is held to the room the capsule has after the restore button and the title at its cap, however far the measured lead grows past them", () => {
+  host.layout = () => toolbarBlock(layoutWith({ sidebarHidden: true }));
+  host.spaces = longName;
+  const row = 1400, trail = 122, strip = 250;
+  const caps = [2, 4].map((times) => {
+    const cx = makeCx();
+    const tabs = view(TOOLBAR, cx);
+    const first = renderAt(tabs, cx, row);
+    const chrome = across(find(first, "tab-capsule"), callArg(face(find(first, "tab-new")), "w"));
+    const capsule = strip - 2 * callArg(find(first, "tab-scroll"), "px") + chrome;
+    tabs.scroll.content = { width: strip, height: 28 };
+    for (const [id, width] of [["toolbar-lead", row * times / 4], ["toolbar-trail", trail], ["tab-capsule", capsule], ["tab-scroll", strip]]) handler(find(first, id), "on_size_change")({ width }, cx);
+    const root = tabs.render(cx);
+    const lead = find(root, "toolbar-lead"), bar = find(root, "sheet-tab-row");
+    const restore = callArg(face(find(lead, "restore-sidebar")), "w") + callArg(lead, "gap");
+    const title = maxWidth(find(root, "toolbar-title"));
+    const cap = maxWidth(find(root, "tab-b"));
+    const room = capsuleRoom({ width: row, left: callArg(bar, "pl"), right: callArg(bar, "pr"), lead: restore + title, trail });
+    const at = JSON.stringify({ times, restore, title, cap, chrome, room });
+    assert.ok(restore > 0 && title > 0 && cap > 0, at);
+    assert.ok(row * times / 4 > restore + title + 100, at);
+    assert.ok(cap + chrome <= room, at);
+    return cap;
+  });
+  assert.equal(caps[0], caps[1]);
 });
 
 test("in the toolbar style, a capsule whose strip hides tabs takes no centering margin from the room its tabs need", () => {
