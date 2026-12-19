@@ -58,10 +58,10 @@ export function usageRing(t, a, size, id) {
   const color = a.color ?? t.dim;
   const path = arc(a.percent);
   const painter = globalThis.window?.paint_path;
-  const logo = Math.round(size * 0.46);
+  const logo = (size - 3 * RING) / a.reach;
   return div().id(id).relative().size(size).flex_none().flex().items_center().justify_center().rounded_full()
     .border(RING).border_color(color + "33").opacity(a.stale ? 0.5 : 1)
     .tooltip(ringLabel(a)).accessibility_label(ringLabel(a))
     .when(Boolean(path && painter), el => el.child(div().absolute().top(-RING).left(-RING).size(size).child(painter.call(globalThis.window, path, color))))
-    .child(svg(a.logo).w(Math.round(logo * a.ratio * 2) / 2).h(logo).text_color(color));
+    .child(svg(a.logo).w(logo * a.ratio).h(logo).relative().top(-a.lift * logo).text_color(color));
 }

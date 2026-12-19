@@ -114,13 +114,18 @@ export function showPane(row) {
   run("pane.focus", { pane: row.pane });
 }
 
-const LOGOS = new Set(["anthropic", "claude", "copilot", "cursor", "grok", "kimi", "kiro", "openai", "opencode"].map(name => `mods/usage/${name}.svg`));
+const LOGOS = new Map(Object.entries({
+  anthropic: [1.567, 0.211], claude: [1.098, 0], copilot: [1.278, 0.139], cursor: [1.002, 0], grok: [1.444, 0],
+  kimi: [1.433, 0], kiro: [1.053, 0], openai: [1.022, 0], opencode: [1.281, 0],
+}).map(([name, fit]) => [`mods/usage/${name}.svg`, fit]));
 
 export function usageRings(saved = shared(RINGS)) {
   const accounts = Array.isArray(saved?.accounts) ? saved.accounts : [];
   return accounts.filter(a => a && typeof a.name === "string" && LOGOS.has(a.logo)).map(a => ({
     name: a.name,
     logo: a.logo,
+    reach: LOGOS.get(a.logo)[0],
+    lift: LOGOS.get(a.logo)[1],
     ratio: Number.isFinite(a.ratio) && a.ratio > 0 ? a.ratio : 1,
     percent: Number.isFinite(a.percent) ? Math.min(Math.max(a.percent, 0), 100) : null,
     color: typeof a.color === "string" && /^#[0-9a-f]{6}$/i.test(a.color) ? a.color : null,
