@@ -126,6 +126,23 @@ const press = (view, key) => {
   draw(view);
 };
 const before = (a, b) => globalThis.ids.indexOf(a) < globalThis.ids.indexOf(b) && globalThis.ids.includes(a);
+const drawnAt = (container, id) => globalThis.logs.get(container).find(([k]) => k === "children")[1]
+  .findIndex((el) => el.__log.find(([k]) => k === "id")?.[1] === id);
+const walk = (view, container, key) => {
+  const seen = [];
+  for (let moved = true; moved;) {
+    const from = globalThis.tracked[0], scrolls = globalThis.scrolled.length;
+    press(view, key);
+    moved = globalThis.tracked[0] !== from;
+    if (!moved) break;
+    const id = globalThis.tracked[0], at = drawnAt(container, id);
+    seen.push(id);
+    assert.ok(at >= 0, id);
+    assert.equal(globalThis.scrolled.length, scrolls + 1, id);
+    assert.equal(globalThis.scrolled.at(-1), at, id);
+  }
+  return seen;
+};
 
 test("the control row has four icon controls, each with its own accessible name: toggle, command palette, settings and computer", () => {
   const { view } = mount("top");
@@ -298,6 +315,18 @@ test("the keyboard walks the rows: Down moves, Right unfolds a project, Enter sh
   assert.ok(globalThis.scrolled.length > 0);
 });
 
+test("each keyboard move in the list scrolls the row it lands on into view, by that row's place among the drawn headings, projects, branches and rows", () => {
+  store.set("glass-sidebar.open", ["s2"]);
+  const { view, focus } = mount();
+  focus.focus();
+  draw(view);
+  const down = walk(view, "glass-sidebar-rows", "down");
+  assert.ok(down.includes("row-p5") && down.includes("project-s3"));
+  assert.ok(drawnAt("glass-sidebar-rows", "row-p5") > drawnAt("glass-sidebar-rows", "branch-s2-feature"));
+  const up = walk(view, "glass-sidebar-rows", "up");
+  assert.equal(up.at(-1), "row-p1");
+});
+
 test("the sidebar gives every space without a colour one, so the project marks have colours without Herdr's spaces list", () => {
   const { view } = mount();
   draw(view);
@@ -414,6 +443,26 @@ test("the keyboard operates the collapsed drawer: Down walks the controls and th
   assert.ok(globalThis.scrolled.length > 0);
   press(view, "escape");
   assert.deepEqual(commands.at(-1), ["pane.go", { direction: "right" }]);
+});
+
+test("in the collapsed drawer, a keyboard stop on a row scrolls that row's place among the drawn rows into view, and a stop on a control scrolls nothing", () => {
+  shownLayout = tree({ hidden: true });
+  store.set("glass-sidebar.open", ["s2"]);
+  const { view, focus } = mount("drawer");
+  focus.focus();
+  draw(view);
+  for (let i = 0; i < 3; i++) press(view, "down");
+  assert.deepEqual(globalThis.tracked, ["glass-sidebar-computer"]);
+  assert.deepEqual(globalThis.scrolled, []);
+  const down = walk(view, "drawer-rows", "down");
+  assert.ok(down.includes("drawer-row-p5") && down.includes("drawer-project-s3"));
+  assert.ok(drawnAt("drawer-rows", "drawer-project-s1") > drawnAt("drawer-rows", "drawer-row-p3") + 1);
+  for (let i = 1; i < down.length; i++) press(view, "up");
+  assert.deepEqual(globalThis.tracked, ["drawer-row-p1"]);
+  const scrolls = globalThis.scrolled.length;
+  for (let i = 0; i < 4; i++) press(view, "up");
+  assert.deepEqual(globalThis.tracked, ["glass-sidebar-toggle"]);
+  assert.equal(globalThis.scrolled.length, scrolls);
 });
 
 test("the palette's Focus sidebar command gives the keyboard to the drawer while the sidebar is collapsed and to the list while it is open", async () => {
