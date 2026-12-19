@@ -83,6 +83,12 @@ test("the sheet's left edge is unknown when the layout has no sheet, the sheet i
   assert.equal(sheetInset(null), null);
 });
 
+test("the insets are unknown when the toolbar block's own padding is not a number, plain or across an array", () => {
+  assert.notEqual(windowInsets(glass({ block: { padding: [4, 6] } })), null);
+  assert.equal(windowInsets(glass({ block: { padding: "wide" } })), null);
+  assert.equal(windowInsets(glass({ block: { padding: [4, "x"] } })), null);
+});
+
 test("a hidden toolbar block has no insets", () => {
   assert.equal(windowInsets(glass({ block: { hidden: true } })), null);
 });
