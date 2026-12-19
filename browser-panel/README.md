@@ -128,13 +128,15 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
     button when the sidebar is hidden, lines up with the sheet. On macOS it
     still stays clear of the window buttons.
   - The heading shows the whole space name. It grows until it ends two gaps
-    before the centered tab capsule and never moves the capsule off center.
+    before the tab capsule and never moves the capsule off center.
     When room runs short, the subtitle shortens or goes first, then the name.
   - The tabs sit in a capsule that scrolls when they do not fit. Each tab
     shows its status as a shape: a spinner while working, a `!` badge when it
     needs you, a check when done.
-  - The capsule is centered on the window when there is room. Otherwise it
-    stops beside the title or the buttons, never over them.
+  - The capsule is centered over the sheet when there is room, and follows
+    it as the sidebar or a side panel opens, closes or changes width.
+    Without a `sheet` node it is centered on the window. When there is no
+    room it stops beside the title or the buttons, never over them.
   - Files, Changes and Browser are icon buttons with no visible text. Each
     has a spoken label and a tooltip. The shown panel's button has a dot
     under its icon.

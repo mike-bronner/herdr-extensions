@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GAP, capsuleRoom, capsuleShift, headingRoom, sheetInset, windowInsets } from "../mods/sheet-tabs-browser/center.js";
+import { GAP, capsuleRoom, capsuleShift, centerInsets, headingRoom, sheetInset, windowInsets } from "../mods/sheet-tabs-browser/center.js";
 
 const toolbar = (fields = {}) => ({ id: "tabs", type: "block", size: { px: 46 }, content: { mod: "sheet-tabs-browser", props: { style: "toolbar" } }, ...fields });
 
@@ -54,13 +54,15 @@ test("the insets are unknown when a sibling's width is a share, when padding is 
   assert.equal(windowInsets(null), null);
 });
 
-const withSheet = ({ margin = {}, body = {}, split = {}, sheet = {}, ...rest } = {}) => {
+const withSheet = ({ margin = {}, body = {}, split = {}, sheet = {}, panel = null, rightMargin = null, ...rest } = {}) => {
   const layout = glass(rest);
   layout.children[1].children[1] = { id: "work-body", type: "row", ...body, children: [
     { id: "sheet-left-margin", type: "row", size: { px: 10 }, children: [], ...margin },
     { id: "sheet-split", type: "row", ...split, children: [
       { id: "sheet", type: "row", children: [{ id: "main", type: "block", content: { tab: "active" } }], ...sheet },
+      ...(panel ? [{ id: "panel", type: "row", min: 290, max: 910, children: [], ...panel }] : []),
     ] },
+    ...(rightMargin ? [{ id: "sheet-right-margin", type: "row", size: { px: rightMargin }, children: [] }] : []),
   ] };
   return layout;
 };
@@ -184,4 +186,67 @@ test("the heading's room is unknown while the row, the buttons or the capsule ar
   for (const [key, value] of [["width", Infinity], ["trail", undefined], ["capsule", undefined], ["capsule", NaN]]) {
     assert.ok(!Number.isFinite(headingRoom({ ...row, [key]: value, insets: { left: 268, right: 0 } })), `${key}: ${value}`);
   }
+});
+
+const sheetSpan = (layout, window) => {
+  const sidebar = layout.children[0], body = layout.children[1].children[1];
+  const [margin, split, right] = body.children;
+  const panel = split.children[1];
+  const left = (sidebar.hidden ? 0 : sidebar.size.px) + (margin.hidden ? 0 : margin.size.px);
+  const end = window - (right?.size.px ?? 0) - (panel && !panel.hidden ? Math.min(panel.max, Math.max(panel.min, panel.size.px)) : 0);
+  return { left, end, center: (left + end) / 2 };
+};
+const sheetShapes = [
+  ["the sidebar shown", { margin: { hidden: true }, rightMargin: 10 }],
+  ["the sidebar hidden", { sidebar: { hidden: true }, rightMargin: 10 }],
+  ["a side panel open", { margin: { hidden: true }, rightMargin: 10, panel: { size: { px: 378 } } }],
+  ["a side panel dragged wide", { margin: { hidden: true }, rightMargin: 10, panel: { size: { px: 700 } } }],
+  ["a side panel dragged past its max", { sidebar: { hidden: true }, rightMargin: 10, panel: { size: { px: 2000 } } }],
+];
+
+for (const [name, shape] of sheetShapes) test(`with room and ${name}, the capsule's center lands on the sheet's center`, () => {
+  const layout = withSheet(shape);
+  const window = 2400, toolbar = windowInsets(layout), insets = centerInsets(layout);
+  const r = { ...row, width: window - toolbar.left - toolbar.right, lead: 120 };
+  const shift = capsuleShift({ ...r, insets });
+  assert.ok(first(r) < startOf(r, shift) && startOf(r, shift) < last(r), name);
+  assert.equal(toolbar.left + startOf(r, shift) + r.capsule / 2, sheetSpan(layout, window).center, name);
+});
+
+test("the centering insets reach from the row's edges to the sheet's edges, and differ from the window's when the sheet is not centered in the window", () => {
+  const layout = withSheet({ margin: { hidden: true }, rightMargin: 10, panel: { size: { px: 378 } } });
+  assert.deepEqual(centerInsets(layout), { left: 0, right: -(10 + 378) });
+  assert.notDeepEqual(centerInsets(layout), windowInsets(layout));
+  assert.deepEqual(centerInsets(withSheet({ sidebar: { hidden: true }, rightMargin: 10 })), { left: -10, right: -10 });
+});
+
+test("a hidden side panel leaves the sheet's right edge at the margin", () => {
+  const shown = withSheet({ margin: { hidden: true }, rightMargin: 10, panel: { size: { px: 378 } } });
+  const hidden = withSheet({ margin: { hidden: true }, rightMargin: 10, panel: { size: { px: 378 }, hidden: true } });
+  assert.equal(centerInsets(hidden).right, -10);
+  assert.equal(centerInsets(shown).right - centerInsets(hidden).right, -378);
+});
+
+test("without a sheet, or when the sheet's edges cannot be read, the capsule centers on the window as before", () => {
+  assert.deepEqual(centerInsets(glass()), windowInsets(glass()));
+  for (const shape of [{ sheet: { hidden: true } }, { panel: { size: { weight: 1 } } }, { margin: { size: { weight: 1 } } }, { split: { padding: "wide" } }]) {
+    const layout = withSheet(shape);
+    assert.deepEqual(centerInsets(layout), windowInsets(layout), JSON.stringify(shape));
+    assert.notEqual(centerInsets(layout), null, JSON.stringify(shape));
+  }
+  assert.equal(centerInsets(withSheet({ sidebar: { size: { weight: 1 } } })), null);
+  assert.equal(centerInsets(null), null);
+});
+
+test("when the sheet's center would put the capsule over the heading or the buttons, the capsule stops one gap beside them and overlaps neither", () => {
+  const wide = withSheet({ margin: { hidden: true }, rightMargin: 10, panel: { size: { px: 910 } } });
+  const toolbar = windowInsets(wide), insets = centerInsets(wide);
+  const r = { ...row, width: 1400 - toolbar.left - toolbar.right, lead: 200, trail: 0 };
+  assert.ok(toolbar.left + first(r) + r.capsule / 2 > sheetSpan(wide, 1400).center);
+  assert.equal(startOf(r, capsuleShift({ ...r, insets })), first(r));
+  const room = headingRoom({ ...r, insets });
+  assert.ok(r.left + room + 2 * GAP <= first({ ...r, lead: room }));
+  const toRight = { left: -3000, right: 0 };
+  assert.equal(startOf(row, capsuleShift({ ...row, insets: toRight })), last(row));
+  assert.equal(last(row) - (row.left + headingRoom({ ...row, insets: toRight })), 2 * GAP);
 });

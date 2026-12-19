@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { sheetInset, windowInsets } from "../../browser-panel/mods/sheet-tabs-browser/center.js";
+import { GAP, capsuleShift, centerInsets, sheetInset, windowInsets } from "../../browser-panel/mods/sheet-tabs-browser/center.js";
 import { BLOCK } from "../mods/side-panels/group.js";
 
 const here = (path) => new URL(`../${path}`, import.meta.url);
@@ -127,8 +127,26 @@ test("the side panel buttons' block ships as wide as the side-panels mod's own b
   assert.equal(byId.get("side-panels").size.px, BLOCK);
 });
 
-test("the tab capsule still centres on the window: its insets count the sidebar on the left and the side panel buttons on the right", () => {
+test("the toolbar block's window insets count the sidebar on the left and the side panel buttons on the right", () => {
   assert.deepEqual(windowInsets(layout), { left: byId.get("sidebar").size.px, right: byId.get("side-panels").size.px });
+});
+
+for (const sidebarHidden of [false, true]) for (const panel of [null, byId.get("panel").size.px, 640]) test(`the tab capsule centres over the sheet with the sidebar ${sidebarHidden ? "hidden" : "shown"} and ${panel ? `a ${panel}px side panel open` : "no side panel open"}`, () => {
+  const shaped = structuredClone(layout);
+  const find = (id) => nodes(shaped).find((n) => n.id === id);
+  find("sidebar").hidden = sidebarHidden;
+  find("sheet-left-margin").hidden = !sidebarHidden;
+  find("panel").hidden = !panel;
+  if (panel) find("panel").size = { px: panel };
+  const window = 2000, toolbar = windowInsets(shaped);
+  const sheetLeft = sidebarHidden ? find("sheet-left-margin").size.px : find("sidebar").size.px;
+  const sheetRight = window - find("sheet-right-margin").size.px - (panel ?? 0);
+  const row = { width: window - toolbar.left - toolbar.right, left: sheetInset(shaped), right: 12, lead: 150, trail: 0, capsule: 300 };
+  const first = row.left + row.lead + 2 * GAP, last = row.width - row.right - GAP - row.capsule;
+  const shift = capsuleShift({ ...row, insets: centerInsets(shaped) });
+  const start = first + (last - first - Math.abs(shift)) / 2 + Math.max(shift, 0);
+  assert.ok(start > first && start < last);
+  assert.equal(toolbar.left + start + row.capsule / 2, (sheetLeft + sheetRight) / 2);
 });
 
 for (const sidebarHidden of [false, true]) test(`the heading's leading edge meets the sheet's left edge${sidebarHidden ? " with the sidebar hidden and the sheet's left margin shown" : " with the sidebar shown"}`, () => {

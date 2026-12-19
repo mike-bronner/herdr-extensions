@@ -4,7 +4,7 @@ import { spaces, panes, checking, run, openOverlay, theme, window, shared, setSh
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { SIDE_PANELS, panelIds, placesMod } from "./panels.js";
 import { ACTIONS, BINDINGS, KEYS, KEY_CONTEXT, current, edge, leaves, move } from "./focus.js";
-import { capsuleRoom, capsuleShift, headingRoom, sheetInset, windowInsets } from "./center.js";
+import { capsuleRoom, capsuleShift, centerInsets, headingRoom, sheetInset } from "./center.js";
 
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -413,7 +413,7 @@ export default class Tabs extends View {
     const hasLead = Boolean(sidebar?.hidden) || showTitle, hasTrail = panelButtons.length > 0 || Boolean(w?.buttons);
     const row = { width: rowWidth, left, right, lead: hasLead ? this.sizes.lead : 0, trail: hasTrail ? this.sizes.trail : 0 };
     const clipped = this.scroll.content_size().width - this.sizes.tabs;
-    const insets = windowInsets(root), capsuleWidth = this.sizes.capsule + (clipped > 0 ? clipped : 0);
+    const insets = centerInsets(root), capsuleWidth = this.sizes.capsule + (clipped > 0 ? clipped : 0);
     const shift = capsuleShift({ ...row, insets, capsule: capsuleWidth });
     const restoreWidth = sidebar?.hidden ? 32 + 12 : 0;
     const headRoom = headingRoom({ ...row, insets, capsule: capsuleWidth }) - restoreWidth;

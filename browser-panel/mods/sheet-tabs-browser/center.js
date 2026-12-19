@@ -52,12 +52,19 @@ export function windowInsets(root) {
   return Number.isFinite(pad) ? { left: insets.left + pad, right: insets.right + pad } : null;
 }
 
-export function sheetInset(root) {
+function sheetInsets(root) {
   const insets = windowInsets(root);
   const path = insets && pathTo(root, node => node?.id === "sheet");
   const sheet = path && outerInsets(path);
-  return sheet ? sheet.left - insets.left : null;
+  return sheet && { left: insets.left - sheet.left, right: insets.right - sheet.right };
 }
+
+export function sheetInset(root) {
+  const insets = sheetInsets(root);
+  return insets ? 0 - insets.left : null;
+}
+
+export const centerInsets = root => sheetInsets(root) ?? windowInsets(root);
 
 const start = ({ left, lead }) => left + (lead ? lead + GAP : 0) + GAP;
 const end = ({ width, right, trail }) => width - right - (trail ? trail + GAP : 0) - GAP;

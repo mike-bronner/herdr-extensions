@@ -371,7 +371,7 @@ test("in the toolbar style, the capsule's move reads measured sizes at the windo
   assert.deepEqual(margins(find(root, "tab-capsule")), [["mr", 365]]);
 });
 
-const glassBar = ({ sidebarHidden = false } = {}) => ({
+const glassBar = ({ sidebarHidden = false, panel = null } = {}) => ({
   id: "root",
   type: "row",
   children: [
@@ -385,6 +385,7 @@ const glassBar = ({ sidebarHidden = false } = {}) => ({
         { id: "sheet-left-margin", type: "row", size: { px: 10 }, hidden: !sidebarHidden, children: [] },
         { id: "sheet-split", type: "row", children: [
           { id: "sheet", type: "row", children: [{ id: "main", type: "block", content: { tab: "active" } }] },
+          ...(panel ? [{ id: "panel", type: "row", size: { px: panel }, min: 290, max: 910, children: [] }] : []),
         ] },
         { id: "sheet-right-margin", type: "row", size: { px: 10 }, children: [] },
       ] },
@@ -398,6 +399,12 @@ const sheetLeft = (layout) => {
   return (sidebar.hidden ? 0 : sidebar.size.px) + (margin.hidden ? 0 : margin.size.px);
 };
 const toolbarLeft = (layout) => (layout.children[0].hidden ? 0 : layout.children[0].size.px);
+const sheetCenter = (layout, window) => {
+  const body = layout.children[1].children.find((c) => c.id === "work-body");
+  const panel = body.children.find((c) => c.id === "sheet-split").children.find((c) => c.id === "panel");
+  const right = body.children.find((c) => c.id === "sheet-right-margin").size.px + (panel ? Math.min(panel.max, Math.max(panel.min, panel.size.px)) : 0);
+  return (sheetLeft(layout) + window - right) / 2;
+};
 
 for (const sidebarHidden of [false, true]) test(`in the toolbar style, in the Glass shape${sidebarHidden ? " with the sidebar hidden" : ""}, the top bar's lead group starts where the sheet's left edge is`, () => {
   host.layout = () => glassBar({ sidebarHidden });
@@ -432,14 +439,14 @@ test("in the sheet style, the row's leading padding does not follow the sheet's 
   assert.notEqual(sheetStyle(glassBar()), sheetLeft(glassBar()) - toolbarLeft(glassBar()));
 });
 
-function capsuleCenter(root, { row, lead, capsule }) {
+function capsuleCenter(root, { row, lead, capsule }, offset = 268) {
   const bar = find(root, "sheet-tab-row");
   const left = callArg(bar, "pl"), right = callArg(bar, "pr");
   const [[side, by] = [null, 0]] = margins(find(root, "tab-capsule"));
   const shift = side === "ml" ? by : -by;
   const start = left + lead + 2 * GAP;
   const free = capsuleRoom({ width: row, left, right, lead, trail: 0 }) - capsule - Math.abs(shift);
-  return 268 + start + free / 2 + Math.max(shift, 0) + capsule / 2;
+  return offset + start + free / 2 + Math.max(shift, 0) + capsule / 2;
 }
 
 const GLASS_WINDOW = 1600;
@@ -454,22 +461,37 @@ function measuredAt(tabs, cx, zoom, sizes) {
   return tabs.render(cx);
 }
 
-test("in the toolbar style, in a top bar with the side-panels block, the tab capsule centers on the window at a zoom other than 1", () => {
+test("in the toolbar style, in a top bar with the side-panels block, the tab capsule centers over the sheet at a zoom other than 1", () => {
   host.layout = () => glassBar();
+  assert.notEqual(sheetCenter(glassBar(), GLASS_WINDOW), GLASS_WINDOW / 2);
   for (const zoom of [1.2, 0.8, 2]) {
     const cx = makeCx();
     const root = measuredAt(view(TOOLBAR, cx), cx, zoom, glassSizes);
-    assert.ok(Math.abs(capsuleCenter(root, glassSizes) - GLASS_WINDOW / 2) < 0.5, String(zoom));
+    assert.ok(Math.abs(capsuleCenter(root, glassSizes) - sheetCenter(glassBar(), GLASS_WINDOW)) < 0.5, String(zoom));
   }
 });
 
-test("in the toolbar style, a zoom change that comes before the row and the capsule are measured again keeps the tab capsule centered on the window", () => {
+test("in the toolbar style, a zoom change that comes before the row and the capsule are measured again keeps the tab capsule centered over the sheet", () => {
   host.layout = () => glassBar();
   const cx = makeCx();
   const tabs = view(TOOLBAR, cx);
   measuredAt(tabs, cx, 1, glassSizes);
   host.settings = () => ({ zoom: 1.2 });
-  assert.ok(Math.abs(capsuleCenter(tabs.render(cx), glassSizes) - GLASS_WINDOW / 2) < 0.5);
+  assert.ok(Math.abs(capsuleCenter(tabs.render(cx), glassSizes) - sheetCenter(glassBar(), GLASS_WINDOW)) < 0.5);
+});
+
+for (const sidebarHidden of [false, true]) test(`in the toolbar style, in the Glass shape${sidebarHidden ? " with the sidebar hidden" : " with the sidebar shown"}, the tab capsule centers over the sheet with no side panel open and with a side panel open at any width it can be dragged to`, () => {
+  const window = 2200, sidebar = sidebarHidden ? 0 : 268;
+  const sizes = { ...glassSizes, row: window - sidebar - 162 };
+  const centers = [null, 378, 290, 640, 910, 1400, 120].map((panel) => {
+    const layout = glassBar({ sidebarHidden, panel });
+    host.layout = () => layout;
+    const cx = makeCx();
+    const root = measuredAt(view(TOOLBAR, cx), cx, 1, sizes);
+    assert.ok(Math.abs(capsuleCenter(root, sizes, sidebar) - sheetCenter(layout, window)) < 0.5, String(panel));
+    return sheetCenter(layout, window);
+  });
+  assert.equal(new Set(centers).size, 5);
 });
 
 test("in the toolbar style, a narrow row keeps the capsule beside the title instead of over it", () => {
@@ -494,10 +516,10 @@ function capsuleStart(root, { row, lead, capsule }) {
   return left + lead + 2 * GAP + free / 2 + Math.max(shift, 0);
 }
 
-for (const sidebarHidden of [false, true]) test(`in the toolbar style, in a top bar with the side-panels block${sidebarHidden ? " and the sidebar hidden" : ""}, the heading may grow until it ends two gaps before the centered tab capsule, and a heading that fills that room leaves the capsule centered`, () => {
+for (const sidebarHidden of [false, true]) test(`in the toolbar style, in a top bar with the side-panels block${sidebarHidden ? " and the sidebar hidden" : ""}, the heading may grow until it ends two gaps before the tab capsule centered over the sheet, and a heading that fills that room leaves the capsule centered there`, () => {
   host.layout = () => glassBar({ sidebarHidden });
   host.spaces = longName;
-  const sidebar = sidebarHidden ? 0 : 268, window = glassSizes.row + sidebar + 162;
+  const sidebar = sidebarHidden ? 0 : 268, window = glassSizes.row + sidebar + 162, center = sheetCenter(glassBar({ sidebarHidden }), window);
   const cx = makeCx();
   const tabs = view(TOOLBAR, cx);
   const unmeasured = maxWidth(find(renderAt(tabs, cx, glassSizes.row), "toolbar-title"));
@@ -510,7 +532,7 @@ for (const sidebarHidden of [false, true]) test(`in the toolbar style, in a top 
   const filled = { ...glassSizes, lead: before + title };
   const root = measuredAt(tabs, cx, 1, filled);
   const start = capsuleStart(root, filled);
-  assert.ok(Math.abs(sidebar + start + filled.capsule / 2 - window / 2) < 0.5, String(start));
+  assert.ok(Math.abs(sidebar + start + filled.capsule / 2 - center) < 0.5, String(start));
   assert.equal(start - (callArg(find(root, "sheet-tab-row"), "pl") + filled.lead), 2 * GAP);
   assert.equal(maxWidth(find(root, "toolbar-title")), title);
 });
