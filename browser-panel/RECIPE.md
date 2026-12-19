@@ -276,6 +276,12 @@ look in that tab bar:
   It shows the whole name, up to two gaps before where the centered tab
   capsule starts, and is never narrower than before it was measured. The
   subtitle gives way before the name.
+  When the layout has a node with the id `sheet`, the row's leading padding
+  is the distance from the toolbar block's content to the sheet's left edge,
+  read from `layout()` the same way as the centered capsule's insets, so the
+  first thing in the row lines up with the sheet. The padding never goes
+  below the room the macOS window buttons need. Without a `sheet`, or when
+  a sibling on the way has a share width, the row keeps its usual padding.
   The tabs and the new tab button sit in a capsule. A tab shows its status as a shape with a spoken label: a spinner
   ("Working"), a `!` badge ("Needs you"), or `circle-check.svg` ("Done"). A
   zoomed tab shows `unzoom.svg` ("Zoomed"). Files, Changes and Browser are
@@ -383,8 +389,10 @@ props:
 - `focus.js`: the key bindings under the key context `SheetTabsBrowser`, and
   `current`, `move` and `edge`, which pick the focused control.
 - `center.js`: `windowInsets(root)` and `capsuleShift(...)`, which center the
-  toolbar style's tab capsule on the window, and `capsuleRoom(...)`, the room
-  between the title and the buttons that caps the active tab.
+  toolbar style's tab capsule on the window, `capsuleRoom(...)`, the room
+  between the title and the buttons that caps the active tab, and
+  `sheetInset(root)`, the toolbar row's leading padding that lines it up
+  with the sheet.
 - `main.js` binds those keys once with `cx.bind_keys`, listens with
   `nextCommand()`, and tracks a focus handle on a hidden element. Every
   control's click and its Enter run the same action.

@@ -123,6 +123,10 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
   - The space name and a subtitle sit on one line at the leading edge, in a
     capsule that looks like the tab capsule. The subtitle counts the tabs,
     the tabs that need you and the working tabs.
+  - When the layout has a node with the id `sheet`, as Glass does, the row
+    starts at the sheet's left edge, so the heading, or the Show sidebar
+    button when the sidebar is hidden, lines up with the sheet. On macOS it
+    still stays clear of the window buttons.
   - The heading shows the whole space name. It grows until it ends two gaps
     before the centered tab capsule and never moves the capsule off center.
     When room runs short, the subtitle shortens or goes first, then the name.

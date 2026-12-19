@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { windowInsets } from "../../browser-panel/mods/sheet-tabs-browser/center.js";
+import { sheetInset, windowInsets } from "../../browser-panel/mods/sheet-tabs-browser/center.js";
 import { BLOCK } from "../mods/side-panels/group.js";
 
 const here = (path) => new URL(`../${path}`, import.meta.url);
@@ -129,6 +129,15 @@ test("the side panel buttons' block ships as wide as the side-panels mod's own b
 
 test("the tab capsule still centres on the window: its insets count the sidebar on the left and the side panel buttons on the right", () => {
   assert.deepEqual(windowInsets(layout), { left: byId.get("sidebar").size.px, right: byId.get("side-panels").size.px });
+});
+
+for (const sidebarHidden of [false, true]) test(`the heading's leading edge meets the sheet's left edge${sidebarHidden ? " with the sidebar hidden and the sheet's left margin shown" : " with the sidebar shown"}`, () => {
+  const shaped = structuredClone(layout);
+  const find = (id) => nodes(shaped).find((n) => n.id === id);
+  find("sidebar").hidden = sidebarHidden;
+  find("sheet-left-margin").hidden = !sidebarHidden;
+  const sheetEdge = byId.get(sidebarHidden ? "sheet-left-margin" : "sidebar").size.px;
+  assert.equal(windowInsets(shaped).left + sheetInset(shaped), sheetEdge);
 });
 
 test("the agents list asks agent-inbox for its source-list style", () => {

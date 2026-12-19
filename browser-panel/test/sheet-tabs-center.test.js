@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GAP, capsuleRoom, capsuleShift, headingRoom, windowInsets } from "../mods/sheet-tabs-browser/center.js";
+import { GAP, capsuleRoom, capsuleShift, headingRoom, sheetInset, windowInsets } from "../mods/sheet-tabs-browser/center.js";
 
 const toolbar = (fields = {}) => ({ id: "tabs", type: "block", size: { px: 46 }, content: { mod: "sheet-tabs-browser", props: { style: "toolbar" } }, ...fields });
 
@@ -52,6 +52,39 @@ test("the insets are unknown when a sibling's width is a share, when padding is 
   assert.equal(windowInsets(glass({ block: { content: { mod: "sheet-tabs-browser" } } })), null);
   assert.equal(windowInsets(glass({ after: [toolbar({ id: "tabs-2" })] })), null);
   assert.equal(windowInsets(null), null);
+});
+
+const withSheet = ({ margin = {}, body = {}, split = {}, sheet = {}, ...rest } = {}) => {
+  const layout = glass(rest);
+  layout.children[1].children[1] = { id: "work-body", type: "row", ...body, children: [
+    { id: "sheet-left-margin", type: "row", size: { px: 10 }, children: [], ...margin },
+    { id: "sheet-split", type: "row", ...split, children: [
+      { id: "sheet", type: "row", children: [{ id: "main", type: "block", content: { tab: "active" } }], ...sheet },
+    ] },
+  ] };
+  return layout;
+};
+
+test("the sheet's left edge is measured from the toolbar block's left edge inside it, through the rows the two share and the rows the sheet sits in", () => {
+  assert.equal(sheetInset(withSheet({ margin: { hidden: true } })), 0);
+  assert.equal(sheetInset(withSheet({ sidebar: { hidden: true } })), withSheet().children[1].children[1].children[0].size.px);
+  assert.equal(sheetInset(withSheet({ margin: { hidden: true }, block: { padding: 6 } })), -6);
+  assert.equal(sheetInset(withSheet({ body: { padding: [3, 5], gap: 4 }, split: { padding: 2 } })), 5 + 10 + 4 + 2);
+  assert.equal(sheetInset(withSheet({ margin: { hidden: true }, sheet: { padding: 9 } })), 0);
+});
+
+test("the sheet's left edge is unknown when the layout has no sheet, the sheet is hidden, a sibling before it has a share width, or the toolbar's insets are unknown", () => {
+  assert.equal(sheetInset(glass()), null);
+  assert.equal(sheetInset(withSheet({ sheet: { hidden: true } })), null);
+  assert.equal(sheetInset(withSheet({ split: { hidden: true } })), null);
+  assert.equal(sheetInset(withSheet({ margin: { size: { weight: 1 } } })), null);
+  assert.equal(sheetInset(withSheet({ body: { padding: "wide" } })), null);
+  assert.equal(sheetInset(withSheet({ sidebar: { size: { weight: 1 } } })), null);
+  assert.equal(sheetInset(null), null);
+});
+
+test("a hidden toolbar block has no insets", () => {
+  assert.equal(windowInsets(glass({ block: { hidden: true } })), null);
 });
 
 const row = { width: 1400, left: 11, right: 12, lead: 220, trail: 122, capsule: 300 };

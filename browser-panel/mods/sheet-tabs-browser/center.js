@@ -3,10 +3,10 @@ export const GAP = 12;
 const isToolbar = node => node?.type === "block" && node.content?.mod === "sheet-tabs-browser" && node.content.props?.style === "toolbar";
 const count = node => (isToolbar(node) ? 1 : 0) + (node?.children ?? []).reduce((n, child) => n + count(child), 0);
 
-function pathTo(node) {
-  if (isToolbar(node)) return [node];
+function pathTo(node, match) {
+  if (match(node)) return [node];
   for (const child of node?.children ?? []) {
-    const path = pathTo(child);
+    const path = pathTo(child, match);
     if (path) return [node, ...path];
   }
   return null;
@@ -22,16 +22,15 @@ function fixedWidth(node) {
   return Number.isFinite(px) ? Math.min(node.max ?? Infinity, Math.max(node.min ?? 0, px)) : null;
 }
 
-export function windowInsets(root) {
-  const path = count(root) === 1 ? pathTo(root) : null;
-  if (!path) return null;
+function outerInsets(path) {
+  if (path.some(node => node.hidden)) return null;
   const insets = { left: 0, right: 0 };
-  for (const [depth, node] of path.entries()) {
+  for (const [depth, node] of path.slice(0, -1).entries()) {
     const pad = across(node.padding);
     if (pad === null) return null;
     insets.left += pad;
     insets.right += pad;
-    if (node.type !== "row" || depth === path.length - 1) continue;
+    if (node.type !== "row") continue;
     const shown = node.children.filter(child => !child.hidden);
     const at = shown.indexOf(path[depth + 1]);
     const between = (node.gap ?? 0) + (node.divider?.width ?? 0);
@@ -44,6 +43,20 @@ export function windowInsets(root) {
     }
   }
   return insets;
+}
+
+export function windowInsets(root) {
+  const path = count(root) === 1 ? pathTo(root, isToolbar) : null;
+  const insets = path && outerInsets(path);
+  const pad = insets && across(path.at(-1).padding);
+  return Number.isFinite(pad) ? { left: insets.left + pad, right: insets.right + pad } : null;
+}
+
+export function sheetInset(root) {
+  const insets = windowInsets(root);
+  const path = insets && pathTo(root, node => node?.id === "sheet");
+  const sheet = path && outerInsets(path);
+  return sheet ? sheet.left - insets.left : null;
 }
 
 const start = ({ left, lead }) => left + (lead ? lead + GAP : 0) + GAP;

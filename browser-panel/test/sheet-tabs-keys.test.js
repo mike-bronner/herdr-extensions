@@ -371,18 +371,65 @@ test("in the toolbar style, the capsule's move reads measured sizes at the windo
   assert.deepEqual(margins(find(root, "tab-capsule")), [["mr", 365]]);
 });
 
-const glassBar = () => ({
+const glassBar = ({ sidebarHidden = false } = {}) => ({
   id: "root",
   type: "row",
   children: [
-    { id: "sidebar", type: "column", size: { px: 268 }, children: [] },
+    { id: "sidebar", type: "column", hidden: sidebarHidden, size: { px: 268 }, children: [] },
     { id: "work", type: "column", children: [
       { id: "top-bar", type: "row", children: [
         { id: "tabs", type: "block", content: { mod: "sheet-tabs-browser", props: TOOLBAR } },
         { id: "side-panels", type: "block", size: { px: 162 }, content: { mod: "side-panels" } },
       ] },
+      { id: "work-body", type: "row", padding: [3, 0], children: [
+        { id: "sheet-left-margin", type: "row", size: { px: 10 }, hidden: !sidebarHidden, children: [] },
+        { id: "sheet-split", type: "row", children: [
+          { id: "sheet", type: "row", children: [{ id: "main", type: "block", content: { tab: "active" } }] },
+        ] },
+        { id: "sheet-right-margin", type: "row", size: { px: 10 }, children: [] },
+      ] },
     ] },
   ],
+});
+
+const sheetLeft = (layout) => {
+  const [sidebar, work] = layout.children;
+  const margin = work.children.find((c) => c.id === "work-body").children[0];
+  return (sidebar.hidden ? 0 : sidebar.size.px) + (margin.hidden ? 0 : margin.size.px);
+};
+const toolbarLeft = (layout) => (layout.children[0].hidden ? 0 : layout.children[0].size.px);
+
+for (const sidebarHidden of [false, true]) test(`in the toolbar style, in the Glass shape${sidebarHidden ? " with the sidebar hidden" : ""}, the top bar's lead group starts where the sheet's left edge is`, () => {
+  host.layout = () => glassBar({ sidebarHidden });
+  const cx = makeCx();
+  const root = measuredAt(view(TOOLBAR, cx), cx, 1, glassSizes);
+  const bar = find(root, "sheet-tab-row"), lead = find(root, "toolbar-lead");
+  const flow = bar.kids.filter((kid) => !kid.calls.some(([call]) => call === "absolute"));
+  assert.equal(flow[0], lead);
+  assert.ok(face(lead).ids.includes(sidebarHidden ? "restore-sidebar" : "toolbar-title"));
+  assert.equal(toolbarLeft(glassBar({ sidebarHidden })) + callArg(bar, "pl"), sheetLeft(glassBar({ sidebarHidden })));
+});
+
+test("in the toolbar style, in the Glass shape on macOS with the sidebar hidden, the lead group stays clear of the traffic lights in a window and meets the sheet's left edge in full screen", () => {
+  const layout = () => ({ ...glassBar({ sidebarHidden: true }), traffic_lights: [12, 16] });
+  host.layout = layout;
+  const pl = (fullscreen) => {
+    host.window = () => ({ platform: "macos", titlebar: "none", buttons: false, maximized: false, fullscreen });
+    const cx = makeCx();
+    return callArg(find(measuredAt(view(TOOLBAR, cx), cx, 1, glassSizes), "sheet-tab-row"), "pl");
+  };
+  assert.ok(pl(false) >= layout().traffic_lights[0] + sheetLeft(layout()), String(pl(false)));
+  assert.equal(pl(true), sheetLeft(layout()));
+});
+
+test("in the sheet style, the row's leading padding does not follow the sheet's left edge", () => {
+  const sheetStyle = (layout) => {
+    host.layout = () => layout;
+    const cx = makeCx();
+    return callArg(find(renderAt(view(null, cx), cx, glassSizes.row), "sheet-tab-row"), "pl");
+  };
+  assert.equal(sheetStyle(glassBar()), sheetStyle(layoutWith()));
+  assert.notEqual(sheetStyle(glassBar()), sheetLeft(glassBar()) - toolbarLeft(glassBar()));
 });
 
 function capsuleCenter(root, { row, lead, capsule }) {
@@ -408,7 +455,7 @@ function measuredAt(tabs, cx, zoom, sizes) {
 }
 
 test("in the toolbar style, in a top bar with the side-panels block, the tab capsule centers on the window at a zoom other than 1", () => {
-  host.layout = glassBar;
+  host.layout = () => glassBar();
   for (const zoom of [1.2, 0.8, 2]) {
     const cx = makeCx();
     const root = measuredAt(view(TOOLBAR, cx), cx, zoom, glassSizes);
@@ -417,7 +464,7 @@ test("in the toolbar style, in a top bar with the side-panels block, the tab cap
 });
 
 test("in the toolbar style, a zoom change that comes before the row and the capsule are measured again keeps the tab capsule centered on the window", () => {
-  host.layout = glassBar;
+  host.layout = () => glassBar();
   const cx = makeCx();
   const tabs = view(TOOLBAR, cx);
   measuredAt(tabs, cx, 1, glassSizes);
@@ -448,11 +495,7 @@ function capsuleStart(root, { row, lead, capsule }) {
 }
 
 for (const sidebarHidden of [false, true]) test(`in the toolbar style, in a top bar with the side-panels block${sidebarHidden ? " and the sidebar hidden" : ""}, the heading may grow until it ends two gaps before the centered tab capsule, and a heading that fills that room leaves the capsule centered`, () => {
-  host.layout = () => {
-    const layout = glassBar();
-    layout.children[0].hidden = sidebarHidden;
-    return layout;
-  };
+  host.layout = () => glassBar({ sidebarHidden });
   host.spaces = longName;
   const sidebar = sidebarHidden ? 0 : 268, window = glassSizes.row + sidebar + 162;
   const cx = makeCx();
@@ -473,7 +516,7 @@ for (const sidebarHidden of [false, true]) test(`in the toolbar style, in a top 
 });
 
 test("in the toolbar style, the subtitle gives way before the space name: the name keeps its width up to the heading's room less the subtitle's gap, and only the subtitle shrinks below its text", () => {
-  host.layout = glassBar;
+  host.layout = () => glassBar();
   host.spaces = longName;
   const cx = makeCx();
   for (const root of [renderAt(view(TOOLBAR, cx), cx, glassSizes.row), measuredAt(view(TOOLBAR, cx), cx, 1, glassSizes)]) {
@@ -532,7 +575,7 @@ function assertSettles(layout, centred) {
 }
 
 test("in the toolbar style, with a long space name and a crowded tab strip in a window whose center lies within the row, feeding the heading and the capsule their rendered widths settles within a few rounds, and one more round changes nothing", () => {
-  assertSettles(glassBar, true);
+  assertSettles(() => glassBar(), true);
 });
 
 test("in the toolbar style, with a long space name and a crowded tab strip in a window whose center would put the capsule past the row's end, feeding the heading and the capsule their rendered widths settles within a few rounds, and one more round changes nothing", () => {
@@ -540,11 +583,7 @@ test("in the toolbar style, with a long space name and a crowded tab strip in a 
 });
 
 test("in the toolbar style, with the sidebar hidden, a long space name and a crowded tab strip, feeding the restore button, its gap and the heading back as the lead and the capsule its rendered width settles within a few rounds, and one more round changes nothing", () => {
-  assertSettles(() => {
-    const layout = glassBar();
-    layout.children[0].hidden = true;
-    return layout;
-  }, true);
+  assertSettles(() => glassBar({ sidebarHidden: true }), true);
 });
 
 function stripMeasured(tabs, cx, sizes) {

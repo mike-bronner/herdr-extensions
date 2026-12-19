@@ -4,7 +4,7 @@ import { spaces, panes, checking, run, openOverlay, theme, window, shared, setSh
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { SIDE_PANELS, panelIds, placesMod } from "./panels.js";
 import { ACTIONS, BINDINGS, KEYS, KEY_CONTEXT, current, edge, leaves, move } from "./focus.js";
-import { capsuleRoom, capsuleShift, headingRoom, windowInsets } from "./center.js";
+import { capsuleRoom, capsuleShift, headingRoom, sheetInset, windowInsets } from "./center.js";
 
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -291,7 +291,7 @@ export default class Tabs extends View {
     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
     const restore = sidebar?.hidden ? 28 : 0;
     const compact = rowWidth - Math.max(11, lightsPadding) - 12 - captions - restore - 28 < 90;
-    const left = Math.max(compact ? 4 : 11, lightsPadding);
+    const left = Math.max((this.toolbar ? sheetInset(root) : null) ?? (compact ? 4 : 11), lightsPadding);
     const right = compact ? 4 : 12;
     if (!this.handoff) this.syncPanel(space, panel, body, panels, cx);
     const panelOn = id => Boolean(panel && !panel.hidden && body?.active === id);
