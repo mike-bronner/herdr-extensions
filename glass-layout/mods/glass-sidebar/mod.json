@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Glass sidebar", "focusable": true }
+{ "place": "none", "title": "Glass sidebar", "focusable": true, "palette": [{ "title": "Focus sidebar", "command": "glass-sidebar.keyboard", "words": "keyboard drawer projects agents" }] }

@@ -3,13 +3,16 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 
 const element = `
-const make = () => {
+const make = (kind, arg) => {
   let id = null;
+  const log = [[kind, arg]];
   const el = new Proxy(function () {}, {
     get: (_t, k) => {
       if (k === "then") return undefined;
+      if (k === "__log") return log;
       return (...args) => {
-        if (k === "id") { id = args[0]; globalThis.ids.push(id); }
+        log.push([k, ...args.map((a) => (typeof a === "function" && a.__log) || a)]);
+        if (k === "id") { id = args[0]; globalThis.ids.push(id); globalThis.logs.set(id, log); }
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && typeof args[0] === "string") globalThis.texts.push([id, args[0]]);
         if (k === "on_click") globalThis.clicks.set(id, args[0]);
@@ -26,10 +29,10 @@ const make = () => {
 };
 `;
 const stubs = {
-  "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = () => make(); export const image = () => make();
+  "gpui-kit": `${element} export class View {} export const div = () => make("div"); export const svg = (path) => make("svg", path); export const image = (path) => make("image", path);
     const path = { move_to() { return path; }, arc_to() { return path; }, build() { return "path"; } };
     export const PathBuilder = { stroke: () => path, fill: () => path };`,
-  "gpui-base": `${element} export const h_flex = () => make(); export const v_flex = () => make(); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i) }) };`,
+  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i) }) };`,
   herdr: ["agents", "checking", "layout", "nextCommand", "openOverlay", "panes", "placement", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "theme", "updates", "window"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
@@ -55,18 +58,24 @@ let livePanes, liveSpaces, liveAgents, shownProps, shownLayout, commands, overla
 beforeEach(() => {
   livePanes = [
     pane("p1", "a1", { status: "blocked", title: "✳ fix the login bug", program: agent() }),
-    pane("p2", "b1", { status: "working", title: "make test", program: { name: "make", key: "program", shell: false, agent: false } }),
+    pane("p2", "b1", { title: "make test", program: { name: "make", key: "program", shell: false, agent: false } }),
     pane("p3", "a1", { status: "done", title: "write the docs", program: agent() }),
     pane("p4", "a1", { title: "~/w", focused: true }),
     pane("p5", "b1", { status: "idle", title: "review", branch: "feature", program: agent() }),
     pane("p6", "b1", { title: "~/w", branch: "main" }),
+    pane("p7", "b1", { status: "working", title: "port the parser", program: agent({ name: "Codex", key: "codex", icon: "icons/codex.svg" }) }),
   ];
   liveSpaces = [
     { id: "s1", name: "shop", active: true, machine: null, tabs: [{ id: "a1", active: true }] },
     { id: "s2", name: "blog", active: false, machine: null, tabs: [{ id: "b1", active: true }] },
     { id: "s3", name: "notes", active: false, machine: null, tabs: [] },
   ];
-  liveAgents = [{ pane: "p1", since: NOW - 5 * 60000 }, { pane: "p3", since: NOW - 2 * 3600000 }];
+  liveAgents = [
+    { pane: "p1", address: "a-p1", since: NOW - 5 * 60000 },
+    { pane: "p3", address: "a-p3", since: NOW - 2 * 3600000 },
+    { pane: "p5", address: "a-p5", since: null },
+    { pane: "p7", address: "a-p7", since: NOW - 60000 },
+  ];
   shownLayout = tree();
   shownProps = { part: "list" };
   commands = [];
@@ -106,7 +115,7 @@ function mount(part = "list") {
 }
 
 function draw(view) {
-  Object.assign(globalThis, { ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tracked: [] });
+  Object.assign(globalThis, { ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tracked: [], logs: new Map() });
   view.render();
 }
 
@@ -174,14 +183,27 @@ test("the control row opens a sidebar that a legacy rail click left narrow at fu
   assert.deepEqual(commands.filter(([name]) => name === "layout.resize"), [["layout.resize", { id: "sidebar", px: 268 }]]);
 });
 
-test("panes that are not idle, agents and terminals alike, sit in the inbox grouped as needs you, working and done, in that order", () => {
+test("agent panes that are not idle sit in the inbox grouped as needs you, working and done, in that order", () => {
   const { view } = mount();
   draw(view);
-  for (const [a, b] of [["inbox-blocked", "row-p1"], ["row-p1", "inbox-working"], ["inbox-working", "row-p2"], ["row-p2", "inbox-done"], ["inbox-done", "row-p3"], ["row-p3", "idle"]]) {
+  for (const [a, b] of [["inbox-blocked", "row-p1"], ["row-p1", "inbox-working"], ["inbox-working", "row-p7"], ["row-p7", "inbox-done"], ["inbox-done", "row-p3"], ["row-p3", "idle"]]) {
     assert.ok(before(a, b), `${a} before ${b}`);
   }
   assert.match(globalThis.labels.get("row-p1"), /fix the login bug/);
   assert.match(globalThis.labels.get("row-p1"), /shop/);
+});
+
+test("a plain terminal has no status, so it sits under its project's idle rows and never in the inbox", () => {
+  store.set("glass-sidebar.open", ["s2"]);
+  const { view } = mount();
+  draw(view);
+  assert.ok(before("idle", "project-s2") && before("project-s2", "row-p2"));
+  assert.ok(before("row-p2", "row-p6"));
+  const { rows, inbox } = gather({ panes: livePanes, spaces: liveSpaces, agents: liveAgents });
+  const terminal = rows.find((r) => r.pane === "p2");
+  assert.equal(terminal.status, "idle");
+  assert.equal(terminal.kind, "shell");
+  assert.ok(!inbox.some((g) => g.rows.includes(terminal)));
 });
 
 test("an inbox group with no panes is not shown", () => {
@@ -272,7 +294,7 @@ test("the keyboard walks the rows: Down moves, Right unfolds a project, Enter sh
   assert.deepEqual(store.get("glass-sidebar.open"), ["s2"]);
   press(view, "down");
   press(view, "enter");
-  assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "p5" }]);
+  assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "p2" }]);
   assert.ok(globalThis.scrolled.length > 0);
 });
 
@@ -282,24 +304,33 @@ test("the sidebar gives every space without a colour one, so the project marks h
   assert.deepEqual(Object.keys(store.get("space.colors")).sort(), ["s1", "s2", "s3"]);
 });
 
-test("agent navigation follows the order the sidebar shows: the inbox first, then the idle projects", () => {
+test("agent navigation follows the order the sidebar shows, the inbox first and then the idle projects, by each agent's address", () => {
   const { view } = mount();
   draw(view);
-  assert.deepEqual(order.at(-1), ["t-p1", "t-p2", "t-p3", "t-p5"]);
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p7", "a-p3", "a-p5"]);
 });
 
 test("usage shows one ring per shared account with its reset, and an entry that is not an account is skipped", () => {
   store.set("usage.rings", { accounts: [
-    { id: "a", name: "Claude", logo: "mods/usage/claude.svg", ratio: 1, percent: 62, color: "#d97757", reset: "in 2h", summary: "Claude", stale: false },
-    { id: "b", name: "Codex", logo: "mods/usage/openai.svg", ratio: 1, percent: null, color: null, reset: null, summary: "Codex", stale: true },
-    { id: 3, name: "broken" },
+    { name: "Claude", logo: "mods/usage/claude.svg", ratio: 1, percent: 62, color: "#d97757", reset: "in 2h", stale: false },
+    { name: "ChatGPT", logo: "mods/usage/openai.svg", ratio: 1, percent: null, color: null, reset: null, stale: true },
+    { name: 3, logo: "mods/usage/claude.svg" },
     null,
   ] });
   const { view } = mount();
   draw(view);
-  assert.deepEqual(globalThis.ids.filter((id) => /^usage-[ab]$/.test(id)), ["usage-a", "usage-b"]);
-  assert.match(globalThis.labels.get("usage-a"), /in 2h/);
+  assert.deepEqual(globalThis.ids.filter((id) => /^usage-\d+$/.test(id)), ["usage-0", "usage-1"]);
+  assert.match(globalThis.labels.get("usage-0"), /Claude/);
+  assert.match(globalThis.labels.get("usage-0"), /in 2h/);
   assert.ok(globalThis.texts.some(([, text]) => text === "in 2h"));
+});
+
+test("the sidebar draws a ring only for a logo from the usage mod's bundled set, every one of them included", async () => {
+  const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
+  assert.ok(logos.length > 0);
+  assert.equal(usageRings({ accounts: logos.map((logo) => ({ name: "A", logo })) }).length, logos.length);
+  const foreign = ["mods/usage/../../secret.svg", "mods/usage/evil.svg", "/Users/m/claude.svg", "mods/other/claude.svg", "mods/usage/claude.svg ", 42, null];
+  assert.deepEqual(usageRings({ accounts: foreign.map((logo) => ({ name: "A", logo })) }), []);
 });
 
 test("with no shared usage, the sidebar draws no usage row", () => {
@@ -323,15 +354,93 @@ test("with no sidebar in the layout, the drawer renders nothing", () => {
 
 test("collapsed, the drawer carries the controls, the inbox panes with their status, the project marks and the usage rings", () => {
   shownLayout = tree({ hidden: true });
-  store.set("usage.rings", { accounts: [{ id: "a", name: "Claude", logo: "mods/usage/claude.svg", percent: 10, reset: "in 1h", summary: "Claude" }] });
+  store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent: 10, reset: "in 1h" }] });
   const { view } = mount("drawer");
   draw(view);
-  for (const id of ["glass-sidebar-toggle", "glass-sidebar-palette", "glass-sidebar-settings", "glass-sidebar-computer", "drawer-row-p1", "drawer-row-p2", "drawer-row-p3", "drawer-project-s1", "drawer-project-s2", "drawer-project-s3", "drawer-ring-a"]) {
+  for (const id of ["glass-sidebar-toggle", "glass-sidebar-palette", "glass-sidebar-settings", "glass-sidebar-computer", "drawer-row-p1", "drawer-row-p7", "drawer-row-p3", "drawer-project-s1", "drawer-project-s2", "drawer-project-s3", "drawer-ring-0"]) {
     assert.ok(globalThis.ids.includes(id), id);
   }
-  assert.ok(before("glass-sidebar-toggle", "drawer-row-p1") && before("drawer-row-p3", "drawer-project-s1") && before("drawer-project-s3", "drawer-ring-a"));
+  assert.ok(before("glass-sidebar-toggle", "drawer-row-p1") && before("drawer-row-p3", "drawer-project-s1") && before("drawer-project-s3", "drawer-ring-0"));
   assert.match(globalThis.labels.get("drawer-row-p1"), /fix the login bug/);
-  assert.ok(!globalThis.clicks.has("drawer-usage-a"));
+  assert.ok(!globalThis.clicks.has("drawer-usage-0"));
+});
+
+test("collapsed, the drawer's inbox tiles come in needs you, working and done order, each with a status mark that differs by status, and idle rows carry none", () => {
+  shownLayout = tree({ hidden: true });
+  store.set("glass-sidebar.open", ["s2"]);
+  const { view } = mount("drawer");
+  draw(view);
+  assert.ok(before("drawer-row-p1", "drawer-row-p7") && before("drawer-row-p7", "drawer-row-p3"));
+  const marks = ["p1", "p7", "p3"].map((pane) => globalThis.logs.get(`drawer-mark-${pane}`));
+  assert.ok(marks.every(Boolean));
+  assert.equal(new Set(marks.map((log) => JSON.stringify(log))).size, 3);
+  for (const pane of ["p2", "p5", "p6"]) {
+    assert.ok(globalThis.ids.includes(`drawer-row-${pane}`), pane);
+    assert.ok(!globalThis.logs.has(`drawer-mark-${pane}`), pane);
+  }
+});
+
+test("one drawer view draws its contents while the sidebar is collapsed, then renders nothing once the sidebar expands", () => {
+  shownLayout = tree({ hidden: true });
+  const { view } = mount("drawer");
+  draw(view);
+  assert.ok(globalThis.ids.includes("glass-sidebar-drawer"));
+  shownLayout = tree();
+  draw(view);
+  assert.deepEqual(globalThis.ids, []);
+});
+
+test("the keyboard operates the collapsed drawer: Down walks the controls and the rows, Enter runs them, Right unfolds a project, Escape leaves", () => {
+  shownLayout = tree({ hidden: true });
+  const { view, focus } = mount("drawer");
+  focus.focus();
+  draw(view);
+  assert.deepEqual(globalThis.tracked, ["glass-sidebar-toggle"]);
+  press(view, "enter");
+  assert.deepEqual(commands, [["layout.show", { id: "sidebar" }], ["layout.hide", { id: "sheet-left-margin" }]]);
+  commands = [];
+  for (let i = 0; i < 4; i++) press(view, "down");
+  assert.deepEqual(globalThis.tracked, ["drawer-row-p1"]);
+  press(view, "enter");
+  assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "p1" }]);
+  for (let i = 0; i < 4; i++) press(view, "down");
+  assert.deepEqual(globalThis.tracked, ["drawer-project-s2"]);
+  press(view, "right");
+  assert.deepEqual(store.get("glass-sidebar.open"), ["s2"]);
+  press(view, "down");
+  assert.deepEqual(globalThis.tracked, ["drawer-row-p2"]);
+  press(view, "enter");
+  assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "p2" }]);
+  assert.ok(globalThis.scrolled.length > 0);
+  press(view, "escape");
+  assert.deepEqual(commands.at(-1), ["pane.go", { direction: "right" }]);
+});
+
+test("the palette's Focus sidebar command gives the keyboard to the drawer while the sidebar is collapsed and to the list while it is open", async () => {
+  const copies = () => {
+    const queues = [];
+    host.nextCommand = () => new Promise((resolve) => queues.at(-1).push(resolve));
+    return ["top", "list", "drawer"].map((part) => {
+      shownProps = { part };
+      const focus = { on: false, is_focused() { return this.on; }, focus() { this.on = true; } };
+      const view = new GlassSidebar();
+      const queue = [];
+      queues.push(queue);
+      view.init(null, { focus_handle: () => focus, spawn: (task) => task({ notify() {} }) });
+      return { part, focus, queue };
+    });
+  };
+  const send = async (list, command) => {
+    for (const c of list) c.queue.shift()(command);
+    await new Promise((resolve) => setImmediate(resolve));
+    return list.filter((c) => c.focus.on).map((c) => c.part);
+  };
+  shownLayout = tree({ hidden: true });
+  assert.deepEqual(await send(copies(), "keyboard"), ["drawer"]);
+  assert.deepEqual(await send(copies(), "elsewhere"), []);
+  shownLayout = tree();
+  assert.deepEqual(await send(copies(), "keyboard"), ["list"]);
+  assert.deepEqual(await send(copies(), "focus"), ["top", "list"]);
 });
 
 test("the drawer's toggle expands: it shows the sidebar column and hides the margin, resizing a narrow column back to full width first", () => {
@@ -392,7 +501,7 @@ test("a project's count line counts its idle panes by kind, and says when it has
 });
 
 test("ring entries clamp their figure and drop a colour that is not a colour", () => {
-  const [ring] = usageRings({ accounts: [{ id: "a", name: "A", logo: "x.svg", percent: 140, color: "red", ratio: -1 }] });
+  const [ring] = usageRings({ accounts: [{ name: "A", logo: "mods/usage/claude.svg", percent: 140, color: "red", ratio: -1 }] });
   assert.equal(ring.percent, 100);
   assert.equal(ring.color, null);
   assert.equal(ring.ratio, 1);

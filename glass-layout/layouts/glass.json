@@ -178,7 +178,8 @@
               "content": {
                 "mod": "sheet-tabs-browser",
                 "props": {
-                  "style": "toolbar"
+                  "style": "toolbar",
+                  "restore_sidebar": false
                 }
               }
             },

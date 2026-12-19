@@ -105,6 +105,10 @@ test("the top bar asks sheet-tabs-browser for its toolbar style", () => {
   assert.equal(byId.get("tabs").content.props?.style, "toolbar");
 });
 
+test("the top bar draws no Show sidebar button, since the drawer's toggle brings a collapsed sidebar back", () => {
+  assert.equal(byId.get("tabs").content.props?.restore_sidebar, false);
+});
+
 test("the top bar holds the tabs and, at its end, the side panel buttons, which ship in this folder", () => {
   assert.deepEqual(byId.get("top-bar").children.map((c) => c.id), ["tabs", "side-panels"]);
   assert.equal(byId.get("top-bar").type, "row");
