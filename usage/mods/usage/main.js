@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, appHome, machines, checking, settings, theme, window, run, layout } from "herdr";
+import { exec, readTextFile, appHome, machines, checking, settings, theme, window, run, layout, props, shared, setShared } from "herdr";
 import {
   REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, keyOf, machineList, parseProbe, merge, waitMs, isDue, worst,
   limitLabel, percent, resetText, clock, creditsAmount, creditsDetail, notice, windowLabel, groupName, groupHeading, windowReset, codexCreditsText,
@@ -9,6 +9,7 @@ import {
 import { CLAUDE_LOGO, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./logos.js";
 
 const STORE = "machines";
+export const RINGS = "usage.rings";
 const VIEW = "view";
 const NARROW = 160;
 const HEAD_PX = 34;
@@ -47,6 +48,11 @@ const limitName = (a, figures, l, i) => {
 };
 const limitReset = (a, l, now) => (a.agent === "codex" ? windowReset(l, now) : resetText(l, now));
 const freshness = (a) => (a.usage.ok ? a.fetchedAt ?? 0 : a.kept?.at ?? -1);
+const LOGOS = {
+  codex: [OPENAI_LOGO, 1], opencode: [OPENCODE_LOGO, 0.8], cursor: [CURSOR_LOGO, 0.8775], copilot: [COPILOT_LOGO, 24 / 19],
+  grok: [GROK_LOGO, 24 / 23.04], kiro: [KIRO_LOGO, 666 / 800], kimi: [KIMI_LOGO, 20.77 / 20],
+};
+const logoOf = (a) => LOGOS[a.agent] ?? (a.usage.error === "api-key" ? [ANTHROPIC_LOGO, 24 / 16.48] : [CLAUDE_LOGO, 1]);
 
 export default class Usage extends View {
   init(_props, cx) {
@@ -56,6 +62,7 @@ export default class Usage extends View {
     this.cardsHeight = null;
     this.room = null;
     this.asked = null;
+    this.headless = props()?.headless === true;
     this.state = load();
     this.expanded = loadExpanded();
     if (checking()) return;
@@ -84,7 +91,7 @@ export default class Usage extends View {
   }
 
   fit() {
-    if (checking()) return;
+    if (checking() || this.headless) return;
     const narrow = this.narrow();
     const open = !narrow && this.expanded;
     const content = narrow ? this.railHeight : open ? this.cardsHeight : this.rowHeight;
@@ -207,19 +214,34 @@ export default class Usage extends View {
     return div().id(id).flex_none().w(w).h(h).child(svg(path).w(w).h(h).text_color(color));
   }
 
-  face(t, id, a, ctx, h) {
+  tint(t, a, ctx) {
     const figures = figuresOf(a);
     const top = figures ? worst(figures.limits, ctx.now) : null;
-    const color = top ? heatOf(t, top.limit) : figures ? heat(0, null, isLight(t.chrome)) : notice(a, ctx.next, ctx.now)?.tone === "alert" ? tones(t).alert : t.dim;
-    if (a.agent === "codex") return this.logo(id, OPENAI_LOGO, color, h, h);
-    if (a.agent === "opencode") return this.logo(id, OPENCODE_LOGO, color, h * 0.8, h);
-    if (a.agent === "cursor") return this.logo(id, CURSOR_LOGO, color, Math.round(h * 0.8775 * 2) / 2, h);
-    if (a.agent === "copilot") return this.logo(id, COPILOT_LOGO, color, Math.round((h * 24) / 19 * 2) / 2, h);
-    if (a.agent === "grok") return this.logo(id, GROK_LOGO, color, Math.round((h * 24) / 23.04 * 2) / 2, h);
-    if (a.agent === "kiro") return this.logo(id, KIRO_LOGO, color, Math.round((h * 666) / 800 * 2) / 2, h);
-    if (a.agent === "kimi") return this.logo(id, KIMI_LOGO, color, Math.round((h * 20.77) / 20 * 2) / 2, h);
-    if (a.usage.error === "api-key") return this.logo(id, ANTHROPIC_LOGO, color, Math.round((h * 24) / 16.48 * 2) / 2, h);
-    return this.logo(id, CLAUDE_LOGO, color, h, h);
+    return top ? heatOf(t, top.limit) : figures ? heat(0, null, isLight(t.chrome)) : notice(a, ctx.next, ctx.now)?.tone === "alert" ? tones(t).alert : t.dim;
+  }
+
+  face(t, id, a, ctx, h) {
+    const [path, ratio] = logoOf(a);
+    return this.logo(id, path, this.tint(t, a, ctx), Math.round(h * ratio * 2) / 2, h);
+  }
+
+  publish(t, v) {
+    if (checking()) return;
+    const accounts = v.accounts.filter((e) => known(e.a)).map((e) => {
+      const [logo, ratio] = logoOf(e.a);
+      return {
+        id: e.id,
+        name: accountName(e.a),
+        logo,
+        ratio,
+        percent: e.top ? e.top.limit.usedPercent : null,
+        color: this.tint(t, e.a, e.ctx),
+        reset: e.top ? limitReset(e.a, e.top.limit, e.ctx.now) : null,
+        summary: this.summary(e),
+        stale: (!e.a.usage.ok && Boolean(figuresOf(e.a))) || e.ctx.stale,
+      };
+    });
+    if (JSON.stringify(shared(RINGS)) !== JSON.stringify({ accounts })) setShared(RINGS, { accounts });
   }
 
   bar(t, id, pct, color) {
@@ -395,6 +417,8 @@ export default class Usage extends View {
     const busy = list.some((m) => this.state[keyOf(m.name)]?.busy);
     const updated = Math.max(0, ...list.map((m) => this.state[keyOf(m.name)]?.at ?? 0)) || null;
     const v = this.gather(list, now);
+    this.publish(t, v);
+    if (this.headless) return div().id("usage");
 
     const body = narrow
       ? v_flex().id("usage-list").flex_1().min_h(0).overflow_y_scrollbar()

@@ -74,6 +74,16 @@ panels from made-up names and figures.
   window is hidden, it asks nothing.
 - Keeps the last figures through a restart, and shows them dimmed when a newer
   check failed.
+- Shares one ring entry per account it can draw under the shared key
+  `usage.rings`, so another mod, such as the Glass sidebar, can draw usage
+  without its own probe. Each entry has the account's name, its logo and the
+  logo's width per unit of height, the worst limit's used percent, the colour
+  the mod gives that figure, the reset text, the tooltip text, and whether
+  the figures are stale. An account with no figures has a null percent and
+  reset.
+- With `"props": { "headless": true }` on its block, it still asks every
+  machine and shares the ring entries, but draws nothing and never resizes
+  its block. Give that block `"size": { "px": 0 }`.
 
 ## What each row means
 

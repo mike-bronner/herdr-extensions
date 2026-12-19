@@ -24,7 +24,7 @@ const make = () => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { const el = make(); el.icon(path); return el; };`,
   "gpui-base": `${element} export const v_flex = () => make(); export const h_flex = () => make();`,
-  herdr: ["exec", "readTextFile", "appHome", "machines", "checking", "settings", "theme", "window", "run", "layout"]
+  herdr: ["exec", "readTextFile", "appHome", "machines", "checking", "settings", "theme", "window", "run", "layout", "props", "shared", "setShared"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -166,7 +166,7 @@ const grok = (overrides = {}) => ({
 
 const answer = (accounts) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", os: "Darwin" }, generatedAt: "x", accounts }) });
 
-let now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized;
+let now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites;
 
 function deferred() {
   let resolve, reject;
@@ -188,6 +188,9 @@ beforeEach(() => {
   colors = {};
   tree = sidebar("usage");
   resized = [];
+  given = {};
+  sharedStore = new Map();
+  sharedWrites = [];
   globalThis.localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -208,6 +211,9 @@ beforeEach(() => {
     window: () => ({ visible }),
     run: (name, args) => { resized.push({ name, args }); return null; },
     layout: () => tree,
+    props: () => given,
+    shared: (key) => sharedStore.get(key),
+    setShared: (key, value) => { sharedWrites.push(key); sharedStore.set(key, value); },
   };
 });
 
@@ -1821,4 +1827,67 @@ test("folded, Kimi comes after Kiro, as the bare Kimi logo in its tightest windo
   const open = await start();
   assert.deepEqual(flat(byId(open.view, "usage-local:a0-l0")), ["5-hour", "70%", "in 2h 0m"]);
   assert.deepEqual(flat(byId(open.view, "usage-local:a0-l1")), ["Monthly", "25%", "Dec 20"]);
+});
+
+test("each account it can draw goes to the shared ring list, with its worst limit's figure, its own colour and a reset, so another mod can draw it", async () => {
+  replies[""] = answer([claude(), codex()]);
+  const { view } = await start();
+  view.render();
+  const { accounts } = sharedStore.get("usage.rings");
+  assert.equal(accounts.length, 2);
+  const [first, second] = accounts;
+  assert.equal(first.percent, 86);
+  assert.ok(first.reset);
+  assert.ok(first.logo.startsWith("mods/usage/"));
+  assert.notEqual(first.logo, second.logo);
+  assert.ok(first.summary.length > 0);
+  assert.equal(first.stale, false);
+});
+
+test("an account it cannot draw stays out of the shared ring list", async () => {
+  replies[""] = answer([claude(), claude({ agent: "mystery", email: "x@example.com", label: "Mystery" })]);
+  const { view } = await start();
+  view.render();
+  assert.equal(sharedStore.get("usage.rings").accounts.length, 1);
+});
+
+test("an account with no figures yet still gets a ring, with no figure and no reset", async () => {
+  replies[""] = answer([claude({ usage: { ok: false, error: "expired" } })]);
+  const { view } = await start();
+  view.render();
+  const [ring] = sharedStore.get("usage.rings").accounts;
+  assert.equal(ring.percent, null);
+  assert.equal(ring.reset, null);
+});
+
+test("a render that changes nothing writes the shared ring list once", async () => {
+  const { view } = await start();
+  view.render();
+  view.render();
+  assert.equal(sharedWrites.filter((key) => key === "usage.rings").length, 1);
+});
+
+test("during herdr-app check the mod writes no shared ring list", async () => {
+  isChecking = true;
+  const { view } = await start();
+  view.render();
+  assert.equal(sharedWrites.length, 0);
+});
+
+test("headless, it still probes and publishes, but draws nothing and never resizes its block", async () => {
+  given = { headless: true };
+  const { view } = await start({ expanded: false });
+  const drawn = view.render().node;
+  assert.equal(calls.length, 1);
+  assert.equal(drawn.kids.length, 0);
+  assert.equal(sharedStore.get("usage.rings").accounts.length, 1);
+  view.measured("rowHeight", { height: 40 });
+  assert.deepEqual(resized, []);
+});
+
+test("without headless, the same measure resizes its block, so the headless test above is measuring the guard", async () => {
+  const { view } = await start({ expanded: false });
+  view.render();
+  view.measured("rowHeight", { height: 40 });
+  assert.ok(resized.some((r) => r.name === "layout.resize"));
 });
