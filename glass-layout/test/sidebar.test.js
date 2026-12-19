@@ -371,17 +371,28 @@ test("every bundled logo keeps its aspect ratio and sits clear of its ring's tra
     store.set("usage.rings", { accounts });
     const { view } = mount(mode);
     draw(view);
-    const heights = rings.map((ring, i) => {
+    rings.forEach((ring, i) => {
       const log = globalThis.logs.get(`${prefix}${i}`);
       const call = (entries, name) => entries.find(([k]) => k === name)?.[1];
       const logo = log.find(([k, arg]) => k === "child" && Array.isArray(arg) && arg[0][0] === "svg")[1];
       const [size, track, w, h, top] = [call(log, "size"), call(log, "border"), call(logo, "w"), call(logo, "h"), call(logo, "top")];
       assert.ok(Math.abs(w / h - accounts[i].ratio) < 1e-9, ring.logo);
       assert.ok(ring.reach * h / 2 + Math.abs(top + ring.lift * h) <= size / 2 - 1.5 * track + 1e-9, ring.logo);
-      return h;
     });
-    const by = (name) => heights[rings.findIndex((ring) => ring.logo === `mods/usage/${name}.svg`)];
-    assert.ok(by("claude") > by("anthropic") && by("cursor") > by("grok"));
+  }
+});
+
+test("each bundled logo's reach and lift fit the bounds its own artwork's viewBox sets", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
+  const rings = usageRings({ accounts: logos.map((logo) => ({ name: "A", logo })) });
+  assert.equal(rings.length, logos.length);
+  for (const { logo, reach, lift } of rings) {
+    const svg = await readFile(new URL(`../../usage/${logo}`, import.meta.url), "utf8");
+    const [, , w, h] = svg.match(/viewBox="([^"]+)"/)[1].trim().split(/[\s,]+/).map(Number);
+    const [wide, tall] = [w / h, 1 + 2 * Math.abs(lift)];
+    assert.ok(reach >= Math.max(wide, tall) - 1e-3, `${logo} reach ${reach} leaves its artwork outside the circle`);
+    assert.ok(reach <= Math.hypot(wide, tall) + 1e-3, `${logo} reach ${reach} is wider than its artwork's box`);
   }
 });
 
