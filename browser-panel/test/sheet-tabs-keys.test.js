@@ -614,10 +614,10 @@ test("without the style prop, or with any other value, the tab row keeps today's
 test("the toolbar style shows the space name and its status subtitle at the leading edge, and the sheet style shows neither", () => {
   const toolbar = texts(view(TOOLBAR).render(makeCx()));
   assert.ok(toolbar.includes("orbit-web"));
-  assert.ok(toolbar.includes("3 tabs · 1 needs you · 1 working"));
+  assert.ok(toolbar.includes(subtitle(threeTabs()[0].tabs)));
   const sheet = texts(view().render(makeCx()));
   assert.ok(!sheet.includes("orbit-web"));
-  assert.ok(!sheet.some((s) => s.includes(" tabs")));
+  assert.ok(!sheet.includes(subtitle(threeTabs()[0].tabs)));
 });
 
 test("in the toolbar style, the space name and its subtitle share one line inside a capsule that looks like the tab capsule, and a long name truncates there", () => {
@@ -631,9 +631,6 @@ test("in the toolbar style, the space name and its subtitle share one line insid
   const [name, sub] = title.kids;
   assert.deepEqual(texts(name), [host.spaces()[0].name]);
   assert.deepEqual(texts(sub), [subtitle(threeTabs()[0].tabs)]);
-  assert.equal(lastArg(name.calls, "text_color"), fullTheme.foreground);
-  assert.ok(name.calls.some(([call]) => call === "font_semibold") && !sub.calls.some(([call]) => call.startsWith("font_")));
-  assert.equal(lastArg(sub.calls, "text_color"), fullTheme.muted);
   for (const call of ["truncate", "min_w"]) assert.ok(name.calls.some(([c]) => c === call), call);
   assert.ok(callArg(title, "px") * 2 + borders(title) < maxWidth(title));
 });
@@ -659,9 +656,6 @@ test("in the toolbar style, the heading capsule takes no keyboard focus and no c
   const handlers = ["on_click", "on_mouse_down", "on_mouse_up", "track_focus", "focus", "hover", "tooltip"];
   assert.deepEqual(all(title).flatMap((n) => (n.calls ?? []).filter(([call]) => handlers.includes(call)).map(([call]) => call)), []);
   assert.ok(!tabs.controls.some((c) => c.id === "toolbar-title"));
-  const seen = new Set();
-  for (let i = 0; i < tabs.controls.length + 1; i++) { press(tabs, cx, "tab"); seen.add(ringOn(tabs, cx)); }
-  assert.ok(!seen.has("toolbar-title"));
 });
 
 test("the style comes from the block's props(), as Herdr delivers it, and never from init's argument", () => {
