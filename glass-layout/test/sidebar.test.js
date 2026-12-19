@@ -1,6 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
+import { readFileSync } from "node:fs";
 
 const element = `
 const make = (kind, arg) => {
@@ -380,6 +381,67 @@ test("every bundled logo keeps its aspect ratio and sits clear of its ring's tra
       assert.ok(ring.reach * h / 2 + Math.abs(top + ring.lift * h) <= size / 2 - 1.5 * track + 1e-9, ring.logo);
     });
   }
+});
+
+const glass = (name) => JSON.parse(readFileSync(new URL(`../themes/glass-${name}.json`, import.meta.url), "utf8")).colors;
+const ringParts = (id) => {
+  const log = globalThis.logs.get(id);
+  const children = log.filter(([k]) => k === "child").map(([, arg]) => arg);
+  const logo = children.find((arg) => Array.isArray(arg) && arg[0][0] === "svg");
+  const arc = children.map((arg) => Array.isArray(arg) && arg.find(([k, a]) => k === "child" && a?.paint)?.[1].paint).find(Boolean);
+  return { logo: logo.find(([k]) => k === "text_color")[1], track: log.find(([k]) => k === "border_color")[1], arc };
+};
+const relLuminance = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => {
+  const [hi, lo] = [relLuminance(a), relLuminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+test("each ring's logo keeps its provider's colour whatever the account's usage, while the arc and track take the usage colour, in the list and the drawer", async () => {
+  const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
+  const heats = ["#22aa44", "#dd2211"];
+  const accounts = heats.flatMap((color) => logos.map((logo, i) => ({ name: `A${i}`, logo, percent: 50, color })));
+  globalThis.window = { paint_path: (_path, color) => ({ paint: color }) };
+  try {
+    for (const [name, mode, prefix] of [["dark", undefined, "usage-"], ["light", "drawer", "drawer-ring-"]]) {
+      globalThis.host.theme = () => glass(name);
+      shownLayout = tree({ hidden: mode === "drawer" });
+      store.set("usage.rings", { accounts });
+      const { view } = mount(mode);
+      draw(view);
+      const parts = accounts.map((_a, i) => ringParts(`${prefix}${i}`));
+      parts.forEach((part, i) => {
+        const heat = accounts[i].color;
+        assert.equal(part.arc, heat, accounts[i].logo);
+        assert.ok(part.track.startsWith(heat), accounts[i].logo);
+        assert.notEqual(part.logo, heat, accounts[i].logo);
+        assert.match(part.logo, /^#[0-9a-f]{6}$/i, accounts[i].logo);
+      });
+      logos.forEach((logo, i) => assert.equal(parts[i].logo, parts[i + logos.length].logo, logo));
+    }
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("on both Glass themes every ring's logo stays visible at 3:1 on the sidebar's ground, so a black mark draws its light variant on the dark theme", async () => {
+  const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
+  const accounts = logos.map((logo, i) => ({ name: `A${i}`, logo, percent: 20, color: "#22aa44" }));
+  const drawn = {};
+  for (const name of ["light", "dark"]) {
+    const colors = glass(name);
+    globalThis.host.theme = () => colors;
+    store.set("usage.rings", { accounts });
+    const { view } = mount();
+    draw(view);
+    drawn[name] = accounts.map((_a, i) => ringParts(`usage-${i}`).logo);
+    drawn[name].forEach((color, i) => assert.ok(contrast(color, colors.surface) >= 3, `${name} ${logos[i]} ${color}`));
+  }
+  logos.forEach((logo, i) => assert.ok(relLuminance(drawn.dark[i]) >= relLuminance(drawn.light[i]), logo));
+  assert.ok(logos.some((logo, i) => drawn.dark[i] !== drawn.light[i]));
 });
 
 const outline = (path) => {

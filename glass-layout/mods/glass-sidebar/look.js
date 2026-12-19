@@ -12,6 +12,18 @@ export const STATUS = { blocked: "Needs you", working: "Working", done: "Done", 
 const translucent = color => /^#[0-9a-f]{8}$/i.test(color ?? "") && !/ff$/i.test(color);
 export const grounded = t => translucent(t.background) ? { ...t, background: t.surface } : t;
 
+const BLACK = ["#000000", "#ffffff"];
+const BRAND = new Map(Object.entries({
+  anthropic: ["#141413", "#faf9f5"], claude: ["#d97757", "#d97757"], copilot: BLACK, cursor: BLACK, grok: BLACK,
+  kimi: BLACK, kiro: ["#9046ff", "#9046ff"], openai: BLACK, opencode: BLACK,
+}).map(([name, colors]) => [`mods/usage/${name}.svg`, colors]));
+
+const dark = color => {
+  const [r, g, b] = (/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(color ?? "") ?? []).slice(1).map(c => parseInt(c, 16));
+  return r !== undefined && 0.299 * r + 0.587 * g + 0.114 * b < 128;
+};
+export const brandColor = (t, logo) => BRAND.get(logo)?.[dark(grounded(t).background) ? 1 : 0] ?? t.foreground;
+
 export const glyph = (name, size) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 
 export function halo(el, on, radius, t, focus) {
@@ -63,5 +75,5 @@ export function usageRing(t, a, size, id) {
     .border(RING).border_color(color + "33").opacity(a.stale ? 0.5 : 1)
     .tooltip(ringLabel(a)).accessibility_label(ringLabel(a))
     .when(Boolean(path && painter), el => el.child(div().absolute().top(-RING).left(-RING).size(size).child(painter.call(globalThis.window, path, color))))
-    .child(svg(a.logo).w(logo * a.ratio).h(logo).relative().top(-a.lift * logo).text_color(color));
+    .child(svg(a.logo).w(logo * a.ratio).h(logo).relative().top(-a.lift * logo).text_color(brandColor(t, a.logo)));
 }
