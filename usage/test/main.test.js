@@ -1829,19 +1829,33 @@ test("folded, Kimi comes after Kiro, as the bare Kimi logo in its tightest windo
   assert.deepEqual(flat(byId(open.view, "usage-local:a0-l1")), ["Monthly", "25%", "Dec 20"]);
 });
 
-test("each account it can draw goes to the shared ring list, with its worst limit's figure, its own colour and a reset, so another mod can draw it", async () => {
+test("each account it can draw goes to the shared ring list, each with its own worst limit's figure, the colour the mod gives that figure, a reset and its own logo", async () => {
   replies[""] = answer([claude(), codex()]);
   const { view } = await start();
   view.render();
   const { accounts } = sharedStore.get("usage.rings");
+  assert.deepEqual(accounts.map((a) => a.percent), [86, 91]);
+  assert.deepEqual(accounts.map((a) => a.color), [heat(86, "warning"), heat(91, "normal")]);
+  assert.notEqual(accounts[0].color, accounts[1].color);
+  for (const a of accounts) {
+    assert.ok(a.reset);
+    assert.ok(a.logo.startsWith("mods/usage/"));
+    assert.equal(a.stale, false);
+  }
+  assert.notEqual(accounts[0].logo, accounts[1].logo);
+});
+
+test("the shared ring list carries only what a ring needs: no account email, label or organization, and no machine name", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies[""] = answer([claude({ label: "m@example.com" })]);
+  replies.studio = answer([codex({ label: "coder@example.com" })]);
+  const { view } = await start();
+  view.render();
+  const { accounts } = sharedStore.get("usage.rings");
   assert.equal(accounts.length, 2);
-  const [first, second] = accounts;
-  assert.equal(first.percent, 86);
-  assert.ok(first.reset);
-  assert.ok(first.logo.startsWith("mods/usage/"));
-  assert.notEqual(first.logo, second.logo);
-  assert.ok(first.summary.length > 0);
-  assert.equal(first.stale, false);
+  for (const a of accounts) assert.deepEqual(Object.keys(a).sort(), ["color", "logo", "name", "percent", "ratio", "reset", "stale"]);
+  const text = JSON.stringify(accounts);
+  for (const secret of ["example.com", "studio", "Acme"]) assert.ok(!text.includes(secret), secret);
 });
 
 test("an account it cannot draw stays out of the shared ring list", async () => {

@@ -230,14 +230,12 @@ export default class Usage extends View {
     const accounts = v.accounts.filter((e) => known(e.a)).map((e) => {
       const [logo, ratio] = logoOf(e.a);
       return {
-        id: e.id,
         name: accountName(e.a),
         logo,
         ratio,
         percent: e.top ? e.top.limit.usedPercent : null,
         color: this.tint(t, e.a, e.ctx),
         reset: e.top ? limitReset(e.a, e.top.limit, e.ctx.now) : null,
-        summary: this.summary(e),
         stale: (!e.a.usage.ok && Boolean(figuresOf(e.a))) || e.ctx.stale,
       };
     });
