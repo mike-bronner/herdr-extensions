@@ -96,54 +96,6 @@
           }
         }
       }
-    },
-    "sidebar_button": {
-      "kind": "choice",
-      "label": "Sidebar button",
-      "description": "What clicking the sidebar button does.",
-      "default": "rail",
-      "choices": [
-        {
-          "value": "rail",
-          "label": "Fold to rail"
-        },
-        {
-          "value": "hide",
-          "label": "Hide"
-        }
-      ]
-    },
-    "space_marks": {
-      "kind": "choice",
-      "label": "Space marks",
-      "description": "How spaces are marked in the sidebar.",
-      "default": "letter",
-      "choices": [
-        {
-          "value": "color",
-          "label": "Color"
-        },
-        {
-          "value": "letter",
-          "label": "Letter"
-        }
-      ]
-    },
-    "helpers": {
-      "kind": "choice",
-      "label": "Helpers",
-      "description": "How an agent's helpers start in the agents list. Your own folds are kept.",
-      "default": "show",
-      "choices": [
-        {
-          "value": "show",
-          "label": "Show"
-        },
-        {
-          "value": "folded",
-          "label": "Folded"
-        }
-      ]
     }
   },
   "titlebar": "none",
@@ -163,7 +115,7 @@
       "size": {
         "px": 268
       },
-      "min": 44,
+      "min": 160,
       "max": 480,
       "resizable": false,
       "children": [
@@ -176,75 +128,20 @@
           "window_drag": true,
           "background": "chrome",
           "content": {
-            "mod": "sheet-side",
+            "mod": "glass-sidebar",
             "props": {
               "part": "top"
             }
           }
         },
         {
-          "id": "sidebar-lists",
-          "type": "column",
-          "background": "chrome",
-          "divider": {
-            "width": 1,
-            "color": "#00000000",
-            "hover": "accent",
-            "active": "accent"
-          },
-          "children": [
-            {
-              "id": "spaces",
-              "type": "block",
-              "size": {
-                "weight": 1
-              },
-              "min": 90,
-              "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "spaces"
-                }
-              }
-            },
-            {
-              "id": "agents",
-              "type": "block",
-              "size": {
-                "weight": 1
-              },
-              "min": 90,
-              "content": {
-                "mod": "agent-inbox",
-                "props": {
-                  "part": "agents",
-                  "style": "source-list"
-                }
-              }
-            }
-          ]
-        },
-        {
-          "id": "usage",
+          "id": "sidebar-list",
           "type": "block",
-          "content": {
-            "mod": "usage"
-          },
-          "size": {
-            "px": 70
-          }
-        },
-        {
-          "id": "sidebar-footer",
-          "type": "block",
-          "size": {
-            "px": 32
-          },
           "background": "chrome",
           "content": {
-            "mod": "sheet-side",
+            "mod": "glass-sidebar",
             "props": {
-              "part": "foot"
+              "part": "list"
             }
           }
         }
@@ -311,7 +208,7 @@
               "id": "sheet-left-margin",
               "type": "row",
               "size": {
-                "px": 10
+                "px": 76
               },
               "hidden": true,
               "children": []
@@ -468,6 +365,20 @@
               },
               "children": []
             }
+          ],
+          "floating": [
+            {
+              "id": "sidebar-drawer",
+              "content": {
+                "mod": "glass-sidebar",
+                "props": {
+                  "part": "drawer"
+                }
+              },
+              "edge": "left",
+              "align": "start",
+              "peek": 56
+            }
           ]
         },
         {
@@ -480,6 +391,19 @@
           "children": []
         }
       ]
+    },
+    {
+      "id": "usage",
+      "type": "block",
+      "size": {
+        "px": 0
+      },
+      "content": {
+        "mod": "usage",
+        "props": {
+          "headless": true
+        }
+      }
     },
     {
       "id": "desktop-notifications",

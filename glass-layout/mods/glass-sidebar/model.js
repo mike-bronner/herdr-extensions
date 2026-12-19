@@ -1,0 +1,153 @@
+import { run, setShared, shared } from "herdr";
+
+export const INBOX = ["blocked", "working", "done"];
+export const OPEN = "glass-sidebar.open";
+export const COLORS = "space.colors";
+export const RINGS = "usage.rings";
+export const SIDEBAR = "sidebar";
+export const MARGIN = "sheet-left-margin";
+export const WIDTH = 268;
+
+const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
+const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
+const KINDS = [["agent", "agent", "agents"], ["shell", "shell", "shells"], ["view", "view", "views"]];
+
+const clean = text => (text ?? "").replace(/^[^\p{L}\p{N}~/([]+/u, "").trim();
+
+export function paneTitle(p) {
+  if (p.name) return p.name;
+  const title = clean(p.title);
+  const program = p.program?.name;
+  const telling = title && title !== p.terminal && !/^t\d+$/.test(title) && title !== program
+    && title.toLowerCase() !== p.program?.key && !/^[~/]/.test(title) && !title.includes("@");
+  return telling ? title : program || p.mod || "terminal";
+}
+
+export const kindOf = p => p.terminal === null ? "view" : p.program?.agent || p.status ? "agent" : "shell";
+
+export function gather({ panes, spaces, agents }) {
+  const where = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, { space, tab }])));
+  const since = new Map(agents.map(a => [a.pane, a.since]));
+  const rows = panes.flatMap(p => {
+    const at = where.get(p.tab);
+    if (!at) return [];
+    return [{
+      pane: p.pane,
+      tab: p.tab,
+      space: at.space.id,
+      project: at.space.name,
+      branch: p.branch ?? null,
+      title: paneTitle(p),
+      status: INBOX.includes(p.status) ? p.status : "idle",
+      kind: kindOf(p),
+      program: p.program ?? null,
+      since: since.get(p.pane) ?? null,
+      selected: Boolean(at.space.active && at.tab.active && p.focused),
+    }];
+  });
+  const inbox = INBOX.map(status => ({ status, rows: rows.filter(r => r.status === status) })).filter(g => g.rows.length);
+  const projects = spaces.map(space => {
+    const own = rows.filter(r => r.space === space.id);
+    const idle = own.filter(r => r.status === "idle");
+    const branches = [...new Set(idle.map(r => r.branch).filter(Boolean))];
+    const groups = branches.length > 1
+      ? [null, ...branches].map(branch => ({ branch, rows: idle.filter(r => r.branch === branch) })).filter(g => g.rows.length)
+      : idle.length ? [{ branch: null, rows: idle }] : [];
+    return { id: space.id, name: space.name, active: space.active, total: own.length, idle, groups, count: countText(idle, own.length) };
+  });
+  return { rows, inbox, projects };
+}
+
+export function countText(idle, total) {
+  if (!total) return "no panes";
+  if (!idle.length) return "nothing idle";
+  return KINDS.map(([kind, one, many]) => {
+    const n = idle.filter(r => r.kind === kind).length;
+    return n ? `${n} ${n === 1 ? one : many}` : null;
+  }).filter(Boolean).join(" · ");
+}
+
+export function openProjects() {
+  const saved = shared(OPEN);
+  return new Set(Array.isArray(saved) ? saved.filter(id => typeof id === "string") : []);
+}
+
+export const isOpen = (project, open) => project.idle.length > 0 && open.has(project.id);
+
+export function toggleProject(id) {
+  const open = openProjects();
+  if (open.has(id)) open.delete(id);
+  else open.add(id);
+  setShared(OPEN, [...open]);
+}
+
+export function spaceColors(spaces) {
+  const saved = shared(COLORS);
+  const colors = saved && typeof saved === "object" && !Array.isArray(saved) ? { ...saved } : {};
+  const counts = new Map(PALETTE.map(color => [color, 0]));
+  for (const color of Object.values(colors)) if (counts.has(color)) counts.set(color, counts.get(color) + 1);
+  let changed = false;
+  for (const space of spaces) {
+    if (colors[space.id] || space.name === "~") continue;
+    let pick = PALETTE[0];
+    for (const [color, n] of counts) if (n < counts.get(pick)) pick = color;
+    colors[space.id] = pick;
+    counts.set(pick, counts.get(pick) + 1);
+    changed = true;
+  }
+  return { colors, changed };
+}
+
+export const markFill = (t, color) => STRONG[color] ?? (/^#[0-9a-f]{6}$/i.test(color ?? "") ? color : t.dim);
+
+export function age(ms) {
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 1) return "<1m";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+}
+
+export function showPane(row) {
+  run("space.select", { id: row.space });
+  run("tab.select", { id: row.tab });
+  run("pane.focus", { pane: row.pane });
+}
+
+export function usageRings(saved = shared(RINGS)) {
+  const accounts = Array.isArray(saved?.accounts) ? saved.accounts : [];
+  return accounts.filter(a => a && typeof a.id === "string" && typeof a.name === "string" && typeof a.logo === "string").map(a => ({
+    id: a.id,
+    name: a.name,
+    logo: a.logo,
+    ratio: Number.isFinite(a.ratio) && a.ratio > 0 ? a.ratio : 1,
+    percent: Number.isFinite(a.percent) ? Math.min(Math.max(a.percent, 0), 100) : null,
+    color: typeof a.color === "string" && /^#[0-9a-f]{6}$/i.test(a.color) ? a.color : null,
+    reset: typeof a.reset === "string" ? a.reset : null,
+    summary: typeof a.summary === "string" ? a.summary : a.name,
+    stale: a.stale === true,
+  }));
+}
+
+export function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+export const collapsed = root => findNode(root, SIDEBAR)?.hidden === true;
+
+export function collapse() {
+  run("layout.hide", { id: SIDEBAR });
+  run("layout.show", { id: MARGIN });
+}
+
+export function expand(root) {
+  const width = findNode(root, SIDEBAR)?.size?.px;
+  if (!(width >= 160)) run("layout.resize", { id: SIDEBAR, px: WIDTH });
+  run("layout.show", { id: SIDEBAR });
+  run("layout.hide", { id: MARGIN });
+}

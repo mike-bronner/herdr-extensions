@@ -14,14 +14,43 @@ The previews are screen captures of a live test window with made-up spaces, agen
 - `layouts/glass.svg`: the small picture Settings shows for it.
 - `themes/glass-light.json` and `themes/glass-dark.json`: the two themes. The layout picks one by the system's light or dark mode.
 - `mods/glass`: the layout's own mod, for everything that belongs to the layout. Today it draws the header of every pane, terminal or chat.
+- `mods/glass-sidebar`: the left sidebar and the drawer that stands in for it while it is collapsed. See "The sidebar" below.
 - `mods/side-panels`: the Files, Changes, Browser and Pull requests buttons at the end of the top bar. See "The side panel buttons" below.
 - `install.sh`: the install step.
 - `RECIPE.md`: the brief to build the layout from scratch, with every size and color.
-- `test/`: checks that the layout keeps the functions listed below, that the side panel buttons work, that the pane header works and draws the controls other mods publish, that the install step installs every mod, that the cards stay opaque, and that both themes pass WCAG contrast on the cards. Run `node --test` in this folder.
+- `test/`: checks that the layout keeps the functions listed below, that the side panel buttons work, that the sidebar groups, folds and opens panes and that its drawer shows only while it is collapsed, that the pane header works and draws the controls other mods publish, that the install step installs every mod, that the cards stay opaque, and that both themes pass WCAG contrast on the cards. Run `node --test` in this folder.
 
-Beside its own mod, Glass uses the mods of Mike's "mine" layout for spaces, agents, usage, tabs, files, changes, the browser panel, pull requests, desktop notifications, the Dock badge, the copy indicator, the machine picker and settings in the footer, and search.
+Beside its own mods, Glass uses the mods of Mike's "mine" layout for usage, tabs, files, changes, the browser panel, pull requests, desktop notifications, the Dock badge and the copy indicator. The sidebar's computer button opens the machine menu of Herdr's `sheet-side`.
 
 Glass does not use `agent-chat-pane`, the pane header of "mine". Every pane header comes from the `glass` mod. Herdr gives a mod pane no status, so a chat pane's header shows a status, or a Chat | Terminal switch, only when a chat mod publishes one to it, as "Header controls from other mods" below says.
+
+## The sidebar
+
+The `glass-sidebar` mod draws the whole left sidebar. It lists panes, not spaces and agents: spaces still exist in Herdr, but the sidebar has no Spaces list or Agents list of its own. An agent and a plain terminal are both panes.
+
+From top to bottom:
+
+- **The controls.** One capsule of four icon buttons beside the macOS window buttons: collapse the sidebar, the command palette, Settings, and the computer. The palette button only opens the palette. The computer button opens Herdr's machine menu, the same one the old footer opened, and its label names the shown space's machine. Settings carries a dot when an update is ready. Each button has a spoken label and a tooltip. This row moves the window when dragged.
+- **The inbox.** Every pane that is not idle, in three groups: Needs you, Working and Done. A group with no panes is not shown. Each row shows the pane's title, its project (the space) and branch, how long since its status changed when Herdr knows that, and its status mark. A plain terminal is idle unless its program reports a status.
+- **Idle, by project.** Every space, in Herdr's order, with its mark and a count of its idle panes by kind, such as "2 agents · 1 shell". A project starts folded. A click unfolds it to show its idle panes, under a branch label for each branch when they are on more than one branch. The fold is kept in shared state, so it survives a restart and the drawer shows the same fold. A project with no idle panes still shows, folded, and a click on it shows its space.
+- **Usage.** One ring per account around the provider's logo, filled to the account's worst limit, with its reset beside it. The figures come from the `usage` mod, which Glass runs as a headless block: it still asks every machine, and shares one entry per account under `usage.rings`.
+
+A click on any pane row shows the pane's space and tab and focuses the pane. The selected pane's row is white, like the selected tab. The sidebar also gives each new space a colour for its mark, and publishes the agents in the order it shows them, so `agent.next` follows the list.
+
+Keyboard: `pane.go` left from the leftmost pane gives the list the keyboard, and `pane.go` up from it gives the controls the keyboard. In the list, Up and Down move between rows, Right and Left unfold and fold a project, and Enter or Space opens a row. In the controls, Left and Right move between buttons and Enter or Space presses one. Escape gives the keyboard back to the panes. The control or row that has the keyboard shows the frosted `halo` ring.
+
+### Collapsed: the drawer
+
+The collapse button hides the sidebar column and shows the sheet's 76px left margin. In its place a Herdr floating drawer, on the left edge of the body under the top bar, shows a strip 56px wide:
+
+- the four controls, upright, with the expand button on top,
+- one tile per inbox pane, with its status badge,
+- one mark per project, with a count of its idle panes,
+- the usage rings.
+
+Hover the strip and the full sidebar slides out over the sheet. The panes keep their size. It slides back a moment after the pointer leaves. Herdr draws a drawer as one fixed layout and never changes it on hover, so each strip icon is the edge end of a full row: the row holds the pane's or project's name, and the controls' row holds each control's name. A click works in the strip and in the full rows alike. While the sidebar is open, the drawer renders nothing, and Herdr hides it. The strip cannot hide too, because it is what the pointer hovers to open the drawer.
+
+The expand button shows the column again and hides the margin. A column that an older Glass folded to a narrow rail opens at its full 268px.
 
 ## The side panel buttons
 
@@ -349,7 +378,7 @@ https://github.com/mike-bronner/herdr-extensions/tree/main/glass-layout.
    sh herdr-extensions/glass-layout/install.sh
    ```
 
-   It copies the layout, its themes and its `glass` mod into `~/.config/herdr-app`, or into `HERDR_APP_HOME` when that is set. It also copies each mod of this repo that Glass uses, from that mod's own folder: `side-panels` from this folder, `agent-inbox`, `sheet-tabs-browser` and `browser` from `browser-panel`, `usage` and `copy-indicator`. Then it runs `herdr-app check` on each mod it copied. It replaces files of the same names, so your own `glass.json`, or a mod you changed with one of those names, is overwritten. It stops before it copies anything if one of those mod folders is a symlink, and leaves every other mod as it is. At the end it names the mods it cannot install.
+   It copies the layout, its themes and its `glass` mod into `~/.config/herdr-app`, or into `HERDR_APP_HOME` when that is set. It also copies each mod of this repo that Glass uses, from that mod's own folder: `side-panels` and `glass-sidebar` from this folder, `sheet-tabs-browser` and `browser` from `browser-panel`, `usage` and `copy-indicator`. Then it runs `herdr-app check` on each mod it copied. It replaces files of the same names, so your own `glass.json`, or a mod you changed with one of those names, is overwritten. It stops before it copies anything if one of those mod folders is a symlink, and leaves every other mod as it is. At the end it names the mods it cannot install.
 
    If you already have a Glass layout whose pane header is `agent-chat-pane`, this step replaces that header with the `glass` mod.
 
@@ -360,4 +389,4 @@ Herdr ships `sheet-side`, `files` and `changes`. Three mods Glass uses are not i
 - `desktop-notifications` from benjaminsicard's [herdr-mods](https://github.com/benjaminsicard/herdr-mods), and the earlier `dock-badge` mod. [`notification-badge`](../notification-badge)'s `agent-alerts` does both: to use it, replace those two blocks in the layout with one `agent-alerts` block.
 - `branch-pr`, the Pull requests card. Without it the card has nothing to show.
 
-Your own layout stays as it was. `ctrl-shift-l` switches back. To remove Glass, delete `glass.json` and `glass.svg` from `layouts/`, the two themes, and the `glass` and `side-panels` mods.
+Your own layout stays as it was. `ctrl-shift-l` switches back. To remove Glass, delete `glass.json` and `glass.svg` from `layouts/`, the two themes, and the `glass`, `glass-sidebar` and `side-panels` mods.

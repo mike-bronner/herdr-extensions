@@ -12,7 +12,7 @@ const layout = JSON.parse(readFileSync(join(repo, "glass-layout/layouts/glass.js
 const MODS = {
   glass: "glass-layout/mods/glass",
   "side-panels": "glass-layout/mods/side-panels",
-  "agent-inbox": "agent-inbox/mods/agent-inbox",
+  "glass-sidebar": "glass-layout/mods/glass-sidebar",
   "sheet-tabs-browser": "browser-panel/mods/sheet-tabs-browser",
   browser: "browser-panel/mods/browser",
   usage: "usage/mods/usage",

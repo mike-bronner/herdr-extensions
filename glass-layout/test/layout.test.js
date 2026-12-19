@@ -11,11 +11,9 @@ const nodes = (node) => [node, ...(node.children ?? []).flatMap(nodes)];
 const byId = new Map(nodes(layout).map((n) => [n.id, n]));
 
 const FUNCTIONS = [
-  ["search and the sidebar button", "sidebar-top", "sheet-side", "top"],
-  ["spaces", "spaces", "sheet-side", "spaces"],
-  ["agents", "agents", "agent-inbox", "agents"],
-  ["usage", "usage", "usage"],
-  ["machine picker and settings", "sidebar-footer", "sheet-side", "foot"],
+  ["the sidebar's control pill", "sidebar-top", "glass-sidebar", "top"],
+  ["the sidebar's pane inbox, idle projects and usage rings", "sidebar-list", "glass-sidebar", "list"],
+  ["usage, gathered headless", "usage", "usage"],
   ["tabs", "tabs", "sheet-tabs-browser"],
   ["the side panel buttons", "side-panels", "side-panels"],
   ["files", "files", "files"],
@@ -158,12 +156,43 @@ for (const sidebarHidden of [false, true]) test(`the heading's leading edge meet
   assert.equal(windowInsets(shaped).left + sheetInset(shaped), sheetEdge);
 });
 
-test("the agents list asks agent-inbox for its source-list style", () => {
-  assert.equal(byId.get("agents").content.props?.style, "source-list");
+test("the sidebar holds only the control pill above the pane list, so no separate Spaces or Agents list remains", () => {
+  assert.deepEqual(byId.get("sidebar").children.map((n) => n.id), ["sidebar-top", "sidebar-list"]);
+  const named = nodes(layout).map((n) => n.content?.mod);
+  assert.ok(!named.includes("sheet-side"));
+  assert.ok(!named.includes("agent-inbox"));
 });
 
-test("Settings keeps mine's Look options: pane gaps, sidebar button, space marks and helpers", () => {
-  assert.deepEqual(Object.keys(layout.options), ["pane_gaps", "sidebar_button", "space_marks", "helpers"]);
+test("the control pill's row moves the window when dragged, and the pane list does not", () => {
+  assert.equal(byId.get("sidebar-top").window_drag, true);
+  assert.notEqual(byId.get("sidebar-list").window_drag, true);
+});
+
+test("the usage block gathers headless and takes no room, so the rings come from the sidebar", () => {
+  assert.equal(byId.get("usage").content.props?.headless, true);
+  assert.equal(byId.get("usage").size.px, 0);
+  assert.ok(!byId.get("sidebar").children.some((n) => n.content?.mod === "usage"));
+});
+
+test("the body under the top bar floats the sidebar drawer at its left edge as a peek drawer that runs glass-sidebar's drawer part", () => {
+  const drawers = nodes(layout).flatMap((n) => n.floating ?? []);
+  assert.equal(drawers.length, 1);
+  const [drawer] = drawers;
+  assert.ok(byId.get("work-body").floating.includes(drawer));
+  assert.equal(drawer.edge, "left");
+  assert.ok(drawer.peek > 0);
+  assert.equal(drawer.content.mod, "glass-sidebar");
+  assert.equal(drawer.content.props?.part, "drawer");
+});
+
+test("the sheet's left margin, which shows while the sidebar is collapsed, is wider than the drawer's peek, so the strip sits beside the sheet", () => {
+  const [drawer] = byId.get("work-body").floating;
+  assert.ok(byId.get("sheet-left-margin").size.px > drawer.peek);
+  assert.equal(byId.get("sheet-left-margin").hidden, true);
+});
+
+test("Settings keeps the Pane gaps option, and no sidebar option, since the sidebar collapses to its drawer", () => {
+  assert.deepEqual(Object.keys(layout.options), ["pane_gaps"]);
   const gaps = layout.options.pane_gaps;
   assert.deepEqual(gaps.choices.map((c) => c.value), ["off", "4", "8", "12"]);
   assert.equal(gaps.default, "off");

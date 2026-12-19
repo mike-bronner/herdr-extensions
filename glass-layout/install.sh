@@ -4,7 +4,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 home=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
-mods="glass-layout/mods/glass glass-layout/mods/side-panels agent-inbox/mods/agent-inbox browser-panel/mods/sheet-tabs-browser browser-panel/mods/browser usage/mods/usage copy-indicator/mods/copy-indicator"
+mods="glass-layout/mods/glass glass-layout/mods/side-panels glass-layout/mods/glass-sidebar browser-panel/mods/sheet-tabs-browser browser-panel/mods/browser usage/mods/usage copy-indicator/mods/copy-indicator"
 
 for mod in $mods; do
   if [ ! -f "$repo/$mod/main.js" ]; then
