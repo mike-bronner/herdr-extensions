@@ -299,8 +299,12 @@ look in that tab bar:
   A tab at or before the active one that changes size does the same. The
   active tab is capped at the measured room between the title and the
   buttons, less the capsule's own padding, border and new tab button, so the
-  strip never cuts its rounded ends. Until the title, the buttons and the
-  capsule are all measured, an estimate from the fixed widths below caps it.
+  strip never cuts its rounded ends. The title counts at its measured width
+  or at the width the same redraw allows it, whichever is narrower. So when
+  the title must shrink, the tab gets that room in the same redraw, and the
+  title and the tab never trade room back and forth. Until the title, the
+  buttons and the capsule are all measured, an estimate from the fixed widths
+  below caps it.
   The tabs draw no shadow, because the strip that scrolls them would clip a
   shadow square. The title
   (232px with its gap) hides when the tabs would get less than 160px, then

@@ -132,6 +132,15 @@ test("with unknown insets the heading's room ends two gaps before a capsule cent
   assert.equal(windowStart(row, { left: 0, right: 0 }) - (row.left + room), 2 * GAP);
 });
 
+test("the heading's room never grows as the capsule grows, and falls by half the growth while the capsule centers on the window", () => {
+  for (const insets of [{ left: 268, right: 0 }, { left: 0, right: 0 }, { left: 0, right: 2000 }]) {
+    const rooms = [100, 200, 300, 400, 600].map((capsule) => headingRoom({ ...row, insets, capsule }));
+    rooms.slice(1).forEach((room, i) => assert.ok(room <= rooms[i], JSON.stringify(insets)));
+  }
+  const insets = { left: 268, right: 0 };
+  assert.equal(headingRoom({ ...row, insets }) - headingRoom({ ...row, insets, capsule: row.capsule + 40 }), 20);
+});
+
 test("the heading's room is unknown while the row, the buttons or the capsule are not measured", () => {
   for (const [key, value] of [["width", Infinity], ["trail", undefined], ["capsule", undefined], ["capsule", NaN]]) {
     assert.ok(!Number.isFinite(headingRoom({ ...row, [key]: value, insets: { left: 268, right: 0 } })), `${key}: ${value}`);

@@ -412,13 +412,15 @@ export default class Tabs extends View {
     const { ring, act, keyed, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active, panelButtons, panelOn });
     const hasLead = Boolean(sidebar?.hidden) || showTitle, hasTrail = panelButtons.length > 0 || Boolean(w?.buttons);
     const row = { width: rowWidth, left, right, lead: hasLead ? this.sizes.lead : 0, trail: hasTrail ? this.sizes.trail : 0 };
-    const chrome = this.sizes.capsule - this.sizes.tabs + 2 * HALO;
-    const activeWidth = [capsuleRoom(row) - chrome, tabWidth].find(Number.isFinite);
     const clipped = this.scroll.content_size().width - this.sizes.tabs;
     const insets = windowInsets(root), capsuleWidth = this.sizes.capsule + (clipped > 0 ? clipped : 0);
     const shift = capsuleShift({ ...row, insets, capsule: capsuleWidth });
-    const headRoom = headingRoom({ ...row, insets, capsule: capsuleWidth }) - (sidebar?.hidden ? 32 + 12 : 0);
+    const restoreWidth = sidebar?.hidden ? 32 + 12 : 0;
+    const headRoom = headingRoom({ ...row, insets, capsule: capsuleWidth }) - restoreWidth;
     const titleWidth = Math.max(TOOLBAR_TITLE - 12, Number.isFinite(headRoom) ? headRoom : 0);
+    const lead = showTitle ? Math.min(row.lead, restoreWidth + titleWidth) : row.lead;
+    const chrome = this.sizes.capsule - this.sizes.tabs + 2 * HALO;
+    const activeWidth = [capsuleRoom({ ...row, lead }) - chrome, tabWidth].find(Number.isFinite);
     const measure = key => ({ width }, cx) => {
       if (this.sizes[key] === width / settings().zoom) return;
       this.sizes[key] = width / settings().zoom;

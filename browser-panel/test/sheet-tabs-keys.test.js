@@ -486,6 +486,58 @@ test("in the toolbar style, the subtitle gives way before the space name: the na
   }
 });
 
+const crowded = (activeName) => () => [{ ...longName()[0], tabs: Array.from({ length: 8 }, (_, i) => (
+  { id: `t${i}`, active: i === 5, named: true, name: i === 5 ? activeName : `Tab ${i}`, status: null }
+)) }];
+
+const dockRight = () => {
+  const layout = glassBar();
+  layout.children[1].children[0].children.push({ id: "dock", type: "block", size: { px: 1200 }, content: { mod: "dock" } });
+  return layout;
+};
+
+function feedback(layout, { natural, hidden }, rounds) {
+  host.layout = layout;
+  host.spaces = crowded(Number.isFinite(natural) ? "Dev server" : "a tab name long enough to fill whatever room the capsule gives it");
+  const cx = makeCx();
+  const tabs = view(TOOLBAR, cx);
+  let root = renderAt(tabs, cx, glassSizes.row);
+  let sizes = { lead: glassSizes.lead, capsule: glassSizes.capsule, strip: glassSizes.capsule - 50 };
+  const states = [];
+  for (let round = 0; round < rounds; round++) {
+    tabs.scroll.content = { width: sizes.strip + hidden, height: 28 };
+    for (const [id, width] of [["toolbar-lead", sizes.lead], ["tab-capsule", sizes.capsule], ["tab-scroll", sizes.strip]]) handler(find(root, id), "on_size_change")({ width }, cx);
+    root = tabs.render(cx);
+    const capsule = find(root, "tab-capsule");
+    const title = maxWidth(find(root, "toolbar-title")), cap = maxWidth(find(root, "tab-t5"));
+    const shown = Math.min(natural, cap);
+    const chrome = across(capsule, callArg(face(find(capsule, "tab-new")), "w"));
+    states.push(JSON.stringify({ title, cap, margins: margins(capsule) }));
+    sizes = { lead: title, capsule: shown + chrome, strip: shown + 2 * callArg(find(root, "tab-scroll"), "px") };
+  }
+  return states;
+}
+
+function assertSettles(layout, centred) {
+  for (const natural of [120, Infinity]) for (const hidden of [0, 150]) {
+    const states = feedback(layout, { natural, hidden }, 8);
+    const settled = states.findIndex((state, round) => round > 0 && state === states[round - 1]);
+    const at = `${natural} ${hidden}\n${states.join("\n")}`;
+    assert.ok(settled > 0 && settled <= 3, at);
+    assert.notEqual(states[0], states[settled], at);
+    assert.ok(states.slice(settled).every((state) => state === states[settled]), at);
+    if (centred && Number.isFinite(natural)) assert.equal(JSON.parse(states[settled]).margins.length, 1, at);
+  }
+}
+
+test("in the toolbar style, with a long space name and a crowded tab strip in a window whose center lies within the row, feeding the heading and the capsule their rendered widths settles within a few rounds, and one more round changes nothing", () => {
+  assertSettles(glassBar, true);
+});
+
+test("in the toolbar style, with a long space name and a crowded tab strip in a window whose center would put the capsule past the row's end, feeding the heading and the capsule their rendered widths settles within a few rounds, and one more round changes nothing", () => {
+  assertSettles(dockRight, false);
+});
+
 function stripMeasured(tabs, cx, sizes) {
   tabs.scroll.content = { width: sizes.content ?? sizes.strip, height: 28 };
   handler(find(measured(tabs, cx, sizes), "tab-scroll"), "on_size_change")({ width: sizes.strip }, cx);
@@ -497,7 +549,7 @@ const between = ({ row, lead, trail }) => row - lead - trail - 4 * GAP;
 
 test("in the toolbar style, the active tab is held to the room the capsule has between the title and the buttons, so the strip never clips its ends", () => {
   host.layout = () => toolbarBlock(layoutWith());
-  const widths = [220, 320].map((lead) => {
+  const widths = [120, 220].map((lead) => {
     const cx = makeCx();
     const sizes = { row: 1000, lead, trail: 122, capsule: 300, strip: 250 };
     const width = maxWidth(find(stripMeasured(view(TOOLBAR, cx), cx, sizes), "tab-b"));
