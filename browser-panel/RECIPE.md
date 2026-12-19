@@ -273,6 +273,9 @@ look in that tab bar:
   The space name and a subtitle, such as "3 tabs · 2 need you · 1 working",
   sit on one line in a capsule at the leading edge. That capsule has the tab
   capsule's fill, border, height and rounding, and takes no focus or clicks.
+  It shows the whole name, up to two gaps before where the centered tab
+  capsule starts, and is never narrower than before it was measured. The
+  subtitle gives way before the name.
   The tabs and the new tab button sit in a capsule. A tab shows its status as a shape with a spoken label: a spinner
   ("Working"), a `!` badge ("Needs you"), or `circle-check.svg` ("Done"). A
   zoomed tab shows `unzoom.svg` ("Zoomed"). Files, Changes and Browser are

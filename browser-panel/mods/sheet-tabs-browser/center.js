@@ -47,16 +47,23 @@ export function windowInsets(root) {
 }
 
 const start = ({ left, lead }) => left + (lead ? lead + GAP : 0) + GAP;
+const end = ({ width, right, trail }) => width - right - (trail ? trail + GAP : 0) - GAP;
+const centered = ({ insets, width, capsule }) => (width + insets.right - insets.left - capsule) / 2;
 
 export const capsuleRoom = ({ width, left, right, lead, trail }) => [lead, trail].every(Number.isFinite)
-  ? width - right - (trail ? trail + GAP : 0) - GAP - start({ left, lead })
+  ? end({ width, right, trail }) - start({ left, lead })
   : NaN;
 
 export function capsuleShift({ insets, width, left, right, lead, trail, capsule }) {
   if (!insets || ![width, lead, trail, capsule].every(Number.isFinite)) return 0;
   const first = start({ left, lead });
-  const last = first + capsuleRoom({ width, left, right, lead, trail }) - capsule;
+  const last = end({ width, right, trail }) - capsule;
   if (last <= first) return 0;
-  const want = (width + insets.right - insets.left - capsule) / 2;
-  return 2 * Math.min(last, Math.max(first, want)) - first - last;
+  return 2 * Math.min(last, Math.max(first, centered({ insets, width, capsule }))) - first - last;
+}
+
+export function headingRoom({ insets, width, left, right, trail, capsule }) {
+  if (![width, trail, capsule].every(Number.isFinite)) return NaN;
+  const last = end({ width, right, trail }) - capsule;
+  return Math.min(last, centered({ insets: insets ?? { left: 0, right: 0 }, width, capsule })) - 2 * GAP - left;
 }

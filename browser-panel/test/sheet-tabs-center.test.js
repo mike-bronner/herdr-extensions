@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GAP, capsuleRoom, capsuleShift, windowInsets } from "../mods/sheet-tabs-browser/center.js";
+import { GAP, capsuleRoom, capsuleShift, headingRoom, windowInsets } from "../mods/sheet-tabs-browser/center.js";
 
 const toolbar = (fields = {}) => ({ id: "tabs", type: "block", size: { px: 46 }, content: { mod: "sheet-tabs-browser", props: { style: "toolbar" } }, ...fields });
 
@@ -106,5 +106,34 @@ test("the capsule's room runs from one gap past the title to one gap before the 
 test("the capsule's room is unknown while the title or the buttons are not measured", () => {
   for (const key of ["lead", "trail"]) {
     for (const value of [undefined, NaN]) assert.ok(!Number.isFinite(capsuleRoom({ ...row, [key]: value })), `${key}: ${value}`);
+  }
+});
+
+test("a heading as wide as its room ends two gaps before the capsule, and the capsule still centers on the window", () => {
+  for (const insets of [{ left: 268, right: 0 }, { left: 0, right: 0 }, { left: 0, right: 200 }]) {
+    const room = headingRoom({ ...row, insets });
+    const filled = { ...row, lead: room };
+    assert.ok(room > row.lead, JSON.stringify(insets));
+    assert.equal(startOf(filled, capsuleShift({ ...filled, insets })), windowStart(row, insets), JSON.stringify(insets));
+    assert.equal(windowStart(row, insets) - (row.left + room), 2 * GAP, JSON.stringify(insets));
+  }
+});
+
+test("when the window's center would put the capsule over the buttons, the heading's room ends two gaps before where the capsule stops", () => {
+  const insets = { left: 0, right: 2000 };
+  const room = headingRoom({ ...row, insets });
+  assert.equal(last(row) - (row.left + room), 2 * GAP);
+  assert.equal(headingRoom({ ...row, trail: 0, insets }) - room, row.trail + GAP);
+});
+
+test("with unknown insets the heading's room ends two gaps before a capsule centered on the row", () => {
+  const room = headingRoom({ ...row, insets: null });
+  assert.equal(room, headingRoom({ ...row, insets: { left: 0, right: 0 } }));
+  assert.equal(windowStart(row, { left: 0, right: 0 }) - (row.left + room), 2 * GAP);
+});
+
+test("the heading's room is unknown while the row, the buttons or the capsule are not measured", () => {
+  for (const [key, value] of [["width", Infinity], ["trail", undefined], ["capsule", undefined], ["capsule", NaN]]) {
+    assert.ok(!Number.isFinite(headingRoom({ ...row, [key]: value, insets: { left: 268, right: 0 } })), `${key}: ${value}`);
   }
 });

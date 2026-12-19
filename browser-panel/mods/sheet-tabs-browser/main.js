@@ -4,7 +4,7 @@ import { spaces, panes, checking, run, openOverlay, theme, window, shared, setSh
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { SIDE_PANELS, panelIds, placesMod } from "./panels.js";
 import { ACTIONS, BINDINGS, KEYS, KEY_CONTEXT, current, edge, leaves, move } from "./focus.js";
-import { capsuleRoom, capsuleShift, windowInsets } from "./center.js";
+import { capsuleRoom, capsuleShift, headingRoom, windowInsets } from "./center.js";
 
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -415,7 +415,10 @@ export default class Tabs extends View {
     const chrome = this.sizes.capsule - this.sizes.tabs + 2 * HALO;
     const activeWidth = [capsuleRoom(row) - chrome, tabWidth].find(Number.isFinite);
     const clipped = this.scroll.content_size().width - this.sizes.tabs;
-    const shift = capsuleShift({ ...row, insets: windowInsets(root), capsule: this.sizes.capsule + (clipped > 0 ? clipped : 0) });
+    const insets = windowInsets(root), capsuleWidth = this.sizes.capsule + (clipped > 0 ? clipped : 0);
+    const shift = capsuleShift({ ...row, insets, capsule: capsuleWidth });
+    const headRoom = headingRoom({ ...row, insets, capsule: capsuleWidth }) - (sidebar?.hidden ? 32 + 12 : 0);
+    const titleWidth = Math.max(TOOLBAR_TITLE - 12, Number.isFinite(headRoom) ? headRoom : 0);
     const measure = key => ({ width }, cx) => {
       if (this.sizes[key] === width / settings().zoom) return;
       this.sizes[key] = width / settings().zoom;
@@ -470,8 +473,8 @@ export default class Tabs extends View {
       .child(keys)
       .when(hasLead, el => el.child(h_flex().id("toolbar-lead").flex_none().gap(12).items_center().on_size_change(measure("lead"))
         .when(Boolean(sidebar?.hidden), el => el.child(iconButton("restore-sidebar", "mods/workspace-chrome/sidebar.svg", "Show sidebar")))
-        .when(showTitle, el => el.child(capsule(14, 8).id("toolbar-title").flex_none().max_w(TOOLBAR_TITLE - 12).min_w(0)
-          .child(div().min_w(0).text_size(13).font_semibold().text_color(t.foreground).truncate().child(space?.name ?? "Herdr"))
+        .when(showTitle, el => el.child(capsule(14, 8).id("toolbar-title").flex_none().max_w(titleWidth).min_w(0)
+          .child(div().min_w(0).max_w(titleWidth - 2 * 14 - 2 - 8).flex_shrink_0().text_size(13).font_semibold().text_color(t.foreground).truncate().child(space?.name ?? "Herdr"))
           .child(div().min_w(0).text_size(12).text_color(t.muted).truncate().child(subtitle(shown)))))))
       .child(div().flex_1())
       .child(capsule().id("tab-capsule").flex_initial().min_w(0).on_size_change(measure("capsule"))

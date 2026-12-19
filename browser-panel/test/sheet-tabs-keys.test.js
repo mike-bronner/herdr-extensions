@@ -428,9 +428,62 @@ test("in the toolbar style, a zoom change that comes before the row and the caps
 test("in the toolbar style, a narrow row keeps the capsule beside the title instead of over it", () => {
   host.layout = () => toolbarBlock(layoutWith());
   const cx = makeCx();
-  const root = measured(view(TOOLBAR, cx), cx, { row: 1000, lead: 220, trail: 122, capsule: 300 });
+  const tabs = view(TOOLBAR, cx);
+  const unmeasured = maxWidth(find(renderAt(tabs, cx, 1000), "toolbar-title"));
+  const root = measured(tabs, cx, { row: 1000, lead: 220, trail: 122, capsule: 300 });
   assert.ok(find(root, "toolbar-title"));
+  assert.equal(maxWidth(find(root, "toolbar-title")), unmeasured);
   assert.deepEqual(margins(find(root, "tab-capsule")), [["mr", 287]]);
+});
+
+const longName = () => [{ ...threeTabs()[0], name: "a space name long enough to need more room than the heading had before it was measured" }];
+
+function capsuleStart(root, { row, lead, capsule }) {
+  const bar = find(root, "sheet-tab-row");
+  const left = callArg(bar, "pl"), right = callArg(bar, "pr");
+  const [[side, by] = [null, 0]] = margins(find(root, "tab-capsule"));
+  const shift = side === "ml" ? by : -by;
+  const free = capsuleRoom({ width: row, left, right, lead, trail: 0 }) - capsule - Math.abs(shift);
+  return left + lead + 2 * GAP + free / 2 + Math.max(shift, 0);
+}
+
+for (const sidebarHidden of [false, true]) test(`in the toolbar style, in a top bar with the side-panels block${sidebarHidden ? " and the sidebar hidden" : ""}, the heading may grow until it ends two gaps before the centered tab capsule, and a heading that fills that room leaves the capsule centered`, () => {
+  host.layout = () => {
+    const layout = glassBar();
+    layout.children[0].hidden = sidebarHidden;
+    return layout;
+  };
+  host.spaces = longName;
+  const sidebar = sidebarHidden ? 0 : 268, window = glassSizes.row + sidebar + 162;
+  const cx = makeCx();
+  const tabs = view(TOOLBAR, cx);
+  const unmeasured = maxWidth(find(renderAt(tabs, cx, glassSizes.row), "toolbar-title"));
+  const first = measuredAt(tabs, cx, 1, glassSizes);
+  const title = maxWidth(find(first, "toolbar-title"));
+  assert.ok(title > unmeasured, `${title} ${unmeasured}`);
+  const lead = find(first, "toolbar-lead");
+  const before = sidebarHidden ? callArg(face(find(lead, "restore-sidebar")), "w") + callArg(lead, "gap") : 0;
+  assert.equal(Boolean(find(lead, "restore-sidebar")), sidebarHidden);
+  const filled = { ...glassSizes, lead: before + title };
+  const root = measuredAt(tabs, cx, 1, filled);
+  const start = capsuleStart(root, filled);
+  assert.ok(Math.abs(sidebar + start + filled.capsule / 2 - window / 2) < 0.5, String(start));
+  assert.equal(start - (callArg(find(root, "sheet-tab-row"), "pl") + filled.lead), 2 * GAP);
+  assert.equal(maxWidth(find(root, "toolbar-title")), title);
+});
+
+test("in the toolbar style, the subtitle gives way before the space name: the name keeps its width up to the heading's room less the subtitle's gap, and only the subtitle shrinks below its text", () => {
+  host.layout = glassBar;
+  host.spaces = longName;
+  const cx = makeCx();
+  for (const root of [renderAt(view(TOOLBAR, cx), cx, glassSizes.row), measuredAt(view(TOOLBAR, cx), cx, 1, glassSizes)]) {
+    const title = find(root, "toolbar-title");
+    const [name, sub] = title.kids;
+    const has = (node, call) => node.calls.some(([c]) => c === call);
+    assert.ok(has(name, "flex_shrink_0") && !has(sub, "flex_shrink_0"));
+    assert.ok(has(sub, "min_w") && has(sub, "truncate") && has(name, "truncate"));
+    assert.equal(maxWidth(name) + 2 * callArg(title, "px") + 2 * borders(title) + callArg(title, "gap"), maxWidth(title));
+  }
 });
 
 function stripMeasured(tabs, cx, sizes) {

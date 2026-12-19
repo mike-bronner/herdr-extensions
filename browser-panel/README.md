@@ -123,6 +123,9 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
   - The space name and a subtitle sit on one line at the leading edge, in a
     capsule that looks like the tab capsule. The subtitle counts the tabs,
     the tabs that need you and the working tabs.
+  - The heading shows the whole space name. It grows until it ends two gaps
+    before the centered tab capsule and never moves the capsule off center.
+    When room runs short, the subtitle shortens or goes first, then the name.
   - The tabs sit in a capsule that scrolls when they do not fit. Each tab
     shows its status as a shape: a spinner while working, a `!` badge when it
     needs you, a check when done.
