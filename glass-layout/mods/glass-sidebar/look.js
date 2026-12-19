@@ -15,7 +15,7 @@ export const grounded = t => translucent(t.background) ? { ...t, background: t.s
 const BLACK = ["#000000", "#ffffff"];
 const BRAND = new Map(Object.entries({
   anthropic: ["#141413", "#faf9f5"], claude: ["#d97757", "#d97757"], copilot: BLACK, cursor: BLACK, grok: BLACK,
-  kimi: BLACK, kiro: ["#9046ff", "#9046ff"], openai: BLACK, opencode: BLACK,
+  kimi: BLACK, kiro: ["#9046ff", "#9d5cff"], openai: BLACK, opencode: BLACK,
 }).map(([name, colors]) => [`mods/usage/${name}.svg`, colors]));
 
 const dark = color => {

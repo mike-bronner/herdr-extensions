@@ -427,21 +427,37 @@ test("each ring's logo keeps its provider's colour whatever the account's usage,
   }
 });
 
-test("on both Glass themes every ring's logo stays visible at 3:1 on the sidebar's ground, so a black mark draws its light variant on the dark theme", async () => {
+test("on both Glass themes every ring's logo stays visible at 3:1 on the ground it sits on, the sidebar's surface in the list and the drawer's own fill in the collapsed drawer", async () => {
   const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
   const accounts = logos.map((logo, i) => ({ name: `A${i}`, logo, percent: 20, color: "#22aa44" }));
-  const drawn = {};
   for (const name of ["light", "dark"]) {
     const colors = glass(name);
     globalThis.host.theme = () => colors;
     store.set("usage.rings", { accounts });
+    for (const [mode, prefix] of [["list", "usage-"], ["drawer", "drawer-ring-"]]) {
+      shownLayout = tree({ hidden: mode === "drawer" });
+      const { view } = mount(mode);
+      draw(view);
+      const ground = mode === "drawer" ? globalThis.logs.get("glass-sidebar-drawer").find(([k]) => k === "bg")[1] : colors.surface;
+      accounts.forEach((_a, i) => {
+        const color = ringParts(`${prefix}${i}`).logo;
+        assert.ok(contrast(color, ground) >= 3, `${name} ${mode} ${logos[i]} ${color} on ${ground}`);
+      });
+    }
+  }
+});
+
+test("every bundled logo draws in a colour of its own rather than falling back to the theme's foreground, on both Glass themes", async () => {
+  const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
+  const accounts = logos.map((logo, i) => ({ name: `A${i}`, logo, percent: 20, color: "#22aa44" }));
+  const unused = "#123457";
+  for (const name of ["light", "dark"]) {
+    globalThis.host.theme = () => ({ ...glass(name), foreground: unused });
+    store.set("usage.rings", { accounts });
     const { view } = mount();
     draw(view);
-    drawn[name] = accounts.map((_a, i) => ringParts(`usage-${i}`).logo);
-    drawn[name].forEach((color, i) => assert.ok(contrast(color, colors.surface) >= 3, `${name} ${logos[i]} ${color}`));
+    logos.forEach((logo, i) => assert.notEqual(ringParts(`usage-${i}`).logo.toLowerCase(), unused, `${name} ${logo}`));
   }
-  logos.forEach((logo, i) => assert.ok(relLuminance(drawn.dark[i]) >= relLuminance(drawn.light[i]), logo));
-  assert.ok(logos.some((logo, i) => drawn.dark[i] !== drawn.light[i]));
 });
 
 const outline = (path) => {
