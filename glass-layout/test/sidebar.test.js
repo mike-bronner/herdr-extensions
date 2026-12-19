@@ -382,17 +382,76 @@ test("every bundled logo keeps its aspect ratio and sits clear of its ring's tra
   }
 });
 
-test("each bundled logo's reach and lift fit the bounds its own artwork's viewBox sets", async () => {
+const outline = (path) => {
+  const d = path.trim();
+  const read = (re) => { re.lastIndex = i; const m = re.exec(d); if (m) i = re.lastIndex; return m?.[1]; };
+  const [CMD, NUM, FLAG] = [/[\s,]*([a-zA-Z])/y, /[\s,]*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)/iy, /[\s,]*([01])/y];
+  const arity = { m: 2, l: 2, h: 1, v: 1, c: 6, s: 4, q: 4, t: 2, a: 7, z: 0 };
+  const lerp = (p, q, t) => p.map((v, k) => v + (q[k] - v) * t);
+  const bezier = (ps, t) => ps.length === 1 ? ps[0] : bezier(ps.slice(1).map((q, k) => lerp(ps[k], q, t)), t);
+  const arc = ([x1, y1], [rx, ry, deg, large, sweep], [x2, y2]) => {
+    const [cos, sin] = [Math.cos(deg * Math.PI / 180), Math.sin(deg * Math.PI / 180)];
+    [rx, ry] = [Math.abs(rx), Math.abs(ry)];
+    if (!rx || !ry) return (t) => lerp([x1, y1], [x2, y2], t);
+    const [dx, dy] = [(x1 - x2) / 2, (y1 - y2) / 2];
+    const [px, py] = [cos * dx + sin * dy, -sin * dx + cos * dy];
+    const grow = Math.sqrt(Math.max(1, (px / rx) ** 2 + (py / ry) ** 2));
+    [rx, ry] = [rx * grow, ry * grow];
+    const [a, b] = [(rx * py) ** 2, (ry * px) ** 2];
+    const co = (large === sweep ? -1 : 1) * Math.sqrt(Math.max(0, ((rx * ry) ** 2 - a - b) / (a + b)));
+    const [qx, qy] = [co * rx * py / ry, -co * ry * px / rx];
+    const [cx, cy] = [cos * qx - sin * qy + (x1 + x2) / 2, sin * qx + cos * qy + (y1 + y2) / 2];
+    const from = Math.atan2((py - qy) / ry, (px - qx) / rx);
+    let turn = Math.atan2((-py - qy) / ry, (-px - qx) / rx) - from;
+    if (sweep && turn < 0) turn += 2 * Math.PI;
+    if (!sweep && turn > 0) turn -= 2 * Math.PI;
+    return (t) => {
+      const [u, v] = [rx * Math.cos(from + turn * t), ry * Math.sin(from + turn * t)];
+      return [cx + u * cos - v * sin, cy + u * sin + v * cos];
+    };
+  };
+  const steps = Array.from({ length: 16 }, (_, k) => (k + 1) / 16);
+  const out = [];
+  let [i, at, start, knot, cmd, prev] = [0, [0, 0], [0, 0], null, "", ""];
+  while (i < d.length) {
+    cmd = read(CMD) ?? ({ M: "L", m: "l" }[cmd] ?? cmd);
+    const op = cmd.toLowerCase();
+    const rel = op === cmd;
+    if (!(op in arity)) throw new Error(`unknown path command ${cmd}`);
+    const args = Array.from({ length: arity[op] }, (_, k) => Number(read(op === "a" && (k === 3 || k === 4) ? FLAG : NUM)));
+    if (args.some(Number.isNaN)) throw new Error(`unreadable path at ${i}`);
+    const abs = ([x, y]) => rel ? [at[0] + x, at[1] + y] : [x, y];
+    const pairs = Array.from({ length: Math.floor(args.length / 2) }, (_, k) => abs(args.slice(2 * k, 2 * k + 2)));
+    const mirror = (ops) => ops.includes(prev) && knot ? [2 * at[0] - knot[0], 2 * at[1] - knot[1]] : at;
+    const end = { z: start, h: [(rel ? at[0] : 0) + args[0], at[1]], v: [at[0], (rel ? at[1] : 0) + args[0]], a: abs(args.slice(5)) }[op] ?? pairs.at(-1);
+    const ctrl = { c: pairs.slice(0, 2), s: [mirror("cs"), pairs[0]], q: pairs.slice(0, 1), t: [mirror("qt")] }[op] ?? [];
+    const curve = op === "a" ? arc(at, args, end) : (t) => bezier([at, ...ctrl, end], t);
+    out.push(...(op === "m" ? [end] : steps.map(curve)));
+    knot = ctrl.at(-1) ?? null;
+    if (op === "m") start = end;
+    [at, prev] = [end, op];
+  }
+  return out;
+};
+
+test("each bundled logo's artwork lies inside its ring's inner circle at its reach and signed lift, and its reach stays within its viewBox's bounds", async () => {
   const { readFile } = await import("node:fs/promises");
   const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
   const rings = usageRings({ accounts: logos.map((logo) => ({ name: "A", logo })) });
   assert.equal(rings.length, logos.length);
   for (const { logo, reach, lift } of rings) {
     const svg = await readFile(new URL(`../../usage/${logo}`, import.meta.url), "utf8");
-    const [, , w, h] = svg.match(/viewBox="([^"]+)"/)[1].trim().split(/[\s,]+/).map(Number);
-    const [wide, tall] = [w / h, 1 + 2 * Math.abs(lift)];
-    assert.ok(reach >= Math.max(wide, tall) - 1e-3, `${logo} reach ${reach} leaves its artwork outside the circle`);
-    assert.ok(reach <= Math.hypot(wide, tall) + 1e-3, `${logo} reach ${reach} is wider than its artwork's box`);
+    const [vx, vy, vw, vh] = svg.match(/viewBox="([^"]+)"/)[1].trim().split(/[\s,]+/).map(Number);
+    const paths = [...svg.matchAll(/<path\b[^>]*\sd="([^"]+)"/g)].map(([, d]) => d);
+    assert.equal(paths.length, 1, logo);
+    const points = outline(paths[0]);
+    const slack = 5e-4 * vh;
+    assert.ok(points.length > 0, logo);
+    for (const [x, y] of points) assert.ok(x >= vx - slack && x <= vx + vw + slack && y >= vy - slack && y <= vy + vh + slack, `${logo} outline point ${x},${y} falls outside its viewBox`);
+    const [cx, cy] = [vx + vw / 2, vy + vh / 2 + lift * vh];
+    const far = Math.max(...points.map(([x, y]) => Math.hypot(x - cx, y - cy)));
+    assert.ok(far <= reach * vh / 2 + slack, `${logo} reach ${reach} and lift ${lift} leave its artwork outside the circle`);
+    assert.ok(reach <= Math.hypot(vw / vh, 1 + 2 * Math.abs(lift)) + 1e-3, `${logo} reach ${reach} is wider than its artwork's box`);
   }
 });
 
