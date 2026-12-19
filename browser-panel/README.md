@@ -120,8 +120,9 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
     `background`: the active tab and the ink of the `!` badge.
 - **Toolbar style.** Set `"style": "toolbar"` in the block's props:
   `"content": { "mod": "sheet-tabs-browser", "props": { "style": "toolbar" } }`.
-  - The space name and a subtitle sit at the leading edge. The subtitle
-    counts the tabs, the tabs that need you and the working tabs.
+  - The space name and a subtitle sit on one line at the leading edge, in a
+    capsule that looks like the tab capsule. The subtitle counts the tabs,
+    the tabs that need you and the working tabs.
   - The tabs sit in a capsule that scrolls when they do not fit. Each tab
     shows its status as a shape: a spinner while working, a `!` badge when it
     needs you, a check when done.

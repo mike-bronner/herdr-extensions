@@ -1,5 +1,5 @@
 import { View, div, svg, image } from "gpui-kit";
-import { Button, h_flex, v_flex, Scrollbar, ScrollHandle } from "gpui-base";
+import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, props } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { SIDE_PANELS, panelIds, placesMod } from "./panels.js";
@@ -429,7 +429,7 @@ export default class Tabs extends View {
       .child(div().relative().h(28).w(32).flex().items_center().justify_center().rounded(14)
         .when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.foreground).hover(s => s.bg(t.hover)).child(svg(icon).size(15))
         .when(on, el => el.child(div().absolute().bottom(3).left(14).size(4).rounded(2).bg(t.accent))));
-    const capsule = () => h_flex().h(36).px(4).gap(HALO).items_center().rounded(18)
+    const capsule = (pad = 4, gap = HALO) => h_flex().h(36).px(pad).gap(gap).items_center().rounded(18)
       .bg(t.raised).border_1().border_color(t.border).shadow_sm();
     const glyph = c => {
       const mark = statusMark(c.status);
@@ -470,9 +470,9 @@ export default class Tabs extends View {
       .child(keys)
       .when(hasLead, el => el.child(h_flex().id("toolbar-lead").flex_none().gap(12).items_center().on_size_change(measure("lead"))
         .when(Boolean(sidebar?.hidden), el => el.child(iconButton("restore-sidebar", "mods/workspace-chrome/sidebar.svg", "Show sidebar")))
-        .when(showTitle, el => el.child(v_flex().id("toolbar-title").flex_none().max_w(TOOLBAR_TITLE - 12).min_w(0).justify_center()
-          .child(div().text_size(15).font_semibold().text_color(t.foreground).truncate().child(space?.name ?? "Herdr"))
-          .child(div().text_size(11).text_color(t.muted).truncate().child(subtitle(shown)))))))
+        .when(showTitle, el => el.child(capsule(14, 8).id("toolbar-title").flex_none().max_w(TOOLBAR_TITLE - 12).min_w(0)
+          .child(div().min_w(0).text_size(13).font_semibold().text_color(t.foreground).truncate().child(space?.name ?? "Herdr"))
+          .child(div().min_w(0).text_size(12).text_color(t.muted).truncate().child(subtitle(shown)))))))
       .child(div().flex_1())
       .child(capsule().id("tab-capsule").flex_initial().min_w(0).on_size_change(measure("capsule"))
         .when(shift > 0, el => el.ml(shift)).when(shift < 0, el => el.mr(-shift))

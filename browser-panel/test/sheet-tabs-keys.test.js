@@ -126,7 +126,7 @@ const texts = (node) => (typeof node === "string" ? [node] : (node?.kids ?? []).
 const handler = (node, name, arg) => node.calls.find(([call, first]) => call === name && (arg === undefined || first === arg)).at(arg === undefined ? 1 : 2);
 const label = (node) => node.calls.find(([call]) => call === "accessibility_label")?.[1];
 const labelled = (node) => all(node).filter((n) => n.calls && label(n)).map((n) => [n, label(n)]);
-const CONTAINERS = ["sheet-tab-row", "toolbar-lead", "tab-capsule", "tab-scroll", "toolbar-trail", "panel-capsule", "toolbar-keys"];
+const CONTAINERS = ["sheet-tab-row", "toolbar-lead", "toolbar-title", "tab-capsule", "tab-scroll", "toolbar-trail", "panel-capsule", "toolbar-keys"];
 const controlIds = (root) => all(root).flatMap((n) => n.ids ?? []).filter((id) => !CONTAINERS.includes(id) && !id.startsWith("tab-slot-"));
 const STATUS_LABELS = ["Working", "Needs you", "Done"];
 
@@ -618,6 +618,50 @@ test("the toolbar style shows the space name and its status subtitle at the lead
   const sheet = texts(view().render(makeCx()));
   assert.ok(!sheet.includes("orbit-web"));
   assert.ok(!sheet.some((s) => s.includes(" tabs")));
+});
+
+test("in the toolbar style, the space name and its subtitle share one line inside a capsule that looks like the tab capsule, and a long name truncates there", () => {
+  host.spaces = () => [{ ...threeTabs()[0], name: "a space name long enough to need truncating in the heading" }];
+  const root = view(TOOLBAR).render(makeCx());
+  const title = find(root, "toolbar-title"), tabsCapsule = find(root, "tab-capsule");
+  const look = (node) => ["h", "rounded", "bg", "border_1", "border_color", "shadow_sm"].map((name) => JSON.stringify(node.calls.filter(([call]) => call === name)));
+  assert.deepEqual(look(title), look(tabsCapsule));
+  assert.ok(look(title).every((calls) => calls !== "[]"));
+  assert.equal(title.kind, tabsCapsule.kind);
+  const [name, sub] = title.kids;
+  assert.deepEqual(texts(name), [host.spaces()[0].name]);
+  assert.deepEqual(texts(sub), [subtitle(threeTabs()[0].tabs)]);
+  assert.equal(lastArg(name.calls, "text_color"), fullTheme.foreground);
+  assert.ok(name.calls.some(([call]) => call === "font_semibold") && !sub.calls.some(([call]) => call.startsWith("font_")));
+  assert.equal(lastArg(sub.calls, "text_color"), fullTheme.muted);
+  for (const call of ["truncate", "min_w"]) assert.ok(name.calls.some(([c]) => c === call), call);
+  assert.ok(callArg(title, "px") * 2 + borders(title) < maxWidth(title));
+});
+
+for (const name of ["glass-light", "glass-dark"]) test(`with the ${name} theme, the heading capsule paints only colors the theme defines, as the tab capsule does, and the sheet style still renders`, async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { colors } = JSON.parse(await readFile(new URL(`../../glass-layout/themes/${name}.json`, import.meta.url), "utf8"));
+  host.theme = () => colors;
+  const root = view(TOOLBAR).render(makeCx());
+  const title = find(root, "toolbar-title"), tabsCapsule = find(root, "tab-capsule");
+  const paints = (node) => ["bg", "border_color", "text_color"].flatMap((call) => node.calls.filter(([c]) => c === call).map(([, color]) => color));
+  const used = all(title).filter((n) => n.calls).flatMap(paints);
+  assert.ok(used.length >= 4 && used.every((color) => Object.values(colors).includes(color)), JSON.stringify(used));
+  assert.deepEqual([lastArg(title.calls, "bg"), lastArg(title.calls, "border_color")], [lastArg(tabsCapsule.calls, "bg"), lastArg(tabsCapsule.calls, "border_color")]);
+  assert.ok(find(view().render(makeCx()), "sheet-tab-row"));
+});
+
+test("in the toolbar style, the heading capsule takes no keyboard focus and no clicks", () => {
+  const { tabs, cx } = focusedView(TOOLBAR);
+  const root = tabs.render(cx);
+  const title = find(root, "toolbar-title");
+  assert.ok(title);
+  const handlers = ["on_click", "on_mouse_down", "on_mouse_up", "track_focus", "focus", "hover", "tooltip"];
+  assert.deepEqual(all(title).flatMap((n) => (n.calls ?? []).filter(([call]) => handlers.includes(call)).map(([call]) => call)), []);
+  assert.ok(!tabs.controls.some((c) => c.id === "toolbar-title"));
+  const seen = new Set();
+  for (let i = 0; i < tabs.controls.length + 1; i++) { press(tabs, cx, "tab"); seen.add(ringOn(tabs, cx)); }
+  assert.ok(!seen.has("toolbar-title"));
 });
 
 test("the style comes from the block's props(), as Herdr delivers it, and never from init's argument", () => {

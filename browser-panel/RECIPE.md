@@ -270,9 +270,10 @@ look in that tab bar:
   whichever has the higher WCAG contrast.
 - **Toolbar style**, in `sheet-tabs-browser` with the prop
   `"style": "toolbar"`. Any other value, or no prop, keeps the sheet style.
-  The space name sits at the leading edge over a subtitle, such as
-  "3 tabs · 2 need you · 1 working". The tabs and the new tab button sit in a
-  capsule. A tab shows its status as a shape with a spoken label: a spinner
+  The space name and a subtitle, such as "3 tabs · 2 need you · 1 working",
+  sit on one line in a capsule at the leading edge. That capsule has the tab
+  capsule's fill, border, height and rounding, and takes no focus or clicks.
+  The tabs and the new tab button sit in a capsule. A tab shows its status as a shape with a spoken label: a spinner
   ("Working"), a `!` badge ("Needs you"), or `circle-check.svg` ("Done"). A
   zoomed tab shows `unzoom.svg` ("Zoomed"). Files, Changes and Browser are
   icon buttons in a second capsule, with no visible text: each has a spoken
