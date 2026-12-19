@@ -142,6 +142,11 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
     under its icon.
   - As the row narrows, the title goes first, then the panel buttons.
   - Without the prop, or with any other value, the row keeps the sheet style.
+- **No Show sidebar button.** Set `"restore_sidebar": false` in the block's
+  props when another mod brings the hidden sidebar back, as the Glass
+  sidebar's drawer does. In both styles the row then draws no Show sidebar
+  button and the keyboard skips it. In the toolbar style the heading then
+  starts at the sheet's left edge.
 - **Side panels from another mod.** When the layout also places a block that
   runs the `side-panels` mod, as Glass does, the tab row draws no panel
   buttons and no window buttons in either style. It leaves the panel, each

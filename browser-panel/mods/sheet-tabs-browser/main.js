@@ -81,6 +81,7 @@ function savedPanels() {
 export default class Tabs extends View {
   init(_props, cx) {
     this.toolbar = props()?.style === "toolbar";
+    this.restoreButton = props()?.restore_sidebar !== false;
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
@@ -215,10 +216,10 @@ export default class Tabs extends View {
     }
   }
 
-  keyboard({ space, shown, sidebar, w, closable, panelButtons, panelOn }) {
+  keyboard({ space, shown, restoring, w, closable, panelButtons, panelOn }) {
     const newTab = () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 });
     this.controls = [
-      ...(sidebar?.hidden ? [{ id: "restore-sidebar", group: "sidebar", activate: toggleSidebar }] : []),
+      ...(restoring ? [{ id: "restore-sidebar", group: "sidebar", activate: toggleSidebar }] : []),
       ...shown.flatMap((c, tab) => [
         { id: `tab-${c.id}`, group: "tabs", tab, entry: c.active, mouse: true, activate: () => run("tab.select", { id: c.id }) },
         ...(closable(c) ? [{ id: `close-${c.id}`, group: "tabs", tab, activate: () => run("tab.close", { id: c.id }) }] : []),
@@ -289,13 +290,14 @@ export default class Tabs extends View {
     const windows = w?.platform === "windows";
     const rowWidth = this.rowWidth ?? Infinity;
     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
-    const restore = sidebar?.hidden ? 28 : 0;
+    const restoring = Boolean(sidebar?.hidden) && this.restoreButton;
+    const restore = restoring ? 28 : 0;
     const compact = rowWidth - Math.max(11, lightsPadding) - 12 - captions - restore - 28 < 90;
     const left = Math.max((this.toolbar ? sheetInset(root) : null) ?? (compact ? 4 : 11), lightsPadding);
     const right = compact ? 4 : 12;
     if (!this.handoff) this.syncPanel(space, panel, body, panels, cx);
     const panelOn = id => Boolean(panel && !panel.hidden && body?.active === id);
-    const row = { t, root, space, shown, active, allPanes, sidebar, w, panels, panelOn, windows, rowWidth, captions, restore, compact, left, right };
+    const row = { t, root, space, shown, active, allPanes, restoring, w, panels, panelOn, windows, rowWidth, captions, restore, compact, left, right };
     return (this.toolbar ? this.renderToolbar(row) : this.renderSheet(row))
       .on_size_change(({ width }, cx) => {
         if (width / settings().zoom === this.rowWidth) return;
@@ -307,7 +309,7 @@ export default class Tabs extends View {
       .on_scroll_wheel(e => this.wheel(e));
   }
 
-  renderSheet({ t, space, shown, active, allPanes, sidebar, w, panels, panelOn, windows, rowWidth, captions, restore, compact, left, right }) {
+  renderSheet({ t, space, shown, active, allPanes, restoring, w, panels, panelOn, windows, rowWidth, captions, restore, compact, left, right }) {
     const selected = shown[active]?.id;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
     const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
@@ -318,7 +320,7 @@ export default class Tabs extends View {
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
     const narrowTab = tabWidth < 145;
     const panelButtons = panelIcons ? Object.keys(PANELS).filter(id => panels.includes(id)) : [];
-    const { ring, act, keyed, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active && !narrowTab, panelButtons, panelOn });
+    const { ring, act, keyed, keys } = this.keyboard({ space, shown, restoring, w, closable: c => c.active && !narrowTab, panelButtons, panelOn });
     const focusRing = (el, ground) => el.border_2().border_color(CLEAR).track_focus(this.focus)
       .focus(s => s.border_color(ground ? ringOn(t.accent, ground) : t.accent));
     const inset = (id, px) => px - (ring(id) ? 2 : 0);
@@ -378,7 +380,7 @@ export default class Tabs extends View {
     const captionSize = compact ? 20 : windows ? 28 : 22;
     return keyed(h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right))
       .child(keys)
-      .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
+      .when(restoring, el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6)
           .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.bg(t.selected))
           .accessibility_label("Show sidebar").tooltip("Show sidebar").on_mouse_down("left", stop)
@@ -400,22 +402,22 @@ export default class Tabs extends View {
           .child(button("close-window", windowIcon("close"), "Close window", !windows, captionSize)))));
   }
 
-  renderToolbar({ t, root, space, shown, active, allPanes, sidebar, w, panels, panelOn, windows, rowWidth, compact, left, right }) {
+  renderToolbar({ t, root, space, shown, active, allPanes, restoring, w, panels, panelOn, windows, rowWidth, compact, left, right }) {
     const offered = Object.keys(PANELS).filter(id => panels.includes(id));
     const captionWidth = w?.buttons ? (compact ? 3 * 20 + 2 * 4 : 3 * (windows ? 28 : 22) + 2 * 8) + 12 : 0;
-    const room = rowWidth - left - right - (sidebar?.hidden ? 32 + 12 : 0) - captionWidth;
+    const room = rowWidth - left - right - (restoring ? 32 + 12 : 0) - captionWidth;
     const panelWidth = offered.length ? offered.length * (32 + HALO) - HALO + 10 + 12 : 0;
     const showPanels = room >= TOOLBAR_TABS + panelWidth;
     const showTitle = showPanels && room >= TOOLBAR_TABS + panelWidth + TOOLBAR_TITLE;
     const panelButtons = showPanels ? offered : [];
     const tabWidth = room - (showPanels ? panelWidth : 0) - (showTitle ? TOOLBAR_TITLE : 0) - 2 * 12 - 32 - 10 - HALO;
-    const { ring, act, keyed, keys } = this.keyboard({ space, shown, sidebar, w, closable: c => c.active, panelButtons, panelOn });
-    const hasLead = Boolean(sidebar?.hidden) || showTitle, hasTrail = panelButtons.length > 0 || Boolean(w?.buttons);
+    const { ring, act, keyed, keys } = this.keyboard({ space, shown, restoring, w, closable: c => c.active, panelButtons, panelOn });
+    const hasLead = restoring || showTitle, hasTrail = panelButtons.length > 0 || Boolean(w?.buttons);
     const row = { width: rowWidth, left, right, lead: hasLead ? this.sizes.lead : 0, trail: hasTrail ? this.sizes.trail : 0 };
     const clipped = this.scroll.content_size().width - this.sizes.tabs;
     const insets = centerInsets(root), capsuleWidth = this.sizes.capsule + (clipped > 0 ? clipped : 0);
     const shift = capsuleShift({ ...row, insets, capsule: capsuleWidth });
-    const restoreWidth = sidebar?.hidden ? 32 + 12 : 0;
+    const restoreWidth = restoring ? 32 + 12 : 0;
     const headRoom = headingRoom({ ...row, insets, capsule: capsuleWidth }) - restoreWidth;
     const titleWidth = Math.max(TOOLBAR_TITLE - 12, Number.isFinite(headRoom) ? headRoom : 0);
     const lead = showTitle ? Math.min(row.lead, restoreWidth + titleWidth) : row.lead;
@@ -474,7 +476,7 @@ export default class Tabs extends View {
     return keyed(h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right).gap(12).items_center())
       .child(keys)
       .when(hasLead, el => el.child(h_flex().id("toolbar-lead").flex_none().gap(12).items_center().on_size_change(measure("lead"))
-        .when(Boolean(sidebar?.hidden), el => el.child(iconButton("restore-sidebar", "mods/workspace-chrome/sidebar.svg", "Show sidebar")))
+        .when(restoring, el => el.child(iconButton("restore-sidebar", "mods/workspace-chrome/sidebar.svg", "Show sidebar")))
         .when(showTitle, el => el.child(capsule(14, 8).id("toolbar-title").flex_none().max_w(titleWidth).min_w(0)
           .child(div().min_w(0).max_w(titleWidth - 2 * 14 - 2 - 8).flex_shrink_0().text_size(13).font_semibold().text_color(t.foreground).truncate().child(space?.name ?? "Herdr"))
           .child(div().min_w(0).text_size(12).text_color(t.muted).truncate().child(subtitle(shown)))))))

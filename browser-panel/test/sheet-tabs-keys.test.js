@@ -371,7 +371,7 @@ test("in the toolbar style, the capsule's move reads measured sizes at the windo
   assert.deepEqual(margins(find(root, "tab-capsule")), [["mr", 365]]);
 });
 
-const glassBar = ({ sidebarHidden = false, panel = null } = {}) => ({
+const glassBar = ({ sidebarHidden = false, panel = null, margin = 10 } = {}) => ({
   id: "root",
   type: "row",
   children: [
@@ -382,7 +382,7 @@ const glassBar = ({ sidebarHidden = false, panel = null } = {}) => ({
         { id: "side-panels", type: "block", size: { px: 162 }, content: { mod: "side-panels" } },
       ] },
       { id: "work-body", type: "row", padding: [3, 0], children: [
-        { id: "sheet-left-margin", type: "row", size: { px: 10 }, hidden: !sidebarHidden, children: [] },
+        { id: "sheet-left-margin", type: "row", size: { px: margin }, hidden: !sidebarHidden, children: [] },
         { id: "sheet-split", type: "row", children: [
           { id: "sheet", type: "row", children: [{ id: "main", type: "block", content: { tab: "active" } }] },
           ...(panel ? [{ id: "panel", type: "row", size: { px: panel }, min: 290, max: 910, children: [] }] : []),
@@ -535,6 +535,26 @@ for (const sidebarHidden of [false, true]) test(`in the toolbar style, in a top 
   assert.ok(Math.abs(sidebar + start + filled.capsule / 2 - center) < 0.5, String(start));
   assert.equal(start - (callArg(find(root, "sheet-tab-row"), "pl") + filled.lead), 2 * GAP);
   assert.equal(maxWidth(find(root, "toolbar-title")), title);
+});
+
+for (const sidebarHidden of [false, true]) test(`in the toolbar style with restore_sidebar false, in the Glass shape with a 76px sheet margin and traffic lights${sidebarHidden ? " and the sidebar hidden" : ""}, the heading starts at the sheet's left edge and may grow until two gaps before the tab capsule, which stays centered over the sheet`, () => {
+  const layout = () => ({ ...glassBar({ sidebarHidden, margin: 76 }), traffic_lights: [12, 16] });
+  host.layout = layout;
+  host.window = () => ({ platform: "macos", titlebar: "none", buttons: false, maximized: false, fullscreen: false });
+  host.spaces = longName;
+  const sidebar = sidebarHidden ? 0 : 268, window = glassSizes.row + sidebar + 162, center = sheetCenter(layout(), window);
+  const cx = makeCx();
+  const tabs = view({ ...TOOLBAR, restore_sidebar: false }, cx);
+  const first = measuredAt(tabs, cx, 1, glassSizes);
+  const bar = find(first, "sheet-tab-row"), lead = find(first, "toolbar-lead");
+  assert.equal(find(first, "restore-sidebar"), null);
+  assert.ok(face(lead).ids.includes("toolbar-title"));
+  assert.equal(toolbarLeft(layout()) + callArg(bar, "pl"), sheetLeft(layout()));
+  const filled = { ...glassSizes, lead: maxWidth(find(first, "toolbar-title")) };
+  const root = measuredAt(tabs, cx, 1, filled);
+  const start = capsuleStart(root, filled);
+  assert.ok(Math.abs(sidebar + start + filled.capsule / 2 - center) < 0.5, String(start));
+  assert.equal(start - (callArg(find(root, "sheet-tab-row"), "pl") + filled.lead), 2 * GAP);
 });
 
 test("in the toolbar style, the subtitle gives way before the space name: the name keeps its width up to the heading's room less the subtitle's gap, and only the subtitle shrinks below its text", () => {
@@ -989,6 +1009,19 @@ for (const [style, props] of STYLES) {
     commands = [];
     handler(find(root, "restore-sidebar"), "on_click")({}, cx);
     assert.deepEqual(commands, [["layout.resize", { id: "sidebar", px: 268 }], ["layout.show", { id: "sidebar" }], ["layout.hide", { id: "sheet-left-margin" }]]);
+  });
+
+  test(`in ${style}, restore_sidebar false keeps the Show sidebar button out of the row and out of the keyboard's stops while the sidebar is hidden`, () => {
+    host.layout = () => layoutWith({ sidebarHidden: true });
+    const cx = makeCx();
+    const tabs = view({ ...props, restore_sidebar: false }, cx);
+    const root = tabs.render(cx);
+    assert.equal(find(root, "restore-sidebar"), null);
+    assert.ok(find(root, "tab-new"));
+    assert.ok(!tabs.controls.some((c) => c.id === "restore-sidebar"));
+    const kept = view({ ...props, restore_sidebar: true }, cx);
+    assert.ok(find(kept.render(cx), "restore-sidebar"));
+    assert.ok(kept.controls.some((c) => c.id === "restore-sidebar"));
   });
 
   test(`in ${style}, window controls show only when the window asks for them, and each runs its window command`, () => {

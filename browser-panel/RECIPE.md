@@ -289,6 +289,13 @@ look in that tab bar:
   label and a tooltip. The shown panel's button has a 4px `accent` dot under
   its icon, and its spoken label ends in ", shown" (in the sheet style too).
   Every other function is as in the sheet style.
+- **No Show sidebar button**, in `sheet-tabs-browser`, in both styles, with
+  the prop `"restore_sidebar": false`. While the sidebar is hidden the row
+  draws no Show sidebar button, leaves it out of the keyboard's groups, and
+  counts no room for it: the heading's room, the active tab's cap and the
+  row's width check all leave it out. In the toolbar style the heading then
+  starts at the row's leading padding, the sheet's left edge. Any other
+  value, or no prop, keeps the button.
 - **Side panels from another mod**, in `sheet-tabs-browser`, in both styles.
   When any node of the layout runs the `side-panels` mod
   (`glass-layout/mods/side-panels`), the row draws no panel buttons and no
