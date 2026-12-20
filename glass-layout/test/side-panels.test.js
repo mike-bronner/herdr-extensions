@@ -40,6 +40,7 @@ let stored;
 globalThis.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, String(value)) };
 const { default: SidePanels } = await import("../mods/side-panels/main.js");
 const { BINDINGS, landing, openFill } = await import("../mods/side-panels/group.js");
+const { div } = await import("gpui-kit");
 
 const COLORS = ["background", "surface", "foreground", "muted", "accent", "raised", "hover", "selected", "border"];
 const theme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i + 1).padStart(6, "0")}`]));
@@ -181,6 +182,12 @@ function key(panels, keystroke) {
 }
 
 const saved = () => JSON.parse(stored.get("panels") ?? "{}");
+
+test("the test element refuses what Herdr's child() and children() refuse, so a render that passes one fails", () => {
+  for (const bad of [[div()], [], null, undefined, {}]) assert.throws(() => div().child(bad), TypeError);
+  for (const bad of [[[div()]], [null], [undefined], [{}], null, undefined, {}, div()]) assert.throws(() => div().children(bad), TypeError);
+  assert.doesNotThrow(() => div().child(div()).child("a").child(1).child(false).children([div(), "b", 2, true]).children(new Set([div()])));
+});
 
 test("a Pull requests pill follows the panel pills when the panel stack holds pull-requests", () => {
   assert.deepEqual(pills(view().render(cx)), GROUP.map((id) => `panel-${id}`));

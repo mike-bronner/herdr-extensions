@@ -47,6 +47,7 @@ export async function resolve(specifier, context, next) {
 }`)}`);
 
 const { default: Glass } = await import("../mods/glass/main.js");
+const { div } = await import("gpui-kit");
 
 const shell = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "a1", title: "t1", name: null, cwd: "/home/me/shop", branch: null, status: null, program: { name: "zsh", shell: true }, focused: true, zoomed: false, program_background: null, ...extra });
 const chat = (extra = {}) => ({ pane: "c1", terminal: null, mod: "agent-chat", tab: "a1", title: "agent-chat", name: null, cwd: null, status: null, program: null, focused: false, zoomed: false, program_background: null, ...extra });
@@ -91,6 +92,12 @@ function draw({ hovered = false } = {}) {
 const called = (id, method) => globalThis.calls.some(([at, k]) => at === id && k === method);
 const textOf = (id) => globalThis.texts.filter(([at]) => at === id).map(([, text]) => text);
 const click = (id) => globalThis.clicks.get(id)(null, { stop_propagation() {} });
+
+test("the test element refuses what Herdr's child() and children() refuse, so a render that passes one fails", () => {
+  for (const bad of [[div()], [], null, undefined, {}]) assert.throws(() => div().child(bad), TypeError);
+  for (const bad of [[[div()]], [null], [undefined], [{}], null, undefined, {}, div()]) assert.throws(() => div().children(bad), TypeError);
+  assert.doesNotThrow(() => div().child(div()).child("a").child(1).child(false).children([div(), "b", 2, true]).children(new Set([div()])));
+});
 
 test("a block with no pane in its props draws no header", () => {
   shownProps = {};
