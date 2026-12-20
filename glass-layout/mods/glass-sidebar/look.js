@@ -11,6 +11,7 @@ export const STATUS = { blocked: "Needs you", working: "Working", done: "Done", 
 
 const translucent = color => /^#[0-9a-f]{8}$/i.test(color ?? "") && !/ff$/i.test(color);
 export const grounded = t => translucent(t.background) ? { ...t, background: t.surface } : t;
+export const veil = t => /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(t.surface ?? "") ? `${t.surface.slice(0, 7)}f2` : t.popover;
 
 const BLACK = ["#000000", "#ffffff"];
 const BRAND = new Map(Object.entries({

@@ -14,11 +14,11 @@ The previews are screen captures of a live test window with made-up spaces, agen
 - `layouts/glass.svg`: the small picture Settings shows for it.
 - `themes/glass-light.json` and `themes/glass-dark.json`: the two themes. The layout picks one by the system's light or dark mode.
 - `mods/glass`: the layout's own mod, for everything that belongs to the layout. Today it draws the header of every pane, terminal or chat.
-- `mods/glass-sidebar`: the left sidebar and the drawer that stands in for it while it is collapsed. See "The sidebar" below.
+- `mods/glass-sidebar`: the left sidebar, the rail it narrows to while it is collapsed, and the overlay that shows the full sidebar while the pointer is on the rail. See "The sidebar" below.
 - `mods/side-panels`: the Files, Changes, Browser and Pull requests buttons at the end of the top bar. See "The side panel buttons" below.
 - `install.sh`: the install step.
 - `RECIPE.md`: the brief to build the layout from scratch, with every size and color.
-- `test/`: checks that the layout keeps the functions listed below, that the side panel buttons work, that the sidebar groups, folds and opens panes and that its drawer shows only while it is collapsed, that the pane header works and draws the controls other mods publish, that the install step installs every mod, that the cards stay opaque, and that both themes pass WCAG contrast on the cards. Run `node --test` in this folder.
+- `test/`: checks that the layout keeps the functions listed below, that the side panel buttons work, that the sidebar groups, folds and opens panes, that it narrows to a rail when collapsed and opens its hover overlay from the rail, that the pane header works and draws the controls other mods publish, that the install step installs every mod, that the cards stay opaque, and that both themes pass WCAG contrast on the cards. Run `node --test` in this folder.
 
 Beside its own mods, Glass uses the mods of Mike's "mine" layout for usage, tabs, files, changes, the browser panel, pull requests, desktop notifications, the Dock badge and the copy indicator. The sidebar's computer button opens the machine menu of Herdr's `sheet-side`.
 
@@ -32,29 +32,29 @@ From top to bottom:
 
 - **The controls.** One capsule of four icon buttons beside the macOS window buttons: collapse the sidebar, the command palette, Settings, and the computer. The palette button only opens the palette. The computer button opens Herdr's machine menu, the same one the old footer opened, and its label names the shown space's machine. Settings carries a dot when an update is ready. Each button has a spoken label and a tooltip. This row moves the window when dragged.
 - **The inbox.** Every pane that is not idle, in three groups: Needs you, Working and Done. A group with no panes is not shown. Each row shows the pane's title, its project (the space) and branch, how long since its status changed when Herdr knows that, and its status mark. Herdr gives a status only to agents, so a plain terminal always sits with its project's idle panes.
-- **Idle, by project.** Every space, in Herdr's order, with its mark and a count of its idle panes by kind, such as "2 agents · 1 shell". A project starts folded. A click unfolds it to show its idle panes, under a branch label for each branch when they are on more than one branch. The fold is kept in shared state, so it survives a restart and the drawer shows the same fold. A project with no idle panes still shows, folded, and a click on it shows its space.
+- **Idle, by project.** Every space, in Herdr's order, with its mark and a count of its idle panes by kind, such as "2 agents · 1 shell". A project starts folded. A click unfolds it to show its idle panes, under a branch label for each branch when they are on more than one branch. The fold is kept in shared state, so it survives a restart and the rail and its overlay show the same fold. A project with no idle panes still shows, folded, and a click on it shows its space.
 - **Usage.** One ring per account around the provider's logo, filled to the account's worst limit, with its reset beside it. The ring takes the usage colour, which shows how full the account is. The logo keeps the provider's brand colour, and a black mark draws in its white or light variant on the dark theme. The figures come from the `usage` mod, which Glass runs as a headless block: it still asks every machine, and shares one entry per account under `usage.rings`. An entry holds only the product name, logo, percent, reset, colour and whether it is stale, so no email or machine name reaches shared state. The sidebar builds each ring's tooltip and spoken label from those fields, and draws a ring only when its logo is one the `usage` mod ships.
 
 A click on any pane row shows the pane's space and tab and focuses the pane. The selected pane's row is white, like the selected tab. The sidebar also gives each new space a colour for its mark, and publishes the agents in the order it shows them, so `agent.next` follows the list.
 
-Keyboard: **Focus sidebar** in the command palette gives the list the keyboard, or the drawer while the sidebar is collapsed. `pane.go` left from the leftmost pane gives the list the keyboard, and `pane.go` up from it gives the controls the keyboard. In the list, Up and Down move between rows, Right and Left unfold and fold a project, and Enter or Space opens a row. In the controls, Left and Right move between buttons and Enter or Space presses one. Escape gives the keyboard back to the panes. The control or row that has the keyboard shows the frosted `halo` ring.
+Keyboard: **Focus sidebar** in the command palette gives the list the keyboard, or the rail while the sidebar is collapsed. `pane.go` left from the leftmost pane gives the list the keyboard, and `pane.go` up from it gives the controls the keyboard. In the list, Up and Down move between rows, Right and Left unfold and fold a project, and Enter or Space opens a row. In the controls, Left and Right move between buttons and Enter or Space presses one. Escape gives the keyboard back to the panes. The control or row that has the keyboard shows the frosted `halo` ring.
 
-### Collapsed: the drawer
+### Collapsed: the rail
 
-The collapse button hides the sidebar column and shows the sheet's 76px left margin. In its place a Herdr floating drawer, on the left edge of the body under the top bar, shows a strip 56px wide:
+The collapse button narrows the sidebar column to a rail, 76px on macOS for the window buttons and 44px elsewhere. The rail is the same glass as the open sidebar, with no panel, frame or shadow of its own. The window buttons keep the top row. Under them, from top to bottom:
 
 - the four controls, upright, with the expand button on top,
-- one tile per inbox pane, with its status badge,
-- one mark per project, with a count of its idle panes,
-- the usage rings.
+- one tile per inbox pane, with its status mark,
+- one mark per project, with a count of its idle panes, and the panes of an unfolded project,
+- the usage rings, at the bottom.
 
-The top bar draws no Show sidebar button, because the drawer's expand button does that job. `ctrl-shift-b` still toggles the sidebar.
+The rail hides the labels. Each icon keeps its spoken label and tooltip, and a click does what the same row does in the open sidebar. The heading capsule starts at the sheet's left edge and the tab capsule stays centered over the sheet, as with the sidebar open. The top bar draws no Show sidebar button, because the rail's expand button does that job.
 
-Hover the strip and the full sidebar slides out over the sheet. The panes keep their size. It slides back a moment after the pointer leaves. Herdr draws a drawer as one fixed layout and never changes it on hover, so each strip icon is the edge end of a full row: the row holds the pane's or project's name, and the controls' row holds each control's name. A click works in the strip and in the full rows alike. While the sidebar is open, the drawer renders nothing, and Herdr hides it. The strip cannot hide too, because it is what the pointer hovers to open the drawer.
+Hover the rail and the full sidebar shows over the sheet, as it looks when open. The panes keep their size. It is a Herdr window overlay with no frame, so it takes no keyboard from the panes. Its fill is the sheet's `surface` at 95%, because the window blur only reaches what is behind the window. It closes when the pointer leaves it or moves past its width, and on a press outside it. A click in it works as in the open sidebar, and its expand button opens the sidebar.
 
-Keyboard: **Focus sidebar** in the command palette gives the drawer the keyboard while the sidebar is collapsed. Up and Down move through the four controls, the inbox panes, the projects and an unfolded project's panes. Enter or Space presses a control or opens a row, Right and Left unfold and fold a project, and Escape gives the keyboard back to the panes. Herdr slides the drawer out only on hover, so with the keyboard the strip shows the `halo` ring on the focused control or row, and each row's spoken label names it.
+Keyboard: **Focus sidebar** in the command palette gives the rail the keyboard while the sidebar is collapsed. Up and Down move through the four controls, the inbox panes, the projects and an unfolded project's panes. Enter or Space presses a control or opens a row, Right and Left unfold and fold a project, and Escape gives the keyboard back to the panes. The focused icon shows the `halo` ring.
 
-The expand button shows the column again and hides the margin. A column that an older Glass folded to a narrow rail opens at its full 268px.
+The expand button widens the column to its full 268px. Herdr's `layout.toggle` for `sidebar` (`ctrl-shift-b` by default) hides the whole column, rail included, and shows it again. The expand button also shows a hidden column.
 
 ## The side panel buttons
 

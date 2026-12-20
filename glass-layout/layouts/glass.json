@@ -115,7 +115,7 @@
       "size": {
         "px": 268
       },
-      "min": 160,
+      "min": 44,
       "max": 480,
       "resizable": false,
       "children": [
@@ -205,15 +205,6 @@
             0
           ],
           "children": [
-            {
-              "id": "sheet-left-margin",
-              "type": "row",
-              "size": {
-                "px": 76
-              },
-              "hidden": true,
-              "children": []
-            },
             {
               "id": "sheet-split",
               "type": "row",
@@ -365,20 +356,6 @@
                 "px": 10
               },
               "children": []
-            }
-          ],
-          "floating": [
-            {
-              "id": "sidebar-drawer",
-              "content": {
-                "mod": "glass-sidebar",
-                "props": {
-                  "part": "drawer"
-                }
-              },
-              "edge": "left",
-              "align": "start",
-              "peek": 56
             }
           ]
         },

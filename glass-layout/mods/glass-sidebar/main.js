@@ -1,15 +1,13 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, layout, nextCommand, openOverlay, panes, placement, props, run, setAgentOrder, setShared, settings, spaces, theme, updates, window } from "herdr";
-import { COLORS, SIDEBAR, age, collapse, collapsed, expand, findNode, gather, isOpen, openProjects, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { HALO, STATUS, glyph, grounded, halo, programIcon, projectMark, ringLabel, statusMark, usageRing } from "./look.js";
+import { agents, checking, closeOverlay, layout, nextCommand, openOverlay, panes, props, run, setAgentOrder, setShared, settings, spaces, theme, updates, window } from "herdr";
+import { COLORS, WIDTH, age, collapse, collapsed, expand, gather, isOpen, openProjects, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
+import { HALO, STATUS, glyph, grounded, halo, programIcon, projectMark, statusMark, usageRing, veil } from "./look.js";
 
-const PARTS = ["top", "list", "drawer"];
+const PARTS = ["top", "list", "peek"];
 const REACH = "keyboard";
 const LIGHTS = 64;
-const CELL = 48;
-const DRAWER = 284;
-const ABOVE = 100;
+const TOP = 46;
 const stop = (_e, cx) => cx.stop_propagation();
 const where = r => [r.project, r.branch].filter(Boolean).join(" · ");
 const projectLabel = (p, open) => [p.name, p.count, p.idle.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
@@ -23,7 +21,10 @@ export default class GlassSidebar extends View {
     this.scroll = ScrollHandle.new();
     this.at = 0;
     this.stops = [];
-    if (checking() || !this.part) return;
+    this.rail = false;
+    this.peeked = null;
+    this.shut = false;
+    if (checking() || !this.part || this.part === "peek") return;
     cx.spawn(async cx => {
       for (;;) {
         if (!this.takes(await nextCommand())) continue;
@@ -33,10 +34,14 @@ export default class GlassSidebar extends View {
     });
   }
 
+  close() {
+    if (this.peeked) closeOverlay(this.peeked);
+    this.peeked = null;
+  }
+
   takes(command) {
-    const shut = collapsed(layout());
-    if (command === "focus") return this.part !== "drawer" || shut;
-    return command === REACH && this.part === (shut ? "drawer" : "list");
+    if (command === "focus") return this.part === "list" || !collapsed(layout());
+    return command === REACH && this.part === "list";
   }
 
   key(e, cx) {
@@ -48,7 +53,7 @@ export default class GlassSidebar extends View {
     else if (e.key === "escape") run("pane.go", { direction: "right" });
     else if (e.key === forward && this.at < last) this.at++;
     else if (e.key === back && this.at > 0) this.at--;
-    else if (e.key === back && this.part === "list") run("pane.go", { direction: "up" });
+    else if (e.key === back && this.part === "list" && !this.rail) run("pane.go", { direction: "up" });
     else if (!vertical && e.key === "down") run("pane.go", { direction: "down" });
     else if (vertical && (e.key === "left" || e.key === "right") && here.fold) here.fold(e.key === "right");
     else return;
@@ -100,19 +105,20 @@ export default class GlassSidebar extends View {
         .when(Boolean(c.dot), el => el.child(div().absolute().top(4).right(5).size(5).rounded_full().bg(t.accent))), 14, c.label, c.act)));
   }
 
-  top(t) {
+  top(t, keyboard = true) {
     const root = layout(), w = window();
-    const node = findNode(root, SIDEBAR);
-    if (node && !node.hidden && !(node.size?.px >= 160) && !this.healed && !checking()) {
-      this.healed = true;
-      expand(root);
+    const rail = collapsed(root);
+    if (keyboard && rail) {
+      this.settle([]);
+      return div();
     }
     const lights = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && Array.isArray(root?.traffic_lights);
     const lead = lights ? (root.traffic_lights[0] + LIGHTS) / (Number(settings()?.zoom) || 1) + 12 : 12;
-    const controls = this.controls(true);
+    const controls = this.controls(!rail);
+    const row = h_flex().id("glass-sidebar-top").relative().size_full().pl(lead).pr(12).items_center();
+    if (!keyboard) return row.child(this.pill(t, controls, false));
     this.settle(controls);
-    return this.keyed(h_flex().id("glass-sidebar-top").relative().size_full().pl(lead).pr(12).items_center())
-      .child(this.pill(t, controls, false));
+    return this.keyed(row).child(this.pill(t, controls, false));
   }
 
   heading(t, id, title, n, urgent = false) {
@@ -206,14 +212,15 @@ export default class GlassSidebar extends View {
     setAgentOrder(addresses);
   }
 
-  list(t) {
+  list(t, keyboard = true) {
     const { data, colors } = this.data();
-    this.order(data);
+    if (keyboard) this.order(data);
     const entries = this.entries(t, data, colors);
-    this.settle(entries.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : []));
+    if (keyboard) this.settle(entries.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : []));
     const rings = usageRings();
-    return this.keyed(v_flex().id("glass-sidebar-list").relative().size_full().min_h(0))
-      .child(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pb(8).gap(2).overflow_y_scrollbar().track_scroll(this.scroll)
+    const body = v_flex().id("glass-sidebar-list").relative().size_full().min_h(0);
+    return (keyboard ? this.keyed(body) : body)
+      .child(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pb(8).gap(2).overflow_y_scrollbar().when(keyboard, el => el.track_scroll(this.scroll))
         .children(entries.map(e => e.draw())))
       .when(rings.length > 0, el => el.child(h_flex().id("glass-sidebar-usage").flex_none().flex_wrap().px(14).pt(8).pb(12).gap(10)
         .children(rings.map((a, i) => h_flex().id(`usage-cell-${i}`).gap(6).items_center()
@@ -221,70 +228,74 @@ export default class GlassSidebar extends View {
           .when(Boolean(a.reset), el => el.child(div().text_size(11).text_color(t.dim).child(a.reset)))))));
   }
 
-  drawerRow(t, id, cell, body, label, act, right) {
-    const face = h_flex().pr(10).items_center().rounded(8).when(right, el => el.flex_row_reverse().pr(0).pl(10))
-      .child(h_flex().w(CELL).py(3).flex_none().justify_center().child(cell))
-      .child(v_flex().flex_1().min_w(0).children(body));
-    if (!act) return face.id(id).flex_none().accessibility_label(label).tooltip(label);
-    return this.pressable(t, id, face.hover(s => s.bg(t.hover)), 8, label, act);
-  }
-
-  drawerTile(t, r) {
+  tile(t, r) {
     const mark = statusMark(t, r.status);
     return div().relative().size(36).flex_none().flex().items_center().justify_center().rounded(10)
-      .bg(r.selected ? t.background : t.raised).child(programIcon(t, r, 18))
-      .when(Boolean(mark), el => el.child(div().id(`drawer-mark-${r.pane}`).absolute().top(-3).right(-3).child(mark)));
+      .bg(r.selected ? t.background : t.hover).child(programIcon(t, r, 18))
+      .when(Boolean(mark), el => el.child(div().id(`rail-mark-${r.pane}`).absolute().top(-3).right(-3).child(mark)));
   }
 
-  drawer(t) {
-    if (!collapsed(layout())) return div();
-    const right = placement()?.edge === "right";
+  mark(t, p, color) {
+    return projectMark(t, p, color, 28).relative()
+      .when(p.idle.length > 0, el => el.child(h_flex().absolute().bottom(-5).right(-6).h(15).min_w(15).px(3).rounded(8).bg(t.popover)
+        .border_1().border_color(t.border).items_center().justify_center().text_size(9.5).font_semibold().text_color(t.foreground)
+        .child(String(p.idle.length))));
+  }
+
+  peek() {
+    if (this.peeked) closeOverlay(this.peeked);
+    this.peeked = openOverlay({ mod: "glass-sidebar", kind: "window", frame: "none", props: { part: "peek" }, at: { x: 0, y: 0 }, width: WIDTH, height: 1 });
+  }
+
+  railView(t) {
     const { data, colors } = this.data();
-    const open = openProjects(), now = Date.now();
-    const zoom = Number(settings()?.zoom) || 1;
-    const room = globalThis.window?.viewport_size?.()?.height;
-    const height = Number.isFinite(room) && room > 0 ? Math.max(200, room / zoom - ABOVE) : null;
-    const controls = this.controls(false);
-    const text = (title, sub) => [div().truncate().text_size(12.5).font_medium().text_color(t.foreground).child(title),
-      ...(sub ? [div().truncate().text_size(11).text_color(t.dim).child(sub)] : [])];
-    const line = id => div().id(id).flex_none().mx(12).my(4).h(1).bg(t.border);
-    const rows = [];
-    const add = (draw, stop) => rows.push({ draw, stop });
-    for (const r of data.inbox.flatMap(g => g.rows)) add(() => this.drawerRow(t, `drawer-row-${r.pane}`, this.drawerTile(t, r),
-      text(r.title, [where(r), this.timeOf(r, now)].filter(Boolean).join(" · ")), rowLabel(r), () => showPane(r), right), { id: `drawer-row-${r.pane}`, act: () => showPane(r) });
-    if (rows.length) add(() => line("drawer-line-tree"));
+    this.order(data);
+    const open = openProjects(), controls = this.controls(false), rows = [];
+    const add = (id, face, label, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act), stop: { id, act, fold } });
+    for (const r of data.inbox.flatMap(g => g.rows)) add(`rail-row-${r.pane}`, this.tile(t, r), rowLabel(r), () => showPane(r));
+    if (rows.length) rows.push({ draw: () => div().id("rail-gap").flex_none().h(6) });
     for (const p of data.projects) {
       const unfolded = isOpen(p, open), own = this.projectStop(p, unfolded);
-      const mark = () => projectMark(t, p, colors[p.id], 28).relative()
-        .when(p.idle.length > 0, el => el.child(h_flex().absolute().bottom(-5).right(-6).h(15).min_w(15).px(3).rounded(8).bg(t.popover)
-          .border_1().border_color(t.border).items_center().justify_center().text_size(9.5).font_semibold().text_color(t.foreground)
-          .child(String(p.idle.length))));
-      add(() => this.drawerRow(t, `drawer-project-${p.id}`, mark(), text(p.name, p.count), projectLabel(p, unfolded), own.act, right),
-        { id: `drawer-project-${p.id}`, ...own });
-      if (!unfolded) continue;
-      for (const r of p.idle) add(() => this.drawerRow(t, `drawer-row-${r.pane}`, programIcon(t, r, 14),
-        text(r.title, [r.branch, this.timeOf(r, now)].filter(Boolean).join(" · ")), rowLabel(r), () => showPane(r), right), { id: `drawer-row-${r.pane}`, act: () => showPane(r) });
+      add(`rail-project-${p.id}`, this.mark(t, p, colors[p.id]), projectLabel(p, unfolded), own.act, own.fold);
+      if (unfolded) for (const r of p.idle) add(`rail-row-${r.pane}`, div().size(28).flex().items_center().justify_center().rounded(8)
+        .when(r.selected, el => el.bg(t.background)).child(programIcon(t, r, 14)), rowLabel(r), () => showPane(r));
     }
     this.settle([...controls.map(c => ({ id: c.id, act: c.act })), ...rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : [])]);
-    const head = h_flex().id("drawer-controls").flex_none().items_start().when(right, el => el.flex_row_reverse())
-      .child(h_flex().w(CELL).flex_none().justify_center().child(this.pill(t, controls, true)))
-      .child(v_flex().flex_1().min_w(0).py(4).gap(HALO).children(controls.map(c => h_flex().id(`${c.id}-name`).h(28).items_center()
-        .when(right, el => el.justify_end().pr(10)).text_size(12).text_color(t.muted).child(c.label))));
     const rings = usageRings();
-    return this.keyed(v_flex().id("glass-sidebar-drawer").relative().w(DRAWER).when(height !== null, el => el.h(height)).py(8).rounded(10).bg(t.popover))
-      .child(head)
-      .child(line("drawer-line-inbox"))
-      .child(v_flex().id("drawer-rows").when(height !== null, el => el.flex_1().min_h(0)).gap(4).overflow_y_scrollbar().track_scroll(this.scroll)
+    return this.keyed(v_flex().id("glass-sidebar-rail").relative().size_full().min_h(0).items_center().pt(4)
+      .on_hover(hovered => { if (hovered) this.peek(); }))
+      .child(this.pill(t, controls, true))
+      .child(v_flex().id("rail-rows").flex_1().min_h(0).w_full().items_center().py(10).gap(6).overflow_y_scrollbar().track_scroll(this.scroll)
         .children(rows.map(e => e.draw())))
-      .when(rings.length > 0, el => el.child(line("drawer-line-usage")).child(v_flex().id("drawer-usage").flex_none().gap(4)
-        .children(rings.map((a, i) => this.drawerRow(t, `drawer-usage-${i}`, usageRing(t, a, 28, `drawer-ring-${i}`), text(a.name, a.reset), ringLabel(a), null, right)))));
+      .when(rings.length > 0, el => el.child(v_flex().id("rail-usage").flex_none().items_center().pb(12).gap(8)
+        .children(rings.map((a, i) => usageRing(t, a, 28, `rail-ring-${i}`)))));
+  }
+
+  peekView(t) {
+    const shut = () => {
+      if (this.shut) return;
+      this.shut = true;
+      closeOverlay(props()?.overlay);
+    };
+    if (!collapsed(layout())) {
+      shut();
+      return div();
+    }
+    return v_flex().id("glass-sidebar-peek").size_full().bg(veil(t))
+      .on_hover(hovered => { if (!hovered) shut(); })
+      .on_window_mouse_move(e => { if (e.position.x / (Number(settings()?.zoom) || 1) >= WIDTH) shut(); })
+      .on_mouse_down_out(shut)
+      .on_mouse_down("left", stop)
+      .child(div().id("glass-sidebar-peek-top").flex_none().h(TOP).child(this.top(t, false)))
+      .child(div().id("glass-sidebar-peek-list").flex_1().min_h(0).child(this.list(t, false)));
   }
 
   render() {
     const t = grounded(theme());
+    this.rail = collapsed(layout());
     if (this.part === "top") return this.top(t);
-    if (this.part === "list") return this.list(t);
-    if (this.part === "drawer") return this.drawer(t);
+    if (this.part === "list") return this.rail ? this.railView(t) : this.list(t);
+    if (this.part === "peek") return this.peekView(t);
     return div();
   }
 }

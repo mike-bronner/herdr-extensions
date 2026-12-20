@@ -105,7 +105,7 @@ test("the top bar asks sheet-tabs-browser for its toolbar style", () => {
   assert.equal(byId.get("tabs").content.props?.style, "toolbar");
 });
 
-test("the top bar draws no Show sidebar button, since the drawer's toggle brings a collapsed sidebar back", () => {
+test("the top bar draws no Show sidebar button, since the rail's toggle brings a collapsed sidebar back", () => {
   assert.equal(byId.get("tabs").content.props?.restore_sidebar, false);
 });
 
@@ -133,15 +133,16 @@ test("the toolbar block's window insets count the sidebar on the left and the si
   assert.deepEqual(windowInsets(layout), { left: byId.get("sidebar").size.px, right: byId.get("side-panels").size.px });
 });
 
-for (const sidebarHidden of [false, true]) for (const panel of [null, byId.get("panel").size.px, 640]) test(`the tab capsule centres over the sheet with the sidebar ${sidebarHidden ? "hidden" : "shown"} and ${panel ? `a ${panel}px side panel open` : "no side panel open"}`, () => {
+const RAILS = [76, 44];
+
+for (const sidebar of [null, ...RAILS]) for (const panel of [null, byId.get("panel").size.px, 640]) test(`the tab capsule centres over the sheet with the sidebar ${sidebar ? `collapsed to a ${sidebar}px rail` : "open"} and ${panel ? `a ${panel}px side panel open` : "no side panel open"}`, () => {
   const shaped = structuredClone(layout);
   const find = (id) => nodes(shaped).find((n) => n.id === id);
-  find("sidebar").hidden = sidebarHidden;
-  find("sheet-left-margin").hidden = !sidebarHidden;
+  if (sidebar) find("sidebar").size = { px: sidebar };
   find("panel").hidden = !panel;
   if (panel) find("panel").size = { px: panel };
   const window = 2000, toolbar = windowInsets(shaped);
-  const sheetLeft = sidebarHidden ? find("sheet-left-margin").size.px : find("sidebar").size.px;
+  const sheetLeft = sidebar ?? byId.get("sidebar").size.px;
   const sheetRight = window - find("sheet-right-margin").size.px - (panel ?? 0);
   const row = { width: window - toolbar.left - toolbar.right, left: sheetInset(shaped), right: 12, lead: 150, trail: 0, capsule: 300 };
   const first = row.left + row.lead + 2 * GAP, last = row.width - row.right - GAP - row.capsule;
@@ -151,13 +152,10 @@ for (const sidebarHidden of [false, true]) for (const panel of [null, byId.get("
   assert.equal(toolbar.left + start + row.capsule / 2, (sheetLeft + sheetRight) / 2);
 });
 
-for (const sidebarHidden of [false, true]) test(`the heading's leading edge meets the sheet's left edge${sidebarHidden ? " with the sidebar hidden and the sheet's left margin shown" : " with the sidebar shown"}`, () => {
+for (const sidebar of [null, ...RAILS]) test(`the heading's leading edge meets the sheet's left edge with the sidebar ${sidebar ? `collapsed to a ${sidebar}px rail` : "open"}`, () => {
   const shaped = structuredClone(layout);
-  const find = (id) => nodes(shaped).find((n) => n.id === id);
-  find("sidebar").hidden = sidebarHidden;
-  find("sheet-left-margin").hidden = !sidebarHidden;
-  const sheetEdge = byId.get(sidebarHidden ? "sheet-left-margin" : "sidebar").size.px;
-  assert.equal(windowInsets(shaped).left + sheetInset(shaped), sheetEdge);
+  if (sidebar) nodes(shaped).find((n) => n.id === "sidebar").size = { px: sidebar };
+  assert.equal(windowInsets(shaped).left + sheetInset(shaped), sidebar ?? byId.get("sidebar").size.px);
 });
 
 test("the sidebar holds only the control pill above the pane list, so no separate Spaces or Agents list remains", () => {
@@ -178,24 +176,19 @@ test("the usage block gathers headless and takes no room, so the rings come from
   assert.ok(!byId.get("sidebar").children.some((n) => n.content?.mod === "usage"));
 });
 
-test("the body under the top bar floats the sidebar drawer at its left edge as a peek drawer that runs glass-sidebar's drawer part", () => {
-  const drawers = nodes(layout).flatMap((n) => n.floating ?? []);
-  assert.equal(drawers.length, 1);
-  const [drawer] = drawers;
-  assert.ok(byId.get("work-body").floating.includes(drawer));
-  assert.equal(drawer.edge, "left");
-  assert.ok(drawer.peek > 0);
-  assert.equal(drawer.content.mod, "glass-sidebar");
-  assert.equal(drawer.content.props?.part, "drawer");
+test("no floating block remains in the layout, so nothing but the rail stands in for a collapsed sidebar, and no margin beside the sheet waits for one", () => {
+  assert.deepEqual(nodes(layout).flatMap((n) => n.floating ?? []), []);
+  assert.deepEqual(byId.get("work-body").children.map((n) => n.id), ["sheet-split", "sheet-right-margin"]);
 });
 
-test("the sheet's left margin, which shows while the sidebar is collapsed, is wider than the drawer's peek, so the strip sits beside the sheet", () => {
-  const [drawer] = byId.get("work-body").floating;
-  assert.ok(byId.get("sheet-left-margin").size.px > drawer.peek);
-  assert.equal(byId.get("sheet-left-margin").hidden, true);
+test("the sidebar column starts open and lets the mod narrow it to either rail width Herdr folds to", () => {
+  const sidebar = byId.get("sidebar");
+  assert.ok(sidebar.size.px >= 160);
+  assert.notEqual(sidebar.hidden, true);
+  for (const px of RAILS) assert.ok((sidebar.min ?? 0) <= px, `min ${sidebar.min} keeps the column wider than ${px}px`);
 });
 
-test("Settings keeps the Pane gaps option, and no sidebar option, since the sidebar collapses to its drawer", () => {
+test("Settings keeps the Pane gaps option, and no sidebar option, since the sidebar collapses to its rail", () => {
   assert.deepEqual(Object.keys(layout.options), ["pane_gaps"]);
   const gaps = layout.options.pane_gaps;
   assert.deepEqual(gaps.choices.map((c) => c.value), ["off", "4", "8", "12"]);

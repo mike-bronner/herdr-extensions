@@ -1,12 +1,12 @@
-import { run, setShared, shared } from "herdr";
+import { run, setShared, shared, window } from "herdr";
 
 export const INBOX = ["blocked", "working", "done"];
 export const OPEN = "glass-sidebar.open";
 export const COLORS = "space.colors";
 export const RINGS = "usage.rings";
 export const SIDEBAR = "sidebar";
-export const MARGIN = "sheet-left-margin";
 export const WIDTH = 268;
+export const OPEN_MIN = 160;
 
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
@@ -143,16 +143,19 @@ export function findNode(node, id) {
   return null;
 }
 
-export const collapsed = root => findNode(root, SIDEBAR)?.hidden === true;
+export function collapsed(root) {
+  const node = findNode(root, SIDEBAR), px = node?.size?.px;
+  return Boolean(node) && !node.hidden && Number.isFinite(px) && px < OPEN_MIN;
+}
+
+export const railWidth = () => window()?.platform === "macos" ? 76 : 44;
 
 export function collapse() {
-  run("layout.hide", { id: SIDEBAR });
-  run("layout.show", { id: MARGIN });
+  run("layout.resize", { id: SIDEBAR, px: railWidth() });
 }
 
 export function expand(root) {
-  const width = findNode(root, SIDEBAR)?.size?.px;
-  if (!(width >= 160)) run("layout.resize", { id: SIDEBAR, px: WIDTH });
-  run("layout.show", { id: SIDEBAR });
-  run("layout.hide", { id: MARGIN });
+  const node = findNode(root, SIDEBAR);
+  if (!(node?.size?.px >= OPEN_MIN)) run("layout.resize", { id: SIDEBAR, px: WIDTH });
+  if (node?.hidden) run("layout.show", { id: SIDEBAR });
 }
