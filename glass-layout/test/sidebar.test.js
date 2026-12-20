@@ -752,7 +752,16 @@ test("hovering the rail opens the full sidebar at the window's left edge as a fr
   assert.equal(spec.kind, "window");
   assert.deepEqual(spec.at, { x: 0, y: 0 });
   assert.equal(spec.width, tree().children[0].size.px);
+  assert.equal(spec.height, 1);
   assert.deepEqual(commands, []);
+});
+
+test("the rail sits on the sidebar's glass without a panel of its own: its root gets no background, border or shadow", () => {
+  shownLayout = tree(RAIL);
+  draw(mount().view);
+  const log = globalThis.logs.get("glass-sidebar-rail");
+  assert.ok(log);
+  assert.deepEqual(log.filter(([k]) => /^(bg|background|border|shadow)/.test(k)), []);
 });
 
 test("a new hover on the rail replaces the overlay it opened before, and the rail closes its overlay when Herdr closes the rail", () => {
@@ -813,6 +822,31 @@ test("the hover overlay closes when the pointer moves past its width at any zoom
   draw(mount("peek", { overlay: "o2" }).view);
   globalThis.outs.get("glass-sidebar-peek")({}, {});
   assert.deepEqual(closed, ["o2"]);
+});
+
+test("no press of any mouse button on the hover overlay reaches Herdr's window drag, because the overlay's root stops each one", () => {
+  shownLayout = tree(RAIL);
+  draw(mount("peek", { overlay: "o1" }).view);
+  const downs = globalThis.logs.get("glass-sidebar-peek").filter(([k]) => k === "on_mouse_down");
+  for (const button of ["left", "right", "middle", "back", "forward"]) {
+    const handlers = downs.filter(([, b]) => b === button);
+    assert.equal(handlers.length, 1, button);
+    let stopped = 0;
+    handlers[0][2]({ button }, { stop_propagation: () => stopped++ });
+    assert.equal(stopped, 1, button);
+  }
+});
+
+test("the hover overlay's fill falls back to the theme's popover when the surface is not a hex colour, and leaves it when the surface is one", () => {
+  shownLayout = tree(RAIL);
+  for (const surface of [undefined, null, "", "transparent", "rgb(1, 2, 3)", "#abc", "#12345", "#1234567", "1234567"]) {
+    const colors = { background: "#ffffff", surface, popover: "#popover" };
+    assert.equal(veil(colors), "#popover", String(surface));
+    globalThis.host.theme = () => colors;
+    draw(mount("peek", { overlay: "o1" }).view);
+    assert.equal(globalThis.logs.get("glass-sidebar-peek").find(([k]) => k === "bg")[1], "#popover", String(surface));
+  }
+  for (const surface of ["#123456", "#123456cc", "#ABCDEF"]) assert.notEqual(veil({ surface, popover: "#popover" }), "#popover", surface);
 });
 
 test("the hover overlay closes itself and draws nothing once the sidebar is open again", () => {

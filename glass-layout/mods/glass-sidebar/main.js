@@ -9,6 +9,7 @@ const REACH = "keyboard";
 const LIGHTS = 64;
 const TOP = 46;
 const stop = (_e, cx) => cx.stop_propagation();
+const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const where = r => [r.project, r.branch].filter(Boolean).join(" · ");
 const projectLabel = (p, open) => [p.name, p.count, p.idle.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
 const rowLabel = r => [r.title, r.project, r.branch, STATUS[r.status]].filter(Boolean).join(", ");
@@ -281,11 +282,10 @@ export default class GlassSidebar extends View {
       shut();
       return div();
     }
-    return v_flex().id("glass-sidebar-peek").size_full().bg(veil(t))
+    return BUTTONS.reduce((el, button) => el.on_mouse_down(button, stop), v_flex().id("glass-sidebar-peek").size_full().bg(veil(t))
       .on_hover(hovered => { if (!hovered) shut(); })
       .on_window_mouse_move(e => { if (e.position.x / (Number(settings()?.zoom) || 1) >= WIDTH) shut(); })
-      .on_mouse_down_out(shut)
-      .on_mouse_down("left", stop)
+      .on_mouse_down_out(shut))
       .child(div().id("glass-sidebar-peek-top").flex_none().h(TOP).child(this.top(t, false)))
       .child(div().id("glass-sidebar-peek-list").flex_1().min_h(0).child(this.list(t, false)));
   }
