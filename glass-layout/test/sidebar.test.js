@@ -4,14 +4,18 @@ import { register } from "node:module";
 import { readFileSync } from "node:fs";
 
 const element = `
+const childable = (c) => ["string", "number", "boolean"].includes(typeof c) || (typeof c === "function" && Array.isArray(c.__log));
+const refuse = (c) => { throw new TypeError("child(value) expects an element, a string, or an entity, got " + (Array.isArray(c) ? "an array" : typeof c)); };
 const make = (kind, arg) => {
   let id = null;
   const log = [[kind, arg]];
   const el = new Proxy(function () {}, {
     get: (_t, k) => {
-      if (k === "then") return undefined;
+      if (k === "then" || typeof k === "symbol") return undefined;
       if (k === "__log") return log;
       return (...args) => {
+        if (k === "child" && !childable(args[0])) refuse(args[0]);
+        if (k === "children") { if (typeof args[0]?.[Symbol.iterator] !== "function") refuse(args[0]); args[0] = [...args[0]]; args[0].filter((c) => !childable(c)).forEach(refuse); }
         log.push([k, ...args.map((a) => (typeof a === "function" && a.__log) || a)]);
         if (k === "id") { id = args[0]; globalThis.ids.push(id); globalThis.logs.set(id, log); }
         if (k === "when") return args[0] ? args[1](el) : el;
@@ -44,6 +48,7 @@ export async function resolve(specifier, context, next) {
 }`)}`);
 
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
+const { div } = await import("gpui-kit");
 const { countText, gather, paneTitle, usageRings } = await import("../mods/glass-sidebar/model.js");
 
 const NOW = 1_800_000_000_000;
@@ -388,7 +393,7 @@ const ringParts = (id) => {
   const log = globalThis.logs.get(id);
   const children = log.filter(([k]) => k === "child").map(([, arg]) => arg);
   const logo = children.find((arg) => Array.isArray(arg) && arg[0][0] === "svg");
-  const arc = children.map((arg) => Array.isArray(arg) && arg.find(([k, a]) => k === "child" && a?.paint)?.[1].paint).find(Boolean);
+  const arc = children.map((arg) => Array.isArray(arg) && arg.find(([k, a]) => k === "child" && Array.isArray(a))?.[1].find(([k]) => k === "bg")?.[1]).find(Boolean);
   return { logo: logo.find(([k]) => k === "text_color")[1], track: log.find(([k]) => k === "border_color")[1], arc };
 };
 const relLuminance = (hex) => {
@@ -404,7 +409,7 @@ test("each ring's logo keeps its provider's colour whatever the account's usage,
   const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
   const heats = ["#22aa44", "#dd2211"];
   const accounts = heats.flatMap((color) => logos.map((logo, i) => ({ name: `A${i}`, logo, percent: 50, color })));
-  globalThis.window = { paint_path: (_path, color) => ({ paint: color }) };
+  globalThis.window = { paint_path: (_path, color) => div().bg(color) };
   try {
     for (const [name, mode, prefix] of [["dark", undefined, "usage-"], ["light", "drawer", "drawer-ring-"]]) {
       globalThis.host.theme = () => glass(name);
@@ -550,6 +555,13 @@ test("with no sidebar in the layout, the drawer renders nothing", () => {
   const { view } = mount("drawer");
   draw(view);
   assert.deepEqual(globalThis.ids, []);
+});
+
+test("the test element refuses what Herdr's child() and children() refuse, so a render that passes one fails", () => {
+  Object.assign(globalThis, { ids: [], texts: [], logs: new Map() });
+  for (const bad of [[div()], [], null, undefined, {}]) assert.throws(() => div().child(bad), TypeError);
+  for (const bad of [[[div()]], [null], [{}], null, div()]) assert.throws(() => div().children(bad), TypeError);
+  assert.doesNotThrow(() => div().child(div()).child("a").child(1).child(false).children([div(), "b"]).children(new Set([div()])));
 });
 
 test("collapsed, the drawer carries the controls, the inbox panes with their status, the project marks and the usage rings", () => {

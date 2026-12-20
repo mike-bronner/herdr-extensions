@@ -2,12 +2,16 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
 
-const element = `const el = (kind, arg) => {
+const element = `const childable = (c) => ["string", "number", "boolean"].includes(typeof c) || Array.isArray(c?.kids);
+const refuse = (c) => { throw new TypeError("child(value) expects an element, a string, or an entity, got " + (Array.isArray(c) ? "an array" : typeof c)); };
+const el = (kind, arg) => {
   const node = { kind, arg, kids: [], ids: [], calls: [], styles: {} };
   const e = new Proxy(node, { get(t, name) {
     if (name in t) return t[name];
-    if (name === "then") return undefined;
+    if (name === "then" || typeof name === "symbol") return undefined;
     return (...a) => {
+      if (name === "child" && !childable(a[0])) refuse(a[0]);
+      if (name === "children") { if (typeof a[0]?.[Symbol.iterator] !== "function") refuse(a[0]); a[0] = [...a[0]]; a[0].filter((c) => !childable(c)).forEach(refuse); }
       t.calls.push([name, ...a]);
       if (name === "id") t.ids.push(a[0]);
       if (name === "child") t.kids.push(a[0]);

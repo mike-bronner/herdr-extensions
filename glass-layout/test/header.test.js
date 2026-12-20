@@ -4,12 +4,17 @@ import { register } from "node:module";
 import { readFileSync } from "node:fs";
 
 const element = `
+const childable = (c) => ["string", "number", "boolean"].includes(typeof c) || (typeof c === "function" && c.__element === true);
+const refuse = (c) => { throw new TypeError("child(value) expects an element, a string, or an entity, got " + (Array.isArray(c) ? "an array" : typeof c)); };
 const make = (path = null) => {
   let id = null;
   const el = new Proxy(function () {}, {
     get: (_t, k) => {
-      if (k === "then") return undefined;
+      if (k === "then" || typeof k === "symbol") return undefined;
+      if (k === "__element") return true;
       return (...args) => {
+        if (k === "child" && !childable(args[0])) refuse(args[0]);
+        if (k === "children") { if (typeof args[0]?.[Symbol.iterator] !== "function") refuse(args[0]); [...args[0]].filter((c) => !childable(c)).forEach(refuse); }
         if (k === "id") id = args[0];
         if (k === "when") return args[0] ? args[1](el) : el;
         if (k === "child" && typeof args[0] === "string") globalThis.texts.push([id, args[0]]);

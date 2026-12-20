@@ -224,7 +224,7 @@ export default class GlassSidebar extends View {
   drawerRow(t, id, cell, body, label, act, right) {
     const face = h_flex().pr(10).items_center().rounded(8).when(right, el => el.flex_row_reverse().pr(0).pl(10))
       .child(h_flex().w(CELL).py(3).flex_none().justify_center().child(cell))
-      .child(v_flex().flex_1().min_w(0).child(body));
+      .child(v_flex().flex_1().min_w(0).children(body));
     if (!act) return face.id(id).flex_none().accessibility_label(label).tooltip(label);
     return this.pressable(t, id, face.hover(s => s.bg(t.hover)), 8, label, act);
   }
