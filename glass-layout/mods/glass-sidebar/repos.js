@@ -45,8 +45,8 @@ function due(wanted, known, pending, ready) {
 }
 
 export function readWorktrees(text, machine) {
-  return text.split(/\n{2,}/).map((block, i) => {
-    const lines = block.split("\n"), path = lines.find(l => l.startsWith("worktree "))?.slice(9);
+  return text.split("\0\0").map((block, i) => {
+    const lines = block.split("\0"), path = lines.find(l => l.startsWith("worktree "))?.slice(9);
     const branch = lines.find(l => l.startsWith("branch refs/heads/"))?.slice(18);
     if (!path || !branch || lines.some(l => l === "bare" || l.startsWith("prunable"))) return null;
     return { id: placeKey(machine, path), machine, path, branch, main: i === 0 };
@@ -112,9 +112,9 @@ export class Worktrees {
   }
 
   async look({ machine, cwd, key }) {
-    let trees = [];
+    let trees = this.of(key);
     try {
-      const r = await exec("git", ["worktree", "list", "--porcelain"], { cwd, on: machine, timeout: WAIT });
+      const r = await exec("git", ["worktree", "list", "--porcelain", "-z"], { cwd, on: machine, timeout: WAIT });
       if (r.code === 0) trees = readWorktrees(r.stdout, machine);
     } catch {}
     this.known.set(key, { trees, at: Date.now() });

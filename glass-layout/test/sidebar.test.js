@@ -81,7 +81,7 @@ const SHOP = '[null,"/r/shop/.git"]', MAIN = '[null,"/r/shop"]', TREE = '[null,"
 const checkouts = { "/r/shop": { repo: SHOP, name: "shop", id: MAIN, main: true, branch: "main" }, "/wt/shop/feature": { repo: SHOP, name: "shop", id: TREE, main: false, branch: "feature" } };
 const NOT_GIT = { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
 const porcelain = (hit) => Object.values(repos).filter((r) => r.common === hit.common).sort((a, b) => (b.dir === b.common) - (a.dir === a.common))
-  .map((r) => `worktree ${r.top}\nHEAD 0123\n${r.head ? `branch ${r.head}` : "detached"}\n`).join("\n");
+  .map((r) => `worktree ${r.top}\0HEAD 0123\0${r.head ? `branch ${r.head}` : "detached"}\0\0`).join("");
 const gitAnswer = (args, hit) => {
   if (!hit) return NOT_GIT;
   if (args[0] === "worktree") return { code: 0, stdout: porcelain(hit), stderr: "" };
@@ -695,8 +695,8 @@ test("each place is asked of git once, on its own machine, four reads per place 
   const listed = looks.filter(([, args]) => args[0] === "worktree");
   assert.equal(looks.length - listed.length, 16);
   assert.deepEqual(listed.map(([command, args, { cwd, on, timeout }]) => [command, args, cwd, on, timeout]).sort(), [
-    ["git", ["worktree", "list", "--porcelain"], "/r/shop", null, WAIT],
-    ["git", ["worktree", "list", "--porcelain"], "/wt/shop/feature", "studio", WAIT],
+    ["git", ["worktree", "list", "--porcelain", "-z"], "/r/shop", null, WAIT],
+    ["git", ["worktree", "list", "--porcelain", "-z"], "/wt/shop/feature", "studio", WAIT],
   ]);
   draw(view);
   assert.ok(globalThis.ids.includes(`line-${JSON.stringify(["studio", "/wt/shop/feature"])}`));
@@ -3956,12 +3956,12 @@ test("a worktree's pull request stays on GitHub only when it comes from a fork, 
 });
 
 test("git's worktree list counts a branch's worktree only once it names a branch and a folder, so the bare repo, a detached worktree and one whose folder is gone are left out, and the first listed is the main checkout", () => {
-  const text = "worktree /r/app.bare\nbare\n\nworktree /wt/app/one\nHEAD 1\nbranch refs/heads/one\n\nworktree /wt/app/two\nHEAD 2\ndetached\n\nworktree /wt/app/gone\nHEAD 3\nbranch refs/heads/gone\nprunable gitdir file points to non-existent location\n\nworktree /wt/app/three\nHEAD 4\nbranch refs/heads/three\nlocked\n";
+  const text = "worktree /r/app.bare\0bare\0\0worktree /wt/app/one\0HEAD 1\0branch refs/heads/one\0\0worktree /wt/app/two\0HEAD 2\0detached\0\0worktree /wt/app/gone\0HEAD 3\0branch refs/heads/gone\0prunable gitdir file points to non-existent location\0\0worktree /wt/app/three\0HEAD 4\0branch refs/heads/three\0locked\0\0";
   assert.deepEqual(readWorktrees(text, "studio"), [
     { id: JSON.stringify(["studio", "/wt/app/one"]), machine: "studio", path: "/wt/app/one", branch: "one", main: false },
     { id: JSON.stringify(["studio", "/wt/app/three"]), machine: "studio", path: "/wt/app/three", branch: "three", main: false },
   ]);
-  assert.deepEqual(readWorktrees("worktree /r/app\nHEAD 1\nbranch refs/heads/main\n\nworktree /wt/app/x\nHEAD 2\nbranch refs/heads/x\n", null).map((w) => [w.path, w.main]), [["/r/app", true], ["/wt/app/x", false]]);
+  assert.deepEqual(readWorktrees("worktree /r/app\0HEAD 1\0branch refs/heads/main\0\0worktree /wt/app/x\0HEAD 2\0branch refs/heads/x\0\0", null).map((w) => [w.path, w.main]), [["/r/app", true], ["/wt/app/x", false]]);
   assert.deepEqual(readWorktrees("", null), []);
 });
 
@@ -4046,4 +4046,109 @@ test("a worktree list that never answers on one machine is not asked again while
   draw(view);
   assert.equal(looks.filter(([, args, { on }]) => args[0] === "worktree" && on === "studio").length, 1);
   assert.equal(sectionOf(FIX_CARD), "section-idle");
+});
+
+for (const [why, failure] of [
+  ["throws", async () => { throw new Error("the machine is away"); }],
+  ["exits 128", async () => ({ code: 128, stdout: "", stderr: "fatal: unable to read the worktrees" })],
+]) {
+  test(`when a worktree list that answered before ${why}, the sidebar keeps the last list, so its pull request stays under Idle, and git is asked again a minute later`, async () => {
+    withFix();
+    let fail = false;
+    const real = globalThis.host.exec;
+    globalThis.host.exec = async (command, args, options) => {
+      if (args[0] !== "worktree" || !fail) return real(command, args, options);
+      looks.push([command, args, options]);
+      return failure();
+    };
+    const lists = () => looks.filter(([, args]) => args[0] === "worktree").length;
+    const { view, tick } = await mount();
+    await tick();
+    await tick();
+    draw(view);
+    assert.equal(sectionOf(FIX_CARD), "section-idle");
+    assert.equal(lists(), 1);
+    fail = true;
+    Date.now = () => NOW + RETRY;
+    await tick();
+    assert.equal(lists(), 2);
+    draw(view);
+    assert.equal(sectionOf(FIX_CARD), "section-idle");
+    Date.now = () => NOW + 2 * RETRY - 1;
+    await tick();
+    assert.equal(lists(), 2);
+    Date.now = () => NOW + 2 * RETRY;
+    await tick();
+    assert.equal(lists(), 3);
+    draw(view);
+    assert.equal(sectionOf(FIX_CARD), "section-idle");
+  });
+}
+
+test("a worktree folder with spaces or a newline keeps its whole path, and a newline in a folder never gives a worktree a branch it does not have", () => {
+  const text = "worktree /r/app\0HEAD 1\0branch refs/heads/main\0\0"
+    + "worktree /wt/app/my fix\0HEAD 2\0branch refs/heads/fix\0\0"
+    + "worktree /wt/app/odd\nname\0HEAD 3\0branch refs/heads/odd\0\0"
+    + "worktree /wt/app/lost\nbranch refs/heads/fake\0HEAD 4\0detached\0\0";
+  assert.deepEqual(readWorktrees(text, null).map((w) => [w.path, w.branch]), [
+    ["/r/app", "main"], ["/wt/app/my fix", "fix"], ["/wt/app/odd\nname", "odd"],
+  ]);
+});
+
+test("a card with no panes has no lead pane", () => {
+  assert.equal(leadOf([]), null);
+});
+
+test("a pull request shows once among worktree cards: two worktrees on branches of one pull request give one card, a worktree with a pane gives only the pane's card, and a pull request on a pane's card gets no second card from a worktree", () => {
+  const spaces = [{ id: "s1", name: "shop", machine: null, tabs: [{ id: "a1", active: true }] }];
+  const checkoutOf = (p) => checkouts[p.cwd] ?? null;
+  const pr = (number) => ({ number, url: `https://github.com/acme/shop/pull/${number}`, draft: false, title: `PR ${number}`, reviewers: [], review: null, checks: null, conflicts: false, updated: null });
+  const wt = (path, branch, main = false) => ({ id: JSON.stringify([null, path]), machine: null, path, branch, main });
+  const feedOf = (panes, trees, pulls) => gather({ panes, spaces, agents: [], checkoutOf, treesOf: (repo) => (repo === SHOP ? trees : []), pullOf: (repo, branch) => (repo === SHOP ? pulls[branch] ?? null : null) }).feed;
+  const onMain = [pane("m", "a1", { cwd: "/r/shop", branch: "main" })];
+  const onFeature = [pane("f", "a1", { cwd: "/wt/shop/feature", branch: "feature" })];
+
+  const twice = feedOf(onMain, [wt("/r/shop", "main", true), wt("/wt/x", "x"), wt("/wt/y", "y")], { x: pr(5), y: pr(5) });
+  assert.equal(twice.length, 1);
+  assert.equal(twice[0].pr.url, pr(5).url);
+  assert.deepEqual(twice[0].place, { machine: null, folder: "/wt/x" });
+
+  const withPane = feedOf(onFeature, [wt("/r/shop", "main", true), wt("/wt/shop/feature", "feature")], { feature: pr(6) });
+  assert.equal(withPane.length, 1);
+  assert.deepEqual(withPane[0].rows.map((r) => r.pane), ["f"]);
+  assert.equal(withPane[0].place, undefined);
+  assert.deepEqual(feedOf(onFeature, [wt("/wt/shop/feature", "fix")], { fix: pr(7) }), []);
+
+  const onPane = feedOf(onMain, [wt("/r/shop", "main", true), wt("/wt/z", "z")], { main: pr(8), z: pr(8) });
+  assert.equal(onPane.length, 1);
+  assert.deepEqual(onPane[0].rows.map((r) => r.pane), ["m"]);
+  assert.equal(onPane[0].place, undefined);
+});
+
+test("worktree lists are capped per machine: with seven repos whose list never answers on one machine and one repo here, six lists wait there, the one here is asked, and a later tick adds none there", async () => {
+  liveSpaces[1].machine = "studio";
+  const folders = Array.from({ length: 7 }, (_, i) => `/s/${i}`);
+  for (const top of folders) repos[top] = { top, dir: `${top}/.git`, common: `${top}/.git`, head: "refs/heads/main" };
+  livePanes = [pane("g1", "a1", { cwd: "/r/shop", status: "idle" }), ...folders.map((cwd, i) => pane(`s${i}`, "b1", { cwd, status: "idle" }))];
+  const real = globalThis.host.exec;
+  globalThis.host.exec = (command, args, options) => {
+    if (args[0] !== "worktree" || options.on !== "studio") return real(command, args, options);
+    looks.push([command, args, options]);
+    return new Promise(() => {});
+  };
+  const lists = (on) => looks.filter(([, args, options]) => args[0] === "worktree" && options.on === on).length;
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  await tick();
+  assert.ok(folders.every((cwd) => askedAt(cwd) === 1));
+  assert.equal(lists("studio"), 6);
+  assert.equal(lists(null), 1);
+  await tick();
+  assert.equal(lists("studio"), 6);
+  assert.equal(lists(null), 1);
+  Date.now = () => NOW + 2 * RETRY;
+  await tick();
+  assert.equal(lists("studio"), 6);
+  assert.equal(lists(null), 2);
 });
