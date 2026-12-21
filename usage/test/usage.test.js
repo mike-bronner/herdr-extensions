@@ -880,3 +880,27 @@ test("the session is the open 5-hour window and the week the open weekly window,
   assert.deepEqual(sessionAndWeek([{ kind: "monthly_credits", usedPercent: 12, resetsAt: at(99) }], NOW), { session: null, week: null });
   assert.deepEqual(sessionAndWeek(undefined, NOW), { session: null, week: null });
 });
+
+test("an open session or week whose reset time is not known yet counts as the session or the week, named or unnamed", () => {
+  const named = [
+    { kind: "weekly_all", model: null, usedPercent: 0, resetsAt: null },
+    { kind: "session", model: null, usedPercent: 0, resetsAt: null },
+  ];
+  assert.deepEqual(sessionAndWeek(named, NOW), { session: named[1], week: named[0] });
+  const unnamed = [
+    { kind: "secondary", name: null, usedPercent: 0, windowSeconds: 604800, resetsAt: null },
+    { kind: "primary", name: null, usedPercent: 0, windowSeconds: 18000, resetsAt: null },
+  ];
+  assert.deepEqual(sessionAndWeek(unnamed, NOW), { session: unnamed[1], week: unnamed[0] });
+});
+
+test("an unnamed window of another length, or one with no length, and a week that has passed are neither the session nor the week", () => {
+  const at = (h) => NOW + h * 3600_000;
+  const limits = [
+    { kind: "primary", name: null, usedPercent: 20, windowSeconds: 86400, resetsAt: at(3) },
+    { kind: "secondary", name: null, usedPercent: 30, resetsAt: null },
+    { kind: "weekly_all", model: null, usedPercent: 40, resetsAt: at(-1) },
+    { kind: "secondary", name: null, usedPercent: 50, windowSeconds: 604800, resetsAt: at(-1) },
+  ];
+  assert.deepEqual(sessionAndWeek(limits, NOW), { session: null, week: null });
+});
