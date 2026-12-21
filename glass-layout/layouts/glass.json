@@ -343,7 +343,58 @@
               "size": {
                 "px": 10
               },
-              "children": []
+              "children": [
+                {
+                  "id": "helpers",
+                  "type": "column",
+                  "resizable": false,
+                  "children": [
+                    {
+                      "id": "usage",
+                      "type": "block",
+                      "size": {
+                        "px": 0
+                      },
+                      "content": {
+                        "mod": "usage",
+                        "props": {
+                          "headless": true
+                        }
+                      }
+                    },
+                    {
+                      "id": "desktop-notifications",
+                      "type": "block",
+                      "size": {
+                        "px": 0
+                      },
+                      "content": {
+                        "mod": "desktop-notifications"
+                      }
+                    },
+                    {
+                      "id": "dock-badge",
+                      "type": "block",
+                      "size": {
+                        "px": 0
+                      },
+                      "content": {
+                        "mod": "dock-badge"
+                      }
+                    },
+                    {
+                      "id": "copy-indicator",
+                      "type": "block",
+                      "size": {
+                        "px": 0
+                      },
+                      "content": {
+                        "mod": "copy-indicator"
+                      }
+                    }
+                  ]
+                }
+              ]
             }
           ]
         },
@@ -357,49 +408,6 @@
           "children": []
         }
       ]
-    },
-    {
-      "id": "usage",
-      "type": "block",
-      "size": {
-        "px": 0
-      },
-      "content": {
-        "mod": "usage",
-        "props": {
-          "headless": true
-        }
-      }
-    },
-    {
-      "id": "desktop-notifications",
-      "type": "block",
-      "size": {
-        "px": 0
-      },
-      "content": {
-        "mod": "desktop-notifications"
-      }
-    },
-    {
-      "id": "dock-badge",
-      "type": "block",
-      "size": {
-        "px": 0
-      },
-      "content": {
-        "mod": "dock-badge"
-      }
-    },
-    {
-      "id": "copy-indicator",
-      "type": "block",
-      "size": {
-        "px": 0
-      },
-      "content": {
-        "mod": "copy-indicator"
-      }
     }
   ],
   "theme": {

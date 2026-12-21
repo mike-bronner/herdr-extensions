@@ -285,6 +285,8 @@ Publish again whenever a control's state changes, as `render` does after a click
 
 A mod can publish for other panes from one copy that has no pane of its own: a block of 0px, with props such as `{"housekeeping": true}` and no `pane`. That copy may itself be hidden, and it cannot rely on `render`. Nobody has measured whether Herdr renders a hidden or 0px copy when `spaces()` changes, when a shared value changes, or when the window turns visible. So the copy does all of its work on one short `cx.timer` tick, such as every 250 ms.
 
+In Glass, append that block to the `children` of the `helpers` column, inside the 10px margin right of the cards, not to the root row. While such blocks sat in the root row, the cards ended well short of the window's right edge.
+
 Unmeasured: Herdr's `AGENTS.md` says that a copy starts the first time it shows, and that a started copy's timers keep running while it is hidden. Nobody has measured whether a 0px block counts as shown. So nobody knows whether a 0px block's copy starts, or whether its timer runs. This shape depends on that timer. Check that the tick runs in your Herdr before you rely on this shape.
 
 In each tick:

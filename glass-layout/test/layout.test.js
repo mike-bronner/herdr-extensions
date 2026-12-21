@@ -281,19 +281,52 @@ test("the top bar is as tall as the sidebar's control row and both start at the 
   assert.equal(byId.get("sidebar").children[0].id, "sidebar-top");
 });
 
-test("the root row is not resizable, so no block at its end, one an install appends included, sits on a boundary Herdr can drag", () => {
+const HELPERS = ["usage", "desktop-notifications", "dock-badge", "copy-indicator"];
+const AGENT_CHAT = { id: "agent-chat", type: "block", content: { mod: "agent-chat", props: { housekeeping: true } }, size: { px: 0 } };
+
+test("the root row holds only the sidebar and the work column and is not resizable, so the work column ends at the window's right edge", () => {
+  assert.deepEqual(layout.children.map((c) => c.id), ["sidebar", "work"]);
+  assert.equal(layout.resizable, false);
+  assert.ok(!Object.hasOwn(layout, "gap") && !Object.hasOwn(layout, "divider") && !Object.hasOwn(layout, "padding"));
+  assert.ok(!Object.hasOwn(byId.get("work"), "padding"));
+});
+
+test("right of the cards, the work column holds only the 10px margin, so the cards end 10px before the window's right edge", () => {
+  const body = byId.get("work-body").children;
+  const after = body.slice(body.findIndex((c) => c.id === "sheet-split") + 1);
+  assert.deepEqual(after.map((c) => [c.id, c.size.px]), [["sheet-right-margin", 10]]);
+  assert.equal(byId.get("work-body").padding[1], 0);
+});
+
+test("the helper blocks sit in the helpers column inside the right margin, stacked along its length, each 0px, shown and outside any stack, so each mod starts and none costs the work column width", () => {
+  const helpers = byId.get("helpers");
+  assert.equal(holder("helpers").id, "sheet-right-margin");
+  assert.equal(helpers.type, "column");
+  assert.equal(helpers.resizable, false);
+  assert.deepEqual(helpers.children.map((c) => c.id), HELPERS);
+  for (const id of HELPERS) {
+    assert.equal(byId.get(id).size.px, 0, id);
+    for (const node of pathOf(layout, id)) {
+      assert.notEqual(node.hidden, true, `${node.id} on the way to ${id} is hidden`);
+      assert.notEqual(node.type, "stack", `${node.id} on the way to ${id} is a stack`);
+    }
+  }
+});
+
+test("an agent-chat block an install appends to the helpers column changes neither the root row, the margin nor the tab capsule's insets", () => {
   const shaped = structuredClone(layout);
-  shaped.children.push({ id: "agent-chat", type: "block", size: { px: 0 }, content: { mod: "agent-chat" } });
-  assert.equal(shaped.resizable, false);
-  assert.ok(!Object.hasOwn(shaped, "gap") && !Object.hasOwn(shaped, "divider"));
+  nodes(shaped).find((n) => n.id === "helpers").children.push(AGENT_CHAT);
+  assert.deepEqual(shaped.children.map((c) => c.id), ["sidebar", "work"]);
+  assert.deepEqual(nodes(shaped).find((n) => n.id === "sheet-right-margin").size, byId.get("sheet-right-margin").size);
   assert.deepEqual(windowInsets(shaped), windowInsets(layout));
+  assert.deepEqual(centerInsets(shaped), centerInsets(layout));
   assert.equal(sheetInset(shaped), sheetInset(layout));
 });
 
 test("the root paints the one layer of glass, and no node between it and the sidebar, the top bar or the margins repaints it, so the glass reaches every window edge", () => {
   assert.ok(layout.background);
   for (const child of layout.children) assert.ok(!Object.hasOwn(child, "background"), child.id);
-  for (const id of ["sidebar-top", "sidebar-list", "tabs", "side-panels", "panel-grip", "sheet-right-margin", "work-foot"]) {
+  for (const id of ["sidebar-top", "sidebar-list", "tabs", "side-panels", "panel-grip", "sheet-right-margin", "work-foot", ...HELPERS]) {
     for (const node of pathOf(layout, id).slice(1)) assert.ok(!Object.hasOwn(node, "background"), `${node.id} on the way to ${id}`);
   }
 });
