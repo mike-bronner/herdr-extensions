@@ -25,7 +25,7 @@ export function paneTitle(p) {
 
 export const kindOf = p => p.terminal === null ? "view" : p.program?.agent || p.status ? "agent" : "shell";
 
-export function gather({ panes, spaces, agents }) {
+export function gather({ panes, spaces, agents, checkoutOf = () => null }) {
   const where = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, { space, tab }])));
   const since = new Map(agents.map(a => [a.pane, a.since]));
   const rows = panes.flatMap(p => {
@@ -37,6 +37,7 @@ export function gather({ panes, spaces, agents }) {
       space: at.space.id,
       project: at.space.name,
       branch: p.branch ?? null,
+      checkout: checkoutOf(p) ?? null,
       title: paneTitle(p),
       status: INBOX.includes(p.status) ? p.status : "idle",
       kind: kindOf(p),
@@ -46,16 +47,28 @@ export function gather({ panes, spaces, agents }) {
     }];
   });
   const inbox = INBOX.map(status => ({ status, rows: rows.filter(r => r.status === status) })).filter(g => g.rows.length);
-  const projects = spaces.map(space => {
+  const cards = new Map();
+  const open = (key, make) => cards.get(key) ?? cards.set(key, { key, lines: new Map(), ...make() }).get(key);
+  for (const space of spaces) {
     const own = rows.filter(r => r.space === space.id);
-    const idle = own.filter(r => r.status === "idle");
-    const branches = [...new Set(idle.map(r => r.branch).filter(Boolean))];
-    const groups = branches.length > 1
-      ? [null, ...branches].map(branch => ({ branch, rows: idle.filter(r => r.branch === branch) })).filter(g => g.rows.length)
-      : idle.length ? [{ branch: null, rows: idle }] : [];
-    return { id: space.id, name: space.name, active: space.active, total: own.length, idle, groups, count: countText(idle, own.length) };
-  });
-  return { rows, inbox, projects };
+    if (!own.length) open(space.id, () => ({ repo: false, name: space.name, space: space.id })).lines.set(space.id, { id: space.id, main: null, rows: [], space: space.id });
+    for (const r of own) {
+      const c = r.checkout;
+      const card = c ? open(c.repo, () => ({ repo: true, name: c.name, space: null })) : open(space.id, () => ({ repo: false, name: space.name, space: space.id }));
+      const id = c ? c.id : space.id;
+      if (!card.lines.has(id)) card.lines.set(id, { id, main: c ? c.main : null, rows: [], space: r.space });
+      card.lines.get(id).rows.push(r);
+      r.card = card;
+    }
+  }
+  return { rows, inbox, cards: [...cards.values()].map(card => {
+    const lines = [...card.lines.values()].sort((a, b) => (b.main === true) - (a.main === true)).map(line => {
+      const idle = line.rows.filter(r => r.status === "idle");
+      return { ...line, branch: line.rows.find(r => r.branch)?.branch ?? line.rows[0]?.checkout?.folder ?? null, idle, busy: idle.length < line.rows.length, count: countText(idle, line.rows.length) };
+    });
+    const lead = lines.find(l => l.main) ?? lines[0];
+    return Object.assign(card, { lines, space: card.space ?? lead.space, idle: lines.flatMap(l => l.idle) });
+  }) };
 }
 
 export function countText(idle, total) {
@@ -72,14 +85,15 @@ export function openProjects() {
   return new Set(Array.isArray(saved) ? saved.filter(id => typeof id === "string") : []);
 }
 
-export const isOpen = (project, open) => project.idle.length > 0 && open.has(project.id);
+export const isOpen = (line, open) => line.idle.length > 0 && open.has(line.id);
 
-export function toggleProject(id) {
+export function setOpen(ids, on) {
   const open = openProjects();
-  if (open.has(id)) open.delete(id);
-  else open.add(id);
+  for (const id of ids) if (on) open.add(id); else open.delete(id);
   setShared(OPEN, [...open]);
 }
+
+export const toggleProject = id => setOpen([id], !openProjects().has(id));
 
 export function spaceColors(spaces) {
   const saved = shared(COLORS);

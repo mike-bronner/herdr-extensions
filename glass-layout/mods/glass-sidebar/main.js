@@ -1,18 +1,24 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, closeOverlay, layout, nextCommand, openOverlay, panes, props, run, setAgentOrder, setShared, settings, spaces, theme, updates, window } from "herdr";
-import { COLORS, WIDTH, age, collapse, collapsed, expand, gather, isOpen, openProjects, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
+import { COLORS, WIDTH, age, collapse, collapsed, expand, gather, isOpen, markFill, openProjects, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
 import { HALO, STATUS, glyph, grounded, halo, programIcon, projectMark, statusMark, usageRing, veil } from "./look.js";
+import { Checkouts, places } from "./repos.js";
 
 const PARTS = ["top", "list", "peek"];
 const REACH = "keyboard";
 const LIGHTS = 64;
 const TOP = 46;
+const LOOK = 1000;
 const stop = (_e, cx) => cx.stop_propagation();
 const BUTTONS = ["left", "right", "middle", "back", "forward"];
-const where = r => [r.project, r.branch].filter(Boolean).join(" · ");
-const projectLabel = (p, open) => [p.name, p.count, p.idle.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
-const rowLabel = r => [r.title, r.project, r.branch, STATUS[r.status]].filter(Boolean).join(", ");
+const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
+const folded = (line, open) => line.idle.length ? (open ? "expanded" : "collapsed") : null;
+const lineWords = (card, line) => card.repo ? [kindWord(line.main), line.branch, line.count] : [line.count];
+const lineLabel = (card, line, open) => [card.name, ...lineWords(card, line), folded(line, open)].filter(Boolean).join(", ");
+const cardLabel = (card, open) => [card.name, ...card.lines.map(l => lineWords(card, l).filter(Boolean).join(" ")),
+  card.idle.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
+const rowLabel = r => [r.title, ...(r.checkout ? [r.checkout.name, kindWord(r.checkout.main), r.branch] : [r.project]), STATUS[r.status]].filter(Boolean).join(", ");
 const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "machines" } });
 
 export default class GlassSidebar extends View {
@@ -26,13 +32,31 @@ export default class GlassSidebar extends View {
     this.peeked = null;
     this.shut = false;
     this.widths = new Map();
-    if (checking() || !this.part || this.part === "peek") return;
+    this.git = new Checkouts();
+    if (checking() || !this.part) return;
+    if (this.part !== "top") {
+      this.look(cx);
+      cx.timer.every(LOOK, cx => this.look(cx));
+    }
+    if (this.part === "peek") return;
     cx.spawn(async cx => {
       for (;;) {
         if (!this.takes(await nextCommand())) continue;
         this.focus.focus();
         cx.notify();
       }
+    });
+  }
+
+  look(cx) {
+    if (this.looking) return;
+    const wanted = this.git.due(places(spaces(), panes()), Date.now());
+    if (!wanted.length) return;
+    this.looking = true;
+    cx.spawn(async cx => {
+      await this.git.lookAll(wanted);
+      this.looking = false;
+      cx.notify();
     });
   }
 
@@ -151,14 +175,28 @@ export default class GlassSidebar extends View {
     return r.since ? age(now - r.since) : null;
   }
 
-  inboxRow(t, r, now) {
+  checkoutMark(t, main) {
+    if (main === false) return glyph("git-branch", 10).text_color(t.dim);
+    return h_flex().w(10).flex_none().justify_center().child(div().size(5).rounded_full().bg(t.dim));
+  }
+
+  trail(t, r, colors) {
+    const c = r.checkout;
+    return h_flex().id(`trail-${r.pane}`).min_w(0).gap(4).items_center().text_size(11).text_color(t.dim)
+      .child(projectMark(t, r.card, colors[r.card.space], 13))
+      .child(div().min_w(0).truncate().text_color(t.muted).child(r.card.name))
+      .when(Boolean(c), el => el.child(this.checkoutMark(t, c.main))
+        .when(Boolean(r.branch), el => el.child(div().min_w(0).truncate().child(r.branch))));
+  }
+
+  inboxRow(t, r, now, colors) {
     const id = `row-${r.pane}`, time = this.timeOf(r, now), mark = statusMark(t, r.status);
     const face = h_flex().gap(8).px(8).py(5).rounded(8).items_center()
       .bg(r.selected ? t.background : t.hover).when(!r.selected, el => el.hover(s => s.bg(t.selected)))
       .child(programIcon(t, r, 14))
       .child(v_flex().flex_1().min_w(0)
         .child(this.title(id, r.title).text_size(12.5).font_medium().text_color(t.foreground))
-        .child(div().truncate().text_size(11).text_color(t.dim).child(where(r))))
+        .child(this.trail(t, r, colors)))
       .when(Boolean(time), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(time)))
       .when(Boolean(mark), el => el.child(mark));
     return this.pressable(t, id, face, 8, rowLabel(r), () => showPane(r), this.cut(id) && r.title);
@@ -166,33 +204,49 @@ export default class GlassSidebar extends View {
 
   idleRow(t, r, now) {
     const id = `row-${r.pane}`, time = this.timeOf(r, now);
-    const face = h_flex().ml(22).gap(8).px(8).py(4).rounded(7).items_center()
-      .when(r.selected, el => el.bg(t.background)).when(!r.selected, el => el.hover(s => s.bg(t.hover)))
+    const face = h_flex().ml(18).gap(8).px(8).py(4).rounded(7).items_center()
+      .when(r.selected, el => el.bg(t.background)).when(!r.selected, el => el.hover(s => s.bg(t.selected)))
       .child(programIcon(t, r, 13))
       .child(this.title(id, r.title).flex_1().text_size(12).text_color(t.foreground))
       .when(Boolean(time), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(time)));
     return this.pressable(t, id, face, 7, rowLabel(r), () => showPane(r), this.cut(id) && r.title);
   }
 
-  projectRow(t, p, open, color) {
-    const id = `project-${p.id}`, label = projectLabel(p, open);
-    const { act } = this.projectStop(p, open);
-    const face = h_flex().gap(7).px(6).py(4).rounded(7).items_center().hover(s => s.bg(t.hover))
-      .child(p.idle.length ? glyph(open ? "chevron-down" : "chevron-right", 11).text_color(t.dim) : div().w(11).flex_none())
-      .child(projectMark(t, p, color, 18))
-      .child(this.title(id, p.name).flex_1().text_size(12).font_semibold().text_color(t.foreground))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(p.count));
-    return this.pressable(t, id, face, 7, label, act, this.cut(id) && p.name);
+  chevron(t, line, open) {
+    return line.idle.length ? glyph(open ? "chevron-down" : "chevron-right", 11).text_color(t.dim) : div().w(11).flex_none();
   }
 
-  branchLabel(t, id, branch) {
-    return h_flex().id(id).flex_none().pl(36).pt(3).gap(5).items_center().text_size(11).text_color(t.dim)
-      .child(glyph("git-branch", 10)).child(div().min_w(0).truncate().child(branch));
+  cardHead(t, card, color) {
+    return h_flex().id(`card-${card.key}`).gap(8).px(8).py(4).items_center()
+      .child(projectMark(t, card, color, 18))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(card.name));
   }
 
-  projectStop(p, unfolded) {
-    if (!p.idle.length) return { act: () => run("space.select", { id: p.id }), fold: null };
-    return { act: () => toggleProject(p.id), fold: want => { if (want !== unfolded) toggleProject(p.id); } };
+  lineRow(t, card, line, open, color) {
+    const id = `line-${line.id}`, name = card.repo ? line.branch ?? "" : card.name;
+    const face = h_flex().gap(7).px(6).py(4).rounded(7).items_center().hover(s => s.bg(t.selected))
+      .child(this.chevron(t, line, open))
+      .child(card.repo ? this.checkoutMark(t, line.main) : projectMark(t, card, color, 18))
+      .child(this.title(id, name).flex_1().text_size(12).when(!card.repo || line.main, el => el.font_semibold()).text_color(t.foreground))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(line.count));
+    return this.pressable(t, id, face, 7, lineLabel(card, line, open), this.lineStop(line, open).act, this.cut(id) && name);
+  }
+
+  lineStop(line, unfolded) {
+    if (!line.idle.length) return { act: () => run("space.select", { id: line.space }), fold: null };
+    return { act: () => toggleProject(line.id), fold: want => { if (want !== unfolded) toggleProject(line.id); } };
+  }
+
+  cardStop(card, open) {
+    const lines = card.lines.filter(l => l.idle.length), unfolded = lines.some(l => isOpen(l, open));
+    if (!lines.length) return { unfolded, act: () => run("space.select", { id: card.space }), fold: null };
+    const ids = lines.map(l => l.id);
+    return { unfolded, act: () => setOpen(ids, !unfolded), fold: want => { if (want !== unfolded) setOpen(ids, want); } };
+  }
+
+  segment(t, el, first, last) {
+    return div().flex_none().px(4).bg(t.hover).when(first, el => el.mt(4).pt(4).rounded_t(12)).when(!first, el => el.mt(-2))
+      .when(last, el => el.pb(4).rounded_b(12)).child(el);
   }
 
   entries(t, data, colors) {
@@ -200,30 +254,34 @@ export default class GlassSidebar extends View {
     const add = (draw, stop) => out.push({ draw, stop });
     for (const g of data.inbox) {
       add(() => this.heading(t, `inbox-${g.status}`, STATUS[g.status], g.rows.length, g.status === "blocked"));
-      for (const r of g.rows) add(() => this.inboxRow(t, r, now), { id: `row-${r.pane}`, act: () => showPane(r) });
+      for (const r of g.rows) add(() => this.inboxRow(t, r, now, colors), { id: `row-${r.pane}`, act: () => showPane(r) });
     }
     add(() => this.heading(t, "idle", STATUS.idle));
-    for (const p of data.projects) {
-      const unfolded = isOpen(p, open);
-      add(() => this.projectRow(t, p, unfolded, colors[p.id]), { id: `project-${p.id}`, ...this.projectStop(p, unfolded) });
-      if (!unfolded) continue;
-      for (const g of p.groups) {
-        if (g.branch) add(() => this.branchLabel(t, `branch-${p.id}-${g.branch}`, g.branch));
-        for (const r of g.rows) add(() => this.idleRow(t, r, now), { id: `row-${r.pane}`, act: () => showPane(r) });
+    for (const card of data.cards) {
+      const color = colors[card.space], parts = [];
+      const part = (draw, stop) => parts.push({ draw, stop });
+      if (card.repo) part(() => this.cardHead(t, card, color));
+      for (const line of card.lines) {
+        const unfolded = isOpen(line, open);
+        part(() => this.lineRow(t, card, line, unfolded, color), { id: `line-${line.id}`, ...this.lineStop(line, unfolded) });
+        if (unfolded) for (const r of line.idle) part(() => this.idleRow(t, r, now), { id: `row-${r.pane}`, act: () => showPane(r) });
       }
+      parts.forEach((p, i) => add(() => this.segment(t, p.draw(), i === 0, i === parts.length - 1), p.stop));
     }
     return out;
   }
 
   data() {
-    const all = spaces();
+    const all = spaces(), ps = panes();
     const { colors, changed } = spaceColors(all);
     if (changed && this.part === "list" && !checking()) setShared(COLORS, colors);
-    return { data: gather({ panes: panes(), spaces: all, agents: agents() }), colors };
+    const where = places(all, ps);
+    const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
+    return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf }), colors };
   }
 
   order(data) {
-    const shown = [...data.inbox.flatMap(g => g.rows), ...data.projects.flatMap(p => p.idle)];
+    const shown = [...data.inbox.flatMap(g => g.rows), ...data.cards.flatMap(c => c.idle)];
     const address = new Map(agents().map(a => [a.pane, a.address]));
     const addresses = shown.map(r => address.get(r.pane)).filter(Boolean);
     const key = addresses.join(" ");
@@ -243,23 +301,23 @@ export default class GlassSidebar extends View {
       .child(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pb(8).gap(2).overflow_y_scrollbar().when(keyboard, el => el.track_scroll(this.scroll))
         .children(entries.map(e => e.draw())))
       .when(rings.length > 0, el => el.child(h_flex().id("glass-sidebar-usage").flex_none().flex_wrap().px(14).pt(8).pb(12).gap(10)
-        .children(rings.map((a, i) => h_flex().id(`usage-cell-${i}`).gap(6).items_center()
-          .child(usageRing(t, a, 28, `usage-${i}`))
-          .when(Boolean(a.reset), el => el.child(div().text_size(11).text_color(t.dim).child(a.reset)))))));
+        .children(rings.map((a, i) => usageRing(t, a, 28, `usage-${i}`)))));
   }
 
-  tile(t, r) {
-    const mark = statusMark(t, r.status);
+  tile(t, r, colors) {
+    const mark = statusMark(t, r.status), color = colors[r.card.space];
     return div().relative().size(36).flex_none().flex().items_center().justify_center().rounded(10)
       .bg(r.selected ? t.background : t.hover).child(programIcon(t, r, 18))
-      .when(Boolean(mark), el => el.child(div().id(`rail-mark-${r.pane}`).absolute().top(-3).right(-3).child(mark)));
+      .when(Boolean(mark), el => el.child(div().id(`rail-mark-${r.pane}`).absolute().top(-3).right(-3).child(mark)))
+      .child(h_flex().id(`rail-repo-${r.pane}`).absolute().bottom(-4).left(-4).p(1).gap(1).rounded(6).bg(t.background).items_center()
+        .child(projectMark(t, r.card, color, 14))
+        .when(r.checkout?.main === false, el => el.child(glyph("git-branch", 9).text_color(markFill(t, color)))));
   }
 
-  mark(t, p, color) {
-    return projectMark(t, p, color, 28).relative()
-      .when(p.idle.length > 0, el => el.child(h_flex().absolute().bottom(-5).right(-6).h(15).min_w(15).px(3).rounded(8).bg(t.popover)
-        .border_1().border_color(t.border).items_center().justify_center().text_size(9.5).font_semibold().text_color(t.foreground)
-        .child(String(p.idle.length))));
+  railCard(t, card, color) {
+    return v_flex().w(38).flex_none().items_center().gap(4).px(5).py(6).rounded(12).bg(t.hover)
+      .child(projectMark(t, card, color, 28))
+      .children(card.lines.map(l => div().id(`rail-bar-${l.id}`).w(22).h(5).flex_none().rounded(3).bg(markFill(t, color)).opacity(l.busy ? 1 : 0.4)));
   }
 
   peek() {
@@ -272,12 +330,12 @@ export default class GlassSidebar extends View {
     this.order(data);
     const open = openProjects(), controls = this.controls(false), rows = [];
     const add = (id, face, label, tip, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act, tip), stop: { id, act, fold } });
-    for (const r of data.inbox.flatMap(g => g.rows)) add(`rail-row-${r.pane}`, this.tile(t, r), rowLabel(r), r.title, () => showPane(r));
+    for (const r of data.inbox.flatMap(g => g.rows)) add(`rail-row-${r.pane}`, this.tile(t, r, colors), rowLabel(r), r.title, () => showPane(r));
     if (rows.length) rows.push({ draw: () => div().id("rail-gap").flex_none().h(6) });
-    for (const p of data.projects) {
-      const unfolded = isOpen(p, open), own = this.projectStop(p, unfolded);
-      add(`rail-project-${p.id}`, this.mark(t, p, colors[p.id]), projectLabel(p, unfolded), p.name, own.act, own.fold);
-      if (unfolded) for (const r of p.idle) add(`rail-row-${r.pane}`, div().size(28).flex().items_center().justify_center().rounded(8)
+    for (const card of data.cards) {
+      const own = this.cardStop(card, open);
+      add(`rail-card-${card.key}`, this.railCard(t, card, colors[card.space]), cardLabel(card, own.unfolded), card.name, own.act, own.fold);
+      for (const line of card.lines) if (isOpen(line, open)) for (const r of line.idle) add(`rail-row-${r.pane}`, div().size(28).flex().items_center().justify_center().rounded(8)
         .when(r.selected, el => el.bg(t.background)).child(programIcon(t, r, 14)), rowLabel(r), r.title, () => showPane(r));
     }
     this.settle([...controls.map(c => ({ id: c.id, act: c.act })), ...rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : [])]);
