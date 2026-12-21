@@ -401,7 +401,7 @@ export default class GlassSidebar extends View {
   }
 
   prTile(t, card, colors) {
-    const mark = card.url ? awayMark(t, `rail-pr-away-${card.key}`, 10) : card.active ? statusMark(t, card.lead.status) : null;
+    const mark = card.url ? awayMark(t, `rail-pr-away-${card.key}`, 10) : statusMark(t, card.status);
     return v_flex().relative().w(36).flex_none().items_center().gap(2).py(4).rounded(10).border_l(3).border_color(edgeColor(t, card.reason))
       .bg(card.rows.some(r => r.selected) ? t.background : t.hover)
       .child(projectMark(t, card.mark, colors[card.mark.space], 14))

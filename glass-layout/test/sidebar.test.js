@@ -364,6 +364,30 @@ test("a folded line shows the status of its most urgent pane, so a pane that nee
   assert.equal(new Set(looks).size, 4);
 });
 
+test("with no pane that needs you, a folded line and its repo's rail card show a working pane above a done one and a done one above an idle one", async () => {
+  livePanes = livePanes.map((p) => (p.pane === "p1" ? { ...p, status: "idle" } : p.pane === "p6" ? { ...p, status: "working", program: agent() } : p));
+  livePanes.push(pane("p8", "b1", { status: "done", title: "tidy up", cwd: "/wt/shop/feature", branch: "feature", program: agent() }));
+  store.set("glass-sidebar.open", [MAIN, "s2"]);
+  const { view } = await mount();
+  const look = (id) => JSON.stringify(globalThis.logs.get(id).filter(([k]) => k !== "id"));
+  const check = (status, other) => {
+    shownLayout = tree();
+    draw(view);
+    const line = gathered().cards[0].lines.find((l) => l.id === TREE);
+    assert.ok(line.rows.some((r) => r.status === "idle") && line.rows.some((r) => r.status === "done") && !line.rows.some((r) => r.status === "blocked"));
+    assert.equal(line.status, status);
+    assert.ok(globalThis.labels.get(`line-${TREE}`).includes(STATUS[status]));
+    assert.ok(!globalThis.labels.get(`line-${TREE}`).includes(STATUS[other]));
+    shownLayout = tree(RAIL);
+    draw(view);
+    assert.notEqual(look("rail-mark-p6"), look("rail-mark-p3"));
+    assert.equal(look(`rail-card-mark-${SHOP}`), look(status === "working" ? "rail-mark-p6" : "rail-mark-p3"));
+  };
+  check("working", "done");
+  livePanes = livePanes.map((p) => (p.pane === "p7" ? { ...p, status: "idle" } : p));
+  check("done", "working");
+});
+
 test("an unfolded pane row carries its status mark, so the same row draws apart when its pane needs you, works, is done or is idle", async () => {
   store.set("glass-sidebar.open", [TREE]);
   const { view } = await mount();
@@ -2473,7 +2497,7 @@ test("a card's pane icons are status marks only, with no click, button or keyboa
   assert.notEqual(JSON.stringify(globalThis.logs.get("card-pane-p5")), idleLook);
 });
 
-test("the rail shows one tile per pull request in feed order with its repo mark, number and the status of the pane it goes to, then a card per repo or space for the other panes", async () => {
+test("the rail shows one tile per pull request in feed order with its repo mark, number and the status of its most urgent pane, then a card per repo or space for the other panes", async () => {
   feedFixture();
   livePanes.push(pane("p9", "a1", { title: "loose", status: "working", program: agent() }));
   const { view, tick } = await mount();
@@ -2493,6 +2517,35 @@ test("the rail shows one tile per pull request in feed order with its repo mark,
   assert.equal(new Set(tiles.map((id) => kids(globalThis.logs.get(id))[0].find(([k]) => k === "border_color")[1])).size, ATTENTION.length);
   click(tiles[0]);
   assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "qneeds" }]);
+});
+
+test("a pull request's rail tile shows the mark of its most urgent pane, working above done above idle, while a click still goes to its last active pane", async () => {
+  prs.feature = [open(412)];
+  livePanes = livePanes.map((p) => (p.pane === "p1" ? { ...p, status: "working" } : p));
+  livePanes.push(pane("p8", "b1", { status: "idle", title: "tidy up", cwd: "/wt/shop/feature", branch: "feature", program: agent() }));
+  liveAgents = liveAgents.map((a) => (a.pane === "p5" ? { ...a, since: NOW - 1000 } : a));
+  store.set("glass-sidebar.open", [MAIN]);
+  const { view, tick } = await mount();
+  await tick();
+  shownLayout = tree(RAIL);
+  const tile = `rail-pr-${FEATURE_PR}`, mark = `rail-pr-mark-${FEATURE_PR}`;
+  const look = (id) => JSON.stringify(globalThis.logs.get(id).filter(([k]) => k !== "id"));
+  const set = (id, status) => { livePanes = livePanes.map((p) => (p.pane === id ? { ...p, status } : p)); draw(view); };
+  draw(view);
+  const working = look("rail-mark-p1"), done = look("rail-mark-p3");
+  assert.notEqual(working, done);
+  assert.equal(look(mark), working);
+  click(tile);
+  assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "p5" }]);
+  set("p8", "done");
+  assert.equal(look(mark), working);
+  set("p7", "idle");
+  assert.equal(look(mark), done);
+  click(tile);
+  assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "p5" }]);
+  set("p8", "idle");
+  assert.ok(globalThis.ids.includes(tile));
+  assert.ok(!globalThis.logs.has(mark));
 });
 
 test("agent navigation follows the feed's panes first and then the other panes", async () => {

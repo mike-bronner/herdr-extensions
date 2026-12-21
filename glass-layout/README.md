@@ -54,7 +54,7 @@ Keyboard: **Focus sidebar** in the command palette gives the list the keyboard, 
 The collapse button narrows the sidebar column to a rail, 76px on macOS for the window buttons and 44px elsewhere. The rail is the same glass as the open sidebar, with no panel, frame or shadow of its own. The window buttons keep the top row. Under them, from top to bottom:
 
 - the four controls, upright, with the expand button on top,
-- one tile per pull request the filter chips show, in feed order, with its repo's mark, its number pill, its colored edge, and the status mark of the pane it goes to while that pane needs you, works or is done, or the open-in-browser mark when it has no pane,
+- one tile per pull request the filter chips show, in feed order, with its repo's mark, its number pill, its colored edge, and the status mark of its most urgent pane, which needs you, works or is done, in that order, or the open-in-browser mark when it has no pane,
 - one small card per repo or space for the other panes, with its mark, one bar per checkout, darker while that checkout has a pane that needs you, works or is done, the status mark of its most urgent pane, and below it the panes of its unfolded lines, each with its status mark,
 - the usage rings, at the bottom.
 
