@@ -1,7 +1,8 @@
-import { run, shared, window } from "herdr";
+import { run, setShared, shared, window } from "herdr";
 import { headKey } from "./pulls.js";
 
 export const INBOX = ["blocked", "working", "done"];
+export const OPEN = "glass-sidebar.open";
 export const COLORS = "space.colors";
 export const RINGS = "usage.rings";
 export const SIDEBAR = "sidebar";
@@ -10,6 +11,7 @@ export const OPEN_MIN = 160;
 
 export const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 const STRONG = { ansi6: "#1a8378", ansi3: "#b55b34", ansi4: "#3d71d4", ansi5: "#7461e0", ansi2: "#2b844f", ansi1: "#bd4d81" };
+const KINDS = [["agent", "agent", "agents"], ["shell", "shell", "shells"], ["view", "view", "views"]];
 
 const clean = text => (text ?? "").replace(/^[^\p{L}\p{N}~/([]+/u, "").trim();
 
@@ -25,20 +27,22 @@ export function paneTitle(p) {
 export const kindOf = p => p.terminal === null ? "view" : p.program?.agent || p.status ? "agent" : "shell";
 
 export const REASONS = ["needs", "changes", "ready", "review", "draft"];
-const RANK = { blocked: 0, working: 1 };
+const urgency = status => [...INBOX, "idle"].indexOf(status);
 
 export function reasonOf(pr, rows) {
   if (rows.some(r => r.status === "blocked")) return "needs";
-  if (pr.draft) return "draft";
   if (pr.review === "changes") return "changes";
-  if (pr.review === "approved" && (pr.checks === "passing" || pr.checks === null) && !pr.conflicts) return "ready";
+  if (pr.draft) return "draft";
+  if (pr.review === "approved" && pr.checks !== "failing" && !pr.conflicts) return "ready";
   return "review";
 }
 
 export function leadOf(rows) {
-  const rank = r => RANK[r.status] ?? 2;
+  const rank = r => r.status === "blocked" ? 0 : 1;
   return rows.reduce((best, r) => rank(r) < rank(best) || (rank(r) === rank(best) && (r.since ?? -Infinity) > (best.since ?? -Infinity)) ? r : best);
 }
+
+export const statusOf = rows => rows.reduce((worst, r) => urgency(r.status) < urgency(worst) ? r.status : worst, "idle");
 
 export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf = () => null }) {
   const where = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, { space, tab }])));
@@ -84,14 +88,51 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
     if (!feed.has(key)) feed.set(key, { key, pr: r.pr, mark: r.card, name: c.name, main: c.main, branch: r.branch, rows: [] });
     feed.get(key).rows.push(r);
   }
-  const cards = [...feed.values()].map(card => {
-    const activity = Math.max(card.pr.updated ?? -Infinity, ...card.rows.map(r => r.since ?? -Infinity));
-    return Object.assign(card, { reason: reasonOf(card.pr, card.rows), lead: leadOf(card.rows), active: card.rows.some(r => r.status !== "idle"), activity: Number.isFinite(activity) ? activity : null });
-  }).sort((a, b) => REASONS.indexOf(a.reason) - REASONS.indexOf(b.reason) || (b.activity ?? -Infinity) - (a.activity ?? -Infinity) || a.pr.number - b.pr.number);
-  const rank = status => [...INBOX, "idle"].indexOf(status);
-  const others = rows.filter(r => !r.pr).sort((a, b) => rank(a.status) - rank(b.status));
-  return { rows, feed: cards, others, checkouts: [...checkouts.values()] };
+  const feedCards = [...feed.values()].map(card => Object.assign(card, { reason: reasonOf(card.pr, card.rows), lead: leadOf(card.rows), active: card.rows.some(r => r.status !== "idle"), activity: card.pr.updated }))
+    .sort((a, b) => REASONS.indexOf(a.reason) - REASONS.indexOf(b.reason) || (b.activity ?? -Infinity) - (a.activity ?? -Infinity) || a.pr.number - b.pr.number);
+  const cards = new Map();
+  const open = (key, make) => cards.get(key) ?? cards.set(key, { key, lines: new Map(), ...make() }).get(key);
+  for (const space of spaces) {
+    const own = rows.filter(r => r.space === space.id);
+    if (!own.length) open(space.id, () => ({ repo: false, name: space.name, space: space.id })).lines.set(space.id, { id: space.id, main: null, rows: [], space: space.id, branch: null, detached: false });
+    for (const r of own.filter(r => !r.pr)) {
+      const c = r.checkout;
+      const card = c ? open(c.repo, () => ({ repo: true, name: c.name, space: r.card.space })) : open(space.id, () => ({ repo: false, name: space.name, space: space.id }));
+      const id = c ? c.id : space.id;
+      if (!card.lines.has(id)) card.lines.set(id, { id, main: c ? c.main : null, rows: [], space: r.space, branch: r.branch, detached: r.detached });
+      card.lines.get(id).rows.push(r);
+    }
+  }
+  return { rows, feed: feedCards, checkouts: [...checkouts.values()], cards: [...cards.values()].map(card => {
+    const lines = [...card.lines.values()].sort((a, b) => (b.main === true) - (a.main === true))
+      .map(line => ({ ...line, status: statusOf(line.rows), count: countText(line.rows) }));
+    const all = lines.flatMap(l => l.rows);
+    return Object.assign(card, { lines, rows: all, status: statusOf(all) });
+  }) };
 }
+
+export function countText(rows) {
+  if (!rows.length) return "no panes";
+  return KINDS.map(([kind, one, many]) => {
+    const n = rows.filter(r => r.kind === kind).length;
+    return n ? `${n} ${n === 1 ? one : many}` : null;
+  }).filter(Boolean).join(" · ");
+}
+
+export function openProjects() {
+  const saved = shared(OPEN);
+  return new Set(Array.isArray(saved) ? saved.filter(id => typeof id === "string") : []);
+}
+
+export const isOpen = (line, open) => line.rows.length > 0 && open.has(line.id);
+
+export function setOpen(ids, on) {
+  const open = openProjects();
+  for (const id of ids) if (on) open.add(id); else open.delete(id);
+  setShared(OPEN, [...open]);
+}
+
+export const toggleProject = id => setOpen([id], !openProjects().has(id));
 
 export function spaceColors(spaces) {
   const saved = shared(COLORS);
