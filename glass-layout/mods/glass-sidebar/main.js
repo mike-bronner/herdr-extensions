@@ -25,6 +25,7 @@ export default class GlassSidebar extends View {
     this.rail = false;
     this.peeked = null;
     this.shut = false;
+    this.widths = new Map();
     if (checking() || !this.part || this.part === "peek") return;
     cx.spawn(async cx => {
       for (;;) {
@@ -80,10 +81,28 @@ export default class GlassSidebar extends View {
     this.at = kept >= 0 ? kept : Math.min(this.at, Math.max(0, stops.length - 1));
   }
 
-  pressable(t, id, face, radius, label, act) {
+  pressable(t, id, face, radius, label, act, tip) {
     return halo(div().id(id).flex_none(), this.holder() === id, radius, t, this.focus).child(face)
-      .cursor_pointer().role("button").accessibility_label(label).tooltip(label)
+      .cursor_pointer().role("button").accessibility_label(label).when(Boolean(tip), el => el.tooltip(tip))
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); act(); });
+  }
+
+  fits(id, side, width, cx) {
+    const was = this.cut(id);
+    this.widths.set(id, { ...this.widths.get(id), [side]: width });
+    if (this.cut(id) !== was) cx.notify();
+  }
+
+  cut(id) {
+    const w = this.widths.get(id);
+    return Boolean(w && w.full > w.shown);
+  }
+
+  title(id, text) {
+    return div().id(`${id}-title`).relative().min_w(0).on_size_change((s, cx) => this.fits(id, "shown", s.width, cx))
+      .child(div().truncate().child(text))
+      .child(div().id(`${id}-full`).absolute().top(0).left(0).h(0).overflow_hidden().whitespace_nowrap()
+        .on_size_change((s, cx) => this.fits(id, "full", s.width, cx)).child(text));
   }
 
   controls(open) {
@@ -103,7 +122,7 @@ export default class GlassSidebar extends View {
       .rounded(17).bg(t.raised).border_1().border_color(t.border).shadow_sm()
       .children(controls.map(c => this.pressable(t, c.id, div().relative().h(28).w(30).flex().items_center().justify_center().rounded(14)
         .text_color(t.foreground).hover(s => s.bg(t.hover)).child(c.icon)
-        .when(Boolean(c.dot), el => el.child(div().absolute().top(4).right(5).size(5).rounded_full().bg(t.accent))), 14, c.label, c.act)));
+        .when(Boolean(c.dot), el => el.child(div().absolute().top(4).right(5).size(5).rounded_full().bg(t.accent))), 14, c.label, c.act, c.label)));
   }
 
   top(t, keyboard = true) {
@@ -133,37 +152,37 @@ export default class GlassSidebar extends View {
   }
 
   inboxRow(t, r, now) {
-    const time = this.timeOf(r, now), mark = statusMark(t, r.status);
+    const id = `row-${r.pane}`, time = this.timeOf(r, now), mark = statusMark(t, r.status);
     const face = h_flex().gap(8).px(8).py(5).rounded(8).items_center()
       .bg(r.selected ? t.background : t.hover).when(!r.selected, el => el.hover(s => s.bg(t.selected)))
       .child(programIcon(t, r, 14))
       .child(v_flex().flex_1().min_w(0)
-        .child(div().truncate().text_size(12.5).font_medium().text_color(t.foreground).child(r.title))
+        .child(this.title(id, r.title).text_size(12.5).font_medium().text_color(t.foreground))
         .child(div().truncate().text_size(11).text_color(t.dim).child(where(r))))
       .when(Boolean(time), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(time)))
       .when(Boolean(mark), el => el.child(mark));
-    return this.pressable(t, `row-${r.pane}`, face, 8, rowLabel(r), () => showPane(r));
+    return this.pressable(t, id, face, 8, rowLabel(r), () => showPane(r), this.cut(id) && r.title);
   }
 
   idleRow(t, r, now) {
-    const time = this.timeOf(r, now);
+    const id = `row-${r.pane}`, time = this.timeOf(r, now);
     const face = h_flex().ml(22).gap(8).px(8).py(4).rounded(7).items_center()
       .when(r.selected, el => el.bg(t.background)).when(!r.selected, el => el.hover(s => s.bg(t.hover)))
       .child(programIcon(t, r, 13))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(r.title))
+      .child(this.title(id, r.title).flex_1().text_size(12).text_color(t.foreground))
       .when(Boolean(time), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(time)));
-    return this.pressable(t, `row-${r.pane}`, face, 7, rowLabel(r), () => showPane(r));
+    return this.pressable(t, id, face, 7, rowLabel(r), () => showPane(r), this.cut(id) && r.title);
   }
 
   projectRow(t, p, open, color) {
-    const label = projectLabel(p, open);
+    const id = `project-${p.id}`, label = projectLabel(p, open);
     const { act } = this.projectStop(p, open);
     const face = h_flex().gap(7).px(6).py(4).rounded(7).items_center().hover(s => s.bg(t.hover))
       .child(p.idle.length ? glyph(open ? "chevron-down" : "chevron-right", 11).text_color(t.dim) : div().w(11).flex_none())
       .child(projectMark(t, p, color, 18))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(p.name))
+      .child(this.title(id, p.name).flex_1().text_size(12).font_semibold().text_color(t.foreground))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(p.count));
-    return this.pressable(t, `project-${p.id}`, face, 7, label, act);
+    return this.pressable(t, id, face, 7, label, act, this.cut(id) && p.name);
   }
 
   branchLabel(t, id, branch) {
@@ -252,14 +271,14 @@ export default class GlassSidebar extends View {
     const { data, colors } = this.data();
     this.order(data);
     const open = openProjects(), controls = this.controls(false), rows = [];
-    const add = (id, face, label, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act), stop: { id, act, fold } });
-    for (const r of data.inbox.flatMap(g => g.rows)) add(`rail-row-${r.pane}`, this.tile(t, r), rowLabel(r), () => showPane(r));
+    const add = (id, face, label, tip, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act, tip), stop: { id, act, fold } });
+    for (const r of data.inbox.flatMap(g => g.rows)) add(`rail-row-${r.pane}`, this.tile(t, r), rowLabel(r), r.title, () => showPane(r));
     if (rows.length) rows.push({ draw: () => div().id("rail-gap").flex_none().h(6) });
     for (const p of data.projects) {
       const unfolded = isOpen(p, open), own = this.projectStop(p, unfolded);
-      add(`rail-project-${p.id}`, this.mark(t, p, colors[p.id]), projectLabel(p, unfolded), own.act, own.fold);
+      add(`rail-project-${p.id}`, this.mark(t, p, colors[p.id]), projectLabel(p, unfolded), p.name, own.act, own.fold);
       if (unfolded) for (const r of p.idle) add(`rail-row-${r.pane}`, div().size(28).flex().items_center().justify_center().rounded(8)
-        .when(r.selected, el => el.bg(t.background)).child(programIcon(t, r, 14)), rowLabel(r), () => showPane(r));
+        .when(r.selected, el => el.bg(t.background)).child(programIcon(t, r, 14)), rowLabel(r), r.title, () => showPane(r));
     }
     this.settle([...controls.map(c => ({ id: c.id, act: c.act })), ...rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : [])]);
     const rings = usageRings();

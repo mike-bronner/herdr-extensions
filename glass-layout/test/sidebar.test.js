@@ -26,6 +26,8 @@ const make = (kind, arg) => {
         if (k === "on_mouse_down_out") globalThis.outs.set(id, args[0]);
         if (k === "on_window_mouse_move") globalThis.moves.set(id, args[0]);
         if (k === "accessibility_label") globalThis.labels.set(id, args[0]);
+        if (k === "tooltip") globalThis.tips.set(id, args[0]);
+        if (k === "on_size_change") globalThis.sizes.set(id, args[0]);
         if (k === "track_focus") globalThis.tracked.push(id);
         if (k === "hover" || k === "focus") args[0](new Proxy({}, { get: (_s, m) => function () { return this; } }));
         return el;
@@ -128,7 +130,7 @@ function mount(part = "list", extra = {}) {
 }
 
 function draw(view) {
-  Object.assign(globalThis, { ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tracked: [], logs: new Map(), hovers: new Map(), outs: new Map(), moves: new Map() });
+  Object.assign(globalThis, { ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tips: new Map(), sizes: new Map(), tracked: [], logs: new Map(), hovers: new Map(), outs: new Map(), moves: new Map() });
   view.render();
 }
 
@@ -581,6 +583,68 @@ test("the test element refuses what Herdr's child() and children() refuse, so a 
   for (const bad of [[div()], [], null, undefined, {}]) assert.throws(() => div().child(bad), TypeError);
   for (const bad of [[[div()]], [null], [{}], null, div()]) assert.throws(() => div().children(bad), TypeError);
   assert.doesNotThrow(() => div().child(div()).child("a").child(1).child(false).children([div(), "b"]).children(new Set([div()])));
+});
+
+const measure = (id, shown, full) => {
+  let notified = 0;
+  const cx = { notify: () => notified++ };
+  globalThis.sizes.get(`${id}-title`)({ width: shown, height: 16 }, cx);
+  globalThis.sizes.get(`${id}-full`)({ width: full, height: 16 }, cx);
+  return notified;
+};
+const drawnTitle = (id) => globalThis.logs.get(`${id}-title`).filter(([k, c]) => k === "child" && Array.isArray(c) && !c.some(([m]) => m === "id"))
+  .flatMap(([, c]) => c).find(([k, v]) => k === "child" && typeof v === "string")[1];
+
+for (const [place, part, extra, layoutOf] of [["the open sidebar", "list", {}, () => tree()], ["the hover overlay", "peek", { overlay: "o1" }, () => tree(RAIL)]]) {
+  test(`in ${place} an inbox row, an idle row and a project row show no tooltip while their title fits, and only their title once it is cut off, with their spoken label unchanged`, () => {
+    shownLayout = layoutOf();
+    const { view } = mount(part, extra);
+    draw(view);
+    click("project-s1");
+    draw(view);
+    for (const id of ["row-p1", "row-p4", "project-s1"]) {
+      const label = globalThis.labels.get(id), title = drawnTitle(id);
+      assert.ok(title && label, id);
+      assert.ok(!globalThis.tips.has(id), id);
+      assert.equal(measure(id, 200, 120), 0, id);
+      draw(view);
+      assert.ok(!globalThis.tips.has(id), id);
+      assert.equal(measure(id, 100, 180), 1, id);
+      draw(view);
+      assert.equal(globalThis.tips.get(id), title, id);
+      assert.notEqual(globalThis.labels.get(id), title, id);
+      assert.equal(globalThis.labels.get(id), label, id);
+      assert.equal(measure(id, 90, 180), 0, id);
+      assert.equal(measure(id, 180, 180), 1, id);
+      draw(view);
+      assert.ok(!globalThis.tips.has(id), id);
+      assert.equal(globalThis.labels.get(id), label, id);
+    }
+  });
+}
+
+test("a row's cut-off title gives only that row a tooltip, and a title with no width reported yet gives none", () => {
+  const { view } = mount();
+  draw(view);
+  globalThis.sizes.get("row-p1-full")({ width: 180, height: 16 }, { notify() {} });
+  measure("row-p7", 100, 180);
+  draw(view);
+  assert.ok(!globalThis.tips.has("row-p1"));
+  assert.ok(globalThis.tips.has("row-p7"));
+  assert.ok(!globalThis.tips.has("row-p3"));
+});
+
+test("in the rail, where no title shows, each pane and project icon's tooltip is its title alone, and each control's is its name", () => {
+  const { view } = mount();
+  draw(view);
+  const titles = { "rail-row-p1": drawnTitle("row-p1"), "rail-project-s1": drawnTitle("project-s1") };
+  shownLayout = tree(RAIL);
+  draw(view);
+  for (const [id, title] of Object.entries(titles)) {
+    assert.equal(globalThis.tips.get(id), title, id);
+    assert.notEqual(globalThis.labels.get(id), title, id);
+  }
+  for (const id of ["glass-sidebar-toggle", "glass-sidebar-palette", "glass-sidebar-settings", "glass-sidebar-computer"]) assert.equal(globalThis.tips.get(id), globalThis.labels.get(id), id);
 });
 
 test("collapsed, the list block draws the rail: the controls with the toggle first, the inbox panes, the project marks and the usage rings, each named, with no row text", () => {
