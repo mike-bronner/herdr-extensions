@@ -867,6 +867,37 @@ test("the spoken label and the tooltip name the session figure and the week figu
   }
 });
 
+test("a window that has reset or has not started reads as it is in the spoken label and the tooltip, with no \"resets\" before it, while a reset time reads after \"resets\"", async () => {
+  store.set("usage.rings", { accounts: [
+    { name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: "reset", session: { ...SESSION, reset: "not started" }, week: { ...WEEK, reset: "reset" } },
+    { name: "Kimi", logo: "mods/usage/kimi.svg", percent: 42, color: SESSION.color, reset: SESSION.reset, session: SESSION },
+  ] });
+  for (const [rail, id] of [[false, "usage-"], [true, "rail-ring-"]]) {
+    shownLayout = tree(rail ? RAIL : {});
+    const { view } = await mount();
+    draw(view);
+    for (const read of [globalThis.labels, globalThis.tips]) {
+      const [idle, timed] = [0, 1].map((i) => read.get(`${id}${i}`));
+      assert.match(idle, /session[^%]*\b42%, not started, week[^%]*\b86%, reset$/i, idle);
+      assert.doesNotMatch(idle, /resets/i, idle);
+      assert.match(timed, /session[^%]*\b42%, resets in 2h$/i, timed);
+    }
+  }
+});
+
+test("a stale usage mark is drawn apart from a fresh one with the same figures, and is the fainter of the two, in the list and the rail", async () => {
+  const account = { logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK };
+  store.set("usage.rings", { accounts: [{ ...account, name: "Claude", stale: false }, { ...account, name: "Claude", stale: true }] });
+  for (const [rail, id] of [[false, "usage-"], [true, "rail-ring-"]]) {
+    shownLayout = tree(rail ? RAIL : {});
+    const { view } = await mount();
+    draw(view);
+    const [fresh, stale] = [0, 1].map((i) => globalThis.logs.get(`${id}${i}`).filter(([k]) => k !== "id"));
+    assert.notDeepEqual(stale, fresh, id);
+    assert.ok(call(stale, "opacity") < (call(fresh, "opacity") ?? 1), id);
+  }
+});
+
 test("ring entries take the session and the week from the shared entry, inner first, clamp each figure, drop a window with no figure, and fall back to the worst limit when neither is there", () => {
   const [both, broken, none] = usageRings({ accounts: [
     { name: "A", logo: "mods/usage/claude.svg", percent: 86, color: "#dd2211", reset: "Tue 9am", week: { percent: 140, color: "red", reset: 7 }, session: { percent: 42, color: "#22aa44", reset: "in 2h" } },
