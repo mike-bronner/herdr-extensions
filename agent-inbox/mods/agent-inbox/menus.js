@@ -75,10 +75,11 @@ export class SidebarMenu {
         const on = space.machine;
         const [top, common] = await Promise.all([
           exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
-          exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
+          exec("git", ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { cwd, on }),
         ]);
-        if (top.code === 0 && common.code === 0) {
-          this.git = common.stdout.replace(/\n$/, "") === `${top.stdout.replace(/\n$/, "")}/.git` ? "main" : "linked";
+        const [dir, repo] = common.stdout.split("\n");
+        if (top.code === 0 && common.code === 0 && dir && repo) {
+          this.git = dir === repo ? "main" : "linked";
           cx.notify();
         }
       } catch {}

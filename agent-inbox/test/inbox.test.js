@@ -1631,6 +1631,7 @@ test("a figures watcher that fires while the window is hidden runs no git, is ar
 });
 
 const { SpaceList } = await import("../mods/agent-inbox/spaces.js");
+const { SidebarMenu } = await import("../mods/agent-inbox/menus.js");
 
 test("the spaces list's repository watcher reads at once while the window is visible, runs no git while it is hidden, and the first tick once the window shows reads the repository", async () => {
   live.spaces = [{ id: "s1", name: "acme-shop", machine: null, folder: "/work/acme", tabs: [{ id: "tab1", index: 1, name: "1" }] }];
@@ -1641,7 +1642,7 @@ test("the spaces list's repository watcher reads at once while the window is vis
   globalThis.host.exec = (_command, args) => {
     state.calls++;
     const stdout = args.includes("--show-toplevel") ? "/work/acme\n"
-      : args.includes("--git-common-dir") ? "/work/acme/.git\n"
+      : args.includes("--git-common-dir") ? "/work/acme/.git\n/work/acme/.git\n"
       : args.includes("symbolic-ref") ? `refs/heads/${state.head}\n` : "0\t0\n";
     return Promise.resolve({ code: 0, stdout, stderr: "" });
   };
@@ -1703,7 +1704,7 @@ function hiddenSpaces(t) {
   globalThis.host.exec = (_command, args, { cwd }) => {
     state.calls.push(cwd);
     const stdout = args.includes("--show-toplevel") ? `${cwd}\n`
-      : args.includes("--git-common-dir") ? `${cwd}/.git\n`
+      : args.includes("--git-common-dir") ? `${cwd}/.git\n${cwd}/.git\n`
       : args.includes("symbolic-ref") ? `refs/heads/${cwd === "/work/acme" ? "main" : "fix/login"}\n`
       : cwd === "/work/acme" ? "0\t0\n" : "2\t0\n";
     return Promise.resolve({ code: 0, stdout, stderr: "" });
@@ -1793,7 +1794,7 @@ test("in a hidden window, a new space's slow read is not started again on later 
   const tops = stalledOrFailed((args, cwd) => {
     if (args.includes("symbolic-ref")) return Promise.resolve({ code: 0, stdout: "refs/heads/fix/login\n", stderr: "" });
     if (args.includes("rev-list")) return Promise.resolve({ code: 0, stdout: "2\t0\n", stderr: "" });
-    const stdout = args.includes("--show-toplevel") ? `${cwd}\n` : `${cwd}/.git\n`;
+    const stdout = args.includes("--show-toplevel") ? `${cwd}\n` : `${cwd}/.git\n${cwd}/.git\n`;
     return new Promise((resolve) => held.push(() => resolve({ code: 0, stdout, stderr: "" })));
   });
   for (let i = 0; i < 4; i++) await rig.tick();
@@ -1816,6 +1817,72 @@ test("in a hidden window, a new space's read that fails is not tried again on la
   assert.ok(paint(false, rig.list, theme, live.spaces).ids.includes("space-s2"), "a failed read shows the space");
   for (let i = 0; i < 4; i++) await rig.tick();
   assert.deepEqual(tops, ["/work/billing"], "a failed read is not tried again while hidden");
+});
+
+const checkouts = {
+  main: { top: "/work/acme", dir: "/work/acme/.git", common: "/work/acme/.git" },
+  submodule: { top: "/s/sub", dir: "/s/.git/modules/sub", common: "/s/.git/modules/sub" },
+  separate: { top: "/work/app", dir: "/store/app.git", common: "/store/app.git" },
+  worktree: { top: "/work/acme-x", dir: "/work/acme/.git/worktrees/x", common: "/work/acme/.git" },
+};
+const gitFor = ({ top, dir, common }) => (_command, args) => Promise.resolve({ code: 0, stderr: "",
+  stdout: args.includes("--show-toplevel") ? `${top}\n`
+    : args.includes("--git-common-dir") ? `${dir}\n${common}\n`
+    : args.includes("symbolic-ref") ? "refs/heads/main\n" : "0\t0\n" });
+const linkedIn = { main: false, submodule: false, separate: false, worktree: true };
+
+for (const [kind, checkout] of Object.entries(checkouts)) {
+  test(`the spaces list counts a ${kind} checkout as ${linkedIn[kind] ? "a linked worktree" : "a main checkout"}`, async () => {
+    live.spaces = [{ id: "s1", name: "acme-shop", machine: null, folder: checkout.top, tabs: [{ id: "tab1", index: 1, name: "1" }] }];
+    live.panes = [];
+    globalThis.host.checking = () => false;
+    globalThis.host.machines = () => [];
+    globalThis.host.watchFolder = () => Object.assign(new Promise(() => {}), { cancel() {} });
+    globalThis.host.exec = gitFor(checkout);
+    const context = { timer: { every() {} }, spawn: (job) => { job(context); }, notify() {} };
+    const list = new SpaceList(context, false);
+    const key = keyOf(checkout.top);
+    await list.check(key, context);
+    assert.equal(list.git[key].linked, linkedIn[kind]);
+    assert.equal(list.git[key].repo, JSON.stringify([null, checkout.common]));
+  });
+
+  test(`the space menu counts a ${kind} checkout as ${linkedIn[kind] ? "a linked worktree" : "a main checkout"}`, async () => {
+    live.spaces = [{ id: "s1", name: "acme-shop", machine: null, folder: checkout.top, tabs: [{ id: "tab1", index: 1, name: "1" }] }];
+    live.panes = [];
+    globalThis.host.exec = gitFor(checkout);
+    const cx = { focus_handle: () => ({ focus() {} }), spawn: (job) => job(cx), notify() {} };
+    const menu = new SidebarMenu({ menu: "space", space: "s1" }, cx);
+    await settle();
+    assert.equal(menu.git, linkedIn[kind] ? "linked" : "main");
+  });
+}
+
+test("the spaces list reads a checkout as unsure, with no details, when git answers without both the git dir and the common dir", async () => {
+  live.spaces = [{ id: "s1", name: "acme-shop", machine: null, folder: "/work/acme", tabs: [{ id: "tab1", index: 1, name: "1" }] }];
+  live.panes = [];
+  globalThis.host.checking = () => false;
+  globalThis.host.machines = () => [];
+  globalThis.host.watchFolder = () => Object.assign(new Promise(() => {}), { cancel() {} });
+  globalThis.host.exec = (_command, args) => Promise.resolve({ code: 0, stderr: "",
+    stdout: args.includes("--show-toplevel") ? "/work/acme\n" : args.includes("--git-common-dir") ? "/work/acme/.git\n" : "0\t0\n" });
+  const context = { timer: { every() {} }, spawn: (job) => { job(context); }, notify() {} };
+  const list = new SpaceList(context, false);
+  const key = keyOf("/work/acme");
+  await list.check(key, context);
+  assert.equal(list.git[key], null);
+  assert.ok(list.unsure.has(key));
+});
+
+test("the space menu offers no worktree commands when git answers without both the git dir and the common dir", async () => {
+  live.spaces = [{ id: "s1", name: "acme-shop", machine: null, folder: "/work/acme", tabs: [{ id: "tab1", index: 1, name: "1" }] }];
+  live.panes = [];
+  globalThis.host.exec = (_command, args) => Promise.resolve({ code: 0, stderr: "",
+    stdout: args.includes("--show-toplevel") ? "/work/acme\n" : "/work/acme/.git\n" });
+  const cx = { focus_handle: () => ({ focus() {} }), spawn: (job) => job(cx), notify() {} };
+  const menu = new SidebarMenu({ menu: "space", space: "s1" }, cx);
+  await settle();
+  assert.equal(menu.git, undefined);
 });
 
 function carded(figures) {
