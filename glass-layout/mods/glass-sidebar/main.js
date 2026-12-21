@@ -324,6 +324,11 @@ export default class GlassSidebar extends View {
       .child(h_flex().p(2).gap(2).rounded(13).bg(t.hover).children(FILTERS.map(chip)));
   }
 
+  moreRow(t, { kind, shown, total }) {
+    const words = `${CHIP[kind]}: ${shown} of ${total}, more on GitHub`;
+    return div().id(`feed-more-${kind}`).flex_none().px(8).py(2).text_size(11).text_color(t.muted).accessibility_label(words).child(words);
+  }
+
   filterStop(filter) {
     return { id: "glass-sidebar-filter", act: () => setFilter(FILTERS[(FILTERS.indexOf(filter) + 1) % FILTERS.length]), fold: right => setFilter(step(filter, right ? 1 : -1)) };
   }
@@ -334,6 +339,7 @@ export default class GlassSidebar extends View {
     const filter = filterOf();
     if (data.feed.length) add(() => this.chips(t, data.feed, filter), [this.filterStop(filter)]);
     for (const card of filtered(data.feed, filter)) add(() => this.prCard(t, card, now, colors), [{ id: `card-${card.key}`, act: cardAct(card) }]);
+    for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(() => this.moreRow(t, more));
     if (data.cards.length) add(() => this.heading(t, "others", "Other panes", data.cards.reduce((n, c) => n + c.rows.length, 0)));
     for (const card of data.cards) {
       const color = colors[card.space], parts = [];
@@ -358,7 +364,7 @@ export default class GlassSidebar extends View {
     const saved = shared(PULLS), faces = shared(AVATARS);
     const dressed = pr => pr && { ...pr, reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
     const prOf = (repo, branch) => dressed(pullOf(saved, repo, branch));
-    const away = Object.fromEntries(Object.entries(searchOf(shared(SEARCH))).map(([kind, list]) => [kind, list.map(dressed)]));
+    const search = searchOf(shared(SEARCH)), away = { ...search, mine: search.mine.map(dressed), review: search.review.map(dressed) };
     return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, away }), colors };
   }
 

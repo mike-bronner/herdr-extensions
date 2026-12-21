@@ -91,17 +91,19 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
     if (!feed.has(key)) feed.set(key, { key, pr: r.pr, mark: r.card, name: c.name, main: c.main, branch: r.branch, rows: [] });
     feed.get(key).rows.push(r);
   }
-  const asked = new Set(away.review.map(pr => pr.url)), seen = new Set();
+  const asked = new Set(away.review.map(pr => pr.url)), own = new Set(away.mine.map(pr => pr.url)), seen = new Set();
+  const sideOf = pr => asked.has(pr.url) && !own.has(pr.url) && !(away.me && pr.author === away.me) ? "review" : "mine";
   for (const card of feed.values()) {
     if (card.pr.url) seen.add(card.pr.url);
-    Object.assign(card, { kind: asked.has(card.pr.url) ? "review" : "mine", lead: leadOf(card.rows), active: card.rows.some(r => r.status !== "idle") });
+    Object.assign(card, { kind: sideOf(card.pr), lead: leadOf(card.rows), active: card.rows.some(r => r.status !== "idle") });
   }
-  for (const kind of ["review", "mine"]) for (const pr of away[kind]) {
+  for (const pr of [...away.mine, ...away.review]) {
     if (seen.has(pr.url)) continue;
     seen.add(pr.url);
     const repo = repoOf(pr.url), name = repo.split("/")[1];
-    feed.set(pr.url, { key: JSON.stringify([pr.url]), pr, kind, url: pr.url, repo, mark: { key: repo, name }, name, rows: [], lead: null, active: false });
+    feed.set(pr.url, { key: JSON.stringify([pr.url]), pr, kind: sideOf(pr), url: pr.url, repo, mark: { key: repo, name }, name, rows: [], lead: null, active: false });
   }
+  const more = ["mine", "review"].filter(kind => away.total?.[kind] > away[kind].length).map(kind => ({ kind, shown: away[kind].length, total: away.total[kind] }));
   const feedCards = [...feed.values()].map(card => Object.assign(card, { reason: reasonOf(card.pr, card.rows, card.kind), activity: card.pr.updated, status: statusOf(card.rows) }))
     .sort((a, b) => REASONS.indexOf(a.reason) - REASONS.indexOf(b.reason) || (b.activity ?? -Infinity) - (a.activity ?? -Infinity) || a.pr.number - b.pr.number);
   const cards = new Map();
@@ -117,7 +119,7 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
       card.lines.get(id).rows.push(r);
     }
   }
-  return { rows, feed: feedCards, checkouts: [...checkouts.values()], cards: [...cards.values()].map(card => {
+  return { rows, feed: feedCards, more, checkouts: [...checkouts.values()], cards: [...cards.values()].map(card => {
     const lines = [...card.lines.values()].sort((a, b) => (b.main === true) - (a.main === true))
       .map(line => ({ ...line, status: statusOf(line.rows), count: countText(line.rows) }));
     const all = lines.flatMap(l => l.rows);
@@ -131,7 +133,7 @@ export function filterOf(saved = shared(FILTER)) {
 
 export const setFilter = filter => setShared(FILTER, filter);
 
-export const filtered = (feed, filter) => filter === "all" ? feed : feed.filter(card => card.kind === filter);
+export const filtered = (feed, filter) => filter === "all" ? feed : feed.filter(card => card.kind === filter || card.reason === "needs");
 
 export function countText(rows) {
   if (!rows.length) return "no panes";

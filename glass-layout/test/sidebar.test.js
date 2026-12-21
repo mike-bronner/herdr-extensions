@@ -60,10 +60,10 @@ export async function resolve(specifier, context, next) {
 
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
-const { FILTER, FILTERS, PALETTE, REASONS, age, collapsed, countText, expand, gather, leadOf, paneTitle, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
+const { FILTER, FILTERS, PALETTE, REASONS, age, collapsed, countText, expand, filtered, gather, leadOf, paneTitle, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, RETRY, WAIT, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { CAP, EVERY, PULLS, QUERY, SEARCH, headKey, pullOf, readPull } = await import("../mods/glass-sidebar/pulls.js");
+const { CAP, EVERY, PULLS, QUERY, SEARCH, headKey, pullOf, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 
 const NOW = 1_800_000_000_000;
@@ -110,7 +110,7 @@ beforeEach(() => {
   asks = [];
   prs = {};
   searches = [];
-  found = { mine: [], review: [] };
+  found = { me: "mike", mine: [], review: [], total: {} };
   opened = [];
   liveAgents = [
     { pane: "p1", address: "a-p1", since: NOW - 5 * 60000 },
@@ -160,7 +160,8 @@ beforeEach(() => {
       }
       if (command === "gh" && args[0] === "api") {
         searches.push([args, options]);
-        return { code: 0, stdout: JSON.stringify({ data: { mine: { nodes: found.mine }, review: { nodes: found.review } } }), stderr: "" };
+        const kind = (k) => ({ issueCount: found.total[k] ?? found[k].length, nodes: found[k] });
+        return { code: 0, stdout: JSON.stringify({ data: { viewer: { login: found.me }, mine: kind("mine"), review: kind("review") } }), stderr: "" };
       }
       if (command === "gh") {
         asks.push([args, options]);
@@ -2675,23 +2676,97 @@ test("the GitHub search only reads: one GraphQL query, never a mutation, for Mik
   assert.match(QUERY, /is:pr is:open[^"]* review-requested:@me/);
   assert.doesNotMatch(QUERY, /user-review-requested/);
   assert.equal((QUERY.match(new RegExp(`type: ISSUE, first: ${CAP}\\)`, "g")) ?? []).length, 2);
+  assert.equal((QUERY.match(new RegExp(`type: ISSUE, first: ${CAP}\\) \\{ issueCount `, "g")) ?? []).length, 2);
+  assert.match(QUERY, /^query \{ viewer \{ login \} /);
   assert.equal(options.on, null);
   assert.ok(Number.isFinite(options.timeout) && options.timeout > 0);
 });
 
-test("no more search results than the cap show, and a result that is not a pull request with a pull request address shows nothing", async () => {
-  found.mine = [{}, mine(5, { url: "https://github.com/acme/web/issues/5" }), mine(6, { url: "javascript:alert(1)" }), mine(4, { url: urlOf(40) }), ...Array.from({ length: CAP + 5 }, (_, i) => mine(200 + i))];
+const answer = (data) => JSON.stringify({ data: { viewer: { login: "mike" }, mine: { issueCount: 1, nodes: [mine(7)] }, review: { issueCount: 1, nodes: [asked(31)] }, ...data } });
+const numbers = (list) => list.map((pr) => pr.number);
+const badNodes = () => [null, 3, "x", {}, mine(0), mine(-2), mine(1.5), mine("8"), mine(9, { isDraft: "no" }), mine(10, { title: "" }), mine(11, { title: "  " }), mine(12, { title: null }),
+  mine(13, { url: "https://github.com/acme/web/issues/13" }), mine(14, { url: "javascript:alert(1)" }), mine(15, { url: urlOf(150) }), mine(16, { url: "http://github.com/acme/web/pull/16" }),
+  mine(17, { url: `${urlOf(17)}?x=1` }), mine(18, { url: null }), mine(19, { url: "https://github.com@evil.test/acme/web/pull/19" }), mine(20, { url: "https://github.com\\evil.test/acme/web/pull/20" })];
+
+test("readSearch keeps Mike's login, each search's results and GitHub's total for each search", () => {
+  const read = readSearch(answer({ mine: { issueCount: 34, nodes: [mine(7)] }, review: { issueCount: 0, nodes: [] } }));
+  assert.equal(read.me, "mike");
+  assert.deepEqual(numbers(read.mine), [7]);
+  assert.equal(read.mine[0].url, urlOf(7));
+  assert.deepEqual(read.review, []);
+  assert.deepEqual(read.total, { mine: 34, review: 0 });
+});
+
+test("readSearch refuses an answer that is not JSON, has no data, no viewer login, a search without its list, or a search without a whole count", () => {
+  for (const text of ["<html>", "null", "{}", JSON.stringify({ data: null })]) assert.throws(() => readSearch(text), text);
+  const bad = [
+    { viewer: null }, { viewer: {} }, { viewer: { login: "" } }, { viewer: { login: " " } }, { viewer: { login: 7 } },
+    ...["mine", "review"].flatMap((kind) => [
+      { [kind]: undefined }, { [kind]: null }, { [kind]: { issueCount: 1 } }, { [kind]: { issueCount: 1, nodes: "x" } }, { [kind]: { issueCount: 1, nodes: {} } },
+      { [kind]: { nodes: [] } }, { [kind]: { issueCount: null, nodes: [] } }, { [kind]: { issueCount: -1, nodes: [] } }, { [kind]: { issueCount: 1.5, nodes: [] } }, { [kind]: { issueCount: "3", nodes: [] } },
+    ]),
+  ];
+  for (const data of bad) assert.throws(() => readSearch(answer(data)), TypeError, JSON.stringify(data));
+  assert.doesNotThrow(() => readSearch(answer({})));
+});
+
+test("readSearch drops each result that is not a pull request with its own pull request address on a plain host, and keeps the good one beside them", () => {
+  for (const kind of ["mine", "review"]) for (const bad of badNodes()) {
+    assert.deepEqual(numbers(readSearch(answer({ [kind]: { issueCount: 2, nodes: [bad, mine(21)] } }))[kind]), [21], `${kind} ${JSON.stringify(bad)}`);
+  }
+});
+
+test("readSearch keeps no more than the cap from each search, the first ones in GitHub's order", () => {
+  const nodes = Array.from({ length: CAP + 5 }, (_, i) => mine(200 + i));
+  const read = readSearch(answer({ mine: { issueCount: 99, nodes }, review: { issueCount: 99, nodes } }));
+  for (const kind of ["mine", "review"]) assert.deepEqual(numbers(read[kind]), numbers(nodes.slice(0, CAP)), kind);
+  assert.deepEqual(read.total, { mine: 99, review: 99 });
+});
+
+const saved = (number, extra = {}) => ({ number, draft: false, title: `Saved ${number}`, reviewers: [], author: "mike", url: urlOf(number), ...extra });
+
+test("searchOf reads a saved search that is missing or not an object as empty, with no login and nothing more on GitHub", () => {
+  for (const value of [null, undefined, "x", 3, [], {}]) assert.deepEqual(searchOf(value), { me: null, mine: [], review: [], total: { mine: 0, review: 0 } }, JSON.stringify(value));
+});
+
+test("searchOf keeps a saved login only when it is a name, and a saved list only when it is a list", () => {
+  assert.equal(searchOf({ me: "mike" }).me, "mike");
+  for (const me of ["", " ", 7, {}, ["mike"]]) assert.equal(searchOf({ me }).me, null, JSON.stringify(me));
+  for (const list of ["x", {}, null, 3]) assert.deepEqual(searchOf({ mine: list, review: list }), searchOf(null), JSON.stringify(list));
+});
+
+test("searchOf drops each saved entry that is not a pull request with its own pull request address on a plain host, and keeps the good one beside them", () => {
+  const bad = [null, 3, "x", {}, saved(0), saved(-2), saved(1.5), saved("8"), saved(9, { draft: "no" }), saved(10, { title: "" }), saved(11, { title: " " }),
+    saved(13, { url: "https://github.com/acme/web/issues/13" }), saved(14, { url: "javascript:alert(1)" }), saved(15, { url: urlOf(150) }), saved(18, { url: null }),
+    saved(19, { url: "https://github.com@evil.test/acme/web/pull/19" }), saved(20, { url: "https://github.com\\evil.test/acme/web/pull/20" })];
+  for (const kind of ["mine", "review"]) for (const one of bad) assert.deepEqual(numbers(searchOf({ [kind]: [one, saved(21)] })[kind]), [21], `${kind} ${JSON.stringify(one)}`);
+});
+
+test("searchOf keeps no more than the cap from each saved list, the first ones in order", () => {
+  const list = Array.from({ length: CAP + 5 }, (_, i) => saved(300 + i));
+  const read = searchOf({ mine: list, review: list });
+  for (const kind of ["mine", "review"]) assert.deepEqual(numbers(read[kind]), numbers(list.slice(0, CAP)), kind);
+});
+
+test("searchOf keeps a saved total only when it is a whole count at least as large as the list, else counts the list", () => {
+  const two = [saved(1), saved(2)];
+  assert.deepEqual(searchOf({ mine: two, review: [], total: { mine: 34, review: 5 } }).total, { mine: 34, review: 5 });
+  for (const total of [undefined, null, "34", { mine: -1 }, { mine: 1.5 }, { mine: "34" }, { mine: 1 }, { mine: null }]) {
+    assert.equal(searchOf({ mine: two, total }).total.mine, 2, JSON.stringify(total));
+  }
+});
+
+test("the view reads the search through readSearch and the shared search through searchOf, so a bad result shows no card in the list or the hover overlay", async () => {
+  found.mine = [{}, mine(14, { url: "javascript:alert(1)" }), mine(19, { url: "https://github.com@evil.test/acme/web/pull/19" }), mine(21)];
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const ids = cardIds();
-  assert.ok(!ids.includes(away(5)) && !ids.includes(away(6)) && !ids.includes(away(4)) && !ids.includes(away(40)));
-  assert.equal(ids.length, CAP - 4);
-  store.set(SEARCH, { mine: Array.from({ length: CAP + 5 }, (_, i) => ({ number: 300 + i, draft: false, title: "T", reviewers: [], url: urlOf(300 + i) })), review: "x" });
-  const peek = await mount("peek");
+  assert.deepEqual(cardIds(), [away(21)]);
+  store.set(SEARCH, { mine: [saved(5, { url: "javascript:alert(1)" }), saved(6)], review: "x" });
   shownLayout = tree(RAIL);
+  const peek = await mount("peek");
   draw(peek.view);
-  assert.equal(cardIds().length, CAP);
+  assert.deepEqual(cardIds(), [away(6)]);
 });
 
 test("the search runs again only after the refresh interval, only while the window shows, never from the control row or the hover overlay, and a call that has not answered holds back no drawing", async () => {
@@ -2750,7 +2825,7 @@ for (const [why, answer] of [
     await tick();
     draw(view);
     assert.deepEqual(cardIds(), []);
-    assert.deepEqual(store.get(SEARCH), { mine: [], review: [] });
+    assert.deepEqual(store.get(SEARCH), { me: null, mine: [], review: [], total: { mine: 0, review: 0 } });
     assert.ok(!globalThis.ids.includes(FILTER_ROW));
     assert.ok(!globalThis.texts.some(([, text]) => /gh|auth|ENOENT|html/i.test(text)));
   });
@@ -2867,6 +2942,98 @@ test("the chosen chip is shared state, so it survives a restart and the hover ov
     draw(peek.view);
     assert.deepEqual(new Set(cardIds()), new Set([CARD, away(31)]), JSON.stringify(saved));
   }
+});
+
+const feedWith = (away, extra = {}) => gather({ panes: [], spaces: [], agents: [], away: { me: null, mine: [], review: [], total: {}, ...away }, ...extra }).feed;
+
+test("a pull request Mike wrote is his own, with his own reason, even when a team's review request also finds it", () => {
+  const ours = saved(5, { author: "mike" }), theirs = saved(6, { author: "sam" });
+  for (const away of [{ me: "mike", review: [ours] }, { me: "mike", mine: [ours], review: [ours] }, { me: null, mine: [ours], review: [ours] }, { me: null, review: [ours, theirs], mine: [ours] }]) {
+    const card = feedWith(away).find((c) => c.pr.number === 5);
+    assert.equal(card.kind, "mine", JSON.stringify(away));
+    assert.notEqual(card.reason, "asked", JSON.stringify(away));
+    assert.equal(feedWith(away).filter((c) => c.pr.number === 5).length, 1);
+  }
+  const theirsCard = feedWith({ me: "mike", review: [theirs] })[0];
+  assert.equal(theirsCard.kind, "review");
+  assert.equal(theirsCard.reason, "asked");
+  assert.equal(feedWith({ me: null, review: [ours] })[0].kind, "review");
+});
+
+test("a pull request with a pane that Mike wrote stays his own when a team's review request also finds it", () => {
+  const c = checkouts["/wt/shop/feature"], spaces = [{ id: "s1", name: "shop", tabs: [{ id: "a1" }] }];
+  const pr = saved(5, { author: "mike" });
+  const feed = feedWith({ me: "mike", review: [pr] }, { panes: [pane("p1", "a1", { cwd: "/wt/shop/feature", branch: "feature" })], spaces, checkoutOf: () => c, pullOf: () => pr });
+  assert.deepEqual(feed.map((card) => [card.pr.number, card.kind, card.rows.length]), [[5, "mine", 1]]);
+  assert.notEqual(feed[0].reason, "asked");
+  const sams = saved(6, { author: "sam" });
+  const asked = feedWith({ me: "mike", review: [sams] }, { panes: [pane("p1", "a1", { cwd: "/wt/shop/feature", branch: "feature" })], spaces, checkoutOf: () => c, pullOf: () => sams });
+  assert.deepEqual(asked.map((card) => [card.kind, card.reason]), [["review", "asked"]]);
+});
+
+test("the feed counts what GitHub holds beyond each search's listed pull requests, and nothing when it lists them all", () => {
+  const listed = Array.from({ length: 3 }, (_, i) => saved(i + 1));
+  const { more } = gather({ panes: [], spaces: [], agents: [], away: { me: "mike", mine: listed, review: listed.slice(0, 2), total: { mine: 34, review: 2 } } });
+  assert.deepEqual(more, [{ kind: "mine", shown: 3, total: 34 }]);
+  assert.deepEqual(gather({ panes: [], spaces: [], agents: [], away: { mine: listed, review: [], total: { mine: 3, review: 0 } } }).more, []);
+  assert.deepEqual(gather({ panes: [], spaces: [], agents: [] }).more, []);
+});
+
+test("when GitHub holds more of Mike's pull requests or review requests than the feed lists, the feed says how many exist under the chip that shows them", async () => {
+  found.mine = Array.from({ length: CAP }, (_, i) => mine(200 + i));
+  found.review = [asked(31)];
+  found.total = { mine: 34 };
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const words = () => textsIn(globalThis.logs.get("feed-more-mine")).join(" ");
+  assert.match(words(), new RegExp(`\\b${CAP}\\b`));
+  assert.match(words(), /\b34\b/);
+  assert.equal(globalThis.labels.get("feed-more-mine"), words());
+  assert.ok(!globalThis.ids.includes("feed-more-review"));
+  click("filter-review");
+  draw(view);
+  assert.ok(!globalThis.ids.includes("feed-more-mine"));
+  found.total = { mine: CAP, review: 9 };
+  Date.now = () => NOW + EVERY;
+  await tick();
+  draw(view);
+  assert.match(textsIn(globalThis.logs.get("feed-more-review")).join(" "), /\b9\b/);
+  click("filter-mine");
+  draw(view);
+  assert.ok(!globalThis.ids.includes("feed-more-review"));
+  assert.ok(!globalThis.ids.includes("feed-more-mine"));
+});
+
+test("a card whose agent needs Mike shows under every chip, whichever kind it is, and the other kinds' cards do not", () => {
+  const card = (kind, reason) => ({ kind, reason });
+  const feed = [card("mine", "needs"), card("review", "needs"), card("mine", "review"), card("review", "asked")];
+  assert.deepEqual(filtered(feed, "all"), feed);
+  assert.deepEqual(filtered(feed, "mine"), [feed[0], feed[1], feed[2]]);
+  assert.deepEqual(filtered(feed, "review"), [feed[0], feed[1], feed[3]]);
+});
+
+test("a card whose agent needs Mike shows under All, Mine and To review, in the list and in the rail", async () => {
+  feedFixture();
+  found.review = [...found.review, node(100, { title: "Change needs" })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const needs = cardOf("needs"), tile = `rail-pr-${needs.slice(5)}`;
+  assert.ok(globalThis.labels.get(needs).startsWith(REASON.needs));
+  for (const name of FILTERS) {
+    store.set(FILTER, name);
+    shownLayout = tree();
+    draw(view);
+    assert.ok(cardIds().includes(needs), name);
+    shownLayout = tree(RAIL);
+    draw(view);
+    assert.ok(globalThis.ids.includes(tile), name);
+  }
+  store.set(FILTER, "mine");
+  shownLayout = tree();
+  draw(view);
+  assert.ok(!cardIds().includes(cardOf("asked")));
 });
 
 test("a reviewer on a pull request with no pane gets the avatar download a reviewer of a local pull request gets", async () => {

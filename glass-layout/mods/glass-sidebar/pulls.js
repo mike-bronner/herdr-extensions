@@ -11,9 +11,9 @@ const FIELDS = "number,isDraft,headRefName,isCrossRepository,author,reviewReques
 const NODE = "number isDraft title url author { login } reviewDecision updatedAt additions deletions mergeable latestReviews(first: 20) { nodes { author { login } state } } "
   + "reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } "
   + "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }";
-const find = words => `search(query: "is:pr is:open archived:false ${words} sort:updated-desc", type: ISSUE, first: ${CAP}) { nodes { ... on PullRequest { ${NODE} } } }`;
-export const QUERY = `query { mine: ${find("author:@me")} review: ${find("review-requested:@me")} }`;
-const PULL = /^https:\/\/[^\s/?#]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
+const find = words => `search(query: "is:pr is:open archived:false ${words} sort:updated-desc", type: ISSUE, first: ${CAP}) { issueCount nodes { ... on PullRequest { ${NODE} } } }`;
+export const QUERY = `query { viewer { login } mine: ${find("author:@me")} review: ${find("review-requested:@me")} }`;
+const PULL = /^https:\/\/[^\s/?#@\\]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
 const REVIEWED = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMMENTED: "commented" };
 const DECIDED = { APPROVED: "approved", CHANGES_REQUESTED: "changes", REVIEW_REQUIRED: null };
 const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
@@ -75,9 +75,10 @@ const flat = node => node && {
 };
 
 export function readSearch(text) {
-  const data = JSON.parse(text)?.data;
-  if (!KINDS.every(kind => Array.isArray(data?.[kind]?.nodes))) throw new TypeError("gh did not search pull requests");
-  return Object.fromEntries(KINDS.map(kind => [kind, data[kind].nodes.slice(0, CAP).map(node => readOne(flat(node))).filter(pr => pr?.url)]));
+  const data = JSON.parse(text)?.data, me = named(data?.viewer?.login);
+  if (!me || !KINDS.every(kind => Array.isArray(data?.[kind]?.nodes) && count(data[kind].issueCount) !== null)) throw new TypeError("gh did not search pull requests");
+  const found = Object.fromEntries(KINDS.map(kind => [kind, data[kind].nodes.slice(0, CAP).map(node => readOne(flat(node))).filter(pr => pr?.url)]));
+  return { me, ...found, total: Object.fromEntries(KINDS.map(kind => [kind, data[kind].issueCount])) };
 }
 
 function cleanPull(pr) {
@@ -97,7 +98,8 @@ function cleanPull(pr) {
 export const pullOf = (saved, repo, branch) => saved && typeof saved === "object" && repo && branch ? cleanPull(saved[headKey(repo, branch)]) : null;
 
 export function searchOf(saved) {
-  return Object.fromEntries(KINDS.map(kind => [kind, (Array.isArray(saved?.[kind]) ? saved[kind] : []).slice(0, CAP).map(cleanPull).filter(pr => pr?.url)]));
+  const found = Object.fromEntries(KINDS.map(kind => [kind, (Array.isArray(saved?.[kind]) ? saved[kind] : []).slice(0, CAP).map(cleanPull).filter(pr => pr?.url)]));
+  return { me: named(saved?.me), ...found, total: Object.fromEntries(KINDS.map(kind => [kind, Math.max(count(saved?.total?.[kind]) ?? 0, found[kind].length)])) };
 }
 
 export class Pulls {
