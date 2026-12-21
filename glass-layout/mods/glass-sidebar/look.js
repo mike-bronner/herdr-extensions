@@ -1,5 +1,5 @@
 import { div, svg, image, PathBuilder } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { Avatar, AvatarFallback, AvatarImage, h_flex } from "gpui-base";
 import { PALETTE, markFill, markInk } from "./model.js";
 
 export const HALO = 4;
@@ -118,9 +118,10 @@ export function prPill(t, pr, id) {
 
 export function reviewerFace(t, r, id) {
   const [badge, icon] = BADGE[r.state], fill = faceFill(t, r.name);
-  return h_flex().id(id).relative().size(16).flex_none().ml(-3).rounded_full().bg(fill).border_1().border_color(t.background)
-    .items_center().justify_center().text_size(7).font_bold().text_color(markInk(fill)).tooltip(faceLabel(r)).accessibility_label(faceLabel(r))
-    .child(initials(r.name))
+  return Avatar.new().id(id).relative().size(16).flex_none().ml(-3).rounded_full().bg(fill).border_1().border_color(t.background)
+    .text_size(7).font_bold().text_color(markInk(fill)).tooltip(faceLabel(r)).accessibility_label(faceLabel(r))
+    .when(Boolean(r.avatar), el => el.image(AvatarImage.new(r.avatar).size_full().rounded_full()))
+    .fallback(AvatarFallback.new().size_full().items_center().justify_center().child(initials(r.name)))
     .child(h_flex().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[badge]).border_1().border_color(t.background)
       .items_center().justify_center().when(Boolean(icon), el => el.child(glyph(icon, 6).text_color(t.background))));
 }

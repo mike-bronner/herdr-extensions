@@ -18,20 +18,20 @@ export function readPull(text, branch) {
   const author = named(pr.author?.login), seen = new Map();
   for (const r of Array.isArray(pr.latestReviews) ? pr.latestReviews : []) {
     const who = named(r?.author?.login);
-    if (who && who !== author && REVIEWED[r.state]) seen.set(who, REVIEWED[r.state]);
+    if (who && who !== author && REVIEWED[r.state]) seen.set(who, { name: who, state: REVIEWED[r.state] });
   }
   for (const r of Array.isArray(pr.reviewRequests) ? pr.reviewRequests : []) {
-    const who = named(r?.login) ?? named(r?.name);
-    if (who) seen.set(who, "waiting");
+    const login = named(r?.login), who = login ?? named(r?.name);
+    if (who) seen.set(who, { name: who, state: "waiting", ...(!login && { team: true }) });
   }
-  return { number: pr.number, draft: pr.isDraft, reviewers: [...seen].map(([name, state]) => ({ name, state })) };
+  return { number: pr.number, draft: pr.isDraft, reviewers: [...seen.values()] };
 }
 
 export function pullOf(saved, repo, branch) {
   const pr = saved && typeof saved === "object" && repo && branch ? saved[headKey(repo, branch)] : null;
   if (!pr || !Number.isInteger(pr.number) || pr.number <= 0 || typeof pr.draft !== "boolean") return null;
   const reviewers = Array.isArray(pr.reviewers) ? pr.reviewers.filter(r => named(r?.name) && STATES.includes(r.state)) : [];
-  return { number: pr.number, draft: pr.draft, reviewers: reviewers.map(r => ({ name: r.name, state: r.state })) };
+  return { number: pr.number, draft: pr.draft, reviewers: reviewers.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })) };
 }
 
 export class Pulls {

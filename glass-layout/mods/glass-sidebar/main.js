@@ -5,6 +5,7 @@ import { COLORS, WIDTH, age, collapse, collapsed, expand, gather, isOpen, markFi
 import { HALO, STATUS, glyph, grounded, halo, prMarks, prWords, programIcon, projectMark, statusMark, usageRing, veil } from "./look.js";
 import { Checkouts, places } from "./repos.js";
 import { PULLS, Pulls, headKey, pullOf } from "./pulls.js";
+import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 
 const PARTS = ["top", "list", "peek"];
 const REACH = "keyboard";
@@ -36,6 +37,7 @@ export default class GlassSidebar extends View {
     this.widths = new Map();
     this.git = new Checkouts();
     this.pulls = new Pulls();
+    this.avatars = new Avatars(shared(AVATARS));
     if (checking() || !this.part) return;
     if (this.part !== "top") {
       this.look(cx);
@@ -73,10 +75,20 @@ export default class GlassSidebar extends View {
       const shown = this.pulls.shown();
       if (JSON.stringify(shown) !== JSON.stringify(shared(PULLS) ?? {})) setShared(PULLS, shown);
     };
-    if (!wanted.length) return publish();
+    if (!wanted.length) publish();
     for (const head of wanted) cx.spawn(async () => {
       await this.pulls.look(head);
       publish();
+    });
+    this.fetchFaces(cx);
+  }
+
+  fetchFaces(cx) {
+    const logins = new Set(Object.values(this.pulls.shown()).flatMap(pr => pr.reviewers.map(loginOf)).filter(Boolean));
+    for (const login of this.avatars.due(logins, Date.now())) cx.spawn(async () => {
+      await this.avatars.fetch(login);
+      const shown = this.avatars.shown();
+      if (JSON.stringify(shown) !== JSON.stringify(shared(AVATARS) ?? {})) setShared(AVATARS, shown);
     });
   }
 
@@ -299,7 +311,11 @@ export default class GlassSidebar extends View {
     if (changed && this.part === "list" && !checking()) setShared(COLORS, colors);
     const where = places(all, ps);
     const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
-    const saved = shared(PULLS), prOf = (repo, branch) => pullOf(saved, repo, branch);
+    const saved = shared(PULLS), faces = shared(AVATARS);
+    const prOf = (repo, branch) => {
+      const pr = pullOf(saved, repo, branch);
+      return pr && { ...pr, reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
+    };
     return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf }), colors };
   }
 

@@ -4,8 +4,10 @@ import { register } from "node:module";
 import { readFileSync } from "node:fs";
 
 const element = `
-const childable = (c) => ["string", "number", "boolean"].includes(typeof c) || (typeof c === "function" && Array.isArray(c.__log));
-const refuse = (c) => { throw new TypeError("child(value) expects an element, a string, or an entity, got " + (Array.isArray(c) ? "an array" : typeof c)); };
+const SLOTS = { image: "avatar_image", fallback: "avatar_fallback" };
+const kindOf = (c) => typeof c === "function" && Array.isArray(c.__log) ? c.__log[0][0] : null;
+const childable = (c) => ["string", "number", "boolean"].includes(typeof c) || (kindOf(c) !== null && !Object.values(SLOTS).includes(kindOf(c)));
+const refuse = (c) => { throw new TypeError("child(value) expects an element, a string, or an entity, got " + (Array.isArray(c) ? "an array" : kindOf(c) ?? typeof c)); };
 const make = (kind, arg) => {
   let id = null;
   const log = [[kind, arg]];
@@ -15,6 +17,7 @@ const make = (kind, arg) => {
       if (k === "__log") return log;
       return (...args) => {
         if (k === "child" && !childable(args[0])) refuse(args[0]);
+        if (Object.hasOwn(SLOTS, k) && kindOf(args[0]) !== SLOTS[k]) throw new TypeError(k + "(slot) expects a " + SLOTS[k] + ", got " + (kindOf(args[0]) ?? typeof args[0]));
         if (k === "children") { if (typeof args[0]?.[Symbol.iterator] !== "function") refuse(args[0]); args[0] = [...args[0]]; args[0].filter((c) => !childable(c)).forEach(refuse); }
         log.push([k, ...args.map((a) => (typeof a === "function" && a.__log) || a)]);
         if (k === "id") { id = args[0]; globalThis.ids.push(id); globalThis.logs.set(id, log); }
@@ -43,8 +46,10 @@ const stubs = {
     const builder = (ops) => Object.fromEntries(["move_to", "line_to", "curve_to", "cubic_bezier_to", "arc_to", "add_polygon", "close", "dash_array"]
       .map((op) => [op, (...args) => builder([...ops, [op, ...args]])]).concat([["build", () => ({ ops })]]));
     export const PathBuilder = { stroke: (width) => builder([["stroke", width]]), fill: () => builder([["fill"]]) };`,
-  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i) }) };`,
-  herdr: ["agents", "checking", "closeOverlay", "exec", "layout", "nextCommand", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "theme", "updates", "window"]
+  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i) }) };
+    export const Avatar = { new: () => make("avatar") }; export const AvatarImage = { new: (path) => make("avatar_image", path) }; export const AvatarFallback = { new: () => make("avatar_fallback") };`,
+  "fs/promises": ["exists", "mkdir", "readFile", "unlink", "writeFile"].map((name) => `export const ${name} = (...a) => globalThis.host.fs.${name}(...a);`).join("\n"),
+  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "layout", "nextCommand", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "theme", "updates", "window"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -59,6 +64,7 @@ const { PALETTE, collapsed, countText, expand, gather, paneTitle, usageRings } =
 const { veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, RETRY, WAIT, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { EVERY, PULLS, headKey, pullOf, readPull } = await import("../mods/glass-sidebar/pulls.js");
+const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 
 const NOW = 1_800_000_000_000;
 const pane = (pane, tab, extra = {}) => ({ pane, tab, terminal: `t-${pane}`, title: "", name: null, cwd: "/r/shop", branch: "main", status: null, program: { name: "zsh", key: "shell", shell: true, agent: false }, focused: false, ...extra });
@@ -77,7 +83,9 @@ const gitAnswer = (args, hit) => {
   return { code: 0, stdout: args.includes("--show-toplevel") ? `${hit.top}\n` : `${hit.dir}\n${hit.common}\n`, stderr: "" };
 };
 
-let repos, looks, asks, prs, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
+const HOME = "/herdr-test-home";
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+let disk, downloads, faces, repos, looks, asks, prs, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
 
 beforeEach(() => {
   livePanes = [
@@ -117,6 +125,9 @@ beforeEach(() => {
   writes = [];
   order = [];
   globalThis.scrolled = [];
+  disk = new Map();
+  downloads = [];
+  faces = {};
   Date.now = () => NOW;
   globalThis.host = {
     agents: () => liveAgents,
@@ -124,7 +135,26 @@ beforeEach(() => {
     layout: () => shownLayout,
     nextCommand: () => new Promise(() => {}),
     closeOverlay: (id) => closed.push(id),
+    appHome: () => HOME,
+    fs: {
+      exists: async (path) => disk.has(path),
+      mkdir: async () => {},
+      readFile: async (path) => {
+        if (!disk.has(path)) throw new Error(`ENOENT ${path}`);
+        return disk.get(path);
+      },
+      unlink: async (path) => { disk.delete(path); },
+      writeFile: async (path, bytes) => { disk.set(path, bytes); },
+    },
     exec: async (command, args, options) => {
+      if (command === "curl") {
+        downloads.push([args, options]);
+        const url = args.at(-1), login = /^https:\/\/github\.com\/([^/.?]+)\.png\?/.exec(url)?.[1];
+        const bytes = Object.hasOwn(faces, login) ? faces[login] : PNG;
+        if (bytes === null) return { code: 22, stdout: "", stderr: "curl: (22) The requested URL returned error: 404" };
+        disk.set(args[args.indexOf("--output") + 1], new Uint8Array(bytes));
+        return { code: 0, stdout: "", stderr: "" };
+      }
       if (command === "gh") {
         asks.push([args, options]);
         const head = args.find((a) => a.startsWith("--head="))?.slice(7);
@@ -809,7 +839,8 @@ test("a reviewer asked again after reviewing waits, the author's own reviews, di
     latestReviews: [review("mike", "COMMENTED"), review("ada", "APPROVED"), review("bob", "DISMISSED"), review("cy", "PENDING"), review("dee", "CHANGES_REQUESTED")],
     reviewRequests: [{ __typename: "User", login: "dee" }, { __typename: "Team", name: "Core team", slug: "core" }],
   })]), "feature");
-  assert.deepEqual(pr.reviewers, [{ name: "ada", state: "approved" }, { name: "dee", state: "waiting" }, { name: "Core team", state: "waiting" }]);
+  assert.deepEqual(pr.reviewers, [{ name: "ada", state: "approved" }, { name: "dee", state: "waiting" }, { name: "Core team", state: "waiting", team: true }]);
+  assert.deepEqual(pullOf({ [FEATURE_PR]: pr }, SHOP, "feature").reviewers, pr.reviewers);
 });
 
 test("only an open pull request from this repo whose head is the branch counts, and one gh cannot describe fully counts as none", () => {
@@ -998,6 +1029,204 @@ test("a shared pull request entry that is not one the sidebar wrote shows nothin
   await draw412({ number: 412, draft: false, reviewers: [{ name: "ada", state: "approved" }, { name: "bob", state: "merged" }, { name: 3, state: "approved" }, null] });
   assert.deepEqual(marks("trail-p7"), ["trail-p7-pr", "trail-p7-face-0", "trail-p7-face-0-badge"]);
   assert.equal(pullOf("nope", SHOP, "feature"), null);
+});
+
+const FOLDER = `${HOME}/mods/glass-sidebar/.avatars`;
+const picture = (id) => globalThis.logs.get(id).find(([k]) => k === "image")?.[1][0][1] ?? null;
+const letters = (id) => globalThis.logs.get(id).find(([k]) => k === "fallback")?.[1].find(([k]) => k === "child")?.[1];
+const fetched = () => downloads.map(([args]) => /github\.com\/(.+)\.png/.exec(args.at(-1))[1]);
+const holdDownloads = () => {
+  const held = [];
+  globalThis.host.exec = ((real) => (command, args, options) => command === "curl"
+    ? new Promise((resolve) => held.push(() => resolve(real(command, args, options))))
+    : real(command, args, options))(globalThis.host.exec);
+  return held;
+};
+
+test("a reviewer's face shows initials while the avatar downloads, then the cached avatar, and the hover overlay shows it without downloading", async () => {
+  prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+  const held = holdDownloads();
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  assert.equal(held.length, 1);
+  draw(view);
+  assert.ok(globalThis.ids.includes("row-p7"));
+  assert.equal(picture("trail-p7-face-0"), null);
+  assert.equal(letters("trail-p7-face-0"), "A");
+  held[0]();
+  await settle();
+  draw(view);
+  assert.equal(picture("trail-p7-face-0"), "mods/glass-sidebar/.avatars/ada.png");
+  assert.equal(picture(`line-${TREE}-face-0`), "mods/glass-sidebar/.avatars/ada.png");
+  assert.equal(letters("trail-p7-face-0"), "A");
+  assert.equal(globalThis.labels.get("trail-p7-face-0"), "ada, approved");
+  assert.equal(globalThis.tips.get("trail-p7-face-0"), "ada, approved");
+  assert.ok(globalThis.ids.includes("trail-p7-face-0-badge"));
+  assert.deepEqual([...disk.keys()], [`${FOLDER}/ada.png`]);
+  assert.deepEqual([...disk.get(`${FOLDER}/ada.png`)], PNG);
+  shownLayout = tree(RAIL);
+  const peek = await mount("peek");
+  await peek.tick();
+  draw(peek.view);
+  assert.equal(picture("trail-p7-face-0"), "mods/glass-sidebar/.avatars/ada.png");
+  assert.equal(downloads.length, 1);
+});
+
+test("only a few avatars download at once, a login waiting for its download is not asked again, and the next starts when one ends", async () => {
+  prs.feature = [open(412, FOUR)];
+  const held = holdDownloads();
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  await tick();
+  assert.ok(LIMIT >= 1 && LIMIT < 4);
+  assert.equal(held.length, LIMIT);
+  draw(view);
+  assert.ok(globalThis.ids.includes("trail-p7-face-3"));
+  held[0]();
+  await settle();
+  await tick();
+  assert.equal(held.length, LIMIT + 1);
+  assert.equal(new Set(fetched()).size, fetched().length);
+  held.slice(1).forEach((go) => go());
+  await settle();
+  await tick();
+  held.slice(LIMIT + 1).forEach((go) => go());
+  await settle();
+  assert.deepEqual(fetched().sort(), ["ada", "bob", "cy", "dee"]);
+});
+
+test("a cached avatar is downloaded again only after days, and a new sidebar copy keeps the cache the old one shared", async () => {
+  prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+  assert.ok(AGE >= 86400000);
+  const first = await mount();
+  await first.tick();
+  await first.tick();
+  assert.deepEqual(fetched(), ["ada"]);
+  Date.now = () => NOW + AGE - 1;
+  await first.tick();
+  const second = await mount();
+  await second.tick();
+  await second.tick();
+  draw(second.view);
+  assert.equal(picture("trail-p7-face-0"), "mods/glass-sidebar/.avatars/ada.png");
+  assert.deepEqual(fetched(), ["ada"]);
+  Date.now = () => NOW + AGE;
+  await second.tick();
+  assert.deepEqual(fetched(), ["ada", "ada"]);
+});
+
+for (const [why, fail] of [
+  ["GitHub has no avatar for the login", () => { faces.ada = null; }],
+  ["curl cannot run", () => { globalThis.host.exec = ((real) => async (command, args, options) => { if (command === "curl") { downloads.push([args, options]); throw new Error("spawn curl ENOENT"); } return real(command, args, options); })(globalThis.host.exec); }],
+  ["the download is not a picture", () => { faces.ada = [...Buffer.from("<html>sign in</html>")]; }],
+]) {
+  test(`when ${why}, the face keeps its initials, nothing is cached, and the download is tried again only after a wait`, async () => {
+    prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+    fail();
+    const { view, tick } = await mount();
+    await tick();
+    for (let i = 0; i < 5; i++) await tick();
+    Date.now = () => NOW + AGAIN - 1;
+    for (let i = 0; i < 5; i++) await tick();
+    draw(view);
+    assert.deepEqual(fetched(), ["ada"]);
+    assert.equal(picture("trail-p7-face-0"), null);
+    assert.equal(letters("trail-p7-face-0"), "A");
+    assert.deepEqual([...disk.keys()], []);
+    Date.now = () => NOW + AGAIN;
+    await tick();
+    assert.deepEqual(fetched(), ["ada", "ada"]);
+  });
+}
+
+test("a refresh that fails keeps the avatar already cached and is tried again after the short wait, not after days", async () => {
+  prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  faces.ada = null;
+  Date.now = () => NOW + AGE;
+  await tick();
+  draw(view);
+  assert.deepEqual(fetched(), ["ada", "ada"]);
+  assert.equal(picture("trail-p7-face-0"), "mods/glass-sidebar/.avatars/ada.png");
+  assert.ok(AGAIN < AGE);
+  Date.now = () => NOW + AGE + AGAIN - 1;
+  await tick();
+  assert.equal(fetched().length, 2);
+  Date.now = () => NOW + AGE + AGAIN;
+  await tick();
+  assert.equal(fetched().length, 3);
+});
+
+test("a team and a name that is not a GitHub login are never downloaded and keep their initials", async () => {
+  prs.feature = [open(412, { latestReviews: [review("../ada", "APPROVED")], reviewRequests: [{ __typename: "Team", name: "core", slug: "core" }] })];
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  await tick();
+  draw(view);
+  assert.deepEqual(downloads, []);
+  assert.equal(globalThis.labels.get("trail-p7-face-1"), "core, waiting for review");
+  assert.equal(picture("trail-p7-face-1"), null);
+  assert.equal(letters("trail-p7-face-1"), "C");
+  assert.equal(picture("trail-p7-face-0"), null);
+});
+
+test("every avatar download reads a small picture from GitHub over https on this machine with a time limit, and writes only in the mod's own avatar folder in Herdr's folder", async () => {
+  prs.feature = [open(412, FOUR)];
+  const { tick } = await mount();
+  for (let i = 0; i < 4; i++) await tick();
+  assert.equal(downloads.length, 4);
+  for (const [args, options] of downloads) {
+    const url = new URL(args.at(-1));
+    assert.equal(url.origin, "https://github.com");
+    assert.ok(Number(url.searchParams.get("size")) > 0 && Number(url.searchParams.get("size")) <= 64, url.href);
+    assert.equal(args[args.indexOf("--proto") + 1], "=https");
+    assert.equal(args[args.indexOf("--proto-redir") + 1], "=https");
+    assert.ok(args[args.indexOf("--output") + 1].startsWith(`${FOLDER}/`));
+    assert.equal(options.on, null);
+    assert.ok(Number.isFinite(options.timeout) && options.timeout > 0);
+  }
+  assert.deepEqual([...disk.keys()].sort(), ["ada", "bob", "cy", "dee"].map((login) => `${FOLDER}/${login}.png`));
+});
+
+test("the control row, the hover overlay and a hidden window download no avatar", async () => {
+  prs.feature = [open(412, FOUR)];
+  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, reviewers: [{ name: "ada", state: "approved" }] } });
+  for (const part of ["top", "peek"]) {
+    const { tick } = await mount(part);
+    for (let i = 0; i < 3; i++) await tick();
+  }
+  shownWindow = { ...shownWindow, visible: false };
+  const list = await mount();
+  for (let i = 0; i < 3; i++) await list.tick();
+  assert.deepEqual(downloads, []);
+  assert.ok(!writes.includes(AVATARS));
+  shownWindow = { ...shownWindow, visible: true };
+  for (let i = 0; i < 3; i++) await list.tick();
+  assert.ok(downloads.length > 0);
+  assert.ok(writes.includes(AVATARS));
+});
+
+test("a shared avatar entry the sidebar did not write shows initials, and one it wrote shows the avatar", async () => {
+  shownLayout = tree(RAIL);
+  const drawWith = async (avatars, reviewer = { name: "ada", state: "approved" }) => {
+    store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, reviewers: [reviewer] } });
+    store.set(AVATARS, avatars);
+    const { view } = await mount("peek");
+    draw(view);
+    return picture("trail-p7-face-0");
+  };
+  for (const avatars of [{ ada: { next: NOW, kind: "exe" } }, { ada: { next: "soon", kind: "png" } }, { ada: { kind: "png" } }, { ada: null }, { ada: "png" }, "ada", null]) {
+    assert.equal(await drawWith(avatars), null, JSON.stringify(avatars));
+    assert.equal(letters("trail-p7-face-0"), "A");
+  }
+  assert.equal(await drawWith({ core: { next: NOW, kind: "png" } }, { name: "core", state: "waiting", team: true }), null);
+  assert.equal(await drawWith({ "../ada": { next: NOW, kind: "png" } }, { name: "../ada", state: "approved" }), null);
+  assert.equal(await drawWith({ ada: { next: NOW, kind: "jpg" } }), "mods/glass-sidebar/.avatars/ada.jpg");
 });
 
 test("an inbox row's and a checkout line's spoken labels name the pull request and each reviewer, and the rail tile keeps the row's label", async () => {
