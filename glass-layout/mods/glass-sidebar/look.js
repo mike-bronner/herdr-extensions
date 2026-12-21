@@ -101,7 +101,6 @@ const BADGE = { approved: ["ansi2", "check"], changes: ["ansi1", "x"], commented
 
 export const prLabel = pr => `Pull request #${pr.number}, ${pr.draft ? "draft" : "ready for review"}`;
 export const faceLabel = r => `${r.name}, ${REVIEW[r.state]}`;
-export const prWords = pr => pr ? [prLabel(pr), ...pr.reviewers.map(faceLabel)] : [];
 
 export function initials(name) {
   const words = name.split(/[\s._-]+|(?<=\p{Ll})(?=\p{Lu})/u).filter(Boolean);
@@ -126,9 +125,21 @@ export function reviewerFace(t, r, id) {
       .items_center().justify_center().when(Boolean(icon), el => el.child(glyph(icon, 6).text_color(t.background))));
 }
 
-export function prMarks(t, pr, id) {
-  const pill = prPill(t, pr, `${id}-pr`);
-  if (!pr.reviewers.length) return [pill];
-  return [pill, h_flex().id(`${id}-faces`).flex_none().pl(3).items_center()
-    .children(pr.reviewers.map((r, i) => reviewerFace(t, r, `${id}-face-${i}`)))];
+export function reviewerFaces(t, pr, id) {
+  if (!pr.reviewers.length) return null;
+  return h_flex().id(`${id}-faces`).flex_none().pl(3).items_center()
+    .children(pr.reviewers.map((r, i) => reviewerFace(t, r, `${id}-face-${i}`)));
 }
+
+export const REASON = { needs: "an agent needs you", changes: "changes requested", ready: "ready to merge", review: "in review", draft: "draft" };
+export const edgeColor = (t, reason) => ({ needs: t.blocked, changes: t.ansi1, ready: t.ansi2, review: t.ansi4 })[reason] ?? t.dim;
+
+const CHECK = { passing: ["check", "ansi2", "checks passing"], failing: ["x", "ansi1", "checks failing"], running: ["clock", "working", "checks running"] };
+export const checksWords = checks => CHECK[checks]?.[2] ?? null;
+
+export function checksMark(t, checks, id) {
+  const [icon, color, words] = CHECK[checks];
+  return div().id(id).flex_none().tooltip(words).accessibility_label(words).child(glyph(icon, 11).text_color(t[color]));
+}
+
+export const diffWords = pr => pr.additions === null || pr.deletions === null ? null : `${pr.additions} lines added, ${pr.deletions} removed`;

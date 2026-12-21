@@ -1,7 +1,7 @@
-import { run, setShared, shared, window } from "herdr";
+import { run, shared, window } from "herdr";
+import { headKey } from "./pulls.js";
 
 export const INBOX = ["blocked", "working", "done"];
-export const OPEN = "glass-sidebar.open";
 export const COLORS = "space.colors";
 export const RINGS = "usage.rings";
 export const SIDEBAR = "sidebar";
@@ -10,7 +10,6 @@ export const OPEN_MIN = 160;
 
 export const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 const STRONG = { ansi6: "#1a8378", ansi3: "#b55b34", ansi4: "#3d71d4", ansi5: "#7461e0", ansi2: "#2b844f", ansi1: "#bd4d81" };
-const KINDS = [["agent", "agent", "agents"], ["shell", "shell", "shells"], ["view", "view", "views"]];
 
 const clean = text => (text ?? "").replace(/^[^\p{L}\p{N}~/([]+/u, "").trim();
 
@@ -25,21 +24,35 @@ export function paneTitle(p) {
 
 export const kindOf = p => p.terminal === null ? "view" : p.program?.agent || p.status ? "agent" : "shell";
 
+export const REASONS = ["needs", "changes", "ready", "review", "draft"];
+const RANK = { blocked: 0, working: 1 };
+
+export function reasonOf(pr, rows) {
+  if (rows.some(r => r.status === "blocked")) return "needs";
+  if (pr.draft) return "draft";
+  if (pr.review === "changes") return "changes";
+  if (pr.review === "approved" && (pr.checks === "passing" || pr.checks === null) && !pr.conflicts) return "ready";
+  return "review";
+}
+
+export function leadOf(rows) {
+  const rank = r => RANK[r.status] ?? 2;
+  return rows.reduce((best, r) => rank(r) < rank(best) || (rank(r) === rank(best) && (r.since ?? -Infinity) > (best.since ?? -Infinity)) ? r : best);
+}
+
 export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf = () => null }) {
   const where = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, { space, tab }])));
   const since = new Map(agents.map(a => [a.pane, a.since]));
   const rows = panes.flatMap(p => {
     const at = where.get(p.tab);
     if (!at) return [];
-    const checkout = checkoutOf(p) ?? null;
     return [{
       pane: p.pane,
       tab: p.tab,
       space: at.space.id,
       project: at.space.name,
-      branch: p.branch ?? null,
-      checkout,
-      pr: checkout && p.branch ? pullOf(checkout.repo, p.branch) ?? null : null,
+      own: p.branch ?? null,
+      checkout: checkoutOf(p) ?? null,
       title: paneTitle(p),
       status: INBOX.includes(p.status) ? p.status : "idle",
       kind: kindOf(p),
@@ -48,55 +61,37 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
       selected: Boolean(at.space.active && at.tab.active && p.focused),
     }];
   });
-  const inbox = INBOX.map(status => ({ status, rows: rows.filter(r => r.status === status) })).filter(g => g.rows.length);
-  const cards = new Map();
-  const open = (key, make) => cards.get(key) ?? cards.set(key, { key, lines: new Map(), ...make() }).get(key);
-  for (const space of spaces) {
-    const own = rows.filter(r => r.space === space.id);
-    if (!own.length) open(space.id, () => ({ repo: false, name: space.name, space: space.id })).lines.set(space.id, { id: space.id, main: null, rows: [], space: space.id });
-    for (const r of own) {
-      const c = r.checkout;
-      const card = c ? open(c.repo, () => ({ repo: true, name: c.name, space: null })) : open(space.id, () => ({ repo: false, name: space.name, space: space.id }));
-      const id = c ? c.id : space.id;
-      if (!card.lines.has(id)) card.lines.set(id, { id, main: c ? c.main : null, rows: [], space: r.space });
-      card.lines.get(id).rows.push(r);
-      r.card = card;
-    }
+  const order = new Map(spaces.map((space, i) => [space.id, i]));
+  const placed = [...rows].sort((a, b) => order.get(a.space) - order.get(b.space));
+  const marks = new Map(), checkouts = new Map();
+  for (const r of placed) {
+    const c = r.checkout;
+    if (!c) continue;
+    if (!marks.has(c.repo) || (c.main && !marks.get(c.repo).main)) marks.set(c.repo, { key: c.repo, name: c.name, space: r.space, main: c.main });
+    if (!checkouts.has(c.id)) checkouts.set(c.id, { checkout: c, rows: [] });
+    checkouts.get(c.id).rows.push(r);
   }
-  return { rows, inbox, cards: [...cards.values()].map(card => {
-    const lines = [...card.lines.values()].sort((a, b) => (b.main === true) - (a.main === true)).map(line => {
-      const idle = line.rows.filter(r => r.status === "idle");
-      const checkout = line.rows[0]?.checkout, branch = line.rows.find(r => r.branch)?.branch ?? checkout?.branch ?? null;
-      return { ...line, branch, detached: Boolean(checkout) && !branch, pr: checkout && branch ? pullOf(checkout.repo, branch) ?? null : null, idle, busy: idle.length < line.rows.length, count: countText(idle, line.rows.length) };
-    });
-    const lead = lines.find(l => l.main) ?? lines[0];
-    return Object.assign(card, { lines, space: card.space ?? lead.space, idle: lines.flatMap(l => l.idle) });
-  }) };
+  for (const entry of checkouts.values()) entry.branch = entry.rows.find(r => r.own)?.own ?? entry.checkout.branch ?? null;
+  const feed = new Map();
+  for (const r of rows) {
+    const c = r.checkout, entry = c && checkouts.get(c.id);
+    r.card = c ? marks.get(c.repo) : { key: r.space, name: r.project, space: r.space };
+    r.branch = entry ? entry.branch : r.own;
+    r.detached = Boolean(c) && !r.branch;
+    r.pr = c && r.branch ? pullOf(c.repo, r.branch) ?? null : null;
+    if (!r.pr) continue;
+    const key = headKey(c.repo, r.branch);
+    if (!feed.has(key)) feed.set(key, { key, pr: r.pr, mark: r.card, name: c.name, main: c.main, branch: r.branch, rows: [] });
+    feed.get(key).rows.push(r);
+  }
+  const cards = [...feed.values()].map(card => {
+    const activity = Math.max(card.pr.updated ?? -Infinity, ...card.rows.map(r => r.since ?? -Infinity));
+    return Object.assign(card, { reason: reasonOf(card.pr, card.rows), lead: leadOf(card.rows), active: card.rows.some(r => r.status !== "idle"), activity: Number.isFinite(activity) ? activity : null });
+  }).sort((a, b) => REASONS.indexOf(a.reason) - REASONS.indexOf(b.reason) || (b.activity ?? -Infinity) - (a.activity ?? -Infinity) || a.pr.number - b.pr.number);
+  const rank = status => [...INBOX, "idle"].indexOf(status);
+  const others = rows.filter(r => !r.pr).sort((a, b) => rank(a.status) - rank(b.status));
+  return { rows, feed: cards, others, checkouts: [...checkouts.values()] };
 }
-
-export function countText(idle, total) {
-  if (!total) return "no panes";
-  if (!idle.length) return "nothing idle";
-  return KINDS.map(([kind, one, many]) => {
-    const n = idle.filter(r => r.kind === kind).length;
-    return n ? `${n} ${n === 1 ? one : many}` : null;
-  }).filter(Boolean).join(" · ");
-}
-
-export function openProjects() {
-  const saved = shared(OPEN);
-  return new Set(Array.isArray(saved) ? saved.filter(id => typeof id === "string") : []);
-}
-
-export const isOpen = (line, open) => line.idle.length > 0 && open.has(line.id);
-
-export function setOpen(ids, on) {
-  const open = openProjects();
-  for (const id of ids) if (on) open.add(id); else open.delete(id);
-  setShared(OPEN, [...open]);
-}
-
-export const toggleProject = id => setOpen([id], !openProjects().has(id));
 
 export function spaceColors(spaces) {
   const saved = shared(COLORS);

@@ -12,7 +12,7 @@ const byId = new Map(nodes(layout).map((n) => [n.id, n]));
 
 const FUNCTIONS = [
   ["the sidebar's control pill", "sidebar-top", "glass-sidebar", "top"],
-  ["the sidebar's pane inbox, idle projects and usage rings", "sidebar-list", "glass-sidebar", "list"],
+  ["the sidebar's pull request feed, other panes and usage rings", "sidebar-list", "glass-sidebar", "list"],
   ["usage, gathered headless", "usage", "usage"],
   ["tabs", "tabs", "sheet-tabs-browser"],
   ["the side panel buttons", "side-panels", "side-panels"],
