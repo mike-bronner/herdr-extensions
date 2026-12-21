@@ -26,7 +26,7 @@ const ratio = (a, b) => {
 const find = (node, id) => node.id === id ? node : (node.children ?? []).map((c) => find(c, id)).find(Boolean);
 
 const TEXT = ["foreground", "muted", "dim", "idle", "unknown", "accent", "working", "blocked", "done"];
-const grounds = (c) => ({ "a content card": parse(c.surface).rgb, "a sidebar card on the glass": over(c.raised, parse(c.chrome).rgb) });
+const grounds = (c) => ({ "a content card": parse(c.surface).rgb, "a sidebar card on the glass": over(c.raised, parse(c.chrome).rgb), "the current sidebar card": parse(c.raised_current).rgb });
 const rows = (c) => Object.fromEntries(Object.entries(grounds(c)).flatMap(([name, card]) => [
   [`a hovered row on ${name}`, over(c.hover, card)],
   [`a selected row on ${name}`, over(c.selected, card)],
@@ -47,6 +47,11 @@ for (const [name, theme] of themes) {
     }
     const pane = find(layout, "main").content.pane.background;
     assert.equal(parse(c[pane]).alpha, 1, `panes paint ${pane} = ${c[pane]}`);
+  });
+
+  test(`${name}: the current sidebar card's ground is opaque and lighter than the glass`, () => {
+    assert.equal(parse(c.raised_current).alpha, 1, `raised_current = ${c.raised_current}`);
+    assert.ok(luminance(parse(c.raised_current).rgb) > luminance(parse(c.chrome).rgb), `raised_current ${c.raised_current} is not lighter than chrome ${c.chrome}`);
   });
 
   for (const [ground, rgb] of Object.entries(grounds(c))) {

@@ -141,11 +141,14 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
       card.lines.get(id).rows.push(r);
     }
   }
-  return { rows, feed: feedCards, agents: agentCards, more, checkouts: [...checkouts.values()], cards: [...cards.values()].map(card => {
+  const others = [...cards.values()].map(card => {
     const lines = [...card.lines.values()].sort((a, b) => (b.main === true) - (a.main === true))
       .map(line => ({ ...line, count: countText(line.rows) }));
     return Object.assign(card, { lines, rows: lines.flatMap(l => l.rows) });
-  }) };
+  });
+  const focus = rows.find(r => r.selected);
+  for (const card of [...feedCards, ...agentCards, ...others]) card.active = Boolean(focus) && card.rows.includes(focus);
+  return { rows, feed: feedCards, agents: agentCards, more, checkouts: [...checkouts.values()], cards: others };
 }
 
 export function filterOf(saved = shared(FILTER)) {

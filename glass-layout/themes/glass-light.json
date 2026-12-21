@@ -28,6 +28,7 @@
     "background": "#ffffff00",
     "popover": "#ffffff",
     "raised": "#ffffff80",
+    "raised_current": "#ffffff",
     "hover": "#0000000d",
     "selected": "#0000001a",
     "border": "#0000001a",

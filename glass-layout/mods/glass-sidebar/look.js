@@ -14,6 +14,8 @@ export const HEADING = { ...STATUS, handoff: "Handed off" };
 
 const translucent = color => /^#[0-9a-f]{8}$/i.test(color ?? "") && !/ff$/i.test(color);
 export const grounded = t => translucent(t.background) ? { ...t, background: t.surface } : t;
+export const cardGround = (t, card) => card.active ? t.raised_current ?? t.popover : t.raised;
+export const CURRENT = "current";
 export const veil = t => /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(t.surface ?? "") ? `${t.surface.slice(0, 7)}f2` : t.popover;
 
 const BLACK = ["#000000", "#ffffff"];

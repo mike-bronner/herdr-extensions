@@ -63,7 +63,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, REASONS, age, collapsed, countText, expand, filtered, gather, leadOf, paneTitle, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, RETRY, WAIT, readWorktrees, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { CAP, DETAILS, EVERY, PULLS, QUERY, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
@@ -2618,6 +2618,63 @@ test("on both Glass themes every card ground in the open sidebar, the rail and t
     check("the rail", cardFills(), ATTENTION.length + 3);
     draw((await mount("peek", { overlay: "o1" })).view);
     check("the hover overlay", cardFills(), ATTENTION.length + 3);
+  }
+});
+
+const groundsById = () => {
+  const out = new Map();
+  const faces = globalThis.ids.filter((id) => (/^(card-|rail-pr-)\[/.test(id ?? "") && !/\]-/.test(id)) || /^(rail-card-|rail-agent-(?!mark-)|card-agent:)[^-]*$/.test(id ?? ""));
+  for (const id of faces) out.set(id, fillOf(faceOf(id)));
+  const parts = globalThis.ids.filter((id) => /^(repo|line|row)-/.test(id ?? "") && !id.endsWith("-title"));
+  for (const log of segmentsOf(...parts)) for (const id of parts.filter((id) => holds(log, id))) out.set(id, fillOf(log));
+  return out;
+};
+const saidCurrent = () => [...globalThis.labels].filter(([, label]) => label.split(", ").includes(CURRENT)).map(([id]) => id).sort();
+
+test("on both Glass themes only the card holding the focused pane draws on an opaque ground lighter than the glass, keeps its words and icons legible on it and says it is current, in the open sidebar, the rail and the hover overlay, and that card follows focus", async () => {
+  for (const name of ["light", "dark"]) {
+    const t = fullTheme(name);
+    globalThis.host.theme = () => t;
+    cardsFixture();
+    withChat({}, { tab: "a1" });
+    const glass = t.chrome.slice(0, 7);
+    const focusOn = (pane) => { livePanes = livePanes.map((p) => ({ ...p, focused: p.pane === pane })); };
+    const check = (where, current, said) => {
+      const grounds = groundsById();
+      assert.ok(grounds.size > ATTENTION.length, `${name} ${where}: ${grounds.size} card grounds`);
+      const opaque = [...grounds].filter(([, fill]) => /^#[0-9a-f]{6}(ff)?$/i.test(fill ?? "")).map(([id]) => id).sort();
+      assert.deepEqual(opaque, [...current].sort(), `${name} ${where}`);
+      for (const id of opaque) {
+        assert.ok(relLuminance(grounds.get(id).slice(0, 7)) > relLuminance(glass), `${name} ${where}: ${id} ${grounds.get(id)} is not lighter than ${glass}`);
+        const seen = painted(/^(card-|rail-)/.test(id) ? faceOf(id) : segmentsOf(id)[0], glass);
+        assert.ok(seen.texts.length + seen.marks.length > 0, `${name} ${where}: ${id} draws nothing`);
+        for (const [color, ground] of seen.texts) assert.ok(contrast(color, ground) >= 4.5, `${name} ${where} ${id}: ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
+        for (const [color, ground] of seen.marks) assert.ok(contrast(color, ground) >= 3, `${name} ${where} ${id}: ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
+      }
+      assert.deepEqual(saidCurrent(), [...said].sort(), `${name} ${where}`);
+    };
+    const shop = [`repo-${SHOP}`, `line-${MAIN}`, "row-x2", "row-x4"];
+    const states = [
+      ["qneeds", [cardOf("needs")], [cardOf("needs")], [`rail-pr-${headKey(SHOP, "needs")}`]],
+      ["x1", [AGENT("x1")], [AGENT("x1")], ["rail-agent-x1"]],
+      ["c1", [AGENT("c1")], [AGENT("c1")], ["rail-agent-c1"]],
+      ["x2", shop, [`line-${MAIN}`], [`rail-card-${SHOP}`]],
+      ["x3", [], [], []],
+    ];
+    const { view, tick } = await mount();
+    await tick();
+    for (const [pane, list, said, rail] of states) {
+      focusOn(pane);
+      shownLayout = tree();
+      draw(view);
+      check(`the open sidebar, ${pane} focused`, list, said);
+      shownLayout = tree(RAIL);
+      draw(view);
+      check(`the rail, ${pane} focused`, rail, rail);
+    }
+    focusOn("qneeds");
+    draw((await mount("peek", { overlay: "o1" })).view);
+    check("the hover overlay", [cardOf("needs")], [cardOf("needs")]);
   }
 });
 
