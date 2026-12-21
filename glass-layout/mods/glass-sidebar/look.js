@@ -149,3 +149,7 @@ export function checksMark(t, checks, id) {
 }
 
 export const diffWords = pr => pr.additions === null || pr.deletions === null ? null : `${pr.additions} lines added, ${pr.deletions} removed`;
+const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+export const threadWords = pr => pr.threads == null ? null : pr.threads ? many(pr.threads, "unresolved thread") : "no unresolved threads";
+export const behindWords = pr => pr.behind == null ? null : pr.behind ? `${many(pr.behind, "commit")} behind ${pr.base ?? "base"}` : `up to date with ${pr.base ?? "base"}`;
+export const issueWords = pr => pr.issue ? `closes issue #${pr.issue.number}` : null;

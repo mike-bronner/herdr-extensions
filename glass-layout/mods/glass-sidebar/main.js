@@ -1,10 +1,10 @@
 import { View, div, svg } from "gpui-kit";
-import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, closeOverlay, layout, nextCommand, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, theme, updates, window } from "herdr";
+import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
+import { agents, checking, closeOverlay, knownAgents, layout, nextCommand, notify, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, theme, updates, window } from "herdr";
 import { COLORS, FILTERS, WIDTH, age, collapse, collapsed, expand, filterOf, filtered, gather, isOpen, markFill, openProjects, setFilter, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { AWAY, HALO, REASON, STATUS, awayMark, checksMark, checksWords, diffWords, edgeColor, faceLabel, glyph, grounded, halo, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, usageRing, veil } from "./look.js";
+import { AWAY, HALO, REASON, STATUS, awayMark, behindWords, checksMark, checksWords, diffWords, edgeColor, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, places } from "./repos.js";
-import { PULLS, Pulls, SEARCH, Search, headKey, pullOf, searchOf } from "./pulls.js";
+import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, repoOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 
 const PARTS = ["top", "list", "peek"];
@@ -12,6 +12,9 @@ const REACH = "keyboard";
 const LIGHTS = 64;
 const TOP = 46;
 const LOOK = 1000;
+const OPEN_AFTER = 500;
+const SHUT_AFTER = 300;
+const FULL = 248;
 const stop = (_e, cx) => cx.stop_propagation();
 const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
@@ -23,7 +26,7 @@ const repoLabel = (card, open) => [card.name, ...card.lines.map(l => lineWords(c
 const rowLabel = r => [r.title, ...(r.checkout ? [r.card.name, kindWord(r.checkout.main), branchName(r)] : [r.project]), STATUS[r.status]].filter(Boolean).join(", ");
 const byWho = card => card.kind === "review" && card.pr.author ? `by ${card.pr.author}` : null;
 const cardLabel = card => [REASON[card.reason], prLabel(card.pr), card.pr.title, card.url ? card.repo : card.name, byWho(card), kindWord(card.main), card.branch, checksWords(card.pr.checks),
-  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? AWAY : null].filter(Boolean).join(", ");
+  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? AWAY : null].filter(Boolean).join(", ");
 const cardAct = card => card.url ? cx => cx.open_url(card.url) : () => showPane(card.lead);
 const CHIP = { all: "All", mine: "Mine", review: "To review" };
 const step = (filter, by) => FILTERS[Math.min(Math.max(FILTERS.indexOf(filter) + by, 0), FILTERS.length - 1)];
@@ -43,6 +46,10 @@ export default class GlassSidebar extends View {
     this.git = new Checkouts();
     this.pulls = new Pulls();
     this.search = new Search();
+    this.details = new Details();
+    this.over = new Map();
+    this.pointed = null;
+    this.wait = null;
     this.avatars = new Avatars(shared(AVATARS));
     if (checking() || !this.part) return;
     if (this.part !== "top") {
@@ -92,7 +99,18 @@ export default class GlassSidebar extends View {
       const found = this.search.shown();
       if (JSON.stringify(found) !== JSON.stringify(shared(SEARCH) ?? {})) setShared(SEARCH, found);
     });
+    this.ask(cx);
     this.fetchFaces(cx);
+  }
+
+  ask(cx) {
+    const found = this.search.shown(), asked = askable([...Object.values(this.pulls.shown()), ...found.mine, ...found.review]);
+    if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now())) return;
+    cx.spawn(async () => {
+      await this.details.look(asked);
+      const shown = this.details.shown();
+      if (JSON.stringify(shown) !== JSON.stringify(shared(DETAILS) ?? {})) setShared(DETAILS, shown);
+    });
   }
 
   fetchFaces(cx) {
@@ -118,12 +136,20 @@ export default class GlassSidebar extends View {
   key(e, cx) {
     const m = e.modifiers ?? {};
     if (m.control || m.alt || m.platform || m.function || !this.stops.length) return;
-    const vertical = this.part !== "top", last = this.stops.length - 1, here = this.stops[this.at];
+    const vertical = this.part !== "top", here = this.stops[this.at];
     const forward = vertical ? "down" : "right", back = vertical ? "up" : "left";
+    const next = by => {
+      let i = this.at + by;
+      while (this.stops[i]?.lane) i += by;
+      return this.stops[i] ? i : null;
+    };
     if (e.key === "enter" || e.key === "space") here.act(cx);
     else if (e.key === "escape") run("pane.go", { direction: "right" });
-    else if (e.key === forward && this.at < last) this.at++;
-    else if (e.key === back && this.at > 0) this.at--;
+    else if (vertical && e.key === "right" && this.stops[this.at + 1]?.lane === (here.lane ?? here.id)) this.at++;
+    else if (vertical && e.key === "left" && here.lane) this.at--;
+    else if (e.key === back && here.lane) this.at = this.stops.findIndex(s => s.id === here.lane);
+    else if (e.key === forward && next(1) !== null) this.at = next(1);
+    else if (e.key === back && next(-1) !== null) this.at = next(-1);
     else if (e.key === back && this.part === "list" && !this.rail) run("pane.go", { direction: "up" });
     else if (!vertical && e.key === "down") run("pane.go", { direction: "down" });
     else if (vertical && (e.key === "left" || e.key === "right") && here.fold) here.fold(e.key === "right");
@@ -141,6 +167,22 @@ export default class GlassSidebar extends View {
 
   holder() {
     return this.focus.is_focused() ? this.stops[this.at]?.id ?? null : null;
+  }
+
+  keyLane() {
+    const here = this.focus.is_focused() ? this.stops[this.at] : null;
+    return here?.lane ?? (here?.full ? here.id : null);
+  }
+
+  point(zone, id, on, cx) {
+    if (on) this.over.set(zone, id);
+    else this.over.delete(zone);
+    const want = [...this.over.values()].at(-1) ?? null;
+    this.wait?.cancel();
+    this.wait = want === this.pointed ? null : cx.timer.after(want ? OPEN_AFTER : SHUT_AFTER, cx => {
+      this.pointed = want;
+      cx.notify();
+    });
   }
 
   settle(stops) {
@@ -308,7 +350,54 @@ export default class GlassSidebar extends View {
       : head.when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks)).children(marks);
     const face = div().px(8).py(6).rounded(10).border_l(3).border_color(edgeColor(t, card.reason))
       .bg(card.rows.some(r => r.selected) ? t.background : t.hover).child(body);
-    return this.pressable(t, id, face, 10, cardLabel(card), cardAct(card), this.cut(id) && pr.title);
+    const trigger = this.pressable(t, id, face, 10, cardLabel(card), cardAct(card), this.cut(id) && pr.title).on_hover((on, cx) => this.point(id, id, on, cx));
+    return Popup.new(`${id}-anchor`, trigger).flex().flex_col().flex_none().anchor("top_left")
+      .when(this.pointed === id || this.keyLane() === id, el => el.content(this.fullCard(t, card, id)));
+  }
+
+  actions(card) {
+    const id = `card-${card.key}`, url = card.pr.url, branch = card.branch ?? card.pr.branch, lead = card.lead;
+    return [
+      url && { id: `${id}-open`, icon: svg("mods/glass-sidebar/external-link.svg").size(13).flex_none(), label: "Open on GitHub", act: cx => cx.open_url(url) },
+      lead && { id: `${id}-agent`, icon: glyph("plus", 13), label: "New agent here", act: () => this.startAgent(lead) },
+      branch && { id: `${id}-copy`, icon: glyph("git-branch", 13), label: "Copy branch", act: cx => cx.write_to_clipboard(branch) },
+    ].filter(Boolean);
+  }
+
+  async startAgent(row) {
+    let agent = null;
+    try {
+      agent = (await knownAgents({ on: spaces().find(s => s.id === row.space)?.machine ?? null })).find(a => a?.installed === true && Array.isArray(a.run) && a.run.length > 0) ?? null;
+    } catch {}
+    if (!agent) {
+      notify({ title: "No agent to start", body: "Herdr found no installed agent on this pane's machine.", level: "warning" });
+      return;
+    }
+    showPane(row);
+    run("pane.split", { direction: "right", pane: row.pane, argv: agent.run });
+  }
+
+  fullCard(t, card, id) {
+    const pr = card.pr, full = `${id}-hover`;
+    const facts = [
+      ["author", byWho(card)],
+      ["size", diffWords(pr)],
+      ["conflicts", pr.conflicts ? "Has conflicts" : null, t.blocked],
+      ["threads", threadWords(pr)],
+      ["behind", behindWords(pr)],
+      ["issue", issueWords(pr)],
+    ].filter(([, words]) => words);
+    const fact = ([key, words, color]) => div().id(`${full}-${key}`).px(8).py(4).rounded(7).bg(t.hover).text_size(11.5)
+      .text_color(color ?? t.foreground).child(words[0].toUpperCase() + words.slice(1));
+    const action = a => this.pressable(t, a.id, h_flex().gap(7).px(8).py(4).rounded(7).items_center().bg(t.hover).hover(s => s.bg(t.selected))
+      .text_size(11.5).font_medium().text_color(t.foreground).child(a.icon.text_color(t.muted)).child(a.label), 7, a.label, a.act);
+    return v_flex().id(full).w(FULL).mt(4).p(6).gap(3).rounded(12).bg(t.background).border_1().border_color(t.border).shadow_lg()
+      .on_hover((on, cx) => this.point(full, id, on, cx)).on_mouse_down("left", stop)
+      .child(v_flex().id(`${full}-head`).px(4).pb(3).gap(1)
+        .child(div().id(`${full}-repo`).text_size(11).text_color(t.muted).child(repoOf(pr.url) ?? card.name))
+        .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(`#${pr.number} ${pr.title}`)))
+      .children(facts.map(fact))
+      .children(this.actions(card).map(action));
   }
 
   chips(t, feed, filter) {
@@ -338,7 +427,11 @@ export default class GlassSidebar extends View {
     const add = (draw, stops = []) => out.push({ draw, stops });
     const filter = filterOf();
     if (data.feed.length) add(() => this.chips(t, data.feed, filter), [this.filterStop(filter)]);
-    for (const card of filtered(data.feed, filter)) add(() => this.prCard(t, card, now, colors), [{ id: `card-${card.key}`, act: cardAct(card) }]);
+    const lane = this.keyLane();
+    for (const card of filtered(data.feed, filter)) {
+      const id = `card-${card.key}`, inner = lane === id ? this.actions(card).map(a => ({ id: a.id, act: a.act, lane: id })) : [];
+      add(() => this.prCard(t, card, now, colors), [{ id, act: cardAct(card), full: true }, ...inner]);
+    }
     for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(() => this.moreRow(t, more));
     if (data.cards.length) add(() => this.heading(t, "others", "Other panes", data.cards.reduce((n, c) => n + c.rows.length, 0)));
     for (const card of data.cards) {
@@ -361,8 +454,8 @@ export default class GlassSidebar extends View {
     if (changed && this.part === "list" && !checking()) setShared(COLORS, colors);
     const where = places(all, ps);
     const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
-    const saved = shared(PULLS), faces = shared(AVATARS);
-    const dressed = pr => pr && { ...pr, reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
+    const saved = shared(PULLS), faces = shared(AVATARS), details = shared(DETAILS);
+    const dressed = pr => pr && { ...pr, ...detailOf(details, pr.url), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
     const prOf = (repo, branch) => dressed(pullOf(saved, repo, branch));
     const search = searchOf(shared(SEARCH)), away = { ...search, mine: search.mine.map(dressed), review: search.review.map(dressed) };
     return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, away }), colors };

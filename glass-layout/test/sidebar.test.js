@@ -17,6 +17,7 @@ const make = (kind, arg) => {
       if (k === "__log") return log;
       return (...args) => {
         if (k === "child" && !childable(args[0])) refuse(args[0]);
+        if (k === "content" && kindOf(args[0]) === null) throw new TypeError("content(slot) expects an element, got " + typeof args[0]);
         if (Object.hasOwn(SLOTS, k) && kindOf(args[0]) !== SLOTS[k]) throw new TypeError(k + "(slot) expects a " + SLOTS[k] + ", got " + (kindOf(args[0]) ?? typeof args[0]));
         if (k === "children") { if (typeof args[0]?.[Symbol.iterator] !== "function") refuse(args[0]); args[0] = [...args[0]]; args[0].filter((c) => !childable(c)).forEach(refuse); }
         log.push([k, ...args.map((a) => (typeof a === "function" && a.__log) || a)]);
@@ -47,9 +48,10 @@ const stubs = {
       .map((op) => [op, (...args) => builder([...ops, [op, ...args]])]).concat([["build", () => ({ ops })]]));
     export const PathBuilder = { stroke: (width) => builder([["stroke", width]]), fill: () => builder([["fill"]]) };`,
   "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i) }) };
+    export const Popup = { new: (id, trigger) => { if (kindOf(trigger) === null) throw new TypeError("Popup.new(id, trigger) expects an element"); return make("popup", id).child(trigger); } };
     export const Avatar = { new: () => make("avatar") }; export const AvatarImage = { new: (path) => make("avatar_image", path) }; export const AvatarFallback = { new: () => make("avatar_fallback") };`,
   "fs/promises": ["exists", "mkdir", "readFile", "unlink", "writeFile"].map((name) => `export const ${name} = (...a) => globalThis.host.fs.${name}(...a);`).join("\n"),
-  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "layout", "nextCommand", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "theme", "updates", "window"]
+  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "knownAgents", "layout", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "theme", "updates", "window"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -60,10 +62,11 @@ export async function resolve(specifier, context, next) {
 
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
+const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, REASONS, age, collapsed, countText, expand, filtered, gather, leadOf, paneTitle, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, RETRY, WAIT, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { CAP, EVERY, PULLS, QUERY, SEARCH, headKey, pullOf, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
+const { CAP, DETAILS, EVERY, PULLS, QUERY, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 
 const NOW = 1_800_000_000_000;
@@ -85,7 +88,7 @@ const gitAnswer = (args, hit) => {
 
 const HOME = "/herdr-test-home";
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
-let disk, downloads, faces, repos, looks, asks, prs, searches, found, opened, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
+let disk, downloads, faces, repos, looks, asks, prs, searches, found, opened, lookups, threads, copied, known, starts, notes, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
 
 beforeEach(() => {
   livePanes = [
@@ -112,6 +115,12 @@ beforeEach(() => {
   searches = [];
   found = { me: "mike", mine: [], review: [], total: {} };
   opened = [];
+  lookups = [];
+  threads = {};
+  copied = [];
+  known = [{ key: "claude", name: "Claude Code", run: ["claude"], installed: true }];
+  starts = [];
+  notes = [];
   liveAgents = [
     { pane: "p1", address: "a-p1", since: NOW - 5 * 60000 },
     { pane: "p3", address: "a-p3", since: NOW - 2 * 3600000 },
@@ -158,6 +167,11 @@ beforeEach(() => {
         disk.set(args[args.indexOf("--output") + 1], new Uint8Array(bytes));
         return { code: 0, stdout: "", stderr: "" };
       }
+      if (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}`) {
+        lookups.push([args, options]);
+        const asked = args.filter((a, i) => args[i - 1] === "-f" && /^i\d+=/.test(a)).map((a) => a.split("=")[1]);
+        return { code: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((id, i) => [`p${i}`, threads[id] ?? null])) }), stderr: "" };
+      }
       if (command === "gh" && args[0] === "api") {
         searches.push([args, options]);
         const kind = (k) => ({ issueCount: found.total[k] ?? found[k].length, nodes: found[k] });
@@ -171,6 +185,8 @@ beforeEach(() => {
       looks.push([command, args, options]);
       return gitAnswer(args, repos[options.cwd]);
     },
+    knownAgents: async (options) => { starts.push(options); if (known instanceof Error) throw known; return known; },
+    notify: (note) => notes.push(note),
     openOverlay: (spec) => `overlay-${overlays.push(spec)}`,
     panes: () => livePanes,
     props: () => shownProps,
@@ -192,12 +208,13 @@ async function mount(part = "list", extra = {}) {
   shownProps = { part, ...extra };
   const focus = { on: false, is_focused() { return this.on; }, focus() { this.on = true; } };
   const view = new GlassSidebar();
-  const timers = [];
-  const cx = { focus_handle: () => focus, notify() {}, spawn: (task) => task(cx), timer: { every: (_ms, fn) => timers.push(fn) } };
+  const timers = [], waits = [];
+  const cx = { focus_handle: () => focus, notify() {}, spawn: (task) => task(cx), timer: { every: (_ms, fn) => timers.push(fn), after: (ms, fn) => { const wait = { ms, fn, cancelled: false, cancel() { this.cancelled = true; } }; waits.push(wait); return wait; } } };
   view.init(null, cx);
   await settle();
   const tick = async () => { timers.forEach((fn) => fn(cx)); await settle(); };
-  return { view, focus, tick };
+  const later = () => { for (const wait of waits.splice(0)) if (!wait.cancelled) wait.fn(cx); };
+  return { view, focus, tick, cx, later };
 }
 
 function draw(view) {
@@ -205,10 +222,10 @@ function draw(view) {
   view.render();
 }
 
-const click = (id) => globalThis.clicks.get(id)(null, { stop_propagation() {}, open_url: (url) => opened.push(url) });
+const click = (id) => globalThis.clicks.get(id)(null, { stop_propagation() {}, open_url: (url) => opened.push(url), write_to_clipboard: (text) => copied.push(text) });
 const press = (view, key) => {
   const handler = [...globalThis.keys.values()][0];
-  handler({ key, modifiers: {} }, { stop_propagation() {}, notify() {}, open_url: (url) => opened.push(url) });
+  handler({ key, modifiers: {} }, { stop_propagation() {}, notify() {}, open_url: (url) => opened.push(url), write_to_clipboard: (text) => copied.push(text) });
   draw(view);
 };
 const before = (a, b) => globalThis.ids.indexOf(a) < globalThis.ids.indexOf(b) && globalThis.ids.includes(a);
@@ -865,11 +882,11 @@ test("a repo is named after the folder that holds its git folder, a bare repo af
   assert.equal(repoName("/r/plain"), "plain");
 });
 
-const open = (number, extra = {}) => ({ number, isDraft: false, headRefName: "feature", isCrossRepository: false, author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
+const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
   title: "Port the parser", statusCheckRollup: [], additions: 12, deletions: 3, mergeable: "MERGEABLE", updatedAt: new Date(NOW - 3600000).toISOString(), url: `https://github.com/acme/shop/pull/${number}`, ...extra });
 const node = (number, extra = {}) => {
-  const { latestReviews = [], reviewRequests = [{ __typename: "User", login: "mike" }], statusCheckRollup = [], headRefName: _head, isCrossRepository: _cross, ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
-  return { ...rest, latestReviews: { nodes: latestReviews }, reviewRequests: { nodes: reviewRequests.map((r) => ({ requestedReviewer: r })) }, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: statusCheckRollup } } } }] } };
+  const { latestReviews = [], reviewRequests = [{ __typename: "User", login: "mike" }], statusCheckRollup = [], closingIssuesReferences = [], ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
+  return { ...rest, closingIssuesReferences: { nodes: closingIssuesReferences }, latestReviews: { nodes: latestReviews }, reviewRequests: { nodes: reviewRequests.map((r) => ({ requestedReviewer: r })) }, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: statusCheckRollup } } } }] } };
 };
 const review = (login, state) => ({ author: { login }, state });
 const FOUR = { latestReviews: [review("ada", "APPROVED"), review("bob", "CHANGES_REQUESTED"), review("cy", "COMMENTED")], reviewRequests: [{ __typename: "User", login: "dee" }] };
@@ -3065,4 +3082,403 @@ test("on both Glass themes the chips' words and counts pass 4.5:1 on their own g
     const glyphColor = colorOf(kids(globalThis.logs.get(`${away(7)}-away`))[0]);
     for (const ground of [card, t.surface]) assert.ok(contrast(glyphColor, ground) >= 3, `${name} no-pane mark ${glyphColor} on ${ground}`);
   }
+});
+
+const HOVER = `${CARD}-hover`;
+const issue = (number, repo = "acme/shop") => ({ number, url: `https://github.com/${repo}/issues/${number}` });
+const thread = (...states) => ({ totalCount: states.length, nodes: states.map((isResolved) => ({ isResolved })) });
+const detail = (resolved, behind) => ({ reviewThreads: thread(...resolved), headRef: behind === null ? null : { compare: { aheadBy: behind } } });
+const factText = (key, id = HOVER) => textsIn(globalThis.logs.get(`${id}-${key}`) ?? []).join(" ");
+const hover = (id, on, cx) => globalThis.hovers.get(id)(on, cx);
+
+async function shownCard(extra = {}) {
+  prs.feature = [open(412, { additions: 412, deletions: 88, mergeable: "CONFLICTING", closingIssuesReferences: [issue(99)], ...extra })];
+  threads.PR_412 = detail([false, false, true], 7);
+  const mounted = await mount();
+  await mounted.tick();
+  await mounted.tick();
+  draw(mounted.view);
+  return mounted;
+}
+
+test("readPull and the search keep each pull request's node id, branch, base branch, fork flag and the first issue it closes, and a saved copy keeps them too", () => {
+  const pr = readPull(JSON.stringify([open(7, { closingIssuesReferences: [issue(99), issue(100)] })]), "feature");
+  assert.deepEqual([pr.id, pr.branch, pr.base, pr.fork, pr.issue], ["PR_7", "feature", "main", false, issue(99)]);
+  assert.deepEqual(pullOf({ [FEATURE_PR]: pr }, SHOP, "feature"), pr);
+  const read = readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { headRefName: "fix-login", baseRefName: "develop", isCrossRepository: true, closingIssuesReferences: [issue(5, "acme/web")] })] } }));
+  assert.deepEqual([read.mine[0].id, read.mine[0].branch, read.mine[0].base, read.mine[0].fork, read.mine[0].issue], ["PR_7", "fix-login", "develop", true, issue(5, "acme/web")]);
+  assert.deepEqual(searchOf(read).mine[0], read.mine[0]);
+});
+
+test("a linked issue counts only with a whole number and its own issue address on a plain host, and a missing id, branch or base reads as unknown", () => {
+  const one = (extra) => readPull(JSON.stringify([open(7, extra)]), "feature");
+  for (const bad of [{ number: 0, url: issue(0).url }, { number: "9", url: issue(9).url }, { number: 9, url: issue(10).url }, { number: 9, url: "https://github.com/acme/shop/pull/9" },
+    { number: 9, url: "http://github.com/acme/shop/issues/9" }, { number: 9, url: "https://github.com@evil.test/acme/shop/issues/9" }, { number: 9, url: `${issue(9).url}?x=1` }, { number: 9 }, null, 9]) {
+    assert.equal(one({ closingIssuesReferences: [bad] }).issue, null, JSON.stringify(bad));
+  }
+  assert.deepEqual(one({ closingIssuesReferences: [null, issue(9)] }).issue, issue(9));
+  assert.equal(one({ closingIssuesReferences: "x" }).issue, null);
+  const blank = one({ id: "", baseRefName: null });
+  assert.deepEqual([blank.id, blank.base], [null, null]);
+  const saved = pullOf({ [FEATURE_PR]: { number: 7, draft: false, title: "x", reviewers: [], id: 3, branch: " ", base: [], fork: "yes", issue: { number: 9, url: "javascript:alert(1)" } } }, SHOP, "feature");
+  assert.deepEqual([saved.id, saved.branch, saved.base, saved.fork, saved.issue], [null, null, null, false, null]);
+});
+
+test("the branch read and the search ask GitHub for the new fields within their own one call each, and the search still never mutates", async () => {
+  prs.feature = [open(412)];
+  const { tick } = await mount();
+  await tick();
+  const fields = asks.find(([args]) => args.includes("--head=feature"))[0].at(-1).split(",");
+  for (const field of ["id", "baseRefName", "closingIssuesReferences"]) assert.ok(fields.includes(field), field);
+  for (const field of ["id", "headRefName", "baseRefName", "isCrossRepository", "closingIssuesReferences"]) assert.match(QUERY, new RegExp(`\\b${field}\\b`), field);
+  assert.equal(asks.filter(([args]) => args.includes("--head=feature")).length, 1);
+  assert.equal(searches.length, 1);
+});
+
+test("once every branch read and the search have answered, one read-only GraphQL call per refresh reads unresolved threads for each pull request it can ask about, and how far behind base for each that is not from a fork", async () => {
+  prs.feature = [open(412)];
+  found.mine = [mine(7), mine(8, { isCrossRepository: true }), mine(9, { id: null }), mine(10, { baseRefName: "" })];
+  found.review = [asked(31), asked(7, { url: urlOf(7) })];
+  const { tick } = await mount();
+  await tick();
+  assert.equal(lookups.length, 0);
+  await tick();
+  assert.equal(lookups.length, 1);
+  const [args, options] = lookups[0];
+  assert.deepEqual(args.slice(0, 3), ["api", "graphql", "-f"]);
+  const shape = [{ fork: false }, { fork: false }, { fork: true }, { fork: false }];
+  assert.equal(args[3], `query=${detailsQuery(shape)}`);
+  assert.deepEqual(args.slice(4), ["-f", "i0=PR_412", "-f", "b0=main", "-f", "i1=PR_7", "-f", "b1=main", "-f", "i2=PR_8", "-f", "i3=PR_31", "-f", "b3=main"]);
+  assert.doesNotMatch(detailsQuery(shape), /\b(mutation|subscription)\b/i);
+  assert.match(detailsQuery(shape), /^query\(\$i0: ID!, \$b0: String!, \$i1: ID!, \$b1: String!, \$i2: ID!, \$i3: ID!, \$b3: String!\) \{ /);
+  assert.equal((detailsQuery(shape).match(/compare\(headRef: \$b\d\)/g) ?? []).length, 3);
+  assert.doesNotMatch(detailsQuery(shape), /compare\(headRef: \$b2\)/);
+  assert.equal(options.on, null);
+  assert.ok(Number.isFinite(options.timeout) && options.timeout > 0);
+  const [branchReads, searched] = [asks.length, searches.length];
+  Date.now = () => NOW + EVERY - 1;
+  await tick();
+  await tick();
+  assert.equal(lookups.length, 1);
+  Date.now = () => NOW + EVERY;
+  await tick();
+  await tick();
+  assert.equal(lookups.length, 2);
+  assert.equal(searches.length - searched, 1);
+  assert.equal(asks.length - branchReads, 2);
+});
+
+test("with no pull request to ask about, and while the search has not answered, no details call runs and drawing goes on", async () => {
+  const empty = await mount();
+  await empty.tick();
+  await empty.tick();
+  assert.equal(lookups.length, 0);
+  prs.feature = [open(412)];
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[3] === `query=${QUERY}` ? new Promise(() => {}) : real(command, args, options)))(globalThis.host.exec);
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  assert.equal(lookups.length, 0);
+  assert.deepEqual(cardIds(), [CARD]);
+});
+
+test("readDetails counts unresolved threads only when GitHub listed them all, reads behind base from the head's comparison, skips a pull request GitHub did not answer, and refuses an answer with no data", () => {
+  const asked = [{ url: urlOf(1) }, { url: urlOf(2) }, { url: urlOf(3) }, { url: urlOf(4) }];
+  const read = readDetails(JSON.stringify({ data: {
+    p0: detail([false, true, false], 3),
+    p1: { reviewThreads: { totalCount: 150, nodes: thread(false).nodes }, headRef: null },
+    p2: null,
+    p3: { reviewThreads: thread(), headRef: { compare: { aheadBy: 0 } } },
+  } }), asked);
+  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3 }, [urlOf(2)]: { threads: null, behind: null }, [urlOf(4)]: { threads: 0, behind: 0 } });
+  for (const bad of ["<html>", "{}", JSON.stringify({ data: null }), JSON.stringify({ data: 3 })]) assert.throws(() => readDetails(bad, asked), bad);
+  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3 });
+  for (const saved of [null, "x", {}, { [urlOf(1)]: { threads: -1, behind: 1.5 } }, { [urlOf(1)]: { threads: "2", behind: null } }]) {
+    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null }, JSON.stringify(saved));
+  }
+  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null });
+});
+
+test("a details call gh cannot answer shares no details, so the full card leaves out threads and behind base while it keeps every other field", async () => {
+  let refused = 0;
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (refused++, { code: 1, stdout: JSON.stringify({ data: { p0: detail([false], 2) } }), stderr: "gh: Could not resolve" }) : real(command, args, options)))(globalThis.host.exec);
+  const { view, cx, later } = await shownCard();
+  assert.equal(refused, 1);
+  assert.deepEqual(store.get(DETAILS) ?? {}, {});
+  hover(CARD, true, cx);
+  later();
+  draw(view);
+  for (const key of ["repo", "size", "conflicts", "issue"]) assert.ok(globalThis.ids.includes(`${HOVER}-${key}`), key);
+  for (const key of ["threads", "behind"]) assert.ok(!globalThis.ids.includes(`${HOVER}-${key}`), key);
+});
+
+test("resting the pointer on a card opens its full card after a short wait, with owner/repo, size, conflicts, unresolved threads, behind base and the linked issue", async () => {
+  const { view, cx, later } = await shownCard();
+  assert.ok(!globalThis.ids.includes(HOVER));
+  hover(CARD, true, cx);
+  draw(view);
+  assert.ok(!globalThis.ids.includes(HOVER));
+  later();
+  draw(view);
+  assert.ok(globalThis.ids.includes(HOVER));
+  assert.ok(factText("repo").includes("acme/shop"));
+  assert.ok(textsIn(globalThis.logs.get(HOVER)).some((text) => text.includes("Port the parser") && text.includes("412")));
+  assert.match(factText("size"), /412/);
+  assert.match(factText("size"), /88/);
+  assert.ok(globalThis.ids.includes(`${HOVER}-conflicts`));
+  assert.match(factText("threads"), /\b2\b/);
+  assert.match(factText("behind"), /\b7\b/);
+  assert.match(factText("behind"), /main/);
+  assert.match(factText("issue"), /99/);
+  assert.ok(!globalThis.ids.includes(`${HOVER}-author`));
+  assert.match(globalThis.labels.get(CARD), /99/);
+});
+
+test("the card's spoken label names the unresolved threads and how far behind base once the details call answers", async () => {
+  prs.feature = [open(412)];
+  threads.PR_412 = detail([false], 5);
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const before = globalThis.labels.get(CARD);
+  await tick();
+  draw(view);
+  assert.notEqual(globalThis.labels.get(CARD), before);
+  assert.match(globalThis.labels.get(CARD), /\b5\b/);
+});
+
+test("the full card leaves out conflicts it does not have and an issue it does not close, and tells no threads and up to date apart from a count", async () => {
+  const first = await shownCard();
+  hover(CARD, true, first.cx);
+  first.later();
+  draw(first.view);
+  const counted = [factText("threads"), factText("behind")];
+  assert.ok(counted.every(Boolean));
+  threads.PR_412 = detail([true], 0);
+  prs.feature = [open(412)];
+  const { view, cx, later, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  hover(CARD, true, cx);
+  later();
+  draw(view);
+  for (const key of ["conflicts", "issue"]) assert.ok(!globalThis.ids.includes(`${HOVER}-${key}`), key);
+  assert.ok(factText("threads") && factText("behind"));
+  assert.notEqual(factText("threads"), counted[0]);
+  assert.notEqual(factText("behind"), counted[1]);
+});
+
+test("the hover overlay opens the same full card from the shared details and never asks GitHub itself", async () => {
+  store.set(PULLS, { [FEATURE_PR]: readPull(JSON.stringify([open(412, { closingIssuesReferences: [issue(99)] })]), "feature") });
+  store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 4, behind: 6 } });
+  shownLayout = tree(RAIL);
+  const { view, cx, later, tick } = await mount("peek", { overlay: "o1" });
+  await tick();
+  await tick();
+  draw(view);
+  hover(CARD, true, cx);
+  later();
+  draw(view);
+  assert.match(factText("threads"), /\b4\b/);
+  assert.match(factText("behind"), /\b6\b/);
+  assert.match(factText("issue"), /99/);
+  assert.deepEqual([lookups.length, searches.length, asks.length], [0, 0, 0]);
+});
+
+test("a full card stays open while the pointer moves from the card onto it, in either order of events, and closes a short wait after the pointer leaves both", async () => {
+  const { view, cx, later } = await shownCard();
+  hover(CARD, true, cx);
+  later();
+  draw(view);
+  hover(CARD, false, cx);
+  hover(HOVER, true, cx);
+  later();
+  draw(view);
+  assert.ok(globalThis.ids.includes(HOVER));
+  hover(HOVER, false, cx);
+  hover(CARD, true, cx);
+  hover(HOVER, true, cx);
+  hover(CARD, false, cx);
+  later();
+  draw(view);
+  assert.ok(globalThis.ids.includes(HOVER));
+  hover(HOVER, false, cx);
+  draw(view);
+  assert.ok(globalThis.ids.includes(HOVER));
+  later();
+  draw(view);
+  assert.ok(!globalThis.ids.includes(HOVER));
+});
+
+test("a pointer that passes over a card before the wait ends opens nothing, and moving to another card opens only that card's full card", async () => {
+  found.mine = [mine(7)];
+  const { view, cx, later } = await shownCard();
+  hover(CARD, true, cx);
+  hover(CARD, false, cx);
+  later();
+  draw(view);
+  assert.ok(!globalThis.ids.includes(HOVER));
+  hover(CARD, true, cx);
+  later();
+  draw(view);
+  hover(CARD, false, cx);
+  hover(away(7), true, cx);
+  later();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${away(7)}-hover`));
+  assert.ok(!globalThis.ids.includes(HOVER));
+});
+
+test("a review request's full card names its author, and Mike's own card does not", async () => {
+  found.review = [asked(31, { author: { login: "sam" } })];
+  found.mine = [mine(7)];
+  const { view, cx, later, tick } = await mount();
+  await tick();
+  draw(view);
+  for (const [id, author] of [[away(31), true], [away(7), false]]) {
+    hover(id, true, cx);
+    later();
+    draw(view);
+    assert.equal(globalThis.ids.includes(`${id}-hover-author`), author, id);
+    if (author) assert.match(factText("author", `${id}-hover`), /sam/);
+    hover(id, false, cx);
+    later();
+    draw(view);
+  }
+});
+
+test("the keyboard opens a card's full card while the card holds it: Right walks its actions, Left and Up go back, and Down passes them for the next card", async () => {
+  found.mine = [mine(7)];
+  const { view, focus } = await shownCard();
+  focus.focus();
+  draw(view);
+  assert.deepEqual(cardIds(), [away(7), CARD]);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(away(7)));
+  assert.ok(globalThis.ids.includes(`${away(7)}-hover`));
+  assert.ok(!globalThis.ids.includes(HOVER));
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(CARD));
+  assert.ok(globalThis.ids.includes(HOVER));
+  assert.ok(!globalThis.ids.includes(`${away(7)}-hover`));
+  press(view, "right");
+  assert.ok(globalThis.tracked.includes(`${CARD}-open`));
+  press(view, "right");
+  assert.ok(globalThis.tracked.includes(`${CARD}-agent`));
+  press(view, "right");
+  assert.ok(globalThis.tracked.includes(`${CARD}-copy`));
+  press(view, "right");
+  assert.ok(globalThis.tracked.includes(`${CARD}-copy`));
+  press(view, "enter");
+  assert.deepEqual(copied, ["feature"]);
+  press(view, "left");
+  assert.ok(globalThis.tracked.includes(`${CARD}-agent`));
+  press(view, "up");
+  assert.ok(globalThis.tracked.includes(CARD));
+  press(view, "right");
+  press(view, "down");
+  assert.ok(!globalThis.tracked.some((id) => id.startsWith(`${CARD}-`)));
+  assert.ok(!globalThis.ids.includes(HOVER));
+  press(view, "up");
+  assert.ok(globalThis.tracked.includes(CARD));
+  press(view, "up");
+  assert.ok(globalThis.tracked.includes(away(7)));
+  press(view, "right");
+  assert.ok(globalThis.tracked.includes(`${away(7)}-open`));
+  press(view, "enter");
+  assert.deepEqual(opened, [urlOf(7)]);
+  press(view, "left");
+  press(view, "left");
+  assert.ok(globalThis.tracked.includes(away(7)));
+});
+
+test("Open on GitHub opens the pull request in the browser and Copy branch copies its branch, on a card with a pane and on one without", async () => {
+  found.mine = [mine(7, { headRefName: "fix-login" })];
+  const { view, cx, later } = await shownCard();
+  for (const id of [CARD, away(7)]) {
+    hover(id, true, cx);
+    later();
+    draw(view);
+    click(`${id}-open`);
+    click(`${id}-copy`);
+    hover(id, false, cx);
+    later();
+  }
+  assert.deepEqual(opened, ["https://github.com/acme/shop/pull/412", urlOf(7)]);
+  assert.deepEqual(copied, ["feature", "fix-login"]);
+  assert.deepEqual(commands, []);
+});
+
+test("New agent here starts the most picked installed agent in a new pane beside the card's pane, so it opens in that checkout, and a card with no pane has no such action", async () => {
+  known = [{ key: "codex", run: ["codex"], installed: false }, { key: "claude", run: ["claude", "--x"], installed: true }, { key: "pi", run: ["pi"], installed: true }];
+  found.mine = [mine(7)];
+  const { view, cx, later } = await shownCard();
+  hover(CARD, true, cx);
+  later();
+  draw(view);
+  liveSpaces[1].machine = "studio";
+  click(`${CARD}-agent`);
+  await settle();
+  assert.deepEqual(starts, [{ on: "studio" }]);
+  liveSpaces[1].machine = null;
+  assert.deepEqual(commands, [["space.select", { id: "s2" }], ["tab.select", { id: "b1" }], ["pane.focus", { pane: "p7" }], ["pane.split", { direction: "right", pane: "p7", argv: ["claude", "--x"] }]]);
+  hover(CARD, false, cx);
+  hover(away(7), true, cx);
+  later();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${away(7)}-hover`));
+  assert.ok(!globalThis.ids.includes(`${away(7)}-agent`));
+  assert.ok(globalThis.ids.includes(`${away(7)}-open`) && globalThis.ids.includes(`${away(7)}-copy`));
+});
+
+for (const [why, list] of [["no agent is installed", [{ key: "claude", run: ["claude"], installed: false }]], ["Herdr cannot check the agents", new Error("check failed")], ["an agent has no command", [{ key: "x", run: [], installed: true }]]]) {
+  test(`when ${why}, New agent here opens no pane and says so in a notification`, async () => {
+    known = list;
+    const { view, cx, later } = await shownCard();
+    hover(CARD, true, cx);
+    later();
+    draw(view);
+    click(`${CARD}-agent`);
+    await settle();
+    assert.deepEqual(commands, []);
+    assert.equal(notes.length, 1);
+    assert.ok(notes[0].title);
+  });
+}
+
+test("on both Glass themes the full card's words pass 4.5:1 and its action icons 3:1 on its rows, and its own fill is opaque", async () => {
+  for (const name of ["light", "dark"]) {
+    const t = fullTheme(name);
+    globalThis.host.theme = () => t;
+    const { view, cx, later } = await shownCard();
+    hover(CARD, true, cx);
+    later();
+    draw(view);
+    const fill = globalThis.logs.get(HOVER).find(([k]) => k === "bg")[1];
+    assert.match(fill, /^#[0-9a-f]{6}$/i, `${name} fill ${fill}`);
+    const row = blend(t.hover, fill), pressed = blend(t.selected, fill);
+    for (const key of ["size", "conflicts", "threads", "behind", "issue"]) {
+      const color = colorOf(globalThis.logs.get(`${HOVER}-${key}`));
+      assert.ok(contrast(color, row) >= 4.5, `${name} ${key} ${color} on ${row}`);
+    }
+    for (const text of kids(globalThis.logs.get(`${HOVER}-head`))) assert.ok(contrast(colorOf(text), fill) >= 4.5, `${name} head ${colorOf(text)}`);
+    for (const act of ["open", "agent", "copy"]) {
+      const face = kids(globalThis.logs.get(`${CARD}-${act}`))[0], icon = kids(face)[0];
+      for (const ground of [row, pressed]) {
+        assert.ok(contrast(colorOf(face), ground) >= 4.5, `${name} ${act} words on ${ground}`);
+        assert.ok(contrast(colorOf(icon), ground) >= 3, `${name} ${act} icon on ${ground}`);
+      }
+    }
+  }
+});
+
+test("the test element refuses a content slot that is not an element and a Popup whose trigger is not one, as Herdr does", () => {
+  Object.assign(globalThis, { ids: [], texts: [], logs: new Map() });
+  for (const bad of ["text", null, undefined, {}, [div()]]) {
+    assert.throws(() => Popup.new("p", div()).content(bad), TypeError);
+    assert.throws(() => Popup.new("p", bad), TypeError);
+  }
+  assert.doesNotThrow(() => Popup.new("p", div()).content(div()));
 });
