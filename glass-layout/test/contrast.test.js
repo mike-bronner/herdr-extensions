@@ -26,14 +26,11 @@ const ratio = (a, b) => {
 const find = (node, id) => node.id === id ? node : (node.children ?? []).map((c) => find(c, id)).find(Boolean);
 
 const TEXT = ["foreground", "muted", "dim", "idle", "unknown", "accent", "working", "blocked", "done"];
-const grounds = (c) => ({ "a content card": parse(c.surface).rgb });
-const rows = (c) => {
-  const card = parse(c.surface).rgb;
-  return {
-    "a hovered row on a content card": over(c.hover, card),
-    "a selected row on a content card": over(c.selected, card),
-  };
-};
+const grounds = (c) => ({ "a content card": parse(c.surface).rgb, "a sidebar card": parse(c.popover).rgb });
+const rows = (c) => Object.fromEntries(Object.entries(grounds(c)).flatMap(([name, card]) => [
+  [`a hovered row on ${name}`, over(c.hover, card)],
+  [`a selected row on ${name}`, over(c.selected, card)],
+]));
 
 test("the layout names a light and a dark theme, and both ship in themes/", () => {
   assert.deepEqual(Object.keys(layout.theme).sort(), ["dark", "light"]);
@@ -107,9 +104,11 @@ for (const [name, theme] of themes) {
       const r = ratio(parse(c.surface).rgb, parse(fill).rgb);
       assert.ok(r >= 4.5, `surface on the ${pill} pill ${fill} is ${r.toFixed(2)}:1`);
     }
-    for (const i of [1, 2, 3, 4]) {
-      const r = ratio(parse(theme.ansi[i]).rgb, parse(c.surface).rgb);
-      assert.ok(r >= 3, `ansi${i} ${theme.ansi[i]} is ${r.toFixed(2)}:1 on the card`);
+    for (const [ground, rgb] of Object.entries(grounds(c))) {
+      for (const i of [1, 2, 3, 4]) {
+        const r = ratio(parse(theme.ansi[i]).rgb, rgb);
+        assert.ok(r >= 3, `ansi${i} ${theme.ansi[i]} is ${r.toFixed(2)}:1 on ${ground}`);
+      }
     }
     for (const i of [1, 2]) {
       const r = ratio(parse(c.surface).rgb, parse(theme.ansi[i]).rgb);

@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
 import { agents, checking, closeOverlay, knownAgents, layout, nextCommand, notify, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, theme, updates, window } from "herdr";
 import { COLORS, FILTERS, WIDTH, age, collapse, collapsed, expand, filterOf, filtered, gather, isOpen, markFill, openProjects, setFilter, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { AWAY, HALO, REASON, STATUS, awayMark, behindWords, checksMark, checksWords, diffWords, edgeColor, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
+import { AWAY, HALO, REASON, STATUS, awayMark, behindWords, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, repoOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
@@ -15,6 +15,7 @@ const LOOK = 1000;
 const OPEN_AFTER = 500;
 const SHUT_AFTER = 300;
 const FULL = 248;
+const GAP = 4;
 const stop = (_e, cx) => cx.stop_propagation();
 const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
@@ -270,7 +271,7 @@ export default class GlassSidebar extends View {
   paneRow(t, r, now) {
     const id = `row-${r.pane}`, time = this.timeOf(r, now), mark = statusMark(t, r.status);
     const face = h_flex().ml(18).gap(8).px(8).py(4).rounded(7).items_center()
-      .when(r.selected, el => el.bg(t.background)).when(!r.selected, el => el.hover(s => s.bg(t.selected)))
+      .when(r.selected, el => el.bg(t.selected)).when(!r.selected, el => el.hover(s => s.bg(t.hover)))
       .child(programIcon(t, r, 13))
       .child(this.title(id, r.title).flex_1().text_size(12).text_color(t.foreground))
       .when(Boolean(time), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(time)))
@@ -290,7 +291,7 @@ export default class GlassSidebar extends View {
 
   lineRow(t, card, line, open, color) {
     const id = `line-${line.id}`, name = card.repo ? branchName(line) ?? "" : card.name, mark = statusMark(t, line.status);
-    const face = h_flex().gap(7).px(6).py(4).rounded(7).items_center().hover(s => s.bg(t.selected))
+    const face = h_flex().gap(7).px(6).py(4).rounded(7).items_center().hover(s => s.bg(t.hover))
       .child(this.chevron(t, line, open))
       .child(card.repo ? this.checkoutMark(t, line.main) : projectMark(t, card, color, 18))
       .child(this.title(id, name).flex_1().text_size(12).when(!card.repo || line.main, el => el.font_semibold()).text_color(t.foreground))
@@ -312,14 +313,15 @@ export default class GlassSidebar extends View {
   }
 
   segment(t, el, first, last) {
-    return div().flex_none().px(4).bg(t.hover).when(first, el => el.mt(4).pt(4).rounded_t(12)).when(!first, el => el.mt(-2))
-      .when(last, el => el.pb(4).rounded_b(12)).child(el);
+    return div().flex_none().px(4).bg(t.popover).border_x_1().border_color(t.border)
+      .when(first, el => el.mt(4).pt(4).rounded_t(12).border_t_1()).when(!first, el => el.mt(-GAP))
+      .when(last, el => el.pb(4).rounded_b(12).border_b_1()).child(el);
   }
 
   cardPanes(t, card) {
     return card.rows.map(r => {
       const mark = statusMark(t, r.status);
-      return div().id(`card-pane-${r.pane}`).relative().size(20).flex_none().flex().items_center().justify_center().rounded(6).when(r.selected, el => el.bg(t.background))
+      return div().id(`card-pane-${r.pane}`).relative().size(20).flex_none().flex().items_center().justify_center().rounded(6).when(r.selected, el => el.bg(t.selected))
         .child(programIcon(t, r, 14))
         .when(Boolean(mark), el => el.child(div().absolute().top(-5).right(-5).child(mark)));
     });
@@ -348,8 +350,7 @@ export default class GlassSidebar extends View {
         .child(div().flex_1())
         .children(marks))
       : head.when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks)).children(marks);
-    const face = div().px(8).py(6).rounded(10).border_l(3).border_color(edgeColor(t, card.reason))
-      .bg(card.rows.some(r => r.selected) ? t.background : t.hover).child(body);
+    const face = div().px(8).py(6).rounded(10).bg(t.popover).border_1().border_color(t.border).child(body);
     const trigger = this.pressable(t, id, face, 10, cardLabel(card), cardAct(card), this.cut(id) && pr.title).on_hover((on, cx) => this.point(id, id, on, cx));
     return Popup.new(`${id}-anchor`, trigger).flex().flex_col().flex_none().anchor("top_left")
       .when(this.pointed === id || this.keyLane() === id, el => el.content(this.fullCard(t, card, id)));
@@ -388,11 +389,11 @@ export default class GlassSidebar extends View {
       ["behind", behindWords(pr)],
       ["issue", issueWords(pr)],
     ].filter(([, words]) => words);
-    const fact = ([key, words, color]) => div().id(`${full}-${key}`).px(8).py(4).rounded(7).bg(t.hover).text_size(11.5)
+    const fact = ([key, words, color]) => div().id(`${full}-${key}`).px(8).py(4).text_size(11.5)
       .text_color(color ?? t.foreground).child(words[0].toUpperCase() + words.slice(1));
-    const action = a => this.pressable(t, a.id, h_flex().gap(7).px(8).py(4).rounded(7).items_center().bg(t.hover).hover(s => s.bg(t.selected))
-      .text_size(11.5).font_medium().text_color(t.foreground).child(a.icon.text_color(t.muted)).child(a.label), 7, a.label, a.act);
-    return v_flex().id(full).w(FULL).mt(4).p(6).gap(3).rounded(12).bg(t.background).border_1().border_color(t.border).shadow_lg()
+    const action = a => this.pressable(t, a.id, h_flex().gap(7).px(8).py(4).rounded(6).items_center().hover(s => s.bg(t.hover))
+      .text_size(11.5).font_medium().text_color(t.foreground).child(a.icon.text_color(t.muted)).child(a.label), 6, a.label, a.act);
+    return v_flex().id(full).w(FULL).mt(4).p(6).rounded(12).bg(t.popover).border_1().border_color(t.border).shadow_lg()
       .on_hover((on, cx) => this.point(full, id, on, cx)).on_mouse_down("left", stop)
       .child(v_flex().id(`${full}-head`).px(4).pb(3).gap(1)
         .child(div().id(`${full}-repo`).text_size(11).text_color(t.muted).child(repoOf(pr.url) ?? card.name))
@@ -480,7 +481,7 @@ export default class GlassSidebar extends View {
     const rings = usageRings();
     const body = v_flex().id("glass-sidebar-list").relative().size_full().min_h(0);
     return (keyboard ? this.keyed(body) : body)
-      .child(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pb(8).gap(4).overflow_y_scrollbar().when(keyboard, el => el.track_scroll(this.scroll))
+      .child(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pb(8).gap(GAP).overflow_y_scrollbar().when(keyboard, el => el.track_scroll(this.scroll))
         .children(entries.map(e => e.draw())))
       .when(rings.length > 0, el => el.child(h_flex().id("glass-sidebar-usage").flex_none().flex_wrap().px(14).pt(8).pb(12).gap(10)
         .children(rings.map((a, i) => usageRing(t, a, 28, `usage-${i}`)))));
@@ -488,7 +489,7 @@ export default class GlassSidebar extends View {
 
   railCard(t, card, color) {
     const mark = statusMark(t, card.status);
-    return v_flex().relative().w(38).flex_none().items_center().gap(4).px(5).py(6).rounded(12).bg(t.hover)
+    return v_flex().relative().w(38).flex_none().items_center().gap(4).px(5).py(6).rounded(12).bg(t.popover).border_1().border_color(t.border)
       .child(projectMark(t, card, color, 28))
       .children(card.lines.map(l => div().id(`rail-bar-${l.id}`).w(22).h(5).flex_none().rounded(3).bg(markFill(t, color)).opacity(l.status === "idle" ? 0.4 : 1)))
       .when(Boolean(mark), el => el.child(div().id(`rail-card-mark-${card.key}`).absolute().top(-3).right(-3).child(mark)));
@@ -497,16 +498,16 @@ export default class GlassSidebar extends View {
   railPane(t, r) {
     const mark = statusMark(t, r.status);
     return div().relative().size(28).flex().items_center().justify_center().rounded(8)
-      .when(r.selected, el => el.bg(t.background)).child(programIcon(t, r, 14))
+      .when(r.selected, el => el.bg(t.selected)).child(programIcon(t, r, 14))
       .when(Boolean(mark), el => el.child(div().id(`rail-mark-${r.pane}`).absolute().top(-3).right(-3).child(mark)));
   }
 
   prTile(t, card, colors) {
     const mark = card.url ? awayMark(t, `rail-pr-away-${card.key}`, 10) : statusMark(t, card.status);
-    return v_flex().relative().w(36).flex_none().items_center().gap(2).py(4).rounded(10).border_l(3).border_color(edgeColor(t, card.reason))
-      .bg(card.rows.some(r => r.selected) ? t.background : t.hover)
-      .child(projectMark(t, card.mark, colors[card.mark.space], 14))
-      .child(prPill(t, card.pr, `rail-pr-${card.key}-pr`))
+    return v_flex().relative().w(36).flex_none().p(2).rounded(10).bg(t.popover).border_1().border_color(t.border)
+      .child(v_flex().items_center().gap(2).py(2).rounded(7).when(card.rows.some(r => r.selected), el => el.bg(t.selected))
+        .child(projectMark(t, card.mark, colors[card.mark.space], 14))
+        .child(prPill(t, card.pr, `rail-pr-${card.key}-pr`)))
       .when(Boolean(mark), el => el.child(div().id(`rail-pr-mark-${card.key}`).absolute().top(-3).right(-3).child(mark)));
   }
 

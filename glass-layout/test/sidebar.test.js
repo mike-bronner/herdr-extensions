@@ -219,7 +219,7 @@ async function mount(part = "list", extra = {}) {
 
 function draw(view) {
   Object.assign(globalThis, { drawn: view, ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tips: new Map(), sizes: new Map(), tracked: [], logs: new Map(), hovers: new Map(), outs: new Map(), moves: new Map() });
-  view.render();
+  return view.render();
 }
 
 const click = (id) => globalThis.clicks.get(id)(null, { stop_propagation() {}, open_url: (url) => opened.push(url), write_to_clipboard: (text) => copied.push(text) });
@@ -2340,11 +2340,10 @@ const feedFixture = () => {
   });
   found.review = [node(100 + ATTENTION.indexOf("asked"), { title: "Change asked" })];
 };
-const faceOf = (id) => kids(globalThis.logs.get(id)).find((log) => log.some(([k]) => k === "border_l"));
-const edgeOf = (id) => faceOf(id).find(([k]) => k === "border_color")[1];
+const faceOf = (id) => kids(globalThis.logs.get(id))[0];
 const colorOf = (log) => log.find(([k]) => k === "text_color")[1];
 
-test("the open sidebar lists pull request cards in attention order, an agent needing you first, then changes requested, ready to merge, in review and drafts, each naming its reason in its spoken label and drawing its own edge colour", async () => {
+test("the open sidebar lists pull request cards in attention order, an agent needing you first, then changes requested, ready to merge, in review and drafts, each naming its reason in its spoken label", async () => {
   feedFixture();
   const { view, tick } = await mount();
   await tick();
@@ -2357,7 +2356,6 @@ test("the open sidebar lists pull request cards in attention order, an agent nee
     assert.ok(globalThis.labels.get(id).includes(REASON[ATTENTION[i]]), id);
     for (const other of ATTENTION.filter((_, j) => j !== i)) assert.ok(!globalThis.labels.get(id).includes(REASON[other]), `${id} ${other}`);
   });
-  assert.equal(new Set(ids.map(edgeOf)).size, ATTENTION.length);
 });
 
 test("a card's reason: an agent needing you outranks everything, then changes requested, a draft's included, then drafts, and ready to merge needs an approval with no failing checks and no conflicts, so running checks count as ready", () => {
@@ -2532,7 +2530,7 @@ test("the rail shows one tile per pull request in feed order with its repo mark,
   const marked = ATTENTION.filter((b) => globalThis.logs.has(`rail-pr-mark-${headKey(SHOP, b)}`));
   assert.deepEqual(marked, ["needs", "changes", "review"]);
   assert.equal(new Set(marked.map((b) => JSON.stringify(globalThis.logs.get(`rail-pr-mark-${headKey(SHOP, b)}`)))).size, 3);
-  assert.equal(new Set(tiles.map((id) => kids(globalThis.logs.get(id))[0].find(([k]) => k === "border_color")[1])).size, ATTENTION.length);
+  tiles.forEach((id, i) => assert.ok(globalThis.labels.get(id).startsWith(REASON[ATTENTION[i]]), id));
   click(tiles[0]);
   assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "qneeds" }]);
 });
@@ -2584,34 +2582,138 @@ const blend = (hex, ground) => {
   return `#${[1, 3, 5].map((i) => Math.round(alpha * n(hex, i) + (1 - alpha) * n(ground, i)).toString(16).padStart(2, "0")).join("")}`;
 };
 
-test("on both Glass themes every card edge and checks mark passes 3:1, and the lines added, lines removed and conflicts text pass 4.5:1, on a card and a selected card", async () => {
+const ink = (log) => log.findLast(([k]) => k === "text_color")?.[1];
+const painted = (log, ground, inherited = null, out = { texts: [], marks: [], grounds: new Set() }) => {
+  const fill = log.find(([k]) => k === "bg")?.[1];
+  const here = fill ? blend(fill, ground) : ground, color = ink(log) ?? inherited;
+  out.grounds.add(here);
+  if (color && log[0][0] === "svg") out.marks.push([color, here]);
+  if (color && log.some(([k, a]) => k === "child" && typeof a === "string")) out.texts.push([color, here]);
+  for (const kid of kids(log)) painted(kid, here, color, out);
+  return out;
+};
+
+test("on both Glass themes every word on a pull request card passes 4.5:1 and every icon 3:1 on the ground it is drawn on, a card's own ground and a selected pane's fill included", async () => {
   for (const name of ["light", "dark"]) {
     const t = fullTheme(name);
     globalThis.host.theme = () => t;
-    const grounds = [blend(t.hover, t.surface), t.surface];
-    const seen = { edges: new Set(), marks: new Set(), texts: new Set() };
     feedFixture();
+    livePanes = livePanes.map((p) => (p.pane === "qneeds" ? { ...p, focused: true } : p));
     for (const [b, rollup] of [["needs", [run_("SUCCESS")]], ["changes", [run_("FAILURE")]], ["review", [run_(null, "QUEUED")]]]) {
       prs[b] = [{ ...prs[b][0], statusCheckRollup: rollup, mergeable: "CONFLICTING", additions: 4, deletions: 2 }];
     }
     const { view, tick } = await mount();
     await tick();
     draw(view);
-    for (const b of ATTENTION) {
-      const id = cardOf(b);
-      seen.edges.add(edgeOf(id));
-      if (globalThis.logs.has(`${id}-checks`)) seen.marks.add(colorOf(kids(globalThis.logs.get(`${id}-checks`))[0]));
-      if (globalThis.logs.has(`${id}-conflicts`)) seen.texts.add(colorOf(globalThis.logs.get(`${id}-conflicts`)));
-      if (globalThis.logs.has(`${id}-branch`)) for (const log of kids(globalThis.logs.get(`${id}-branch`)).filter((l) => textsIn(l).some((x) => /^\D\d+$/.test(x)))) seen.texts.add(colorOf(log));
-    }
-    assert.equal(seen.edges.size, ATTENTION.length, name);
-    assert.equal(seen.marks.size, 3, name);
-    assert.equal(seen.texts.size, 3, name);
-    for (const ground of grounds) {
-      for (const color of [...seen.edges, ...seen.marks]) assert.ok(contrast(color, ground) >= 3, `${name} ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
-      for (const color of seen.texts) assert.ok(contrast(color, ground) >= 4.5, `${name} ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
-    }
+    const seen = { texts: [], marks: [], grounds: new Set() };
+    for (const b of ATTENTION) painted(faceOf(cardOf(b)), t.chrome.slice(0, 7), null, seen);
+    assert.ok(seen.texts.length > ATTENTION.length && seen.marks.length > 3, name);
+    assert.ok(globalThis.logs.get("card-pane-qneeds").some(([k]) => k === "bg"), `${name}: the selected pane draws no fill`);
+    for (const [color, ground] of seen.texts) assert.ok(contrast(color, ground) >= 4.5, `${name} ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
+    for (const [color, ground] of seen.marks) assert.ok(contrast(color, ground) >= 3, `${name} ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
   }
+});
+
+const fillOf = (log) => log.find(([k]) => k === "bg")?.[1];
+const cardsFixture = () => {
+  feedFixture();
+  livePanes.push(pane("x1", "a1", { status: "working", title: "loose", program: agent() }), pane("x2", "a1", { title: "make" }), pane("x3", "b1", { cwd: "/home/u", branch: null }));
+  store.set("glass-sidebar.open", [MAIN]);
+};
+const segmentsOf = (...ids) => {
+  const rows = globalThis.logs.get("glass-sidebar-rows");
+  return rows ? kids(rows).filter((log) => ids.some((id) => holds(log, id))) : [];
+};
+const cardFills = () => {
+  const parts = globalThis.ids.filter((id) => /^(repo|line|row)-/.test(id ?? ""));
+  const faces = globalThis.ids.filter((id) => (/^(card-|rail-pr-)\[/.test(id ?? "") && !/\]-/.test(id)) || /^rail-card-(?!mark-)/.test(id ?? "")).map(faceOf);
+  return [...segmentsOf(...parts), ...faces].map(fillOf);
+};
+const everyLog = (log) => [log, ...log.flatMap(([k, ...a]) => (k === "content" ? [logOf(a[0])] : [])).filter(Array.isArray).flatMap(everyLog), ...kids(log).flatMap(everyLog)];
+
+test("on both Glass themes every card ground in the open sidebar, the full card, the rail and the hover overlay is opaque and lighter than the glass behind the sidebar", async () => {
+  for (const name of ["light", "dark"]) {
+    const t = fullTheme(name);
+    globalThis.host.theme = () => t;
+    const app = relLuminance(t.chrome.slice(0, 7));
+    const check = (where, fills, least) => {
+      assert.ok(fills.length >= least, `${name} ${where}: ${fills.length} card grounds`);
+      for (const fill of fills) {
+        assert.match(fill ?? "", /^#[0-9a-f]{6}(ff)?$/i, `${name} ${where}: ${fill} is not opaque`);
+        assert.ok(relLuminance(fill) > app, `${name} ${where}: ${fill} is not lighter than ${t.chrome}`);
+      }
+    };
+    cardsFixture();
+    shownLayout = tree();
+    const { view, tick, cx, later } = await mount();
+    await tick();
+    draw(view);
+    check("the open sidebar", cardFills(), ATTENTION.length + 5);
+    hover(cardOf("needs"), true, cx);
+    later();
+    draw(view);
+    check("the full card", [fillOf(globalThis.logs.get(`${cardOf("needs")}-hover`))], 1);
+    shownLayout = tree(RAIL);
+    draw(view);
+    check("the rail", cardFills(), ATTENTION.length + 3);
+    draw((await mount("peek", { overlay: "o1" })).view);
+    check("the hover overlay", cardFills(), ATTENTION.length + 3);
+  }
+});
+
+test("the rows of one Other panes card meet with no gap between them, only its first and last row round the card's outer corners, a one-line card rounds all four, and the rows of a pull request card and its full card draw no gap or fill of their own", async () => {
+  cardsFixture();
+  const { view, tick, cx, later } = await mount();
+  await tick();
+  draw(view);
+  const value = (log, key) => log.find(([k]) => k === key)?.[1];
+  const gap = value(globalThis.logs.get("glass-sidebar-rows"), "gap") ?? 0;
+  const shop = segmentsOf(`repo-${SHOP}`, `line-${MAIN}`, "row-x1", "row-x2");
+  assert.equal(shop.length, 4);
+  shop.slice(1).forEach((log, i) => assert.equal(gap + (value(log, "mt") ?? 0), 0, `row ${i + 1}`));
+  assert.ok(value(shop[0], "rounded_t") > 0 && !value(shop[0], "rounded_b"));
+  assert.ok(value(shop.at(-1), "rounded_b") > 0 && !value(shop.at(-1), "rounded_t"));
+  assert.equal(value(shop[0], "rounded_t"), value(shop.at(-1), "rounded_b"));
+  for (const log of shop.slice(1, -1)) assert.ok(!log.some(([k]) => /^rounded/.test(k)), JSON.stringify(log));
+  const [notes] = segmentsOf("line-s3");
+  assert.ok(value(notes, "rounded_t") > 0 && value(notes, "rounded_b") > 0);
+  const body = kids(faceOf(cardOf("needs")))[0];
+  assert.ok(kids(body).length >= 3);
+  for (const row of kids(body)) assert.equal(fillOf(row), undefined);
+  hover(cardOf("needs"), true, cx);
+  later();
+  draw(view);
+  const full = globalThis.logs.get(`${cardOf("needs")}-hover`);
+  assert.ok(!full.some(([k, v]) => k === "gap" && v > 0));
+  const rows = kids(full).slice(1);
+  assert.ok(rows.length >= 3);
+  for (const row of rows) assert.equal(fillOf(row) ?? kids(row).map(fillOf).find(Boolean), undefined);
+});
+
+test("no element in the open sidebar, the full card, the rail or the hover overlay draws a left or right border strip, and every pull request card and rail tile still names its reason in its spoken label", async () => {
+  cardsFixture();
+  const strips = (root) => everyLog(root.__log).filter((log) => log.some(([k]) => /^border_[lr](_\d+)?$/.test(k)));
+  const named = (pattern) => globalThis.ids.filter((id) => pattern.test(id ?? "") && !/\]-/.test(id));
+  const reasons = (ids) => ids.forEach((id) => assert.ok(REASONS.some((r) => globalThis.labels.get(id).startsWith(REASON[r])), id));
+  shownLayout = tree();
+  const { view, tick, cx, later } = await mount();
+  await tick();
+  draw(view);
+  hover(cardOf("needs"), true, cx);
+  later();
+  const open = draw(view);
+  assert.ok(globalThis.logs.has(`${cardOf("needs")}-hover`));
+  assert.deepEqual(strips(open), []);
+  assert.equal(named(/^card-\[/).length, ATTENTION.length);
+  reasons(named(/^card-\[/));
+  shownLayout = tree(RAIL);
+  const rail = draw(view);
+  assert.deepEqual(strips(rail), []);
+  assert.equal(named(/^rail-pr-\[/).length, ATTENTION.length);
+  reasons(named(/^rail-pr-\[/));
+  const peek = draw((await mount("peek", { overlay: "o1" })).view);
+  assert.ok(globalThis.ids.includes(cardOf("needs")));
+  assert.deepEqual(strips(peek), []);
 });
 
 const urlOf = (number, repo = "acme/web") => `https://github.com/${repo}/pull/${number}`;
@@ -2667,8 +2769,6 @@ test("open pull requests that ask for Mike's review show as to-review cards afte
   for (const id of [away(31), cardOf("asked")]) assert.ok(globalThis.labels.get(id).startsWith(REASON.asked), id);
   assert.ok(!globalThis.labels.get(away(9)).includes(REASON.asked));
   assert.ok(globalThis.labels.get(away(31)).includes("sam"));
-  assert.equal(edgeOf(away(31)), edgeOf(cardOf("asked")));
-  assert.notEqual(edgeOf(away(31)), edgeOf(away(9)));
 });
 
 test("a pull request that asks for review where an agent of Mike's needs him still sorts as needs you", () => {
@@ -3596,7 +3696,7 @@ for (const [why, list] of [["no agent is installed", [{ key: "claude", run: ["cl
   });
 }
 
-test("on both Glass themes the full card's words pass 4.5:1 and its action icons 3:1 on its rows, and its own fill is opaque", async () => {
+test("on both Glass themes the full card's words pass 4.5:1 and its action icons 3:1 on its own fill and on an action under the pointer, and its own fill is opaque", async () => {
   for (const name of ["light", "dark"]) {
     const t = fullTheme(name);
     globalThis.host.theme = () => t;
@@ -3606,15 +3706,15 @@ test("on both Glass themes the full card's words pass 4.5:1 and its action icons
     draw(view);
     const fill = globalThis.logs.get(HOVER).find(([k]) => k === "bg")[1];
     assert.match(fill, /^#[0-9a-f]{6}$/i, `${name} fill ${fill}`);
-    const row = blend(t.hover, fill), pressed = blend(t.selected, fill);
+    const on = (log) => blend(fillOf(log) ?? fill, fill), pointed = blend(t.hover, fill);
     for (const key of ["size", "conflicts", "threads", "behind", "issue"]) {
-      const color = colorOf(globalThis.logs.get(`${HOVER}-${key}`));
-      assert.ok(contrast(color, row) >= 4.5, `${name} ${key} ${color} on ${row}`);
+      const log = globalThis.logs.get(`${HOVER}-${key}`), color = colorOf(log);
+      assert.ok(contrast(color, on(log)) >= 4.5, `${name} ${key} ${color} on ${on(log)}`);
     }
     for (const text of kids(globalThis.logs.get(`${HOVER}-head`))) assert.ok(contrast(colorOf(text), fill) >= 4.5, `${name} head ${colorOf(text)}`);
     for (const act of ["open", "agent", "copy"]) {
       const face = kids(globalThis.logs.get(`${CARD}-${act}`))[0], icon = kids(face)[0];
-      for (const ground of [row, pressed]) {
+      for (const ground of [on(face), pointed]) {
         assert.ok(contrast(colorOf(face), ground) >= 4.5, `${name} ${act} words on ${ground}`);
         assert.ok(contrast(colorOf(icon), ground) >= 3, `${name} ${act} icon on ${ground}`);
       }
