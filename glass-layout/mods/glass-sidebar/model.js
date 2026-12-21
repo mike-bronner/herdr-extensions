@@ -29,7 +29,7 @@ export function paneTitle(p) {
   return telling ? title : program || p.mod || "terminal";
 }
 
-export const kindOf = p => p.terminal === null ? "view" : p.program?.agent || p.status ? "agent" : "shell";
+export const kindOf = p => p.program?.agent || p.status ? "agent" : p.terminal === null ? "view" : "shell";
 
 export const REASONS = ["needs", "asked", "changes", "ready", "review", "draft"];
 const urgency = status => [...INBOX, "idle"].indexOf(status);
@@ -69,7 +69,7 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
       status: INBOX.includes(p.status) ? p.status : "idle",
       kind: kindOf(p),
       program: p.program ?? null,
-      since: since.get(p.pane) ?? null,
+      since: since.get(p.pane) ?? p.since ?? null,
       selected: Boolean(at.space.active && at.tab.active && p.focused),
     }];
   });

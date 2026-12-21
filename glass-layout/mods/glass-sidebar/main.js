@@ -1,11 +1,12 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
-import { agents, checking, closeOverlay, knownAgents, layout, machines, nextCommand, notify, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, theme, updates, window } from "herdr";
+import { agents, checking, closeOverlay, knownAgents, layout, machines, nextCommand, notify, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
 import { COLORS, FILTERS, WIDTH, age, arrange, collapse, collapsed, expand, filterOf, filtered, foldedSections, gather, isOpen, markFill, openProjects, setFilter, setFolded, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
 import { AWAY, HALO, REASON, STATUS, awayMark, behindWords, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, lifted, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, repoOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
+import { CHAT, HOSTED, withChats } from "./chats.js";
 
 const PARTS = ["top", "list", "peek"];
 const REACH = "keyboard";
@@ -33,6 +34,7 @@ const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], rowLabel(c
   diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? AWAY : card.place ? NO_PANE : null].filter(Boolean).join(", ");
 const cardAct = card => card.url ? cx => cx.open_url(card.url)
   : card.place ? () => run("space.new", { folder: card.place.folder, machine: card.place.machine ?? "" }) : () => showPane(card.lead);
+const livePanes = () => withChats(panes(), terminals(), shared(HOSTED));
 const HERE = "This computer";
 const NO_PANE = "no pane open, opens a new space";
 const CHIP = { all: "All", mine: "Mine", review: "To review" };
@@ -80,7 +82,7 @@ export default class GlassSidebar extends View {
   }
 
   look(cx) {
-    const where = places(spaces(), panes()), repos = new Map();
+    const where = places(spaces(), livePanes()), repos = new Map();
     for (const place of this.git.take(where, Date.now())) cx.spawn(async cx => {
       await this.git.look(place);
       cx.notify();
@@ -105,7 +107,7 @@ export default class GlassSidebar extends View {
 
   pull(cx) {
     if (this.part !== "list" || window()?.visible === false) return;
-    const all = spaces(), ps = panes(), where = places(all, ps), heads = new Map();
+    const all = spaces(), ps = livePanes(), where = places(all, ps), heads = new Map();
     const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
     for (const { checkout: c, branch, rows } of gather({ panes: ps, spaces: all, agents: [], checkoutOf }).checkouts) {
       const place = where.get(rows[0].pane);
@@ -417,7 +419,7 @@ export default class GlassSidebar extends View {
 
   actions(card) {
     const id = `card-${card.key}`, url = card.pr?.url, branch = card.branch ?? card.pr?.branch;
-    const terminal = [card.lead, ...card.rows].find(r => r && r.kind !== "view");
+    const terminal = [card.lead, ...card.rows].find(r => r && r.kind !== "view" && r.program !== CHAT);
     return [
       url && { id: `${id}-open`, icon: svg("mods/glass-sidebar/external-link.svg").size(13).flex_none(), label: "Open on GitHub", act: cx => cx.open_url(url) },
       terminal && { id: `${id}-agent`, icon: glyph("plus", 13), label: "New agent here", act: () => this.startAgent(terminal) },
@@ -519,7 +521,7 @@ export default class GlassSidebar extends View {
   }
 
   data() {
-    const all = spaces(), ps = panes();
+    const all = spaces(), ps = livePanes();
     const { colors, changed } = spaceColors(all);
     if (changed && this.part === "list" && !checking()) setShared(COLORS, colors);
     const where = places(all, ps);

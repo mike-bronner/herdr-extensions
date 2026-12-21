@@ -51,7 +51,7 @@ const stubs = {
     export const Popup = { new: (id, trigger) => { if (kindOf(trigger) === null) throw new TypeError("Popup.new(id, trigger) expects an element"); return make("popup", id).child(trigger); } };
     export const Avatar = { new: () => make("avatar") }; export const AvatarImage = { new: (path) => make("avatar_image", path) }; export const AvatarFallback = { new: () => make("avatar_fallback") };`,
   "fs/promises": ["exists", "mkdir", "readFile", "unlink", "writeFile"].map((name) => `export const ${name} = (...a) => globalThis.host.fs.${name}(...a);`).join("\n"),
-  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "knownAgents", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "theme", "updates", "window"]
+  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "knownAgents", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "terminals", "theme", "updates", "window"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -68,6 +68,7 @@ const { AWAY, REASON, STATUS, veil, lifted, arc, markSize, ringRadius, RING, ini
 const { Checkouts, RETRY, WAIT, readWorktrees, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { CAP, DETAILS, EVERY, PULLS, QUERY, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
+const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
 const NOW = 1_800_000_000_000;
 const pane = (pane, tab, extra = {}) => ({ pane, tab, terminal: `t-${pane}`, title: "", name: null, cwd: "/r/shop", branch: "main", status: null, program: { name: "zsh", key: "shell", shell: true, agent: false }, focused: false, ...extra });
@@ -92,7 +93,7 @@ const gitAnswer = (args, hit) => {
 
 const HOME = "/herdr-test-home";
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
-let liveMachines, disk, downloads, faces, repos, looks, asks, prs, searches, found, opened, lookups, threads, copied, known, starts, notes, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
+let liveMachines, disk, downloads, faces, repos, looks, asks, prs, searches, found, opened, lookups, threads, copied, known, starts, notes, livePanes, liveSpaces, liveAgents, liveTerminals, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
 
 beforeEach(() => {
   livePanes = [
@@ -132,6 +133,7 @@ beforeEach(() => {
     { pane: "p7", address: "a-p7", since: NOW - 60000 },
   ];
   liveMachines = [{ name: null, layout: "ready" }];
+  liveTerminals = [];
   shownLayout = tree();
   shownProps = { part: "list" };
   commands = [];
@@ -202,6 +204,7 @@ beforeEach(() => {
     settings: () => ({ zoom: 1 }),
     shared: (key) => store.get(key),
     spaces: () => liveSpaces,
+    terminals: () => liveTerminals,
     theme: () => new Proxy({}, { get: (_t, k) => (k === "background" ? "#ffffff" : `#${String(k)}`) }),
     updates: () => ({ app: { ready: null, available: null, downloading: false }, mode: "auto" }),
     window: () => shownWindow,
@@ -4299,4 +4302,105 @@ test("agent navigation walks the agents of unfolded sections first and those of 
   draw(view);
   assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p7", "a-p5"]);
   assert.ok(globalThis.ids.includes("rail-agent-p1"));
+});
+
+const CHAT_SESSION = "0b6c1f7e-4c4d-4a51-9f0e-2d1c3b4a5e6f";
+const chatPane = (extra = {}) => ({ pane: "c1", tab: "b1", terminal: null, mod: "agent-chat", title: "agent-chat", name: null, focused: false, ...extra });
+const chatHost = (extra = {}) => ({ address: "t9", state: "live", status: "blocked", turn: 2, status_ms: NOW - 30000, cwd: "/home/u", labels: { "agent-chat.session": CHAT_SESSION, "herdr.seen": "1" }, report: { title: "Plan the release" }, ...extra });
+const withChat = (hostExtra = {}, paneExtra = {}) => {
+  livePanes = [...livePanes, chatPane(paneExtra)];
+  liveTerminals = [chatHost(hostExtra)];
+  store.set(HOSTED, { c1: { session: CHAT_SESSION, machine: null } });
+};
+const CHAT_CARD = AGENT("c1");
+
+test("an agent-chat pane with a live host shows one card in the section of its host's status, a question or permission request under Needs you, and leaves Other panes", async () => {
+  withChat();
+  const { view } = await mount();
+  for (const [hostExtra, section] of [[{ status: "blocked" }, "blocked"], [{ status: "working" }, "working"], [{ status: "idle", turn: 2 }, "done"], [{ status: "idle", turn: 2, labels: { "agent-chat.session": CHAT_SESSION, "herdr.seen": "2" } }, "idle"]]) {
+    liveTerminals = [chatHost(hostExtra)];
+    draw(view);
+    assert.equal(globalThis.ids.filter((id) => id === CHAT_CARD).length, 1, section);
+    assert.equal(sectionOf(CHAT_CARD), `section-${section}`, section);
+    assert.ok(!globalThis.ids.includes("row-c1"), section);
+  }
+});
+
+test("a chat card takes its host's report title, a click or Enter on it focuses the chat pane, its spoken and full card carry the title, and it offers no New agent here, because a chat pane has no folder of its own", async () => {
+  withChat();
+  const { view, focus } = await mount();
+  focus.focus();
+  draw(view);
+  assert.ok(textsIn(globalThis.logs.get(CHAT_CARD)).includes("Plan the release"));
+  assert.ok(globalThis.labels.get(CHAT_CARD).includes("Plan the release"));
+  assert.deepEqual(svgsIn(globalThis.logs.get(CHAT_CARD)).filter((path) => path === CHAT.icon), [CHAT.icon]);
+  click(CHAT_CARD);
+  assert.deepEqual(commands, [["space.select", { id: "s2" }], ["tab.select", { id: "b1" }], ["pane.focus", { pane: "c1" }]]);
+  commands = [];
+  for (let i = 0; i < 9 && !globalThis.tracked.includes(CHAT_CARD); i++) press(view, "down");
+  assert.ok(globalThis.tracked.includes(CHAT_CARD));
+  assert.ok(textsIn(globalThis.logs.get(`${CHAT_CARD}-hover`)).includes("Plan the release"));
+  assert.ok(!globalThis.ids.includes(`${CHAT_CARD}-agent`));
+  press(view, "enter");
+  assert.deepEqual(commands, [["space.select", { id: "s2" }], ["tab.select", { id: "b1" }], ["pane.focus", { pane: "c1" }]]);
+  liveTerminals = [chatHost({ report: {} })];
+  draw(view);
+  assert.ok(!textsIn(globalThis.logs.get(CHAT_CARD)).includes("Plan the release"));
+});
+
+test("a chat waiting on you in a pull request's checkout gives that card the needs-you reason, its section, and the chat's agent icon, shows it under the To review filter too, and starts New agent here beside the card's shell, not the chat", async () => {
+  livePanes = livePanes.filter((p) => !["p5", "p7"].includes(p.pane));
+  withChat({ cwd: "/wt/shop/feature" });
+  prs.feature = [open(412, { author: { login: "sam" } })];
+  found.review = [];
+  const { view, tick, cx, later } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(!globalThis.ids.includes(CHAT_CARD));
+  assert.equal(sectionOf(CARD), "section-blocked");
+  assert.ok(globalThis.labels.get(CARD).startsWith(REASON.needs));
+  assert.deepEqual(svgsIn(globalThis.logs.get(AGENT_MARK)), [CHAT.icon]);
+  hover(CARD, true, cx);
+  later();
+  draw(view);
+  click(`${CARD}-agent`);
+  await settle();
+  assert.deepEqual(commands.at(-1), ["pane.split", { direction: "right", pane: "p2", argv: ["claude"] }]);
+  assert.ok(filtered(view.data().data.feed, "review").some((card) => card.key === FEATURE_PR));
+});
+
+test("a chat with no live host, an ended or unknown host, a missing or malformed hosted entry, or another session's host shows no status card and stays under Other panes", async () => {
+  const cases = [
+    () => { liveTerminals = []; },
+    () => { liveTerminals = [chatHost({ state: "exited" })]; },
+    () => { liveTerminals = [chatHost({ status: "unknown" })]; },
+    () => { liveTerminals = [chatHost({ labels: { "agent-chat.session": "1b6c1f7e-4c4d-4a51-9f0e-2d1c3b4a5e6f" } })]; },
+    () => { store.set(HOSTED, {}); },
+    () => { store.set(HOSTED, { c1: { session: "not-a-uuid" } }); liveTerminals = [chatHost({ labels: { "agent-chat.session": "not-a-uuid" } })]; },
+    () => { store.set(HOSTED, null); },
+  ];
+  for (const [i, setup] of cases.entries()) {
+    livePanes = livePanes.filter((p) => p.pane !== "c1");
+    withChat();
+    setup();
+    store.set("glass-sidebar.open", ["s2"]);
+    const { view } = await mount();
+    draw(view);
+    assert.ok(!globalThis.ids.includes(CHAT_CARD), String(i));
+    assert.equal(sectionOf("row-c1"), "others", String(i));
+  }
+});
+
+test("a live chat takes its host's folder and status time, and a pane of another mod is left as it is", () => {
+  const terminals = [chatHost({ status: "working" })];
+  const [chat, other] = withChats([chatPane({ cwd: null }), chatPane({ pane: "m1", mod: "files" })], terminals, { c1: { session: CHAT_SESSION }, m1: { session: CHAT_SESSION } });
+  assert.deepEqual([chat.status, chat.cwd, chat.since, chat.program.agent], ["working", "/home/u", NOW - 30000, true]);
+  assert.deepEqual(other, chatPane({ pane: "m1", mod: "files" }));
+});
+
+test("agent navigation keeps the terminal agents in the order shown and leaves chats out, because Herdr drops an address that is not a pane's agent", async () => {
+  withChat();
+  const { view } = await mount();
+  draw(view);
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p7", "a-p5"]);
 });
