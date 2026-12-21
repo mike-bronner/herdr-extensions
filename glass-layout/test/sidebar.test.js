@@ -758,6 +758,7 @@ const measure = (id, shown, full) => {
 };
 const drawnTitle = (id) => globalThis.logs.get(`${id}-title`).filter(([k, c]) => k === "child" && Array.isArray(c) && !c.some(([m]) => m === "id"))
   .flatMap(([, c]) => c).find(([k, v]) => k === "child" && typeof v === "string")[1];
+const fullCopy = (id) => (globalThis.logs.get(`${id}-full`) ?? []).flatMap(([k, ...a]) => (k === "child" ? [a[0]] : k === "children" ? a[0] : []));
 
 for (const [place, part, extra, layoutOf] of [["the open sidebar", "list", {}, () => tree()], ["the hover overlay", "peek", { overlay: "o1" }, () => tree(RAIL)]]) {
   test(`in ${place} an inbox row, an idle row and a project row show no tooltip while their title fits, and only their title once it is cut off, with their spoken label unchanged`, () => {
@@ -769,6 +770,7 @@ for (const [place, part, extra, layoutOf] of [["the open sidebar", "list", {}, (
     for (const id of ["row-p1", "row-p4", "project-s1"]) {
       const label = globalThis.labels.get(id), title = drawnTitle(id);
       assert.ok(title && label, id);
+      assert.deepEqual(fullCopy(id), [title], id);
       assert.ok(!globalThis.tips.has(id), id);
       assert.equal(measure(id, 200, 120), 0, id);
       draw(view);
@@ -798,13 +800,16 @@ test("a row's cut-off title gives only that row a tooltip, and a title with no w
   assert.ok(!globalThis.tips.has("row-p3"));
 });
 
-test("in the rail, where no title shows, each pane and project icon's tooltip is its title alone, and each control's is its name", () => {
+test("in the rail, where no title shows, each pane and project icon's tooltip is its title alone, an unfolded project's idle panes included, and each control's is its name", () => {
+  store.set("glass-sidebar.open", ["s1"]);
   const { view } = mount();
   draw(view);
-  const titles = { "rail-row-p1": drawnTitle("row-p1"), "rail-project-s1": drawnTitle("project-s1") };
+  const titles = { "rail-row-p1": drawnTitle("row-p1"), "rail-project-s1": drawnTitle("project-s1"), "rail-row-p4": drawnTitle("row-p4") };
   shownLayout = tree(RAIL);
   draw(view);
+  assert.ok(globalThis.ids.includes("rail-row-p4"));
   for (const [id, title] of Object.entries(titles)) {
+    assert.ok(title, id);
     assert.equal(globalThis.tips.get(id), title, id);
     assert.notEqual(globalThis.labels.get(id), title, id);
   }
