@@ -1845,6 +1845,24 @@ test("each account it can draw goes to the shared ring list, each with its own w
   assert.notEqual(accounts[0].logo, accounts[1].logo);
 });
 
+test("each shared ring entry also carries its 5-hour session and its week, each with its own figure, colour and reset, and an account with neither window carries none", async () => {
+  const kiro = { agent: "kiro", name: "kiro", folder: "/Users/m/kiro/data.sqlite3", label: "Kiro", email: null, organization: null, keyId: null, plan: null, planType: null,
+    usage: { ok: true, limits: [{ kind: "monthly_credits", usedPercent: 12.5, resetsAt: new Date(2026, 11, 20).toISOString() }] } };
+  replies[""] = answer([claude(), codex(), kiro]);
+  const { view } = await start();
+  view.render();
+  const [own, chat, credits] = sharedStore.get("usage.rings").accounts;
+  assert.deepEqual([own.session.percent, own.week.percent], [42.5, 86]);
+  assert.deepEqual([own.session.color, own.week.color], [heat(42.5, "normal"), heat(86, "warning")]);
+  assert.match(own.session.reset, /^in 3h/);
+  assert.equal(own.week.reset, own.reset);
+  assert.notEqual(own.session.reset, own.week.reset);
+  assert.deepEqual([chat.session.percent, chat.week.percent], [12.5, 91]);
+  assert.deepEqual([chat.session.color, chat.week.color], [heat(12.5, "normal"), heat(91, "normal")]);
+  assert.match(chat.session.reset, /^in 2h/);
+  assert.deepEqual([credits.session, credits.week, credits.percent], [null, null, 12.5]);
+});
+
 test("the shared ring list carries only what a ring needs: no account email, label or organization, and no machine name", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
   replies[""] = answer([claude({ label: "m@example.com" })]);
@@ -1853,7 +1871,10 @@ test("the shared ring list carries only what a ring needs: no account email, lab
   view.render();
   const { accounts } = sharedStore.get("usage.rings");
   assert.equal(accounts.length, 2);
-  for (const a of accounts) assert.deepEqual(Object.keys(a).sort(), ["color", "logo", "name", "percent", "ratio", "reset", "stale"]);
+  for (const a of accounts) {
+    assert.deepEqual(Object.keys(a).sort(), ["color", "logo", "name", "percent", "ratio", "reset", "session", "stale", "week"]);
+    for (const w of [a.session, a.week]) assert.deepEqual(Object.keys(w).sort(), ["color", "percent", "reset"]);
+  }
   const text = JSON.stringify(accounts);
   for (const secret of ["example.com", "studio", "Acme"]) assert.ok(!text.includes(secret), secret);
 });

@@ -119,19 +119,31 @@ const LOGOS = new Map(Object.entries({
   kimi: [1.433, 0], kiro: [1.053, 0], openai: [1.022, 0], opencode: [1.281, 0],
 }).map(([name, fit]) => [`mods/usage/${name}.svg`, fit]));
 
+const figure = (f, window) => ({
+  window,
+  percent: Number.isFinite(f.percent) ? Math.min(Math.max(f.percent, 0), 100) : null,
+  color: typeof f.color === "string" && /^#[0-9a-f]{6}$/i.test(f.color) ? f.color : null,
+  reset: typeof f.reset === "string" ? f.reset : null,
+});
+
 export function usageRings(saved = shared(RINGS)) {
   const accounts = Array.isArray(saved?.accounts) ? saved.accounts : [];
-  return accounts.filter(a => a && typeof a.name === "string" && LOGOS.has(a.logo)).map(a => ({
-    name: a.name,
-    logo: a.logo,
-    reach: LOGOS.get(a.logo)[0],
-    lift: LOGOS.get(a.logo)[1],
-    ratio: Number.isFinite(a.ratio) && a.ratio > 0 ? a.ratio : 1,
-    percent: Number.isFinite(a.percent) ? Math.min(Math.max(a.percent, 0), 100) : null,
-    color: typeof a.color === "string" && /^#[0-9a-f]{6}$/i.test(a.color) ? a.color : null,
-    reset: typeof a.reset === "string" ? a.reset : null,
-    stale: a.stale === true,
-  }));
+  return accounts.filter(a => a && typeof a.name === "string" && LOGOS.has(a.logo)).map(a => {
+    const worst = figure(a, null);
+    const windows = ["session", "week"].filter(w => Number.isFinite(a[w]?.percent)).map(w => figure(a[w], w));
+    return {
+      name: a.name,
+      logo: a.logo,
+      reach: LOGOS.get(a.logo)[0],
+      lift: LOGOS.get(a.logo)[1],
+      ratio: Number.isFinite(a.ratio) && a.ratio > 0 ? a.ratio : 1,
+      percent: worst.percent,
+      color: worst.color,
+      reset: worst.reset,
+      rings: windows.length ? windows : [worst],
+      stale: a.stale === true,
+    };
+  });
 }
 
 export function findNode(node, id) {

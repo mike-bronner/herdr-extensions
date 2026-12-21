@@ -5,7 +5,7 @@ import {
   REFRESH_MS, machineList, parseProbe, merge, waitMs, isDue, level, worst, limitLabel, countdown, clock, dayClock,
   resetText, formatMoney, creditsDetail, notice, windowLabel, limitName, groupHeading, windowReset, monthDay, codexCreditsText,
   groupName, creditsAmount, since, CAPPED, creditsReset, sonnetOnly, showsSonnet, accountKey, heat, heatPercent, isLight,
-  accountName, ownLabel, usedBy, appOf, isProvider, grounded,
+  accountName, ownLabel, usedBy, appOf, isProvider, grounded, sessionAndWeek,
 } from "../mods/usage/usage.js";
 import { CLAUDE_LOGO, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "../mods/usage/logos.js";
 
@@ -857,4 +857,26 @@ test("grounded swaps a translucent theme background for the theme's surface, and
   for (const background of ["#0a0b0c", "#0a0b0cff", "#0A0B0CFF", undefined]) {
     assert.deepEqual(grounded(theme(background)), theme(background), String(background));
   }
+});
+
+test("the session is the open 5-hour window and the week the open weekly window, for every provider's limit shapes, and a window that has passed or belongs to a named model is neither", () => {
+  const at = (h) => NOW + h * 3600_000;
+  const claude = [
+    { kind: "weekly_scoped", model: "Sonnet", usedPercent: 3, resetsAt: at(20) },
+    { kind: "weekly_all", model: null, usedPercent: 86, resetsAt: at(30) },
+    { kind: "session", model: null, usedPercent: 42, resetsAt: at(2) },
+  ];
+  assert.deepEqual(sessionAndWeek(claude, NOW), { session: claude[2], week: claude[1] });
+  const codex = [
+    { kind: "primary", name: "GPT-5-Codex-Spark", usedPercent: 60, windowSeconds: 18000, resetsAt: at(1) },
+    { kind: "primary", name: "code_review", usedPercent: 5, windowSeconds: 604800, resetsAt: null },
+    { kind: "primary", name: null, usedPercent: 12.5, windowSeconds: 18000, resetsAt: at(2) },
+    { kind: "secondary", name: null, usedPercent: 91, windowSeconds: 604800, resetsAt: at(40) },
+  ];
+  assert.deepEqual(sessionAndWeek(codex, NOW), { session: codex[2], week: codex[3] });
+  const go = [{ kind: "monthly", usedPercent: 1, resetsAt: at(99) }, { kind: "weekly", usedPercent: 64, resetsAt: at(50) }, { kind: "rolling", usedPercent: 30, resetsAt: at(2) }];
+  assert.deepEqual(sessionAndWeek(go, NOW), { session: go[2], week: go[1] });
+  assert.deepEqual(sessionAndWeek([{ ...claude[2], resetsAt: at(-1) }, claude[1]], NOW), { session: null, week: claude[1] });
+  assert.deepEqual(sessionAndWeek([{ kind: "monthly_credits", usedPercent: 12, resetsAt: at(99) }], NOW), { session: null, week: null });
+  assert.deepEqual(sessionAndWeek(undefined, NOW), { session: null, week: null });
 });

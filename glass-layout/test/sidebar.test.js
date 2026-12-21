@@ -40,8 +40,9 @@ const make = (kind, arg) => {
 `;
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make("div"); export const svg = (path) => make("svg", path); export const image = (path) => make("image", path);
-    const path = { move_to() { return path; }, arc_to() { return path; }, build() { return "path"; } };
-    export const PathBuilder = { stroke: () => path, fill: () => path };`,
+    const builder = (ops) => Object.fromEntries(["move_to", "line_to", "curve_to", "cubic_bezier_to", "arc_to", "add_polygon", "close", "dash_array"]
+      .map((op) => [op, (...args) => builder([...ops, [op, ...args]])]).concat([["build", () => ({ ops })]]));
+    export const PathBuilder = { stroke: (width) => builder([["stroke", width]]), fill: () => builder([["fill"]]) };`,
   "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i) }) };`,
   herdr: ["agents", "checking", "closeOverlay", "layout", "nextCommand", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "theme", "updates", "window"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
@@ -55,7 +56,7 @@ export async function resolve(specifier, context, next) {
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { collapsed, countText, expand, gather, paneTitle, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { veil } = await import("../mods/glass-sidebar/look.js");
+const { veil, arc, markSize, ringRadius, RING } = await import("../mods/glass-sidebar/look.js");
 
 const NOW = 1_800_000_000_000;
 const pane = (pane, tab, extra = {}) => ({ pane, tab, terminal: `t-${pane}`, title: "", name: null, cwd: "/w", branch: "main", status: null, program: { name: "zsh", key: "shell", shell: true, agent: false }, focused: false, ...extra });
@@ -402,9 +403,24 @@ test("the sidebar draws a ring only for a logo from the usage mod's bundled set,
   assert.deepEqual(usageRings({ accounts: foreign.map((logo) => ({ name: "A", logo })) }), []);
 });
 
-test("every bundled logo keeps its aspect ratio and sits clear of its ring's track, in the list and the rail", async () => {
+const call = (entries, name) => entries?.find(([k]) => k === name)?.[1];
+const ringParts = (id) => {
+  const log = globalThis.logs.get(id);
+  const kids = [...log.filter(([k]) => k === "child").map(([, arg]) => arg), ...log.filter(([k]) => k === "children").flatMap(([, arg]) => arg.map((el) => el.__log))]
+    .filter(Array.isArray);
+  const logoLog = kids.find((arg) => arg[0][0] === "svg");
+  const tracks = kids.filter((arg) => call(arg, "border_color"));
+  const arcs = kids.filter((arg) => call(arg, "path"));
+  return { log, size: call(log, "size"), logoLog, logo: call(logoLog, "text_color"), tracks, arcs, track: call(tracks[0], "border_color"), arc: call(arcs[0], "bg") };
+};
+const paintStub = () => { globalThis.window = { paint_path: (path, color) => div().bg(color).path(path) }; };
+
+test("every bundled logo keeps its aspect ratio and sits clear of its inner ring's track, with one ring or two, in the list and the rail", async () => {
   const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
-  const accounts = logos.map((logo, i) => ({ name: `A${i}`, logo, ratio: 1 + i / 10, percent: 50 }));
+  const accounts = logos.flatMap((logo, i) => [
+    { name: `A${i}`, logo, ratio: 1 + i / 10, percent: 50 },
+    { name: `B${i}`, logo, ratio: 1 + i / 10, percent: 70, session: { percent: 20 }, week: { percent: 70 } },
+  ]);
   const rings = usageRings({ accounts });
   for (const [rail, prefix] of [[false, "usage-"], [true, "rail-ring-"]]) {
     shownLayout = tree(rail ? RAIL : {});
@@ -412,10 +428,9 @@ test("every bundled logo keeps its aspect ratio and sits clear of its ring's tra
     const { view } = mount();
     draw(view);
     rings.forEach((ring, i) => {
-      const log = globalThis.logs.get(`${prefix}${i}`);
-      const call = (entries, name) => entries.find(([k]) => k === name)?.[1];
-      const logo = log.find(([k, arg]) => k === "child" && Array.isArray(arg) && arg[0][0] === "svg")[1];
-      const [size, track, w, h, top] = [call(log, "size"), call(log, "border"), call(logo, "w"), call(logo, "h"), call(logo, "top")];
+      const parts = ringParts(`${prefix}${i}`);
+      const [size, track, w, h, top] = [call(parts.tracks[0], "size"), call(parts.tracks[0], "border"), call(parts.logoLog, "w"), call(parts.logoLog, "h"), call(parts.logoLog, "top")];
+      assert.equal(parts.tracks.length, i % 2 + 1, ring.name);
       assert.ok(Math.abs(w / h - accounts[i].ratio) < 1e-9, ring.logo);
       assert.ok(ring.reach * h / 2 + Math.abs(top + ring.lift * h) <= size / 2 - 1.5 * track + 1e-9, ring.logo);
     });
@@ -423,13 +438,6 @@ test("every bundled logo keeps its aspect ratio and sits clear of its ring's tra
 });
 
 const glass = (name) => JSON.parse(readFileSync(new URL(`../themes/glass-${name}.json`, import.meta.url), "utf8")).colors;
-const ringParts = (id) => {
-  const log = globalThis.logs.get(id);
-  const children = log.filter(([k]) => k === "child").map(([, arg]) => arg);
-  const logo = children.find((arg) => Array.isArray(arg) && arg[0][0] === "svg");
-  const arc = children.map((arg) => Array.isArray(arg) && arg.find(([k, a]) => k === "child" && Array.isArray(a))?.[1].find(([k]) => k === "bg")?.[1]).find(Boolean);
-  return { logo: logo.find(([k]) => k === "text_color")[1], track: log.find(([k]) => k === "border_color")[1], arc };
-};
 const relLuminance = (hex) => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -443,7 +451,7 @@ test("each ring's logo keeps its provider's colour whatever the account's usage,
   const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
   const heats = ["#22aa44", "#dd2211"];
   const accounts = heats.flatMap((color) => logos.map((logo, i) => ({ name: `A${i}`, logo, percent: 50, color })));
-  globalThis.window = { paint_path: (_path, color) => div().bg(color) };
+  paintStub();
   try {
     for (const [name, rail, prefix] of [["dark", false, "usage-"], ["light", true, "rail-ring-"]]) {
       globalThis.host.theme = () => glass(name);
@@ -497,6 +505,162 @@ test("every bundled logo draws in a colour of its own rather than falling back t
     draw(view);
     logos.forEach((logo, i) => assert.notEqual(ringParts(`usage-${i}`).logo.toLowerCase(), unused, `${name} ${logo}`));
   }
+});
+
+const traced = (path, box) => {
+  assert.ok(path.ops.every(([op]) => ["stroke", "move_to", "line_to", "close"].includes(op)), JSON.stringify(path.ops.map(([op]) => op)));
+  const points = path.ops.filter(([op]) => op === "move_to" || op === "line_to")
+    .map(([, ...xy]) => xy.map((v) => (typeof v === "number" ? v : Number(/^(-?[\d.]+)%$/.exec(v)[1]) / 100 * box)));
+  return { points, closed: path.ops.at(-1)[0] === "close" };
+};
+const degrees = ([x, y], box) => (Math.atan2(x - box / 2, box / 2 - y) * 180 / Math.PI + 360) % 360;
+
+test("every point an arc passes through lies on its ring's circle in the painter's box, running clockwise from the top to its percent, and 100% closes the whole circle", () => {
+  for (const count of [1, 2]) {
+    const box = markSize(28, count);
+    for (let i = 0; i < count; i++) {
+      const r = ringRadius(28, i);
+      for (const percent of [0.1, 1, 12.5, 33.3, 50, 50.1, 74.9, 99.9, 100]) {
+        const { points, closed } = traced(arc(percent, box, r), box);
+        const where = `${count} rings, ring ${i}, ${percent}%`;
+        assert.equal(closed, percent === 100, where);
+        const segments = [...points.slice(1).map((q, k) => [points[k], q]), ...(closed ? [[points.at(-1), points[0]]] : [])];
+        assert.ok(segments.length > 0, where);
+        for (const [x, y] of points) assert.ok(Math.abs(Math.hypot(x - box / 2, y - box / 2) - r) < 1e-3, `${where}: ${x},${y}`);
+        for (const [p, q] of segments) {
+          const mid = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+          assert.ok(Math.abs(Math.hypot(mid[0] - box / 2, mid[1] - box / 2) - r) < 0.02, `${where}: a segment cuts inside the circle`);
+        }
+        assert.ok(Math.hypot(points[0][0] - box / 2, points[0][1] - (box / 2 - r)) < 1e-3, where);
+        const turns = segments.map(([p, q]) => (degrees(q, box) - degrees(p, box) + 360) % 360);
+        assert.ok(turns.every((d) => d > 0 && d < 10), `${where}: ${turns}`);
+        assert.ok(Math.abs(turns.reduce((s, d) => s + d, 0) - percent * 3.6) < 1e-2, where);
+      }
+    }
+  }
+  assert.equal(arc(0, 28, ringRadius(28, 0)), null);
+  assert.equal(arc(null, 28, ringRadius(28, 0)), null);
+});
+
+const SESSION = { percent: 42, color: "#22aa44", reset: "in 2h" };
+const WEEK = { percent: 86, color: "#dd2211", reset: "Tue 9am" };
+const ringAt = (track) => {
+  const [top, left, size, border] = ["top", "left", "size", "border"].map((k) => call(track, k));
+  return { cx: left + size / 2, cy: top + size / 2, r: size / 2 - border / 2 };
+};
+
+test("an account with both windows draws an inner ring for the 5-hour session and an outer ring for the week, each filled to its own percent in its own colour, on its own track, in the list, the rail and the overlay", () => {
+  shownWindow = { ...shownWindow, platform: "linux" };
+  paintStub();
+  try {
+    store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK }] });
+    for (const [mode, rail, id] of [["list", false, "usage-0"], ["list", true, "rail-ring-0"], ["peek", true, "usage-0"]]) {
+      shownLayout = tree(rail ? { size: { px: 44 } } : {});
+      const { view } = mount(mode, { overlay: "o1" });
+      draw(view);
+      const parts = ringParts(id);
+      assert.equal(parts.tracks.length, 2, id);
+      assert.equal(parts.arcs.length, 2, id);
+      const [inner, outer] = parts.tracks.map(ringAt);
+      assert.ok(inner.r < outer.r, id);
+      [[SESSION, inner, 0], [WEEK, outer, 1]].forEach(([w, circle, i]) => {
+        const painted = parts.arcs[i];
+        assert.deepEqual([call(painted, "top"), call(painted, "left"), call(painted, "size")], [0, 0, parts.size], id);
+        assert.equal(call(painted, "bg"), w.color, id);
+        assert.ok(call(parts.tracks[i], "border_color").startsWith(w.color), id);
+        const { points } = traced(call(painted, "path"), parts.size);
+        for (const [x, y] of points) assert.ok(Math.abs(Math.hypot(x - circle.cx, y - circle.cy) - circle.r) < 1e-3, `${id} ring ${i}`);
+        assert.ok(Math.abs(degrees(points.at(-1), parts.size) - w.percent * 3.6) < 1e-2, `${id} ring ${i}`);
+      });
+      assert.ok(parts.size <= 44, `${id} is ${parts.size}px across, wider than the 44px rail`);
+    }
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("an account with one window, or with neither, draws one ring for the figure it has", () => {
+  paintStub();
+  try {
+    store.set("usage.rings", { accounts: [
+      { name: "Grok", logo: "mods/usage/grok.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: null, week: WEEK },
+      { name: "Kimi", logo: "mods/usage/kimi.svg", percent: 42, color: SESSION.color, reset: SESSION.reset, session: SESSION },
+      { name: "Kiro", logo: "mods/usage/kiro.svg", percent: 12, color: "#3366ff", reset: "Dec 20" },
+    ] });
+    const { view } = mount();
+    draw(view);
+    [[0, WEEK], [1, SESSION], [2, { percent: 12, color: "#3366ff" }]].forEach(([i, w]) => {
+      const parts = ringParts(`usage-${i}`);
+      assert.equal(parts.tracks.length, 1, String(i));
+      assert.equal(parts.arcs.length, 1, String(i));
+      assert.equal(call(parts.arcs[0], "bg"), w.color, String(i));
+      const { points } = traced(call(parts.arcs[0], "path"), parts.size);
+      assert.ok(Math.abs(degrees(points.at(-1), parts.size) - w.percent * 3.6) < 1e-2, String(i));
+    });
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("the logo keeps its size and place whether the account shows one ring or two: centred in the inner ring, as high as the inner track allows at its reach, lifted by its own lift", async () => {
+  const logos = Object.values(await import("../../usage/mods/usage/logos.js"));
+  const accounts = logos.flatMap((logo) => [{ name: "A", logo, percent: 50 }, { name: "B", logo, percent: 86, session: SESSION, week: WEEK }]);
+  const rings = usageRings({ accounts });
+  for (const [rail, prefix] of [[false, "usage-"], [true, "rail-ring-"]]) {
+    shownLayout = tree(rail ? RAIL : {});
+    store.set("usage.rings", { accounts });
+    const { view } = mount();
+    draw(view);
+    logos.forEach((logo, k) => {
+      const [one, two] = [2 * k, 2 * k + 1].map((i) => ringParts(`${prefix}${i}`));
+      const placed = (parts) => ["w", "h", "top"].map((m) => call(parts.logoLog, m));
+      assert.deepEqual(placed(two), placed(one), logo);
+      const h = (28 - 3 * RING) / rings[2 * k].reach;
+      assert.ok(Math.abs(call(one.logoLog, "h") - h) < 1e-9, logo);
+      assert.ok(Math.abs(call(one.logoLog, "top") + rings[2 * k].lift * h) < 1e-9, logo);
+      for (const parts of [one, two]) {
+        const inner = ringAt(parts.tracks[0]);
+        assert.equal(call(parts.tracks[0], "size"), 28, logo);
+        assert.deepEqual([inner.cx, inner.cy], [parts.size / 2, parts.size / 2], logo);
+        assert.ok(["items_center", "justify_center"].every((m) => parts.log.some(([c]) => c === m)), logo);
+      }
+    });
+  }
+});
+
+test("the spoken label and the tooltip name the session figure and the week figure, each with its own reset, and an account with one window names only that one", () => {
+  store.set("usage.rings", { accounts: [
+    { name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK },
+    { name: "Grok", logo: "mods/usage/grok.svg", percent: 41, color: WEEK.color, reset: "Wed 9am", week: { ...WEEK, percent: 41, reset: "Wed 9am" } },
+    { name: "Kimi", logo: "mods/usage/kimi.svg", percent: 30, color: SESSION.color, reset: "in 4h", session: { ...SESSION, percent: 30, reset: "in 4h" } },
+  ] });
+  for (const [rail, id] of [[false, "usage-"], [true, "rail-ring-"]]) {
+    shownLayout = tree(rail ? RAIL : {});
+    const { view } = mount();
+    draw(view);
+    const [both, week, session] = [0, 1, 2].map((i) => globalThis.labels.get(`${id}${i}`));
+    [0, 1, 2].forEach((i) => assert.equal(globalThis.tips.get(`${id}${i}`), globalThis.labels.get(`${id}${i}`)));
+    assert.match(both, /^Claude\b/);
+    assert.match(both, /session[^%]*\b42%[^%]*in 2h[^%]*week[^%]*\b86%[^%]*Tue 9am/i);
+    assert.match(week, /week[^%]*\b41%[^%]*Wed 9am/i);
+    assert.doesNotMatch(week, /session/i);
+    assert.match(session, /session[^%]*\b30%[^%]*in 4h/i);
+    assert.doesNotMatch(session, /week/i);
+  }
+});
+
+test("ring entries take the session and the week from the shared entry, inner first, clamp each figure, drop a window with no figure, and fall back to the worst limit when neither is there", () => {
+  const [both, broken, none] = usageRings({ accounts: [
+    { name: "A", logo: "mods/usage/claude.svg", percent: 86, color: "#dd2211", reset: "Tue 9am", week: { percent: 140, color: "red", reset: 7 }, session: { percent: 42, color: "#22aa44", reset: "in 2h" } },
+    { name: "B", logo: "mods/usage/claude.svg", percent: 30, session: { percent: "30" }, week: { percent: 30, color: "#dd2211", reset: "Tue 9am" } },
+    { name: "C", logo: "mods/usage/claude.svg", percent: 12, color: "#3366ff", reset: "Dec 20", session: null, week: "full" },
+  ] });
+  assert.deepEqual(both.rings, [
+    { window: "session", percent: 42, color: "#22aa44", reset: "in 2h" },
+    { window: "week", percent: 100, color: null, reset: null },
+  ]);
+  assert.deepEqual(broken.rings, [{ window: "week", percent: 30, color: "#dd2211", reset: "Tue 9am" }]);
+  assert.deepEqual(none.rings, [{ window: null, percent: 12, color: "#3366ff", reset: "Dec 20" }]);
 });
 
 const outline = (path) => {

@@ -4,7 +4,9 @@ import { markFill } from "./model.js";
 
 export const HALO = 4;
 const CLEAR = "#00000000";
-const RING = 2.5;
+export const RING = 2.5;
+const RING_GAP = 2.5;
+const ARC_STEP = 3;
 const EMOJI = /^\p{Extended_Pictographic}\uFE0F?/u;
 
 export const STATUS = { blocked: "Needs you", working: "Working", done: "Done", idle: "Idle" };
@@ -53,28 +55,42 @@ export function projectMark(t, project, color, size) {
     .text_size(Math.round(size * 0.55)).font_bold().text_color("#ffffff").child(letter);
 }
 
-export function arc(percent) {
+const at = (size, radius, degrees) => {
+  const turn = degrees * Math.PI / 180;
+  return [size / 2 + radius * Math.sin(turn), size / 2 - radius * Math.cos(turn)].map(v => `${+(v / size * 100).toFixed(4)}%`);
+};
+
+export function arc(percent, size, radius) {
   if (percent === null || percent <= 0) return null;
-  const r = 50 - RING * 2;
-  const top = ["50%", `${50 - r}%`];
-  const builder = PathBuilder.stroke(RING).move_to(...top);
-  if (percent >= 100) return builder.arc_to(`${r}%`, `${r}%`, 0, false, true, "50%", `${50 + r}%`).arc_to(`${r}%`, `${r}%`, 0, false, true, ...top).build();
-  const turn = percent / 100 * 2 * Math.PI;
-  return builder.arc_to(`${r}%`, `${r}%`, 0, percent > 50, true, `${50 + r * Math.sin(turn)}%`, `${50 - r * Math.cos(turn)}%`).build();
+  const degrees = Math.min(percent, 100) * 3.6, whole = degrees >= 360;
+  const steps = Math.ceil(degrees / ARC_STEP) - (whole ? 1 : 0);
+  const line = Array.from({ length: steps }, (_, k) => Math.min((k + 1) * ARC_STEP, degrees))
+    .reduce((path, d) => path.line_to(...at(size, radius, d)), PathBuilder.stroke(RING).move_to(...at(size, radius, 0)));
+  return (whole ? line.close() : line).build();
 }
+
+const WINDOWS = { session: "5-hour session", week: "week" };
+const resets = reset => reset && (/^(reset|not started)$/.test(reset) ? reset : `resets ${reset}`);
 
 export function ringLabel(a) {
-  return [a.name, a.percent === null ? null : `${Math.round(a.percent)}%`, a.reset].filter(Boolean).join(", ");
+  const rings = (a.rings ?? [a]).map(r => [[WINDOWS[r.window], r.percent === null ? null : `${Math.round(r.percent)}%`].filter(Boolean).join(" "), resets(r.reset)]);
+  return [a.name, ...rings.flat()].filter(Boolean).join(", ");
 }
 
+export const ringRadius = (size, i) => size / 2 + i * (RING + RING_GAP) - RING / 2;
+export const markSize = (size, count) => size + 2 * (count - 1) * (RING + RING_GAP);
+
 export function usageRing(t, a, size, id) {
-  const color = a.color ?? t.dim;
-  const path = arc(a.percent);
+  const rings = a.rings ?? [a];
+  const mark = markSize(size, rings.length);
   const painter = globalThis.window?.paint_path;
   const logo = (size - 3 * RING) / a.reach;
-  return div().id(id).relative().size(size).flex_none().flex().items_center().justify_center().rounded_full()
-    .border(RING).border_color(color + "33").opacity(a.stale ? 0.5 : 1)
+  return div().id(id).relative().size(mark).flex_none().flex().items_center().justify_center().opacity(a.stale ? 0.5 : 1)
     .tooltip(ringLabel(a)).accessibility_label(ringLabel(a))
-    .when(Boolean(path && painter), el => el.child(div().absolute().top(-RING).left(-RING).size(size).child(painter.call(globalThis.window, path, color))))
+    .children(rings.flatMap((r, i) => {
+      const color = r.color ?? t.dim, across = markSize(size, i + 1), path = arc(r.percent, mark, ringRadius(size, i));
+      const track = div().absolute().top((mark - across) / 2).left((mark - across) / 2).size(across).rounded_full().border(RING).border_color(color + "33");
+      return path && painter ? [track, painter.call(globalThis.window, path, color).absolute().top(0).left(0).size(mark)] : [track];
+    }))
     .child(svg(a.logo).w(logo * a.ratio).h(logo).relative().top(-a.lift * logo).text_color(brandColor(t, a.logo)));
 }

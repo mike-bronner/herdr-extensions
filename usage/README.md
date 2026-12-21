@@ -80,7 +80,10 @@ panels from made-up names and figures.
   and the logo's width per unit of height, the worst limit's used percent,
   the colour the mod gives that figure, the reset text, and whether the
   figures are stale. An account with no figures has a null percent and
-  reset. Shared values persist and every mod can read them, so the entries
+  reset. Each entry also has `session` and `week`: the open 5-hour window
+  and the open weekly window, each with its own used percent, colour and
+  reset text, or null when the account has no such window open. Codex's
+  per-model and code review windows count as neither. Shared values persist and every mod can read them, so the entries
   carry no email, account label, organization or machine name.
 - With `"props": { "headless": true }` on its block, it still asks every
   machine and shares the ring entries, but draws nothing and never resizes

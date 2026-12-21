@@ -4,7 +4,7 @@ import { exec, readTextFile, appHome, machines, checking, settings, theme, windo
 import {
   REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, keyOf, machineList, parseProbe, merge, waitMs, isDue, worst,
   limitLabel, percent, resetText, clock, creditsAmount, creditsDetail, notice, windowLabel, groupName, groupHeading, windowReset, codexCreditsText,
-  CAPPED, creditsReset, accountKey, heat, isLight, grounded, accountName, ownLabel, usedBy,
+  CAPPED, creditsReset, accountKey, heat, isLight, grounded, accountName, ownLabel, usedBy, sessionAndWeek,
 } from "./usage.js";
 import { CLAUDE_LOGO, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./logos.js";
 
@@ -229,6 +229,8 @@ export default class Usage extends View {
     if (checking()) return;
     const accounts = v.accounts.filter((e) => known(e.a)).map((e) => {
       const [logo, ratio] = logoOf(e.a);
+      const { session, week } = sessionAndWeek(figuresOf(e.a)?.limits, e.ctx.now);
+      const figure = (l) => l && { percent: l.usedPercent, color: heatOf(t, l), reset: limitReset(e.a, l, e.ctx.now) };
       return {
         name: accountName(e.a),
         logo,
@@ -236,6 +238,8 @@ export default class Usage extends View {
         percent: e.top ? e.top.limit.usedPercent : null,
         color: this.tint(t, e.a, e.ctx),
         reset: e.top ? limitReset(e.a, e.top.limit, e.ctx.now) : null,
+        session: figure(session),
+        week: figure(week),
         stale: (!e.a.usage.ok && Boolean(figuresOf(e.a))) || e.ctx.stale,
       };
     });

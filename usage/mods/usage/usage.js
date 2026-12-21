@@ -246,6 +246,12 @@ export function worst(limits, now) {
   }, null);
 }
 
+export function sessionAndWeek(limits, now) {
+  const open = (limits ?? []).filter((l) => l.resetsAt === null || l.resetsAt > now);
+  const find = (kinds, seconds) => open.find((l) => kinds.includes(l.kind) || (l.name === null && l.windowSeconds === seconds)) ?? null;
+  return { session: find(["session", "rolling"], 5 * 3600), week: find(["weekly_all", "weekly"], 7 * DAY_S) };
+}
+
 export function limitLabel(l) {
   if (l.kind === "session" || l.kind === "rolling") return "5-hour";
   if (l.kind === "weekly") return "Weekly";
