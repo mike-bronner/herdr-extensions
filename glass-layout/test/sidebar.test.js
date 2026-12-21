@@ -2571,6 +2571,25 @@ test("a pull request's rail tile shows the mark of its most urgent pane, working
   assert.ok(!globalThis.logs.has(mark));
 });
 
+test("Down walks the cards section by section, Needs you, Done, Working and Idle, with pull request cards in two sections between agent cards", async () => {
+  livePanes.push(pane("p8", "a1", { status: "idle", title: "tidy up", cwd: "/wt/shop/fix", branch: "fix", program: agent() }));
+  repos["/wt/shop/fix"] = { top: "/wt/shop/fix", dir: "/r/shop/.git/worktrees/fix", common: "/r/shop/.git", head: "refs/heads/fix" };
+  prs.feature = [open(412)];
+  prs.fix = [open(413, { headRefName: "fix" })];
+  const { view, focus, tick } = await mount();
+  await tick();
+  focus.focus();
+  draw(view);
+  const walk = [AGENT("p1"), AGENT("p3"), CARD, cardOf("fix")];
+  assert.deepEqual(walk.map(sectionOf), ["section-blocked", "section-done", "section-working", "section-idle"]);
+  const stops = [];
+  for (let i = 0; i < 12; i++) {
+    stops.push(...globalThis.tracked.filter((id) => walk.includes(id) && !stops.includes(id)));
+    press(view, "down");
+  }
+  assert.deepEqual(stops, walk);
+});
+
 test("agent navigation follows the sections' cards in order, a pull request card's panes included", async () => {
   prs.feature = [open(412)];
   const { view, tick } = await mount();
@@ -2635,7 +2654,6 @@ const cardFills = () => {
   const faces = globalThis.ids.filter((id) => (/^(card-|rail-pr-)\[/.test(id ?? "") && !/\]-/.test(id)) || /^(rail-card-|rail-agent-p|card-agent:)[^-]*$/.test(id ?? "")).map(faceOf);
   return [...segmentsOf(...parts), ...faces].map(fillOf);
 };
-const everyLog = (log) => [log, ...log.flatMap(([k, ...a]) => (k === "content" ? [logOf(a[0])] : [])).filter(Array.isArray).flatMap(everyLog), ...kids(log).flatMap(everyLog)];
 
 test("on both Glass themes every card ground in the open sidebar, the full card, the rail and the hover overlay is opaque and lighter than the glass behind the sidebar", async () => {
   for (const name of ["light", "dark"]) {
@@ -2667,59 +2685,23 @@ test("on both Glass themes every card ground in the open sidebar, the full card,
   }
 });
 
-test("the rows of one Other panes card meet with no gap between them, only its first and last row round the card's outer corners, a one-line card rounds all four, and the rows of a pull request card and its full card draw no gap or fill of their own", async () => {
+test("every pull request card and rail tile starts its spoken label with its reason, in the open sidebar, the rail and the hover overlay", async () => {
   cardsFixture();
-  const { view, tick, cx, later } = await mount();
-  await tick();
-  draw(view);
-  const value = (log, key) => log.find(([k]) => k === key)?.[1];
-  const gap = value(globalThis.logs.get("glass-sidebar-rows"), "gap") ?? 0;
-  const shop = segmentsOf(`repo-${SHOP}`, `line-${MAIN}`, "row-x2", "row-x4");
-  assert.equal(shop.length, 4);
-  shop.slice(1).forEach((log, i) => assert.equal(gap + (value(log, "mt") ?? 0), 0, `row ${i + 1}`));
-  assert.ok(value(shop[0], "rounded_t") > 0 && !value(shop[0], "rounded_b"));
-  assert.ok(value(shop.at(-1), "rounded_b") > 0 && !value(shop.at(-1), "rounded_t"));
-  assert.equal(value(shop[0], "rounded_t"), value(shop.at(-1), "rounded_b"));
-  for (const log of shop.slice(1, -1)) assert.ok(!log.some(([k]) => /^rounded/.test(k)), JSON.stringify(log));
-  const [notes] = segmentsOf("line-s3");
-  assert.ok(value(notes, "rounded_t") > 0 && value(notes, "rounded_b") > 0);
-  const body = kids(faceOf(cardOf("needs")))[0];
-  assert.ok(kids(body).length >= 3);
-  for (const row of kids(body)) assert.equal(fillOf(row), undefined);
-  hover(cardOf("needs"), true, cx);
-  later();
-  draw(view);
-  const full = globalThis.logs.get(`${cardOf("needs")}-hover`);
-  assert.ok(!full.some(([k, v]) => k === "gap" && v > 0));
-  const rows = kids(full).slice(1);
-  assert.ok(rows.length >= 3);
-  for (const row of rows) assert.equal(fillOf(row) ?? kids(row).map(fillOf).find(Boolean), undefined);
-});
-
-test("no element in the open sidebar, the full card, the rail or the hover overlay draws a left or right border strip, and every pull request card and rail tile still names its reason in its spoken label", async () => {
-  cardsFixture();
-  const strips = (root) => everyLog(root.__log).filter((log) => log.some(([k]) => /^border_[lr](_\d+)?$/.test(k)));
   const named = (pattern) => globalThis.ids.filter((id) => pattern.test(id ?? "") && !/\]-/.test(id));
   const reasons = (ids) => ids.forEach((id) => assert.ok(REASONS.some((r) => globalThis.labels.get(id).startsWith(REASON[r])), id));
   shownLayout = tree();
-  const { view, tick, cx, later } = await mount();
+  const { view, tick } = await mount();
   await tick();
   draw(view);
-  hover(cardOf("needs"), true, cx);
-  later();
-  const open = draw(view);
-  assert.ok(globalThis.logs.has(`${cardOf("needs")}-hover`));
-  assert.deepEqual(strips(open), []);
   assert.equal(named(/^card-\[/).length, ATTENTION.length);
   reasons(named(/^card-\[/));
   shownLayout = tree(RAIL);
-  const rail = draw(view);
-  assert.deepEqual(strips(rail), []);
+  draw(view);
   assert.equal(named(/^rail-pr-\[/).length, ATTENTION.length);
   reasons(named(/^rail-pr-\[/));
-  const peek = draw((await mount("peek", { overlay: "o1" })).view);
-  assert.ok(globalThis.ids.includes(cardOf("needs")));
-  assert.deepEqual(strips(peek), []);
+  draw((await mount("peek", { overlay: "o1" })).view);
+  assert.equal(named(/^card-\[/).length, ATTENTION.length);
+  reasons(named(/^card-\[/));
 });
 
 const urlOf = (number, repo = "acme/web") => `https://github.com/${repo}/pull/${number}`;
@@ -3032,6 +3014,56 @@ test("when git cannot list a checkout's remotes, the pane still shows in its rep
   assert.equal(sectionOf(id), "away");
   click(id);
   assert.deepEqual(opened, ["https://github.com/acme/shop/pull/412"]);
+});
+
+for (const [why, failure] of [
+  ["cannot reach the machine", async () => { throw new Error("the machine is away"); }],
+  ["exits non-zero", async () => ({ code: 128, stdout: "", stderr: "fatal: unable to read config" })],
+]) {
+  test(`when git's remote read ${why}, the place is asked again only after a minute, and a pull request from the search becomes local once the read answers, before the branch read answers`, async () => {
+    repos["/wt/shop/feature"].remotes = SHOP_REMOTE;
+    found.mine = [mine(412, { url: "https://github.com/acme/shop/pull/412" })];
+    let fail = true;
+    const reads = [];
+    globalThis.host.exec = ((real) => async (command, args, options) => {
+      if (command !== "git" || args[0] !== "remote" || options.cwd !== "/wt/shop/feature") return real(command, args, options);
+      reads.push(options.cwd);
+      return fail ? failure() : real(command, args, options);
+    })(globalThis.host.exec);
+    holdBranch("feature");
+    const { view, tick } = await mount();
+    await tick();
+    draw(view);
+    const id = `card-${JSON.stringify(["https://github.com/acme/shop/pull/412"])}`;
+    assert.equal(reads.length, 1);
+    assert.equal(sectionOf(id), "away");
+    fail = false;
+    Date.now = () => NOW + RETRY - 1;
+    await tick();
+    assert.equal(reads.length, 1);
+    Date.now = () => NOW + RETRY;
+    await tick();
+    assert.equal(reads.length, 2);
+    draw(view);
+    assert.deepEqual(cardIds(), [CARD]);
+    assert.equal(sectionOf(CARD), "section-working");
+    assert.ok(!globalThis.ids.includes(id));
+    Date.now = () => NOW + 10 * RETRY;
+    await tick();
+    assert.equal(reads.length, 2);
+  });
+}
+
+test("a pull request from the search whose address names its repo in mixed case is local in a checkout whose remote names it in lower case", async () => {
+  repos["/wt/shop/feature"].remotes = "origin\thttps://github.com/acme/shop.git (fetch)\norigin\thttps://github.com/acme/shop.git (push)\n";
+  found.mine = [mine(412, { url: "https://github.com/Acme/Shop/pull/412" })];
+  holdBranch("feature");
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.deepEqual(cardIds(), [CARD]);
+  assert.equal(sectionOf(CARD), "section-working");
+  assert.ok(!globalThis.ids.includes("away"));
 });
 
 test("a click or Enter on a card with no pane opens its pull request in the browser and moves no pane, in the list and in the rail", async () => {

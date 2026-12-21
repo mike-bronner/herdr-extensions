@@ -72,7 +72,7 @@ export class Checkouts {
         const branch = head.code === 0 ? head.stdout.trim().replace(/^refs\/heads\//, "") || null : null;
         if (root && dir && common) {
           done.checkout = { repo: placeKey(machine, common), name: repoName(common), id: placeKey(machine, root), main: dir === common, branch, remotes: remote?.code === 0 ? remotesOf(remote.stdout) : [] };
-          done.sure = true;
+          done.sure = remote?.code === 0;
         }
       }
     } catch {}
