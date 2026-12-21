@@ -431,7 +431,9 @@ export const bubbleOf = (row) => (row?.depth === 0 && !folded(row.item) && SPEAK
 
 const ICONS = new Map([["thinking", "brain"], ["agent", "bot"], ["tool", "wrench"], ["message", "message-square"]]);
 
-export const iconOf = (item) => (ICONS.has(item?.kind) ? `mods/agent-chat/${ICONS.get(item.kind)}.svg` : null);
+const iconName = (item) => (item?.kind === "tool" && item.name === "Bash" ? "terminal" : ICONS.get(item?.kind));
+
+export const iconOf = (item) => (ICONS.has(item?.kind) ? `mods/agent-chat/${iconName(item)}.svg` : null);
 
 const RUN_KINDS = new Set(["tool", "thinking"]);
 const inRun = (item) => RUN_KINDS.has(item?.kind);

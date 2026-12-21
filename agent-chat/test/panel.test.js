@@ -396,6 +396,24 @@ test("iconOf names a shipped Lucide SVG for the thinking, sub-agent, tool and me
   assert.equal(iconOf(undefined), null);
 });
 
+test("iconOf gives a Bash tool row the shipped terminal icon on its own, in a fold and in a sub-agent, and every other tool the wrench", () => {
+  const terminal = "mods/agent-chat/terminal.svg";
+  const wrench = "mods/agent-chat/wrench.svg";
+  assert.match(readFileSync(new URL(`../${terminal}`, import.meta.url), "utf8"), /^<svg [^>]*fill="none" stroke="currentColor"/);
+  const tool = (id, name) => item(id, "tool", "folded", { name });
+  const chat = [turn("p", [
+    item("p", "prompt", "expanded"), tool("lone", "Bash"), item("r1", "reply", "expanded"),
+    tool("fb", "Bash"), tool("fr", "Read"),
+    item("ag", "agent", "folded", { name: "Agent", transcript: [tool("sb", "Bash"), tool("sg", "Grep")] }),
+  ])];
+  const list = rows(chat, new Map([["run-fb", "open"], ["ag", "open"]]));
+  const icon = (key) => iconOf(list.find((row) => row.key === key).item);
+  assert.deepEqual(["lone", "fb", "ag/sb"].map(icon), [terminal, terminal, terminal]);
+  assert.deepEqual(["fr", "ag/sg"].map(icon), [wrench, wrench]);
+  for (const name of ["Read", "Write", "Edit", "Grep", "Glob", "WebFetch", "Skill", "BashOutput", "bash", "tool", "", undefined]) assert.equal(iconOf(tool("t", name)), wrench, String(name));
+  assert.equal(iconOf(item("p", "prompt", "expanded", { name: "Bash", output: { text: "ok" } })), null);
+});
+
 test("statusText names running, failed and question states", () => {
   assert.equal(statusText({ kind: "tool", status: "running" }), "running");
   assert.equal(statusText({ kind: "agent", status: "error" }), "failed");
