@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
 import { agents, checking, closeOverlay, knownAgents, layout, nextCommand, notify, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, theme, updates, window } from "herdr";
 import { COLORS, FILTERS, WIDTH, age, arrange, collapse, collapsed, expand, filterOf, filtered, gather, isOpen, markFill, openProjects, setFilter, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { AWAY, HALO, REASON, STATUS, awayMark, behindWords, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
+import { AWAY, HALO, REASON, STATUS, awayMark, behindWords, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, lifted, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, repoOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
@@ -311,14 +311,13 @@ export default class GlassSidebar extends View {
   }
 
   segment(t, el, first, last) {
-    return div().flex_none().px(4).bg(t.popover).border_x_1().border_color(t.border)
+    return div().flex_none().px(4).bg(t.raised).border_x_1().border_color(t.border)
       .when(first, el => el.mt(4).pt(4).rounded_t(12).border_t_1()).when(!first, el => el.mt(-GAP))
       .when(last, el => el.pb(4).rounded_b(12).border_b_1()).child(el);
   }
 
-  placeRow(t, card, id, colors) {
+  placeRow(t, card, id) {
     return h_flex().id(`${id}-branch`).gap(5).items_center().text_size(11).text_color(t.dim)
-      .child(projectMark(t, card.mark, colors[card.mark.space], 14))
       .child(div().flex_none().max_w(110).truncate().font_medium().child(card.name))
       .when(card.main !== null, el => el.child(h_flex().id(`${id}-checkout`).flex_1().min_w(0).gap(5).items_center()
         .child(this.checkoutMark(t, card.main))
@@ -329,13 +328,10 @@ export default class GlassSidebar extends View {
     const pr = card.pr;
     return h_flex().id(`${id}-pull`).gap(4).items_center().text_size(11)
       .child(prPill(t, pr, `${id}-pr`))
-      .when(Boolean(faces), el => el.child(faces))
-      .child(div().flex_1())
       .when(Boolean(checks), el => el.child(checks))
-      .when(pr.additions !== null && pr.deletions !== null, el => el
-        .child(div().flex_none().text_color(t.ansi2).child(`+${pr.additions}`))
-        .child(div().flex_none().text_color(t.ansi1).child(`\u2212${pr.deletions}`)))
-      .when(pr.conflicts, el => el.child(div().id(`${id}-conflicts`).flex_none().font_semibold().text_color(t.blocked).child("conflicts")));
+      .when(pr.conflicts, el => el.child(div().id(`${id}-conflicts`).flex_none().font_semibold().text_color(t.blocked).child("conflicts")))
+      .child(div().flex_1())
+      .when(Boolean(faces), el => el.child(faces));
   }
 
   titleRow(t, card, id, text, time, lead) {
@@ -348,7 +344,7 @@ export default class GlassSidebar extends View {
   }
 
   hovering(t, card, id, body, text) {
-    const face = div().px(8).py(6).rounded(10).bg(t.popover).border_1().border_color(t.border).child(body);
+    const face = div().px(8).py(6).rounded(10).bg(t.raised).border_1().border_color(t.border).child(body);
     const trigger = this.pressable(t, id, face, 10, cardLabel(card), cardAct(card), this.cut(id) && text).on_hover((on, cx) => this.point(id, id, on, cx));
     return Popup.new(`${id}-anchor`, trigger).flex().flex_col().flex_none().anchor("top_left")
       .when(this.pointed === id || this.keyLane() === id, el => el.content(this.fullCard(t, card, id)));
@@ -366,16 +362,16 @@ export default class GlassSidebar extends View {
         .child(awayMark(t, `${id}-away`, 12))
       : v_flex().gap(4)
         .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null))
-        .child(this.placeRow(t, card, id, colors))
+        .child(this.placeRow(t, card, id))
         .child(this.pullRow(t, card, id, faces, checks));
     return this.hovering(t, card, id, body, pr.title);
   }
 
-  agentCard(t, card, now, colors) {
+  agentCard(t, card, now) {
     const id = `card-${card.key}`, r = card.lead;
     const body = v_flex().gap(4)
       .child(this.titleRow(t, card, id, r.title, this.timeOf(r, now), programIcon(t, r, 14)))
-      .child(this.placeRow(t, card, id, colors));
+      .child(this.placeRow(t, card, id));
     return this.hovering(t, card, id, body, r.title);
   }
 
@@ -416,7 +412,7 @@ export default class GlassSidebar extends View {
       .text_color(color ?? t.foreground).child(words[0].toUpperCase() + words.slice(1));
     const action = a => this.pressable(t, a.id, h_flex().gap(7).px(8).py(4).rounded(6).items_center().hover(s => s.bg(t.hover))
       .text_size(11.5).font_medium().text_color(t.foreground).child(a.icon.text_color(t.muted)).child(a.label), 6, a.label, a.act);
-    return v_flex().id(full).w(FULL).mt(4).p(6).rounded(12).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+    return v_flex().id(full).w(FULL).mt(4).p(6).rounded(12).bg(lifted(t)).border_1().border_color(t.border).shadow_lg()
       .on_hover((on, cx) => this.point(full, id, on, cx)).on_mouse_down("left", stop)
       .child(v_flex().id(`${full}-head`).px(4).pb(3).gap(1)
         .child(div().id(`${full}-repo`).text_size(11).text_color(t.muted).child((pr && repoOf(pr.url)) ?? card.name))
@@ -455,7 +451,7 @@ export default class GlassSidebar extends View {
     const lane = this.keyLane();
     const place = card => {
       const id = `card-${card.key}`, inner = lane === id ? this.actions(card).map(a => ({ id: a.id, act: a.act, lane: id })) : [];
-      add(() => card.pr ? this.prCard(t, card, now, colors) : this.agentCard(t, card, now, colors), [{ id, act: cardAct(card), full: true }, ...inner]);
+      add(() => card.pr ? this.prCard(t, card, now, colors) : this.agentCard(t, card, now), [{ id, act: cardAct(card), full: true }, ...inner]);
     };
     for (const { status, cards } of sections) {
       add(() => this.heading(t, `section-${status}`, STATUS[status], cards.length, status === "blocked"));
@@ -517,7 +513,7 @@ export default class GlassSidebar extends View {
   }
 
   railCard(t, card, color) {
-    return v_flex().relative().w(38).flex_none().items_center().gap(4).px(5).py(6).rounded(12).bg(t.popover).border_1().border_color(t.border)
+    return v_flex().relative().w(38).flex_none().items_center().gap(4).px(5).py(6).rounded(12).bg(t.raised).border_1().border_color(t.border)
       .child(projectMark(t, card, color, 28))
       .children(card.lines.map(l => div().id(`rail-bar-${l.id}`).w(22).h(5).flex_none().rounded(3).bg(markFill(t, color)).opacity(0.4)));
   }
@@ -529,7 +525,7 @@ export default class GlassSidebar extends View {
 
   agentTile(t, card, colors) {
     const r = card.lead, mark = statusMark(t, card.status);
-    return v_flex().relative().w(36).flex_none().p(2).rounded(10).bg(t.popover).border_1().border_color(t.border)
+    return v_flex().relative().w(36).flex_none().p(2).rounded(10).bg(t.raised).border_1().border_color(t.border)
       .child(v_flex().items_center().gap(3).py(3).rounded(7).when(r.selected, el => el.bg(t.selected))
         .child(projectMark(t, card.mark, colors[card.mark.space], 14))
         .child(programIcon(t, r, 14)))
@@ -538,7 +534,7 @@ export default class GlassSidebar extends View {
 
   prTile(t, card, colors) {
     const mark = card.url ? awayMark(t, `rail-pr-away-${card.key}`, 10) : statusMark(t, card.status);
-    return v_flex().relative().w(36).flex_none().p(2).rounded(10).bg(t.popover).border_1().border_color(t.border)
+    return v_flex().relative().w(36).flex_none().p(2).rounded(10).bg(t.raised).border_1().border_color(t.border)
       .child(v_flex().items_center().gap(2).py(2).rounded(7).when(card.rows.some(r => r.selected), el => el.bg(t.selected))
         .child(projectMark(t, card.mark, colors[card.mark.space], 14))
         .child(prPill(t, card.pr, `rail-pr-${card.key}-pr`)))

@@ -26,7 +26,7 @@ const ratio = (a, b) => {
 const find = (node, id) => node.id === id ? node : (node.children ?? []).map((c) => find(c, id)).find(Boolean);
 
 const TEXT = ["foreground", "muted", "dim", "idle", "unknown", "accent", "working", "blocked", "done"];
-const grounds = (c) => ({ "a content card": parse(c.surface).rgb, "a sidebar card": parse(c.popover).rgb });
+const grounds = (c) => ({ "a content card": parse(c.surface).rgb, "a sidebar card on the glass": over(c.raised, parse(c.chrome).rgb) });
 const rows = (c) => Object.fromEntries(Object.entries(grounds(c)).flatMap(([name, card]) => [
   [`a hovered row on ${name}`, over(c.hover, card)],
   [`a selected row on ${name}`, over(c.selected, card)],

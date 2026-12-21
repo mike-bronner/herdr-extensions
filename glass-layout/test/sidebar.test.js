@@ -64,7 +64,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, REASONS, age, collapsed, countText, expand, filtered, gather, leadOf, paneTitle, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, REASON, STATUS, veil, lifted, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, RETRY, WAIT, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { CAP, DETAILS, EVERY, PULLS, QUERY, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
@@ -393,7 +393,7 @@ test("the open sidebar starts with Needs you, Done, Working and Idle sections, e
   assert.ok(!globalThis.ids.includes("section-idle"));
 });
 
-test("an agent card shows its title, then its repo and worktree branch, or its space alone outside a repo, carries its status mark, and a click or Enter focuses its pane", async () => {
+test("an agent card shows its title, then its repo and worktree branch with no repo mark, or its space alone outside a repo, carries its status mark, and a click or Enter focuses its pane", async () => {
   livePanes.push(pane("p9", "b1", { status: "working", title: "loose agent", cwd: "/home/u", branch: null, program: agent() }));
   const { view, focus } = await mount();
   focus.focus();
@@ -402,7 +402,7 @@ test("an agent card shows its title, then its repo and worktree branch, or its s
   assert.ok(holds(head, `${id}-title`));
   assert.equal(drawnTitle(id), "port the parser");
   assert.ok(holds(place, `${id}-checkout`));
-  assert.ok(textsIn(place).includes("shop") && textsIn(place).includes("feature"));
+  assert.deepEqual(textsIn(place), ["shop", "feature"]);
   assert.deepEqual(svgsIn(place).filter((p) => p === BRANCH), [BRANCH]);
   const main = kids(faceOf(AGENT("p1"))).flatMap(kids)[1];
   assert.ok(textsIn(main).includes("main") && !svgsIn(main).includes(BRANCH));
@@ -2283,6 +2283,11 @@ test("the hover overlay's fill falls back to the theme's popover when the surfac
   for (const surface of ["#123456", "#123456cc", "#ABCDEF"]) assert.notEqual(veil({ surface, popover: "#popover" }), "#popover", surface);
 });
 
+test("the full card's fill keeps the theme's popover when it is not a hex colour, and makes it translucent when it is one", () => {
+  for (const popover of [undefined, null, "", "transparent", "rgb(1, 2, 3)", "#abc", "#12345", "#1234567"]) assert.equal(lifted({ popover }), popover, String(popover));
+  for (const popover of ["#123456", "#123456ff", "#ABCDEF"]) assert.match(lifted({ popover }), /^#[0-9a-f]{6}(?!ff)[0-9a-f]{2}$/i, popover);
+});
+
 test("the hover overlay closes itself and draws nothing once the sidebar is open again", async () => {
   const { view } = await mount("peek", { overlay: "o1" });
   draw(view);
@@ -2409,9 +2414,9 @@ test("cards with the same reason list the pull request's latest GitHub activity 
   assert.deepEqual(feed.map((c) => c.activity), [NOW - 3600000, NOW - 3 * 3600000, NOW - 5 * 3600000]);
 });
 
-for (const [which, status] of [["a pane at work", null], ["only idle panes", "idle"]]) test(`a pull request card with ${which} shows three rows: its title, its pull request's last GitHub activity and status mark, then its repo mark, repo name and worktree branch, then its number pill, reviewers, checks, lines added and removed and a conflicts flag, and no pane icons`, async () => {
+for (const [which, status] of [["a pane at work", null], ["only idle panes", "idle"]]) test(`a pull request card with ${which} shows three rows: its title, its pull request's last GitHub activity and status mark, then its repo name and worktree branch with no repo mark, then its number pill, checks and conflicts flag with its reviewers last, no lines added or removed, and no pane icons`, async () => {
   if (status) livePanes = livePanes.map((p) => (p.cwd === "/wt/shop/feature" ? { ...p, status } : p));
-  prs.feature = [open(412, { ...FOUR, additions: 412, deletions: 88, mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
+  prs.feature = [open(412, { ...FOUR, additions: 9876, deletions: 5432, mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
   const { view, tick } = await mount();
   await tick();
   draw(view);
@@ -2422,11 +2427,14 @@ for (const [which, status] of [["a pane at work", null], ["only idle panes", "id
   assert.equal(drawnTitle(CARD), "Port the parser");
   assert.equal(svgsIn(head).length, status ? 0 : 1);
   assert.ok(holds(place, `${CARD}-branch`) && holds(place, `${CARD}-checkout`));
-  assert.ok(["S", "shop", "feature"].every((t) => textsIn(place).includes(t)));
+  assert.deepEqual(textsIn(place), ["shop", "feature"]);
   assert.deepEqual(svgsIn(place).filter((p) => p === BRANCH), [BRANCH]);
-  for (const id of [`${CARD}-pr`, `${CARD}-face-0`, `${CARD}-face-3`, `${CARD}-checks`, `${CARD}-conflicts`]) assert.ok(holds(pull, id), id);
-  const counts = textsIn(pull);
-  assert.ok(counts.some((t) => /^\D*412$/.test(t)) && counts.some((t) => /^\D*88$/.test(t)));
+  const at = (id) => kids(pull).findIndex((part) => holds(part, id));
+  const order = [`${CARD}-pr`, `${CARD}-checks`, `${CARD}-conflicts`, `${CARD}-face-0`].map(at);
+  assert.ok(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), String(order));
+  assert.equal(at(`${CARD}-face-0`), kids(pull).length - 1);
+  assert.equal(at(`${CARD}-face-3`), kids(pull).length - 1);
+  assert.ok(!textsIn(pull).some((t) => /9876|5432/.test(t)));
   assert.deepEqual(globalThis.ids.filter((id) => /^card-pane-/.test(id ?? "")), []);
   const conflicted = globalThis.labels.get(CARD);
   prs.feature = [open(412, { ...FOUR, additions: 412, deletions: 88, statusCheckRollup: [run_("FAILURE")] })];
@@ -2655,16 +2663,16 @@ const cardFills = () => {
   return [...segmentsOf(...parts), ...faces].map(fillOf);
 };
 
-test("on both Glass themes every card ground in the open sidebar, the full card, the rail and the hover overlay is opaque and lighter than the glass behind the sidebar", async () => {
+test("on both Glass themes every card ground in the open sidebar, the full card, the rail and the hover overlay is translucent and, laid over the glass behind the sidebar, lighter than it", async () => {
   for (const name of ["light", "dark"]) {
     const t = fullTheme(name);
     globalThis.host.theme = () => t;
-    const app = relLuminance(t.chrome.slice(0, 7));
+    const glass = t.chrome.slice(0, 7), app = relLuminance(glass);
     const check = (where, fills, least) => {
       assert.ok(fills.length >= least, `${name} ${where}: ${fills.length} card grounds`);
       for (const fill of fills) {
-        assert.match(fill ?? "", /^#[0-9a-f]{6}(ff)?$/i, `${name} ${where}: ${fill} is not opaque`);
-        assert.ok(relLuminance(fill) > app, `${name} ${where}: ${fill} is not lighter than ${t.chrome}`);
+        assert.match(fill ?? "", /^#[0-9a-f]{6}(?!ff)[0-9a-f]{2}$/i, `${name} ${where}: ${fill} is not translucent`);
+        assert.ok(relLuminance(blend(fill, glass)) > app, `${name} ${where}: ${fill} over ${glass} is not lighter than it`);
       }
     };
     cardsFixture();
@@ -3828,7 +3836,7 @@ for (const [why, list] of [["no agent is installed", [{ key: "claude", run: ["cl
   });
 }
 
-test("on both Glass themes the full card's words pass 4.5:1 and its action icons 3:1 on its own fill and on an action under the pointer, and its own fill is opaque", async () => {
+test("on both Glass themes the full card's words pass 4.5:1 and its action icons 3:1 on its own translucent fill laid over the glass and on an action under the pointer", async () => {
   for (const name of ["light", "dark"]) {
     const t = fullTheme(name);
     globalThis.host.theme = () => t;
@@ -3836,8 +3844,9 @@ test("on both Glass themes the full card's words pass 4.5:1 and its action icons
     hover(CARD, true, cx);
     later();
     draw(view);
-    const fill = globalThis.logs.get(HOVER).find(([k]) => k === "bg")[1];
-    assert.match(fill, /^#[0-9a-f]{6}$/i, `${name} fill ${fill}`);
+    const own = globalThis.logs.get(HOVER).find(([k]) => k === "bg")[1];
+    assert.match(own, /^#[0-9a-f]{6}(?!ff)[0-9a-f]{2}$/i, `${name} fill ${own}`);
+    const fill = blend(own, t.chrome.slice(0, 7));
     const on = (log) => blend(fillOf(log) ?? fill, fill), pointed = blend(t.hover, fill);
     for (const key of ["size", "conflicts", "threads", "behind", "issue"]) {
       const log = globalThis.logs.get(`${HOVER}-${key}`), color = colorOf(log);
