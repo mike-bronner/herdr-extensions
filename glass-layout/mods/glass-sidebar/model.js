@@ -9,7 +9,7 @@ export const WIDTH = 268;
 export const OPEN_MIN = 160;
 
 export const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
-const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
+const STRONG = { ansi6: "#1a8378", ansi3: "#b55b34", ansi4: "#3d71d4", ansi5: "#7461e0", ansi2: "#2b844f", ansi1: "#bd4d81" };
 const KINDS = [["agent", "agent", "agents"], ["shell", "shell", "shells"], ["view", "view", "views"]];
 
 const clean = text => (text ?? "").replace(/^[^\p{L}\p{N}~/([]+/u, "").trim();
@@ -66,8 +66,8 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   return { rows, inbox, cards: [...cards.values()].map(card => {
     const lines = [...card.lines.values()].sort((a, b) => (b.main === true) - (a.main === true)).map(line => {
       const idle = line.rows.filter(r => r.status === "idle");
-      const branch = line.rows.find(r => r.branch)?.branch ?? line.rows[0]?.checkout?.branch ?? null;
-      return { ...line, branch, detached: Boolean(line.rows[0]?.checkout) && !branch, pr: line.rows.find(r => r.pr)?.pr ?? null, idle, busy: idle.length < line.rows.length, count: countText(idle, line.rows.length) };
+      const checkout = line.rows[0]?.checkout, branch = line.rows.find(r => r.branch)?.branch ?? checkout?.branch ?? null;
+      return { ...line, branch, detached: Boolean(checkout) && !branch, pr: checkout && branch ? pullOf(checkout.repo, branch) ?? null : null, idle, busy: idle.length < line.rows.length, count: countText(idle, line.rows.length) };
     });
     const lead = lines.find(l => l.main) ?? lines[0];
     return Object.assign(card, { lines, space: card.space ?? lead.space, idle: lines.flatMap(l => l.idle) });
@@ -116,6 +116,13 @@ export function spaceColors(spaces) {
 }
 
 export const markFill = (t, color) => STRONG[color] ?? (/^#[0-9a-f]{6}$/i.test(color ?? "") ? color : t.dim);
+
+const luminance = hex => {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+export const markInk = fill => /^#[0-9a-f]{6}/i.test(fill ?? "") && 1.05 / (luminance(fill) + 0.05) < 4.5 ? "#000000" : "#ffffff";
 
 export function age(ms) {
   const minutes = Math.floor(ms / 60000);

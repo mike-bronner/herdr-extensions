@@ -1,6 +1,6 @@
 import { div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { PALETTE, markFill } from "./model.js";
+import { PALETTE, markFill, markInk } from "./model.js";
 
 export const HALO = 4;
 const CLEAR = "#00000000";
@@ -51,8 +51,9 @@ export function programIcon(t, row, size) {
 export function projectMark(t, project, color, size) {
   const name = project.name ?? "";
   const letter = EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
-  return h_flex().size(size).flex_none().rounded(Math.round(size * 0.28)).bg(markFill(t, color)).items_center().justify_center()
-    .text_size(Math.round(size * 0.55)).font_bold().text_color("#ffffff").child(letter);
+  const fill = markFill(t, color);
+  return h_flex().size(size).flex_none().rounded(Math.round(size * 0.28)).bg(fill).items_center().justify_center()
+    .text_size(Math.round(size * 0.55)).font_bold().text_color(markInk(fill)).child(letter);
 }
 
 const at = (size, radius, degrees) => {
@@ -116,11 +117,11 @@ export function prPill(t, pr, id) {
 }
 
 export function reviewerFace(t, r, id) {
-  const [fill, icon] = BADGE[r.state];
-  return h_flex().id(id).relative().size(16).flex_none().ml(-3).rounded_full().bg(faceFill(t, r.name)).border_1().border_color(t.background)
-    .items_center().justify_center().text_size(7).font_bold().text_color("#ffffff").tooltip(faceLabel(r)).accessibility_label(faceLabel(r))
+  const [badge, icon] = BADGE[r.state], fill = faceFill(t, r.name);
+  return h_flex().id(id).relative().size(16).flex_none().ml(-3).rounded_full().bg(fill).border_1().border_color(t.background)
+    .items_center().justify_center().text_size(7).font_bold().text_color(markInk(fill)).tooltip(faceLabel(r)).accessibility_label(faceLabel(r))
     .child(initials(r.name))
-    .child(h_flex().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[fill]).border_1().border_color(t.background)
+    .child(h_flex().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[badge]).border_1().border_color(t.background)
       .items_center().justify_center().when(Boolean(icon), el => el.child(glyph(icon, 6).text_color(t.background))));
 }
 

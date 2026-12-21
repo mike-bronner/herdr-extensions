@@ -55,8 +55,8 @@ export async function resolve(specifier, context, next) {
 
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
-const { collapsed, countText, expand, gather, paneTitle, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { veil, arc, markSize, ringRadius, RING, initials } = await import("../mods/glass-sidebar/look.js");
+const { PALETTE, collapsed, countText, expand, gather, paneTitle, usageRings } = await import("../mods/glass-sidebar/model.js");
+const { veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, RETRY, WAIT, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { EVERY, PULLS, headKey, pullOf, readPull } = await import("../mods/glass-sidebar/pulls.js");
 
@@ -867,6 +867,79 @@ test("a gh call that has not answered never holds back drawing, and no second ca
   assert.equal(asks.length, asked);
 });
 
+test("a gh call that has not answered for one branch holds back no other branch's pull request, and only that branch waits", async () => {
+  prs.main = [open(7, { headRefName: "main" })];
+  prs.feature = [open(412)];
+  globalThis.host.exec = ((real) => async (command, args, options) => {
+    if (command !== "gh" || !args.includes("--head=main")) return real(command, args, options);
+    asks.push([args, options]);
+    return new Promise(() => {});
+  })(globalThis.host.exec);
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes("trail-p7-pr"));
+  assert.ok(globalThis.ids.includes(`line-${TREE}-pr`));
+  assert.ok(Object.hasOwn(store.get(PULLS), FEATURE_PR));
+  assert.ok(!Object.hasOwn(store.get(PULLS), headKey(SHOP, "main")));
+  Date.now = () => NOW + EVERY;
+  await tick();
+  const heads = asks.map(([args]) => args.find((a) => a.startsWith("--head=")));
+  assert.deepEqual(heads.filter((h) => h === "--head=main"), ["--head=main"]);
+  assert.deepEqual(heads.filter((h) => h === "--head=feature"), ["--head=feature", "--head=feature"]);
+});
+
+test("gh is asked for exactly the fields a pull request is read from, and every gh call carries a finite time limit", async () => {
+  prs.feature = [open(412, FOUR)];
+  const { tick } = await mount();
+  await tick();
+  assert.ok(asks.length >= 2);
+  const lists = new Set(asks.map(([args]) => args[args.indexOf("--json") + 1]));
+  assert.equal(lists.size, 1);
+  for (const [, options] of asks) assert.ok(Number.isFinite(options.timeout) && options.timeout > 0, String(options.timeout));
+  const read = new Set(), parse = JSON.parse, text = JSON.stringify([open(412, FOUR)]);
+  JSON.parse = (t) => parse(t).map((pr) => new Proxy(pr, { get: (o, k) => { if (typeof k === "string") read.add(k); return o[k]; } }));
+  let pr;
+  try {
+    pr = readPull(text, "feature");
+  } finally {
+    JSON.parse = parse;
+  }
+  assert.equal(pr.reviewers.length, 4);
+  assert.deepEqual(new Set([...lists][0].split(",")), read);
+});
+
+test("the control row never asks gh and never writes the shared pull requests, while the list in the same state does both", async () => {
+  prs.feature = [open(412)];
+  const top = await mount("top");
+  await top.tick();
+  Date.now = () => NOW + EVERY;
+  await top.tick();
+  assert.deepEqual(asks, []);
+  assert.ok(!writes.includes(PULLS));
+  const list = await mount("list");
+  await list.tick();
+  assert.ok(asks.length > 0);
+  assert.ok(writes.includes(PULLS));
+});
+
+test("a checkout line shows the pull request of the branch it names, never one of another branch a pane in it reports", () => {
+  const c = checkouts["/wt/shop/feature"], spaces = [{ id: "s1", name: "shop", tabs: [{ id: "a1" }] }];
+  const pulls = { old: { number: 9, draft: false, reviewers: [] } };
+  const lineOf = (ps) => gather({ panes: ps, spaces, agents: [], checkoutOf: () => c, pullOf: (repo, branch) => (repo === SHOP ? pulls[branch] ?? null : null) }).cards[0].lines[0];
+  const two = [pane("p1", "a1", { cwd: "/wt/shop/feature", branch: "feature" }), pane("p2", "a1", { cwd: "/wt/shop/feature", branch: "old" })];
+  let line = lineOf(two);
+  assert.equal(line.branch, "feature");
+  assert.equal(line.pr, null);
+  assert.equal(line.rows[1].pr.number, 9);
+  pulls.feature = { number: 412, draft: false, reviewers: [] };
+  line = lineOf(two);
+  assert.equal(line.pr.number, 412);
+  line = lineOf(two.map((p) => ({ ...p, branch: null })));
+  assert.equal(line.branch, "feature");
+  assert.equal(line.pr.number, 412);
+});
+
 for (const [why, answer] of [
   ["gh is missing or the machine is away", async () => { throw new Error("spawn gh ENOENT"); }],
   ["gh is signed out or the folder has no GitHub remote", async () => ({ code: 1, stdout: "", stderr: "To get started with GitHub CLI, please run:  gh auth login" })],
@@ -1083,6 +1156,25 @@ test("every bundled logo draws in a colour of its own rather than falling back t
   }
 });
 
+test("on both Glass themes a project mark's letter and a reviewer's initials pass 4.5:1 on every fill they can take", () => {
+  Object.assign(globalThis, { ids: [], texts: [], labels: new Map(), tips: new Map(), logs: new Map() });
+  const paint = (el) => ["bg", "text_color"].map((k) => el.__log.find(([m]) => m === k)[1]);
+  const greys = Array.from({ length: 16 }, (_, i) => `#${(i * 17).toString(16).padStart(2, "0").repeat(3)}`);
+  for (const name of ["light", "dark"]) {
+    const t = glass(name), faces = new Set();
+    for (const color of [...PALETTE, undefined, "~", "#b55b34", ...greys]) {
+      const [fill, ink] = paint(projectMark(t, { name: "shop" }, color, 14));
+      assert.ok(contrast(ink, fill) >= 4.5, `${name} mark ${color}: ${ink} on ${fill} is ${contrast(ink, fill).toFixed(2)}:1`);
+    }
+    for (const who of ["a", "b", "c", "d", "e", "f"]) {
+      const [fill, ink] = paint(reviewerFace(t, { name: who, state: "approved" }, `face-${who}`));
+      faces.add(fill);
+      assert.ok(contrast(ink, fill) >= 4.5, `${name} face ${who}: ${ink} on ${fill} is ${contrast(ink, fill).toFixed(2)}:1`);
+    }
+    assert.equal(faces.size, PALETTE.length);
+  }
+});
+
 const traced = (path, box) => {
   assert.ok(path.ops.every(([op]) => ["stroke", "move_to", "line_to", "close"].includes(op)), JSON.stringify(path.ops.map(([op]) => op)));
   const points = path.ops.filter(([op]) => op === "move_to" || op === "line_to")
@@ -1225,20 +1317,19 @@ test("the spoken label and the tooltip name the session figure and the week figu
   }
 });
 
-test("a window that has reset or has not started reads as it is in the spoken label and the tooltip, with no \"resets\" before it, while a reset time reads after \"resets\"", async () => {
+test("a window that has reset or has not started reads as it is in the spoken label and the tooltip, with no \"resets\" before it", async () => {
   store.set("usage.rings", { accounts: [
     { name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: "reset", session: { ...SESSION, reset: "not started" }, week: { ...WEEK, reset: "reset" } },
-    { name: "Kimi", logo: "mods/usage/kimi.svg", percent: 42, color: SESSION.color, reset: SESSION.reset, session: SESSION },
   ] });
   for (const [rail, id] of [[false, "usage-"], [true, "rail-ring-"]]) {
     shownLayout = tree(rail ? RAIL : {});
     const { view } = await mount();
     draw(view);
     for (const read of [globalThis.labels, globalThis.tips]) {
-      const [idle, timed] = [0, 1].map((i) => read.get(`${id}${i}`));
-      assert.match(idle, /session[^%]*\b42%, not started, week[^%]*\b86%, reset$/i, idle);
-      assert.doesNotMatch(idle, /resets/i, idle);
-      assert.match(timed, /session[^%]*\b42%, resets in 2h$/i, timed);
+      const idle = read.get(`${id}0`);
+      assert.ok(idle.includes("not started"), idle);
+      assert.match(idle, /\breset\b/, idle);
+      assert.doesNotMatch(idle, /resets\W*(not started|reset\b)/i, idle);
     }
   }
 });

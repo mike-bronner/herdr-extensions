@@ -37,11 +37,14 @@ export function pullOf(saved, repo, branch) {
 export class Pulls {
   constructor() {
     this.known = new Map();
+    this.pending = new Set();
   }
 
   due(heads, now) {
     for (const key of this.known.keys()) if (!heads.has(key)) this.known.delete(key);
-    return [...heads].filter(([key]) => !this.known.has(key) || now - this.known.get(key).at >= EVERY).map(([key, head]) => ({ key, ...head }));
+    const due = [...heads].filter(([key]) => !this.pending.has(key) && (!this.known.has(key) || now - this.known.get(key).at >= EVERY));
+    for (const [key] of due) this.pending.add(key);
+    return due.map(([key, head]) => ({ key, ...head }));
   }
 
   async look({ key, machine, cwd, branch }) {
@@ -51,10 +54,7 @@ export class Pulls {
       if (r.code === 0) pr = readPull(r.stdout, branch);
     } catch {}
     this.known.set(key, { at: Date.now(), pr });
-  }
-
-  async lookAll(wanted) {
-    for (const head of wanted) await this.look(head);
+    this.pending.delete(key);
   }
 
   shown() {

@@ -62,7 +62,7 @@ export default class GlassSidebar extends View {
   }
 
   pull(cx) {
-    if (this.part !== "list" || this.pulling || window()?.visible === false) return;
+    if (this.part !== "list" || window()?.visible === false) return;
     const ps = panes(), where = places(spaces(), ps), heads = new Map();
     for (const p of ps) {
       const place = where.get(p.pane), c = place && this.git.at(place.key);
@@ -74,10 +74,8 @@ export default class GlassSidebar extends View {
       if (JSON.stringify(shown) !== JSON.stringify(shared(PULLS) ?? {})) setShared(PULLS, shown);
     };
     if (!wanted.length) return publish();
-    this.pulling = true;
-    cx.spawn(async () => {
-      await this.pulls.lookAll(wanted);
-      this.pulling = false;
+    for (const head of wanted) cx.spawn(async () => {
+      await this.pulls.look(head);
       publish();
     });
   }
