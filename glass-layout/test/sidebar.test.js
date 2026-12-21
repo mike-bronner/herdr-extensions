@@ -1511,7 +1511,7 @@ const ringAt = (track) => {
   return { cx: left + size / 2, cy: top + size / 2, r: size / 2 - border / 2 };
 };
 
-test("an account with both windows draws an inner ring for the 5-hour session and an outer ring for the week, each filled to its own percent in its own colour, on its own track, in the list, the rail and the overlay", async () => {
+test("an account with both windows draws an inner ring for the week and an outer ring for the 5-hour session, each filled to its own percent in its own colour, on its own track, in the list, the rail and the overlay", async () => {
   shownWindow = { ...shownWindow, platform: "linux" };
   paintStub();
   try {
@@ -1525,7 +1525,7 @@ test("an account with both windows draws an inner ring for the 5-hour session an
       assert.equal(parts.arcs.length, 2, id);
       const [inner, outer] = parts.tracks.map(ringAt);
       assert.ok(inner.r < outer.r, id);
-      [[SESSION, inner, 0], [WEEK, outer, 1]].forEach(([w, circle, i]) => {
+      [[WEEK, inner, 0], [SESSION, outer, 1]].forEach(([w, circle, i]) => {
         const painted = parts.arcs[i];
         assert.deepEqual([call(painted, "top"), call(painted, "left"), call(painted, "size")], [0, 0, parts.size], id);
         assert.equal(call(painted, "bg"), w.color, id);
@@ -1590,7 +1590,7 @@ test("the logo keeps its size and place whether the account shows one ring or tw
   }
 });
 
-test("the spoken label and the tooltip name the session figure and the week figure, each with its own reset, and an account with one window names only that one", async () => {
+test("the spoken label and the tooltip name the week figure and the session figure, each with its own reset, and an account with one window names only that one", async () => {
   store.set("usage.rings", { accounts: [
     { name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK },
     { name: "Grok", logo: "mods/usage/grok.svg", percent: 41, color: WEEK.color, reset: "Wed 9am", week: { ...WEEK, percent: 41, reset: "Wed 9am" } },
@@ -1603,7 +1603,8 @@ test("the spoken label and the tooltip name the session figure and the week figu
     const [both, week, session] = [0, 1, 2].map((i) => globalThis.labels.get(`${id}${i}`));
     [0, 1, 2].forEach((i) => assert.equal(globalThis.tips.get(`${id}${i}`), globalThis.labels.get(`${id}${i}`)));
     assert.match(both, /^Claude\b/);
-    assert.match(both, /session[^%]*\b42%[^%]*in 2h[^%]*week[^%]*\b86%[^%]*Tue 9am/i);
+    assert.match(both, /week[^%]*\b86%[^%]*Tue 9am/i);
+    assert.match(both, /session[^%]*\b42%[^%]*in 2h/i);
     assert.match(week, /week[^%]*\b41%[^%]*Wed 9am/i);
     assert.doesNotMatch(week, /session/i);
     assert.match(session, /session[^%]*\b30%[^%]*in 4h/i);
@@ -1641,15 +1642,15 @@ test("a stale usage mark is drawn apart from a fresh one with the same figures, 
   }
 });
 
-test("ring entries take the session and the week from the shared entry, inner first, clamp each figure, drop a window with no figure, and fall back to the worst limit when neither is there", () => {
+test("ring entries take the week and the session from the shared entry, inner first, clamp each figure, drop a window with no figure, and fall back to the worst limit when neither is there", () => {
   const [both, broken, none] = usageRings({ accounts: [
     { name: "A", logo: "mods/usage/claude.svg", percent: 86, color: "#dd2211", reset: "Tue 9am", week: { percent: 140, color: "red", reset: 7 }, session: { percent: 42, color: "#22aa44", reset: "in 2h" } },
     { name: "B", logo: "mods/usage/claude.svg", percent: 30, session: { percent: "30" }, week: { percent: 30, color: "#dd2211", reset: "Tue 9am" } },
     { name: "C", logo: "mods/usage/claude.svg", percent: 12, color: "#3366ff", reset: "Dec 20", session: null, week: "full" },
   ] });
   assert.deepEqual(both.rings, [
-    { window: "session", percent: 42, color: "#22aa44", reset: "in 2h" },
     { window: "week", percent: 100, color: null, reset: null },
+    { window: "session", percent: 42, color: "#22aa44", reset: "in 2h" },
   ]);
   assert.deepEqual(broken.rings, [{ window: "week", percent: 30, color: "#dd2211", reset: "Tue 9am" }]);
   assert.deepEqual(none.rings, [{ window: null, percent: 12, color: "#3366ff", reset: "Dec 20" }]);

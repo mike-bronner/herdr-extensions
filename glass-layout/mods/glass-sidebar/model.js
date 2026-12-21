@@ -149,7 +149,7 @@ export function usageRings(saved = shared(RINGS)) {
   const accounts = Array.isArray(saved?.accounts) ? saved.accounts : [];
   return accounts.filter(a => a && typeof a.name === "string" && LOGOS.has(a.logo)).map(a => {
     const worst = figure(a, null);
-    const windows = ["session", "week"].filter(w => Number.isFinite(a[w]?.percent)).map(w => figure(a[w], w));
+    const windows = ["week", "session"].filter(w => Number.isFinite(a[w]?.percent)).map(w => figure(a[w], w));
     return {
       name: a.name,
       logo: a.logo,
