@@ -42,13 +42,14 @@ export function reasonOf(pr, rows, kind = "mine") {
 }
 
 export function leadOf(rows) {
+  if (!rows.length) return null;
   const rank = r => r.status === "blocked" ? 0 : 1;
   return rows.reduce((best, r) => rank(r) < rank(best) || (rank(r) === rank(best) && (r.since ?? -Infinity) > (best.since ?? -Infinity)) ? r : best);
 }
 
 export const statusOf = rows => rows.reduce((worst, r) => urgency(r.status) < urgency(worst) ? r.status : worst, "idle");
 
-export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf = () => null, away = { mine: [], review: [] } }) {
+export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf = () => null, treesOf = () => [], away = { mine: [], review: [] } }) {
   const where = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, { space, tab }])));
   const since = new Map(agents.map(a => [a.pane, a.since]));
   const rows = panes.flatMap(p => {
@@ -59,6 +60,7 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
       tab: p.tab,
       space: at.space.id,
       project: at.space.name,
+      machine: at.space.machine ?? null,
       own: p.branch ?? null,
       checkout: checkoutOf(p) ?? null,
       title: paneTitle(p),
@@ -90,8 +92,17 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
     r.pr = c && r.branch ? pullOf(c.repo, r.branch) ?? checkedOut(c, r.branch) : null;
     if (!r.pr) continue;
     const key = headKey(c.repo, r.branch);
-    if (!feed.has(key)) feed.set(key, { key, pr: r.pr, mark: r.card, name: c.name, main: c.main, branch: r.branch, rows: [] });
+    if (!feed.has(key)) feed.set(key, { key, pr: r.pr, mark: r.card, name: c.name, main: c.main, branch: r.branch, machine: r.machine, rows: [] });
     feed.get(key).rows.push(r);
+  }
+  const held = new Set([...feed.values()].map(card => card.pr.url).filter(Boolean));
+  for (const { checkout: c } of new Map([...checkouts.values()].map(e => [e.checkout.repo, e])).values()) {
+    for (const w of treesOf(c.repo)) {
+      const pr = checkouts.has(w.id) ? null : pullOf(c.repo, w.branch) ?? checkedOut(c, w.branch), key = headKey(c.repo, w.branch);
+      if (!pr || feed.has(key) || held.has(pr.url)) continue;
+      if (pr.url) held.add(pr.url);
+      feed.set(key, { key, pr, mark: marks.get(c.repo), name: c.name, main: w.main, branch: w.branch, machine: w.machine, place: { machine: w.machine, folder: w.path }, rows: [] });
+    }
   }
   const asked = new Set(away.review.map(pr => pr.url)), own = new Set(away.mine.map(pr => pr.url)), seen = new Set();
   const sideOf = pr => asked.has(pr.url) && !own.has(pr.url) && !(away.me && pr.author === away.me) ? "review" : "mine";
@@ -109,17 +120,17 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   const feedCards = [...feed.values()].map(card => Object.assign(card, { reason: reasonOf(card.pr, card.rows, card.kind), activity: card.pr.updated, status: statusOf(card.rows) }))
     .sort((a, b) => REASONS.indexOf(a.reason) - REASONS.indexOf(b.reason) || (b.activity ?? -Infinity) - (a.activity ?? -Infinity) || a.pr.number - b.pr.number);
   const agentCards = rows.filter(r => !r.pr && r.kind === "agent").map(r => ({
-    key: `agent:${r.pane}`, pr: null, kind: "mine", reason: r.status === "blocked" ? "needs" : null, mark: r.card, name: r.card.name,
+    key: `agent:${r.pane}`, pr: null, kind: "mine", reason: r.status === "blocked" ? "needs" : null, mark: r.card, name: r.card.name, machine: r.machine,
     main: r.checkout?.main ?? null, branch: r.branch, rows: [r], lead: r, status: r.status, activity: r.since,
   }));
   const cards = new Map();
   const open = (key, make) => cards.get(key) ?? cards.set(key, { key, lines: new Map(), ...make() }).get(key);
   for (const space of spaces) {
     const own = rows.filter(r => r.space === space.id);
-    if (!own.length) open(space.id, () => ({ repo: false, name: space.name, space: space.id })).lines.set(space.id, { id: space.id, main: null, rows: [], space: space.id, branch: null, detached: false });
+    if (!own.length) open(space.id, () => ({ repo: false, name: space.name, space: space.id, machine: space.machine ?? null })).lines.set(space.id, { id: space.id, main: null, rows: [], space: space.id, branch: null, detached: false });
     for (const r of own.filter(r => !r.pr && r.kind !== "agent")) {
       const c = r.checkout;
-      const card = c ? open(c.repo, () => ({ repo: true, name: c.name, space: r.card.space })) : open(space.id, () => ({ repo: false, name: space.name, space: space.id }));
+      const card = c ? open(c.repo, () => ({ repo: true, name: c.name, space: r.card.space, machine: r.machine })) : open(space.id, () => ({ repo: false, name: space.name, space: space.id, machine: space.machine ?? null }));
       const id = c ? c.id : space.id;
       if (!card.lines.has(id)) card.lines.set(id, { id, main: c ? c.main : null, rows: [], space: r.space, branch: r.branch, detached: r.detached });
       card.lines.get(id).rows.push(r);

@@ -1,9 +1,9 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
-import { agents, checking, closeOverlay, knownAgents, layout, nextCommand, notify, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, theme, updates, window } from "herdr";
+import { agents, checking, closeOverlay, knownAgents, layout, machines, nextCommand, notify, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, theme, updates, window } from "herdr";
 import { COLORS, FILTERS, WIDTH, age, arrange, collapse, collapsed, expand, filterOf, filtered, gather, isOpen, markFill, openProjects, setFilter, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
 import { AWAY, HALO, REASON, STATUS, awayMark, behindWords, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, lifted, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
-import { Checkouts, places } from "./repos.js";
+import { Checkouts, Worktrees, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, repoOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 
@@ -22,13 +22,16 @@ const kindWord = main => main === true ? "main checkout" : main === false ? "wor
 const branchName = r => r.branch ?? (r.detached ? "detached" : null);
 const folded = (line, open) => line.rows.length ? (open ? "expanded" : "collapsed") : null;
 const lineWords = (card, line) => [...(card.repo ? [kindWord(line.main), branchName(line)] : []), line.count];
-const lineLabel = (card, line, open) => [card.name, ...lineWords(card, line), folded(line, open)].filter(Boolean).join(", ");
-const repoLabel = (card, open) => [card.name, ...card.lines.map(l => lineWords(card, l).filter(Boolean).join(" ")), card.rows.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
+const lineLabel = (card, line, open, machine) => [card.name, machine, ...lineWords(card, line), folded(line, open)].filter(Boolean).join(", ");
+const repoLabel = (card, open, machine) => [card.name, machine, ...card.lines.map(l => lineWords(card, l).filter(Boolean).join(" ")), card.rows.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
 const rowLabel = r => [r.title, ...(r.checkout ? [r.card.name, kindWord(r.checkout.main), branchName(r)] : [r.project]), STATUS[r.status]].filter(Boolean).join(", ");
 const byWho = card => card.kind === "review" && card.pr.author ? `by ${card.pr.author}` : null;
-const cardLabel = card => !card.pr ? [REASON[card.reason], rowLabel(card.lead)].filter(Boolean).join(", ") : [REASON[card.reason], prLabel(card.pr), card.pr.title, card.url ? card.repo : card.name, byWho(card), kindWord(card.main), card.branch, checksWords(card.pr.checks),
-  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? AWAY : null].filter(Boolean).join(", ");
-const cardAct = card => card.url ? cx => cx.open_url(card.url) : () => showPane(card.lead);
+const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], prLabel(card.pr), card.pr.title, card.url ? card.repo : card.name, machine, byWho(card), kindWord(card.main), card.branch, checksWords(card.pr.checks),
+  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? AWAY : card.place ? NO_PANE : null].filter(Boolean).join(", ");
+const cardAct = card => card.url ? cx => cx.open_url(card.url)
+  : card.place ? () => run("space.new", { folder: card.place.folder, machine: card.place.machine ?? "" }) : () => showPane(card.lead);
+const HERE = "This computer";
+const NO_PANE = "no pane open, opens a new space";
 const CHIP = { all: "All", mine: "Mine", review: "To review" };
 const AWAY_HEADING = "On GitHub only";
 const step = (filter, by) => FILTERS[Math.min(Math.max(FILTERS.indexOf(filter) + by, 0), FILTERS.length - 1)];
@@ -46,6 +49,8 @@ export default class GlassSidebar extends View {
     this.shut = false;
     this.widths = new Map();
     this.git = new Checkouts();
+    this.trees = new Worktrees();
+    this.many = false;
     this.pulls = new Pulls();
     this.search = new Search();
     this.details = new Details();
@@ -72,10 +77,27 @@ export default class GlassSidebar extends View {
   }
 
   look(cx) {
-    for (const place of this.git.take(places(spaces(), panes()), Date.now())) cx.spawn(async cx => {
+    const where = places(spaces(), panes()), repos = new Map();
+    for (const place of this.git.take(where, Date.now())) cx.spawn(async cx => {
       await this.git.look(place);
       cx.notify();
     });
+    for (const { machine, cwd, key } of where.values()) {
+      const c = this.git.at(key);
+      if (c && !repos.has(c.repo)) repos.set(c.repo, { key: c.repo, machine, cwd });
+    }
+    for (const repo of this.trees.take(repos, Date.now())) cx.spawn(async cx => {
+      await this.trees.look(repo);
+      cx.notify();
+    });
+  }
+
+  machineOf(card) {
+    return this.many && !card.url ? card.machine ?? HERE : null;
+  }
+
+  machineTag(t, id, card) {
+    return div().id(`${id}-machine`).flex_none().max_w(96).truncate().text_size(11).text_color(t.dim).child(this.machineOf(card));
   }
 
   pull(cx) {
@@ -226,7 +248,7 @@ export default class GlassSidebar extends View {
       { id: "glass-sidebar-toggle", icon: glyph("sidebar", 15), label: open ? "Collapse sidebar" : "Expand sidebar", act: open ? collapse : () => expand(layout()) },
       { id: "glass-sidebar-palette", icon: svg("mods/glass-sidebar/command.svg").size(15).flex_none(), label: "Command palette", act: () => run("app.palette") },
       { id: "glass-sidebar-settings", icon: glyph("settings", 15), label: update ? "Settings, update ready" : "Settings", act: () => run("app.settings"), dot: update },
-      { id: "glass-sidebar-computer", icon: glyph(machine ? "server" : "monitor", 15), label: `Computer: ${machine ?? "This computer"}`, act: openMachines },
+      { id: "glass-sidebar-computer", icon: glyph(machine ? "server" : "monitor", 15), label: `Computer: ${machine ?? HERE}`, act: openMachines },
     ];
   }
 
@@ -285,7 +307,8 @@ export default class GlassSidebar extends View {
   cardHead(t, card, color) {
     return h_flex().id(`repo-${card.key}`).gap(8).px(8).py(4).items_center()
       .child(projectMark(t, card, color, 18))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(card.name));
+      .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(card.name))
+      .when(Boolean(this.machineOf(card)), el => el.child(this.machineTag(t, `repo-${card.key}`, card)));
   }
 
   lineRow(t, card, line, open, color) {
@@ -294,8 +317,9 @@ export default class GlassSidebar extends View {
       .child(this.chevron(t, line, open))
       .child(card.repo ? this.checkoutMark(t, line.main) : projectMark(t, card, color, 18))
       .child(this.title(id, name).flex_1().text_size(12).when(!card.repo || line.main, el => el.font_semibold()).text_color(t.foreground))
+      .when(!card.repo && Boolean(this.machineOf(card)), el => el.child(this.machineTag(t, id, card)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(line.count));
-    return this.pressable(t, id, face, 7, lineLabel(card, line, open), this.lineStop(line, open).act, this.cut(id) && name);
+    return this.pressable(t, id, face, 7, lineLabel(card, line, open, this.machineOf(card)), this.lineStop(line, open).act, this.cut(id) && name);
   }
 
   lineStop(line, unfolded) {
@@ -321,7 +345,8 @@ export default class GlassSidebar extends View {
       .child(div().flex_none().max_w(110).truncate().font_medium().child(card.name))
       .when(card.main !== null, el => el.child(h_flex().id(`${id}-checkout`).flex_1().min_w(0).gap(5).items_center()
         .child(this.checkoutMark(t, card.main))
-        .child(div().flex_1().min_w(0).truncate().child(card.branch ?? (card.lead.detached ? "detached" : "")))));
+        .child(div().flex_1().min_w(0).truncate().child(card.branch ?? (card.lead?.detached ? "detached" : "")))))
+      .when(Boolean(this.machineOf(card)), el => el.when(card.main === null, el => el.child(div().flex_1())).child(this.machineTag(t, id, card)));
   }
 
   pullRow(t, card, id, faces, checks) {
@@ -345,7 +370,7 @@ export default class GlassSidebar extends View {
 
   hovering(t, card, id, body, text) {
     const face = div().px(8).py(6).rounded(10).bg(t.raised).border_1().border_color(t.border).child(body);
-    const trigger = this.pressable(t, id, face, 10, cardLabel(card), cardAct(card), this.cut(id) && text).on_hover((on, cx) => this.point(id, id, on, cx));
+    const trigger = this.pressable(t, id, face, 10, cardLabel(card, this.machineOf(card)), cardAct(card), this.cut(id) && text).on_hover((on, cx) => this.point(id, id, on, cx));
     return Popup.new(`${id}-anchor`, trigger).flex().flex_col().flex_none().anchor("top_left")
       .when(this.pointed === id || this.keyLane() === id, el => el.content(this.fullCard(t, card, id)));
   }
@@ -485,7 +510,8 @@ export default class GlassSidebar extends View {
     const dressed = pr => pr && { ...pr, ...detailOf(details, pr.url), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
     const prOf = (repo, branch) => dressed(pullOf(saved, repo, branch));
     const search = searchOf(shared(SEARCH)), away = { ...search, mine: search.mine.map(dressed), review: search.review.map(dressed) };
-    return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, away }), colors };
+    this.many = machines().filter(m => m.layout !== "unavailable").length > 1;
+    return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away }), colors };
   }
 
   order(data) {
@@ -552,15 +578,15 @@ export default class GlassSidebar extends View {
     const open = openProjects(), controls = this.controls(false), rows = [];
     const add = (id, face, label, tip, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act, tip), stop: { id, act, fold } });
     const { sections, away } = arrange(data, filterOf()), gap = id => { if (rows.length) rows.push({ draw: () => div().id(id).flex_none().h(6) }); };
-    const tile = card => card.pr ? add(`rail-pr-${card.key}`, this.prTile(t, card, colors), cardLabel(card), card.pr.title, cardAct(card))
-      : add(`rail-agent-${card.lead.pane}`, this.agentTile(t, card, colors), cardLabel(card), card.lead.title, cardAct(card));
+    const tile = card => card.pr ? add(`rail-pr-${card.key}`, this.prTile(t, card, colors), cardLabel(card, this.machineOf(card)), card.pr.title, cardAct(card))
+      : add(`rail-agent-${card.lead.pane}`, this.agentTile(t, card, colors), cardLabel(card, this.machineOf(card)), card.lead.title, cardAct(card));
     sections.forEach(s => s.cards.forEach(tile));
     if (away.length) gap("rail-away-gap");
     away.forEach(tile);
     if (data.cards.length) gap("rail-gap");
     for (const card of data.cards) {
       const own = this.cardStop(card, open);
-      add(`rail-card-${card.key}`, this.railCard(t, card, colors[card.space]), repoLabel(card, own.unfolded), card.name, own.act, own.fold);
+      add(`rail-card-${card.key}`, this.railCard(t, card, colors[card.space]), repoLabel(card, own.unfolded, this.machineOf(card)), card.name, own.act, own.fold);
       for (const line of card.lines) if (isOpen(line, open)) for (const r of line.rows) add(`rail-row-${r.pane}`, this.railPane(t, r), rowLabel(r), r.title, () => showPane(r));
     }
     this.settle([...controls.map(c => ({ id: c.id, act: c.act })), ...rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : [])]);

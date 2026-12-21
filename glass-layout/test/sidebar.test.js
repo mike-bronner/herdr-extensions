@@ -51,7 +51,7 @@ const stubs = {
     export const Popup = { new: (id, trigger) => { if (kindOf(trigger) === null) throw new TypeError("Popup.new(id, trigger) expects an element"); return make("popup", id).child(trigger); } };
     export const Avatar = { new: () => make("avatar") }; export const AvatarImage = { new: (path) => make("avatar_image", path) }; export const AvatarFallback = { new: () => make("avatar_fallback") };`,
   "fs/promises": ["exists", "mkdir", "readFile", "unlink", "writeFile"].map((name) => `export const ${name} = (...a) => globalThis.host.fs.${name}(...a);`).join("\n"),
-  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "knownAgents", "layout", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "theme", "updates", "window"]
+  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "knownAgents", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "theme", "updates", "window"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -65,7 +65,7 @@ const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, REASONS, age, collapsed, countText, expand, filtered, gather, leadOf, paneTitle, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, REASON, STATUS, veil, lifted, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace } = await import("../mods/glass-sidebar/look.js");
-const { Checkouts, RETRY, WAIT, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
+const { Checkouts, RETRY, WAIT, readWorktrees, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { CAP, DETAILS, EVERY, PULLS, QUERY, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 
@@ -80,8 +80,11 @@ const RAIL = { size: { px: 76 } };
 const SHOP = '[null,"/r/shop/.git"]', MAIN = '[null,"/r/shop"]', TREE = '[null,"/wt/shop/feature"]';
 const checkouts = { "/r/shop": { repo: SHOP, name: "shop", id: MAIN, main: true, branch: "main" }, "/wt/shop/feature": { repo: SHOP, name: "shop", id: TREE, main: false, branch: "feature" } };
 const NOT_GIT = { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
+const porcelain = (hit) => Object.values(repos).filter((r) => r.common === hit.common).sort((a, b) => (b.dir === b.common) - (a.dir === a.common))
+  .map((r) => `worktree ${r.top}\nHEAD 0123\n${r.head ? `branch ${r.head}` : "detached"}\n`).join("\n");
 const gitAnswer = (args, hit) => {
   if (!hit) return NOT_GIT;
+  if (args[0] === "worktree") return { code: 0, stdout: porcelain(hit), stderr: "" };
   if (args[0] === "symbolic-ref") return hit.head ? { code: 0, stdout: `${hit.head}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
   if (args[0] === "remote") return { code: 0, stdout: hit.remotes ?? "", stderr: "" };
   return { code: 0, stdout: args.includes("--show-toplevel") ? `${hit.top}\n` : `${hit.dir}\n${hit.common}\n`, stderr: "" };
@@ -89,7 +92,7 @@ const gitAnswer = (args, hit) => {
 
 const HOME = "/herdr-test-home";
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
-let disk, downloads, faces, repos, looks, asks, prs, searches, found, opened, lookups, threads, copied, known, starts, notes, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
+let liveMachines, disk, downloads, faces, repos, looks, asks, prs, searches, found, opened, lookups, threads, copied, known, starts, notes, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
 
 beforeEach(() => {
   livePanes = [
@@ -128,6 +131,7 @@ beforeEach(() => {
     { pane: "p5", address: "a-p5", since: null },
     { pane: "p7", address: "a-p7", since: NOW - 60000 },
   ];
+  liveMachines = [{ name: null, layout: "ready" }];
   shownLayout = tree();
   shownProps = { part: "list" };
   commands = [];
@@ -146,6 +150,7 @@ beforeEach(() => {
     agents: () => liveAgents,
     checking: () => false,
     layout: () => shownLayout,
+    machines: () => liveMachines,
     nextCommand: () => new Promise(() => {}),
     closeOverlay: (id) => closed.push(id),
     appHome: () => HOME,
@@ -686,7 +691,13 @@ test("each place is asked of git once, on its own machine, four reads per place 
   assert.ok(WAIT > 0 && WAIT < 30000);
   assert.ok(looks.every(([, , options]) => options.timeout === WAIT));
   await tick();
-  assert.equal(looks.length, 16);
+  await tick();
+  const listed = looks.filter(([, args]) => args[0] === "worktree");
+  assert.equal(looks.length - listed.length, 16);
+  assert.deepEqual(listed.map(([command, args, { cwd, on, timeout }]) => [command, args, cwd, on, timeout]).sort(), [
+    ["git", ["worktree", "list", "--porcelain"], "/r/shop", null, WAIT],
+    ["git", ["worktree", "list", "--porcelain"], "/wt/shop/feature", "studio", WAIT],
+  ]);
   draw(view);
   assert.ok(globalThis.ids.includes(`line-${JSON.stringify(["studio", "/wt/shop/feature"])}`));
   assert.ok(globalThis.ids.includes(`repo-${JSON.stringify(["studio", "/r/shop/.git"])}`));
@@ -3870,4 +3881,169 @@ test("the test element refuses a content slot that is not an element and a Popup
     assert.throws(() => Popup.new("p", bad), TypeError);
   }
   assert.doesNotThrow(() => Popup.new("p", div()).content(div()));
+});
+
+const FIX_PR = headKey(SHOP, "fix");
+const FIX_CARD = `card-${FIX_PR}`;
+const withFix = () => {
+  repos["/r/shop"].remotes = SHOP_REMOTE;
+  repos["/wt/shop/feature"].remotes = SHOP_REMOTE;
+  repos["/wt/shop/fix"] = { top: "/wt/shop/fix", dir: "/r/shop/.git/worktrees/fix", common: "/r/shop/.git", head: "refs/heads/fix" };
+  found.mine = [mine(31, { url: "https://github.com/acme/shop/pull/31", headRefName: "fix", title: "Fix the cart" })];
+};
+
+test("a pull request from the search whose branch is checked out in a worktree of an open repo, with no pane there, is local: it sits under Idle, not On GitHub only, and a click or Enter opens a new space in that worktree on this computer, in the list and the rail", async () => {
+  withFix();
+  const { view, focus, tick } = await mount();
+  await tick();
+  await tick();
+  focus.focus();
+  draw(view);
+  assert.equal(sectionOf(FIX_CARD), "section-idle");
+  assert.ok(!globalThis.ids.includes("away") && !globalThis.ids.includes(`${FIX_CARD}-away`));
+  assert.ok(globalThis.ids.includes(`${FIX_CARD}-branch`) && globalThis.ids.includes(`${FIX_CARD}-pull`));
+  assert.ok(!globalThis.ids.includes(`${FIX_CARD}-agent`));
+  click(FIX_CARD);
+  assert.deepEqual(commands, [["space.new", { folder: "/wt/shop/fix", machine: "" }]]);
+  commands = [];
+  for (let i = 0; i < 12 && !globalThis.tracked.includes(FIX_CARD); i++) press(view, "down");
+  press(view, "enter");
+  assert.deepEqual(commands, [["space.new", { folder: "/wt/shop/fix", machine: "" }]]);
+  shownLayout = tree(RAIL);
+  draw(view);
+  commands = [];
+  click(`rail-pr-${FIX_PR}`);
+  assert.deepEqual(commands, [["space.new", { folder: "/wt/shop/fix", machine: "" }]]);
+  assert.deepEqual(opened, []);
+});
+
+test("a worktree's pull request stays on GitHub only when it comes from a fork, when the repo has no remote for it, or when git cannot list the worktrees, and a failed list is asked again only after a minute", async () => {
+  withFix();
+  found.mine.push(mine(32, { url: "https://github.com/acme/shop/pull/32", headRefName: "fork", isCrossRepository: true }));
+  repos["/wt/shop/fork"] = { top: "/wt/shop/fork", dir: "/r/shop/.git/worktrees/fork", common: "/r/shop/.git", head: "refs/heads/fork" };
+  let fail = true;
+  const real = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (args[0] !== "worktree" || !fail) return real(command, args, options);
+    looks.push([command, args, options]);
+    throw new Error("the machine is away");
+  };
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  const shop = (n) => `card-${JSON.stringify([`https://github.com/acme/shop/pull/${n}`])}`;
+  assert.equal(sectionOf(shop(31)), "away");
+  const lists = () => looks.filter(([, args]) => args[0] === "worktree").length;
+  assert.equal(lists(), 1);
+  fail = false;
+  Date.now = () => NOW + RETRY - 1;
+  await tick();
+  assert.equal(lists(), 1);
+  Date.now = () => NOW + RETRY;
+  await tick();
+  assert.equal(lists(), 2);
+  draw(view);
+  assert.equal(sectionOf(FIX_CARD), "section-idle");
+  assert.equal(sectionOf(shop(32)), "away");
+  repos["/r/shop"].remotes = "";
+  repos["/wt/shop/feature"].remotes = "";
+  const { view: bare, tick: again } = await mount();
+  await again();
+  await again();
+  draw(bare);
+  assert.equal(sectionOf(shop(31)), "away");
+});
+
+test("git's worktree list counts a branch's worktree only once it names a branch and a folder, so the bare repo, a detached worktree and one whose folder is gone are left out, and the first listed is the main checkout", () => {
+  const text = "worktree /r/app.bare\nbare\n\nworktree /wt/app/one\nHEAD 1\nbranch refs/heads/one\n\nworktree /wt/app/two\nHEAD 2\ndetached\n\nworktree /wt/app/gone\nHEAD 3\nbranch refs/heads/gone\nprunable gitdir file points to non-existent location\n\nworktree /wt/app/three\nHEAD 4\nbranch refs/heads/three\nlocked\n";
+  assert.deepEqual(readWorktrees(text, "studio"), [
+    { id: JSON.stringify(["studio", "/wt/app/one"]), machine: "studio", path: "/wt/app/one", branch: "one", main: false },
+    { id: JSON.stringify(["studio", "/wt/app/three"]), machine: "studio", path: "/wt/app/three", branch: "three", main: false },
+  ]);
+  assert.deepEqual(readWorktrees("worktree /r/app\nHEAD 1\nbranch refs/heads/main\n\nworktree /wt/app/x\nHEAD 2\nbranch refs/heads/x\n", null).map((w) => [w.path, w.main]), [["/r/app", true], ["/wt/app/x", false]]);
+  assert.deepEqual(readWorktrees("", null), []);
+});
+
+test("on another machine, a pane's pull request and a worktree's pull request match like local ones: git lists that machine's worktrees there, the pane's card opens the pane, and the worktree's card opens a new space on that machine", async () => {
+  withFix();
+  repos["/wt/shop/feature"].remotes = SHOP_REMOTE;
+  found.mine.push(mine(412, { url: "https://github.com/acme/shop/pull/412", title: "Port the parser" }));
+  liveSpaces[0].machine = "studio";
+  liveSpaces[1].machine = "studio";
+  const STUDIO = JSON.stringify(["studio", "/r/shop/.git"]);
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  assert.ok(looks.filter(([, args]) => args[0] === "worktree").every(([, , { on }]) => on === "studio"));
+  const pane = `card-${headKey(STUDIO, "feature")}`, worktree = `card-${headKey(STUDIO, "fix")}`;
+  assert.equal(sectionOf(pane), "section-working");
+  assert.equal(sectionOf(worktree), "section-idle");
+  click(pane);
+  assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "p7" }]);
+  commands = [];
+  click(worktree);
+  assert.deepEqual(commands, [["space.new", { folder: "/wt/shop/fix", machine: "studio" }]]);
+  assert.deepEqual(opened, []);
+});
+
+test("with more than one machine connected, every card that belongs to a machine names it, a pull request on GitHub only names none, and with one machine, or a second one offline, no card names a machine", async () => {
+  withFix();
+  found.mine.push(mine(7));
+  liveSpaces[1].machine = "studio";
+  const tags = () => globalThis.ids.filter((id) => id?.endsWith("-machine"));
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  assert.deepEqual(tags(), []);
+  liveMachines = [{ name: null, layout: "ready" }, { name: "studio", layout: "unavailable" }];
+  draw(view);
+  assert.deepEqual(tags(), []);
+  liveMachines = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  draw(view);
+  const named = (id) => globalThis.texts.filter(([at]) => at === `${id}-machine`).map(([, text]) => text);
+  assert.equal(named(FIX_CARD).length, 1);
+  assert.notDeepEqual(named(FIX_CARD), ["studio"]);
+  assert.deepEqual(named("card-agent:p7"), ["studio"]);
+  assert.deepEqual(named("line-s2"), ["studio"]);
+  assert.equal(named("card-agent:p1").length, 1);
+  assert.notDeepEqual(named("card-agent:p1"), ["studio"]);
+  assert.equal(named(`repo-${SHOP}`).length, 1);
+  assert.ok(!tags().includes(`${away(7)}-machine`));
+  assert.ok(globalThis.labels.get("card-agent:p7").includes("studio"));
+});
+
+test("a machine whose git is slow holds back no other machine: each machine asks about at most six places at once, and a worktree list waiting on one machine leaves the others' cards to show", async () => {
+  const folders = Array.from({ length: 8 }, (_, i) => `/f/${i}`);
+  liveSpaces[1].machine = "studio";
+  livePanes = [...folders.map((cwd, i) => pane(`f${i}`, "b1", { cwd, status: "idle" })), pane("g1", "a1", { cwd: "/r/shop", status: "idle" })];
+  const git = hold();
+  folders.forEach(git.wait);
+  const { tick } = await mount();
+  assert.equal(folders.filter((cwd) => askedAt(cwd) > 0).length, 6);
+  assert.equal(askedAt("/r/shop"), 1);
+  await tick();
+  assert.equal(folders.filter((cwd) => askedAt(cwd) > 0).length, 6);
+});
+
+test("a worktree list that never answers on one machine is not asked again while it waits, and leaves this computer's worktree cards to show", async () => {
+  withFix();
+  livePanes.push(pane("s9", "b1", { cwd: "/wt/shop/feature" }));
+  liveSpaces[1].machine = "studio";
+  const real = globalThis.host.exec;
+  globalThis.host.exec = (command, args, options) => {
+    if (args[0] !== "worktree" || options.on !== "studio") return real(command, args, options);
+    looks.push([command, args, options]);
+    return new Promise(() => {});
+  };
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  Date.now = () => NOW + 2 * RETRY;
+  await tick();
+  draw(view);
+  assert.equal(looks.filter(([, args, { on }]) => args[0] === "worktree" && on === "studio").length, 1);
+  assert.equal(sectionOf(FIX_CARD), "section-idle");
 });

@@ -31,10 +31,32 @@ export function places(spaces, panes) {
   return out;
 }
 
+function due(wanted, known, pending, ready) {
+  const busy = new Map();
+  for (const machine of pending.values()) busy.set(machine, (busy.get(machine) ?? 0) + 1);
+  for (const key of known.keys()) if (!wanted.has(key)) known.delete(key);
+  return [...wanted.values()].filter(w => {
+    const n = busy.get(w.machine) ?? 0;
+    if (pending.has(w.key) || n >= AT_ONCE || !ready(known.get(w.key))) return false;
+    busy.set(w.machine, n + 1);
+    pending.set(w.key, w.machine);
+    return true;
+  });
+}
+
+export function readWorktrees(text, machine) {
+  return text.split(/\n{2,}/).map((block, i) => {
+    const lines = block.split("\n"), path = lines.find(l => l.startsWith("worktree "))?.slice(9);
+    const branch = lines.find(l => l.startsWith("branch refs/heads/"))?.slice(18);
+    if (!path || !branch || lines.some(l => l === "bare" || l.startsWith("prunable"))) return null;
+    return { id: placeKey(machine, path), machine, path, branch, main: i === 0 };
+  }).filter(Boolean);
+}
+
 export class Checkouts {
   constructor() {
     this.known = new Map();
-    this.pending = new Set();
+    this.pending = new Map();
   }
 
   at(key) {
@@ -42,14 +64,8 @@ export class Checkouts {
   }
 
   take(where, now) {
-    const keys = new Set([...where.values()].map(w => w.key));
-    for (const key of this.known.keys()) if (!keys.has(key)) this.known.delete(key);
-    const due = [...new Map([...where.values()].map(w => [w.key, w])).values()].filter(w => {
-      const seen = this.known.get(w.key);
-      return !this.pending.has(w.key) && (!seen || (!seen.sure && now - seen.at >= RETRY));
-    }).slice(0, Math.max(AT_ONCE - this.pending.size, 0));
-    for (const w of due) this.pending.add(w.key);
-    return due;
+    const wanted = new Map([...where.values()].map(w => [w.key, w]));
+    return due(wanted, this.known, this.pending, seen => !seen || (!seen.sure && now - seen.at >= RETRY));
   }
 
   async look({ machine, cwd, key }) {
@@ -77,6 +93,31 @@ export class Checkouts {
       }
     } catch {}
     this.known.set(key, done);
+    this.pending.delete(key);
+  }
+}
+
+export class Worktrees {
+  constructor() {
+    this.known = new Map();
+    this.pending = new Map();
+  }
+
+  of(repo) {
+    return this.known.get(repo)?.trees ?? [];
+  }
+
+  take(repos, now) {
+    return due(repos, this.known, this.pending, seen => !seen || now - seen.at >= RETRY);
+  }
+
+  async look({ machine, cwd, key }) {
+    let trees = [];
+    try {
+      const r = await exec("git", ["worktree", "list", "--porcelain"], { cwd, on: machine, timeout: WAIT });
+      if (r.code === 0) trees = readWorktrees(r.stdout, machine);
+    } catch {}
+    this.known.set(key, { trees, at: Date.now() });
     this.pending.delete(key);
   }
 }
