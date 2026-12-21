@@ -51,9 +51,12 @@ export class Avatars {
     } catch {
       kind = null;
     }
-    try {
-      if (await exists(part)) await unlink(part);
-    } catch {}
+    const stale = kind ? Object.keys(KINDS).filter(other => other !== kind).map(other => `${folder}/${login}.${other}`) : [];
+    for (const path of [part, ...stale]) {
+      try {
+        if (await exists(path)) await unlink(path);
+      } catch {}
+    }
     const now = Date.now();
     this.known.set(login, kind ? { next: now + AGE, kind } : { next: now + RETRY, kind: this.known.get(login)?.kind ?? null });
     this.pending.delete(login);

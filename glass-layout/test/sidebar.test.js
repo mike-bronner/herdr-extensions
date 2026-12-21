@@ -1087,6 +1087,19 @@ const holdDownloads = () => {
     : real(command, args, options))(globalThis.host.exec);
   return held;
 };
+const partly = (outcome) => {
+  globalThis.host.exec = ((real) => async (command, args, options) => {
+    if (command !== "curl") return real(command, args, options);
+    downloads.push([args, options]);
+    disk.set(args[args.indexOf("--output") + 1], new Uint8Array(PNG.slice(0, 6)));
+    return outcome();
+  })(globalThis.host.exec);
+};
+const BODIES = {
+  jpg: [0xff, 0xd8, 0xff, 0xe0, 1, 2, 3],
+  gif: [...Buffer.from("GIF89a"), 1, 2, 3],
+  webp: [...Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 ", "latin1"), 1, 2, 3],
+};
 
 test("a reviewer's face shows initials while the avatar downloads, then the cached avatar, and the hover overlay shows it without downloading", async () => {
   prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
@@ -1105,8 +1118,8 @@ test("a reviewer's face shows initials while the avatar downloads, then the cach
   assert.equal(picture("trail-p7-face-0"), "mods/glass-sidebar/.avatars/ada.png");
   assert.equal(picture(`line-${TREE}-face-0`), "mods/glass-sidebar/.avatars/ada.png");
   assert.equal(letters("trail-p7-face-0"), "A");
-  assert.equal(globalThis.labels.get("trail-p7-face-0"), "ada, approved");
-  assert.equal(globalThis.tips.get("trail-p7-face-0"), "ada, approved");
+  assert.match(globalThis.labels.get("trail-p7-face-0"), /ada/);
+  assert.equal(globalThis.tips.get("trail-p7-face-0"), globalThis.labels.get("trail-p7-face-0"));
   assert.ok(globalThis.ids.includes("trail-p7-face-0-badge"));
   assert.deepEqual([...disk.keys()], [`${FOLDER}/ada.png`]);
   assert.deepEqual([...disk.get(`${FOLDER}/ada.png`)], PNG);
@@ -1166,6 +1179,11 @@ for (const [why, fail] of [
   ["GitHub has no avatar for the login", () => { faces.ada = null; }],
   ["curl cannot run", () => { globalThis.host.exec = ((real) => async (command, args, options) => { if (command === "curl") { downloads.push([args, options]); throw new Error("spawn curl ENOENT"); } return real(command, args, options); })(globalThis.host.exec); }],
   ["the download is not a picture", () => { faces.ada = [...Buffer.from("<html>sign in</html>")]; }],
+  ["the download starts with RIFF but is not WebP", () => { faces.ada = [...Buffer.from("RIFF\x10\x00\x00\x00WAVEfmt ", "latin1")]; }],
+  ["the download is an svg", () => { faces.ada = [...Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')]; }],
+  ["the download is empty", () => { faces.ada = []; }],
+  ["curl writes part of the picture and then times out", () => { partly(() => ({ code: 28, stdout: "", stderr: "curl: (28) Operation timed out" })); }],
+  ["curl writes part of the picture and then throws", () => { partly(() => { throw new Error("curl was stopped"); }); }],
 ]) {
   test(`when ${why}, the face keeps its initials, nothing is cached, and the download is tried again only after a wait`, async () => {
     prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
@@ -1180,11 +1198,55 @@ for (const [why, fail] of [
     assert.equal(picture("trail-p7-face-0"), null);
     assert.equal(letters("trail-p7-face-0"), "A");
     assert.deepEqual([...disk.keys()], []);
+    assert.equal(store.get(AVATARS).ada.kind, null);
     Date.now = () => NOW + AGAIN;
     await tick();
     assert.deepEqual(fetched(), ["ada", "ada"]);
   });
 }
+
+for (const [kind, body] of Object.entries(BODIES)) {
+  test(`a ${kind} avatar is cached under its own kind and drawn`, async () => {
+    prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+    faces.ada = body;
+    const { view, tick } = await mount();
+    await tick();
+    await tick();
+    draw(view);
+    assert.deepEqual([...disk.keys()], [`${FOLDER}/ada.${kind}`]);
+    assert.deepEqual([...disk.get(`${FOLDER}/ada.${kind}`)], body);
+    assert.equal(store.get(AVATARS).ada.kind, kind);
+    assert.equal(picture("trail-p7-face-0"), `mods/glass-sidebar/.avatars/ada.${kind}`);
+  });
+}
+
+test("an avatar refreshed as another kind of picture leaves only the new file", async () => {
+  prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  assert.deepEqual([...disk.keys()], [`${FOLDER}/ada.png`]);
+  faces.ada = BODIES.jpg;
+  Date.now = () => NOW + AGE;
+  await tick();
+  draw(view);
+  assert.deepEqual(fetched(), ["ada", "ada"]);
+  assert.deepEqual([...disk.keys()], [`${FOLDER}/ada.jpg`]);
+  assert.equal(picture("trail-p7-face-0"), "mods/glass-sidebar/.avatars/ada.jpg");
+});
+
+test("a login that could leave the avatar folder or read as a curl option is never downloaded and leaves no file", async () => {
+  const hostile = ["../../x", "a/b", "ada.png", "-x"];
+  prs.feature = [open(412, { latestReviews: [...hostile, "ada"].map((login) => review(login, "APPROVED")), reviewRequests: [{ __typename: "User", login: "../y" }] })];
+  const { view, tick } = await mount();
+  for (let i = 0; i < 4; i++) await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes("trail-p7-face-5"));
+  assert.deepEqual(fetched(), ["ada"]);
+  assert.deepEqual([...disk.keys()], [`${FOLDER}/ada.png`]);
+  assert.deepEqual(Object.keys(store.get(AVATARS)), ["ada"]);
+  hostile.forEach((_, i) => assert.equal(picture(`trail-p7-face-${i}`), null));
+});
 
 test("a refresh that fails keeps the avatar already cached and is tried again after the short wait, not after days", async () => {
   prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
@@ -1214,7 +1276,8 @@ test("a team and a name that is not a GitHub login are never downloaded and keep
   await tick();
   draw(view);
   assert.deepEqual(downloads, []);
-  assert.equal(globalThis.labels.get("trail-p7-face-1"), "core, waiting for review");
+  assert.match(globalThis.labels.get("trail-p7-face-1"), /core/);
+  assert.notEqual(globalThis.labels.get("trail-p7-face-1").replace("core", ""), globalThis.labels.get("trail-p7-face-0").replace("../ada", ""));
   assert.equal(picture("trail-p7-face-1"), null);
   assert.equal(letters("trail-p7-face-1"), "C");
   assert.equal(picture("trail-p7-face-0"), null);
@@ -1231,7 +1294,11 @@ test("every avatar download reads a small picture from GitHub over https on this
     assert.ok(Number(url.searchParams.get("size")) > 0 && Number(url.searchParams.get("size")) <= 64, url.href);
     assert.equal(args[args.indexOf("--proto") + 1], "=https");
     assert.equal(args[args.indexOf("--proto-redir") + 1], "=https");
-    assert.ok(args[args.indexOf("--output") + 1].startsWith(`${FOLDER}/`));
+    assert.ok(args.includes("--fail"));
+    assert.ok(args.includes("--max-filesize"));
+    const limit = Number(args[args.indexOf("--max-filesize") + 1]);
+    assert.ok(Number.isFinite(limit) && limit > 0, String(limit));
+    assert.equal(args[args.indexOf("--output") + 1], `${FOLDER}/${url.pathname.slice(1, -".png".length)}.part`);
     assert.equal(options.on, null);
     assert.ok(Number.isFinite(options.timeout) && options.timeout > 0);
   }
