@@ -47,7 +47,6 @@ export default class GlassSidebar extends View {
     this.scroll = ScrollHandle.new();
     this.at = 0;
     this.stops = [];
-    this.rail = false;
     this.peeked = null;
     this.shut = false;
     this.git = new Checkouts();
@@ -152,25 +151,24 @@ export default class GlassSidebar extends View {
   }
 
   takes(command) {
-    if (command === "focus") return this.part === "list" || !collapsed(layout());
-    return command === REACH && this.part === "list";
+    return command === "focus" || (command === REACH && this.part === "list");
   }
 
   key(e, cx) {
     const m = e.modifiers ?? {};
-    if (m.control || m.alt || m.platform || m.function || !this.stops.length) return;
+    if (m.control || m.alt || m.platform || m.function) return;
     const vertical = this.part !== "top", here = this.stops[this.at];
     const forward = vertical ? "down" : "right", back = vertical ? "up" : "left";
     const next = by => this.stops[this.at + by] ? this.at + by : null;
-    if (e.key === "enter" || e.key === "space") here.act(cx);
+    if ((e.key === "enter" || e.key === "space") && here) here.act(cx);
     else if (e.key === "escape") run("pane.go", { direction: "right" });
     else if (e.key === forward && next(1) !== null) this.at = next(1);
     else if (e.key === back && next(-1) !== null) this.at = next(-1);
-    else if (e.key === back && this.part === "list" && !this.rail) run("pane.go", { direction: "up" });
+    else if (e.key === back && this.part === "list") run("pane.go", { direction: "up" });
     else if (!vertical && e.key === "down") run("pane.go", { direction: "down" });
-    else if (vertical && (e.key === "left" || e.key === "right") && here.fold) here.fold(e.key === "right");
+    else if (vertical && (e.key === "left" || e.key === "right") && here?.fold) here.fold(e.key === "right");
     else return;
-    const child = this.stops[this.at].child;
+    const child = this.stops[this.at]?.child;
     if (child !== undefined) this.scroll.scroll_to_item(child);
     cx.stop_propagation();
     cx.notify();
@@ -214,8 +212,8 @@ export default class GlassSidebar extends View {
     ];
   }
 
-  pill(t, controls, vertical) {
-    return (vertical ? v_flex() : h_flex()).id(`glass-sidebar-pill-${this.part}`).flex_none().p(3).gap(HALO).items_center()
+  pill(t, controls) {
+    return h_flex().id(`glass-sidebar-pill-${this.part}`).flex_none().p(3).gap(HALO).items_center()
       .rounded(17).bg(t.raised).border_1().border_color(t.border).shadow_sm()
       .children(controls.map(c => this.pressable(t, c.id, div().relative().h(28).w(30).flex().items_center().justify_center().rounded(14)
         .text_color(t.foreground).hover(s => s.bg(t.hover)).child(c.icon)
@@ -224,18 +222,13 @@ export default class GlassSidebar extends View {
 
   top(t, keyboard = true) {
     const root = layout(), w = window();
-    const rail = collapsed(root);
-    if (keyboard && rail) {
-      this.settle([]);
-      return div();
-    }
     const lights = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && Array.isArray(root?.traffic_lights);
     const lead = lights ? (root.traffic_lights[0] + LIGHTS) / (Number(settings()?.zoom) || 1) + 12 : 12;
-    const controls = this.controls(!rail);
-    const row = h_flex().id("glass-sidebar-top").relative().size_full().pl(lead).pr(12).items_center();
-    if (!keyboard) return row.child(this.pill(t, controls, false));
+    const controls = this.controls(!collapsed(root));
+    const row = h_flex().id("glass-sidebar-top").relative().size_full().pl(lead).pr(12).items_center().justify_end();
+    if (!keyboard) return row.child(this.pill(t, controls));
     this.settle(controls);
-    return this.keyed(row).child(this.pill(t, controls, false));
+    return this.keyed(row).child(this.pill(t, controls));
   }
 
   heading(t, id, key, title, n, shut, urgent = false) {
@@ -504,7 +497,7 @@ export default class GlassSidebar extends View {
   railView(t) {
     const { data, colors } = this.data();
     this.order(data);
-    const open = openProjects(), controls = this.controls(false), rows = [];
+    const open = openProjects(), rows = [];
     const add = (id, face, label, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act), stop: { id, act, fold } });
     const { sections, away } = arrange(data, filterOf()), gap = id => { if (rows.length) rows.push({ draw: () => div().id(id).flex_none().h(6) }); };
     const tile = card => card.pr ? add(`rail-pr-${card.key}`, this.prTile(t, card, colors), cardLabel(card, this.machineOf(card)), cardAct(card))
@@ -518,11 +511,10 @@ export default class GlassSidebar extends View {
       add(`rail-card-${card.key}`, this.railCard(t, card, colors[card.space]), repoLabel(card, own.unfolded, this.machineOf(card)), own.act, own.fold);
       for (const line of card.lines) if (isOpen(line, open)) for (const r of line.rows) add(`rail-row-${r.pane}`, this.railPane(t, r), rowLabel(r), () => showPane(r));
     }
-    this.settle([...controls.map(c => ({ id: c.id, act: c.act })), ...rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : [])]);
+    this.settle(rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : []));
     const rings = usageRings();
-    return this.keyed(v_flex().id("glass-sidebar-rail").relative().size_full().min_h(0).items_center().pt(4)
+    return this.keyed(v_flex().id("glass-sidebar-rail").relative().size_full().min_h(0).items_center()
       .on_hover(hovered => { if (hovered) this.peek(); }))
-      .child(this.pill(t, controls, true))
       .child(v_flex().id("rail-rows").flex_1().min_h(0).w_full().items_center().py(10).gap(6).overflow_y_scrollbar().track_scroll(this.scroll)
         .children(rows.map(e => e.draw())))
       .when(rings.length > 0, el => el.child(v_flex().id("rail-usage").flex_none().items_center().pb(12).gap(8)
@@ -549,9 +541,8 @@ export default class GlassSidebar extends View {
 
   render() {
     const t = grounded(theme());
-    this.rail = collapsed(layout());
     if (this.part === "top") return this.top(t);
-    if (this.part === "list") return this.rail ? this.railView(t) : this.list(t);
+    if (this.part === "list") return collapsed(layout()) ? this.railView(t) : this.list(t);
     if (this.part === "peek") return this.peekView(t);
     return div();
   }

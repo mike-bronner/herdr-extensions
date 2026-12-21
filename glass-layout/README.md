@@ -30,7 +30,7 @@ The `glass-sidebar` mod draws the whole left sidebar. It is organized by status:
 
 From top to bottom:
 
-- **The controls.** One capsule of four icon buttons beside the macOS window buttons and centred on them, as the top bar's heading, tabs and side panel buttons are: collapse the sidebar, the command palette, Settings, and the computer. The palette button only opens the palette. The computer button opens Herdr's machine menu, the same one the old footer opened, and its label names the shown space's machine. Settings carries a dot when an update is ready. Each button has a spoken label. This row moves the window when dragged.
+- **The controls.** One capsule of four icon buttons at the left end of the top bar, its right edge 12px inside the open sidebar's right edge, and centred on the macOS window buttons, as the top bar's heading, tabs and side panel buttons are: collapse the sidebar, the command palette, Settings, and the computer. The palette button only opens the palette. The computer button opens Herdr's machine menu, the same one the old footer opened, and its label names the shown space's machine. Settings carries a dot when an update is ready. Each button has a spoken label. This row moves the window when dragged.
 - **The filter chips.** All, Mine and To review, each with its count, sit above the cards while there is a card. A click shows only that kind of card, in every section, in the open sidebar, the rail and the hover overlay. To review holds the pull requests that ask for your review and that someone else wrote, and Mine holds every other card: your own pull requests and every agent card. A pull request you wrote stays under Mine even when a team's review request finds it. A card where an agent needs you shows under every chip. A chip's count is the number of cards it shows. The choice is kept in shared state under `glass-sidebar.filter`, so it survives a restart.
 - **The status sections.** Needs you, Done, Working and Idle, in that order, each under a heading with its count. A section with no card does not show. Each holds:
   - one card per open pull request of a checkout that has a pane, in the section of its most urgent pane: needs you, then working, then done, then idle,
@@ -61,18 +61,17 @@ Keyboard: **Focus sidebar** in the command palette gives the list the keyboard, 
 
 ### Collapsed: the rail
 
-The collapse button narrows the sidebar column to a rail, 76px on macOS for the window buttons and 44px elsewhere. The rail is the same glass as the open sidebar, with no panel, frame or shadow of its own. The window buttons keep the top row. Under them, from top to bottom:
+The collapse button narrows the sidebar column to a rail, 76px on macOS and 44px elsewhere. The top bar spans the whole window above the sidebar and the panes, so it does not change: the control capsule stays where it was, and its collapse button becomes the expand button in the same place. Only the content below the top bar moves left into the room the sidebar freed. The rail is the same glass as the open sidebar, with no panel, frame or shadow of its own. From top to bottom it shows:
 
-- the four controls, upright, with the expand button on top,
 - one tile per card the filter chips show, in the open sidebar's order: the status sections, then the pull requests on GitHub only. A pull request tile has its repo's mark, its number pill, and the status mark of its most urgent pane, which needs you, works or is done, in that order, or the open-in-browser mark when it has no pane. An agent tile has its repo's or space's mark, the agent's icon and its status mark,
 - one small card per repo or space for the other panes, with its mark, one bar per checkout, and below it the panes of its unfolded lines,
 - the usage rings, at the bottom.
 
-The rail hides the labels. Each icon keeps its spoken label, and a click does what the same row does in the open sidebar. The heading capsule starts at the sheet's left edge and the tab capsule stays centered over the sheet, as with the sidebar open. The top bar draws no Show sidebar button, because the rail's expand button does that job.
+The rail hides the labels. Each icon keeps its spoken label, and a click does what the same row does in the open sidebar. The heading capsule keeps its place at the top bar's left edge after the control capsule, and the tab capsule stays centered over the sheet, so it moves left with the sheet. The tabs draw no Show sidebar button, because the control capsule's expand button does that job.
 
 Hover the rail and the full sidebar shows over the sheet, as it looks when open. The panes keep their size. It is a Herdr window overlay with no frame, so it takes no keyboard from the panes. Its fill is the sheet's `surface` at 95%, because the window blur only reaches what is behind the window. It closes when the pointer leaves it or moves past its width, and on a press outside it. A click in it works as in the open sidebar, and its expand button opens the sidebar.
 
-Keyboard: **Focus sidebar** in the command palette gives the rail the keyboard while the sidebar is collapsed. Up and Down move through the four controls, the agent and pull request tiles, the cards and the panes of their unfolded lines. Enter or Space presses a control or opens a tile, Right and Left unfold and fold every line of a card, and Escape gives the keyboard back to the panes. The focused icon shows the `halo` ring.
+Keyboard: **Focus sidebar** in the command palette gives the control capsule and the rail the keyboard while the sidebar is collapsed, as it does with the sidebar open. In the rail, Up and Down move through the agent and pull request tiles, the cards and the panes of their unfolded lines, and Up from the first one moves to the control capsule above. Enter or Space opens a tile, Right and Left unfold and fold every line of a card, and Escape gives the keyboard back to the panes. In the control capsule, Left and Right move through the four controls, Enter or Space presses one, and Down moves back to the rail. The focused icon shows the `halo` ring.
 
 The expand button widens the column to its full 268px. Herdr's `layout.toggle` for `sidebar` (`ctrl-shift-b` by default) hides the whole column, rail included, and shows it again. The expand button also shows a hidden column.
 
@@ -285,7 +284,7 @@ Publish again whenever a control's state changes, as `render` does after a click
 
 A mod can publish for other panes from one copy that has no pane of its own: a block of 0px, with props such as `{"housekeeping": true}` and no `pane`. That copy may itself be hidden, and it cannot rely on `render`. Nobody has measured whether Herdr renders a hidden or 0px copy when `spaces()` changes, when a shared value changes, or when the window turns visible. So the copy does all of its work on one short `cx.timer` tick, such as every 250 ms.
 
-In Glass, append that block to the `children` of the `helpers` column, inside the 10px margin right of the cards, not to the root row. While such blocks sat in the root row, the cards ended well short of the window's right edge.
+In Glass, append that block to the `children` of the `helpers` column, inside the 10px margin right of the cards, not to the root. While such blocks sat at the root's end, the cards ended well short of the window's right edge.
 
 Unmeasured: Herdr's `AGENTS.md` says that a copy starts the first time it shows, and that a started copy's timers keep running while it is hidden. Nobody has measured whether a 0px block counts as shown. So nobody knows whether a 0px block's copy starts, or whether its timer runs. This shape depends on that timer. Check that the tick runs in your Herdr before you rely on this shape.
 

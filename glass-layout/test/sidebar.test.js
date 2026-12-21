@@ -274,12 +274,13 @@ test("each control does its one job: collapse, the palette, settings, and the sh
   assert.equal(overlays[0].props.menu, "machines");
 });
 
-test("the control row fills its block and centres the pill in it from top to bottom, so the pill shares the block's centre with the window buttons", async () => {
+test("the control row fills its block, centres the pill in it from top to bottom, so the pill shares the block's centre with the window buttons, and ends it at the block's right edge, which is the open sidebar's", async () => {
   const { view } = await mount("top");
   draw(view);
   const row = globalThis.logs.get("glass-sidebar-top");
   assert.ok(row.some(([k]) => k === "size_full"));
   assert.ok(row.some(([k]) => k === "items_center"));
+  assert.ok(row.some(([k]) => k === "justify_end"));
   assert.ok(holds(row, "glass-sidebar-pill-top"));
 });
 
@@ -319,14 +320,25 @@ test("collapse narrows the column to Herdr's rail width, which leaves room for t
   }
 });
 
-test("while the sidebar is a rail, the control row above it draws nothing, so the window buttons have the row, and it changes no size", async () => {
-  shownLayout = tree(RAIL);
+test("while the sidebar is a rail, the control row draws the same pill in the same place, its toggle now expands, the keyboard still reaches it, and drawing changes no size", async () => {
+  const controls = ["glass-sidebar-toggle", "glass-sidebar-palette", "glass-sidebar-settings", "glass-sidebar-computer"];
   const { view, focus } = await mount("top");
   focus.focus();
   draw(view);
+  const open = { ids: globalThis.ids, row: globalThis.logs.get("glass-sidebar-top"), toggle: globalThis.labels.get("glass-sidebar-toggle") };
+  shownLayout = tree(RAIL);
   draw(view);
-  assert.deepEqual(globalThis.ids, []);
+  assert.deepEqual(globalThis.ids, open.ids);
+  assert.deepEqual(globalThis.logs.get("glass-sidebar-top").filter(([k]) => k !== "child" && k !== "on_key_down"), open.row.filter(([k]) => k !== "child" && k !== "on_key_down"));
+  assert.deepEqual(controls.filter((id) => globalThis.ids.includes(id)), controls);
+  assert.notEqual(globalThis.labels.get("glass-sidebar-toggle"), open.toggle);
+  assert.ok(globalThis.tracked.includes("glass-sidebar-toggle"));
   assert.deepEqual(commands, []);
+  press(view, "enter");
+  assert.deepEqual(commands, [["layout.resize", { id: "sidebar", px: 268 }]]);
+  shownLayout = tree();
+  draw(view);
+  assert.ok(globalThis.tracked.includes("glass-sidebar-toggle"));
 });
 
 test("the sidebar counts as collapsed only while its shown column is narrower than an open one: a hidden or unsized column is not a rail", () => {
@@ -1938,13 +1950,14 @@ test("the test element refuses what Herdr's child() and children() refuse, so a 
 
 const drawnTitle = (id) => globalThis.logs.get(`${id}-title`).find(([k, v]) => k === "child" && typeof v === "string")[1];
 
-test("collapsed, the list block draws the rail: the controls with the toggle first, one tile per agent and pull request in section order, a card per repo or space for the other panes and the usage rings, each named, with no row text", async () => {
+test("collapsed, the list block draws the rail with no controls of its own: one tile per agent and pull request in section order, a card per repo or space for the other panes and the usage rings, each named, with no row text", async () => {
   shownLayout = tree(RAIL);
   store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
   store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent: 10, reset: "in 1h" }] });
   const { view } = await mount();
   draw(view);
-  const shown = ["glass-sidebar-toggle", "glass-sidebar-palette", "glass-sidebar-settings", "glass-sidebar-computer", "rail-agent-p1", "rail-agent-p3", `rail-pr-${FEATURE_PR}`, `rail-card-${SHOP}`, "rail-card-s2", "rail-card-s3", "rail-ring-0"];
+  assert.deepEqual(globalThis.ids.filter((id) => /^glass-sidebar-(toggle|palette|settings|computer|pill)/.test(id ?? "")), []);
+  const shown = ["rail-agent-p1", "rail-agent-p3", `rail-pr-${FEATURE_PR}`, `rail-card-${SHOP}`, "rail-card-s2", "rail-card-s3", "rail-ring-0"];
   shown.forEach((id, i) => assert.ok(i ? before(shown[i - 1], id) : globalThis.ids.includes(id), id));
   assert.deepEqual(globalThis.ids.filter((id) => /^rail-row-/.test(id ?? "")), []);
   assert.match(globalThis.labels.get(`rail-card-${SHOP}`), /shop/);
@@ -1980,21 +1993,17 @@ test("one list view draws the full list while the sidebar is open, the rail once
   assert.ok(globalThis.ids.includes("glass-sidebar-rows") && !globalThis.ids.includes("glass-sidebar-rail"));
 });
 
-test("the keyboard operates the rail: Down walks the controls and the icons, Enter runs them, Right unfolds a card's checkouts, Left folds them, Up at the top stays, Escape leaves", async () => {
+test("the keyboard operates the rail: Down walks the icons, Enter runs them, Right unfolds a card's checkouts, Left folds them, Up at the top moves to the control row above, Escape leaves", async () => {
   shownLayout = tree(RAIL);
   store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
   const { view, focus } = await mount();
   focus.focus();
   draw(view);
-  assert.deepEqual(globalThis.tracked, ["glass-sidebar-toggle"]);
-  press(view, "up");
-  assert.deepEqual(globalThis.tracked, ["glass-sidebar-toggle"]);
-  assert.deepEqual(commands, []);
-  press(view, "enter");
-  assert.deepEqual(commands, [["layout.resize", { id: "sidebar", px: 268 }]]);
-  commands = [];
-  for (let i = 0; i < 4; i++) press(view, "down");
   assert.deepEqual(globalThis.tracked, ["rail-agent-p1"]);
+  press(view, "up");
+  assert.deepEqual(globalThis.tracked, ["rail-agent-p1"]);
+  assert.deepEqual(commands, [["pane.go", { direction: "up" }]]);
+  commands = [];
   press(view, "enter");
   assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "p1" }]);
   press(view, "down");
@@ -2017,28 +2026,39 @@ test("the keyboard operates the rail: Down walks the controls and the icons, Ent
   assert.deepEqual(commands.at(-1), ["pane.go", { direction: "right" }]);
 });
 
-test("in the rail a keyboard stop on an icon scrolls that icon's place among the drawn icons into view, and a stop on a control scrolls nothing", async () => {
+test("in the rail a keyboard stop on an icon scrolls that icon's place among the drawn icons into view", async () => {
   shownLayout = tree(RAIL);
   store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
   store.set("glass-sidebar.open", [MAIN]);
   const { view, focus } = await mount();
   focus.focus();
   draw(view);
-  for (let i = 0; i < 3; i++) press(view, "down");
-  assert.deepEqual(globalThis.tracked, ["glass-sidebar-computer"]);
-  assert.deepEqual(globalThis.scrolled, []);
-  const down = walk(view, "rail-rows", "down");
-  assert.deepEqual(down, ["rail-agent-p1", "rail-agent-p3", `rail-pr-${FEATURE_PR}`, `rail-card-${SHOP}`, "rail-row-p4", "rail-card-s2", "rail-card-s3"]);
-  assert.ok(drawnAt("rail-rows", `rail-card-${SHOP}`) > drawnAt("rail-rows", `rail-pr-${FEATURE_PR}`) + 1);
-  for (let i = 1; i < down.length; i++) press(view, "up");
   assert.deepEqual(globalThis.tracked, ["rail-agent-p1"]);
-  const scrolls = globalThis.scrolled.length;
-  for (let i = 0; i < 4; i++) press(view, "up");
-  assert.deepEqual(globalThis.tracked, ["glass-sidebar-toggle"]);
-  assert.equal(globalThis.scrolled.length, scrolls);
+  const down = walk(view, "rail-rows", "down");
+  assert.deepEqual(down, ["rail-agent-p3", `rail-pr-${FEATURE_PR}`, `rail-card-${SHOP}`, "rail-row-p4", "rail-card-s2", "rail-card-s3"]);
+  assert.ok(drawnAt("rail-rows", `rail-card-${SHOP}`) > drawnAt("rail-rows", `rail-pr-${FEATURE_PR}`) + 1);
+  for (let i = 0; i < down.length; i++) press(view, "up");
+  assert.deepEqual(globalThis.tracked, ["rail-agent-p1"]);
+  assert.equal(globalThis.scrolled.at(-1), drawnAt("rail-rows", "rail-agent-p1"));
 });
 
-test("the palette's Focus sidebar command gives the keyboard to the list block, which is the rail while the sidebar is collapsed, and a pane move reaches the control row only while it is open", async () => {
+test("an empty rail still hands the keyboard up to the control row and Escape still leaves", async () => {
+  shownLayout = tree(RAIL);
+  livePanes = [];
+  liveSpaces = [];
+  const { view, focus } = await mount();
+  focus.focus();
+  draw(view);
+  assert.ok(globalThis.ids.includes("glass-sidebar-rail"));
+  assert.deepEqual(globalThis.ids.filter((id) => /^rail-(agent|pr|card|row)-/.test(id ?? "")), []);
+  press(view, "enter");
+  assert.deepEqual(commands, []);
+  press(view, "up");
+  press(view, "escape");
+  assert.deepEqual(commands, [["pane.go", { direction: "up" }], ["pane.go", { direction: "right" }]]);
+});
+
+test("the palette's Focus sidebar command reaches the control row and the list block, which is the rail while the sidebar is collapsed, and Focus keyboard reaches the list block alone", async () => {
   const copies = () => {
     const queues = [];
     host.nextCommand = () => new Promise((resolve) => queues.at(-1).push(resolve));
@@ -2061,15 +2081,15 @@ test("the palette's Focus sidebar command gives the keyboard to the list block, 
   assert.deepEqual(copies().map((c) => c.part), ["top", "list"]);
   assert.deepEqual(await send(copies(), "keyboard"), ["list"]);
   assert.deepEqual(await send(copies(), "elsewhere"), []);
-  assert.deepEqual(await send(copies(), "focus"), ["list"]);
+  assert.deepEqual(await send(copies(), "focus"), ["top", "list"]);
   shownLayout = tree();
   assert.deepEqual(await send(copies(), "keyboard"), ["list"]);
   assert.deepEqual(await send(copies(), "focus"), ["top", "list"]);
 });
 
-test("the rail's toggle expands: it widens the column back to its open width, and a column that was hidden is shown again", async () => {
+test("the control row's toggle expands a rail: it widens the column back to its open width, and a column that was hidden is shown again", async () => {
   shownLayout = tree(RAIL);
-  const { view } = await mount();
+  const { view } = await mount("top");
   draw(view);
   click("glass-sidebar-toggle");
   assert.deepEqual(commands, [["layout.resize", { id: "sidebar", px: 268 }]]);
@@ -4243,7 +4263,7 @@ test("no element the sidebar draws, in the list, the rail, the hover overlay or 
   const card = (id) => [id, `${id}-pr`, `${id}-checks`, ...faces(id)];
   const list = [...card(CARD), `${CARD}-session`, ...card(away(7)), `${away(7)}-away`, AGENT("p1"), "row-p4", "row-p6", `line-${MAIN}`, "line-s2", "usage-0"];
   const controls = ["glass-sidebar-toggle", "glass-sidebar-palette", "glass-sidebar-settings", "glass-sidebar-computer"];
-  const rail = [...controls, "rail-agent-p1", "rail-row-p4", `rail-pr-${FEATURE_PR}`, `rail-pr-${FEATURE_PR}-pr`, `rail-pr-${AWAY_KEY}`, `rail-pr-away-${AWAY_KEY}`, `rail-card-${SHOP}`, "rail-card-s2", "rail-ring-0"];
+  const rail = ["rail-agent-p1", "rail-row-p4", `rail-pr-${FEATURE_PR}`, `rail-pr-${FEATURE_PR}-pr`, `rail-pr-${AWAY_KEY}`, `rail-pr-away-${AWAY_KEY}`, `rail-card-${SHOP}`, "rail-card-s2", "rail-ring-0"];
   shownLayout = tree();
   const { view, tick } = await mount();
   await tick();
@@ -4252,6 +4272,7 @@ test("no element the sidebar draws, in the list, the rail, the hover overlay or 
     ["the open list", tree, () => view, list],
     ["the top block", tree, () => top, controls],
     ["the rail", () => tree(RAIL), () => view, rail],
+    ["the top block over the rail", () => tree(RAIL), () => top, controls],
     ["the hover overlay", () => tree(RAIL), async () => (await mount("peek", { overlay: "o1" })).view, [...list, ...controls]],
   ]) {
     shownLayout = layoutOf();

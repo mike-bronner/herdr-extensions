@@ -4,7 +4,10 @@
   <g fill="white" opacity=".14">
     <rect x="62" y="5" width="40" height="8" rx="4"/>
     <rect x="112" y="5" width="27" height="8" rx="4"/>
-    <rect x="5" y="5" width="22" height="8" rx="4"/>
+    <rect x="13" y="5" width="14" height="8" rx="4"/>
+    <circle cx="4" cy="9" r="1.25"/>
+    <circle cx="7.5" cy="9" r="1.25"/>
+    <circle cx="11" cy="9" r="1.25"/>
   </g>
   <path fill="white" opacity=".2" d="M34 17h66a4 4 0 0 1 4 4v63a4 4 0 0 1-4 4H34a4 4 0 0 1-4-4V21a4 4 0 0 1 4-4zm78 0h23a4 4 0 0 1 4 4v63a4 4 0 0 1-4 4h-23a4 4 0 0 1-4-4V21a4 4 0 0 1 4-4z"/>
   <path fill="none" stroke="black" opacity=".45" d="M68 17v71"/>

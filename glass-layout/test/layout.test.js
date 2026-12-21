@@ -109,28 +109,22 @@ test("the top bar draws no Show sidebar button, since the rail's toggle brings a
   assert.equal(byId.get("tabs").content.props?.restore_sidebar, false);
 });
 
-test("the top bar holds the tabs and, at its end, the side panel buttons, which ship in this folder", () => {
-  assert.deepEqual(byId.get("top-bar").children.map((c) => c.id), ["tabs", "side-panels"]);
+test("the top bar holds the control pill, the tabs and, at its end, the side panel buttons, which ship in this folder", () => {
+  assert.deepEqual(byId.get("top-bar").children.map((c) => c.id), ["sidebar-top", "tabs", "side-panels"]);
   assert.equal(byId.get("top-bar").type, "row");
   assert.ok(existsSync(here("mods/side-panels/main.js")), "mods/side-panels/main.js is missing");
 });
 
-test("every row above the cards in the work column moves the window when dragged", () => {
-  const work = byId.get("work").children;
-  const above = work.slice(0, work.findIndex((c) => c.id === "work-body"));
-  assert.ok(above.some((c) => c.id === "top-bar"));
-  for (const row of above) {
-    const blocks = row.children?.length ? row.children : [row];
-    for (const block of blocks) assert.equal(block.window_drag, true, `${block.id} does not move the window`);
-  }
+test("every block of the top bar moves the window when dragged", () => {
+  for (const block of byId.get("top-bar").children) assert.equal(block.window_drag, true, `${block.id} does not move the window`);
 });
 
 test("the side panel buttons' block ships as wide as the side-panels mod's own block, which macOS keeps, since the mod resizes it only to add window buttons", () => {
   assert.equal(byId.get("side-panels").size.px, BLOCK);
 });
 
-test("the toolbar block's window insets count the sidebar on the left and the side panel buttons on the right", () => {
-  assert.deepEqual(windowInsets(layout), { left: byId.get("sidebar").size.px, right: byId.get("side-panels").size.px });
+test("the toolbar block's window insets count the control pill's block on the left and the side panel buttons on the right", () => {
+  assert.deepEqual(windowInsets(layout), { left: byId.get("sidebar-top").size.px, right: byId.get("side-panels").size.px });
 });
 
 const RAILS = [76, 44];
@@ -144,7 +138,7 @@ for (const sidebar of [null, ...RAILS]) for (const panel of [null, byId.get("pan
   const window = 2000, toolbar = windowInsets(shaped);
   const sheetLeft = sidebar ?? byId.get("sidebar").size.px;
   const sheetRight = window - find("sheet-right-margin").size.px - (panel ?? 0);
-  const row = { width: window - toolbar.left - toolbar.right, left: sheetInset(shaped), right: 12, lead: 150, trail: 0, capsule: 300 };
+  const row = { width: window - toolbar.left - toolbar.right, left: Math.max(sheetInset(shaped), 0), right: 12, lead: 150, trail: 0, capsule: 300 };
   const first = row.left + row.lead + 2 * GAP, last = row.width - row.right - GAP - row.capsule;
   const shift = capsuleShift({ ...row, insets: centerInsets(shaped) });
   const start = first + (last - first - Math.abs(shift)) / 2 + Math.max(shift, 0);
@@ -152,14 +146,36 @@ for (const sidebar of [null, ...RAILS]) for (const panel of [null, byId.get("pan
   assert.equal(toolbar.left + start + row.capsule / 2, (sheetLeft + sheetRight) / 2);
 });
 
-for (const sidebar of [null, ...RAILS]) test(`the heading's leading edge meets the sheet's left edge with the sidebar ${sidebar ? `collapsed to a ${sidebar}px rail` : "open"}`, () => {
-  const shaped = structuredClone(layout);
-  if (sidebar) nodes(shaped).find((n) => n.id === "sidebar").size = { px: sidebar };
-  assert.equal(windowInsets(shaped).left + sheetInset(shaped), sidebar ?? byId.get("sidebar").size.px);
+test("with the sidebar open, the heading's leading edge meets the sheet's left edge", () => {
+  assert.equal(windowInsets(layout).left + sheetInset(layout), byId.get("sidebar").size.px);
+  assert.equal(sheetInset(layout), 0);
 });
 
-test("the sidebar holds only the control pill above the pane list, so no separate Spaces or Agents list remains", () => {
-  assert.deepEqual(byId.get("sidebar").children.map((n) => n.id), ["sidebar-top", "sidebar-list"]);
+for (const sidebar of RAILS) test(`with the sidebar collapsed to a ${sidebar}px rail, the sheet reaches left of the tab block, so its inset is negative and the heading keeps its place`, () => {
+  const shaped = structuredClone(layout);
+  nodes(shaped).find((n) => n.id === "sidebar").size = { px: sidebar };
+  assert.equal(windowInsets(shaped).left + sheetInset(shaped), sidebar);
+  assert.ok(sheetInset(shaped) < 0);
+});
+
+test("the open sidebar is exactly as wide as the control pill's block above it, so the pill's right edge lines up with the sidebar's", () => {
+  assert.equal(byId.get("sidebar-top").size.px, byId.get("sidebar").size.px);
+});
+
+for (const sidebar of RAILS) test(`collapsing the sidebar to a ${sidebar}px rail moves and resizes nothing in the top bar, and the content below it starts at the rail`, () => {
+  const shaped = structuredClone(layout);
+  nodes(shaped).find((n) => n.id === "sidebar").size = { px: sidebar };
+  assert.ok(!pathOf(shaped, "top-bar").some((n) => n.id === "sidebar"));
+  assert.deepEqual(nodes(shaped).find((n) => n.id === "top-bar"), byId.get("top-bar"));
+  assert.deepEqual(windowInsets(shaped), windowInsets(layout));
+  for (const id of ["sidebar-top", "tabs", "side-panels"]) assert.equal(centreOf(shaped, id), centreOf(layout, id), id);
+  assert.deepEqual(holder("sidebar").children.map((c) => c.id), ["sidebar", "work"]);
+  assert.equal(holder("sidebar").type, "row");
+  assert.equal(holder("sidebar").resizable, false);
+});
+
+test("the sidebar column holds only the pane list, under the top bar, so no separate Spaces or Agents list remains", () => {
+  assert.deepEqual(byId.get("sidebar").children.map((n) => n.id), ["sidebar-list"]);
   const named = nodes(layout).map((n) => n.content?.mod);
   assert.ok(!named.includes("sheet-side"));
   assert.ok(!named.includes("agent-inbox"));
@@ -271,21 +287,22 @@ function centreOf(root, id) {
 for (const sidebar of [null, ...RAILS]) test(`every pill group's block is centred on the macOS window buttons with the sidebar ${sidebar ? `collapsed to a ${sidebar}px rail` : "open"}`, () => {
   const shaped = structuredClone(layout);
   if (sidebar) nodes(shaped).find((n) => n.id === "sidebar").size = { px: sidebar };
-  const blocks = sidebar ? ["tabs", "side-panels"] : ["sidebar-top", "tabs", "side-panels"];
-  for (const id of blocks) assert.equal(centreOf(shaped, id), lightsCentre, id);
+  for (const id of ["sidebar-top", "tabs", "side-panels"]) assert.equal(centreOf(shaped, id), lightsCentre, id);
 });
 
-test("the top bar is as tall as the sidebar's control row and both start at the window's top edge, so their pills share one centre", () => {
-  assert.equal(byId.get("top-bar").size.px, byId.get("sidebar-top").size.px);
-  assert.equal(byId.get("work").children[0].id, "top-bar");
-  assert.equal(byId.get("sidebar").children[0].id, "sidebar-top");
+test("the top bar is one full-width row, the root's first child, so it starts at the window's top edge and every pill in it shares one centre", () => {
+  assert.equal(layout.children[0].id, "top-bar");
+  assert.equal(byId.get("top-bar").type, "row");
+  assert.equal(byId.get("top-bar").resizable, false);
 });
 
 const HELPERS = ["usage", "desktop-notifications", "dock-badge", "copy-indicator"];
 const AGENT_CHAT = { id: "agent-chat", type: "block", content: { mod: "agent-chat", props: { housekeeping: true } }, size: { px: 0 } };
 
-test("the root row holds only the sidebar and the work column and is not resizable, so the work column ends at the window's right edge", () => {
-  assert.deepEqual(layout.children.map((c) => c.id), ["sidebar", "work"]);
+test("the root column holds only the top bar over the body row and is not resizable, so both end at the window's right edge", () => {
+  assert.deepEqual(layout.children.map((c) => c.id), ["top-bar", "body"]);
+  assert.equal(layout.type, "column");
+  for (const id of ["body", "work"]) assert.ok(!Object.hasOwn(byId.get(id), "padding") && !Object.hasOwn(byId.get(id), "gap"), id);
   assert.equal(layout.resizable, false);
   assert.ok(!Object.hasOwn(layout, "gap") && !Object.hasOwn(layout, "divider") && !Object.hasOwn(layout, "padding"));
   assert.ok(!Object.hasOwn(byId.get("work"), "padding"));
@@ -313,10 +330,10 @@ test("the helper blocks sit in the helpers column inside the right margin, stack
   }
 });
 
-test("an agent-chat block an install appends to the helpers column changes neither the root row, the margin nor the tab capsule's insets", () => {
+test("an agent-chat block an install appends to the helpers column changes neither the root column, the margin nor the tab capsule's insets", () => {
   const shaped = structuredClone(layout);
   nodes(shaped).find((n) => n.id === "helpers").children.push(AGENT_CHAT);
-  assert.deepEqual(shaped.children.map((c) => c.id), ["sidebar", "work"]);
+  assert.deepEqual(shaped.children.map((c) => c.id), ["top-bar", "body"]);
   assert.deepEqual(nodes(shaped).find((n) => n.id === "sheet-right-margin").size, byId.get("sheet-right-margin").size);
   assert.deepEqual(windowInsets(shaped), windowInsets(layout));
   assert.deepEqual(centerInsets(shaped), centerInsets(layout));
