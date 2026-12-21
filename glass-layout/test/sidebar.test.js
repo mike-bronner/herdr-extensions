@@ -903,11 +903,11 @@ test("a repo is named after the folder that holds its git folder, a bare repo af
   assert.equal(repoName("/r/plain"), "plain");
 });
 
-const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
+const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], assignees: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
   title: "Port the parser", statusCheckRollup: [], additions: 12, deletions: 3, mergeable: "MERGEABLE", updatedAt: new Date(NOW - 3600000).toISOString(), url: `https://github.com/acme/shop/pull/${number}`, ...extra });
 const node = (number, extra = {}) => {
-  const { latestReviews = [], reviewRequests = [{ __typename: "User", login: "mike" }], statusCheckRollup = [], closingIssuesReferences = [], ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
-  return { ...rest, closingIssuesReferences: { nodes: closingIssuesReferences }, latestReviews: { nodes: latestReviews }, reviewRequests: { nodes: reviewRequests.map((r) => ({ requestedReviewer: r })) }, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: statusCheckRollup } } } }] } };
+  const { latestReviews = [], reviewRequests = [{ __typename: "User", login: "mike" }], statusCheckRollup = [], closingIssuesReferences = [], assignees = [], ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
+  return { ...rest, assignees: Array.isArray(assignees) ? { totalCount: assignees.length, nodes: assignees } : assignees, closingIssuesReferences: { nodes: closingIssuesReferences }, latestReviews: { nodes: latestReviews }, reviewRequests: { nodes: reviewRequests.map((r) => ({ requestedReviewer: r })) }, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: statusCheckRollup } } } }] } };
 };
 const review = (login, state) => ({ author: { login }, state });
 const FOUR = { latestReviews: [review("ada", "APPROVED"), review("bob", "CHANGES_REQUESTED"), review("cy", "COMMENTED")], reviewRequests: [{ __typename: "User", login: "dee" }] };
@@ -4417,4 +4417,153 @@ test("agent navigation keeps the terminal agents in the order shown and leaves c
   const { view } = await mount();
   draw(view);
   assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p7", "a-p5"]);
+});
+
+const who = (...logins) => logins.map((login) => ({ login }));
+const HANDOFF = "section-handoff";
+const railTiles = () => globalThis.ids.filter((id) => /^rail-(pr|agent)-[^-]*$/.test(id ?? "") || /^rail-pr-\[[^\]]*\]$/.test(id ?? "") || id === "rail-away-gap");
+const handoffFixture = () => {
+  livePanes = livePanes.map((p) => (["p3", "p7"].includes(p.pane) ? { ...p, status: "idle" } : p));
+  prs.feature = [open(412, { assignees: who("sam") })];
+  found.mine = [mine(7, { assignees: who("ada", "bob") }), mine(8)];
+};
+
+test("a pull request Mike wrote that is assigned only to others sits under Handed off, after Idle and before On GitHub only, whether it has a pane or not, in the list and the rail, and counts as Mine", async () => {
+  handoffFixture();
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.equal(sectionOf(AGENT("p3")), "section-idle");
+  for (const id of [CARD, away(7)]) assert.equal(sectionOf(id), HANDOFF, id);
+  assert.equal(sectionOf(away(8)), "away");
+  assert.ok(before("section-idle", HANDOFF) && before(HANDOFF, "away"));
+  assert.equal(headingCount(HANDOFF), "2");
+  assert.ok(globalThis.labels.get(HANDOFF).includes("2"));
+  assert.ok(globalThis.logs.get(HANDOFF).some(([k, v]) => k === "role" && v === "button"));
+  assert.ok(globalThis.logs.has(`${away(7)}-away`) && !globalThis.logs.has(`${CARD}-away`));
+  assert.ok(globalThis.ids.includes(`${CARD}-branch`) && !globalThis.ids.includes(`${away(7)}-branch`));
+  assert.ok(globalThis.labels.get(CARD).includes("sam"));
+  assert.ok(globalThis.labels.get(away(7)).includes("ada") && globalThis.labels.get(away(7)).includes("bob"));
+  click("filter-mine");
+  draw(view);
+  assert.equal(sectionOf(CARD), HANDOFF);
+  assert.equal(sectionOf(away(7)), HANDOFF);
+  click("filter-review");
+  draw(view);
+  assert.ok(!globalThis.ids.includes(HANDOFF) && !globalThis.ids.includes(CARD) && !globalThis.ids.includes(away(7)));
+  click("filter-all");
+  shownLayout = tree(RAIL);
+  draw(view);
+  const tiles = railTiles();
+  assert.deepEqual(tiles.slice(0, 2), ["rail-agent-p1", "rail-agent-p3"]);
+  assert.deepEqual(new Set(tiles.slice(2, 4)), new Set([`rail-pr-${FEATURE_PR}`, `rail-pr-${away(7).slice(5)}`]));
+  assert.deepEqual(tiles.slice(4), ["rail-away-gap", `rail-pr-${away(8).slice(5)}`]);
+});
+
+test("a handed-off pull request whose agent needs Mike, is working or is done stays in that status section", async () => {
+  prs.feature = [open(412, { assignees: who("sam") })];
+  for (const [status, section] of [["working", "section-working"], ["blocked", "section-blocked"], ["done", "section-done"]]) {
+    livePanes = livePanes.map((p) => (p.pane === "p7" ? { ...p, status } : p));
+    const { view, tick } = await mount();
+    await tick();
+    draw(view);
+    assert.equal(sectionOf(CARD), section, status);
+    assert.ok(!globalThis.ids.includes(HANDOFF), status);
+  }
+});
+
+test("a pull request is not handed off when Mike is among its assignees in any case, it has none, someone else wrote it, or its assignees cannot be read whole", async () => {
+  livePanes = livePanes.map((p) => (p.pane === "p7" ? { ...p, status: "idle" } : p));
+  prs.feature = [open(412, { assignees: [{ login: "sam" }, { name: "no login" }] })];
+  found.mine = [
+    mine(7, { assignees: who("sam", "Mike") }),
+    mine(8),
+    mine(9, { assignees: { totalCount: 2, nodes: [{ login: "sam" }] } }),
+    { ...mine(10), assignees: who("sam") },
+    mine(11, { assignees: { totalCount: 2, nodes: [{ login: "sam" }, { login: "" }] } }),
+    mine(12, { assignees: null }),
+  ];
+  found.review = [asked(31, { assignees: who("sam") })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(!globalThis.ids.includes(HANDOFF));
+  assert.equal(sectionOf(CARD), "section-idle");
+  for (const n of [7, 8, 9, 10, 11, 12, 31]) assert.equal(sectionOf(away(n)), "away", String(n));
+});
+
+test("a pull request is handed off only once Mike's login is known, by authorship or by the author:@me search", () => {
+  const pr = { number: 7, draft: false, title: "T", reviewers: [], review: null, checks: null, conflicts: false, updated: null, author: "mike", url: urlOf(7), assignees: ["sam"] };
+  const handed = (away) => gather({ panes: [], spaces: [], agents: [], away: { review: [], ...away } }).feed[0].handed;
+  assert.equal(handed({ mine: [pr], me: "mike" }), true);
+  assert.equal(handed({ mine: [{ ...pr, author: null }], me: "mike" }), true);
+  assert.equal(handed({ mine: [pr] }), false);
+  assert.equal(handed({ mine: [pr], me: null }), false);
+  assert.equal(handed({ mine: [], review: [{ ...pr, author: "sam" }], me: "mike" }), false);
+  assert.equal(handed({ mine: [{ ...pr, assignees: [] }], me: "mike" }), false);
+  assert.equal(handed({ mine: [{ ...pr, assignees: null }], me: "mike" }), false);
+  assert.equal(handed({ mine: [{ ...pr, assignees: ["MIKE", "sam"] }], me: "mike" }), false);
+});
+
+test("readPull, readSearch and a saved copy keep each assignee's login, and read assignees that are not a whole list of logins as unknown", () => {
+  const branch = (assignees) => readPull(JSON.stringify([open(412, { assignees })]), "feature").assignees;
+  assert.deepEqual(branch(who("sam", "ada")), ["sam", "ada"]);
+  assert.deepEqual(branch([]), []);
+  for (const bad of [undefined, null, "sam", { login: "sam" }, [{ login: "sam" }, null], [{ login: " " }], [{ login: 7 }], ["sam"]]) assert.equal(branch(bad), null, JSON.stringify(bad));
+  const search = (assignees) => readSearch(answer({ mine: { issueCount: 1, nodes: [{ ...mine(7), assignees }] } })).mine[0].assignees;
+  assert.deepEqual(search({ totalCount: 1, nodes: who("sam") }), ["sam"]);
+  for (const bad of [{ totalCount: 21, nodes: who("sam") }, { nodes: who("sam") }, { totalCount: 1 }, null, who("sam"), { totalCount: 1, nodes: [{}] }]) assert.equal(search(bad), null, JSON.stringify(bad));
+  const saved = (assignees) => searchOf({ mine: [{ number: 7, draft: false, title: "T", url: urlOf(7), assignees }] }).mine[0].assignees;
+  assert.deepEqual(saved(["sam"]), ["sam"]);
+  for (const bad of [undefined, "sam", ["sam", null], ["sam", ""], [{ login: "sam" }]]) assert.equal(saved(bad), null, JSON.stringify(bad));
+  assert.deepEqual(pullOf({ [FEATURE_PR]: { number: 7, draft: false, title: "T", assignees: ["sam"] } }, SHOP, "feature").assignees, ["sam"]);
+  assert.equal(pullOf({ [FEATURE_PR]: { number: 7, draft: false, title: "T", assignees: [3] } }, SHOP, "feature").assignees, null);
+});
+
+test("assignees come within the branch read's and the search's own one call each, read whole, and the search still never mutates", async () => {
+  prs.feature = [open(412, { assignees: who("sam") })];
+  const { tick } = await mount();
+  await tick();
+  const reads = asks.filter(([args]) => args.includes("--head=feature"));
+  assert.equal(reads.length, 1);
+  assert.ok(reads[0][0].at(-1).split(",").includes("assignees"));
+  assert.match(QUERY, /\bassignees\(first: \d+\) \{ totalCount nodes \{ login \} \}/);
+  assert.doesNotMatch(QUERY, /\b(mutation|subscription)\b/i);
+  assert.equal(searches.length, 1);
+});
+
+test("a handed-off card's full card names its assignees, and a card with none names nobody", async () => {
+  found.mine = [mine(7, { assignees: who("sam") }), mine(8)];
+  const { view, cx, later, tick } = await mount();
+  await tick();
+  draw(view);
+  for (const [id, named] of [[away(7), true], [away(8), false]]) {
+    hover(id, true, cx);
+    later();
+    draw(view);
+    assert.equal(globalThis.ids.includes(`${id}-hover-assignees`), named, id);
+    if (named) assert.match(factText("assignees", `${id}-hover`), /sam/);
+    hover(id, false, cx);
+    later();
+    draw(view);
+  }
+});
+
+test("the Handed off section folds from its heading, and the fold is shared state that survives a restart", async () => {
+  handoffFixture();
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  click(HANDOFF);
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["handoff"]);
+  const again = await mount();
+  await again.tick();
+  draw(again.view);
+  assert.ok(globalThis.ids.includes(HANDOFF) && !globalThis.ids.includes(CARD) && !globalThis.ids.includes(away(7)));
+  assert.equal(headingCount(HANDOFF), "2");
+  assert.ok(globalThis.ids.includes(away(8)) && globalThis.ids.includes(AGENT("p3")));
+  click(HANDOFF);
+  draw(again.view);
+  assert.deepEqual(store.get("glass-sidebar.folded"), []);
+  assert.ok(globalThis.ids.includes(CARD) && globalThis.ids.includes(away(7)));
 });

@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
 import { agents, checking, closeOverlay, knownAgents, layout, machines, nextCommand, notify, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
 import { COLORS, FILTERS, WIDTH, age, arrange, collapse, collapsed, expand, filterOf, filtered, foldedSections, gather, isOpen, markFill, openProjects, setFilter, setFolded, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { AWAY, HALO, REASON, STATUS, awayMark, behindWords, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, lifted, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
+import { AWAY, HALO, HEADING, REASON, STATUS, assignedWords, awayMark, behindWords, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, lifted, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, repoOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
@@ -30,7 +30,7 @@ const agentOf = card => [card.lead, ...card.rows].find(r => r?.kind === "agent")
 const agentWords = r => r && [r.program?.name, "agent session open"].filter(Boolean).join(" ");
 const foldWords = shut => shut ? "collapsed" : "expanded";
 const byWho = card => card.kind === "review" && card.pr.author ? `by ${card.pr.author}` : null;
-const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, byWho(card), kindWord(card.main), card.branch, checksWords(card.pr.checks),
+const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, byWho(card), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
   diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? AWAY : card.place ? NO_PANE : null].filter(Boolean).join(", ");
 const cardAct = card => card.url ? cx => cx.open_url(card.url)
   : card.place ? () => run("space.new", { folder: card.place.folder, machine: card.place.machine ?? "" }) : () => showPane(card.lead);
@@ -444,6 +444,7 @@ export default class GlassSidebar extends View {
     const pr = card.pr, full = `${id}-hover`;
     const facts = !pr ? [] : [
       ["author", byWho(card)],
+      ["assignees", assignedWords(pr)],
       ["size", diffWords(pr)],
       ["conflicts", pr.conflicts ? "Has conflicts" : null, t.blocked],
       ["threads", threadWords(pr)],
@@ -500,7 +501,7 @@ export default class GlassSidebar extends View {
       const id = `card-${card.key}`, inner = lane === id ? this.actions(card).map(a => ({ id: a.id, act: a.act, lane: id })) : [];
       add(() => card.pr ? this.prCard(t, card, now, colors) : this.agentCard(t, card, now), [{ id, act: cardAct(card), full: true }, ...inner]);
     };
-    for (const { status, cards } of sections) if (section(status, `section-${status}`, STATUS[status], cards.length, status === "blocked")) cards.forEach(place);
+    for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) cards.forEach(place);
     if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {
       away.forEach(place);
       for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(() => this.moreRow(t, more));

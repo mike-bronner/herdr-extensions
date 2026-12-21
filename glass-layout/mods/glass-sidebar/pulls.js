@@ -8,9 +8,9 @@ export const CAP = 20;
 export const KINDS = ["mine", "review"];
 export const STATES = ["approved", "changes", "commented", "waiting"];
 export const CHECKS = ["passing", "failing", "running"];
-const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,author,reviewRequests,latestReviews,reviewDecision,title,statusCheckRollup,additions,deletions,mergeable,updatedAt,url,closingIssuesReferences";
+const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,author,reviewRequests,latestReviews,reviewDecision,title,statusCheckRollup,additions,deletions,mergeable,updatedAt,url,closingIssuesReferences,assignees";
 const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository author { login } reviewDecision updatedAt additions deletions mergeable latestReviews(first: 20) { nodes { author { login } state } } "
-  + "closingIssuesReferences(first: 1) { nodes { number url } } "
+  + "closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } "
   + "reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } "
   + "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }";
 const find = words => `search(query: "is:pr is:open archived:false ${words} sort:updated-desc", type: ISSUE, first: ${CAP}) { issueCount nodes { ... on PullRequest { ${NODE} } } }`;
@@ -29,6 +29,7 @@ export const headKey = (repo, branch) => JSON.stringify([repo, branch]);
 
 const named = text => typeof text === "string" && text.trim() ? text : null;
 const count = n => Number.isInteger(n) && n >= 0 ? n : null;
+const logins = list => Array.isArray(list) && list.every(named) ? [...list] : null;
 const pullUrl = (url, number) => typeof url === "string" && PULL.exec(url)?.[2] === String(number) ? url : null;
 export const repoOf = url => PULL.exec(url ?? "")?.[1] ?? null;
 const issueOf = list => (Array.isArray(list) ? list : []).map(i => Number.isInteger(i?.number) && i.number > 0 && typeof i.url === "string" && ISSUE.exec(i.url)?.[1] === String(i.number)
@@ -66,6 +67,7 @@ function readOne(pr) {
     additions: count(additions), deletions: count(deletions), conflicts: mergeable === "CONFLICTING", updated: Number.isFinite(updated) ? updated : null,
     author, url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.headRefName), base: named(pr.baseRefName), fork: pr.isCrossRepository === true, issue: issueOf(pr.closingIssuesReferences),
+    assignees: logins(Array.isArray(pr.assignees) ? pr.assignees.map(a => a?.login) : null),
   };
 }
 
@@ -81,6 +83,7 @@ const flat = node => node && {
   latestReviews: nodes(node.latestReviews),
   reviewRequests: nodes(node.reviewRequests).map(r => r?.requestedReviewer),
   closingIssuesReferences: nodes(node.closingIssuesReferences),
+  assignees: Array.isArray(node.assignees?.nodes) && node.assignees.totalCount === node.assignees.nodes.length ? node.assignees.nodes : null,
   statusCheckRollup: nodes(nodes(node.commits)[0]?.commit?.statusCheckRollup?.contexts),
 };
 
@@ -102,7 +105,7 @@ function cleanPull(pr) {
     additions: count(pr.additions), deletions: count(pr.deletions), conflicts: pr.conflicts === true,
     updated: Number.isFinite(pr.updated) ? pr.updated : null,
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
-    id: named(pr.id), branch: named(pr.branch), base: named(pr.base), fork: pr.fork === true, issue: issueOf([pr.issue]),
+    id: named(pr.id), branch: named(pr.branch), base: named(pr.base), fork: pr.fork === true, issue: issueOf([pr.issue]), assignees: logins(pr.assignees),
   };
 }
 

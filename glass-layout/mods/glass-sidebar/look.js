@@ -10,6 +10,7 @@ const ARC_STEP = 3;
 const EMOJI = /^\p{Extended_Pictographic}\uFE0F?/u;
 
 export const STATUS = { blocked: "Needs you", working: "Working", done: "Done", idle: "Idle" };
+export const HEADING = { ...STATUS, handoff: "Handed off" };
 
 const translucent = color => /^#[0-9a-f]{8}$/i.test(color ?? "") && !/ff$/i.test(color);
 export const grounded = t => translucent(t.background) ? { ...t, background: t.surface } : t;
@@ -153,3 +154,4 @@ const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 export const threadWords = pr => pr.threads == null ? null : pr.threads ? many(pr.threads, "unresolved thread") : "no unresolved threads";
 export const behindWords = pr => pr.behind == null ? null : pr.behind ? `${many(pr.behind, "commit")} behind ${pr.base ?? "base"}` : `up to date with ${pr.base ?? "base"}`;
 export const issueWords = pr => pr.issue ? `closes issue #${pr.issue.number}` : null;
+export const assignedWords = pr => pr.assignees?.length ? `assigned to ${pr.assignees.join(", ")}` : null;

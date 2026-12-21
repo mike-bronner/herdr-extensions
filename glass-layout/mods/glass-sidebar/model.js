@@ -2,7 +2,7 @@ import { run, setShared, shared, window } from "herdr";
 import { headKey, repoOf } from "./pulls.js";
 
 export const INBOX = ["blocked", "working", "done"];
-export const SECTIONS = ["blocked", "done", "working", "idle"];
+export const SECTIONS = ["blocked", "done", "working", "idle", "handoff"];
 export const OPEN = "glass-sidebar.open";
 export const FILTER = "glass-sidebar.filter";
 export const FOLDED = "glass-sidebar.folded";
@@ -108,15 +108,18 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   }
   const asked = new Set(away.review.map(pr => pr.url)), own = new Set(away.mine.map(pr => pr.url)), seen = new Set();
   const sideOf = pr => asked.has(pr.url) && !own.has(pr.url) && !(away.me && pr.author === away.me) ? "review" : "mine";
+  const me = away.me?.toLowerCase();
+  const handedOf = pr => Boolean(me) && (own.has(pr.url) || pr.author?.toLowerCase() === me) && Array.isArray(pr.assignees) && pr.assignees.length > 0
+    && pr.assignees.every(login => login.toLowerCase() !== me);
   for (const card of feed.values()) {
     if (card.pr.url) seen.add(card.pr.url);
-    Object.assign(card, { kind: sideOf(card.pr), lead: leadOf(card.rows) });
+    Object.assign(card, { kind: sideOf(card.pr), lead: leadOf(card.rows), handed: handedOf(card.pr) });
   }
   for (const pr of [...away.mine, ...away.review]) {
     if (seen.has(pr.url)) continue;
     seen.add(pr.url);
     const repo = repoOf(pr.url), name = repo.split("/")[1];
-    feed.set(pr.url, { key: JSON.stringify([pr.url]), pr, kind: sideOf(pr), url: pr.url, repo, mark: { key: repo, name }, name, rows: [], lead: null });
+    feed.set(pr.url, { key: JSON.stringify([pr.url]), pr, kind: sideOf(pr), handed: handedOf(pr), url: pr.url, repo, mark: { key: repo, name }, name, rows: [], lead: null });
   }
   const more = ["mine", "review"].filter(kind => away.total?.[kind] > away[kind].length).map(kind => ({ kind, shown: away[kind].length, total: away.total[kind] }));
   const feedCards = [...feed.values()].map(card => Object.assign(card, { reason: reasonOf(card.pr, card.rows, card.kind), activity: card.pr.updated, status: statusOf(card.rows) }))
@@ -153,11 +156,13 @@ export const setFilter = filter => setShared(FILTER, filter);
 
 export const filtered = (feed, filter) => filter === "all" ? feed : feed.filter(card => card.kind === filter || card.reason === "needs");
 
+const placeOf = card => card.handed && (card.url || card.status === "idle") ? "handoff" : card.url ? "away" : card.status;
+
 export function arrange({ feed, agents }, filter) {
   const shown = filtered([...feed, ...agents], filter);
   return {
-    sections: SECTIONS.map(status => ({ status, cards: shown.filter(card => !card.url && card.status === status) })).filter(s => s.cards.length),
-    away: shown.filter(card => card.url),
+    sections: SECTIONS.map(status => ({ status, cards: shown.filter(card => placeOf(card) === status) })).filter(s => s.cards.length),
+    away: shown.filter(card => placeOf(card) === "away"),
   };
 }
 
