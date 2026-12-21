@@ -199,7 +199,7 @@ export class Details extends Search {
     try {
       const vars = asked.flatMap((pr, i) => ["-f", `i${i}=${pr.id}`, ...(pr.fork ? [] : ["-f", `b${i}=${pr.base}`])]);
       const r = await exec("gh", ["api", "graphql", "-f", `query=${detailsQuery(asked)}`, ...vars], { on: null, timeout: 20000 });
-      if (r.code === 0) found = readDetails(r.stdout, asked);
+      found = readDetails(r.stdout, asked);
     } catch {}
     this.found = found;
     this.at = Date.now();

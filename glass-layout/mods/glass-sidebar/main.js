@@ -356,10 +356,11 @@ export default class GlassSidebar extends View {
   }
 
   actions(card) {
-    const id = `card-${card.key}`, url = card.pr.url, branch = card.branch ?? card.pr.branch, lead = card.lead;
+    const id = `card-${card.key}`, url = card.pr.url, branch = card.branch ?? card.pr.branch;
+    const terminal = [card.lead, ...card.rows].find(r => r && r.kind !== "view");
     return [
       url && { id: `${id}-open`, icon: svg("mods/glass-sidebar/external-link.svg").size(13).flex_none(), label: "Open on GitHub", act: cx => cx.open_url(url) },
-      lead && { id: `${id}-agent`, icon: glyph("plus", 13), label: "New agent here", act: () => this.startAgent(lead) },
+      terminal && { id: `${id}-agent`, icon: glyph("plus", 13), label: "New agent here", act: () => this.startAgent(terminal) },
       branch && { id: `${id}-copy`, icon: glyph("git-branch", 13), label: "Copy branch", act: cx => cx.write_to_clipboard(branch) },
     ].filter(Boolean);
   }

@@ -214,7 +214,7 @@ async function mount(part = "list", extra = {}) {
   await settle();
   const tick = async () => { timers.forEach((fn) => fn(cx)); await settle(); };
   const later = () => { for (const wait of waits.splice(0)) if (!wait.cancelled) wait.fn(cx); };
-  return { view, focus, tick, cx, later };
+  return { view, focus, tick, cx, later, waits };
 }
 
 function draw(view) {
@@ -3200,17 +3200,103 @@ test("readDetails counts unresolved threads only when GitHub listed them all, re
   assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null });
 });
 
-test("a details call gh cannot answer shares no details, so the full card leaves out threads and behind base while it keeps every other field", async () => {
-  let refused = 0;
-  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (refused++, { code: 1, stdout: JSON.stringify({ data: { p0: detail([false], 2) } }), stderr: "gh: Could not resolve" }) : real(command, args, options)))(globalThis.host.exec);
+for (const [why, stdout] of [["prints nothing", ""], ["prints no JSON", "<html>"], ["prints JSON with no data", JSON.stringify({ errors: [{ message: "Could not resolve" }] })]]) {
+  test(`a details call that exits non-zero and ${why} shares no details, so the full card leaves out threads and behind base while it keeps every other field`, async () => {
+    let refused = 0;
+    globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (refused++, { code: 1, stdout, stderr: "gh: Could not resolve" }) : real(command, args, options)))(globalThis.host.exec);
+    const { view, cx, later } = await shownCard();
+    assert.equal(refused, 1);
+    assert.deepEqual(store.get(DETAILS) ?? {}, {});
+    hover(CARD, true, cx);
+    later();
+    draw(view);
+    for (const key of ["repo", "size", "conflicts", "issue"]) assert.ok(globalThis.ids.includes(`${HOVER}-${key}`), key);
+    for (const key of ["threads", "behind"]) assert.ok(!globalThis.ids.includes(`${HOVER}-${key}`), key);
+  });
+}
+
+test("a details call that exits non-zero with an error for one pull request keeps the details GitHub returned for the others", async () => {
+  found.mine = [mine(7)];
+  const errors = [{ type: "NOT_FOUND", path: ["p1"], message: "Could not resolve to a node with the global id of 'PR_7'" }];
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}`
+    ? (lookups.push([args, options]), { code: 1, stdout: JSON.stringify({ data: { p0: detail([false, false, true], 7), p1: null }, errors }), stderr: "gh: Could not resolve" })
+    : real(command, args, options)))(globalThis.host.exec);
   const { view, cx, later } = await shownCard();
-  assert.equal(refused, 1);
-  assert.deepEqual(store.get(DETAILS) ?? {}, {});
+  assert.equal(lookups.length, 1);
+  assert.deepEqual(lookups[0][0].filter((a) => /^i\d=/.test(a)), ["i0=PR_412", "i1=PR_7"]);
+  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7 } });
   hover(CARD, true, cx);
   later();
   draw(view);
-  for (const key of ["repo", "size", "conflicts", "issue"]) assert.ok(globalThis.ids.includes(`${HOVER}-${key}`), key);
-  for (const key of ["threads", "behind"]) assert.ok(!globalThis.ids.includes(`${HOVER}-${key}`), key);
+  assert.match(factText("threads"), /\b2\b/);
+  assert.match(factText("behind"), /\b7\b/);
+  hover(CARD, false, cx);
+  hover(away(7), true, cx);
+  later();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${away(7)}-hover`));
+  for (const key of ["threads", "behind"]) assert.ok(!globalThis.ids.includes(`${away(7)}-hover-${key}`), key);
+});
+
+const holdBranch = (branch) => {
+  const held = [];
+  let holding = true;
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args.includes(`--head=${branch}`) && holding
+    ? new Promise((resolve) => held.push(() => resolve(real(command, args, options))))
+    : real(command, args, options)))(globalThis.host.exec);
+  return () => { holding = false; held.forEach((go) => go()); };
+};
+
+test("the details call waits while a branch read has not answered, and runs once it answers", async () => {
+  prs.feature = [open(412)];
+  found.mine = [mine(7)];
+  const release = holdBranch("feature");
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  assert.equal(searches.length, 1);
+  assert.equal(lookups.length, 0);
+  release();
+  await settle();
+  await tick();
+  assert.equal(lookups.length, 1);
+});
+
+test("the details call waits while git has not answered for a place, and runs once it answers", async () => {
+  prs.feature = [open(412)];
+  found.mine = [mine(7)];
+  const git = hold();
+  git.wait("/home/u");
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  assert.equal(searches.length, 1);
+  assert.ok(asks.some(([args]) => args.includes("--head=feature")));
+  assert.equal(lookups.length, 0);
+  git.release("/home/u");
+  await settle();
+  await tick();
+  assert.equal(lookups.length, 1);
+});
+
+test("the full card opens 500 ms after the pointer rests on a card and closes 300 ms after the pointer leaves", async () => {
+  const { view, cx, later, waits } = await shownCard();
+  let from = waits.length;
+  hover(CARD, true, cx);
+  assert.deepEqual(waits.slice(from).map((w) => w.ms), [500]);
+  draw(view);
+  assert.ok(!globalThis.ids.includes(HOVER));
+  later();
+  draw(view);
+  assert.ok(globalThis.ids.includes(HOVER));
+  from = waits.length;
+  hover(CARD, false, cx);
+  assert.deepEqual(waits.slice(from).map((w) => w.ms), [300]);
+  draw(view);
+  assert.ok(globalThis.ids.includes(HOVER));
+  later();
+  draw(view);
+  assert.ok(!globalThis.ids.includes(HOVER));
 });
 
 test("resting the pointer on a card opens its full card after a short wait, with owner/repo, size, conflicts, unresolved threads, behind base and the linked issue", async () => {
@@ -3433,6 +3519,67 @@ test("New agent here starts the most picked installed agent in a new pane beside
   assert.ok(globalThis.ids.includes(`${away(7)}-open`) && globalThis.ids.includes(`${away(7)}-copy`));
 });
 
+test("Enter on New agent here starts the agent in a new pane beside the card's pane", async () => {
+  const { view, focus } = await shownCard();
+  focus.focus();
+  draw(view);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(CARD));
+  press(view, "right");
+  press(view, "right");
+  assert.ok(globalThis.tracked.includes(`${CARD}-agent`));
+  press(view, "enter");
+  await settle();
+  assert.deepEqual(commands.at(-1), ["pane.split", { direction: "right", pane: "p7", argv: ["claude"] }]);
+});
+
+const MOD = { pane: "m1", tab: "b1", terminal: null, mod: "agent-chat", title: "chat", name: null, focused: false, cwd: null, branch: null };
+
+test("on a card whose rows are a mod pane and then a shell, with no agent, New agent here starts the agent beside the shell, not the mod pane", async () => {
+  livePanes = [{ ...MOD }, pane("p2", "b1", { title: "make test", cwd: "/wt/shop/feature", branch: "feature" })];
+  liveAgents = [];
+  const { view, cx, later } = await shownCard();
+  click(CARD);
+  assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "m1" }]);
+  hover(CARD, true, cx);
+  later();
+  draw(view);
+  click(`${CARD}-agent`);
+  await settle();
+  assert.deepEqual(commands.at(-1), ["pane.split", { direction: "right", pane: "p2", argv: ["claude"] }]);
+});
+
+test("a card whose only pane is a mod pane shows no New agent here, in its full card or to the keyboard", async () => {
+  repos["/wt/shop/login"] = { top: "/wt/shop/login", dir: "/r/shop/.git/worktrees/login", common: "/r/shop/.git", head: "refs/heads/login-flow-overhaul" };
+  liveSpaces[2].tabs = [{ id: "c1", active: true }];
+  liveSpaces[2].folder = "/wt/shop/login";
+  livePanes = [{ ...MOD, tab: "c1" }];
+  prs["login-flow-overhaul"] = [open(77, { headRefName: "login-flow-overhaul" })];
+  const card = `card-${headKey(SHOP, "login-flow-overhaul")}`;
+  const { view, cx, later, focus, tick } = await mount();
+  await tick();
+  draw(view);
+  hover(card, true, cx);
+  later();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${card}-hover`));
+  assert.ok(globalThis.ids.includes(`${card}-open`));
+  assert.ok(!globalThis.ids.includes(`${card}-agent`));
+  hover(card, false, cx);
+  later();
+  focus.focus();
+  draw(view);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(card));
+  const seen = [];
+  for (let i = 0; i < 4; i++) {
+    press(view, "right");
+    seen.push(globalThis.tracked[0]);
+  }
+  assert.ok(seen.includes(`${card}-open`));
+  assert.ok(!seen.includes(`${card}-agent`));
+});
+
 for (const [why, list] of [["no agent is installed", [{ key: "claude", run: ["claude"], installed: false }]], ["Herdr cannot check the agents", new Error("check failed")], ["an agent has no command", [{ key: "x", run: [], installed: true }]]]) {
   test(`when ${why}, New agent here opens no pane and says so in a notification`, async () => {
     known = list;
@@ -3445,6 +3592,7 @@ for (const [why, list] of [["no agent is installed", [{ key: "claude", run: ["cl
     assert.deepEqual(commands, []);
     assert.equal(notes.length, 1);
     assert.ok(notes[0].title);
+    assert.equal(notes[0].level, "warning");
   });
 }
 
