@@ -60,10 +60,10 @@ export async function resolve(specifier, context, next) {
 
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
-const { PALETTE, REASONS, age, collapsed, countText, expand, gather, leadOf, paneTitle, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace } = await import("../mods/glass-sidebar/look.js");
+const { FILTER, FILTERS, PALETTE, REASONS, age, collapsed, countText, expand, gather, leadOf, paneTitle, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
+const { AWAY, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, RETRY, WAIT, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { EVERY, PULLS, headKey, pullOf, readPull } = await import("../mods/glass-sidebar/pulls.js");
+const { CAP, EVERY, PULLS, QUERY, SEARCH, headKey, pullOf, readPull } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 
 const NOW = 1_800_000_000_000;
@@ -85,7 +85,7 @@ const gitAnswer = (args, hit) => {
 
 const HOME = "/herdr-test-home";
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
-let disk, downloads, faces, repos, looks, asks, prs, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
+let disk, downloads, faces, repos, looks, asks, prs, searches, found, opened, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
 
 beforeEach(() => {
   livePanes = [
@@ -109,6 +109,9 @@ beforeEach(() => {
   looks = [];
   asks = [];
   prs = {};
+  searches = [];
+  found = { mine: [], review: [] };
+  opened = [];
   liveAgents = [
     { pane: "p1", address: "a-p1", since: NOW - 5 * 60000 },
     { pane: "p3", address: "a-p3", since: NOW - 2 * 3600000 },
@@ -155,6 +158,10 @@ beforeEach(() => {
         disk.set(args[args.indexOf("--output") + 1], new Uint8Array(bytes));
         return { code: 0, stdout: "", stderr: "" };
       }
+      if (command === "gh" && args[0] === "api") {
+        searches.push([args, options]);
+        return { code: 0, stdout: JSON.stringify({ data: { mine: { nodes: found.mine }, review: { nodes: found.review } } }), stderr: "" };
+      }
       if (command === "gh") {
         asks.push([args, options]);
         const head = args.find((a) => a.startsWith("--head="))?.slice(7);
@@ -197,10 +204,10 @@ function draw(view) {
   view.render();
 }
 
-const click = (id) => globalThis.clicks.get(id)(null, { stop_propagation() {} });
+const click = (id) => globalThis.clicks.get(id)(null, { stop_propagation() {}, open_url: (url) => opened.push(url) });
 const press = (view, key) => {
   const handler = [...globalThis.keys.values()][0];
-  handler({ key, modifiers: {} }, { stop_propagation() {}, notify() {} });
+  handler({ key, modifiers: {} }, { stop_propagation() {}, notify() {}, open_url: (url) => opened.push(url) });
   draw(view);
 };
 const before = (a, b) => globalThis.ids.indexOf(a) < globalThis.ids.indexOf(b) && globalThis.ids.includes(a);
@@ -452,13 +459,13 @@ test("each keyboard move in the list scrolls the card, line or row it lands on i
   await tick();
   focus.focus();
   draw(view);
-  assert.ok(globalThis.tracked.includes(CARD));
+  assert.ok(globalThis.tracked.includes(FILTER_ROW));
   const down = walk(view, "glass-sidebar-rows", "down");
-  assert.deepEqual(down, [`line-${MAIN}`, "row-p1", "row-p3", "row-p4", "line-s2", "line-s3"]);
+  assert.deepEqual(down, [CARD, `line-${MAIN}`, "row-p1", "row-p3", "row-p4", "line-s2", "line-s3"]);
   assert.ok(drawnAt("glass-sidebar-rows", `line-${MAIN}`) > drawnAt("glass-sidebar-rows", `repo-${SHOP}`));
   assert.ok(drawnAt("glass-sidebar-rows", `repo-${SHOP}`) > drawnAt("glass-sidebar-rows", "others"));
   const up = walk(view, "glass-sidebar-rows", "up");
-  assert.equal(up.at(-1), CARD);
+  assert.deepEqual(up.slice(-2), [CARD, FILTER_ROW]);
 });
 
 test("a plain terminal has no status, so it counts as a shell on its line and gives its line no status", async () => {
@@ -834,7 +841,11 @@ test("a repo is named after the folder that holds its git folder, a bare repo af
 });
 
 const open = (number, extra = {}) => ({ number, isDraft: false, headRefName: "feature", isCrossRepository: false, author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
-  title: "Port the parser", statusCheckRollup: [], additions: 12, deletions: 3, mergeable: "MERGEABLE", updatedAt: new Date(NOW - 3600000).toISOString(), ...extra });
+  title: "Port the parser", statusCheckRollup: [], additions: 12, deletions: 3, mergeable: "MERGEABLE", updatedAt: new Date(NOW - 3600000).toISOString(), url: `https://github.com/acme/shop/pull/${number}`, ...extra });
+const node = (number, extra = {}) => {
+  const { latestReviews = [], reviewRequests = [{ __typename: "User", login: "mike" }], statusCheckRollup = [], headRefName: _head, isCrossRepository: _cross, ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
+  return { ...rest, latestReviews: { nodes: latestReviews }, reviewRequests: { nodes: reviewRequests.map((r) => ({ requestedReviewer: r })) }, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: statusCheckRollup } } } }] } };
+};
 const review = (login, state) => ({ author: { login }, state });
 const FOUR = { latestReviews: [review("ada", "APPROVED"), review("bob", "CHANGES_REQUESTED"), review("cy", "COMMENTED")], reviewRequests: [{ __typename: "User", login: "dee" }] };
 const FEATURE_PR = headKey(SHOP, "feature");
@@ -842,6 +853,7 @@ const CARD = `card-${FEATURE_PR}`;
 const without = (log, ...keys) => JSON.stringify(log.filter(([k]) => !["id", ...keys].includes(k)));
 const marks = (id) => globalThis.ids.filter((one) => one?.startsWith(`${id}-pr`) || one?.startsWith(`${id}-face-`));
 
+const FILTER_ROW = "glass-sidebar-filter";
 const cardIds = () => globalThis.ids.filter((id) => /^card-\[/.test(id ?? "") && !id.slice(5).includes("-"));
 
 test("a checkout whose branch has an open pull request gets a card whose pill holds only its number, and a checkout with none gets no card", async () => {
@@ -2274,16 +2286,17 @@ test("ring entries clamp their figure and drop a colour that is not a colour", (
   assert.deepEqual(usageRings(undefined), []);
 });
 
-const ATTENTION = ["needs", "changes", "ready", "review", "draft"];
+const ATTENTION = ["needs", "asked", "changes", "ready", "review", "draft"];
 const cardOf = (branch) => `card-${headKey(SHOP, branch)}`;
 const feedFixture = () => {
-  const extra = { needs: {}, changes: { reviewDecision: "CHANGES_REQUESTED" }, ready: { reviewDecision: "APPROVED", statusCheckRollup: [run_("SUCCESS")] }, review: {}, draft: { isDraft: true } };
-  const status = { needs: "blocked", changes: "working", ready: "idle", review: "done", draft: "idle" };
+  const extra = { needs: {}, asked: { author: { login: "sam" } }, changes: { reviewDecision: "CHANGES_REQUESTED" }, ready: { reviewDecision: "APPROVED", statusCheckRollup: [run_("SUCCESS")] }, review: {}, draft: { isDraft: true } };
+  const status = { needs: "blocked", asked: "idle", changes: "working", ready: "idle", review: "done", draft: "idle" };
   livePanes = [...ATTENTION].reverse().map((b) => pane(`q${b}`, "a1", { cwd: `/wt/shop/${b}`, branch: b, status: status[b], title: `work on ${b}`, program: agent() }));
   ATTENTION.forEach((b, i) => {
     repos[`/wt/shop/${b}`] = { top: `/wt/shop/${b}`, dir: `/r/shop/.git/worktrees/${b}`, common: "/r/shop/.git", head: `refs/heads/${b}` };
     prs[b] = [open(100 + i, { headRefName: b, title: `Change ${b}`, ...extra[b] })];
   });
+  found.review = [node(100 + ATTENTION.indexOf("asked"), { title: "Change asked" })];
 };
 const faceOf = (id) => kids(globalThis.logs.get(id)).find((log) => log.some(([k]) => k === "border_l"));
 const edgeOf = (id) => faceOf(id).find(([k]) => k === "border_color")[1];
@@ -2417,8 +2430,11 @@ test("a click or Enter on a card goes to its pane that needs you, else to its la
   draw(view);
   click(CARD);
   assert.deepEqual(commands, [["space.select", { id: "s2" }], ["tab.select", { id: "b1" }], ["pane.focus", { pane: "p7" }]]);
+  commands = [];
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(CARD));
   press(view, "enter");
-  assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "p7" }]);
+  assert.deepEqual(commands, [["space.select", { id: "s2" }], ["tab.select", { id: "b1" }], ["pane.focus", { pane: "p7" }]]);
   liveAgents = liveAgents.map((a) => (a.pane === "p5" ? { ...a, since: NOW - 1000 } : a));
   draw(view);
   click(CARD);
@@ -2448,6 +2464,7 @@ test("a card's pane icons are status marks only, with no click, button or keyboa
     assert.ok(!globalThis.labels.has(id), pane);
     assert.ok(!globalThis.logs.get(id).some(([k]) => ["role", "on_click", "on_mouse_down", "cursor_pointer"].includes(k)), pane);
   }
+  press(view, "down");
   assert.ok(globalThis.tracked.includes(CARD));
   press(view, "down");
   assert.ok(globalThis.tracked.includes(`line-${MAIN}`));
@@ -2516,12 +2533,318 @@ test("on both Glass themes every card edge and checks mark passes 3:1, and the l
       if (globalThis.logs.has(`${id}-conflicts`)) seen.texts.add(colorOf(globalThis.logs.get(`${id}-conflicts`)));
       if (globalThis.logs.has(`${id}-branch`)) for (const log of kids(globalThis.logs.get(`${id}-branch`)).filter((l) => textsIn(l).some((x) => /^\D\d+$/.test(x)))) seen.texts.add(colorOf(log));
     }
-    assert.equal(seen.edges.size, 5, name);
+    assert.equal(seen.edges.size, ATTENTION.length, name);
     assert.equal(seen.marks.size, 3, name);
     assert.equal(seen.texts.size, 3, name);
     for (const ground of grounds) {
       for (const color of [...seen.edges, ...seen.marks]) assert.ok(contrast(color, ground) >= 3, `${name} ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
       for (const color of seen.texts) assert.ok(contrast(color, ground) >= 4.5, `${name} ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
     }
+  }
+});
+
+const urlOf = (number, repo = "acme/web") => `https://github.com/${repo}/pull/${number}`;
+const away = (number, repo = "acme/web") => `card-${JSON.stringify([urlOf(number, repo)])}`;
+const mine = (number, extra = {}) => node(number, { author: { login: "mike" }, reviewRequests: [], url: urlOf(number), title: `Mine ${number}`, ...extra });
+const asked = (number, extra = {}) => node(number, { url: urlOf(number), title: `Asked ${number}`, ...extra });
+const chipCount = (name) => textsIn(globalThis.logs.get(`filter-${name}-count`)).join("");
+
+test("Mike's open pull requests with no pane show as cards marked as having no pane, sorted with the others by attention, and one that already has a card shows once", async () => {
+  prs.feature = [open(412)];
+  found.mine = [mine(7, { reviewDecision: "APPROVED", statusCheckRollup: [run_("SUCCESS")] }), mine(8, { isDraft: true }), node(412, { author: { login: "mike" }, reviewRequests: [], title: "Port the parser again" })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.deepEqual(cardIds(), [away(7), CARD, away(8)]);
+  for (const id of [away(7), away(8)]) {
+    assert.ok(globalThis.logs.has(`${id}-away`), id);
+    assert.ok(globalThis.labels.get(id).includes(AWAY), id);
+    assert.ok(globalThis.labels.get(id).includes("acme/web"), id);
+    assert.match(textsIn(globalThis.logs.get(`${id}-pr`)).join(""), /\d/);
+  }
+  assert.ok(!globalThis.logs.has(`${CARD}-away`));
+  assert.ok(!globalThis.labels.get(CARD).includes(AWAY));
+  assert.equal(cardIds().filter((id) => globalThis.labels.get(id).includes("#412")).length, 1);
+});
+
+test("a pull request with no pane is drawn as a card with its title, time, checks, lines and reviewers in place of a branch and panes", async () => {
+  found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], statusCheckRollup: [run_("FAILURE")], mergeable: "CONFLICTING" })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const id = away(7);
+  assert.ok(textsIn(globalThis.logs.get(id)).includes("Mine 7"));
+  assert.ok(textsIn(globalThis.logs.get(id)).includes(age(3600000)));
+  for (const part of ["checks", "conflicts", "face-0", "branch", "away"]) assert.ok(globalThis.logs.has(`${id}-${part}`), part);
+  assert.ok(textsIn(globalThis.logs.get(`${id}-branch`)).some((text) => text.includes("acme/web")));
+  assert.ok(!svgsIn(globalThis.logs.get(`${id}-branch`)).includes(BRANCH));
+  assert.ok(!globalThis.ids.some((one) => one?.startsWith("card-pane-") && holds(globalThis.logs.get(id), one)));
+});
+
+test("open pull requests that ask for Mike's review show as to-review cards after one where an agent needs you and before Mike's own, and name their author", async () => {
+  feedFixture();
+  found.review = [...found.review, asked(31, { author: { login: "sam" } })];
+  found.mine = [mine(9, { reviewDecision: "CHANGES_REQUESTED" })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const ids = cardIds();
+  assert.equal(ids[0], cardOf("needs"));
+  assert.deepEqual(new Set(ids.slice(1, 3)), new Set([away(31), cardOf("asked")]));
+  assert.ok(ids.indexOf(away(9)) > ids.indexOf(away(31)));
+  for (const id of [away(31), cardOf("asked")]) assert.ok(globalThis.labels.get(id).startsWith(REASON.asked), id);
+  assert.ok(!globalThis.labels.get(away(9)).includes(REASON.asked));
+  assert.ok(globalThis.labels.get(away(31)).includes("sam"));
+  assert.ok(textsIn(globalThis.logs.get(`${away(31)}-branch`)).some((text) => text.includes("sam")));
+  assert.equal(edgeOf(away(31)), edgeOf(cardOf("asked")));
+  assert.notEqual(edgeOf(away(31)), edgeOf(away(9)));
+});
+
+test("a pull request that asks for review where an agent of Mike's needs him still sorts as needs you", () => {
+  const pr = { draft: false, review: null, checks: null, conflicts: false };
+  assert.equal(reasonOf(pr, [{ status: "blocked" }], "review"), "needs");
+  assert.equal(reasonOf(pr, [{ status: "idle" }], "review"), "asked");
+  assert.equal(reasonOf({ ...pr, review: "changes" }, [], "review"), "asked");
+  assert.equal(reasonOf({ ...pr, review: "changes" }, [], "mine"), "changes");
+});
+
+test("the GitHub search only reads: one GraphQL query, never a mutation, for Mike's open pull requests and the open ones that request his review, a team's included, capped in count", async () => {
+  const { tick } = await mount();
+  await tick();
+  assert.equal(searches.length, 1);
+  const [args, options] = searches[0];
+  assert.deepEqual(args.slice(0, 3), ["api", "graphql", "-f"]);
+  assert.equal(args.length, 4);
+  assert.equal(args[3], `query=${QUERY}`);
+  assert.match(QUERY, /^query \{/);
+  assert.doesNotMatch(QUERY, /\b(mutation|subscription)\b/i);
+  assert.match(QUERY, /is:pr is:open[^"]* author:@me/);
+  assert.match(QUERY, /is:pr is:open[^"]* review-requested:@me/);
+  assert.doesNotMatch(QUERY, /user-review-requested/);
+  assert.equal((QUERY.match(new RegExp(`type: ISSUE, first: ${CAP}\\)`, "g")) ?? []).length, 2);
+  assert.equal(options.on, null);
+  assert.ok(Number.isFinite(options.timeout) && options.timeout > 0);
+});
+
+test("no more search results than the cap show, and a result that is not a pull request with a pull request address shows nothing", async () => {
+  found.mine = [{}, mine(5, { url: "https://github.com/acme/web/issues/5" }), mine(6, { url: "javascript:alert(1)" }), mine(4, { url: urlOf(40) }), ...Array.from({ length: CAP + 5 }, (_, i) => mine(200 + i))];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const ids = cardIds();
+  assert.ok(!ids.includes(away(5)) && !ids.includes(away(6)) && !ids.includes(away(4)) && !ids.includes(away(40)));
+  assert.equal(ids.length, CAP - 4);
+  store.set(SEARCH, { mine: Array.from({ length: CAP + 5 }, (_, i) => ({ number: 300 + i, draft: false, title: "T", reviewers: [], url: urlOf(300 + i) })), review: "x" });
+  const peek = await mount("peek");
+  shownLayout = tree(RAIL);
+  draw(peek.view);
+  assert.equal(cardIds().length, CAP);
+});
+
+test("the search runs again only after the refresh interval, only while the window shows, never from the control row or the hover overlay, and a call that has not answered holds back no drawing", async () => {
+  const top = await mount("top");
+  await top.tick();
+  shownLayout = tree(RAIL);
+  const peek = await mount("peek");
+  await peek.tick();
+  assert.equal(searches.length, 0);
+  shownLayout = tree();
+  const { tick } = await mount();
+  await tick();
+  assert.equal(searches.length, 1);
+  Date.now = () => NOW + EVERY - 1;
+  await tick();
+  assert.equal(searches.length, 1);
+  Date.now = () => NOW + EVERY;
+  await tick();
+  assert.equal(searches.length, 2);
+  shownWindow = { ...shownWindow, visible: false };
+  Date.now = () => NOW + 3 * EVERY;
+  await tick();
+  assert.equal(searches.length, 2);
+  globalThis.host.exec = ((real) => async (command, args, options) => {
+    if (command !== "gh" || args[0] !== "api") return real(command, args, options);
+    searches.push([args, options]);
+    return new Promise(() => {});
+  })(globalThis.host.exec);
+  shownWindow = { ...shownWindow, visible: true };
+  prs.feature = [open(412)];
+  const held = await mount();
+  await held.tick();
+  draw(held.view);
+  assert.deepEqual(cardIds(), [CARD]);
+  const waiting = searches.length;
+  Date.now = () => NOW + 9 * EVERY;
+  await held.tick();
+  assert.equal(searches.length, waiting);
+});
+
+for (const [why, answer] of [
+  ["gh is missing or the machine is away", async () => { throw new Error("spawn gh ENOENT"); }],
+  ["gh is signed out", async () => ({ code: 1, stdout: "", stderr: "To get started with GitHub CLI, please run:  gh auth login" })],
+  ["gh answers with something that is not JSON", async () => ({ code: 0, stdout: "<html>", stderr: "" })],
+  ["gh answers without both searches", async () => ({ code: 0, stdout: JSON.stringify({ data: { mine: { nodes: [] } } }), stderr: "" })],
+]) {
+  test(`when ${why}, no card without a pane and no to-review card shows, with no error, and those shown before go away`, async () => {
+    found.mine = [mine(7)];
+    found.review = [asked(31)];
+    const { view, tick } = await mount();
+    await tick();
+    draw(view);
+    assert.deepEqual(cardIds().sort(), [away(7), away(31)].sort());
+    globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" ? answer() : real(command, args, options)))(globalThis.host.exec);
+    Date.now = () => NOW + EVERY;
+    await tick();
+    draw(view);
+    assert.deepEqual(cardIds(), []);
+    assert.deepEqual(store.get(SEARCH), { mine: [], review: [] });
+    assert.ok(!globalThis.ids.includes(FILTER_ROW));
+    assert.ok(!globalThis.texts.some(([, text]) => /gh|auth|ENOENT|html/i.test(text)));
+  });
+}
+
+test("a click or Enter on a card with no pane opens its pull request in the browser and moves no pane, in the list and in the rail", async () => {
+  found.mine = [mine(7)];
+  const { view, focus, tick } = await mount();
+  await tick();
+  focus.focus();
+  draw(view);
+  click(away(7));
+  assert.deepEqual(opened, [urlOf(7)]);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(away(7)));
+  press(view, "enter");
+  assert.deepEqual(opened, [urlOf(7), urlOf(7)]);
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.ok(globalThis.logs.has(`rail-pr-away-${JSON.stringify([urlOf(7)])}`));
+  click(`rail-pr-${JSON.stringify([urlOf(7)])}`);
+  assert.deepEqual(opened, [urlOf(7), urlOf(7), urlOf(7)]);
+  assert.deepEqual(commands, []);
+});
+
+test("the All, Mine and To review chips sit above the cards with each one's count, and each shows only its cards in the list and the rail", async () => {
+  prs.feature = [open(412)];
+  found.mine = [mine(7)];
+  found.review = [asked(31), asked(32)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(before(FILTER_ROW, away(31)));
+  assert.deepEqual(FILTERS.map(chipCount), ["4", "2", "2"]);
+  const shown = () => new Set(cardIds());
+  assert.deepEqual(shown(), new Set([CARD, away(7), away(31), away(32)]));
+  click("filter-mine");
+  assert.equal(store.get(FILTER), "mine");
+  draw(view);
+  assert.deepEqual(shown(), new Set([CARD, away(7)]));
+  assert.deepEqual(FILTERS.map(chipCount), ["4", "2", "2"]);
+  click("filter-review");
+  draw(view);
+  assert.deepEqual(shown(), new Set([away(31), away(32)]));
+  assert.ok(globalThis.ids.includes(`line-${MAIN}`));
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.deepEqual(globalThis.ids.filter((id) => /^rail-pr-\[[^\]]*\]$/.test(id ?? "")).sort(), [away(31), away(32)].map((id) => `rail-pr-${id.slice(5)}`).sort());
+  shownLayout = tree();
+  draw(view);
+  click("filter-all");
+  draw(view);
+  assert.deepEqual(shown(), new Set([CARD, away(7), away(31), away(32)]));
+});
+
+test("each chip has a spoken label with its count and says which one is chosen, and no chips show while there is no pull request card", async () => {
+  found.mine = [mine(7)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  for (const name of FILTERS) assert.match(globalThis.labels.get(`filter-${name}`), new RegExp(chipCount(name)), name);
+  assert.equal(new Set(FILTERS.map((name) => globalThis.labels.get(`filter-${name}`))).size, 3);
+  const chosen = () => FILTERS.filter((name) => globalThis.logs.get(`filter-${name}`).some(([k, v]) => k === "aria_selected" && v === true));
+  assert.deepEqual(chosen(), ["all"]);
+  click("filter-mine");
+  draw(view);
+  assert.deepEqual(chosen(), ["mine"]);
+  found.mine = [];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  draw(view);
+  assert.ok(!globalThis.ids.includes(FILTER_ROW));
+});
+
+test("the keyboard reaches the chips first: Right and Left move the choice, Enter moves it on, and Down goes on to the cards", async () => {
+  prs.feature = [open(412)];
+  found.review = [asked(31)];
+  const { view, focus, tick } = await mount();
+  await tick();
+  focus.focus();
+  draw(view);
+  assert.ok(globalThis.tracked.includes(FILTER_ROW));
+  const steps = [];
+  for (const key of ["right", "right", "right", "left", "left", "left", "enter", "enter", "enter"]) {
+    press(view, key);
+    steps.push(store.get(FILTER) ?? "all");
+    assert.ok(globalThis.tracked.includes(FILTER_ROW), key);
+  }
+  assert.deepEqual(steps, ["mine", "review", "review", "mine", "all", "all", "mine", "review", "all"]);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(away(31)));
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(CARD));
+});
+
+test("the chosen chip is shared state, so it survives a restart and the hover overlay shows the same choice, and a saved choice it does not know shows all", async () => {
+  prs.feature = [open(412)];
+  found.review = [asked(31)];
+  const first = await mount();
+  await first.tick();
+  draw(first.view);
+  click("filter-review");
+  assert.equal(store.get(FILTER), "review");
+  const again = await mount();
+  await again.tick();
+  draw(again.view);
+  assert.deepEqual(cardIds(), [away(31)]);
+  shownLayout = tree(RAIL);
+  const peek = await mount("peek");
+  draw(peek.view);
+  assert.deepEqual(cardIds(), [away(31)]);
+  for (const saved of ["nope", 3, null, ["mine"]]) {
+    store.set(FILTER, saved);
+    draw(peek.view);
+    assert.deepEqual(new Set(cardIds()), new Set([CARD, away(31)]), JSON.stringify(saved));
+  }
+});
+
+test("a reviewer on a pull request with no pane gets the avatar download a reviewer of a local pull request gets", async () => {
+  found.review = [asked(31, { latestReviews: [review("ada", "APPROVED")] })];
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  assert.ok(fetched().includes("ada"));
+});
+
+test("on both Glass themes the chips' words and counts pass 4.5:1 on their own grounds, and a card's repo line passes 4.5:1 and its no-pane mark 3:1, on a card", async () => {
+  for (const name of ["light", "dark"]) {
+    const t = fullTheme(name);
+    globalThis.host.theme = () => t;
+    found.mine = [mine(7)];
+    found.review = [asked(31)];
+    store.set(FILTER, "all");
+    const { view, tick } = await mount();
+    await tick();
+    draw(view);
+    const card = blend(t.hover, t.surface), chosenGround = t.surface;
+    for (const chip of FILTERS) {
+      const log = globalThis.logs.get(`filter-${chip}`), chosen = log.some(([k, v]) => k === "aria_selected" && v === true);
+      const ground = chosen ? chosenGround : card;
+      for (const color of [colorOf(log), colorOf(globalThis.logs.get(`filter-${chip}-count`))]) {
+        assert.ok(contrast(color, ground) >= 4.5, `${name} ${chip} ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
+      }
+    }
+    const repoLine = colorOf(globalThis.logs.get(`${away(7)}-branch`));
+    assert.ok(contrast(repoLine, card) >= 4.5, `${name} repo line ${repoLine}`);
+    const glyphColor = colorOf(kids(globalThis.logs.get(`${away(7)}-away`))[0]);
+    for (const ground of [card, t.surface]) assert.ok(contrast(glyphColor, ground) >= 3, `${name} no-pane mark ${glyphColor} on ${ground}`);
   }
 });

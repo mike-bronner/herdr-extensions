@@ -1,10 +1,10 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, closeOverlay, layout, nextCommand, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, theme, updates, window } from "herdr";
-import { COLORS, WIDTH, age, collapse, collapsed, expand, gather, isOpen, markFill, openProjects, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { HALO, REASON, STATUS, checksMark, checksWords, diffWords, edgeColor, faceLabel, glyph, grounded, halo, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, usageRing, veil } from "./look.js";
+import { COLORS, FILTERS, WIDTH, age, collapse, collapsed, expand, filterOf, filtered, gather, isOpen, markFill, openProjects, setFilter, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
+import { AWAY, HALO, REASON, STATUS, awayMark, checksMark, checksWords, diffWords, edgeColor, faceLabel, glyph, grounded, halo, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, usageRing, veil } from "./look.js";
 import { Checkouts, places } from "./repos.js";
-import { PULLS, Pulls, headKey, pullOf } from "./pulls.js";
+import { PULLS, Pulls, SEARCH, Search, headKey, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 
 const PARTS = ["top", "list", "peek"];
@@ -21,8 +21,12 @@ const lineWords = (card, line) => [...(card.repo ? [kindWord(line.main), branchN
 const lineLabel = (card, line, open) => [card.name, ...lineWords(card, line), folded(line, open)].filter(Boolean).join(", ");
 const repoLabel = (card, open) => [card.name, ...card.lines.map(l => lineWords(card, l).filter(Boolean).join(" ")), card.rows.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
 const rowLabel = r => [r.title, ...(r.checkout ? [r.card.name, kindWord(r.checkout.main), branchName(r)] : [r.project]), STATUS[r.status]].filter(Boolean).join(", ");
-const cardLabel = card => [REASON[card.reason], prLabel(card.pr), card.pr.title, card.name, kindWord(card.main), card.branch, checksWords(card.pr.checks),
-  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`)].filter(Boolean).join(", ");
+const byWho = card => card.kind === "review" && card.pr.author ? `by ${card.pr.author}` : null;
+const cardLabel = card => [REASON[card.reason], prLabel(card.pr), card.pr.title, card.url ? card.repo : card.name, byWho(card), kindWord(card.main), card.branch, checksWords(card.pr.checks),
+  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? AWAY : null].filter(Boolean).join(", ");
+const cardAct = card => card.url ? cx => cx.open_url(card.url) : () => showPane(card.lead);
+const CHIP = { all: "All", mine: "Mine", review: "To review" };
+const step = (filter, by) => FILTERS[Math.min(Math.max(FILTERS.indexOf(filter) + by, 0), FILTERS.length - 1)];
 const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "machines" } });
 
 export default class GlassSidebar extends View {
@@ -38,6 +42,7 @@ export default class GlassSidebar extends View {
     this.widths = new Map();
     this.git = new Checkouts();
     this.pulls = new Pulls();
+    this.search = new Search();
     this.avatars = new Avatars(shared(AVATARS));
     if (checking() || !this.part) return;
     if (this.part !== "top") {
@@ -82,11 +87,17 @@ export default class GlassSidebar extends View {
       await this.pulls.look(head);
       publish();
     });
+    if (this.search.due(Date.now())) cx.spawn(async () => {
+      await this.search.look();
+      const found = this.search.shown();
+      if (JSON.stringify(found) !== JSON.stringify(shared(SEARCH) ?? {})) setShared(SEARCH, found);
+    });
     this.fetchFaces(cx);
   }
 
   fetchFaces(cx) {
-    const logins = new Set(Object.values(this.pulls.shown()).flatMap(pr => pr.reviewers.map(loginOf)).filter(Boolean));
+    const found = this.search.shown(), all = [...Object.values(this.pulls.shown()), ...found.mine, ...found.review];
+    const logins = new Set(all.flatMap(pr => pr.reviewers.map(loginOf)).filter(Boolean));
     for (const login of this.avatars.due(logins, Date.now())) cx.spawn(async () => {
       await this.avatars.fetch(login);
       const shown = this.avatars.shown();
@@ -109,7 +120,7 @@ export default class GlassSidebar extends View {
     if (m.control || m.alt || m.platform || m.function || !this.stops.length) return;
     const vertical = this.part !== "top", last = this.stops.length - 1, here = this.stops[this.at];
     const forward = vertical ? "down" : "right", back = vertical ? "up" : "left";
-    if (e.key === "enter" || e.key === "space") here.act();
+    if (e.key === "enter" || e.key === "space") here.act(cx);
     else if (e.key === "escape") run("pane.go", { direction: "right" });
     else if (e.key === forward && this.at < last) this.at++;
     else if (e.key === back && this.at > 0) this.at--;
@@ -142,7 +153,7 @@ export default class GlassSidebar extends View {
   pressable(t, id, face, radius, label, act, tip) {
     return halo(div().id(id).flex_none(), this.holder() === id, radius, t, this.focus).child(face)
       .cursor_pointer().role("button").accessibility_label(label).when(Boolean(tip), el => el.tooltip(tip))
-      .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); act(); });
+      .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); act(cx); });
   }
 
   fits(id, side, width, cx) {
@@ -273,17 +284,17 @@ export default class GlassSidebar extends View {
   }
 
   prCard(t, card, now, colors) {
-    const id = `card-${card.key}`, pr = card.pr, faces = reviewerFaces(t, pr, id);
+    const id = `card-${card.key}`, pr = card.pr, faces = reviewerFaces(t, pr, id), away = Boolean(card.url);
     const head = h_flex().gap(6).items_center()
       .child(projectMark(t, card.mark, colors[card.mark.space], 14))
       .child(prPill(t, pr, `${id}-pr`))
       .child(this.title(id, pr.title).flex_1().text_size(12.5).font_medium().text_color(t.foreground));
     const checks = pr.checks && checksMark(t, pr.checks, `${id}-checks`);
-    const body = card.active ? v_flex().gap(4)
+    const body = card.active || away ? v_flex().gap(4)
       .child(head.when(Boolean(card.activity), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(age(now - card.activity)))))
       .child(h_flex().id(`${id}-branch`).gap(5).items_center().text_size(11).text_color(t.dim)
-        .child(this.checkoutMark(t, card.main))
-        .child(div().flex_1().min_w(0).truncate().child(card.branch))
+        .when(!away, el => el.child(this.checkoutMark(t, card.main)))
+        .child(div().flex_1().min_w(0).truncate().child(away ? [byWho(card), card.repo].filter(Boolean).join(" \u00b7 ") : card.branch))
         .when(Boolean(checks), el => el.child(checks))
         .when(pr.additions !== null && pr.deletions !== null, el => el
           .child(div().flex_none().text_color(t.ansi2).child(`+${pr.additions}`))
@@ -292,17 +303,36 @@ export default class GlassSidebar extends View {
       .child(h_flex().gap(4).items_center()
         .when(Boolean(faces), el => el.child(faces))
         .child(div().flex_1())
-        .children(this.cardPanes(t, card)))
+        .children(away ? [awayMark(t, `${id}-away`, 12)] : this.cardPanes(t, card)))
       : head.when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks)).children(this.cardPanes(t, card));
     const face = div().px(8).py(6).rounded(10).border_l(3).border_color(edgeColor(t, card.reason))
       .bg(card.rows.some(r => r.selected) ? t.background : t.hover).child(body);
-    return this.pressable(t, id, face, 10, cardLabel(card), () => showPane(card.lead), this.cut(id) && pr.title);
+    return this.pressable(t, id, face, 10, cardLabel(card), cardAct(card), this.cut(id) && pr.title);
+  }
+
+  chips(t, feed, filter) {
+    const id = "glass-sidebar-filter", counts = { all: feed.length, mine: filtered(feed, "mine").length, review: filtered(feed, "review").length };
+    const chip = name => div().id(`filter-${name}`).flex_none().flex().items_center().gap(5).h(22).px(9).rounded(11).text_size(12).cursor_pointer()
+      .role("radio_button").aria_selected(name === filter).accessibility_label(`${CHIP[name]}, ${counts[name]}`)
+      .when(name === filter, el => el.bg(t.background).font_semibold().text_color(t.foreground))
+      .when(name !== filter, el => el.text_color(t.muted).hover(s => s.bg(t.selected)))
+      .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); setFilter(name); })
+      .child(CHIP[name]).child(div().id(`filter-${name}-count`).text_color(t.dim).font_medium().child(String(counts[name])));
+    return halo(div().id(id).flex_none(), this.holder() === id, 13, t, this.focus)
+      .role("radio_group").accessibility_label(`Pull requests, showing ${CHIP[filter]}, ${counts[filter]}`)
+      .child(h_flex().p(2).gap(2).rounded(13).bg(t.hover).children(FILTERS.map(chip)));
+  }
+
+  filterStop(filter) {
+    return { id: "glass-sidebar-filter", act: () => setFilter(FILTERS[(FILTERS.indexOf(filter) + 1) % FILTERS.length]), fold: right => setFilter(step(filter, right ? 1 : -1)) };
   }
 
   entries(t, data, colors) {
     const open = openProjects(), now = Date.now(), out = [];
     const add = (draw, stops = []) => out.push({ draw, stops });
-    for (const card of data.feed) add(() => this.prCard(t, card, now, colors), [{ id: `card-${card.key}`, act: () => showPane(card.lead) }]);
+    const filter = filterOf();
+    if (data.feed.length) add(() => this.chips(t, data.feed, filter), [this.filterStop(filter)]);
+    for (const card of filtered(data.feed, filter)) add(() => this.prCard(t, card, now, colors), [{ id: `card-${card.key}`, act: cardAct(card) }]);
     if (data.cards.length) add(() => this.heading(t, "others", "Other panes", data.cards.reduce((n, c) => n + c.rows.length, 0)));
     for (const card of data.cards) {
       const color = colors[card.space], parts = [];
@@ -325,11 +355,10 @@ export default class GlassSidebar extends View {
     const where = places(all, ps);
     const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
     const saved = shared(PULLS), faces = shared(AVATARS);
-    const prOf = (repo, branch) => {
-      const pr = pullOf(saved, repo, branch);
-      return pr && { ...pr, reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
-    };
-    return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf }), colors };
+    const dressed = pr => pr && { ...pr, reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
+    const prOf = (repo, branch) => dressed(pullOf(saved, repo, branch));
+    const away = Object.fromEntries(Object.entries(searchOf(shared(SEARCH))).map(([kind, list]) => [kind, list.map(dressed)]));
+    return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, away }), colors };
   }
 
   order(data) {
@@ -372,7 +401,7 @@ export default class GlassSidebar extends View {
   }
 
   prTile(t, card, colors) {
-    const mark = card.active ? statusMark(t, card.lead.status) : null;
+    const mark = card.url ? awayMark(t, `rail-pr-away-${card.key}`, 10) : card.active ? statusMark(t, card.lead.status) : null;
     return v_flex().relative().w(36).flex_none().items_center().gap(2).py(4).rounded(10).border_l(3).border_color(edgeColor(t, card.reason))
       .bg(card.rows.some(r => r.selected) ? t.background : t.hover)
       .child(projectMark(t, card.mark, colors[card.mark.space], 14))
@@ -390,7 +419,7 @@ export default class GlassSidebar extends View {
     this.order(data);
     const open = openProjects(), controls = this.controls(false), rows = [];
     const add = (id, face, label, tip, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act, tip), stop: { id, act, fold } });
-    for (const card of data.feed) add(`rail-pr-${card.key}`, this.prTile(t, card, colors), cardLabel(card), card.pr.title, () => showPane(card.lead));
+    for (const card of filtered(data.feed, filterOf())) add(`rail-pr-${card.key}`, this.prTile(t, card, colors), cardLabel(card), card.pr.title, cardAct(card));
     if (rows.length && data.cards.length) rows.push({ draw: () => div().id("rail-gap").flex_none().h(6) });
     for (const card of data.cards) {
       const own = this.cardStop(card, open);

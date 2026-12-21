@@ -131,8 +131,14 @@ export function reviewerFaces(t, pr, id) {
     .children(pr.reviewers.map((r, i) => reviewerFace(t, r, `${id}-face-${i}`)));
 }
 
-export const REASON = { needs: "an agent needs you", changes: "changes requested", ready: "ready to merge", review: "in review", draft: "draft" };
-export const edgeColor = (t, reason) => ({ needs: t.blocked, changes: t.ansi1, ready: t.ansi2, review: t.ansi4 })[reason] ?? t.dim;
+export const REASON = { needs: "an agent needs you", asked: "asks for your review", changes: "changes requested", ready: "ready to merge", review: "in review", draft: "draft" };
+export const edgeColor = (t, reason) => ({ needs: t.blocked, asked: t.ansi5, changes: t.ansi1, ready: t.ansi2, review: t.ansi4 })[reason] ?? t.dim;
+
+export const AWAY = "No pane open, opens in the browser";
+
+export function awayMark(t, id, size) {
+  return div().id(id).flex_none().tooltip(AWAY).accessibility_label(AWAY).child(svg("mods/glass-sidebar/external-link.svg").size(size).flex_none().text_color(t.muted));
+}
 
 const CHECK = { passing: ["check", "ansi2", "checks passing"], failing: ["x", "ansi1", "checks failing"], running: ["clock", "working", "checks running"] };
 export const checksWords = checks => CHECK[checks]?.[2] ?? null;
