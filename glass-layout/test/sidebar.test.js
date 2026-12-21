@@ -51,7 +51,7 @@ const stubs = {
     export const Popup = { new: (id, trigger) => { if (kindOf(trigger) === null) throw new TypeError("Popup.new(id, trigger) expects an element"); return make("popup", id).child(trigger); } };
     export const Avatar = { new: () => make("avatar") }; export const AvatarImage = { new: (path) => make("avatar_image", path) }; export const AvatarFallback = { new: () => make("avatar_fallback") };`,
   "fs/promises": ["exists", "mkdir", "readFile", "unlink", "writeFile"].map((name) => `export const ${name} = (...a) => globalThis.host.fs.${name}(...a);`).join("\n"),
-  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "knownAgents", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "terminals", "theme", "updates", "window"]
+  herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "layout", "machines", "nextCommand", "openOverlay", "panes", "props", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "terminals", "theme", "updates", "window"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
@@ -64,7 +64,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, REASONS, age, collapsed, countText, expand, filtered, gather, leadOf, paneTitle, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, REASON, STATUS, veil, lifted, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, RETRY, WAIT, readWorktrees, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { CAP, DETAILS, EVERY, PULLS, QUERY, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
@@ -93,7 +93,7 @@ const gitAnswer = (args, hit) => {
 
 const HOME = "/herdr-test-home";
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
-let liveMachines, disk, downloads, faces, repos, looks, asks, prs, searches, found, opened, lookups, threads, copied, known, starts, notes, livePanes, liveSpaces, liveAgents, liveTerminals, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
+let liveMachines, disk, downloads, faces, repos, looks, asks, prs, searches, found, opened, lookups, threads, copied, livePanes, liveSpaces, liveAgents, liveTerminals, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
 
 beforeEach(() => {
   livePanes = [
@@ -123,9 +123,6 @@ beforeEach(() => {
   lookups = [];
   threads = {};
   copied = [];
-  known = [{ key: "claude", name: "Claude Code", run: ["claude"], installed: true }];
-  starts = [];
-  notes = [];
   liveAgents = [
     { pane: "p1", address: "a-p1", since: NOW - 5 * 60000 },
     { pane: "p3", address: "a-p3", since: NOW - 2 * 3600000 },
@@ -193,8 +190,6 @@ beforeEach(() => {
       looks.push([command, args, options]);
       return gitAnswer(args, repos[options.cwd]);
     },
-    knownAgents: async (options) => { starts.push(options); if (known instanceof Error) throw known; return known; },
-    notify: (note) => notes.push(note),
     openOverlay: (spec) => `overlay-${overlays.push(spec)}`,
     panes: () => livePanes,
     props: () => shownProps,
@@ -217,13 +212,12 @@ async function mount(part = "list", extra = {}) {
   shownProps = { part, ...extra };
   const focus = { on: false, is_focused() { return this.on; }, focus() { this.on = true; } };
   const view = new GlassSidebar();
-  const timers = [], waits = [];
-  const cx = { focus_handle: () => focus, notify() {}, spawn: (task) => task(cx), timer: { every: (_ms, fn) => timers.push(fn), after: (ms, fn) => { const wait = { ms, fn, cancelled: false, cancel() { this.cancelled = true; } }; waits.push(wait); return wait; } } };
+  const timers = [];
+  const cx = { focus_handle: () => focus, notify() {}, spawn: (task) => task(cx), timer: { every: (_ms, fn) => timers.push(fn) } };
   view.init(null, cx);
   await settle();
   const tick = async () => { timers.forEach((fn) => fn(cx)); await settle(); };
-  const later = () => { for (const wait of waits.splice(0)) if (!wait.cancelled) wait.fn(cx); };
-  return { view, focus, tick, cx, later, waits };
+  return { view, focus, tick, cx };
 }
 
 function draw(view) {
@@ -2299,11 +2293,6 @@ test("the hover overlay's fill falls back to the theme's popover when the surfac
   for (const surface of ["#123456", "#123456cc", "#ABCDEF"]) assert.notEqual(veil({ surface, popover: "#popover" }), "#popover", surface);
 });
 
-test("the full card's fill keeps the theme's popover when it is not a hex colour, and makes it translucent when it is one", () => {
-  for (const popover of [undefined, null, "", "transparent", "rgb(1, 2, 3)", "#abc", "#12345", "#1234567"]) assert.equal(lifted({ popover }), popover, String(popover));
-  for (const popover of ["#123456", "#123456ff", "#ABCDEF"]) assert.match(lifted({ popover }), /^#[0-9a-f]{6}(?!ff)[0-9a-f]{2}$/i, popover);
-});
-
 test("the hover overlay closes itself and draws nothing once the sidebar is open again", async () => {
   const { view } = await mount("peek", { overlay: "o1" });
   draw(view);
@@ -2681,7 +2670,7 @@ const cardFills = () => {
   return [...segmentsOf(...parts), ...faces].map(fillOf);
 };
 
-test("on both Glass themes every card ground in the open sidebar, the full card, the rail and the hover overlay is translucent and, laid over the glass behind the sidebar, lighter than it", async () => {
+test("on both Glass themes every card ground in the open sidebar, the rail and the hover overlay is translucent and, laid over the glass behind the sidebar, lighter than it", async () => {
   for (const name of ["light", "dark"]) {
     const t = fullTheme(name);
     globalThis.host.theme = () => t;
@@ -2695,14 +2684,10 @@ test("on both Glass themes every card ground in the open sidebar, the full card,
     };
     cardsFixture();
     shownLayout = tree();
-    const { view, tick, cx, later } = await mount();
+    const { view, tick } = await mount();
     await tick();
     draw(view);
     check("the open sidebar", cardFills(), ATTENTION.length + 5);
-    hover(cardOf("needs"), true, cx);
-    later();
-    draw(view);
-    check("the full card", [fillOf(globalThis.logs.get(`${cardOf("needs")}-hover`))], 1);
     shownLayout = tree(RAIL);
     draw(view);
     check("the rail", cardFills(), ATTENTION.length + 3);
@@ -3335,12 +3320,10 @@ test("on both Glass themes the chips' words and counts pass 4.5:1 on their own g
   }
 });
 
-const HOVER = `${CARD}-hover`;
 const issue = (number, repo = "acme/shop") => ({ number, url: `https://github.com/${repo}/issues/${number}` });
 const thread = (...states) => ({ totalCount: states.length, nodes: states.map((isResolved) => ({ isResolved })) });
 const detail = (resolved, behind) => ({ reviewThreads: thread(...resolved), headRef: behind === null ? null : { compare: { aheadBy: behind } } });
-const factText = (key, id = HOVER) => textsIn(globalThis.logs.get(`${id}-${key}`) ?? []).join(" ");
-const hover = (id, on, cx) => globalThis.hovers.get(id)(on, cx);
+const counted = (field, ...values) => values.map((n) => ({ threads: threadWords, behind: behindWords })[field]({ [field]: n, base: "main" }));
 
 async function shownCard(extra = {}) {
   prs.feature = [open(412, { additions: 412, deletions: 88, mergeable: "CONFLICTING", closingIssuesReferences: [issue(99)], ...extra })];
@@ -3452,17 +3435,15 @@ test("readDetails counts unresolved threads only when GitHub listed them all, re
 });
 
 for (const [why, stdout] of [["prints nothing", ""], ["prints no JSON", "<html>"], ["prints JSON with no data", JSON.stringify({ errors: [{ message: "Could not resolve" }] })]]) {
-  test(`a details call that exits non-zero and ${why} shares no details, so the full card leaves out threads and behind base while it keeps every other field`, async () => {
+  test(`a details call that exits non-zero and ${why} shares no details, so the card's spoken label leaves out threads and behind base while it keeps every other field`, async () => {
     let refused = 0;
     globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (refused++, { code: 1, stdout, stderr: "gh: Could not resolve" }) : real(command, args, options)))(globalThis.host.exec);
-    const { view, cx, later } = await shownCard();
+    await shownCard();
     assert.equal(refused, 1);
     assert.deepEqual(store.get(DETAILS) ?? {}, {});
-    hover(CARD, true, cx);
-    later();
-    draw(view);
-    for (const key of ["repo", "size", "conflicts", "issue"]) assert.ok(globalThis.ids.includes(`${HOVER}-${key}`), key);
-    for (const key of ["threads", "behind"]) assert.ok(!globalThis.ids.includes(`${HOVER}-${key}`), key);
+    const label = globalThis.labels.get(CARD);
+    for (const words of [diffWords({ additions: 412, deletions: 88 }), issueWords({ issue: issue(99) })]) assert.ok(label.includes(words), words);
+    for (const words of [...counted("threads", 0, 2), ...counted("behind", 0, 7)]) assert.ok(!label.includes(words), words);
   });
 }
 
@@ -3472,21 +3453,12 @@ test("a details call that exits non-zero with an error for one pull request keep
   globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}`
     ? (lookups.push([args, options]), { code: 1, stdout: JSON.stringify({ data: { p0: detail([false, false, true], 7), p1: null }, errors }), stderr: "gh: Could not resolve" })
     : real(command, args, options)))(globalThis.host.exec);
-  const { view, cx, later } = await shownCard();
+  await shownCard();
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0][0].filter((a) => /^i\d=/.test(a)), ["i0=PR_412", "i1=PR_7"]);
   assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7 } });
-  hover(CARD, true, cx);
-  later();
-  draw(view);
-  assert.match(factText("threads"), /\b2\b/);
-  assert.match(factText("behind"), /\b7\b/);
-  hover(CARD, false, cx);
-  hover(away(7), true, cx);
-  later();
-  draw(view);
-  assert.ok(globalThis.ids.includes(`${away(7)}-hover`));
-  for (const key of ["threads", "behind"]) assert.ok(!globalThis.ids.includes(`${away(7)}-hover-${key}`), key);
+  for (const words of [...counted("threads", 2), ...counted("behind", 7)]) assert.ok(globalThis.labels.get(CARD).includes(words), words);
+  for (const words of [...counted("threads", 0, 1, 2), ...counted("behind", 0, 1, 7)]) assert.ok(!globalThis.labels.get(away(7)).includes(words), words);
 });
 
 const holdBranch = (branch) => {
@@ -3530,48 +3502,11 @@ test("the details call waits while git has not answered for a place, and runs on
   assert.equal(lookups.length, 1);
 });
 
-test("the full card opens 500 ms after the pointer rests on a card and closes 300 ms after the pointer leaves", async () => {
-  const { view, cx, later, waits } = await shownCard();
-  let from = waits.length;
-  hover(CARD, true, cx);
-  assert.deepEqual(waits.slice(from).map((w) => w.ms), [500]);
-  draw(view);
-  assert.ok(!globalThis.ids.includes(HOVER));
-  later();
-  draw(view);
-  assert.ok(globalThis.ids.includes(HOVER));
-  from = waits.length;
-  hover(CARD, false, cx);
-  assert.deepEqual(waits.slice(from).map((w) => w.ms), [300]);
-  draw(view);
-  assert.ok(globalThis.ids.includes(HOVER));
-  later();
-  draw(view);
-  assert.ok(!globalThis.ids.includes(HOVER));
+test("a pull request card's spoken label names its size, unresolved threads, behind base and the linked issue", async () => {
+  await shownCard();
+  const label = globalThis.labels.get(CARD);
+  for (const words of [diffWords({ additions: 412, deletions: 88 }), ...counted("threads", 2), ...counted("behind", 7), issueWords({ issue: issue(99) })]) assert.ok(label.includes(words), words);
 });
-
-test("resting the pointer on a card opens its full card after a short wait, with owner/repo, size, conflicts, unresolved threads, behind base and the linked issue", async () => {
-  const { view, cx, later } = await shownCard();
-  assert.ok(!globalThis.ids.includes(HOVER));
-  hover(CARD, true, cx);
-  draw(view);
-  assert.ok(!globalThis.ids.includes(HOVER));
-  later();
-  draw(view);
-  assert.ok(globalThis.ids.includes(HOVER));
-  assert.ok(factText("repo").includes("acme/shop"));
-  assert.ok(textsIn(globalThis.logs.get(HOVER)).some((text) => text.includes("Port the parser") && text.includes("412")));
-  assert.match(factText("size"), /412/);
-  assert.match(factText("size"), /88/);
-  assert.ok(globalThis.ids.includes(`${HOVER}-conflicts`));
-  assert.match(factText("threads"), /\b2\b/);
-  assert.match(factText("behind"), /\b7\b/);
-  assert.match(factText("behind"), /main/);
-  assert.match(factText("issue"), /99/);
-  assert.ok(!globalThis.ids.includes(`${HOVER}-author`));
-  assert.match(globalThis.labels.get(CARD), /99/);
-});
-
 test("the card's spoken label names the unresolved threads and how far behind base once the details call answers", async () => {
   prs.feature = [open(412)];
   threads.PR_412 = detail([false], 5);
@@ -3585,308 +3520,65 @@ test("the card's spoken label names the unresolved threads and how far behind ba
   assert.match(globalThis.labels.get(CARD), /\b5\b/);
 });
 
-test("the full card leaves out conflicts it does not have and an issue it does not close, and tells no threads and up to date apart from a count", async () => {
-  const first = await shownCard();
-  hover(CARD, true, first.cx);
-  first.later();
-  draw(first.view);
-  const counted = [factText("threads"), factText("behind")];
-  assert.ok(counted.every(Boolean));
+test("a pull request card's spoken label leaves out an issue it does not close, and tells no threads and up to date apart from a count", async () => {
   threads.PR_412 = detail([true], 0);
   prs.feature = [open(412)];
-  const { view, cx, later, tick } = await mount();
+  const { view, tick } = await mount();
   await tick();
   await tick();
   draw(view);
-  hover(CARD, true, cx);
-  later();
-  draw(view);
-  for (const key of ["conflicts", "issue"]) assert.ok(!globalThis.ids.includes(`${HOVER}-${key}`), key);
-  assert.ok(factText("threads") && factText("behind"));
-  assert.notEqual(factText("threads"), counted[0]);
-  assert.notEqual(factText("behind"), counted[1]);
+  const label = globalThis.labels.get(CARD);
+  assert.ok(!label.includes(issueWords({ issue: issue(99) })));
+  for (const words of [...counted("threads", 0), ...counted("behind", 0)]) assert.ok(label.includes(words), words);
+  for (const words of [...counted("threads", 2), ...counted("behind", 7)]) assert.ok(!label.includes(words), words);
 });
-
-test("the hover overlay opens the same full card from the shared details and never asks GitHub itself", async () => {
+test("the hover overlay names the shared details in its card's spoken label and never asks GitHub itself", async () => {
   store.set(PULLS, { [FEATURE_PR]: readPull(JSON.stringify([open(412, { closingIssuesReferences: [issue(99)] })]), "feature") });
   store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 4, behind: 6 } });
   shownLayout = tree(RAIL);
-  const { view, cx, later, tick } = await mount("peek", { overlay: "o1" });
+  const { view, tick } = await mount("peek", { overlay: "o1" });
   await tick();
   await tick();
   draw(view);
-  hover(CARD, true, cx);
-  later();
-  draw(view);
-  assert.match(factText("threads"), /\b4\b/);
-  assert.match(factText("behind"), /\b6\b/);
-  assert.match(factText("issue"), /99/);
+  for (const words of [...counted("threads", 4), ...counted("behind", 6), issueWords({ issue: issue(99) })]) assert.ok(globalThis.labels.get(CARD).includes(words), words);
   assert.deepEqual([lookups.length, searches.length, asks.length], [0, 0, 0]);
 });
 
-test("a full card stays open while the pointer moves from the card onto it, in either order of events, and closes a short wait after the pointer leaves both", async () => {
-  const { view, cx, later } = await shownCard();
-  hover(CARD, true, cx);
-  later();
-  draw(view);
-  hover(CARD, false, cx);
-  hover(HOVER, true, cx);
-  later();
-  draw(view);
-  assert.ok(globalThis.ids.includes(HOVER));
-  hover(HOVER, false, cx);
-  hover(CARD, true, cx);
-  hover(HOVER, true, cx);
-  hover(CARD, false, cx);
-  later();
-  draw(view);
-  assert.ok(globalThis.ids.includes(HOVER));
-  hover(HOVER, false, cx);
-  draw(view);
-  assert.ok(globalThis.ids.includes(HOVER));
-  later();
-  draw(view);
-  assert.ok(!globalThis.ids.includes(HOVER));
-});
-
-test("a pointer that passes over a card before the wait ends opens nothing, and moving to another card opens only that card's full card", async () => {
-  found.mine = [mine(7)];
-  const { view, cx, later } = await shownCard();
-  hover(CARD, true, cx);
-  hover(CARD, false, cx);
-  later();
-  draw(view);
-  assert.ok(!globalThis.ids.includes(HOVER));
-  hover(CARD, true, cx);
-  later();
-  draw(view);
-  hover(CARD, false, cx);
-  hover(away(7), true, cx);
-  later();
-  draw(view);
-  assert.ok(globalThis.ids.includes(`${away(7)}-hover`));
-  assert.ok(!globalThis.ids.includes(HOVER));
-});
-
-test("a review request's full card names its author, and Mike's own card does not", async () => {
-  found.review = [asked(31, { author: { login: "sam" } })];
-  found.mine = [mine(7)];
-  const { view, cx, later, tick } = await mount();
-  await tick();
-  draw(view);
-  for (const [id, author] of [[away(31), true], [away(7), false]]) {
-    hover(id, true, cx);
-    later();
-    draw(view);
-    assert.equal(globalThis.ids.includes(`${id}-hover-author`), author, id);
-    if (author) assert.match(factText("author", `${id}-hover`), /sam/);
-    hover(id, false, cx);
-    later();
-    draw(view);
-  }
-});
-
-test("the keyboard opens a card's full card while the card holds it, on an agent card, a pull request card and one with no pane: Right walks its actions, Left and Up go back, and Down passes them for the next card", async () => {
+test("no card opens a full card or action lane by keyboard: Up and Down walk the cards and headings, Right and Left on a card stay on it, and Enter opens the card", async () => {
   found.mine = [mine(7)];
   const { view, focus } = await shownCard();
   focus.focus();
   draw(view);
-  assert.deepEqual(cardIds(), [CARD, away(7)]);
+  const none = () => assert.ok(!globalThis.ids.some((id) => /^card-.*-(hover|open|agent|copy)$/.test(id ?? "")), globalThis.tracked[0]);
   press(view, "down");
   press(view, "down");
   assert.ok(globalThis.tracked.includes(AGENT("p1")));
-  assert.ok(globalThis.ids.includes(`${AGENT("p1")}-hover`));
-  assert.match(factText("repo", `${AGENT("p1")}-hover`), /shop/);
-  press(view, "right");
-  assert.ok(globalThis.tracked.includes(`${AGENT("p1")}-agent`));
-  press(view, "right");
-  assert.ok(globalThis.tracked.includes(`${AGENT("p1")}-copy`));
-  press(view, "enter");
-  assert.deepEqual(copied, ["main"]);
+  none();
   for (const id of ["section-done", AGENT("p3"), "section-working", CARD]) {
     press(view, "down");
     assert.ok(globalThis.tracked.includes(id), id);
+    none();
   }
-  assert.ok(globalThis.ids.includes(HOVER));
-  assert.ok(!globalThis.ids.includes(`${away(7)}-hover`));
-  press(view, "right");
-  assert.ok(globalThis.tracked.includes(`${CARD}-open`));
-  press(view, "right");
-  assert.ok(globalThis.tracked.includes(`${CARD}-agent`));
-  press(view, "right");
-  assert.ok(globalThis.tracked.includes(`${CARD}-copy`));
-  press(view, "right");
-  assert.ok(globalThis.tracked.includes(`${CARD}-copy`));
-  press(view, "enter");
-  assert.deepEqual(copied, ["main", "feature"]);
-  press(view, "left");
-  assert.ok(globalThis.tracked.includes(`${CARD}-agent`));
-  press(view, "up");
-  assert.ok(globalThis.tracked.includes(CARD));
-  press(view, "right");
+  for (const key of ["right", "left", "right"]) {
+    press(view, key);
+    assert.ok(globalThis.tracked.includes(CARD), key);
+    none();
+  }
   press(view, "down");
   assert.ok(globalThis.tracked.includes("away"));
   press(view, "down");
   assert.ok(globalThis.tracked.includes(away(7)));
-  assert.ok(!globalThis.ids.includes(HOVER));
-  assert.ok(globalThis.ids.includes(`${away(7)}-hover`));
   press(view, "right");
-  assert.ok(globalThis.tracked.includes(`${away(7)}-open`));
+  assert.ok(globalThis.tracked.includes(away(7)));
+  none();
   press(view, "enter");
   assert.deepEqual(opened, [urlOf(7)]);
-  press(view, "left");
-  press(view, "left");
-  assert.ok(globalThis.tracked.includes(away(7)));
   press(view, "up");
   assert.ok(globalThis.tracked.includes("away"));
   press(view, "up");
   assert.ok(globalThis.tracked.includes(CARD));
+  assert.deepEqual(copied, []);
 });
-
-test("Open on GitHub opens the pull request in the browser and Copy branch copies its branch, on a card with a pane and on one without", async () => {
-  found.mine = [mine(7, { headRefName: "fix-login" })];
-  const { view, cx, later } = await shownCard();
-  for (const id of [CARD, away(7)]) {
-    hover(id, true, cx);
-    later();
-    draw(view);
-    click(`${id}-open`);
-    click(`${id}-copy`);
-    hover(id, false, cx);
-    later();
-  }
-  assert.deepEqual(opened, ["https://github.com/acme/shop/pull/412", urlOf(7)]);
-  assert.deepEqual(copied, ["feature", "fix-login"]);
-  assert.deepEqual(commands, []);
-});
-
-test("New agent here starts the most picked installed agent in a new pane beside the card's pane, so it opens in that checkout, and a card with no pane has no such action", async () => {
-  known = [{ key: "codex", run: ["codex"], installed: false }, { key: "claude", run: ["claude", "--x"], installed: true }, { key: "pi", run: ["pi"], installed: true }];
-  found.mine = [mine(7)];
-  const { view, cx, later } = await shownCard();
-  hover(CARD, true, cx);
-  later();
-  draw(view);
-  liveSpaces[1].machine = "studio";
-  click(`${CARD}-agent`);
-  await settle();
-  assert.deepEqual(starts, [{ on: "studio" }]);
-  liveSpaces[1].machine = null;
-  assert.deepEqual(commands, [["space.select", { id: "s2" }], ["tab.select", { id: "b1" }], ["pane.focus", { pane: "p7" }], ["pane.split", { direction: "right", pane: "p7", argv: ["claude", "--x"] }]]);
-  hover(CARD, false, cx);
-  hover(away(7), true, cx);
-  later();
-  draw(view);
-  assert.ok(globalThis.ids.includes(`${away(7)}-hover`));
-  assert.ok(!globalThis.ids.includes(`${away(7)}-agent`));
-  assert.ok(globalThis.ids.includes(`${away(7)}-open`) && globalThis.ids.includes(`${away(7)}-copy`));
-});
-
-test("Enter on New agent here starts the agent in a new pane beside the card's pane", async () => {
-  const { view, focus } = await shownCard();
-  focus.focus();
-  draw(view);
-  for (let i = 0; i < 9 && !globalThis.tracked.includes(CARD); i++) press(view, "down");
-  assert.ok(globalThis.tracked.includes(CARD));
-  press(view, "right");
-  press(view, "right");
-  assert.ok(globalThis.tracked.includes(`${CARD}-agent`));
-  press(view, "enter");
-  await settle();
-  assert.deepEqual(commands.at(-1), ["pane.split", { direction: "right", pane: "p7", argv: ["claude"] }]);
-});
-
-const MOD = { pane: "m1", tab: "b1", terminal: null, mod: "agent-chat", title: "chat", name: null, focused: false, cwd: null, branch: null };
-
-test("on a card whose rows are a mod pane and then a shell, with no agent, New agent here starts the agent beside the shell, not the mod pane", async () => {
-  livePanes = [{ ...MOD }, pane("p2", "b1", { title: "make test", cwd: "/wt/shop/feature", branch: "feature" })];
-  liveAgents = [];
-  const { view, cx, later } = await shownCard();
-  click(CARD);
-  assert.deepEqual(commands.at(-1), ["pane.focus", { pane: "m1" }]);
-  hover(CARD, true, cx);
-  later();
-  draw(view);
-  click(`${CARD}-agent`);
-  await settle();
-  assert.deepEqual(commands.at(-1), ["pane.split", { direction: "right", pane: "p2", argv: ["claude"] }]);
-});
-
-test("a card whose only pane is a mod pane shows no New agent here, in its full card or to the keyboard", async () => {
-  repos["/wt/shop/login"] = { top: "/wt/shop/login", dir: "/r/shop/.git/worktrees/login", common: "/r/shop/.git", head: "refs/heads/login-flow-overhaul" };
-  liveSpaces[2].tabs = [{ id: "c1", active: true }];
-  liveSpaces[2].folder = "/wt/shop/login";
-  livePanes = [{ ...MOD, tab: "c1" }];
-  prs["login-flow-overhaul"] = [open(77, { headRefName: "login-flow-overhaul" })];
-  const card = `card-${headKey(SHOP, "login-flow-overhaul")}`;
-  const { view, cx, later, focus, tick } = await mount();
-  await tick();
-  draw(view);
-  hover(card, true, cx);
-  later();
-  draw(view);
-  assert.ok(globalThis.ids.includes(`${card}-hover`));
-  assert.ok(globalThis.ids.includes(`${card}-open`));
-  assert.ok(!globalThis.ids.includes(`${card}-agent`));
-  hover(card, false, cx);
-  later();
-  focus.focus();
-  draw(view);
-  press(view, "down");
-  press(view, "down");
-  assert.ok(globalThis.tracked.includes(card));
-  const seen = [];
-  for (let i = 0; i < 4; i++) {
-    press(view, "right");
-    seen.push(globalThis.tracked[0]);
-  }
-  assert.ok(seen.includes(`${card}-open`));
-  assert.ok(!seen.includes(`${card}-agent`));
-});
-
-for (const [why, list] of [["no agent is installed", [{ key: "claude", run: ["claude"], installed: false }]], ["Herdr cannot check the agents", new Error("check failed")], ["an agent has no command", [{ key: "x", run: [], installed: true }]]]) {
-  test(`when ${why}, New agent here opens no pane and says so in a notification`, async () => {
-    known = list;
-    const { view, cx, later } = await shownCard();
-    hover(CARD, true, cx);
-    later();
-    draw(view);
-    click(`${CARD}-agent`);
-    await settle();
-    assert.deepEqual(commands, []);
-    assert.equal(notes.length, 1);
-    assert.ok(notes[0].title);
-    assert.equal(notes[0].level, "warning");
-  });
-}
-
-test("on both Glass themes the full card's words pass 4.5:1 and its action icons 3:1 on its own translucent fill laid over the glass and on an action under the pointer", async () => {
-  for (const name of ["light", "dark"]) {
-    const t = fullTheme(name);
-    globalThis.host.theme = () => t;
-    const { view, cx, later } = await shownCard();
-    hover(CARD, true, cx);
-    later();
-    draw(view);
-    const own = globalThis.logs.get(HOVER).find(([k]) => k === "bg")[1];
-    assert.match(own, /^#[0-9a-f]{6}(?!ff)[0-9a-f]{2}$/i, `${name} fill ${own}`);
-    const fill = blend(own, t.chrome.slice(0, 7));
-    const on = (log) => blend(fillOf(log) ?? fill, fill), pointed = blend(t.hover, fill);
-    for (const key of ["size", "conflicts", "threads", "behind", "issue"]) {
-      const log = globalThis.logs.get(`${HOVER}-${key}`), color = colorOf(log);
-      assert.ok(contrast(color, on(log)) >= 4.5, `${name} ${key} ${color} on ${on(log)}`);
-    }
-    for (const text of kids(globalThis.logs.get(`${HOVER}-head`))) assert.ok(contrast(colorOf(text), fill) >= 4.5, `${name} head ${colorOf(text)}`);
-    for (const act of ["open", "agent", "copy"]) {
-      const face = kids(globalThis.logs.get(`${CARD}-${act}`))[0], icon = kids(face)[0];
-      for (const ground of [on(face), pointed]) {
-        assert.ok(contrast(colorOf(face), ground) >= 4.5, `${name} ${act} words on ${ground}`);
-        assert.ok(contrast(colorOf(icon), ground) >= 3, `${name} ${act} icon on ${ground}`);
-      }
-    }
-  }
-});
-
 test("the test element refuses a content slot that is not an element and a Popup whose trigger is not one, as Herdr does", () => {
   Object.assign(globalThis, { ids: [], texts: [], logs: new Map() });
   for (const bad of ["text", null, undefined, {}, [div()]]) {
@@ -4326,7 +4018,7 @@ test("an agent-chat pane with a live host shows one card in the section of its h
   }
 });
 
-test("a chat card takes its host's report title, a click or Enter on it focuses the chat pane, its spoken and full card carry the title, and it offers no New agent here, because a chat pane has no folder of its own", async () => {
+test("a chat card takes its host's report title, a click or Enter on it focuses the chat pane, and its spoken label carries the title", async () => {
   withChat();
   const { view, focus } = await mount();
   focus.focus();
@@ -4339,8 +4031,6 @@ test("a chat card takes its host's report title, a click or Enter on it focuses 
   commands = [];
   for (let i = 0; i < 9 && !globalThis.tracked.includes(CHAT_CARD); i++) press(view, "down");
   assert.ok(globalThis.tracked.includes(CHAT_CARD));
-  assert.ok(textsIn(globalThis.logs.get(`${CHAT_CARD}-hover`)).includes("Plan the release"));
-  assert.ok(!globalThis.ids.includes(`${CHAT_CARD}-agent`));
   press(view, "enter");
   assert.deepEqual(commands, [["space.select", { id: "s2" }], ["tab.select", { id: "b1" }], ["pane.focus", { pane: "c1" }]]);
   liveTerminals = [chatHost({ report: {} })];
@@ -4348,24 +4038,18 @@ test("a chat card takes its host's report title, a click or Enter on it focuses 
   assert.ok(!textsIn(globalThis.logs.get(CHAT_CARD)).includes("Plan the release"));
 });
 
-test("a chat waiting on you in a pull request's checkout gives that card the needs-you reason, its section, and the chat's agent icon, shows it under the To review filter too, and starts New agent here beside the card's shell, not the chat", async () => {
+test("a chat waiting on you in a pull request's checkout gives that card the needs-you reason, its section, and the chat's agent icon, and shows it under the To review filter too", async () => {
   livePanes = livePanes.filter((p) => !["p5", "p7"].includes(p.pane));
   withChat({ cwd: "/wt/shop/feature" });
   prs.feature = [open(412, { author: { login: "sam" } })];
   found.review = [];
-  const { view, tick, cx, later } = await mount();
+  const { view, tick } = await mount();
   await tick();
   draw(view);
   assert.ok(!globalThis.ids.includes(CHAT_CARD));
   assert.equal(sectionOf(CARD), "section-blocked");
   assert.ok(globalThis.labels.get(CARD).startsWith(REASON.needs));
   assert.deepEqual(svgsIn(globalThis.logs.get(AGENT_MARK)), [CHAT.icon]);
-  hover(CARD, true, cx);
-  later();
-  draw(view);
-  click(`${CARD}-agent`);
-  await settle();
-  assert.deepEqual(commands.at(-1), ["pane.split", { direction: "right", pane: "p2", argv: ["claude"] }]);
   assert.ok(filtered(view.data().data.feed, "review").some((card) => card.key === FEATURE_PR));
 });
 
@@ -4532,23 +4216,14 @@ test("assignees come within the branch read's and the search's own one call each
   assert.equal(searches.length, 1);
 });
 
-test("a handed-off card's full card names its assignees, and a card with none names nobody", async () => {
+test("a handed-off card's spoken label names its assignees, and a card with none names nobody", async () => {
   found.mine = [mine(7, { assignees: who("sam") }), mine(8)];
-  const { view, cx, later, tick } = await mount();
+  const { view, tick } = await mount();
   await tick();
   draw(view);
-  for (const [id, named] of [[away(7), true], [away(8), false]]) {
-    hover(id, true, cx);
-    later();
-    draw(view);
-    assert.equal(globalThis.ids.includes(`${id}-hover-assignees`), named, id);
-    if (named) assert.match(factText("assignees", `${id}-hover`), /sam/);
-    hover(id, false, cx);
-    later();
-    draw(view);
-  }
+  assert.ok(globalThis.labels.get(away(7)).includes(assignedWords({ assignees: ["sam"] })));
+  assert.ok(!globalThis.labels.get(away(8)).includes(assignedWords({ assignees: ["sam"] })));
 });
-
 test("the Handed off section folds from its heading, and the fold is shared state that survives a restart", async () => {
   handoffFixture();
   const { view, tick } = await mount();

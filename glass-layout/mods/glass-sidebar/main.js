@@ -1,21 +1,18 @@
 import { View, div, svg } from "gpui-kit";
-import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
-import { agents, checking, closeOverlay, knownAgents, layout, machines, nextCommand, notify, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
+import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { agents, checking, closeOverlay, layout, machines, nextCommand, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
 import { COLORS, FILTERS, WIDTH, age, arrange, collapse, collapsed, expand, filterOf, filtered, foldedSections, gather, isOpen, markFill, openProjects, setFilter, setFolded, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { AWAY, HALO, HEADING, REASON, STATUS, assignedWords, awayMark, behindWords, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, lifted, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
+import { AWAY, HALO, HEADING, REASON, STATUS, assignedWords, awayMark, behindWords, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
-import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, repoOf, searchOf } from "./pulls.js";
+import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
-import { CHAT, HOSTED, withChats } from "./chats.js";
+import { HOSTED, withChats } from "./chats.js";
 
 const PARTS = ["top", "list", "peek"];
 const REACH = "keyboard";
 const LIGHTS = 64;
 const TOP = 46;
 const LOOK = 1000;
-const OPEN_AFTER = 500;
-const SHUT_AFTER = 300;
-const FULL = 248;
 const GAP = 4;
 const stop = (_e, cx) => cx.stop_propagation();
 const BUTTONS = ["left", "right", "middle", "back", "forward"];
@@ -59,9 +56,6 @@ export default class GlassSidebar extends View {
     this.pulls = new Pulls();
     this.search = new Search();
     this.details = new Details();
-    this.over = new Map();
-    this.pointed = null;
-    this.wait = null;
     this.avatars = new Avatars(shared(AVATARS));
     if (checking() || !this.part) return;
     if (this.part !== "top") {
@@ -167,16 +161,9 @@ export default class GlassSidebar extends View {
     if (m.control || m.alt || m.platform || m.function || !this.stops.length) return;
     const vertical = this.part !== "top", here = this.stops[this.at];
     const forward = vertical ? "down" : "right", back = vertical ? "up" : "left";
-    const next = by => {
-      let i = this.at + by;
-      while (this.stops[i]?.lane) i += by;
-      return this.stops[i] ? i : null;
-    };
+    const next = by => this.stops[this.at + by] ? this.at + by : null;
     if (e.key === "enter" || e.key === "space") here.act(cx);
     else if (e.key === "escape") run("pane.go", { direction: "right" });
-    else if (vertical && e.key === "right" && this.stops[this.at + 1]?.lane === (here.lane ?? here.id)) this.at++;
-    else if (vertical && e.key === "left" && here.lane) this.at--;
-    else if (e.key === back && here.lane) this.at = this.stops.findIndex(s => s.id === here.lane);
     else if (e.key === forward && next(1) !== null) this.at = next(1);
     else if (e.key === back && next(-1) !== null) this.at = next(-1);
     else if (e.key === back && this.part === "list" && !this.rail) run("pane.go", { direction: "up" });
@@ -196,22 +183,6 @@ export default class GlassSidebar extends View {
 
   holder() {
     return this.focus.is_focused() ? this.stops[this.at]?.id ?? null : null;
-  }
-
-  keyLane() {
-    const here = this.focus.is_focused() ? this.stops[this.at] : null;
-    return here?.lane ?? (here?.full ? here.id : null);
-  }
-
-  point(zone, id, on, cx) {
-    if (on) this.over.set(zone, id);
-    else this.over.delete(zone);
-    const want = [...this.over.values()].at(-1) ?? null;
-    this.wait?.cancel();
-    this.wait = want === this.pointed ? null : cx.timer.after(want ? OPEN_AFTER : SHUT_AFTER, cx => {
-      this.pointed = want;
-      cx.notify();
-    });
   }
 
   settle(stops) {
@@ -380,11 +351,9 @@ export default class GlassSidebar extends View {
       .when(Boolean(mark), el => el.child(mark));
   }
 
-  hovering(t, card, id, body, text) {
+  framed(t, card, id, body, text) {
     const face = div().px(8).py(6).rounded(10).bg(t.raised).border_1().border_color(t.border).child(body);
-    const trigger = this.pressable(t, id, face, 10, cardLabel(card, this.machineOf(card)), cardAct(card), this.cut(id) && text).on_hover((on, cx) => this.point(id, id, on, cx));
-    return Popup.new(`${id}-anchor`, trigger).flex().flex_col().flex_none().anchor("top_left")
-      .when(this.pointed === id || this.keyLane() === id, el => el.content(this.fullCard(t, card, id)));
+    return this.pressable(t, id, face, 10, cardLabel(card, this.machineOf(card)), cardAct(card), this.cut(id) && text);
   }
 
   agentMark(t, card, id) {
@@ -406,7 +375,7 @@ export default class GlassSidebar extends View {
         .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, this.agentMark(t, card, id)))
         .child(this.placeRow(t, card, id))
         .child(this.pullRow(t, card, id, faces, checks));
-    return this.hovering(t, card, id, body, pr.title);
+    return this.framed(t, card, id, body, pr.title);
   }
 
   agentCard(t, card, now) {
@@ -414,54 +383,7 @@ export default class GlassSidebar extends View {
     const body = v_flex().gap(4)
       .child(this.titleRow(t, card, id, r.title, this.timeOf(r, now), programIcon(t, r, 14)))
       .child(this.placeRow(t, card, id));
-    return this.hovering(t, card, id, body, r.title);
-  }
-
-  actions(card) {
-    const id = `card-${card.key}`, url = card.pr?.url, branch = card.branch ?? card.pr?.branch;
-    const terminal = [card.lead, ...card.rows].find(r => r && r.kind !== "view" && r.program !== CHAT);
-    return [
-      url && { id: `${id}-open`, icon: svg("mods/glass-sidebar/external-link.svg").size(13).flex_none(), label: "Open on GitHub", act: cx => cx.open_url(url) },
-      terminal && { id: `${id}-agent`, icon: glyph("plus", 13), label: "New agent here", act: () => this.startAgent(terminal) },
-      branch && { id: `${id}-copy`, icon: glyph("git-branch", 13), label: "Copy branch", act: cx => cx.write_to_clipboard(branch) },
-    ].filter(Boolean);
-  }
-
-  async startAgent(row) {
-    let agent = null;
-    try {
-      agent = (await knownAgents({ on: spaces().find(s => s.id === row.space)?.machine ?? null })).find(a => a?.installed === true && Array.isArray(a.run) && a.run.length > 0) ?? null;
-    } catch {}
-    if (!agent) {
-      notify({ title: "No agent to start", body: "Herdr found no installed agent on this pane's machine.", level: "warning" });
-      return;
-    }
-    showPane(row);
-    run("pane.split", { direction: "right", pane: row.pane, argv: agent.run });
-  }
-
-  fullCard(t, card, id) {
-    const pr = card.pr, full = `${id}-hover`;
-    const facts = !pr ? [] : [
-      ["author", byWho(card)],
-      ["assignees", assignedWords(pr)],
-      ["size", diffWords(pr)],
-      ["conflicts", pr.conflicts ? "Has conflicts" : null, t.blocked],
-      ["threads", threadWords(pr)],
-      ["behind", behindWords(pr)],
-      ["issue", issueWords(pr)],
-    ].filter(([, words]) => words);
-    const fact = ([key, words, color]) => div().id(`${full}-${key}`).px(8).py(4).text_size(11.5)
-      .text_color(color ?? t.foreground).child(words[0].toUpperCase() + words.slice(1));
-    const action = a => this.pressable(t, a.id, h_flex().gap(7).px(8).py(4).rounded(6).items_center().hover(s => s.bg(t.hover))
-      .text_size(11.5).font_medium().text_color(t.foreground).child(a.icon.text_color(t.muted)).child(a.label), 6, a.label, a.act);
-    return v_flex().id(full).w(FULL).mt(4).p(6).rounded(12).bg(lifted(t)).border_1().border_color(t.border).shadow_lg()
-      .on_hover((on, cx) => this.point(full, id, on, cx)).on_mouse_down("left", stop)
-      .child(v_flex().id(`${full}-head`).px(4).pb(3).gap(1)
-        .child(div().id(`${full}-repo`).text_size(11).text_color(t.muted).child((pr && repoOf(pr.url)) ?? card.name))
-        .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(pr ? `#${pr.number} ${pr.title}` : card.lead.title)))
-      .children(facts.map(fact))
-      .children(this.actions(card).map(action));
+    return this.framed(t, card, id, body, r.title);
   }
 
   chips(t, feed, filter) {
@@ -491,15 +413,14 @@ export default class GlassSidebar extends View {
     const add = (draw, stops = []) => out.push({ draw, stops });
     const filter = filterOf(), all = [...data.feed, ...data.agents], { sections, away } = arrange(data, filter);
     if (all.length) add(() => this.chips(t, all, filter), [this.filterStop(filter)]);
-    const lane = this.keyLane(), folds = foldedSections();
+    const folds = foldedSections();
     const section = (key, id, title, n, urgent = false) => {
       const shut = folds.has(key);
       add(() => this.heading(t, id, key, title, n, shut, urgent), [this.headingStop(id, key, shut)]);
       return !shut;
     };
     const place = card => {
-      const id = `card-${card.key}`, inner = lane === id ? this.actions(card).map(a => ({ id: a.id, act: a.act, lane: id })) : [];
-      add(() => card.pr ? this.prCard(t, card, now, colors) : this.agentCard(t, card, now), [{ id, act: cardAct(card), full: true }, ...inner]);
+      add(() => card.pr ? this.prCard(t, card, now, colors) : this.agentCard(t, card, now), [{ id: `card-${card.key}`, act: cardAct(card) }]);
     };
     for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) cards.forEach(place);
     if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {
