@@ -14,6 +14,8 @@ export function repoName(common) {
 
 export const placeKey = (machine, cwd) => JSON.stringify([machine ?? null, cwd]);
 
+export const remotesOf = text => [...new Set(text.split("\n").map(line => /^\S+\s+(?:\w[\w+.-]*:\/\/[^/\s]+\/|[^@\s/]+@[^:\s/]+:\/?)(?:\S*\/)?([^/\s]+\/[^/\s]+?)(?:\.git)?\/?\s/.exec(`${line} `)?.[1]?.toLowerCase()).filter(Boolean))];
+
 export function places(spaces, panes) {
   const first = new Map(), out = new Map();
   const spaceOf = new Map(spaces.flatMap(s => s.tabs.map(tab => [tab.id, s])));
@@ -58,17 +60,18 @@ export class Checkouts {
         git(["rev-parse", "--path-format=absolute", "--show-toplevel"]),
         git(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]),
         git(["symbolic-ref", "-q", "HEAD"]),
+        git(["remote", "-v"]),
       ]);
-      const failed = all.find(r => r.status === "rejected");
+      const failed = all.slice(0, 3).find(r => r.status === "rejected");
       if (failed) throw failed.reason;
-      const [top, dirs, head] = all.map(r => r.value);
+      const [top, dirs, head, remote] = all.map(r => r.value);
       if (top.code !== 0 || dirs.code !== 0) {
         done.sure = /not a git repository/i.test(top.code !== 0 ? top.stderr : dirs.stderr);
       } else if (head.code === 0 || (head.code === 1 && !head.stderr.trim())) {
         const root = top.stdout.replace(/\n$/, ""), [dir, common] = dirs.stdout.split("\n");
         const branch = head.code === 0 ? head.stdout.trim().replace(/^refs\/heads\//, "") || null : null;
         if (root && dir && common) {
-          done.checkout = { repo: placeKey(machine, common), name: repoName(common), id: placeKey(machine, root), main: dir === common, branch };
+          done.checkout = { repo: placeKey(machine, common), name: repoName(common), id: placeKey(machine, root), main: dir === common, branch, remotes: remote?.code === 0 ? remotesOf(remote.stdout) : [] };
           done.sure = true;
         }
       }
