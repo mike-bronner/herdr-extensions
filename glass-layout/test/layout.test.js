@@ -247,3 +247,53 @@ test("the root asks for window blur and points at files that ship in this folder
   assert.ok(existsSync(here(layout.preview)), `${layout.preview} is missing`);
   for (const name of Object.values(layout.theme)) assert.ok(existsSync(here(`themes/${name}.json`)), `themes/${name}.json is missing`);
 });
+
+const MAC_BUTTON = 14;
+const lightsCentre = layout.traffic_lights[1] + MAC_BUTTON / 2;
+const pathOf = (node, id) => node.id === id ? [node] : (node.children ?? []).reduce((found, child) => found ?? ((path) => path && [node, ...path])(pathOf(child, id)), null);
+
+function centreOf(root, id) {
+  const path = pathOf(root, id);
+  let top = 0, height = Infinity;
+  path.slice(1).forEach((node, i) => {
+    const parent = path[i];
+    const pad = Array.isArray(parent.padding) ? parent.padding[0] : parent.padding ?? 0;
+    top += pad;
+    height -= 2 * pad;
+    if (parent.type !== "column") return;
+    const shown = parent.children.filter((c) => !c.hidden);
+    top += shown.slice(0, shown.indexOf(node)).reduce((sum, c) => sum + c.size.px + (parent.gap ?? 0) + (parent.divider?.width ?? 0), 0);
+    height = node.size.px;
+  });
+  return top + height / 2;
+}
+
+for (const sidebar of [null, ...RAILS]) test(`every pill group's block is centred on the macOS window buttons with the sidebar ${sidebar ? `collapsed to a ${sidebar}px rail` : "open"}`, () => {
+  const shaped = structuredClone(layout);
+  if (sidebar) nodes(shaped).find((n) => n.id === "sidebar").size = { px: sidebar };
+  const blocks = sidebar ? ["tabs", "side-panels"] : ["sidebar-top", "tabs", "side-panels"];
+  for (const id of blocks) assert.equal(centreOf(shaped, id), lightsCentre, id);
+});
+
+test("the top bar is as tall as the sidebar's control row and both start at the window's top edge, so their pills share one centre", () => {
+  assert.equal(byId.get("top-bar").size.px, byId.get("sidebar-top").size.px);
+  assert.equal(byId.get("work").children[0].id, "top-bar");
+  assert.equal(byId.get("sidebar").children[0].id, "sidebar-top");
+});
+
+test("the root row is not resizable, so no block at its end, one an install appends included, sits on a boundary Herdr can drag", () => {
+  const shaped = structuredClone(layout);
+  shaped.children.push({ id: "agent-chat", type: "block", size: { px: 0 }, content: { mod: "agent-chat" } });
+  assert.equal(shaped.resizable, false);
+  assert.ok(!Object.hasOwn(shaped, "gap") && !Object.hasOwn(shaped, "divider"));
+  assert.deepEqual(windowInsets(shaped), windowInsets(layout));
+  assert.equal(sheetInset(shaped), sheetInset(layout));
+});
+
+test("the root paints the one layer of glass, and no node between it and the sidebar, the top bar or the margins repaints it, so the glass reaches every window edge", () => {
+  assert.ok(layout.background);
+  for (const child of layout.children) assert.ok(!Object.hasOwn(child, "background"), child.id);
+  for (const id of ["sidebar-top", "sidebar-list", "tabs", "side-panels", "panel-grip", "sheet-right-margin", "work-foot"]) {
+    for (const node of pathOf(layout, id).slice(1)) assert.ok(!Object.hasOwn(node, "background"), `${node.id} on the way to ${id}`);
+  }
+});

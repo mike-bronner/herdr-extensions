@@ -274,6 +274,15 @@ test("each control does its one job: collapse, the palette, settings, and the sh
   assert.equal(overlays[0].props.menu, "machines");
 });
 
+test("the control row fills its block and centres the pill in it from top to bottom, so the pill shares the block's centre with the window buttons", async () => {
+  const { view } = await mount("top");
+  draw(view);
+  const row = globalThis.logs.get("glass-sidebar-top");
+  assert.ok(row.some(([k]) => k === "size_full"));
+  assert.ok(row.some(([k]) => k === "items_center"));
+  assert.ok(holds(row, "glass-sidebar-pill-top"));
+});
+
 test("the computer control names the shown space's machine", async () => {
   liveSpaces[0].machine = "studio";
   const { view } = await mount("top");

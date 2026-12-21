@@ -437,6 +437,15 @@ test("the side panel buttons' block is as wide as the pill capsule at its spacin
   assert.equal(BLOCK, across + call(find(root, "side-panels"), "pr")[1]);
 });
 
+test("the side panel buttons fill their block and centre the capsule in it from top to bottom, so it shares the block's centre with the window buttons", () => {
+  reset({ panelHidden: false, panel: "changes" });
+  win = MAC;
+  const row = find(view().render(cx), "side-panels");
+  assert.ok(call(row, "size_full"));
+  assert.ok(call(row, "items_center"));
+  assert.ok(find(row, "panel-capsule"));
+});
+
 test("when the keyboard leaves the pills, by pane.go, a click on another pane or Escape, the next frame draws no focus ring, with no render in between", () => {
   for (const shown of [MAC, drawn("windows")]) {
     for (const at of [[], ["tab"]]) {

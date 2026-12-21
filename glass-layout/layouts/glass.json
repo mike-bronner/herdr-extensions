@@ -103,7 +103,8 @@
     12,
     16
   ],
-  "background": "canvas",
+  "background": "chrome",
+  "resizable": false,
   "terminal_padding": [
     14,
     12
@@ -126,7 +127,6 @@
             "px": 46
           },
           "window_drag": true,
-          "background": "chrome",
           "content": {
             "mod": "glass-sidebar",
             "props": {
@@ -137,7 +137,6 @@
         {
           "id": "sidebar-list",
           "type": "block",
-          "background": "chrome",
           "content": {
             "mod": "glass-sidebar",
             "props": {
@@ -150,24 +149,13 @@
     {
       "id": "work",
       "type": "column",
-      "background": "chrome",
       "resizable": false,
       "children": [
-        {
-          "id": "top-bar-gap",
-          "type": "row",
-          "size": {
-            "px": 11
-          },
-          "resizable": false,
-          "window_drag": true,
-          "children": []
-        },
         {
           "id": "top-bar",
           "type": "row",
           "size": {
-            "px": 42
+            "px": 46
           },
           "resizable": false,
           "children": [
