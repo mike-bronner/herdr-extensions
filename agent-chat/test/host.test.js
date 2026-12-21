@@ -2850,6 +2850,19 @@ test("unqueue removes a held item, and refuses a taken or unknown one", async (t
   assert.equal((await ask(ctx, { cmd: "unqueue", qid: held.cmd_id })).error, "unknown-qid");
 });
 
+test("a held item that unqueue removed never reaches Claude Code when the turn ends, and the item kept goes out alone", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), out(ended()), awaitGate(ctx, "after")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const dropped = await ask(ctx, { cmd: "user", text: "drop me", paths: [], now: false });
+  const kept = await ask(ctx, { cmd: "user", text: "keep me", paths: [], now: false });
+  assert.equal((await ask(ctx, { cmd: "unqueue", qid: dropped.cmd_id })).result.state, "removed");
+  openGate(ctx, "busy");
+  await waitFor(() => kinds(log(ctx), "sent").length === 2);
+  assert.deepEqual(kinds(log(ctx), "sent")[1].qids, [kept.cmd_id]);
+  assert.ok(!JSON.stringify(userSent(run)).includes("drop me"));
+});
+
 test("unqueue of a sent message calls cancel_async_message, writes withdrawn when Claude Code drops it, and already-taken when it does not", async (t) => {
   const { ctx, run } = await session(t, (ctx) => [...busy(ctx), { dir: "reply", subtype: "cancel_async_message", response: { cancelled: true } }, { dir: "reply", subtype: "cancel_async_message", response: { cancelled: false } }]);
   await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });

@@ -548,7 +548,7 @@ export function keyAction(event) {
     "]": "next-turn", "[": "prev-turn",
     m: "more", v: "raw",
     a: "answer", tab: "answer",
-    i: "compose", x: "stop", s: "send-now",
+    i: "compose", x: "stop", s: "send-now", c: "cancel-queued",
     p: "session",
   }[key] ?? null;
 }

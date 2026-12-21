@@ -212,11 +212,18 @@ that contract.
     **Clear** (the ×, or Cmd+Shift+Backspace) empties both.
   - A message sent while Claude works waits in the host's queue, and its
     row says so. It moves into the transcript once Claude takes it.
-  - **Send now** on a queued row, or `s` when the row is selected, sends
-    that message at once without stopping the turn. Claude Code takes it
-    after its current step, as it does with a message typed in the
-    terminal during a turn. The row then says it was sent now, and the
-    other queued messages stay queued in their order.
+  - **Send now** on a queued row, or `s`, sends that message at once
+    without stopping the turn. Claude Code takes it after its current
+    step, as it does with a message typed in the terminal during a turn.
+    The row then says it was sent now, and the other queued messages stay
+    queued in their order. `s` acts on the selected row when it is queued,
+    and on the next queued message when another kind of row is selected. Enter in an empty message
+    box with no attachments sends the next queued message now too.
+  - **Cancel** on a queued row, or `c`, takes the message back before
+    Claude gets it, and the row says it was cancelled. `c` acts on the
+    selected row when it is queued. With another row selected, it cancels
+    the queued message only when exactly one is queued. If Claude has
+    already taken the message, the chat says it was not cancelled.
   - A line that starts with `!` runs in a shell on the session's machine.
     Its output goes to Claude with your next message.
   - Typing `/` lists the commands the session's Claude Code reports. Before
@@ -743,7 +750,8 @@ offers only the side the pane does not show now.
 | `m` | Show all of a long open row |
 | `v` | Switch an open call between the readable view and JSON |
 | `x` | Stop Claude's turn |
-| `s` | Send the selected queued message now |
+| `s` | Send the selected queued message now, or the next queued one |
+| `c` | Cancel the selected queued message, or the only queued one |
 | `a` or Tab | Go to the question or approval card |
 | `i` | Go to the message box |
 | `p` | Open the session panel |

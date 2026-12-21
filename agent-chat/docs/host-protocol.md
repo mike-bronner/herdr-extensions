@@ -1203,6 +1203,11 @@ pending rows over **pending**. Then:
   pane sent.
 - **Send now** on a queued row writes `send_now` with the row's `qid`. A
   refused ack or a failed write leaves the row queued, with the reason.
+- **Cancel** on a queued row writes `unqueue` with the row's `qid`. An ok
+  ack, `removed` or `withdrawn`, marks the row cancelled, and the row stays
+  with its text. A refused ack, `already-taken` included, or a failed write
+  leaves the row as the host's lines set it, and the pane says it was not
+  cancelled.
 - `sent` sets its rows to sent, and `taken` removes them.
 - `withdrawn` marks its rows withdrawn, or queued when `requeued` is true.
 - A send the mod could not deliver marks its row refused. A later line

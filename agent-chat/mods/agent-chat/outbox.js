@@ -34,6 +34,8 @@ export function commandOf(text, paths, { id, from, at }) {
 
 export const sendNowCommand = (qid, { id, from, at }) => ({ protocol: HOST_PROTOCOL, id, from, at, cmd: "send_now", qid });
 
+export const unqueueCommand = (qid, { id, from, at }) => ({ protocol: HOST_PROTOCOL, id, from, at, cmd: "unqueue", qid });
+
 const unitBytes = (code) => (code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4);
 
 export function pieces(text, max = ARGUMENT_BYTES) {
@@ -92,6 +94,7 @@ export async function deliver({ command, session, machine = null, root, host, io
 export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = {}) {
   const entries = new Map();
   const leaving = new Set();
+  const cancels = new Set();
   let paused = false;
   let fresh = true;
 
@@ -131,9 +134,23 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
 
   function rush(command) {
     const entry = entries.get(command.qid);
-    if (entry?.state !== "queued" || entry.rushing) return false;
+    if (entry?.state !== "queued" || entry.rushing || entry.cancelling) return false;
     set(entry, { rushing: command.id, rushWhy: null });
     return true;
+  }
+
+  function cancel(command) {
+    const entry = entries.get(command.qid);
+    if (entry?.state !== "queued" || entry.rushing || entry.cancelling) return false;
+    set(entry, { cancelling: command.id });
+    cancels.add(command.id);
+    return true;
+  }
+
+  function cancelFailed(id) {
+    cancels.delete(id);
+    const entry = [...entries.values()].find((found) => found.cancelling === id);
+    if (entry) set(entry, { cancelling: null });
   }
 
   function rushFailed(id, why) {
@@ -170,13 +187,24 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
       if (entry) set(entry, patch);
       else entries.set(item.qid, { qid: item.qid, command: "", ...patch, item: null });
     }
-    for (const entry of entries.values()) if (entry.state === "queued" && !ids.has(entry.qid)) leaving.add(entry.qid);
+    for (const entry of entries.values()) if (entry.state === "queued" && !entry.cancelling && !ids.has(entry.qid)) leaving.add(entry.qid);
   }
 
   function ack(line) {
     if (line.cmd === "send_now") {
       if (line.ok === false && line.error !== "already-sent") rushFailed(line.cmd_id, typeof line.error === "string" ? line.error : "refused");
       return;
+    }
+    if (line.cmd === "unqueue") {
+      if (!cancels.delete(line.cmd_id)) return;
+      const entry = [...entries.values()].find((found) => found.cancelling === line.cmd_id);
+      const state = isObject(line.result) ? line.result.state : null;
+      if (line.ok === true && ["removed", "withdrawn"].includes(state)) {
+        if (entry) set(entry, { state: "cancelled", cancelling: null, why: null });
+        return;
+      }
+      if (entry) set(entry, { cancelling: null });
+      return { notCancelled: typeof line.error === "string" ? line.error : "refused" };
     }
     const entry = entries.get(line.cmd_id);
     if (!entry || !["sending", "refused"].includes(entry.state)) return;
@@ -207,8 +235,8 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
       });
     }
     dropLeaving();
-    if (entry.kind === "ack") ack(entry);
-    else if (entry.kind === "queue") {
+    const outcome = entry.kind === "ack" ? ack(entry) : null;
+    if (entry.kind === "queue") {
       paused = entry.paused === true;
       queue(entry.items);
     } else if (entry.kind === "taken") each(entry.qids, (found) => entries.delete(found.qid));
@@ -216,6 +244,7 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
     else if (entry.kind === "bang") bang(entry);
     else if (entry.kind === "bang_result") entries.delete(entry.qid);
     trim();
+    return outcome;
   }
 
   function state(next) {
@@ -232,12 +261,13 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
   function reset() {
     fresh = true;
     leaving.clear();
+    cancels.clear();
     for (const entry of [...entries.values()]) if (LIVE.includes(entry.state) && entry.state !== "sending") entries.delete(entry.qid);
   }
 
   function itemOf(entry) {
     const detail = entry.kind === "bang" ? `! ${entry.command}` : withPaths(entry.text, entry.paths);
-    return { id: `pending-${entry.qid}`, kind: "prompt", display: "expanded", summary: oneLine(detail), detail, ...(entry.kind === "bang" && entry.command ? { command: entry.command } : {}), pending: { qid: entry.qid, state: entry.state, why: entry.why, missing: entry.missing, paused: entry.state === "queued" && paused, now: entry.now === true, rushing: Boolean(entry.rushing), rushWhy: entry.rushWhy ?? null } };
+    return { id: `pending-${entry.qid}`, kind: "prompt", display: "expanded", summary: oneLine(detail), detail, ...(entry.kind === "bang" && entry.command ? { command: entry.command } : {}), pending: { qid: entry.qid, state: entry.state, why: entry.why, missing: entry.missing, paused: entry.state === "queued" && paused, now: entry.now === true, rushing: Boolean(entry.rushing), rushWhy: entry.rushWhy ?? null, cancelling: Boolean(entry.cancelling) } };
   }
 
   function turns() {
@@ -252,6 +282,8 @@ export function createOutbox({ items = PENDING_ITEMS, bytes = PENDING_BYTES } = 
     add,
     rush,
     rushFailed,
+    cancel,
+    cancelFailed,
     fail,
     end,
     line,
