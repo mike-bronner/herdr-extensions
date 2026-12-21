@@ -2750,9 +2750,9 @@ test("searchOf keeps no more than the cap from each saved list, the first ones i
 
 test("searchOf keeps a saved total only when it is a whole count at least as large as the list, else counts the list", () => {
   const two = [saved(1), saved(2)];
-  assert.deepEqual(searchOf({ mine: two, review: [], total: { mine: 34, review: 5 } }).total, { mine: 34, review: 5 });
-  for (const total of [undefined, null, "34", { mine: -1 }, { mine: 1.5 }, { mine: "34" }, { mine: 1 }, { mine: null }]) {
-    assert.equal(searchOf({ mine: two, total }).total.mine, 2, JSON.stringify(total));
+  assert.deepEqual(searchOf({ mine: two, review: two, total: { mine: 34, review: 5 } }).total, { mine: 34, review: 5 });
+  for (const kind of ["mine", "review"]) for (const total of [undefined, null, "34", { [kind]: -1 }, { [kind]: 1.5 }, { [kind]: "34" }, { [kind]: 1 }, { [kind]: null }]) {
+    assert.equal(searchOf({ [kind]: two, total }).total[kind], 2, `${kind} ${JSON.stringify(total)}`);
   }
 });
 
