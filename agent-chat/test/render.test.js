@@ -52,7 +52,7 @@ const { freshState } = await import("../mods/agent-chat/card.js");
 const { freshApproval } = await import("../mods/agent-chat/approval.js");
 const { cardOf } = await import("../mods/agent-chat/requests.js");
 const { FIT } = await import("../mods/agent-chat/viewer.js");
-const { bubbleOf, codeFence, palette } = await import("../mods/agent-chat/panel.js");
+const { codeFence, palette } = await import("../mods/agent-chat/panel.js");
 
 const COLORS = ["background", "foreground", "muted", "dim", "accent", "border", "surface", "raised", "selection", "selected", "hover", "working", "blocked", "ansi2"];
 const fullTheme = Object.fromEntries(COLORS.map((key, i) => [key, `#${String(i).padStart(6, "0")}`]));
@@ -220,21 +220,17 @@ test("each prompt renders in a you block of its own, each expanded reply in a re
   for (const row of folds) assert.ok(!descendants(byId.get(`row-${row.key}`)).some((node) => node.ids.some((id) => /^(you|reply)-/.test(id))), row.key);
 });
 
-test("selecting an agent reply bubble draws no row strip, focused or not, while a prompt, an error, a folded run and a sub-agent's reply still show theirs", () => {
-  const stripOf = (key, selected, focused) => {
+test("selecting a row of any kind leaves the row itself unchanged, focused or not, so no row draws a selection strip", () => {
+  const own = (key, selected, focused) => {
     const { view } = open({ cards: [] });
     view.state = { ...view.state, selected };
     view.h.focused = focused;
     const byId = new Map(descendants(view.render()).flatMap((node) => node.ids.map((id) => [id, node])));
-    return byId.get(`row-${key}`).calls.filter(([name]) => name === "border_color").map(([, color]) => color);
+    return byId.get(`row-${key}`).calls.filter(([name, ...args]) => !["child", "children"].includes(name) && !args.some((arg) => typeof arg === "function"));
   };
-  const rowOf = (key) => render({ cards: [] }).list.find((row) => row.key === key);
-  assert.equal(bubbleOf(rowOf("a1")), "agent");
-  assert.equal(bubbleOf(rowOf("g1/g1a")), null);
-  for (const focused of [false, true]) {
-    assert.deepEqual(stripOf("a1", "a1", focused), stripOf("a1", null, focused), `focused ${focused}`);
-    for (const key of ["u1", "e1", "run-k1", "g1/g1a"]) assert.notDeepEqual(stripOf(key, key, focused), stripOf(key, null, focused), `${key} focused ${focused}`);
-  }
+  const list = render({ cards: [] }).list;
+  assert.deepEqual([...new Set(list.map((row) => row.item.kind))].sort(), ["agent", "error", "hook", "prompt", "question", "reply", "run"]);
+  for (const { key } of list) for (const focused of [false, true]) assert.deepEqual(own(key, key, focused), own(key, null, focused), `${key} focused ${focused}`);
 });
 
 test("a prompt's bubble holds its image thumbs, its shell output and its queued line, not only its text", () => {

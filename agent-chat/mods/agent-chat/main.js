@@ -2502,9 +2502,7 @@ export default class AgentChat extends View {
   row(t, row, selected, slots = { left: 0 }, paint = fills(t)) {
     const { item, key } = row;
     const focus = selected && this.h.is_focused();
-    const strip = selected && bubbleOf(row) !== "agent";
-    const base = div().id(`row-${key}`).flex_none().w_full().max_w(MEASURE).mx_auto().min_w(0).pl(row.depth * 16).rounded(6).border_l(2)
-      .border_color(strip ? (focus ? t.accent : t.border) : "#00000000")
+    const base = div().id(`row-${key}`).flex_none().w_full().max_w(MEASURE).mx_auto().min_w(0).pl(row.depth * 16)
       .on_size_change((_size, cx) => this.settle(cx))
       .on_click((_e, cx) => this.click(key, cx));
     if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
