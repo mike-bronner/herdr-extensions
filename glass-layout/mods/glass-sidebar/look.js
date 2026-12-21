@@ -88,7 +88,7 @@ export function usageRing(t, a, size, id) {
   const painter = globalThis.window?.paint_path;
   const logo = (size - 3 * RING) / a.reach;
   return div().id(id).relative().size(mark).flex_none().flex().items_center().justify_center().opacity(a.stale ? 0.5 : 1)
-    .tooltip(ringLabel(a)).accessibility_label(ringLabel(a))
+    .accessibility_label(ringLabel(a))
     .children(rings.flatMap((r, i) => {
       const color = r.color ?? t.dim, across = markSize(size, i + 1), path = arc(r.percent, mark, ringRadius(size, i));
       const track = div().absolute().top((mark - across) / 2).left((mark - across) / 2).size(across).rounded_full().border(RING).border_color(color + "33");
@@ -113,13 +113,13 @@ const faceFill = (t, name) => markFill(t, PALETTE[[...name].reduce((sum, c) => s
 export function prPill(t, pr, id) {
   const color = pr.draft ? t.dim : t.ansi2;
   return div().id(id).flex_none().px(5).rounded(8).bg(color).text_size(10).font_semibold().text_color(t.background)
-    .tooltip(prLabel(pr)).accessibility_label(prLabel(pr)).child(`#${pr.number}`);
+    .accessibility_label(prLabel(pr)).child(`#${pr.number}`);
 }
 
 export function reviewerFace(t, r, id) {
   const [badge, icon] = BADGE[r.state], fill = faceFill(t, r.name);
   return Avatar.new().id(id).relative().size(16).flex_none().ml(-3).rounded_full().bg(fill).border_1().border_color(t.popover)
-    .text_size(7).font_bold().text_color(markInk(fill)).tooltip(faceLabel(r)).accessibility_label(faceLabel(r))
+    .text_size(7).font_bold().text_color(markInk(fill)).accessibility_label(faceLabel(r))
     .when(Boolean(r.avatar), el => el.image(AvatarImage.new(r.avatar).size_full().rounded_full()))
     .fallback(AvatarFallback.new().size_full().items_center().justify_center().child(initials(r.name)))
     .child(h_flex().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[badge]).border_1().border_color(t.popover)
@@ -137,7 +137,7 @@ export const REASON = { needs: "an agent needs you", asked: "asks for your revie
 export const AWAY = "No pane open, opens in the browser";
 
 export function awayMark(t, id, size) {
-  return div().id(id).flex_none().tooltip(AWAY).accessibility_label(AWAY).child(svg("mods/glass-sidebar/external-link.svg").size(size).flex_none().text_color(t.muted));
+  return div().id(id).flex_none().accessibility_label(AWAY).child(svg("mods/glass-sidebar/external-link.svg").size(size).flex_none().text_color(t.muted));
 }
 
 const CHECK = { passing: ["check", "ansi2", "checks passing"], failing: ["x", "ansi1", "checks failing"], running: ["clock", "working", "checks running"] };
@@ -145,7 +145,7 @@ export const checksWords = checks => CHECK[checks]?.[2] ?? null;
 
 export function checksMark(t, checks, id) {
   const [icon, color, words] = CHECK[checks];
-  return div().id(id).flex_none().tooltip(words).accessibility_label(words).child(glyph(icon, 11).text_color(t[color]));
+  return div().id(id).flex_none().accessibility_label(words).child(glyph(icon, 11).text_color(t[color]));
 }
 
 export const diffWords = pr => pr.additions === null || pr.deletions === null ? null : `${pr.additions} lines added, ${pr.deletions} removed`;

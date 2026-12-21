@@ -31,7 +31,6 @@ const make = (kind, arg) => {
         if (k === "on_window_mouse_move") globalThis.moves.set(id, args[0]);
         if (k === "accessibility_label") globalThis.labels.set(id, args[0]);
         if (k === "tooltip") globalThis.tips.set(id, args[0]);
-        if (k === "on_size_change") globalThis.sizes.set(id, args[0]);
         if (k === "track_focus") globalThis.tracked.push(id);
         if (k === "hover" || k === "focus") args[0](new Proxy({}, { get: (_s, m) => function () { return this; } }));
         return el;
@@ -221,7 +220,7 @@ async function mount(part = "list", extra = {}) {
 }
 
 function draw(view) {
-  Object.assign(globalThis, { drawn: view, ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tips: new Map(), sizes: new Map(), tracked: [], logs: new Map(), hovers: new Map(), outs: new Map(), moves: new Map() });
+  Object.assign(globalThis, { drawn: view, ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tips: new Map(), tracked: [], logs: new Map(), hovers: new Map(), outs: new Map(), moves: new Map() });
   return view.render();
 }
 
@@ -926,27 +925,25 @@ test("a checkout whose branch has an open pull request gets a card whose pill ho
   assert.ok(!globalThis.ids.includes(`${CARD}-faces`));
 });
 
-test("a draft pull request's pill is drawn apart from a ready one's, and its tooltip and spoken label say which with the number", async () => {
+test("a draft pull request's pill is drawn apart from a ready one's, and its spoken label says which with the number", async () => {
   prs.feature = [open(412)];
   const { view, tick } = await mount();
   await tick();
   draw(view);
   const id = `${CARD}-pr`;
-  const ready = without(globalThis.logs.get(id), "tooltip", "accessibility_label");
+  const ready = without(globalThis.logs.get(id), "accessibility_label");
   const readyLabel = globalThis.labels.get(id);
   assert.match(readyLabel, /412/);
-  assert.equal(globalThis.tips.get(id), readyLabel);
   prs.feature = [open(412, { isDraft: true })];
   Date.now = () => NOW + EVERY;
   await tick();
   draw(view);
-  assert.notEqual(without(globalThis.logs.get(id), "tooltip", "accessibility_label"), ready);
+  assert.notEqual(without(globalThis.logs.get(id), "accessibility_label"), ready);
   assert.match(globalThis.labels.get(id), /412/);
   assert.notEqual(globalThis.labels.get(id), readyLabel);
-  assert.equal(globalThis.tips.get(id), globalThis.labels.get(id));
 });
 
-test("each reviewer shows as a face whose badge tells approved, changes requested, commented and waiting apart, with a tooltip and spoken label naming the reviewer and the state", async () => {
+test("each reviewer shows as a face whose badge tells approved, changes requested, commented and waiting apart, with a spoken label naming the reviewer and the state", async () => {
   prs.feature = [open(412, FOUR)];
   const { view, tick } = await mount();
   await tick();
@@ -957,7 +954,6 @@ test("each reviewer shows as a face whose badge tells approved, changes requeste
   faces.forEach((id, i) => {
     const name = ["ada", "bob", "cy", "dee"][i];
     assert.match(globalThis.labels.get(id), new RegExp(name), id);
-    assert.equal(globalThis.tips.get(id), globalThis.labels.get(id), id);
   });
   assert.equal(new Set(faces.map((id, i) => globalThis.labels.get(id).replace(["ada", "bob", "cy", "dee"][i], ""))).size, 4);
 });
@@ -1267,7 +1263,6 @@ test("a reviewer's face shows initials while the avatar downloads, then the cach
   assert.equal(picture(`${CARD}-face-0`), "mods/glass-sidebar/.avatars/ada.png");
   assert.equal(letters(`${CARD}-face-0`), "A");
   assert.match(globalThis.labels.get(`${CARD}-face-0`), /ada/);
-  assert.equal(globalThis.tips.get(`${CARD}-face-0`), globalThis.labels.get(`${CARD}-face-0`));
   assert.ok(globalThis.ids.includes(`${CARD}-face-0-badge`));
   assert.deepEqual([...disk.keys()], [`${FOLDER}/ada.png`]);
   assert.deepEqual([...disk.get(`${FOLDER}/ada.png`)], PNG);
@@ -1516,7 +1511,7 @@ test("agent navigation follows the order the sidebar shows, section by section, 
   assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p7", "a-p5"]);
 });
 
-test("usage shows one ring per shared account with no reset text beside it, its reset only in its tooltip and spoken label, and an entry that is not an account is skipped", async () => {
+test("usage shows one ring per shared account with no reset text beside it, its reset only in its spoken label, and an entry that is not an account is skipped", async () => {
   store.set("usage.rings", { accounts: [
     { name: "Claude", logo: "mods/usage/claude.svg", ratio: 1, percent: 62, color: "#d97757", reset: "in 2h", stale: false },
     { name: "ChatGPT", logo: "mods/usage/openai.svg", ratio: 1, percent: null, color: null, reset: null, stale: true },
@@ -1528,7 +1523,6 @@ test("usage shows one ring per shared account with no reset text beside it, its 
   assert.deepEqual(globalThis.ids.filter((id) => /^usage-\d+$/.test(id)), ["usage-0", "usage-1"]);
   assert.match(globalThis.labels.get("usage-0"), /Claude/);
   assert.match(globalThis.labels.get("usage-0"), /in 2h/);
-  assert.match(globalThis.tips.get("usage-0"), /in 2h/);
   assert.ok(!globalThis.texts.some(([, text]) => /in 2h/.test(text)));
 });
 
@@ -1784,7 +1778,7 @@ test("the logo keeps its size and place whether the account shows one ring or tw
   }
 });
 
-test("the spoken label and the tooltip name the week figure and the session figure, each with its own reset, and an account with one window names only that one", async () => {
+test("the spoken label names the week figure and the session figure, each with its own reset, and an account with one window names only that one", async () => {
   store.set("usage.rings", { accounts: [
     { name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK },
     { name: "Grok", logo: "mods/usage/grok.svg", percent: 41, color: WEEK.color, reset: "Wed 9am", week: { ...WEEK, percent: 41, reset: "Wed 9am" } },
@@ -1795,7 +1789,6 @@ test("the spoken label and the tooltip name the week figure and the session figu
     const { view } = await mount();
     draw(view);
     const [both, week, session] = [0, 1, 2].map((i) => globalThis.labels.get(`${id}${i}`));
-    [0, 1, 2].forEach((i) => assert.equal(globalThis.tips.get(`${id}${i}`), globalThis.labels.get(`${id}${i}`)));
     assert.match(both, /^Claude\b/);
     assert.match(both, /week[^%]*\b86%[^%]*Tue 9am/i);
     assert.match(both, /session[^%]*\b42%[^%]*in 2h/i);
@@ -1806,7 +1799,7 @@ test("the spoken label and the tooltip name the week figure and the session figu
   }
 });
 
-test("a window that has reset or has not started reads as it is in the spoken label and the tooltip, with no \"resets\" before it", async () => {
+test("a window that has reset or has not started reads as it is in the spoken label, with no \"resets\" before it", async () => {
   store.set("usage.rings", { accounts: [
     { name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: "reset", session: { ...SESSION, reset: "not started" }, week: { ...WEEK, reset: "reset" } },
   ] });
@@ -1814,12 +1807,10 @@ test("a window that has reset or has not started reads as it is in the spoken la
     shownLayout = tree(rail ? RAIL : {});
     const { view } = await mount();
     draw(view);
-    for (const read of [globalThis.labels, globalThis.tips]) {
-      const idle = read.get(`${id}0`);
-      assert.ok(idle.includes("not started"), idle);
-      assert.match(idle, /\breset\b/, idle);
-      assert.doesNotMatch(idle, /resets\W*(not started|reset\b)/i, idle);
-    }
+    const idle = globalThis.labels.get(`${id}0`);
+    assert.ok(idle.includes("not started"), idle);
+    assert.match(idle, /\breset\b/, idle);
+    assert.doesNotMatch(idle, /resets\W*(not started|reset\b)/i, idle);
   }
 });
 
@@ -1936,73 +1927,7 @@ test("the test element refuses what Herdr's child() and children() refuse, so a 
   assert.doesNotThrow(() => div().child(div()).child("a").child(1).child(false).children([div(), "b"]).children(new Set([div()])));
 });
 
-const measure = (id, shown, full) => {
-  let notified = 0;
-  const cx = { notify: () => notified++ };
-  globalThis.sizes.get(`${id}-title`)({ width: shown, height: 16 }, cx);
-  globalThis.sizes.get(`${id}-full`)({ width: full, height: 16 }, cx);
-  return notified;
-};
-const drawnTitle = (id) => globalThis.logs.get(`${id}-title`).filter(([k, c]) => k === "child" && Array.isArray(c) && !c.some(([m]) => m === "id"))
-  .flatMap(([, c]) => c).find(([k, v]) => k === "child" && typeof v === "string")[1];
-const fullCopy = (id) => (globalThis.logs.get(`${id}-full`) ?? []).flatMap(([k, ...a]) => (k === "child" ? [a[0]] : k === "children" ? a[0] : []));
-
-for (const [place, part, extra, layoutOf] of [["the open sidebar", "list", {}, () => tree()], ["the hover overlay", "peek", { overlay: "o1" }, () => tree(RAIL)]]) {
-  test(`in ${place} a row, a line and a card show no tooltip while their title fits, and only their title once it is cut off, with their spoken label unchanged`, async () => {
-    store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
-    store.set("glass-sidebar.open", [MAIN]);
-    shownLayout = layoutOf();
-    const { view } = await mount(part, extra);
-    draw(view);
-    for (const id of [AGENT("p1"), "row-p4", `line-${MAIN}`, "line-s2", CARD]) {
-      const label = globalThis.labels.get(id), title = drawnTitle(id);
-      assert.ok(title && label, id);
-      assert.deepEqual(fullCopy(id), [title], id);
-      assert.ok(!globalThis.tips.has(id), id);
-      assert.equal(measure(id, 200, 120), 0, id);
-      draw(view);
-      assert.ok(!globalThis.tips.has(id), id);
-      assert.equal(measure(id, 100, 180), 1, id);
-      draw(view);
-      assert.equal(globalThis.tips.get(id), title, id);
-      assert.notEqual(globalThis.labels.get(id), title, id);
-      assert.equal(globalThis.labels.get(id), label, id);
-      assert.equal(measure(id, 90, 180), 0, id);
-      assert.equal(measure(id, 180, 180), 1, id);
-      draw(view);
-      assert.ok(!globalThis.tips.has(id), id);
-      assert.equal(globalThis.labels.get(id), label, id);
-    }
-  });
-}
-
-test("a row's cut-off title gives only that row a tooltip, and a title with no width reported yet gives none", async () => {
-  store.set("glass-sidebar.open", [MAIN, TREE, "s2"]);
-  const { view } = await mount();
-  draw(view);
-  globalThis.sizes.get("row-p4-full")({ width: 180, height: 16 }, { notify() {} });
-  measure("row-p2", 100, 180);
-  draw(view);
-  assert.ok(!globalThis.tips.has("row-p4"));
-  assert.ok(globalThis.tips.has("row-p2"));
-  assert.ok(!globalThis.tips.has("row-p6"));
-});
-
-test("in the rail, where no title shows, each pane icon's and agent tile's tooltip is its title alone, a card's its repo or space name, a pull request tile's the pull request's title, and each control's its name", async () => {
-  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
-  store.set("glass-sidebar.open", [MAIN]);
-  const { view } = await mount();
-  draw(view);
-  const titles = { "rail-agent-p1": drawnTitle(AGENT("p1")), "rail-row-p4": drawnTitle("row-p4"), [`rail-pr-${FEATURE_PR}`]: drawnTitle(CARD), [`rail-card-${SHOP}`]: "shop", "rail-card-s2": drawnTitle("line-s2") };
-  shownLayout = tree(RAIL);
-  draw(view);
-  for (const [id, title] of Object.entries(titles)) {
-    assert.ok(title, id);
-    assert.equal(globalThis.tips.get(id), title, id);
-    assert.notEqual(globalThis.labels.get(id), title, id);
-  }
-  for (const id of ["glass-sidebar-toggle", "glass-sidebar-palette", "glass-sidebar-settings", "glass-sidebar-computer"]) assert.equal(globalThis.tips.get(id), globalThis.labels.get(id), id);
-});
+const drawnTitle = (id) => globalThis.logs.get(`${id}-title`).find(([k, v]) => k === "child" && typeof v === "string")[1];
 
 test("collapsed, the list block draws the rail: the controls with the toggle first, one tile per agent and pull request in section order, a card per repo or space for the other panes and the usage rings, each named, with no row text", async () => {
   shownLayout = tree(RAIL);
@@ -4241,4 +4166,31 @@ test("the Handed off section folds from its heading, and the fold is shared stat
   draw(again.view);
   assert.deepEqual(store.get("glass-sidebar.folded"), []);
   assert.ok(globalThis.ids.includes(CARD) && globalThis.ids.includes(away(7)));
+});
+
+test("no element the sidebar draws, in the list, the rail, the hover overlay or the usage marks, shows a tooltip, and each one that had one keeps its spoken label", async () => {
+  prs.feature = [open(412, { ...FOUR, statusCheckRollup: [run_("FAILURE")] })];
+  found.mine = [mine(7, { ...FOUR, statusCheckRollup: [run_("SUCCESS")] })];
+  store.set("glass-sidebar.open", [MAIN, "s2"]);
+  store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent: 86, color: WEEK.color, reset: WEEK.reset, session: SESSION, week: WEEK }] });
+  const AWAY_KEY = JSON.stringify([urlOf(7)]), faces = (id) => [0, 1, 2, 3].map((i) => `${id}-face-${i}`);
+  const card = (id) => [id, `${id}-pr`, `${id}-checks`, ...faces(id)];
+  const list = [...card(CARD), `${CARD}-session`, ...card(away(7)), `${away(7)}-away`, AGENT("p1"), "row-p4", "row-p6", `line-${MAIN}`, "line-s2", "usage-0"];
+  const controls = ["glass-sidebar-toggle", "glass-sidebar-palette", "glass-sidebar-settings", "glass-sidebar-computer"];
+  const rail = [...controls, "rail-agent-p1", "rail-row-p4", `rail-pr-${FEATURE_PR}`, `rail-pr-${FEATURE_PR}-pr`, `rail-pr-${AWAY_KEY}`, `rail-pr-away-${AWAY_KEY}`, `rail-card-${SHOP}`, "rail-card-s2", "rail-ring-0"];
+  shownLayout = tree();
+  const { view, tick } = await mount();
+  await tick();
+  const top = (await mount("top")).view;
+  for (const [place, layoutOf, viewOf, ids] of [
+    ["the open list", tree, () => view, list],
+    ["the top block", tree, () => top, controls],
+    ["the rail", () => tree(RAIL), () => view, rail],
+    ["the hover overlay", () => tree(RAIL), async () => (await mount("peek", { overlay: "o1" })).view, [...list, ...controls]],
+  ]) {
+    shownLayout = layoutOf();
+    draw(await viewOf());
+    assert.deepEqual([...globalThis.tips], [], place);
+    for (const id of ids) assert.ok(globalThis.ids.includes(id) && globalThis.labels.get(id), `${place}: ${id}`);
+  }
 });

@@ -49,7 +49,6 @@ export default class GlassSidebar extends View {
     this.rail = false;
     this.peeked = null;
     this.shut = false;
-    this.widths = new Map();
     this.git = new Checkouts();
     this.trees = new Worktrees();
     this.many = false;
@@ -192,28 +191,14 @@ export default class GlassSidebar extends View {
     this.at = kept >= 0 ? kept : Math.min(this.at, Math.max(0, stops.length - 1));
   }
 
-  pressable(t, id, face, radius, label, act, tip) {
+  pressable(t, id, face, radius, label, act) {
     return halo(div().id(id).flex_none(), this.holder() === id, radius, t, this.focus).child(face)
-      .cursor_pointer().role("button").accessibility_label(label).when(Boolean(tip), el => el.tooltip(tip))
+      .cursor_pointer().role("button").accessibility_label(label)
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); act(cx); });
   }
 
-  fits(id, side, width, cx) {
-    const was = this.cut(id);
-    this.widths.set(id, { ...this.widths.get(id), [side]: width });
-    if (this.cut(id) !== was) cx.notify();
-  }
-
-  cut(id) {
-    const w = this.widths.get(id);
-    return Boolean(w && w.full > w.shown);
-  }
-
   title(id, text) {
-    return div().id(`${id}-title`).relative().min_w(0).on_size_change((s, cx) => this.fits(id, "shown", s.width, cx))
-      .child(div().truncate().child(text))
-      .child(div().id(`${id}-full`).absolute().top(0).left(0).h(0).overflow_hidden().whitespace_nowrap()
-        .on_size_change((s, cx) => this.fits(id, "full", s.width, cx)).child(text));
+    return div().id(`${id}-title`).min_w(0).truncate().child(text);
   }
 
   controls(open) {
@@ -233,7 +218,7 @@ export default class GlassSidebar extends View {
       .rounded(17).bg(t.raised).border_1().border_color(t.border).shadow_sm()
       .children(controls.map(c => this.pressable(t, c.id, div().relative().h(28).w(30).flex().items_center().justify_center().rounded(14)
         .text_color(t.foreground).hover(s => s.bg(t.hover)).child(c.icon)
-        .when(Boolean(c.dot), el => el.child(div().absolute().top(4).right(5).size(5).rounded_full().bg(t.accent))), 14, c.label, c.act, c.label)));
+        .when(Boolean(c.dot), el => el.child(div().absolute().top(4).right(5).size(5).rounded_full().bg(t.accent))), 14, c.label, c.act)));
   }
 
   top(t, keyboard = true) {
@@ -280,7 +265,7 @@ export default class GlassSidebar extends View {
       .when(r.selected, el => el.bg(t.selected)).when(!r.selected, el => el.hover(s => s.bg(t.hover)))
       .child(programIcon(t, r, 13))
       .child(this.title(id, r.title).flex_1().text_size(12).text_color(t.foreground));
-    return this.pressable(t, id, face, 7, rowLabel(r), () => showPane(r), this.cut(id) && r.title);
+    return this.pressable(t, id, face, 7, rowLabel(r), () => showPane(r));
   }
 
   chevron(t, line, open) {
@@ -302,7 +287,7 @@ export default class GlassSidebar extends View {
       .child(this.title(id, name).flex_1().text_size(12).when(!card.repo || line.main, el => el.font_semibold()).text_color(t.foreground))
       .when(!card.repo && Boolean(this.machineOf(card)), el => el.child(this.machineTag(t, id, card)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(line.count));
-    return this.pressable(t, id, face, 7, lineLabel(card, line, open, this.machineOf(card)), this.lineStop(line, open).act, this.cut(id) && name);
+    return this.pressable(t, id, face, 7, lineLabel(card, line, open, this.machineOf(card)), this.lineStop(line, open).act);
   }
 
   lineStop(line, unfolded) {
@@ -351,14 +336,14 @@ export default class GlassSidebar extends View {
       .when(Boolean(mark), el => el.child(mark));
   }
 
-  framed(t, card, id, body, text) {
+  framed(t, card, id, body) {
     const face = div().px(8).py(6).rounded(10).bg(t.raised).border_1().border_color(t.border).child(body);
-    return this.pressable(t, id, face, 10, cardLabel(card, this.machineOf(card)), cardAct(card), this.cut(id) && text);
+    return this.pressable(t, id, face, 10, cardLabel(card, this.machineOf(card)), cardAct(card));
   }
 
   agentMark(t, card, id) {
     const r = agentOf(card), words = agentWords(r);
-    return r && div().id(`${id}-session`).flex_none().tooltip(words).accessibility_label(words).child(programIcon(t, r, 14));
+    return r && div().id(`${id}-session`).flex_none().accessibility_label(words).child(programIcon(t, r, 14));
   }
 
   prCard(t, card, now, colors) {
@@ -375,7 +360,7 @@ export default class GlassSidebar extends View {
         .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, this.agentMark(t, card, id)))
         .child(this.placeRow(t, card, id))
         .child(this.pullRow(t, card, id, faces, checks));
-    return this.framed(t, card, id, body, pr.title);
+    return this.framed(t, card, id, body);
   }
 
   agentCard(t, card, now) {
@@ -383,7 +368,7 @@ export default class GlassSidebar extends View {
     const body = v_flex().gap(4)
       .child(this.titleRow(t, card, id, r.title, this.timeOf(r, now), programIcon(t, r, 14)))
       .child(this.placeRow(t, card, id));
-    return this.framed(t, card, id, body, r.title);
+    return this.framed(t, card, id, body);
   }
 
   chips(t, feed, filter) {
@@ -519,18 +504,18 @@ export default class GlassSidebar extends View {
     const { data, colors } = this.data();
     this.order(data);
     const open = openProjects(), controls = this.controls(false), rows = [];
-    const add = (id, face, label, tip, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act, tip), stop: { id, act, fold } });
+    const add = (id, face, label, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act), stop: { id, act, fold } });
     const { sections, away } = arrange(data, filterOf()), gap = id => { if (rows.length) rows.push({ draw: () => div().id(id).flex_none().h(6) }); };
-    const tile = card => card.pr ? add(`rail-pr-${card.key}`, this.prTile(t, card, colors), cardLabel(card, this.machineOf(card)), card.pr.title, cardAct(card))
-      : add(`rail-agent-${card.lead.pane}`, this.agentTile(t, card, colors), cardLabel(card, this.machineOf(card)), card.lead.title, cardAct(card));
+    const tile = card => card.pr ? add(`rail-pr-${card.key}`, this.prTile(t, card, colors), cardLabel(card, this.machineOf(card)), cardAct(card))
+      : add(`rail-agent-${card.lead.pane}`, this.agentTile(t, card, colors), cardLabel(card, this.machineOf(card)), cardAct(card));
     sections.forEach(s => s.cards.forEach(tile));
     if (away.length) gap("rail-away-gap");
     away.forEach(tile);
     if (data.cards.length) gap("rail-gap");
     for (const card of data.cards) {
       const own = this.cardStop(card, open);
-      add(`rail-card-${card.key}`, this.railCard(t, card, colors[card.space]), repoLabel(card, own.unfolded, this.machineOf(card)), card.name, own.act, own.fold);
-      for (const line of card.lines) if (isOpen(line, open)) for (const r of line.rows) add(`rail-row-${r.pane}`, this.railPane(t, r), rowLabel(r), r.title, () => showPane(r));
+      add(`rail-card-${card.key}`, this.railCard(t, card, colors[card.space]), repoLabel(card, own.unfolded, this.machineOf(card)), own.act, own.fold);
+      for (const line of card.lines) if (isOpen(line, open)) for (const r of line.rows) add(`rail-row-${r.pane}`, this.railPane(t, r), rowLabel(r), () => showPane(r));
     }
     this.settle([...controls.map(c => ({ id: c.id, act: c.act })), ...rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : [])]);
     const rings = usageRings();
