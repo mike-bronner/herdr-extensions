@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
 import { agents, checking, closeOverlay, knownAgents, layout, machines, nextCommand, notify, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, theme, updates, window } from "herdr";
-import { COLORS, FILTERS, WIDTH, age, arrange, collapse, collapsed, expand, filterOf, filtered, gather, isOpen, markFill, openProjects, setFilter, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
+import { COLORS, FILTERS, WIDTH, age, arrange, collapse, collapsed, expand, filterOf, filtered, foldedSections, gather, isOpen, markFill, openProjects, setFilter, setFolded, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
 import { AWAY, HALO, REASON, STATUS, awayMark, behindWords, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, lifted, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, repoOf, searchOf } from "./pulls.js";
@@ -25,8 +25,11 @@ const lineWords = (card, line) => [...(card.repo ? [kindWord(line.main), branchN
 const lineLabel = (card, line, open, machine) => [card.name, machine, ...lineWords(card, line), folded(line, open)].filter(Boolean).join(", ");
 const repoLabel = (card, open, machine) => [card.name, machine, ...card.lines.map(l => lineWords(card, l).filter(Boolean).join(" ")), card.rows.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
 const rowLabel = r => [r.title, ...(r.checkout ? [r.card.name, kindWord(r.checkout.main), branchName(r)] : [r.project]), STATUS[r.status]].filter(Boolean).join(", ");
+const agentOf = card => [card.lead, ...card.rows].find(r => r?.kind === "agent") ?? null;
+const agentWords = r => r && [r.program?.name, "agent session open"].filter(Boolean).join(" ");
+const foldWords = shut => shut ? "collapsed" : "expanded";
 const byWho = card => card.kind === "review" && card.pr.author ? `by ${card.pr.author}` : null;
-const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], prLabel(card.pr), card.pr.title, card.url ? card.repo : card.name, machine, byWho(card), kindWord(card.main), card.branch, checksWords(card.pr.checks),
+const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, byWho(card), kindWord(card.main), card.branch, checksWords(card.pr.checks),
   diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? AWAY : card.place ? NO_PANE : null].filter(Boolean).join(", ");
 const cardAct = card => card.url ? cx => cx.open_url(card.url)
   : card.place ? () => run("space.new", { folder: card.place.folder, machine: card.place.machine ?? "" }) : () => showPane(card.lead);
@@ -276,10 +279,17 @@ export default class GlassSidebar extends View {
     return this.keyed(row).child(this.pill(t, controls, false));
   }
 
-  heading(t, id, title, n, urgent = false) {
-    return h_flex().id(id).flex_none().px(8).pt(10).pb(3).gap(6).items_center().text_size(11).font_semibold()
-      .text_color(urgent ? t.blocked : t.muted).child(title)
-      .when(n !== undefined, el => el.child(div().text_color(t.dim).font_medium().child(String(n))));
+  heading(t, id, key, title, n, shut, urgent = false) {
+    const face = h_flex().px(6).py(3).gap(6).rounded(7).items_center().text_size(11).font_semibold().hover(s => s.bg(t.hover))
+      .text_color(urgent ? t.blocked : t.muted)
+      .child(glyph(shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
+      .child(title)
+      .child(div().text_color(t.dim).font_medium().child(String(n)));
+    return div().flex_none().pt(7).child(this.pressable(t, id, face, 7, `${title}, ${n}, ${foldWords(shut)}`, this.headingStop(id, key, shut).act));
+  }
+
+  headingStop(id, key, shut) {
+    return { id, act: () => setFolded(key, !shut), fold: want => { if (want === shut) setFolded(key, !want); } };
   }
 
   timeOf(r, now) {
@@ -375,6 +385,11 @@ export default class GlassSidebar extends View {
       .when(this.pointed === id || this.keyLane() === id, el => el.content(this.fullCard(t, card, id)));
   }
 
+  agentMark(t, card, id) {
+    const r = agentOf(card), words = agentWords(r);
+    return r && div().id(`${id}-session`).flex_none().tooltip(words).accessibility_label(words).child(programIcon(t, r, 14));
+  }
+
   prCard(t, card, now, colors) {
     const id = `card-${card.key}`, pr = card.pr, faces = reviewerFaces(t, pr, id);
     const checks = pr.checks && checksMark(t, pr.checks, `${id}-checks`);
@@ -386,7 +401,7 @@ export default class GlassSidebar extends View {
         .when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks))
         .child(awayMark(t, `${id}-away`, 12))
       : v_flex().gap(4)
-        .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null))
+        .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, this.agentMark(t, card, id)))
         .child(this.placeRow(t, card, id))
         .child(this.pullRow(t, card, id, faces, checks));
     return this.hovering(t, card, id, body, pr.title);
@@ -473,19 +488,22 @@ export default class GlassSidebar extends View {
     const add = (draw, stops = []) => out.push({ draw, stops });
     const filter = filterOf(), all = [...data.feed, ...data.agents], { sections, away } = arrange(data, filter);
     if (all.length) add(() => this.chips(t, all, filter), [this.filterStop(filter)]);
-    const lane = this.keyLane();
+    const lane = this.keyLane(), folds = foldedSections();
+    const section = (key, id, title, n, urgent = false) => {
+      const shut = folds.has(key);
+      add(() => this.heading(t, id, key, title, n, shut, urgent), [this.headingStop(id, key, shut)]);
+      return !shut;
+    };
     const place = card => {
       const id = `card-${card.key}`, inner = lane === id ? this.actions(card).map(a => ({ id: a.id, act: a.act, lane: id })) : [];
       add(() => card.pr ? this.prCard(t, card, now, colors) : this.agentCard(t, card, now), [{ id, act: cardAct(card), full: true }, ...inner]);
     };
-    for (const { status, cards } of sections) {
-      add(() => this.heading(t, `section-${status}`, STATUS[status], cards.length, status === "blocked"));
-      cards.forEach(place);
+    for (const { status, cards } of sections) if (section(status, `section-${status}`, STATUS[status], cards.length, status === "blocked")) cards.forEach(place);
+    if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {
+      away.forEach(place);
+      for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(() => this.moreRow(t, more));
     }
-    if (away.length) add(() => this.heading(t, "away", AWAY_HEADING, away.length));
-    away.forEach(place);
-    for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(() => this.moreRow(t, more));
-    if (data.cards.length) add(() => this.heading(t, "others", "Other panes", data.cards.reduce((n, c) => n + c.rows.length, 0)));
+    if (data.cards.length && !section("others", "others", "Other panes", data.cards.reduce((n, c) => n + c.rows.length, 0))) return out;
     for (const card of data.cards) {
       const color = colors[card.space], parts = [];
       const part = (draw, stop) => parts.push({ draw, stop });
@@ -514,8 +532,9 @@ export default class GlassSidebar extends View {
     return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away }), colors };
   }
 
-  order(data) {
-    const shown = [...arrange(data, "all").sections.flatMap(s => s.cards.flatMap(c => c.rows)), ...data.cards.flatMap(c => c.rows)];
+  order(data, folds = new Set()) {
+    const groups = [...arrange(data, "all").sections.map(s => [s.status, s.cards.flatMap(c => c.rows)]), ["others", data.cards.flatMap(c => c.rows)]];
+    const shown = [...groups.filter(([key]) => !folds.has(key)), ...groups.filter(([key]) => folds.has(key))].flatMap(([, rows]) => rows);
     const address = new Map(agents().map(a => [a.pane, a.address]));
     const addresses = shown.map(r => address.get(r.pane)).filter(Boolean);
     const key = addresses.join(" ");
@@ -526,7 +545,7 @@ export default class GlassSidebar extends View {
 
   list(t, keyboard = true) {
     const { data, colors } = this.data();
-    if (keyboard) this.order(data);
+    if (keyboard) this.order(data, foldedSections());
     const entries = this.entries(t, data, colors);
     if (keyboard) this.settle(entries.flatMap((e, child) => e.stops.map(stop => ({ ...stop, child }))));
     const rings = usageRings();

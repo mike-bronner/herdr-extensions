@@ -485,14 +485,16 @@ test("a click on a row of an unfolded line shows that pane's space and tab and f
   assert.deepEqual(commands, [["space.select", { id: "s2" }], ["tab.select", { id: "b1" }], ["pane.focus", { pane: "p6" }]]);
 });
 
-test("the keyboard walks the lines and rows: Down moves, Right unfolds a checkout, Left folds it, Enter shows a pane, Up from the first line leaves", async () => {
+test("the keyboard walks the heading, lines and rows: Down moves, Right unfolds a checkout, Left folds it, Enter shows a pane, Up from the heading leaves", async () => {
   livePanes = livePanes.filter((p) => !p.program?.agent);
   const { view, focus } = await mount();
   focus.focus();
   draw(view);
-  assert.ok(globalThis.tracked.includes(`line-${MAIN}`));
+  assert.ok(globalThis.tracked.includes("others"));
   press(view, "up");
   assert.deepEqual(commands.at(-1), ["pane.go", { direction: "up" }]);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(`line-${MAIN}`));
   press(view, "down");
   assert.ok(globalThis.tracked.includes(`line-${TREE}`));
   press(view, "right");
@@ -516,11 +518,11 @@ test("each keyboard move in the list scrolls the card, line or row it lands on i
   draw(view);
   assert.ok(globalThis.tracked.includes(FILTER_ROW));
   const down = walk(view, "glass-sidebar-rows", "down");
-  assert.deepEqual(down, ["card-agent:p1", "card-agent:p3", CARD, `line-${MAIN}`, "row-p4", "line-s2", "line-s3"]);
+  assert.deepEqual(down, ["section-blocked", "card-agent:p1", "section-done", "card-agent:p3", "section-working", CARD, "others", `line-${MAIN}`, "row-p4", "line-s2", "line-s3"]);
   assert.ok(drawnAt("glass-sidebar-rows", `line-${MAIN}`) > drawnAt("glass-sidebar-rows", `repo-${SHOP}`));
   assert.ok(drawnAt("glass-sidebar-rows", `repo-${SHOP}`) > drawnAt("glass-sidebar-rows", "others"));
   const up = walk(view, "glass-sidebar-rows", "up");
-  assert.deepEqual(up.slice(-2), ["card-agent:p1", FILTER_ROW]);
+  assert.deepEqual(up.slice(-3), ["card-agent:p1", "section-blocked", FILTER_ROW]);
 });
 
 test("a plain terminal has no status, so it counts as a shell on its line", async () => {
@@ -2425,7 +2427,7 @@ test("cards with the same reason list the pull request's latest GitHub activity 
   assert.deepEqual(feed.map((c) => c.activity), [NOW - 3600000, NOW - 3 * 3600000, NOW - 5 * 3600000]);
 });
 
-for (const [which, status] of [["a pane at work", null], ["only idle panes", "idle"]]) test(`a pull request card with ${which} shows three rows: its title, its pull request's last GitHub activity and status mark, then its repo name and worktree branch with no repo mark, then its number pill, checks and conflicts flag with its reviewers last, no lines added or removed, and no pane icons`, async () => {
+for (const [which, status] of [["a pane at work", null], ["only idle panes", "idle"]]) test(`a pull request card with ${which} shows three rows: its agent's icon, title, its pull request's last GitHub activity and status mark, then its repo name and worktree branch with no repo mark, then its number pill, checks and conflicts flag with its reviewers last, no lines added or removed, and no pane icons`, async () => {
   if (status) livePanes = livePanes.map((p) => (p.cwd === "/wt/shop/feature" ? { ...p, status } : p));
   prs.feature = [open(412, { ...FOUR, additions: 9876, deletions: 5432, mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
   const { view, tick } = await mount();
@@ -2436,7 +2438,9 @@ for (const [which, status] of [["a pane at work", null], ["only idle panes", "id
   assert.ok(holds(head, `${CARD}-title`) && !holds(head, `${CARD}-pr`));
   assert.deepEqual(textsIn(head).filter((t) => t !== "Port the parser"), [age(3600000)]);
   assert.equal(drawnTitle(CARD), "Port the parser");
-  assert.equal(svgsIn(head).length, status ? 0 : 1);
+  assert.ok(holds(head, `${CARD}-session`));
+  assert.deepEqual(svgsIn(head).filter((p) => p.startsWith("icons/")), ["icons/codex.svg"]);
+  assert.equal(svgsIn(head).filter((p) => !p.startsWith("icons/")).length, status ? 0 : 1);
   assert.ok(holds(place, `${CARD}-branch`) && holds(place, `${CARD}-checkout`));
   assert.deepEqual(textsIn(place), ["shop", "feature"]);
   assert.deepEqual(svgsIn(place).filter((p) => p === BRANCH), [BRANCH]);
@@ -2532,10 +2536,10 @@ test("a pull request card is one keyboard stop with no pane icons, so the keyboa
   focus.focus();
   draw(view);
   assert.deepEqual(globalThis.ids.filter((id) => /^card-pane-/.test(id ?? "")), []);
-  for (let i = 0; i < 9 && !globalThis.tracked.includes(CARD); i++) press(view, "down");
+  for (let i = 0; i < 20 && !globalThis.tracked.includes(CARD); i++) press(view, "down");
   assert.ok(globalThis.tracked.includes(CARD));
   press(view, "down");
-  assert.ok(globalThis.tracked.includes(`line-${MAIN}`));
+  assert.ok(globalThis.tracked.includes("others"));
 });
 
 test("the rail shows one tile per pull request and agent in section order, each pull request with its repo mark, number and the status of its most urgent pane, then a card per repo or space for the other panes", async () => {
@@ -3093,7 +3097,7 @@ test("a click or Enter on a card with no pane opens its pull request in the brow
   draw(view);
   click(away(7));
   assert.deepEqual(opened, [urlOf(7)]);
-  for (let i = 0; i < 9 && !globalThis.tracked.includes(away(7)); i++) press(view, "down");
+  for (let i = 0; i < 20 && !globalThis.tracked.includes(away(7)); i++) press(view, "down");
   assert.ok(globalThis.tracked.includes(away(7)));
   press(view, "enter");
   assert.deepEqual(opened, [urlOf(7), urlOf(7)]);
@@ -3175,11 +3179,11 @@ test("the keyboard reaches the chips first: Right and Left move the choice, Ente
     assert.ok(globalThis.tracked.includes(FILTER_ROW), key);
   }
   assert.deepEqual(steps, ["mine", "review", "review", "mine", "all", "all", "mine", "review", "all"]);
-  const next = [AGENT("p1"), AGENT("p3"), CARD, away(31)].map((id) => {
+  const next = ["section-blocked", AGENT("p1"), "section-done", AGENT("p3"), "section-working", CARD, "away", away(31)].map((id) => {
     press(view, "down");
     return globalThis.tracked.includes(id);
   });
-  assert.deepEqual(next, [true, true, true, true]);
+  assert.deepEqual(next, next.map(() => true));
 });
 
 test("the chosen chip is shared state, so it survives a restart and the hover overlay shows the same choice, and a saved choice it does not know shows all", async () => {
@@ -3686,6 +3690,7 @@ test("the keyboard opens a card's full card while the card holds it, on an agent
   draw(view);
   assert.deepEqual(cardIds(), [CARD, away(7)]);
   press(view, "down");
+  press(view, "down");
   assert.ok(globalThis.tracked.includes(AGENT("p1")));
   assert.ok(globalThis.ids.includes(`${AGENT("p1")}-hover`));
   assert.match(factText("repo", `${AGENT("p1")}-hover`), /shop/);
@@ -3695,9 +3700,10 @@ test("the keyboard opens a card's full card while the card holds it, on an agent
   assert.ok(globalThis.tracked.includes(`${AGENT("p1")}-copy`));
   press(view, "enter");
   assert.deepEqual(copied, ["main"]);
-  press(view, "down");
-  press(view, "down");
-  assert.ok(globalThis.tracked.includes(CARD));
+  for (const id of ["section-done", AGENT("p3"), "section-working", CARD]) {
+    press(view, "down");
+    assert.ok(globalThis.tracked.includes(id), id);
+  }
   assert.ok(globalThis.ids.includes(HOVER));
   assert.ok(!globalThis.ids.includes(`${away(7)}-hover`));
   press(view, "right");
@@ -3716,7 +3722,8 @@ test("the keyboard opens a card's full card while the card holds it, on an agent
   assert.ok(globalThis.tracked.includes(CARD));
   press(view, "right");
   press(view, "down");
-  assert.ok(!globalThis.tracked.some((id) => id.startsWith(`${CARD}-`)));
+  assert.ok(globalThis.tracked.includes("away"));
+  press(view, "down");
   assert.ok(globalThis.tracked.includes(away(7)));
   assert.ok(!globalThis.ids.includes(HOVER));
   assert.ok(globalThis.ids.includes(`${away(7)}-hover`));
@@ -3727,6 +3734,8 @@ test("the keyboard opens a card's full card while the card holds it, on an agent
   press(view, "left");
   press(view, "left");
   assert.ok(globalThis.tracked.includes(away(7)));
+  press(view, "up");
+  assert.ok(globalThis.tracked.includes("away"));
   press(view, "up");
   assert.ok(globalThis.tracked.includes(CARD));
 });
@@ -3820,6 +3829,7 @@ test("a card whose only pane is a mod pane shows no New agent here, in its full 
   later();
   focus.focus();
   draw(view);
+  press(view, "down");
   press(view, "down");
   assert.ok(globalThis.tracked.includes(card));
   const seen = [];
@@ -4151,4 +4161,142 @@ test("worktree lists are capped per machine: with seven repos whose list never a
   await tick();
   assert.equal(lists("studio"), 6);
   assert.equal(lists(null), 2);
+});
+
+const AGENT_MARK = `${CARD}-session`;
+const HEADINGS = ["section-blocked", "section-done", "section-working", "section-idle", "away", "others"];
+const foldAll = () => {
+  prs.feature = [open(412)];
+  found.mine = [mine(7)];
+  found.total = { mine: 30 };
+  livePanes = livePanes.map((p) => (p.pane === "p5" ? { ...p, cwd: "/r/shop", tab: "a1", branch: "main" } : p));
+};
+
+test("a pull request card shows its agent's icon, with a spoken label naming the agent that the card's label carries too, even when its last active pane is a shell", async () => {
+  livePanes = livePanes.filter((p) => p.pane !== "p7");
+  prs.feature = [open(412)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const lead = leadOf(gathered().rows.filter((r) => r.checkout?.id === TREE));
+  assert.deepEqual([lead.pane, lead.kind], ["p2", "shell"]);
+  assert.ok(globalThis.ids.includes(AGENT_MARK));
+  assert.deepEqual(svgsIn(globalThis.logs.get(AGENT_MARK)), ["icons/claude.svg"]);
+  const words = globalThis.labels.get(AGENT_MARK);
+  assert.match(words, /Claude Code/);
+  assert.ok(globalThis.labels.get(CARD).includes(words));
+});
+
+test("a pull request card whose panes are only shells and views, a worktree card with no pane, and a card on GitHub only show no agent icon and name no agent", async () => {
+  livePanes = livePanes.filter((p) => !["p5", "p7"].includes(p.pane));
+  livePanes.push({ pane: "m1", tab: "b1", terminal: null, mod: "files", title: "files", name: null, cwd: "/wt/shop/feature", focused: false });
+  prs.feature = [open(412)];
+  withFix();
+  found.mine.push(mine(7));
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  for (const id of [CARD, FIX_CARD, away(7)]) {
+    assert.ok(globalThis.ids.includes(id), id);
+    assert.ok(!globalThis.ids.includes(`${id}-session`), id);
+    assert.doesNotMatch(globalThis.labels.get(id), /Claude Code|Codex/, id);
+  }
+});
+
+test("every section heading is a button whose spoken label names it, its count and whether it is expanded, and a click folds it to its heading and count and a second click unfolds it", async () => {
+  foldAll();
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.deepEqual(globalThis.ids.filter((id) => HEADINGS.includes(id)), HEADINGS);
+  const inside = { "section-blocked": [AGENT("p1")], "section-done": [AGENT("p3")], "section-working": [CARD], "section-idle": [AGENT("p5")], away: [away(7), "feed-more-mine"], others: [`repo-${SHOP}`, `line-${MAIN}`, "line-s2", "line-s3"] };
+  for (const id of HEADINGS) {
+    draw(view);
+    const count = headingCount(id), open = globalThis.labels.get(id), look = JSON.stringify(globalThis.logs.get(id));
+    assert.ok(globalThis.logs.get(id).some(([k, v]) => k === "role" && v === "button"), id);
+    assert.ok(open.includes(count), id);
+    for (const part of inside[id]) assert.ok(globalThis.ids.includes(part), `${id} ${part}`);
+    click(id);
+    draw(view);
+    assert.equal(headingCount(id), count, id);
+    assert.notEqual(globalThis.labels.get(id), open, id);
+    assert.ok(globalThis.labels.get(id).includes(count), id);
+    assert.notEqual(JSON.stringify(globalThis.logs.get(id)), look, id);
+    for (const part of inside[id]) assert.ok(!globalThis.ids.includes(part), `${id} ${part}`);
+    for (const other of HEADINGS.filter((h) => h !== id)) for (const part of inside[other]) assert.ok(globalThis.ids.includes(part), `${id} hid ${part}`);
+    click(id);
+    draw(view);
+    assert.equal(globalThis.labels.get(id), open, id);
+    for (const part of inside[id]) assert.ok(globalThis.ids.includes(part), `${id} ${part}`);
+  }
+});
+
+test("the keyboard reaches each section heading: Left folds it, Right unfolds it, Enter and Space flip it, and Down from a folded heading skips its cards", async () => {
+  prs.feature = [open(412)];
+  const { view, focus, tick } = await mount();
+  await tick();
+  focus.focus();
+  draw(view);
+  for (let i = 0; i < 20 && !globalThis.tracked.includes("section-done"); i++) press(view, "down");
+  assert.ok(globalThis.tracked.includes("section-done"));
+  press(view, "left");
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["done"]);
+  assert.ok(!globalThis.ids.includes(AGENT("p3")));
+  press(view, "left");
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["done"]);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes("section-working"));
+  press(view, "up");
+  press(view, "right");
+  assert.deepEqual(store.get("glass-sidebar.folded"), []);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(AGENT("p3")));
+  press(view, "up");
+  press(view, "enter");
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["done"]);
+  press(view, "space");
+  assert.deepEqual(store.get("glass-sidebar.folded"), []);
+  assert.equal(store.get("glass-sidebar.open"), undefined);
+});
+
+test("the section fold is shared state under its own key, so it survives a restart and the hover overlay shows it, and it leaves the checkout folds alone", async () => {
+  store.set("glass-sidebar.open", [TREE]);
+  const { view } = await mount();
+  draw(view);
+  click("section-blocked");
+  click("others");
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["blocked", "others"]);
+  assert.deepEqual(store.get("glass-sidebar.open"), [TREE]);
+  draw((await mount()).view);
+  assert.ok(globalThis.ids.includes("section-blocked") && !globalThis.ids.includes(AGENT("p1")));
+  assert.ok(globalThis.ids.includes("others") && !globalThis.ids.includes("row-p2"));
+  shownLayout = tree(RAIL);
+  draw((await mount("peek", { overlay: "o1" })).view);
+  assert.ok(globalThis.ids.includes("section-blocked") && !globalThis.ids.includes(AGENT("p1")));
+  click("section-blocked");
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["others"]);
+});
+
+test("a saved section fold that is not a list of section names folds nothing it does not know", async () => {
+  for (const saved of ["blocked", { blocked: true }, [7, null, "line", MAIN]]) {
+    store.set("glass-sidebar.folded", saved);
+    const { view } = await mount();
+    draw(view);
+    for (const id of [AGENT("p1"), AGENT("p3"), "line-s2"]) assert.ok(globalThis.ids.includes(id), `${JSON.stringify(saved)} ${id}`);
+  }
+  store.set("glass-sidebar.folded", ["done", "nope"]);
+  draw((await mount()).view);
+  assert.ok(!globalThis.ids.includes(AGENT("p3")) && globalThis.ids.includes(AGENT("p1")));
+});
+
+test("agent navigation walks the agents of unfolded sections first and those of folded sections after them, and the rail, which shows no fold, keeps the section order", async () => {
+  store.set("glass-sidebar.folded", ["blocked"]);
+  const { view } = await mount();
+  draw(view);
+  assert.deepEqual(order.at(-1), ["a-p3", "a-p7", "a-p5", "a-p1"]);
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p7", "a-p5"]);
+  assert.ok(globalThis.ids.includes("rail-agent-p1"));
 });

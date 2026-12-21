@@ -67,6 +67,14 @@ for (const [name, theme] of themes) {
     });
   }
 
+  test(`${name}: every text color passes 4.5:1 on a hovered section heading on the glass`, () => {
+    const rgb = over(c.hover, parse(c.chrome).rgb);
+    for (const key of TEXT) {
+      const r = ratio(parse(c[key]).rgb, rgb);
+      assert.ok(r >= 4.5, `${key} ${c[key]} is ${r.toFixed(2)}:1`);
+    }
+  });
+
   test(`${name}: the keyboard focus ring passes 3:1 on every ground and every row, and accent_foreground passes 3:1 on accent`, () => {
     for (const [ground, rgb] of Object.entries({ ...grounds(c), ...rows(c) })) {
       for (const key of ["ring", "accent"]) {

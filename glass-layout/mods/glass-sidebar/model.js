@@ -5,6 +5,8 @@ export const INBOX = ["blocked", "working", "done"];
 export const SECTIONS = ["blocked", "done", "working", "idle"];
 export const OPEN = "glass-sidebar.open";
 export const FILTER = "glass-sidebar.filter";
+export const FOLDED = "glass-sidebar.folded";
+export const FOLDS = [...SECTIONS, "away", "others"];
 export const FILTERS = ["all", "mine", "review"];
 export const COLORS = "space.colors";
 export const RINGS = "usage.rings";
@@ -178,6 +180,16 @@ export function setOpen(ids, on) {
   const open = openProjects();
   for (const id of ids) if (on) open.add(id); else open.delete(id);
   setShared(OPEN, [...open]);
+}
+
+export function foldedSections(saved = shared(FOLDED)) {
+  return new Set(Array.isArray(saved) ? saved.filter(key => FOLDS.includes(key)) : []);
+}
+
+export function setFolded(key, on) {
+  const folded = foldedSections();
+  if (on) folded.add(key); else folded.delete(key);
+  setShared(FOLDED, [...folded]);
 }
 
 export const toggleProject = id => setOpen([id], !openProjects().has(id));
