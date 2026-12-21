@@ -57,7 +57,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { collapsed, countText, expand, gather, paneTitle, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { veil, arc, markSize, ringRadius, RING, initials } = await import("../mods/glass-sidebar/look.js");
-const { RETRY, repoName } = await import("../mods/glass-sidebar/repos.js");
+const { Checkouts, RETRY, WAIT, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { EVERY, PULLS, headKey, pullOf, readPull } = await import("../mods/glass-sidebar/pulls.js");
 
 const NOW = 1_800_000_000_000;
@@ -69,7 +69,13 @@ const tree = (sidebar = {}) => ({ id: "root", type: "row", traffic_lights: [12, 
 ] });
 const RAIL = { size: { px: 76 } };
 const SHOP = '[null,"/r/shop/.git"]', MAIN = '[null,"/r/shop"]', TREE = '[null,"/wt/shop/feature"]';
-const checkouts = { "/r/shop": { repo: SHOP, name: "shop", id: MAIN, folder: "shop", main: true }, "/wt/shop/feature": { repo: SHOP, name: "shop", id: TREE, folder: "feature", main: false } };
+const checkouts = { "/r/shop": { repo: SHOP, name: "shop", id: MAIN, main: true, branch: "main" }, "/wt/shop/feature": { repo: SHOP, name: "shop", id: TREE, main: false, branch: "feature" } };
+const NOT_GIT = { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
+const gitAnswer = (args, hit) => {
+  if (!hit) return NOT_GIT;
+  if (args[0] === "symbolic-ref") return hit.head ? { code: 0, stdout: `${hit.head}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
+  return { code: 0, stdout: args.includes("--show-toplevel") ? `${hit.top}\n` : `${hit.dir}\n${hit.common}\n`, stderr: "" };
+};
 
 let repos, looks, asks, prs, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
 
@@ -88,7 +94,10 @@ beforeEach(() => {
     { id: "s2", name: "blog", active: false, machine: null, folder: "/home/u", tabs: [{ id: "b1", active: true }] },
     { id: "s3", name: "notes", active: false, machine: null, folder: "/n", tabs: [] },
   ];
-  repos = { "/r/shop": ["/r/shop", "/r/shop/.git"], "/wt/shop/feature": ["/wt/shop/feature", "/r/shop/.git"] };
+  repos = {
+    "/r/shop": { top: "/r/shop", dir: "/r/shop/.git", common: "/r/shop/.git", head: "refs/heads/main" },
+    "/wt/shop/feature": { top: "/wt/shop/feature", dir: "/r/shop/.git/worktrees/feature", common: "/r/shop/.git", head: "refs/heads/feature" },
+  };
   looks = [];
   asks = [];
   prs = {};
@@ -122,9 +131,7 @@ beforeEach(() => {
         return { code: 0, stdout: JSON.stringify(prs[head] ?? []), stderr: "" };
       }
       looks.push([command, args, options]);
-      const hit = repos[options.cwd];
-      if (!hit) return { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
-      return { code: 0, stdout: `${args.includes("--show-toplevel") ? hit[0] : hit[1]}\n`, stderr: "" };
+      return gitAnswer(args, repos[options.cwd]);
     },
     openOverlay: (spec) => `overlay-${overlays.push(spec)}`,
     panes: () => livePanes,
@@ -438,14 +445,23 @@ test("an inbox row's second line names its repo with the repo's own mark, then a
   assert.notEqual(JSON.stringify(main[2]), JSON.stringify(worktree[2]));
 });
 
-test("a worktree whose panes report no branch is named after its checkout's folder", async () => {
-  livePanes = livePanes.map((p) => (p.cwd === "/wt/shop/feature" ? { ...p, branch: null, cwd: "/wt/shop/detached" } : p));
-  repos["/wt/shop/detached"] = ["/wt/shop/detached", "/r/shop/.git"];
+test("a checkout line whose panes report no branch shows the branch git names, or a detached state when git names none, and never the checkout's folder", async () => {
+  livePanes = livePanes.map((p) => (p.cwd === "/wt/shop/feature" ? { ...p, branch: null, cwd: "/wt/shop/spare" } : p));
+  repos["/wt/shop/spare"] = { top: "/wt/shop/spare", dir: "/r/shop/.git/worktrees/spare", common: "/r/shop/.git", head: "refs/heads/topic" };
+  const id = `line-${JSON.stringify([null, "/wt/shop/spare"])}`;
   const { view } = await mount();
   draw(view);
-  const id = `line-${JSON.stringify([null, "/wt/shop/detached"])}`;
-  assert.match(globalThis.labels.get(id), /worktree, detached/);
-  assert.equal(drawnTitle(id), "detached");
+  assert.equal(drawnTitle(id), "topic");
+  assert.match(globalThis.labels.get(id), /topic/);
+  assert.doesNotMatch(globalThis.labels.get(id), /spare/);
+  repos["/wt/shop/spare"].head = null;
+  const { view: detached } = await mount();
+  draw(detached);
+  const title = drawnTitle(id);
+  assert.ok(title.length > 0);
+  assert.ok(!["spare", "topic", "feature", "main"].includes(title), title);
+  assert.ok(globalThis.labels.get(id).includes(title));
+  assert.doesNotMatch(globalThis.labels.get(id), /spare|topic/);
 });
 
 test("a repo's mark takes the colour of the space holding its main checkout, so a worktree in another space shows the same mark", async () => {
@@ -459,11 +475,11 @@ test("a repo's mark takes the colour of the space holding its main checkout, so 
     const only = gather({ panes: livePanes, spaces: liveSpaces, agents: liveAgents, checkoutOf: (p) => checkouts[p.cwd] ?? null }).cards.find((c) => c.key === SHOP);
     assert.equal(only.space, "s2");
   } finally {
-    checkouts["/r/shop"] = { repo: SHOP, name: "shop", id: MAIN, folder: "shop", main: true };
+    checkouts["/r/shop"] = { repo: SHOP, name: "shop", id: MAIN, main: true, branch: "main" };
   }
 });
 
-test("spoken labels name the repo and the worktree's branch, or the main checkout and its branch, or only the space outside a repo", async () => {
+test("spoken labels name the repo and the worktree's branch, or the main checkout's branch alone, or only the space outside a repo, and the rail card names both branches", async () => {
   livePanes[5] = { ...livePanes[5], status: "blocked", program: agent() };
   store.set("glass-sidebar.open", [TREE]);
   const { view } = await mount();
@@ -472,20 +488,32 @@ test("spoken labels name the repo and the worktree's branch, or the main checkou
   for (const id of ["row-p7", "row-p5", `line-${TREE}`]) {
     assert.match(label(id), /shop/, id);
     assert.match(label(id), /feature/, id);
-    assert.match(label(id), /worktree/, id);
   }
   for (const id of ["row-p1", `line-${MAIN}`]) {
     assert.match(label(id), /shop/, id);
-    assert.match(label(id), /main/, id);
-    assert.doesNotMatch(label(id), /worktree|feature/, id);
+    assert.doesNotMatch(label(id), /feature/, id);
   }
   assert.match(label("row-p6"), /blog/);
-  assert.doesNotMatch(label("row-p6"), /shop|main|worktree/);
+  assert.doesNotMatch(label("row-p6"), /shop|feature/);
   const open = label("row-p7");
   shownLayout = tree(RAIL);
   draw(view);
   assert.equal(label("rail-row-p7"), open);
-  assert.match(label(`rail-card-${SHOP}`), /main checkout main.*worktree feature/);
+  assert.match(label(`rail-card-${SHOP}`), /main/);
+  assert.match(label(`rail-card-${SHOP}`), /feature/);
+});
+
+test("a pane in the main checkout and one in a worktree of the same repo, alike in all else, get different spoken labels, and so do their lines", async () => {
+  repos["/wt/shop/feature"].head = "refs/heads/main";
+  livePanes = [
+    pane("p1", "a1", { status: "blocked", title: "same", program: agent() }),
+    pane("p2", "b1", { status: "blocked", title: "same", cwd: "/wt/shop/feature", program: agent() }),
+  ];
+  const { view } = await mount();
+  draw(view);
+  const label = (id) => globalThis.labels.get(id);
+  assert.notEqual(label("row-p1"), label("row-p2"));
+  assert.notEqual(label(`line-${MAIN}`), label(`line-${TREE}`));
 });
 
 test("in the rail each inbox tile carries its repo's mark, with the branch glyph only in a worktree, and a pane outside a repo its space's mark", async () => {
@@ -517,7 +545,7 @@ test("in the rail each card shows one bar per checkout, and a checkout with a pa
   assert.equal(look(`rail-bar-${MAIN}`), look(`rail-bar-${TREE}`));
 });
 
-test("each place is asked of git once, on its own machine, two reads at most per place, and a mod pane asks where its space's first terminal is", async () => {
+test("each place is asked of git once, on its own machine, three reads per place each with a time limit shorter than Herdr's default, and a mod pane asks where its space's first terminal is", async () => {
   liveSpaces[1].machine = "studio";
   livePanes.push({ pane: "m1", tab: "a1", terminal: null, mod: "files", title: "files", name: null, focused: false });
   livePanes.push({ pane: "m2", tab: "c1", terminal: null, mod: "files", title: "files", name: null, focused: false });
@@ -527,10 +555,15 @@ test("each place is asked of git once, on its own machine, two reads at most per
   assert.deepEqual(asked.filter(([, flag]) => flag === "--show-toplevel").map(([, , cwd, on]) => [cwd, on]).sort(), [
     ["/home/u", "studio"], ["/n", null], ["/r/shop", null], ["/wt/shop/feature", "studio"],
   ]);
-  assert.equal(asked.length, 8);
+  assert.equal(asked.length, 12);
+  for (const cwd of ["/home/u", "/n", "/r/shop", "/wt/shop/feature"]) {
+    assert.deepEqual(asked.filter((a) => a[2] === cwd).map(([, flag]) => flag).sort(), ["--git-common-dir", "--show-toplevel", "HEAD"], cwd);
+  }
   assert.ok(asked.every(([command]) => command === "git"));
+  assert.ok(WAIT > 0 && WAIT < 30000);
+  assert.ok(looks.every(([, , options]) => options.timeout === WAIT));
   await tick();
-  assert.equal(looks.length, 8);
+  assert.equal(looks.length, 12);
   draw(view);
   assert.ok(globalThis.ids.includes(`line-${JSON.stringify(["studio", "/wt/shop/feature"])}`));
   assert.ok(globalThis.ids.includes(`card-${JSON.stringify(["studio", "/r/shop/.git"])}`));
@@ -550,7 +583,6 @@ test("until git answers, and while it cannot, a pane shows under its space with 
   draw(view);
   assert.ok(globalThis.ids.includes("line-s1"));
   assert.ok(!globalThis.ids.includes(`line-${MAIN}`));
-  assert.doesNotMatch(globalThis.labels.get("row-p1"), /main/);
   const asked = () => looks.filter(([, args]) => args.includes("--show-toplevel")).map(([, , { cwd }]) => cwd);
   assert.deepEqual(asked().sort(), ["/home/u", "/r/shop", "/wt/shop/feature"]);
   fail = false;
@@ -565,6 +597,115 @@ test("until git answers, and while it cannot, a pane shows under its space with 
   Date.now = () => NOW + 10 * RETRY;
   await tick();
   assert.deepEqual(asked().slice(4), []);
+});
+
+const DUBIOUS = { code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository at '/r/shop'" };
+for (const [which, fails] of [
+  ["every git read", () => true],
+  ["only the read of the git folders", (args) => args.includes("--git-common-dir")],
+  ["only the read of the branch", (args) => args[0] === "symbolic-ref"],
+]) {
+  test(`when ${which} exits non-zero with an error other than not a git repository, the pane shows outside a repo and its place is asked again only after a minute`, async () => {
+    let fail = true;
+    const real = globalThis.host.exec;
+    globalThis.host.exec = async (command, args, options) => {
+      if (options.cwd !== "/r/shop" || !fail || !fails(args)) return real(command, args, options);
+      looks.push([command, args, options]);
+      return DUBIOUS;
+    };
+    const { view, tick } = await mount();
+    draw(view);
+    assert.ok(globalThis.ids.includes("line-s1"));
+    assert.ok(!globalThis.ids.includes(`line-${MAIN}`));
+    const asked = () => looks.filter(([, args, { cwd }]) => cwd === "/r/shop" && args.includes("--show-toplevel")).length;
+    assert.equal(asked(), 1);
+    fail = false;
+    Date.now = () => NOW + RETRY - 1;
+    await tick();
+    assert.equal(asked(), 1);
+    Date.now = () => NOW + RETRY;
+    await tick();
+    assert.equal(asked(), 2);
+    draw(view);
+    assert.ok(globalThis.ids.includes(`line-${MAIN}`));
+  });
+}
+
+test("a checkout is a worktree exactly when its git folder is not the repo's common git folder, so a submodule and a separate git folder are main checkouts", async () => {
+  Object.assign(repos, {
+    "/s/sub": { top: "/s/sub", dir: "/s/.git/modules/sub", common: "/s/.git/modules/sub", head: "refs/heads/main" },
+    "/r/apart": { top: "/r/apart", dir: "/g/apart.git", common: "/g/apart.git", head: "refs/heads/main" },
+    "/wt/apart/x": { top: "/wt/apart/x", dir: "/g/apart.git/worktrees/x", common: "/g/apart.git", head: "refs/heads/x" },
+    "/wt/sub/y": { top: "/wt/sub/y", dir: "/s/.git/modules/sub/worktrees/y", common: "/s/.git/modules/sub", head: "refs/heads/y" },
+  });
+  const git = new Checkouts();
+  const kind = async (cwd) => {
+    await git.look({ machine: null, cwd, key: cwd });
+    return git.at(cwd).main;
+  };
+  assert.equal(await kind("/s/sub"), true);
+  assert.equal(await kind("/r/apart"), true);
+  assert.equal(await kind("/r/shop"), true);
+  assert.equal(await kind("/wt/apart/x"), false);
+  assert.equal(await kind("/wt/sub/y"), false);
+  assert.equal(await kind("/wt/shop/feature"), false);
+  assert.equal(git.at("/s/sub").name, "sub");
+});
+
+const hold = () => {
+  const held = new Map();
+  const real = globalThis.host.exec;
+  globalThis.host.exec = (command, args, options) => {
+    if (command !== "git" || !held.has(options.cwd)) return real(command, args, options);
+    looks.push([command, args, options]);
+    return new Promise((resolve) => held.get(options.cwd).push(() => resolve(gitAnswer(args, repos[options.cwd]))));
+  };
+  return {
+    wait: (cwd) => held.set(cwd, []),
+    release: (cwd) => { held.get(cwd).forEach((go) => go()); held.delete(cwd); },
+    waiting: () => [...held.values()].reduce((n, list) => n + list.length, 0),
+  };
+};
+const askedAt = (cwd) => looks.filter(([, args, options]) => options.cwd === cwd && args.includes("--show-toplevel")).length;
+
+test("while git has not answered for one place, a folder opened since still resolves, and the waiting place is not asked again", async () => {
+  const git = hold();
+  git.wait("/r/shop");
+  const { view, tick } = await mount();
+  repos["/wt/shop/new"] = { top: "/wt/shop/new", dir: "/r/shop/.git/worktrees/new", common: "/r/shop/.git", head: "refs/heads/new" };
+  livePanes.push(pane("p8", "b1", { cwd: "/wt/shop/new", branch: "new" }));
+  await tick();
+  await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`line-${JSON.stringify([null, "/wt/shop/new"])}`));
+  assert.ok(globalThis.ids.includes("line-s1"));
+  assert.equal(askedAt("/r/shop"), 1);
+  assert.equal(git.waiting(), 3);
+  git.release("/r/shop");
+  await settle();
+  await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`line-${MAIN}`));
+  assert.equal(askedAt("/r/shop"), 1);
+});
+
+test("git is asked about at most six places at once, and a place that answers frees its slot for the next one", async () => {
+  const folders = Array.from({ length: 8 }, (_, i) => `/f/${i}`);
+  livePanes = folders.map((cwd, i) => pane(`f${i}`, "a1", { cwd, status: "idle" }));
+  const git = hold();
+  folders.forEach(git.wait);
+  const { tick } = await mount();
+  const asking = () => folders.filter((cwd) => askedAt(cwd) > 0);
+  assert.equal(asking().length, 6);
+  assert.equal(git.waiting(), 18);
+  await tick();
+  assert.equal(asking().length, 6);
+  git.release(asking()[0]);
+  await settle();
+  await tick();
+  assert.equal(asking().length, 7);
+  assert.equal(git.waiting(), 18);
+  assert.ok(folders.every((cwd) => askedAt(cwd) <= 1));
 });
 
 test("git output that does not name a checkout leaves the pane outside a repo", async () => {

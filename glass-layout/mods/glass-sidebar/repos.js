@@ -2,6 +2,7 @@ import { exec } from "herdr";
 
 const AT_ONCE = 6;
 export const RETRY = 60000;
+export const WAIT = 5000;
 
 const base = path => path.replace(/\/+$/, "").split("/").pop();
 
@@ -31,46 +32,48 @@ export function places(spaces, panes) {
 export class Checkouts {
   constructor() {
     this.known = new Map();
+    this.pending = new Set();
   }
 
   at(key) {
     return this.known.get(key)?.checkout ?? null;
   }
 
-  due(where, now) {
+  take(where, now) {
     const keys = new Set([...where.values()].map(w => w.key));
     for (const key of this.known.keys()) if (!keys.has(key)) this.known.delete(key);
-    return [...new Map([...where.values()].map(w => [w.key, w])).values()].filter(w => {
+    const due = [...new Map([...where.values()].map(w => [w.key, w])).values()].filter(w => {
       const seen = this.known.get(w.key);
-      return !seen || (!seen.sure && now - seen.at >= RETRY);
-    });
+      return !this.pending.has(w.key) && (!seen || (!seen.sure && now - seen.at >= RETRY));
+    }).slice(0, Math.max(AT_ONCE - this.pending.size, 0));
+    for (const w of due) this.pending.add(w.key);
+    return due;
   }
 
   async look({ machine, cwd, key }) {
-    const git = args => exec("git", ["rev-parse", "--path-format=absolute", ...args], { cwd, on: machine });
+    const git = args => exec("git", args, { cwd, on: machine, timeout: WAIT });
     const done = { checkout: null, sure: false, at: Date.now() };
     try {
-      const both = await Promise.allSettled([git(["--show-toplevel"]), git(["--git-common-dir"])]);
-      const failed = both.find(r => r.status === "rejected");
+      const all = await Promise.allSettled([
+        git(["rev-parse", "--path-format=absolute", "--show-toplevel"]),
+        git(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]),
+        git(["symbolic-ref", "-q", "HEAD"]),
+      ]);
+      const failed = all.find(r => r.status === "rejected");
       if (failed) throw failed.reason;
-      const [top, common] = both.map(r => r.value);
-      if (top.code !== 0 || common.code !== 0) {
-        done.sure = /not a git repository/i.test(top.code !== 0 ? top.stderr : common.stderr);
-      } else {
-        const root = top.stdout.replace(/\n$/, ""), dir = common.stdout.replace(/\n$/, "");
-        if (root && dir) {
-          done.checkout = { repo: placeKey(machine, dir), name: repoName(dir), id: placeKey(machine, root), folder: base(root), main: dir === `${root}/.git` };
+      const [top, dirs, head] = all.map(r => r.value);
+      if (top.code !== 0 || dirs.code !== 0) {
+        done.sure = /not a git repository/i.test(top.code !== 0 ? top.stderr : dirs.stderr);
+      } else if (head.code === 0 || (head.code === 1 && !head.stderr.trim())) {
+        const root = top.stdout.replace(/\n$/, ""), [dir, common] = dirs.stdout.split("\n");
+        const branch = head.code === 0 ? head.stdout.trim().replace(/^refs\/heads\//, "") || null : null;
+        if (root && dir && common) {
+          done.checkout = { repo: placeKey(machine, common), name: repoName(common), id: placeKey(machine, root), main: dir === common, branch };
           done.sure = true;
         }
       }
     } catch {}
     this.known.set(key, done);
-  }
-
-  async lookAll(wanted) {
-    let next = 0;
-    await Promise.all(Array.from({ length: Math.min(AT_ONCE, wanted.length) }, async () => {
-      while (next < wanted.length) await this.look(wanted[next++]);
-    }));
+    this.pending.delete(key);
   }
 }

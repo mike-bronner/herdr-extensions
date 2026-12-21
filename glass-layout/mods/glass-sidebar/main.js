@@ -15,7 +15,8 @@ const stop = (_e, cx) => cx.stop_propagation();
 const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
 const folded = (line, open) => line.idle.length ? (open ? "expanded" : "collapsed") : null;
-const lineWords = (card, line) => card.repo ? [kindWord(line.main), line.branch, line.count] : [line.count];
+const branchName = line => line.branch ?? (line.detached ? "detached" : null);
+const lineWords = (card, line) => card.repo ? [kindWord(line.main), branchName(line), line.count] : [line.count];
 const lineLabel = (card, line, open) => [card.name, ...lineWords(card, line), ...prWords(line.pr), folded(line, open)].filter(Boolean).join(", ");
 const cardLabel = (card, open) => [card.name, ...card.lines.map(l => lineWords(card, l).filter(Boolean).join(" ")),
   card.idle.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
@@ -54,13 +55,8 @@ export default class GlassSidebar extends View {
   }
 
   look(cx) {
-    if (this.looking) return;
-    const wanted = this.git.due(places(spaces(), panes()), Date.now());
-    if (!wanted.length) return;
-    this.looking = true;
-    cx.spawn(async cx => {
-      await this.git.lookAll(wanted);
-      this.looking = false;
+    for (const place of this.git.take(places(spaces(), panes()), Date.now())) cx.spawn(async cx => {
+      await this.git.look(place);
       cx.notify();
     });
   }
@@ -250,7 +246,7 @@ export default class GlassSidebar extends View {
   }
 
   lineRow(t, card, line, open, color) {
-    const id = `line-${line.id}`, name = card.repo ? line.branch ?? "" : card.name;
+    const id = `line-${line.id}`, name = card.repo ? branchName(line) ?? "" : card.name;
     const face = h_flex().gap(7).px(6).py(4).rounded(7).items_center().hover(s => s.bg(t.selected))
       .child(this.chevron(t, line, open))
       .child(card.repo ? this.checkoutMark(t, line.main) : projectMark(t, card, color, 18))

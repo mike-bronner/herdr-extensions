@@ -66,7 +66,8 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   return { rows, inbox, cards: [...cards.values()].map(card => {
     const lines = [...card.lines.values()].sort((a, b) => (b.main === true) - (a.main === true)).map(line => {
       const idle = line.rows.filter(r => r.status === "idle");
-      return { ...line, branch: line.rows.find(r => r.branch)?.branch ?? line.rows[0]?.checkout?.folder ?? null, pr: line.rows.find(r => r.pr)?.pr ?? null, idle, busy: idle.length < line.rows.length, count: countText(idle, line.rows.length) };
+      const branch = line.rows.find(r => r.branch)?.branch ?? line.rows[0]?.checkout?.branch ?? null;
+      return { ...line, branch, detached: Boolean(line.rows[0]?.checkout) && !branch, pr: line.rows.find(r => r.pr)?.pr ?? null, idle, busy: idle.length < line.rows.length, count: countText(idle, line.rows.length) };
     });
     const lead = lines.find(l => l.main) ?? lines[0];
     return Object.assign(card, { lines, space: card.space ?? lead.space, idle: lines.flatMap(l => l.idle) });
