@@ -1,9 +1,10 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, closeOverlay, layout, nextCommand, openOverlay, panes, props, run, setAgentOrder, setShared, settings, spaces, theme, updates, window } from "herdr";
+import { agents, checking, closeOverlay, layout, nextCommand, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, theme, updates, window } from "herdr";
 import { COLORS, WIDTH, age, collapse, collapsed, expand, gather, isOpen, markFill, openProjects, setOpen, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { HALO, STATUS, glyph, grounded, halo, programIcon, projectMark, statusMark, usageRing, veil } from "./look.js";
+import { HALO, STATUS, glyph, grounded, halo, prMarks, prWords, programIcon, projectMark, statusMark, usageRing, veil } from "./look.js";
 import { Checkouts, places } from "./repos.js";
+import { PULLS, Pulls, headKey, pullOf } from "./pulls.js";
 
 const PARTS = ["top", "list", "peek"];
 const REACH = "keyboard";
@@ -15,10 +16,10 @@ const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
 const folded = (line, open) => line.idle.length ? (open ? "expanded" : "collapsed") : null;
 const lineWords = (card, line) => card.repo ? [kindWord(line.main), line.branch, line.count] : [line.count];
-const lineLabel = (card, line, open) => [card.name, ...lineWords(card, line), folded(line, open)].filter(Boolean).join(", ");
+const lineLabel = (card, line, open) => [card.name, ...lineWords(card, line), ...prWords(line.pr), folded(line, open)].filter(Boolean).join(", ");
 const cardLabel = (card, open) => [card.name, ...card.lines.map(l => lineWords(card, l).filter(Boolean).join(" ")),
   card.idle.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
-const rowLabel = r => [r.title, ...(r.checkout ? [r.checkout.name, kindWord(r.checkout.main), r.branch] : [r.project]), STATUS[r.status]].filter(Boolean).join(", ");
+const rowLabel = r => [r.title, ...(r.checkout ? [r.checkout.name, kindWord(r.checkout.main), r.branch] : [r.project]), ...prWords(r.pr), STATUS[r.status]].filter(Boolean).join(", ");
 const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "machines" } });
 
 export default class GlassSidebar extends View {
@@ -33,10 +34,14 @@ export default class GlassSidebar extends View {
     this.shut = false;
     this.widths = new Map();
     this.git = new Checkouts();
+    this.pulls = new Pulls();
     if (checking() || !this.part) return;
     if (this.part !== "top") {
       this.look(cx);
-      cx.timer.every(LOOK, cx => this.look(cx));
+      cx.timer.every(LOOK, cx => {
+        this.look(cx);
+        this.pull(cx);
+      });
     }
     if (this.part === "peek") return;
     cx.spawn(async cx => {
@@ -57,6 +62,27 @@ export default class GlassSidebar extends View {
       await this.git.lookAll(wanted);
       this.looking = false;
       cx.notify();
+    });
+  }
+
+  pull(cx) {
+    if (this.part !== "list" || this.pulling || window()?.visible === false) return;
+    const ps = panes(), where = places(spaces(), ps), heads = new Map();
+    for (const p of ps) {
+      const place = where.get(p.pane), c = place && this.git.at(place.key);
+      if (c && p.branch) heads.set(headKey(c.repo, p.branch), { machine: place.machine, cwd: place.cwd, branch: p.branch });
+    }
+    const wanted = this.pulls.due(heads, Date.now());
+    const publish = () => {
+      const shown = this.pulls.shown();
+      if (JSON.stringify(shown) !== JSON.stringify(shared(PULLS) ?? {})) setShared(PULLS, shown);
+    };
+    if (!wanted.length) return publish();
+    this.pulling = true;
+    cx.spawn(async () => {
+      await this.pulls.lookAll(wanted);
+      this.pulling = false;
+      publish();
     });
   }
 
@@ -186,7 +212,8 @@ export default class GlassSidebar extends View {
       .child(projectMark(t, r.card, colors[r.card.space], 13))
       .child(div().min_w(0).truncate().text_color(t.muted).child(r.card.name))
       .when(Boolean(c), el => el.child(this.checkoutMark(t, c.main))
-        .when(Boolean(r.branch), el => el.child(div().min_w(0).truncate().child(r.branch))));
+        .when(Boolean(r.branch), el => el.child(div().min_w(0).truncate().child(r.branch))))
+      .when(Boolean(r.pr), el => el.children(prMarks(t, r.pr, `trail-${r.pane}`)));
   }
 
   inboxRow(t, r, now, colors) {
@@ -228,6 +255,7 @@ export default class GlassSidebar extends View {
       .child(this.chevron(t, line, open))
       .child(card.repo ? this.checkoutMark(t, line.main) : projectMark(t, card, color, 18))
       .child(this.title(id, name).flex_1().text_size(12).when(!card.repo || line.main, el => el.font_semibold()).text_color(t.foreground))
+      .when(Boolean(line.pr), el => el.children(prMarks(t, line.pr, id)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(line.count));
     return this.pressable(t, id, face, 7, lineLabel(card, line, open), this.lineStop(line, open).act, this.cut(id) && name);
   }
@@ -277,7 +305,8 @@ export default class GlassSidebar extends View {
     if (changed && this.part === "list" && !checking()) setShared(COLORS, colors);
     const where = places(all, ps);
     const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
-    return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf }), colors };
+    const saved = shared(PULLS), prOf = (repo, branch) => pullOf(saved, repo, branch);
+    return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf }), colors };
   }
 
   order(data) {

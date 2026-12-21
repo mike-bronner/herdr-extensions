@@ -1,6 +1,6 @@
 import { div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { markFill } from "./model.js";
+import { PALETTE, markFill } from "./model.js";
 
 export const HALO = 4;
 const CLEAR = "#00000000";
@@ -93,4 +93,40 @@ export function usageRing(t, a, size, id) {
       return path && painter ? [track, painter.call(globalThis.window, path, color).absolute().top(0).left(0).size(mark)] : [track];
     }))
     .child(svg(a.logo).w(logo * a.ratio).h(logo).relative().top(-a.lift * logo).text_color(brandColor(t, a.logo)));
+}
+
+const REVIEW = { approved: "approved", changes: "requested changes", commented: "commented", waiting: "waiting for review" };
+const BADGE = { approved: ["ansi2", "check"], changes: ["ansi1", "x"], commented: ["ansi4", null], waiting: ["ansi3", null] };
+
+export const prLabel = pr => `Pull request #${pr.number}, ${pr.draft ? "draft" : "ready for review"}`;
+export const faceLabel = r => `${r.name}, ${REVIEW[r.state]}`;
+export const prWords = pr => pr ? [prLabel(pr), ...pr.reviewers.map(faceLabel)] : [];
+
+export function initials(name) {
+  const words = name.split(/[\s._-]+|(?<=\p{Ll})(?=\p{Lu})/u).filter(Boolean);
+  return words.slice(0, 2).map(w => [...w][0].toUpperCase()).join("") || "?";
+}
+
+const faceFill = (t, name) => markFill(t, PALETTE[[...name].reduce((sum, c) => sum + c.codePointAt(0), 0) % PALETTE.length]);
+
+export function prPill(t, pr, id) {
+  const color = pr.draft ? t.dim : t.ansi2;
+  return div().id(id).flex_none().px(5).rounded(8).bg(color).text_size(10).font_semibold().text_color(t.background)
+    .tooltip(prLabel(pr)).accessibility_label(prLabel(pr)).child(`#${pr.number}`);
+}
+
+export function reviewerFace(t, r, id) {
+  const [fill, icon] = BADGE[r.state];
+  return h_flex().id(id).relative().size(16).flex_none().ml(-3).rounded_full().bg(faceFill(t, r.name)).border_1().border_color(t.background)
+    .items_center().justify_center().text_size(7).font_bold().text_color("#ffffff").tooltip(faceLabel(r)).accessibility_label(faceLabel(r))
+    .child(initials(r.name))
+    .child(h_flex().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[fill]).border_1().border_color(t.background)
+      .items_center().justify_center().when(Boolean(icon), el => el.child(glyph(icon, 6).text_color(t.background))));
+}
+
+export function prMarks(t, pr, id) {
+  const pill = prPill(t, pr, `${id}-pr`);
+  if (!pr.reviewers.length) return [pill];
+  return [pill, h_flex().id(`${id}-faces`).flex_none().pl(3).items_center()
+    .children(pr.reviewers.map((r, i) => reviewerFace(t, r, `${id}-face-${i}`)))];
 }

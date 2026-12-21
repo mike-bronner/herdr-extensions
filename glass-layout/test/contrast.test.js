@@ -102,6 +102,21 @@ for (const [name, theme] of themes) {
     }
   });
 
+  test(`${name}: a pull request's number passes 4.5:1 on its ready and its draft pill, each review badge passes 3:1 on the card, and a badge's mark passes 3:1 on it`, () => {
+    for (const [pill, fill] of [["ready", theme.ansi[2]], ["draft", c.dim]]) {
+      const r = ratio(parse(c.surface).rgb, parse(fill).rgb);
+      assert.ok(r >= 4.5, `surface on the ${pill} pill ${fill} is ${r.toFixed(2)}:1`);
+    }
+    for (const i of [1, 2, 3, 4]) {
+      const r = ratio(parse(theme.ansi[i]).rgb, parse(c.surface).rgb);
+      assert.ok(r >= 3, `ansi${i} ${theme.ansi[i]} is ${r.toFixed(2)}:1 on the card`);
+    }
+    for (const i of [1, 2]) {
+      const r = ratio(parse(c.surface).rgb, parse(theme.ansi[i]).rgb);
+      assert.ok(r >= 3, `surface on ansi${i} is ${r.toFixed(2)}:1`);
+    }
+  });
+
   test(`${name}: terminal text passes 4.5:1 on the terminal background`, () => {
     for (const key of ["foreground", "terminal_foreground"]) {
       const ink = key === "foreground" ? theme.foreground : c[key];

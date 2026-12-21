@@ -56,8 +56,9 @@ export async function resolve(specifier, context, next) {
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { collapsed, countText, expand, gather, paneTitle, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { veil, arc, markSize, ringRadius, RING } = await import("../mods/glass-sidebar/look.js");
+const { veil, arc, markSize, ringRadius, RING, initials } = await import("../mods/glass-sidebar/look.js");
 const { RETRY, repoName } = await import("../mods/glass-sidebar/repos.js");
+const { EVERY, PULLS, headKey, pullOf, readPull } = await import("../mods/glass-sidebar/pulls.js");
 
 const NOW = 1_800_000_000_000;
 const pane = (pane, tab, extra = {}) => ({ pane, tab, terminal: `t-${pane}`, title: "", name: null, cwd: "/r/shop", branch: "main", status: null, program: { name: "zsh", key: "shell", shell: true, agent: false }, focused: false, ...extra });
@@ -70,7 +71,7 @@ const RAIL = { size: { px: 76 } };
 const SHOP = '[null,"/r/shop/.git"]', MAIN = '[null,"/r/shop"]', TREE = '[null,"/wt/shop/feature"]';
 const checkouts = { "/r/shop": { repo: SHOP, name: "shop", id: MAIN, folder: "shop", main: true }, "/wt/shop/feature": { repo: SHOP, name: "shop", id: TREE, folder: "feature", main: false } };
 
-let repos, looks, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
+let repos, looks, asks, prs, livePanes, liveSpaces, liveAgents, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
 
 beforeEach(() => {
   livePanes = [
@@ -89,6 +90,8 @@ beforeEach(() => {
   ];
   repos = { "/r/shop": ["/r/shop", "/r/shop/.git"], "/wt/shop/feature": ["/wt/shop/feature", "/r/shop/.git"] };
   looks = [];
+  asks = [];
+  prs = {};
   liveAgents = [
     { pane: "p1", address: "a-p1", since: NOW - 5 * 60000 },
     { pane: "p3", address: "a-p3", since: NOW - 2 * 3600000 },
@@ -113,6 +116,11 @@ beforeEach(() => {
     nextCommand: () => new Promise(() => {}),
     closeOverlay: (id) => closed.push(id),
     exec: async (command, args, options) => {
+      if (command === "gh") {
+        asks.push([args, options]);
+        const head = args.find((a) => a.startsWith("--head="))?.slice(7);
+        return { code: 0, stdout: JSON.stringify(prs[head] ?? []), stderr: "" };
+      }
       looks.push([command, args, options]);
       const hit = repos[options.cwd];
       if (!hit) return { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
@@ -583,6 +591,215 @@ test("a repo is named after the folder that holds its git folder, a bare repo af
   assert.equal(repoName("/r/shop.git"), "shop");
   assert.equal(repoName("/r/shop/.bare"), "shop");
   assert.equal(repoName("/r/plain"), "plain");
+});
+
+const open = (number, extra = {}) => ({ number, isDraft: false, headRefName: "feature", isCrossRepository: false, author: { login: "mike" }, reviewRequests: [], latestReviews: [], ...extra });
+const review = (login, state) => ({ author: { login }, state });
+const FOUR = { latestReviews: [review("ada", "APPROVED"), review("bob", "CHANGES_REQUESTED"), review("cy", "COMMENTED")], reviewRequests: [{ __typename: "User", login: "dee" }] };
+const FEATURE_PR = headKey(SHOP, "feature");
+const without = (log, ...keys) => JSON.stringify(log.filter(([k]) => !["id", ...keys].includes(k)));
+const marks = (id) => globalThis.ids.filter((one) => one?.startsWith(`${id}-pr`) || one?.startsWith(`${id}-face-`));
+
+test("a checkout whose branch has an open pull request shows a pill with only its number on its inbox trail and its idle card line, and a checkout with none shows no pill", async () => {
+  prs.feature = [open(412)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  for (const id of ["trail-p7-pr", `line-${TREE}-pr`]) {
+    const text = textsIn(globalThis.logs.get(id)).join("");
+    assert.match(text, /412/, id);
+    assert.doesNotMatch(text, /\p{L}/u, id);
+  }
+  assert.deepEqual(marks("trail-p1"), []);
+  assert.deepEqual(marks("trail-p6"), []);
+  assert.deepEqual(marks(`line-${MAIN}`), []);
+  assert.ok(!globalThis.ids.includes("trail-p7-faces"));
+});
+
+test("a draft pull request's pill is drawn apart from a ready one's, and its tooltip and spoken label say which with the number", async () => {
+  prs.feature = [open(412)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const ready = without(globalThis.logs.get("trail-p7-pr"), "tooltip", "accessibility_label");
+  const readyLabel = globalThis.labels.get("trail-p7-pr");
+  prs.feature = [open(412, { isDraft: true })];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  draw(view);
+  for (const id of ["trail-p7-pr", `line-${TREE}-pr`]) {
+    assert.notEqual(without(globalThis.logs.get(id), "tooltip", "accessibility_label"), ready, id);
+    assert.match(globalThis.labels.get(id), /412/, id);
+    assert.notEqual(globalThis.labels.get(id), readyLabel, id);
+    assert.equal(globalThis.tips.get(id), globalThis.labels.get(id), id);
+  }
+  assert.match(readyLabel, /412/);
+  assert.equal(globalThis.tips.get("trail-p7-pr"), globalThis.labels.get("trail-p7-pr"));
+});
+
+test("each reviewer shows as a face whose badge tells approved, changes requested, commented and waiting apart, with a tooltip and spoken label naming the reviewer and the state", async () => {
+  prs.feature = [open(412, FOUR)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  for (const line of ["trail-p7", `line-${TREE}`]) {
+    const faces = [0, 1, 2, 3].map((i) => `${line}-face-${i}`);
+    assert.deepEqual(globalThis.ids.filter((id) => id?.startsWith(`${line}-face-`) && !id.endsWith("-badge")), faces);
+    assert.equal(new Set(faces.map((id) => without(globalThis.logs.get(`${id}-badge`)))).size, 4, line);
+    faces.forEach((id, i) => {
+      const name = ["ada", "bob", "cy", "dee"][i];
+      assert.match(globalThis.labels.get(id), new RegExp(name), id);
+      assert.equal(globalThis.tips.get(id), globalThis.labels.get(id), id);
+    });
+    assert.equal(new Set(faces.map((id, i) => globalThis.labels.get(id).replace(["ada", "bob", "cy", "dee"][i], ""))).size, 4, line);
+  }
+});
+
+test("a face shows the reviewer's initials, from the words or the capitals of the login", () => {
+  assert.equal(initials("CallumInsight"), "CI");
+  assert.equal(initials("rick-dubiel"), "RD");
+  assert.equal(initials("claude"), "C");
+  assert.equal(initials("copilot-pull-request-reviewer"), "CP");
+});
+
+test("a reviewer asked again after reviewing waits, the author's own reviews, dismissed and pending reviews show no face, and a team asked to review shows by its name", () => {
+  const pr = readPull(JSON.stringify([open(7, {
+    author: { login: "mike" },
+    latestReviews: [review("mike", "COMMENTED"), review("ada", "APPROVED"), review("bob", "DISMISSED"), review("cy", "PENDING"), review("dee", "CHANGES_REQUESTED")],
+    reviewRequests: [{ __typename: "User", login: "dee" }, { __typename: "Team", name: "Core team", slug: "core" }],
+  })]), "feature");
+  assert.deepEqual(pr.reviewers, [{ name: "ada", state: "approved" }, { name: "dee", state: "waiting" }, { name: "Core team", state: "waiting" }]);
+});
+
+test("only an open pull request from this repo whose head is the branch counts, and one gh cannot describe fully counts as none", () => {
+  const one = (list) => readPull(JSON.stringify(list), "feature");
+  assert.equal(one([open(1, { headRefName: "other" })]), null);
+  assert.equal(one([open(1, { isCrossRepository: true })]), null);
+  assert.equal(one([open(1, { isCrossRepository: true }), open(2)]).number, 2);
+  assert.equal(one([open("1")]), null);
+  assert.equal(one([open(0)]), null);
+  assert.equal(one([open(1, { isDraft: "yes" })]), null);
+  assert.equal(one([]), null);
+  assert.throws(() => readPull("{}", "feature"));
+  assert.throws(() => readPull("not json", "feature"));
+});
+
+test("gh is asked only to list open pull requests, once per repo and branch on the branch's own machine, and again only after the refresh interval while the window shows", async () => {
+  liveSpaces[1].machine = "studio";
+  const { tick } = await mount();
+  await tick();
+  assert.ok(asks.every(([args]) => args[0] === "pr" && args[1] === "list" && args.includes("--state") && args[args.indexOf("--state") + 1] === "open"));
+  assert.deepEqual(asks.map(([args, { cwd, on }]) => [args.find((a) => a.startsWith("--head=")), cwd, on]).sort(), [
+    ["--head=feature", "/wt/shop/feature", "studio"], ["--head=main", "/r/shop", null],
+  ]);
+  Date.now = () => NOW + EVERY - 1;
+  await tick();
+  assert.equal(asks.length, 2);
+  Date.now = () => NOW + EVERY;
+  await tick();
+  assert.equal(asks.length, 4);
+  shownWindow = { ...shownWindow, visible: false };
+  Date.now = () => NOW + 3 * EVERY;
+  await tick();
+  assert.equal(asks.length, 4);
+  shownWindow = { ...shownWindow, visible: true };
+  await tick();
+  assert.equal(asks.length, 6);
+});
+
+test("a gh call that has not answered never holds back drawing, and no second call starts while it waits", async () => {
+  globalThis.host.exec = ((real) => async (command, args, options) => {
+    if (command !== "gh") return real(command, args, options);
+    asks.push([args, options]);
+    return new Promise(() => {});
+  })(globalThis.host.exec);
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes("row-p7"));
+  assert.ok(globalThis.ids.includes(`line-${TREE}`));
+  assert.deepEqual(marks("trail-p7"), []);
+  const asked = asks.length;
+  assert.ok(asked >= 1);
+  Date.now = () => NOW + 2 * EVERY;
+  await tick();
+  assert.equal(asks.length, asked);
+});
+
+for (const [why, answer] of [
+  ["gh is missing or the machine is away", async () => { throw new Error("spawn gh ENOENT"); }],
+  ["gh is signed out or the folder has no GitHub remote", async () => ({ code: 1, stdout: "", stderr: "To get started with GitHub CLI, please run:  gh auth login" })],
+  ["gh answers with something that is not a list", async () => ({ code: 0, stdout: "<html>", stderr: "" })],
+]) {
+  test(`when ${why}, the sidebar shows no pill, no face and no error, and a pill shown before goes away`, async () => {
+    prs.feature = [open(412, FOUR)];
+    const { view, tick } = await mount();
+    await tick();
+    draw(view);
+    assert.ok(globalThis.ids.includes("trail-p7-pr"));
+    globalThis.host.exec = ((real) => async (command, args, options) => command === "gh" ? answer() : real(command, args, options))(globalThis.host.exec);
+    Date.now = () => NOW + EVERY;
+    await tick();
+    draw(view);
+    assert.deepEqual(marks("trail-p7"), []);
+    assert.deepEqual(marks(`line-${TREE}`), []);
+    assert.ok(!globalThis.texts.some(([, text]) => /gh|auth|ENOENT|html/i.test(text)));
+    assert.doesNotMatch(globalThis.labels.get("row-p7"), /412/);
+  });
+}
+
+test("a branch no pane is on any more is forgotten, so its pull request leaves shared state", async () => {
+  prs.feature = [open(412)];
+  const { tick } = await mount();
+  await tick();
+  assert.ok(Object.hasOwn(store.get(PULLS), FEATURE_PR));
+  livePanes = livePanes.filter((p) => p.branch !== "feature");
+  await tick();
+  assert.deepEqual(store.get(PULLS), {});
+});
+
+test("the hover overlay asks gh nothing and shows the pull requests the open sidebar shares", async () => {
+  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, reviewers: [{ name: "ada", state: "approved" }] } });
+  shownLayout = tree(RAIL);
+  const { view, tick } = await mount("peek");
+  await tick();
+  draw(view);
+  assert.deepEqual(asks, []);
+  assert.ok(globalThis.ids.includes("trail-p7-pr"));
+  assert.ok(globalThis.ids.includes("trail-p7-face-0"));
+});
+
+test("a shared pull request entry that is not one the sidebar wrote shows nothing, and a reviewer in an unknown state shows no face", async () => {
+  shownLayout = tree(RAIL);
+  const draw412 = async (entry) => {
+    store.set(PULLS, { [FEATURE_PR]: entry });
+    const { view } = await mount("peek");
+    draw(view);
+  };
+  for (const entry of [{ number: "412", draft: false }, { number: 412 }, { number: -1, draft: true }, null, "412"]) {
+    await draw412(entry);
+    assert.ok(globalThis.ids.includes("trail-p7"), JSON.stringify(entry));
+    assert.deepEqual(marks("trail-p7"), [], JSON.stringify(entry));
+  }
+  await draw412({ number: 412, draft: false, reviewers: [{ name: "ada", state: "approved" }, { name: "bob", state: "merged" }, { name: 3, state: "approved" }, null] });
+  assert.deepEqual(marks("trail-p7"), ["trail-p7-pr", "trail-p7-face-0", "trail-p7-face-0-badge"]);
+  assert.equal(pullOf("nope", SHOP, "feature"), null);
+});
+
+test("an inbox row's and a checkout line's spoken labels name the pull request and each reviewer, and the rail tile keeps the row's label", async () => {
+  prs.feature = [open(412, FOUR)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  for (const id of ["row-p7", `line-${TREE}`]) {
+    assert.ok(globalThis.labels.get(id).includes(globalThis.labels.get("trail-p7-pr")), id);
+    for (const name of ["ada", "bob", "cy", "dee"]) assert.match(globalThis.labels.get(id), new RegExp(name), id);
+  }
+  assert.doesNotMatch(globalThis.labels.get("row-p1"), /412/);
+  const row = globalThis.labels.get("row-p7");
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.equal(globalThis.labels.get("rail-row-p7"), row);
 });
 
 test("the sidebar gives every space without a colour one, so the project marks have colours without Herdr's spaces list", async () => {

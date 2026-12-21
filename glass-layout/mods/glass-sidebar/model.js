@@ -8,7 +8,7 @@ export const SIDEBAR = "sidebar";
 export const WIDTH = 268;
 export const OPEN_MIN = 160;
 
-const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
+export const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
 const KINDS = [["agent", "agent", "agents"], ["shell", "shell", "shells"], ["view", "view", "views"]];
 
@@ -25,19 +25,21 @@ export function paneTitle(p) {
 
 export const kindOf = p => p.terminal === null ? "view" : p.program?.agent || p.status ? "agent" : "shell";
 
-export function gather({ panes, spaces, agents, checkoutOf = () => null }) {
+export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf = () => null }) {
   const where = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, { space, tab }])));
   const since = new Map(agents.map(a => [a.pane, a.since]));
   const rows = panes.flatMap(p => {
     const at = where.get(p.tab);
     if (!at) return [];
+    const checkout = checkoutOf(p) ?? null;
     return [{
       pane: p.pane,
       tab: p.tab,
       space: at.space.id,
       project: at.space.name,
       branch: p.branch ?? null,
-      checkout: checkoutOf(p) ?? null,
+      checkout,
+      pr: checkout && p.branch ? pullOf(checkout.repo, p.branch) ?? null : null,
       title: paneTitle(p),
       status: INBOX.includes(p.status) ? p.status : "idle",
       kind: kindOf(p),
@@ -64,7 +66,7 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null }) {
   return { rows, inbox, cards: [...cards.values()].map(card => {
     const lines = [...card.lines.values()].sort((a, b) => (b.main === true) - (a.main === true)).map(line => {
       const idle = line.rows.filter(r => r.status === "idle");
-      return { ...line, branch: line.rows.find(r => r.branch)?.branch ?? line.rows[0]?.checkout?.folder ?? null, idle, busy: idle.length < line.rows.length, count: countText(idle, line.rows.length) };
+      return { ...line, branch: line.rows.find(r => r.branch)?.branch ?? line.rows[0]?.checkout?.folder ?? null, pr: line.rows.find(r => r.pr)?.pr ?? null, idle, busy: idle.length < line.rows.length, count: countText(idle, line.rows.length) };
     });
     const lead = lines.find(l => l.main) ?? lines[0];
     return Object.assign(card, { lines, space: card.space ?? lead.space, idle: lines.flatMap(l => l.idle) });
