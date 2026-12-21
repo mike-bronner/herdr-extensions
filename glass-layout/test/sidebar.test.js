@@ -4383,10 +4383,11 @@ test("a chat with no live host, an ended or unknown host, a missing or malformed
     livePanes = livePanes.filter((p) => p.pane !== "c1");
     withChat();
     setup();
-    store.set("glass-sidebar.open", ["s2"]);
+    store.set("glass-sidebar.open", [MAIN, TREE, "s2"]);
     const { view } = await mount();
     draw(view);
     assert.ok(!globalThis.ids.includes(CHAT_CARD), String(i));
+    assert.ok(globalThis.ids.includes("row-c1"), String(i));
     assert.equal(sectionOf("row-c1"), "others", String(i));
   }
 });
@@ -4396,6 +4397,19 @@ test("a live chat takes its host's folder and status time, and a pane of another
   const [chat, other] = withChats([chatPane({ cwd: null }), chatPane({ pane: "m1", mod: "files" })], terminals, { c1: { session: CHAT_SESSION }, m1: { session: CHAT_SESSION } });
   assert.deepEqual([chat.status, chat.cwd, chat.since, chat.program.agent], ["working", "/home/u", NOW - 30000, true]);
   assert.deepEqual(other, chatPane({ pane: "m1", mod: "files" }));
+});
+
+test("two chat panes with their own hosts each take their own host's status and title, and two panes naming one session both take that host's", () => {
+  const OTHER_SESSION = "1b6c1f7e-4c4d-4a51-9f0e-2d1c3b4a5e6f";
+  const terminals = [
+    chatHost({ status: "blocked", report: { title: "Plan the release" } }),
+    chatHost({ address: "t8", status: "working", report: { title: "Fix the build" }, labels: { "agent-chat.session": OTHER_SESSION } }),
+  ];
+  const panes = [chatPane(), chatPane({ pane: "c2" })];
+  const own = withChats(panes, terminals, { c1: { session: CHAT_SESSION }, c2: { session: OTHER_SESSION } });
+  assert.deepEqual(own.map((p) => [p.pane, p.status, p.name]), [["c1", "blocked", "Plan the release"], ["c2", "working", "Fix the build"]]);
+  const shared = withChats(panes, terminals, { c1: { session: CHAT_SESSION }, c2: { session: CHAT_SESSION } });
+  assert.deepEqual(shared.map((p) => [p.pane, p.status, p.name]), [["c1", "blocked", "Plan the release"], ["c2", "blocked", "Plan the release"]]);
 });
 
 test("agent navigation keeps the terminal agents in the order shown and leaves chats out, because Herdr drops an address that is not a pane's agent", async () => {

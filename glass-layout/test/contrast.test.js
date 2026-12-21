@@ -100,6 +100,13 @@ for (const [name, theme] of themes) {
     assert.ok(r >= 3, `${key} ${c[key]} is ${r.toFixed(2)}:1`);
   });
 
+  for (const [ground, rgb] of Object.entries({ "the bare glass": parse(c.chrome).rgb, "a sidebar card on the glass": over(c.raised, parse(c.chrome).rgb), "a hovered section heading on the glass": over(c.hover, parse(c.chrome).rgb) })) {
+    test(`${name}: the sidebar's keyboard focus halo passes 3:1 on ${ground}`, { todo: "an accepted gap: Mike accepted the sidebar halo below 3:1 (vault decisions/2026-12-18-glass-subtle-pane-focus-halo.md)" }, () => {
+      const r = ratio(over(c.halo, rgb), rgb);
+      assert.ok(r >= 3, `halo ${c.halo} is ${r.toFixed(2)}:1`);
+    });
+  }
+
   test(`${name}: ink on filled colors passes 4.5:1`, () => {
     for (const [ink, fill] of [["accent_foreground", "accent"], ["solid_foreground", "solid"], ["surface", "blocked"]]) {
       const r = ratio(parse(c[ink]).rgb, parse(c[fill]).rgb);
