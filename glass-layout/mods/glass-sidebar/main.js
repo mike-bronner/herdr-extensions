@@ -284,17 +284,18 @@ export default class GlassSidebar extends View {
   }
 
   prCard(t, card, now, colors) {
-    const id = `card-${card.key}`, pr = card.pr, faces = reviewerFaces(t, pr, id), away = Boolean(card.url);
+    const id = `card-${card.key}`, pr = card.pr, faces = reviewerFaces(t, pr, id);
     const head = h_flex().gap(6).items_center()
       .child(projectMark(t, card.mark, colors[card.mark.space], 14))
       .child(prPill(t, pr, `${id}-pr`))
       .child(this.title(id, pr.title).flex_1().text_size(12.5).font_medium().text_color(t.foreground));
     const checks = pr.checks && checksMark(t, pr.checks, `${id}-checks`);
-    const body = card.active || away ? v_flex().gap(4)
+    const marks = card.url ? [awayMark(t, `${id}-away`, 12)] : this.cardPanes(t, card);
+    const body = card.active ? v_flex().gap(4)
       .child(head.when(Boolean(card.activity), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(age(now - card.activity)))))
       .child(h_flex().id(`${id}-branch`).gap(5).items_center().text_size(11).text_color(t.dim)
-        .when(!away, el => el.child(this.checkoutMark(t, card.main)))
-        .child(div().flex_1().min_w(0).truncate().child(away ? [byWho(card), card.repo].filter(Boolean).join(" \u00b7 ") : card.branch))
+        .child(this.checkoutMark(t, card.main))
+        .child(div().flex_1().min_w(0).truncate().child(card.branch))
         .when(Boolean(checks), el => el.child(checks))
         .when(pr.additions !== null && pr.deletions !== null, el => el
           .child(div().flex_none().text_color(t.ansi2).child(`+${pr.additions}`))
@@ -303,8 +304,8 @@ export default class GlassSidebar extends View {
       .child(h_flex().gap(4).items_center()
         .when(Boolean(faces), el => el.child(faces))
         .child(div().flex_1())
-        .children(away ? [awayMark(t, `${id}-away`, 12)] : this.cardPanes(t, card)))
-      : head.when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks)).children(this.cardPanes(t, card));
+        .children(marks))
+      : head.when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks)).children(marks);
     const face = div().px(8).py(6).rounded(10).border_l(3).border_color(edgeColor(t, card.reason))
       .bg(card.rows.some(r => r.selected) ? t.background : t.hover).child(body);
     return this.pressable(t, id, face, 10, cardLabel(card), cardAct(card), this.cut(id) && pr.title);

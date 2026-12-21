@@ -2620,17 +2620,18 @@ test("Mike's open pull requests with no pane show as cards marked as having no p
   assert.equal(cardIds().filter((id) => globalThis.labels.get(id).includes("#412")).length, 1);
 });
 
-test("a pull request with no pane is drawn as a card with its title, time, checks, lines and reviewers in place of a branch and panes", async () => {
+test("a pull request with no pane is drawn as one line: its repo mark, number pill, title, reviewers, checks and the no-pane mark, with no branch line and no pane icons", async () => {
   found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], statusCheckRollup: [run_("FAILURE")], mergeable: "CONFLICTING" })];
   const { view, tick } = await mount();
   await tick();
   draw(view);
   const id = away(7);
+  const line = faceOf(id).find(([k]) => k === "child")[1];
   assert.ok(textsIn(globalThis.logs.get(id)).includes("Mine 7"));
-  assert.ok(textsIn(globalThis.logs.get(id)).includes(age(3600000)));
-  for (const part of ["checks", "conflicts", "face-0", "branch", "away"]) assert.ok(globalThis.logs.has(`${id}-${part}`), part);
-  assert.ok(textsIn(globalThis.logs.get(`${id}-branch`)).some((text) => text.includes("acme/web")));
-  assert.ok(!svgsIn(globalThis.logs.get(`${id}-branch`)).includes(BRANCH));
+  for (const part of ["pr", "title", "face-0", "checks", "away"]) assert.ok(holds(line, `${id}-${part}`), part);
+  assert.ok(!globalThis.ids.includes(`${id}-branch`));
+  assert.ok(!globalThis.ids.includes(`${id}-conflicts`));
+  assert.ok(globalThis.labels.get(id).includes("acme/web"));
   assert.ok(!globalThis.ids.some((one) => one?.startsWith("card-pane-") && holds(globalThis.logs.get(id), one)));
 });
 
@@ -2648,7 +2649,6 @@ test("open pull requests that ask for Mike's review show as to-review cards afte
   for (const id of [away(31), cardOf("asked")]) assert.ok(globalThis.labels.get(id).startsWith(REASON.asked), id);
   assert.ok(!globalThis.labels.get(away(9)).includes(REASON.asked));
   assert.ok(globalThis.labels.get(away(31)).includes("sam"));
-  assert.ok(textsIn(globalThis.logs.get(`${away(31)}-branch`)).some((text) => text.includes("sam")));
   assert.equal(edgeOf(away(31)), edgeOf(cardOf("asked")));
   assert.notEqual(edgeOf(away(31)), edgeOf(away(9)));
 });
@@ -2877,7 +2877,7 @@ test("a reviewer on a pull request with no pane gets the avatar download a revie
   assert.ok(fetched().includes("ada"));
 });
 
-test("on both Glass themes the chips' words and counts pass 4.5:1 on their own grounds, and a card's repo line passes 4.5:1 and its no-pane mark 3:1, on a card", async () => {
+test("on both Glass themes the chips' words and counts pass 4.5:1 on their own grounds, and a card's no-pane mark passes 3:1 on a card", async () => {
   for (const name of ["light", "dark"]) {
     const t = fullTheme(name);
     globalThis.host.theme = () => t;
@@ -2895,8 +2895,6 @@ test("on both Glass themes the chips' words and counts pass 4.5:1 on their own g
         assert.ok(contrast(color, ground) >= 4.5, `${name} ${chip} ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
       }
     }
-    const repoLine = colorOf(globalThis.logs.get(`${away(7)}-branch`));
-    assert.ok(contrast(repoLine, card) >= 4.5, `${name} repo line ${repoLine}`);
     const glyphColor = colorOf(kids(globalThis.logs.get(`${away(7)}-away`))[0]);
     for (const ground of [card, t.surface]) assert.ok(contrast(glyphColor, ground) >= 3, `${name} no-pane mark ${glyphColor} on ${ground}`);
   }
