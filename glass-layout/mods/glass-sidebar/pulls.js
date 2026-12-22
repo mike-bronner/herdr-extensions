@@ -17,8 +17,9 @@ const NODE = "id number isDraft title url headRefName baseRefName isCrossReposit
   + "closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } "
   + "reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } "
   + "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }";
+const TIMELINE = " timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT]) { nodes { __typename ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Team { name } } } ... on ReadyForReviewEvent { createdAt } } }";
 const WORDS = { mine: "author:@me", review: "review-requested:@me" };
-const find = (kind, after = "") => `search(query: "is:pr is:open archived:false ${WORDS[kind]} sort:updated-desc", type: ISSUE, first: ${CAP}${after}) { issueCount pageInfo { endCursor hasNextPage } nodes { ... on PullRequest { ${NODE} } } }`;
+const find = (kind, after = "") => `search(query: "is:pr is:open archived:false ${WORDS[kind]} sort:updated-desc", type: ISSUE, first: ${CAP}${after}) { issueCount pageInfo { endCursor hasNextPage } nodes { ... on PullRequest { ${NODE}${kind === "review" ? TIMELINE : ""} } } }`;
 export const QUERY = `query { viewer { login } mine: ${find("mine")} review: ${find("review")} }`;
 export const PAGES = Object.fromEntries(KINDS.map(kind => [kind, `query($after: String) { page: ${find(kind, ", after: $after")} }`]));
 const THREADS = "reviewThreads(first: 100) { totalCount nodes { isResolved } }";
@@ -99,22 +100,36 @@ const flat = node => node && {
   statusCheckRollup: nodes(nodes(node.commits)[0]?.commit?.statusCheckRollup?.contexts),
 };
 
-const headed = node => {
-  const pr = readOne(flat(node)), head = headOf(node?.headRepository?.nameWithOwner);
-  return pr && head ? { ...pr, head } : pr;
+const at = text => typeof text === "string" && Number.isFinite(Date.parse(text)) ? Date.parse(text) : null;
+const latest = list => list.reduce((a, b) => b !== null && (a === null || b > a) ? b : a, null);
+
+function requestedOf(node, me) {
+  const who = named(me)?.toLowerCase(), events = node?.timelineItems?.nodes;
+  if (!who || !Array.isArray(events)) return null;
+  const pending = nodes(node.reviewRequests).map(r => r?.requestedReviewer), loginOf = r => named(r?.login)?.toLowerCase();
+  const teams = new Set(pending.filter(r => r?.__typename === "Team").map(r => named(r.name)).filter(Boolean));
+  const mine = pending.some(r => loginOf(r) === who) ? r => loginOf(r) === who : r => r?.__typename === "Team" && teams.has(r.name);
+  const request = latest(events.filter(e => e?.__typename === "ReviewRequestedEvent" && mine(e.requestedReviewer)).map(e => at(e.createdAt)));
+  const ready = latest(events.filter(e => e?.__typename === "ReadyForReviewEvent").map(e => at(e.createdAt)));
+  return request === null ? null : Math.max(request, ready ?? request);
+}
+
+const headed = (node, me) => {
+  const pr = readOne(flat(node)), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
+  return pr && { ...pr, ...(head && { head }), ...(requested !== null && { requested }) };
 };
 
 const searched = found => Array.isArray(found?.nodes) && count(found.issueCount) !== null;
 const CURSOR = /^[A-Za-z0-9+/=_-]{1,200}$/;
-const pageOf = found => {
+const pageOf = (found, me) => {
   const end = found.pageInfo?.endCursor;
-  return { list: found.nodes.slice(0, CAP).map(headed).filter(pr => pr?.url), total: found.issueCount, after: found.pageInfo?.hasNextPage === true && typeof end === "string" && CURSOR.test(end) ? end : null };
+  return { list: found.nodes.slice(0, CAP).map(node => headed(node, me)).filter(pr => pr?.url), total: found.issueCount, after: found.pageInfo?.hasNextPage === true && typeof end === "string" && CURSOR.test(end) ? end : null };
 };
 
 export function readSearch(text) {
   const data = JSON.parse(text)?.data, me = named(data?.viewer?.login);
   if (!me || !KINDS.every(kind => searched(data?.[kind]))) throw new TypeError("gh did not search pull requests");
-  const pages = Object.fromEntries(KINDS.map(kind => [kind, pageOf(data[kind])]));
+  const pages = Object.fromEntries(KINDS.map(kind => [kind, pageOf(data[kind], me)]));
   return {
     me, ...Object.fromEntries(KINDS.map(kind => [kind, pages[kind].list])),
     total: Object.fromEntries(KINDS.map(kind => [kind, pages[kind].total])),
@@ -123,10 +138,10 @@ export function readSearch(text) {
   };
 }
 
-export function readPage(text) {
+export function readPage(text, me) {
   const found = JSON.parse(text)?.data?.page;
   if (!searched(found)) throw new TypeError("gh did not search pull requests");
-  return pageOf(found);
+  return pageOf(found, me);
 }
 
 const merged = (list, more) => {
@@ -145,7 +160,7 @@ function cleanPull(pr) {
     additions: count(pr.additions), deletions: count(pr.deletions), conflicts: pr.conflicts === true,
     updated: Number.isFinite(pr.updated) ? pr.updated : null,
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
-    id: named(pr.id), branch: named(pr.branch), base: named(pr.base), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees),
+    id: named(pr.id), branch: named(pr.branch), base: named(pr.base), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees),
   };
 }
 
@@ -246,10 +261,10 @@ export class Search {
     this.after = Object.fromEntries(KINDS.map(kind => [kind, undefined]));
   }
 
-  async walk(kind, list, after, want) {
+  async walk(kind, list, after, want, me) {
     let total = list.length;
     for (let calls = Math.ceil(want / CAP) + 1; calls > 0; calls--) {
-      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, ...(after ? ["-f", `after=${after}`] : [])]));
+      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, ...(after ? ["-f", `after=${after}`] : [])]), me);
       list = merged(list, page.list);
       total = page.total;
       after = page.after;
@@ -261,7 +276,7 @@ export class Search {
   async more(kind) {
     let done = false;
     try {
-      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, "-f", `after=${this.after[kind]}`])), list = merged(this.found[kind], page.list);
+      const page = readPage(await graphql(["-f", `query=${PAGES[kind]}`, "-f", `after=${this.after[kind]}`]), this.found.me), list = merged(this.found[kind], page.list);
       this.found = { ...this.found, [kind]: list, total: { ...this.found.total, [kind]: Math.max(page.total, list.length) }, done: { ...this.found.done, [kind]: page.after === null } };
       this.after[kind] = page.after;
       this.size[kind] = Math.max(this.size[kind], list.length);
@@ -286,7 +301,7 @@ export class Search {
     try {
       const { after, ...read } = readSearch(await graphql(["-f", `query=${QUERY}`]));
       for (const kind of KINDS) if (this.size[kind] > CAP && read[kind].length < this.size[kind] && after[kind] !== null) {
-        const walked = await this.walk(kind, read[kind], after[kind], this.size[kind]);
+        const walked = await this.walk(kind, read[kind], after[kind], this.size[kind], read.me);
         Object.assign(read, { [kind]: walked.list, total: { ...read.total, [kind]: walked.total }, done: { ...read.done, [kind]: walked.after === null } });
         after[kind] = walked.after;
       }

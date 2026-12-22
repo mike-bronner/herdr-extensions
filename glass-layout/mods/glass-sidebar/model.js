@@ -249,13 +249,13 @@ const luminance = hex => {
 
 export const markInk = fill => /^#[0-9a-f]{6}/i.test(fill ?? "") && 1.05 / (luminance(fill) + 0.05) < 4.5 ? "#000000" : "#ffffff";
 
-export function age(ms) {
-  const minutes = Math.floor(ms / 60000);
-  if (minutes < 1) return "<1m";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+function span(ms) {
+  const minutes = Math.floor(ms / 60000), hours = Math.floor(minutes / 60);
+  return minutes < 1 ? null : minutes < 60 ? [minutes, "minute"] : hours < 24 ? [hours, "hour"] : [Math.floor(hours / 24), "day"];
 }
+
+export const age = ms => { const s = span(ms); return s ? `${s[0]}${s[1][0]}` : "<1m"; };
+export const ageWords = ms => { const s = span(ms); return s ? `${s[0]} ${s[1]}${s[0] === 1 ? "" : "s"}` : "less than a minute"; };
 
 export function showPane(row) {
   run("space.select", { id: row.space });

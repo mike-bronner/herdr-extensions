@@ -152,10 +152,6 @@ export function awayMark(t, id, size) {
   return div().id(id).flex_none().accessibility_label(AWAY).child(svg("mods/glass-sidebar/external-link.svg").size(size).flex_none().text_color(t.muted));
 }
 
-export function worktreeMark(t, id, size) {
-  return div().id(id).flex_none().accessibility_label(WORKTREE).child(glyph("terminal", size).text_color(t.muted));
-}
-
 export function openingMark(t, id, size) {
   return div().id(id).flex_none().accessibility_label(OPENING).child(svg("mods/workspace-chrome/spinner.svg").size(size).flex_none().text_color(t.working).spin(900));
 }

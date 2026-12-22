@@ -1,8 +1,8 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
-import { COLORS, EDGE, FILTERS, PILL, SIDEBAR, TOP as TOP_BLOCK, age, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil, worktreeMark } from "./look.js";
+import { COLORS, EDGE, FILTERS, PILL, SIDEBAR, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
+import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
@@ -32,7 +32,9 @@ const rowLabel = r => [r.title, ...(r.checkout ? [r.card.name, kindWord(r.checko
 const agentOf = card => [card.lead, ...card.rows].find(r => r?.kind === "agent") ?? null;
 const agentWords = r => r && [r.program?.name, "agent session open"].filter(Boolean).join(" ");
 const foldWords = shut => shut ? "collapsed" : "expanded";
-const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], current(card), prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
+const waitedOf = card => card.url && card.kind === "review" && Number.isFinite(card.pr.requested) ? card.pr.requested : null;
+const waitWords = card => waitedOf(card) === null ? null : `waiting ${ageWords(Date.now() - waitedOf(card))}`;
+const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], waitWords(card), current(card), prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
   diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.opening ? OPENING_WORDS : card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
 const awayWords = card => worktreeable(card) ? WORKTREE : AWAY;
 const absolute = path => typeof path === "string" && path.startsWith("/");
@@ -495,7 +497,7 @@ export default class GlassSidebar extends View {
   }
 
   placeRow(t, card, id) {
-    const main = card.url ? (card.branch ? false : null) : card.main, end = card.pr ? this.authorEnd(t, card, id) : null;
+    const main = card.url ? (card.branch ? false : null) : card.main, end = card.pr ? authorFace(t, card.pr, `${id}-author`) : null;
     return h_flex().id(`${id}-branch`).gap(5).items_center().text_size(11).text_color(t.dim)
       .child(div().min_w(0).max_w(110).truncate().font_medium().child(card.name))
       .when(main !== null, el => el.child(h_flex().id(`${id}-checkout`).flex_1().min_w(10).gap(5).items_center()
@@ -503,14 +505,6 @@ export default class GlassSidebar extends View {
         .child(div().flex_1().min_w(0).truncate().child(card.branch ?? (card.lead?.detached ? "detached" : "")))))
       .when(Boolean(this.machineOf(card)), el => el.when(card.main === null, el => el.child(div().flex_1())).child(this.machineTag(t, id, card)))
       .when(Boolean(end), el => el.when(main === null, el => el.child(div().flex_1())).child(end));
-  }
-
-  authorEnd(t, card, id) {
-    const review = Boolean(card.url) && card.kind === "review", face = authorFace(t, card.pr, `${id}-author`);
-    if (!review && !face) return null;
-    return h_flex().id(`${id}-end`).flex_none().gap(4).items_center()
-      .when(review, el => el.child(div().id(`${id}-review`).flex_none().text_size(10).font_semibold().text_color(t.foreground).child("Review")))
-      .when(Boolean(face), el => el.child(face));
   }
 
   pullRow(t, card, id, faces, checks) {
@@ -523,13 +517,14 @@ export default class GlassSidebar extends View {
       .when(Boolean(faces), el => el.child(faces));
   }
 
-  titleRow(t, card, id, text, time, lead) {
+  titleRow(t, card, id, text, time, lead, tail) {
     const mark = statusMark(t, card.status);
     return h_flex().gap(6).items_center()
       .when(Boolean(lead), el => el.child(lead))
       .child(this.title(id, text).flex_1().text_size(12.5).font_medium().text_color(t.foreground))
       .when(Boolean(time), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(time)))
-      .when(Boolean(mark), el => el.child(mark));
+      .when(Boolean(mark), el => el.child(mark))
+      .when(Boolean(tail), el => el.child(tail));
   }
 
   framed(t, card, id, body) {
@@ -539,7 +534,7 @@ export default class GlassSidebar extends View {
 
   leaveMark(t, card, at, size) {
     if (card.opening) return openingMark(t, at("opening"), size);
-    return worktreeable(card) ? worktreeMark(t, at("worktree"), size) : awayMark(t, at("away"), size);
+    return worktreeable(card) ? null : awayMark(t, at("away"), size);
   }
 
   agentMark(t, card, id) {
@@ -547,22 +542,16 @@ export default class GlassSidebar extends View {
     return r && div().id(`${id}-session`).flex_none().accessibility_label(words).child(programIcon(t, r, 14));
   }
 
-  prCard(t, card, now, colors) {
+  prCard(t, card, now) {
     const id = `card-${card.key}`, pr = card.pr, faces = card.url && card.kind === "review" ? null : reviewerFaces(t, pr, id);
     const checks = pr.checks && checksMark(t, pr.checks, `${id}-checks`);
-    const body = card.url
-      ? v_flex().gap(4)
-        .child(h_flex().gap(6).items_center()
-          .child(projectMark(t, card.mark, colors[card.mark.space], 14))
-          .child(prPill(t, pr, `${id}-pr`))
-          .child(this.title(id, pr.title).flex_1().text_size(12.5).font_medium().text_color(t.foreground))
-          .when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks))
-          .child(this.leaveMark(t, card, kind => `${id}-${kind}`, 12)))
-        .child(this.placeRow(t, card, id))
-      : v_flex().gap(4)
-        .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, card.opening ? openingMark(t, `${id}-opening`, 14) : this.agentMark(t, card, id)))
-        .child(this.placeRow(t, card, id))
-        .child(this.pullRow(t, card, id, faces, checks));
+    const waited = waitedOf(card), title = card.url
+      ? this.titleRow(t, card, id, pr.title, waited === null ? null : age(now - waited), null, this.leaveMark(t, card, kind => `${id}-${kind}`, 12))
+      : this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, card.opening ? openingMark(t, `${id}-opening`, 14) : this.agentMark(t, card, id));
+    const body = v_flex().gap(4)
+      .child(title)
+      .child(this.placeRow(t, card, id))
+      .child(this.pullRow(t, card, id, faces, checks));
     return this.framed(t, card, id, body);
   }
 
@@ -663,7 +652,7 @@ export default class GlassSidebar extends View {
       return !shut;
     };
     const place = card => {
-      add(() => card.pr ? this.prCard(t, card, now, colors) : this.agentCard(t, card, now), [{ id: `card-${card.key}`, act: this.act(card) }]);
+      add(() => card.pr ? this.prCard(t, card, now) : this.agentCard(t, card, now), [{ id: `card-${card.key}`, act: this.act(card) }]);
     };
     for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) cards.forEach(place);
     if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {
