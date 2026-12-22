@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
 import { COLORS, FILTERS, WIDTH, age, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, foldedSections, gather, inProject, isOpen, markFill, openProjects, projectOf, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil, worktreeMark } from "./look.js";
+import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil, worktreeMark } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
@@ -31,8 +31,7 @@ const rowLabel = r => [r.title, ...(r.checkout ? [r.card.name, kindWord(r.checko
 const agentOf = card => [card.lead, ...card.rows].find(r => r?.kind === "agent") ?? null;
 const agentWords = r => r && [r.program?.name, "agent session open"].filter(Boolean).join(" ");
 const foldWords = shut => shut ? "collapsed" : "expanded";
-const byWho = card => card.kind === "review" && card.pr.author ? `by ${card.pr.author}` : null;
-const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], current(card), prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, byWho(card), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
+const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], current(card), prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
   diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.opening ? OPENING_WORDS : card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
 const awayWords = card => worktreeable(card) ? WORKTREE : AWAY;
 const absolute = path => typeof path === "string" && path.startsWith("/");
@@ -233,7 +232,7 @@ export default class GlassSidebar extends View {
 
   fetchFaces(cx) {
     const found = this.search.shown(), all = [...Object.values(this.pulls.shown()), ...found.mine, ...found.review];
-    const logins = new Set(all.flatMap(pr => pr.reviewers.map(loginOf)).filter(Boolean));
+    const logins = new Set(all.flatMap(pr => [...pr.reviewers, { name: pr.author }].map(loginOf)).filter(Boolean));
     for (const login of this.avatars.due(logins, Date.now())) cx.spawn(async () => {
       await this.avatars.fetch(login);
       const shown = this.avatars.shown();
@@ -470,13 +469,22 @@ export default class GlassSidebar extends View {
   }
 
   placeRow(t, card, id) {
-    const main = card.url ? (card.branch ? false : null) : card.main;
+    const main = card.url ? (card.branch ? false : null) : card.main, end = card.pr ? this.authorEnd(t, card, id) : null;
     return h_flex().id(`${id}-branch`).gap(5).items_center().text_size(11).text_color(t.dim)
-      .child(div().flex_none().max_w(110).truncate().font_medium().child(card.name))
+      .child(div().min_w(0).max_w(110).truncate().font_medium().child(card.name))
       .when(main !== null, el => el.child(h_flex().id(`${id}-checkout`).flex_1().min_w(0).gap(5).items_center()
         .child(this.checkoutMark(t, main))
         .child(div().flex_1().min_w(0).truncate().child(card.branch ?? (card.lead?.detached ? "detached" : "")))))
-      .when(Boolean(this.machineOf(card)), el => el.when(card.main === null, el => el.child(div().flex_1())).child(this.machineTag(t, id, card)));
+      .when(Boolean(this.machineOf(card)), el => el.when(card.main === null, el => el.child(div().flex_1())).child(this.machineTag(t, id, card)))
+      .when(Boolean(end), el => el.when(main === null, el => el.child(div().flex_1())).child(end));
+  }
+
+  authorEnd(t, card, id) {
+    const review = Boolean(card.url) && card.kind === "review", face = authorFace(t, card.pr, `${id}-author`);
+    if (!review && !face) return null;
+    return h_flex().id(`${id}-end`).flex_none().gap(4).items_center()
+      .when(review, el => el.child(div().id(`${id}-review`).flex_none().text_size(10).font_semibold().text_color(t.foreground).child("Review")))
+      .when(Boolean(face), el => el.child(face));
   }
 
   pullRow(t, card, id, faces, checks) {
@@ -514,7 +522,7 @@ export default class GlassSidebar extends View {
   }
 
   prCard(t, card, now, colors) {
-    const id = `card-${card.key}`, pr = card.pr, faces = reviewerFaces(t, pr, id);
+    const id = `card-${card.key}`, pr = card.pr, faces = card.url && card.kind === "review" ? null : reviewerFaces(t, pr, id);
     const checks = pr.checks && checksMark(t, pr.checks, `${id}-checks`);
     const body = card.url
       ? v_flex().gap(4)
@@ -652,7 +660,7 @@ export default class GlassSidebar extends View {
     const where = places(all, ps);
     const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
     const saved = shared(PULLS), faces = shared(AVATARS), details = shared(DETAILS);
-    const dressed = pr => pr && { ...pr, ...detailOf(details, pr.url), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
+    const dressed = pr => pr && { ...pr, ...detailOf(details, pr.url), authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
     const prOf = (repo, branch) => dressed(pullOf(saved, repo, branch));
     const search = searchOf(shared(SEARCH)), away = { ...search, mine: search.mine.map(dressed), review: search.review.map(dressed) };
     this.many = machines().filter(m => m.layout !== "unavailable").length > 1;

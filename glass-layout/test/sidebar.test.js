@@ -1385,7 +1385,7 @@ const BODIES = {
 };
 
 test("a reviewer's face shows initials while the avatar downloads, then the cached avatar, and the hover overlay shows it without downloading", async () => {
-  prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+  prs.feature = [open(412, { author: null, latestReviews: [review("ada", "APPROVED")] })];
   const held = holdDownloads();
   const { view, tick } = await mount();
   await tick();
@@ -1414,7 +1414,7 @@ test("a reviewer's face shows initials while the avatar downloads, then the cach
 });
 
 test("only a few avatars download at once, a login waiting for its download is not asked again, and the next starts when one ends", async () => {
-  prs.feature = [open(412, FOUR)];
+  prs.feature = [open(412, { ...FOUR, author: null })];
   const held = holdDownloads();
   const { view, tick } = await mount();
   await tick();
@@ -1438,7 +1438,7 @@ test("only a few avatars download at once, a login waiting for its download is n
 });
 
 test("a cached avatar is downloaded again only after days, and a new sidebar copy keeps the cache the old one shared", async () => {
-  prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+  prs.feature = [open(412, { author: null, latestReviews: [review("ada", "APPROVED")] })];
   assert.ok(AGE >= 86400000);
   const first = await mount();
   await first.tick();
@@ -1468,7 +1468,7 @@ for (const [why, fail] of [
   ["curl writes part of the picture and then throws", () => { partly(() => { throw new Error("curl was stopped"); }); }],
 ]) {
   test(`when ${why}, the face keeps its initials, nothing is cached, and the download is tried again only after a wait`, async () => {
-    prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+    prs.feature = [open(412, { author: null, latestReviews: [review("ada", "APPROVED")] })];
     fail();
     const { view, tick } = await mount();
     await tick();
@@ -1489,7 +1489,7 @@ for (const [why, fail] of [
 
 for (const [kind, body] of Object.entries(BODIES)) {
   test(`a ${kind} avatar is cached under its own kind and drawn`, async () => {
-    prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+    prs.feature = [open(412, { author: null, latestReviews: [review("ada", "APPROVED")] })];
     faces.ada = body;
     const { view, tick } = await mount();
     await tick();
@@ -1503,7 +1503,7 @@ for (const [kind, body] of Object.entries(BODIES)) {
 }
 
 test("an avatar refreshed as another kind of picture leaves only the new file", async () => {
-  prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+  prs.feature = [open(412, { author: null, latestReviews: [review("ada", "APPROVED")] })];
   const { view, tick } = await mount();
   await tick();
   await tick();
@@ -1519,7 +1519,7 @@ test("an avatar refreshed as another kind of picture leaves only the new file", 
 
 test("a login that could leave the avatar folder or read as a curl option is never downloaded and leaves no file", async () => {
   const hostile = ["../../x", "a/b", "ada.png", "-x"];
-  prs.feature = [open(412, { latestReviews: [...hostile, "ada"].map((login) => review(login, "APPROVED")), reviewRequests: [{ __typename: "User", login: "../y" }] })];
+  prs.feature = [open(412, { author: null, latestReviews: [...hostile, "ada"].map((login) => review(login, "APPROVED")), reviewRequests: [{ __typename: "User", login: "../y" }] })];
   const { view, tick } = await mount();
   for (let i = 0; i < 4; i++) await tick();
   draw(view);
@@ -1531,7 +1531,7 @@ test("a login that could leave the avatar folder or read as a curl option is nev
 });
 
 test("a refresh that fails keeps the avatar already cached and is tried again after the short wait, not after days", async () => {
-  prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED")] })];
+  prs.feature = [open(412, { author: null, latestReviews: [review("ada", "APPROVED")] })];
   const { view, tick } = await mount();
   await tick();
   await tick();
@@ -1551,7 +1551,7 @@ test("a refresh that fails keeps the avatar already cached and is tried again af
 });
 
 test("a team and a name that is not a GitHub login are never downloaded and keep their initials", async () => {
-  prs.feature = [open(412, { latestReviews: [review("../ada", "APPROVED")], reviewRequests: [{ __typename: "Team", name: "core", slug: "core" }] })];
+  prs.feature = [open(412, { author: null, latestReviews: [review("../ada", "APPROVED")], reviewRequests: [{ __typename: "Team", name: "core", slug: "core" }] })];
   const { view, tick } = await mount();
   await tick();
   await tick();
@@ -1566,7 +1566,7 @@ test("a team and a name that is not a GitHub login are never downloaded and keep
 });
 
 test("every avatar download reads a small picture from GitHub over https on this machine with a time limit, and writes only in the mod's own avatar folder in Herdr's folder", async () => {
-  prs.feature = [open(412, FOUR)];
+  prs.feature = [open(412, { ...FOUR, author: null })];
   const { tick } = await mount();
   for (let i = 0; i < 4; i++) await tick();
   assert.equal(downloads.length, 4);
@@ -2900,8 +2900,101 @@ test("a pull request with no pane that asks for review names its own repo and he
   await tick();
   draw(view);
   const id = away(9, "acme/shop"), place = kids(faceOf(id)).flatMap(kids)[1];
-  assert.deepEqual(textsIn(place), ["shop", "sam/cache"]);
+  assert.deepEqual(textsIn(place).slice(0, 2), ["shop", "sam/cache"]);
   assert.ok(globalThis.labels.get(id).includes("acme/shop") && globalThis.labels.get(id).includes("sam/cache"));
+});
+
+const rowsOf = (id) => kids(faceOf(id)).flatMap(kids);
+const times = (id, words) => globalThis.labels.get(id).split(words).length - 1;
+const onlyAuthor = (id, end) => kids(end).length === 1 && holds(kids(end)[0], `${id}-author`);
+
+test("a pull request of Mike's on GitHub only shows its reviewers on its first row, its author's face with no badge at the right end of its second row and no review word, and its spoken label names the author once", async () => {
+  found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "dee" }] })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const id = away(7), [line, place] = rowsOf(id);
+  assert.ok(holds(line, `${id}-face-0`) && holds(line, `${id}-face-1`));
+  assert.ok(!holds(place, `${id}-face-0`) && !holds(line, `${id}-author`));
+  assert.ok(onlyAuthor(id, kids(place).at(-1)));
+  assert.ok(!globalThis.ids.includes(`${id}-review`));
+  assert.ok(!globalThis.ids.includes(`${id}-author-badge`));
+  assert.equal(letters(`${id}-author`), "M");
+  assert.equal(times(id, "by mike"), 1);
+  assert.equal(times(id, "ada, approved"), 1);
+  assert.equal(times(id, "dee, waiting for review"), 1);
+});
+
+test("a pull request on GitHub only that asks for Mike's review shows no reviewers on its first row and ends its second row with the review word and then its author's face with no badge, and its spoken label names the reason, the author and each reviewer once", async () => {
+  found.review = [asked(9, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "mike" }, { __typename: "User", login: "dee" }] })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const id = away(9), [line, place] = rowsOf(id), end = kids(place).at(-1);
+  assert.ok(!globalThis.ids.includes(`${id}-faces`) && !globalThis.ids.includes(`${id}-face-0`));
+  assert.ok(!holds(line, `${id}-author`) && !holds(line, `${id}-review`));
+  assert.deepEqual(kids(end).map((part) => [`${id}-review`, `${id}-author`].findIndex((one) => holds(part, one))), [0, 1]);
+  assert.ok(!globalThis.ids.includes(`${id}-author-badge`));
+  assert.equal(letters(`${id}-author`), "S");
+  assert.equal(times(id, REASON.asked), 1);
+  assert.equal(times(id, "by sam"), 1);
+  for (const face of ["ada, approved", "mike, waiting for review", "dee, waiting for review"]) assert.equal(times(id, face), 1, face);
+});
+
+test("the author's avatar of a pull request on GitHub only and of a local one downloads like a reviewer's and shows on the card, and an author GitHub names no login for, or one that is not a login, shows initials or nothing and downloads nothing", async () => {
+  prs.feature = [open(412, { author: { login: "kim" } })];
+  found.review = [asked(9, { reviewRequests: [] }), asked(10, { reviewRequests: [], author: null }), asked(11, { reviewRequests: [], author: { login: "../etc" } })];
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  await settle();
+  draw(view);
+  assert.deepEqual(fetched().sort(), ["kim", "sam"]);
+  assert.equal(picture(`${CARD}-author`), "mods/glass-sidebar/.avatars/kim.png");
+  assert.equal(picture(`${away(9)}-author`), "mods/glass-sidebar/.avatars/sam.png");
+  assert.equal(letters(`${away(9)}-author`), "S");
+  assert.ok(!globalThis.ids.includes(`${away(10)}-author`));
+  assert.ok(globalThis.ids.includes(`${away(10)}-review`));
+  assert.ok(holds(kids(rowsOf(away(10))[1]).at(-1), `${away(10)}-review`));
+  assert.equal(times(away(10), "by "), 0);
+  assert.equal(picture(`${away(11)}-author`), null);
+  assert.ok(letters(`${away(11)}-author`));
+  assert.equal(times(away(11), "by ../etc"), 1);
+});
+
+test("a local pull request card shows its author's face at the right end of its second row, after the machine name when more than one computer is connected, keeps its reviewers on its third row, shows no review word, and names the author once, and an agent card with no pull request shows no author", async () => {
+  prs.feature = [open(412, { ...FOUR, author: { login: "sam" } })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const check = () => {
+    const [, place, pull] = rowsOf(CARD);
+    assert.ok(onlyAuthor(CARD, kids(place).at(-1)));
+    assert.ok(holds(pull, `${CARD}-face-0`) && !holds(pull, `${CARD}-author`));
+    assert.ok(!globalThis.ids.includes(`${CARD}-review`) && !globalThis.ids.includes(`${CARD}-author-badge`));
+    assert.equal(letters(`${CARD}-author`), "S");
+    assert.equal(times(CARD, "by sam"), 1);
+    return place;
+  };
+  assert.ok(!holds(check(), `${CARD}-machine`));
+  const agents = globalThis.ids.filter((one) => /^card-agent:[^-]+$/.test(one ?? ""));
+  assert.ok(agents.length > 0);
+  for (const one of agents) assert.ok(!globalThis.ids.includes(`${one}-author`), one);
+  liveMachines = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  draw(view);
+  const place = check(), at = (one) => kids(place).findIndex((part) => holds(part, one));
+  assert.ok(at(`${CARD}-machine`) >= 0 && at(`${CARD}-machine`) === at(`${CARD}-author`) - 1);
+});
+
+test("a local card for a pull request that asks for Mike's review shows its author's face and no review word", async () => {
+  feedFixture();
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const id = cardOf("asked");
+  assert.ok(globalThis.labels.get(id).startsWith(REASON.asked));
+  assert.ok(onlyAuthor(id, kids(rowsOf(id)[1]).at(-1)));
+  assert.ok(!globalThis.ids.includes(`${id}-review`));
 });
 
 test("a pull request with no pane whose head branch GitHub does not name shows its repo name alone in the second row, with no branch glyph", async () => {

@@ -118,12 +118,21 @@ export function prPill(t, pr, id) {
     .accessibility_label(prLabel(pr)).child(`#${pr.number}`);
 }
 
+function face(t, name, avatar, id, label) {
+  const fill = faceFill(t, name);
+  return Avatar.new().id(id).relative().size(16).flex_none().rounded_full().bg(fill).border_1().border_color(t.popover)
+    .text_size(7).font_bold().text_color(markInk(fill)).accessibility_label(label)
+    .when(Boolean(avatar), el => el.image(AvatarImage.new(avatar).size_full().rounded_full()))
+    .fallback(AvatarFallback.new().size_full().items_center().justify_center().child(initials(name)));
+}
+
+export const authorLabel = pr => pr.author ? `by ${pr.author}` : null;
+
+export const authorFace = (t, pr, id) => pr.author ? face(t, pr.author, pr.authorAvatar, id, authorLabel(pr)) : null;
+
 export function reviewerFace(t, r, id) {
-  const [badge, icon] = BADGE[r.state], fill = faceFill(t, r.name);
-  return Avatar.new().id(id).relative().size(16).flex_none().ml(-3).rounded_full().bg(fill).border_1().border_color(t.popover)
-    .text_size(7).font_bold().text_color(markInk(fill)).accessibility_label(faceLabel(r))
-    .when(Boolean(r.avatar), el => el.image(AvatarImage.new(r.avatar).size_full().rounded_full()))
-    .fallback(AvatarFallback.new().size_full().items_center().justify_center().child(initials(r.name)))
+  const [badge, icon] = BADGE[r.state];
+  return face(t, r.name, r.avatar, id, faceLabel(r)).ml(-3)
     .child(h_flex().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[badge]).border_1().border_color(t.popover)
       .items_center().justify_center().when(Boolean(icon), el => el.child(glyph(icon, 6).text_color(t.background))));
 }
