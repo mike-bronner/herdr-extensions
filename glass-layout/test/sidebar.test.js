@@ -1024,7 +1024,7 @@ test("a draft pull request's pill is drawn apart from a ready one's, and its spo
   assert.notEqual(globalThis.labels.get(id), readyLabel);
 });
 
-test("every reviewer face, of the same status as its neighbour or not, is its own entry in the faces row with its own ring, and no entry holds another reviewer's face or ring", async () => {
+test("every reviewer face, of the same status as its neighbour or not, is its own entry in the faces row with its own ring, every entry after the first has a parting of its own and the first has none, and no entry holds another reviewer's face, ring or parting", async () => {
   prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED"), review("bob", "APPROVED"), review("cy", "COMMENTED")] })];
   const { view, tick } = await mount();
   await tick();
@@ -1034,6 +1034,7 @@ test("every reviewer face, of the same status as its neighbour or not, is its ow
   entries.forEach((entry, i) => {
     assert.deepEqual([0, 1, 2].filter((n) => holds(entry, `${CARD}-face-${n}`)), [i]);
     assert.deepEqual([0, 1, 2].filter((n) => holds(entry, `${CARD}-face-${n}-ring`)), [i]);
+    assert.deepEqual([0, 1, 2].filter((n) => holds(entry, `${CARD}-face-${n}-gap`)), i ? [i] : []);
   });
   const shown = [0, 1, 2].map((i) => without(globalThis.logs.get(`${CARD}-face-${i}-ring`)));
   assert.ok(shown[0] === shown[1] && shown[1] !== shown[2]);
