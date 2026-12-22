@@ -981,10 +981,12 @@ export default class GlassSidebar extends View {
     let last = first;
     while (items[last + 1]?.held === items[first].held) last++;
     const { held: card, section } = items[first], top = topOf(first), bottom = top + span(first, last);
+    const found = items.slice(0, first).reduce((sum, it) => sum + (this.sizes.get(it.key)?.found ?? 0), 0);
+    for (const it of items) if (this.sizes.get(it.key)?.found) this.sizes.get(it.key).found = 0;
     this.placed = { id, card, section, top, bottom };
     if (was?.id !== id || was.card !== card || was.section !== section) return { first, last };
     const seen = (a, b) => a >= at && b <= at + height;
-    return was.top !== top && seen(was.top, was.bottom) && !seen(top, bottom) ? { first, last } : null;
+    return was.top + found !== top && seen(was.top + found, was.bottom + found) && !seen(top, bottom) ? { first, last } : null;
   }
 
   lazy(id, items, gap, pad) {
@@ -1025,7 +1027,8 @@ export default class GlassSidebar extends View {
 
   measure(item, h, used, cx) {
     if (!(h >= 0)) return;
-    this.sizes.set(item.key, { shape: item.shape, h });
+    const had = this.sizes.get(item.key), found = had?.measured ? had.found : h - (had?.h ?? h);
+    this.sizes.set(item.key, { shape: item.shape, h, measured: true, found });
     this.shapes.set(item.shape, h);
     if (Math.abs(h - used) > 0.5) cx.notify();
   }

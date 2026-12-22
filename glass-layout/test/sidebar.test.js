@@ -8747,3 +8747,48 @@ test("from a deep position the up arrow reaches a card above the drawn part, dra
   assert.equal(globalThis.scrolled.at(-1), at);
   assert.ok(!skipped(kids[at - 1]) && !skipped(kids[at + 1]));
 });
+
+test("with the selected card fully in view near the bottom edge, the first measurement of entries above it asks for no scroll, also of several before one redraw, while the growth of one already measured that pushes the card past the edge asks for one", async () => {
+  globalThis.viewport = SCREEN;
+  const { view } = await mount();
+  store.set(SEARCH, loaded(20));
+  draw(view);
+  globalThis.scrollY = view.placed.bottom - SCREEN + 20;
+  draw(view);
+  assert.ok(view.placed.top > globalThis.scrollY);
+  assert.ok(globalThis.ids.includes(away(1018)) && globalThis.ids.includes(away(1019)));
+  globalThis.scrolled = [];
+  handlerOf(away(1019), "on_size_change")({ width: 240, height: 74 + 30 }, counting());
+  handlerOf(away(1018), "on_size_change")({ width: 240, height: 74 + 30 }, counting());
+  draw(view);
+  assert.ok(view.placed.bottom > globalThis.scrollY + SCREEN);
+  assert.deepEqual(globalThis.scrolled, []);
+  draw(view);
+  assert.deepEqual(globalThis.scrolled, []);
+  globalThis.scrollY = view.placed.bottom - SCREEN + 20;
+  draw(view);
+  assert.deepEqual(globalThis.scrolled, []);
+  handlerOf(away(1019), "on_size_change")({ width: 240, height: 74 + 30 + 40 }, counting());
+  draw(view);
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, `line-${TREE}`)]);
+});
+
+test("in the rail away from the top, a selected tile that moves to a place still fully on the screen in its section asks for no new scroll", async () => {
+  globalThis.viewport = SCREEN;
+  shownLayout = tree(RAIL);
+  const { view } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  assert.equal(globalThis.scrolled.length, 1);
+  globalThis.scrollY = view.placed.bottom - SCREEN + 60;
+  draw(view);
+  const was = view.placed.top;
+  store.set(SEARCH, loaded(301));
+  draw(view);
+  assert.ok(view.placed.top > was && view.placed.bottom <= globalThis.scrollY + SCREEN && globalThis.scrollY > 0);
+  assert.equal(globalThis.scrolled.length, 1);
+  store.set(SEARCH, loaded(303));
+  draw(view);
+  assert.equal(globalThis.scrolled.length, 2);
+  assert.equal(globalThis.scrolled.at(-1), drawnAt("rail-rows", `rail-card-${SHOP}`));
+});
