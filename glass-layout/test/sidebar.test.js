@@ -8208,6 +8208,7 @@ test("scrolled away from the focused card, the list still draws it in full so th
 
 test("folding, the filters, the project filter and the load button work over a long list as over a short one", async () => {
   globalThis.viewport = SCREEN;
+  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   const { view } = await mount();
   store.set(SEARCH, { ...loaded(200), review: [saved(5, { title: "Asked 5", author: "sam" })], total: { mine: 250, review: 1 }, done: { mine: false, review: true } });
   draw(view);
@@ -8290,4 +8291,162 @@ test("a wheel turn, a pointer move or the clock asks for a redraw only when the 
   assert.equal(resize.notified, 0);
   sized({ width: 240, height: SCREEN + 200 }, resize);
   assert.equal(resize.notified, 1);
+});
+
+const focusOn = (id) => { livePanes = livePanes.map((p) => ({ ...p, focused: p.pane === id })); };
+const FAR = 300 * 78;
+const P1 = "card-agent:p1";
+const shopParts = () => globalThis.ids.filter((id) => [`repo-${SHOP}`, `line-${MAIN}`, `line-${TREE}`].includes(id));
+
+test("opened, the list scrolls only as far as the bottom of the selected card below the screen, so the whole card shows", async () => {
+  globalThis.viewport = SCREEN;
+  const { view } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  const parts = shopParts();
+  assert.deepEqual(parts, [`repo-${SHOP}`, `line-${MAIN}`, `line-${TREE}`]);
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, `line-${TREE}`)]);
+  assert.ok(drawnAt(ROWS, `repo-${SHOP}`) < drawnAt(ROWS, `line-${TREE}`));
+  draw(view);
+  assert.equal(globalThis.scrolled.length, 1);
+});
+
+test("when the focused pane moves to a card above the screen, the list scrolls that card into view once, and no redraw, tick, data refresh or new height scrolls it again, also after scrolling away", async () => {
+  globalThis.viewport = SCREEN;
+  const { view, tick } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  globalThis.scrollY = FAR;
+  draw(view);
+  assert.ok(!globalThis.ids.includes(P1));
+  globalThis.scrolled = [];
+  focusOn("p1");
+  draw(view);
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, P1)]);
+  globalThis.scrollY = 0;
+  draw(view);
+  await tick();
+  store.set(SEARCH, loaded(300, (i) => ({ title: `Changed ${i}` })));
+  livePanes[0] = { ...livePanes[0], title: "fix the login bug again" };
+  draw(view);
+  handlerOf(P1, "on_size_change")({ width: 240, height: 140 }, counting());
+  draw(view);
+  globalThis.scrollY = 150 * 78;
+  draw(view);
+  await tick();
+  draw(view);
+  assert.equal(globalThis.scrolled.length, 1);
+  assert.ok(!globalThis.ids.includes(P1));
+});
+
+test("when the selected card moves to another section while the list is scrolled away from it, the list scrolls it into view at its new place", async () => {
+  globalThis.viewport = SCREEN;
+  focusOn("p1");
+  const { view } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  assert.ok(before("section-blocked", P1) && before(P1, "section-done"));
+  globalThis.scrollY = 150 * 78;
+  draw(view);
+  globalThis.scrolled = [];
+  livePanes[0] = { ...livePanes[0], status: "working" };
+  draw(view);
+  assert.ok(before("section-working", P1) && !globalThis.ids.includes("section-blocked"));
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, P1)]);
+});
+
+test("a selected card that stays fully in view at its new place or on another card scrolls nothing", async () => {
+  globalThis.viewport = SCREEN;
+  focusOn("p1");
+  const { view } = await mount();
+  draw(view);
+  assert.ok(globalThis.ids.includes(P1));
+  livePanes[0] = { ...livePanes[0], status: "working" };
+  draw(view);
+  assert.ok(before("section-working", P1));
+  focusOn("p3");
+  draw(view);
+  focusOn("p4");
+  draw(view);
+  assert.deepEqual(shopParts(), [`repo-${SHOP}`, `line-${MAIN}`, `line-${TREE}`]);
+  assert.deepEqual(globalThis.scrolled, []);
+});
+
+test("a selected card in a folded section scrolls nothing and unfolds nothing, while one that is shown still scrolls", async () => {
+  globalThis.viewport = SCREEN;
+  store.set("glass-sidebar.folded", ["others"]);
+  const { view } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  globalThis.scrollY = FAR;
+  draw(view);
+  assert.ok(globalThis.ids.includes("others") && !shopParts().length);
+  focusOn("p1");
+  livePanes[0] = { ...livePanes[0], status: "working" };
+  store.set("glass-sidebar.folded", ["others", "working"]);
+  draw(view);
+  assert.deepEqual(globalThis.scrolled, []);
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["others", "working"]);
+  assert.ok(!globalThis.ids.includes(P1));
+  focusOn("p3");
+  draw(view);
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, "card-agent:p3")]);
+});
+
+test("the rail scrolls the selected card's tile into view when it is opened and when the focused pane moves to another card off screen, and only then", async () => {
+  globalThis.viewport = SCREEN;
+  shownLayout = tree(RAIL);
+  const { view, tick } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  assert.deepEqual(globalThis.scrolled, [drawnAt("rail-rows", `rail-card-${SHOP}`)]);
+  globalThis.scrollY = FAR;
+  draw(view);
+  await tick();
+  assert.equal(globalThis.scrolled.length, 1);
+  focusOn("p1");
+  draw(view);
+  assert.equal(globalThis.scrolled.length, 2);
+  assert.equal(globalThis.scrolled.at(-1), drawnAt("rail-rows", "rail-agent-p1"));
+  globalThis.scrollY = 150 * 52;
+  draw(view);
+  await tick();
+  assert.equal(globalThis.scrolled.length, 2);
+  livePanes[0] = { ...livePanes[0], status: "working" };
+  draw(view);
+  assert.equal(globalThis.scrolled.length, 3);
+  assert.equal(globalThis.scrolled.at(-1), drawnAt("rail-rows", "rail-agent-p1"));
+});
+
+test("the hover overlay opens with the selected card in view", async () => {
+  globalThis.viewport = SCREEN;
+  shownLayout = tree(RAIL);
+  store.set(SEARCH, loaded(300));
+  const { view } = await mount("peek", { overlay: "o1" });
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, `line-${TREE}`)]);
+  draw(view);
+  assert.equal(globalThis.scrolled.length, 1);
+});
+
+test("while the sidebar holds the keyboard, a move of the selected card keeps the keyboard's card and scrolls only to it", async () => {
+  globalThis.viewport = SCREEN;
+  const { view, focus } = await mount();
+  store.set(SEARCH, loaded(300));
+  focus.focus();
+  draw(view);
+  for (let i = 0; i < 4; i++) press(view, "down");
+  const held = globalThis.tracked[0];
+  assert.equal(held, P1);
+  globalThis.scrolled = [];
+  globalThis.scrollY = 0;
+  focusOn("p3");
+  livePanes[0] = { ...livePanes[0], status: "working" };
+  draw(view);
+  assert.deepEqual(globalThis.tracked, [held]);
+  assert.deepEqual(globalThis.scrolled, []);
+  press(view, "down");
+  assert.equal(globalThis.scrolled.length, 1);
+  assert.equal(globalThis.scrolled[0], drawnAt(ROWS, globalThis.tracked[0]));
 });

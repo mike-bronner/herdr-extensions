@@ -106,6 +106,7 @@ export default class GlassSidebar extends View {
     this.shapes = new Map();
     this.band = null;
     this.reveal = undefined;
+    this.placed = null;
     this.drawnFor = null;
     this.wheel = (e, cx) => { if (this.strays(Math.abs(e?.delta?.y ?? 0) / zoomOf())) cx.notify(); };
     this.moved = (_e, cx) => { if (this.strays()) cx.notify(); };
@@ -865,7 +866,7 @@ export default class GlassSidebar extends View {
     };
     const place = card => {
       const id = `card-${card.key}`;
-      add(id, card.pr ? "pr" : "agent", () => card.pr ? this.prCard(t, card, now) : this.agentCard(t, card, now), [{ id, act: this.act(card) }], { halo: id });
+      add(id, card.pr ? "pr" : "agent", () => card.pr ? this.prCard(t, card, now) : this.agentCard(t, card, now), [{ id, act: this.act(card) }], { halo: id, chosen: card.active });
     };
     for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) cards.forEach(place);
     if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {
@@ -886,7 +887,7 @@ export default class GlassSidebar extends View {
       }
       parts.forEach((p, i) => {
         const first = i === 0, last = i === parts.length - 1;
-        add(p.key, `${p.kind}:${first ? "first" : ""}:${last ? "last" : ""}`, () => this.segment(t, card, p.key, p.draw(), first, last), p.stop ? [p.stop] : [], { top: first ? 4 : -GAP });
+        add(p.key, `${p.kind}:${first ? "first" : ""}:${last ? "last" : ""}`, () => this.segment(t, card, p.key, p.draw(), first, last), p.stop ? [p.stop] : [], { top: first ? 4 : -GAP, chosen: card.active });
       });
     }
     return out;
@@ -969,22 +970,38 @@ export default class GlassSidebar extends View {
     return at - d < this.band.from || at + this.viewHeight() + d > this.band.to;
   }
 
+  chosen(id, items) {
+    const first = items.findIndex(it => it.chosen);
+    if (first < 0) {
+      if (this.placed?.id !== id) this.placed = { id, place: null };
+      return null;
+    }
+    let last = first;
+    while (items[last + 1]?.chosen) last++;
+    const place = [items[first].key, items[first - 1]?.key, items[last + 1]?.key].join("\n"), moved = this.placed?.id !== id || this.placed.place !== place;
+    this.placed = { id, place };
+    return moved && this.holder() === null ? [first, last] : null;
+  }
+
   lazy(id, items, gap, pad) {
-    const zoom = zoomOf(), height = this.viewHeight(), reveal = this.reveal;
+    const zoom = zoomOf(), height = this.viewHeight(), key = items[this.reveal] ? this.reveal : null, chosen = this.chosen(id, items);
     this.reveal = undefined;
     const used = items.map(it => this.sizes.get(it.key) ?? this.shapes.get(it.shape) ?? guess(it.shape));
     const sizes = items.map((it, i) => used[i] + (it.top ?? 0)), keep = new Set(items.flatMap((it, i) => it.keep ? [i] : []));
-    let at = this.scroll.offset().y;
-    if (items[reveal]) {
-      keep.add(reveal);
-      const top = pad + sizes.slice(0, reveal).reduce((sum, h) => sum + h + gap, 0), bottom = top + sizes[reveal];
-      at = top < at ? top : bottom > at + height ? bottom - height : at;
+    const show = key === null ? chosen : [key, key], span = (a, b) => sizes.slice(a, b + 1).reduce((sum, h) => sum + h + gap, -gap);
+    let at = this.scroll.offset().y, aim = key;
+    if (show) {
+      const [first, last] = show, top = pad + sizes.slice(0, first).reduce((sum, h) => sum + h + gap, 0), bottom = top + span(first, last);
+      for (let i = first; i <= last; i++) keep.add(i);
+      const end = bottom - top <= height ? last : first;
+      if (top < at) [at, aim] = [top, first];
+      else if (bottom > at + height) [at, aim] = [top + span(first, end) - height, end];
     }
     const from = at - pad - OVER, to = at - pad + height + OVER, total = sizes.reduce((sum, h) => sum + h + gap, -gap);
     const plan = spans(sizes, gap, from, to, keep);
     this.band = { from: from <= 0 ? -Infinity : from + pad, to: to >= total ? Infinity : to + pad };
     this.drawnFor = height;
-    if (items[reveal]) this.scroll.scroll_to_item(plan.indexOf(reveal));
+    if (aim !== null) this.scroll.scroll_to_item(plan.indexOf(aim));
     return plan.map(p => {
       if (typeof p !== "number") return div().id(`${id}-skip-${p.at}`).flex_none().h(p.h).on_scroll_wheel(this.wheel);
       const it = items[p], grown = it.halo && this.holder() === it.halo ? 2 * HALO : 0;
@@ -1056,19 +1073,19 @@ export default class GlassSidebar extends View {
     const { data, colors } = this.data();
     this.order(data);
     const open = openProjects(), rows = [];
-    const add = (id, shape, face, label, act, fold) => rows.push({ key: id, shape, halo: id, draw: () => this.pressable(t, id, face(), 10, label(), act), stop: { id, act, fold } });
+    const add = (id, shape, face, label, act, fold, chosen = false) => rows.push({ key: id, shape, halo: id, chosen, draw: () => this.pressable(t, id, face(), 10, label(), act), stop: { id, act, fold } });
     const project = projectOf(), { sections, away } = arrange(data, filterOf(), project), others = inProject(data.cards, project);
     const gap = id => { if (rows.length) rows.push({ key: id, shape: "rail-gap", draw: () => div().id(id).flex_none().h(RAIL_GAP) }); };
-    const tile = card => card.pr ? add(`rail-pr-${card.key}`, "rail-pr", () => this.prTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card))
-      : add(`rail-agent-${card.lead.pane}`, "rail-agent", () => this.agentTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card));
+    const tile = card => card.pr ? add(`rail-pr-${card.key}`, "rail-pr", () => this.prTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card), null, card.active)
+      : add(`rail-agent-${card.lead.pane}`, "rail-agent", () => this.agentTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card), null, card.active);
     sections.forEach(s => s.cards.forEach(tile));
     if (away.length) gap("rail-away-gap");
     away.forEach(tile);
     if (others.length) gap("rail-gap");
     for (const card of others) {
       const own = this.cardStop(card, open);
-      add(`rail-card-${card.key}`, `rail-card:${card.lines.length}`, () => this.railCard(t, card, colors[card.space]), () => repoLabel(card, own.unfolded, this.machineOf(card)), own.act, own.fold);
-      for (const line of card.lines) if (isOpen(line, open)) for (const r of line.rows) add(`rail-row-${r.pane}`, "rail-row", () => this.railPane(t, r), () => rowLabel(r), () => showPane(r));
+      add(`rail-card-${card.key}`, `rail-card:${card.lines.length}`, () => this.railCard(t, card, colors[card.space]), () => repoLabel(card, own.unfolded, this.machineOf(card)), own.act, own.fold, card.active);
+      for (const line of card.lines) if (isOpen(line, open)) for (const r of line.rows) add(`rail-row-${r.pane}`, "rail-row", () => this.railPane(t, r), () => rowLabel(r), () => showPane(r), null, card.active);
     }
     this.settle(rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : []));
     if (this.holder() !== null) rows[this.stops[this.at].child].keep = true;
