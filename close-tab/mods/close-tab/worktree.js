@@ -12,7 +12,7 @@ export function inside(path, dir) {
 
 export async function git(cwd, args, on, timeout = CHECK) {
   const r = await exec("git", args, { cwd, on: on ?? null, timeout });
-  return { ok: r.code === 0, out: (r.stdout ?? "").replace(/\n+$/, ""), err: (r.stderr || r.stdout || "").trim() };
+  return { ok: r.code === 0, code: r.code, out: (r.stdout ?? "").replace(/\n+$/, ""), err: (r.stderr || r.stdout || "").trim() };
 }
 
 const lines = (text) => text.split("\n").filter(Boolean);
@@ -44,58 +44,107 @@ export async function checkout(folder, on, timeout = CHECK) {
   const all = records(list.out);
   const at = all.findIndex((r) => r.path === top.out);
   const own = all[at];
-  return { top: top.out, main: all[0]?.path ?? null, linked: at > 0 && !own.bare, lock: own?.lock ?? null, branch: own?.branch ?? null };
+  return {
+    top: top.out,
+    main: all[0]?.path ?? null,
+    linked: at > 0 && !own.bare,
+    lock: own?.lock ?? null,
+    branch: own?.branch ?? null,
+    nested: all.filter((r) => r.path !== top.out && inside(r.path, top.out)).map((r) => r.path),
+  };
 }
 
-async function modules(gitDir, config, on, out = [], parent = "") {
+const STATUS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"];
+
+export async function status(top, on) {
+  const files = [];
+  const ignored = [];
+  const walk = async (dir, prefix) => {
+    const r = await git(dir, STATUS, on);
+    if (!r.ok) throw new Error(r.err || "git status failed.");
+    for (const line of lines(r.out)) (line.startsWith("!! ") ? ignored : files).push(prefix + line.slice(3));
+    const staged = await git(dir, ["ls-files", "--stage", "-z"], on);
+    if (!staged.ok) throw new Error(staged.err || "git ls-files failed.");
+    for (const entry of staged.out.split("\0").filter((e) => e.startsWith("160000 "))) {
+      const path = entry.slice(entry.indexOf("\t") + 1);
+      const sub = `${dir}/${path}`;
+      const at = await git(dir, ["-C", sub, "rev-parse", "--show-toplevel"], on);
+      if (at.ok && slash(at.out) === slash(sub)) await walk(sub, `${prefix}${path}/`);
+    }
+  };
+  await walk(top, "");
+  return { files, ignored };
+}
+
+async function scan(root, on) {
+  const r = await exec("sh", ["-c", '[ -d "$1" ] || exit 0; cd "$1" && find . -type d -name objects -prune -print', "sh", root], { on: on ?? null, timeout: CHECK });
+  if (r.code !== 0) throw new Error((r.stderr || "").trim() || `Couldn't list ${root}.`);
+  return lines(r.stdout).map((l) => l.replace(/^\.\//, "").replace(/\/?objects$/, "")).filter(Boolean).map((rel) => `${root}/${rel}`);
+}
+
+async function pins(gitDir, config, on, out = new Map()) {
   const keys = await git(gitDir, ["--git-dir", gitDir, "config", ...config, "-z", "--get-regexp", "^submodule\\..*\\.path$"], on);
+  if (!keys.ok && keys.code !== 1) throw new Error(keys.err || "git config failed.");
   if (!keys.ok) return out;
   for (const record of keys.out.split("\0").filter(Boolean)) {
     const at = record.indexOf("\n");
     const name = record.slice("submodule.".length, at - ".path".length);
     const dir = `${gitDir}/modules/${name}`;
-    if (!(await git(gitDir, ["--git-dir", dir, "rev-parse", "--git-dir"], on)).ok) continue;
-    const pinned = await git(gitDir, ["--git-dir", gitDir, "rev-parse", `HEAD:${record.slice(at + 1)}`], on);
-    out.push({ name: parent + name, dir, pinned: pinned.ok ? pinned.out : "" });
-    if ((await git(gitDir, ["--git-dir", dir, "cat-file", "-e", "HEAD:.gitmodules"], on)).ok) await modules(dir, ["--blob", "HEAD:.gitmodules"], on, out, `${parent + name}/`);
+    const tree = await git(gitDir, ["--git-dir", gitDir, "ls-tree", "HEAD", "--", record.slice(at + 1)], on);
+    if (!tree.ok) throw new Error(tree.err || "git ls-tree failed.");
+    out.set(dir, tree.out.split(/\s+/)[2] ?? "");
+    const nested = await git(gitDir, ["--git-dir", dir, "--work-tree", dir, "ls-tree", "HEAD", "--", ".gitmodules"], on);
+    if (nested.ok && nested.out) await pins(dir, ["--blob", "HEAD:.gitmodules"], on, out);
   }
   return out;
 }
 
 export async function risks(top, on) {
-  const status = await git(top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "status", "--porcelain"], on);
-  if (!status.ok) throw new Error(status.err || "git status failed.");
+  const { files, ignored } = await status(top, on);
   const head = await git(top, ["rev-parse", "--verify", "-q", "HEAD"], on);
+  if (!head.ok && head.code !== 1) throw new Error(head.err || "git rev-parse failed.");
   let loose = [];
   if (head.ok) {
     const r = await git(top, ["rev-list", "-n", String(SHOWN), "HEAD", "--not", "--branches", "--tags", "--remotes"], on);
     if (!r.ok) throw new Error(r.err || "git rev-list failed.");
     loose = lines(r.out);
   }
-  const gitDir = await git(top, ["rev-parse", "--absolute-git-dir"], on);
-  if (!gitDir.ok) throw new Error(gitDir.err || "git rev-parse failed.");
-  const mods = await modules(gitDir.out, ["--file", `${top}/.gitmodules`], on);
+  const dirs = await git(top, ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"], on);
+  if (!dirs.ok) throw new Error(dirs.err || "git rev-parse failed.");
+  const [gitDir, common] = lines(dirs.out);
+  const own = `${gitDir}/modules`;
+  const found = await scan(own, on);
+  const kept = new Set(gitDir === common ? [] : await scan(`${common}/modules`, on));
+  const pinned = await pins(gitDir, ["--file", `${top}/.gitmodules`], on);
   const unpushed = [];
-  for (const m of mods) {
-    const r = await git(gitDir.out, ["--git-dir", m.dir, "rev-list", "-n", String(SHOWN), "--all", "--not", "--remotes", ...(m.pinned ? [m.pinned] : [])], on);
-    if (!r.ok) throw new Error(r.err || `Couldn't check submodule ${m.name}.`);
-    if (r.out) unpushed.push({ name: m.name, commits: lines(r.out) });
+  for (const dir of found) {
+    const pin = pinned.get(dir) ?? "";
+    const copy = `${common}/modules${dir.slice(own.length)}`;
+    let held = gitDir === common && Boolean(pin);
+    if (pin && kept.has(copy)) {
+      const r = await git(top, ["--git-dir", copy, "--work-tree", copy, "rev-parse", "--verify", "-q", `${pin}^{commit}`], on);
+      if (!r.ok && r.code !== 1) throw new Error(r.err || "git rev-parse failed.");
+      held = r.ok;
+    }
+    const name = dir.slice(own.length + 1).replace(/\/modules\//g, "/");
+    const r = await git(top, ["--git-dir", dir, "--work-tree", dir, "rev-list", "-n", String(SHOWN), "--all", "--not", "--remotes", ...(held ? [pin] : [])], on);
+    if (!r.ok) throw new Error(r.err || `Couldn't check submodule ${name}.`);
+    if (r.out) unpushed.push({ name, commits: lines(r.out) });
   }
-  return { files: lines(status.out), loose, unpushed, submodules: mods.length };
+  return { files, ignored, loose, unpushed, submodules: found.length };
 }
 
 export function marks(found) {
   if (!found) return new Set();
   return new Set([
     ...found.files.map((f) => `file ${f}`),
+    ...found.ignored.map((f) => `ignored ${f}`),
     ...found.loose.map((c) => `commit ${c}`),
     ...found.unpushed.flatMap((u) => u.commits.map((c) => `submodule ${u.name} ${c}`)),
   ]);
 }
 
 export const unseen = (found, drawn) => [...marks(found)].some((mark) => !drawn.has(mark));
-
-export const lost = (found) => Boolean(found && (found.files.length || found.loose.length || found.unpushed.length));
 
 const machineOf = (address) => (address.includes("/") ? address.slice(0, address.lastIndexOf("/")) : null);
 const local = (id) => id?.slice(id.lastIndexOf("/") + 1);
@@ -120,11 +169,12 @@ export function users(top, space, spaceList, paneList, terminalList) {
   const machine = space.machine ?? null;
   const mine = own(space, paneList, terminalList);
   const spaceOf = new Map(spaceList.flatMap((s) => s.tabs.map((tab) => [tab.id, s])));
-  const names = new Set();
+  const others = spaceList.filter((s) => s.id !== space.id && (s.machine ?? null) === machine);
+  const names = new Set(others.filter((s) => inside(s.folder, top)).map((s) => `space ${s.name}`));
   const told = new Set();
   for (const p of paneList) {
     const s = spaceOf.get(p.tab);
-    if (!s || s.id === space.id || (s.machine ?? null) !== machine || !inside(p.cwd, top)) continue;
+    if (!s || !others.includes(s) || !inside(p.cwd, top)) continue;
     names.add(`space ${s.name}`);
     if (p.terminal) told.add(p.terminal);
   }

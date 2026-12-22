@@ -332,7 +332,7 @@ test("commits on no branch in a detached worktree are named", async () => {
   assert.equal(losses(dialog.found).length, 1);
 });
 
-test("unpushed submodule commits are named and go only after confirmation", async () => {
+function withSubmodule() {
   const { root, main, wt: unused } = repo();
   git(main, "worktree", "remove", unused);
   const sub = join(root, "sub");
@@ -343,15 +343,55 @@ test("unpushed submodule commits are named and go only after confirmation", asyn
   const wt = join(root, "wt2");
   git(main, "worktree", "add", "-q", "-b", "two", wt);
   git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
-  git(join(wt, "lib"), "commit", "-q", "--allow-empty", "-m", "only here");
+  return { root, main, wt, lib: join(wt, "lib") };
+}
+
+test("a submodule commit that the branch records but no remote or main checkout holds is named, with the parent clean", async () => {
+  const { main, wt, lib } = withSubmodule();
+  git(lib, "commit", "-q", "--allow-empty", "-m", "only here");
+  git(wt, "add", "lib");
+  git(wt, "commit", "-qm", "pin lib");
   reset({ folder: wt });
   const { dialog, cx } = await open();
-  assert.match(texts(dialog.render(cx)).join("\n"), /\blib\b/);
+  assert.deepEqual(dialog.found.files, []);
+  assert.deepEqual(dialog.found.unpushed.map((u) => [u.name, u.commits.length]), [["lib", 1]]);
+  dialog.render(cx);
   click(dialog, cx, "delete");
   await settle(cx);
   assert.ok(!existsSync(wt));
   assert.ok(removes()[0].args.includes("--force"));
   assert.ok(branches(main).includes("two"));
+});
+
+test("a submodule taken out with git rm still counts its unpushed commits", async () => {
+  const { wt, lib } = withSubmodule();
+  git(lib, "commit", "-q", "--allow-empty", "-m", "only here");
+  git(wt, "rm", "-q", "-f", "lib");
+  git(wt, "commit", "-qm", "drop lib");
+  reset({ folder: wt });
+  const { dialog } = await open();
+  assert.deepEqual(dialog.found.files, []);
+  assert.deepEqual(dialog.found.unpushed.map((u) => [u.name, u.commits.length]), [["lib", 1]]);
+});
+
+test("a submodule set to ignore its changes still has its changed files named, and one changed after the warning stops the press", async () => {
+  const { wt, lib } = withSubmodule();
+  git(wt, "config", "-f", ".gitmodules", "submodule.lib.ignore", "all");
+  git(wt, "add", ".gitmodules");
+  git(wt, "commit", "-qm", "ignore lib");
+  git(wt, "config", "submodule.lib.ignore", "dirty");
+  writeFileSync(join(lib, "early"), "1\n");
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  assert.match(texts(dialog.render(cx)).join("\n"), /lib\/early/);
+  writeFileSync(join(lib, "late"), "2\n");
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.deepEqual(commands, []);
+  assert.match(texts(dialog.render(cx)).join("\n"), /lib\/late/);
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.ok(!existsSync(wt));
 });
 
 test("a locked worktree stays, with the lock's reason on screen and on a press", async () => {
@@ -463,4 +503,217 @@ test("herdr-app check renders the dialog without closing any tab or running git"
     dialog.render(cx);
     assert.deepEqual([commands, closed, calls], [[], [], []]);
   }
+});
+
+test("a new file stays named when git is set to hide untracked files, and one added later stops the press", async () => {
+  const { wt } = repo();
+  git(wt, "config", "status.showUntrackedFiles", "no");
+  writeFileSync(join(wt, "early"), "1\n");
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  assert.match(texts(dialog.render(cx)).join("\n"), /early/);
+  writeFileSync(join(wt, "late"), "2\n");
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.deepEqual(commands, []);
+  assert.match(texts(dialog.render(cx)).join("\n"), /late/);
+});
+
+test("a file added to a new folder after the warning is named and stops the press", async () => {
+  const { wt } = repo();
+  execFileSync("mkdir", [join(wt, "fresh")]);
+  writeFileSync(join(wt, "fresh", "one"), "1\n");
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  assert.match(texts(dialog.render(cx)).join("\n"), /fresh\/one/);
+  writeFileSync(join(wt, "fresh", "two"), "2\n");
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.deepEqual(commands, []);
+  assert.match(texts(dialog.render(cx)).join("\n"), /fresh\/two/);
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.ok(!existsSync(wt));
+});
+
+function ignoring(patterns) {
+  const { root, main, wt: unused } = repo();
+  git(main, "worktree", "remove", unused);
+  writeFileSync(join(main, ".gitignore"), patterns.join("\n") + "\n");
+  git(main, "add", ".gitignore");
+  git(main, "commit", "-qm", "ignore");
+  const wt = join(root, "wt3");
+  git(main, "worktree", "add", "-q", "-b", "three", wt);
+  return { main, wt };
+}
+
+test("ignored files are named apart from lost work, a whole ignored folder as one entry, and a worktree with only those goes in one press", async () => {
+  const { main, wt } = ignoring(["node_modules/", "*.db"]);
+  execFileSync("mkdir", ["-p", join(wt, "node_modules", "pkg")]);
+  writeFileSync(join(wt, "node_modules", "pkg", "index.js"), "x\n");
+  writeFileSync(join(wt, "local.db"), "x\n");
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  assert.deepEqual(losses(dialog.found), []);
+  assert.deepEqual(dialog.found.ignored.sort(), ["local.db", "node_modules/"]);
+  const ignoredList = texts(find(dialog.render(cx), "ignored")).join("\n");
+  assert.match(ignoredList, /node_modules\//);
+  assert.equal(find(dialog.render(cx), "losses"), null);
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.equal(commands[0][0], "space.close");
+  assert.ok(!existsSync(wt));
+  assert.ok(branches(main).includes("three"));
+});
+
+test("an ignored file that appears after the dialog named the others stops the press until confirmed", async () => {
+  const { wt } = ignoring(["*.db"]);
+  writeFileSync(join(wt, "local.db"), "x\n");
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  dialog.render(cx);
+  writeFileSync(join(wt, "cache.db"), "x\n");
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.deepEqual(commands, []);
+  assert.match(texts(find(dialog.render(cx), "ignored")).join("\n"), /cache\.db/);
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.ok(!existsSync(wt));
+});
+
+test("a locked worktree nested in an ignored folder of the target keeps the target, with the reason, at open and on a press", async () => {
+  const { main, wt } = ignoring(["nest/"]);
+  const inner = join(wt, "nest", "inner");
+  reset({ folder: wt });
+  const late = await open();
+  const press = handler(find(late.dialog.render(late.cx), "delete"), "on_click");
+  git(main, "worktree", "add", "-q", "-b", "inner", inner);
+  git(main, "worktree", "lock", inner);
+  press({}, late.cx);
+  await settle(late.cx);
+  assert.deepEqual(commands, []);
+  assert.ok(existsSync(inner));
+  assert.ok(late.dialog.error);
+  assert.match(late.dialog.error, /inner/);
+
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  const root = dialog.render(cx);
+  assert.ok(!clickable(root).includes("delete"));
+  assert.match(texts(root).join("\n"), /inner/);
+  assert.ok(listed(main).includes(inner));
+});
+
+test("a commit on no branch made after the warning stops the first press, and a second press deletes", async () => {
+  const { wt } = repo();
+  git(wt, "checkout", "-q", "--detach");
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  dialog.render(cx);
+  git(wt, "commit", "-q", "--allow-empty", "-m", "late");
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.deepEqual(commands, []);
+  assert.equal(dialog.found.loose.length, 1);
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.ok(!existsSync(wt));
+});
+
+test("Tab to Close and delete, then Enter, closes only and keeps the folder", async () => {
+  const { main, wt } = repo();
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  key(dialog, cx, "tab");
+  assert.equal(dialog.at, "delete");
+  key(dialog, cx, "enter");
+  await settle(cx);
+  assert.deepEqual(commands, [["tab.close", { id: "tab1", confirmed: true }]]);
+  assert.deepEqual(removes(), []);
+  assert.ok(listed(main).includes(wt));
+});
+
+test("a terminal that starts in the worktree while the space closes keeps the folder, with the reason", async () => {
+  const { wt } = repo();
+  reset({ folder: wt });
+  host.onSpaceClose = () => live.push({ address: "t8", state: "live", cwd: wt, labels: {} });
+  const { dialog, cx } = await open();
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.deepEqual(removes(), []);
+  assert.ok(existsSync(wt));
+  assert.match(dialog.error, /t8/);
+  assert.ok(texts(dialog.render(cx)).includes(dialog.error));
+});
+
+function failing(match, stderr) {
+  const real = host.exec;
+  host.exec = (cmd, args, opts) => (match(args) ? (calls.push({ args, on: opts.on, terminals: [] }), Promise.resolve({ code: 128, stdout: "", stderr })) : real(cmd, args, opts));
+}
+
+test("git worktree remove returning an error keeps the dialog open with git's reason", async () => {
+  const { wt } = repo();
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  failing((args) => args[0] === "worktree" && args[1] === "remove", "fatal: boom from git");
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.deepEqual(closed, []);
+  assert.match(dialog.error, /boom from git/);
+  assert.ok(existsSync(wt));
+});
+
+test("a status, lookup or submodule check that fails at delete time keeps the space and the folder, with the reason", async () => {
+  const { wt } = repo();
+  for (const [match, stderr] of [
+    [(args) => args.includes("status"), "fatal: status broke"],
+    [(args) => args.includes("ls-files"), "fatal: index broke"],
+    [(args) => args.includes("--git-common-dir"), "fatal: lookup broke"],
+  ]) {
+    reset({ folder: wt });
+    const { dialog, cx } = await open();
+    failing(match, stderr);
+    click(dialog, cx, "delete");
+    await settle(cx);
+    assert.deepEqual(commands, [], stderr);
+    assert.ok(existsSync(wt), stderr);
+    assert.ok(dialog.error.includes(stderr), stderr);
+    assert.ok(texts(dialog.render(cx)).includes(dialog.error), stderr);
+  }
+});
+
+test("a dialog closed while git removes the folder says the delete may not have finished, naming the folder", async () => {
+  const { wt } = repo();
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  dialog.busy = true;
+  await dialog.close(cx);
+  dialog.stage = "removing";
+  await dialog.close(cx);
+  assert.equal(notes.length, 2);
+  assert.notEqual(notes[0].title, notes[1].title);
+  assert.ok(notes[1].body.includes(wt.replace(/\/nowhere/, "~")));
+});
+
+test("another space whose own folder is in the worktree counts as a user even after its panes moved away", async () => {
+  const { root, wt } = repo();
+  const other = { space: { id: "s2", name: "elsewhere", machine: null, folder: join(wt, "sub"), tabs: [{ id: "tab9" }] }, panes: [{ pane: "p9", tab: "tab9", terminal: "t9", cwd: root }] };
+  reset({ folder: wt, extra: [other] });
+  const { dialog, cx } = await open();
+  const root2 = dialog.render(cx);
+  assert.ok(!clickable(root2).includes("delete"));
+  assert.match(texts(root2).join("\n"), /elsewhere/);
+});
+
+test("every uncommitted file is named in a list that scrolls", async () => {
+  const { wt } = repo();
+  const names = Array.from({ length: 12 }, (_, i) => `file-${i}`);
+  for (const name of names) writeFileSync(join(wt, name), "x\n");
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  const list = find(dialog.render(cx), "losses");
+  const shown = texts(list).join("\n");
+  for (const name of names) assert.ok(shown.includes(name), name);
+  assert.ok(list.calls.some(([call]) => call.startsWith("overflow_y")));
 });

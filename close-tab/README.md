@@ -26,14 +26,26 @@ worktree.
 
 ## What a delete does
 
+- From the start, the dialog lists every file that is not committed, in a
+  list that scrolls. It reads them with untracked files shown and submodule
+  changes not ignored, whatever git's settings say. It also looks inside each
+  checked-out submodule.
+- Ignored files, such as a local database, show in their own list. A whole
+  ignored folder, such as `node_modules/`, is one entry. They go with the
+  worktree, so a worktree that holds only those goes in one press.
+
 1. Checks the worktree again.
 2. Names any work that would be lost, and stops until you choose Close and
    delete again with that warning on screen:
    - uncommitted or untracked files.
-   - commits in a submodule that no remote has.
+   - commits in a submodule that no remote has and the main checkout's copy
+     of that submodule does not hold. A submodule taken out with `git rm`
+     still counts.
    - commits on no branch, in a detached worktree.
+   - an ignored entry that was not listed yet.
 3. Closes the space and waits up to 10 seconds for its programs to stop.
-4. Checks for lost work again, and stops if new work appeared.
+4. Checks for new work again, and reads the status once more as the last step.
+   It stops if anything new appeared.
 5. Runs `git worktree remove`. It adds `--force` only when the worktree holds
    files you saw named, or submodules, which git otherwise refuses. The branch
    and its commits stay.
@@ -42,12 +54,19 @@ worktree.
 
 - The repository's main checkout. The delete choice never shows for it.
 - A locked worktree. The dialog shows the lock's reason.
-- A worktree that a terminal of another space, or any terminal outside the
-  closing space, is in. The dialog names them. The closing space's own
+- A worktree that holds another worktree of the repository inside its folder,
+  locked or not. The dialog names it.
+- A worktree that another space uses: a pane of it is in the folder, or the
+  space's own folder is. Any terminal outside the closing space that is in the
+  folder counts too. The dialog names them. The closing space's own
   sub-agents do not count.
+- A worktree whose check fails with any git error. The dialog shows git's
+  reason.
 
 When a worktree you chose to delete stays, the dialog says why. If the dialog
-closes before the delete ran, a notification says that the worktree stays.
+closes before the delete ran, a notification says that the worktree stays. If
+it closes while git removes the folder, a notification names the folder and
+says the delete may not have finished.
 
 ## Routes
 

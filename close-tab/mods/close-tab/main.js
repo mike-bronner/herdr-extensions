@@ -1,20 +1,18 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, terminals, focused, checking, notify, home } from "herdr";
-import { checkout, git, lost, marks, own, place, risks, running, unseen, users } from "./worktree.js";
+import { checkout, git, marks, own, place, risks, running, status, unseen, users } from "./worktree.js";
 
 const WAIT = 10_000;
 const LONG = 600_000;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const some = (list) => (list.length > 3 ? `${list.slice(0, 3).join(", ")} and ${list.length - 3} more` : list.join(", "));
 
 export function losses(found) {
   if (!found) return [];
-  const files = found.files.map((f) => f.slice(3));
   return [
-    ...(files.length ? [`${plural(files.length, "uncommitted or untracked file", "uncommitted or untracked files")}: ${some(files)}`] : []),
+    ...found.files,
     ...found.unpushed.map((u) => `${plural(u.commits.length, "commit", "commits")} in submodule ${u.name} that no remote has`),
     ...(found.loose.length ? [`${plural(found.loose.length, "commit", "commits")} on no branch`] : []),
   ];
@@ -80,6 +78,7 @@ export default class CloseTab extends View {
     const t = this.target;
     if (!t) return "";
     if (t.lock !== null) return t.lock ? `The worktree is locked: ${t.lock}` : "The worktree is locked.";
+    if (t.nested?.length) return `Another worktree lies inside it: ${t.nested.map((p) => this.path(p)).join(", ")}.`;
     const space = spaces().find((s) => s.id === this.spaceId);
     const using = space ? users(t.top, space, spaces(), panes(), terminals()) : running(t.top, this.machine, terminals());
     return using.length ? `The worktree is in use by ${using.join(", ")}.` : "";
@@ -130,6 +129,7 @@ export default class CloseTab extends View {
     this.target = c;
     if (!c.linked) return `${this.path(where)} is the repository's main checkout, so it stays.`;
     if (c.lock !== null) return c.lock ? `The worktree is locked, so it stays: ${c.lock}` : "The worktree is locked, so it stays.";
+    if (c.nested.length) return `The worktree stays, because another worktree lies inside it: ${c.nested.map((p) => this.path(p)).join(", ")}.`;
     let space = spaces().find((s) => s.id === this.spaceId);
     const using = space ? users(where, space, spaces(), panes(), terminals()) : running(where, on, terminals());
     if (using.length) return `The worktree stays, because ${using.join(", ")} uses it.`;
@@ -156,17 +156,23 @@ export default class CloseTab extends View {
       this.found = found;
       return "New work appeared in the worktree, so it stays. Choose Close and delete again to lose that work too.";
     }
+    const last = await status(where, on);
+    if (unseen({ ...found, ...last }, this.drawn)) {
+      this.found = { ...found, ...last };
+      return "New work appeared in the worktree, so it stays. Choose Close and delete again to lose that work too.";
+    }
     this.stage = "removing";
-    const force = found.files.length > 0 || found.submodules > 0;
+    const force = last.files.length > 0 || found.submodules > 0;
     const r = await git(c.main, ["worktree", "remove", ...(force ? ["--force"] : []), where], on, LONG);
     if (!r.ok) return `The worktree stays: ${r.err || "git worktree remove failed."}`;
     return "";
   }
 
   async close() {
-    if (this.busy && this.stage !== "removing" && this.target) {
-      notify({ title: "The worktree stays", body: `${this.path(this.target.top)} was not deleted, because its dialog closed first.`, level: "warning" });
-    }
+    if (!this.busy || !this.target) return;
+    const where = this.path(this.target.top);
+    if (this.stage === "removing") notify({ title: "The worktree delete may not have finished", body: `Its dialog closed while git removed ${where}. Check that folder.`, level: "warning" });
+    else notify({ title: "The worktree stays", body: `${where} was not deleted, because its dialog closed first.`, level: "warning" });
   }
 
   path(p) {
@@ -194,7 +200,10 @@ export default class CloseTab extends View {
     if (!list.includes(this.at)) this.at = list.includes("close") ? "close" : "cancel";
     const reason = this.target && !this.busy ? this.blocked() : "";
     const lose = this.target ? losses(this.found) : [];
-    if (this.target && lost(this.found)) this.drawn = new Set([...this.drawn, ...marks(this.found)]);
+    const ignored = this.target ? this.found?.ignored ?? [] : [];
+    if (this.target && this.found) this.drawn = new Set([...this.drawn, ...marks(this.found)]);
+    const scroll = (id, color, head, rows) => v_flex().gap(4).text_color(color).child(head)
+      .child(v_flex().id(id).max_h(140).overflow_y_scrollbar().children(rows.map((line) => div().child(`• ${line}`))));
     const button = (id, label, solid) =>
       h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1()
         .border_color(this.at === id ? t.accent : solid ? t.solid : t.input)
@@ -215,7 +224,8 @@ export default class CloseTab extends View {
       .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child(`Close ${this.name}?`)).child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(div().text_color(t.muted).child(this.open() ? "This is the space's last tab, so the space closes too." : "The space is closed."))
       .when(Boolean(this.target), (el) => el.child(div().text_color(t.muted).child(`Close and delete also deletes the worktree ${this.path(this.target.top)}. ${this.target.branch ? `The branch ${this.target.branch} and its commits stay.` : "No branch is checked out there."}`)))
-      .when(lose.length > 0, (el) => el.child(v_flex().gap(4).text_color(t.blocked).child("Deleting the worktree loses:").children(lose.map((line) => div().child(`• ${line}`)))))
+      .when(lose.length > 0, (el) => el.child(scroll("losses", t.blocked, "Deleting the worktree loses:", lose)))
+      .when(ignored.length > 0, (el) => el.child(scroll("ignored", t.muted, "Ignored files that go with it:", ignored)))
       .when(Boolean(reason), (el) => el.child(div().text_color(t.blocked).child(reason)))
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
       .when(this.busy, (el) => el.child(h_flex().gap(6).text_color(t.muted).child(div().frames(SPINNER, 90)).child("Deleting the worktree…")))
