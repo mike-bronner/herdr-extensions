@@ -8231,21 +8231,22 @@ test("folding, the filters, the project filter and the load button work over a l
   assert.deepEqual(store.get(MORE), { mine: "loading" });
 });
 
-test("a card's measured height replaces the guess for it and its kind, a focused card's ring is not counted, and only a height that differs asks for a redraw", async () => {
+const reserved = (id, h) => { const cx = counting(); handlerOf(id, "on_size_change")({ width: 240, height: h }, cx); return cx.notified === 0; };
+
+test("a card's measured height replaces the guess for it, a focused card's ring is not counted, and only a height that differs asks for a redraw", async () => {
   livePanes = [];
   liveSpaces = [];
   globalThis.viewport = SCREEN;
   const { view, focus } = await mount();
   store.set(SEARCH, loaded(100));
   draw(view);
-  const first = away(1000), gapAfter = () => skips(ROWS).at(-1);
-  const before = gapAfter(), cx = counting();
+  const first = away(1000), cx = counting();
   handlerOf(first, "on_size_change")({ width: 240, height: 74 }, cx);
   assert.equal(cx.notified, 0);
   handlerOf(first, "on_size_change")({ width: 240, height: 80 }, cx);
   assert.equal(cx.notified, 1);
   draw(view);
-  assert.ok(gapAfter() > before, `${before} ${gapAfter()}`);
+  assert.ok(reserved(first, 80));
   focus.focus();
   for (let i = 0; i < 4; i++) press(view, "down");
   assert.deepEqual(globalThis.tracked, [first]);
@@ -8290,4 +8291,155 @@ test("a wheel turn, a pointer move or the clock asks for a redraw only when the 
   assert.equal(resize.notified, 0);
   sized({ width: 240, height: SCREEN + 200 }, resize);
   assert.equal(resize.notified, 1);
+});
+
+test("two cards of one kind keep their own measured heights, a card already given a height keeps it until it is measured itself, and a new card takes its kind's last measured height", async () => {
+  livePanes = [];
+  liveSpaces = [];
+  globalThis.viewport = SCREEN;
+  const { view } = await mount();
+  store.set(SEARCH, loaded(100));
+  draw(view);
+  const [a, b, far] = [away(1000), away(1001), away(1090)];
+  assert.ok(!globalThis.ids.includes(far));
+  assert.ok(!reserved(a, 80));
+  assert.ok(!reserved(b, 70));
+  globalThis.scrollY = 90 * 78;
+  draw(view);
+  assert.ok(reserved(far, 74));
+  globalThis.scrollY = 0;
+  draw(view);
+  assert.ok(reserved(a, 80));
+  assert.ok(reserved(b, 70));
+  store.set(SEARCH, { ...loaded(100), mine: [saved(999), ...loaded(100).mine] });
+  draw(view);
+  assert.ok(reserved(away(999), 70));
+  assert.ok(reserved(a, 80));
+});
+
+test("at a zoom of 2 a card's measured height counts in the px the script writes", async () => {
+  livePanes = [];
+  liveSpaces = [];
+  globalThis.viewport = SCREEN;
+  globalThis.host.settings = () => ({ zoom: 2 });
+  const { view } = await mount();
+  store.set(SEARCH, loaded(100));
+  draw(view);
+  const first = away(1000);
+  assert.ok(reserved(first, 148));
+  assert.ok(!reserved(first, 160));
+  draw(view);
+  assert.ok(reserved(first, 160));
+  store.set(SEARCH, { ...loaded(100), mine: [saved(999), ...loaded(100).mine] });
+  draw(view);
+  assert.ok(reserved(away(999), 160));
+});
+
+test("an entry whose shape changed since it was measured is given its new shape's height", async () => {
+  globalThis.viewport = SCREEN;
+  shownLayout = tree(RAIL);
+  const { view } = await mount();
+  draw(view);
+  const id = `rail-card-${SHOP}`, lines = () => globalThis.ids.filter((x) => x?.startsWith("rail-bar-") && globalThis.logs.get(id) && holds(globalThis.logs.get(id), x)).length;
+  const two = lines();
+  assert.ok(!reserved(id, 90));
+  draw(view);
+  assert.ok(reserved(id, 90));
+  const all = livePanes;
+  livePanes = all.filter((p) => p.cwd !== "/wt/shop/feature");
+  draw(view);
+  assert.notEqual(lines(), two);
+  assert.ok(!reserved(id, 90));
+  assert.ok(!reserved(id, 40));
+  draw(view);
+  assert.ok(reserved(id, 40));
+  livePanes = all;
+  draw(view);
+  assert.equal(lines(), two);
+  assert.ok(reserved(id, 90));
+});
+
+test("after the list shrinks below a deep scroll position, the next draw holds its last cards and not only empty blocks", async () => {
+  livePanes = [];
+  liveSpaces = [];
+  globalThis.viewport = SCREEN;
+  const { view } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  globalThis.scrollY = 250 * 78;
+  draw(view);
+  assert.ok(cardIds().length > 0);
+  store.set(SEARCH, loaded(20));
+  draw(view);
+  const kids = childrenOf(ROWS);
+  assert.ok(holds(kids.at(-1).__log, away(1019)));
+  assert.ok(cardIds().length > 3, String(cardIds().length));
+  assert.ok(skips(ROWS).length <= 1);
+});
+
+test("a switch from the list to the rail at a deep position draws the rail's last tiles, and the rail draws a block for the tiles it leaves out", async () => {
+  livePanes = [];
+  liveSpaces = [];
+  globalThis.viewport = SCREEN;
+  const { view } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  globalThis.scrollY = 290 * 78;
+  draw(view);
+  shownLayout = tree(RAIL);
+  draw(view);
+  const tiles = () => globalThis.ids.filter((id) => /^rail-pr-\[.*\]$/.test(id ?? ""));
+  assert.ok(holds(childrenOf("rail-rows").at(-1).__log, `rail-pr-${JSON.stringify([urlOf(1299)])}`));
+  assert.ok(tiles().length > 3 && tiles().length < 40, String(tiles().length));
+  assert.equal(skips("rail-rows").length, 1);
+  globalThis.scrollY = 5000;
+  draw(view);
+  const gaps = skips("rail-rows");
+  assert.equal(gaps.length, 2);
+  assert.ok(gaps[0] > 5000 - 10 - 320 - 60 && gaps[0] <= 5000, String(gaps));
+  assert.ok(tiles().length > 3 && tiles().length < 40, String(tiles().length));
+});
+
+test("scrolled up past the drawn part from a deep position, a wheel turn asks for a redraw that draws the cards now on screen", async () => {
+  livePanes = [];
+  liveSpaces = [];
+  globalThis.viewport = SCREEN;
+  const { view } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  globalThis.scrollY = 200 * 78;
+  draw(view);
+  const deep = cardIds(), wheel = handlerOf(deep[0], "on_scroll_wheel");
+  globalThis.scrollY = 100 * 78;
+  const cx = counting();
+  wheel({ delta: { x: 0, y: 100 * 78 } }, cx);
+  assert.equal(cx.notified, 1);
+  draw(view);
+  const shown = cardIds();
+  assert.ok(shown.length > 3 && shown.every((id) => !deep.includes(id)), String(shown));
+  const gaps = skips(ROWS);
+  assert.equal(gaps.length, 2);
+  assert.ok(gaps[0] > globalThis.scrollY - 400 && gaps[0] < globalThis.scrollY, String(gaps));
+});
+
+test("from a deep position the up arrow reaches a card above the drawn part, draws it in full with its neighbours and scrolls it into view", async () => {
+  livePanes = [];
+  liveSpaces = [];
+  globalThis.viewport = SCREEN;
+  const { view, focus } = await mount();
+  store.set(SEARCH, loaded(300));
+  focus.focus();
+  draw(view);
+  while (globalThis.tracked[0] !== away(1005)) press(view, "down");
+  globalThis.scrollY = 200 * 78;
+  draw(view);
+  assert.deepEqual(globalThis.tracked, [away(1005)]);
+  assert.ok(!globalThis.ids.includes(away(1004)));
+  press(view, "up");
+  assert.deepEqual(globalThis.tracked, [away(1004)]);
+  const at = drawnAt(ROWS, away(1004)), kids = childrenOf(ROWS);
+  const skipped = (el) => el.__log.some(([k, a]) => k === "id" && String(a).startsWith(`${ROWS}-skip-`));
+  assert.ok(at > 0);
+  assert.equal(globalThis.scrolled.at(-1), at);
+  assert.ok(!skipped(kids[at - 1]) && !skipped(kids[at + 1]));
 });

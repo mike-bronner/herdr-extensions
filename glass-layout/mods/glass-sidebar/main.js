@@ -972,15 +972,16 @@ export default class GlassSidebar extends View {
   lazy(id, items, gap, pad) {
     const zoom = zoomOf(), height = this.viewHeight(), reveal = this.reveal;
     this.reveal = undefined;
-    const used = items.map(it => this.sizes.get(it.key) ?? this.shapes.get(it.shape) ?? guess(it.shape));
+    const used = items.map(it => this.given(it));
     const sizes = items.map((it, i) => used[i] + (it.top ?? 0)), keep = new Set(items.flatMap((it, i) => it.keep ? [i] : []));
-    let at = this.scroll.offset().y;
+    const total = sizes.reduce((sum, h) => sum + h + gap, -gap);
+    let at = Math.min(this.scroll.offset().y, Math.max(0, pad + total - height));
     if (items[reveal]) {
       keep.add(reveal);
       const top = pad + sizes.slice(0, reveal).reduce((sum, h) => sum + h + gap, 0), bottom = top + sizes[reveal];
       at = top < at ? top : bottom > at + height ? bottom - height : at;
     }
-    const from = at - pad - OVER, to = at - pad + height + OVER, total = sizes.reduce((sum, h) => sum + h + gap, -gap);
+    const from = at - pad - OVER, to = at - pad + height + OVER;
     const plan = spans(sizes, gap, from, to, keep);
     this.band = { from: from <= 0 ? -Infinity : from + pad, to: to >= total ? Infinity : to + pad };
     this.drawnFor = height;
@@ -992,9 +993,17 @@ export default class GlassSidebar extends View {
     });
   }
 
+  given(item) {
+    const had = this.sizes.get(item.key);
+    if (had?.shape === item.shape) return had.h;
+    const h = this.shapes.get(item.shape) ?? guess(item.shape);
+    this.sizes.set(item.key, { shape: item.shape, h });
+    return h;
+  }
+
   measure(item, h, used, cx) {
     if (!(h >= 0)) return;
-    this.sizes.set(item.key, h);
+    this.sizes.set(item.key, { shape: item.shape, h });
     this.shapes.set(item.shape, h);
     if (Math.abs(h - used) > 0.5) cx.notify();
   }
