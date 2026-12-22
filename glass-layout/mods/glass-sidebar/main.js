@@ -118,7 +118,8 @@ export default class GlassSidebar extends View {
     this.fill = 0;
     this.stuckId = null;
     this.after = null;
-    this.wheel = (e, cx) => { if (this.strays(Math.abs(e?.delta?.y ?? 0) / zoomOf())) cx.notify(); };
+    this.pin = null;
+    this.wheel = (e, cx) => { this.pin = null; if (this.strays(Math.abs(e?.delta?.y ?? 0) / zoomOf())) cx.notify(); };
     this.moved = (_e, cx) => { if (this.strays()) cx.notify(); };
     this.tall = 0;
     this.resized = (size, cx) => {
@@ -1020,7 +1021,11 @@ export default class GlassSidebar extends View {
     const span = (a, b) => sizes.slice(a, b + 1).reduce((sum, h) => sum + h + gap, -gap), topOf = i => pad + sizes.slice(0, i).reduce((sum, h) => sum + h + gap, 0);
     const total = span(0, items.length - 1), base = pad + total + gap, raw = this.scroll.offset().y;
     const folded = want?.fold ?? -1, next = folded + 1, past = folded >= 0 && (items[next] ? topOf(next) : topOf(folded) + sizes[folded]);
-    const fill = stick ? Math.max(0, Math.min(this.fill, raw + height - base), past === false ? 0 : past + height - base) : 0;
+    if (folded >= 0) this.pin = items[folded].key;
+    const pinned = items.findIndex(it => it.key === this.pin);
+    if (pinned < 0 || (folded < 0 && raw < topOf(pinned) + sizes[pinned])) this.pin = null;
+    const held = this.pin !== null && folded < 0 ? raw + height - base : 0;
+    const fill = stick ? Math.max(0, Math.min(this.fill, raw + height - base), past === false ? 0 : past + height - base, held) : 0;
     const end = total + (fill > 0 ? gap + fill : 0), limit = Math.max(0, pad + end - height), now = Math.min(raw, limit);
     const marks = stick ? items.flatMap((it, i) => it.heading ? [{ i, bottom: topOf(i) + sizes[i] }] : []) : [];
     const key = want?.fold !== undefined ? (items[next] ? next : null)
