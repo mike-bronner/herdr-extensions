@@ -20,6 +20,7 @@ const SHUT_GRACE = 400;
 const VIEW = 1200;
 const OVER = 320;
 const RAIL_GAP = 6;
+const INNER = 2;
 const GUESS = { heading: 28, pr: 74, agent: 52, more: 20, head: 34, line: 28, row: 26, "rail-pr": 52, "rail-agent": 50, "rail-card": 56, "rail-row": 28, "rail-gap": 6 };
 const guess = shape => GUESS[shape.split(":")[0]] ?? 40;
 const zoomOf = () => Number(settings()?.zoom) || 1;
@@ -757,7 +758,7 @@ export default class GlassSidebar extends View {
       .child(chosen ? projectMark(t, chosen, colors[chosen.space], 14) : glyph("folder", 13))
       .when(Boolean(chosen), el => el.child(this.title(PROJECT_PILL, project)))
       .child(glyph("chevron-down", 10).text_color(t.foreground));
-    return halo(div().id(PROJECT_PILL).min_w(0), this.holder() === PROJECT_PILL, 11, t, this.focus)
+    return halo(div().id(PROJECT_PILL).min_w(0), this.holder() === PROJECT_PILL, 11, t, this.focus, INNER)
       .cursor_pointer().role("button").accessibility_label(`Project, ${project ?? ALL_PROJECTS.toLowerCase()}, ${this.menu === "project" ? "expanded" : "collapsed"}`)
       .on_mouse_down("left", stop).on_click((_e, cx) => {
         cx.stop_propagation();
@@ -792,9 +793,9 @@ export default class GlassSidebar extends View {
     this.here = this.current(data, where);
     if (this.menu === "worktree" && !this.here) this.menu = false;
     this.actions = ACTIONS.map(a => ({ ...a, words: a.key === "other" ? "Other project" : `${a.label} of ${this.here?.name}` }));
-    const draw = () => h_flex().id("glass-sidebar-filters").flex_none().flex_wrap().px(10).pb(GAP).gap(6).items_center().justify_between()
+    const draw = () => h_flex().id("glass-sidebar-filters").flex_none().flex_wrap().px(10).gap(6).items_center().justify_between()
       .when(full, el => el.child(this.chips(t, inProject(all, project), filter)))
-      .child(h_flex().id("glass-sidebar-filters-end").min_w(0).ml_auto().p(2).gap(2).rounded(13).bg(t.hover).items_center()
+      .child(h_flex().id("glass-sidebar-filters-end").min_w(0).ml_auto().p(INNER).gap(2 * INNER).rounded(13).bg(t.hover).items_center()
         .when(full, el => el.child(this.projectPill(t, project, colors)))
         .child(this.worktreeButton(t)));
     return { draw, stops: [...(full ? [this.filterStop(filter), this.projectStop(project)] : []), this.worktreeStop(this.here)] };
@@ -809,7 +810,7 @@ export default class GlassSidebar extends View {
     const face = h_flex().id(`${WORKTREE_BUTTON}-face`).h(22).w(26).rounded(11).items_center().justify_center().text_color(t.foreground).cursor_pointer()
       .when(open, el => el.bg(t.selected)).when(!open, el => el.hover(s => s.bg(t.selected)))
       .child(glyph("git-branch", 13));
-    return halo(div().id(WORKTREE_BUTTON).flex_none(), this.holder() === WORKTREE_BUTTON, 11, t, this.focus)
+    return halo(div().id(WORKTREE_BUTTON).flex_none(), this.holder() === WORKTREE_BUTTON, 11, t, this.focus, INNER)
       .cursor_pointer().role("button").accessibility_label(here ? `Worktrees of ${here.name}, ${open ? "expanded" : "collapsed"}` : "Worktrees, choose a project")
       .on_mouse_down("left", stop).on_click((_e, cx) => {
         cx.stop_propagation();
@@ -950,8 +951,8 @@ export default class GlassSidebar extends View {
     const body = v_flex().id("glass-sidebar-list").relative().size_full().min_h(0);
     return (keyboard ? this.keyed(body) : body)
       .child(head.draw().pt(sheetInset(layout())))
-      .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pb(8).gap(GAP).overflow_y_scrollbar())
-        .children(this.lazy("glass-sidebar-rows", entries, GAP, 0)))
+      .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pt(HALO).pb(8).gap(GAP).overflow_y_scrollbar())
+        .children(this.lazy("glass-sidebar-rows", entries, GAP, HALO)))
       .when(rings.length > 0, el => el.child(h_flex().id("glass-sidebar-usage").flex_none().flex_wrap().px(14).pt(8).pb(12).gap(10)
         .children(rings.map((a, i) => usageRing(t, a, 28, `usage-${i}`)))));
   }
@@ -982,10 +983,10 @@ export default class GlassSidebar extends View {
     const { held: card, section } = items[first], top = topOf(first), bottom = top + span(first, last);
     const found = items.slice(0, first).reduce((sum, it) => sum + (this.sizes.get(it.key)?.found ?? 0), 0);
     for (const it of items) if (this.sizes.get(it.key)?.found) this.sizes.get(it.key).found = 0;
-    this.placed = { id, card, section, top, bottom };
+    this.placed = { id, card, section, top, bottom, height };
     if (was?.id !== id || was.card !== card || was.section !== section) return { first, last };
-    const seen = (a, b) => a >= at && b <= at + height;
-    return was.top + found !== top && seen(was.top + found, was.bottom + found) && !seen(top, bottom) ? { first, last } : null;
+    const seen = (a, b, h = height) => a >= at && b <= at + h;
+    return (was.top + found !== top || was.height !== height) && seen(was.top + found, was.bottom + found, was.height) && !seen(top, bottom) ? { first, last } : null;
   }
 
   lazy(id, items, gap, pad) {
