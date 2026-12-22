@@ -101,10 +101,10 @@ export function usageRing(t, a, size, id) {
 
 const REVIEW = { approved: "approved", changes: "requested changes", commented: "commented", waiting: "waiting for review" };
 const TONE = { approved: "ansi2", changes: "ansi1", commented: "ansi4", waiting: "ansi3" };
-const AMBER = "#d06800";
+const GOLD = "#a87800";
 const FACE = 16, RING_BOX = 20, STATUS_RING = 2.5, PHOTO_GAP = 1, OVERLAP = 4, HAIRLINE = 1;
 const PHOTO = RING_BOX - 2 * (STATUS_RING + PHOTO_GAP);
-export const ringTone = (t, r) => r.addressed ? t.ansi8 : r.state === "waiting" && !dark(grounded(t).background) ? AMBER : t[TONE[r.state]];
+export const ringTone = (t, r) => r.addressed ? t.ansi8 : r.state === "waiting" && !dark(grounded(t).background) ? GOLD : t[TONE[r.state]];
 
 export const prLabel = pr => `Pull request #${pr.number}, ${pr.draft ? "draft" : "ready for review"}`;
 export const faceLabel = r => `${r.name}, ${REVIEW[r.state]}${r.addressed ? ", comments addressed" : ""}`;
