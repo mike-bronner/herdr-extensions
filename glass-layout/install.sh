@@ -4,7 +4,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 home=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
-mods="glass-layout/mods/glass glass-layout/mods/side-panels glass-layout/mods/glass-sidebar browser-panel/mods/sheet-tabs-browser browser-panel/mods/browser usage/mods/usage copy-indicator/mods/copy-indicator close-tab/mods/close-tab close-tab/mods/close-tab-menu"
+mods="glass-layout/mods/glass glass-layout/mods/side-panels glass-layout/mods/glass-sidebar browser-panel/mods/sheet-tabs-browser browser-panel/mods/browser usage/mods/usage copy-indicator/mods/copy-indicator notification-badge/mods/agent-alerts close-tab/mods/close-tab close-tab/mods/close-tab-menu"
 
 for mod in $mods; do
   if [ ! -f "$repo/$mod/main.js" ]; then
@@ -25,7 +25,7 @@ for mod in $mods; do
   cp -R "$repo/$mod/." "$home/mods/$(basename "$mod")/"
   echo "Installed $(basename "$mod")"
 done
-echo "Not installed: desktop-notifications, dock-badge and branch-pr. Glass uses them, but they are not in this repo. The README says where to get them."
+echo "Not installed: branch-pr. Glass uses it, but it is not in this repo. The README says where to get it."
 echo "Not changed: keys.json. To make Cmd-W open the close-tab dialog, add \"cmd-w\": \"mod.open:close-tab\" to its \"global\" section."
 
 if ! command -v herdr-app >/dev/null 2>&1; then

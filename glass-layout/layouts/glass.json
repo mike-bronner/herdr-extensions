@@ -367,23 +367,13 @@
                           }
                         },
                         {
-                          "id": "desktop-notifications",
+                          "id": "agent-alerts",
                           "type": "block",
                           "size": {
                             "px": 0
                           },
                           "content": {
-                            "mod": "desktop-notifications"
-                          }
-                        },
-                        {
-                          "id": "dock-badge",
-                          "type": "block",
-                          "size": {
-                            "px": 0
-                          },
-                          "content": {
-                            "mod": "dock-badge"
+                            "mod": "agent-alerts"
                           }
                         },
                         {

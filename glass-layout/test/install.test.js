@@ -17,11 +17,12 @@ const MODS = {
   browser: "browser-panel/mods/browser",
   usage: "usage/mods/usage",
   "copy-indicator": "copy-indicator/mods/copy-indicator",
+  "agent-alerts": "notification-badge/mods/agent-alerts",
   "close-tab": "close-tab/mods/close-tab",
   "close-tab-menu": "close-tab/mods/close-tab-menu",
 };
 const SHIPPED = ["sheet-side", "files", "changes"];
-const ELSEWHERE = ["branch-pr", "desktop-notifications", "dock-badge"];
+const ELSEWHERE = ["branch-pr"];
 
 function install(home, path = "/usr/bin:/bin") {
   return spawnSync("sh", [script], { env: { HOME: home, HERDR_APP_HOME: home, PATH: path }, encoding: "utf8" });
@@ -89,6 +90,26 @@ test("a run leaves other mods, an agent-chat symlink included, as they were", ()
     symlinkSync(mkdtempSync(join(home, "linked-")), join(home, "mods/agent-chat-pane"));
     install(home);
     assert.ok(lstatSync(join(home, "mods/agent-chat-pane")).isSymbolicLink());
+  });
+});
+
+test("a run keeps the notifier copies built earlier inside the installed agent-alerts folder", () => {
+  withHome((home) => {
+    const notifiers = ["HerdrNotifier.app", "HerdrNotifierDark.app"].map((app) => join(home, "mods/agent-alerts", app, "Contents/Info.plist"));
+    for (const file of notifiers) {
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, "built here");
+    }
+    install(home);
+    for (const file of notifiers) assert.equal(readFileSync(file, "utf8"), "built here", file);
+    assert.ok(same(join(repo, MODS["agent-alerts"]), join(home, "mods/agent-alerts")));
+  });
+});
+
+test("a run names no older notification mod as one it cannot install", () => {
+  withHome((home) => {
+    const out = install(home).stdout;
+    for (const name of ["desktop-notifications", "dock-badge"]) assert.ok(!out.includes(name), name);
   });
 });
 

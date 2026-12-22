@@ -32,9 +32,9 @@ export const brandColor = (t, logo) => BRAND.get(logo)?.[dark(grounded(t).backgr
 
 export const glyph = (name, size) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 
-export function halo(el, on, radius, t, focus) {
+export function halo(el, on, radius, t, focus, ring = HALO) {
   if (!on) return el;
-  return el.m(-HALO).border(HALO).border_color(CLEAR).rounded(radius + HALO).track_focus(focus).focus(s => s.border_color(t.halo ?? t.accent));
+  return el.m(-ring).border(ring).border_color(CLEAR).rounded(radius + ring).track_focus(focus).focus(s => s.border_color(t.halo ?? t.accent));
 }
 
 export function statusMark(t, status) {
