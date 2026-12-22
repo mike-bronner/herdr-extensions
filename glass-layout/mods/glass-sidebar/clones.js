@@ -44,21 +44,54 @@ const cleanClone = c => c && typeof c.path === "string" && c.path.startsWith("/"
 
 export const clonesOf = saved => (Array.isArray(saved) ? saved : []).map(cleanClone).filter(Boolean);
 
-export function clonesFor(repos, checkouts, saved) {
-  const wants = [repos].flat().filter(r => typeof r === "string" && r).map(r => r.toLowerCase()), want = repo => wants.includes(repo);
-  if (!wants.length) return [];
-  const found = new Map();
+const wantedOf = repos => [repos].flat().filter(r => typeof r === "string" && r).map(r => r.toLowerCase());
+
+function savedFor(wants, saved) {
+  const found = new Map(), want = repo => wants.includes(repo);
   for (const c of saved) {
     if (c.remotes.some(r => want(r.repo))) found.set(c.common, { path: c.path, name: c.name, open: false, origin: c.remotes.some(r => r.name === "origin" && want(r.repo)) });
   }
-  for (const { checkout: c } of checkouts) {
-    const [machine, common] = JSON.parse(c.repo), [, path] = JSON.parse(c.id);
-    if (machine !== null || !c.remotes?.some(want)) continue;
+  return found;
+}
+
+export const localOf = checkouts => checkouts.flatMap(({ checkout: c }) => {
+  const [machine, common] = JSON.parse(c.repo), [, path] = JSON.parse(c.id);
+  return machine === null && c.remotes?.length ? [{ common, path, remotes: c.remotes }] : [];
+});
+
+function matched(wants, local, saved) {
+  const found = new Map(saved);
+  for (const { common, path, remotes } of local) {
+    if (!remotes.some(repo => wants.includes(repo))) continue;
     const seen = found.get(common);
     if (!seen?.open) found.set(common, { path: seen?.path ?? path, name: folderName(common), open: true, origin: seen?.origin ?? false });
   }
   return [...found.values()].sort((a, b) => (b.open - a.open) || (b.origin - a.origin) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .map(({ path, name }) => ({ path, name }));
+}
+
+export function clonesFor(repos, checkouts, saved) {
+  const wants = wantedOf(repos);
+  return wants.length ? matched(wants, localOf(checkouts), savedFor(wants, saved)) : [];
+}
+
+export class Matches {
+  constructor() {
+    this.saved = null;
+    this.by = new Map();
+    this.made = 0;
+  }
+
+  of(repos, local, saved) {
+    const wants = wantedOf(repos), key = JSON.stringify(wants);
+    if (!wants.length) return [];
+    if (saved !== this.saved) [this.saved, this.by] = [saved, new Map()];
+    if (!this.by.has(key)) {
+      this.made++;
+      this.by.set(key, savedFor(wants, saved));
+    }
+    return matched(wants, local, this.by.get(key));
+  }
 }
 
 export const worktreeable = card => Boolean(card.url && card.pr.branch && (!card.pr.fork || card.pr.head) && card.clones?.length);

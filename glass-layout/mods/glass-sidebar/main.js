@@ -1,13 +1,13 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
-import { COLORS, EDGE, FILTERS, PILL, SIDEBAR, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
+import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
-import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
+import { CLONES, Clones, Matches, OPENING, SETTLE, clonesOf, localOf, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
 
 const PARTS = ["top", "list", "peek", "ask", "clones"];
 const REACH = "keyboard";
@@ -17,6 +17,12 @@ const TOP = 46;
 const LOOK = 1000;
 const GAP = 4;
 const SHUT_GRACE = 400;
+const VIEW = 1200;
+const OVER = 320;
+const RAIL_GAP = 6;
+const GUESS = { filters: 26, heading: 28, pr: 74, agent: 52, more: 20, head: 34, line: 28, row: 26, "rail-pr": 52, "rail-agent": 50, "rail-card": 56, "rail-row": 28, "rail-gap": 6 };
+const guess = shape => GUESS[shape.split(":")[0]] ?? 40;
+const zoomOf = () => Number(settings()?.zoom) || 1;
 const PROJECT_PILL = "glass-sidebar-project";
 const ALL_PROJECTS = "All projects";
 const WORKTREE_BUTTON = "glass-sidebar-worktree";
@@ -93,6 +99,21 @@ export default class GlassSidebar extends View {
     this.working = new Set();
     this.choice = 0;
     this.answered = false;
+    this.kept = { looks: new Kept(([faces, details]) => ({ faces, details })), pulls: new Kept(raw => ({ raw })), search: new Kept(searchOf), clones: new Kept(clonesOf) };
+    this.matches = new Matches();
+    this.dressed = 0;
+    this.sizes = new Map();
+    this.shapes = new Map();
+    this.band = null;
+    this.reveal = undefined;
+    this.drawnFor = null;
+    this.wheel = (e, cx) => { if (this.strays(Math.abs(e?.delta?.y ?? 0) / zoomOf())) cx.notify(); };
+    this.moved = (_e, cx) => { if (this.strays()) cx.notify(); };
+    this.tall = 0;
+    this.resized = (size, cx) => {
+      this.tall = size.height / zoomOf();
+      if (this.drawnFor !== null && Math.abs(this.tall - this.drawnFor) > 1) cx.notify();
+    };
     if (checking() || !this.part) return;
     if (this.part === "ask") return this.focus.focus();
     if (this.part === "clones") return this.startPicker();
@@ -103,6 +124,7 @@ export default class GlassSidebar extends View {
     if (this.part !== "top") {
       this.look(cx);
       cx.timer.every(LOOK, cx => {
+        if (this.strays()) cx.notify();
         this.look(cx);
         this.pull(cx);
         if (this.part === "list") this.start(cx);
@@ -446,8 +468,7 @@ export default class GlassSidebar extends View {
     else if (!vertical && e.key === "down") run("pane.go", { direction: "down" });
     else if (vertical && (e.key === "left" || e.key === "right") && here?.fold) here.fold(e.key === "right");
     else return;
-    const child = this.stops[this.at]?.child;
-    if (child !== undefined) this.scroll.scroll_to_item(child);
+    this.reveal = this.stops[this.at]?.child;
     cx.stop_propagation();
     cx.notify();
   }
@@ -487,8 +508,8 @@ export default class GlassSidebar extends View {
     };
   }
 
-  current(data) {
-    const project = projectOf(), where = places(spaces(), livePanes());
+  current(data, where) {
+    const project = projectOf();
     const rows = data.rows.filter(r => r.checkout && where.has(r.pane) && (project === null ? r.selected : r.checkout.name === project));
     const row = rows.find(r => r.selected) ?? rows.find(r => r.checkout.main) ?? rows[0];
     if (row) return { name: plain(row.checkout.name, 120), machine: row.machine === null ? null : plain(row.machine, 60), where: { space: row.space, folder: where.get(row.pane).cwd } };
@@ -582,7 +603,7 @@ export default class GlassSidebar extends View {
       .child(glyph(shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
       .child(title)
       .child(div().text_color(t.dim).font_medium().child(String(n)));
-    return div().flex_none().pt(7).ml(-6).child(this.pressable(t, id, face, 7, `${title}, ${n}, ${foldWords(shut)}`, this.headingStop(id, key, shut).act));
+    return div().id(`fold-${id}`).flex_none().pt(7).ml(-6).child(this.pressable(t, id, face, 7, `${title}, ${n}, ${foldWords(shut)}`, this.headingStop(id, key, shut).act));
   }
 
   headingStop(id, key, shut) {
@@ -641,8 +662,8 @@ export default class GlassSidebar extends View {
     return { unfolded, act: () => setOpen(ids, !unfolded), fold: want => { if (want !== unfolded) setOpen(ids, want); } };
   }
 
-  segment(t, card, el, first, last) {
-    return div().flex_none().px(4).bg(cardGround(t, card)).border_x_1().border_color(t.border)
+  segment(t, card, key, el, first, last) {
+    return div().id(`seg-${key}`).flex_none().px(4).bg(cardGround(t, card)).border_x_1().border_color(t.border)
       .when(first, el => el.mt(4).pt(4).rounded_t(12).border_t_1()).when(!first, el => el.mt(-GAP))
       .when(last, el => el.pb(4).rounded_b(12).border_b_1()).child(el);
   }
@@ -826,43 +847,47 @@ export default class GlassSidebar extends View {
     return { id: "glass-sidebar-filter", act: () => setFilter(FILTERS[(FILTERS.indexOf(filter) + 1) % FILTERS.length]), fold: right => setFilter(step(filter, right ? 1 : -1)) };
   }
 
-  entries(t, data, colors) {
+  entries(t, data, colors, where) {
     const open = openProjects(), now = Date.now(), out = [];
-    const add = (draw, stops = []) => out.push({ draw, stops });
+    const add = (key, shape, draw, stops = [], more = {}) => out.push({ key, shape, draw, stops, ...more });
     const filter = filterOf(), project = projectOf(), all = [...data.feed, ...data.agents], { sections, away } = arrange(data, filter, project);
     this.options = [{ name: null, space: null }, ...projects(data, project)];
-    this.here = this.current(data);
+    this.here = this.current(data, where);
     if (this.menu === "worktree" && !this.here) this.menu = false;
     this.actions = ACTIONS.map(a => ({ ...a, words: a.key === "other" ? "Other project" : `${a.label} of ${this.here?.name}` }));
     const full = Boolean(all.length || project !== null);
-    add(() => this.filters(t, inProject(all, project), filter, project, colors, full), [...(full ? [this.filterStop(filter), this.projectStop(project)] : []), this.worktreeStop(this.here)]);
+    add("filters", "filters", () => this.filters(t, inProject(all, project), filter, project, colors, full), [...(full ? [this.filterStop(filter), this.projectStop(project)] : []), this.worktreeStop(this.here)]);
     const folds = foldedSections();
     const section = (key, id, title, n, urgent = false) => {
       const shut = folds.has(key);
-      add(() => this.heading(t, id, key, title, n, shut, urgent), [this.headingStop(id, key, shut)]);
+      add(id, "heading", () => this.heading(t, id, key, title, n, shut, urgent), [this.headingStop(id, key, shut)]);
       return !shut;
     };
     const place = card => {
-      add(() => card.pr ? this.prCard(t, card, now) : this.agentCard(t, card, now), [{ id: `card-${card.key}`, act: this.act(card) }]);
+      const id = `card-${card.key}`;
+      add(id, card.pr ? "pr" : "agent", () => card.pr ? this.prCard(t, card, now) : this.agentCard(t, card, now), [{ id, act: this.act(card) }], { halo: id });
     };
     for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) cards.forEach(place);
     if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {
       away.forEach(place);
       const asked = moreOf(shared(MORE));
-      for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(() => this.moreRow(t, more, asked[more.kind]), [this.moreStop(more.kind)]);
+      for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(`feed-more-${more.kind}`, "more", () => this.moreRow(t, more, asked[more.kind]), [this.moreStop(more.kind)], { halo: `feed-more-${more.kind}` });
     }
     const others = inProject(data.cards, project);
     if (others.length && !section("others", "others", "Other panes", others.reduce((n, c) => n + c.rows.length, 0))) return out;
     for (const card of others) {
       const color = colors[card.space], parts = [];
-      const part = (draw, stop) => parts.push({ draw, stop });
-      if (card.repo) part(() => this.cardHead(t, card, color));
+      const part = (key, kind, draw, stop) => parts.push({ key, kind, draw, stop });
+      if (card.repo) part(`repo-${card.key}`, "head", () => this.cardHead(t, card, color));
       for (const line of card.lines) {
         const unfolded = isOpen(line, open);
-        part(() => this.lineRow(t, card, line, unfolded, color), { id: `line-${line.id}`, ...this.lineStop(line, unfolded) });
-        if (unfolded) for (const r of line.rows) part(() => this.paneRow(t, r), { id: `row-${r.pane}`, act: () => showPane(r) });
+        part(`line-${line.id}`, "line", () => this.lineRow(t, card, line, unfolded, color), { id: `line-${line.id}`, ...this.lineStop(line, unfolded) });
+        if (unfolded) for (const r of line.rows) part(`row-${r.pane}`, "row", () => this.paneRow(t, r), { id: `row-${r.pane}`, act: () => showPane(r) });
       }
-      parts.forEach((p, i) => add(() => this.segment(t, card, p.draw(), i === 0, i === parts.length - 1), p.stop ? [p.stop] : []));
+      parts.forEach((p, i) => {
+        const first = i === 0, last = i === parts.length - 1;
+        add(p.key, `${p.kind}:${first ? "first" : ""}:${last ? "last" : ""}`, () => this.segment(t, card, p.key, p.draw(), first, last), p.stop ? [p.stop] : [], { top: first ? 4 : -GAP });
+      });
     }
     return out;
   }
@@ -873,21 +898,34 @@ export default class GlassSidebar extends View {
     if (changed && this.part === "list" && !checking()) setShared(COLORS, colors);
     const where = places(all, ps);
     const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
-    const saved = shared(PULLS), faces = shared(AVATARS), details = shared(DETAILS);
-    const dressed = pr => {
-      const seen = pr && detailOf(details, pr.url);
-      return pr && { ...pr, ...seen, authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
-    };
-    const prOf = (repo, branch) => dressed(pullOf(saved, repo, branch));
-    const search = searchOf(shared(SEARCH)), away = { ...search, mine: search.mine.map(dressed), review: search.review.map(dressed) };
+    const { prOf, away, clones } = this.saved();
     this.many = machines().filter(m => m.layout !== "unavailable").length > 1;
     const data = gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away });
-    const clones = clonesOf(shared(CLONES)), opening = openingOf();
+    const local = localOf(data.checkouts), opening = openingOf();
     for (const card of data.feed) {
-      if (card.url) card.clones = clonesFor(card.pr.fork ? [card.repo, card.pr.head] : card.repo, data.checkouts, clones);
+      if (card.url) card.clones = this.matches.of(card.pr.fork ? [card.repo, card.pr.head] : card.repo, local, clones);
       card.opening = holds(card, opening) && !asking(opening[card.pr.url]);
     }
-    return { data, colors };
+    return { data, colors, where };
+  }
+
+  saved() {
+    const looks = this.kept.looks.of([shared(AVATARS), shared(DETAILS)]), pulls = this.kept.pulls.of(shared(PULLS)), search = this.kept.search.of(shared(SEARCH));
+    if (this.ownPulls?.looks !== looks || this.ownPulls.pulls !== pulls) this.ownPulls = { looks, pulls, by: new Map() };
+    if (this.foundPulls?.looks !== looks || this.foundPulls.search !== search) this.foundPulls = { looks, search, found: { ...search, mine: search.mine.map(pr => this.dress(pr, looks)), review: search.review.map(pr => this.dress(pr, looks)) } };
+    const by = this.ownPulls.by, prOf = (repo, branch) => {
+      const key = headKey(repo, branch);
+      if (!by.has(key)) by.set(key, this.dress(pullOf(pulls.raw, repo, branch), looks));
+      return by.get(key);
+    };
+    return { prOf, away: this.foundPulls.found, clones: this.kept.clones.of(shared(CLONES)) };
+  }
+
+  dress(pr, { faces, details }) {
+    if (!pr) return pr;
+    this.dressed++;
+    const seen = detailOf(details, pr.url);
+    return { ...pr, ...seen, authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
   }
 
   order(data, folds = new Set()) {
@@ -902,17 +940,63 @@ export default class GlassSidebar extends View {
   }
 
   list(t, keyboard = true) {
-    const { data, colors } = this.data();
+    const { data, colors, where } = this.data();
     if (keyboard) this.order(data, foldedSections());
-    const entries = this.entries(t, data, colors);
+    const entries = this.entries(t, data, colors, where);
     if (keyboard) this.settle(entries.flatMap((e, child) => e.stops.map(stop => ({ ...stop, child }))));
-    const rings = usageRings();
+    if (keyboard && this.holder() !== null) entries[this.stops[this.at].child].keep = true;
+    if (this.menu) entries[0].keep = true;
+    const rings = usageRings(), inset = sheetInset(layout());
     const body = v_flex().id("glass-sidebar-list").relative().size_full().min_h(0);
     return (keyboard ? this.keyed(body) : body)
-      .child(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pt(sheetInset(layout())).pb(8).gap(GAP).overflow_y_scrollbar().when(keyboard, el => el.track_scroll(this.scroll))
-        .children(entries.map(e => e.draw())))
+      .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pt(inset).pb(8).gap(GAP).overflow_y_scrollbar())
+        .children(this.lazy("glass-sidebar-rows", entries, GAP, inset)))
       .when(rings.length > 0, el => el.child(h_flex().id("glass-sidebar-usage").flex_none().flex_wrap().px(14).pt(8).pb(12).gap(10)
         .children(rings.map((a, i) => usageRing(t, a, 28, `usage-${i}`)))));
+  }
+
+  scrolled(el) {
+    return el.track_scroll(this.scroll).on_size_change(this.resized).on_mouse_move(this.moved).on_scroll_wheel(this.wheel);
+  }
+
+  viewHeight() {
+    return this.scroll.viewport_size().height || this.tall || VIEW;
+  }
+
+  strays(d = 0) {
+    if (!this.band) return false;
+    const at = this.scroll.offset().y;
+    return at - d < this.band.from || at + this.viewHeight() + d > this.band.to;
+  }
+
+  lazy(id, items, gap, pad) {
+    const zoom = zoomOf(), height = this.viewHeight(), reveal = this.reveal;
+    this.reveal = undefined;
+    const used = items.map(it => this.sizes.get(it.key) ?? this.shapes.get(it.shape) ?? guess(it.shape));
+    const sizes = items.map((it, i) => used[i] + (it.top ?? 0)), keep = new Set(items.flatMap((it, i) => it.keep ? [i] : []));
+    let at = this.scroll.offset().y;
+    if (items[reveal]) {
+      keep.add(reveal);
+      const top = pad + sizes.slice(0, reveal).reduce((sum, h) => sum + h + gap, 0), bottom = top + sizes[reveal];
+      at = top < at ? top : bottom > at + height ? bottom - height : at;
+    }
+    const from = at - pad - OVER, to = at - pad + height + OVER, total = sizes.reduce((sum, h) => sum + h + gap, -gap);
+    const plan = spans(sizes, gap, from, to, keep);
+    this.band = { from: from <= 0 ? -Infinity : from + pad, to: to >= total ? Infinity : to + pad };
+    this.drawnFor = height;
+    if (items[reveal]) this.scroll.scroll_to_item(plan.indexOf(reveal));
+    return plan.map(p => {
+      if (typeof p !== "number") return div().id(`${id}-skip-${p.at}`).flex_none().h(p.h).on_scroll_wheel(this.wheel);
+      const it = items[p], grown = it.halo && this.holder() === it.halo ? 2 * HALO : 0;
+      return it.draw().on_size_change((size, cx) => this.measure(it, size.height / zoom - grown, used[p], cx)).on_scroll_wheel(this.wheel);
+    });
+  }
+
+  measure(item, h, used, cx) {
+    if (!(h >= 0)) return;
+    this.sizes.set(item.key, h);
+    this.shapes.set(item.shape, h);
+    if (Math.abs(h - used) > 0.5) cx.notify();
   }
 
   railCard(t, card, color) {
@@ -972,25 +1056,27 @@ export default class GlassSidebar extends View {
     const { data, colors } = this.data();
     this.order(data);
     const open = openProjects(), rows = [];
-    const add = (id, face, label, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act), stop: { id, act, fold } });
-    const project = projectOf(), { sections, away } = arrange(data, filterOf(), project), others = inProject(data.cards, project), gap = id => { if (rows.length) rows.push({ draw: () => div().id(id).flex_none().h(6) }); };
-    const tile = card => card.pr ? add(`rail-pr-${card.key}`, this.prTile(t, card, colors), cardLabel(card, this.machineOf(card)), this.act(card))
-      : add(`rail-agent-${card.lead.pane}`, this.agentTile(t, card, colors), cardLabel(card, this.machineOf(card)), this.act(card));
+    const add = (id, shape, face, label, act, fold) => rows.push({ key: id, shape, halo: id, draw: () => this.pressable(t, id, face(), 10, label(), act), stop: { id, act, fold } });
+    const project = projectOf(), { sections, away } = arrange(data, filterOf(), project), others = inProject(data.cards, project);
+    const gap = id => { if (rows.length) rows.push({ key: id, shape: "rail-gap", draw: () => div().id(id).flex_none().h(RAIL_GAP) }); };
+    const tile = card => card.pr ? add(`rail-pr-${card.key}`, "rail-pr", () => this.prTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card))
+      : add(`rail-agent-${card.lead.pane}`, "rail-agent", () => this.agentTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card));
     sections.forEach(s => s.cards.forEach(tile));
     if (away.length) gap("rail-away-gap");
     away.forEach(tile);
     if (others.length) gap("rail-gap");
     for (const card of others) {
       const own = this.cardStop(card, open);
-      add(`rail-card-${card.key}`, this.railCard(t, card, colors[card.space]), repoLabel(card, own.unfolded, this.machineOf(card)), own.act, own.fold);
-      for (const line of card.lines) if (isOpen(line, open)) for (const r of line.rows) add(`rail-row-${r.pane}`, this.railPane(t, r), rowLabel(r), () => showPane(r));
+      add(`rail-card-${card.key}`, `rail-card:${card.lines.length}`, () => this.railCard(t, card, colors[card.space]), () => repoLabel(card, own.unfolded, this.machineOf(card)), own.act, own.fold);
+      for (const line of card.lines) if (isOpen(line, open)) for (const r of line.rows) add(`rail-row-${r.pane}`, "rail-row", () => this.railPane(t, r), () => rowLabel(r), () => showPane(r));
     }
     this.settle(rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : []));
+    if (this.holder() !== null) rows[this.stops[this.at].child].keep = true;
     const rings = usageRings();
     return this.keyed(v_flex().id("glass-sidebar-rail").relative().size_full().min_h(0).items_center()
       .on_hover(hovered => { if (hovered) this.peek(); }))
-      .child(v_flex().id("rail-rows").flex_1().min_h(0).w_full().items_center().py(10).gap(6).overflow_y_scrollbar().track_scroll(this.scroll)
-        .children(rows.map(e => e.draw())))
+      .child(this.scrolled(v_flex().id("rail-rows").flex_1().min_h(0).w_full().items_center().py(10).gap(RAIL_GAP).overflow_y_scrollbar())
+        .children(this.lazy("rail-rows", rows, RAIL_GAP, 10)))
       .when(rings.length > 0, el => el.child(v_flex().id("rail-usage").flex_none().items_center().pb(12).gap(8)
         .children(rings.map((a, i) => usageRing(t, a, 28, `rail-ring-${i}`)))));
   }

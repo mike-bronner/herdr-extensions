@@ -295,6 +295,38 @@ export function usageRings(saved = shared(RINGS)) {
   });
 }
 
+export class Kept {
+  constructor(make) {
+    this.make = make;
+    this.text = undefined;
+    this.made = 0;
+  }
+
+  of(raw) {
+    const text = JSON.stringify(raw) ?? "";
+    if (text !== this.text) {
+      this.made++;
+      [this.text, this.value] = [text, this.make(raw)];
+    }
+    return this.value;
+  }
+}
+
+export function spans(sizes, gap, from, to, keep = new Set()) {
+  const out = [];
+  let y = 0, skip = null;
+  sizes.forEach((h, i) => {
+    if (keep.has(i) || (y + h >= from && y <= to)) {
+      if (skip) out.push(skip);
+      skip = null;
+      out.push(i);
+    } else skip = skip ? { at: skip.at, h: skip.h + gap + h } : { at: i, h };
+    y += h + gap;
+  });
+  if (skip) out.push(skip);
+  return out;
+}
+
 export function findNode(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {

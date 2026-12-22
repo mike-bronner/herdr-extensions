@@ -49,7 +49,7 @@ const stubs = {
     const builder = (ops) => Object.fromEntries(["move_to", "line_to", "curve_to", "cubic_bezier_to", "arc_to", "add_polygon", "close", "dash_array"]
       .map((op) => [op, (...args) => builder([...ops, [op, ...args]])]).concat([["build", () => ({ ops })]]));
     export const PathBuilder = { stroke: (width) => builder([["stroke", width]]), fill: () => builder([["fill"]]) };`,
-  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i) }) };
+  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i), offset: () => ({ x: 0, y: globalThis.scrollY }), viewport_size: () => ({ width: 0, height: globalThis.viewport }), content_size: () => ({ width: 0, height: 0 }) }) };
     export const Popup = { new: (id, trigger) => { if (kindOf(trigger) === null) throw new TypeError("Popup.new(id, trigger) expects an element"); return make("popup", id).child(trigger); } };
     export const InputState = { new: (options) => { const handlers = {}; const state = { options, text: "", focused: false, on: (event, fn) => { handlers[event] = fn; return true; }, value: () => state.text, focus: () => { state.focused = true; }, type: (text, cx) => { state.text = text; handlers.change?.({}, cx); } }; globalThis.inputs.push(state); return state; } };
     export const Input = { new: (state) => make("input", state) };
@@ -160,6 +160,8 @@ beforeEach(() => {
   writes = [];
   order = [];
   globalThis.scrolled = [];
+  globalThis.scrollY = 0;
+  globalThis.viewport = 0;
   globalThis.inputs = [];
   disk = new Map();
   downloads = [];
@@ -248,6 +250,7 @@ const githubPage = (k, from) => {
   return { issueCount: count, pageInfo: { endCursor: nodes.length ? String(from + nodes.length) : null, hasNextPage: nodes.length > 0 && from + nodes.length < count }, nodes };
 };
 
+const TALL = 100000;
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 async function mount(part = "list", extra = {}) {
@@ -3902,6 +3905,7 @@ test("the feed counts what GitHub holds beyond each search's listed pull request
 });
 
 test("when GitHub holds more of Mike's pull requests or review requests than the feed lists, the feed says how many exist under the chip that shows them", async () => {
+  globalThis.viewport = TALL;
   found.mine = Array.from({ length: CAP }, (_, i) => mine(200 + i));
   found.review = [asked(31)];
   found.total = { mine: 34 };
@@ -3950,6 +3954,7 @@ test("the search asks GitHub where each list ends, and each further page is one 
 });
 
 const loadMore = (view, kind = "mine") => {
+  globalThis.viewport = TALL;
   draw(view);
   click(`feed-more-${kind}`);
 };
@@ -4068,6 +4073,7 @@ test("a spoken waiting time names its unit in words", () => {
 });
 
 test("the line under the cards is a button that loads the next 20 of that search, again until GitHub has listed them all, and then it goes away", async () => {
+  globalThis.viewport = TALL;
   found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
   found.review = [asked(31)];
   const { view, tick } = await mount();
@@ -4104,6 +4110,7 @@ test("the line under the cards is a button that loads the next 20 of that search
 });
 
 test("Enter on the line loads more, a click in the hover overlay does too, and the open sidebar runs both loads", async () => {
+  globalThis.viewport = TALL;
   found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
   const { view, focus, tick } = await mount();
   await tick();
@@ -4134,6 +4141,7 @@ test("Enter on the line loads more, a click in the hover overlay does too, and t
 });
 
 test("while a load runs the line says so, a second press or Enter starts no second load, and neither the regular search nor another load runs beside it", async () => {
+  globalThis.viewport = TALL;
   found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
   found.review = Array.from({ length: 30 }, (_, i) => asked(400 + i));
   const { view, focus, tick } = await mount();
@@ -4250,6 +4258,7 @@ test("the regular search keeps the number Mike loaded with one more page call of
 });
 
 test("with no press the sidebar asks for no further page, and after a restart it starts with 20 of each search, its saved loads and load states dropped", async () => {
+  globalThis.viewport = TALL;
   found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
   found.review = Array.from({ length: 45 }, (_, i) => asked(400 + i));
   const first = await mount();
@@ -4368,6 +4377,7 @@ test("a press before any search has answered waits for the search and then makes
 });
 
 test("a press that waits for a search fails when the search fails, another press waits again, and a later good search runs the load", async () => {
+  globalThis.viewport = TALL;
   store.set(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(200 + i)), review: [], total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
   found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
   const recover = failSearch(searchFailures[3][1]);
@@ -4415,6 +4425,7 @@ test("pressing until GitHub's next page is empty hides the line even while its c
 });
 
 test("a refresh that succeeds clears the failed state of both searches' lines", async () => {
+  globalThis.viewport = TALL;
   found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
   found.review = Array.from({ length: 30 }, (_, i) => asked(400 + i));
   const { view, tick } = await mount();
@@ -7957,4 +7968,326 @@ test("the project picker shows a clone's name and folder, and git's reason, with
   assert.match(reason, /not/);
   assert.doesNotMatch(reason, hidden);
   assert.ok(globalThis.texts.every(([, text]) => !hidden.test(text)));
+});
+
+const { Kept, spans } = await import("../mods/glass-sidebar/model.js");
+const SCREEN = 600;
+const ROWS = "glass-sidebar-rows";
+const loaded = (n, extra = () => ({})) => ({ me: "mike", mine: Array.from({ length: n }, (_, i) => saved(1000 + i, extra(i))), review: [], total: { mine: n, review: 0 }, done: { mine: true, review: true } });
+const childrenOf = (id) => globalThis.logs.get(id).find(([k]) => k === "children")[1];
+const skips = (id) => childrenOf(id).map((el) => el.__log).filter((log) => log.some(([k, a]) => k === "id" && String(a).startsWith(`${id}-skip-`)))
+  .map((log) => log.find(([k]) => k === "h")[1]);
+const handlerOf = (id, name) => globalThis.logs.get(id).find(([k]) => k === name)?.[1];
+const counting = () => { const cx = { notified: 0, notify() { cx.notified++; }, stop_propagation() {} }; return cx; };
+const work = (view) => ({ kept: Object.fromEntries(Object.entries(view.kept).map(([k, v]) => [k, v.made])), dressed: view.dressed, matched: view.matches.made });
+const freshCopies = () => { globalThis.host.shared = (key) => structuredClone(store.get(key)); };
+
+test("spans draws every entry that meets the window, folds each run of the others into one gap of their heights and the gaps between them, and draws a kept entry wherever it is", () => {
+  const sizes = [26, 28, 74, 74, 74, 74, 74, 28, 52, 52, 20];
+  const plan = spans(sizes, 4, 100, 250);
+  assert.deepEqual(plan.filter((p) => typeof p === "number"), [2, 3, 4]);
+  assert.deepEqual(plan.filter((p) => typeof p !== "number"), [{ at: 0, h: 26 + 4 + 28 }, { at: 5, h: 74 + 4 + 74 + 4 + 28 + 4 + 52 + 4 + 52 + 4 + 20 }]);
+  const kept = spans(sizes, 4, 100, 250, new Set([9]));
+  assert.deepEqual(kept, [{ at: 0, h: 58 }, 2, 3, 4, { at: 5, h: 74 + 4 + 74 + 4 + 28 + 4 + 52 }, 9, { at: 10, h: 20 }]);
+  for (const [from, to] of [[-500, -1], [0, 10], [100, 101], [400, 900], [2000, 3000], [-Infinity, Infinity]]) {
+    let y = 0;
+    const tops = [], drawn = spans(sizes, 4, from, to, new Set([1]));
+    for (const p of drawn) {
+      if (typeof p === "number") tops[p] = y;
+      y += (typeof p === "number" ? sizes[p] : p.h) + 4;
+    }
+    assert.equal(y, sizes.reduce((sum, h) => sum + h + 4, 0), `${from} ${to}`);
+    tops.forEach((top, i) => assert.equal(top, sizes.slice(0, i).reduce((sum, h) => sum + h + 4, 0), `${from} ${to} ${i}`));
+  }
+  assert.deepEqual(spans(sizes, 4, -Infinity, Infinity), sizes.map((_, i) => i));
+  assert.deepEqual(spans([], 4, 0, 100), []);
+});
+
+test("Kept makes its value again only when what it is made from changes, a fresh copy of the same data included", () => {
+  let calls = 0;
+  const kept = new Kept((raw) => ({ calls: ++calls, raw }));
+  const first = kept.of({ a: [1, 2] });
+  assert.equal(kept.of({ a: [1, 2] }), first);
+  assert.equal(kept.of(structuredClone({ a: [1, 2] })), first);
+  const second = kept.of({ a: [1, 3] });
+  assert.notEqual(second, first);
+  assert.equal(second.calls, 2);
+  assert.equal(kept.of(undefined).calls, 3);
+  assert.equal(kept.of(undefined).calls, 3);
+  assert.equal(kept.of(null).calls, 4);
+  assert.equal(kept.made, 4);
+});
+
+test("a redraw where only a pane, an agent or the focus changed cleans, dresses and matches clones for no saved pull request again, even when Herdr hands over a fresh copy of the saved data", async () => {
+  freshCopies();
+  prs.feature = [open(412)];
+  const { view, tick } = await mount();
+  await tick();
+  store.set(SEARCH, loaded(30, (i) => ({ reviewers: [{ name: `r${i}`, state: "approved" }], branch: `b${i}` })));
+  store.set(CLONES, [{ path: "/Users/m/web", common: "/Users/m/web/.git", name: "web", remotes: [{ name: "origin", repo: "acme/web" }] }]);
+  store.set(AVATARS, { r1: { next: NOW + 1, kind: "png" } });
+  store.set(DETAILS, { [urlOf(1001)]: { threads: 2, behind: 1, addressed: null } });
+  draw(view);
+  const before = work(view);
+  assert.ok(before.dressed >= 31 && before.matched > 0, JSON.stringify(before));
+  const cards = view.data().data.feed;
+  livePanes = livePanes.map((p) => ({ ...p, focused: p.pane === "p1", title: p.pane === "p3" ? "write more docs" : p.title }));
+  liveAgents = liveAgents.map((a) => ({ ...a, since: a.since === null ? NOW - 1000 : a.since - 1000 }));
+  livePanes.push(pane("p8", "a1", { status: "working", title: "a new agent", program: agent() }));
+  draw(view);
+  draw(view);
+  assert.deepEqual(work(view), before);
+  const again = view.data().data.feed;
+  for (const card of cards) assert.equal(again.find((c) => c.key === card.key).pr, card.pr, card.key);
+  assert.ok(globalThis.ids.includes("card-agent:p8"));
+});
+
+test("a change to the saved search, pull requests, avatars, details or clones shows on the next draw, exactly as a sidebar that starts with it draws it", async () => {
+  freshCopies();
+  prs.feature = [open(412)];
+  const { view, tick } = await mount();
+  await tick();
+  const web = { path: "/Users/m/web", common: "/Users/m/web/.git", name: "web", remotes: [{ name: "origin", repo: "acme/web" }] };
+  store.set(SEARCH, loaded(3, () => ({ branch: "fix", reviewers: [{ name: "ann", state: "commented" }] })));
+  store.set(CLONES, [web]);
+  draw(view);
+  const id = away(1001), label = () => globalThis.labels.get(id);
+  const flat = (v) => (typeof v === "function" ? (v.__log ? flat(v.__log) : null) : Array.isArray(v) ? v.map(flat) : v);
+  const drawing = () => JSON.stringify(flat([globalThis.logs.get(id), globalThis.logs.get(CARD)]));
+  assert.ok(label().includes(WORKTREE));
+  const same = async () => {
+    const was = drawing();
+    const fresh = (await mount()).view;
+    draw(fresh);
+    assert.equal(drawing(), was);
+    draw(view);
+    assert.equal(drawing(), was);
+  };
+  const steps = [
+    () => store.set(SEARCH, loaded(3, (i) => ({ branch: "fix", title: `Renamed ${i}`, reviewers: [{ name: "ann", state: "commented" }] }))),
+    () => store.set(DETAILS, { [urlOf(1001)]: { threads: 3, behind: 2, addressed: ["ann"] } }),
+    () => store.set(AVATARS, { ann: { next: NOW + 1, kind: "png" } }),
+    () => store.set(CLONES, []),
+    () => store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: true, title: "Port the parser again", reviewers: [] } }),
+  ];
+  for (const change of steps) {
+    const was = drawing();
+    change();
+    draw(view);
+    assert.notEqual(drawing(), was, String(change));
+    await same();
+  }
+  assert.ok(!label().includes(WORKTREE));
+  assert.ok(textsIn(globalThis.logs.get(id)).includes("Renamed 1"));
+  assert.ok(textsIn(globalThis.logs.get(CARD)).includes("Port the parser again"));
+});
+
+test("the list draws about the same number of cards in full with 300 loaded pull requests as with 30, all of them from what is on screen", async () => {
+  globalThis.viewport = SCREEN;
+  const counted = async (n) => {
+    const { view } = await mount();
+    store.set(SEARCH, loaded(n));
+    draw(view);
+    return { cards: cardIds().length, built: globalThis.ids.length };
+  };
+  const few = await counted(30), many = await counted(300);
+  assert.ok(few.cards > 0 && few.cards < 30, JSON.stringify(few));
+  assert.equal(many.cards, few.cards);
+  assert.ok(Math.abs(many.built - few.built) <= 2, `${few.built} ${many.built}`);
+  globalThis.viewport = SCREEN * 2;
+  const taller = await counted(300);
+  assert.ok(taller.cards > few.cards && taller.cards < 300, JSON.stringify(taller));
+});
+
+test("the rail and the hover overlay draw about the same number of tiles and cards in full with 300 loaded pull requests as with 30", async () => {
+  globalThis.viewport = SCREEN;
+  const counted = async (n, part, pattern) => {
+    shownLayout = tree(RAIL);
+    store.set(SEARCH, loaded(n));
+    const { view } = await mount(part, part === "peek" ? { overlay: "o1" } : {});
+    store.set(SEARCH, loaded(n));
+    draw(view);
+    return globalThis.ids.filter((id) => pattern.test(id ?? "")).length;
+  };
+  for (const [part, pattern] of [["list", /^rail-pr-\[.*\]$/], ["peek", /^card-\[.*\]$/]]) {
+    const few = await counted(30, part, pattern), many = await counted(300, part, pattern);
+    assert.ok(few > 0 && few < 30, `${part} ${few}`);
+    assert.equal(many, few, part);
+  }
+});
+
+test("scrolled down, the list draws the cards on screen in full, one gap above them for the cards it skips, and a click on one acts as before", async () => {
+  globalThis.viewport = SCREEN;
+  const { view } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  globalThis.scrollY = 120 * 78;
+  draw(view);
+  const shown = cardIds();
+  assert.ok(shown.length > 0 && shown.length < 30);
+  assert.ok(!globalThis.ids.includes(away(1000)) && !globalThis.ids.includes(FILTER_ROW));
+  const gaps = skips(ROWS);
+  assert.equal(gaps.length, 2);
+  assert.ok(gaps[0] > globalThis.scrollY - 400 && gaps[0] < globalThis.scrollY, String(gaps));
+  const scrolls = globalThis.scrolled.length;
+  store.set(SEARCH, loaded(300, (i) => (i < 10 || i > 250 ? { title: `Changed ${i}` } : {})));
+  livePanes[0] = { ...livePanes[0], title: "fix the login bug again" };
+  draw(view);
+  assert.deepEqual(cardIds(), shown);
+  assert.deepEqual(skips(ROWS), gaps);
+  assert.equal(globalThis.scrolled.length, scrolls);
+  click(shown[0]);
+  assert.deepEqual(opened, [JSON.parse(shown[0].slice(5))[0]]);
+  const label = globalThis.labels.get(shown[0]);
+  globalThis.viewport = TALL;
+  globalThis.scrollY = 0;
+  draw(view);
+  assert.equal(globalThis.labels.get(shown[0]), label);
+});
+
+test("the arrow keys reach every card of 120 loaded pull requests and the load button below them, each drawn in full with its neighbours and scrolled into view by its place among the drawn children", async () => {
+  livePanes = [];
+  liveSpaces = [];
+  globalThis.viewport = 400;
+  const { view, focus } = await mount();
+  store.set(SEARCH, { ...loaded(120), total: { mine: 150, review: 0 }, done: { mine: false, review: true } });
+  focus.focus();
+  draw(view);
+  const skipped = (el) => el.__log.some(([k, a]) => k === "id" && String(a).startsWith(`${ROWS}-skip-`));
+  const seen = [];
+  for (let moved = true; moved;) {
+    const from = globalThis.tracked[0], scrolls = globalThis.scrolled.length;
+    press(view, "down");
+    const id = globalThis.tracked[0];
+    moved = id !== from;
+    if (!moved) break;
+    seen.push(id);
+    const at = drawnAt(ROWS, id), kids = childrenOf(ROWS);
+    assert.ok(at >= 0, id);
+    assert.equal(globalThis.scrolled.length, scrolls + 1, id);
+    assert.equal(globalThis.scrolled.at(-1), at, id);
+    if (/^card-\[.*\]$/.test(id)) assert.ok(!skipped(kids[at - 1]) && !skipped(kids[at + 1]), id);
+  }
+  assert.equal(seen.filter((id) => /^card-\[.*\]$/.test(id)).length, 120);
+  assert.equal(seen.at(-1), "feed-more-mine");
+  press(view, "enter");
+  assert.deepEqual(store.get(MORE), { mine: "loading" });
+  for (let i = 0; i < 140; i++) press(view, "up");
+  assert.deepEqual(globalThis.tracked, [FILTER_ROW]);
+  assert.equal(globalThis.scrolled.at(-1), drawnAt(ROWS, FILTER_ROW));
+});
+
+test("scrolled away from the focused card, the list still draws it in full so the keyboard keeps it, and the project menu stays drawn while it is open", async () => {
+  livePanes = [];
+  liveSpaces = [];
+  globalThis.viewport = SCREEN;
+  const { view, focus } = await mount();
+  store.set(SEARCH, loaded(300));
+  focus.focus();
+  draw(view);
+  press(view, "down");
+  assert.deepEqual(globalThis.tracked, [PROJECT_PILL]);
+  press(view, "enter");
+  assert.ok(globalThis.ids.includes(`${PROJECT_PILL}-menu`));
+  globalThis.scrollY = 200 * 78;
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${PROJECT_PILL}-menu`));
+  assert.deepEqual(globalThis.tracked, [PROJECT_PILL]);
+  assert.equal(drawnAt(ROWS, PROJECT_PILL), 0);
+  assert.ok(skips(ROWS).length === 2);
+  press(view, "escape");
+  for (let i = 0; i < 3; i++) press(view, "down");
+  const held = globalThis.tracked[0];
+  assert.match(held, /^card-\[/);
+  globalThis.scrolled = [];
+  draw(view);
+  assert.deepEqual(globalThis.tracked, [held]);
+  assert.deepEqual(globalThis.scrolled, []);
+  assert.ok(drawnAt(ROWS, held) >= 0);
+});
+
+test("folding, the filters, the project filter and the load button work over a long list as over a short one", async () => {
+  globalThis.viewport = SCREEN;
+  const { view } = await mount();
+  store.set(SEARCH, { ...loaded(200), review: [saved(5, { title: "Asked 5", author: "sam" })], total: { mine: 250, review: 1 }, done: { mine: false, review: true } });
+  draw(view);
+  click("away");
+  draw(view);
+  assert.ok(!globalThis.ids.some((id) => /^card-\[/.test(id ?? "")));
+  assert.deepEqual(skips(ROWS), []);
+  click("away");
+  click("filter-review");
+  draw(view);
+  assert.deepEqual(cardIds(), [away(5)]);
+  click("filter-all");
+  store.set("glass-sidebar.project", "nothing-here");
+  draw(view);
+  assert.deepEqual(cardIds(), []);
+  store.set("glass-sidebar.project", "web");
+  globalThis.scrollY = 200 * 78;
+  draw(view);
+  assert.ok(globalThis.ids.includes("feed-more-mine"));
+  click("feed-more-mine");
+  assert.deepEqual(store.get(MORE), { mine: "loading" });
+});
+
+test("a card's measured height replaces the guess for it and its kind, a focused card's ring is not counted, and only a height that differs asks for a redraw", async () => {
+  livePanes = [];
+  liveSpaces = [];
+  globalThis.viewport = SCREEN;
+  const { view, focus } = await mount();
+  store.set(SEARCH, loaded(100));
+  draw(view);
+  const first = away(1000), gapAfter = () => skips(ROWS).at(-1);
+  const before = gapAfter(), cx = counting();
+  handlerOf(first, "on_size_change")({ width: 240, height: 74 }, cx);
+  assert.equal(cx.notified, 0);
+  handlerOf(first, "on_size_change")({ width: 240, height: 80 }, cx);
+  assert.equal(cx.notified, 1);
+  draw(view);
+  assert.ok(gapAfter() > before, `${before} ${gapAfter()}`);
+  focus.focus();
+  for (let i = 0; i < 4; i++) press(view, "down");
+  assert.deepEqual(globalThis.tracked, [first]);
+  const ring = counting();
+  handlerOf(first, "on_size_change")({ width: 248, height: 80 + 8 }, ring);
+  assert.equal(ring.notified, 0);
+  handlerOf(first, "on_size_change")({ width: 248, height: 80 }, ring);
+  assert.equal(ring.notified, 1);
+});
+
+test("a wheel turn, a pointer move or the clock asks for a redraw only when the screen nears the edge of what is drawn, and a new list height asks for one", async () => {
+  globalThis.viewport = SCREEN;
+  livePanes = [];
+  liveSpaces = [];
+  const { view, tick, cx } = await mount();
+  let ticked = 0;
+  cx.notify = () => ticked++;
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  const wheel = handlerOf(away(1000), "on_scroll_wheel"), move = handlerOf(ROWS, "on_mouse_move"), sized = handlerOf(ROWS, "on_size_change");
+  const turn = (y) => { const cx = counting(); wheel({ delta: { x: 0, y } }, cx); return cx.notified; };
+  assert.equal(turn(-10), 0);
+  assert.equal(turn(-2000), 1);
+  const still = counting();
+  move({}, still);
+  assert.equal(still.notified, 0);
+  globalThis.scrollY = 2000;
+  const moved = counting();
+  move({}, moved);
+  assert.equal(moved.notified, 1);
+  draw(view);
+  const after = counting();
+  handlerOf(ROWS, "on_mouse_move")({}, after);
+  assert.equal(after.notified, 0);
+  await tick();
+  assert.equal(ticked, 0);
+  globalThis.scrollY = 6000;
+  await tick();
+  assert.equal(ticked, 1);
+  const resize = counting();
+  sized({ width: 240, height: SCREEN }, resize);
+  assert.equal(resize.notified, 0);
+  sized({ width: 240, height: SCREEN + 200 }, resize);
+  assert.equal(resize.notified, 1);
 });
