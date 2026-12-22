@@ -4,7 +4,7 @@ import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCo
 import { COLORS, EDGE, FILTERS, PILL, SIDEBAR, TOP as TOP_BLOCK, age, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil, worktreeMark } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
-import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, searchOf } from "./pulls.js";
+import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
 import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, question, spaceAt, worktreeRoot, worktreeable } from "./clones.js";
@@ -51,6 +51,7 @@ const HERE = "This computer";
 const NO_PANE = "no pane open, opens a new space";
 const CHIP = { all: "All", mine: "Mine", review: "To review" };
 const AWAY_HEADING = "On GitHub only";
+const MORE_WORDS = { loading: "loading more", failed: "could not load more, try again" };
 const step = (filter, by) => FILTERS[Math.min(Math.max(FILTERS.indexOf(filter) + by, 0), FILTERS.length - 1)];
 const sheetInset = root => { const p = findNode(root, "work-body")?.padding; return Array.isArray(p) ? p[0] ?? 0 : Number.isFinite(p) ? p : 0; };
 const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "machines" } });
@@ -84,6 +85,8 @@ export default class GlassSidebar extends View {
     if (this.part === "ask") return this.focus.focus();
     if (this.part === "list" && Object.keys(openingOf()).length) setShared(OPENING, {});
     if (this.part === "top") cx.timer.every(STILL, () => this.fit(layout()));
+    if (this.part === "list" && Object.keys(moreOf(shared(MORE))).length) setShared(MORE, {});
+    if (this.part === "list" && KINDS.some(kind => searchOf(shared(SEARCH))[kind].length > CAP)) setShared(SEARCH, this.search.shown());
     if (this.part !== "top") {
       this.look(cx);
       cx.timer.every(LOOK, cx => {
@@ -149,10 +152,32 @@ export default class GlassSidebar extends View {
       await this.pulls.look(head);
       publish();
     });
-    if (this.search.due(Date.now())) cx.spawn(async () => {
-      await this.search.look();
+    const shareSearch = () => {
       const found = this.search.shown();
       if (JSON.stringify(found) !== JSON.stringify(shared(SEARCH) ?? {})) setShared(SEARCH, found);
+    };
+    const settleMore = (kinds, state) => {
+      const rest = moreOf(shared(MORE));
+      for (const kind of kinds) {
+        const next = state(rest[kind]);
+        if (next) rest[kind] = next;
+        else delete rest[kind];
+      }
+      if (JSON.stringify(rest) !== JSON.stringify(moreOf(shared(MORE)))) setShared(MORE, rest);
+    };
+    const loading = KINDS.find(kind => moreOf(shared(MORE))[kind] === "loading" && this.search.after[kind] !== undefined);
+    if (loading && this.search.after[loading] === null) settleMore([loading], () => null);
+    else if (loading && this.search.take()) cx.spawn(async () => {
+      const done = await this.search.more(loading);
+      shareSearch();
+      if (done) this.details.at = null;
+      settleMore([loading], () => done ? null : "failed");
+    });
+    if (this.search.due(Date.now())) cx.spawn(async () => {
+      const done = await this.search.look();
+      shareSearch();
+      if (done) settleMore(KINDS, state => state === "failed" ? null : state);
+      else settleMore(KINDS.filter(kind => this.search.after[kind] === undefined), state => state === "loading" ? "failed" : state);
     });
     this.ask(cx);
     this.fetchFaces(cx);
@@ -223,10 +248,11 @@ export default class GlassSidebar extends View {
   }
 
   ask(cx) {
-    const found = this.search.shown(), asked = askable([...Object.values(this.pulls.shown()), ...found.mine, ...found.review]);
+    const found = this.search.shown(), local = Object.values(this.pulls.shown()), asked = askable([...local, ...found.mine, ...found.review]);
     if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now())) return;
+    const groups = batches(askable([...local, ...found.mine.slice(0, CAP), ...found.review.slice(0, CAP)]), asked);
     cx.spawn(async () => {
-      await this.details.look(asked);
+      await this.details.look(groups);
       const shown = this.details.shown();
       if (JSON.stringify(shown) !== JSON.stringify(shared(DETAILS) ?? {})) setShared(DETAILS, shown);
     });
@@ -608,9 +634,16 @@ export default class GlassSidebar extends View {
     return { id: PROJECT_PILL, act: () => { if (this.menu) this.menu = false; else this.openMenu(project); } };
   }
 
-  moreRow(t, { kind, shown, total }) {
-    const words = `${CHIP[kind]}: ${shown} of ${total}, more on GitHub`;
-    return div().id(`feed-more-${kind}`).flex_none().px(8).py(2).text_size(11).text_color(t.muted).accessibility_label(words).child(words);
+  moreRow(t, { kind, shown, total }, state) {
+    const id = `feed-more-${kind}`, words = `${CHIP[kind]}: ${shown} of ${total}, ${MORE_WORDS[state] ?? `load ${Math.min(CAP, total - shown)} more`}`;
+    const face = h_flex().gap(6).px(8).py(2).rounded(7).items_center().text_size(11).text_color(t.muted).hover(s => s.bg(t.hover))
+      .when(state === "loading", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)))
+      .child(div().id(`${id}-words`).min_w(0).truncate().child(words));
+    return this.pressable(t, id, face, 7, words, this.moreStop(kind).act);
+  }
+
+  moreStop(kind) {
+    return { id: `feed-more-${kind}`, act: () => { const asked = moreOf(shared(MORE)); if (asked[kind] !== "loading") setShared(MORE, { ...asked, [kind]: "loading" }); } };
   }
 
   filterStop(filter) {
@@ -635,7 +668,8 @@ export default class GlassSidebar extends View {
     for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) cards.forEach(place);
     if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {
       away.forEach(place);
-      for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(() => this.moreRow(t, more));
+      const asked = moreOf(shared(MORE));
+      for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(() => this.moreRow(t, more, asked[more.kind]), [this.moreStop(more.kind)]);
     }
     const others = inProject(data.cards, project);
     if (others.length && !section("others", "others", "Other panes", others.reduce((n, c) => n + c.rows.length, 0))) return out;

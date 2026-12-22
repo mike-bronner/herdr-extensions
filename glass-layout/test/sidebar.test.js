@@ -69,7 +69,7 @@ const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { CAP, DETAILS, EVERY, PULLS, QUERY, RETRY: SOON, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -105,7 +105,7 @@ const gitAnswer = (args, hit) => {
 const HOME = "/herdr-test-home";
 const USER = "/Users/m";
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
-let scans, cloneList, notes, appSettings, liveMachines, disk, downloads, faces, repos, looks, asks, prs, searches, found, opened, lookups, threads, copied, livePanes, liveSpaces, liveAgents, liveTerminals, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
+let scans, cloneList, notes, appSettings, liveMachines, disk, downloads, faces, repos, looks, asks, prs, searches, pages, found, opened, lookups, threads, copied, livePanes, liveSpaces, liveAgents, liveTerminals, shownProps, shownLayout, shownWindow, commands, overlays, closed, store, writes, order;
 
 beforeEach(() => {
   livePanes = [
@@ -134,6 +134,7 @@ beforeEach(() => {
   asks = [];
   prs = {};
   searches = [];
+  pages = [];
   found = { me: "mike", mine: [], review: [], total: {} };
   opened = [];
   lookups = [];
@@ -195,6 +196,12 @@ beforeEach(() => {
         disk.set(args[args.indexOf("--output") + 1], new Uint8Array(bytes));
         return { code: 0, stdout: "", stderr: "" };
       }
+      const paged = Object.keys(PAGES).find((k) => args[3] === `query=${PAGES[k]}`);
+      if (command === "gh" && args[0] === "api" && paged) {
+        pages.push([paged, args, options]);
+        const from = Number(args.find((a, i) => args[i - 1] === "-f" && a.startsWith("after="))?.slice(6) ?? 0);
+        return { code: 0, stdout: JSON.stringify({ data: { page: githubPage(paged, from) } }), stderr: "" };
+      }
       if (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}`) {
         lookups.push([args, options]);
         const asked = args.filter((a, i) => args[i - 1] === "-f" && /^i\d+=/.test(a)).map((a) => a.split("=")[1]);
@@ -202,8 +209,7 @@ beforeEach(() => {
       }
       if (command === "gh" && args[0] === "api") {
         searches.push([args, options]);
-        const kind = (k) => ({ issueCount: found.total[k] ?? found[k].length, nodes: found[k] });
-        return { code: 0, stdout: JSON.stringify({ data: { viewer: { login: found.me }, mine: kind("mine"), review: kind("review") } }), stderr: "" };
+        return { code: 0, stdout: JSON.stringify({ data: { viewer: { login: found.me }, mine: githubPage("mine", 0), review: githubPage("review", 0) } }), stderr: "" };
       }
       if (command === "gh") {
         asks.push([args, options]);
@@ -228,6 +234,11 @@ beforeEach(() => {
     window: () => shownWindow,
   };
 });
+
+const githubPage = (k, from) => {
+  const nodes = found[k].slice(from, from + CAP), count = found.total[k] ?? found[k].length;
+  return { issueCount: count, pageInfo: { endCursor: nodes.length ? String(from + nodes.length) : null, hasNextPage: nodes.length > 0 && from + nodes.length < count }, nodes };
+};
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -3234,7 +3245,7 @@ test("readSearch keeps no more than the cap from each search, the first ones in 
 const saved = (number, extra = {}) => ({ number, draft: false, title: `Saved ${number}`, reviewers: [], author: "mike", url: urlOf(number), ...extra });
 
 test("searchOf reads a saved search that is missing or not an object as empty, with no login and nothing more on GitHub", () => {
-  for (const value of [null, undefined, "x", 3, [], {}]) assert.deepEqual(searchOf(value), { me: null, mine: [], review: [], total: { mine: 0, review: 0 } }, JSON.stringify(value));
+  for (const value of [null, undefined, "x", 3, [], {}]) assert.deepEqual(searchOf(value), { me: null, mine: [], review: [], total: { mine: 0, review: 0 }, done: { mine: false, review: false } }, JSON.stringify(value));
 });
 
 test("searchOf keeps a saved login only when it is a name, and a saved list only when it is a list", () => {
@@ -3250,10 +3261,15 @@ test("searchOf drops each saved entry that is not a pull request with its own pu
   for (const kind of ["mine", "review"]) for (const one of bad) assert.deepEqual(numbers(searchOf({ [kind]: [one, saved(21)] })[kind]), [21], `${kind} ${JSON.stringify(one)}`);
 });
 
-test("searchOf keeps no more than the cap from each saved list, the first ones in order", () => {
-  const list = Array.from({ length: CAP + 5 }, (_, i) => saved(300 + i));
-  const read = searchOf({ mine: list, review: list });
-  for (const kind of ["mine", "review"]) assert.deepEqual(numbers(read[kind]), numbers(list.slice(0, CAP)), kind);
+test("searchOf keeps every saved pull request once, or no more than the cap it is given, the first ones in order, and counts a cut list as not done", () => {
+  const list = Array.from({ length: CAP + 5 }, (_, i) => saved(300 + i)), done = { mine: true, review: true };
+  const whole = searchOf({ mine: [...list, saved(300)], review: list, done });
+  for (const kind of ["mine", "review"]) assert.deepEqual(numbers(whole[kind]), numbers(list), kind);
+  assert.deepEqual(whole.done, done);
+  const cut = searchOf({ mine: list, review: list.slice(0, 2), done }, CAP);
+  assert.deepEqual(numbers(cut.mine), numbers(list.slice(0, CAP)));
+  assert.deepEqual(cut.done, { mine: false, review: true });
+  for (const flag of [undefined, null, "true", 1, {}]) assert.deepEqual(searchOf({ mine: list, done: { mine: flag } }).done.mine, false, JSON.stringify(flag));
 });
 
 test("searchOf keeps a saved total only when it is a whole count at least as large as the list, else counts the list", () => {
@@ -3887,6 +3903,450 @@ test("when GitHub holds more of Mike's pull requests or review requests than the
   draw(view);
   assert.ok(!globalThis.ids.includes("feed-more-review"));
   assert.ok(!globalThis.ids.includes("feed-more-mine"));
+});
+
+test("the search asks GitHub where each list ends, and each further page is one read-only search of one kind, no larger than the first, that starts after a cursor GitHub gave", () => {
+  assert.equal((QUERY.match(/\bpageInfo \{ endCursor hasNextPage \}/g) ?? []).length, 2);
+  for (const [kind, words] of [["mine", "author:@me"], ["review", "review-requested:@me"]]) {
+    const page = PAGES[kind];
+    assert.match(page, /^query\(\$after: String\) \{ page: search\(/);
+    assert.doesNotMatch(page, /\b(mutation|subscription)\b/i);
+    assert.equal((page.match(/search\(/g) ?? []).length, 1);
+    assert.match(page, new RegExp(`is:pr is:open[^"]* ${words} `));
+    assert.match(page, new RegExp(`type: ISSUE, first: ${CAP}, after: \\$after\\) \\{ issueCount pageInfo \\{ endCursor hasNextPage \\} `));
+  }
+  const pageOf = (pageInfo) => ({ issueCount: 3, pageInfo, nodes: [mine(7)] });
+  const read = readSearch(answer({ mine: pageOf({ endCursor: "Y3Vyc29yOjIw", hasNextPage: true }), review: pageOf({ endCursor: "Y3Vyc29yOjIw", hasNextPage: false }) }));
+  assert.deepEqual(read.after, { mine: "Y3Vyc29yOjIw", review: null });
+  assert.deepEqual(read.done, { mine: false, review: true });
+  for (const pageInfo of [undefined, null, {}, { hasNextPage: true }, { endCursor: 20, hasNextPage: true }, { endCursor: "", hasNextPage: true }, { endCursor: "a b", hasNextPage: true }, { endCursor: "--x\n", hasNextPage: true }, { endCursor: "x".repeat(201), hasNextPage: true }, { endCursor: "abc", hasNextPage: "yes" }]) {
+    assert.deepEqual(readSearch(answer({ mine: pageOf(pageInfo) })).done.mine, true, JSON.stringify(pageInfo));
+  }
+  const page = readPage(JSON.stringify({ data: { page: { issueCount: 45, pageInfo: { endCursor: "NDA=", hasNextPage: true }, nodes: [mine(7), ...badNodes()] } } }));
+  assert.deepEqual([numbers(page.list), page.total, page.after], [[7], 45, "NDA="]);
+  for (const text of ["<html>", "null", "{}", JSON.stringify({ data: { page: null } }), JSON.stringify({ data: { page: { issueCount: 1 } } }), JSON.stringify({ data: { page: { issueCount: -1, nodes: [] } } })]) assert.throws(() => readPage(text), text);
+});
+
+const loadMore = (view, kind = "mine") => {
+  draw(view);
+  click(`feed-more-${kind}`);
+};
+
+test("the line under the cards is a button that loads the next 20 of that search, again until GitHub has listed them all, and then it goes away", async () => {
+  found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
+  found.review = [asked(31)];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.equal(cardIds().length, CAP + 1);
+  assert.ok(globalThis.logs.get("feed-more-mine").some(([k, v]) => k === "role" && v === "button"));
+  const first = globalThis.labels.get("feed-more-mine");
+  assert.match(first, /\b20\b/);
+  assert.match(first, /\b45\b/);
+  assert.ok(!globalThis.ids.includes("feed-more-review"));
+  click("feed-more-mine");
+  assert.deepEqual(store.get(MORE), { mine: "loading" });
+  await tick();
+  assert.equal(pages.length, 1);
+  const [kind, args, options] = pages[0];
+  assert.equal(kind, "mine");
+  assert.deepEqual(args, ["api", "graphql", "-f", `query=${PAGES.mine}`, "-f", "after=20"]);
+  assert.equal(options.on, null);
+  assert.ok(Number.isFinite(options.timeout) && options.timeout > 0);
+  assert.deepEqual(store.get(MORE), {});
+  draw(view);
+  assert.equal(cardIds().length, 2 * CAP + 1);
+  assert.ok(cardIds().includes(away(239)));
+  assert.match(globalThis.labels.get("feed-more-mine"), /\b40\b/);
+  assert.notEqual(globalThis.labels.get("feed-more-mine"), first);
+  loadMore(view);
+  await tick();
+  assert.deepEqual(pages.map(([, a]) => a.at(-1)), ["after=20", "after=40"]);
+  draw(view);
+  assert.equal(cardIds().length, 46);
+  assert.ok(!globalThis.ids.includes("feed-more-mine"));
+  assert.equal(searches.length, 1);
+});
+
+test("Enter on the line loads more, a click in the hover overlay does too, and the open sidebar runs both loads", async () => {
+  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  const { view, focus, tick } = await mount();
+  await tick();
+  focus.focus();
+  draw(view);
+  for (let i = 0; i < 40 && !globalThis.tracked.includes("feed-more-mine"); i++) press(view, "down");
+  assert.ok(globalThis.tracked.includes("feed-more-mine"));
+  press(view, "enter");
+  assert.deepEqual(store.get(MORE), { mine: "loading" });
+  await tick();
+  draw(view);
+  assert.equal(cardIds().length, 30);
+  assert.ok(!globalThis.ids.includes("feed-more-mine"));
+  found.mine = Array.from({ length: 50 }, (_, i) => mine(200 + i));
+  Date.now = () => NOW + EVERY;
+  await tick();
+  shownLayout = tree(RAIL);
+  const peek = await mount("peek");
+  draw(peek.view);
+  click("feed-more-mine");
+  assert.deepEqual(store.get(MORE), { mine: "loading" });
+  const loaded = pages.length;
+  await peek.tick();
+  assert.equal(pages.length, loaded);
+  await tick();
+  assert.equal(pages.length, loaded + 1);
+  assert.equal(searchOf(store.get(SEARCH)).mine.length, 50);
+});
+
+test("while a load runs the line says so, a second press or Enter starts no second load, and neither the regular search nor another load runs beside it", async () => {
+  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  found.review = Array.from({ length: 30 }, (_, i) => asked(400 + i));
+  const { view, focus, tick } = await mount();
+  await tick();
+  const held = [];
+  globalThis.host.exec = ((real) => async (command, args, options) => (Object.values(PAGES).some((q) => args[3] === `query=${q}`)
+    ? new Promise((resolve) => held.push(() => resolve(real(command, args, options))))
+    : real(command, args, options)))(globalThis.host.exec);
+  focus.focus();
+  draw(view);
+  const idle = globalThis.labels.get("feed-more-mine");
+  click("feed-more-mine");
+  await tick();
+  draw(view);
+  assert.notEqual(globalThis.labels.get("feed-more-mine"), idle);
+  assert.equal(textsIn(globalThis.logs.get("feed-more-mine")).join(" "), globalThis.labels.get("feed-more-mine"));
+  click("feed-more-mine");
+  for (let i = 0; i < 80 && !globalThis.tracked.includes("feed-more-mine"); i++) press(view, "down");
+  press(view, "enter");
+  click("feed-more-review");
+  Date.now = () => NOW + 2 * EVERY;
+  await tick();
+  await tick();
+  assert.equal(held.length, 1);
+  assert.equal(searches.length, 1);
+  assert.deepEqual(store.get(MORE), { mine: "loading", review: "loading" });
+  held.shift()();
+  await settle();
+  await tick();
+  assert.equal(held.length, 1);
+  assert.deepEqual(store.get(MORE), { review: "loading" });
+  held.shift()();
+  await settle();
+  await tick();
+  assert.deepEqual(store.get(MORE), {});
+  assert.equal(searches.length, 2);
+  draw(view);
+  assert.equal(cardIds().length, 60);
+});
+
+test("a load that fails keeps every card, starts no retry by itself, says it failed, and a press tries again", async () => {
+  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const idle = globalThis.labels.get("feed-more-mine");
+  for (const [why, answer] of searchFailures) {
+    let failing = true;
+    const real = globalThis.host.exec;
+    globalThis.host.exec = async (command, args, options) => (args[3] === `query=${PAGES.mine}` && failing ? (pages.push(["mine", args, options]), answer()) : real(command, args, options));
+    loadMore(view);
+    await tick();
+    draw(view);
+    assert.equal(cardIds().length, CAP, why);
+    assert.equal(searchOf(store.get(SEARCH)).mine.length, CAP, why);
+    assert.deepEqual(store.get(MORE), { mine: "failed" }, why);
+    assert.notEqual(globalThis.labels.get("feed-more-mine"), idle, why);
+    const tried = pages.length;
+    await tick();
+    assert.equal(pages.length, tried, why);
+    globalThis.host.exec = real;
+    failing = false;
+  }
+  loadMore(view);
+  await tick();
+  draw(view);
+  assert.equal(cardIds().length, 30);
+  assert.deepEqual(store.get(MORE), {});
+});
+
+test("the regular search keeps the number Mike loaded with one more page call of one kind after the first, lists each pull request once when GitHub's pages overlap, and keeps the last good list when a page fails", async () => {
+  found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
+  found.review = [asked(31)];
+  const { view, tick } = await mount();
+  await tick();
+  loadMore(view);
+  await tick();
+  assert.equal(pages.length, 1);
+  found.mine = [mine(199), ...found.mine];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  assert.equal(searches.length, 2);
+  assert.deepEqual(pages.slice(1).map(([kind, a]) => [kind, a.at(-1)]), [["mine", "after=20"]]);
+  draw(view);
+  const ids = cardIds();
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(ids.length, 2 * CAP + 1);
+  assert.ok(ids.includes(away(199)));
+  const overlap = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    const r = await overlap(command, args, options);
+    if (args[3] !== `query=${PAGES.mine}`) return r;
+    const data = JSON.parse(r.stdout);
+    data.data.page.nodes.splice(0, 2, mine(205), mine(206));
+    return { ...r, stdout: JSON.stringify(data) };
+  };
+  Date.now = () => NOW + 2 * EVERY;
+  await tick();
+  draw(view);
+  const again = cardIds();
+  assert.equal(new Set(again).size, again.length);
+  assert.equal(numbers(store.get(SEARCH).mine).length, new Set(numbers(store.get(SEARCH).mine)).size);
+  assert.ok(store.get(SEARCH).mine.length >= 2 * CAP);
+  const good = structuredClone(store.get(SEARCH));
+  globalThis.host.exec = async (command, args, options) => (args[3] === `query=${PAGES.mine}` ? (pages.push(["mine", args, options]), { code: 1, stdout: "", stderr: "gh: timed out" }) : overlap(command, args, options));
+  Date.now = () => NOW + 3 * EVERY;
+  await tick();
+  assert.deepEqual(store.get(SEARCH), good);
+  const calls = searches.length;
+  Date.now = () => NOW + 3 * EVERY + SOON;
+  await tick();
+  assert.equal(searches.length, calls + 1);
+  for (const [, a] of pages) assert.ok([PAGES.mine, PAGES.review].map((q) => `query=${q}`).includes(a[3]));
+});
+
+test("with no press the sidebar asks for no further page, and after a restart it starts with 20 of each search, its saved loads and load states dropped", async () => {
+  found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
+  found.review = Array.from({ length: 45 }, (_, i) => asked(400 + i));
+  const first = await mount();
+  await first.tick();
+  Date.now = () => NOW + EVERY;
+  await first.tick();
+  assert.equal(pages.length, 0);
+  assert.equal(searches.length, 2);
+  store.set(SEARCH, { me: "mike", mine: Array.from({ length: 40 }, (_, i) => saved(200 + i)), review: [saved(400)], total: { mine: 45, review: 45 }, done: { mine: false, review: false } });
+  store.set(MORE, { mine: "loading", review: "failed" });
+  const { view, tick } = await mount();
+  assert.deepEqual(store.get(MORE), {});
+  assert.equal(store.get(SEARCH).mine.length, CAP);
+  assert.equal(view.search.shown().mine.length, CAP);
+  Date.now = () => NOW + 2 * EVERY;
+  await tick();
+  draw(view);
+  assert.equal(pages.length, 0);
+  assert.equal(cardIds().length, 2 * CAP);
+  assert.match(globalThis.labels.get("feed-more-mine"), /\b20\b/);
+});
+
+test("a pull request a load brings in shows under its chip and project, in the rail, with its author's avatar, and takes the card of the checkout that has its branch", async () => {
+  repos["/wt/shop/feature"].remotes = SHOP_REMOTE;
+  found.mine = [...Array.from({ length: CAP }, (_, i) => mine(200 + i)), mine(412, { url: "https://github.com/acme/shop/pull/412", title: "Port the parser" }), mine(413, { author: { login: "lena" }, assignees: [], title: "Later" })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(!cardIds().includes(CARD));
+  loadMore(view);
+  await tick();
+  await tick();
+  draw(view);
+  assert.ok(cardIds().includes(CARD));
+  assert.equal(sectionOf(CARD), "section-working");
+  assert.ok(cardIds().includes(away(413)));
+  assert.ok(downloads.some(([a]) => a.at(-1).startsWith("https://github.com/lena.png")));
+  click("filter-review");
+  draw(view);
+  assert.ok(!cardIds().includes(away(413)));
+  click("filter-mine");
+  store.set("glass-sidebar.project", "web");
+  draw(view);
+  assert.ok(cardIds().includes(away(413)));
+  assert.ok(!cardIds().includes(CARD));
+  store.set("glass-sidebar.project", null);
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.ok(globalThis.ids.includes(`rail-pr-${JSON.stringify([urlOf(413)])}`));
+});
+
+test("the details read asks about at most as many pull requests in one call as two full searches, and still asks about every one", async () => {
+  found.mine = Array.from({ length: 50 }, (_, i) => mine(200 + i));
+  found.review = Array.from({ length: 50 }, (_, i) => asked(400 + i));
+  const { view, tick } = await mount();
+  await tick();
+  loadMore(view, "mine");
+  await tick();
+  loadMore(view, "review");
+  await tick();
+  loadMore(view, "mine");
+  await tick();
+  loadMore(view, "review");
+  await tick();
+  lookups = [];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  await tick();
+  assert.ok(lookups.length >= 3);
+  const ids = lookups.flatMap(([args]) => args.filter((a, i) => args[i - 1] === "-f" && /^i\d+=/.test(a)).map((a) => a.split("=")[1]));
+  for (const [args] of lookups) assert.ok(args.filter((a) => /^i\d+=/.test(a)).length <= BATCH);
+  assert.equal(BATCH, 2 * CAP);
+  assert.deepEqual(new Set(ids), new Set([...found.mine, ...found.review].map((pr) => pr.id)));
+});
+
+test("one press makes one page call and takes fewer than 20 new ones when a pull request that moved up repeats on the next page", async () => {
+  found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
+  const { view, tick } = await mount();
+  await tick();
+  found.mine = [mine(225), ...found.mine.filter((pr) => pr.number !== 225)];
+  loadMore(view);
+  await tick();
+  await tick();
+  assert.equal(pages.length, 1);
+  draw(view);
+  const ids = cardIds();
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(ids.length <= 2 * CAP);
+  assert.ok(ids.length > CAP);
+  assert.ok(globalThis.ids.includes("feed-more-mine"));
+});
+
+test("a press before any search has answered waits for the search and then makes one page call", async () => {
+  store.set(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(200 + i)), review: [], total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
+  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  const held = [];
+  globalThis.host.exec = ((real) => async (command, args, options) => (args[3] === `query=${QUERY}` && !held.length
+    ? new Promise((resolve) => held.push(() => resolve(real(command, args, options))))
+    : real(command, args, options)))(globalThis.host.exec);
+  const { view, tick } = await mount();
+  loadMore(view);
+  await tick();
+  await tick();
+  assert.equal(held.length, 1);
+  assert.equal(pages.length, 0);
+  assert.deepEqual(store.get(MORE), { mine: "loading" });
+  held[0]();
+  await settle();
+  await tick();
+  await tick();
+  assert.equal(pages.length, 1);
+  assert.deepEqual(pages[0][1].at(-1), "after=20");
+  assert.deepEqual(store.get(MORE), {});
+  draw(view);
+  assert.equal(cardIds().length, 30);
+});
+
+test("a press that waits for a search fails when the search fails, another press waits again, and a later good search runs the load", async () => {
+  store.set(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(200 + i)), review: [], total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
+  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  const recover = failSearch(searchFailures[3][1]);
+  const { view, tick } = await mount();
+  draw(view);
+  const idle = globalThis.labels.get("feed-more-mine");
+  click("feed-more-mine");
+  assert.deepEqual(store.get(MORE), { mine: "loading" });
+  await tick();
+  Date.now = () => NOW + SOON;
+  await tick();
+  assert.equal(searches.length, 2);
+  assert.equal(pages.length, 0);
+  assert.deepEqual(store.get(MORE), { mine: "failed" });
+  draw(view);
+  assert.notEqual(globalThis.labels.get("feed-more-mine"), idle);
+  click("feed-more-mine");
+  assert.deepEqual(store.get(MORE), { mine: "loading" });
+  recover();
+  Date.now = () => NOW + 2 * SOON;
+  await tick();
+  await tick();
+  assert.equal(pages.length, 1);
+  assert.deepEqual(store.get(MORE), {});
+  draw(view);
+  assert.equal(cardIds().length, 30);
+});
+
+test("pressing until GitHub's next page is empty hides the line even while its count stays above what it lists", async () => {
+  found.mine = Array.from({ length: 25 }, (_, i) => mine(200 + i));
+  found.total = { mine: 30 };
+  const { view, tick } = await mount();
+  await tick();
+  loadMore(view);
+  await tick();
+  draw(view);
+  assert.equal(cardIds().length, 25);
+  assert.ok(globalThis.ids.includes("feed-more-mine"));
+  loadMore(view);
+  await tick();
+  draw(view);
+  assert.equal(pages.length, 2);
+  assert.equal(cardIds().length, 25);
+  assert.ok(!globalThis.ids.includes("feed-more-mine"));
+});
+
+test("a refresh that succeeds clears the failed state of both searches' lines", async () => {
+  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  found.review = Array.from({ length: 30 }, (_, i) => asked(400 + i));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const idle = { mine: globalThis.labels.get("feed-more-mine"), review: globalThis.labels.get("feed-more-review") };
+  const real = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => (Object.values(PAGES).some((q) => args[3] === `query=${q}`) ? { code: 1, stdout: "", stderr: "gh: timed out" } : real(command, args, options));
+  loadMore(view, "mine");
+  await tick();
+  loadMore(view, "review");
+  await tick();
+  assert.deepEqual(store.get(MORE), { mine: "failed", review: "failed" });
+  globalThis.host.exec = real;
+  Date.now = () => NOW + EVERY;
+  await tick();
+  assert.deepEqual(store.get(MORE), {});
+  draw(view);
+  assert.deepEqual({ mine: globalThis.labels.get("feed-more-mine"), review: globalThis.labels.get("feed-more-review") }, idle);
+});
+
+test("a load makes the details read due at once, so the loaded pull requests are asked about without waiting for the clock", async () => {
+  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  assert.equal(lookups.length, 1);
+  loadMore(view);
+  await tick();
+  await tick();
+  assert.equal(lookups.length, 3);
+  assert.equal(lookups[1][0].filter((a) => /^i\d+=/.test(a)).length, CAP);
+  assert.deepEqual(lookups[2][0].filter((a) => /^i\d+=/.test(a)), Array.from({ length: 10 }, (_, i) => `i${i}=PR_${220 + i}`));
+});
+
+test("with no press, two full searches and a local pull request are asked about in one details call, as before", async () => {
+  prs.feature = [open(412)];
+  found.mine = Array.from({ length: CAP }, (_, i) => mine(200 + i));
+  found.review = Array.from({ length: CAP }, (_, i) => asked(400 + i));
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  assert.equal(lookups.length, 1);
+  assert.equal(lookups[0][0].filter((a) => /^i\d+=/.test(a)).length, 2 * CAP + 1);
+});
+
+test("the details of every batch reach their cards, and a batch that fails leaves the marks of the other", async () => {
+  found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
+  threads.PR_205 = detail([false], 0);
+  threads.PR_225 = detail([false], 0);
+  const { view, tick } = await mount();
+  await tick();
+  loadMore(view);
+  await tick();
+  await tick();
+  assert.ok(lookups.some(([args]) => args.includes("i0=PR_220")));
+  draw(view);
+  const [words] = counted("threads", 1);
+  for (const n of [205, 225]) assert.ok(globalThis.labels.get(away(n)).includes(words), String(n));
+  const real = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => (command === "gh" && args.includes("i0=PR_220") ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: timed out" }) : real(command, args, options));
+  Date.now = () => NOW + EVERY;
+  await tick();
+  await tick();
+  draw(view);
+  assert.ok(globalThis.labels.get(away(205)).includes(words));
+  assert.ok(!globalThis.labels.get(away(225)).includes(words));
 });
 
 test("a card whose agent needs Mike shows under every chip, whichever kind it is, and the other kinds' cards do not", () => {
