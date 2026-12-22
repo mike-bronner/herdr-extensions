@@ -452,7 +452,7 @@ export default class GlassSidebar extends View {
   }
 
   filters(t, feed, filter, project, colors) {
-    return h_flex().id("glass-sidebar-filters").flex_none().gap(6).items_center()
+    return h_flex().id("glass-sidebar-filters").flex_none().gap(6).items_center().justify_between()
       .child(this.chips(t, feed, filter))
       .child(this.projectPill(t, project, colors));
   }
