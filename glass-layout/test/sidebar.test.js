@@ -68,7 +68,7 @@ const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, collapsed, countText, expand, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
-const { Checkouts, RETRY, WAIT, readWorktrees, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
+const { Checkouts, LINKS, RETRY, WAIT, readLinks, readWorktrees, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { CAP, DETAILS, EVERY, PULLS, QUERY, RETRY: SOON, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
@@ -91,6 +91,7 @@ const gitAnswer = (args, hit) => {
   if (args[0] === "worktree") return { code: 0, stdout: porcelain(hit), stderr: "" };
   if (args[0] === "symbolic-ref") return hit.head ? { code: 0, stdout: `${hit.head}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
   if (args[0] === "remote") return { code: 0, stdout: hit.remotes ?? "", stderr: "" };
+  if (args[0] === "config") return hit.links ? { code: 0, stdout: hit.links, stderr: "" } : { code: 1, stdout: "", stderr: "" };
   return { code: 0, stdout: args.includes("--show-toplevel") ? `${hit.top}\n` : `${hit.dir}\n${hit.common}\n`, stderr: "" };
 };
 
@@ -709,7 +710,7 @@ test("in the rail each repo card shows one bar per checkout", async () => {
   assert.deepEqual(globalThis.ids.filter((id) => id?.startsWith("rail-bar-")), [`rail-bar-${MAIN}`, `rail-bar-${TREE}`, "rail-bar-s2", "rail-bar-s3"]);
 });
 
-test("each place is asked of git once, on its own machine, four reads per place each with a time limit shorter than Herdr's default, and a mod pane asks where its space's first terminal is", async () => {
+test("each place is asked of git once, on its own machine, five reads per place each with a time limit shorter than Herdr's default, and a mod pane asks where its space's first terminal is", async () => {
   liveSpaces[1].machine = "studio";
   livePanes.push({ pane: "m1", tab: "a1", terminal: null, mod: "files", title: "files", name: null, focused: false });
   livePanes.push({ pane: "m2", tab: "c1", terminal: null, mod: "files", title: "files", name: null, focused: false });
@@ -719,18 +720,18 @@ test("each place is asked of git once, on its own machine, four reads per place 
   assert.deepEqual(asked.filter(([, flag]) => flag === "--show-toplevel").map(([, , cwd, on]) => [cwd, on]).sort(), [
     ["/home/u", "studio"], ["/n", null], ["/r/shop", null], ["/wt/shop/feature", "studio"],
   ]);
-  assert.equal(asked.length, 16);
+  assert.equal(asked.length, 20);
   for (const cwd of ["/home/u", "/n", "/r/shop", "/wt/shop/feature"]) {
-    assert.deepEqual(asked.filter((a) => a[2] === cwd).map(([, flag]) => flag).sort(), ["--git-common-dir", "--show-toplevel", "-v", "HEAD"], cwd);
+    assert.deepEqual(asked.filter((a) => a[2] === cwd).map(([, flag]) => flag).sort(), ["--git-common-dir", "--show-toplevel", "-v", "HEAD", LINKS].sort(), cwd);
   }
   assert.ok(asked.every(([command]) => command === "git"));
   assert.ok(WAIT > 0 && WAIT < 30000);
   assert.ok(looks.every(([, , options]) => options.timeout === WAIT));
   await tick();
   await tick();
-  const listed = looks.filter(([, args]) => args[0] === "worktree");
-  assert.equal(looks.length - listed.length, 16);
-  assert.deepEqual(listed.map(([command, args, { cwd, on, timeout }]) => [command, args, cwd, on, timeout]).sort(), [
+  assert.deepEqual(looks.slice(20).map(([command, args, { cwd, on, timeout }]) => [command, args, cwd, on, timeout]).sort(), [
+    ["git", ["config", "-z", "--get-regexp", LINKS], "/r/shop", null, WAIT],
+    ["git", ["config", "-z", "--get-regexp", LINKS], "/wt/shop/feature", "studio", WAIT],
     ["git", ["worktree", "list", "--porcelain", "-z"], "/r/shop", null, WAIT],
     ["git", ["worktree", "list", "--porcelain", "-z"], "/wt/shop/feature", "studio", WAIT],
   ]);
@@ -854,7 +855,7 @@ test("while git has not answered for one place, a folder opened since still reso
   assert.ok(inRepo("p8"));
   assert.ok(!inRepo("p4"));
   assert.equal(askedAt("/r/shop"), 1);
-  assert.equal(git.waiting(), 4);
+  assert.equal(git.waiting(), 5);
   git.release("/r/shop");
   await settle();
   await tick();
@@ -871,14 +872,14 @@ test("git is asked about at most six places at once, and a place that answers fr
   const { tick } = await mount();
   const asking = () => folders.filter((cwd) => askedAt(cwd) > 0);
   assert.equal(asking().length, 6);
-  assert.equal(git.waiting(), 24);
+  assert.equal(git.waiting(), 30);
   await tick();
   assert.equal(asking().length, 6);
   git.release(asking()[0]);
   await settle();
   await tick();
   assert.equal(asking().length, 7);
-  assert.equal(git.waiting(), 24);
+  assert.equal(git.waiting(), 30);
   assert.ok(folders.every((cwd) => askedAt(cwd) <= 1));
 });
 
@@ -898,7 +899,7 @@ test("a place due to be asked again waits while six places are held, and is aske
   livePanes = [...livePanes, ...folders.map((cwd, i) => pane(`f${i}`, "a1", { cwd, status: "idle" }))];
   await tick();
   assert.ok(folders.every((cwd) => askedAt(cwd) === 1));
-  assert.equal(git.waiting(), 24);
+  assert.equal(git.waiting(), 30);
   Date.now = () => NOW + RETRY;
   await tick();
   assert.equal(askedAt("/f/6"), 1);
@@ -4693,7 +4694,8 @@ function gitDouble(state = {}) {
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
   globalThis.host.exec = async (command, args, options) => {
     const verb = args?.[0];
-    const mine_ = command === "test" || ["check-ref-format", "fetch", "merge-base", "merge", "update-ref", "config", "branch"].includes(verb)
+    const looking = verb === "config" && args.includes("--get-regexp") && !Object.hasOwn(s.trees, options?.cwd);
+    const mine_ = !looking && (command === "test" || ["check-ref-format", "fetch", "merge-base", "merge", "update-ref", "config", "branch"].includes(verb))
       || (verb === "rev-parse" && args.includes("--verify")) || (verb === "worktree" && args[1] === "add") || Object.hasOwn(s.trees, options?.cwd) || Object.hasOwn(s.tops ?? {}, options?.cwd);
     if (!mine_) return real(command, args, options);
     calls.push([command, args, options?.cwd, options?.timeout]);
@@ -4708,10 +4710,18 @@ function gitDouble(state = {}) {
     if (verb === "worktree" && args[1] === "list") return ok(porcelain(s.trees[options.cwd] ?? []));
     if (verb === "remote") return ok(s.remotes[options.cwd] ?? "");
     if (verb === "rev-parse" && args.includes("--show-toplevel")) return ok(`${s.tops[options.cwd]}\n`);
+    if (verb === "fetch" && args.includes("--porcelain")) {
+      return s.remote ? ok(`* ${"0".repeat(40)} ${s.remote} FETCH_HEAD\n`) : { code: 128, stdout: "", stderr: `fatal: couldn't find remote ref ${args.at(-1)}` };
+    }
     if (verb === "rev-parse") {
       const ref = args.find((a) => a.startsWith("refs/"));
-      const sha = ref.startsWith("refs/remotes/") ? s.remote : s.local;
+      const sha = !ref ? (args.at(-1) === `${s.remote}^{commit}` ? s.remote : null) : ref.startsWith("refs/remotes/") ? s.remote : s.local;
       return sha ? ok(`${sha}\n`) : { code: 1, stdout: "", stderr: "" };
+    }
+    if (verb === "config" && args.includes("--get-regexp")) {
+      const urls = (s.remotes[options.cwd] ?? "").split("\n").filter((l) => l.endsWith("(fetch)")).map((l) => [`remote.${l.split(/\s+/)[0]}.url`, l.split(/\s+/)[1]]);
+      const all = [...urls, ...Object.entries(s.config)].filter(([key]) => new RegExp(args.at(-1)).test(key));
+      return all.length ? ok(all.map(([key, value]) => `${key}\n${value}\0`).join("")) : { code: 1, stdout: "", stderr: "" };
     }
     if (verb === "merge-base") {
       const [older, newer] = args.slice(2);
@@ -5110,18 +5120,268 @@ test("a branch name that could act as an option, or that git refuses, reaches no
   }
 });
 
-test("a pull request from a fork, or from a repo with no clone, still opens in the browser and says so", async () => {
+test("a pull request whose repo has no clone, from a fork or not, still opens in the browser and says so", async () => {
   const git = gitDouble();
-  await withClone([fixParser({ isCrossRepository: true }), mine(8, { url: urlOf(8, "acme/api"), headRefName: "fix/parser" })]);
-  for (const id of [away(7), away(8, "acme/api")]) {
+  await withClone([mine(8, { url: urlOf(8, "acme/api"), headRefName: "fix/parser" }), mine(9, { url: urlOf(9, "acme/api"), headRefName: "fix/parser", isCrossRepository: true })]);
+  for (const id of [away(8, "acme/api"), away(9, "acme/api")]) {
     assert.ok(globalThis.logs.has(`${id}-away`) && !globalThis.logs.has(`${id}-worktree`), id);
     assert.ok(globalThis.labels.get(id).includes(AWAY) && !globalThis.labels.get(id).includes(WORKTREE), id);
     click(id);
   }
   await settle();
-  assert.deepEqual(opened, [urlOf(7), urlOf(8, "acme/api")]);
+  assert.deepEqual(opened, [urlOf(8, "acme/api"), urlOf(9, "acme/api")]);
   assert.deepEqual(git.calls, []);
   assert.deepEqual(commands, []);
+});
+
+const FORK_TREE = "/Users/m/wt/web/pr-7";
+const forkPull = (extra = {}) => fixParser({ isCrossRepository: true, ...extra });
+const LINK = (remote = "origin", merge = "refs/pull/7/head") => ({ "branch.pr-7.remote": remote, "branch.pr-7.merge": merge });
+const FORK_WRITES = [["config", "--replace-all", "branch.pr-7.remote", "origin"], ["config", "--replace-all", "branch.pr-7.merge", "refs/pull/7/head"]];
+const linksText = (entries) => Object.entries(entries).map(([key, value]) => `${key}\n${value}\0`).join("");
+const LINKED = linksText({ ...LINK(), "remote.origin.url": "git@github.com:Acme/Web.git" });
+
+async function clickFork(state, pull = forkPull()) {
+  notes.length = 0;
+  commands.length = 0;
+  opened.length = 0;
+  const git = gitDouble({ remote: PUSHED, ...state });
+  const mounted = await withClone([pull]);
+  click(away(7));
+  await settle();
+  return { git, ...mounted };
+}
+
+test("a link from a pr-<number> branch to its pull request needs the branch to track refs/pull/<number>/head on one remote whose address names the repo", () => {
+  const url = { "remote.origin.url": "git@github.com:Acme/Web.git", "remote.mine.url": "https://github.com/mike/web.git", "remote.my.fork.url": "https://github.com/acme/web" };
+  const links = (entries) => [...readLinks(linksText({ ...url, ...entries }))];
+  assert.deepEqual(links(LINK()), [["pr-7", "acme/web"]]);
+  assert.deepEqual(links(LINK("my.fork")), [["pr-7", "acme/web"]]);
+  assert.deepEqual(links(LINK("mine")), [["pr-7", "mike/web"]]);
+  for (const [why, entries] of [
+    ["another pull request's head", LINK("origin", "refs/pull/8/head")],
+    ["a branch of the repo", LINK("origin", "refs/heads/pr-7")],
+    ["a local branch", LINK(".", "refs/pull/7/head")],
+    ["a remote with no address", LINK("gone")],
+    ["no remote", { "branch.pr-7.merge": "refs/pull/7/head" }],
+    ["two heads", null],
+  ]) {
+    const text = entries ? linksText({ ...url, ...entries }) : `${linksText({ ...url, ...LINK() })}branch.pr-7.merge\nrefs/pull/9/head\0`;
+    assert.deepEqual([...readLinks(text)], [], why);
+  }
+  assert.deepEqual([...readLinks("")], []);
+  assert.deepEqual([...readLinks(linksText({ "remote.disk.url": "/srv/web", "branch.pr-7.remote": "disk", "branch.pr-7.merge": "refs/pull/7/head" }))], []);
+});
+
+test("a click on a fork's card whose repo has a clone fetches the pull request's head from the base repo with no destination, makes the branch pr-<number> at that commit in a worktree that tracks the head, and opens one new space there", async () => {
+  const { git, view } = await clickFork({});
+  assert.deepEqual(opened, []);
+  assert.deepEqual(git.verbs(), ["check-ref-format", "worktree list", "remote", "test", "rev-parse", "fetch", "rev-parse", "worktree add", "config", "config", "config", "config"]);
+  assert.deepEqual(git.calls.find(([, args]) => args[0] === "check-ref-format")[1], ["check-ref-format", "refs/heads/pr-7"]);
+  assert.deepEqual(git.calls.find(([, args]) => args[0] === "fetch").slice(1), [["fetch", "--porcelain", "--no-tags", "origin", "refs/pull/7/head"], WEB, FETCH]);
+  assert.deepEqual(git.calls.find(([command]) => command === "test")[1], ["-e", FORK_TREE]);
+  assert.deepEqual(git.calls.find(([, args]) => args[1] === "add").slice(1), [["worktree", "add", "--no-track", "-b", "pr-7", FORK_TREE, PUSHED], WEB, ADD]);
+  assert.deepEqual(configWrites(git), FORK_WRITES);
+  assert.deepEqual(git.state.config, LINK());
+  assert.deepEqual(commands, [["space.new", { folder: FORK_TREE, machine: "" }]]);
+  assert.deepEqual(notes, []);
+  draw(view);
+  assert.ok(globalThis.logs.has(`${away(7)}-opening`));
+});
+
+test("a fork's branch named as a branch of the repo reaches no git command: nothing fetches into, checks out, reads or writes a local or remote-tracking branch of that name, and a worktree on it is not taken for the pull request's", async () => {
+  for (const name of ["fix/parser", "main"]) {
+    const { git } = await clickFork({ trees: { [WEB]: [[WEB, "main"], ["/Users/m/wt/web/fix-parser", "fix/parser"]] } }, forkPull({ headRefName: name }));
+    assert.ok(!git.calls.some(([, args]) => args.some((a) => a.includes(name) || a.includes("refs/remotes") || a.includes(":"))), name);
+    assert.deepEqual(configWrites(git), FORK_WRITES, name);
+    assert.deepEqual(commands, [["space.new", { folder: FORK_TREE, machine: "" }]], name);
+  }
+});
+
+test("an existing pr-<number> branch that tracks the pull request's head is opened as the repo's own branches are: worktree first, fast-forwarded when only behind, kept with a notice when GitHub has newer commits too, and an existing worktree is opened as it is", async () => {
+  const behind = await clickFork({ local: LOCAL, older: [[LOCAL, PUSHED]], config: LINK() });
+  const verbs = behind.git.verbs();
+  assert.ok(verbs.indexOf("worktree add") < verbs.indexOf("fetch"));
+  assert.deepEqual(behind.git.calls.find(([, args]) => args[1] === "add")[1], ["worktree", "add", FORK_TREE, "pr-7"]);
+  assert.deepEqual(behind.git.calls.filter(([, args]) => args[0] === "merge").map(([, args, cwd]) => [args, cwd]), [[["merge", "--ff-only", PUSHED], FORK_TREE]]);
+  assert.deepEqual(configWrites(behind.git), []);
+  assert.deepEqual(notes, []);
+  assert.deepEqual(commands, [["space.new", { folder: FORK_TREE, machine: "" }]]);
+  const diverged = await clickFork({ local: LOCAL, config: LINK() });
+  assert.ok(!diverged.git.verbs().some((v) => ["merge", "update-ref"].includes(v)));
+  assert.ok(!forced(diverged.git));
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "warning");
+  assert.ok(notes[0].body.includes("pr-7"));
+  assert.deepEqual(commands, [["space.new", { folder: FORK_TREE, machine: "" }]]);
+  const upstream = await clickFork({ local: PUSHED, config: LINK("up"), remotes: { [WEB]: `${WEB_REMOTE}up\tgit@github.com:Acme/Web.git (fetch)\n` } });
+  assert.deepEqual(configWrites(upstream.git), FORK_WRITES);
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].body.includes("up/pull/7/head") && notes[0].body.includes("origin/pull/7/head"));
+  const there = await clickFork({ local: PUSHED, config: LINK(), trees: { [WEB]: [[WEB, "main"], ["/Users/m/elsewhere/pr-7", "pr-7"]] } });
+  assert.deepEqual(there.git.verbs(), ["check-ref-format", "worktree list", "config"]);
+  assert.deepEqual(commands, [["space.new", { folder: "/Users/m/elsewhere/pr-7", machine: "" }]]);
+});
+
+test("a local pr-<number> branch that does not track that pull request's head on its repo is left untouched, its worktree is not opened, and the click ends in a message that says why and can be tried again", async () => {
+  for (const [why, config] of [
+    ["tracks nothing", {}],
+    ["tracks a branch", LINK("origin", "refs/heads/pr-7")],
+    ["tracks another pull request", LINK("origin", "refs/pull/8/head")],
+    ["tracks another repo", LINK("mine")],
+  ]) {
+    for (const trees of [{ [WEB]: [[WEB, "main"]] }, { [WEB]: [[WEB, "main"], ["/Users/m/elsewhere/pr-7", "pr-7"]] }]) {
+      const { git, view } = await clickFork({ local: LOCAL, config: { ...config }, trees, remotes: { [WEB]: `${WEB_REMOTE}mine\tgit@github.com:mike/web.git (fetch)\n` } });
+      const label = `${why} ${trees[WEB].length}`;
+      assert.ok(!git.verbs().some((v) => ["fetch", "worktree add", "merge", "update-ref", "branch"].includes(v)), label);
+      assert.deepEqual(configWrites(git), [], label);
+      assert.deepEqual(git.state.config, config, label);
+      assert.deepEqual(commands, [], label);
+      assert.equal(notes.length, 1, label);
+      assert.equal(notes[0].level, "error", label);
+      assert.ok(notes[0].body.includes("pr-7") && notes[0].body.includes("#7"), label);
+      assert.deepEqual(store.get(OPENING), {}, label);
+      draw(view);
+      assert.ok(globalThis.logs.has(`${away(7)}-worktree`), label);
+    }
+  }
+});
+
+test("when git cannot read which branch a pr-<number> tracks, a click on a fork's card ends in a message with git's reason, makes and changes nothing, and can be tried again", async () => {
+  for (const trees of [{ [WEB]: [[WEB, "main"]] }, { [WEB]: [[WEB, "main"], ["/Users/m/elsewhere/pr-7", "pr-7"]] }]) {
+    const { git, view } = await clickFork({ local: LOCAL, config: LINK(), trees, fail: (command, args) => args.includes("--get-regexp") ? "fatal: bad config line 3" : null });
+    const label = String(trees[WEB].length);
+    assert.ok(!git.verbs().some((v) => ["fetch", "worktree add", "merge"].includes(v)), label);
+    assert.deepEqual(configWrites(git), [], label);
+    assert.deepEqual(commands, [], label);
+    assert.equal(notes.length, 1, label);
+    assert.equal(notes[0].level, "error", label);
+    assert.ok(notes[0].body.includes("bad config line 3"), label);
+    git.state.fail = null;
+    draw(view);
+    click(away(7));
+    await settle();
+    assert.equal(commands.length, 1, label);
+  }
+});
+
+test("while git cannot read which branches track a pull request's head, a fork's worktree is not its card, and the read is asked again after a minute", async () => {
+  const SHOP_FORK = "/wt/shop/pr-33", links = linksText({ "branch.pr-33.remote": "origin", "branch.pr-33.merge": "refs/pull/33/head", "remote.origin.url": "git@github.com:Acme/Shop.git" });
+  for (const at of ["/r/shop", "/wt/shop/feature"]) Object.assign(repos[at], { remotes: SHOP_REMOTE, links });
+  repos[SHOP_FORK] = { top: SHOP_FORK, dir: "/r/shop/.git/worktrees/pr-33", common: "/r/shop/.git", head: "refs/heads/pr-33", links };
+  found.mine = [mine(33, { url: "https://github.com/acme/shop/pull/33", headRefName: "main", isCrossRepository: true })];
+  let broken = true;
+  const real = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (!broken || !args?.includes("--get-regexp")) return real(command, args, options);
+    looks.push([command, args, options]);
+    return { code: 128, stdout: "", stderr: "fatal: bad config line 3" };
+  };
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  const card = `card-${headKey(SHOP, "pr-33")}`, reads = () => looks.filter(([, args]) => args.includes("--get-regexp")).length;
+  assert.ok(!globalThis.ids.includes(card));
+  assert.equal(sectionOf(`card-${JSON.stringify(["https://github.com/acme/shop/pull/33"])}`), "away");
+  const failed = reads();
+  broken = false;
+  Date.now = () => NOW + RETRY - 1;
+  await tick();
+  assert.equal(reads(), failed);
+  Date.now = () => NOW + RETRY;
+  await tick();
+  await tick();
+  assert.ok(reads() > failed);
+  draw(view);
+  assert.equal(sectionOf(card), "section-idle");
+});
+
+test("a fork's card that opens a worktree shows the terminal mark and promises a worktree, shows it is opening while the work runs and after, ignores repeated clicks, and after a failure names git's reason and can be tried again", async () => {
+  let failing = true;
+  const git = gitDouble({ remote: PUSHED, fail: (command, args) => failing && args[0] === "fetch" ? "fatal: couldn't find remote ref refs/pull/7/head" : null });
+  const { view } = await withClone([forkPull()]);
+  const id = away(7), key = JSON.stringify([urlOf(7)]);
+  assert.ok(globalThis.logs.has(`${id}-worktree`) && !globalThis.logs.has(`${id}-away`));
+  assert.ok(globalThis.labels.get(id).includes(WORKTREE) && !globalThis.labels.get(id).includes(AWAY));
+  click(id);
+  await settle();
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "error");
+  assert.match(notes[0].body, /refs\/pull\/7\/head/);
+  assert.deepEqual(commands, []);
+  assert.deepEqual(store.get(OPENING), {});
+  failing = false;
+  git.state.hold = (command, args) => args[0] === "worktree" && args[1] === "add";
+  draw(view);
+  click(id);
+  await settle();
+  draw(view);
+  assert.ok(globalThis.logs.has(`${id}-opening`));
+  assert.ok(globalThis.labels.get(id).includes(OPENING_WORDS));
+  click(id);
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.ok(globalThis.logs.has(`rail-pr-opening-${key}`));
+  click(`rail-pr-${key}`);
+  await settle();
+  assert.equal(git.verbs().filter((v) => v === "worktree add").length, 1);
+  git.state.release();
+  await settle();
+  assert.deepEqual(commands, [["space.new", { folder: FORK_TREE, machine: "" }]]);
+  draw(view);
+  assert.ok(globalThis.logs.has(`rail-pr-opening-${key}`));
+  click(`rail-pr-${key}`);
+  await settle();
+  assert.equal(commands.length, 1);
+});
+
+test("once a pane in the new worktree is on pr-<number> and the branch tracks the pull request's head, the fork's card is local and leaves On GitHub only, and a pane on a pr-<number> branch that tracks nothing does not make it local", async () => {
+  for (const linked of [false, true]) {
+    const { view, tick } = await clickFork({});
+    repos[FORK_TREE] = { top: FORK_TREE, dir: `${WEB}/.git/worktrees/pr-7`, common: `${WEB}/.git`, head: "refs/heads/pr-7", remotes: WEB_REMOTE, ...(linked && { links: LINKED }) };
+    liveSpaces.push({ id: "s9", name: "pr-7", active: false, machine: null, folder: FORK_TREE, tabs: [{ id: "n1", active: true }] });
+    livePanes.push(pane("p9", "n1", { cwd: FORK_TREE, branch: "pr-7" }));
+    await tick();
+    await tick();
+    draw(view);
+    const local = `card-${headKey(JSON.stringify([null, `${WEB}/.git`]), "pr-7")}`;
+    assert.equal(globalThis.ids.includes(local), linked, String(linked));
+    assert.equal(globalThis.ids.includes(away(7)), !linked, String(linked));
+    if (linked) {
+      assert.notEqual(sectionOf(local), "away");
+      assert.deepEqual(store.get(OPENING), {});
+      assert.ok(globalThis.labels.get(local).includes("pr-7"));
+    }
+    liveSpaces.pop();
+    livePanes.pop();
+    delete repos[FORK_TREE];
+  }
+});
+
+test("a fork's worktree with no pane, in a repo open in Herdr, is the pull request's local card after a restart only while its pr-<number> branch tracks that pull request's head, and a click opens a new space there", async () => {
+  const SHOP_FORK = "/wt/shop/pr-33", SHOP_LINKED = linksText({ "branch.pr-33.remote": "origin", "branch.pr-33.merge": "refs/pull/33/head", "remote.origin.url": "git@github.com:Acme/Shop.git" });
+  for (const links of [SHOP_LINKED, linksText({ "branch.pr-33.remote": "origin", "branch.pr-33.merge": "refs/heads/pr-33" }), null]) {
+    repos["/r/shop"].remotes = SHOP_REMOTE;
+    repos["/r/shop"].links = links;
+    repos["/wt/shop/feature"].remotes = SHOP_REMOTE;
+    repos["/wt/shop/feature"].links = links;
+    repos[SHOP_FORK] = { top: SHOP_FORK, dir: "/r/shop/.git/worktrees/pr-33", common: "/r/shop/.git", head: "refs/heads/pr-33", links };
+    found.mine = [mine(33, { url: "https://github.com/acme/shop/pull/33", headRefName: "main", isCrossRepository: true })];
+    commands = [];
+    const { view, tick } = await mount();
+    await tick();
+    await tick();
+    draw(view);
+    const card = `card-${headKey(SHOP, "pr-33")}`, linked = links === SHOP_LINKED;
+    assert.equal(globalThis.ids.includes(card), linked, String(links));
+    assert.equal(sectionOf(`card-${JSON.stringify(["https://github.com/acme/shop/pull/33"])}`) === "away", !linked, String(links));
+    if (linked) {
+      assert.equal(sectionOf(card), "section-idle");
+      click(card);
+      assert.deepEqual(commands, [["space.new", { folder: SHOP_FORK, machine: "" }]]);
+    }
+  }
 });
 
 test("a card that opens a worktree shows a terminal mark, not the browser mark, and its spoken label promises a worktree, not the browser, in the list, the rail and the hover overlay", async () => {

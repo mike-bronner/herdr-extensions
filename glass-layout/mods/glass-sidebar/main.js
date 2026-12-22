@@ -36,7 +36,7 @@ const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(ca
   diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.opening ? OPENING_WORDS : card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
 const awayWords = card => worktreeable(card) ? WORKTREE : AWAY;
 const absolute = path => typeof path === "string" && path.startsWith("/");
-const askOf = ask => ask && typeof ask.repo === "string" && typeof ask.branch === "string" && Number.isInteger(ask.number) && Array.isArray(ask.clones)
+const askOf = ask => ask && typeof ask.repo === "string" && typeof ask.fork === "boolean" && (ask.fork || typeof ask.branch === "string") && Number.isInteger(ask.number) && Array.isArray(ask.clones)
   && ask.clones.length > 0 && ask.clones.every(c => absolute(c?.path) && typeof c.name === "string") ? ask : null;
 const openingOf = (saved = shared(OPENING)) => saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
 const opened = saved => Boolean(saved) && typeof saved === "object" && Object.hasOwn(saved, "opened");
@@ -166,7 +166,7 @@ export default class GlassSidebar extends View {
     if (!card.url) return card.place ? () => run("space.new", { folder: card.place.folder, machine: card.place.machine ?? "" }) : () => showPane(card.lead);
     if (!worktreeable(card)) return cx => cx.open_url(card.url);
     return cx => {
-      setShared(OPENING, { ...openingOf(), [card.url]: { repo: card.repo, branch: card.pr.branch, number: card.pr.number, clones: card.clones } });
+      setShared(OPENING, { ...openingOf(), [card.url]: { repo: card.repo, branch: card.pr.branch, number: card.pr.number, fork: card.pr.fork, clones: card.clones } });
       if (this.part === "list") this.start(cx);
       else run("glass-sidebar.open");
     };
@@ -602,7 +602,7 @@ export default class GlassSidebar extends View {
     const data = gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away });
     const clones = clonesOf(shared(CLONES)), opening = openingOf();
     for (const card of data.feed) {
-      if (card.url) card.clones = card.pr.fork ? [] : clonesFor(card.repo, data.checkouts, clones);
+      if (card.url) card.clones = clonesFor(card.repo, data.checkouts, clones);
       card.opening = holds(card, opening);
     }
     return { data, colors };

@@ -1,5 +1,5 @@
 import { exec } from "herdr";
-import { placeKey, readWorktrees, remotesOf } from "./repos.js";
+import { LINKS, placeKey, readLinks, readWorktrees, remotesOf } from "./repos.js";
 
 export const CLONES = "glass-sidebar.clones";
 export const OPENING = "glass-sidebar.opening";
@@ -61,7 +61,7 @@ export function clonesFor(repo, checkouts, saved) {
     .map(({ path, name }) => ({ path, name }));
 }
 
-export const worktreeable = card => Boolean(card.url && !card.pr.fork && card.pr.branch && card.clones?.length);
+export const worktreeable = card => Boolean(card.url && (card.pr.fork || card.pr.branch) && card.clones?.length);
 
 export function slug(branch) {
   const normalized = branch.normalize("NFC");
@@ -92,11 +92,19 @@ export function worktreePath(root, name, branch) {
 
 const reason = (r, fallback) => (r.stderr || r.stdout || "").trim() || fallback;
 
-export async function openPull({ repo, branch, clones }, { root, home }) {
+export async function openPull({ repo, branch: head, number, fork, clones }, { root, home }) {
+  if (fork && !(Number.isInteger(number) && number > 0)) throw new Error("Glass could not read the pull request's number.");
+  const branch = fork ? `pr-${number}` : head;
   if (typeof branch !== "string" || !SAFE_BRANCH.test(branch)) throw new Error(`The branch name ${JSON.stringify(String(branch))} is not one Glass will check out.`);
   const [clone] = clones;
   if (!clone) throw new Error(`No clone of ${repo} on this computer.`);
   const git = (args, timeout = QUICK, cwd = clone.path) => exec("git", args, { cwd, on: null, timeout });
+  const ours = async cwd => {
+    if (!fork) return true;
+    const r = await git(["config", "-z", "--get-regexp", LINKS], QUICK, cwd);
+    if (r.code !== 0 && r.code !== 1) throw new Error(reason(r, `git could not read what ${branch} tracks in ${cwd}.`));
+    return readLinks(r.code === 0 ? r.stdout : "").get(branch) === repo.toLowerCase();
+  };
   const valid = await git(["check-ref-format", `refs/heads/${branch}`]);
   if (valid.code !== 0) throw new Error(`Git does not accept the branch name ${branch}.`);
   for (const c of clones) {
@@ -106,17 +114,25 @@ export async function openPull({ repo, branch, clones }, { root, home }) {
       continue;
     }
     const there = readWorktrees(listed.stdout, null).find(w => w.branch === branch);
-    if (there) return { folder: there.path, made: false, notices: [] };
+    if (there && await ours(c.path).catch(error => { if (c === clone) throw error; return false; })) return { folder: there.path, made: false, notices: [] };
   }
   const remotes = await git(["remote", "-v"]);
   if (remotes.code !== 0) throw new Error(reason(remotes, `git remote failed in ${clone.path}.`));
   const named = remotes.stdout.split("\n").map(remoteNamed).filter(r => r.repo === repo.toLowerCase() && r.name && !r.name.startsWith("-"));
   const remote = (named.find(r => r.name === "origin") ?? named[0])?.name;
   if (!remote) throw new Error(`${clone.path} has no remote for ${repo}.`);
-  const tracking = `refs/remotes/${remote}/${branch}`;
+  const merge = fork ? `refs/pull/${number}/head` : `refs/heads/${branch}`, tracking = `refs/remotes/${remote}/${branch}`;
+  const upstream = `${remote}/${merge.replace(/^refs\/(heads\/)?/, "")}`;
   const folder = worktreePath(root, clone.name, branch);
   if ((await exec("test", ["-e", folder], { on: null, timeout: QUICK })).code === 0) throw new Error(`${folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder} already exists.`);
-  const pushedCommit = async () => {
+  const pushedCommit = fork ? async () => {
+    const fetched = await git(["fetch", "--porcelain", "--no-tags", remote, merge], FETCH);
+    if (fetched.code !== 0) throw new Error(reason(fetched, `git fetch of #${number} failed.`));
+    const sha = /^\S [0-9a-f]+ ([0-9a-f]{40}|[0-9a-f]{64}) FETCH_HEAD$/m.exec(fetched.stdout)?.[1];
+    const pushed = sha && await git(["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+    if (!pushed || pushed.code !== 0) throw new Error(`${remote} has no commit for #${number}.`);
+    return sha;
+  } : async () => {
     const fetched = await git(["fetch", "--no-tags", remote, `+refs/heads/${branch}:${tracking}`], FETCH);
     if (fetched.code !== 0) throw new Error(reason(fetched, `git fetch of ${branch} failed.`));
     const pushed = await git(["rev-parse", "--verify", "--quiet", `${tracking}^{commit}`]);
@@ -141,20 +157,21 @@ export async function openPull({ repo, branch, clones }, { root, home }) {
     return r.code === 0 ? r.stdout.trim() : "";
   };
   const track = async () => {
-    const was = { remote: await read("remote"), merge: await read("merge") }, merge = `refs/heads/${branch}`;
+    const was = { remote: await read("remote"), merge: await read("merge") };
     if (was.remote === remote && was.merge === merge) return [];
     for (const [key, value] of [["remote", remote], ["merge", merge]]) {
       const set = await git(["config", "--replace-all", setting(key), value]);
       if (set.code !== 0) throw new Error(reason(set, `git could not write ${setting(key)}.`));
     }
-    const before = [was.remote === "." ? "" : was.remote, was.merge.replace(/^refs\/heads\//, "")].filter(Boolean).join("/");
-    return before ? [`${branch} tracked ${before} and now tracks ${remote}/${branch}.`] : [];
+    const before = [was.remote === "." ? "" : was.remote, was.merge.replace(/^refs\/(heads\/)?/, "")].filter(Boolean).join("/");
+    return before ? [`${branch} tracked ${before} and now tracks ${upstream}.`] : [];
   };
-  const tracked = () => track().catch(error => [`The worktree is open, but ${branch} does not track ${remote}/${branch}: ${error?.message ?? error}`]);
+  const tracked = () => track().catch(error => [`The worktree is open, but ${branch} does not track ${upstream}: ${error?.message ?? error}`]);
   const local = await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+  if (local.code === 0 && !await ours(clone.path)) throw new Error(`${branch} on this computer does not track #${number} of ${repo}, so Glass leaves it alone.`);
   if (local.code !== 0) {
-    await pushedCommit();
-    const notices = await add(["worktree", "add", "--no-track", "-b", branch, folder, tracking]);
+    const start = await pushedCommit();
+    const notices = await add(["worktree", "add", "--no-track", "-b", branch, folder, fork ? start : tracking]);
     return { folder, made: true, notices: [...notices, ...await tracked()] };
   }
   const notices = await add(["worktree", "add", folder, branch]);
