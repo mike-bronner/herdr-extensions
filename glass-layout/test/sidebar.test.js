@@ -283,6 +283,9 @@ const holds = (log, id) => Array.isArray(log) && log.some(([k, ...a]) => (k === 
   || (k === "child" && holds(logOf(a[0]), id)) || (k === "children" && a[0].some((c) => holds(logOf(c), id))));
 const drawnAt = (container, id) => globalThis.logs.get(container).find(([k]) => k === "children")[1].findIndex((el) => holds(el.__log, id));
 const inRow = (id) => holds(globalThis.logs.get("glass-sidebar-filters"), id);
+const STICKY = "glass-sidebar-sticky";
+const stuck = (id) => holds(globalThis.logs.get(STICKY), id);
+const fixed = (id) => inRow(id) || stuck(id);
 const walk = (view, container, key) => {
   const seen = [];
   for (let moved = true; moved;) {
@@ -292,7 +295,7 @@ const walk = (view, container, key) => {
     if (!moved) break;
     const id = globalThis.tracked[0], at = drawnAt(container, id);
     seen.push(id);
-    if (inRow(id)) {
+    if (fixed(id)) {
       assert.equal(at, -1, id);
       assert.equal(globalThis.scrolled.length, scrolls, id);
       continue;
@@ -8170,7 +8173,7 @@ test("the arrow keys reach every card of 120 loaded pull requests and the load b
   store.set(SEARCH, { ...loaded(120), total: { mine: 150, review: 0 }, done: { mine: false, review: true } });
   focus.focus();
   draw(view);
-  const skipped = (el) => el.__log.some(([k, a]) => k === "id" && String(a).startsWith(`${ROWS}-skip-`));
+  const skipped = (el) => Boolean(el?.__log.some(([k, a]) => k === "id" && String(a).startsWith(`${ROWS}-skip-`)));
   const seen = [];
   for (let moved = true; moved;) {
     const from = globalThis.tracked[0], scrolls = globalThis.scrolled.length;
@@ -8180,7 +8183,7 @@ test("the arrow keys reach every card of 120 loaded pull requests and the load b
     if (!moved) break;
     seen.push(id);
     const at = drawnAt(ROWS, id), kids = childrenOf(ROWS);
-    if (inRow(id)) {
+    if (fixed(id)) {
       assert.equal(at, -1, id);
       assert.equal(globalThis.scrolled.length, scrolls, id);
       continue;
