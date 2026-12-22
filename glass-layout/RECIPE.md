@@ -22,7 +22,7 @@ Left to right, top to bottom. Every color is a theme color by name, so light and
 - **The sheet**, an opaque card on `surface`, radius 12, a 1px `border` line and a small shadow. 3px of glass sits above it, 10px to its right and 10px under it.
   - **Panes:** the active tab's panes, 4px apart and with no inset from the card's edge, so a focused pane's halo reaches the card's 1px `border` line. Each has radius 11, the card's 12 less that line, so their corners nest inside the card's. A lone pane is framed the same way. The sheet, the pane and the pane's 4px resting border all paint the same opaque `surface`. The focused pane's border turns `halo_surface`, a frosted pale blue, at the same 4px, so it follows those corners and a focus move never resizes a terminal. A lone pane shows no halo, because the frame sets `focus_lone: false`. Other panes fade by 15%. Each pane, terminal or chat, has a 32px header from the `glass` mod: the program icon, the name, the folder and branch, a terminal pane's status (a chat pane has none), and on hover the split right, split down, zoom and close buttons. It draws the controls other mods publish for that pane through the shared store ahead of any status, as README.md's "Header controls from other mods" describes. A 1px `border` line runs along the header's edge that faces the terminal, the bottom edge for a header on top. It is one edge only, so it meets the pane's straight sides and never its rounded corners.
 - **Side panel, 368px** (280 to 900), its own opaque card beside the sheet, after a 10px glass gap, open on Pull requests at first: Files, Changes, Browser or Pull requests, one at a time in one stack. A switch between them only picks the stack child, so the card keeps its width and the sheet never resizes. The gap is a grip block, `side-panels` with `grip: true`. While the pointer is over the gap or dragging, it draws a short, rounded, vertically centred bar in `foreground` and shows the left-right resize cursor. At rest the gap is plain glass. Drag it to resize the card within 280 to 900px. The one width serves all four panels, and Herdr keeps it across restarts. The card paints `surface`, radius 10 and the small shadow. branch-pr draws its own 1px `border` line at radius 10, and Files, Changes and Browser run bare inside a block that carries the same line and radius, so each panel has one frame.
-- **Usage, desktop notifications, Dock badge and copy indicator:** blocks of no size in the `helpers` column, inside the 10px margin right of the cards. The usage block runs `usage` with `headless: true`: it asks every machine and shares the figures the sidebar's rings draw.
+- **Usage, agent alerts and copy indicator:** blocks of no size in the `helpers` column, inside the 10px margin right of the cards. The usage block runs `usage` with `headless: true`: it asks every machine and shares the figures the sidebar's rings draw.
 - **The helpers column** (`helpers`) is the place for any other block of no size that only runs a mod. To add one, such as agent-chat's housekeeping copy, append it to the `children` of the node with the id `helpers`, never to the root: `{"id": "agent-chat", "type": "block", "content": {"mod": "agent-chat", "props": {"housekeeping": true}}, "size": {"px": 0}}`. The column is shown and is not a stack, so each block in it shows and its mod starts.
 
 ### Themes
@@ -85,8 +85,7 @@ root (column, chrome, window blur, not resizable)
       │  └─ sheet-right-margin (row, 10px)
       │     └─ helpers (column, not resizable)
       │        ├─ usage                  block 0px  usage {headless: true}
-      │        ├─ desktop-notifications  block 0px
-      │        ├─ dock-badge             block 0px
+      │        ├─ agent-alerts           block 0px
       │        └─ copy-indicator         block 0px
       └─ work-foot (row, 7px)
 ```
@@ -102,12 +101,9 @@ The mods, and where each one comes from:
 | `sheet-tabs-browser`, `browser` | [`browser-panel`](../browser-panel) in this repo. The `style: toolbar` and `restore_sidebar: false` props need a `sheet-tabs-browser` that has them, and the `bare` prop needs a `browser` that has it. |
 | `usage` | [`usage`](../usage) in this repo. The `headless` prop and the shared `usage.rings` need a `usage` that has them. |
 | `copy-indicator` | [`copy-indicator`](../copy-indicator) in this repo. |
+| `agent-alerts` | [`notification-badge`](../notification-badge) in this repo: the Dock badge and the banners. |
 | `close-tab`, `close-tab-menu` | [`close-tab`](../close-tab) in this repo. `sheet-tabs-browser` opens them from a tab's close button and menu. |
-| `desktop-notifications` | benjaminsicard's [herdr-mods](https://github.com/benjaminsicard/herdr-mods). |
-| `dock-badge` | The earlier Dock badge mod. |
 | `branch-pr` | Only in Mike's own `~/.config/herdr-app/mods`. It is not in this repo or in any public folder. |
-
-[`notification-badge`](../notification-badge)'s `agent-alerts` does the work of both `desktop-notifications` and `dock-badge` in one block. To use it, put one `agent-alerts` block in place of those two.
 
 ## Watch out
 
@@ -133,7 +129,7 @@ The mods, and where each one comes from:
 - **The hover overlay has no frame.** Herdr frames every floating block, so Glass uses no floating block: the rail is the sidebar column itself, and the full sidebar on hover is a frameless window overlay. Check in a live window, in light and dark, that the overlay opens on hover and closes when the pointer leaves, and that its fill reads over the sheet.
 - **Herdr's time limit for one view.** Herdr stops a view whose drawing takes too long and shows its last good version under a red banner. Herdr's JavaScript engine is an interpreter, so a time measured in Node says little. Measured in the live app, a view that only spun for 60 ms was stopped, and one with about 26 ms of work drew. So the sidebar keeps each result it makes from saved shared state until that state changes, and the list, the rail and the hover overlay draw in full only the cards within 320px of the screen, with one empty block of the same height for each run of the others. Keep new work for one card inside the function that draws that card, so it runs only for drawn cards. Give each new list entry a stable key and a kind. An entry keeps the height it was first given, a guess or its kind's last measured height, until it is measured itself, so a new measurement moves no other entry. A change of an entry's kind gives it that kind's height. The scroll position used to choose what to draw is limited to the content's height, so a list that shrinks, or a switch to the rail, still draws its last cards. The tests count the cards drawn and the work repeated, never a time.
 - **Keeping the selected card in view.** Each list entry of the card that holds the focused pane carries `held`, the card's key, and `section`. On each draw the windowed list compares them with the last selected card it saw. A new view, another card, or another section asks Herdr's `scroll_to_item` every time, because guessed heights can be wrong and Herdr does not move a child that is already fully visible: the first entry when the card is above the screen or taller than it, the last when it is below and fits. A changed place asks only when the card was fully in view at its old place and is not at its new one, both judged with the scroll offset of now, so the user's own scrolling never counts. The first measurement of an entry above the card does not count as a move, because scrolling up draws and measures entries for the first time, but the growth of an entry already measured does. While the sidebar holds the keyboard, the list neither scrolls nor records the move. Give a new kind of entry for a card `held` and `section` too, or the list stops following it.
-- **Notifications in a test window.** A test window with real `desktop-notifications` or `dock-badge` sends real banners and badges. Use stand-in mods that draw an empty block.
+- **Notifications in a test window.** A test window with the real `agent-alerts` sends real banners and badges. Use a stand-in mod that draws an empty block.
 
 ## Done when
 
