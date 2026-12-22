@@ -694,7 +694,7 @@ export default class GlassSidebar extends View {
   }
 
   prCard(t, card, now) {
-    const id = `card-${card.key}`, pr = card.pr, faces = card.url && card.kind === "review" ? null : reviewerFaces(t, pr, id);
+    const id = `card-${card.key}`, pr = card.pr, faces = reviewerFaces(t, pr, id);
     const checks = pr.checks && checksMark(t, pr.checks, `${id}-checks`);
     const waited = waitedOf(card), title = card.url
       ? this.titleRow(t, card, id, pr.title, waited === null ? null : age(now - waited), null, this.leaveMark(t, card, kind => `${id}-${kind}`, 12))
