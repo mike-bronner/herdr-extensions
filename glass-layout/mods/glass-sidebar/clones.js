@@ -9,6 +9,7 @@ export const SCAN = 120000;
 export const FETCH = 120000;
 export const ADD = 600000;
 export const QUICK = 20000;
+export const SETTLE = 30000;
 export const SCRIPT = [
   `find -L "$1" -mindepth 1 -maxdepth 4 \\( -path "$1/Library" -prune \\) -o \\( -name .git -prune -print \\) -o \\( -name '.*' -prune \\) 2>/dev/null | while IFS= read -r found; do`,
   `  dir=\${found%/.git}`,
@@ -126,7 +127,9 @@ export async function openPull({ repo, branch, clones }, { root, home }) {
     const added = await git(args, ADD);
     if (added.code === 0) return [];
     const listed = await git(["worktree", "list", "--porcelain", "-z"]).catch(() => ({ code: -1 }));
-    if (listed.code === 0 && readWorktrees(listed.stdout, null).some(w => w.path === folder && w.branch === branch)) {
+    const top = await git(["rev-parse", "--show-toplevel"], QUICK, folder).catch(() => ({ code: -1 }));
+    const here = [folder, top.code === 0 ? top.stdout.trim() : folder];
+    if (listed.code === 0 && readWorktrees(listed.stdout, null).some(w => here.includes(w.path) && w.branch === branch)) {
       return [`The worktree exists, but git reports that its post-checkout hook or a later step failed: ${reason(added, "git gave no reason.")}`];
     }
     throw new Error(reason(added, "git worktree add failed."));

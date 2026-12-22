@@ -7,7 +7,7 @@ import { Checkouts, Worktrees, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
-import { CLONES, Clones, OPENING, clonesFor, clonesOf, openPull, spaceAt, worktreeRoot, worktreeable } from "./clones.js";
+import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, spaceAt, worktreeRoot, worktreeable } from "./clones.js";
 
 const PARTS = ["top", "list", "peek"];
 const REACH = "keyboard";
@@ -39,6 +39,7 @@ const absolute = path => typeof path === "string" && path.startsWith("/");
 const askOf = ask => ask && typeof ask.repo === "string" && typeof ask.branch === "string" && Number.isInteger(ask.number) && Array.isArray(ask.clones)
   && ask.clones.length > 0 && ask.clones.every(c => absolute(c?.path) && typeof c.name === "string") ? ask : null;
 const openingOf = (saved = shared(OPENING)) => saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+const opened = saved => Boolean(saved) && typeof saved === "object" && Object.hasOwn(saved, "opened");
 const livePanes = () => withChats(panes(), terminals(), shared(HOSTED));
 const HERE = "This computer";
 const NO_PANE = "no pane open, opens a new space";
@@ -165,11 +166,13 @@ export default class GlassSidebar extends View {
   }
 
   start(cx) {
+    this.settleOpened();
     for (const [url, saved] of Object.entries(openingOf())) {
-      if (this.working.has(url)) continue;
+      if (opened(saved) || this.working.has(url)) continue;
       this.working.add(url);
       cx.spawn(async cx => {
         const ask = askOf(saved);
+        let made = false;
         try {
           if (!ask) throw new Error("Glass could not read what to open.");
           const userHome = home(), root = worktreeRoot(await readTextFile(`${appHome()}/settings.json`), userHome);
@@ -179,16 +182,26 @@ export default class GlassSidebar extends View {
           if (space) run("space.select", { id: space });
           else run("space.new", { folder, machine: "" });
           if (notices.length) notify({ title: `Opened #${ask.number} in a worktree`, body: notices.join("\n"), level: "warning" });
+          made = true;
         } catch (error) {
           notify({ title: ask ? `Could not open #${ask.number} in a worktree` : "Could not open a worktree", body: String(error?.message ?? error), level: "error" });
         }
         this.working.delete(url);
         const rest = { ...openingOf() };
-        delete rest[url];
+        if (made) rest[url] = { ...saved, opened: Date.now() };
+        else delete rest[url];
         setShared(OPENING, rest);
         cx.notify();
       });
     }
+  }
+
+  settleOpened() {
+    const opening = openingOf(), now = Date.now();
+    if (!Object.values(opening).some(opened)) return;
+    const away = new Set(this.data().data.feed.map(card => card.url).filter(Boolean));
+    const rest = Object.fromEntries(Object.entries(opening).filter(([url, saved]) => !opened(saved) || (away.has(url) && now - saved.opened < SETTLE)));
+    if (Object.keys(rest).length < Object.keys(opening).length) setShared(OPENING, rest);
   }
 
   ask(cx) {
