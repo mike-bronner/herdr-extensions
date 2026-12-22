@@ -100,7 +100,11 @@ export function usageRing(t, a, size, id) {
 }
 
 const REVIEW = { approved: "approved", changes: "requested changes", commented: "commented", waiting: "waiting for review" };
-const DOT = { approved: "ansi2", changes: "ansi1", commented: "ansi4", waiting: "ansi3" };
+const TONE = { approved: "ansi2", changes: "ansi1", commented: "ansi4", waiting: "ansi3" };
+const AMBER = "#d06800";
+const FACE = 16, RING_BOX = 20, STATUS_RING = 2.5, PHOTO_GAP = 1, OVERLAP = 4, HAIRLINE = 1;
+const PHOTO = RING_BOX - 2 * (STATUS_RING + PHOTO_GAP);
+export const ringTone = (t, r) => r.addressed ? t.ansi8 : r.state === "waiting" && !dark(grounded(t).background) ? AMBER : t[TONE[r.state]];
 
 export const prLabel = pr => `Pull request #${pr.number}, ${pr.draft ? "draft" : "ready for review"}`;
 export const faceLabel = r => `${r.name}, ${REVIEW[r.state]}${r.addressed ? ", comments addressed" : ""}`;
@@ -118,9 +122,9 @@ export function prPill(t, pr, id) {
     .accessibility_label(prLabel(pr)).child(`#${pr.number}`);
 }
 
-function face(t, name, avatar, id, label) {
+function face(t, name, avatar, id, label, size) {
   const fill = faceFill(t, name);
-  return Avatar.new().id(id).relative().size(16).flex_none().rounded_full().bg(fill).border_1().border_color(t.popover)
+  return Avatar.new().id(id).relative().size(size).flex_none().rounded_full().bg(fill)
     .text_size(7).font_bold().text_color(markInk(fill)).accessibility_label(label)
     .when(Boolean(avatar), el => el.image(AvatarImage.new(avatar).size_full().rounded_full()))
     .fallback(AvatarFallback.new().size_full().items_center().justify_center().child(initials(name)));
@@ -128,17 +132,20 @@ function face(t, name, avatar, id, label) {
 
 export const authorLabel = pr => pr.author ? `by ${pr.author}` : null;
 
-export const authorFace = (t, pr, id) => pr.author ? face(t, pr.author, pr.authorAvatar, id, authorLabel(pr)) : null;
+export const authorFace = (t, pr, id) => pr.author ? h_flex().w(RING_BOX).flex_none().justify_center()
+  .child(face(t, pr.author, pr.authorAvatar, id, authorLabel(pr), FACE).border_1().border_color(t.popover)) : null;
 
-export function reviewerFace(t, r, id) {
-  return face(t, r.name, r.avatar, id, faceLabel(r)).ml(-3)
-    .child(div().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[r.addressed ? "ansi8" : DOT[r.state]]).border_1().border_color(t.popover));
+export function reviewerFace(t, r, id, parted) {
+  return h_flex().relative().size(RING_BOX).flex_none().items_center().justify_center().rounded_full().bg(t.popover)
+    .when(Boolean(parted), el => el.ml(-OVERLAP).child(div().id(`${id}-gap`).absolute().top(0).left(-HAIRLINE).size(RING_BOX).rounded_full().bg(t.popover)))
+    .child(face(t, r.name, r.avatar, id, faceLabel(r), PHOTO))
+    .child(div().id(`${id}-ring`).absolute().top(0).left(0).size_full().rounded_full().border(STATUS_RING).border_color(ringTone(t, r)));
 }
 
 export function reviewerFaces(t, pr, id) {
   if (!pr.reviewers.length) return null;
-  return h_flex().id(`${id}-faces`).flex_none().pl(3).items_center()
-    .children(pr.reviewers.map((r, i) => reviewerFace(t, r, `${id}-face-${i}`)));
+  return h_flex().id(`${id}-faces`).flex_none().items_center()
+    .children(pr.reviewers.map((r, i) => reviewerFace(t, r, `${id}-face-${i}`, i > 0)));
 }
 
 export const REASON = { needs: "an agent needs you", asked: "asks for your review", changes: "changes requested", ready: "ready to merge", review: "in review", draft: "draft" };

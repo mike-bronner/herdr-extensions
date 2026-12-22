@@ -699,7 +699,7 @@ export default class GlassSidebar extends View {
     return h_flex().id(`${id}-pull`).gap(4).items_center().text_size(11)
       .child(prPill(t, pr, `${id}-pr`))
       .when(Boolean(checks), el => el.child(checks))
-      .when(pr.conflicts, el => el.child(div().id(`${id}-conflicts`).flex_none().font_semibold().text_color(t.blocked).child("conflicts")))
+      .when(pr.conflicts, el => el.child(div().id(`${id}-conflicts`).min_w(0).truncate().font_semibold().text_color(t.blocked).child("conflicts")))
       .child(div().flex_1())
       .when(Boolean(faces), el => el.child(faces));
   }
