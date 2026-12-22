@@ -4699,7 +4699,7 @@ function gitDouble(state = {}) {
   globalThis.host.exec = async (command, args, options) => {
     const verb = args?.[0];
     const looking = verb === "config" && args.includes("--get-regexp") && !Object.hasOwn(s.trees, options?.cwd);
-    const mine_ = !looking && (command === "test" || ["check-ref-format", "fetch", "merge-base", "merge", "update-ref", "config", "branch"].includes(verb))
+    const mine_ = !looking && (command === "test" || ["check-ref-format", "fetch", "merge-base", "merge", "update-ref", "config", "branch", "for-each-ref"].includes(verb))
       || (verb === "rev-parse" && args.includes("--verify")) || (verb === "worktree" && args[1] === "add") || Object.hasOwn(s.trees, options?.cwd) || Object.hasOwn(s.tops ?? {}, options?.cwd);
     if (!mine_) return real(command, args, options);
     calls.push([command, args, options?.cwd, options?.timeout]);
@@ -4717,9 +4717,10 @@ function gitDouble(state = {}) {
     if (verb === "fetch" && args.includes("--porcelain")) {
       return s.remote ? ok(`* ${"0".repeat(40)} ${s.remote} FETCH_HEAD\n`) : { code: 128, stdout: "", stderr: `fatal: couldn't find remote ref ${args.at(-1)}` };
     }
+    if (verb === "for-each-ref") return ok(Object.keys(s.locals ?? {}).map((name) => `refs/heads/${name}\n`).join(""));
     if (verb === "rev-parse") {
       const ref = args.find((a) => a.startsWith("refs/"));
-      const sha = !ref ? (args.at(-1) === `${s.remote}^{commit}` ? s.remote : null) : ref.startsWith("refs/remotes/") ? s.remote : s.locals ? s.locals[ref.slice(11, -9)] ?? null : s.local;
+      const sha = !ref ? (args.at(-1) === `${s.remote}^{commit}` ? s.remote : null) : ref.startsWith("refs/remotes/") ? s.remote : s.locals ? (s.folded ? Object.entries(s.locals).find(([name]) => name.toLowerCase() === ref.slice(11, -9).toLowerCase())?.[1] : s.locals[ref.slice(11, -9)]) ?? null : s.local;
       return sha ? ok(`${sha}\n`) : { code: 1, stdout: "", stderr: "" };
     }
     if (verb === "config" && args.includes("--get-regexp")) {
@@ -4817,7 +4818,7 @@ test("a click on a card on GitHub only whose repo has a clone on this computer f
   click(id);
   await settle();
   assert.deepEqual(opened, []);
-  assert.deepEqual(git.verbs(), ["check-ref-format", "worktree list", "remote", "rev-parse", "test", "fetch", "rev-parse", "worktree add", "config", "config", "config", "config"]);
+  assert.deepEqual(git.verbs(), ["check-ref-format", "worktree list", "remote", "for-each-ref", "rev-parse", "test", "fetch", "rev-parse", "worktree add", "config", "config", "config", "config"]);
   assert.deepEqual(git.calls.find(([, args]) => args[0] === "check-ref-format")[1], ["check-ref-format", "refs/heads/fix/parser"]);
   const fetch = git.calls.find(([, args]) => args[0] === "fetch");
   assert.deepEqual(fetch.slice(1), [["fetch", "--no-tags", "origin", "+refs/heads/fix/parser:refs/remotes/origin/fix/parser"], WEB, FETCH]);
@@ -5150,7 +5151,7 @@ const linksText = (entries) => Object.entries(entries).map(([key, value]) => `${
 const TRACK = (name = "fix/parser", remote = FORK_URL, merge = "refs/heads/fix/parser") => ({ [`branch.${name}.remote`]: remote, [`branch.${name}.merge`]: merge });
 const TRACK_WRITES = (name = "fix/parser", remote = FORK_URL) => [["config", "--replace-all", `branch.${name}.remote`, remote], ["config", "--replace-all", `branch.${name}.merge`, "refs/heads/fix/parser"]];
 const callOf = (git, verb, second) => git.calls.find(([, args]) => args[0] === verb && (second === undefined || args[1] === second));
-const pushes = (note) => / git push (\S+) HEAD:fix\/parser$/m.exec(note.body)?.[1] ?? null;
+const pushes = (note) => / git push (\S+) HEAD:refs\/heads\/fix\/parser$/m.exec(note.body)?.[1] ?? null;
 const touches = (git, pattern) => git.calls.some(([, args]) => args.some((a) => pattern.test(a)));
 
 const questions = () => Object.entries(store.get(OPENING) ?? {}).filter(([, saved]) => typeof saved.asking === "string");
@@ -5238,7 +5239,7 @@ test("the address of the repo that holds a fork's branch is the base repo's addr
 test("a click on a fork's card whose clone has no remote for the fork fetches the author's branch from the fork's address with no destination, writes its tracking first, makes the branch under its own name at the fetched commit, adds its worktree and opens one new space there", async () => {
   const { git, view } = await clickFork({});
   assert.deepEqual(opened, []);
-  assert.deepEqual(git.verbs(), ["check-ref-format", "check-ref-format", "worktree list", "config", "remote", "rev-parse", "rev-parse", "test", "fetch", "rev-parse", "config", "config", "config", "config", "branch", "worktree add"]);
+  assert.deepEqual(git.verbs(), ["check-ref-format", "check-ref-format", "worktree list", "config", "remote", "for-each-ref", "rev-parse", "rev-parse", "test", "fetch", "rev-parse", "config", "config", "config", "config", "branch", "worktree add"]);
   assert.deepEqual(callOf(git, "check-ref-format")[1], ["check-ref-format", "refs/heads/fix/parser"]);
   assert.deepEqual(callOf(git, "fetch").slice(1), [["fetch", "--porcelain", "--no-tags", FORK_URL, "refs/heads/fix/parser"], WEB, FETCH]);
   assert.deepEqual(configWrites(git), TRACK_WRITES());
@@ -5951,13 +5952,102 @@ test("when making a fork's branch fails, the tracking settings the click wrote a
   }
 });
 
-test("the push command in the notice for a branch with the author's name in front reaches the pull request's branch as the shell reads it, whatever characters the branch name holds", async () => {
+test("the push command in the notice for a branch with the author's name in front names the pull request's branch by its full reference on the author's repo as the shell reads it, whatever characters the branch name holds", async () => {
   const name = "fix/it's-$(id)`id`;&|\"";
   const { git } = await clickFork({ locals: { [name]: LOCAL }, config: TRACK(name, "origin", `refs/heads/${name}`) }, forkPull({ headRefName: name }));
   assert.equal(callOf(git, "branch")[1][2], `octo/${name}`);
   const command = notes[0].body.slice(notes[0].body.lastIndexOf("git push "));
   const words = execFileSync("sh", ["-c", `set -- ${command}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
-  assert.deepEqual(words, ["git", "push", FORK_URL, `HEAD:${name}`]);
+  assert.deepEqual(words, ["git", "push", FORK_URL, `HEAD:refs/heads/${name}`]);
+});
+
+test("a fork's branch whose name differs only in letter case from a local branch takes the author's name in front, whether git finds the local branch under the fork's spelling or not, and the local branch, its settings and its worktree stay as they were", async () => {
+  found.me = "octo";
+  const config = TRACK("main", "origin", "refs/heads/main");
+  for (const [why, folded] of [["git finds main under Main", true], ["git does not", false]]) {
+    const { git } = await clickFork({ locals: { main: LOCAL }, config: { ...config }, folded, remotes: { [WEB]: FORK_REMOTE } }, forkPull({ headRefName: "Main" }));
+    assert.deepEqual(callOf(git, "for-each-ref")[1], ["for-each-ref", "--format=%(refname)", "refs/heads/"], why);
+    assert.deepEqual(callOf(git, "branch")[1], ["branch", "--no-track", "octo/Main", PUSHED], why);
+    assert.deepEqual(callOf(git, "worktree", "add")[1], ["worktree", "add", "/Users/m/wt/web/octo-Main", "octo/Main"], why);
+    assert.ok(!git.calls.some(([, args]) => args.includes("Main") || args.includes("main")), why);
+    assert.ok(!git.verbs().some((v) => ["merge", "update-ref"].includes(v)), why);
+    assert.equal(git.state.locals.main, LOCAL, why);
+    assert.deepEqual(Object.fromEntries(Object.entries(git.state.config).filter(([key]) => key.startsWith("branch.main."))), config, why);
+    assert.deepEqual(commands, [["space.new", { folder: "/Users/m/wt/web/octo-Main", machine: "" }]], why);
+  }
+  const both = await clickFork({ locals: { main: LOCAL, "Octo/Main": LOCAL }, config: { ...config }, folded: true, remotes: { [WEB]: FORK_REMOTE } }, forkPull({ headRefName: "Main" }));
+  assert.ok(!both.git.verbs().some((v) => ["fetch", "branch", "worktree add", "merge", "update-ref"].includes(v)));
+  assert.deepEqual(configWrites(both.git), []);
+  assert.deepEqual(both.git.state.locals, { main: LOCAL, "Octo/Main": LOCAL });
+  assert.deepEqual(commands, []);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "error");
+});
+
+test("a fork's branch whose name starts with a remote's name in other letter case takes the author's name in front, and when that name starts with a remote's name in any letter case too, nothing is made and a message says why", async () => {
+  found.me = "octo";
+  const { git } = await clickFork({}, forkPull({ headRefName: "ORIGIN/main" }));
+  assert.deepEqual(callOf(git, "branch")[1], ["branch", "--no-track", "octo/ORIGIN/main", PUSHED]);
+  assert.deepEqual(commands, [["space.new", { folder: "/Users/m/wt/web/octo-ORIGIN-main", machine: "" }]]);
+  const hidden = await clickFork({ remotes: { [WEB]: `${WEB_REMOTE}Octo\tgit@github.com:octo/web.git (fetch)\n` } }, forkPull({ headRefName: "Origin/main" }));
+  assert.ok(!hidden.git.verbs().some((v) => ["fetch", "branch", "worktree add"].includes(v)));
+  assert.deepEqual(configWrites(hidden.git), []);
+  assert.deepEqual(commands, []);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "error");
+});
+
+test("a pull request's branch in the repo itself whose name differs only in letter case from a local branch makes no worktree, fetches nothing and says why", async () => {
+  for (const folded of [true, false]) {
+    notes.length = 0;
+    commands.length = 0;
+    const git = gitDouble({ locals: { "fix/parser": LOCAL }, folded });
+    await withClone([fixParser({ headRefName: "Fix/parser" })]);
+    click(away(7));
+    await settle();
+    assert.ok(!git.verbs().some((v) => ["fetch", "branch", "worktree add", "merge", "update-ref"].includes(v)), String(folded));
+    assert.deepEqual(configWrites(git), [], String(folded));
+    assert.equal(git.state.locals["fix/parser"], LOCAL, String(folded));
+    assert.deepEqual(commands, [], String(folded));
+    assert.equal(notes.length, 1, String(folded));
+    assert.equal(notes[0].level, "error", String(folded));
+  }
+});
+
+test("the fork's address drops a credential from the base repo's address, keeping an ssh user name, and an address that git or a shell could read as an option is not used", () => {
+  for (const [url, address] of [
+    ["https://x-access-token:s3cr3t@github.com/Acme/Web.git", "https://github.com/octo/Web.git"],
+    ["https://s3cr3t@github.com/acme/web", "https://github.com/octo/Web.git"],
+    ["ssh://git:s3cr3t@ghe.example.com/acme/web.git", "ssh://git@ghe.example.com/octo/Web.git"],
+    ["git+ssh://git@ghe.example.com/acme/web.git", "git+ssh://git@ghe.example.com/octo/Web.git"],
+  ]) assert.equal(addressOf(url, "octo/Web"), address, url);
+  for (const url of ["-oProxyCommand=x@github.com:acme/web.git", "git:s3cr3t@github.com:acme/web.git"]) assert.equal(addressOf(url, "octo/Web"), null, url);
+});
+
+test("no credential from a remote's address reaches a notice, a message or a tracking setting the click writes, and a fork's pull request still opens from an address that held one", async () => {
+  found.me = "octo";
+  const SIGNED = "origin\thttps://x-access-token:s3cr3t@github.com/Acme/Web.git (fetch)\norigin\thttps://x-access-token:s3cr3t@github.com/Acme/Web.git (push)\n";
+  const CLEAN = "https://github.com/octo/Web.git";
+  const { git } = await clickFork({ remotes: { [WEB]: SIGNED }, locals: { "fix/parser": LOCAL }, config: TRACK("fix/parser", "origin") }, forkPull(), SIGNED);
+  assert.deepEqual(callOf(git, "fetch")[1], ["fetch", "--porcelain", "--no-tags", CLEAN, "refs/heads/fix/parser"]);
+  assert.deepEqual(configWrites(git), TRACK_WRITES("octo/fix/parser", CLEAN));
+  assert.deepEqual(notes.map(pushes), [CLEAN]);
+  assert.ok(!touches(git, /s3cr3t/));
+  assert.ok(!JSON.stringify(notes).includes("s3cr3t"));
+  assert.deepEqual(commands, [["space.new", { folder: OCTO_TREE, machine: "" }]]);
+  const FORK_SIGNED = `${WEB_REMOTE}fork\thttps://octo:s3cr3t@github.com/octo/web.git (fetch)\n`;
+  await clickFork({ remotes: { [WEB]: FORK_SIGNED }, fail: (command, args) => args[0] === "fetch" ? "fatal: unable to access 'https://octo:s3cr3t@github.com/octo/web.git/': The requested URL returned error: 403" : null }, forkPull(), FORK_SIGNED);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "error");
+  assert.ok(notes[0].body.includes("github.com/octo/web.git") && !notes[0].body.includes("s3cr3t"));
+  notes.length = 0;
+  const own = gitDouble({ local: PUSHED, config: { "branch.fix/parser.remote": "https://tok:s3cr3t@github.com/acme/web.git", "branch.fix/parser.merge": "refs/heads/main" } });
+  await withClone();
+  click(away(7));
+  await settle();
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].body.includes("github.com/acme/web.git/main") && !notes[0].body.includes("s3cr3t"));
+  assert.ok(!configWrites(own).some((args) => args.some((a) => a.includes("s3cr3t"))));
 });
 
 test("the reads that find a pull request's branch ask git for the remote list with its addresses and for every tracking setting NUL-separated", async () => {

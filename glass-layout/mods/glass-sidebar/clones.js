@@ -110,20 +110,27 @@ export function question({ number, title, head, branch }) {
 
 const shell = text => /^[\w./:@+=-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`;
 
+const SIGNED = /(\w[\w+.-]*:\/\/)([^\s/@'"]*)@/g;
+const unsigned = text => String(text).replace(SIGNED, (_, scheme, user) => /^(git\+)?ssh(\+git)?:\/\/$/i.test(scheme) && user ? `${scheme}${user.split(":")[0]}@` : scheme);
+
 const reason = (r, fallback) => (r.stderr || r.stdout || "").trim() || fallback;
 
 const HOLDER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
-const ADDRESS = /^(\w[\w+.-]*:\/\/[^/\s]+\/|[^@\s/]+@[^:\s/]+:\/?)(\S*\/)?[^/\s]+\/[^/\s]+?(?:\.git)?\/?$/;
+const ADDRESS = /^(\w[\w+.-]*:\/\/[^/\s]+\/|[^-@\s/:][^@\s/:]*@[^:\s/]+:\/?)(\S*\/)?[^/\s]+\/[^/\s]+?(?:\.git)?\/?$/;
 
 export function addressOf(url, repo) {
   const parts = ADDRESS.exec(url ?? "");
-  return parts && HOLDER.test(repo ?? "") ? `${parts[1]}${parts[2] ?? ""}${repo}.git` : null;
+  return parts && HOLDER.test(repo ?? "") ? `${unsigned(parts[1])}${parts[2] ?? ""}${repo}.git` : null;
 }
 
 const fetchRemotes = text => text.split("\n").filter(line => line.split(/\s+/)[2] === "(fetch)").map(line => ({ ...remoteNamed(line), url: line.split(/\s+/)[1] }))
   .filter(r => r.name && r.repo && !r.name.startsWith("-"));
 
-export async function openPull({ repo, branch: wanted, fork, head, clones }, { root, home, login = null, agreed = false }) {
+export const openPull = (pull, options) => opening(pull, options).then(
+  done => ({ ...done, notices: done.notices.map(unsigned) }),
+  error => { throw new Error(unsigned(error?.message ?? error)); });
+
+async function opening({ repo, branch: wanted, fork, head, clones }, { root, home, login = null, agreed = false }) {
   if (fork && !(typeof head === "string" && HOLDER.test(head))) throw new Error("Glass could not read which repo holds the pull request's branch.");
   if (typeof wanted !== "string" || !SAFE_BRANCH.test(wanted)) throw new Error(`The branch name ${JSON.stringify(String(wanted))} is not one Glass will check out.`);
   const [clone] = clones;
@@ -160,15 +167,20 @@ export async function openPull({ repo, branch: wanted, fork, head, clones }, { r
   const holding = pick(holder);
   const remote = holding?.name ?? (fork ? addressOf(pick(repo.toLowerCase())?.url, head) : null);
   if (!remote) throw new Error(`${clone.path} has no remote for ${fork ? head : repo}.`);
+  const heads = await git(["for-each-ref", "--format=%(refname)", "refs/heads/"]);
+  if (heads.code !== 0) throw new Error(reason(heads, `git could not list the branches in ${clone.path}.`));
+  const fold = name => name.toLowerCase(), branches = heads.stdout.split("\n").filter(Boolean).map(ref => ref.replace(/^refs\/heads\//, ""));
+  const blurs = name => branches.some(b => b !== name && fold(b) === fold(name));
+  if (!fork && blurs(wanted)) throw new Error(`A branch whose name differs from ${wanted} only in letter case is in ${clone.path}, so Glass makes no worktree for ${wanted}.`);
   const localOf = name => git(["rev-parse", "--verify", "--quiet", `refs/heads/${name}^{commit}`]);
   let branch = wanted, local = await localOf(wanted);
-  if (fork && (local.code !== 0 || !here.is(wanted))) {
+  if (fork && (local.code !== 0 || !here.is(wanted) || blurs(wanted))) {
     const other = await localOf(prefixed);
-    if (other.code === 0 && here.is(prefixed)) [branch, local] = [prefixed, other];
+    if (other.code === 0 && here.is(prefixed) && !blurs(prefixed)) [branch, local] = [prefixed, other];
     else {
-      const free = [[wanted, local], [prefixed, other]].filter(([, r]) => r.code !== 0).map(([name]) => name);
-      const hides = name => [...here.names].some(r => name === r || name.startsWith(`${r}/`));
-      if (!free.length) throw new Error(`${wanted} and ${prefixed} on this computer are not the branch of ${head}, so Glass leaves them alone.`);
+      const free = [[wanted, local], [prefixed, other]].filter(([name, r]) => r.code !== 0 && !blurs(name)).map(([name]) => name);
+      const hides = name => [...here.names].map(fold).some(r => fold(name) === r || fold(name).startsWith(`${r}/`));
+      if (!free.length) throw new Error(`Branches named ${wanted} and ${prefixed}, or names that differ from them only in letter case, are on this computer and are not the branch of ${head}, so Glass leaves them alone.`);
       branch = free.find(name => !hides(name));
       if (!branch) throw new Error(`A branch named ${free.join(" or ")} would hide a remote's branch of the same name in ${clone.path}, so Glass makes no branch for ${head}.`);
       local = branch === wanted ? local : other;
@@ -177,7 +189,7 @@ export async function openPull({ repo, branch: wanted, fork, head, clones }, { r
   const merge = `refs/heads/${wanted}`, tracking = `refs/remotes/${remote}/${wanted}`;
   const upstream = `${holding?.name ?? head}/${wanted}`;
   const folder = worktreePath(root, clone.name, branch);
-  const pushWords = branch === wanted ? [] : [`${branch} does not have the pull request's branch name, so a plain git push does not reach the pull request. Push with: git push ${shell(remote)} ${shell(`HEAD:${wanted}`)}`];
+  const pushWords = branch === wanted ? [] : [`${branch} does not have the pull request's branch name, so a plain git push does not reach the pull request. Push with: git push ${shell(remote)} ${shell(`HEAD:${merge}`)}`];
   if ((await exec("test", ["-e", folder], { on: null, timeout: QUICK })).code === 0) throw new Error(`${folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder} already exists.`);
   const pushedCommit = fork ? async () => {
     const fetched = await git(["fetch", "--porcelain", "--no-tags", remote, merge], FETCH);
