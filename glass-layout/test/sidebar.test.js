@@ -282,6 +282,7 @@ const logOf = (c) => (typeof c === "function" ? c.__log : c);
 const holds = (log, id) => Array.isArray(log) && log.some(([k, ...a]) => (k === "id" && a[0] === id)
   || (k === "child" && holds(logOf(a[0]), id)) || (k === "children" && a[0].some((c) => holds(logOf(c), id))));
 const drawnAt = (container, id) => globalThis.logs.get(container).find(([k]) => k === "children")[1].findIndex((el) => holds(el.__log, id));
+const inRow = (id) => holds(globalThis.logs.get("glass-sidebar-filters"), id);
 const walk = (view, container, key) => {
   const seen = [];
   for (let moved = true; moved;) {
@@ -291,6 +292,11 @@ const walk = (view, container, key) => {
     if (!moved) break;
     const id = globalThis.tracked[0], at = drawnAt(container, id);
     seen.push(id);
+    if (inRow(id)) {
+      assert.equal(at, -1, id);
+      assert.equal(globalThis.scrolled.length, scrolls, id);
+      continue;
+    }
     assert.ok(at >= 0, id);
     assert.equal(globalThis.scrolled.length, scrolls + 1, id);
     assert.equal(globalThis.scrolled.at(-1), at, id);
@@ -7593,10 +7599,11 @@ const everyGit = () => {
 const said = (stdout, code = 0) => ({ code, stdout, stderr: code ? stdout : "" });
 const BARE = "/Users/m/Developer/tools";
 
-test("the worktree button sits in the filter row after the project pill, also when no card shows, with a spoken label", async () => {
+test("the worktree button shares one group with the project pill at the end of the filter row, after it, and stands alone in it when no card shows, with a spoken label", async () => {
   await projectFixture();
-  const row = globalThis.logs.get("glass-sidebar-filters");
+  const row = globalThis.logs.get("glass-sidebar-filters"), group = () => globalThis.logs.get("glass-sidebar-filters-end");
   assert.ok(holds(row, PROJECT_PILL) && holds(row, WT_BUTTON));
+  assert.ok(holds(group(), PROJECT_PILL) && holds(group(), WT_BUTTON) && !holds(group(), FILTER_ROW));
   assert.ok(globalThis.ids.indexOf(PROJECT_PILL) < globalThis.ids.indexOf(WT_BUTTON));
   assert.match(globalThis.labels.get(WT_BUTTON), /\bshop\b/);
   livePanes = livePanes.filter((p) => !p.program?.agent);
@@ -7604,6 +7611,7 @@ test("the worktree button sits in the filter row after the project pill, also wh
   const { view } = await mount();
   draw(view);
   assert.ok(globalThis.ids.includes(WT_BUTTON) && !globalThis.ids.includes(FILTER_ROW) && !globalThis.ids.includes(PROJECT_PILL));
+  assert.ok(holds(group(), WT_BUTTON));
   assert.ok(globalThis.labels.get(WT_BUTTON));
 });
 
@@ -8139,10 +8147,10 @@ test("scrolled down, the list draws the cards on screen in full, one gap above t
   draw(view);
   const shown = cardIds();
   assert.ok(shown.length > 0 && shown.length < 30);
-  assert.ok(!globalThis.ids.includes(away(1000)) && !globalThis.ids.includes(FILTER_ROW));
+  assert.ok(!globalThis.ids.includes(away(1000)) && inRow(FILTER_ROW) && inRow(WT_BUTTON) && drawnAt(ROWS, FILTER_ROW) === -1);
   const gaps = skips(ROWS);
   assert.equal(gaps.length, 2);
-  assert.ok(gaps[0] > globalThis.scrollY - 400 && gaps[0] < globalThis.scrollY, String(gaps));
+  assert.ok(gaps[0] > globalThis.scrollY - 420 && gaps[0] < globalThis.scrollY, String(gaps));
   const scrolls = globalThis.scrolled.length;
   store.set(SEARCH, loaded(300, (i) => (i < 10 || i > 250 ? { title: `Changed ${i}` } : {})));
   livePanes[0] = { ...livePanes[0], title: "fix the login bug again" };
@@ -8177,6 +8185,11 @@ test("the arrow keys reach every card of 120 loaded pull requests and the load b
     if (!moved) break;
     seen.push(id);
     const at = drawnAt(ROWS, id), kids = childrenOf(ROWS);
+    if (inRow(id)) {
+      assert.equal(at, -1, id);
+      assert.equal(globalThis.scrolled.length, scrolls, id);
+      continue;
+    }
     assert.ok(at >= 0, id);
     assert.equal(globalThis.scrolled.length, scrolls + 1, id);
     assert.equal(globalThis.scrolled.at(-1), at, id);
@@ -8188,7 +8201,7 @@ test("the arrow keys reach every card of 120 loaded pull requests and the load b
   assert.deepEqual(store.get(MORE), { mine: "loading" });
   for (let i = 0; i < 140; i++) press(view, "up");
   assert.deepEqual(globalThis.tracked, [FILTER_ROW]);
-  assert.equal(globalThis.scrolled.at(-1), drawnAt(ROWS, FILTER_ROW));
+  assert.ok(inRow(FILTER_ROW));
 });
 
 test("scrolled away from the focused card, the list still draws it in full so the keyboard keeps it, and the project menu stays drawn while it is open", async () => {
@@ -8207,7 +8220,7 @@ test("scrolled away from the focused card, the list still draws it in full so th
   draw(view);
   assert.ok(globalThis.ids.includes(`${PROJECT_PILL}-menu`));
   assert.deepEqual(globalThis.tracked, [PROJECT_PILL]);
-  assert.equal(drawnAt(ROWS, PROJECT_PILL), 0);
+  assert.ok(inRow(PROJECT_PILL) && drawnAt(ROWS, PROJECT_PILL) === -1);
   assert.ok(skips(ROWS).length === 2);
   press(view, "escape");
   for (let i = 0; i < 3; i++) press(view, "down");
@@ -8244,6 +8257,88 @@ test("folding, the filters, the project filter and the load button work over a l
   assert.ok(globalThis.ids.includes("feed-more-mine"));
   click("feed-more-mine");
   assert.deepEqual(store.get(MORE), { mine: "loading" });
+});
+
+test("at every scroll position, in the open sidebar and the hover overlay, the filter row is drawn above the scrolled list and outside it, and the list draws no gap at its top or its bottom end", async () => {
+  globalThis.viewport = SCREEN;
+  for (const part of ["list", "peek"]) {
+    if (part === "peek") shownLayout = tree(RAIL);
+    const { view } = await mount(part, part === "peek" ? { overlay: "o1" } : {});
+    store.set(SEARCH, loaded(300));
+    for (const y of [0, 150 * 78, 1e7]) {
+      globalThis.scrollY = y;
+      draw(view);
+      draw(view);
+      const why = `${part} ${y}`, kids = childrenOf(ROWS), skipped = (el) => el.__log.some(([k, a]) => k === "id" && String(a).startsWith(`${ROWS}-skip-`));
+      assert.ok(inRow(FILTER_ROW) && inRow(WT_BUTTON) && drawnAt(ROWS, FILTER_ROW) === -1 && drawnAt(ROWS, WT_BUTTON) === -1, why);
+      assert.ok(before(FILTER_ROW, cardIds()[0]), why);
+      assert.ok(cardIds().length > 0, why);
+      if (y === 0) assert.ok(!skipped(kids[0]), why);
+      if (y === 1e7) assert.ok(!skipped(kids.at(-1)), why);
+    }
+  }
+});
+
+test("the project menu opens from the filter row by click while the list is scrolled far down", async () => {
+  globalThis.viewport = SCREEN;
+  const { view } = await mount();
+  store.set(SEARCH, loaded(300));
+  globalThis.scrollY = 200 * 78;
+  draw(view);
+  click(PROJECT_PILL);
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${PROJECT_PILL}-menu`));
+});
+
+const leadingSkip = () => childrenOf(ROWS)[0].__log.some(([k, a]) => k === "id" && String(a).startsWith(`${ROWS}-skip-`));
+
+test("the worktree menu opens from the filter row by click while the list is scrolled far down", async () => {
+  globalThis.viewport = SCREEN;
+  const { view } = await projectFixture();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  globalThis.scrollY = 200 * 78;
+  draw(view);
+  assert.ok(leadingSkip() && !globalThis.ids.includes("section-blocked"));
+  click(WT_BUTTON);
+  draw(view);
+  assert.deepEqual(menuShown(), MENU);
+  assert.ok(leadingSkip());
+});
+
+test("far down the list, the keyboard opens and shuts each menu in the filter row, walks into the cards with the card drawn and scrolled into view, and walks back to the row with no scroll", async () => {
+  globalThis.viewport = SCREEN;
+  const { view, focus } = await projectFixture();
+  store.set(SEARCH, loaded(300));
+  focus.focus();
+  draw(view);
+  globalThis.scrollY = 200 * 78;
+  draw(view);
+  assert.ok(leadingSkip());
+  assert.deepEqual(globalThis.tracked, [FILTER_ROW]);
+  globalThis.scrolled = [];
+  press(view, "down");
+  assert.deepEqual(globalThis.tracked, [PROJECT_PILL]);
+  press(view, "enter");
+  assert.ok(globalThis.ids.includes(`${PROJECT_PILL}-menu`));
+  press(view, "escape");
+  assert.ok(!globalThis.ids.includes(`${PROJECT_PILL}-menu`));
+  press(view, "down");
+  assert.deepEqual(globalThis.tracked, [WT_BUTTON]);
+  press(view, "enter");
+  assert.deepEqual(menuShown(), MENU);
+  press(view, "escape");
+  assert.deepEqual(menuShown(), []);
+  assert.deepEqual(globalThis.scrolled, []);
+  press(view, "down");
+  const card = globalThis.tracked[0];
+  assert.ok(card !== WT_BUTTON && drawnAt(ROWS, card) >= 0, card);
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, card)]);
+  press(view, "up");
+  assert.deepEqual(globalThis.tracked, [WT_BUTTON]);
+  press(view, "up");
+  assert.deepEqual(globalThis.tracked, [PROJECT_PILL]);
+  assert.equal(globalThis.scrolled.length, 1);
 });
 
 const reserved = (id, h) => { const cx = counting(); handlerOf(id, "on_size_change")({ width: 240, height: h }, cx); return cx.notified === 0; };
@@ -8352,6 +8447,28 @@ test("when the focused pane moves to a card above the screen, the list scrolls t
   draw(view);
   assert.equal(globalThis.scrolled.length, 1);
   assert.ok(!globalThis.ids.includes(P1));
+});
+
+test("when the list gets shorter, a selected card that was fully in view and no longer is scrolls back into view once, and a shorter list that still shows it, or one that already cut it off, scrolls nothing", async () => {
+  globalThis.viewport = SCREEN;
+  focusOn("p1");
+  const { view } = await mount();
+  store.set(SEARCH, loaded(300));
+  draw(view);
+  draw(view);
+  globalThis.scrolled = [];
+  globalThis.viewport = 300;
+  draw(view);
+  assert.deepEqual(globalThis.scrolled, []);
+  globalThis.viewport = 60;
+  draw(view);
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, P1)]);
+  draw(view);
+  globalThis.viewport = 40;
+  draw(view);
+  globalThis.viewport = 300;
+  draw(view);
+  assert.equal(globalThis.scrolled.length, 1);
 });
 
 test("when the selected card moves to another section while the list is scrolled away from it, the list scrolls it into view at its new place", async () => {

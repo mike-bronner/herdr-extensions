@@ -21,8 +21,7 @@ const FUNCTIONS = [
   ["browser panel", "browser", "browser"],
   ["pull requests", "pull-requests", "branch-pr"],
   ["the side panel grip", "panel-grip", "side-panels"],
-  ["desktop notifications", "desktop-notifications", "desktop-notifications"],
-  ["Dock badge", "dock-badge", "dock-badge"],
+  ["agent alerts", "agent-alerts", "agent-alerts"],
   ["copy indicator", "copy-indicator", "copy-indicator"],
 ];
 
@@ -36,6 +35,13 @@ for (const [name, id, mod, part] of FUNCTIONS) {
     assert.notEqual(node.hidden, true, `${id} starts hidden`);
   });
 }
+
+test("one block runs agent-alerts and none runs the older desktop-notifications or dock-badge mods", () => {
+  const mods = nodes(layout).map((n) => n.content?.mod);
+  assert.equal(mods.filter((m) => m === "agent-alerts").length, 1);
+  assert.deepEqual(mods.filter((m) => m === "desktop-notifications" || m === "dock-badge"), []);
+  assert.ok(!byId.has("desktop-notifications") && !byId.has("dock-badge"));
+});
 
 test("the panel stack holds files, changes, the browser and Pull requests, so a switch between them only picks a stack child", () => {
   assert.deepEqual(byId.get("panel-body").children.map((c) => c.id), ["files", "changes", "browser", "pull-requests"]);
@@ -303,7 +309,7 @@ test("the top bar is one full-width row, the root's first child, so it starts at
   assert.equal(byId.get("top-bar").resizable, false);
 });
 
-const HELPERS = ["usage", "desktop-notifications", "dock-badge", "copy-indicator"];
+const HELPERS = ["usage", "agent-alerts", "copy-indicator"];
 const AGENT_CHAT = { id: "agent-chat", type: "block", content: { mod: "agent-chat", props: { housekeeping: true } }, size: { px: 0 } };
 
 test("the root column holds only the top bar over the body row and is not resizable, so both end at the window's right edge", () => {
