@@ -205,7 +205,12 @@ beforeEach(() => {
       if (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}`) {
         lookups.push([args, options]);
         const asked = args.filter((a, i) => args[i - 1] === "-f" && /^i\d+=/.test(a)).map((a) => a.split("=")[1]);
-        return { code: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((id, i) => [`p${i}`, threads[id] ?? null])) }), stderr: "" };
+        const part = (i) => args[3].split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)) ?? "";
+        const answered = (id, i) => {
+          const { starters, ...rest } = threads[id] ?? {};
+          return threads[id] ? { ...rest, ...(starters && part(i).includes("starters: reviewThreads(") && { starters }) } : null;
+        };
+        return { code: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((id, i) => [`p${i}`, answered(id, i)])) }), stderr: "" };
       }
       if (command === "gh" && args[0] === "api") {
         searches.push([args, options]);
@@ -4522,7 +4527,7 @@ test("readDetails counts unresolved threads only when GitHub listed them all, re
     p2: null,
     p3: { reviewThreads: thread(), headRef: { compare: { aheadBy: 0 } } },
   } }), asked);
-  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3, addressed: null }, [urlOf(2)]: { threads: null, behind: null, addressed: null }, [urlOf(4)]: { threads: 0, behind: 0, addressed: [] } });
+  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3, addressed: null }, [urlOf(2)]: { threads: null, behind: null, addressed: null }, [urlOf(4)]: { threads: 0, behind: 0, addressed: null } });
   for (const bad of ["<html>", "{}", JSON.stringify({ data: null }), JSON.stringify({ data: 3 })]) assert.throws(() => readDetails(bad, asked), bad);
   assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3, addressed: null });
   for (const saved of [null, "x", {}, { [urlOf(1)]: { threads: -1, behind: 1.5 } }, { [urlOf(1)]: { threads: "2", behind: null } }]) {
@@ -4642,7 +4647,7 @@ test("the hover overlay names the shared details in its card's spoken label and 
 });
 
 const by = (login, isResolved) => ({ isResolved, comments: { nodes: [{ author: login === null ? null : { login } }] } });
-const startedBy = (...list) => ({ reviewThreads: { totalCount: list.length, nodes: list }, headRef: { compare: { aheadBy: 0 } } });
+const startedBy = (...list) => ({ reviewThreads: thread(...list.map((t) => t.isResolved)), starters: { totalCount: list.length, nodes: list }, headRef: { compare: { aheadBy: 0 } } });
 const badges = (id, n) => Array.from({ length: n }, (_, i) => without(globalThis.logs.get(`${id}-face-${i}-badge`)));
 const faceLabels = (id, n) => Array.from({ length: n }, (_, i) => globalThis.labels.get(`${id}-face-${i}`));
 const FOUR_NAMES = [["ada", "approved"], ["bob", "changes"], ["cy", "commented"], ["dee", "waiting"]];
@@ -4650,14 +4655,16 @@ const FOUR_NAMES = [["ada", "approved"], ["bob", "changes"], ["cy", "commented"]
 test("readDetails names each reviewer whose own threads are all resolved, lets a thread with no author match nobody, and knows no one when a thread's author or state is unknown or GitHub held back threads", () => {
   const asked = [1, 2, 3, 4, 5].map((n) => ({ url: urlOf(n) }));
   const read = readDetails(JSON.stringify({ data: {
-    p0: startedBy(by("Ada", true), by("ada", true), by("bob", true), by("bob", false), by("coderabbitai", true), by(null, false), by("cy", false)),
-    p1: { reviewThreads: { totalCount: 101, nodes: [by("ada", true)] }, headRef: null },
+    p0: startedBy(by("Ada", true), by("ada", true), by("bob", true), by("bob", false), by("dee", false), by("dee", true), by("coderabbitai", true), by(null, false), by("cy", false)),
+    p1: { reviewThreads: thread(true), starters: { totalCount: 51, nodes: [by("ada", true)] }, headRef: null },
     p2: startedBy(by("ada", true), { isResolved: true }),
     p3: startedBy(by("ada", true), { comments: { nodes: [{ author: { login: "bob" } }] } }),
     p4: startedBy(by("ada", true), { isResolved: true, comments: { nodes: [] } }),
-  } }), asked);
+    p5: startedBy(by("ada", true), { isResolved: true, comments: { nodes: [{}] } }),
+    p6: { reviewThreads: thread(true), headRef: null },
+  } }), [...asked, { url: urlOf(6) }, { url: urlOf(7) }]);
   assert.deepEqual(read[urlOf(1)].addressed.sort(), ["ada", "coderabbitai"]);
-  for (const n of [2, 3, 4, 5]) assert.equal(read[urlOf(n)].addressed, null, n);
+  for (const n of [2, 3, 4, 5, 6, 7]) assert.equal(read[urlOf(n)].addressed, null, n);
 });
 
 test("a reviewer counts as addressed only when they commented or requested changes and their login matches in any letter case, with or without an app/ prefix or a [bot] suffix", () => {
@@ -4674,7 +4681,7 @@ test("a reviewer counts as addressed only when they commented or requested chang
 
 test("saved details keep who is addressed only as a list of plain lowercase logins, and details saved without that list know no one", () => {
   assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 0, behind: 0, addressed: ["ada", "coderabbitai"] } }, urlOf(1)).addressed, ["ada", "coderabbitai"]);
-  for (const addressed of [undefined, null, "ada", [3], ["Ada"], ["app/ada"], ["ada[bot]"], [""]]) {
+  for (const addressed of [undefined, null, "ada", [3], [null], ["ada", null], ["Ada"], ["app/ada"], ["ada[bot]"], [""]]) {
     assert.equal(detailOf({ [urlOf(1)]: { threads: 0, behind: 0, addressed } }, urlOf(1)).addressed, null, JSON.stringify(addressed));
   }
 });
@@ -4709,12 +4716,13 @@ test("a reviewer keeps their dot with an unresolved thread of their own or with 
   await tick();
   draw(view);
   assert.ok(lookups.length > 0);
+  assert.deepEqual(store.get(DETAILS)["https://github.com/acme/shop/pull/412"].addressed.sort(), ["ada", "dee", "eve"]);
   assert.deepEqual(badges(CARD, 4), before);
   assert.deepEqual(faceLabels(CARD, 4), spoken);
 });
 
 for (const [why, answer] of [
-  ["GitHub held back threads", () => { threads.PR_412 = { reviewThreads: { totalCount: 101, nodes: [by("bob", true), by("cy", true)] }, headRef: null }; }],
+  ["GitHub held back threads", () => { threads.PR_412 = { reviewThreads: thread(true, true), starters: { totalCount: 51, nodes: [by("bob", true), by("cy", true)] }, headRef: null }; }],
   ["the details call failed", () => { globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: error" }) : real(command, args, options)))(globalThis.host.exec); }],
 ]) {
   test(`every reviewer keeps their dot and spoken label when ${why}`, async () => {
@@ -4731,6 +4739,30 @@ for (const [why, answer] of [
     assert.deepEqual(faceLabels(CARD, 4), spoken);
   });
 }
+
+test("the details query really sent asks for the first comment's author on at most 50 threads only for a pull request with a reviewer, not a team, who commented or requested changes, and still counts 100 threads for every pull request", async () => {
+  prs.feature = [open(412, FOUR)];
+  found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "dee" }, { __typename: "Team", name: "core", slug: "core" }] }), mine(8)];
+  found.review = [asked(31, { latestReviews: [review("cy", "COMMENTED")] })];
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  assert.equal(lookups.length, 1);
+  const [args] = lookups[0], query = args[3].slice("query=".length);
+  const ids = args.filter((a) => /^i\d+=/.test(a)).map((a) => a.split("="));
+  const part = (id) => {
+    const i = ids.find(([, value]) => value === id)[0].slice(1);
+    return query.split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`));
+  };
+  const counted = "reviewThreads(first: 100) { totalCount nodes { isResolved } }";
+  const authors = "starters: reviewThreads(first: 50) { totalCount nodes { isResolved comments(first: 1) { nodes { author { login } } } } }";
+  for (const id of ["PR_412", "PR_31"]) assert.ok(part(id).includes(counted) && part(id).includes(authors), id);
+  for (const id of ["PR_7", "PR_8"]) {
+    assert.ok(part(id).includes(counted), id);
+    assert.ok(!part(id).includes("comments(") && !part(id).includes("author") && !part(id).includes("starters"), id);
+  }
+  assert.equal(query.split("comments(first: 1)").length - 1, 2);
+});
 
 test("the hover overlay keeps every dot and spoken label from details saved without the addressed list, and grays a dot from details saved with it", async () => {
   store.set(PULLS, { [FEATURE_PR]: readPull(JSON.stringify([open(412, FOUR)]), "feature") });

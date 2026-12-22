@@ -21,8 +21,12 @@ const WORDS = { mine: "author:@me", review: "review-requested:@me" };
 const find = (kind, after = "") => `search(query: "is:pr is:open archived:false ${WORDS[kind]} sort:updated-desc", type: ISSUE, first: ${CAP}${after}) { issueCount pageInfo { endCursor hasNextPage } nodes { ... on PullRequest { ${NODE} } } }`;
 export const QUERY = `query { viewer { login } mine: ${find("mine")} review: ${find("review")} }`;
 export const PAGES = Object.fromEntries(KINDS.map(kind => [kind, `query($after: String) { page: ${find(kind, ", after: $after")} }`]));
-const THREADS = "reviewThreads(first: 100) { totalCount nodes { isResolved comments(first: 1) { nodes { author { login } } } } }";
-const ASK = (pr, i) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
+const THREADS = "reviewThreads(first: 100) { totalCount nodes { isResolved } }";
+const STARTED = 50;
+const STARTERS = ` starters: reviewThreads(first: ${STARTED}) { totalCount nodes { isResolved comments(first: 1) { nodes { author { login } } } } }`;
+const ADDRESSABLE = ["commented", "changes"];
+const addressable = pr => Array.isArray(pr?.reviewers) && pr.reviewers.some(r => r?.team !== true && ADDRESSABLE.includes(r?.state));
+const ASK = (pr, i) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${addressable(pr) ? STARTERS : ""}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
 export const detailsQuery = prs => `query(${prs.map((pr, i) => pr.fork ? `$i${i}: ID!` : `$i${i}: ID!, $b${i}: String!`).join(", ")}) { ${prs.map(ASK).join(" ")} }`;
 const PULL = /^https:\/\/[^\s/?#@\\]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
 const ISSUE = /^https:\/\/[^\s/?#@\\]+\/[^\s/?#]+\/[^\s/?#]+\/issues\/(\d+)$/;
@@ -179,22 +183,22 @@ function addressedOf(nodes) {
   return [...done].filter(who => !open.has(who));
 }
 
-export const addressedBy = (addressed, r) => ["commented", "changes"].includes(r.state) && r.team !== true && Array.isArray(addressed) && addressed.includes(loginKey(r.name));
+export const addressedBy = (addressed, r) => ADDRESSABLE.includes(r.state) && r.team !== true && Array.isArray(addressed) && addressed.includes(loginKey(r.name));
 
 export function readDetails(text, asked) {
   const data = JSON.parse(text)?.data;
   if (!data || typeof data !== "object") throw new TypeError("gh did not read pull request details");
   return Object.fromEntries(asked.flatMap((pr, i) => {
-    const node = data[`p${i}`], threads = node?.reviewThreads;
+    const node = data[`p${i}`], threads = node?.reviewThreads, starters = node?.starters;
     if (!node || typeof node !== "object") return [];
     const whole = Array.isArray(threads?.nodes) && threads.totalCount === threads.nodes.length;
-    return [[pr.url, { threads: whole ? threads.nodes.filter(t => t?.isResolved === false).length : null, behind: count(node.headRef?.compare?.aheadBy), addressed: whole ? addressedOf(threads.nodes) : null }]];
+    return [[pr.url, { threads: whole ? threads.nodes.filter(t => t?.isResolved === false).length : null, behind: count(node.headRef?.compare?.aheadBy), addressed: Array.isArray(starters?.nodes) && starters.totalCount === starters.nodes.length ? addressedOf(starters.nodes) : null }]];
   }));
 }
 
 export function detailOf(saved, url) {
   const seen = saved && typeof saved === "object" && typeof url === "string" && Object.hasOwn(saved, url) ? saved[url] : null;
-  const addressed = Array.isArray(seen?.addressed) && seen.addressed.every(who => loginKey(who) === who) ? [...seen.addressed] : null;
+  const addressed = Array.isArray(seen?.addressed) && seen.addressed.every(who => typeof who === "string" && loginKey(who) === who) ? [...seen.addressed] : null;
   return { threads: count(seen?.threads), behind: count(seen?.behind), addressed };
 }
 
