@@ -51,6 +51,8 @@ const stubs = {
     export const PathBuilder = { stroke: (width) => builder([["stroke", width]]), fill: () => builder([["fill"]]) };`,
   "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i) }) };
     export const Popup = { new: (id, trigger) => { if (kindOf(trigger) === null) throw new TypeError("Popup.new(id, trigger) expects an element"); return make("popup", id).child(trigger); } };
+    export const InputState = { new: (options) => { const handlers = {}; const state = { options, text: "", focused: false, on: (event, fn) => { handlers[event] = fn; return true; }, value: () => state.text, focus: () => { state.focused = true; }, type: (text, cx) => { state.text = text; handlers.change?.({}, cx); } }; globalThis.inputs.push(state); return state; } };
+    export const Input = { new: (state) => make("input", state) };
     export const Avatar = { new: () => make("avatar") }; export const AvatarImage = { new: (path) => make("avatar_image", path) }; export const AvatarFallback = { new: () => make("avatar_fallback") };`,
   "fs/promises": ["exists", "mkdir", "readFile", "unlink", "writeFile"].map((name) => `export const ${name} = (...a) => globalThis.host.fs.${name}(...a);`).join("\n"),
   herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "home", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "props", "readTextFile", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces", "terminals", "theme", "updates", "window"]
@@ -66,10 +68,10 @@ export async function resolve(specifier, context, next) {
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
-const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
+const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, ageWords, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
+const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -158,6 +160,7 @@ beforeEach(() => {
   writes = [];
   order = [];
   globalThis.scrolled = [];
+  globalThis.inputs = [];
   disk = new Map();
   downloads = [];
   faces = {};
@@ -205,7 +208,12 @@ beforeEach(() => {
       if (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}`) {
         lookups.push([args, options]);
         const asked = args.filter((a, i) => args[i - 1] === "-f" && /^i\d+=/.test(a)).map((a) => a.split("=")[1]);
-        return { code: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((id, i) => [`p${i}`, threads[id] ?? null])) }), stderr: "" };
+        const part = (i) => args[3].split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)) ?? "";
+        const answered = (id, i) => {
+          const { starters, ...rest } = threads[id] ?? {};
+          return threads[id] ? { ...rest, ...(starters && part(i).includes("starters: reviewThreads(") && { starters }) } : null;
+        };
+        return { code: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((id, i) => [`p${i}`, answered(id, i)])) }), stderr: "" };
       }
       if (command === "gh" && args[0] === "api") {
         searches.push([args, options]);
@@ -544,9 +552,11 @@ test("the keyboard walks the heading, lines and rows: Down moves, Right unfolds 
   const { view, focus } = await mount();
   focus.focus();
   draw(view);
-  assert.ok(globalThis.tracked.includes("others"));
+  assert.ok(globalThis.tracked.includes(WT_BUTTON));
   press(view, "up");
   assert.deepEqual(commands.at(-1), ["pane.go", { direction: "up" }]);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes("others"));
   press(view, "down");
   assert.ok(globalThis.tracked.includes(`line-${MAIN}`));
   press(view, "down");
@@ -572,11 +582,11 @@ test("each keyboard move in the list scrolls the card, line or row it lands on i
   draw(view);
   assert.ok(globalThis.tracked.includes(FILTER_ROW));
   const down = walk(view, "glass-sidebar-rows", "down");
-  assert.deepEqual(down, [PROJECT_PILL, "section-blocked", "card-agent:p1", "section-done", "card-agent:p3", "section-working", CARD, "others", `line-${MAIN}`, "row-p4", "line-s2", "line-s3"]);
+  assert.deepEqual(down, [PROJECT_PILL, WT_BUTTON, "section-blocked", "card-agent:p1", "section-done", "card-agent:p3", "section-working", CARD, "others", `line-${MAIN}`, "row-p4", "line-s2", "line-s3"]);
   assert.ok(drawnAt("glass-sidebar-rows", `line-${MAIN}`) > drawnAt("glass-sidebar-rows", `repo-${SHOP}`));
   assert.ok(drawnAt("glass-sidebar-rows", `repo-${SHOP}`) > drawnAt("glass-sidebar-rows", "others"));
   const up = walk(view, "glass-sidebar-rows", "up");
-  assert.deepEqual(up.slice(-4), ["card-agent:p1", "section-blocked", PROJECT_PILL, FILTER_ROW]);
+  assert.deepEqual(up.slice(-5), ["card-agent:p1", "section-blocked", WT_BUTTON, PROJECT_PILL, FILTER_ROW]);
 });
 
 test("a plain terminal has no status, so it counts as a shell on its line", async () => {
@@ -971,6 +981,7 @@ const marks = (id) => globalThis.ids.filter((one) => one?.startsWith(`${id}-pr`)
 
 const FILTER_ROW = "glass-sidebar-filter";
 const PROJECT_PILL = "glass-sidebar-project";
+const WT_BUTTON = "glass-sidebar-worktree";
 const cardIds = () => globalThis.ids.filter((id) => /^card-\[/.test(id ?? "") && !id.slice(5).includes("-"));
 
 test("a checkout whose branch has an open pull request gets a card whose pill holds only its number, and a checkout with none gets no card", async () => {
@@ -3019,21 +3030,24 @@ test("Mike's open pull requests with no pane show below the sections under their
   assert.equal(cardIds().filter((id) => globalThis.labels.get(id).includes("#412")).length, 1);
 });
 
-test("a pull request with no pane is drawn as two rows: its repo mark, number pill, title, reviewers, checks and the no-pane mark, then its repo name and head branch after the branch glyph with no repo mark, and no pane icons", async () => {
+test("a pull request with no pane is drawn as three rows like a local card: its title and the no-pane mark with no repo initial, then its repo name, head branch and author, then its number pill, checks, conflicts and reviewers, and no pane icons", async () => {
   found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], statusCheckRollup: [run_("FAILURE")], mergeable: "CONFLICTING", headRefName: "fix/parser" })];
   const { view, tick } = await mount();
   await tick();
   draw(view);
   const id = away(7);
-  const rows = kids(faceOf(id)).flatMap(kids), [line, place] = rows;
-  assert.equal(rows.length, 2);
-  assert.ok(textsIn(globalThis.logs.get(id)).includes("Mine 7"));
-  for (const part of ["pr", "title", "face-0", "checks", "away"]) assert.ok(holds(line, `${id}-${part}`), part);
-  assert.ok(holds(place, `${id}-branch`) && holds(place, `${id}-checkout`));
-  assert.deepEqual(textsIn(place), ["web", "fix/parser"]);
+  const rows = kids(faceOf(id)).flatMap(kids), [line, place, pull] = rows;
+  assert.equal(rows.length, 3);
+  assert.deepEqual(textsIn(line), ["Mine 7"]);
+  assert.ok(holds(line, `${id}-title`) && holds(line, `${id}-away`));
+  for (const part of ["pr", "face-0", "checks", "author"]) assert.ok(!holds(line, `${id}-${part}`), part);
+  assert.ok(holds(place, `${id}-branch`) && holds(place, `${id}-checkout`) && holds(place, `${id}-author`));
+  assert.deepEqual(textsIn(place).slice(0, 2), ["web", "fix/parser"]);
   assert.deepEqual(svgsIn(place), [BRANCH]);
   assert.ok(!holds(place, `${id}-machine`));
-  assert.ok(!globalThis.ids.includes(`${id}-conflicts`));
+  const at = (part) => kids(pull).findIndex((one) => holds(one, `${id}-${part}`));
+  assert.deepEqual(["pr", "checks", "conflicts"].map(at), [0, 1, 2]);
+  assert.ok(at("face-0") > at("conflicts"));
   assert.ok(globalThis.labels.get(id).includes("acme/web"));
   assert.ok(globalThis.labels.get(id).includes("fix/parser"));
   assert.ok(!globalThis.ids.some((one) => one?.startsWith("card-pane-") && holds(globalThis.logs.get(id), one)));
@@ -3053,16 +3067,16 @@ test("a pull request with no pane that asks for review names its own repo and he
 
 const rowsOf = (id) => kids(faceOf(id)).flatMap(kids);
 const times = (id, words) => globalThis.labels.get(id).split(words).length - 1;
-const onlyAuthor = (id, end) => kids(end).length === 1 && holds(kids(end)[0], `${id}-author`);
+const onlyAuthor = (id, end) => holds(end, `${id}-author`) && !textsIn(end).includes("Review");
 
-test("a pull request of Mike's on GitHub only shows its reviewers on its first row, its author's face with no badge at the right end of its second row and no review word, and its spoken label names the author once", async () => {
+test("a pull request of Mike's on GitHub only shows its reviewers on its third row, its author's face with no badge at the right end of its second row and no review word, and its spoken label names the author once", async () => {
   found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "dee" }] })];
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const id = away(7), [line, place] = rowsOf(id);
-  assert.ok(holds(line, `${id}-face-0`) && holds(line, `${id}-face-1`));
-  assert.ok(!holds(place, `${id}-face-0`) && !holds(line, `${id}-author`));
+  const id = away(7), [line, place, pull] = rowsOf(id);
+  assert.ok(holds(pull, `${id}-face-0`) && holds(pull, `${id}-face-1`));
+  assert.ok(!holds(line, `${id}-face-0`) && !holds(place, `${id}-face-0`) && !holds(line, `${id}-author`));
   assert.ok(onlyAuthor(id, kids(place).at(-1)));
   assert.ok(!globalThis.ids.includes(`${id}-review`));
   assert.ok(!globalThis.ids.includes(`${id}-author-badge`));
@@ -3072,15 +3086,16 @@ test("a pull request of Mike's on GitHub only shows its reviewers on its first r
   assert.equal(times(id, "dee, waiting for review"), 1);
 });
 
-test("a pull request on GitHub only that asks for Mike's review shows no reviewers on its first row and ends its second row with the review word and then its author's face with no badge, and its spoken label names the reason, the author and each reviewer once", async () => {
+test("a pull request on GitHub only that asks for Mike's review shows no reviewers, ends its second row with its author's face with no badge and no review word, has its number pill on its third row, and its spoken label names the reason, the author and each reviewer once", async () => {
   found.review = [asked(9, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "mike" }, { __typename: "User", login: "dee" }] })];
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const id = away(9), [line, place] = rowsOf(id), end = kids(place).at(-1);
+  const id = away(9), [line, place, pull] = rowsOf(id);
   assert.ok(!globalThis.ids.includes(`${id}-faces`) && !globalThis.ids.includes(`${id}-face-0`));
-  assert.ok(!holds(line, `${id}-author`) && !holds(line, `${id}-review`));
-  assert.deepEqual(kids(end).map((part) => [`${id}-review`, `${id}-author`].findIndex((one) => holds(part, one))), [0, 1]);
+  assert.ok(!holds(line, `${id}-author`) && !holds(line, `${id}-pr`) && holds(pull, `${id}-pr`));
+  assert.ok(onlyAuthor(id, kids(place).at(-1)));
+  assert.ok(!textsIn(globalThis.logs.get(id)).includes("Review"));
   assert.ok(!globalThis.ids.includes(`${id}-author-badge`));
   assert.equal(letters(`${id}-author`), "S");
   assert.equal(times(id, REASON.asked), 1);
@@ -3101,8 +3116,7 @@ test("the author's avatar of a pull request on GitHub only and of a local one do
   assert.equal(picture(`${away(9)}-author`), "mods/glass-sidebar/.avatars/sam.png");
   assert.equal(letters(`${away(9)}-author`), "S");
   assert.ok(!globalThis.ids.includes(`${away(10)}-author`));
-  assert.ok(globalThis.ids.includes(`${away(10)}-review`));
-  assert.ok(holds(kids(rowsOf(away(10))[1]).at(-1), `${away(10)}-review`));
+  assert.ok(holds(kids(rowsOf(away(10))[1]).at(-1), `${away(10)}-checkout`));
   assert.equal(times(away(10), "by "), 0);
   assert.equal(picture(`${away(11)}-author`), null);
   assert.ok(letters(`${away(11)}-author`));
@@ -3663,7 +3677,7 @@ test("the keyboard reaches the chips first: Right and Left move the choice, Ente
     assert.ok(globalThis.tracked.includes(FILTER_ROW), key);
   }
   assert.deepEqual(steps, ["mine", "review", "review", "mine", "all", "all", "mine", "review", "all"]);
-  const next = [PROJECT_PILL, "section-blocked", AGENT("p1"), "section-done", AGENT("p3"), "section-working", CARD, "away", away(31)].map((id) => {
+  const next = [PROJECT_PILL, WT_BUTTON, "section-blocked", AGENT("p1"), "section-done", AGENT("p3"), "section-working", CARD, "away", away(31)].map((id) => {
     press(view, "down");
     return globalThis.tracked.includes(id);
   });
@@ -3791,6 +3805,8 @@ test("the keyboard reaches the project pill after the chips: Enter opens its men
   for (let i = 0; i < 10; i++) press(view, "up");
   press(view, "enter");
   assert.equal(store.get(PROJECT), null);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(WT_BUTTON));
   press(view, "down");
   assert.ok(globalThis.tracked.includes("section-blocked"));
 });
@@ -3931,6 +3947,119 @@ const loadMore = (view, kind = "mine") => {
   draw(view);
   click(`feed-more-${kind}`);
 };
+
+const HOUR = 3600000;
+const requestEvent = (name, ago, team = false) => ({ __typename: "ReviewRequestedEvent", createdAt: new Date(NOW - ago).toISOString(), requestedReviewer: team ? { __typename: "Team", name } : { __typename: "User", login: name } });
+const readyEvent = (ago) => ({ __typename: "ReadyForReviewEvent", createdAt: new Date(NOW - ago).toISOString() });
+const timeline = (...events) => ({ timelineItems: { nodes: events } });
+const waiting = (...events) => ({ reviewRequests: [{ __typename: "User", login: "mike" }], ...timeline(...events) });
+const reviewSearch = (review) => readSearch(JSON.stringify({ data: { viewer: { login: "Mike" }, mine: { issueCount: 0, nodes: [] }, review: { issueCount: review.length, nodes: review } } }));
+const waitedFor = (id, ago) => globalThis.labels.get(id).includes(`waiting ${ageWords(ago)}`);
+
+test("only the review search asks GitHub for the last 20 review-request and ready-for-review events, with each one's time, the user or team it asked, and nothing more", () => {
+  const ask = /timelineItems\(last: 20, itemTypes: \[REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT\]\) \{ nodes \{ __typename \.\.\. on ReviewRequestedEvent \{ createdAt requestedReviewer \{ __typename \.\.\. on User \{ login \} \.\.\. on Team \{ name \} \} \} \.\.\. on ReadyForReviewEvent \{ createdAt \} \} \}/;
+  const [mine, review] = QUERY.split(" review: search(");
+  assert.match(review, ask);
+  assert.doesNotMatch(mine, /timelineItems/);
+  assert.match(PAGES.review, ask);
+  assert.doesNotMatch(PAGES.mine, /timelineItems/);
+  assert.equal((QUERY.match(/timelineItems/g) ?? []).length, 1);
+});
+
+test("a review request has waited since Mike's latest request, or since the pull request was marked ready when that came later, and since the latest request to a team he was asked through when he was not asked himself", () => {
+  const me = [{ __typename: "User", login: "mike" }];
+  const team = [{ __typename: "Team", name: "Core" }];
+  const cases = [
+    ["his latest request, whatever the letter case", me, [requestEvent("mike", 5 * HOUR), requestEvent("MIKE", 2 * HOUR), requestEvent("dee", HOUR)], NOW - 2 * HOUR],
+    ["ready after the request", me, [requestEvent("mike", 5 * HOUR), readyEvent(HOUR)], NOW - HOUR],
+    ["ready before the request", me, [readyEvent(6 * HOUR), requestEvent("mike", 3 * HOUR)], NOW - 3 * HOUR],
+    ["only through a team", team, [requestEvent("Core", 4 * HOUR, true), requestEvent("Other", HOUR, true), requestEvent("dee", HOUR / 2)], NOW - 4 * HOUR],
+    ["himself and through a team", [...me, ...team], [requestEvent("mike", 3 * HOUR), requestEvent("Core", HOUR, true)], NOW - 3 * HOUR],
+    ["no request that names him", me, [requestEvent("dee", HOUR), readyEvent(HOUR)], undefined],
+    ["a team he was not asked through", team, [requestEvent("Other", HOUR, true)], undefined],
+    ["no time GitHub can read", me, [{ ...requestEvent("mike", HOUR), createdAt: "soon" }], undefined],
+    ["no events", me, [], undefined],
+  ];
+  for (const [name, reviewRequests, events, want] of cases) assert.equal(reviewSearch([asked(9, { reviewRequests, ...timeline(...events) })]).review[0].requested, want, name);
+  assert.equal(reviewSearch([asked(9, { reviewRequests: me })]).review[0].requested, undefined);
+  assert.equal(readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [asked(9, waiting(requestEvent("mike", HOUR)))] } } }), "mike").list[0].requested, NOW - HOUR);
+  assert.equal(readPage(JSON.stringify({ data: { page: { issueCount: 1, nodes: [asked(9, waiting(requestEvent("mike", HOUR)))] } } })).list[0].requested, undefined);
+});
+
+test("a saved review request keeps its waiting time across a restart, and a saved time that is not a number is dropped", () => {
+  const kept = searchOf({ me: "mike", mine: [], review: [saved(5, { requested: NOW - HOUR }), saved(6, { requested: "yesterday" }), saved(7, { requested: NaN })] }).review;
+  assert.deepEqual(kept.map((pr) => pr.requested), [NOW - HOUR, undefined, undefined]);
+});
+
+test("a review request on GitHub only shows how long it has waited for Mike at the right end of its first row, in a local card's time form, and in the hover overlay, and its spoken label says it asks for his review and how long it waited", async () => {
+  found.review = [asked(9, waiting(requestEvent("mike", 3 * HOUR)))];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const id = away(9), check = () => {
+    const [line] = rowsOf(id), parts = kids(line);
+    assert.deepEqual(textsIn(line), ["Asked 9", age(3 * HOUR)]);
+    assert.equal(parts.findIndex((one) => textsIn(one).includes(age(3 * HOUR))), parts.length - 2);
+    assert.ok(holds(parts.at(-1), `${id}-away`));
+    assert.equal(rowsOf(id).length, 3);
+    assert.equal(times(id, REASON.asked), 1);
+    assert.ok(waitedFor(id, 3 * HOUR));
+    assert.ok(globalThis.labels.get(id).includes(AWAY));
+  };
+  check();
+  shownLayout = tree(RAIL);
+  draw((await mount("peek", { overlay: "o1" })).view);
+  check();
+});
+
+test("Mike's own pull request on GitHub only shows no waiting time, even when GitHub names a request for him, and keeps its reviewers on its third row", async () => {
+  found.mine = [mine(7, { reviewRequests: [{ __typename: "User", login: "dee" }, { __typename: "User", login: "mike" }], ...timeline(requestEvent("mike", 3 * HOUR)) })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const id = away(7), [line, , pull] = rowsOf(id);
+  assert.deepEqual(textsIn(line), ["Mine 7"]);
+  assert.ok(holds(pull, `${id}-face-0`));
+  assert.ok(!waitedFor(id, 3 * HOUR));
+});
+
+test("a review request whose waiting time is unknown, as one saved by an earlier version or one with no request event, shows no time and still draws", async () => {
+  store.set(SEARCH, { me: "mike", mine: [], review: [saved(5, { author: "sam" }), saved(6, { author: "sam", requested: "x" })], total: { mine: 0, review: 2 } });
+  const { view } = await mount();
+  draw(view);
+  for (const n of [5, 6]) {
+    assert.deepEqual(textsIn(rowsOf(away(n))[0]), [`Saved ${n}`], String(n));
+    assert.ok(globalThis.labels.get(away(n)).startsWith(REASON.asked) && !/waiting \d|waiting less/.test(globalThis.labels.get(away(n))), String(n));
+  }
+  found.review = [asked(9, waiting(requestEvent("dee", HOUR)))];
+  const { view: next, tick } = await mount();
+  await tick();
+  draw(next);
+  assert.deepEqual(textsIn(rowsOf(away(9))[0]), ["Asked 9"]);
+});
+
+test("a review request brought in by the load-more line shows how long it has waited too", async () => {
+  found.review = Array.from({ length: CAP + 5 }, (_, i) => asked(300 + i, waiting(requestEvent("mike", (i + 1) * HOUR))));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(!globalThis.ids.includes(away(300 + CAP)));
+  loadMore(view, "review");
+  await tick();
+  draw(view);
+  const last = 300 + CAP + 4;
+  assert.deepEqual(textsIn(rowsOf(away(last))[0]), [`Asked ${last}`, age((CAP + 5) * HOUR)]);
+  assert.ok(waitedFor(away(last), (CAP + 5) * HOUR));
+});
+
+test("a spoken waiting time names its unit in words", () => {
+  assert.equal(ageWords(30000), "less than a minute");
+  assert.equal(ageWords(60000), "1 minute");
+  assert.equal(ageWords(5 * 60000), "5 minutes");
+  assert.equal(ageWords(HOUR), "1 hour");
+  assert.equal(ageWords(26 * HOUR), "1 day");
+  assert.equal(ageWords(72 * HOUR), "3 days");
+});
 
 test("the line under the cards is a button that loads the next 20 of that search, again until GitHub has listed them all, and then it goes away", async () => {
   found.mine = Array.from({ length: 45 }, (_, i) => mine(200 + i));
@@ -4522,13 +4651,13 @@ test("readDetails counts unresolved threads only when GitHub listed them all, re
     p2: null,
     p3: { reviewThreads: thread(), headRef: { compare: { aheadBy: 0 } } },
   } }), asked);
-  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3 }, [urlOf(2)]: { threads: null, behind: null }, [urlOf(4)]: { threads: 0, behind: 0 } });
+  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3, addressed: null }, [urlOf(2)]: { threads: null, behind: null, addressed: null }, [urlOf(4)]: { threads: 0, behind: 0, addressed: null } });
   for (const bad of ["<html>", "{}", JSON.stringify({ data: null }), JSON.stringify({ data: 3 })]) assert.throws(() => readDetails(bad, asked), bad);
-  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3 });
+  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3, addressed: null });
   for (const saved of [null, "x", {}, { [urlOf(1)]: { threads: -1, behind: 1.5 } }, { [urlOf(1)]: { threads: "2", behind: null } }]) {
-    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null }, JSON.stringify(saved));
+    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null, addressed: null }, JSON.stringify(saved));
   }
-  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null });
+  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null, addressed: null });
 });
 
 for (const [why, stdout] of [["prints nothing", ""], ["prints no JSON", "<html>"], ["prints JSON with no data", JSON.stringify({ errors: [{ message: "Could not resolve" }] })]]) {
@@ -4553,7 +4682,7 @@ test("a details call that exits non-zero with an error for one pull request keep
   await shownCard();
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0][0].filter((a) => /^i\d=/.test(a)), ["i0=PR_412", "i1=PR_7"]);
-  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7 } });
+  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7, addressed: null } });
   for (const words of [...counted("threads", 2), ...counted("behind", 7)]) assert.ok(globalThis.labels.get(CARD).includes(words), words);
   for (const words of [...counted("threads", 0, 1, 2), ...counted("behind", 0, 1, 7)]) assert.ok(!globalThis.labels.get(away(7)).includes(words), words);
 });
@@ -4641,13 +4770,168 @@ test("the hover overlay names the shared details in its card's spoken label and 
   assert.deepEqual([lookups.length, searches.length, asks.length], [0, 0, 0]);
 });
 
+const by = (login, isResolved) => ({ isResolved, comments: { nodes: [{ author: login === null ? null : { login } }] } });
+const startedBy = (...list) => ({ reviewThreads: thread(...list.map((t) => t.isResolved)), starters: { totalCount: list.length, nodes: list }, headRef: { compare: { aheadBy: 0 } } });
+const badges = (id, n) => Array.from({ length: n }, (_, i) => without(globalThis.logs.get(`${id}-face-${i}-badge`)));
+const faceLabels = (id, n) => Array.from({ length: n }, (_, i) => globalThis.labels.get(`${id}-face-${i}`));
+const FOUR_NAMES = [["ada", "approved"], ["bob", "changes"], ["cy", "commented"], ["dee", "waiting"]];
+
+test("readDetails names each reviewer whose own threads are all resolved, lets a thread with no author match nobody, and knows no one when a thread's author or state is unknown or GitHub held back threads", () => {
+  const asked = [1, 2, 3, 4, 5].map((n) => ({ url: urlOf(n) }));
+  const read = readDetails(JSON.stringify({ data: {
+    p0: startedBy(by("Ada", true), by("ada", true), by("bob", true), by("bob", false), by("dee", false), by("dee", true), by("coderabbitai", true), by(null, false), by("cy", false)),
+    p1: { reviewThreads: thread(true), starters: { totalCount: 51, nodes: [by("ada", true)] }, headRef: null },
+    p2: startedBy(by("ada", true), { isResolved: true }),
+    p3: startedBy(by("ada", true), { comments: { nodes: [{ author: { login: "bob" } }] } }),
+    p4: startedBy(by("ada", true), { isResolved: true, comments: { nodes: [] } }),
+    p5: startedBy(by("ada", true), { isResolved: true, comments: { nodes: [{}] } }),
+    p6: { reviewThreads: thread(true), headRef: null },
+  } }), [...asked, { url: urlOf(6) }, { url: urlOf(7) }]);
+  assert.deepEqual(read[urlOf(1)].addressed.sort(), ["ada", "coderabbitai"]);
+  for (const n of [2, 3, 4, 5, 6, 7]) assert.equal(read[urlOf(n)].addressed, null, n);
+});
+
+test("a reviewer counts as addressed only when they commented or requested changes and their login matches in any letter case, with or without an app/ prefix or a [bot] suffix", () => {
+  const addressed = ["coderabbitai", "copilot", "ada"];
+  for (const name of ["coderabbitai", "CodeRabbitAI", "app/coderabbitai", "App/CodeRabbitAI", "coderabbitai[bot]", "Copilot[bot]", "app/copilot", "ADA"]) {
+    for (const state of ["commented", "changes"]) assert.equal(addressedBy(addressed, { name, state }), true, `${name} ${state}`);
+    for (const state of ["approved", "waiting"]) assert.equal(addressedBy(addressed, { name, state }), false, `${name} ${state}`);
+  }
+  for (const name of ["bob", "[bot]", "app/", "", "ada-two"]) assert.equal(addressedBy(addressed, { name, state: "commented" }), false, name);
+  assert.equal(addressedBy(addressed, { name: "ada", state: "commented", team: true }), false);
+  for (const none of [null, undefined, "ada", {}]) assert.equal(addressedBy(none, { name: "ada", state: "commented" }), false, JSON.stringify(none));
+  assert.equal(loginKey("app/Copilot[bot]"), "copilot");
+});
+
+test("saved details keep who is addressed only as a list of plain lowercase logins, and details saved without that list know no one", () => {
+  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 0, behind: 0, addressed: ["ada", "coderabbitai"] } }, urlOf(1)).addressed, ["ada", "coderabbitai"]);
+  for (const addressed of [undefined, null, "ada", [3], [null], ["ada", null], ["Ada"], ["app/ada"], ["ada[bot]"], [""]]) {
+    assert.equal(detailOf({ [urlOf(1)]: { threads: 0, behind: 0, addressed } }, urlOf(1)).addressed, null, JSON.stringify(addressed));
+  }
+});
+
+test("on a local card, a reviewer who requested changes or commented and whose own threads are all resolved gets a gray dot, unlike any of the four, and a spoken label that says so, while approved and waiting keep theirs", async () => {
+  prs.feature = [open(412, FOUR)];
+  threads.PR_412 = startedBy(by("ada", true), by("bob", true), by("cy", true), by("dee", true));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const before = badges(CARD, 4);
+  assert.equal(new Set(before).size, 4);
+  await tick();
+  draw(view);
+  const after = badges(CARD, 4);
+  assert.equal(after[1], after[2]);
+  assert.ok(!before.includes(after[1]));
+  assert.deepEqual([after[0], after[3]], [before[0], before[3]]);
+  const labels = faceLabels(CARD, 4);
+  FOUR_NAMES.forEach(([name, state], i) => assert.equal(labels[i], faceLabel({ name, state, addressed: i === 1 || i === 2 }), name));
+  assert.notEqual(faceLabel({ name: "bob", state: "changes", addressed: true }), faceLabel({ name: "bob", state: "changes" }));
+  assert.ok(globalThis.labels.get(CARD).includes(labels[1]) && globalThis.labels.get(CARD).includes(labels[2]));
+});
+
+test("a reviewer keeps their dot with an unresolved thread of their own or with no thread of their own, whatever the other reviewers' threads and a deleted account's thread look like", async () => {
+  prs.feature = [open(412, FOUR)];
+  threads.PR_412 = startedBy(by("bob", true), by("bob", false), by("ada", true), by("dee", true), by("eve", true), by(null, true));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const [before, spoken] = [badges(CARD, 4), faceLabels(CARD, 4)];
+  await tick();
+  draw(view);
+  assert.ok(lookups.length > 0);
+  assert.deepEqual(store.get(DETAILS)["https://github.com/acme/shop/pull/412"].addressed.sort(), ["ada", "dee", "eve"]);
+  assert.deepEqual(badges(CARD, 4), before);
+  assert.deepEqual(faceLabels(CARD, 4), spoken);
+});
+
+for (const [why, answer] of [
+  ["GitHub held back threads", () => { threads.PR_412 = { reviewThreads: thread(true, true), starters: { totalCount: 51, nodes: [by("bob", true), by("cy", true)] }, headRef: null }; }],
+  ["the details call failed", () => { globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: error" }) : real(command, args, options)))(globalThis.host.exec); }],
+]) {
+  test(`every reviewer keeps their dot and spoken label when ${why}`, async () => {
+    prs.feature = [open(412, FOUR)];
+    answer();
+    const { view, tick } = await mount();
+    await tick();
+    draw(view);
+    const [before, spoken] = [badges(CARD, 4), faceLabels(CARD, 4)];
+    await tick();
+    draw(view);
+    assert.ok(lookups.length > 0);
+    assert.deepEqual(badges(CARD, 4), before);
+    assert.deepEqual(faceLabels(CARD, 4), spoken);
+  });
+}
+
+test("the details query really sent asks for the first comment's author on at most 50 threads only for a pull request with a reviewer, not a team, who commented or requested changes, and still counts 100 threads for every pull request", async () => {
+  prs.feature = [open(412, FOUR)];
+  found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "dee" }, { __typename: "Team", name: "core", slug: "core" }] }), mine(8)];
+  found.review = [asked(31, { latestReviews: [review("cy", "COMMENTED")] })];
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  assert.equal(lookups.length, 1);
+  const [args] = lookups[0], query = args[3].slice("query=".length);
+  const ids = args.filter((a) => /^i\d+=/.test(a)).map((a) => a.split("="));
+  const part = (id) => {
+    const i = ids.find(([, value]) => value === id)[0].slice(1);
+    return query.split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`));
+  };
+  const counted = "reviewThreads(first: 100) { totalCount nodes { isResolved } }";
+  const authors = "starters: reviewThreads(first: 50) { totalCount nodes { isResolved comments(first: 1) { nodes { author { login } } } } }";
+  for (const id of ["PR_412", "PR_31"]) assert.ok(part(id).includes(counted) && part(id).includes(authors), id);
+  for (const id of ["PR_7", "PR_8"]) {
+    assert.ok(part(id).includes(counted), id);
+    assert.ok(!part(id).includes("comments(") && !part(id).includes("author") && !part(id).includes("starters"), id);
+  }
+  assert.equal(query.split("comments(first: 1)").length - 1, 2);
+});
+
+test("the hover overlay keeps every dot and spoken label from details saved without the addressed list, and grays a dot from details saved with it", async () => {
+  store.set(PULLS, { [FEATURE_PR]: readPull(JSON.stringify([open(412, FOUR)]), "feature") });
+  store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 0, behind: 0 } });
+  shownLayout = tree(RAIL);
+  const old = await mount("peek", { overlay: "o1" });
+  await old.tick();
+  draw(old.view);
+  const [before, spoken] = [badges(CARD, 4), faceLabels(CARD, 4)];
+  assert.equal(new Set(before).size, 4);
+  FOUR_NAMES.forEach(([name, state], i) => assert.equal(spoken[i], faceLabel({ name, state }), name));
+  store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 0, behind: 0, addressed: ["bob"] } });
+  draw(old.view);
+  const after = badges(CARD, 4);
+  assert.ok(!before.includes(after[1]));
+  assert.deepEqual([after[0], after[2], after[3]], [before[0], before[2], before[3]]);
+  assert.equal(lookups.length, 0);
+});
+
+test("on cards on GitHub only and on local cards alike, a bot or person matches their threads across the login forms each route returns", async () => {
+  prs.feature = [open(412, { latestReviews: [review("app/coderabbitai", "COMMENTED"), review("Copilot[bot]", "CHANGES_REQUESTED"), review("ada", "COMMENTED")] })];
+  threads.PR_412 = startedBy(by("CodeRabbitAI", true), by("copilot", true));
+  found.mine = [mine(7, { latestReviews: [review("coderabbitai", "COMMENTED"), review("Ada", "CHANGES_REQUESTED"), review("bob", "COMMENTED")] })];
+  threads.PR_7 = startedBy(by("coderabbitai", true), by("ada", true), by("bob", false));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const before = { local: badges(CARD, 3), away: badges(away(7), 3) };
+  await tick();
+  draw(view);
+  const local = badges(CARD, 3), remote = badges(away(7), 3);
+  assert.equal(new Set([local[0], local[1], remote[0], remote[1]]).size, 1);
+  assert.ok(![...before.local, ...before.away].includes(local[0]));
+  assert.deepEqual([local[2], remote[2]], [before.local[2], before.away[2]]);
+  assert.equal(faceLabels(away(7), 3)[0], faceLabel({ name: "coderabbitai", state: "commented", addressed: true }));
+  assert.equal(faceLabels(CARD, 3)[1], faceLabel({ name: "Copilot[bot]", state: "changes", addressed: true }));
+});
+
 test("no card opens a full card or action lane by keyboard: Up and Down walk the cards and headings, Right and Left on a card stay on it, and Enter opens the card", async () => {
   found.mine = [mine(7)];
   const { view, focus } = await shownCard();
   focus.focus();
   draw(view);
   const none = () => assert.ok(!globalThis.ids.some((id) => /^card-.*-(hover|open|agent|copy)$/.test(id ?? "")), globalThis.tracked[0]);
-  for (const id of [PROJECT_PILL, "section-blocked", AGENT("p1")]) {
+  for (const id of [PROJECT_PILL, WT_BUTTON, "section-blocked", AGENT("p1")]) {
     press(view, "down");
     assert.ok(globalThis.tracked.includes(id), id);
   }
@@ -5376,6 +5660,7 @@ test("no element the sidebar draws, in the list, the rail, the hover overlay or 
 
 const { ADD, CLONES, Clones, FETCH, OPENING, QUICK, SCAN, SCRIPT, SETTLE, addressOf, clonesFor, folderName, readClones, slug, worktreePath, worktreeRoot } = await import("../mods/glass-sidebar/clones.js");
 const { OPENING: OPENING_WORDS, WORKTREE } = await import("../mods/glass-sidebar/look.js");
+const promisesWorktree = (id) => globalThis.labels.get(id)?.includes(WORKTREE) === true;
 const WEB = "/Users/m/Developer/web";
 const WEB_REMOTE = "origin\tgit@github.com:Acme/Web.git (fetch)\norigin\tgit@github.com:Acme/Web.git (push)\n";
 const scanned = (...clones) => clones.map(([dir, common, remotes]) => `\x1e${dir}\n${common}\n${remotes}`).join("");
@@ -5542,7 +5827,7 @@ test("a clone open in Herdr that the disk scan never found still counts, and its
   await tick();
   draw(view);
   const id = away(9, "Acme/Shop");
-  assert.ok(globalThis.logs.has(`${id}-worktree`));
+  assert.ok(promisesWorktree(id));
   click(id);
   await settle();
   assert.deepEqual(opened, []);
@@ -5754,7 +6039,7 @@ test("a second click, Enter or rail click while a worktree is being made starts 
   click(id);
   await settle();
   draw(view);
-  assert.ok(globalThis.logs.has(`${id}-opening`) && !globalThis.logs.has(`${id}-worktree`));
+  assert.ok(globalThis.logs.has(`${id}-opening`) && !promisesWorktree(id));
   assert.ok(globalThis.labels.get(id).includes(OPENING_WORDS));
   click(id);
   for (let i = 0; i < 20 && !globalThis.tracked.includes(id); i++) press(view, "down");
@@ -5786,7 +6071,7 @@ test("when the fetch or the worktree fails, a message names the reason, no space
   assert.deepEqual(commands, []);
   assert.deepEqual(store.get(OPENING), {});
   draw(view);
-  assert.ok(globalThis.logs.has(`${away(7)}-worktree`));
+  assert.ok(promisesWorktree(away(7)));
   failing = "add";
   click(away(7));
   await settle();
@@ -5916,7 +6201,7 @@ test("a branch name that could act as an option, or that git refuses, reaches no
     assert.deepEqual(commands, [], branch);
     assert.deepEqual(store.get(OPENING), {}, branch);
     draw(view);
-    assert.ok(globalThis.logs.has(`${away(7)}-worktree`), branch);
+    assert.ok(promisesWorktree(away(7)), branch);
     click(away(7));
     await settle();
     assert.equal(notes.length, 2, branch);
@@ -5928,7 +6213,7 @@ test("a pull request whose repo has no clone, from a fork or not, still opens in
   const git = gitDouble();
   await withClone([mine(8, { url: urlOf(8, "acme/api"), headRefName: "fix/parser" }), mine(9, { url: urlOf(9, "acme/api"), headRefName: "fix/parser", isCrossRepository: true })]);
   for (const id of [away(8, "acme/api"), away(9, "acme/api")]) {
-    assert.ok(globalThis.logs.has(`${id}-away`) && !globalThis.logs.has(`${id}-worktree`), id);
+    assert.ok(globalThis.logs.has(`${id}-away`) && !promisesWorktree(id), id);
     assert.ok(globalThis.labels.get(id).includes(AWAY) && !globalThis.labels.get(id).includes(WORKTREE), id);
     click(id);
   }
@@ -6054,7 +6339,7 @@ test("a fork whose repo is gone, or whose head repo GitHub does not name, opens 
     const git = gitDouble();
     opened.length = 0;
     await withClone([forkPull({ headRepository })]);
-    assert.ok(globalThis.logs.has(`${away(7)}-away`) && !globalThis.logs.has(`${away(7)}-worktree`), String(headRepository));
+    assert.ok(globalThis.logs.has(`${away(7)}-away`) && !promisesWorktree(away(7)), String(headRepository));
     click(away(7));
     await settle();
     assert.deepEqual(opened, [urlOf(7)]);
@@ -6152,7 +6437,7 @@ test("a local branch of the same name that is not the pull request's stays untou
   assert.ok(notes[0].body.includes("octo/fix/parser"));
   assert.deepEqual(store.get(OPENING), {});
   draw(both.view);
-  assert.ok(globalThis.logs.has(`${away(7)}-worktree`));
+  assert.ok(promisesWorktree(away(7)));
 });
 
 test("a worktree on a branch of the same name that is not the pull request's is not opened for it, and one on the pull request's branch under any name is", async () => {
@@ -6244,12 +6529,12 @@ test("while git cannot read which branches track what, a fork's worktree is not 
   assert.equal(sectionOf(card), "section-idle");
 });
 
-test("a fork's card that opens a worktree shows the terminal mark and promises a worktree, shows it is opening while the work runs and after, ignores repeated clicks, and after a failed fetch names git's reason and can be tried again", async () => {
+test("a fork's card that opens a worktree shows no browser mark and promises a worktree, shows it is opening while the work runs and after, ignores repeated clicks, and after a failed fetch names git's reason and can be tried again", async () => {
   let failing = true;
   const git = gitDouble({ remote: PUSHED, locals: {}, fail: (command, args) => failing && args[0] === "fetch" ? "fatal: couldn't find remote ref refs/heads/fix/parser" : null });
   const list = await withClone([forkPull()]), { view } = list;
   const id = away(7), key = JSON.stringify([urlOf(7)]);
-  assert.ok(globalThis.logs.has(`${id}-worktree`) && !globalThis.logs.has(`${id}-away`));
+  assert.ok(!globalThis.logs.has(`${id}-away`));
   assert.ok(globalThis.labels.get(id).includes(WORKTREE) && !globalThis.labels.get(id).includes(AWAY));
   await activate(list, id, git);
   assert.equal(notes.length, 1);
@@ -6397,19 +6682,19 @@ test("when the read for a pane's new branch fails, the pane keeps what the last 
   assert.equal(askedAt("/r/shop"), 3);
 });
 
-test("a card that opens a worktree shows a terminal mark, not the browser mark, and its spoken label promises a worktree, not the browser, in the list, the rail and the hover overlay", async () => {
+test("a card that opens a worktree shows no terminal mark and no browser mark, and its spoken label promises a worktree, not the browser, in the list, the rail and the hover overlay", async () => {
   gitDouble();
   const { view } = await withClone();
   const id = away(7), key = JSON.stringify([urlOf(7)]);
-  assert.ok(globalThis.logs.has(`${id}-worktree`) && !globalThis.logs.has(`${id}-away`));
+  const bare = (one) => svgsIn(globalThis.logs.get(one)).every((path) => !path.includes("terminal") && !path.includes("external-link"));
+  assert.ok(!globalThis.logs.has(`${id}-away`) && bare(id));
   assert.ok(globalThis.labels.get(id).includes(WORKTREE) && !globalThis.labels.get(id).includes(AWAY));
-  assert.ok(svgsIn(globalThis.logs.get(`${id}-worktree`)).every((path) => !path.includes("external-link")));
   shownLayout = tree(RAIL);
   draw(view);
-  assert.ok(globalThis.logs.has(`rail-pr-worktree-${key}`) && !globalThis.logs.has(`rail-pr-away-${key}`));
+  assert.ok(!globalThis.logs.has(`rail-pr-away-${key}`) && !globalThis.logs.has(`rail-pr-mark-${key}`) && bare(`rail-pr-${key}`));
   assert.ok(globalThis.labels.get(`rail-pr-${key}`).includes(WORKTREE));
   draw((await mount("peek", { overlay: "o1" })).view);
-  assert.ok(globalThis.logs.has(`${id}-worktree`));
+  assert.ok(!globalThis.logs.has(`${id}-away`) && bare(id));
   assert.ok(globalThis.labels.get(id).includes(WORKTREE));
 });
 
@@ -6530,7 +6815,7 @@ test("declining by Cancel, Escape, Enter on the default choice, or Herdr closing
     assert.ok(!made(git), way);
     assert.deepEqual(notes, [], way);
     draw(list.view);
-    assert.ok(globalThis.logs.has(`${away(7)}-worktree`), way);
+    assert.ok(promisesWorktree(away(7)), way);
     click(away(7));
     await settle();
     assert.equal(dialogs().length, 2, way);
@@ -6940,7 +7225,7 @@ test("a card whose new space never shows a pane on its branch stays opening unti
   Date.now = () => NOW + SETTLE;
   await tick();
   draw(view);
-  assert.ok(globalThis.logs.has(`${id}-worktree`));
+  assert.ok(promisesWorktree(id));
   assert.deepEqual(store.get(OPENING), {});
   click(id);
   await settle();
@@ -7001,7 +7286,7 @@ async function failsThenOpens(view, git, fix) {
   assert.ok(!git.verbs().includes("worktree add"));
   assert.deepEqual(store.get(OPENING), {});
   draw(view);
-  assert.ok(globalThis.logs.has(`${away(7)}-worktree`));
+  assert.ok(promisesWorktree(away(7)));
   fix();
   click(away(7));
   await settle();
@@ -7103,7 +7388,7 @@ test("when git worktree add fails and leaves a worktree at the folder on another
     assert.deepEqual(commands, [], String(local));
     assert.deepEqual(store.get(OPENING), {}, String(local));
     draw(view);
-    assert.ok(globalThis.logs.has(`${away(7)}-worktree`), String(local));
+    assert.ok(promisesWorktree(away(7)), String(local));
   }
 });
 
@@ -7212,4 +7497,421 @@ test("the clone scan, run for real by sh against folders made for the test, find
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+const { usable } = await import("../mods/glass-sidebar/clones.js");
+const MENU = ["worktree-open", "worktree-new", "worktree-other"];
+const menuShown = () => MENU.filter((id) => globalThis.ids.includes(id));
+const worktreeDialogs = () => overlays.filter((o) => o.mod === "worktree");
+const picker = () => overlays.filter((o) => o.mod === "glass-sidebar" && o.props?.part === "clones");
+const gitReads = (answer, missing = []) => {
+  const calls = [], real = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (command === "test" && args[0] === "-d") return { code: missing.includes(args[1]) ? 1 : 0, stdout: "", stderr: "" };
+    if (command !== "git" || Object.hasOwn(repos, options?.cwd) || !["--is-bare-repository", "list"].some((a) => args.includes(a))) return real(command, args, options);
+    calls.push(args);
+    return answer(args, options);
+  };
+  return calls;
+};
+const everyGit = () => {
+  const calls = [], inner = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (command === "git") calls.push(args.join(" "));
+    return inner(command, args, options);
+  };
+  return calls;
+};
+const said = (stdout, code = 0) => ({ code, stdout, stderr: code ? stdout : "" });
+const BARE = "/Users/m/Developer/tools";
+
+test("the worktree button sits in the filter row after the project pill, also when no card shows, with a spoken label", async () => {
+  await projectFixture();
+  const row = globalThis.logs.get("glass-sidebar-filters");
+  assert.ok(holds(row, PROJECT_PILL) && holds(row, WT_BUTTON));
+  assert.ok(globalThis.ids.indexOf(PROJECT_PILL) < globalThis.ids.indexOf(WT_BUTTON));
+  assert.match(globalThis.labels.get(WT_BUTTON), /\bshop\b/);
+  livePanes = livePanes.filter((p) => !p.program?.agent);
+  [prs, found.review, store] = [{}, [], new Map()];
+  const { view } = await mount();
+  draw(view);
+  assert.ok(globalThis.ids.includes(WT_BUTTON) && !globalThis.ids.includes(FILTER_ROW) && !globalThis.ids.includes(PROJECT_PILL));
+  assert.ok(globalThis.labels.get(WT_BUTTON));
+});
+
+test("the worktree menu offers Open worktree and New worktree for the focused pane's repo, and each starts Herdr's own dialog on that pane's space and folder and nothing else", async () => {
+  const { view } = await projectFixture();
+  assert.deepEqual(menuShown(), []);
+  click(WT_BUTTON);
+  draw(view);
+  assert.deepEqual(menuShown(), MENU);
+  assert.ok(textsIn(globalThis.logs.get(`${WT_BUTTON}-menu`)).includes("shop"));
+  assert.match(globalThis.labels.get(WT_BUTTON), /expanded/);
+  for (const id of MENU) assert.ok(globalThis.labels.get(id), id);
+  click("worktree-open");
+  draw(view);
+  assert.deepEqual(menuShown(), []);
+  click(WT_BUTTON);
+  draw(view);
+  click("worktree-new");
+  assert.deepEqual(worktreeDialogs().map((o) => [o.kind, o.props]), [
+    ["dialog", { space: "s1", folder: "/r/shop", action: "open" }],
+    ["dialog", { space: "s1", folder: "/r/shop", action: "new" }],
+  ]);
+  assert.deepEqual(commands, []);
+});
+
+test("the project filter's project is the current one before the focused pane's, on that project's own space, so a project on another machine opens there", async () => {
+  repos["/home/u"] = { top: "/home/u", dir: "/home/u/.git", common: "/home/u/.git", head: "refs/heads/main" };
+  liveSpaces[1].machine = "studio";
+  store.set(PROJECT, "u");
+  const { view } = await projectFixture();
+  assert.match(globalThis.labels.get(WT_BUTTON), /\bu\b/);
+  click(WT_BUTTON);
+  draw(view);
+  assert.ok(textsIn(globalThis.logs.get(`${WT_BUTTON}-menu`)).some((text) => text.includes("studio")));
+  click("worktree-open");
+  assert.deepEqual(worktreeDialogs().map((o) => o.props), [{ space: "s2", folder: "/home/u", action: "open" }]);
+});
+
+test("with no current project, a press or Enter on the worktree button goes straight to the project picker, and so does Other project in the menu", async () => {
+  livePanes = livePanes.filter((p) => p.pane === "p4" || p.program?.agent).map((p) => ({ ...p, cwd: "/nowhere" }));
+  const { view, focus } = await projectFixture();
+  assert.doesNotMatch(globalThis.labels.get(WT_BUTTON), /shop/);
+  click(WT_BUTTON);
+  draw(view);
+  assert.deepEqual(menuShown(), []);
+  assert.equal(picker().length, 1);
+  assert.equal(picker()[0].kind, "dialog");
+  focus.focus();
+  draw(view);
+  press(view, "down");
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(WT_BUTTON));
+  press(view, "enter");
+  assert.equal(picker().length, 2);
+  assert.deepEqual(worktreeDialogs(), []);
+  store.set(PROJECT, "nothing-here");
+  draw(view);
+  press(view, "enter");
+  assert.equal(picker().length, 3);
+});
+
+test("Other project in the menu opens the project picker and starts nothing else", async () => {
+  const { view } = await projectFixture();
+  click(WT_BUTTON);
+  draw(view);
+  click("worktree-other");
+  draw(view);
+  assert.deepEqual(menuShown(), []);
+  assert.equal(picker().length, 1);
+  assert.deepEqual(worktreeDialogs(), []);
+});
+
+test("by keyboard the worktree button comes after the project pill: Enter opens its menu, Up and Down move the highlight, Escape shuts it with nothing opened and the keyboard still on the button, and Enter picks", async () => {
+  const { view, focus } = await projectFixture();
+  focus.focus();
+  draw(view);
+  press(view, "down");
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(WT_BUTTON));
+  press(view, "enter");
+  assert.deepEqual(menuShown(), MENU);
+  const highlighted = () => MENU.filter((id) => globalThis.logs.get(id)?.some(([k]) => k === "aria_active_descendant"));
+  assert.deepEqual(highlighted(), ["worktree-open"]);
+  press(view, "down");
+  press(view, "down");
+  press(view, "down");
+  assert.deepEqual(highlighted(), ["worktree-other"]);
+  press(view, "up");
+  assert.deepEqual(highlighted(), ["worktree-new"]);
+  press(view, "escape");
+  assert.deepEqual(menuShown(), []);
+  assert.ok(globalThis.tracked.includes(WT_BUTTON));
+  assert.deepEqual(overlays, []);
+  assert.deepEqual(commands, []);
+  press(view, "enter");
+  press(view, "down");
+  press(view, "enter");
+  assert.deepEqual(menuShown(), []);
+  assert.deepEqual(worktreeDialogs().map((o) => o.props.action), ["new"]);
+  assert.ok(globalThis.tracked.includes(WT_BUTTON));
+});
+
+test("a press outside the worktree menu shuts it with nothing opened, the press on the button that shut it does not open it again, and collapsing the sidebar shuts it", async () => {
+  const { view } = await projectFixture();
+  click(WT_BUTTON);
+  draw(view);
+  globalThis.outs.get(`${WT_BUTTON}-menu`)({}, { notify() {} });
+  draw(view);
+  assert.deepEqual(menuShown(), []);
+  assert.doesNotMatch(globalThis.labels.get(WT_BUTTON), /expanded/);
+  click(WT_BUTTON);
+  draw(view);
+  assert.deepEqual(menuShown(), []);
+  assert.deepEqual(overlays, []);
+  Date.now = () => NOW + 1000;
+  click(WT_BUTTON);
+  draw(view);
+  assert.deepEqual(menuShown(), MENU);
+  shownLayout = tree(RAIL);
+  draw(view);
+  shownLayout = tree();
+  draw(view);
+  assert.deepEqual(menuShown(), []);
+});
+
+test("the hover overlay draws the worktree button, and a press there opens the same menu and starts Herdr's dialog", async () => {
+  prs.feature = [open(412)];
+  const list = await mount();
+  await list.tick();
+  shownLayout = tree(RAIL);
+  const peek = await mount("peek", { overlay: "o1" });
+  await peek.tick();
+  draw(peek.view);
+  assert.ok(globalThis.ids.includes(WT_BUTTON) && globalThis.labels.get(WT_BUTTON));
+  click(WT_BUTTON);
+  draw(peek.view);
+  assert.deepEqual(menuShown(), MENU);
+  click("worktree-open");
+  assert.deepEqual(worktreeDialogs().map((o) => o.props), [{ space: "s1", folder: "/r/shop", action: "open" }]);
+});
+
+test("a project on GitHub only whose repo has a clone is the current project by the project filter: an action asks git only whether the clone is bare, then starts Herdr's dialog in it, and one that git cannot read says why and opens nothing", async () => {
+  const reads = gitReads(() => said("false\n"));
+  const { view } = await withClone();
+  store.set(PROJECT, "web");
+  draw(view);
+  click(WT_BUTTON);
+  draw(view);
+  click("worktree-new");
+  await settle();
+  assert.deepEqual(worktreeDialogs().map((o) => o.props), [{ folder: WEB, machine: null, action: "new" }]);
+  assert.deepEqual(reads, [["rev-parse", "--is-bare-repository"]]);
+  gitReads(() => said("fatal: cannot change to the folder", 128));
+  draw(view);
+  click(WT_BUTTON);
+  draw(view);
+  click("worktree-open");
+  await settle();
+  assert.equal(worktreeDialogs().length, 1);
+  assert.equal(notes.at(-1).level, "error");
+  assert.match(notes.at(-1).body, /cannot change/);
+});
+
+test("a clone that is a bare repo opens in its first worktree git does not call prunable whose folder exists, past a locked one whose folder is gone, and a bare repo with no such worktree, or a folder git cannot read, says why it cannot be used", async () => {
+  const tree_ = (path, extra) => `worktree ${path}\0${extra}\0\0`;
+  const locked = tree_("/Users/m/wt/tools/gone", "HEAD 1\0branch refs/heads/gone\0locked");
+  gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(tree_(BARE, "bare") + locked + tree_("/Users/m/wt/tools/main", "HEAD 2\0branch refs/heads/main")), ["/Users/m/wt/tools/gone"]);
+  assert.equal(await usable({ path: BARE, name: "tools" }), "/Users/m/wt/tools/main");
+  gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(tree_(BARE, "bare") + locked), ["/Users/m/wt/tools/gone"]);
+  await assert.rejects(usable({ path: BARE, name: "tools" }), /tools/);
+  gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(tree_(BARE, "bare") + tree_("/Users/m/wt/tools/gone", "HEAD 1\0branch refs/heads/gone\0prunable gitdir file points to non-existent location") + tree_("/Users/m/wt/tools/main", "HEAD 2\0branch refs/heads/main")));
+  assert.equal(await usable({ path: BARE, name: "tools" }), "/Users/m/wt/tools/main");
+  gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(tree_(BARE, "bare")));
+  await assert.rejects(usable({ path: BARE, name: "tools" }), /tools/);
+  gitReads(() => { throw new Error("spawn git ENOENT"); });
+  await assert.rejects(usable({ path: BARE, name: "tools" }), /ENOENT/);
+});
+
+const clone = (path, name = path.split("/").at(-1)) => ({ path, common: `${path}/.git`, name, remotes: [] });
+const pickerRows = () => globalThis.ids.filter((id) => /^clone-\d+$/.test(id ?? ""));
+const typeIn = (view, text) => { globalThis.inputs.at(-1).type(text, eventCx()); draw(view); };
+
+test("the project picker lists every clone the scan found, two clones of one name apart by their folder, and typing part of a name narrows the list", async () => {
+  store.set(CLONES, [clone("/Users/m/Developer/web"), clone("/Users/m/forks/web"), clone("/Users/m/Developer/api"), clone("/srv/shop")]);
+  const { view } = await mount("clones", { overlay: "o9" });
+  draw(view);
+  const labels = pickerRows().map((id) => globalThis.labels.get(id));
+  assert.equal(labels.length, 4);
+  assert.equal(new Set(labels).size, 4);
+  const webs = labels.filter((label) => label.startsWith("web"));
+  assert.equal(webs.length, 2);
+  assert.ok(webs.some((label) => label.includes("~/Developer/web")) && webs.some((label) => label.includes("~/forks/web")));
+  assert.ok(labels.some((label) => label.includes("/srv/shop")));
+  typeIn(view, "WE");
+  assert.deepEqual(pickerRows().map((id) => globalThis.labels.get(id)), webs);
+  typeIn(view, "zzz");
+  assert.deepEqual(pickerRows(), []);
+  assert.ok(globalThis.ids.includes("glass-sidebar-clones-empty"));
+});
+
+test("a pick in the project picker, by pointer or by keyboard, offers Open worktree and New worktree, and the action starts Herdr's dialog in that clone and closes the picker", async () => {
+  gitReads(() => said("false\n"));
+  store.set(CLONES, [clone("/Users/m/Developer/web"), clone("/Users/m/Developer/api")]);
+  const first = await mount("clones", { overlay: "o9" });
+  draw(first.view);
+  click("clone-1");
+  await settle();
+  draw(first.view);
+  assert.match(globalThis.labels.get("glass-sidebar-clones"), /web/);
+  assert.ok(globalThis.ids.includes("glass-sidebar-clones-open") && globalThis.ids.includes("glass-sidebar-clones-new"));
+  assert.deepEqual(worktreeDialogs(), []);
+  click("glass-sidebar-clones-new");
+  assert.deepEqual(worktreeDialogs().map((o) => o.props), [{ folder: "/Users/m/Developer/web", machine: null, action: "new" }]);
+  assert.deepEqual(closed, ["o9"]);
+  const second = await mount("clones", { overlay: "o10" });
+  draw(second.view);
+  typeIn(second.view, "api");
+  press(second.view, "enter");
+  await settle();
+  draw(second.view);
+  press(second.view, "tab");
+  press(second.view, "enter");
+  assert.deepEqual(worktreeDialogs().at(-1).props, { folder: "/Users/m/Developer/api", machine: null, action: "new" });
+  assert.deepEqual(closed, ["o9", "o10"]);
+  assert.deepEqual(commands, []);
+});
+
+test("a picked clone that is a bare repo starts Herdr's dialog in its worktree", async () => {
+  gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(`worktree ${BARE}\0bare\0\0worktree /Users/m/wt/tools/main\0HEAD 2\0branch refs/heads/main\0\0`));
+  store.set(CLONES, [clone(BARE)]);
+  const { view } = await mount("clones", { overlay: "o9" });
+  draw(view);
+  press(view, "enter");
+  await settle();
+  draw(view);
+  press(view, "enter");
+  assert.deepEqual(worktreeDialogs().map((o) => o.props), [{ folder: "/Users/m/wt/tools/main", machine: null, action: "open" }]);
+});
+
+test("in the project picker the arrows move the highlight among the shown clones and Enter picks the highlighted one", async () => {
+  gitReads(() => said("false\n"));
+  store.set(CLONES, [clone("/Users/m/a"), clone("/Users/m/b"), clone("/Users/m/c")]);
+  const { view } = await mount("clones", { overlay: "o9" });
+  draw(view);
+  press(view, "down");
+  press(view, "enter");
+  await settle();
+  draw(view);
+  assert.deepEqual(textsIn(globalThis.logs.get("glass-sidebar-clones-title")), ["b"]);
+});
+
+test("a picked clone that cannot be used says why and offers no action, and Enter there starts nothing", async () => {
+  gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(`worktree ${BARE}\0bare\0\0`));
+  store.set(CLONES, [clone(BARE)]);
+  const { view } = await mount("clones", { overlay: "o9" });
+  draw(view);
+  press(view, "enter");
+  await settle();
+  draw(view);
+  assert.ok(globalThis.ids.includes("glass-sidebar-clones-reason"));
+  assert.ok(!globalThis.ids.includes("glass-sidebar-clones-open") && !globalThis.ids.includes("glass-sidebar-clones-new"));
+  press(view, "enter");
+  assert.deepEqual(worktreeDialogs(), []);
+  assert.deepEqual(closed, []);
+});
+
+test("the project picker says so in place of a list when the scan has not finished, and says something else when it found no clone", async () => {
+  const { view } = await mount("clones", { overlay: "o9" });
+  draw(view);
+  assert.deepEqual(pickerRows(), []);
+  const waiting = textsIn(globalThis.logs.get("glass-sidebar-clones-empty")).join("");
+  assert.ok(waiting);
+  store.set(CLONES, []);
+  draw(view);
+  assert.deepEqual(pickerRows(), []);
+  const none = textsIn(globalThis.logs.get("glass-sidebar-clones-empty")).join("");
+  assert.ok(none);
+  assert.notEqual(none, waiting);
+});
+
+test("Escape or a press outside closes the project picker and opens nothing", async () => {
+  store.set(CLONES, [clone("/Users/m/a")]);
+  const first = await mount("clones", { overlay: "o9" });
+  draw(first.view);
+  press(first.view, "escape");
+  assert.deepEqual(closed, ["o9"]);
+  const second = await mount("clones", { overlay: "o10" });
+  draw(second.view);
+  globalThis.outs.get("glass-sidebar-clones")({}, eventCx());
+  assert.deepEqual(closed, ["o9", "o10"]);
+  assert.deepEqual(overlays, []);
+});
+
+test("the clone scan shares an empty list once a scan succeeds, so the picker can tell an empty scan from one that has not finished, and a failed scan shares nothing", async () => {
+  cloneList = "";
+  const done = await mount();
+  await done.tick();
+  assert.deepEqual(store.get(CLONES), []);
+  store = new Map();
+  globalThis.host.scan = async () => ({ code: 1, stdout: "", stderr: "find: failed" });
+  const failed = await mount();
+  await failed.tick();
+  assert.equal(store.has(CLONES), false);
+});
+
+test("nothing but the bare check and the worktree list reaches git when an action runs from the menu on a clone, or a normal or bare clone is picked in the picker", async () => {
+  const tree_ = (path, extra) => `worktree ${path}\0${extra}\0\0`;
+  gitReads((args, options) => args.includes("--is-bare-repository") ? said(options.cwd === BARE ? "true\n" : "false\n") : said(tree_(BARE, "bare") + tree_("/Users/m/wt/tools/main", "HEAD 2\0branch refs/heads/main")));
+  const calls = everyGit();
+  const { view } = await withClone();
+  store.set(PROJECT, "web");
+  for (const action of ["worktree-open", "worktree-new"]) {
+    draw(view);
+    click(WT_BUTTON);
+    draw(view);
+    const before = calls.length;
+    click(action);
+    await settle();
+    assert.deepEqual(calls.slice(before), ["rev-parse --is-bare-repository"], action);
+  }
+  assert.deepEqual(worktreeDialogs().map((o) => o.props.action), ["open", "new"]);
+  store.set(CLONES, [clone("/Users/m/Developer/web"), clone(BARE)]);
+  for (const [name, expected] of [["web", ["rev-parse --is-bare-repository"]], ["tools", ["rev-parse --is-bare-repository", "worktree list --porcelain -z"]]]) {
+    const picked = await mount("clones", { overlay: `o-${name}` });
+    draw(picked.view);
+    const row = pickerRows().find((id) => globalThis.labels.get(id).startsWith(name));
+    const before = calls.length;
+    click(row);
+    await settle();
+    assert.deepEqual(calls.slice(before), expected, name);
+  }
+});
+
+test("when the current project goes away while the worktree menu is open, the menu shuts and the keyboard is no longer caught by it", async () => {
+  const { view, focus } = await projectFixture();
+  focus.focus();
+  draw(view);
+  press(view, "down");
+  press(view, "down");
+  press(view, "enter");
+  assert.deepEqual(menuShown(), MENU);
+  store.set(PROJECT, "nothing-here");
+  draw(view);
+  assert.deepEqual(menuShown(), []);
+  assert.doesNotMatch(globalThis.labels.get(WT_BUTTON), /expanded/);
+  press(view, "escape");
+  assert.deepEqual(commands.at(-1), ["pane.go", { direction: "right" }]);
+  assert.deepEqual(overlays, []);
+});
+
+test("typing in the project picker scrolls back to the first row, which it highlights", async () => {
+  store.set(CLONES, [clone("/Users/m/a"), clone("/Users/m/b"), clone("/Users/m/c")]);
+  const { view } = await mount("clones", { overlay: "o9" });
+  draw(view);
+  press(view, "down");
+  press(view, "down");
+  assert.notEqual(globalThis.scrolled.at(-1), 0);
+  typeIn(view, "/");
+  assert.equal(globalThis.scrolled.at(-1), 0);
+  assert.ok(globalThis.logs.get("clone-0").some(([k]) => k === "aria_active_descendant"));
+});
+
+test("the project picker shows a clone's name and folder, and git's reason, with control and invisible characters removed", async () => {
+  const hidden = /[\p{Cc}\p{Cf}]/u;
+  gitReads(() => said("fatal: \u001b[31mnot\u202e a repo\n\u0007", 128));
+  store.set(CLONES, [clone("/Users/m/odd\u202eone\nhere", "odd\u202eone\u0007")]);
+  const { view } = await mount("clones", { overlay: "o9" });
+  draw(view);
+  assert.ok(globalThis.labels.get("clone-0").includes("odd"));
+  assert.doesNotMatch(globalThis.labels.get("clone-0"), hidden);
+  assert.ok(globalThis.texts.every(([, text]) => !hidden.test(text)));
+  press(view, "enter");
+  await settle();
+  draw(view);
+  const reason = textsIn(globalThis.logs.get("glass-sidebar-clones-reason")).join("");
+  assert.match(reason, /not/);
+  assert.doesNotMatch(reason, hidden);
+  assert.ok(globalThis.texts.every(([, text]) => !hidden.test(text)));
 });

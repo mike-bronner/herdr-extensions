@@ -1,15 +1,15 @@
 import { View, div, svg } from "gpui-kit";
-import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
-import { COLORS, EDGE, FILTERS, PILL, SIDEBAR, TOP as TOP_BLOCK, age, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil, worktreeMark } from "./look.js";
+import { COLORS, EDGE, FILTERS, PILL, SIDEBAR, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
+import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
-import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf } from "./pulls.js";
+import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
-import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, question, spaceAt, worktreeRoot, worktreeable } from "./clones.js";
+import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
 
-const PARTS = ["top", "list", "peek", "ask"];
+const PARTS = ["top", "list", "peek", "ask", "clones"];
 const REACH = "keyboard";
 const STILL = 250;
 const TRIES = 2;
@@ -19,6 +19,13 @@ const GAP = 4;
 const SHUT_GRACE = 400;
 const PROJECT_PILL = "glass-sidebar-project";
 const ALL_PROJECTS = "All projects";
+const WORKTREE_BUTTON = "glass-sidebar-worktree";
+const PICKER = { width: 460, height: 420 };
+const SIZES = { open: { width: 560, height: 480 }, new: { width: 440, height: 260 } };
+const ACTIONS = [{ key: "open", label: "Open worktree", icon: "git-branch" }, { key: "new", label: "New worktree", icon: "plus" }, { key: "other", label: "Other project\u2026", icon: "folder" }];
+const openWorktree = (action, where) => openOverlay({ mod: "worktree", kind: "dialog", ...SIZES[action], props: { ...where, action } });
+const pickProject = () => openOverlay({ mod: "glass-sidebar", kind: "dialog", ...PICKER, props: { part: "clones" } });
+const tildeOf = (path, userHome) => userHome && path.startsWith(`${userHome}/`) ? `~${path.slice(userHome.length)}` : path;
 const stop = (_e, cx) => cx.stop_propagation();
 const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
@@ -32,7 +39,9 @@ const rowLabel = r => [r.title, ...(r.checkout ? [r.card.name, kindWord(r.checko
 const agentOf = card => [card.lead, ...card.rows].find(r => r?.kind === "agent") ?? null;
 const agentWords = r => r && [r.program?.name, "agent session open"].filter(Boolean).join(" ");
 const foldWords = shut => shut ? "collapsed" : "expanded";
-const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], current(card), prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
+const waitedOf = card => card.url && card.kind === "review" && Number.isFinite(card.pr.requested) ? card.pr.requested : null;
+const waitWords = card => waitedOf(card) === null ? null : `waiting ${ageWords(Date.now() - waitedOf(card))}`;
+const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], waitWords(card), current(card), prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
   diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.opening ? OPENING_WORDS : card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
 const awayWords = card => worktreeable(card) ? WORKTREE : AWAY;
 const absolute = path => typeof path === "string" && path.startsWith("/");
@@ -65,7 +74,10 @@ export default class GlassSidebar extends View {
     this.menu = false;
     this.pick = 0;
     this.options = [];
+    this.actions = [];
+    this.here = null;
     this.shutAt = -Infinity;
+    this.shutMenu = null;
     this.at = 0;
     this.stops = [];
     this.peeked = null;
@@ -83,6 +95,7 @@ export default class GlassSidebar extends View {
     this.answered = false;
     if (checking() || !this.part) return;
     if (this.part === "ask") return this.focus.focus();
+    if (this.part === "clones") return this.startPicker();
     if (this.part === "list" && Object.keys(openingOf()).length) setShared(OPENING, {});
     if (this.part === "top") cx.timer.every(STILL, () => this.fit(layout()));
     if (this.part === "list" && Object.keys(moreOf(shared(MORE))).length) setShared(MORE, {});
@@ -184,7 +197,7 @@ export default class GlassSidebar extends View {
     if (this.clones.due(Date.now())) cx.spawn(async () => {
       await this.clones.look(home());
       const found = this.clones.shown();
-      if (JSON.stringify(found) !== JSON.stringify(shared(CLONES) ?? [])) setShared(CLONES, found);
+      if (this.clones.scanned && JSON.stringify(found) !== JSON.stringify(shared(CLONES))) setShared(CLONES, found);
     });
   }
 
@@ -320,6 +333,100 @@ export default class GlassSidebar extends View {
         .child(button(1, "glass-sidebar-ask-open", "Open worktree", true)));
   }
 
+  startPicker() {
+    this.typed = "";
+    this.chosen = null;
+    this.folder = undefined;
+    this.reason = "";
+    this.input = InputState.new({ placeholder: "filter projects" });
+    this.input.on("change", (_e, cx) => { this.typed = this.input.value(); this.at = 0; this.scroll.scroll_to_item(0); cx.notify(); });
+    this.focus.focus();
+    this.input.focus();
+  }
+
+  clonesShown() {
+    const saved = shared(CLONES), userHome = home(), text = this.typed.trim().toLowerCase();
+    const all = clonesOf(saved).map(c => ({ ...c, name: plain(c.name, 120), place: plain(tildeOf(c.path, userHome), 300) }))
+      .sort((a, b) => a.name.localeCompare(b.name) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return { ready: Array.isArray(saved), all, shown: all.filter(c => !text || c.name.toLowerCase().includes(text) || c.place.toLowerCase().includes(text)) };
+  }
+
+  shutPicker() {
+    if (this.shut) return;
+    this.shut = true;
+    closeOverlay(props()?.overlay);
+  }
+
+  pickClone(clone, cx) {
+    if (!clone || this.chosen) return;
+    [this.chosen, this.folder, this.reason, this.choice] = [clone, undefined, "", 0];
+    this.focus.focus();
+    cx.spawn(async cx => {
+      try { this.folder = await usable(clone); } catch (error) { this.reason = plain(error?.message ?? error, 400); }
+      cx.notify();
+    });
+  }
+
+  runPick(action) {
+    if (!this.folder || this.shut) return;
+    openWorktree(action, { folder: this.folder, machine: null });
+    this.shutPicker();
+  }
+
+  pickerKey(e, cx) {
+    const { shown } = this.clonesShown(), n = shown.length;
+    if (e.key === "escape") this.shutPicker();
+    else if (this.chosen) {
+      if (["tab", "left", "right", "up", "down"].includes(e.key)) this.choice = 1 - this.choice;
+      else if (e.key === "enter" || e.key === "space") this.runPick(["open", "new"][this.choice]);
+      else return;
+    } else if ((e.key === "down" || e.key === "up") && n) {
+      this.at = (Math.min(this.at, n - 1) + (e.key === "down" ? 1 : n - 1)) % n;
+      this.scroll.scroll_to_item(this.at);
+    } else if (e.key === "enter") this.pickClone(shown[Math.min(this.at, n - 1)], cx);
+    else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  pickerView(t) {
+    const root = v_flex().id("glass-sidebar-clones").track_focus(this.focus).on_key_down((e, cx) => this.pickerKey(e, cx))
+      .on_mouse_down_out(() => this.shutPicker())
+      .role("dialog").size_full().min_h(0).p(16).gap(10).rounded(8).bg(t.popover).text_size(13);
+    if (this.chosen) return root.accessibility_label(`Worktrees of ${this.chosen.name}, ${this.chosen.place}`).child(this.chosenView(t));
+    const { ready, all, shown } = this.clonesShown(), at = Math.min(this.at, shown.length - 1);
+    const empty = !ready ? "Glass is still looking for the clones on this computer. Try again in a minute." : !all.length ? "Glass found no clones on this computer." : shown.length ? null : "No clone matches.";
+    const row = (c, i) => v_flex().id(`clone-${i}`).flex_none().h(44).px(10).justify_center().rounded(7).cursor_pointer()
+      .role("list_box_option").accessibility_label(`${c.name}, ${c.place}`)
+      .when(i === at, el => el.bg(t.selected).aria_active_descendant()).when(i !== at, el => el.hover(s => s.bg(t.hover)))
+      .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.pickClone(c, cx); cx.notify(); })
+      .child(div().id(`clone-${i}-name`).truncate().text_color(t.foreground).child(c.name))
+      .child(div().id(`clone-${i}-place`).truncate().text_size(11.5).text_color(t.dim).child(c.place));
+    return root.accessibility_label("Choose a project for a worktree")
+      .child(div().id("glass-sidebar-clones-title").font_semibold().text_color(t.foreground).child("Choose a project"))
+      .when(all.length > 0, el => el.child(Input.new(this.input).h(32).px(10).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_color(t.foreground)))
+      .when(Boolean(empty), el => el.child(div().id("glass-sidebar-clones-empty").text_color(t.muted).child(empty)))
+      .child(v_flex().id("glass-sidebar-clones-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).role("list_box").accessibility_label("Projects")
+        .children(shown.map(row)));
+  }
+
+  chosenView(t) {
+    const c = this.chosen;
+    const button = (i, action, label) => h_flex().id(`glass-sidebar-clones-${action}`).h(32).px(14).items_center().rounded(8).border_1()
+      .border_color(this.choice === i ? t.halo ?? t.accent : t.border).bg(t.raised).text_color(t.foreground)
+      .cursor_pointer().hover(s => s.bg(t.hover)).role("button").accessibility_label(`${label} of ${c.name}`)
+      .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.runPick(action); });
+    return v_flex().size_full().gap(10)
+      .child(div().id("glass-sidebar-clones-title").font_semibold().text_color(t.foreground).child(c.name))
+      .child(div().id("glass-sidebar-clones-place").truncate().text_color(t.muted).child(c.place))
+      .when(this.folder === undefined && !this.reason, el => el.child(div().text_color(t.muted).child("\u2026")))
+      .when(Boolean(this.reason), el => el.child(div().id("glass-sidebar-clones-reason").text_color(t.blocked).child(this.reason)))
+      .child(div().flex_1())
+      .when(Boolean(this.folder), el => el.child(h_flex().justify_end().gap(8).text_size(12)
+        .child(button(0, "open", "Open worktree").child("Open worktree"))
+        .child(button(1, "new", "New worktree").child("New worktree"))));
+  }
+
   takes(command) {
     return command === "focus" || (command === REACH && this.part === "list");
   }
@@ -346,25 +453,71 @@ export default class GlassSidebar extends View {
   }
 
   menuKey(e, cx) {
-    const last = this.options.length - 1;
+    const worktree = this.menu === "worktree", list = worktree ? this.actions : this.options, last = list.length - 1;
     if (e.key === "down") this.pick = Math.min(this.pick + 1, last);
     else if (e.key === "up") this.pick = Math.max(this.pick - 1, 0);
-    else if (e.key === "enter" || e.key === "space") this.choose(this.options[this.pick]);
+    else if (e.key === "enter" || e.key === "space") worktree ? this.chooseAction(list[this.pick], cx) : this.choose(list[this.pick]);
     else if (e.key === "escape") this.menu = false;
     else return;
-    if (this.menu) this.menuScroll.scroll_to_item(this.pick);
+    if (this.menu === "project") this.menuScroll.scroll_to_item(this.pick);
     cx.stop_propagation();
     cx.notify();
   }
 
   openMenu(project) {
-    this.menu = true;
+    this.menu = "project";
     this.pick = Math.max(0, this.options.findIndex(o => o.name === project));
   }
 
   choose(option) {
     if (option) setProject(option.name);
     this.menu = false;
+  }
+
+  shutBy(menu) {
+    return this.shutMenu === menu && Date.now() - this.shutAt < SHUT_GRACE;
+  }
+
+  shutOut(menu) {
+    return (_e, cx) => {
+      this.menu = false;
+      this.shutAt = Date.now();
+      this.shutMenu = menu;
+      cx?.notify();
+    };
+  }
+
+  current(data) {
+    const project = projectOf(), where = places(spaces(), livePanes());
+    const rows = data.rows.filter(r => r.checkout && where.has(r.pane) && (project === null ? r.selected : r.checkout.name === project));
+    const row = rows.find(r => r.selected) ?? rows.find(r => r.checkout.main) ?? rows[0];
+    if (row) return { name: plain(row.checkout.name, 120), machine: row.machine === null ? null : plain(row.machine, 60), where: { space: row.space, folder: where.get(row.pane).cwd } };
+    const away = project === null ? null : data.feed.find(card => card.url && card.name === project && card.clones?.length);
+    return away ? { name: plain(project, 120), machine: null, clone: away.clones[0] } : null;
+  }
+
+  worktreeStop(here) {
+    return { id: WORKTREE_BUTTON, act: () => {
+      if (this.menu === "worktree") this.menu = false;
+      else if (!here) pickProject();
+      else [this.menu, this.pick] = ["worktree", 0];
+    } };
+  }
+
+  chooseAction(action, cx) {
+    this.menu = false;
+    if (!action) return;
+    if (action.key === "other") return pickProject();
+    const here = this.here;
+    if (!here) return pickProject();
+    if (here.where) return openWorktree(action.key, here.where);
+    cx.spawn(async () => {
+      try {
+        openWorktree(action.key, { folder: await usable(here.clone), machine: null });
+      } catch (error) {
+        notify({ title: `Could not use ${here.name} for a worktree`, body: plain(error?.message ?? error, 400), level: "error" });
+      }
+    });
   }
 
   keyed(el) {
@@ -381,7 +534,7 @@ export default class GlassSidebar extends View {
     this.stops = stops;
     const kept = stops.findIndex(s => s.id === before);
     this.at = kept >= 0 ? kept : Math.min(this.at, Math.max(0, stops.length - 1));
-    if (!stops.some(s => s.id === PROJECT_PILL)) this.menu = false;
+    if (this.menu && !stops.some(s => s.id === (this.menu === "worktree" ? WORKTREE_BUTTON : PROJECT_PILL))) this.menu = false;
   }
 
   pressable(t, id, face, radius, label, act) {
@@ -495,7 +648,7 @@ export default class GlassSidebar extends View {
   }
 
   placeRow(t, card, id) {
-    const main = card.url ? (card.branch ? false : null) : card.main, end = card.pr ? this.authorEnd(t, card, id) : null;
+    const main = card.url ? (card.branch ? false : null) : card.main, end = card.pr ? authorFace(t, card.pr, `${id}-author`) : null;
     return h_flex().id(`${id}-branch`).gap(5).items_center().text_size(11).text_color(t.dim)
       .child(div().min_w(0).max_w(110).truncate().font_medium().child(card.name))
       .when(main !== null, el => el.child(h_flex().id(`${id}-checkout`).flex_1().min_w(10).gap(5).items_center()
@@ -503,14 +656,6 @@ export default class GlassSidebar extends View {
         .child(div().flex_1().min_w(0).truncate().child(card.branch ?? (card.lead?.detached ? "detached" : "")))))
       .when(Boolean(this.machineOf(card)), el => el.when(card.main === null, el => el.child(div().flex_1())).child(this.machineTag(t, id, card)))
       .when(Boolean(end), el => el.when(main === null, el => el.child(div().flex_1())).child(end));
-  }
-
-  authorEnd(t, card, id) {
-    const review = Boolean(card.url) && card.kind === "review", face = authorFace(t, card.pr, `${id}-author`);
-    if (!review && !face) return null;
-    return h_flex().id(`${id}-end`).flex_none().gap(4).items_center()
-      .when(review, el => el.child(div().id(`${id}-review`).flex_none().text_size(10).font_semibold().text_color(t.foreground).child("Review")))
-      .when(Boolean(face), el => el.child(face));
   }
 
   pullRow(t, card, id, faces, checks) {
@@ -523,13 +668,14 @@ export default class GlassSidebar extends View {
       .when(Boolean(faces), el => el.child(faces));
   }
 
-  titleRow(t, card, id, text, time, lead) {
+  titleRow(t, card, id, text, time, lead, tail) {
     const mark = statusMark(t, card.status);
     return h_flex().gap(6).items_center()
       .when(Boolean(lead), el => el.child(lead))
       .child(this.title(id, text).flex_1().text_size(12.5).font_medium().text_color(t.foreground))
       .when(Boolean(time), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(time)))
-      .when(Boolean(mark), el => el.child(mark));
+      .when(Boolean(mark), el => el.child(mark))
+      .when(Boolean(tail), el => el.child(tail));
   }
 
   framed(t, card, id, body) {
@@ -539,7 +685,7 @@ export default class GlassSidebar extends View {
 
   leaveMark(t, card, at, size) {
     if (card.opening) return openingMark(t, at("opening"), size);
-    return worktreeable(card) ? worktreeMark(t, at("worktree"), size) : awayMark(t, at("away"), size);
+    return worktreeable(card) ? null : awayMark(t, at("away"), size);
   }
 
   agentMark(t, card, id) {
@@ -547,22 +693,16 @@ export default class GlassSidebar extends View {
     return r && div().id(`${id}-session`).flex_none().accessibility_label(words).child(programIcon(t, r, 14));
   }
 
-  prCard(t, card, now, colors) {
+  prCard(t, card, now) {
     const id = `card-${card.key}`, pr = card.pr, faces = card.url && card.kind === "review" ? null : reviewerFaces(t, pr, id);
     const checks = pr.checks && checksMark(t, pr.checks, `${id}-checks`);
-    const body = card.url
-      ? v_flex().gap(4)
-        .child(h_flex().gap(6).items_center()
-          .child(projectMark(t, card.mark, colors[card.mark.space], 14))
-          .child(prPill(t, pr, `${id}-pr`))
-          .child(this.title(id, pr.title).flex_1().text_size(12.5).font_medium().text_color(t.foreground))
-          .when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks))
-          .child(this.leaveMark(t, card, kind => `${id}-${kind}`, 12)))
-        .child(this.placeRow(t, card, id))
-      : v_flex().gap(4)
-        .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, card.opening ? openingMark(t, `${id}-opening`, 14) : this.agentMark(t, card, id)))
-        .child(this.placeRow(t, card, id))
-        .child(this.pullRow(t, card, id, faces, checks));
+    const waited = waitedOf(card), title = card.url
+      ? this.titleRow(t, card, id, pr.title, waited === null ? null : age(now - waited), null, this.leaveMark(t, card, kind => `${id}-${kind}`, 12))
+      : this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, card.opening ? openingMark(t, `${id}-opening`, 14) : this.agentMark(t, card, id));
+    const body = v_flex().gap(4)
+      .child(title)
+      .child(this.placeRow(t, card, id))
+      .child(this.pullRow(t, card, id, faces, checks));
     return this.framed(t, card, id, body);
   }
 
@@ -590,20 +730,20 @@ export default class GlassSidebar extends View {
   projectPill(t, project, colors) {
     const chosen = project === null ? null : this.options.find(o => o.name === project);
     const face = h_flex().id(`${PROJECT_PILL}-face`).min_w(0).h(22).px(8).gap(5).rounded(11).items_center().text_size(12).font_medium().text_color(t.foreground).cursor_pointer()
-      .when(this.menu, el => el.bg(t.selected)).when(!this.menu, el => el.hover(s => s.bg(t.selected)))
+      .when(this.menu === "project", el => el.bg(t.selected)).when(this.menu !== "project", el => el.hover(s => s.bg(t.selected)))
       .child(chosen ? projectMark(t, chosen, colors[chosen.space], 14) : glyph("folder", 13))
       .when(Boolean(chosen), el => el.child(this.title(PROJECT_PILL, project)))
       .child(glyph("chevron-down", 10).text_color(t.foreground));
     const trigger = h_flex().min_w(0).p(2).rounded(13).bg(t.hover).child(face);
     return halo(div().id(PROJECT_PILL).min_w(0), this.holder() === PROJECT_PILL, 13, t, this.focus)
-      .cursor_pointer().role("button").accessibility_label(`Project, ${project ?? ALL_PROJECTS.toLowerCase()}, ${this.menu ? "expanded" : "collapsed"}`)
+      .cursor_pointer().role("button").accessibility_label(`Project, ${project ?? ALL_PROJECTS.toLowerCase()}, ${this.menu === "project" ? "expanded" : "collapsed"}`)
       .on_mouse_down("left", stop).on_click((_e, cx) => {
         cx.stop_propagation();
-        if (this.menu) this.menu = false;
-        else if (Date.now() - this.shutAt >= SHUT_GRACE) this.openMenu(project);
+        if (this.menu === "project") this.menu = false;
+        else if (!this.shutBy("project")) this.openMenu(project);
         cx.notify();
       })
-      .child(Popup.new(`${PROJECT_PILL}-anchor`, trigger).anchor("top_right").when(this.menu, el => el.content(this.projectMenu(t, project, colors))));
+      .child(Popup.new(`${PROJECT_PILL}-anchor`, trigger).anchor("top_right").when(this.menu === "project", el => el.content(this.projectMenu(t, project, colors))));
   }
 
   projectMenu(t, project, colors) {
@@ -620,18 +760,54 @@ export default class GlassSidebar extends View {
     return v_flex().id(`${PROJECT_PILL}-menu`).w(220).max_h(320).mt(4).p(4).rounded(12).bg(t.popover).border_1().border_color(t.border).shadow_lg()
       .role("list_box").accessibility_label("Projects")
       .on_mouse_down("left", stop)
-      .on_mouse_down_out((_e, cx) => { this.menu = false; this.shutAt = Date.now(); cx?.notify(); })
+      .on_mouse_down_out(this.shutOut("project"))
       .child(v_flex().id(`${PROJECT_PILL}-options`).min_h(0).overflow_y_scrollbar().track_scroll(this.menuScroll).children(this.options.map(option)));
   }
 
-  filters(t, feed, filter, project, colors) {
-    return h_flex().id("glass-sidebar-filters").flex_none().gap(6).items_center().justify_between()
-      .child(this.chips(t, feed, filter))
-      .child(this.projectPill(t, project, colors));
+  filters(t, feed, filter, project, colors, full) {
+    return h_flex().id("glass-sidebar-filters").flex_none().flex_wrap().gap(6).items_center().justify_between()
+      .when(full, el => el.child(this.chips(t, feed, filter)))
+      .child(h_flex().id("glass-sidebar-filters-end").min_w(0).ml_auto().gap(6).items_center()
+        .when(full, el => el.child(this.projectPill(t, project, colors)))
+        .child(this.worktreeButton(t)));
   }
 
   projectStop(project) {
-    return { id: PROJECT_PILL, act: () => { if (this.menu) this.menu = false; else this.openMenu(project); } };
+    return { id: PROJECT_PILL, act: () => { if (this.menu === "project") this.menu = false; else this.openMenu(project); } };
+  }
+
+  worktreeButton(t) {
+    const here = this.here, open = this.menu === "worktree";
+    const face = h_flex().id(`${WORKTREE_BUTTON}-face`).h(22).w(26).rounded(11).items_center().justify_center().text_color(t.foreground).cursor_pointer()
+      .when(open, el => el.bg(t.selected)).when(!open, el => el.hover(s => s.bg(t.selected)))
+      .child(glyph("git-branch", 13));
+    const trigger = h_flex().p(2).rounded(13).bg(t.hover).child(face);
+    return halo(div().id(WORKTREE_BUTTON).flex_none(), this.holder() === WORKTREE_BUTTON, 13, t, this.focus)
+      .cursor_pointer().role("button").accessibility_label(here ? `Worktrees of ${here.name}, ${open ? "expanded" : "collapsed"}` : "Worktrees, choose a project")
+      .on_mouse_down("left", stop).on_click((_e, cx) => {
+        cx.stop_propagation();
+        if (this.menu === "worktree" || !this.shutBy("worktree")) this.worktreeStop(here).act(cx);
+        cx.notify();
+      })
+      .child(Popup.new(`${WORKTREE_BUTTON}-anchor`, trigger).anchor("top_right").when(open && Boolean(here), el => el.content(this.worktreeMenu(t, here))));
+  }
+
+  worktreeMenu(t, here) {
+    const option = (o, i) => {
+      const id = `worktree-${o.key}`;
+      return h_flex().id(id).h(28).px(8).gap(8).rounded(7).items_center().text_size(12).text_color(t.foreground).cursor_pointer()
+        .role("menu_item").accessibility_label(o.words)
+        .when(i === this.pick, el => el.bg(t.selected).aria_active_descendant()).when(i !== this.pick, el => el.hover(s => s.bg(t.hover)))
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.chooseAction(o, cx); cx.notify(); })
+        .child(glyph(o.icon, 14))
+        .child(this.title(id, o.label).flex_1());
+    };
+    return v_flex().id(`${WORKTREE_BUTTON}-menu`).w(220).mt(4).p(4).rounded(12).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+      .role("menu").accessibility_label(`Worktrees of ${here.name}`)
+      .on_mouse_down("left", stop)
+      .on_mouse_down_out(this.shutOut("worktree"))
+      .child(div().id(`${WORKTREE_BUTTON}-project`).px(8).py(4).truncate().text_size(11).font_semibold().text_color(t.muted).child(here.machine ? `${here.name} \u00b7 ${here.machine}` : here.name))
+      .children(this.actions.map(option));
   }
 
   moreRow(t, { kind, shown, total }, state) {
@@ -655,7 +831,11 @@ export default class GlassSidebar extends View {
     const add = (draw, stops = []) => out.push({ draw, stops });
     const filter = filterOf(), project = projectOf(), all = [...data.feed, ...data.agents], { sections, away } = arrange(data, filter, project);
     this.options = [{ name: null, space: null }, ...projects(data, project)];
-    if (all.length || project !== null) add(() => this.filters(t, inProject(all, project), filter, project, colors), [this.filterStop(filter), this.projectStop(project)]);
+    this.here = this.current(data);
+    if (this.menu === "worktree" && !this.here) this.menu = false;
+    this.actions = ACTIONS.map(a => ({ ...a, words: a.key === "other" ? "Other project" : `${a.label} of ${this.here?.name}` }));
+    const full = Boolean(all.length || project !== null);
+    add(() => this.filters(t, inProject(all, project), filter, project, colors, full), [...(full ? [this.filterStop(filter), this.projectStop(project)] : []), this.worktreeStop(this.here)]);
     const folds = foldedSections();
     const section = (key, id, title, n, urgent = false) => {
       const shut = folds.has(key);
@@ -663,7 +843,7 @@ export default class GlassSidebar extends View {
       return !shut;
     };
     const place = card => {
-      add(() => card.pr ? this.prCard(t, card, now, colors) : this.agentCard(t, card, now), [{ id: `card-${card.key}`, act: this.act(card) }]);
+      add(() => card.pr ? this.prCard(t, card, now) : this.agentCard(t, card, now), [{ id: `card-${card.key}`, act: this.act(card) }]);
     };
     for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) cards.forEach(place);
     if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {
@@ -694,7 +874,10 @@ export default class GlassSidebar extends View {
     const where = places(all, ps);
     const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
     const saved = shared(PULLS), faces = shared(AVATARS), details = shared(DETAILS);
-    const dressed = pr => pr && { ...pr, ...detailOf(details, pr.url), authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
+    const dressed = pr => {
+      const seen = pr && detailOf(details, pr.url);
+      return pr && { ...pr, ...seen, authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
+    };
     const prOf = (repo, branch) => dressed(pullOf(saved, repo, branch));
     const search = searchOf(shared(SEARCH)), away = { ...search, mine: search.mine.map(dressed), review: search.review.map(dressed) };
     this.many = machines().filter(m => m.layout !== "unavailable").length > 1;
@@ -838,6 +1021,7 @@ export default class GlassSidebar extends View {
     if (this.part === "list") return collapsed(layout()) ? this.railView(t) : this.list(t);
     if (this.part === "peek") return this.peekView(t);
     if (this.part === "ask") return this.askView(t);
+    if (this.part === "clones") return this.pickerView(t);
     return div();
   }
 }
