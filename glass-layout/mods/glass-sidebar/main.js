@@ -115,6 +115,7 @@ export default class GlassSidebar extends View {
     this.marks = [];
     this.stuck = -1;
     this.limit = Infinity;
+    this.fill = 0;
     this.stuckId = null;
     this.after = null;
     this.wheel = (e, cx) => { if (this.strays(Math.abs(e?.delta?.y ?? 0) / zoomOf())) cx.notify(); };
@@ -961,11 +962,11 @@ export default class GlassSidebar extends View {
     if (held) held.keep = true;
     if (this.after !== null) {
       const i = rows.findIndex(e => e.key === this.after);
-      this.reveal = rows[i + 1] ? { to: i + 1 } : i >= 0 ? { to: i } : undefined;
+      this.reveal = { fold: i };
       this.after = null;
     }
     const rings = usageRings();
-    const { slot, draw } = this.lazy("glass-sidebar-rows", rows, GAP, HALO, lead);
+    const { slot, draw } = this.lazy("glass-sidebar-rows", rows, GAP, HALO, lead, true);
     const filterRow = head.draw().pt(sheetInset(layout())).when(!slot, el => el.pb(FOLD));
     const sticky = slot && div().id("glass-sidebar-sticky").flex_none().px(10).pb(FOLD).child(slot.draw());
     const body = v_flex().id("glass-sidebar-list").relative().size_full().min_h(0);
@@ -989,7 +990,8 @@ export default class GlassSidebar extends View {
   strays(d = 0) {
     if (!this.band) return false;
     const at = this.scroll.offset().y;
-    return at - d < this.band.from || at + this.viewHeight() + d > this.band.to || stuckAt(this.marks, Math.min(at, this.limit)) !== this.stuck;
+    const turned = y => stuckAt(this.marks, Math.min(Math.max(y, 0), this.limit)) !== this.stuck;
+    return at - d < this.band.from || at + this.viewHeight() + d > this.band.to || turned(at) || turned(at - d) || turned(at + d);
   }
 
   follow(id, items, at, height, topOf, span) {
@@ -1010,15 +1012,18 @@ export default class GlassSidebar extends View {
     return (was.top + found !== top || was.height !== height) && seen(was.top + found, was.bottom + found, was.height) && !seen(top, bottom) ? { first, last } : null;
   }
 
-  lazy(id, items, gap, pad, lead = null) {
+  lazy(id, items, gap, pad, lead = null, stick = false) {
     const zoom = zoomOf(), height = this.viewHeight(), want = this.reveal;
     this.reveal = undefined;
     const used = items.map(it => this.given(it));
     const sizes = items.map((it, i) => used[i] + (it.top ?? 0)), keep = new Set(items.flatMap((it, i) => it.keep ? [i] : []));
     const span = (a, b) => sizes.slice(a, b + 1).reduce((sum, h) => sum + h + gap, -gap), topOf = i => pad + sizes.slice(0, i).reduce((sum, h) => sum + h + gap, 0);
-    const total = span(0, items.length - 1), limit = Math.max(0, pad + total - height), now = Math.min(this.scroll.offset().y, limit);
-    const marks = lead ? items.flatMap((it, i) => it.heading ? [{ i, bottom: topOf(i) + sizes[i] }] : []) : [];
-    const key = want?.to !== undefined ? (items[want.to] ? want.to : null)
+    const total = span(0, items.length - 1), base = pad + total + gap, raw = this.scroll.offset().y;
+    const folded = want?.fold ?? -1, next = folded + 1, past = folded >= 0 && (items[next] ? topOf(next) : topOf(folded) + sizes[folded]);
+    const fill = stick ? Math.max(0, Math.min(this.fill, raw + height - base), past === false ? 0 : past + height - base) : 0;
+    const end = total + (fill > 0 ? gap + fill : 0), limit = Math.max(0, pad + end - height), now = Math.min(raw, limit);
+    const marks = stick ? items.flatMap((it, i) => it.heading ? [{ i, bottom: topOf(i) + sizes[i] }] : []) : [];
+    const key = want?.fold !== undefined ? (items[next] ? next : null)
       : want === "lead" ? (stuckAt(marks, now) < 0 || !items.length ? null : 0)
       : items[want] && !(items[want].heading && stuckAt(marks, now) === want) ? want : null;
     const followed = this.follow(id, items, now, height, topOf, span), show = key === null ? followed : { first: key, last: key };
@@ -1030,19 +1035,24 @@ export default class GlassSidebar extends View {
       else if (bottom > now + height) at = top + span(first, end) - height;
       if (key === null) aim = top < now ? first : end;
     }
+    const toFill = past !== false && !items[next];
+    if (toFill) at = past;
     const from = at - pad - OVER, to = at - pad + height + OVER;
     const plan = spans(sizes, gap, from, to, keep);
-    this.band = { from: from <= 0 ? -Infinity : from + pad, to: to >= total ? Infinity : to + pad };
+    this.band = { from: from <= 0 ? -Infinity : from + pad, to: to >= end ? Infinity : to + pad };
     this.drawnFor = height;
+    this.fill = fill;
     if (aim !== null) this.scroll.scroll_to_item(plan.indexOf(aim));
+    else if (toFill) this.scroll.scroll_to_item(plan.length);
     [this.marks, this.limit, this.stuck] = [marks, limit, stuckAt(marks, at)];
-    const shown = lead && this.holder() === lead.key ? -1 : this.stuck, slot = lead && (shown < 0 ? lead : items[shown]);
+    const shown = this.stuck, slot = shown < 0 ? lead : items[shown];
+    if (lead && shown >= 0 && this.holder() === lead.key) this.at = this.stops.findIndex(s => s.id === slot.key);
     this.stuckId = slot?.key ?? null;
-    return { slot, draw: () => plan.map(p => {
+    return { slot, draw: () => [...plan.map(p => {
       if (typeof p !== "number") return div().id(`${id}-skip-${p.at}`).flex_none().h(p.h).on_scroll_wheel(this.wheel);
       const it = items[p], grown = it.halo && this.holder() === it.halo ? 2 * HALO : 0;
       return it.draw(p === shown ? `passed-${it.key}` : undefined).on_size_change((size, cx) => this.measure(it, size.height / zoom - grown, used[p], cx)).on_scroll_wheel(this.wheel);
-    }) };
+    }), ...(fill > 0 ? [div().id(`${id}-fill`).flex_none().h(fill).on_scroll_wheel(this.wheel)] : [])] };
   }
 
   given(item) {
