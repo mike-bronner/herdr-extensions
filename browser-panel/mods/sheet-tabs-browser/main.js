@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, props } from "herdr";
+import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, props, readTextFile, appHome } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { SIDE_PANELS, panelIds, placesMod } from "./panels.js";
 import { ACTIONS, BINDINGS, KEYS, KEY_CONTEXT, current, edge, leaves, move } from "./focus.js";
@@ -90,8 +90,13 @@ export default class Tabs extends View {
     this.atIndex = null;
     this.focus = cx.focus_handle();
     this.sizes = {};
+    this.closeDialog = false;
     if (checking()) return;
     this.bindKeys(cx);
+    cx.spawn(async (cx) => {
+      this.closeDialog = await readTextFile(`${appHome()}/mods/close-tab/main.js`).then((text) => text !== null, () => false);
+      cx.notify();
+    });
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
@@ -222,7 +227,7 @@ export default class Tabs extends View {
       ...(restoring ? [{ id: "restore-sidebar", group: "sidebar", activate: toggleSidebar }] : []),
       ...shown.flatMap((c, tab) => [
         { id: `tab-${c.id}`, group: "tabs", tab, entry: c.active, mouse: true, activate: () => run("tab.select", { id: c.id }) },
-        ...(closable(c) ? [{ id: `close-${c.id}`, group: "tabs", tab, activate: () => run("tab.close", { id: c.id }) }] : []),
+        ...(closable(c) ? [{ id: `close-${c.id}`, group: "tabs", tab, activate: () => this.closeTab(space, c) }] : []),
       ]),
       { id: "tab-new", group: "tabs", activate: newTab },
       ...panelButtons.map(id => ({ id: `panel-${id}`, group: "panels", activate: cx => this.choosePanel(space, panelOn(id) ? null : id, cx) })),
@@ -249,6 +254,15 @@ export default class Tabs extends View {
     };
   }
 
+  closeTab(space, c) {
+    if (this.closeDialog && space.tabs.length === 1) openOverlay({ mod: "close-tab", kind: "dialog", width: 460, props: { tab: c.id } });
+    else run("tab.close", { id: c.id });
+  }
+
+  tabMenu(space, c) {
+    openOverlay({ mod: this.closeDialog ? "close-tab-menu" : "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } });
+  }
+
   tabMouse(el, c, i, shown, space) {
     return el
       .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
@@ -257,7 +271,7 @@ export default class Tabs extends View {
         if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
         else run("tab.select", { id: c.id });
       })
-      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); });
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(space, c); });
   }
 
   render(cx) {

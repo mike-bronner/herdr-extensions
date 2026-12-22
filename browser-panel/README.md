@@ -158,6 +158,13 @@ To install, ask your agent to follow [RECIPE.md](RECIPE.md). In short:
   group. Glass ships the mod in
   `glass-layout/mods/side-panels`.
 
+- **Close tab dialog.** When `~/.config/herdr-app/mods/close-tab/main.js`
+  exists, the last tab's close button opens the `close-tab` dialog, and a
+  right press on a tab opens the `close-tab-menu` menu, whose Close does the
+  same. The dialog can also delete the space's git worktree. Without that
+  file, both work as before. `close-tab` ships in
+  [`close-tab`](../close-tab).
+
 ## browser options
 
 - **Bare.** Set `"bare": true` in the block's props when the layout already

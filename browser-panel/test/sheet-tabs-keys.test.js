@@ -22,7 +22,7 @@ const element = `const el = (kind, arg) => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => el('div'); export const svg = (path) => el('svg', path); export const image = (path) => el('image', path);`,
   "gpui-base": `${element} export const h_flex = () => el('h_flex'); export const v_flex = () => el('v_flex'); export const Button = { new: (id) => el('button').id(id) }; export const Scrollbar = { horizontal: (id) => el('scrollbar', id) }; export const ScrollHandle = { new: () => ({ scrolled: [], scroll_to_item(i) { this.scrolled.push(i); }, content: { width: 0, height: 0 }, content_size() { return this.content; } }) };`,
-  herdr: ["spaces", "panes", "checking", "run", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings", "layoutOptions", "nextCommand", "props"]
+  herdr: ["spaces", "panes", "checking", "run", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings", "layoutOptions", "nextCommand", "props", "readTextFile", "appHome"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -88,6 +88,8 @@ function reset(fields = {}) {
     settings: () => ({ zoom: 1 }),
     layoutOptions: () => ({}),
     props: () => null,
+    readTextFile: async () => null,
+    appHome: () => "/app",
     nextCommand: () => new Promise((resolve) => { commandQueue.push(resolve); }),
     ...fields,
   };
@@ -1465,5 +1467,57 @@ for (const [style, props] of STYLES) {
     const { tabs, cx } = focusedView(props);
     for (const key of ["tab", "tab", "tab", "shift-tab", "shift-tab", "shift-tab"]) press(tabs, cx, key);
     assert.deepEqual(commands.filter(([name]) => name.startsWith("side-panels.")), []);
+  });
+}
+
+const oneTab = () => [{ id: "s1", active: true, name: "orbit-web", tabs: [{ id: "b", active: true, named: true, name: "Dev server", status: null }] }];
+const installed = (paths) => async (path) => (paths.includes(path) ? "export default class {}" : null);
+
+async function settled(props, cx) {
+  const tabs = view(props, cx);
+  await new Promise((resolve) => setImmediate(resolve));
+  return tabs;
+}
+
+for (const [style, props] of STYLES) {
+  test(`in ${style}, with close-tab installed, the last tab's close button and Space open the close-tab dialog for it`, async () => {
+    reset({ spaces: oneTab, readTextFile: installed(["/app/mods/close-tab/main.js"]) });
+    const cx = makeCx();
+    const tabs = await settled(props, cx);
+    handler(find(tabs.render(cx), "close-b"), "on_click")({}, cx);
+    cx.handle.focus();
+    for (const key of ["right", "space"]) press(tabs, cx, key);
+    const dialog = { mod: "close-tab", kind: "dialog", width: 460, props: { tab: "b" } };
+    assert.deepEqual(overlays, [dialog, dialog]);
+    assert.deepEqual(commands, []);
+  });
+
+  test(`in ${style}, with close-tab installed, a tab that is not the last one still closes at once`, async () => {
+    reset({ readTextFile: installed(["/app/mods/close-tab/main.js"]) });
+    const cx = makeCx();
+    const tabs = await settled(props, cx);
+    handler(find(tabs.render(cx), "close-b"), "on_click")({}, cx);
+    assert.deepEqual(commands, [["tab.close", { id: "b" }]]);
+    assert.deepEqual(overlays, []);
+  });
+
+  test(`in ${style}, with close-tab installed, a right press opens its tab menu`, async () => {
+    reset({ readTextFile: installed(["/app/mods/close-tab/main.js"]) });
+    const cx = makeCx();
+    const tabs = await settled(props, cx);
+    handler(find(tabs.render(cx), "tab-c"), "on_mouse_down", "right")({}, cx);
+    assert.deepEqual(overlays, [{ mod: "close-tab-menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: "c", space: "s1" } } }]);
+  });
+
+  test(`in ${style}, without close-tab, or when its file cannot be read, the last tab closes through Herdr's own question and the menu is Herdr's`, async () => {
+    for (const readTextFile of [installed([]), async () => { throw new Error("denied"); }]) {
+      reset({ spaces: oneTab, readTextFile });
+      const cx = makeCx();
+      const tabs = await settled(props, cx);
+      handler(find(tabs.render(cx), "close-b"), "on_click")({}, cx);
+      handler(find(tabs.render(cx), "tab-b"), "on_mouse_down", "right")({}, cx);
+      assert.deepEqual(commands, [["tab.close", { id: "b" }]]);
+      assert.deepEqual(overlays, [{ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: "b", space: "s1" } } }]);
+    }
   });
 }
