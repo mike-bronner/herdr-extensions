@@ -62,7 +62,7 @@ export default class GlassSidebar extends View {
     this.trees = new Worktrees();
     this.many = false;
     this.pulls = new Pulls();
-    this.search = new Search();
+    this.search = new Search(shared(SEARCH));
     this.details = new Details();
     this.avatars = new Avatars(shared(AVATARS));
     if (checking() || !this.part) return;

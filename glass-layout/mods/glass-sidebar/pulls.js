@@ -1,6 +1,7 @@
 import { exec } from "herdr";
 
 export const EVERY = 180000;
+export const RETRY = 30000;
 export const PULLS = "glass-sidebar.pulls";
 export const SEARCH = "glass-sidebar.search";
 export const DETAILS = "glass-sidebar.details";
@@ -163,25 +164,27 @@ export class Pulls {
 }
 
 export class Search {
-  constructor() {
+  constructor(saved) {
     this.at = null;
+    this.wait = EVERY;
     this.pending = false;
-    this.found = searchOf(null);
+    this.found = searchOf(saved);
   }
 
   due(now) {
-    if (this.pending || (this.at !== null && now - this.at < EVERY)) return false;
+    if (this.pending || (this.at !== null && now - this.at < this.wait)) return false;
     this.pending = true;
     return true;
   }
 
   async look() {
-    let found = searchOf(null);
+    let found = null;
     try {
       const r = await exec("gh", ["api", "graphql", "-f", `query=${QUERY}`], { on: null, timeout: 20000 });
       if (r.code === 0) found = readSearch(r.stdout);
     } catch {}
-    this.found = found;
+    if (found) this.found = found;
+    this.wait = found ? EVERY : RETRY;
     this.at = Date.now();
     this.pending = false;
   }

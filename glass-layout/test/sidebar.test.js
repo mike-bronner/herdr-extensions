@@ -65,7 +65,7 @@ const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, collapsed, countText, expand, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, RETRY, WAIT, readWorktrees, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { CAP, DETAILS, EVERY, PULLS, QUERY, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
+const { CAP, DETAILS, EVERY, PULLS, QUERY, RETRY: SOON, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -2939,29 +2939,113 @@ test("the search runs again only after the refresh interval, only while the wind
   assert.equal(searches.length, waiting);
 });
 
-for (const [why, answer] of [
+const searchFailures = [
   ["gh is missing or the machine is away", async () => { throw new Error("spawn gh ENOENT"); }],
+  ["gh runs past its time limit", async () => { throw new Error("timed out"); }],
+  ["gh is stopped at its time limit and exits with no code", async () => ({ code: null, stdout: "", stderr: "" })],
   ["gh is signed out", async () => ({ code: 1, stdout: "", stderr: "To get started with GitHub CLI, please run:  gh auth login" })],
   ["gh answers with something that is not JSON", async () => ({ code: 0, stdout: "<html>", stderr: "" })],
   ["gh answers without both searches", async () => ({ code: 0, stdout: JSON.stringify({ data: { mine: { nodes: [] } } }), stderr: "" })],
-]) {
-  test(`when ${why}, no card without a pane and no to-review card shows, with no error, and those shown before go away`, async () => {
+];
+
+const failSearch = (answer) => {
+  let failing = true;
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[3] === `query=${QUERY}` && failing
+    ? (searches.push([args, options]), answer())
+    : real(command, args, options)))(globalThis.host.exec);
+  return () => { failing = false; };
+};
+
+for (const [why, answer] of searchFailures) {
+  test(`when ${why} after a good search, the cards without a pane and the to-review cards stay, the shared search stays, and no error shows`, async () => {
     found.mine = [mine(7)];
     found.review = [asked(31)];
     const { view, tick } = await mount();
     await tick();
     draw(view);
     assert.deepEqual(cardIds().sort(), [away(7), away(31)].sort());
-    globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" ? answer() : real(command, args, options)))(globalThis.host.exec);
+    const good = structuredClone(store.get(SEARCH));
+    failSearch(answer);
     Date.now = () => NOW + EVERY;
     await tick();
     draw(view);
-    assert.deepEqual(cardIds(), []);
-    assert.deepEqual(store.get(SEARCH), { me: null, mine: [], review: [], total: { mine: 0, review: 0 } });
-    assert.ok(!globalThis.ids.includes("away"));
-    assert.ok(!globalThis.texts.some(([, text]) => /gh|auth|ENOENT|html/i.test(text)));
+    assert.equal(searches.length, 2);
+    assert.deepEqual(cardIds().sort(), [away(7), away(31)].sort());
+    assert.deepEqual(store.get(SEARCH), good);
+    assert.deepEqual(view.search.shown(), good);
+    assert.ok(!globalThis.texts.some(([, text]) => /gh|auth|ENOENT|html|timed/i.test(text)));
+  });
+
+  test(`when ${why}, the search is tried again after the short wait, well before the regular interval, and a good answer brings the regular interval back`, async () => {
+    const { tick } = await mount();
+    await tick();
+    assert.equal(searches.length, 1);
+    const recover = failSearch(answer);
+    Date.now = () => NOW + EVERY;
+    await tick();
+    assert.equal(searches.length, 2);
+    assert.ok(SOON <= EVERY / 2);
+    Date.now = () => NOW + EVERY + SOON - 1;
+    await tick();
+    assert.equal(searches.length, 2);
+    Date.now = () => NOW + EVERY + SOON;
+    await tick();
+    assert.equal(searches.length, 3);
+    recover();
+    Date.now = () => NOW + EVERY + 2 * SOON;
+    await tick();
+    assert.equal(searches.length, 4);
+    Date.now = () => NOW + EVERY + 3 * SOON;
+    await tick();
+    assert.equal(searches.length, 4);
+    Date.now = () => NOW + 2 * EVERY + 2 * SOON - 1;
+    await tick();
+    assert.equal(searches.length, 4);
+    Date.now = () => NOW + 2 * EVERY + 2 * SOON;
+    await tick();
+    assert.equal(searches.length, 5);
   });
 }
+
+test("a good search after a failed one replaces the shown result, so a pull request that closed or merged meanwhile goes away", async () => {
+  found.mine = [mine(7), mine(8)];
+  found.review = [asked(31)];
+  const { view, tick } = await mount();
+  await tick();
+  const recover = failSearch(searchFailures[0][1]);
+  Date.now = () => NOW + EVERY;
+  await tick();
+  draw(view);
+  assert.deepEqual(cardIds().sort(), [away(7), away(8), away(31)].sort());
+  recover();
+  found.mine = [mine(8)];
+  found.review = [];
+  Date.now = () => NOW + EVERY + SOON;
+  await tick();
+  draw(view);
+  assert.deepEqual(cardIds(), [away(8)]);
+  assert.deepEqual(numbers(store.get(SEARCH).mine), [8]);
+  assert.deepEqual(store.get(SEARCH).review, []);
+});
+
+test("after a restart the sidebar shows the saved search until a search answers, keeps it when the first search fails, and replaces it with the first good answer", async () => {
+  store.set(SEARCH, { me: "mike", mine: [saved(5), saved(6)], review: [], total: { mine: 2, review: 0 } });
+  const before = searchOf(store.get(SEARCH));
+  const recover = failSearch(searchFailures[3][1]);
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.equal(searches.length, 1);
+  assert.deepEqual(cardIds().sort(), [away(5), away(6)].sort());
+  assert.deepEqual(store.get(SEARCH), before);
+  assert.deepEqual(numbers(view.search.shown().mine), [5, 6]);
+  recover();
+  found.mine = [mine(6)];
+  Date.now = () => NOW + SOON;
+  await tick();
+  draw(view);
+  assert.deepEqual(cardIds(), [away(6)]);
+});
 
 const SHOP_REMOTE = "origin\tgit@github.com:Acme/Shop.git (fetch)\norigin\tgit@github.com:Acme/Shop.git (push)\n";
 
