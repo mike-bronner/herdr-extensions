@@ -4793,15 +4793,16 @@ const fixParser = (extra = {}) => mine(7, { headRefName: "fix/parser", ...extra 
 function gitDouble(state = {}) {
   const calls = [], real = globalThis.host.exec;
   const s = { trees: { [WEB]: [[WEB, "main"]] }, remotes: { [WEB]: WEB_REMOTE }, remote: "b".repeat(40), local: null, older: [], config: {}, mapped: true, exists: false, ...state };
-  const porcelain = (list) => list.map(([path, branch]) => `worktree ${path}\0HEAD 0123\0branch refs/heads/${branch}\0\0`).join("");
+  const porcelain = (list) => list.map(([path, branch]) => `worktree ${path}\0HEAD 0123\0${branch ? `branch refs/heads/${branch}` : "detached"}\0\0`).join("");
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
   globalThis.host.exec = async (command, args, options) => {
     const verb = args?.[0];
     const looking = verb === "config" && args.includes("--get-regexp") && !Object.hasOwn(s.trees, options?.cwd);
-    const mine_ = !looking && (command === "test" || ["check-ref-format", "fetch", "merge-base", "merge", "update-ref", "config", "branch", "for-each-ref"].includes(verb))
+    const mine_ = !looking && (command === "test" || command === "pwd" || ["check-ref-format", "fetch", "merge-base", "merge", "update-ref", "config", "branch", "for-each-ref"].includes(verb))
       || (verb === "rev-parse" && args.includes("--verify")) || (verb === "worktree" && args[1] === "add") || Object.hasOwn(s.trees, options?.cwd) || Object.hasOwn(s.tops ?? {}, options?.cwd);
     if (!mine_) return real(command, args, options);
     calls.push([command, args, options?.cwd, options?.timeout]);
+    if (s.crash?.(command, args, options)) throw new Error("spawn git ENOENT");
     if (s.hold?.(command, args)) return new Promise((resolve) => { s.release = () => resolve(ok()); });
     const failed = s.fail?.(command, args);
     if (failed != null) {
@@ -4810,9 +4811,15 @@ function gitDouble(state = {}) {
     }
     if (!s.mapped && args.some((a) => a === "--track" || a.startsWith("--set-upstream-to"))) return { code: 128, stdout: "", stderr: "fatal: cannot set up tracking information; starting point is not a branch" };
     if (command === "test") return { code: s.exists ? 0 : 1, stdout: "", stderr: "" };
+    if (command === "pwd") return ok(`${s.physical?.[options.cwd] ?? options.cwd}\n`);
+    if (verb === "rev-parse" && args.includes("--git-common-dir")) {
+      const asked = args.filter((a) => ["--show-toplevel", "--show-prefix", "--git-common-dir"].includes(a));
+      const answer = { "--show-toplevel": s.tops?.[options.cwd], "--show-prefix": s.prefixes?.[options.cwd] ?? "", "--git-common-dir": s.commons?.[options.cwd] ?? `${WEB}/.git` };
+      return asked.includes("--show-toplevel") && !Object.hasOwn(s.tops ?? {}, options.cwd) ? NOT_GIT : ok(asked.map((a) => `${answer[a]}\n`).join(""));
+    }
     if (verb === "worktree" && args[1] === "list") return ok(porcelain(s.trees[options.cwd] ?? []));
     if (verb === "remote") return ok(remoteRead(args, s.remotes[options.cwd] ?? ""));
-    if (verb === "rev-parse" && args.includes("--show-toplevel")) return ok(`${s.tops[options.cwd]}\n`);
+    if (verb === "rev-parse" && args.includes("--show-toplevel")) return ok(`${s.tops[options.cwd]}\n${args.includes("--show-prefix") ? `${s.prefixes?.[options.cwd] ?? ""}\n` : ""}`);
     if (verb === "fetch" && args.includes("--porcelain")) {
       return s.remote ? ok(`* ${"0".repeat(40)} ${s.remote} FETCH_HEAD\n`) : { code: 128, stdout: "", stderr: `fatal: couldn't find remote ref ${args.at(-1)}` };
     }
@@ -4841,9 +4848,9 @@ function gitDouble(state = {}) {
   return { calls, state: s, verbs: () => calls.map(([command, args]) => command === "test" ? "test" : args[0] === "worktree" ? `worktree ${args[1]}` : args[0]) };
 }
 
-async function withClone(prs_ = [fixParser()], remote = WEB_REMOTE) {
+async function withClone(prs_ = [fixParser()], remote = WEB_REMOTE, scan = null) {
   found.mine = prs_;
-  cloneList = scanned([WEB, `${WEB}/.git`, remote]);
+  cloneList = scan ?? scanned([WEB, `${WEB}/.git`, remote]);
   const mounted = await mount();
   await mounted.tick();
   mounted.focus.focus();
@@ -4917,7 +4924,7 @@ test("a click on a card on GitHub only whose repo has a clone on this computer f
   click(id);
   await settle();
   assert.deepEqual(opened, []);
-  assert.deepEqual(git.verbs(), ["check-ref-format", "worktree list", "remote", "for-each-ref", "rev-parse", "test", "fetch", "rev-parse", "worktree add", "config", "config", "config", "config"]);
+  assert.deepEqual(git.verbs(), ["check-ref-format", "worktree list", "test", "remote", "for-each-ref", "rev-parse", "fetch", "rev-parse", "worktree add", "config", "config", "config", "config"]);
   assert.deepEqual(git.calls.find(([, args]) => args[0] === "check-ref-format")[1], ["check-ref-format", "refs/heads/fix/parser"]);
   const fetch = git.calls.find(([, args]) => args[0] === "fetch");
   assert.deepEqual(fetch.slice(1), [["fetch", "--no-tags", "origin", "+refs/heads/fix/parser:refs/remotes/origin/fix/parser"], WEB, FETCH]);
@@ -5198,13 +5205,108 @@ test("when the fetch or the worktree fails, a message names the reason, no space
   assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
 });
 
-test("a folder already at the worktree's place is never reused or overwritten: a message says so, no worktree is made, and the card can be tried again", async () => {
+test("a plain folder at the worktree's place is not overwritten or opened: a message names it, no worktree is made, and the card can be tried again once it is gone", async () => {
   const git = gitDouble({ exists: true });
   const { view } = await withClone();
   click(away(7));
   await settle();
   assert.match(notes[0].body, /~\/wt\/web\/fix-parser already exists/);
   await failsThenOpens(view, git, () => { git.state.exists = false; });
+});
+
+const THEIRS = "/Users/m/Developer/Insight/wt/web/fix-parser";
+
+async function existingAt(state, scan = null) {
+  notes.length = 0;
+  commands.length = 0;
+  const git = gitDouble({ exists: true, local: "c".repeat(40), ...state });
+  const mounted = await withClone([fixParser()], WEB_REMOTE, scan);
+  click(away(7));
+  await settle();
+  return { git, ...mounted };
+}
+
+test("when the pull request's folder is already a worktree of the same clone, a click opens it as it is, also when git lists it at the path a symlink resolves to, and fetches, makes and writes nothing", async () => {
+  for (const listed of [NEW_TREE, THEIRS]) {
+    const { git: again } = await existingAt({ trees: { [WEB]: [[WEB, "main"], [listed, "trudata-rebuild"]] }, tops: { [NEW_TREE]: listed } });
+    assert.deepEqual(commands, [["space.new", { folder: listed, machine: "" }]], listed);
+    assert.equal(notes.length, 1, listed);
+    assert.equal(notes[0].level, "warning", listed);
+    assert.ok(notes[0].body.includes("trudata-rebuild"), listed);
+    assert.ok(!made(again), again.verbs().join(" "));
+    assert.ok(again.calls.every(([command, args]) => command === "test" || !["--add", "--unset-all", "--replace-all"].includes(args[1])), listed);
+    assert.ok(store.get(OPENING)[urlOf(7)].opened > 0, listed);
+  }
+});
+
+test("an existing worktree in the pull request's folder with no branch checked out opens with a notice that says so", async () => {
+  const { git } = await existingAt({ trees: { [WEB]: [[WEB, "main"], [THEIRS, null]] }, tops: { [NEW_TREE]: THEIRS } });
+  assert.deepEqual(commands, [["space.new", { folder: THEIRS, machine: "" }]]);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "warning");
+  assert.ok(notes[0].body.includes("0123"), notes[0].body);
+  assert.ok(!made(git));
+});
+
+test("an existing worktree in someone else's fork's folder opens with no question, and with a notice when it holds a branch with the pull request's branch name that is not the pull request's", async () => {
+  const folder = "/Users/m/wt/web/octo-fix-parser";
+  const { git } = await clickFork({ locals: { "fix/parser": PUSHED }, config: TRACKS(), exists: true, trees: { [WEB]: [[WEB, "main"], [folder, "fix/parser"]] }, remotes: { [WEB]: FORK_REMOTE }, tops: { [folder]: folder } });
+  assert.deepEqual(dialogs(), []);
+  assert.deepEqual(questions(), []);
+  assert.deepEqual(commands, [["space.new", { folder, machine: "" }]]);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "warning");
+  assert.ok(notes[0].body.includes("fix/parser"), notes[0].body);
+  assert.ok(!made(git));
+});
+
+test("a worktree in the pull request's folder opens before the remote, branch list and letter-case checks, so one on a branch whose name differs only in letter case opens with one warning and no error", async () => {
+  const { git } = await existingAt({ trees: { [WEB]: [[WEB, "main"], [NEW_TREE, "Fix/Parser"]] }, tops: { [NEW_TREE]: NEW_TREE }, locals: { "Fix/Parser": PUSHED }, remotes: { [WEB]: "" } });
+  assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "warning");
+  assert.ok(notes[0].body.includes("Fix/Parser"), notes[0].body);
+  assert.ok(!git.verbs().includes("for-each-ref"));
+  assert.ok(!made(git));
+});
+
+test("the folder's git common folder decides whether it is the clone's worktree, with symlinks resolved on both sides", async () => {
+  const LINKED = "/Users/m/links/web/.git";
+  const { git } = await existingAt({ trees: { [WEB]: [[WEB, "main"], [NEW_TREE, "other"]] }, tops: { [NEW_TREE]: NEW_TREE }, commons: { [NEW_TREE]: LINKED }, physical: { [LINKED]: `${WEB}/.git` } });
+  assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  assert.equal(notes[0].level, "warning");
+  assert.ok(git.calls.some(([command, , cwd]) => command === "pwd" && cwd === LINKED));
+  assert.ok(git.calls.some(([command, , cwd]) => command === "pwd" && cwd === `${WEB}/.git`));
+});
+
+test("a worktree elsewhere on disk that holds the pull request's branch wins over a worktree in the folder with its name", async () => {
+  const ELSEWHERE = "/Users/m/elsewhere/fix-parser";
+  const { git } = await existingAt({ trees: { [WEB]: [[WEB, "main"], [ELSEWHERE, "fix/parser"], [NEW_TREE, "trudata-rebuild"]] }, tops: { [NEW_TREE]: NEW_TREE } });
+  assert.deepEqual(commands, [["space.new", { folder: ELSEWHERE, machine: "" }]]);
+  assert.deepEqual(notes, []);
+  assert.ok(!git.verbs().includes("test"));
+});
+
+test("a plain folder, a folder inside another worktree, a worktree of another clone, a folder the clone lists that belongs to another clone, or a folder where git fails to start ends the click with an error that names the folder, and nothing is made", async () => {
+  const OTHER = "/Users/m/Developer/web-two";
+  const both = scanned([WEB, `${WEB}/.git`, WEB_REMOTE], [OTHER, `${OTHER}/.git`, WEB_REMOTE]);
+  for (const [state, scan] of [
+    [{}],
+    [{ trees: { [WEB]: [[WEB, "main"], ["/Users/m/wt/web", "other"]] }, tops: { [NEW_TREE]: "/Users/m/wt/web" }, prefixes: { [NEW_TREE]: "fix-parser/" } }],
+    [{ trees: { [WEB]: [[WEB, "main"]], [OTHER]: [[OTHER, "main"], [NEW_TREE, "trudata-rebuild"]] }, remotes: { [WEB]: WEB_REMOTE, [OTHER]: WEB_REMOTE }, tops: { [NEW_TREE]: NEW_TREE }, commons: { [OTHER]: `${OTHER}/.git`, [NEW_TREE]: `${OTHER}/.git` } }, both],
+    [{ trees: { [WEB]: [[WEB, "main"], [NEW_TREE, "trudata-rebuild"]] }, tops: { [NEW_TREE]: NEW_TREE }, commons: { [NEW_TREE]: `${OTHER}/.git` } }],
+    [{ trees: { [WEB]: [[WEB, "main"], [NEW_TREE, "trudata-rebuild"]] }, tops: { [NEW_TREE]: NEW_TREE }, crash: (command, args, options) => command === "git" && options?.cwd === NEW_TREE }],
+  ]) {
+    const { git } = await existingAt(state, scan);
+    const why = JSON.stringify(state);
+    if (scan) assert.ok(git.calls.some(([, args, cwd]) => args[0] === "worktree" && cwd === OTHER), why);
+    assert.equal(notes.length, 1, why);
+    assert.equal(notes[0].level, "error", why);
+    assert.ok(notes[0].body.includes("~/wt/web/fix-parser"), why);
+    assert.deepEqual(commands, [], why);
+    assert.ok(!made(git), why);
+    assert.deepEqual(store.get(OPENING), {}, why);
+  }
 });
 
 test("a branch name that could act as an option, or that git refuses, reaches no fetch and no worktree, says why, and leaves the card free to be tried again", async () => {
@@ -5268,8 +5370,8 @@ async function replyTo(list, button) {
   return { dialog, sent };
 }
 
-const READS = ["check-ref-format", "worktree list", "config", "remote"];
-const onlyReads = (calls) => calls.every(([command, args]) => command === "git" && READS.includes(args[0] === "worktree" ? `worktree ${args[1]}` : args[0]) && args[1] !== "--replace-all");
+const READS = ["check-ref-format", "worktree list", "config", "remote", "for-each-ref", "rev-parse"];
+const onlyReads = (calls) => calls.every(([command, args]) => command === "test" || command === "git" && READS.includes(args[0] === "worktree" ? `worktree ${args[1]}` : args[0]) && args[1] !== "--replace-all");
 
 async function activate(list, id = away(7), git = null) {
   const from = git?.calls.length ?? 0;
@@ -5742,7 +5844,7 @@ test("a click in the hover overlay asks the open sidebar to make the worktree, s
 const { openPull, plain, question } = await import("../mods/glass-sidebar/clones.js");
 const dialogs = () => overlays.filter((o) => o.kind === "dialog");
 const UNSEEN = /[\p{Cc}\p{Cf}]/u;
-const MADE = ["fetch", "branch", "worktree add", "merge", "update-ref", "test"];
+const MADE = ["fetch", "branch", "worktree add", "merge", "update-ref"];
 const made = (git) => git.verbs().some((v) => MADE.includes(v)) || configWrites(git).length > 0;
 
 async function askedFork(pull = forkPull()) {
@@ -5966,7 +6068,7 @@ test("the question shows the repo the code comes from in full on a line of its o
 
 test("when the request is removed while the checks before the question still run, the question that comes is closed at once and nothing is made", async () => {
   let held = 0;
-  const git = gitDouble({ remote: PUSHED, locals: {}, hold: (command, args) => args[0] === "remote" && !held++ });
+  const git = gitDouble({ remote: PUSHED, locals: {}, hold: (command, args) => args[0] === "for-each-ref" && !held++ });
   const list = await withClone([forkPull()]);
   click(away(7));
   await settle();

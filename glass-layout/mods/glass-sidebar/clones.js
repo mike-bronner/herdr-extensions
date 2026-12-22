@@ -113,6 +113,11 @@ const shell = text => /^[\w./:@+=-]+$/.test(text) ? text : `'${text.replaceAll("
 const SIGNED = /(\w[\w+.-]*:\/\/)([^\s/@'"]*)@/g;
 const unsigned = text => String(text).replace(SIGNED, (_, scheme, user) => /^(git\+)?ssh(\+git)?:\/\/$/i.test(scheme) && user ? `${scheme}${user.split(":")[0]}@` : scheme);
 
+const treesOf = text => text.split("\0\0").map(block => {
+  const lines = block.split("\0"), field = name => lines.find(l => l.startsWith(`${name} `))?.slice(name.length + 1);
+  return { path: field("worktree"), head: field("HEAD") ?? "", branch: field("branch")?.replace(/^refs\/heads\//, "") ?? null, bare: lines.includes("bare") };
+}).filter(w => w.path && !w.bare);
+
 const reason = (r, fallback) => (r.stderr || r.stdout || "").trim() || fallback;
 
 const HOLDER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
@@ -149,7 +154,7 @@ async function opening({ repo, branch: wanted, fork, head, clones }, { root, hom
     const names = new Set(listed.stdout.split("\n").map(line => line.split(/\s/)[0]).filter(Boolean));
     return { links, names, remotes: fetchRemotes(listed.stdout), is: local => pullBranch({ head: holder, branch: wanted }, local, links.get(local) ?? null, held) };
   };
-  let here = null;
+  let here = null, trees = "";
   for (const c of clones) {
     const listed = await exec("git", ["worktree", "list", "--porcelain", "-z"], { cwd: c.path, on: null, timeout: QUICK }).catch(error => ({ code: -1, stderr: String(error?.message ?? error) }));
     if (listed.code !== 0) {
@@ -157,12 +162,35 @@ async function opening({ repo, branch: wanted, fork, head, clones }, { root, hom
       continue;
     }
     const known = !fork ? { is: local => local === wanted } : await proof(c.path).catch(error => { if (c === clone) throw error; return null; });
-    if (c === clone) here = known;
+    if (c === clone) [here, trees] = [known, listed.stdout];
     const there = known && readWorktrees(listed.stdout, null).find(w => known.is(w.branch));
     if (there) return { folder: there.path, made: false, notices: [] };
   }
-  if (fork && !agreed && ownerOf(head) !== String(login ?? "").toLowerCase()) return { asking: true, made: false, notices: [] };
-  if (!fork) here = await proof(clone.path);
+  const tilde = path => path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+  const physical = async path => {
+    if (!path?.startsWith("/")) return null;
+    const r = await exec("pwd", ["-P"], { cwd: path, on: null, timeout: QUICK });
+    return r.code === 0 ? r.stdout.trim() : null;
+  };
+  const commonOf = async (cwd, more = []) => {
+    const r = await git(["rev-parse", "--path-format=absolute", ...more, "--git-common-dir"], QUICK, cwd);
+    if (r.code !== 0) return null;
+    const lines = r.stdout.split("\n");
+    return [...lines.slice(0, more.length), await physical(lines[more.length])];
+  };
+  const existing = async folder => {
+    if ((await exec("test", ["-e", folder], { on: null, timeout: QUICK })).code !== 0) return null;
+    const [[at, prefix, common], [mine]] = await Promise.all([commonOf(folder, ["--show-toplevel", "--show-prefix"]), commonOf(clone.path)].map(p => p.catch(() => null).then(r => r ?? [])));
+    const tree = prefix === "" && common && common === mine && treesOf(trees).find(w => [folder, at].includes(w.path));
+    if (!tree) throw new Error(`${tilde(folder)} already exists and is not a worktree of ${tilde(clone.path)}.`);
+    const holds = tree.branch ? `holds the branch ${tree.branch}, which Glass does not know as the pull request's branch ${wanted}` : `has no branch checked out, only commit ${tree.head.slice(0, 12)}`;
+    return { folder: tree.path, made: false, notices: [`${tilde(tree.path)} ${holds}. Glass opened it as it is and changed nothing.`] };
+  };
+  if (!fork) {
+    const there = await existing(worktreePath(root, clone.name, wanted));
+    if (there) return there;
+    here = await proof(clone.path);
+  }
   const pick = want => here.remotes.find(r => r.repo === want && r.name === "origin") ?? here.remotes.find(r => r.repo === want);
   const holding = pick(holder);
   const remote = holding?.name ?? (fork ? addressOf(pick(repo.toLowerCase())?.url, head) : null);
@@ -190,7 +218,9 @@ async function opening({ repo, branch: wanted, fork, head, clones }, { root, hom
   const upstream = `${holding?.name ?? head}/${wanted}`;
   const folder = worktreePath(root, clone.name, branch);
   const pushWords = branch === wanted ? [] : [`${branch} does not have the pull request's branch name, so a plain git push does not reach the pull request. Push with: git push ${shell(remote)} ${shell(`HEAD:${merge}`)}`];
-  if ((await exec("test", ["-e", folder], { on: null, timeout: QUICK })).code === 0) throw new Error(`${folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder} already exists.`);
+  const there = fork && await existing(folder);
+  if (there) return there;
+  if (fork && !agreed && ownerOf(head) !== String(login ?? "").toLowerCase()) return { asking: true, made: false, notices: [] };
   const pushedCommit = fork ? async () => {
     const fetched = await git(["fetch", "--porcelain", "--no-tags", remote, merge], FETCH);
     if (fetched.code !== 0) throw new Error(reason(fetched, `git fetch of ${wanted} from ${head} failed.`));
