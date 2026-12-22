@@ -1018,15 +1018,29 @@ test("a draft pull request's pill is drawn apart from a ready one's, and its spo
   assert.notEqual(globalThis.labels.get(id), readyLabel);
 });
 
-test("each reviewer shows as a face whose badge, a plain dot with nothing inside it, tells approved, changes requested, commented and waiting apart, with a spoken label naming the reviewer and the state", async () => {
+test("every reviewer face after the first, of the same status or not, is drawn over a parting of its own that holds only it, and the first face has none", async () => {
+  prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED"), review("bob", "APPROVED"), review("cy", "COMMENTED")] })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(!globalThis.ids.includes(`${CARD}-face-0-gap`));
+  for (const i of [1, 2]) {
+    const gap = globalThis.logs.get(`${CARD}-face-${i}-gap`);
+    assert.deepEqual([0, 1, 2].filter((n) => holds(gap, `${CARD}-face-${n}`)), [i]);
+  }
+  const shown = [0, 1, 2].map((i) => without(globalThis.logs.get(`${CARD}-face-${i}-ring`)));
+  assert.ok(shown[0] === shown[1] && shown[1] !== shown[2]);
+});
+
+test("each reviewer shows as a face whose ring, a plain ring with nothing in it, tells approved, changes requested, commented and waiting apart, with a spoken label naming the reviewer and the state", async () => {
   prs.feature = [open(412, FOUR)];
   const { view, tick } = await mount();
   await tick();
   draw(view);
   const faces = [0, 1, 2, 3].map((i) => `${CARD}-face-${i}`);
-  assert.deepEqual(globalThis.ids.filter((id) => id?.startsWith(`${CARD}-face-`) && !id.endsWith("-badge")), faces);
-  assert.equal(new Set(faces.map((id) => without(globalThis.logs.get(`${id}-badge`)))).size, 4);
-  faces.forEach((id) => assert.ok(!globalThis.logs.get(`${id}-badge`).some(([k]) => k === "child" || k === "children"), id));
+  assert.deepEqual(globalThis.ids.filter((id) => /-face-\d+$/.test(id ?? "") && id.startsWith(CARD)), faces);
+  assert.equal(new Set(faces.map((id) => without(globalThis.logs.get(`${id}-ring`)))).size, 4);
+  faces.forEach((id) => assert.ok(!globalThis.logs.get(`${id}-ring`).some(([k]) => k === "child" || k === "children"), id));
   faces.forEach((id, i) => {
     const name = ["ada", "bob", "cy", "dee"][i];
     assert.match(globalThis.labels.get(id), new RegExp(name), id);
@@ -1387,7 +1401,7 @@ test("a shared pull request entry that is not one the sidebar wrote shows nothin
     assert.deepEqual(cardIds(), [], JSON.stringify(entry));
   }
   await draw412({ number: 412, draft: false, title: "Port the parser", reviewers: [{ name: "ada", state: "approved" }, { name: "bob", state: "merged" }, { name: 3, state: "approved" }, null] });
-  assert.deepEqual(marks(CARD).sort(), [`${CARD}-face-0`, `${CARD}-face-0-badge`, `${CARD}-pr`]);
+  assert.deepEqual(marks(CARD).sort(), [`${CARD}-face-0`, `${CARD}-face-0-ring`, `${CARD}-pr`]);
   assert.equal(pullOf("nope", SHOP, "feature"), null);
 });
 
@@ -1434,7 +1448,7 @@ test("a reviewer's face shows initials while the avatar downloads, then the cach
   assert.equal(picture(`${CARD}-face-0`), "mods/glass-sidebar/.avatars/ada.png");
   assert.equal(letters(`${CARD}-face-0`), "A");
   assert.match(globalThis.labels.get(`${CARD}-face-0`), /ada/);
-  assert.ok(globalThis.ids.includes(`${CARD}-face-0-badge`));
+  assert.ok(globalThis.ids.includes(`${CARD}-face-0-ring`));
   assert.deepEqual([...disk.keys()], [`${FOLDER}/ada.png`]);
   assert.deepEqual([...disk.get(`${FOLDER}/ada.png`)], PNG);
   shownLayout = tree(RAIL);
@@ -3069,12 +3083,12 @@ test("a pull request with no pane that asks for review names its own repo and he
 });
 
 const rowsOf = (id) => kids(faceOf(id)).flatMap(kids);
-const badges = (id, n) => Array.from({ length: n }, (_, i) => without(globalThis.logs.get(`${id}-face-${i}-badge`)));
+const statusRings = (id, n) => Array.from({ length: n }, (_, i) => without(globalThis.logs.get(`${id}-face-${i}-ring`)));
 const faceLabels = (id, n) => Array.from({ length: n }, (_, i) => globalThis.labels.get(`${id}-face-${i}`));
 const times = (id, words) => globalThis.labels.get(id).split(words).length - 1;
 const onlyAuthor = (id, end) => holds(end, `${id}-author`) && !textsIn(end).includes("Review");
 
-test("a pull request of Mike's on GitHub only shows its reviewers on its third row, its author's face with no badge at the right end of its second row and no review word, and its spoken label names the author once", async () => {
+test("a pull request of Mike's on GitHub only shows its reviewers on its third row, its author's face with no ring at the right end of its second row and no review word, and its spoken label names the author once", async () => {
   found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "dee" }] })];
   const { view, tick } = await mount();
   await tick();
@@ -3084,14 +3098,14 @@ test("a pull request of Mike's on GitHub only shows its reviewers on its third r
   assert.ok(!holds(line, `${id}-face-0`) && !holds(place, `${id}-face-0`) && !holds(line, `${id}-author`));
   assert.ok(onlyAuthor(id, kids(place).at(-1)));
   assert.ok(!globalThis.ids.includes(`${id}-review`));
-  assert.ok(!globalThis.ids.includes(`${id}-author-badge`));
+  assert.ok(!globalThis.ids.includes(`${id}-author-ring`));
   assert.equal(letters(`${id}-author`), "M");
   assert.equal(times(id, "by mike"), 1);
   assert.equal(times(id, "ada, approved"), 1);
   assert.equal(times(id, "dee, waiting for review"), 1);
 });
 
-test("a pull request on GitHub only that asks for Mike's review shows each reviewer, Mike included, as a face with a status dot at the right end of its third row, ends its second row with its author's face with no badge and no review word, and its spoken label names the reason, the author and each reviewer once", async () => {
+test("a pull request on GitHub only that asks for Mike's review shows each reviewer, Mike included, as a face with a status ring at the right end of its third row, ends its second row with its author's face with no ring and no review word, and its spoken label names the reason, the author and each reviewer once", async () => {
   found.review = [asked(9, { latestReviews: [review("ada", "APPROVED")], reviewRequests: [{ __typename: "User", login: "mike" }, { __typename: "User", login: "dee" }] })];
   const { view, tick } = await mount();
   await tick();
@@ -3099,13 +3113,13 @@ test("a pull request on GitHub only that asks for Mike's review shows each revie
   const id = away(9), [line, place, pull] = rowsOf(id);
   for (const n of [0, 1, 2]) assert.ok(holds(kids(pull).at(-1), `${id}-face-${n}`) && !holds(line, `${id}-face-${n}`) && !holds(place, `${id}-face-${n}`), String(n));
   assert.ok(!globalThis.ids.includes(`${id}-face-3`));
-  const dots = badges(id, 3);
-  assert.ok(dots[0] !== dots[1] && dots[1] === dots[2]);
+  const tones = statusRings(id, 3);
+  assert.ok(tones[0] !== tones[1] && tones[1] === tones[2]);
   assert.deepEqual(faceLabels(id, 3), [faceLabel({ name: "ada", state: "approved" }), faceLabel({ name: "mike", state: "waiting" }), faceLabel({ name: "dee", state: "waiting" })]);
   assert.ok(!holds(line, `${id}-author`) && !holds(line, `${id}-pr`) && holds(pull, `${id}-pr`));
   assert.ok(onlyAuthor(id, kids(place).at(-1)));
   assert.ok(!textsIn(globalThis.logs.get(id)).includes("Review"));
-  assert.ok(!globalThis.ids.includes(`${id}-author-badge`));
+  assert.ok(!globalThis.ids.includes(`${id}-author-ring`));
   assert.equal(letters(`${id}-author`), "S");
   assert.equal(times(id, REASON.asked), 1);
   assert.equal(times(id, "by sam"), 1);
@@ -3141,7 +3155,7 @@ test("a local pull request card shows its author's face at the right end of its 
     const [, place, pull] = rowsOf(CARD);
     assert.ok(onlyAuthor(CARD, kids(place).at(-1)));
     assert.ok(holds(pull, `${CARD}-face-0`) && !holds(pull, `${CARD}-author`));
-    assert.ok(!globalThis.ids.includes(`${CARD}-review`) && !globalThis.ids.includes(`${CARD}-author-badge`));
+    assert.ok(!globalThis.ids.includes(`${CARD}-review`) && !globalThis.ids.includes(`${CARD}-author-ring`));
     assert.equal(letters(`${CARD}-author`), "S");
     assert.equal(times(CARD, "by sam"), 1);
     return place;
@@ -4825,17 +4839,17 @@ test("saved details keep who is addressed only as a list of plain lowercase logi
   }
 });
 
-test("on a local card, a reviewer who requested changes or commented and whose own threads are all resolved gets a gray dot, unlike any of the four, and a spoken label that says so, while approved and waiting keep theirs", async () => {
+test("on a local card, a reviewer who requested changes or commented and whose own threads are all resolved gets a gray ring, unlike any of the four, and a spoken label that says so, while approved and waiting keep theirs", async () => {
   prs.feature = [open(412, FOUR)];
   threads.PR_412 = startedBy(by("ada", true), by("bob", true), by("cy", true), by("dee", true));
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const before = badges(CARD, 4);
+  const before = statusRings(CARD, 4);
   assert.equal(new Set(before).size, 4);
   await tick();
   draw(view);
-  const after = badges(CARD, 4);
+  const after = statusRings(CARD, 4);
   assert.equal(after[1], after[2]);
   assert.ok(!before.includes(after[1]));
   assert.deepEqual([after[0], after[3]], [before[0], before[3]]);
@@ -4845,18 +4859,18 @@ test("on a local card, a reviewer who requested changes or commented and whose o
   assert.ok(globalThis.labels.get(CARD).includes(labels[1]) && globalThis.labels.get(CARD).includes(labels[2]));
 });
 
-test("a reviewer keeps their dot with an unresolved thread of their own or with no thread of their own, whatever the other reviewers' threads and a deleted account's thread look like", async () => {
+test("a reviewer keeps their ring with an unresolved thread of their own or with no thread of their own, whatever the other reviewers' threads and a deleted account's thread look like", async () => {
   prs.feature = [open(412, FOUR)];
   threads.PR_412 = startedBy(by("bob", true), by("bob", false), by("ada", true), by("dee", true), by("eve", true), by(null, true));
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const [before, spoken] = [badges(CARD, 4), faceLabels(CARD, 4)];
+  const [before, spoken] = [statusRings(CARD, 4), faceLabels(CARD, 4)];
   await tick();
   draw(view);
   assert.ok(lookups.length > 0);
   assert.deepEqual(store.get(DETAILS)["https://github.com/acme/shop/pull/412"].addressed.sort(), ["ada", "dee", "eve"]);
-  assert.deepEqual(badges(CARD, 4), before);
+  assert.deepEqual(statusRings(CARD, 4), before);
   assert.deepEqual(faceLabels(CARD, 4), spoken);
 });
 
@@ -4864,17 +4878,17 @@ for (const [why, answer] of [
   ["GitHub held back threads", () => { threads.PR_412 = { reviewThreads: thread(true, true), starters: { totalCount: 51, nodes: [by("bob", true), by("cy", true)] }, headRef: null }; }],
   ["the details call failed", () => { globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: error" }) : real(command, args, options)))(globalThis.host.exec); }],
 ]) {
-  test(`every reviewer keeps their dot and spoken label when ${why}`, async () => {
+  test(`every reviewer keeps their ring and spoken label when ${why}`, async () => {
     prs.feature = [open(412, FOUR)];
     answer();
     const { view, tick } = await mount();
     await tick();
     draw(view);
-    const [before, spoken] = [badges(CARD, 4), faceLabels(CARD, 4)];
+    const [before, spoken] = [statusRings(CARD, 4), faceLabels(CARD, 4)];
     await tick();
     draw(view);
     assert.ok(lookups.length > 0);
-    assert.deepEqual(badges(CARD, 4), before);
+    assert.deepEqual(statusRings(CARD, 4), before);
     assert.deepEqual(faceLabels(CARD, 4), spoken);
   });
 }
@@ -4903,19 +4917,19 @@ test("the details query really sent asks for the first comment's author on at mo
   assert.equal(query.split("comments(first: 1)").length - 1, 2);
 });
 
-test("the hover overlay keeps every dot and spoken label from details saved without the addressed list, and grays a dot from details saved with it", async () => {
+test("the hover overlay keeps every ring and spoken label from details saved without the addressed list, and grays a ring from details saved with it", async () => {
   store.set(PULLS, { [FEATURE_PR]: readPull(JSON.stringify([open(412, FOUR)]), "feature") });
   store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 0, behind: 0 } });
   shownLayout = tree(RAIL);
   const old = await mount("peek", { overlay: "o1" });
   await old.tick();
   draw(old.view);
-  const [before, spoken] = [badges(CARD, 4), faceLabels(CARD, 4)];
+  const [before, spoken] = [statusRings(CARD, 4), faceLabels(CARD, 4)];
   assert.equal(new Set(before).size, 4);
   FOUR_NAMES.forEach(([name, state], i) => assert.equal(spoken[i], faceLabel({ name, state }), name));
   store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 0, behind: 0, addressed: ["bob"] } });
   draw(old.view);
-  const after = badges(CARD, 4);
+  const after = statusRings(CARD, 4);
   assert.ok(!before.includes(after[1]));
   assert.deepEqual([after[0], after[2], after[3]], [before[0], before[2], before[3]]);
   assert.equal(lookups.length, 0);
@@ -4929,10 +4943,10 @@ test("on cards on GitHub only and on local cards alike, a bot or person matches 
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const before = { local: badges(CARD, 3), away: badges(away(7), 3) };
+  const before = { local: statusRings(CARD, 3), away: statusRings(away(7), 3) };
   await tick();
   draw(view);
-  const local = badges(CARD, 3), remote = badges(away(7), 3);
+  const local = statusRings(CARD, 3), remote = statusRings(away(7), 3);
   assert.equal(new Set([local[0], local[1], remote[0], remote[1]]).size, 1);
   assert.ok(![...before.local, ...before.away].includes(local[0]));
   assert.deepEqual([local[2], remote[2]], [before.local[2], before.away[2]]);
@@ -4940,7 +4954,7 @@ test("on cards on GitHub only and on local cards alike, a bot or person matches 
   assert.equal(faceLabels(CARD, 3)[1], faceLabel({ name: "Copilot[bot]", state: "changes", addressed: true }));
 });
 
-test("a card on GitHub only that asks for Mike's review grays the dot of a reviewer whose own threads are all resolved, in the list and in the hover overlay, like a local card", async () => {
+test("a card on GitHub only that asks for Mike's review grays the ring of a reviewer whose own threads are all resolved, in the list and in the hover overlay, like a local card", async () => {
   prs.feature = [open(412, FOUR)];
   threads.PR_412 = startedBy(by("ada", true), by("bob", true), by("cy", true), by("dee", true));
   found.review = [asked(31, FOUR)];
@@ -4948,20 +4962,20 @@ test("a card on GitHub only that asks for Mike's review grays the dot of a revie
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const before = badges(away(31), 4);
+  const before = statusRings(away(31), 4);
   assert.equal(new Set(before).size, 4);
-  assert.deepEqual(before, badges(CARD, 4));
+  assert.deepEqual(before, statusRings(CARD, 4));
   await tick();
   draw(view);
-  const after = badges(away(31), 4), spoken = faceLabels(away(31), 4);
-  assert.deepEqual(after, badges(CARD, 4));
+  const after = statusRings(away(31), 4), spoken = faceLabels(away(31), 4);
+  assert.deepEqual(after, statusRings(CARD, 4));
   assert.equal(after[1], after[2]);
   assert.ok(!before.includes(after[1]));
   assert.deepEqual([after[0], after[3]], [before[0], before[3]]);
   FOUR_NAMES.forEach(([name, state], i) => assert.equal(spoken[i], faceLabel({ name, state, addressed: i === 1 || i === 2 }), name));
   shownLayout = tree(RAIL);
   draw((await mount("peek", { overlay: "o1" })).view);
-  assert.deepEqual(badges(away(31), 4), after);
+  assert.deepEqual(statusRings(away(31), 4), after);
   assert.deepEqual(faceLabels(away(31), 4), spoken);
 });
 

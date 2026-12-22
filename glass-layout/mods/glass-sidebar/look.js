@@ -100,7 +100,8 @@ export function usageRing(t, a, size, id) {
 }
 
 const REVIEW = { approved: "approved", changes: "requested changes", commented: "commented", waiting: "waiting for review" };
-const DOT = { approved: "ansi2", changes: "ansi1", commented: "ansi4", waiting: "ansi3" };
+const TONE = { approved: "ansi2", changes: "ansi1", commented: "ansi4", waiting: "ansi3" };
+const FACE = 16, OVERLAP = 3, HAIRLINE = 1, STATUS_RING = 1.5;
 
 export const prLabel = pr => `Pull request #${pr.number}, ${pr.draft ? "draft" : "ready for review"}`;
 export const faceLabel = r => `${r.name}, ${REVIEW[r.state]}${r.addressed ? ", comments addressed" : ""}`;
@@ -120,7 +121,7 @@ export function prPill(t, pr, id) {
 
 function face(t, name, avatar, id, label) {
   const fill = faceFill(t, name);
-  return Avatar.new().id(id).relative().size(16).flex_none().rounded_full().bg(fill).border_1().border_color(t.popover)
+  return Avatar.new().id(id).relative().size(FACE).flex_none().rounded_full().bg(fill)
     .text_size(7).font_bold().text_color(markInk(fill)).accessibility_label(label)
     .when(Boolean(avatar), el => el.image(AvatarImage.new(avatar).size_full().rounded_full()))
     .fallback(AvatarFallback.new().size_full().items_center().justify_center().child(initials(name)));
@@ -128,17 +129,21 @@ function face(t, name, avatar, id, label) {
 
 export const authorLabel = pr => pr.author ? `by ${pr.author}` : null;
 
-export const authorFace = (t, pr, id) => pr.author ? face(t, pr.author, pr.authorAvatar, id, authorLabel(pr)) : null;
+export const authorFace = (t, pr, id) => pr.author ? face(t, pr.author, pr.authorAvatar, id, authorLabel(pr)).border_1().border_color(t.popover) : null;
 
 export function reviewerFace(t, r, id) {
-  return face(t, r.name, r.avatar, id, faceLabel(r)).ml(-3)
-    .child(div().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[r.addressed ? "ansi8" : DOT[r.state]]).border_1().border_color(t.popover));
+  return face(t, r.name, r.avatar, id, faceLabel(r))
+    .child(div().id(`${id}-ring`).absolute().top(0).left(0).size_full().rounded_full().border(STATUS_RING).border_color(t[r.addressed ? "ansi8" : TONE[r.state]]));
 }
+
+const parted = (t, el, id) => div().id(id).relative().flex_none().ml(-OVERLAP)
+  .child(div().absolute().top(0).left(-HAIRLINE).size(FACE).rounded_full().bg(t.popover))
+  .child(el);
 
 export function reviewerFaces(t, pr, id) {
   if (!pr.reviewers.length) return null;
-  return h_flex().id(`${id}-faces`).flex_none().pl(3).items_center()
-    .children(pr.reviewers.map((r, i) => reviewerFace(t, r, `${id}-face-${i}`)));
+  return h_flex().id(`${id}-faces`).flex_none().items_center()
+    .children(pr.reviewers.map((r, i) => i ? parted(t, reviewerFace(t, r, `${id}-face-${i}`), `${id}-face-${i}-gap`) : reviewerFace(t, r, `${id}-face-${i}`)));
 }
 
 export const REASON = { needs: "an agent needs you", asked: "asks for your review", changes: "changes requested", ready: "ready to merge", review: "in review", draft: "draft" };
