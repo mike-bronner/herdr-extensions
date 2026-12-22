@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,12 +17,14 @@ const MODS = {
   browser: "browser-panel/mods/browser",
   usage: "usage/mods/usage",
   "copy-indicator": "copy-indicator/mods/copy-indicator",
+  "close-tab": "close-tab/mods/close-tab",
+  "close-tab-menu": "close-tab/mods/close-tab-menu",
 };
 const SHIPPED = ["sheet-side", "files", "changes"];
 const ELSEWHERE = ["branch-pr", "desktop-notifications", "dock-badge"];
 
-function install(home) {
-  return spawnSync("sh", [script], { env: { HOME: home, HERDR_APP_HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+function install(home, path = "/usr/bin:/bin") {
+  return spawnSync("sh", [script], { env: { HOME: home, HERDR_APP_HOME: home, PATH: path }, encoding: "utf8" });
 }
 
 function withHome(body) {
@@ -51,6 +53,33 @@ test("one run into an empty Herdr home installs the layout, its themes and every
     for (const [name, folder] of Object.entries(MODS)) assert.ok(same(join(repo, folder), join(home, "mods", name)), name);
     assert.match(result.stderr, /herdr-app is not on PATH/);
     assert.equal(result.status, 1);
+  });
+});
+
+test("with herdr-app on PATH, the run checks every mod it installed, the close-tab mods included, and succeeds", () => {
+  withHome((home) => {
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "herdr-app"), `#!/bin/sh\necho "$HERDR_APP_HOME $*" >> "${join(home, "checks")}"\n`);
+    chmodSync(join(bin, "herdr-app"), 0o755);
+    const result = install(home, `${bin}:/usr/bin:/bin`);
+    assert.equal(result.status, 0, result.stderr);
+    const checked = readFileSync(join(home, "checks"), "utf8").trim().split("\n");
+    assert.deepEqual(checked, Object.keys(MODS).map((name) => `${home} check ${join(home, "mods", name)}`));
+  });
+});
+
+test("a run leaves an existing keys.json as it was, creates none, and names the Cmd-W binding for the close-tab dialog", () => {
+  withHome((home) => {
+    const keys = '{ "global": { "cmd-w": "tab.close", "cmd-k": "palette.open" } }\n';
+    writeFileSync(join(home, "keys.json"), keys);
+    const result = install(home);
+    assert.equal(readFileSync(join(home, "keys.json"), "utf8"), keys);
+    assert.match(result.stdout, /"cmd-w": "mod\.open:close-tab"/);
+  });
+  withHome((home) => {
+    install(home);
+    assert.equal(existsSync(join(home, "keys.json")), false);
   });
 });
 
