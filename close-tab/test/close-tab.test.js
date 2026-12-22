@@ -363,6 +363,27 @@ test("a submodule commit that the branch records but no remote or main checkout 
   assert.ok(branches(main).includes("two"));
 });
 
+test("a submodule commit pinned by a clean worktree, on no remote but held by the main checkout's copy, is not named, and one press deletes", async () => {
+  const { main, wt, lib } = withSubmodule();
+  git(lib, "commit", "-q", "--allow-empty", "-m", "shared");
+  const pin = git(lib, "rev-parse", "HEAD");
+  git(wt, "add", "lib");
+  git(wt, "commit", "-qm", "pin lib");
+  git(join(main, "lib"), "fetch", "-q", lib, pin);
+  assert.equal(git(join(main, "lib"), "cat-file", "-t", pin), "commit");
+  assert.equal(git(lib, "branch", "-r", "--contains", pin), "");
+  reset({ folder: wt });
+  const { dialog, cx } = await open();
+  assert.deepEqual(dialog.found.files, []);
+  assert.deepEqual(dialog.found.unpushed, []);
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.equal(commands[0][0], "space.close");
+  assert.ok(!existsSync(wt));
+  assert.ok(branches(main).includes("two"));
+  assert.deepEqual(closed, ["o1"]);
+});
+
 test("a submodule taken out with git rm still counts its unpushed commits", async () => {
   const { wt, lib } = withSubmodule();
   git(lib, "commit", "-q", "--allow-empty", "-m", "only here");
