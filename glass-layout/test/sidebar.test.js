@@ -5148,14 +5148,45 @@ const TRACK_WRITES = (name = "fix/parser", remote = FORK_URL) => [["config", "--
 const callOf = (git, verb, second) => git.calls.find(([, args]) => args[0] === verb && (second === undefined || args[1] === second));
 const touches = (git, pattern) => git.calls.some(([, args]) => args.some((a) => pattern.test(a)));
 
+const questions = () => Object.entries(store.get(OPENING) ?? {}).filter(([, saved]) => typeof saved.asking === "string");
+
+async function replyTo(list, button) {
+  const [[url, saved]] = questions(), shown = shownProps;
+  const dialog = await mount("ask", { url, overlay: saved.asking });
+  draw(dialog.view);
+  const at = commands.length;
+  click(button);
+  const sent = commands.splice(at);
+  shownProps = shown;
+  list.view.start(list.cx);
+  await settle();
+  return { dialog, sent };
+}
+
+const READS = ["check-ref-format", "worktree list", "config", "remote"];
+const onlyReads = (calls) => calls.every(([command, args]) => command === "git" && READS.includes(args[0] === "worktree" ? `worktree ${args[1]}` : args[0]) && args[1] !== "--replace-all");
+
+async function activate(list, id = away(7), git = null) {
+  const from = git?.calls.length ?? 0;
+  draw(list.view);
+  click(id);
+  await settle();
+  if (!questions().length) return;
+  if (git) {
+    assert.ok(onlyReads(git.calls.slice(from)), git.verbs().slice(from).join(" "));
+    git.calls.length = from;
+  }
+  const { sent } = await replyTo(list, "glass-sidebar-ask-open");
+  assert.deepEqual(sent, [["glass-sidebar.open", undefined]]);
+}
+
 async function clickFork(state, pull = forkPull(), scan = WEB_REMOTE) {
   notes.length = 0;
   commands.length = 0;
   opened.length = 0;
   const git = gitDouble({ remote: PUSHED, locals: {}, ...state });
   const mounted = await withClone([pull], scan);
-  click(away(7));
-  await settle();
+  await activate(mounted, away(7), git);
   return { git, ...mounted };
 }
 
@@ -5242,6 +5273,7 @@ test("when the clone has a remote for the fork, the click fetches from that remo
 });
 
 test("your own pull request from your fork opens the branch you work on as it is: a branch that tracks it, or tracks nothing beside a remote for the fork, gets its worktree, is fast-forwarded only when behind, keeps its own commits with a notice, and a checkout already on it opens", async () => {
+  found.me = "octo";
   const own = (state) => clickFork({ remotes: { [WEB]: OWN_REMOTE }, ...state }, forkPull(), OWN_REMOTE);
   const behind = await own({ locals: { "fix/parser": LOCAL }, older: [[LOCAL, PUSHED]], config: TRACK("fix/parser", "origin") });
   const verbs = behind.git.verbs();
@@ -5328,7 +5360,7 @@ test("a worktree on a branch of the same name that is not the pull request's is 
 test("when a fork's branch was made but its worktree was not, the next click finds the branch by its tracking, adds its worktree and opens it, under its own name and under the author's name", async () => {
   for (const [locals, config, name, folder] of [[{}, {}, "fix/parser", NEW_TREE], [{ "fix/parser": LOCAL }, TRACK("fix/parser", "origin"), "octo/fix/parser", OCTO_TREE]]) {
     let failing = true;
-    const { git, view } = await clickFork({ locals: { ...locals }, config: { ...config }, fail: (command, args) => failing && args[0] === "worktree" && args[1] === "add" ? "fatal: could not create directory" : null });
+    const forked = await clickFork({ locals: { ...locals }, config: { ...config }, fail: (command, args) => failing && args[0] === "worktree" && args[1] === "add" ? "fatal: could not create directory" : null }), { git } = forked;
     assert.equal(git.state.locals[name], PUSHED, name);
     assert.deepEqual(commands, [], name);
     assert.equal(notes.length, 1, name);
@@ -5337,9 +5369,7 @@ test("when a fork's branch was made but its worktree was not, the next click fin
     failing = false;
     notes.length = 0;
     git.calls.length = 0;
-    draw(view);
-    click(away(7));
-    await settle();
+    await activate(forked, away(7), git);
     assert.ok(!git.verbs().includes("branch"), name);
     assert.deepEqual(callOf(git, "worktree", "add")[1], ["worktree", "add", folder, name], name);
     assert.deepEqual(configWrites(git), [], name);
@@ -5349,22 +5379,20 @@ test("when a fork's branch was made but its worktree was not, the next click fin
 });
 
 test("when git cannot write a new fork branch's tracking, no branch or worktree is made, the message gives git's reason, and the card can be tried again", async () => {
-  const { git, view } = await clickFork({ fail: (command, args) => args[1] === "--replace-all" ? "error: could not lock config file" : null });
+  const forked = await clickFork({ fail: (command, args) => args[1] === "--replace-all" ? "error: could not lock config file" : null }), { git } = forked;
   assert.ok(!git.verbs().some((v) => ["branch", "worktree add"].includes(v)));
   assert.deepEqual(git.state.locals, {});
   assert.equal(notes.length, 1);
   assert.ok(notes[0].body.includes("could not lock config file"));
   assert.deepEqual(store.get(OPENING), {});
   git.state.fail = null;
-  draw(view);
-  click(away(7));
-  await settle();
+  await activate(forked, away(7), git);
   assert.equal(commands.length, 1);
 });
 
 test("when git cannot read which branches track what, a click on a fork's card ends in a message with git's reason, makes and changes nothing, and can be tried again", async () => {
   for (const trees of [{ [WEB]: [[WEB, "main"]] }, { [WEB]: [[WEB, "main"], ["/Users/m/elsewhere/fix-parser", "fix/parser"]] }]) {
-    const { git, view } = await clickFork({ locals: { "fix/parser": LOCAL }, config: TRACK(), trees, fail: (command, args) => args.includes("--get-regexp") ? "fatal: bad config line 3" : null });
+    const forked = await clickFork({ locals: { "fix/parser": LOCAL }, config: TRACK(), trees, fail: (command, args) => args.includes("--get-regexp") ? "fatal: bad config line 3" : null }), { git } = forked;
     const label = String(trees[WEB].length);
     assert.ok(!git.verbs().some((v) => ["fetch", "worktree add", "merge", "branch"].includes(v)), label);
     assert.deepEqual(configWrites(git), [], label);
@@ -5373,9 +5401,7 @@ test("when git cannot read which branches track what, a click on a fork's card e
     assert.equal(notes[0].level, "error", label);
     assert.ok(notes[0].body.includes("bad config line 3"), label);
     git.state.fail = null;
-    draw(view);
-    click(away(7));
-    await settle();
+    await activate(forked, away(7), git);
     assert.equal(commands.length, 1, label);
   }
 });
@@ -5415,12 +5441,11 @@ test("while git cannot read which branches track what, a fork's worktree is not 
 test("a fork's card that opens a worktree shows the terminal mark and promises a worktree, shows it is opening while the work runs and after, ignores repeated clicks, and after a failed fetch names git's reason and can be tried again", async () => {
   let failing = true;
   const git = gitDouble({ remote: PUSHED, locals: {}, fail: (command, args) => failing && args[0] === "fetch" ? "fatal: couldn't find remote ref refs/heads/fix/parser" : null });
-  const { view } = await withClone([forkPull()]);
+  const list = await withClone([forkPull()]), { view } = list;
   const id = away(7), key = JSON.stringify([urlOf(7)]);
   assert.ok(globalThis.logs.has(`${id}-worktree`) && !globalThis.logs.has(`${id}-away`));
   assert.ok(globalThis.labels.get(id).includes(WORKTREE) && !globalThis.labels.get(id).includes(AWAY));
-  click(id);
-  await settle();
+  await activate(list, id, git);
   assert.equal(notes.length, 1);
   assert.equal(notes[0].level, "error");
   assert.match(notes[0].body, /refs\/heads\/fix\/parser/);
@@ -5430,9 +5455,7 @@ test("a fork's card that opens a worktree shows the terminal mark and promises a
   assert.deepEqual(store.get(OPENING), {});
   failing = false;
   git.state.hold = (command, args) => args[0] === "worktree" && args[1] === "add";
-  draw(view);
-  click(id);
-  await settle();
+  await activate(list, id, git);
   draw(view);
   assert.ok(globalThis.logs.has(`${id}-opening`));
   assert.ok(globalThis.labels.get(id).includes(OPENING_WORDS));
@@ -5543,6 +5566,218 @@ test("a click in the hover overlay asks the open sidebar to make the worktree, s
   await settle();
   assert.equal(git.verbs().filter((v) => v === "worktree add").length, 1);
   assert.deepEqual(commands.at(-1), ["space.new", { folder: NEW_TREE, machine: "" }]);
+});
+
+const { openPull, plain, question } = await import("../mods/glass-sidebar/clones.js");
+const dialogs = () => overlays.filter((o) => o.kind === "dialog");
+const UNSEEN = /[\p{Cc}\p{Cf}]/u;
+const MADE = ["fetch", "branch", "worktree add", "merge", "update-ref", "test"];
+const made = (git) => git.verbs().some((v) => MADE.includes(v)) || configWrites(git).length > 0;
+
+async function askedFork(pull = forkPull()) {
+  const git = gitDouble({ remote: PUSHED, locals: {} });
+  const list = await withClone([pull]);
+  click(away(7));
+  await settle();
+  return { git, list };
+}
+
+test("a click on a card that would make a worktree from someone else's fork asks first, in a dialog that names whose fork it is and says git hooks run on that code, and nothing is fetched, made or written before an answer", async () => {
+  const { git, list } = await askedFork();
+  assert.deepEqual(dialogs().map((o) => [o.mod, o.props]), [["glass-sidebar", { part: "ask", url: urlOf(7) }]]);
+  assert.ok(onlyReads(git.calls), git.verbs().join(" "));
+  assert.ok(!made(git));
+  assert.deepEqual(commands, []);
+  assert.deepEqual(notes, []);
+  assert.equal(store.get(OPENING)[urlOf(7)].asking, "overlay-1");
+  const dialog = await mount("ask", { url: urlOf(7), overlay: "overlay-1" });
+  draw(dialog.view);
+  const text = globalThis.texts.map(([, t]) => t).join(" ");
+  assert.match(text, /octo/);
+  assert.match(text, /hooks/);
+  assert.match(text, /#7/);
+  assert.ok(globalThis.labels.get("glass-sidebar-ask").includes("octo"));
+  assert.ok(!made(git));
+  draw(list.view);
+  assert.ok(!globalThis.logs.has(`${away(7)}-opening`));
+});
+
+test("the question shows the author, repo, branch and title as plain text: control, direction and invisible characters are removed, and a long title is cut short", () => {
+  const sneaky = `Fix\u202Eevil\u0007 parser\nnow\u200B ${"x".repeat(300)}`;
+  const words = question({ number: 7, title: sneaky, head: "octo/Web", branch: "fix/\u2066parser\u2069" });
+  for (const value of Object.values(words)) assert.ok(!UNSEEN.test(value), JSON.stringify(value));
+  assert.ok([...words.pull].length < 140);
+  assert.ok(words.from.includes("fix/parser") && words.from.includes("octo/Web"));
+  assert.ok(words.title.includes("octo"));
+  assert.equal(plain("a\u0000b\u202Ec\r\nd", 80), "a bc d");
+  assert.equal([...plain("y".repeat(50), 10)].length, 10);
+  assert.ok(!UNSEEN.test(question({ number: 7, title: "x", head: "oc\u202Eto/Web", branch: "b" }).title));
+});
+
+test("agreeing opens the worktree once and its space, and a second press on agree, Enter or a repeated click starts nothing more", async () => {
+  const { git, list } = await askedFork();
+  const dialog = await mount("ask", { url: urlOf(7), overlay: "overlay-1" });
+  draw(dialog.view);
+  click("glass-sidebar-ask-open");
+  click("glass-sidebar-ask-open");
+  assert.deepEqual(commands, [["glass-sidebar.open", undefined]]);
+  assert.deepEqual(closed, ["overlay-1"]);
+  dialog.view.close();
+  assert.equal(store.get(OPENING)[urlOf(7)].agreed, true);
+  shownProps = { part: "list" };
+  list.view.start(list.cx);
+  list.view.start(list.cx);
+  await settle();
+  assert.equal(git.verbs().filter((v) => v === "worktree add").length, 1);
+  assert.deepEqual(commands.slice(1), [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  assert.equal(dialogs().length, 1);
+  draw(list.view);
+  click(away(7));
+  await settle();
+  assert.equal(dialogs().length, 1);
+  assert.equal(git.verbs().filter((v) => v === "worktree add").length, 1);
+});
+
+test("declining by Cancel, Escape, Enter on the default choice, or Herdr closing the dialog makes nothing, shows no error, and leaves the card ready to ask again", async () => {
+  const ways = {
+    cancel: () => click("glass-sidebar-ask-cancel"),
+    escape: (view) => press(view, "escape"),
+    enter: (view) => press(view, "enter"),
+    closed: (view) => view.close(),
+  };
+  for (const [way, decline] of Object.entries(ways)) {
+    overlays = [];
+    notes.length = 0;
+    const { git, list } = await askedFork();
+    const dialog = await mount("ask", { url: urlOf(7), overlay: "overlay-1" });
+    dialog.focus.focus();
+    draw(dialog.view);
+    decline(dialog.view);
+    dialog.view.close();
+    assert.deepEqual(store.get(OPENING), {}, way);
+    assert.ok(!commands.some(([name]) => name === "glass-sidebar.open"), way);
+    shownProps = { part: "list" };
+    list.view.start(list.cx);
+    await settle();
+    assert.ok(!made(git), way);
+    assert.deepEqual(notes, [], way);
+    draw(list.view);
+    assert.ok(globalThis.logs.has(`${away(7)}-worktree`), way);
+    click(away(7));
+    await settle();
+    assert.equal(dialogs().length, 2, way);
+  }
+});
+
+test("Enter on a fork's card in the list asks the question, and the keyboard reaches it: Tab moves from Cancel, the default, to Open worktree, and Enter there agrees", async () => {
+  const git = gitDouble({ remote: PUSHED, locals: {} });
+  const { view } = await withClone([forkPull()]);
+  for (let i = 0; i < 30 && !globalThis.tracked.includes(away(7)); i++) press(view, "down");
+  assert.deepEqual(globalThis.tracked, [away(7)]);
+  press(view, "enter");
+  await settle();
+  assert.equal(dialogs().length, 1);
+  assert.ok(!made(git));
+  const dialog = await mount("ask", { url: urlOf(7), overlay: "overlay-1" });
+  dialog.focus.focus();
+  draw(dialog.view);
+  assert.ok(globalThis.tracked.includes("glass-sidebar-ask"));
+  press(dialog.view, "tab");
+  press(dialog.view, "enter");
+  assert.deepEqual(commands, [["glass-sidebar.open", undefined]]);
+  assert.equal(store.get(OPENING)[urlOf(7)].agreed, true);
+});
+
+test("no question comes for the repo's own branch, a fork your login owns, a pull request whose checkout exists, or a card that opens in the browser", async () => {
+  gitDouble();
+  await withClone();
+  click(away(7));
+  await settle();
+  assert.deepEqual(dialogs(), []);
+  assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  found.me = "OCTO";
+  const own = await clickFork({});
+  assert.deepEqual(dialogs(), []);
+  assert.equal(own.git.verbs().filter((v) => v === "worktree add").length, 1);
+  found.me = "mike";
+  const there = await clickFork({ locals: { "fix/parser": PUSHED }, config: TRACK(), trees: { [WEB]: [[WEB, "main"], ["/Users/m/elsewhere/fix-parser", "fix/parser"]] } });
+  assert.deepEqual(dialogs(), []);
+  assert.ok(!made(there.git));
+  assert.deepEqual(commands, [["space.new", { folder: "/Users/m/elsewhere/fix-parser", machine: "" }]]);
+  const git = gitDouble();
+  opened.length = 0;
+  await withClone([mine(9, { url: urlOf(9, "acme/api"), headRefName: "fix/parser", isCrossRepository: true, headRepository: { nameWithOwner: "octo/api" } })]);
+  click(away(9, "acme/api"));
+  await settle();
+  assert.deepEqual(opened, [urlOf(9, "acme/api")]);
+  assert.deepEqual(dialogs(), []);
+  assert.deepEqual(git.calls, []);
+});
+
+test("with no known login every fork counts as someone else's, and an answer is needed before git fetches or writes", async () => {
+  const fork = { repo: "acme/web", branch: "fix/parser", fork: true, head: "octo/Web", number: 7, clones: [{ path: WEB, name: "web" }] };
+  for (const login of [null, undefined, "", "mike"]) {
+    const git = gitDouble({ remote: PUSHED, locals: {} });
+    assert.deepEqual(await openPull(fork, { root: "/Users/m/wt", home: USER, login }), { asking: true, made: false, notices: [] }, String(login));
+    assert.ok(!made(git), String(login));
+  }
+  const git = gitDouble({ remote: PUSHED, locals: {} });
+  assert.equal((await openPull(fork, { root: "/Users/m/wt", home: USER, login: null, agreed: true })).folder, NEW_TREE);
+  assert.ok(made(git));
+});
+
+test("the question comes from the rail and from the hover overlay, where the open sidebar asks it, so it outlives the overlay, and a repeated click shows one question", async () => {
+  const git = gitDouble({ remote: PUSHED, locals: {} });
+  const list = await withClone([forkPull()]);
+  shownLayout = tree(RAIL);
+  draw(list.view);
+  const key = JSON.stringify([urlOf(7)]);
+  click(`rail-pr-${key}`);
+  await settle();
+  assert.equal(dialogs().length, 1);
+  draw(list.view);
+  click(`rail-pr-${key}`);
+  await settle();
+  assert.equal(dialogs().length, 1);
+  store.set(OPENING, {});
+  overlays = [];
+  const waiting = [];
+  globalThis.host.nextCommand = () => new Promise((resolve) => waiting.push(resolve));
+  const open = await withClone([forkPull()]);
+  shownLayout = tree(RAIL);
+  const peek = await mount("peek", { overlay: "o1" });
+  draw(peek.view);
+  click(away(7));
+  await settle();
+  assert.deepEqual(dialogs(), []);
+  click(away(7));
+  peek.view.close();
+  waiting.shift()("open");
+  await settle();
+  assert.equal(dialogs().length, 1);
+  assert.equal(store.get(OPENING)[urlOf(7)].asking, "overlay-1");
+  shownProps = { part: "list" };
+  await open.tick();
+  assert.equal(dialogs().length, 1);
+  assert.ok(!made(git));
+});
+
+test("a restart while the question is open frees the card, and the old question's agree then starts nothing", async () => {
+  const { git } = await askedFork();
+  const again = await mount();
+  await again.tick();
+  assert.deepEqual(store.get(OPENING), {});
+  const stale = await mount("ask", { url: urlOf(7), overlay: "overlay-1" });
+  draw(stale.view);
+  click("glass-sidebar-ask-open");
+  assert.deepEqual(commands, []);
+  assert.deepEqual(store.get(OPENING), {});
+  shownProps = { part: "list" };
+  draw(again.view);
+  click(away(7));
+  await settle();
+  assert.equal(dialogs().length, 2);
+  assert.ok(!made(git));
 });
 
 test("a request left from before a restart is dropped when the open sidebar starts, so it makes no worktree on its own", async () => {

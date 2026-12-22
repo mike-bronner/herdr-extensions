@@ -90,6 +90,23 @@ export function worktreePath(root, name, branch) {
   return `${root}/${name}/${leaf}`;
 }
 
+export function plain(text, max) {
+  const chars = [...String(text ?? "").replace(/\p{Cf}+/gu, "").replace(/[\p{Cc}\s]+/gu, " ").trim()];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : chars.join("");
+}
+
+const ownerOf = head => String(head ?? "").split("/")[0].toLowerCase();
+
+export function question({ number, title, head, branch }) {
+  const owner = plain(String(head ?? "").split("/")[0], 39) || "someone else", named = plain(title, 120);
+  return {
+    title: `Open ${owner}'s fork in a worktree?`,
+    pull: `Pull request #${number}${named ? `: ${named}` : ""}`,
+    from: `${plain(branch, 120)} from ${plain(head, 140)}`,
+    warning: `This branch holds ${owner}'s code, not yours. Making the worktree runs your git hooks on it, and anything they copy in is open to that code. A tool or agent you start there can run that code as you.`,
+  };
+}
+
 const reason = (r, fallback) => (r.stderr || r.stdout || "").trim() || fallback;
 
 const HOLDER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
@@ -103,7 +120,7 @@ export function addressOf(url, repo) {
 const fetchRemotes = text => text.split("\n").filter(line => line.endsWith("(fetch)")).map(line => ({ ...remoteNamed(line), url: line.split(/\s+/)[1] }))
   .filter(r => r.name && r.repo && !r.name.startsWith("-"));
 
-export async function openPull({ repo, branch: wanted, fork, head, clones }, { root, home }) {
+export async function openPull({ repo, branch: wanted, fork, head, clones }, { root, home, login = null, agreed = false }) {
   if (fork && !(typeof head === "string" && HOLDER.test(head))) throw new Error("Glass could not read which repo holds the pull request's branch.");
   if (typeof wanted !== "string" || !SAFE_BRANCH.test(wanted)) throw new Error(`The branch name ${JSON.stringify(String(wanted))} is not one Glass will check out.`);
   const [clone] = clones;
@@ -133,6 +150,7 @@ export async function openPull({ repo, branch: wanted, fork, head, clones }, { r
     const there = known && readWorktrees(listed.stdout, null).find(w => known.is(w.branch));
     if (there) return { folder: there.path, made: false, notices: [] };
   }
+  if (fork && !agreed && ownerOf(head) !== String(login ?? "").toLowerCase()) return { asking: true, made: false, notices: [] };
   if (!fork) here = await proof(clone.path);
   const pick = want => here.remotes.find(r => r.repo === want && r.name === "origin") ?? here.remotes.find(r => r.repo === want);
   const holding = pick(holder);

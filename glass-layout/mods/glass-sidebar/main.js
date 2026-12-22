@@ -7,9 +7,9 @@ import { Checkouts, Worktrees, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
-import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, spaceAt, worktreeRoot, worktreeable } from "./clones.js";
+import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, question, spaceAt, worktreeRoot, worktreeable } from "./clones.js";
 
-const PARTS = ["top", "list", "peek"];
+const PARTS = ["top", "list", "peek", "ask"];
 const REACH = "keyboard";
 const LIGHTS = 64;
 const TOP = 46;
@@ -40,6 +40,8 @@ const askOf = ask => ask && typeof ask.repo === "string" && typeof ask.fork === 
   && ask.clones.length > 0 && ask.clones.every(c => absolute(c?.path) && typeof c.name === "string") ? ask : null;
 const openingOf = (saved = shared(OPENING)) => saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
 const opened = saved => Boolean(saved) && typeof saved === "object" && Object.hasOwn(saved, "opened");
+const asking = saved => Boolean(saved) && typeof saved === "object" && typeof saved.asking === "string";
+const ASK = { width: 440, height: 250 };
 const holds = (card, opening = openingOf()) => {
   const url = card.pr?.url;
   return typeof url === "string" && Object.hasOwn(opening, url) && !(opened(opening[url]) && card.rows.length > 0);
@@ -76,7 +78,10 @@ export default class GlassSidebar extends View {
     this.avatars = new Avatars(shared(AVATARS));
     this.clones = new Clones(shared(CLONES));
     this.working = new Set();
+    this.choice = 0;
+    this.answered = false;
     if (checking() || !this.part) return;
+    if (this.part === "ask") return this.focus.focus();
     if (this.part === "list" && Object.keys(openingOf()).length) setShared(OPENING, {});
     if (this.part !== "top") {
       this.look(cx);
@@ -166,7 +171,7 @@ export default class GlassSidebar extends View {
     if (!card.url) return card.place ? () => run("space.new", { folder: card.place.folder, machine: card.place.machine ?? "" }) : () => showPane(card.lead);
     if (!worktreeable(card)) return cx => cx.open_url(card.url);
     return cx => {
-      setShared(OPENING, { ...openingOf(), [card.url]: { repo: card.repo, branch: card.pr.branch, number: card.pr.number, fork: card.pr.fork, head: card.pr.head, clones: card.clones } });
+      setShared(OPENING, { ...openingOf(), [card.url]: { repo: card.repo, branch: card.pr.branch, number: card.pr.number, title: card.pr.title, fork: card.pr.fork, head: card.pr.head, clones: card.clones } });
       if (this.part === "list") this.start(cx);
       else run("glass-sidebar.open");
     };
@@ -175,27 +180,32 @@ export default class GlassSidebar extends View {
   start(cx) {
     this.settleOpened();
     for (const [url, saved] of Object.entries(openingOf())) {
-      if (opened(saved) || this.working.has(url)) continue;
+      if (opened(saved) || asking(saved) || this.working.has(url)) continue;
       this.working.add(url);
       cx.spawn(async cx => {
         const ask = askOf(saved);
-        let made = false;
+        let made = false, overlay = null;
         try {
           if (!ask) throw new Error("Glass could not read what to open.");
           const userHome = home(), root = worktreeRoot(await readTextFile(`${appHome()}/settings.json`), userHome);
-          const { folder, notices } = await openPull(ask, { root, home: userHome });
-          const all = spaces(), ps = livePanes(), where = places(all, ps);
-          const space = spaceAt(gather({ panes: ps, spaces: all, agents: [], checkoutOf: p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null }).rows, folder);
-          if (space) run("space.select", { id: space });
-          else run("space.new", { folder, machine: "" });
-          if (notices.length) notify({ title: `Opened #${ask.number} in a worktree`, body: notices.join("\n"), level: "warning" });
-          made = true;
+          const { folder, notices, asking: asks } = await openPull(ask, { root, home: userHome, login: searchOf(shared(SEARCH)).me, agreed: saved.agreed === true });
+          if (asks) overlay = openOverlay({ mod: "glass-sidebar", kind: "dialog", ...ASK, props: { part: "ask", url } });
+          else {
+            const all = spaces(), ps = livePanes(), where = places(all, ps);
+            const space = spaceAt(gather({ panes: ps, spaces: all, agents: [], checkoutOf: p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null }).rows, folder);
+            if (space) run("space.select", { id: space });
+            else run("space.new", { folder, machine: "" });
+            if (notices.length) notify({ title: `Opened #${ask.number} in a worktree`, body: notices.join("\n"), level: "warning" });
+            made = true;
+          }
         } catch (error) {
           notify({ title: ask ? `Could not open #${ask.number} in a worktree` : "Could not open a worktree", body: String(error?.message ?? error), level: "error" });
         }
         this.working.delete(url);
         const rest = { ...openingOf() };
-        if (made) rest[url] = { ...saved, opened: Date.now() };
+        if (overlay !== null && !Object.hasOwn(rest, url)) closeOverlay(overlay);
+        else if (overlay !== null) rest[url] = { ...saved, asking: overlay };
+        else if (made) rest[url] = { ...saved, opened: Date.now() };
         else delete rest[url];
         setShared(OPENING, rest);
         cx.notify();
@@ -234,6 +244,52 @@ export default class GlassSidebar extends View {
   close() {
     if (this.peeked) closeOverlay(this.peeked);
     this.peeked = null;
+    if (this.part === "ask") this.answer(false);
+  }
+
+  answer(yes) {
+    if (this.answered) return;
+    this.answered = true;
+    const { url, overlay } = props() ?? {}, opening = openingOf(), saved = opening[url];
+    if (typeof url !== "string" || !Object.hasOwn(opening, url) || saved?.asking !== overlay) return;
+    const { asking: _, ...rest } = saved, left = { ...opening };
+    if (yes) left[url] = { ...rest, agreed: true };
+    else delete left[url];
+    setShared(OPENING, left);
+    if (yes) run("glass-sidebar.open");
+  }
+
+  reply(yes) {
+    if (this.answered) return;
+    this.answer(yes);
+    closeOverlay(props()?.overlay);
+  }
+
+  askKey(e, cx) {
+    if (e.key === "escape") this.reply(false);
+    else if (e.key === "enter" || e.key === "space") this.reply(this.choice === 1);
+    else if (["tab", "left", "right", "up", "down"].includes(e.key)) this.choice = 1 - this.choice;
+    else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  askView(t) {
+    const words = question(openingOf()[props()?.url] ?? {});
+    const button = (i, id, label, yes) => h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1()
+      .border_color(this.choice === i ? t.halo ?? t.accent : t.border).bg(t.raised).text_color(t.foreground)
+      .cursor_pointer().hover(s => s.bg(t.hover)).role("button").accessibility_label(label)
+      .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.reply(yes); }).child(label);
+    return v_flex().id("glass-sidebar-ask").track_focus(this.focus).on_key_down((e, cx) => this.askKey(e, cx))
+      .role("alert_dialog").accessibility_label(`${words.title} ${words.warning}`)
+      .size_full().min_h(0).p(18).gap(10).rounded(8).bg(t.popover).text_size(13)
+      .child(div().id("glass-sidebar-ask-title").text_size(15).font_semibold().text_color(t.foreground).child(words.title))
+      .child(div().id("glass-sidebar-ask-pull").truncate().text_color(t.foreground).child(words.pull))
+      .child(div().id("glass-sidebar-ask-from").truncate().text_color(t.muted).child(words.from))
+      .child(div().id("glass-sidebar-ask-warning").flex_1().min_h(0).overflow_y_scrollbar().text_color(t.muted).child(words.warning))
+      .child(h_flex().justify_end().gap(8).text_size(12)
+        .child(button(0, "glass-sidebar-ask-cancel", "Cancel", false))
+        .child(button(1, "glass-sidebar-ask-open", "Open worktree", true)));
   }
 
   takes(command) {
@@ -603,7 +659,7 @@ export default class GlassSidebar extends View {
     const clones = clonesOf(shared(CLONES)), opening = openingOf();
     for (const card of data.feed) {
       if (card.url) card.clones = clonesFor(card.pr.fork ? [card.repo, card.pr.head] : card.repo, data.checkouts, clones);
-      card.opening = holds(card, opening);
+      card.opening = holds(card, opening) && !asking(opening[card.pr.url]);
     }
     return { data, colors };
   }
@@ -717,6 +773,7 @@ export default class GlassSidebar extends View {
     if (this.part === "top") return this.top(t);
     if (this.part === "list") return collapsed(layout()) ? this.railView(t) : this.list(t);
     if (this.part === "peek") return this.peekView(t);
+    if (this.part === "ask") return this.askView(t);
     return div();
   }
 }
