@@ -39,6 +39,7 @@ jobs:
         include:
           - folder: browser-panel
           - folder: copy-indicator
+          - folder: close-tab
           - folder: agent-inbox
           - folder: glass-layout
           - folder: usage

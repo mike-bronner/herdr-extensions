@@ -1,0 +1,233 @@
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { run, props, closeOverlay, theme, spaces, panes, terminals, focused, checking, notify, home } from "herdr";
+import { checkout, git, lost, marks, own, place, risks, running, unseen, users } from "./worktree.js";
+
+const WAIT = 10_000;
+const LONG = 600_000;
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const some = (list) => (list.length > 3 ? `${list.slice(0, 3).join(", ")} and ${list.length - 3} more` : list.join(", "));
+
+export function losses(found) {
+  if (!found) return [];
+  const files = found.files.map((f) => f.slice(3));
+  return [
+    ...(files.length ? [`${plural(files.length, "uncommitted or untracked file", "uncommitted or untracked files")}: ${some(files)}`] : []),
+    ...found.unpushed.map((u) => `${plural(u.commits.length, "commit", "commits")} in submodule ${u.name} that no remote has`),
+    ...(found.loose.length ? [`${plural(found.loose.length, "commit", "commits")} on no branch`] : []),
+  ];
+}
+
+export default class CloseTab extends View {
+  init(_props, cx) {
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    this.at = "close";
+    this.target = null;
+    this.found = null;
+    this.drawn = new Set();
+    this.busy = false;
+    this.stage = null;
+    this.error = "";
+    this.name = "";
+    if (checking()) return;
+    this.tab = props()?.tab ?? focused()?.tab ?? null;
+    const space = this.space();
+    if (!space) {
+      this.leave();
+      if (!this.tab) run("tab.close", {});
+      return;
+    }
+    if (space.tabs.length > 1) {
+      this.leave();
+      run("tab.close", { id: this.tab });
+      return;
+    }
+    this.spaceId = space.id;
+    this.machine = space.machine ?? null;
+    this.name = space.name;
+    const folder = place(space, panes());
+    if (!folder) return;
+    cx.spawn(async (cx) => {
+      try {
+        const found = await checkout(folder, this.machine);
+        if (!found?.linked) return;
+        this.target = found;
+        cx.notify();
+        const risk = await risks(found.top, this.machine);
+        if (!this.busy) this.found = risk;
+        cx.notify();
+      } catch {}
+    });
+  }
+
+  space() {
+    return spaces().find((s) => s.tabs.some((tab) => tab.id === this.tab));
+  }
+
+  open() {
+    return spaces().some((s) => s.id === this.spaceId);
+  }
+
+  leave() {
+    const overlay = props()?.overlay;
+    if (overlay) closeOverlay(overlay);
+  }
+
+  blocked() {
+    const t = this.target;
+    if (!t) return "";
+    if (t.lock !== null) return t.lock ? `The worktree is locked: ${t.lock}` : "The worktree is locked.";
+    const space = spaces().find((s) => s.id === this.spaceId);
+    const using = space ? users(t.top, space, spaces(), panes(), terminals()) : running(t.top, this.machine, terminals());
+    return using.length ? `The worktree is in use by ${using.join(", ")}.` : "";
+  }
+
+  choices() {
+    return [
+      ...(this.target && !this.busy && !this.blocked() ? ["delete"] : []),
+      "cancel",
+      ...(this.open() && !this.busy ? ["close"] : []),
+    ];
+  }
+
+  cancel() {
+    this.leave();
+  }
+
+  closeOnly() {
+    if (this.busy) return;
+    this.leave();
+    if (this.open()) run("tab.close", { id: this.tab, confirmed: true });
+  }
+
+  press(id, cx) {
+    if (!this.choices().includes(id)) return;
+    if (id === "cancel") return this.cancel();
+    if (id === "close") return this.closeOnly();
+    this.busy = true;
+    this.error = "";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try { this.error = await this.remove(cx); }
+      catch (error) { this.error = `The worktree stays: ${error?.message ?? error}`; }
+      this.busy = false;
+      this.stage = null;
+      if (this.error) {
+        this.at = this.choices().includes("delete") ? "delete" : "cancel";
+        cx.notify();
+      } else this.leave();
+    });
+  }
+
+  async remove(cx) {
+    const on = this.machine;
+    const where = this.target.top;
+    const c = await checkout(where, on, LONG);
+    if (!c || c.top !== where) return `${this.path(where)} is no longer a git worktree, so nothing was deleted.`;
+    this.target = c;
+    if (!c.linked) return `${this.path(where)} is the repository's main checkout, so it stays.`;
+    if (c.lock !== null) return c.lock ? `The worktree is locked, so it stays: ${c.lock}` : "The worktree is locked, so it stays.";
+    let space = spaces().find((s) => s.id === this.spaceId);
+    const using = space ? users(where, space, spaces(), panes(), terminals()) : running(where, on, terminals());
+    if (using.length) return `The worktree stays, because ${using.join(", ")} uses it.`;
+    let found = await risks(where, on);
+    if (unseen(found, this.drawn)) {
+      this.found = found;
+      return "The work above would be lost, so nothing was deleted yet. Choose Close and delete again to lose it.";
+    }
+    space = spaces().find((s) => s.id === this.spaceId);
+    if (space) {
+      const mine = own(space, panes(), terminals());
+      this.stage = "closing";
+      run("space.close", { id: space.id, confirmed: true });
+      const deadline = Date.now() + WAIT;
+      while (terminals().some((t) => t.state === "live" && mine.has(t.address))) {
+        if (Date.now() >= deadline) return "The space's programs have not stopped, so the worktree stays. Choose Close and delete again to retry.";
+        await cx.sleep(50);
+      }
+    }
+    const left = running(where, on, terminals());
+    if (left.length) return `The worktree stays, because terminal ${left.join(", ")} still runs in it.`;
+    found = await risks(where, on);
+    if (unseen(found, this.drawn)) {
+      this.found = found;
+      return "New work appeared in the worktree, so it stays. Choose Close and delete again to lose that work too.";
+    }
+    this.stage = "removing";
+    const force = found.files.length > 0 || found.submodules > 0;
+    const r = await git(c.main, ["worktree", "remove", ...(force ? ["--force"] : []), where], on, LONG);
+    if (!r.ok) return `The worktree stays: ${r.err || "git worktree remove failed."}`;
+    return "";
+  }
+
+  async close() {
+    if (this.busy && this.stage !== "removing" && this.target) {
+      notify({ title: "The worktree stays", body: `${this.path(this.target.top)} was not deleted, because its dialog closed first.`, level: "warning" });
+    }
+  }
+
+  path(p) {
+    const h = this.machine ? null : home();
+    return h && (p === h || p.startsWith(`${h}/`)) ? `~${p.slice(h.length)}` : p;
+  }
+
+  key(e, cx) {
+    const k = e.keystroke;
+    const list = this.choices();
+    const step = (by) => { this.at = list[(Math.max(0, list.indexOf(this.at)) + by + list.length) % list.length]; };
+    if (k === "escape") this.cancel();
+    else if (k === "enter") { if (this.open()) this.closeOnly(); else if (!this.busy) this.cancel(); }
+    else if (k === "space") this.press(list.includes(this.at) ? this.at : "cancel", cx);
+    else if (k === "tab" || k === "right") step(1);
+    else if (k === "shift-tab" || k === "left") step(-1);
+    else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  render(cx) {
+    const t = theme();
+    const list = this.choices();
+    if (!list.includes(this.at)) this.at = list.includes("close") ? "close" : "cancel";
+    const reason = this.target && !this.busy ? this.blocked() : "";
+    const lose = this.target ? losses(this.found) : [];
+    if (this.target && lost(this.found)) this.drawn = new Set([...this.drawn, ...marks(this.found)]);
+    const button = (id, label, solid) =>
+      h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1()
+        .border_color(this.at === id ? t.accent : solid ? t.solid : t.input)
+        .bg(solid ? t.solid : t.raised).text_color(solid ? t.solid_foreground : t.foreground)
+        .when(list.includes(id), (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.press(id, cx)))
+        .when(!list.includes(id), (el) => el.opacity(0.5))
+        .child(label);
+    return v_flex()
+      .id("close-tab")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .w_full()
+      .p(18)
+      .gap(12)
+      .rounded(8)
+      .bg(t.popover)
+      .text_size(13)
+      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child(`Close ${this.name}?`)).child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .child(div().text_color(t.muted).child(this.open() ? "This is the space's last tab, so the space closes too." : "The space is closed."))
+      .when(Boolean(this.target), (el) => el.child(div().text_color(t.muted).child(`Close and delete also deletes the worktree ${this.path(this.target.top)}. ${this.target.branch ? `The branch ${this.target.branch} and its commits stay.` : "No branch is checked out there."}`)))
+      .when(lose.length > 0, (el) => el.child(v_flex().gap(4).text_color(t.blocked).child("Deleting the worktree loses:").children(lose.map((line) => div().child(`• ${line}`)))))
+      .when(Boolean(reason), (el) => el.child(div().text_color(t.blocked).child(reason)))
+      .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
+      .when(this.busy, (el) => el.child(h_flex().gap(6).text_color(t.muted).child(div().frames(SPINNER, 90)).child("Deleting the worktree…")))
+      .child(
+        h_flex()
+          .gap(8)
+          .text_size(12)
+          .when(Boolean(this.target), (el) => el.child(button("delete", "Close and delete worktree", false)))
+          .child(div().flex_1())
+          .child(button("cancel", "Cancel", false))
+          .when(this.open(), (el) => el.child(button("close", "Close", true))),
+      )
+      .child(h_flex().justify_end().text_size(11).text_color(t.dim).child(this.open() ? "↵ close · tab moves · space chooses · esc cancel" : "tab moves · space chooses · esc cancel"));
+  }
+}
