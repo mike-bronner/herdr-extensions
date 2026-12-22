@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
-import { COLORS, FILTERS, WIDTH, age, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, foldedSections, gather, inProject, isOpen, markFill, openProjects, projectOf, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
+import { COLORS, EDGE, FILTERS, PILL, SIDEBAR, TOP as TOP_BLOCK, age, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil, worktreeMark } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, searchOf } from "./pulls.js";
@@ -11,7 +11,8 @@ import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, questio
 
 const PARTS = ["top", "list", "peek", "ask"];
 const REACH = "keyboard";
-const LIGHTS = 64;
+const STILL = 250;
+const TRIES = 2;
 const TOP = 46;
 const LOOK = 1000;
 const GAP = 4;
@@ -82,6 +83,7 @@ export default class GlassSidebar extends View {
     if (checking() || !this.part) return;
     if (this.part === "ask") return this.focus.focus();
     if (this.part === "list" && Object.keys(openingOf()).length) setShared(OPENING, {});
+    if (this.part === "top") cx.timer.every(STILL, () => this.fit(layout()));
     if (this.part !== "top") {
       this.look(cx);
       cx.timer.every(LOOK, cx => {
@@ -379,19 +381,17 @@ export default class GlassSidebar extends View {
   }
 
   pill(t, controls) {
-    return h_flex().id(`glass-sidebar-pill-${this.part}`).flex_none().p(3).gap(HALO).items_center()
+    return h_flex().id(`glass-sidebar-pill-${this.part}`).flex_none().p(PILL.pad).gap(HALO).items_center()
       .rounded(17).bg(t.raised).border_1().border_color(t.border).shadow_sm()
-      .children(controls.map(c => this.pressable(t, c.id, div().relative().h(28).w(30).flex().items_center().justify_center().rounded(14)
+      .children(controls.map(c => this.pressable(t, c.id, div().relative().h(28).w(PILL.button).flex().items_center().justify_center().rounded(14)
         .text_color(t.foreground).hover(s => s.bg(t.hover)).child(c.icon)
         .when(Boolean(c.dot), el => el.child(div().absolute().top(4).right(5).size(5).rounded_full().bg(t.accent))), 14, c.label, c.act)));
   }
 
   top(t, keyboard = true) {
-    const root = layout(), w = window();
-    const lights = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && Array.isArray(root?.traffic_lights);
-    const lead = lights ? (root.traffic_lights[0] + LIGHTS) / (Number(settings()?.zoom) || 1) + 12 : 12;
+    const root = layout();
     const controls = this.controls(!collapsed(root));
-    const row = h_flex().id("glass-sidebar-top").relative().size_full().pl(lead).pr(12).items_center().justify_end();
+    const row = h_flex().id("glass-sidebar-top").relative().size_full().pl(rowStart(root)).pr(EDGE).items_center().justify_end();
     if (!keyboard) return row.child(this.pill(t, controls));
     this.settle(controls);
     return this.keyed(row).child(this.pill(t, controls));
@@ -727,9 +727,28 @@ export default class GlassSidebar extends View {
       .when(Boolean(mark), el => el.child(div().id(`rail-pr-mark-${card.key}`).absolute().top(-3).right(-3).child(mark)));
   }
 
+  fit(root) {
+    const node = findNode(root, SIDEBAR);
+    const seen = JSON.stringify([node?.size ?? null, Boolean(node?.hidden), findNode(root, TOP_BLOCK)?.size ?? null]);
+    if (seen !== this.seen) {
+      if (seen !== this.sent) this.sent = null;
+      this.seen = seen;
+      this.fitted = false;
+      return;
+    }
+    if (this.fitted) return;
+    this.fitted = true;
+    const want = fitting(root);
+    if (!want || (this.sent === seen && this.tries >= TRIES)) return;
+    this.tries = this.sent === seen ? this.tries + 1 : 1;
+    this.sent = seen;
+    this.seen = null;
+    run("layout.resize", want);
+  }
+
   peek() {
     if (this.peeked) closeOverlay(this.peeked);
-    this.peeked = openOverlay({ mod: "glass-sidebar", kind: "window", frame: "none", props: { part: "peek" }, at: { x: 0, y: 0 }, width: WIDTH, height: 1 });
+    this.peeked = openOverlay({ mod: "glass-sidebar", kind: "window", frame: "none", props: { part: "peek" }, at: { x: 0, y: 0 }, width: openWidth(layout()), height: 1 });
   }
 
   railView(t) {
@@ -765,13 +784,15 @@ export default class GlassSidebar extends View {
       this.shut = true;
       closeOverlay(props()?.overlay);
     };
-    if (!collapsed(layout())) {
+    const root = layout();
+    if (!collapsed(root)) {
       shut();
       return div();
     }
+    const width = openWidth(root);
     return BUTTONS.reduce((el, button) => el.on_mouse_down(button, stop), v_flex().id("glass-sidebar-peek").size_full().bg(veil(t))
       .on_hover(hovered => { if (!hovered) shut(); })
-      .on_window_mouse_move(e => { if (e.position.x / (Number(settings()?.zoom) || 1) >= WIDTH) shut(); })
+      .on_window_mouse_move(e => { if (e.position.x / (Number(settings()?.zoom) || 1) >= width) shut(); })
       .on_mouse_down_out(shut))
       .child(div().id("glass-sidebar-peek-top").flex_none().h(TOP).child(this.top(t, false)))
       .child(div().id("glass-sidebar-peek-list").flex_1().min_h(0).child(this.list(t, false)));

@@ -1,4 +1,4 @@
-import { run, setShared, shared, window } from "herdr";
+import { run, setShared, settings, shared, window } from "herdr";
 import { headKey, repoOf } from "./pulls.js";
 import { pullBranch } from "./repos.js";
 
@@ -13,8 +13,13 @@ export const FILTERS = ["all", "mine", "review"];
 export const COLORS = "space.colors";
 export const RINGS = "usage.rings";
 export const SIDEBAR = "sidebar";
+export const TOP = "sidebar-top";
 export const WIDTH = 268;
-export const OPEN_MIN = 160;
+export const MAX = 480;
+export const HALO = 4;
+export const EDGE = 12;
+export const PILL = { controls: 4, button: 30, pad: 3, border: 1 };
+const LIGHTS = 64;
 
 export const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 const STRONG = { ansi6: "#1a8378", ansi3: "#b55b34", ansi4: "#3d71d4", ansi5: "#7461e0", ansi2: "#2b844f", ansi1: "#bd4d81" };
@@ -299,9 +304,19 @@ export function findNode(node, id) {
   return null;
 }
 
+export function rowStart(root) {
+  const w = window();
+  const lights = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && Array.isArray(root?.traffic_lights);
+  return lights ? (root.traffic_lights[0] + LIGHTS) / (Number(settings()?.zoom) || 1) + EDGE : EDGE;
+}
+
+export const capsuleWidth = () => PILL.controls * PILL.button + (PILL.controls - 1) * HALO + 2 * (PILL.pad + PILL.border);
+
+export const openMin = root => Math.ceil(rowStart(root) + capsuleWidth() + EDGE);
+
 export function collapsed(root) {
   const node = findNode(root, SIDEBAR), px = node?.size?.px;
-  return Boolean(node) && !node.hidden && Number.isFinite(px) && px < OPEN_MIN;
+  return Boolean(node) && !node.hidden && Number.isFinite(px) && px < openMin(root);
 }
 
 export const railWidth = () => window()?.platform === "macos" ? 76 : 44;
@@ -310,8 +325,20 @@ export function collapse() {
   run("layout.resize", { id: SIDEBAR, px: railWidth() });
 }
 
+export function openWidth(root) {
+  const px = findNode(root, TOP)?.size?.px;
+  return Number.isFinite(px) ? Math.min(Math.max(px, openMin(root)), MAX) : WIDTH;
+}
+
 export function expand(root) {
   const node = findNode(root, SIDEBAR);
-  if (!(node?.size?.px >= OPEN_MIN)) run("layout.resize", { id: SIDEBAR, px: WIDTH });
+  if (!(node?.size?.px >= openMin(root))) run("layout.resize", { id: SIDEBAR, px: openWidth(root) });
   if (node?.hidden) run("layout.show", { id: SIDEBAR });
+}
+
+export function fitting(root) {
+  const node = findNode(root, SIDEBAR), top = findNode(root, TOP), px = node?.size?.px;
+  if (!node || node.hidden || !Number.isFinite(px)) return null;
+  if (px < openMin(root)) return px === railWidth() ? null : { id: SIDEBAR, px: railWidth() };
+  return top && top.size?.px !== px ? { id: TOP, px } : null;
 }

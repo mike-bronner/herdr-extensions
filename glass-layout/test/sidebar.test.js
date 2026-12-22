@@ -66,7 +66,7 @@ export async function resolve(specifier, context, next) {
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
-const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, collapsed, countText, expand, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
+const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { CAP, DETAILS, EVERY, PULLS, QUERY, RETRY: SOON, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
@@ -81,6 +81,11 @@ const tree = (sidebar = {}) => ({ id: "root", type: "row", traffic_lights: [12, 
   { id: "work", type: "column", children: [] },
 ] });
 const RAIL = { size: { px: 76 } };
+const sized = (sidebar, top) => {
+  const root = tree(sidebar);
+  root.children.unshift({ id: "top-bar", type: "row", children: [{ id: "sidebar-top", type: "block", size: top === undefined ? undefined : { px: top } }] });
+  return root;
+};
 const SHOP = '[null,"/r/shop/.git"]', MAIN = '[null,"/r/shop"]', TREE = '[null,"/wt/shop/feature"]';
 const checkouts = { "/r/shop": { repo: SHOP, name: "shop", id: MAIN, main: true, branch: "main" }, "/wt/shop/feature": { repo: SHOP, name: "shop", id: TREE, main: false, branch: "feature" } };
 const NOT_GIT = { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
@@ -365,7 +370,8 @@ test("the sidebar counts as collapsed only while its shown column is narrower th
   assert.equal(collapsed(tree(RAIL)), true);
   assert.equal(collapsed(tree({ size: { px: 44 } })), true);
   assert.equal(collapsed(tree()), false);
-  assert.equal(collapsed(tree({ size: { px: 160 } })), false);
+  assert.equal(collapsed(tree({ size: { px: openMin(tree()) } })), false);
+  assert.equal(collapsed(tree({ size: { px: openMin(tree()) - 1 } })), true);
   assert.equal(collapsed(tree({ ...RAIL, hidden: true })), false);
   assert.equal(collapsed(tree({ size: undefined })), false);
   assert.equal(collapsed({ id: "root", type: "row", children: [] }), false);
@@ -2204,6 +2210,135 @@ test("the palette's Focus sidebar command reaches the control row and the list b
   shownLayout = tree();
   assert.deepEqual(await send(copies(), "keyboard"), ["list"]);
   assert.deepEqual(await send(copies(), "focus"), ["top", "list"]);
+});
+
+const holdAt = async (top, root, ticks = 2) => {
+  shownLayout = root;
+  for (let i = 0; i < ticks; i++) await top.tick();
+};
+const PLATFORMS = [["macos", 76, 240], ["linux", 44, 164]];
+const firstOf = (log, key) => {
+  for (const [k, ...a] of log ?? []) {
+    if (k === key) return a[0];
+    const inner = k === "child" ? firstOf(logOf(a[0]), key) : undefined;
+    if (inner !== undefined) return inner;
+  }
+  return undefined;
+};
+
+test("the open sidebar takes any width from the room its top row needs to 480px, and once a width holds still the control row's block takes it, once", async () => {
+  for (const [platform, , min] of PLATFORMS) {
+    shownWindow = { platform, titlebar: "none", fullscreen: false };
+    assert.equal(openMin(sized(RAIL, 268)), min, platform);
+    const top = await mount("top"), list = await mount();
+    for (const px of [min, 268, 300, 480]) {
+      commands = [];
+      await holdAt(top, sized({ size: { px } }, 268));
+      await holdAt(top, sized({ size: { px } }, px), 4);
+      assert.deepEqual(commands, px === 268 ? [] : [["layout.resize", { id: "sidebar-top", px }]], `${platform} ${px}`);
+      draw(list.view);
+      assert.ok(!globalThis.ids.includes("glass-sidebar-rail"), `${platform} ${px}`);
+    }
+    shownLayout = sized({ size: { px: min - 1 } }, 268);
+    draw(list.view);
+    assert.ok(globalThis.ids.includes("glass-sidebar-rail"), platform);
+  }
+});
+
+test("at the narrowest open width the window buttons' room, the control capsule and the right padding all fit in the top row, at any zoom and without window buttons", async () => {
+  for (const [platform, zoom] of [["macos", 1], ["macos", 2], ["linux", 1]]) {
+    shownWindow = { platform, titlebar: "none", fullscreen: false };
+    globalThis.host.settings = () => ({ zoom });
+    const root = sized({ size: { px: 300 } }, 300), min = openMin(root);
+    shownLayout = root;
+    draw((await mount("top")).view);
+    const row = globalThis.logs.get("glass-sidebar-top"), pill = globalThis.logs.get("glass-sidebar-pill-top");
+    const buttons = pill.find(([k]) => k === "children")[1].map((b) => firstOf(logOf(b), "w"));
+    const pad = pill.find(([k]) => k === "p")[1], gap = pill.find(([k]) => k === "gap")[1], border = pill.some(([k]) => k === "border_1") ? 1 : 0;
+    const used = row.find(([k]) => k === "pl")[1] + row.find(([k]) => k === "pr")[1] + 2 * (pad + border) + buttons.reduce((a, b) => a + b, 0) + gap * (buttons.length - 1);
+    assert.ok(buttons.every(Number.isFinite), `${platform} ${zoom}`);
+    assert.ok(used <= min, `${platform} zoom ${zoom}: ${used} > ${min}`);
+  }
+});
+
+test("collapsing to the rail leaves the control row's block at the open width, so nothing in the top bar moves", async () => {
+  shownLayout = sized({ size: { px: 340 } }, 340);
+  const top = await mount("top");
+  draw(top.view);
+  click("glass-sidebar-toggle");
+  assert.deepEqual(commands, [["layout.resize", { id: "sidebar", px: 76 }]]);
+  commands = [];
+  await holdAt(top, sized(RAIL, 340), 4);
+  assert.deepEqual(commands, []);
+});
+
+test("a drag from 400px through narrower widths to the rail keeps 400px, which expand gives back, also from a freshly loaded mod, and the hover overlay opens at that width and closes past it", async () => {
+  const top = await mount("top");
+  await holdAt(top, sized({ size: { px: 400 } }, 268));
+  assert.deepEqual(commands, [["layout.resize", { id: "sidebar-top", px: 400 }]]);
+  commands = [];
+  for (const px of [400, 220, 170, 100]) await holdAt(top, sized({ size: { px } }, 400), 1);
+  assert.deepEqual(commands, []);
+  await top.tick();
+  assert.deepEqual(commands, [["layout.resize", { id: "sidebar", px: 76 }]]);
+  for (const view of [top.view, (await mount("top")).view]) {
+    commands = [];
+    shownLayout = sized(RAIL, 400);
+    draw(view);
+    click("glass-sidebar-toggle");
+    assert.deepEqual(commands, [["layout.resize", { id: "sidebar", px: 400 }]]);
+  }
+  draw((await mount()).view);
+  globalThis.hovers.get("glass-sidebar-rail")(true, {});
+  assert.equal(overlays.at(-1).width, 400);
+  closed = [];
+  draw((await mount("peek", { overlay: "o1" })).view);
+  const move = globalThis.moves.get("glass-sidebar-peek");
+  move({ position: { x: 380, y: 10 } }, {});
+  assert.deepEqual(closed, []);
+  move({ position: { x: 400, y: 10 } }, {});
+  assert.deepEqual(closed, ["o1"]);
+});
+
+test("a width below the minimum that holds still ends as the rail at the rail's own width, again after a drag undoes the snap, with no endless resends, and a rail dragged to the minimum opens", async () => {
+  for (const [platform, rail, min] of PLATFORMS) {
+    shownWindow = { platform, titlebar: "none", fullscreen: false };
+    const top = await mount("top");
+    commands = [];
+    await holdAt(top, sized({ size: { px: rail } }, 268), 4);
+    assert.deepEqual(commands, [], platform);
+    const snap = ["layout.resize", { id: "sidebar", px: rail }];
+    await holdAt(top, sized({ size: { px: 100 } }, 268));
+    assert.deepEqual(commands, [snap], platform);
+    await holdAt(top, sized({ size: { px: 120 } }, 268), 1);
+    await holdAt(top, sized({ size: { px: 100 } }, 268));
+    assert.deepEqual(commands, [snap, snap], platform);
+    await holdAt(top, sized({ size: { px: 100 } }, 268), 12);
+    assert.deepEqual(commands, [snap, snap, snap], platform);
+    commands = [];
+    await holdAt(top, sized({ size: { px: min - 1 } }, 268));
+    assert.deepEqual(commands, [snap], platform);
+    commands = [];
+    await holdAt(top, sized({ size: { px: min } }, 268));
+    assert.deepEqual(commands, [["layout.resize", { id: "sidebar-top", px: min }]], platform);
+  }
+});
+
+test("the saved open width stays between the minimum and 480px, and a missing or unusable one gives 268px", () => {
+  for (const [top, px] of [[600, 480], [60, 240], [300, 300], [undefined, 268], [Number.NaN, 268], ["wide", 268]]) {
+    commands = [];
+    expand(sized(RAIL, top));
+    assert.deepEqual(commands, [["layout.resize", { id: "sidebar", px }]], String(top));
+    assert.equal(openWidth(sized(RAIL, top)), px, String(top));
+  }
+});
+
+test("a hidden sidebar, or one whose size is no number of pixels, gets no command", async () => {
+  const top = await mount("top");
+  for (const sidebar of [{ hidden: true, size: { px: 300 } }, { hidden: true, size: { px: 100 } }, { size: { weight: 1 } }, { size: { px: "wide" } }, { size: undefined }]) {
+    await holdAt(top, sized(sidebar, 268), 4);
+  }
+  assert.deepEqual(commands, []);
 });
 
 test("the control row's toggle expands a rail: it widens the column back to its open width, and a column that was hidden is shown again", async () => {

@@ -171,7 +171,13 @@ for (const sidebar of RAILS) test(`collapsing the sidebar to a ${sidebar}px rail
   for (const id of ["sidebar-top", "tabs", "side-panels"]) assert.equal(centreOf(shaped, id), centreOf(layout, id), id);
   assert.deepEqual(holder("sidebar").children.map((c) => c.id), ["sidebar", "work"]);
   assert.equal(holder("sidebar").type, "row");
-  assert.equal(holder("sidebar").resizable, false);
+});
+
+test("the boundary between the sidebar and the work column is the only one in the window that a drag can move, and it draws no line", () => {
+  const draggable = nodes(layout).filter((n) => ["row", "column"].includes(n.type) && (n.children ?? []).length > 1 && n.resizable !== false);
+  assert.deepEqual(draggable.map((n) => n.id), [holder("sidebar").id]);
+  assert.deepEqual(holder("sidebar").children.map((c) => c.id), ["sidebar", "work"]);
+  assert.ok(!Object.hasOwn(holder("sidebar"), "divider"));
 });
 
 test("the sidebar column holds only the pane list, under the top bar, so no separate Spaces or Agents list remains", () => {
@@ -197,11 +203,12 @@ test("no floating block remains in the layout, so nothing but the rail stands in
   assert.deepEqual(byId.get("work-body").children.map((n) => n.id), ["sheet-split", "sheet-right-margin"]);
 });
 
-test("the sidebar column starts open and lets the mod narrow it to either rail width Herdr folds to", () => {
+test("the sidebar column starts open, lets the mod narrow it to either rail width Herdr folds to, and lets a drag widen it to 480px", () => {
   const sidebar = byId.get("sidebar");
   assert.ok(sidebar.size.px >= 160);
   assert.notEqual(sidebar.hidden, true);
   for (const px of RAILS) assert.ok((sidebar.min ?? 0) <= px, `min ${sidebar.min} keeps the column wider than ${px}px`);
+  assert.equal(sidebar.max, 480);
 });
 
 test("Settings keeps the Pane gaps option, and no sidebar option, since the sidebar collapses to its rail", () => {

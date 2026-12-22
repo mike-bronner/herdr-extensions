@@ -1,8 +1,8 @@
 import { div, svg, image, PathBuilder } from "gpui-kit";
 import { Avatar, AvatarFallback, AvatarImage, h_flex } from "gpui-base";
-import { PALETTE, markFill, markInk } from "./model.js";
+import { HALO, PALETTE, markFill, markInk } from "./model.js";
 
-export const HALO = 4;
+export { HALO };
 const CLEAR = "#00000000";
 export const RING = 2.5;
 const RING_GAP = 2.5;

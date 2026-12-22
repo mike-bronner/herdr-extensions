@@ -160,7 +160,6 @@
     {
       "id": "body",
       "type": "row",
-      "resizable": false,
       "children": [
         {
           "id": "sidebar",
