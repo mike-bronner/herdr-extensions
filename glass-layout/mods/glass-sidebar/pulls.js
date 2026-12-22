@@ -143,18 +143,18 @@ export class Pulls {
 
   due(heads, now) {
     for (const key of this.known.keys()) if (!heads.has(key)) this.known.delete(key);
-    const due = [...heads].filter(([key]) => !this.pending.has(key) && (!this.known.has(key) || now - this.known.get(key).at >= EVERY));
+    const due = [...heads].filter(([key]) => !this.pending.has(key) && (!this.known.has(key) || now - this.known.get(key).at >= this.known.get(key).wait));
     for (const [key] of due) this.pending.add(key);
     return due.map(([key, head]) => ({ key, ...head }));
   }
 
   async look({ key, machine, cwd, branch }) {
-    let pr = null;
+    let found = null;
     try {
       const r = await exec("gh", ["pr", "list", "--state", "open", `--head=${branch}`, "--json", FIELDS], { cwd, on: machine, timeout: 20000 });
-      if (r.code === 0) pr = readPull(r.stdout, branch);
+      if (r.code === 0) found = { pr: readPull(r.stdout, branch) };
     } catch {}
-    this.known.set(key, { at: Date.now(), pr });
+    this.known.set(key, { at: Date.now(), pr: found ? found.pr : this.known.get(key)?.pr ?? null, wait: found ? EVERY : RETRY });
     this.pending.delete(key);
   }
 

@@ -1180,26 +1180,121 @@ test("a checkout's panes all join the pull request of the branch its first branc
   assert.deepEqual(found.feed.map((card) => [card.pr.number, card.branch]), [[412, "feature"]]);
 });
 
-for (const [why, answer] of [
+const branchFailures = [
   ["gh is missing or the machine is away", async () => { throw new Error("spawn gh ENOENT"); }],
+  ["gh runs past its time limit", async () => { throw new Error("timed out"); }],
+  ["gh is stopped at its time limit and exits with no code", async () => ({ code: null, stdout: "", stderr: "" })],
   ["gh is signed out or the folder has no GitHub remote", async () => ({ code: 1, stdout: "", stderr: "To get started with GitHub CLI, please run:  gh auth login" })],
-  ["gh answers with something that is not a list", async () => ({ code: 0, stdout: "<html>", stderr: "" })],
-]) {
-  test(`when ${why}, the sidebar shows no card, no pill, no face and no error, and a card shown before goes away while its panes return to Other panes`, async () => {
+  ["gh answers with something that is not JSON", async () => ({ code: 0, stdout: "<html>", stderr: "" })],
+  ["gh answers with JSON that is not a list", async () => ({ code: 0, stdout: JSON.stringify({ number: 412 }), stderr: "" })],
+];
+
+const failBranch = (answer) => {
+  let failing = true;
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "pr" && args.includes("--head=feature") && failing
+    ? (asks.push([args, options]), answer())
+    : real(command, args, options)))(globalThis.host.exec);
+  return () => { failing = false; };
+};
+
+const readsOf = (branch) => asks.filter(([args]) => args.includes(`--head=${branch}`)).length;
+
+for (const [why, answer] of branchFailures) {
+  test(`when ${why} after a good branch read, the card keeps its pull request, the shared pull requests stay, and no error shows`, async () => {
     prs.feature = [open(412, FOUR)];
     const { view, tick } = await mount();
     await tick();
     draw(view);
     assert.ok(globalThis.ids.includes(`${CARD}-pr`));
-    assert.ok(!globalThis.ids.includes(`line-${TREE}`));
-    globalThis.host.exec = ((real) => async (command, args, options) => command === "gh" ? answer() : real(command, args, options))(globalThis.host.exec);
+    const good = structuredClone(store.get(PULLS));
+    const shown = marks(CARD).sort();
+    failBranch(answer);
     Date.now = () => NOW + EVERY;
     await tick();
     draw(view);
+    assert.equal(readsOf("feature"), 2);
+    assert.deepEqual(cardIds(), [CARD]);
+    assert.deepEqual(marks(CARD).sort(), shown);
+    assert.ok(!globalThis.ids.includes(`line-${TREE}`));
+    assert.deepEqual(store.get(PULLS), good);
+    assert.ok(!globalThis.texts.some(([, text]) => /gh|auth|ENOENT|html|timed/i.test(text)));
+  });
+
+  test(`when ${why}, that branch is read again after the short wait, well before the regular interval, while other branches keep the regular interval, and a good answer brings it back`, async () => {
+    prs.feature = [open(412)];
+    const { tick } = await mount();
+    await tick();
+    assert.deepEqual([readsOf("feature"), readsOf("main")], [1, 1]);
+    const recover = failBranch(answer);
+    Date.now = () => NOW + EVERY;
+    await tick();
+    assert.deepEqual([readsOf("feature"), readsOf("main")], [2, 2]);
+    assert.ok(SOON <= EVERY / 2);
+    Date.now = () => NOW + EVERY + SOON - 1;
+    await tick();
+    assert.deepEqual([readsOf("feature"), readsOf("main")], [2, 2]);
+    Date.now = () => NOW + EVERY + SOON;
+    await tick();
+    assert.deepEqual([readsOf("feature"), readsOf("main")], [3, 2]);
+    recover();
+    Date.now = () => NOW + EVERY + 2 * SOON;
+    await tick();
+    assert.deepEqual([readsOf("feature"), readsOf("main")], [4, 2]);
+    Date.now = () => NOW + EVERY + 3 * SOON;
+    await tick();
+    assert.deepEqual([readsOf("feature"), readsOf("main")], [4, 2]);
+    Date.now = () => NOW + 2 * EVERY;
+    await tick();
+    assert.deepEqual([readsOf("feature"), readsOf("main")], [4, 3]);
+    Date.now = () => NOW + 2 * EVERY + 2 * SOON - 1;
+    await tick();
+    assert.deepEqual([readsOf("feature"), readsOf("main")], [4, 3]);
+    Date.now = () => NOW + 2 * EVERY + 2 * SOON;
+    await tick();
+    assert.deepEqual([readsOf("feature"), readsOf("main")], [5, 3]);
+  });
+}
+
+test("when the first branch read fails, the sidebar shows no card and no error, and the branch's panes sit under Other panes", async () => {
+  prs.feature = [open(412, FOUR)];
+  failBranch(branchFailures[0][1]);
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.equal(readsOf("feature"), 1);
+  assert.deepEqual(cardIds(), []);
+  assert.deepEqual(marks(CARD), []);
+  assert.ok(globalThis.ids.includes(`line-${TREE}`));
+  assert.ok(!Object.hasOwn(store.get(PULLS) ?? {}, FEATURE_PR));
+  assert.doesNotMatch(globalThis.labels.get(`line-${TREE}`), /412/);
+});
+
+for (const failed of [false, true]) {
+  test(`a good branch read that finds no open pull request removes it from the card${failed ? ", also after a failed read kept it" : ""}`, async () => {
+    prs.feature = [open(412, FOUR)];
+    const { view, tick } = await mount();
+    await tick();
+    draw(view);
+    assert.ok(globalThis.ids.includes(`${CARD}-pr`));
+    let at = NOW + EVERY;
+    if (failed) {
+      const recover = failBranch(branchFailures[0][1]);
+      Date.now = () => at;
+      await tick();
+      draw(view);
+      assert.ok(globalThis.ids.includes(`${CARD}-pr`));
+      recover();
+      at += SOON;
+    }
+    prs.feature = [];
+    Date.now = () => at;
+    await tick();
+    draw(view);
+    assert.equal(readsOf("feature"), failed ? 3 : 2);
     assert.deepEqual(cardIds(), []);
     assert.deepEqual(marks(CARD), []);
     assert.ok(globalThis.ids.includes(`line-${TREE}`));
-    assert.ok(!globalThis.texts.some(([, text]) => /gh|auth|ENOENT|html/i.test(text)));
+    assert.ok(!Object.hasOwn(store.get(PULLS), FEATURE_PR));
     assert.doesNotMatch(globalThis.labels.get(`line-${TREE}`), /412/);
   });
 }
