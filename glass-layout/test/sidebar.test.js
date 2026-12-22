@@ -2987,15 +2987,17 @@ test("a local pull request card shows its author's face at the right end of its 
   assert.ok(at(`${CARD}-machine`) >= 0 && at(`${CARD}-machine`) === at(`${CARD}-author`) - 1);
 });
 
-test("a local card for a pull request that asks for Mike's review shows its author's face and no review word", async () => {
+test("a local card for a pull request that asks for Mike's review shows its author's face, no review word, and its reviewers on its third row", async () => {
   feedFixture();
+  prs.asked = [open(101, { headRefName: "asked", title: "Change asked", author: { login: "sam" }, ...FOUR })];
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const id = cardOf("asked");
+  const id = cardOf("asked"), [line, place, pull] = rowsOf(id);
   assert.ok(globalThis.labels.get(id).startsWith(REASON.asked));
-  assert.ok(onlyAuthor(id, kids(rowsOf(id)[1]).at(-1)));
+  assert.ok(onlyAuthor(id, kids(place).at(-1)));
   assert.ok(!globalThis.ids.includes(`${id}-review`));
+  for (const n of [0, 1, 2, 3]) assert.ok(holds(pull, `${id}-face-${n}`) && !holds(line, `${id}-face-${n}`) && !holds(place, `${id}-face-${n}`), String(n));
 });
 
 test("a pull request with no pane whose head branch GitHub does not name shows its repo name alone in the second row, with no branch glyph", async () => {

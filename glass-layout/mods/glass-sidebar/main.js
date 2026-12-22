@@ -472,7 +472,7 @@ export default class GlassSidebar extends View {
     const main = card.url ? (card.branch ? false : null) : card.main, end = card.pr ? this.authorEnd(t, card, id) : null;
     return h_flex().id(`${id}-branch`).gap(5).items_center().text_size(11).text_color(t.dim)
       .child(div().min_w(0).max_w(110).truncate().font_medium().child(card.name))
-      .when(main !== null, el => el.child(h_flex().id(`${id}-checkout`).flex_1().min_w(0).gap(5).items_center()
+      .when(main !== null, el => el.child(h_flex().id(`${id}-checkout`).flex_1().min_w(10).gap(5).items_center()
         .child(this.checkoutMark(t, main))
         .child(div().flex_1().min_w(0).truncate().child(card.branch ?? (card.lead?.detached ? "detached" : "")))))
       .when(Boolean(this.machineOf(card)), el => el.when(card.main === null, el => el.child(div().flex_1())).child(this.machineTag(t, id, card)))
