@@ -21,7 +21,7 @@ const WORDS = { mine: "author:@me", review: "review-requested:@me" };
 const find = (kind, after = "") => `search(query: "is:pr is:open archived:false ${WORDS[kind]} sort:updated-desc", type: ISSUE, first: ${CAP}${after}) { issueCount pageInfo { endCursor hasNextPage } nodes { ... on PullRequest { ${NODE} } } }`;
 export const QUERY = `query { viewer { login } mine: ${find("mine")} review: ${find("review")} }`;
 export const PAGES = Object.fromEntries(KINDS.map(kind => [kind, `query($after: String) { page: ${find(kind, ", after: $after")} }`]));
-const THREADS = "reviewThreads(first: 100) { totalCount nodes { isResolved } }";
+const THREADS = "reviewThreads(first: 100) { totalCount nodes { isResolved comments(first: 1) { nodes { author { login } } } } }";
 const ASK = (pr, i) => `p${i}: node(id: $i${i}) { ... on PullRequest { ${THREADS}${pr.fork ? "" : ` headRef { compare(headRef: $b${i}) { aheadBy } }`} } }`;
 export const detailsQuery = prs => `query(${prs.map((pr, i) => pr.fork ? `$i${i}: ID!` : `$i${i}: ID!, $b${i}: String!`).join(", ")}) { ${prs.map(ASK).join(" ")} }`;
 const PULL = /^https:\/\/[^\s/?#@\\]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
@@ -166,6 +166,21 @@ export const batches = (first, all) => {
 
 export const askable = prs => [...new Map(prs.filter(pr => pr?.url && pr.id && (pr.fork || pr.base)).map(pr => [pr.url, pr])).values()];
 
+export const loginKey = name => named(name)?.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "") || null;
+
+function addressedOf(nodes) {
+  const open = new Set(), done = new Set();
+  for (const t of nodes) {
+    const first = Array.isArray(t?.comments?.nodes) ? t.comments.nodes[0] : null;
+    if (typeof t?.isResolved !== "boolean" || !first || typeof first !== "object" || !Object.hasOwn(first, "author")) return null;
+    const who = loginKey(first.author?.login);
+    if (who) (t.isResolved ? done : open).add(who);
+  }
+  return [...done].filter(who => !open.has(who));
+}
+
+export const addressedBy = (addressed, r) => ["commented", "changes"].includes(r.state) && r.team !== true && Array.isArray(addressed) && addressed.includes(loginKey(r.name));
+
 export function readDetails(text, asked) {
   const data = JSON.parse(text)?.data;
   if (!data || typeof data !== "object") throw new TypeError("gh did not read pull request details");
@@ -173,13 +188,14 @@ export function readDetails(text, asked) {
     const node = data[`p${i}`], threads = node?.reviewThreads;
     if (!node || typeof node !== "object") return [];
     const whole = Array.isArray(threads?.nodes) && threads.totalCount === threads.nodes.length;
-    return [[pr.url, { threads: whole ? threads.nodes.filter(t => t?.isResolved === false).length : null, behind: count(node.headRef?.compare?.aheadBy) }]];
+    return [[pr.url, { threads: whole ? threads.nodes.filter(t => t?.isResolved === false).length : null, behind: count(node.headRef?.compare?.aheadBy), addressed: whole ? addressedOf(threads.nodes) : null }]];
   }));
 }
 
 export function detailOf(saved, url) {
   const seen = saved && typeof saved === "object" && typeof url === "string" && Object.hasOwn(saved, url) ? saved[url] : null;
-  return { threads: count(seen?.threads), behind: count(seen?.behind) };
+  const addressed = Array.isArray(seen?.addressed) && seen.addressed.every(who => loginKey(who) === who) ? [...seen.addressed] : null;
+  return { threads: count(seen?.threads), behind: count(seen?.behind), addressed };
 }
 
 export class Pulls {

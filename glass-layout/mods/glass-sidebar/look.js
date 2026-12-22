@@ -103,7 +103,7 @@ const REVIEW = { approved: "approved", changes: "requested changes", commented: 
 const DOT = { approved: "ansi2", changes: "ansi1", commented: "ansi4", waiting: "ansi3" };
 
 export const prLabel = pr => `Pull request #${pr.number}, ${pr.draft ? "draft" : "ready for review"}`;
-export const faceLabel = r => `${r.name}, ${REVIEW[r.state]}`;
+export const faceLabel = r => `${r.name}, ${REVIEW[r.state]}${r.addressed ? ", comments addressed" : ""}`;
 
 export function initials(name) {
   const words = name.split(/[\s._-]+|(?<=\p{Ll})(?=\p{Lu})/u).filter(Boolean);
@@ -132,7 +132,7 @@ export const authorFace = (t, pr, id) => pr.author ? face(t, pr.author, pr.autho
 
 export function reviewerFace(t, r, id) {
   return face(t, r.name, r.avatar, id, faceLabel(r)).ml(-3)
-    .child(div().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[DOT[r.state]]).border_1().border_color(t.popover));
+    .child(div().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[r.addressed ? "ansi8" : DOT[r.state]]).border_1().border_color(t.popover));
 }
 
 export function reviewerFaces(t, pr, id) {

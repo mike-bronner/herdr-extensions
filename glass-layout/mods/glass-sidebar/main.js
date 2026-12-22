@@ -4,7 +4,7 @@ import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCo
 import { COLORS, EDGE, FILTERS, PILL, SIDEBAR, TOP as TOP_BLOCK, age, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil, worktreeMark } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
-import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf } from "./pulls.js";
+import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
 import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, question, spaceAt, worktreeRoot, worktreeable } from "./clones.js";
@@ -694,7 +694,10 @@ export default class GlassSidebar extends View {
     const where = places(all, ps);
     const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
     const saved = shared(PULLS), faces = shared(AVATARS), details = shared(DETAILS);
-    const dressed = pr => pr && { ...pr, ...detailOf(details, pr.url), authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r) })) };
+    const dressed = pr => {
+      const seen = pr && detailOf(details, pr.url);
+      return pr && { ...pr, ...seen, authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
+    };
     const prOf = (repo, branch) => dressed(pullOf(saved, repo, branch));
     const search = searchOf(shared(SEARCH)), away = { ...search, mine: search.mine.map(dressed), review: search.review.map(dressed) };
     this.many = machines().filter(m => m.layout !== "unavailable").length > 1;

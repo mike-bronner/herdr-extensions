@@ -67,9 +67,9 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -4522,13 +4522,13 @@ test("readDetails counts unresolved threads only when GitHub listed them all, re
     p2: null,
     p3: { reviewThreads: thread(), headRef: { compare: { aheadBy: 0 } } },
   } }), asked);
-  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3 }, [urlOf(2)]: { threads: null, behind: null }, [urlOf(4)]: { threads: 0, behind: 0 } });
+  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3, addressed: null }, [urlOf(2)]: { threads: null, behind: null, addressed: null }, [urlOf(4)]: { threads: 0, behind: 0, addressed: [] } });
   for (const bad of ["<html>", "{}", JSON.stringify({ data: null }), JSON.stringify({ data: 3 })]) assert.throws(() => readDetails(bad, asked), bad);
-  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3 });
+  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3, addressed: null });
   for (const saved of [null, "x", {}, { [urlOf(1)]: { threads: -1, behind: 1.5 } }, { [urlOf(1)]: { threads: "2", behind: null } }]) {
-    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null }, JSON.stringify(saved));
+    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null, addressed: null }, JSON.stringify(saved));
   }
-  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null });
+  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null, addressed: null });
 });
 
 for (const [why, stdout] of [["prints nothing", ""], ["prints no JSON", "<html>"], ["prints JSON with no data", JSON.stringify({ errors: [{ message: "Could not resolve" }] })]]) {
@@ -4553,7 +4553,7 @@ test("a details call that exits non-zero with an error for one pull request keep
   await shownCard();
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0][0].filter((a) => /^i\d=/.test(a)), ["i0=PR_412", "i1=PR_7"]);
-  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7 } });
+  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7, addressed: null } });
   for (const words of [...counted("threads", 2), ...counted("behind", 7)]) assert.ok(globalThis.labels.get(CARD).includes(words), words);
   for (const words of [...counted("threads", 0, 1, 2), ...counted("behind", 0, 1, 7)]) assert.ok(!globalThis.labels.get(away(7)).includes(words), words);
 });
@@ -4639,6 +4639,134 @@ test("the hover overlay names the shared details in its card's spoken label and 
   draw(view);
   for (const words of [...counted("threads", 4), ...counted("behind", 6), issueWords({ issue: issue(99) })]) assert.ok(globalThis.labels.get(CARD).includes(words), words);
   assert.deepEqual([lookups.length, searches.length, asks.length], [0, 0, 0]);
+});
+
+const by = (login, isResolved) => ({ isResolved, comments: { nodes: [{ author: login === null ? null : { login } }] } });
+const startedBy = (...list) => ({ reviewThreads: { totalCount: list.length, nodes: list }, headRef: { compare: { aheadBy: 0 } } });
+const badges = (id, n) => Array.from({ length: n }, (_, i) => without(globalThis.logs.get(`${id}-face-${i}-badge`)));
+const faceLabels = (id, n) => Array.from({ length: n }, (_, i) => globalThis.labels.get(`${id}-face-${i}`));
+const FOUR_NAMES = [["ada", "approved"], ["bob", "changes"], ["cy", "commented"], ["dee", "waiting"]];
+
+test("readDetails names each reviewer whose own threads are all resolved, lets a thread with no author match nobody, and knows no one when a thread's author or state is unknown or GitHub held back threads", () => {
+  const asked = [1, 2, 3, 4, 5].map((n) => ({ url: urlOf(n) }));
+  const read = readDetails(JSON.stringify({ data: {
+    p0: startedBy(by("Ada", true), by("ada", true), by("bob", true), by("bob", false), by("coderabbitai", true), by(null, false), by("cy", false)),
+    p1: { reviewThreads: { totalCount: 101, nodes: [by("ada", true)] }, headRef: null },
+    p2: startedBy(by("ada", true), { isResolved: true }),
+    p3: startedBy(by("ada", true), { comments: { nodes: [{ author: { login: "bob" } }] } }),
+    p4: startedBy(by("ada", true), { isResolved: true, comments: { nodes: [] } }),
+  } }), asked);
+  assert.deepEqual(read[urlOf(1)].addressed.sort(), ["ada", "coderabbitai"]);
+  for (const n of [2, 3, 4, 5]) assert.equal(read[urlOf(n)].addressed, null, n);
+});
+
+test("a reviewer counts as addressed only when they commented or requested changes and their login matches in any letter case, with or without an app/ prefix or a [bot] suffix", () => {
+  const addressed = ["coderabbitai", "copilot", "ada"];
+  for (const name of ["coderabbitai", "CodeRabbitAI", "app/coderabbitai", "App/CodeRabbitAI", "coderabbitai[bot]", "Copilot[bot]", "app/copilot", "ADA"]) {
+    for (const state of ["commented", "changes"]) assert.equal(addressedBy(addressed, { name, state }), true, `${name} ${state}`);
+    for (const state of ["approved", "waiting"]) assert.equal(addressedBy(addressed, { name, state }), false, `${name} ${state}`);
+  }
+  for (const name of ["bob", "[bot]", "app/", "", "ada-two"]) assert.equal(addressedBy(addressed, { name, state: "commented" }), false, name);
+  assert.equal(addressedBy(addressed, { name: "ada", state: "commented", team: true }), false);
+  for (const none of [null, undefined, "ada", {}]) assert.equal(addressedBy(none, { name: "ada", state: "commented" }), false, JSON.stringify(none));
+  assert.equal(loginKey("app/Copilot[bot]"), "copilot");
+});
+
+test("saved details keep who is addressed only as a list of plain lowercase logins, and details saved without that list know no one", () => {
+  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 0, behind: 0, addressed: ["ada", "coderabbitai"] } }, urlOf(1)).addressed, ["ada", "coderabbitai"]);
+  for (const addressed of [undefined, null, "ada", [3], ["Ada"], ["app/ada"], ["ada[bot]"], [""]]) {
+    assert.equal(detailOf({ [urlOf(1)]: { threads: 0, behind: 0, addressed } }, urlOf(1)).addressed, null, JSON.stringify(addressed));
+  }
+});
+
+test("on a local card, a reviewer who requested changes or commented and whose own threads are all resolved gets a gray dot, unlike any of the four, and a spoken label that says so, while approved and waiting keep theirs", async () => {
+  prs.feature = [open(412, FOUR)];
+  threads.PR_412 = startedBy(by("ada", true), by("bob", true), by("cy", true), by("dee", true));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const before = badges(CARD, 4);
+  assert.equal(new Set(before).size, 4);
+  await tick();
+  draw(view);
+  const after = badges(CARD, 4);
+  assert.equal(after[1], after[2]);
+  assert.ok(!before.includes(after[1]));
+  assert.deepEqual([after[0], after[3]], [before[0], before[3]]);
+  const labels = faceLabels(CARD, 4);
+  FOUR_NAMES.forEach(([name, state], i) => assert.equal(labels[i], faceLabel({ name, state, addressed: i === 1 || i === 2 }), name));
+  assert.notEqual(faceLabel({ name: "bob", state: "changes", addressed: true }), faceLabel({ name: "bob", state: "changes" }));
+  assert.ok(globalThis.labels.get(CARD).includes(labels[1]) && globalThis.labels.get(CARD).includes(labels[2]));
+});
+
+test("a reviewer keeps their dot with an unresolved thread of their own or with no thread of their own, whatever the other reviewers' threads and a deleted account's thread look like", async () => {
+  prs.feature = [open(412, FOUR)];
+  threads.PR_412 = startedBy(by("bob", true), by("bob", false), by("ada", true), by("dee", true), by("eve", true), by(null, true));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const [before, spoken] = [badges(CARD, 4), faceLabels(CARD, 4)];
+  await tick();
+  draw(view);
+  assert.ok(lookups.length > 0);
+  assert.deepEqual(badges(CARD, 4), before);
+  assert.deepEqual(faceLabels(CARD, 4), spoken);
+});
+
+for (const [why, answer] of [
+  ["GitHub held back threads", () => { threads.PR_412 = { reviewThreads: { totalCount: 101, nodes: [by("bob", true), by("cy", true)] }, headRef: null }; }],
+  ["the details call failed", () => { globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: error" }) : real(command, args, options)))(globalThis.host.exec); }],
+]) {
+  test(`every reviewer keeps their dot and spoken label when ${why}`, async () => {
+    prs.feature = [open(412, FOUR)];
+    answer();
+    const { view, tick } = await mount();
+    await tick();
+    draw(view);
+    const [before, spoken] = [badges(CARD, 4), faceLabels(CARD, 4)];
+    await tick();
+    draw(view);
+    assert.ok(lookups.length > 0);
+    assert.deepEqual(badges(CARD, 4), before);
+    assert.deepEqual(faceLabels(CARD, 4), spoken);
+  });
+}
+
+test("the hover overlay keeps every dot and spoken label from details saved without the addressed list, and grays a dot from details saved with it", async () => {
+  store.set(PULLS, { [FEATURE_PR]: readPull(JSON.stringify([open(412, FOUR)]), "feature") });
+  store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 0, behind: 0 } });
+  shownLayout = tree(RAIL);
+  const old = await mount("peek", { overlay: "o1" });
+  await old.tick();
+  draw(old.view);
+  const [before, spoken] = [badges(CARD, 4), faceLabels(CARD, 4)];
+  assert.equal(new Set(before).size, 4);
+  FOUR_NAMES.forEach(([name, state], i) => assert.equal(spoken[i], faceLabel({ name, state }), name));
+  store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 0, behind: 0, addressed: ["bob"] } });
+  draw(old.view);
+  const after = badges(CARD, 4);
+  assert.ok(!before.includes(after[1]));
+  assert.deepEqual([after[0], after[2], after[3]], [before[0], before[2], before[3]]);
+  assert.equal(lookups.length, 0);
+});
+
+test("on cards on GitHub only and on local cards alike, a bot or person matches their threads across the login forms each route returns", async () => {
+  prs.feature = [open(412, { latestReviews: [review("app/coderabbitai", "COMMENTED"), review("Copilot[bot]", "CHANGES_REQUESTED"), review("ada", "COMMENTED")] })];
+  threads.PR_412 = startedBy(by("CodeRabbitAI", true), by("copilot", true));
+  found.mine = [mine(7, { latestReviews: [review("coderabbitai", "COMMENTED"), review("Ada", "CHANGES_REQUESTED"), review("bob", "COMMENTED")] })];
+  threads.PR_7 = startedBy(by("coderabbitai", true), by("ada", true), by("bob", false));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const before = { local: badges(CARD, 3), away: badges(away(7), 3) };
+  await tick();
+  draw(view);
+  const local = badges(CARD, 3), remote = badges(away(7), 3);
+  assert.equal(new Set([local[0], local[1], remote[0], remote[1]]).size, 1);
+  assert.ok(![...before.local, ...before.away].includes(local[0]));
+  assert.deepEqual([local[2], remote[2]], [before.local[2], before.away[2]]);
+  assert.equal(faceLabels(away(7), 3)[0], faceLabel({ name: "coderabbitai", state: "commented", addressed: true }));
+  assert.equal(faceLabels(CARD, 3)[1], faceLabel({ name: "Copilot[bot]", state: "changes", addressed: true }));
 });
 
 test("no card opens a full card or action lane by keyboard: Up and Down walk the cards and headings, Right and Left on a card stay on it, and Enter opens the card", async () => {
