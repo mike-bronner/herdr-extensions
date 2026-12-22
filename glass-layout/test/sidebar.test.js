@@ -69,7 +69,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, ageWords, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
@@ -1024,16 +1024,17 @@ test("a draft pull request's pill is drawn apart from a ready one's, and its spo
   assert.notEqual(globalThis.labels.get(id), readyLabel);
 });
 
-test("every reviewer face after the first, of the same status or not, is drawn over a parting of its own that holds only it, and the first face has none", async () => {
+test("every reviewer face, of the same status as its neighbour or not, is its own entry in the faces row with its own ring, and no entry holds another reviewer's face or ring", async () => {
   prs.feature = [open(412, { latestReviews: [review("ada", "APPROVED"), review("bob", "APPROVED"), review("cy", "COMMENTED")] })];
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  assert.ok(!globalThis.ids.includes(`${CARD}-face-0-gap`));
-  for (const i of [1, 2]) {
-    const gap = globalThis.logs.get(`${CARD}-face-${i}-gap`);
-    assert.deepEqual([0, 1, 2].filter((n) => holds(gap, `${CARD}-face-${n}`)), [i]);
-  }
+  const entries = kids(globalThis.logs.get(`${CARD}-faces`));
+  assert.equal(entries.length, 3);
+  entries.forEach((entry, i) => {
+    assert.deepEqual([0, 1, 2].filter((n) => holds(entry, `${CARD}-face-${n}`)), [i]);
+    assert.deepEqual([0, 1, 2].filter((n) => holds(entry, `${CARD}-face-${n}-ring`)), [i]);
+  });
   const shown = [0, 1, 2].map((i) => without(globalThis.logs.get(`${CARD}-face-${i}-ring`)));
   assert.ok(shown[0] === shown[1] && shown[1] !== shown[2]);
 });
@@ -1840,11 +1841,27 @@ test("on both Glass themes a project mark's letter and a reviewer's initials pas
       assert.ok(contrast(ink, fill) >= 4.5, `${name} mark ${color}: ${ink} on ${fill} is ${contrast(ink, fill).toFixed(2)}:1`);
     }
     for (const who of ["a", "b", "c", "d", "e", "f"]) {
-      const [fill, ink] = paint(reviewerFace(t, { name: who, state: "approved" }, `face-${who}`));
+      reviewerFace(t, { name: who, state: "approved" }, `face-${who}`);
+      const [fill, ink] = paint({ __log: globalThis.logs.get(`face-${who}`) });
       faces.add(fill);
       assert.ok(contrast(ink, fill) >= 4.5, `${name} face ${who}: ${ink} on ${fill} is ${contrast(ink, fill).toFixed(2)}:1`);
     }
     assert.equal(faces.size, PALETTE.length);
+  }
+});
+
+test("on both Glass themes every reviewer status ring, the addressed gray included, passes 3:1 on each card ground and on the gap around the photo", () => {
+  const mix = (top, ground) => {
+    const alpha = top.length === 9 ? parseInt(top.slice(7), 16) / 255 : 1;
+    return `#${[1, 3, 5].map((i) => Math.round(alpha * parseInt(top.slice(i, i + 2), 16) + (1 - alpha) * parseInt(ground.slice(i, i + 2), 16)).toString(16).padStart(2, "0")).join("")}`;
+  };
+  for (const name of ["light", "dark"]) {
+    const theme = JSON.parse(readFileSync(new URL(`../themes/glass-${name}.json`, import.meta.url), "utf8"));
+    const t = { ...theme.colors, ...Object.fromEntries(theme.ansi.map((c, i) => [`ansi${i}`, c])) };
+    const grounds = [t.surface, mix(t.raised, t.chrome.slice(0, 7)), t.raised_current, t.popover];
+    const tones = ["approved", "changes", "commented", "waiting"].flatMap((state) => [{ state }, { state, addressed: true }]).map((r) => ringTone(t, { name: "ada", ...r }));
+    assert.equal(new Set(tones).size, 5);
+    for (const tone of tones) for (const ground of grounds) assert.ok(contrast(tone, ground) >= 3, `${name} ${tone} on ${ground} is ${contrast(tone, ground).toFixed(2)}:1`);
   }
 });
 
