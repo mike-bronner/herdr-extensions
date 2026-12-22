@@ -112,8 +112,8 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   const asked = new Set(away.review.map(pr => pr.url)), own = new Set(away.mine.map(pr => pr.url)), seen = new Set();
   const sideOf = pr => asked.has(pr.url) && !own.has(pr.url) && !(away.me && pr.author === away.me) ? "review" : "mine";
   const me = away.me?.toLowerCase();
-  const handedOf = pr => Boolean(me) && (own.has(pr.url) || pr.author?.toLowerCase() === me) && Array.isArray(pr.assignees) && pr.assignees.length > 0
-    && pr.assignees.every(login => login.toLowerCase() !== me);
+  const handedOf = pr => Boolean(me) && (own.has(pr.url) || pr.author?.toLowerCase() === me) && Array.isArray(pr.assignees)
+    && pr.assignees.some(login => login.toLowerCase() !== me);
   for (const card of feed.values()) {
     if (card.pr.url) seen.add(card.pr.url);
     Object.assign(card, { kind: sideOf(card.pr), lead: leadOf(card.rows), handed: handedOf(card.pr) });
