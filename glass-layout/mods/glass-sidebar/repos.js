@@ -54,7 +54,7 @@ export function places(spaces, panes) {
   for (const p of panes) {
     const s = spaceOf.get(p.tab);
     const cwd = s && (p.cwd || first.get(s.id) || s.folder);
-    if (cwd) out.set(p.pane, { machine: s.machine ?? null, cwd, key: placeKey(s.machine, cwd) });
+    if (cwd) out.set(p.pane, { machine: s.machine ?? null, cwd, key: placeKey(s.machine, cwd), branch: p.branch ?? null });
   }
   return out;
 }
@@ -65,7 +65,7 @@ function due(wanted, known, pending, ready) {
   for (const key of known.keys()) if (!wanted.has(key)) known.delete(key);
   return [...wanted.values()].filter(w => {
     const n = busy.get(w.machine) ?? 0;
-    if (pending.has(w.key) || n >= AT_ONCE || !ready(known.get(w.key))) return false;
+    if (pending.has(w.key) || n >= AT_ONCE || !ready(known.get(w.key), w)) return false;
     busy.set(w.machine, n + 1);
     pending.set(w.key, w.machine);
     return true;
@@ -92,13 +92,14 @@ export class Checkouts {
   }
 
   take(where, now) {
-    const wanted = new Map([...where.values()].map(w => [w.key, w]));
-    return due(wanted, this.known, this.pending, seen => !seen || (!seen.sure && now - seen.at >= RETRY));
+    const wanted = new Map();
+    for (const w of where.values()) if (!wanted.get(w.key)?.branch) wanted.set(w.key, w);
+    return due(wanted, this.known, this.pending, (seen, w) => !seen || (!seen.sure && now - seen.at >= RETRY) || Boolean(w.branch && w.branch !== seen.branch));
   }
 
-  async look({ machine, cwd, key }) {
+  async look({ machine, cwd, key, branch: live }) {
     const git = args => exec("git", args, { cwd, on: machine, timeout: WAIT });
-    const done = { checkout: null, sure: false, at: Date.now() };
+    const done = { checkout: null, sure: false, at: Date.now(), branch: live ?? null }, before = this.known.get(key);
     try {
       const all = await Promise.allSettled([
         git(["rev-parse", "--path-format=absolute", "--show-toplevel"]),
@@ -122,7 +123,7 @@ export class Checkouts {
         }
       }
     } catch {}
-    this.known.set(key, done);
+    this.known.set(key, !done.sure && !done.checkout && before?.checkout ? { ...done, checkout: before.checkout } : done);
     this.pending.delete(key);
   }
 }

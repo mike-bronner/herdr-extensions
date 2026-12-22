@@ -84,14 +84,16 @@ const RAIL = { size: { px: 76 } };
 const SHOP = '[null,"/r/shop/.git"]', MAIN = '[null,"/r/shop"]', TREE = '[null,"/wt/shop/feature"]';
 const checkouts = { "/r/shop": { repo: SHOP, name: "shop", id: MAIN, main: true, branch: "main" }, "/wt/shop/feature": { repo: SHOP, name: "shop", id: TREE, main: false, branch: "feature" } };
 const NOT_GIT = { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
+const remoteRead = (args, text) => args.length === 2 && args[1] === "-v" ? text : [...new Set(text.split("\n").map((l) => l.split(/\s/)[0]).filter(Boolean))].map((name) => `${name}\n`).join("");
+const linksRead = (args, text) => args.join(" ") === `config -z --get-regexp ${LINKS}` ? text : text.replaceAll("\n", " ").replaceAll("\0", "\n");
 const porcelain = (hit) => Object.values(repos).filter((r) => r.common === hit.common).sort((a, b) => (b.dir === b.common) - (a.dir === a.common))
   .map((r) => `worktree ${r.top}\0HEAD 0123\0${r.head ? `branch ${r.head}` : "detached"}\0\0`).join("");
 const gitAnswer = (args, hit) => {
   if (!hit) return NOT_GIT;
   if (args[0] === "worktree") return { code: 0, stdout: porcelain(hit), stderr: "" };
   if (args[0] === "symbolic-ref") return hit.head ? { code: 0, stdout: `${hit.head}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
-  if (args[0] === "remote") return { code: 0, stdout: hit.remotes ?? "", stderr: "" };
-  if (args[0] === "config") return hit.links ? { code: 0, stdout: hit.links, stderr: "" } : { code: 1, stdout: "", stderr: "" };
+  if (args[0] === "remote") return { code: 0, stdout: remoteRead(args, hit.remotes ?? ""), stderr: "" };
+  if (args[0] === "config") return hit.links ? { code: 0, stdout: linksRead(args, hit.links), stderr: "" } : { code: 1, stdout: "", stderr: "" };
   return { code: 0, stdout: args.includes("--show-toplevel") ? `${hit.top}\n` : `${hit.dir}\n${hit.common}\n`, stderr: "" };
 };
 
@@ -4710,7 +4712,7 @@ function gitDouble(state = {}) {
     if (!s.mapped && args.some((a) => a === "--track" || a.startsWith("--set-upstream-to"))) return { code: 128, stdout: "", stderr: "fatal: cannot set up tracking information; starting point is not a branch" };
     if (command === "test") return { code: s.exists ? 0 : 1, stdout: "", stderr: "" };
     if (verb === "worktree" && args[1] === "list") return ok(porcelain(s.trees[options.cwd] ?? []));
-    if (verb === "remote") return ok(s.remotes[options.cwd] ?? "");
+    if (verb === "remote") return ok(remoteRead(args, s.remotes[options.cwd] ?? ""));
     if (verb === "rev-parse" && args.includes("--show-toplevel")) return ok(`${s.tops[options.cwd]}\n`);
     if (verb === "fetch" && args.includes("--porcelain")) {
       return s.remote ? ok(`* ${"0".repeat(40)} ${s.remote} FETCH_HEAD\n`) : { code: 128, stdout: "", stderr: `fatal: couldn't find remote ref ${args.at(-1)}` };
@@ -4721,16 +4723,18 @@ function gitDouble(state = {}) {
       return sha ? ok(`${sha}\n`) : { code: 1, stdout: "", stderr: "" };
     }
     if (verb === "config" && args.includes("--get-regexp")) {
-      const urls = (s.remotes[options.cwd] ?? "").split("\n").filter((l) => l.endsWith("(fetch)")).map((l) => [`remote.${l.split(/\s+/)[0]}.url`, l.split(/\s+/)[1]]);
+      const urls = (s.remotes[options.cwd] ?? "").split("\n").filter((l) => l.split(/\s+/)[2] === "(fetch)").map((l) => [`remote.${l.split(/\s+/)[0]}.url`, l.split(/\s+/)[1]]);
       const all = [...urls, ...Object.entries(s.config)].filter(([key]) => new RegExp(args.at(-1)).test(key));
-      return all.length ? ok(all.map(([key, value]) => `${key}\n${value}\0`).join("")) : { code: 1, stdout: "", stderr: "" };
+      return all.length ? ok(linksRead(args, all.map(([key, value]) => `${key}\n${value}\0`).join(""))) : { code: 1, stdout: "", stderr: "" };
     }
     if (verb === "merge-base") {
       const [older, newer] = args.slice(2);
       return { code: older === newer || s.older.some(([a, b]) => a === older && b === newer) ? 0 : 1, stdout: "", stderr: "" };
     }
-    if (verb === "config" && args[1] === "--get") return Object.hasOwn(s.config, args[2]) ? ok(`${s.config[args[2]]}\n`) : { code: 1, stdout: "", stderr: "" };
+    if (verb === "config" && args[1] === "--add") s.config[args[2]] = Object.hasOwn(s.config, args[2]) ? `${s.config[args[2]]}\n${args[3]}` : args[3];
+    if (verb === "config" && (args[1] === "--get" || args[1] === "--get-all")) return Object.hasOwn(s.config, args[2]) ? ok(`${s.config[args[2]]}\n`) : { code: 1, stdout: "", stderr: "" };
     if (verb === "config" && args[1] === "--replace-all") s.config[args[2]] = args[3];
+    if (verb === "config" && args[1] === "--unset-all") { if (!Object.hasOwn(s.config, args[2])) return { code: 5, stdout: "", stderr: "" }; delete s.config[args[2]]; }
     if (verb === "branch" && s.locals) s.locals[args.at(-2)] = args.at(-1);
     return ok();
   };
@@ -5146,6 +5150,7 @@ const linksText = (entries) => Object.entries(entries).map(([key, value]) => `${
 const TRACK = (name = "fix/parser", remote = FORK_URL, merge = "refs/heads/fix/parser") => ({ [`branch.${name}.remote`]: remote, [`branch.${name}.merge`]: merge });
 const TRACK_WRITES = (name = "fix/parser", remote = FORK_URL) => [["config", "--replace-all", `branch.${name}.remote`, remote], ["config", "--replace-all", `branch.${name}.merge`, "refs/heads/fix/parser"]];
 const callOf = (git, verb, second) => git.calls.find(([, args]) => args[0] === verb && (second === undefined || args[1] === second));
+const pushes = (note) => / git push (\S+) HEAD:fix\/parser$/m.exec(note.body)?.[1] ?? null;
 const touches = (git, pattern) => git.calls.some(([, args]) => args.some((a) => pattern.test(a)));
 
 const questions = () => Object.entries(store.get(OPENING) ?? {}).filter(([, saved]) => typeof saved.asking === "string");
@@ -5213,6 +5218,7 @@ test("a local branch is a fork pull request's branch when it tracks that branch 
     ["tracks a folder", linksText(TRACK("fix/parser", "/srv/web"))],
     ["sets only merge", linksText({ "branch.fix/parser.merge": "refs/heads/fix/parser" })],
     ["sets two remotes", `${linksText(TRACK("fix/parser", "fork"))}branch.fix/parser.remote\norigin\0`],
+    ["sets two merges", `${linksText(TRACK("fix/parser", "fork"))}branch.fix/parser.merge\nrefs/heads/other\0`],
   ]) assert.equal(is(text, local, held), false, why);
   assert.equal(pullBranch(pr, "fix/parser", undefined, ["acme/web", "octo/web"]), false);
   assert.equal(pullBranch({ head: null, branch: "fix/parser" }, "fix/parser", null, ["acme/web"]), false);
@@ -5232,7 +5238,7 @@ test("the address of the repo that holds a fork's branch is the base repo's addr
 test("a click on a fork's card whose clone has no remote for the fork fetches the author's branch from the fork's address with no destination, writes its tracking first, makes the branch under its own name at the fetched commit, adds its worktree and opens one new space there", async () => {
   const { git, view } = await clickFork({});
   assert.deepEqual(opened, []);
-  assert.deepEqual(git.verbs(), ["check-ref-format", "check-ref-format", "worktree list", "config", "remote", "rev-parse", "rev-parse", "test", "fetch", "rev-parse", "config", "config", "branch", "worktree add"]);
+  assert.deepEqual(git.verbs(), ["check-ref-format", "check-ref-format", "worktree list", "config", "remote", "rev-parse", "rev-parse", "test", "fetch", "rev-parse", "config", "config", "config", "config", "branch", "worktree add"]);
   assert.deepEqual(callOf(git, "check-ref-format")[1], ["check-ref-format", "refs/heads/fix/parser"]);
   assert.deepEqual(callOf(git, "fetch").slice(1), [["fetch", "--porcelain", "--no-tags", FORK_URL, "refs/heads/fix/parser"], WEB, FETCH]);
   assert.deepEqual(configWrites(git), TRACK_WRITES());
@@ -5321,11 +5327,13 @@ test("a local branch of the same name that is not the pull request's stays untou
     assert.ok(!touches(git, /refs\/remotes|:refs|^\+/), why);
     assert.ok(!git.verbs().some((v) => ["merge", "update-ref"].includes(v)) && !forced(git), why);
     assert.deepEqual(commands, [["space.new", { folder: OCTO_TREE, machine: "" }]], why);
+    assert.deepEqual(notes.map(pushes), [source], why);
   }
   const prefixed = await clickFork({ locals: { "fix/parser": LOCAL, "octo/fix/parser": PUSHED }, config: { ...TRACK("fix/parser", "origin"), ...TRACK("octo/fix/parser") } });
   assert.deepEqual(callOf(prefixed.git, "worktree", "add")[1], ["worktree", "add", OCTO_TREE, "octo/fix/parser"]);
   assert.ok(!prefixed.git.verbs().includes("branch"));
   assert.deepEqual(configWrites(prefixed.git), []);
+  assert.deepEqual(notes.map(pushes), [FORK_URL]);
   assert.deepEqual(commands, [["space.new", { folder: OCTO_TREE, machine: "" }]]);
   const alone = await clickFork({ locals: { "octo/fix/parser": PUSHED }, config: TRACK("octo/fix/parser") });
   assert.deepEqual(callOf(alone.git, "worktree", "add")[1], ["worktree", "add", OCTO_TREE, "octo/fix/parser"]);
@@ -5335,6 +5343,7 @@ test("a local branch of the same name that is not the pull request's stays untou
   assert.deepEqual(callOf(stranger.git, "branch")[1], ["branch", "--no-track", "fix/parser", PUSHED]);
   assert.equal(stranger.git.state.locals["octo/fix/parser"], LOCAL);
   assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  assert.deepEqual(notes, []);
   const config = { ...TRACK("fix/parser", "origin"), ...TRACK("octo/fix/parser", "origin", "refs/heads/main") };
   const both = await clickFork({ locals: { "fix/parser": LOCAL, "octo/fix/parser": LOCAL }, config: { ...config } });
   assert.ok(!both.git.verbs().some((v) => ["fetch", "worktree add", "merge", "update-ref", "branch"].includes(v)));
@@ -5373,7 +5382,7 @@ test("when a fork's branch was made but its worktree was not, the next click fin
     assert.ok(!git.verbs().includes("branch"), name);
     assert.deepEqual(callOf(git, "worktree", "add")[1], ["worktree", "add", folder, name], name);
     assert.deepEqual(configWrites(git), [], name);
-    assert.deepEqual(notes, [], name);
+    assert.deepEqual(notes.map(pushes), name === "fix/parser" ? [] : [FORK_URL], name);
     assert.deepEqual(commands, [["space.new", { folder, machine: "" }]], name);
   }
 });
@@ -5529,6 +5538,68 @@ test("a fork's worktree with no pane, in a repo open in Herdr, is the pull reque
   }
 });
 
+const SHOP_FIX = () => mine(33, { url: "https://github.com/acme/shop/pull/33", headRefName: "fix", isCrossRepository: true, headRepository: { nameWithOwner: "octo/Shop" } });
+const SHOP_PULL = `card-${JSON.stringify(["https://github.com/acme/shop/pull/33"])}`;
+const onBranch = (branch) => {
+  for (const p of livePanes) if (p.cwd === "/r/shop") p.branch = branch;
+  repos["/r/shop"].head = `refs/heads/${branch}`;
+};
+
+test("a clone of the fork alone, open in Herdr on the pull request's branch, shows the fork's pull request as its local card", async () => {
+  const ONLY = "origin\tgit@github.com:octo/shop.git (fetch)\norigin\tgit@github.com:octo/shop.git (push)\n";
+  Object.assign(repos["/r/shop"], { remotes: ONLY, links: linksText(TRACK("fix", "origin", "refs/heads/fix")) });
+  onBranch("fix");
+  found.mine = [SHOP_FIX()];
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  const card = `card-${headKey(SHOP, "fix")}`;
+  assert.ok(globalThis.ids.includes(card));
+  assert.ok(!globalThis.ids.includes(SHOP_PULL));
+  assert.notEqual(sectionOf(card), "away");
+});
+
+test("checking out a fork's pull request branch in an open pane makes its card local without a restart, with one more git read for that place and none after", async () => {
+  repos["/r/shop"].remotes = SHOP_REMOTE;
+  found.mine = [SHOP_FIX()];
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  assert.equal(sectionOf(SHOP_PULL), "away");
+  assert.equal(askedAt("/r/shop"), 1);
+  onBranch("fix");
+  repos["/r/shop"].links = linksText(TRACK("fix", "git@github.com:octo/shop.git", "refs/heads/fix"));
+  await tick();
+  await tick();
+  draw(view);
+  const card = `card-${headKey(SHOP, "fix")}`;
+  assert.ok(globalThis.ids.includes(card));
+  assert.ok(!globalThis.ids.includes(SHOP_PULL));
+  assert.equal(askedAt("/r/shop"), 2);
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(askedAt("/r/shop"), 2);
+});
+
+test("when the read for a pane's new branch fails, the pane keeps what the last good read found and is asked again after a minute", async () => {
+  repos["/r/shop"].remotes = SHOP_REMOTE;
+  const { view, tick } = await mount();
+  await tick();
+  const real = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => options?.cwd === "/r/shop" && command === "git"
+    ? (looks.push([command, args, options]), { code: 128, stdout: "", stderr: "fatal: unable to read index" }) : real(command, args, options);
+  onBranch("other");
+  await tick();
+  await tick();
+  draw(view);
+  assert.equal(askedAt("/r/shop"), 2);
+  assert.ok(inRepo("p4"));
+  Date.now = () => NOW + RETRY;
+  await tick();
+  assert.equal(askedAt("/r/shop"), 3);
+});
+
 test("a card that opens a worktree shows a terminal mark, not the browser mark, and its spoken label promises a worktree, not the browser, in the list, the rail and the hover overlay", async () => {
   gitDouble();
   const { view } = await withClone();
@@ -5607,7 +5678,7 @@ test("the question shows the author, repo, branch and title as plain text: contr
   const words = question({ number: 7, title: sneaky, head: "octo/Web", branch: "fix/\u2066parser\u2069" });
   for (const value of Object.values(words)) assert.ok(!UNSEEN.test(value), JSON.stringify(value));
   assert.ok([...words.pull].length < 140);
-  assert.ok(words.from.includes("fix/parser") && words.from.includes("octo/Web"));
+  assert.ok(words.from.includes("octo/Web") && !words.from.includes("parser") && words.branch.includes("fix/parser"));
   assert.ok(words.title.includes("octo"));
   assert.equal(plain("a\u0000b\u202Ec\r\nd", 80), "a bc d");
   assert.equal([...plain("y".repeat(50), 10)].length, 10);
@@ -5650,7 +5721,7 @@ test("declining by Cancel, Escape, Enter on the default choice, or Herdr closing
     notes.length = 0;
     const { git, list } = await askedFork();
     const dialog = await mount("ask", { url: urlOf(7), overlay: "overlay-1" });
-    dialog.focus.focus();
+    assert.ok(dialog.focus.is_focused(), way);
     draw(dialog.view);
     decline(dialog.view);
     dialog.view.close();
@@ -5679,7 +5750,7 @@ test("Enter on a fork's card in the list asks the question, and the keyboard rea
   assert.equal(dialogs().length, 1);
   assert.ok(!made(git));
   const dialog = await mount("ask", { url: urlOf(7), overlay: "overlay-1" });
-  dialog.focus.focus();
+  assert.ok(dialog.focus.is_focused());
   draw(dialog.view);
   assert.ok(globalThis.tracked.includes("glass-sidebar-ask"));
   press(dialog.view, "tab");
@@ -5778,6 +5849,121 @@ test("a restart while the question is open frees the card, and the old question'
   await settle();
   assert.equal(dialogs().length, 2);
   assert.ok(!made(git));
+});
+
+test("the question shows the repo the code comes from in full on a line of its own above the branch, however long or padded the branch name is", async () => {
+  const branch = `${"\u2800".repeat(40)}${" ".repeat(40)}${"x".repeat(300)}`;
+  store.set(OPENING, { [urlOf(7)]: { repo: "acme/web", branch, number: 7, title: "T", fork: true, head: "octo/Web", clones: [{ path: WEB, name: "web" }], asking: "overlay-1" } });
+  const dialog = await mount("ask", { url: urlOf(7), overlay: "overlay-1" });
+  draw(dialog.view);
+  const textOf = (id) => globalThis.texts.filter(([at]) => at === id).map(([, t]) => t).join("");
+  assert.ok(textOf("glass-sidebar-ask-from").includes("octo/Web"));
+  assert.ok(!textOf("glass-sidebar-ask-from").includes("x"));
+  assert.ok(textOf("glass-sidebar-ask-branch").includes("xxx"));
+  assert.ok(before("glass-sidebar-ask-from", "glass-sidebar-ask-branch"));
+  assert.ok(!globalThis.logs.get("glass-sidebar-ask-from").some(([k]) => k === "truncate"));
+});
+
+test("when the request is removed while the checks before the question still run, the question that comes is closed at once and nothing is made", async () => {
+  let held = 0;
+  const git = gitDouble({ remote: PUSHED, locals: {}, hold: (command, args) => args[0] === "remote" && !held++ });
+  const list = await withClone([forkPull()]);
+  click(away(7));
+  await settle();
+  assert.deepEqual(dialogs(), []);
+  store.set(OPENING, {});
+  git.state.release();
+  await settle();
+  assert.equal(dialogs().length, 1);
+  assert.deepEqual(closed, ["overlay-1"]);
+  assert.deepEqual(store.get(OPENING), {});
+  assert.ok(!made(git));
+  assert.deepEqual(commands, []);
+  draw(list.view);
+  assert.ok(!globalThis.logs.has(`${away(7)}-opening`));
+});
+
+test("when an earlier clone of the repo has no worktree on the branch and a later one has, the click opens the later one's and makes nothing, for the repo's own branch and for a fork's", async () => {
+  const OTHER = "/Users/m/Developer/web-two", THERE = "/Users/m/elsewhere/fix-parser";
+  for (const fork of [false, true]) {
+    const git = gitDouble({ trees: { [WEB]: [[WEB, "main"]], [OTHER]: [[OTHER, "main"], [THERE, "fix/parser"]] }, remotes: { [WEB]: WEB_REMOTE, [OTHER]: FORK_REMOTE }, locals: { "fix/parser": PUSHED }, config: TRACK("fix/parser", "fork") });
+    const pull = { repo: "acme/web", branch: "fix/parser", fork, head: fork ? "octo/Web" : undefined, number: 7, clones: [{ path: WEB, name: "web" }, { path: OTHER, name: "web-two" }] };
+    assert.deepEqual(await openPull(pull, { root: "/Users/m/wt", home: USER, login: "mike" }), { folder: THERE, made: false, notices: [] }, String(fork));
+    assert.ok(!made(git), String(fork));
+  }
+});
+
+test("a fork's branch whose name starts with a remote's name is made with the author's name in front, and when that would hide a remote's branch too, nothing is made and a message says why", async () => {
+  found.me = "octo";
+  const { git } = await clickFork({}, forkPull({ headRefName: "origin/main" }));
+  assert.deepEqual(callOf(git, "branch")[1], ["branch", "--no-track", "octo/origin/main", PUSHED]);
+  assert.ok(!git.calls.some(([, args]) => args.includes("origin/main") && args[0] !== "fetch" && args[0] !== "config"));
+  assert.deepEqual(commands, [["space.new", { folder: "/Users/m/wt/web/octo-origin-main", machine: "" }]]);
+  const OCTO_REMOTE = `${WEB_REMOTE}octo\tgit@github.com:octo/web.git (fetch)\n`;
+  for (const [why, pull, state] of [
+    ["both names start with a remote's", forkPull({ headRefName: "origin/main" }), {}],
+    ["the free name starts with the owner's remote", forkPull(), { locals: { "fix/parser": LOCAL }, config: TRACK("fix/parser", "origin") }],
+  ]) {
+    const hidden = await clickFork({ remotes: { [WEB]: OCTO_REMOTE }, ...state }, pull);
+    assert.ok(!hidden.git.verbs().some((v) => ["fetch", "branch", "worktree add"].includes(v)), why);
+    assert.deepEqual(configWrites(hidden.git), [], why);
+    assert.deepEqual(commands, [], why);
+    assert.equal(notes.length, 1, why);
+    assert.equal(notes[0].level, "error", why);
+  }
+});
+
+test("in a partial clone, whose remote list carries a filter after (fetch), a click opens the repo's own branch and a fork's branch", async () => {
+  const PARTIAL = "origin\tgit@github.com:Acme/Web.git (fetch) [blob:none]\norigin\tgit@github.com:Acme/Web.git (push)\n";
+  const own = gitDouble({ remotes: { [WEB]: PARTIAL } });
+  await withClone([fixParser()], PARTIAL);
+  click(away(7));
+  await settle();
+  assert.equal(own.verbs().filter((v) => v === "worktree add").length, 1);
+  assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  assert.deepEqual(notes, []);
+  const forked = await clickFork({ remotes: { [WEB]: `${PARTIAL}fork\tgit@github.com:octo/web.git (fetch) [blob:none]\n` } }, forkPull(), PARTIAL);
+  assert.deepEqual(callOf(forked.git, "fetch")[1], ["fetch", "--porcelain", "--no-tags", "fork", "refs/heads/fix/parser"]);
+  assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  assert.deepEqual(notes, []);
+});
+
+test("when making a fork's branch fails, the tracking settings the click wrote are removed or put back as they were, no worktree or space is made, and a retry works once the cause is gone", async () => {
+  for (const [why, config, fail] of [
+    ["no settings before", {}, (command, args) => args[0] === "branch" ? "fatal: cannot lock ref 'refs/heads/fix/parser': 'refs/heads/fix' exists" : null],
+    ["settings before", TRACK("fix/parser", "origin"), (command, args) => args[0] === "branch" ? "fatal: cannot lock ref" : null],
+    ["two values of a setting before", { "branch.fix/parser.remote": "origin\nupstream" }, (command, args) => args[0] === "branch" ? "fatal: cannot lock ref" : null],
+    ["the second setting fails", {}, (command, args) => args[1] === "--replace-all" && args[2].endsWith(".merge") ? "error: could not lock config file" : null],
+  ]) {
+    const forked = await clickFork({ config: { ...config }, fail }), { git } = forked;
+    assert.deepEqual(git.state.config, config, why);
+    assert.deepEqual(git.state.locals, {}, why);
+    assert.ok(!git.verbs().includes("worktree add"), why);
+    assert.deepEqual(commands, [], why);
+    assert.equal(notes.length, 1, why);
+    assert.equal(notes[0].level, "error", why);
+    assert.deepEqual(store.get(OPENING), {}, why);
+    git.state.fail = null;
+    await activate(forked, away(7), git);
+    assert.deepEqual(git.state.config, TRACK(), why);
+    assert.equal(git.state.locals["fix/parser"], PUSHED, why);
+    assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]], why);
+  }
+});
+
+test("the push command in the notice for a branch with the author's name in front reaches the pull request's branch as the shell reads it, whatever characters the branch name holds", async () => {
+  const name = "fix/it's-$(id)`id`;&|\"";
+  const { git } = await clickFork({ locals: { [name]: LOCAL }, config: TRACK(name, "origin", `refs/heads/${name}`) }, forkPull({ headRefName: name }));
+  assert.equal(callOf(git, "branch")[1][2], `octo/${name}`);
+  const command = notes[0].body.slice(notes[0].body.lastIndexOf("git push "));
+  const words = execFileSync("sh", ["-c", `set -- ${command}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
+  assert.deepEqual(words, ["git", "push", FORK_URL, `HEAD:${name}`]);
+});
+
+test("the reads that find a pull request's branch ask git for the remote list with its addresses and for every tracking setting NUL-separated", async () => {
+  const { git } = await clickFork({});
+  assert.deepEqual(callOf(git, "remote")[1], ["remote", "-v"]);
+  assert.deepEqual(callOf(git, "config")[1], ["config", "-z", "--get-regexp", LINKS]);
 });
 
 test("a request left from before a restart is dropped when the open sidebar starts, so it makes no worktree on its own", async () => {

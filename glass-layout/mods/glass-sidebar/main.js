@@ -41,7 +41,7 @@ const askOf = ask => ask && typeof ask.repo === "string" && typeof ask.fork === 
 const openingOf = (saved = shared(OPENING)) => saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
 const opened = saved => Boolean(saved) && typeof saved === "object" && Object.hasOwn(saved, "opened");
 const asking = saved => Boolean(saved) && typeof saved === "object" && typeof saved.asking === "string";
-const ASK = { width: 440, height: 250 };
+const ASK = { width: 440, height: 270 };
 const holds = (card, opening = openingOf()) => {
   const url = card.pr?.url;
   return typeof url === "string" && Object.hasOwn(opening, url) && !(opened(opening[url]) && card.rows.length > 0);
@@ -285,7 +285,8 @@ export default class GlassSidebar extends View {
       .size_full().min_h(0).p(18).gap(10).rounded(8).bg(t.popover).text_size(13)
       .child(div().id("glass-sidebar-ask-title").text_size(15).font_semibold().text_color(t.foreground).child(words.title))
       .child(div().id("glass-sidebar-ask-pull").truncate().text_color(t.foreground).child(words.pull))
-      .child(div().id("glass-sidebar-ask-from").truncate().text_color(t.muted).child(words.from))
+      .child(div().id("glass-sidebar-ask-from").flex_none().text_color(t.muted).child(words.from))
+      .child(div().id("glass-sidebar-ask-branch").truncate().text_color(t.muted).child(words.branch))
       .child(div().id("glass-sidebar-ask-warning").flex_1().min_h(0).overflow_y_scrollbar().text_color(t.muted).child(words.warning))
       .child(h_flex().justify_end().gap(8).text_size(12)
         .child(button(0, "glass-sidebar-ask-cancel", "Cancel", false))

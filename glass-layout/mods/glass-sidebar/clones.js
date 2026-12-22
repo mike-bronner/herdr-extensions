@@ -102,10 +102,13 @@ export function question({ number, title, head, branch }) {
   return {
     title: `Open ${owner}'s fork in a worktree?`,
     pull: `Pull request #${number}${named ? `: ${named}` : ""}`,
-    from: `${plain(branch, 120)} from ${plain(head, 140)}`,
+    from: `From ${plain(head, 140)}`,
+    branch: `Branch ${plain(branch, 120)}`,
     warning: `This branch holds ${owner}'s code, not yours. Making the worktree runs your git hooks on it, and anything they copy in is open to that code. A tool or agent you start there can run that code as you.`,
   };
 }
+
+const shell = text => /^[\w./:@+=-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`;
 
 const reason = (r, fallback) => (r.stderr || r.stdout || "").trim() || fallback;
 
@@ -117,7 +120,7 @@ export function addressOf(url, repo) {
   return parts && HOLDER.test(repo ?? "") ? `${parts[1]}${parts[2] ?? ""}${repo}.git` : null;
 }
 
-const fetchRemotes = text => text.split("\n").filter(line => line.endsWith("(fetch)")).map(line => ({ ...remoteNamed(line), url: line.split(/\s+/)[1] }))
+const fetchRemotes = text => text.split("\n").filter(line => line.split(/\s+/)[2] === "(fetch)").map(line => ({ ...remoteNamed(line), url: line.split(/\s+/)[1] }))
   .filter(r => r.name && r.repo && !r.name.startsWith("-"));
 
 export async function openPull({ repo, branch: wanted, fork, head, clones }, { root, home, login = null, agreed = false }) {
@@ -136,7 +139,8 @@ export async function openPull({ repo, branch: wanted, fork, head, clones }, { r
     if (config.code !== 0 && config.code !== 1) throw new Error(reason(config, `git could not read which branches track what in ${cwd}.`));
     if (listed.code !== 0) throw new Error(reason(listed, `git remote failed in ${cwd}.`));
     const links = readLinks(config.code === 0 ? config.stdout : "", remoteRepos(listed.stdout)), held = remotesOf(listed.stdout);
-    return { links, remotes: fetchRemotes(listed.stdout), is: local => pullBranch({ head: holder, branch: wanted }, local, links.get(local) ?? null, held) };
+    const names = new Set(listed.stdout.split("\n").map(line => line.split(/\s/)[0]).filter(Boolean));
+    return { links, names, remotes: fetchRemotes(listed.stdout), is: local => pullBranch({ head: holder, branch: wanted }, local, links.get(local) ?? null, held) };
   };
   let here = null;
   for (const c of clones) {
@@ -159,13 +163,21 @@ export async function openPull({ repo, branch: wanted, fork, head, clones }, { r
   const localOf = name => git(["rev-parse", "--verify", "--quiet", `refs/heads/${name}^{commit}`]);
   let branch = wanted, local = await localOf(wanted);
   if (fork && (local.code !== 0 || !here.is(wanted))) {
-    const other = await localOf(prefixed), taken = local.code === 0;
-    if (other.code === 0 && !here.is(prefixed) && taken) throw new Error(`${wanted} and ${prefixed} on this computer are not the branch of ${head}, so Glass leaves them alone.`);
-    if (taken || (other.code === 0 && here.is(prefixed))) [branch, local] = [prefixed, other];
+    const other = await localOf(prefixed);
+    if (other.code === 0 && here.is(prefixed)) [branch, local] = [prefixed, other];
+    else {
+      const free = [[wanted, local], [prefixed, other]].filter(([, r]) => r.code !== 0).map(([name]) => name);
+      const hides = name => [...here.names].some(r => name === r || name.startsWith(`${r}/`));
+      if (!free.length) throw new Error(`${wanted} and ${prefixed} on this computer are not the branch of ${head}, so Glass leaves them alone.`);
+      branch = free.find(name => !hides(name));
+      if (!branch) throw new Error(`A branch named ${free.join(" or ")} would hide a remote's branch of the same name in ${clone.path}, so Glass makes no branch for ${head}.`);
+      local = branch === wanted ? local : other;
+    }
   }
   const merge = `refs/heads/${wanted}`, tracking = `refs/remotes/${remote}/${wanted}`;
   const upstream = `${holding?.name ?? head}/${wanted}`;
   const folder = worktreePath(root, clone.name, branch);
+  const pushWords = branch === wanted ? [] : [`${branch} does not have the pull request's branch name, so a plain git push does not reach the pull request. Push with: git push ${shell(remote)} ${shell(`HEAD:${wanted}`)}`];
   if ((await exec("test", ["-e", folder], { on: null, timeout: QUICK })).code === 0) throw new Error(`${folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder} already exists.`);
   const pushedCommit = fork ? async () => {
     const fetched = await git(["fetch", "--porcelain", "--no-tags", remote, merge], FETCH);
@@ -198,10 +210,16 @@ export async function openPull({ repo, branch: wanted, fork, head, clones }, { r
     if (r.code !== 0 && r.code !== 1) throw new Error(reason(r, `git could not read what ${branch} tracks.`));
     return r.code === 0 ? r.stdout.trim() : "";
   };
-  const write = async () => {
+  const values = async key => {
+    const r = await git(["config", "--get-all", setting(key)]);
+    if (r.code !== 0 && r.code !== 1) throw new Error(reason(r, `git could not read what ${branch} tracks.`));
+    return r.code === 0 ? r.stdout.replace(/\n$/, "").split("\n") : [];
+  };
+  const write = async (wrote = []) => {
     for (const [key, value] of [["remote", remote], ["merge", merge]]) {
       const set = await git(["config", "--replace-all", setting(key), value]);
       if (set.code !== 0) throw new Error(reason(set, `git could not write ${setting(key)}.`));
+      wrote.push(key);
     }
   };
   const track = async () => {
@@ -215,15 +233,24 @@ export async function openPull({ repo, branch: wanted, fork, head, clones }, { r
   if (local.code !== 0) {
     const start = await pushedCommit();
     if (fork) {
-      await write();
-      const made = await git(["branch", "--no-track", branch, start]);
-      if (made.code !== 0) throw new Error(reason(made, `git could not make the branch ${branch}.`));
-      return { folder, made: true, notices: await add(["worktree", "add", folder, branch]) };
+      const was = { remote: await values("remote"), merge: await values("merge") }, wrote = [];
+      try {
+        await write(wrote);
+        const made = await git(["branch", "--no-track", branch, start]);
+        if (made.code !== 0) throw new Error(reason(made, `git could not make the branch ${branch}.`));
+      } catch (error) {
+        for (const key of wrote) {
+          await git(["config", "--unset-all", setting(key)]).catch(() => null);
+          for (const value of was[key]) await git(["config", "--add", setting(key), value]).catch(() => null);
+        }
+        throw error;
+      }
+      return { folder, made: true, notices: [...await add(["worktree", "add", folder, branch]), ...pushWords] };
     }
     const notices = await add(["worktree", "add", "--no-track", "-b", branch, folder, tracking]);
     return { folder, made: true, notices: [...notices, ...await tracked()] };
   }
-  const notices = await add(["worktree", "add", folder, branch]);
+  const notices = [...await add(["worktree", "add", folder, branch]), ...pushWords];
   const kept = error => { notices.push(`The worktree holds ${branch} as it was on this computer: ${error?.message ?? error}`); return null; };
   const ancestor = async (older, newer) => {
     const r = await git(["merge-base", "--is-ancestor", older, newer]);
