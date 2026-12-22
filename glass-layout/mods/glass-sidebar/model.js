@@ -1,5 +1,6 @@
 import { run, setShared, shared, window } from "herdr";
 import { headKey, repoOf } from "./pulls.js";
+import { pullBranch } from "./repos.js";
 
 export const INBOX = ["blocked", "working", "done"];
 export const SECTIONS = ["blocked", "done", "working", "idle", "handoff"];
@@ -86,15 +87,14 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   }
   for (const entry of checkouts.values()) entry.branch = entry.rows.find(r => r.own)?.own ?? entry.checkout.branch ?? null;
   const feed = new Map(), found = [...away.mine, ...away.review];
-  const linkOf = (c, branch) => c.links?.get(branch) ?? treesOf(c.repo).find(w => w.branch === branch && w.link)?.link ?? null;
-  const forkOf = (repo, branch) => repo ? found.find(pr => pr.fork && `pr-${pr.number}` === branch && repoOf(pr.url)?.toLowerCase() === repo) ?? null : null;
+  const forkOf = (c, branch, link) => found.find(pr => pr.fork && [repoOf(pr.url), pr.head].some(repo => c.remotes?.includes(repo?.toLowerCase())) && pullBranch(pr, branch, link, c.remotes ?? [])) ?? null;
   const checkedOut = (c, branch) => found.find(pr => !pr.fork && pr.branch === branch && c.remotes?.includes(repoOf(pr.url)?.toLowerCase())) ?? null;
   for (const r of rows) {
     const c = r.checkout, entry = c && checkouts.get(c.id);
     r.card = c ? marks.get(c.repo) : { key: r.space, name: r.project, space: r.space };
     r.branch = entry ? entry.branch : r.own;
     r.detached = Boolean(c) && !r.branch;
-    r.pr = c && r.branch ? forkOf(linkOf(c, r.branch), r.branch) ?? pullOf(c.repo, r.branch) ?? checkedOut(c, r.branch) : null;
+    r.pr = c && r.branch ? forkOf(c, r.branch, c.links ? c.links.get(r.branch) ?? null : undefined) ?? pullOf(c.repo, r.branch) ?? checkedOut(c, r.branch) : null;
     if (!r.pr) continue;
     const key = headKey(c.repo, r.branch);
     if (!feed.has(key)) feed.set(key, { key, pr: r.pr, mark: r.card, name: c.name, main: c.main, branch: r.branch, machine: r.machine, rows: [] });
@@ -103,7 +103,7 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   const held = new Set([...feed.values()].map(card => card.pr.url).filter(Boolean));
   for (const { checkout: c } of new Map([...checkouts.values()].map(e => [e.checkout.repo, e])).values()) {
     for (const w of treesOf(c.repo)) {
-      const pr = checkouts.has(w.id) ? null : forkOf(w.link, w.branch) ?? pullOf(c.repo, w.branch) ?? checkedOut(c, w.branch), key = headKey(c.repo, w.branch);
+      const pr = checkouts.has(w.id) ? null : forkOf(c, w.branch, w.link ?? null) ?? pullOf(c.repo, w.branch) ?? checkedOut(c, w.branch), key = headKey(c.repo, w.branch);
       if (!pr || feed.has(key) || held.has(pr.url)) continue;
       if (pr.url) held.add(pr.url);
       feed.set(key, { key, pr, mark: marks.get(c.repo), name: c.name, main: w.main, branch: w.branch, machine: w.machine, place: { machine: w.machine, folder: w.path }, rows: [] });

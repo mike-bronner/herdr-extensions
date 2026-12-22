@@ -10,7 +10,7 @@ export const KINDS = ["mine", "review"];
 export const STATES = ["approved", "changes", "commented", "waiting"];
 export const CHECKS = ["passing", "failing", "running"];
 const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,author,reviewRequests,latestReviews,reviewDecision,title,statusCheckRollup,additions,deletions,mergeable,updatedAt,url,closingIssuesReferences,assignees";
-const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository author { login } reviewDecision updatedAt additions deletions mergeable latestReviews(first: 20) { nodes { author { login } state } } "
+const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt additions deletions mergeable latestReviews(first: 20) { nodes { author { login } state } } "
   + "closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } "
   + "reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } "
   + "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }";
@@ -29,6 +29,8 @@ const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 export const headKey = (repo, branch) => JSON.stringify([repo, branch]);
 
 const named = text => typeof text === "string" && text.trim() ? text : null;
+const HEAD = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
+const headOf = text => typeof text === "string" && HEAD.test(text) ? text : null;
 const count = n => Number.isInteger(n) && n >= 0 ? n : null;
 const logins = list => Array.isArray(list) && list.every(named) ? [...list] : null;
 const pullUrl = (url, number) => typeof url === "string" && PULL.exec(url)?.[2] === String(number) ? url : null;
@@ -88,10 +90,15 @@ const flat = node => node && {
   statusCheckRollup: nodes(nodes(node.commits)[0]?.commit?.statusCheckRollup?.contexts),
 };
 
+const headed = node => {
+  const pr = readOne(flat(node)), head = headOf(node?.headRepository?.nameWithOwner);
+  return pr && head ? { ...pr, head } : pr;
+};
+
 export function readSearch(text) {
   const data = JSON.parse(text)?.data, me = named(data?.viewer?.login);
   if (!me || !KINDS.every(kind => Array.isArray(data?.[kind]?.nodes) && count(data[kind].issueCount) !== null)) throw new TypeError("gh did not search pull requests");
-  const found = Object.fromEntries(KINDS.map(kind => [kind, data[kind].nodes.slice(0, CAP).map(node => readOne(flat(node))).filter(pr => pr?.url)]));
+  const found = Object.fromEntries(KINDS.map(kind => [kind, data[kind].nodes.slice(0, CAP).map(headed).filter(pr => pr?.url)]));
   return { me, ...found, total: Object.fromEntries(KINDS.map(kind => [kind, data[kind].issueCount])) };
 }
 
@@ -106,7 +113,7 @@ function cleanPull(pr) {
     additions: count(pr.additions), deletions: count(pr.deletions), conflicts: pr.conflicts === true,
     updated: Number.isFinite(pr.updated) ? pr.updated : null,
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
-    id: named(pr.id), branch: named(pr.branch), base: named(pr.base), fork: pr.fork === true, issue: issueOf([pr.issue]), assignees: logins(pr.assignees),
+    id: named(pr.id), branch: named(pr.branch), base: named(pr.base), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees),
   };
 }
 

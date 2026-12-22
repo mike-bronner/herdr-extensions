@@ -16,24 +16,32 @@ export const placeKey = (machine, cwd) => JSON.stringify([machine ?? null, cwd])
 
 export const remotesOf = text => [...new Set(text.split("\n").map(line => /^\S+\s+(?:\w[\w+.-]*:\/\/[^/\s]+\/|[^@\s/]+@[^:\s/]+:\/?)(?:\S*\/)?([^/\s]+\/[^/\s]+?)(?:\.git)?\/?\s/.exec(`${line} `)?.[1]?.toLowerCase()).filter(Boolean))];
 
-export const LINKS = "^(remote\\..*\\.url|branch\\.pr-[0-9]+\\.(remote|merge))$";
+export const LINKS = "^branch\\..+\\.(remote|merge)$";
 
-export function readLinks(text) {
+export const remoteRepos = text => new Map(text.split("\n").map(line => [line.split(/\s/)[0], remotesOf(line)[0]]).filter(([name, repo]) => name && repo).reverse());
+
+export function readLinks(text, remotes) {
   const values = new Map();
   for (const entry of text.split("\0")) {
-    const at = entry.indexOf("\n");
-    if (at > 0) values.set(entry.slice(0, at), [...values.get(entry.slice(0, at)) ?? [], entry.slice(at + 1)]);
+    const at = entry.indexOf("\n"), key = /^branch\.(.+)\.(remote|merge)$/.exec(at > 0 ? entry.slice(0, at) : "");
+    if (!key) continue;
+    const seen = values.get(key[1]) ?? { remote: [], merge: [] };
+    seen[key[2]].push(entry.slice(at + 1));
+    values.set(key[1], seen);
   }
-  const one = key => values.get(key)?.length === 1 ? values.get(key)[0] : null;
   const links = new Map();
-  for (const key of values.keys()) {
-    const number = /^branch\.pr-([1-9]\d*)\.merge$/.exec(key)?.[1];
-    if (!number || one(key) !== `refs/pull/${number}/head`) continue;
-    const branch = `pr-${number}`, remote = one(`branch.${branch}.remote`), url = remote && values.get(`remote.${remote}.url`)?.[0];
-    const repo = url && remotesOf(`${remote} ${url} `)[0];
-    if (repo) links.set(branch, repo);
+  for (const [branch, { remote: [remote, ...more], merge: [merge, ...others] }] of values) {
+    const one = !more.length && !others.length;
+    const repo = one && remote ? remotes.get(remote) ?? (/[:/]/.test(remote) ? remotesOf(`url ${remote} `)[0] ?? null : null) : null;
+    links.set(branch, { repo, branch: one ? /^refs\/heads\/(.+)$/.exec(merge ?? "")?.[1] ?? null : null });
   }
   return links;
+}
+
+export function pullBranch(pr, local, link, remotes) {
+  const head = typeof pr?.head === "string" ? pr.head.toLowerCase() : null;
+  if (!head || !pr.branch || !local || link === undefined) return false;
+  return link ? link.repo === head && link.branch === pr.branch : local === pr.branch && remotes.includes(head);
 }
 
 export function places(spaces, panes) {
@@ -108,9 +116,9 @@ export class Checkouts {
         const root = top.stdout.replace(/\n$/, ""), [dir, common] = dirs.stdout.split("\n");
         const branch = head.code === 0 ? head.stdout.trim().replace(/^refs\/heads\//, "") || null : null;
         if (root && dir && common) {
-          const read = config?.code === 0 || config?.code === 1;
-          done.checkout = { repo: placeKey(machine, common), name: repoName(common), id: placeKey(machine, root), main: dir === common, branch, remotes: remote?.code === 0 ? remotesOf(remote.stdout) : [], links: read ? readLinks(config.stdout) : new Map() };
-          done.sure = remote?.code === 0 && read;
+          const read = remote?.code === 0 && (config?.code === 0 || config?.code === 1);
+          done.checkout = { repo: placeKey(machine, common), name: repoName(common), id: placeKey(machine, root), main: dir === common, branch, remotes: remote?.code === 0 ? remotesOf(remote.stdout) : [], links: read ? readLinks(config.stdout, remoteRepos(remote.stdout)) : null };
+          done.sure = read;
         }
       }
     } catch {}
@@ -137,8 +145,8 @@ export class Worktrees {
     let trees = this.of(key);
     try {
       const git = args => exec("git", args, { cwd, on: machine, timeout: WAIT });
-      const [r, config] = await Promise.all([git(["worktree", "list", "--porcelain", "-z"]), git(["config", "-z", "--get-regexp", LINKS])]);
-      if (r.code === 0 && (config.code === 0 || config.code === 1)) trees = readWorktrees(r.stdout, machine, readLinks(config.stdout));
+      const [r, config, remote] = await Promise.all([git(["worktree", "list", "--porcelain", "-z"]), git(["config", "-z", "--get-regexp", LINKS]), git(["remote", "-v"])]);
+      if (r.code === 0 && remote.code === 0 && (config.code === 0 || config.code === 1)) trees = readWorktrees(r.stdout, machine, readLinks(config.stdout, remoteRepos(remote.stdout)));
     } catch {}
     this.known.set(key, { trees, at: Date.now() });
     this.pending.delete(key);
