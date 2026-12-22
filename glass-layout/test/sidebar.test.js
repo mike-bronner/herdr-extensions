@@ -4672,7 +4672,7 @@ test("no element the sidebar draws, in the list, the rail, the hover overlay or 
   }
 });
 
-const { ADD, CLONES, FETCH, OPENING, QUICK, SCAN, SCRIPT, clonesFor, readClones, slug, worktreePath, worktreeRoot } = await import("../mods/glass-sidebar/clones.js");
+const { ADD, CLONES, FETCH, OPENING, QUICK, SCAN, SCRIPT, clonesFor, folderName, readClones, slug, worktreePath, worktreeRoot } = await import("../mods/glass-sidebar/clones.js");
 const { OPENING: OPENING_WORDS, WORKTREE } = await import("../mods/glass-sidebar/look.js");
 const WEB = "/Users/m/Developer/web";
 const WEB_REMOTE = "origin\tgit@github.com:Acme/Web.git (fetch)\norigin\tgit@github.com:Acme/Web.git (push)\n";
@@ -4682,18 +4682,21 @@ const fixParser = (extra = {}) => mine(7, { headRefName: "fix/parser", ...extra 
 
 function gitDouble(state = {}) {
   const calls = [], real = globalThis.host.exec;
-  const s = { trees: { [WEB]: [[WEB, "main"]] }, remotes: { [WEB]: WEB_REMOTE }, remote: "b".repeat(40), local: null, ancestor: true, upstream: false, exists: false, ...state };
+  const s = { trees: { [WEB]: [[WEB, "main"]] }, remotes: { [WEB]: WEB_REMOTE }, remote: "b".repeat(40), local: null, older: [], upstream: "", exists: false, ...state };
   const porcelain = (list) => list.map(([path, branch]) => `worktree ${path}\0HEAD 0123\0branch refs/heads/${branch}\0\0`).join("");
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
   globalThis.host.exec = async (command, args, options) => {
     const verb = args?.[0];
-    const mine_ = command === "test" || ["check-ref-format", "fetch", "merge-base", "update-ref", "config", "branch"].includes(verb)
+    const mine_ = command === "test" || ["check-ref-format", "fetch", "merge-base", "merge", "update-ref", "config", "branch", "for-each-ref"].includes(verb)
       || (verb === "rev-parse" && args.includes("--verify")) || (verb === "worktree" && args[1] === "add") || Object.hasOwn(s.trees, options?.cwd);
     if (!mine_) return real(command, args, options);
     calls.push([command, args, options?.cwd, options?.timeout]);
     if (s.hold?.(command, args)) return new Promise((resolve) => { s.release = () => resolve(ok()); });
     const failed = s.fail?.(command, args);
-    if (failed != null) return { code: 128, stdout: "", stderr: failed };
+    if (failed != null) {
+      if (s.leaves && verb === "worktree" && args[1] === "add") s.trees[options.cwd].push([args.find((a) => a.startsWith("/")), args.includes("-b") ? args[args.indexOf("-b") + 1] : args.at(-1)]);
+      return { code: s.code ?? 128, stdout: "", stderr: failed };
+    }
     if (command === "test") return { code: s.exists ? 0 : 1, stdout: "", stderr: "" };
     if (verb === "worktree" && args[1] === "list") return ok(porcelain(s.trees[options.cwd] ?? []));
     if (verb === "remote") return ok(s.remotes[options.cwd] ?? "");
@@ -4702,8 +4705,11 @@ function gitDouble(state = {}) {
       const sha = ref.startsWith("refs/remotes/") ? s.remote : s.local;
       return sha ? ok(`${sha}\n`) : { code: 1, stdout: "", stderr: "" };
     }
-    if (verb === "merge-base") return { code: s.ancestor ? 0 : 1, stdout: "", stderr: "" };
-    if (verb === "config") return { code: s.upstream ? 0 : 1, stdout: s.upstream ? "refs/heads/fix/parser\n" : "", stderr: "" };
+    if (verb === "merge-base") {
+      const [older, newer] = args.slice(2);
+      return { code: older === newer || s.older.some(([a, b]) => a === older && b === newer) ? 0 : 1, stdout: "", stderr: "" };
+    }
+    if (verb === "for-each-ref") return ok(`${s.upstream}\n`);
     return ok();
   };
   return { calls, state: s, verbs: () => calls.map(([command, args]) => command === "test" ? "test" : args[0] === "worktree" ? `worktree ${args[1]}` : args[0]) };
@@ -4785,7 +4791,7 @@ test("a click on a card on GitHub only whose repo has a clone on this computer f
   click(id);
   await settle();
   assert.deepEqual(opened, []);
-  assert.deepEqual(git.verbs(), ["check-ref-format", "worktree list", "remote", "fetch", "rev-parse", "test", "rev-parse", "worktree add"]);
+  assert.deepEqual(git.verbs(), ["check-ref-format", "worktree list", "remote", "test", "rev-parse", "fetch", "rev-parse", "worktree add"]);
   assert.deepEqual(git.calls.find(([, args]) => args[0] === "check-ref-format")[1], ["check-ref-format", "refs/heads/fix/parser"]);
   const fetch = git.calls.find(([, args]) => args[0] === "fetch");
   assert.deepEqual(fetch.slice(1), [["fetch", "--no-tags", "origin", "+refs/heads/fix/parser:refs/remotes/origin/fix/parser"], WEB, FETCH]);
@@ -4846,26 +4852,141 @@ test("an existing checkout of the branch with a space selects that space instead
   assert.deepEqual(commands, [["space.select", { id: "s2" }]]);
 });
 
-test("a local branch that is behind the pushed one moves up to it, a local branch with commits of its own keeps them, and each is set to track the remote only when it tracks nothing", async () => {
-  const mine1 = "a".repeat(40), pushed = "b".repeat(40);
-  const behind = gitDouble({ local: mine1, remote: pushed, ancestor: true, upstream: false });
-  await withClone();
-  click(away(7));
-  await settle();
-  assert.deepEqual(behind.calls.find(([, args]) => args[0] === "update-ref")[1], ["update-ref", "refs/heads/fix/parser", pushed, mine1]);
-  assert.deepEqual(behind.calls.find(([, args]) => args[0] === "branch")[1], ["branch", "--set-upstream-to=refs/remotes/origin/fix/parser", "fix/parser"]);
-  assert.deepEqual(behind.calls.at(-1)[1], ["worktree", "add", NEW_TREE, "fix/parser"]);
-  assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+const LOCAL = "a".repeat(40), PUSHED = "b".repeat(40), TRACKING = "refs/remotes/origin/fix/parser";
+const MOVES = ["update-ref", "merge", "reset", "branch"];
+const forced = (git) => git.calls.some(([, args]) => args.some((a) => /^-f$|--force|^-B$|^-D$|reset/.test(a)));
+
+async function clickLocal(state) {
+  notes.length = 0;
   commands.length = 0;
-  const ahead = gitDouble({ local: mine1, remote: pushed, ancestor: false, upstream: true });
+  const git = gitDouble({ local: LOCAL, remote: PUSHED, upstream: TRACKING, ...state });
   await withClone();
   click(away(7));
   await settle();
-  assert.ok(!ahead.verbs().includes("update-ref"));
-  assert.ok(!ahead.verbs().includes("branch"));
-  assert.deepEqual(ahead.calls.at(-1)[1], ["worktree", "add", NEW_TREE, "fix/parser"]);
-  assert.ok(ahead.calls.every(([, args]) => !args.some((a) => /^-f$|--force|^-B$|reset/.test(a))));
+  return git;
+}
+
+test("an existing local branch gets its worktree before git fetches or moves anything, so git's own check for a branch in use runs first", async () => {
+  const git = await clickLocal({ older: [[LOCAL, PUSHED]] });
+  const verbs = git.verbs();
+  assert.ok(verbs.indexOf("worktree add") < verbs.indexOf("fetch"));
+  assert.deepEqual(git.calls.find(([, args]) => args[1] === "add")[1], ["worktree", "add", NEW_TREE, "fix/parser"]);
+  assert.ok(!verbs.includes("update-ref"));
+  assert.ok(!forced(git));
+});
+
+test("a branch that a rebase or bisect holds is refused by git: no ref moves, nothing is fetched, no space opens, and the message gives git's reason", async () => {
+  for (const held of ["rebasing", "bisecting"]) {
+    const why = `fatal: 'fix/parser' is already used by worktree at '${WEB}' (${held})`;
+    const git = await clickLocal({ older: [[LOCAL, PUSHED]], upstream: "refs/remotes/origin/main", fail: (command, args) => args[0] === "worktree" && args[1] === "add" ? why : null });
+    assert.ok(!git.verbs().some((v) => ["fetch", ...MOVES].includes(v)), held);
+    assert.deepEqual(commands, [], held);
+    assert.equal(notes.length, 1, held);
+    assert.equal(notes[0].level, "error", held);
+    assert.ok(notes[0].body.includes(why), held);
+    assert.deepEqual(store.get(OPENING), {}, held);
+  }
+});
+
+test("a local branch only behind the pushed one is fast-forwarded inside its new worktree to the pushed commit, with no notice", async () => {
+  const git = await clickLocal({ older: [[LOCAL, PUSHED]] });
+  const merges = git.calls.filter(([, args]) => args[0] === "merge");
+  assert.deepEqual(merges.map(([, args, cwd]) => [args, cwd]), [[["merge", "--ff-only", PUSHED], NEW_TREE]]);
   assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  assert.deepEqual(notes, []);
+});
+
+test("a local branch with commits of its own and nothing new on GitHub keeps its commits, with no notice", async () => {
+  const git = await clickLocal({ older: [[PUSHED, LOCAL]] });
+  assert.ok(!git.verbs().some((v) => ["merge", "update-ref"].includes(v)));
+  assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  assert.deepEqual(notes, []);
+});
+
+test("a local branch that has diverged from GitHub keeps its commits, opens, and a notice says GitHub has newer commits", async () => {
+  const git = await clickLocal({ older: [] });
+  assert.ok(!git.verbs().some((v) => ["merge", "update-ref"].includes(v)));
+  assert.ok(!forced(git));
+  assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "warning");
+  assert.ok(notes[0].body.includes("fix/parser"));
+});
+
+test("a local branch already at the pushed commit is neither moved nor compared, with no notice", async () => {
+  const git = await clickLocal({ local: PUSHED });
+  assert.ok(!git.verbs().some((v) => ["merge-base", "merge", "update-ref"].includes(v)));
+  assert.deepEqual(notes, []);
+});
+
+test("the new worktree's branch tracks the pull request's branch: one that tracked another branch is changed with a notice naming the old one, one that tracked nothing is set quietly, and one already right is left", async () => {
+  const other = await clickLocal({ local: PUSHED, upstream: "refs/remotes/origin/main" });
+  assert.deepEqual(other.calls.find(([, args]) => args[0] === "for-each-ref")[1], ["for-each-ref", "--format=%(upstream)", "refs/heads/fix/parser"]);
+  assert.deepEqual(other.calls.filter(([, args]) => args[0] === "branch").map(([, args]) => args), [["branch", `--set-upstream-to=${TRACKING}`, "fix/parser"]]);
+  assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]]);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].level, "warning");
+  assert.ok(notes[0].body.includes("origin/main"));
+  const none = await clickLocal({ local: PUSHED, upstream: "" });
+  assert.deepEqual(none.calls.filter(([, args]) => args[0] === "branch").map(([, args]) => args), [["branch", `--set-upstream-to=${TRACKING}`, "fix/parser"]]);
+  assert.deepEqual(notes, []);
+  const right = await clickLocal({ local: PUSHED });
+  assert.ok(!right.verbs().includes("branch"));
+  assert.deepEqual(notes, []);
+});
+
+test("when a step after the worktree exists fails, the space still opens, the branch keeps its local commits, a notice gives git's reason, and tracking is still set once the fetch has answered", async () => {
+  for (const [step, state, tracks] of [
+    ["fetch", { fail: (command, args) => args[0] === "fetch" ? "fatal: fetch broke" : null }, false],
+    ["merge-base", { fail: (command, args) => args[0] === "merge-base" ? "fatal: merge-base broke" : null }, true],
+    ["merge", { older: [[LOCAL, PUSHED]], fail: (command, args) => args[0] === "merge" ? "fatal: merge broke" : null }, true],
+    ["for-each-ref", { local: PUSHED, fail: (command, args) => args[0] === "for-each-ref" ? "fatal: for-each-ref broke" : null }, false],
+    ["branch", { local: PUSHED, fail: (command, args) => args[0] === "branch" ? "fatal: branch broke" : null }, true],
+  ]) {
+    const git = await clickLocal({ upstream: "refs/remotes/origin/main", ...state });
+    assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]], step);
+    assert.equal(notes.length, 1, step);
+    assert.equal(notes[0].level, "warning", step);
+    assert.ok(notes[0].body.includes(`${step} broke`), step);
+    assert.ok(!git.verbs().includes("update-ref"), step);
+    assert.ok(!forced(git), step);
+    if (step !== "merge") assert.ok(!git.verbs().includes("merge"), step);
+    assert.equal(git.verbs().includes("branch"), tracks, step);
+  }
+});
+
+test("when git worktree add fails but the worktree exists, as after a failed post-checkout hook, the space opens and a notice gives the hook's failure", async () => {
+  for (const local of [null, PUSHED]) {
+    notes.length = 0;
+    commands.length = 0;
+    gitDouble({ local, upstream: TRACKING, leaves: true, code: 1, fail: (command, args) => args[0] === "worktree" && args[1] === "add" ? "hook: npm install failed" : null });
+    await withClone();
+    click(away(7));
+    await settle();
+    assert.deepEqual(commands, [["space.new", { folder: NEW_TREE, machine: "" }]], String(local));
+    assert.equal(notes.length, 1, String(local));
+    assert.equal(notes[0].level, "warning", String(local));
+    assert.ok(notes[0].body.includes("npm install failed"), String(local));
+  }
+});
+
+test("a bare repo's worktree folder is named as Herdr's own dialog names it: after the bare folder itself, after its project for a hidden .bare, and after the checkout otherwise", async () => {
+  assert.equal(folderName("/h/Developer/web/.git"), "web");
+  assert.equal(folderName("/h/Developer/web.git"), "web.git");
+  assert.equal(folderName("/h/Developer/web/.bare"), "web");
+  assert.equal(readClones(scanned(["/h/wt/web.git/main", "/h/Developer/web.git", WEB_REMOTE]))[0].name, "web.git");
+  const open = { checkout: { repo: JSON.stringify([null, "/h/Developer/web.git"]), id: JSON.stringify([null, "/h/wt/web.git/main"]), name: "web", remotes: ["acme/web"] } };
+  assert.deepEqual(clonesFor("acme/web", [open], []), [{ path: "/h/wt/web.git/main", name: "web.git" }]);
+  const TREE = "/Users/m/wt/web.git/main";
+  gitDouble({ trees: { [TREE]: [[TREE, "main"]] }, remotes: { [TREE]: WEB_REMOTE } });
+  found.mine = [fixParser()];
+  cloneList = scanned([TREE, "/Users/m/Developer/web.git", WEB_REMOTE]);
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  click(away(7));
+  await settle();
+  assert.deepEqual(commands.at(-1), ["space.new", { folder: "/Users/m/wt/web.git/fix-parser", machine: "" }]);
 });
 
 test("a second click, Enter or rail click while a worktree is being made starts nothing more, and the card, the rail tile and their spoken labels say it is opening", async () => {

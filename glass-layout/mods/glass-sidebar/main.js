@@ -173,11 +173,12 @@ export default class GlassSidebar extends View {
         try {
           if (!ask) throw new Error("Glass could not read what to open.");
           const userHome = home(), root = worktreeRoot(await readTextFile(`${appHome()}/settings.json`), userHome);
-          const { folder } = await openPull(ask, { root, home: userHome });
+          const { folder, notices } = await openPull(ask, { root, home: userHome });
           const all = spaces(), ps = livePanes(), where = places(all, ps);
           const space = spaceAt(gather({ panes: ps, spaces: all, agents: [], checkoutOf: p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null }).rows, folder);
           if (space) run("space.select", { id: space });
           else run("space.new", { folder, machine: "" });
+          if (notices.length) notify({ title: `Opened #${ask.number} in a worktree`, body: notices.join("\n"), level: "warning" });
         } catch (error) {
           notify({ title: ask ? `Could not open #${ask.number} in a worktree` : "Could not open a worktree", body: String(error?.message ?? error), level: "error" });
         }
