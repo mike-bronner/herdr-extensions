@@ -38,7 +38,7 @@ const make = (path = null) => {
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { globalThis.icons.push(path); return make(path); }; export const image = (path) => { globalThis.icons.push(path); return make(path); };`,
   "gpui-base": `${element} export const h_flex = () => make();`,
-  herdr: ["home", "layout", "panes", "props", "run", "setShared", "shared", "spaces", "theme", "window"].map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
+  herdr: ["home", "layout", "panes", "props", "run", "setShared", "shared", "spaces", "terminals", "theme", "window"].map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 register(`data:text/javascript,${encodeURIComponent(`const stubs = ${JSON.stringify(stubs)};
 export async function resolve(specifier, context, next) {
@@ -53,11 +53,12 @@ const shell = (extra = {}) => ({ pane: "p1", terminal: "t1", tab: "a1", title: "
 const chat = (extra = {}) => ({ pane: "c1", terminal: null, mod: "agent-chat", tab: "a1", title: "agent-chat", name: null, cwd: null, status: null, program: null, focused: false, zoomed: false, program_background: null, ...extra });
 const frame = (header) => ({ id: "root", type: "row", children: [{ id: "main", type: "block", content: { tab: "active", pane: { header } } }] });
 
-let livePanes, liveSpaces, liveWindow, shownProps, shownLayout, commands, store, writes, timers;
+let livePanes, liveTerminals, liveSpaces, liveWindow, shownProps, shownLayout, commands, store, writes, timers;
 
 beforeEach(() => {
   Object.assign(globalThis, { texts: [], clicks: new Map(), hovers: new Map(), labels: new Map(), calls: [], icons: [], styles: [] });
   livePanes = [shell()];
+  liveTerminals = [];
   liveSpaces = [{ id: "s1", active: true, tabs: [{ id: "a1", active: true, zoomed: false }, { id: "a2", active: false, zoomed: false }] }];
   liveWindow = { visible: true };
   store = new Map();
@@ -75,6 +76,7 @@ beforeEach(() => {
     setShared: (key, value) => { writes.push(key); store.set(key, value); },
     shared: (key) => store.get(key),
     spaces: () => liveSpaces,
+    terminals: () => liveTerminals,
     theme: () => new Proxy({}, { get: (_t, k) => `#${String(k)}` }),
     window: () => liveWindow,
   };
@@ -197,6 +199,150 @@ test("a chat pane gets the same header, named by its title, without any chat mod
   draw();
   assert.equal(called("pane-head-c1", "border_b"), true);
   assert.deepEqual(textOf("gh-name-c1"), [pane.title]);
+});
+
+const SESSION = "0f8e2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b";
+const CHAT_ICON = "mods/agent-chat/message-square.svg";
+const hostTerminal = (extra = {}) => ({ address: "t9", state: "live", status: "idle", turn: 0, labels: { "agent-chat.session": SESSION }, report: { title: "Fix the login form" }, ...extra });
+const showChat = (pane = {}, terminals = [hostTerminal()], hosted = { c1: { session: SESSION, machine: null } }) => {
+  livePanes = [shell(), chat({ program: { icon: CHAT_ICON, tint: true }, ...pane })];
+  liveTerminals = terminals;
+  store.set("agent-chat.hosted", hosted);
+  shownProps = { pane: "c1", terminal: null };
+};
+
+test("an agent-chat pane is named by its live host's session title, and follows it when it changes", () => {
+  for (const title of ["first session", "second session"]) {
+    showChat({}, [hostTerminal({ report: { title } })]);
+    draw();
+    assert.deepEqual(textOf("gh-name-c1"), [title]);
+  }
+});
+
+test("an agent-chat pane takes the title of the host of its own session, not of another chat's", () => {
+  showChat({}, [hostTerminal({ labels: { "agent-chat.session": "9a8b7c6d-1b3d-4e5f-8a9b-0c1d2e3f4a5b" }, report: { title: "other chat" } }), hostTerminal()]);
+  draw();
+  assert.deepEqual(textOf("gh-name-c1"), [hostTerminal().report.title]);
+});
+
+test("an agent-chat pane with no live host falls back to a known session name, never to the mod's name", () => {
+  showChat({}, [hostTerminal({ state: "exited" })]);
+  draw();
+  assert.deepEqual(textOf("gh-name-c1"), [hostTerminal().report.title]);
+  showChat({ name: "my review" }, []);
+  draw();
+  assert.deepEqual(textOf("gh-name-c1"), ["my review"]);
+  showChat({ title: "review" }, []);
+  draw();
+  assert.deepEqual(textOf("gh-name-c1"), ["review"]);
+  for (const hosted of [undefined, null, "x", { c1: { session: "not-a-session" } }, { c1: null }]) {
+    showChat({}, [hostTerminal({ labels: { "agent-chat.session": "not-a-session" } })], hosted);
+    draw();
+    const [name] = textOf("gh-name-c1");
+    assert.ok(typeof name === "string" && name.trim() !== "", String(hosted));
+    assert.notEqual(name, "agent-chat", JSON.stringify(hosted));
+    assert.notEqual(name, hostTerminal().report.title, JSON.stringify(hosted));
+  }
+});
+
+test("an agent-chat pane with a live host but no title falls back to the pane's own name", () => {
+  showChat({ name: "my review" }, [hostTerminal({ report: null })]);
+  draw();
+  assert.deepEqual(textOf("gh-name-c1"), ["my review"]);
+});
+
+test("at rest an agent-chat pane shows its host's status mark, and none while it is idle or seen", () => {
+  const marks = () => [
+    globalThis.icons.includes("mods/workspace-chrome/spinner.svg"),
+    called("gh-blocked-c1", "id"),
+    called("gh-done-c1", "id"),
+  ];
+  for (const [host, shown] of [
+    [{ status: "working" }, [true, false, false]],
+    [{ status: "blocked" }, [false, true, false]],
+    [{ status: "idle", turn: 3 }, [false, false, true]],
+    [{ status: "idle", turn: 3, labels: { "agent-chat.session": SESSION, "herdr.seen": "3" } }, [false, false, false]],
+    [{ status: "idle", turn: 0 }, [false, false, false]],
+    [{ status: "working", state: "exited" }, [false, false, false]],
+  ]) {
+    showChat({}, [hostTerminal(host)]);
+    draw();
+    assert.deepEqual(marks(), shown, JSON.stringify(host));
+  }
+});
+
+test("at rest an agent-chat pane hides its program icon, its folder, its zoom chip and every published control", () => {
+  showChat({ zoomed: true, cwd: "/home/me/shop" }, [hostTerminal({ status: "working" })]);
+  publish("agent-chat", "c1", chatSwitch);
+  publish("notes", "c1", [{ id: "pin", label: "Pin", action: "pin" }]);
+  draw();
+  assert.deepEqual(textOf("gh-name-c1"), [hostTerminal().report.title]);
+  assert.equal(globalThis.icons.includes(CHAT_ICON), false);
+  assert.equal(globalThis.icons.includes("mods/workspace-chrome/spinner.svg"), true);
+  assert.deepEqual(textOf("gh-folder-c1").filter(Boolean), []);
+  for (const id of ["gh-from-agent-chat-c1", "gh-from-notes-c1", "gh-x-agent-chat:chat-c1", "gh-x-notes:pin-c1", "gh-zoomed-c1", "gh-close-c1"]) {
+    assert.equal(called(id, "id"), false, id);
+  }
+});
+
+test("hovering an agent-chat pane shows its icon, its folder, its zoom chip, every published control and the buttons, and each still works", () => {
+  showChat({ zoomed: true, cwd: "/home/me/shop" });
+  publish("agent-chat", "c1", chatSwitch);
+  publish("notes", "c1", [{ id: "pin", label: "Pin", action: "pin" }]);
+  const view = draw();
+  globalThis.hovers.get("pane-head-c1")(true, { notify() {} });
+  assert.equal(view.hovered, true);
+  draw({ hovered: true });
+  assert.equal(globalThis.icons.includes(CHAT_ICON), true);
+  assert.ok(textOf("gh-folder-c1")[0].includes("shop"));
+  for (const id of ["gh-x-agent-chat:chat-c1", "gh-x-agent-chat:terminal-c1", "gh-x-notes:pin-c1", "gh-zoomed-c1", "gh-split-right-c1", "gh-close-c1"]) {
+    assert.equal(called(id, "id"), true, id);
+    assert.equal(called(id, "role"), true, id);
+    assert.equal(called(id, "accessibility_label"), true, id);
+  }
+  click("gh-x-agent-chat:terminal-c1");
+  assert.equal(store.get("glass.header.click.agent-chat.c1").action, "show-terminal");
+  click("gh-x-notes:pin-c1");
+  assert.equal(store.get("glass.header.click.notes.c1").action, "pin");
+  click("gh-zoomed-c1");
+  click("gh-close-c1");
+  assert.deepEqual(commands, [["pane.zoom", { pane: "c1" }], ["pane.close", { pane: "c1" }]]);
+});
+
+test("on hover an agent-chat pane shows one status mark: the publisher's when it publishes one, else its own", () => {
+  showChat({}, [hostTerminal({ status: "blocked" })]);
+  publish("agent-chat", "c1", [{ id: "status", label: "Needs you", tone: "blocked", tooltip: "Claude waits for you" }, chatSwitch[1]]);
+  draw({ hovered: true });
+  assert.equal(drawn("agent-chat", "status", "c1"), true);
+  assert.equal(called("gh-blocked-c1", "id"), false);
+  publish("agent-chat", "c1", [chatSwitch[1]]);
+  draw({ hovered: true });
+  assert.equal(called("gh-blocked-c1", "id"), true);
+});
+
+test("a terminal pane at rest keeps its program icon, its zoom chip and its published controls", () => {
+  livePanes = [shell({ program: { name: "claude", agent: true, icon: "mods/x/claude.svg" }, zoomed: true, status: "working" })];
+  publish("agent-chat", "p1", chatSwitch);
+  draw();
+  assert.equal(globalThis.icons.includes("mods/x/claude.svg"), true);
+  assert.equal(globalThis.icons.includes("mods/workspace-chrome/spinner.svg"), true);
+  assert.equal(called("gh-zoomed-p1", "id"), true);
+  assert.equal(drawn("agent-chat", "chat"), true);
+  assert.equal(drawn("agent-chat", "terminal"), true);
+  assert.deepEqual(textOf("gh-name-p1"), ["claude"]);
+  assert.ok(textOf("gh-folder-p1")[0].includes("shop"));
+  assert.equal(called("gh-close-p1", "id"), false);
+});
+
+test("a pane of another mod at rest keeps its published controls and is not named as a chat", () => {
+  livePanes = [chat({ pane: "c1", mod: "my-chat", title: "my-chat" })];
+  liveTerminals = [hostTerminal()];
+  store.set("agent-chat.hosted", { c1: { session: SESSION, machine: null } });
+  shownProps = { pane: "c1", terminal: null };
+  publish("my-chat", "c1", chatSwitch);
+  draw();
+  assert.equal(drawn("my-chat", "chat", "c1"), true);
+  assert.deepEqual(textOf("gh-name-c1"), ["my-chat"]);
 });
 
 test("each status shows its own mark, and none shows without a status", () => {

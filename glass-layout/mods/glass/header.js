@@ -1,7 +1,8 @@
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, run, theme, home, layout } from "herdr";
+import { panes, run, theme, home, layout, terminals, shared } from "herdr";
 import { deliver } from "./controls.js";
+import { CHAT_MOD, HOSTED, chatOf } from "./chat.js";
 
 const BUTTONS = [
   ["split-right", "Split right", "pane.split", { direction: "right" }],
@@ -120,8 +121,11 @@ export function paneHeader(pane, hovered, onHover, published = []) {
   const background = p.program_background;
   const t = background ? programInk(theme(), background) : theme();
   const bottom = paneFrame(layout())?.header?.position === "bottom";
-  const status = mark(t, pane, p.status);
-  const pic = icon(p.program, p.focused ? t.foreground : t.dim);
+  const chat = p.mod === CHAT_MOD ? chatOf(p, terminals(), shared(HOSTED)) : null;
+  const resting = Boolean(chat) && !hovered;
+  const marked = hovered && published.some(({ controls }) => controls.some(c => c.tone && !c.action));
+  const status = chat && marked ? null : mark(t, pane, chat ? chat.status : p.status);
+  const pic = resting ? null : icon(p.program, p.focused ? t.foreground : t.dim);
   return h_flex()
     .id(`pane-head-${pane}`)
     .size_full()
@@ -136,15 +140,15 @@ export function paneHeader(pane, hovered, onHover, published = []) {
     .on_hover(onHover)
     .on_click(() => run("pane.focus", { pane }))
     .when(Boolean(pic), el => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
-    .child(div().id(`gh-name-${pane}`).min_w(0).truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(paneName(p)))
-    .when(p.zoomed, el => el.child(h_flex().id(`gh-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
+    .child(div().id(`gh-name-${pane}`).min_w(0).truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(chat ? chat.title : paneName(p)))
+    .when(p.zoomed && !resting, el => el.child(h_flex().id(`gh-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
       .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
       .hover(s => s.bg(t.accent + "38")).role("button").accessibility_label("Show all panes").tooltip("Show all panes")
       .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
       .child(svg("mods/pane/unzoom.svg").size(12))
       .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
-    .child(div().id(`gh-folder-${pane}`).flex_1().min_w(0).truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
-    .children(published.map(({ mod, controls }) => h_flex().id(`gh-from-${mod}-${pane}`).flex_none().gap(2).items_center()
+    .child(div().id(`gh-folder-${pane}`).flex_1().min_w(0).truncate().text_color(t.dim).child(resting ? "" : p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
+    .children((resting ? [] : published).map(({ mod, controls }) => h_flex().id(`gh-from-${mod}-${pane}`).flex_none().gap(2).items_center()
       .children(controls.map(c => control(t, pane, mod, c)))))
     .when(Boolean(status), el => el.child(status))
     .when(hovered, el => BUTTONS.reduce((row, spec) => row.child(button(t, pane, spec, p.zoomed)), el));
