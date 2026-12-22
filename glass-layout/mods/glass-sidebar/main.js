@@ -21,6 +21,7 @@ const VIEW = 1200;
 const OVER = 320;
 const RAIL_GAP = 6;
 const INNER = 2;
+const FOLD = 6;
 const GUESS = { heading: 28, pr: 74, agent: 52, more: 20, head: 34, line: 28, row: 26, "rail-pr": 52, "rail-agent": 50, "rail-card": 56, "rail-row": 28, "rail-gap": 6 };
 const guess = shape => GUESS[shape.split(":")[0]] ?? 40;
 const zoomOf = () => Number(settings()?.zoom) || 1;
@@ -70,6 +71,7 @@ const CHIP = { all: "All", mine: "Mine", review: "To review" };
 const AWAY_HEADING = "On GitHub only";
 const MORE_WORDS = { loading: "loading more", failed: "could not load more, try again" };
 const step = (filter, by) => FILTERS[Math.min(Math.max(FILTERS.indexOf(filter) + by, 0), FILTERS.length - 1)];
+const stuckAt = (marks, y) => marks.reduce((k, m) => m.bottom <= y ? m.i : k, -1);
 const sheetInset = root => { const p = findNode(root, "work-body")?.padding; return Array.isArray(p) ? p[0] ?? 0 : Number.isFinite(p) ? p : 0; };
 const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "machines" } });
 
@@ -110,7 +112,14 @@ export default class GlassSidebar extends View {
     this.reveal = undefined;
     this.placed = null;
     this.drawnFor = null;
-    this.wheel = (e, cx) => { if (this.strays(Math.abs(e?.delta?.y ?? 0) / zoomOf())) cx.notify(); };
+    this.marks = [];
+    this.stuck = -1;
+    this.limit = Infinity;
+    this.fill = 0;
+    this.stuckId = null;
+    this.after = null;
+    this.pin = null;
+    this.wheel = (e, cx) => { this.pin = null; if (this.strays(Math.abs(e?.delta?.y ?? 0) / zoomOf())) cx.notify(); };
     this.moved = (_e, cx) => { if (this.strays()) cx.notify(); };
     this.tall = 0;
     this.resized = (size, cx) => {
@@ -600,17 +609,21 @@ export default class GlassSidebar extends View {
     return this.keyed(row).child(this.pill(t, controls));
   }
 
-  heading(t, id, key, title, n, shut, urgent = false) {
+  heading(t, id, key, title, n, shut, urgent = false, own = id) {
     const face = h_flex().px(6).py(3).gap(6).rounded(7).items_center().text_size(11).font_semibold().hover(s => s.bg(t.hover))
       .text_color(urgent ? t.blocked : t.muted)
       .child(glyph(shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
       .child(title)
       .child(div().text_color(t.dim).font_medium().child(String(n)));
-    return div().id(`fold-${id}`).flex_none().pt(7).ml(-6).child(this.pressable(t, id, face, 7, `${title}, ${n}, ${foldWords(shut)}`, this.headingStop(id, key, shut).act));
+    return div().id(`fold-${own}`).flex_none().pt(7).ml(-6).child(this.pressable(t, own, face, 7, `${title}, ${n}, ${foldWords(shut)}`, this.headingStop(id, key, shut).act));
   }
 
   headingStop(id, key, shut) {
-    return { id, act: () => setFolded(key, !shut), fold: want => { if (want === shut) setFolded(key, !want); } };
+    const set = folded => {
+      if (this.stuckId === id) this.after = id;
+      setFolded(key, folded);
+    };
+    return { id, act: () => set(!shut), fold: want => { if (want === shut) set(!want); } };
   }
 
   timeOf(r, now) {
@@ -861,7 +874,7 @@ export default class GlassSidebar extends View {
     const folds = foldedSections();
     const section = (key, id, title, n, urgent = false) => {
       const shut = folds.has(key);
-      add(id, "heading", () => this.heading(t, id, key, title, n, shut, urgent), [this.headingStop(id, key, shut)]);
+      add(id, "heading", own => this.heading(t, id, key, title, n, shut, urgent, own), [this.headingStop(id, key, shut)], { heading: true });
       return !shut;
     };
     const place = section => card => {
@@ -944,15 +957,25 @@ export default class GlassSidebar extends View {
     const { data, colors, where } = this.data();
     if (keyboard) this.order(data, foldedSections());
     const head = this.filters(t, data, colors, where), entries = this.entries(t, data, colors);
-    if (keyboard) this.settle([...head.stops.map(stop => ({ ...stop, child: null })), ...entries.flatMap((e, child) => e.stops.map(stop => ({ ...stop, child })))]);
-    const held = keyboard && this.holder() !== null && entries[this.stops[this.at].child];
+    const lead = entries[0]?.heading ? entries[0] : null, rows = lead ? entries.slice(1) : entries;
+    if (keyboard) this.settle([...head.stops.map(stop => ({ ...stop, child: null })), ...(lead ? lead.stops.map(stop => ({ ...stop, child: "lead" })) : []), ...rows.flatMap((e, child) => e.stops.map(stop => ({ ...stop, child })))]);
+    const held = keyboard && this.holder() !== null && rows[this.stops[this.at].child];
     if (held) held.keep = true;
+    if (this.after !== null) {
+      const i = rows.findIndex(e => e.key === this.after);
+      this.reveal = { fold: i };
+      this.after = null;
+    }
     const rings = usageRings();
+    const { slot, draw } = this.lazy("glass-sidebar-rows", rows, GAP, HALO, lead, true);
+    const filterRow = head.draw().pt(sheetInset(layout())).when(!slot, el => el.pb(FOLD));
+    const sticky = slot && div().id("glass-sidebar-sticky").flex_none().px(10).pb(FOLD).child(slot.draw());
     const body = v_flex().id("glass-sidebar-list").relative().size_full().min_h(0);
     return (keyboard ? this.keyed(body) : body)
-      .child(head.draw().pt(sheetInset(layout())))
+      .child(filterRow)
+      .when(Boolean(sticky), el => el.child(sticky))
       .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pt(HALO).pb(8).gap(GAP).overflow_y_scrollbar())
-        .children(this.lazy("glass-sidebar-rows", entries, GAP, HALO)))
+        .children(draw()))
       .when(rings.length > 0, el => el.child(h_flex().id("glass-sidebar-usage").flex_none().flex_wrap().px(14).pt(8).pb(12).gap(10)
         .children(rings.map((a, i) => usageRing(t, a, 28, `usage-${i}`)))));
   }
@@ -968,7 +991,8 @@ export default class GlassSidebar extends View {
   strays(d = 0) {
     if (!this.band) return false;
     const at = this.scroll.offset().y;
-    return at - d < this.band.from || at + this.viewHeight() + d > this.band.to;
+    const turned = y => stuckAt(this.marks, Math.min(Math.max(y, 0), this.limit)) !== this.stuck;
+    return at - d < this.band.from || at + this.viewHeight() + d > this.band.to || turned(at) || turned(at - d) || turned(at + d);
   }
 
   follow(id, items, at, height, topOf, span) {
@@ -989,13 +1013,24 @@ export default class GlassSidebar extends View {
     return (was.top + found !== top || was.height !== height) && seen(was.top + found, was.bottom + found, was.height) && !seen(top, bottom) ? { first, last } : null;
   }
 
-  lazy(id, items, gap, pad) {
-    const zoom = zoomOf(), height = this.viewHeight(), key = items[this.reveal] ? this.reveal : null;
+  lazy(id, items, gap, pad, lead = null, stick = false) {
+    const zoom = zoomOf(), height = this.viewHeight(), want = this.reveal;
     this.reveal = undefined;
     const used = items.map(it => this.given(it));
     const sizes = items.map((it, i) => used[i] + (it.top ?? 0)), keep = new Set(items.flatMap((it, i) => it.keep ? [i] : []));
     const span = (a, b) => sizes.slice(a, b + 1).reduce((sum, h) => sum + h + gap, -gap), topOf = i => pad + sizes.slice(0, i).reduce((sum, h) => sum + h + gap, 0);
-    const total = span(0, items.length - 1), now = Math.min(this.scroll.offset().y, Math.max(0, pad + total - height));
+    const total = span(0, items.length - 1), base = pad + total + gap, raw = this.scroll.offset().y;
+    const folded = want?.fold ?? -1, next = folded + 1, past = folded >= 0 && (items[next] ? topOf(next) : topOf(folded) + sizes[folded]);
+    if (folded >= 0) this.pin = items[folded].key;
+    const pinned = items.findIndex(it => it.key === this.pin);
+    if (pinned < 0 || (folded < 0 && raw < topOf(pinned) + sizes[pinned])) this.pin = null;
+    const held = this.pin !== null && folded < 0 ? raw + height - base : 0;
+    const fill = stick ? Math.max(0, Math.min(this.fill, raw + height - base), past === false ? 0 : past + height - base, held) : 0;
+    const end = total + (fill > 0 ? gap + fill : 0), limit = Math.max(0, pad + end - height), now = Math.min(raw, limit);
+    const marks = stick ? items.flatMap((it, i) => it.heading ? [{ i, bottom: topOf(i) + sizes[i] }] : []) : [];
+    const key = want?.fold !== undefined ? (items[next] ? next : null)
+      : want === "lead" ? (stuckAt(marks, now) < 0 || !items.length ? null : 0)
+      : items[want] && !(items[want].heading && stuckAt(marks, now) === want) ? want : null;
     const followed = this.follow(id, items, now, height, topOf, span), show = key === null ? followed : { first: key, last: key };
     let at = now, aim = key;
     if (show) {
@@ -1005,16 +1040,24 @@ export default class GlassSidebar extends View {
       else if (bottom > now + height) at = top + span(first, end) - height;
       if (key === null) aim = top < now ? first : end;
     }
+    const toFill = past !== false && !items[next];
+    if (toFill) at = past;
     const from = at - pad - OVER, to = at - pad + height + OVER;
     const plan = spans(sizes, gap, from, to, keep);
-    this.band = { from: from <= 0 ? -Infinity : from + pad, to: to >= total ? Infinity : to + pad };
+    this.band = { from: from <= 0 ? -Infinity : from + pad, to: to >= end ? Infinity : to + pad };
     this.drawnFor = height;
+    this.fill = fill;
     if (aim !== null) this.scroll.scroll_to_item(plan.indexOf(aim));
-    return plan.map(p => {
+    else if (toFill) this.scroll.scroll_to_item(plan.length);
+    [this.marks, this.limit, this.stuck] = [marks, limit, stuckAt(marks, at)];
+    const shown = this.stuck, slot = shown < 0 ? lead : items[shown];
+    if (lead && shown >= 0 && this.holder() === lead.key) this.at = this.stops.findIndex(s => s.id === slot.key);
+    this.stuckId = slot?.key ?? null;
+    return { slot, draw: () => [...plan.map(p => {
       if (typeof p !== "number") return div().id(`${id}-skip-${p.at}`).flex_none().h(p.h).on_scroll_wheel(this.wheel);
       const it = items[p], grown = it.halo && this.holder() === it.halo ? 2 * HALO : 0;
-      return it.draw().on_size_change((size, cx) => this.measure(it, size.height / zoom - grown, used[p], cx)).on_scroll_wheel(this.wheel);
-    });
+      return it.draw(p === shown ? `passed-${it.key}` : undefined).on_size_change((size, cx) => this.measure(it, size.height / zoom - grown, used[p], cx)).on_scroll_wheel(this.wheel);
+    }), ...(fill > 0 ? [div().id(`${id}-fill`).flex_none().h(fill).on_scroll_wheel(this.wheel)] : [])] };
   }
 
   given(item) {
@@ -1110,7 +1153,7 @@ export default class GlassSidebar extends View {
     return this.keyed(v_flex().id("glass-sidebar-rail").relative().size_full().min_h(0).items_center()
       .on_hover(hovered => { if (hovered) this.peek(); }))
       .child(this.scrolled(v_flex().id("rail-rows").flex_1().min_h(0).w_full().items_center().py(10).gap(RAIL_GAP).overflow_y_scrollbar())
-        .children(this.lazy("rail-rows", rows, RAIL_GAP, 10)))
+        .children(this.lazy("rail-rows", rows, RAIL_GAP, 10).draw()))
       .when(rings.length > 0, el => el.child(v_flex().id("rail-usage").flex_none().items_center().pb(12).gap(8)
         .children(rings.map((a, i) => usageRing(t, a, 28, `rail-ring-${i}`)))));
   }
