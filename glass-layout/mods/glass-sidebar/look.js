@@ -138,8 +138,19 @@ export const REASON = { needs: "an agent needs you", asked: "asks for your revie
 
 export const AWAY = "No pane open, opens in the browser";
 
+export const WORKTREE = "No pane open, opens a worktree in a new space";
+export const OPENING = "Opening a worktree";
+
 export function awayMark(t, id, size) {
   return div().id(id).flex_none().accessibility_label(AWAY).child(svg("mods/glass-sidebar/external-link.svg").size(size).flex_none().text_color(t.muted));
+}
+
+export function worktreeMark(t, id, size) {
+  return div().id(id).flex_none().accessibility_label(WORKTREE).child(glyph("terminal", size).text_color(t.muted));
+}
+
+export function openingMark(t, id, size) {
+  return div().id(id).flex_none().accessibility_label(OPENING).child(svg("mods/workspace-chrome/spinner.svg").size(size).flex_none().text_color(t.working).spin(900));
 }
 
 const CHECK = { passing: ["check", "ansi2", "checks passing"], failing: ["x", "ansi1", "checks failing"], running: ["clock", "working", "checks running"] };

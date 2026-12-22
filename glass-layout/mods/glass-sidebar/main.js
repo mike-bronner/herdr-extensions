@@ -1,12 +1,13 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
-import { agents, checking, closeOverlay, layout, machines, nextCommand, openOverlay, panes, props, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
+import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
 import { COLORS, FILTERS, WIDTH, age, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, foldedSections, gather, inProject, isOpen, markFill, openProjects, projectOf, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, toggleProject, usageRings } from "./model.js";
-import { AWAY, CURRENT, HALO, HEADING, REASON, STATUS, assignedWords, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, statusMark, threadWords, usageRing, veil } from "./look.js";
+import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil, worktreeMark } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { DETAILS, Details, PULLS, Pulls, SEARCH, Search, askable, detailOf, headKey, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
+import { CLONES, Clones, OPENING, clonesFor, clonesOf, openPull, spaceAt, worktreeRoot, worktreeable } from "./clones.js";
 
 const PARTS = ["top", "list", "peek"];
 const REACH = "keyboard";
@@ -32,9 +33,12 @@ const agentWords = r => r && [r.program?.name, "agent session open"].filter(Bool
 const foldWords = shut => shut ? "collapsed" : "expanded";
 const byWho = card => card.kind === "review" && card.pr.author ? `by ${card.pr.author}` : null;
 const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], current(card), prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, byWho(card), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
-  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? AWAY : card.place ? NO_PANE : null].filter(Boolean).join(", ");
-const cardAct = card => card.url ? cx => cx.open_url(card.url)
-  : card.place ? () => run("space.new", { folder: card.place.folder, machine: card.place.machine ?? "" }) : () => showPane(card.lead);
+  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
+const awayWords = card => card.opening ? OPENING_WORDS : worktreeable(card) ? WORKTREE : AWAY;
+const absolute = path => typeof path === "string" && path.startsWith("/");
+const askOf = ask => ask && typeof ask.repo === "string" && typeof ask.branch === "string" && Number.isInteger(ask.number) && Array.isArray(ask.clones)
+  && ask.clones.length > 0 && ask.clones.every(c => absolute(c?.path) && typeof c.name === "string") ? ask : null;
+const openingOf = (saved = shared(OPENING)) => saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
 const livePanes = () => withChats(panes(), terminals(), shared(HOSTED));
 const HERE = "This computer";
 const NO_PANE = "no pane open, opens a new space";
@@ -65,18 +69,27 @@ export default class GlassSidebar extends View {
     this.search = new Search(shared(SEARCH));
     this.details = new Details();
     this.avatars = new Avatars(shared(AVATARS));
+    this.clones = new Clones(shared(CLONES));
+    this.working = new Set();
     if (checking() || !this.part) return;
+    if (this.part === "list" && Object.keys(openingOf()).length) setShared(OPENING, {});
     if (this.part !== "top") {
       this.look(cx);
       cx.timer.every(LOOK, cx => {
         this.look(cx);
         this.pull(cx);
+        if (this.part === "list") this.start(cx);
       });
     }
     if (this.part === "peek") return;
     cx.spawn(async cx => {
       for (;;) {
-        if (!this.takes(await nextCommand())) continue;
+        const command = await nextCommand();
+        if (command === "open") {
+          if (this.part === "list") this.start(cx);
+          continue;
+        }
+        if (!this.takes(command)) continue;
         this.focus.focus();
         cx.notify();
       }
@@ -132,6 +145,49 @@ export default class GlassSidebar extends View {
     });
     this.ask(cx);
     this.fetchFaces(cx);
+    if (this.clones.due(Date.now())) cx.spawn(async () => {
+      await this.clones.look(home());
+      const found = this.clones.shown();
+      if (JSON.stringify(found) !== JSON.stringify(shared(CLONES) ?? [])) setShared(CLONES, found);
+    });
+  }
+
+  act(card) {
+    if (!card.url) return card.place ? () => run("space.new", { folder: card.place.folder, machine: card.place.machine ?? "" }) : () => showPane(card.lead);
+    if (!worktreeable(card)) return cx => cx.open_url(card.url);
+    return cx => {
+      const opening = openingOf();
+      if (Object.hasOwn(opening, card.url)) return;
+      setShared(OPENING, { ...opening, [card.url]: { repo: card.repo, branch: card.pr.branch, number: card.pr.number, clones: card.clones } });
+      if (this.part === "list") this.start(cx);
+      else run("glass-sidebar.open");
+    };
+  }
+
+  start(cx) {
+    for (const [url, saved] of Object.entries(openingOf())) {
+      if (this.working.has(url)) continue;
+      this.working.add(url);
+      cx.spawn(async cx => {
+        const ask = askOf(saved);
+        try {
+          if (!ask) throw new Error("Glass could not read what to open.");
+          const userHome = home(), root = worktreeRoot(await readTextFile(`${appHome()}/settings.json`), userHome);
+          const { folder } = await openPull(ask, { root, home: userHome });
+          const all = spaces(), ps = livePanes(), where = places(all, ps);
+          const space = spaceAt(gather({ panes: ps, spaces: all, agents: [], checkoutOf: p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null }).rows, folder);
+          if (space) run("space.select", { id: space });
+          else run("space.new", { folder, machine: "" });
+        } catch (error) {
+          notify({ title: ask ? `Could not open #${ask.number} in a worktree` : "Could not open a worktree", body: String(error?.message ?? error), level: "error" });
+        }
+        this.working.delete(url);
+        const rest = { ...openingOf() };
+        delete rest[url];
+        setShared(OPENING, rest);
+        cx.notify();
+      });
+    }
   }
 
   ask(cx) {
@@ -366,7 +422,12 @@ export default class GlassSidebar extends View {
 
   framed(t, card, id, body) {
     const face = div().px(8).py(6).rounded(10).bg(cardGround(t, card)).border_1().border_color(t.border).child(body);
-    return this.pressable(t, id, face, 10, cardLabel(card, this.machineOf(card)), cardAct(card));
+    return this.pressable(t, id, face, 10, cardLabel(card, this.machineOf(card)), this.act(card));
+  }
+
+  leaveMark(t, card, at, size) {
+    if (card.opening) return openingMark(t, at("opening"), size);
+    return worktreeable(card) ? worktreeMark(t, at("worktree"), size) : awayMark(t, at("away"), size);
   }
 
   agentMark(t, card, id) {
@@ -384,7 +445,7 @@ export default class GlassSidebar extends View {
           .child(prPill(t, pr, `${id}-pr`))
           .child(this.title(id, pr.title).flex_1().text_size(12.5).font_medium().text_color(t.foreground))
           .when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks))
-          .child(awayMark(t, `${id}-away`, 12)))
+          .child(this.leaveMark(t, card, kind => `${id}-${kind}`, 12)))
         .child(this.placeRow(t, card, id))
       : v_flex().gap(4)
         .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, this.agentMark(t, card, id)))
@@ -483,7 +544,7 @@ export default class GlassSidebar extends View {
       return !shut;
     };
     const place = card => {
-      add(() => card.pr ? this.prCard(t, card, now, colors) : this.agentCard(t, card, now), [{ id: `card-${card.key}`, act: cardAct(card) }]);
+      add(() => card.pr ? this.prCard(t, card, now, colors) : this.agentCard(t, card, now), [{ id: `card-${card.key}`, act: this.act(card) }]);
     };
     for (const { status, cards } of sections) if (section(status, `section-${status}`, HEADING[status], cards.length, status === "blocked")) cards.forEach(place);
     if (!away.length || section("away", "away", AWAY_HEADING, away.length)) {
@@ -517,7 +578,10 @@ export default class GlassSidebar extends View {
     const prOf = (repo, branch) => dressed(pullOf(saved, repo, branch));
     const search = searchOf(shared(SEARCH)), away = { ...search, mine: search.mine.map(dressed), review: search.review.map(dressed) };
     this.many = machines().filter(m => m.layout !== "unavailable").length > 1;
-    return { data: gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away }), colors };
+    const data = gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away });
+    const clones = clonesOf(shared(CLONES)), opening = openingOf();
+    for (const card of data.feed) if (card.url) Object.assign(card, { clones: card.pr.fork ? [] : clonesFor(card.repo, data.checkouts, clones), opening: Object.hasOwn(opening, card.url) });
+    return { data, colors };
   }
 
   order(data, folds = new Set()) {
@@ -566,7 +630,7 @@ export default class GlassSidebar extends View {
   }
 
   prTile(t, card, colors) {
-    const mark = card.url ? awayMark(t, `rail-pr-away-${card.key}`, 10) : statusMark(t, card.status);
+    const mark = card.url ? this.leaveMark(t, card, kind => `rail-pr-${kind}-${card.key}`, 10) : statusMark(t, card.status);
     return v_flex().relative().w(36).flex_none().p(2).rounded(10).bg(cardGround(t, card)).border_1().border_color(t.border)
       .child(v_flex().items_center().gap(2).py(2).rounded(7).when(card.rows.some(r => r.selected), el => el.bg(t.selected))
         .child(projectMark(t, card.mark, colors[card.mark.space], 14))
@@ -585,8 +649,8 @@ export default class GlassSidebar extends View {
     const open = openProjects(), rows = [];
     const add = (id, face, label, act, fold) => rows.push({ draw: () => this.pressable(t, id, face, 10, label, act), stop: { id, act, fold } });
     const project = projectOf(), { sections, away } = arrange(data, filterOf(), project), others = inProject(data.cards, project), gap = id => { if (rows.length) rows.push({ draw: () => div().id(id).flex_none().h(6) }); };
-    const tile = card => card.pr ? add(`rail-pr-${card.key}`, this.prTile(t, card, colors), cardLabel(card, this.machineOf(card)), cardAct(card))
-      : add(`rail-agent-${card.lead.pane}`, this.agentTile(t, card, colors), cardLabel(card, this.machineOf(card)), cardAct(card));
+    const tile = card => card.pr ? add(`rail-pr-${card.key}`, this.prTile(t, card, colors), cardLabel(card, this.machineOf(card)), this.act(card))
+      : add(`rail-agent-${card.lead.pane}`, this.agentTile(t, card, colors), cardLabel(card, this.machineOf(card)), this.act(card));
     sections.forEach(s => s.cards.forEach(tile));
     if (away.length) gap("rail-away-gap");
     away.forEach(tile);
