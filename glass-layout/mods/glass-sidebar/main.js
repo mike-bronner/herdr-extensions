@@ -33,13 +33,17 @@ const agentWords = r => r && [r.program?.name, "agent session open"].filter(Bool
 const foldWords = shut => shut ? "collapsed" : "expanded";
 const byWho = card => card.kind === "review" && card.pr.author ? `by ${card.pr.author}` : null;
 const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], current(card), prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, byWho(card), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
-  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
-const awayWords = card => card.opening ? OPENING_WORDS : worktreeable(card) ? WORKTREE : AWAY;
+  diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.opening ? OPENING_WORDS : card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
+const awayWords = card => worktreeable(card) ? WORKTREE : AWAY;
 const absolute = path => typeof path === "string" && path.startsWith("/");
 const askOf = ask => ask && typeof ask.repo === "string" && typeof ask.branch === "string" && Number.isInteger(ask.number) && Array.isArray(ask.clones)
   && ask.clones.length > 0 && ask.clones.every(c => absolute(c?.path) && typeof c.name === "string") ? ask : null;
 const openingOf = (saved = shared(OPENING)) => saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
 const opened = saved => Boolean(saved) && typeof saved === "object" && Object.hasOwn(saved, "opened");
+const holds = (card, opening = openingOf()) => {
+  const url = card.pr?.url;
+  return typeof url === "string" && Object.hasOwn(opening, url) && !(opened(opening[url]) && card.rows.length > 0);
+};
 const livePanes = () => withChats(panes(), terminals(), shared(HOSTED));
 const HERE = "This computer";
 const NO_PANE = "no pane open, opens a new space";
@@ -154,12 +158,15 @@ export default class GlassSidebar extends View {
   }
 
   act(card) {
+    const go = this.go(card);
+    return card.pr?.url ? cx => { if (!holds(card)) go(cx); } : go;
+  }
+
+  go(card) {
     if (!card.url) return card.place ? () => run("space.new", { folder: card.place.folder, machine: card.place.machine ?? "" }) : () => showPane(card.lead);
     if (!worktreeable(card)) return cx => cx.open_url(card.url);
     return cx => {
-      const opening = openingOf();
-      if (Object.hasOwn(opening, card.url)) return;
-      setShared(OPENING, { ...opening, [card.url]: { repo: card.repo, branch: card.pr.branch, number: card.pr.number, clones: card.clones } });
+      setShared(OPENING, { ...openingOf(), [card.url]: { repo: card.repo, branch: card.pr.branch, number: card.pr.number, clones: card.clones } });
       if (this.part === "list") this.start(cx);
       else run("glass-sidebar.open");
     };
@@ -199,8 +206,8 @@ export default class GlassSidebar extends View {
   settleOpened() {
     const opening = openingOf(), now = Date.now();
     if (!Object.values(opening).some(opened)) return;
-    const away = new Set(this.data().data.feed.map(card => card.url).filter(Boolean));
-    const rest = Object.fromEntries(Object.entries(opening).filter(([url, saved]) => !opened(saved) || (away.has(url) && now - saved.opened < SETTLE)));
+    const local = new Set(this.data().data.feed.filter(card => card.rows.length > 0).map(card => card.pr.url));
+    const rest = Object.fromEntries(Object.entries(opening).filter(([url, saved]) => !opened(saved) || (!local.has(url) && now - saved.opened < SETTLE)));
     if (Object.keys(rest).length < Object.keys(opening).length) setShared(OPENING, rest);
   }
 
@@ -462,7 +469,7 @@ export default class GlassSidebar extends View {
           .child(this.leaveMark(t, card, kind => `${id}-${kind}`, 12)))
         .child(this.placeRow(t, card, id))
       : v_flex().gap(4)
-        .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, this.agentMark(t, card, id)))
+        .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, card.opening ? openingMark(t, `${id}-opening`, 14) : this.agentMark(t, card, id)))
         .child(this.placeRow(t, card, id))
         .child(this.pullRow(t, card, id, faces, checks));
     return this.framed(t, card, id, body);
@@ -594,7 +601,10 @@ export default class GlassSidebar extends View {
     this.many = machines().filter(m => m.layout !== "unavailable").length > 1;
     const data = gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away });
     const clones = clonesOf(shared(CLONES)), opening = openingOf();
-    for (const card of data.feed) if (card.url) Object.assign(card, { clones: card.pr.fork ? [] : clonesFor(card.repo, data.checkouts, clones), opening: Object.hasOwn(opening, card.url) });
+    for (const card of data.feed) {
+      if (card.url) card.clones = card.pr.fork ? [] : clonesFor(card.repo, data.checkouts, clones);
+      card.opening = holds(card, opening);
+    }
     return { data, colors };
   }
 
@@ -644,7 +654,7 @@ export default class GlassSidebar extends View {
   }
 
   prTile(t, card, colors) {
-    const mark = card.url ? this.leaveMark(t, card, kind => `rail-pr-${kind}-${card.key}`, 10) : statusMark(t, card.status);
+    const mark = card.url || card.opening ? this.leaveMark(t, card, kind => `rail-pr-${kind}-${card.key}`, 10) : statusMark(t, card.status);
     return v_flex().relative().w(36).flex_none().p(2).rounded(10).bg(cardGround(t, card)).border_1().border_color(t.border)
       .child(v_flex().items_center().gap(2).py(2).rounded(7).when(card.rows.some(r => r.selected), el => el.bg(t.selected))
         .child(projectMark(t, card.mark, colors[card.mark.space], 14))

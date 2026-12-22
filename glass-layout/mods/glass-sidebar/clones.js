@@ -134,10 +134,28 @@ export async function openPull({ repo, branch, clones }, { root, home }) {
     }
     throw new Error(reason(added, "git worktree add failed."));
   };
+  const setting = key => `branch.${branch}.${key}`;
+  const read = async key => {
+    const r = await git(["config", "--get", setting(key)]);
+    if (r.code !== 0 && r.code !== 1) throw new Error(reason(r, `git could not read what ${branch} tracks.`));
+    return r.code === 0 ? r.stdout.trim() : "";
+  };
+  const track = async () => {
+    const was = { remote: await read("remote"), merge: await read("merge") }, merge = `refs/heads/${branch}`;
+    if (was.remote === remote && was.merge === merge) return [];
+    for (const [key, value] of [["remote", remote], ["merge", merge]]) {
+      const set = await git(["config", "--replace-all", setting(key), value]);
+      if (set.code !== 0) throw new Error(reason(set, `git could not write ${setting(key)}.`));
+    }
+    const before = [was.remote === "." ? "" : was.remote, was.merge.replace(/^refs\/heads\//, "")].filter(Boolean).join("/");
+    return before ? [`${branch} tracked ${before} and now tracks ${remote}/${branch}.`] : [];
+  };
+  const tracked = () => track().catch(error => [`The worktree is open, but ${branch} does not track ${remote}/${branch}: ${error?.message ?? error}`]);
   const local = await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
   if (local.code !== 0) {
     await pushedCommit();
-    return { folder, made: true, notices: await add(["worktree", "add", "--track", "-b", branch, folder, tracking]) };
+    const notices = await add(["worktree", "add", "--no-track", "-b", branch, folder, tracking]);
+    return { folder, made: true, notices: [...notices, ...await tracked()] };
   }
   const notices = await add(["worktree", "add", folder, branch]);
   const kept = error => { notices.push(`The worktree holds ${branch} as it was on this computer: ${error?.message ?? error}`); return null; };
@@ -155,19 +173,10 @@ export async function openPull({ repo, branch, clones }, { root, home }) {
       notices.push(`GitHub has newer commits on ${branch} than this computer. The worktree holds the local commits, and nothing was merged.`);
     }
   };
-  const track = async () => {
-    const upstream = await git(["for-each-ref", "--format=%(upstream)", `refs/heads/${branch}`]);
-    if (upstream.code !== 0) throw new Error(reason(upstream, `git could not read what ${branch} tracks.`));
-    const before = upstream.stdout.split("\n")[0].trim();
-    if (before === tracking) return;
-    const tracked = await git(["branch", `--set-upstream-to=${tracking}`, branch]);
-    if (tracked.code !== 0) throw new Error(reason(tracked, `git could not make ${branch} track ${remote}/${branch}.`));
-    if (before) notices.push(`${branch} tracked ${before.replace(/^refs\/(remotes|heads)\//, "")} and now tracks ${remote}/${branch}.`);
-  };
   const theirs = await pushedCommit().catch(kept);
   if (theirs) {
     await catchUp(local.stdout.trim(), theirs).catch(kept);
-    await track().catch(kept);
+    notices.push(...await tracked());
   }
   return { folder, made: true, notices };
 }
