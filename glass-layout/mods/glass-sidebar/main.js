@@ -336,10 +336,11 @@ export default class GlassSidebar extends View {
   }
 
   placeRow(t, card, id) {
+    const main = card.url ? (card.branch ? false : null) : card.main;
     return h_flex().id(`${id}-branch`).gap(5).items_center().text_size(11).text_color(t.dim)
       .child(div().flex_none().max_w(110).truncate().font_medium().child(card.name))
-      .when(card.main !== null, el => el.child(h_flex().id(`${id}-checkout`).flex_1().min_w(0).gap(5).items_center()
-        .child(this.checkoutMark(t, card.main))
+      .when(main !== null, el => el.child(h_flex().id(`${id}-checkout`).flex_1().min_w(0).gap(5).items_center()
+        .child(this.checkoutMark(t, main))
         .child(div().flex_1().min_w(0).truncate().child(card.branch ?? (card.lead?.detached ? "detached" : "")))))
       .when(Boolean(this.machineOf(card)), el => el.when(card.main === null, el => el.child(div().flex_1())).child(this.machineTag(t, id, card)));
   }
@@ -377,12 +378,14 @@ export default class GlassSidebar extends View {
     const id = `card-${card.key}`, pr = card.pr, faces = reviewerFaces(t, pr, id);
     const checks = pr.checks && checksMark(t, pr.checks, `${id}-checks`);
     const body = card.url
-      ? h_flex().gap(6).items_center()
-        .child(projectMark(t, card.mark, colors[card.mark.space], 14))
-        .child(prPill(t, pr, `${id}-pr`))
-        .child(this.title(id, pr.title).flex_1().text_size(12.5).font_medium().text_color(t.foreground))
-        .when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks))
-        .child(awayMark(t, `${id}-away`, 12))
+      ? v_flex().gap(4)
+        .child(h_flex().gap(6).items_center()
+          .child(projectMark(t, card.mark, colors[card.mark.space], 14))
+          .child(prPill(t, pr, `${id}-pr`))
+          .child(this.title(id, pr.title).flex_1().text_size(12.5).font_medium().text_color(t.foreground))
+          .when(Boolean(faces), el => el.child(faces)).when(Boolean(checks), el => el.child(checks))
+          .child(awayMark(t, `${id}-away`, 12)))
+        .child(this.placeRow(t, card, id))
       : v_flex().gap(4)
         .child(this.titleRow(t, card, id, pr.title, card.activity ? age(now - card.activity) : null, this.agentMark(t, card, id)))
         .child(this.placeRow(t, card, id))

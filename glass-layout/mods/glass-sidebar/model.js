@@ -120,7 +120,7 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
     if (seen.has(pr.url)) continue;
     seen.add(pr.url);
     const repo = repoOf(pr.url), name = repo.split("/")[1];
-    feed.set(pr.url, { key: JSON.stringify([pr.url]), pr, kind: sideOf(pr), handed: handedOf(pr), url: pr.url, repo, mark: { key: repo, name }, name, rows: [], lead: null });
+    feed.set(pr.url, { key: JSON.stringify([pr.url]), pr, kind: sideOf(pr), handed: handedOf(pr), url: pr.url, repo, mark: { key: repo, name }, name, branch: pr.branch, rows: [], lead: null });
   }
   const more = ["mine", "review"].filter(kind => away.total?.[kind] > away[kind].length).map(kind => ({ kind, shown: away[kind].length, total: away.total[kind] }));
   const feedCards = [...feed.values()].map(card => Object.assign(card, { reason: reasonOf(card.pr, card.rows, card.kind), activity: card.pr.updated, status: statusOf(card.rows) }))

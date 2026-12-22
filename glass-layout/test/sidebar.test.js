@@ -2755,19 +2755,47 @@ test("Mike's open pull requests with no pane show below the sections under their
   assert.equal(cardIds().filter((id) => globalThis.labels.get(id).includes("#412")).length, 1);
 });
 
-test("a pull request with no pane is drawn as one line: its repo mark, number pill, title, reviewers, checks and the no-pane mark, with no branch line and no pane icons", async () => {
-  found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], statusCheckRollup: [run_("FAILURE")], mergeable: "CONFLICTING" })];
+test("a pull request with no pane is drawn as two rows: its repo mark, number pill, title, reviewers, checks and the no-pane mark, then its repo name and head branch after the branch glyph with no repo mark, and no pane icons", async () => {
+  found.mine = [mine(7, { latestReviews: [review("ada", "APPROVED")], statusCheckRollup: [run_("FAILURE")], mergeable: "CONFLICTING", headRefName: "fix/parser" })];
   const { view, tick } = await mount();
   await tick();
   draw(view);
   const id = away(7);
-  const line = faceOf(id).find(([k]) => k === "child")[1];
+  const rows = kids(faceOf(id)).flatMap(kids), [line, place] = rows;
+  assert.equal(rows.length, 2);
   assert.ok(textsIn(globalThis.logs.get(id)).includes("Mine 7"));
   for (const part of ["pr", "title", "face-0", "checks", "away"]) assert.ok(holds(line, `${id}-${part}`), part);
-  assert.ok(!globalThis.ids.includes(`${id}-branch`));
+  assert.ok(holds(place, `${id}-branch`) && holds(place, `${id}-checkout`));
+  assert.deepEqual(textsIn(place), ["web", "fix/parser"]);
+  assert.deepEqual(svgsIn(place), [BRANCH]);
+  assert.ok(!holds(place, `${id}-machine`));
   assert.ok(!globalThis.ids.includes(`${id}-conflicts`));
   assert.ok(globalThis.labels.get(id).includes("acme/web"));
+  assert.ok(globalThis.labels.get(id).includes("fix/parser"));
   assert.ok(!globalThis.ids.some((one) => one?.startsWith("card-pane-") && holds(globalThis.logs.get(id), one)));
+  click(id);
+  assert.deepEqual(opened, [urlOf(7)]);
+});
+
+test("a pull request with no pane that asks for review names its own repo and head branch in its second row and spoken label", async () => {
+  found.review = [asked(9, { url: "https://github.com/acme/shop/pull/9", headRefName: "sam/cache" })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const id = away(9, "acme/shop"), place = kids(faceOf(id)).flatMap(kids)[1];
+  assert.deepEqual(textsIn(place), ["shop", "sam/cache"]);
+  assert.ok(globalThis.labels.get(id).includes("acme/shop") && globalThis.labels.get(id).includes("sam/cache"));
+});
+
+test("a pull request with no pane whose head branch GitHub does not name shows its repo name alone in the second row, with no branch glyph", async () => {
+  found.mine = [mine(7, { headRefName: null })];
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const id = away(7), place = kids(faceOf(id)).flatMap(kids)[1];
+  assert.ok(holds(place, `${id}-branch`) && !holds(place, `${id}-checkout`));
+  assert.deepEqual(textsIn(place), ["web"]);
+  assert.deepEqual(svgsIn(place), []);
 });
 
 test("open pull requests that ask for Mike's review show as to-review cards, in their section when a pane has their branch and below the sections before Mike's own when none does, and name their author", async () => {
@@ -4388,7 +4416,9 @@ test("a pull request Mike wrote that is assigned only to others sits under Hande
   assert.ok(globalThis.labels.get(HANDOFF).includes("2"));
   assert.ok(globalThis.logs.get(HANDOFF).some(([k, v]) => k === "role" && v === "button"));
   assert.ok(globalThis.logs.has(`${away(7)}-away`) && !globalThis.logs.has(`${CARD}-away`));
-  assert.ok(globalThis.ids.includes(`${CARD}-branch`) && !globalThis.ids.includes(`${away(7)}-branch`));
+  assert.ok(globalThis.ids.includes(`${CARD}-branch`) && globalThis.ids.includes(`${away(7)}-branch`));
+  assert.deepEqual(textsIn(globalThis.logs.get(`${away(7)}-branch`)), ["web", "feature"]);
+  assert.ok(globalThis.labels.get(away(7)).includes("feature"));
   assert.ok(globalThis.labels.get(CARD).includes("sam"));
   assert.ok(globalThis.labels.get(away(7)).includes("ada") && globalThis.labels.get(away(7)).includes("bob"));
   click("filter-mine");
