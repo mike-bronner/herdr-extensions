@@ -5,6 +5,7 @@ export const INBOX = ["blocked", "working", "done"];
 export const SECTIONS = ["blocked", "done", "working", "idle", "handoff"];
 export const OPEN = "glass-sidebar.open";
 export const FILTER = "glass-sidebar.filter";
+export const PROJECT = "glass-sidebar.project";
 export const FOLDED = "glass-sidebar.folded";
 export const FOLDS = [...SECTIONS, "away", "others"];
 export const FILTERS = ["all", "mine", "review"];
@@ -161,8 +162,21 @@ export const filtered = (feed, filter) => filter === "all" ? feed : feed.filter(
 
 const placeOf = card => card.handed && (card.url || card.status === "idle") ? "handoff" : card.url ? "away" : card.status;
 
-export function arrange({ feed, agents }, filter) {
-  const shown = filtered([...feed, ...agents], filter);
+export const projectOf = (saved = shared(PROJECT)) => typeof saved === "string" && saved ? saved : null;
+
+export const setProject = name => setShared(PROJECT, name);
+
+export const inProject = (cards, project) => project === null ? cards : cards.filter(card => card.name === project || card.reason === "needs");
+
+export function projects({ feed, agents, cards }, chosen = null) {
+  const found = new Map();
+  for (const card of [...feed, ...agents, ...cards]) if (card.name && !found.has(card.name)) found.set(card.name, { name: card.name, space: card.mark?.space ?? card.space ?? null });
+  if (chosen !== null && !found.has(chosen)) found.set(chosen, { name: chosen, space: null });
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function arrange({ feed, agents }, filter, project = null) {
+  const shown = inProject(filtered([...feed, ...agents], filter), project);
   return {
     sections: SECTIONS.map(status => ({ status, cards: shown.filter(card => placeOf(card) === status) })).filter(s => s.cards.length),
     away: shown.filter(card => placeOf(card) === "away"),

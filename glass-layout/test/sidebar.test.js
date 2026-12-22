@@ -62,7 +62,7 @@ export async function resolve(specifier, context, next) {
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
-const { FILTER, FILTERS, PALETTE, REASONS, age, collapsed, countText, expand, filtered, gather, leadOf, paneTitle, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
+const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, collapsed, countText, expand, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, RETRY, WAIT, readWorktrees, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { CAP, DETAILS, EVERY, PULLS, QUERY, SEARCH, detailOf, detailsQuery, headKey, pullOf, readDetails, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
@@ -224,7 +224,7 @@ function draw(view) {
   return view.render();
 }
 
-const click = (id) => globalThis.clicks.get(id)(null, { stop_propagation() {}, open_url: (url) => opened.push(url), write_to_clipboard: (text) => copied.push(text) });
+const click = (id) => globalThis.clicks.get(id)(null, { stop_propagation() {}, notify() {}, open_url: (url) => opened.push(url), write_to_clipboard: (text) => copied.push(text) });
 const press = (view, key) => {
   const handler = [...globalThis.keys.values()][0];
   handler({ key, modifiers: {} }, { stop_propagation() {}, notify() {}, open_url: (url) => opened.push(url), write_to_clipboard: (text) => copied.push(text) });
@@ -535,11 +535,11 @@ test("each keyboard move in the list scrolls the card, line or row it lands on i
   draw(view);
   assert.ok(globalThis.tracked.includes(FILTER_ROW));
   const down = walk(view, "glass-sidebar-rows", "down");
-  assert.deepEqual(down, ["section-blocked", "card-agent:p1", "section-done", "card-agent:p3", "section-working", CARD, "others", `line-${MAIN}`, "row-p4", "line-s2", "line-s3"]);
+  assert.deepEqual(down, [PROJECT_PILL, "section-blocked", "card-agent:p1", "section-done", "card-agent:p3", "section-working", CARD, "others", `line-${MAIN}`, "row-p4", "line-s2", "line-s3"]);
   assert.ok(drawnAt("glass-sidebar-rows", `line-${MAIN}`) > drawnAt("glass-sidebar-rows", `repo-${SHOP}`));
   assert.ok(drawnAt("glass-sidebar-rows", `repo-${SHOP}`) > drawnAt("glass-sidebar-rows", "others"));
   const up = walk(view, "glass-sidebar-rows", "up");
-  assert.deepEqual(up.slice(-3), ["card-agent:p1", "section-blocked", FILTER_ROW]);
+  assert.deepEqual(up.slice(-4), ["card-agent:p1", "section-blocked", PROJECT_PILL, FILTER_ROW]);
 });
 
 test("a plain terminal has no status, so it counts as a shell on its line", async () => {
@@ -931,6 +931,7 @@ const without = (log, ...keys) => JSON.stringify(log.filter(([k]) => !["id", ...
 const marks = (id) => globalThis.ids.filter((one) => one?.startsWith(`${id}-pr`) || one?.startsWith(`${id}-face-`));
 
 const FILTER_ROW = "glass-sidebar-filter";
+const PROJECT_PILL = "glass-sidebar-project";
 const cardIds = () => globalThis.ids.filter((id) => /^card-\[/.test(id ?? "") && !id.slice(5).includes("-"));
 
 test("a checkout whose branch has an open pull request gets a card whose pill holds only its number, and a checkout with none gets no card", async () => {
@@ -2730,7 +2731,8 @@ const urlOf = (number, repo = "acme/web") => `https://github.com/${repo}/pull/${
 const away = (number, repo = "acme/web") => `card-${JSON.stringify([urlOf(number, repo)])}`;
 const mine = (number, extra = {}) => node(number, { author: { login: "mike" }, reviewRequests: [], url: urlOf(number), title: `Mine ${number}`, ...extra });
 const asked = (number, extra = {}) => node(number, { url: urlOf(number), title: `Asked ${number}`, ...extra });
-const chipCount = (name) => textsIn(globalThis.logs.get(`filter-${name}-count`)).join("");
+const chipTexts = () => textsIn(globalThis.logs.get(FILTER_ROW));
+const shownCards = () => globalThis.ids.filter((id) => /^card-(\[|agent:)/.test(id ?? "") && !/(\]|agent:p\d+)-/.test(id)).length;
 
 test("Mike's open pull requests with no pane show below the sections under their own heading as cards marked as having no pane, sorted by attention, and one that already has a card shows once", async () => {
   prs.feature = [open(412)];
@@ -3108,7 +3110,7 @@ test("a click or Enter on a card with no pane opens its pull request in the brow
   assert.deepEqual(commands, []);
 });
 
-test("the All, Mine and To review chips sit above the cards with each one's count, and each shows only its cards in the list and the rail, an agent card counting as Mine and showing under every chip while it needs you", async () => {
+test("the All, Mine and To review chips sit above the cards with no number on any chip, and each shows only its cards in the list and the rail, an agent card counting as Mine and showing under every chip while it needs you", async () => {
   prs.feature = [open(412)];
   found.mine = [mine(7)];
   found.review = [asked(31), asked(32)];
@@ -3116,7 +3118,8 @@ test("the All, Mine and To review chips sit above the cards with each one's coun
   await tick();
   draw(view);
   assert.ok(before(FILTER_ROW, AGENT("p1")) && before(FILTER_ROW, away(31)));
-  assert.deepEqual(FILTERS.map(chipCount), ["6", "4", "3"]);
+  assert.ok(chipTexts().length > 0);
+  assert.ok(chipTexts().every((text) => !/\d/.test(text)), JSON.stringify(chipTexts()));
   const shown = () => new Set(cardIds());
   const agentsShown = () => ["p1", "p3"].filter((pane) => globalThis.ids.includes(AGENT(pane)));
   assert.deepEqual(shown(), new Set([CARD, away(7), away(31), away(32)]));
@@ -3126,7 +3129,7 @@ test("the All, Mine and To review chips sit above the cards with each one's coun
   draw(view);
   assert.deepEqual(shown(), new Set([CARD, away(7)]));
   assert.deepEqual(agentsShown(), ["p1", "p3"]);
-  assert.deepEqual(FILTERS.map(chipCount), ["6", "4", "3"]);
+  assert.ok(chipTexts().every((text) => !/\d/.test(text)), JSON.stringify(chipTexts()));
   click("filter-review");
   draw(view);
   assert.deepEqual(shown(), new Set([away(31), away(32)]));
@@ -3149,7 +3152,14 @@ test("each chip has a spoken label with its count and says which one is chosen, 
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  for (const name of FILTERS) assert.match(globalThis.labels.get(`filter-${name}`), new RegExp(chipCount(name)), name);
+  for (const name of FILTERS) {
+    store.set(FILTER, name);
+    draw(view);
+    const n = shownCards(), heard = globalThis.labels.get(`filter-${name}`);
+    assert.ok(heard.split(/\D+/).includes(String(n)), `${name}: ${heard} does not say ${n}`);
+  }
+  store.set(FILTER, "all");
+  draw(view);
   assert.equal(new Set(FILTERS.map((name) => globalThis.labels.get(`filter-${name}`))).size, 3);
   const chosen = () => FILTERS.filter((name) => globalThis.logs.get(`filter-${name}`).some(([k, v]) => k === "aria_selected" && v === true));
   assert.deepEqual(chosen(), ["all"]);
@@ -3163,7 +3173,7 @@ test("each chip has a spoken label with its count and says which one is chosen, 
   assert.ok(!globalThis.ids.includes(FILTER_ROW));
 });
 
-test("the keyboard reaches the chips first: Right and Left move the choice, Enter moves it on, and Down goes on to the cards", async () => {
+test("the keyboard reaches the chips first: Right and Left move the choice, Enter moves it on, and Down goes on to the project pill and then the cards", async () => {
   prs.feature = [open(412)];
   found.review = [asked(31)];
   const { view, focus, tick } = await mount();
@@ -3178,7 +3188,7 @@ test("the keyboard reaches the chips first: Right and Left move the choice, Ente
     assert.ok(globalThis.tracked.includes(FILTER_ROW), key);
   }
   assert.deepEqual(steps, ["mine", "review", "review", "mine", "all", "all", "mine", "review", "all"]);
-  const next = ["section-blocked", AGENT("p1"), "section-done", AGENT("p3"), "section-working", CARD, "away", away(31)].map((id) => {
+  const next = [PROJECT_PILL, "section-blocked", AGENT("p1"), "section-done", AGENT("p3"), "section-working", CARD, "away", away(31)].map((id) => {
     press(view, "down");
     return globalThis.tracked.includes(id);
   });
@@ -3208,7 +3218,158 @@ test("the chosen chip is shared state, so it survives a restart and the hover ov
   }
 });
 
-const feedWith = (away, extra = {}) => gather({ panes: [], spaces: [], agents: [], away: { me: null, mine: [], review: [], total: {}, ...away }, ...extra }).feed;
+const optionIds = () => globalThis.ids.filter((id) => /^project-\d+$/.test(id ?? ""));
+const optionNamed = (name) => optionIds().find((id) => globalThis.labels.get(id) === name);
+const projectFixture = async () => {
+  prs.feature = [open(412)];
+  found.review = [asked(31)];
+  const mounted = await mount();
+  await mounted.tick();
+  draw(mounted.view);
+  return mounted;
+};
+
+test("the project pill sits beside the chips in a group of its own, opens a menu of all projects and each project or space the cards belong to, and a pick shows only that project's cards, in the list, Other panes and the rail, while a card whose agent needs Mike still shows", async () => {
+  const { view } = await projectFixture();
+  assert.ok(globalThis.ids.includes(PROJECT_PILL) && !holds(globalThis.logs.get(FILTER_ROW), PROJECT_PILL));
+  assert.ok(holds(globalThis.logs.get("glass-sidebar-filters"), FILTER_ROW) && holds(globalThis.logs.get("glass-sidebar-filters"), PROJECT_PILL));
+  assert.deepEqual(optionIds(), []);
+  click(PROJECT_PILL);
+  draw(view);
+  const names = optionIds().map((id) => globalThis.labels.get(id));
+  assert.equal(names.length, 5);
+  assert.deepEqual(new Set(names.slice(1)), new Set(["blog", "notes", "shop", "web"]));
+  click(optionNamed("web"));
+  assert.equal(store.get(PROJECT), "web");
+  draw(view);
+  assert.deepEqual(optionIds(), []);
+  assert.deepEqual(new Set(cardIds()), new Set([away(31)]));
+  assert.ok(globalThis.ids.includes(AGENT("p1")) && !globalThis.ids.includes(AGENT("p3")));
+  assert.ok(!globalThis.ids.includes("others"));
+  assert.ok(textsIn(globalThis.logs.get(PROJECT_PILL)).includes("web"));
+  assert.match(globalThis.labels.get(PROJECT_PILL), /\bweb\b/);
+  store.set(PROJECT, "blog");
+  draw(view);
+  assert.deepEqual(cardIds(), []);
+  assert.ok(globalThis.ids.includes("line-s2") && !globalThis.ids.includes(`line-${MAIN}`) && !globalThis.ids.includes("line-s3"));
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.ok(globalThis.ids.includes("rail-card-s2") && !globalThis.ids.includes(`rail-card-${SHOP}`));
+  assert.ok(globalThis.ids.includes("rail-agent-p1") && !globalThis.ids.includes("rail-agent-p3"));
+  shownLayout = tree();
+  draw(view);
+  click(PROJECT_PILL);
+  draw(view);
+  click(optionNamed("All projects"));
+  assert.equal(store.get(PROJECT), null);
+  draw(view);
+  assert.deepEqual(new Set(cardIds()), new Set([CARD, away(31)]));
+  assert.ok(globalThis.ids.includes(`line-${MAIN}`) && globalThis.ids.includes("line-s3"));
+});
+
+test("the project pill has a spoken label that names the choice and whether its menu is open, and each option says which one is chosen", async () => {
+  store.set(PROJECT, "shop");
+  const { view } = await projectFixture();
+  assert.match(globalThis.labels.get(PROJECT_PILL), /\bshop\b/);
+  assert.match(globalThis.labels.get(PROJECT_PILL), /collapsed/);
+  click(PROJECT_PILL);
+  draw(view);
+  assert.match(globalThis.labels.get(PROJECT_PILL), /expanded/);
+  const chosen = optionIds().filter((id) => globalThis.logs.get(id).some(([k, v]) => k === "aria_selected" && v === true));
+  assert.deepEqual(chosen.map((id) => globalThis.labels.get(id)), ["shop"]);
+  store.set(PROJECT, null);
+  click(PROJECT_PILL);
+  draw(view);
+  assert.doesNotMatch(globalThis.labels.get(PROJECT_PILL), /\bshop\b/);
+});
+
+test("the keyboard reaches the project pill after the chips: Enter opens its menu, Up and Down move the highlight, Enter picks, Escape shuts it with no change, and focus stays on the pill", async () => {
+  const { view, focus } = await projectFixture();
+  focus.focus();
+  draw(view);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(PROJECT_PILL));
+  press(view, "enter");
+  assert.ok(optionIds().length > 1);
+  const highlighted = () => optionIds().filter((id) => globalThis.logs.get(id).some(([k]) => k === "aria_active_descendant")).map((id) => globalThis.labels.get(id));
+  assert.deepEqual(highlighted(), ["All projects"]);
+  press(view, "down");
+  press(view, "down");
+  press(view, "up");
+  const target = highlighted()[0];
+  assert.notEqual(target, "All projects");
+  press(view, "escape");
+  assert.deepEqual(optionIds(), []);
+  assert.equal(store.get(PROJECT), undefined);
+  assert.ok(globalThis.tracked.includes(PROJECT_PILL));
+  assert.deepEqual(commands, []);
+  press(view, "enter");
+  press(view, "down");
+  press(view, "down");
+  press(view, "up");
+  press(view, "enter");
+  assert.equal(store.get(PROJECT), target);
+  assert.deepEqual(optionIds(), []);
+  assert.ok(globalThis.tracked.includes(PROJECT_PILL));
+  press(view, "enter");
+  assert.deepEqual(highlighted(), [target]);
+  for (let i = 0; i < 10; i++) press(view, "up");
+  press(view, "enter");
+  assert.equal(store.get(PROJECT), null);
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes("section-blocked"));
+});
+
+test("a press outside the open project menu shuts it, and the press on the pill that shut it does not open it again", async () => {
+  const { view } = await projectFixture();
+  click(PROJECT_PILL);
+  draw(view);
+  assert.ok(optionIds().length > 1);
+  globalThis.outs.get(`${PROJECT_PILL}-menu`)({}, { notify() {} });
+  click(PROJECT_PILL);
+  draw(view);
+  assert.deepEqual(optionIds(), []);
+  Date.now = () => NOW + 1000;
+  click(PROJECT_PILL);
+  draw(view);
+  assert.ok(optionIds().length > 1);
+  click(PROJECT_PILL);
+  draw(view);
+  assert.deepEqual(optionIds(), []);
+});
+
+test("the chosen project is shared state, so it survives a restart and the hover overlay shows it, and a saved value that is not a project name shows all", async () => {
+  const first = await projectFixture();
+  click(PROJECT_PILL);
+  draw(first.view);
+  click(optionNamed("web"));
+  const again = await mount();
+  await again.tick();
+  draw(again.view);
+  assert.deepEqual(cardIds(), [away(31)]);
+  shownLayout = tree(RAIL);
+  const peek = await mount("peek");
+  draw(peek.view);
+  assert.deepEqual(cardIds(), [away(31)]);
+  for (const saved of ["", 3, null, ["web"], { name: "web" }]) {
+    store.set(PROJECT, saved);
+    draw(peek.view);
+    assert.deepEqual(new Set(cardIds()), new Set([CARD, away(31)]), JSON.stringify(saved));
+  }
+});
+
+test("the project list names each project once, sorted, keeps a saved choice that no card holds, and the project filter keeps only that project's cards and every card whose agent needs Mike", () => {
+  const card = (name, reason = null, extra = {}) => ({ name, reason, ...extra });
+  const data = { feed: [card("web", null, { mark: { space: null } }), card("shop", null, { mark: { space: "s1" } })], agents: [card("shop", "needs", { mark: { space: "s1" } })], cards: [card("blog", null, { space: "s2" })] };
+  assert.deepEqual(projects(data), [{ name: "blog", space: "s2" }, { name: "shop", space: "s1" }, { name: "web", space: null }]);
+  assert.deepEqual(projects(data, "gone").map((p) => p.name), ["blog", "gone", "shop", "web"]);
+  const all = [...data.feed, ...data.agents, ...data.cards, card("blog", "needs")];
+  assert.deepEqual(inProject(all, null), all);
+  assert.deepEqual(inProject(all, "shop"), [data.feed[1], data.agents[0], all[4]]);
+  assert.deepEqual(inProject(all, "gone"), [data.agents[0], all[4]]);
+});
+
+const feedWith =(away, extra = {}) => gather({ panes: [], spaces: [], agents: [], away: { me: null, mine: [], review: [], total: {}, ...away }, ...extra }).feed;
 
 test("a pull request Mike wrote is his own, with his own reason, even when a team's review request also finds it", () => {
   const ours = saved(5, { author: "mike" }), theirs = saved(6, { author: "sam" });
@@ -3308,7 +3469,7 @@ test("a reviewer on a pull request with no pane gets the avatar download a revie
   assert.ok(fetched().includes("ada"));
 });
 
-test("on both Glass themes the chips' words and counts pass 4.5:1 on their own grounds, and a card's no-pane mark passes 3:1 on a card", async () => {
+test("on both Glass themes the chips' and the project pill's words pass 4.5:1 on the pill group over the glass, at rest and hovered, the chosen chip's on its own ground, each project option's on the menu at rest, hovered and highlighted, and a card's no-pane mark passes 3:1 on a card", async () => {
   for (const name of ["light", "dark"]) {
     const t = fullTheme(name);
     globalThis.host.theme = () => t;
@@ -3318,14 +3479,20 @@ test("on both Glass themes the chips' words and counts pass 4.5:1 on their own g
     const { view, tick } = await mount();
     await tick();
     draw(view);
-    const card = blend(t.hover, t.surface), chosenGround = t.surface;
+    const card = blend(t.hover, t.surface), group = blend(t.hover, t.chrome.slice(0, 7)), menu = t.popover.slice(0, 7);
+    const passes = (what, color, grounds) => {
+      for (const ground of grounds) assert.ok(contrast(color, ground) >= 4.5, `${name} ${what} ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
+    };
     for (const chip of FILTERS) {
       const log = globalThis.logs.get(`filter-${chip}`), chosen = log.some(([k, v]) => k === "aria_selected" && v === true);
-      const ground = chosen ? chosenGround : card;
-      for (const color of [colorOf(log), colorOf(globalThis.logs.get(`filter-${chip}-count`))]) {
-        assert.ok(contrast(color, ground) >= 4.5, `${name} ${chip} ${color} on ${ground} is ${contrast(color, ground).toFixed(2)}:1`);
-      }
+      passes(chip, colorOf(log), chosen ? [t.surface] : [group, blend(t.selected, group)]);
     }
+    passes("project pill", colorOf(globalThis.logs.get(`${PROJECT_PILL}-face`)), [group, blend(t.selected, group)]);
+    click(PROJECT_PILL);
+    draw(view);
+    const options = globalThis.ids.filter((id) => /^project-\d+$/.test(id ?? ""));
+    assert.ok(options.length > 1);
+    for (const id of options) passes(id, colorOf(globalThis.logs.get(id)), [menu, blend(t.hover, menu), blend(t.selected, menu)]);
     const glyphColor = colorOf(kids(globalThis.logs.get(`${away(7)}-away`))[0]);
     for (const ground of [card, t.surface]) assert.ok(contrast(glyphColor, ground) >= 3, `${name} no-pane mark ${glyphColor} on ${ground}`);
   }
@@ -3561,9 +3728,10 @@ test("no card opens a full card or action lane by keyboard: Up and Down walk the
   focus.focus();
   draw(view);
   const none = () => assert.ok(!globalThis.ids.some((id) => /^card-.*-(hover|open|agent|copy)$/.test(id ?? "")), globalThis.tracked[0]);
-  press(view, "down");
-  press(view, "down");
-  assert.ok(globalThis.tracked.includes(AGENT("p1")));
+  for (const id of [PROJECT_PILL, "section-blocked", AGENT("p1")]) {
+    press(view, "down");
+    assert.ok(globalThis.tracked.includes(id), id);
+  }
   none();
   for (const id of ["section-done", AGENT("p3"), "section-working", CARD]) {
     press(view, "down");
