@@ -7,7 +7,7 @@ import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
-import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
+import { CLONES, Clones, OPENING, SETTLE, clonesFor, clonesOf, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
 
 const PARTS = ["top", "list", "peek", "ask", "clones"];
 const REACH = "keyboard";
@@ -337,14 +337,14 @@ export default class GlassSidebar extends View {
     this.folder = undefined;
     this.reason = "";
     this.input = InputState.new({ placeholder: "filter projects" });
-    this.input.on("change", (_e, cx) => { this.typed = this.input.value(); this.at = 0; cx.notify(); });
+    this.input.on("change", (_e, cx) => { this.typed = this.input.value(); this.at = 0; this.scroll.scroll_to_item(0); cx.notify(); });
     this.focus.focus();
     this.input.focus();
   }
 
   clonesShown() {
     const saved = shared(CLONES), userHome = home(), text = this.typed.trim().toLowerCase();
-    const all = clonesOf(saved).map(c => ({ ...c, place: tildeOf(c.path, userHome) }))
+    const all = clonesOf(saved).map(c => ({ ...c, name: plain(c.name, 120), place: plain(tildeOf(c.path, userHome), 300) }))
       .sort((a, b) => a.name.localeCompare(b.name) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     return { ready: Array.isArray(saved), all, shown: all.filter(c => !text || c.name.toLowerCase().includes(text) || c.place.toLowerCase().includes(text)) };
   }
@@ -360,7 +360,7 @@ export default class GlassSidebar extends View {
     [this.chosen, this.folder, this.reason, this.choice] = [clone, undefined, "", 0];
     this.focus.focus();
     cx.spawn(async cx => {
-      try { this.folder = await usable(clone); } catch (error) { this.reason = String(error?.message ?? error); }
+      try { this.folder = await usable(clone); } catch (error) { this.reason = plain(error?.message ?? error, 400); }
       cx.notify();
     });
   }
@@ -489,9 +489,9 @@ export default class GlassSidebar extends View {
     const project = projectOf(), where = places(spaces(), livePanes());
     const rows = data.rows.filter(r => r.checkout && where.has(r.pane) && (project === null ? r.selected : r.checkout.name === project));
     const row = rows.find(r => r.selected) ?? rows.find(r => r.checkout.main) ?? rows[0];
-    if (row) return { name: row.checkout.name, machine: row.machine, where: { space: row.space, folder: where.get(row.pane).cwd } };
+    if (row) return { name: plain(row.checkout.name, 120), machine: row.machine === null ? null : plain(row.machine, 60), where: { space: row.space, folder: where.get(row.pane).cwd } };
     const away = project === null ? null : data.feed.find(card => card.url && card.name === project && card.clones?.length);
-    return away ? { name: project, machine: null, clone: away.clones[0] } : null;
+    return away ? { name: plain(project, 120), machine: null, clone: away.clones[0] } : null;
   }
 
   worktreeStop(here) {
@@ -513,7 +513,7 @@ export default class GlassSidebar extends View {
       try {
         openWorktree(action.key, { folder: await usable(here.clone), machine: null });
       } catch (error) {
-        notify({ title: `Could not use ${here.name} for a worktree`, body: String(error?.message ?? error), level: "error" });
+        notify({ title: `Could not use ${here.name} for a worktree`, body: plain(error?.message ?? error, 400), level: "error" });
       }
     });
   }
@@ -843,6 +843,7 @@ export default class GlassSidebar extends View {
     const filter = filterOf(), project = projectOf(), all = [...data.feed, ...data.agents], { sections, away } = arrange(data, filter, project);
     this.options = [{ name: null, space: null }, ...projects(data, project)];
     this.here = this.current(data);
+    if (this.menu === "worktree" && !this.here) this.menu = false;
     this.actions = ACTIONS.map(a => ({ ...a, words: a.key === "other" ? "Other project" : `${a.label} of ${this.here?.name}` }));
     const full = Boolean(all.length || project !== null);
     add(() => this.filters(t, inProject(all, project), filter, project, colors, full), [...(full ? [this.filterStop(filter), this.projectStop(project)] : []), this.worktreeStop(this.here)]);

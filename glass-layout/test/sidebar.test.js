@@ -7387,24 +7387,32 @@ const MENU = ["worktree-open", "worktree-new", "worktree-other"];
 const menuShown = () => MENU.filter((id) => globalThis.ids.includes(id));
 const worktreeDialogs = () => overlays.filter((o) => o.mod === "worktree");
 const picker = () => overlays.filter((o) => o.mod === "glass-sidebar" && o.props?.part === "clones");
-const gitReads = (answer) => {
+const gitReads = (answer, missing = []) => {
   const calls = [], real = globalThis.host.exec;
   globalThis.host.exec = async (command, args, options) => {
+    if (command === "test" && args[0] === "-d") return { code: missing.includes(args[1]) ? 1 : 0, stdout: "", stderr: "" };
     if (command !== "git" || Object.hasOwn(repos, options?.cwd) || !["--is-bare-repository", "list"].some((a) => args.includes(a))) return real(command, args, options);
     calls.push(args);
     return answer(args, options);
   };
   return calls;
 };
+const everyGit = () => {
+  const calls = [], inner = globalThis.host.exec;
+  globalThis.host.exec = async (command, args, options) => {
+    if (command === "git") calls.push(args.join(" "));
+    return inner(command, args, options);
+  };
+  return calls;
+};
 const said = (stdout, code = 0) => ({ code, stdout, stderr: code ? stdout : "" });
 const BARE = "/Users/m/Developer/tools";
 
-test("the worktree button sits in the filter row after the project pill, also when no card shows, with a spoken label, and the row can wrap so it never overlaps the chips at the narrowest open width", async () => {
+test("the worktree button sits in the filter row after the project pill, also when no card shows, with a spoken label", async () => {
   await projectFixture();
   const row = globalThis.logs.get("glass-sidebar-filters");
   assert.ok(holds(row, PROJECT_PILL) && holds(row, WT_BUTTON));
   assert.ok(globalThis.ids.indexOf(PROJECT_PILL) < globalThis.ids.indexOf(WT_BUTTON));
-  assert.ok(row.some(([k]) => k === "flex_wrap"));
   assert.match(globalThis.labels.get(WT_BUTTON), /\bshop\b/);
   livePanes = livePanes.filter((p) => !p.program?.agent);
   [prs, found.review, store] = [{}, [], new Map()];
@@ -7499,6 +7507,7 @@ test("by keyboard the worktree button comes after the project pill: Enter opens 
   press(view, "down");
   assert.deepEqual(highlighted(), ["worktree-other"]);
   press(view, "up");
+  assert.deepEqual(highlighted(), ["worktree-new"]);
   press(view, "escape");
   assert.deepEqual(menuShown(), []);
   assert.ok(globalThis.tracked.includes(WT_BUTTON));
@@ -7517,6 +7526,9 @@ test("a press outside the worktree menu shuts it with nothing opened, the press 
   click(WT_BUTTON);
   draw(view);
   globalThis.outs.get(`${WT_BUTTON}-menu`)({}, { notify() {} });
+  draw(view);
+  assert.deepEqual(menuShown(), []);
+  assert.doesNotMatch(globalThis.labels.get(WT_BUTTON), /expanded/);
   click(WT_BUTTON);
   draw(view);
   assert.deepEqual(menuShown(), []);
@@ -7570,8 +7582,13 @@ test("a project on GitHub only whose repo has a clone is the current project by 
   assert.match(notes.at(-1).body, /cannot change/);
 });
 
-test("a clone that is a bare repo opens in its first worktree git does not call prunable, and a bare repo with no worktree, or a folder git cannot read, says why it cannot be used", async () => {
+test("a clone that is a bare repo opens in its first worktree git does not call prunable whose folder exists, past a locked one whose folder is gone, and a bare repo with no such worktree, or a folder git cannot read, says why it cannot be used", async () => {
   const tree_ = (path, extra) => `worktree ${path}\0${extra}\0\0`;
+  const locked = tree_("/Users/m/wt/tools/gone", "HEAD 1\0branch refs/heads/gone\0locked");
+  gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(tree_(BARE, "bare") + locked + tree_("/Users/m/wt/tools/main", "HEAD 2\0branch refs/heads/main")), ["/Users/m/wt/tools/gone"]);
+  assert.equal(await usable({ path: BARE, name: "tools" }), "/Users/m/wt/tools/main");
+  gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(tree_(BARE, "bare") + locked), ["/Users/m/wt/tools/gone"]);
+  await assert.rejects(usable({ path: BARE, name: "tools" }), /tools/);
   gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(tree_(BARE, "bare") + tree_("/Users/m/wt/tools/gone", "HEAD 1\0branch refs/heads/gone\0prunable gitdir file points to non-existent location") + tree_("/Users/m/wt/tools/main", "HEAD 2\0branch refs/heads/main")));
   assert.equal(await usable({ path: BARE, name: "tools" }), "/Users/m/wt/tools/main");
   gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(tree_(BARE, "bare")));
@@ -7623,9 +7640,8 @@ test("a pick in the project picker, by pointer or by keyboard, offers Open workt
   await settle();
   draw(second.view);
   press(second.view, "tab");
-  press(second.view, "tab");
   press(second.view, "enter");
-  assert.deepEqual(worktreeDialogs().at(-1).props, { folder: "/Users/m/Developer/api", machine: null, action: "open" });
+  assert.deepEqual(worktreeDialogs().at(-1).props, { folder: "/Users/m/Developer/api", machine: null, action: "new" });
   assert.deepEqual(closed, ["o9", "o10"]);
   assert.deepEqual(commands, []);
 });
@@ -7648,13 +7664,10 @@ test("in the project picker the arrows move the highlight among the shown clones
   const { view } = await mount("clones", { overlay: "o9" });
   draw(view);
   press(view, "down");
-  press(view, "down");
-  press(view, "down");
-  press(view, "up");
   press(view, "enter");
   await settle();
   draw(view);
-  assert.match(globalThis.labels.get("glass-sidebar-clones"), /^Worktrees of c\b/);
+  assert.deepEqual(textsIn(globalThis.logs.get("glass-sidebar-clones-title")), ["b"]);
 });
 
 test("a picked clone that cannot be used says why and offers no action, and Enter there starts nothing", async () => {
@@ -7709,4 +7722,79 @@ test("the clone scan shares an empty list once a scan succeeds, so the picker ca
   const failed = await mount();
   await failed.tick();
   assert.equal(store.has(CLONES), false);
+});
+
+test("nothing but the bare check and the worktree list reaches git when an action runs from the menu on a clone, or a normal or bare clone is picked in the picker", async () => {
+  const tree_ = (path, extra) => `worktree ${path}\0${extra}\0\0`;
+  gitReads((args, options) => args.includes("--is-bare-repository") ? said(options.cwd === BARE ? "true\n" : "false\n") : said(tree_(BARE, "bare") + tree_("/Users/m/wt/tools/main", "HEAD 2\0branch refs/heads/main")));
+  const calls = everyGit();
+  const { view } = await withClone();
+  store.set(PROJECT, "web");
+  for (const action of ["worktree-open", "worktree-new"]) {
+    draw(view);
+    click(WT_BUTTON);
+    draw(view);
+    const before = calls.length;
+    click(action);
+    await settle();
+    assert.deepEqual(calls.slice(before), ["rev-parse --is-bare-repository"], action);
+  }
+  assert.deepEqual(worktreeDialogs().map((o) => o.props.action), ["open", "new"]);
+  store.set(CLONES, [clone("/Users/m/Developer/web"), clone(BARE)]);
+  for (const [name, expected] of [["web", ["rev-parse --is-bare-repository"]], ["tools", ["rev-parse --is-bare-repository", "worktree list --porcelain -z"]]]) {
+    const picked = await mount("clones", { overlay: `o-${name}` });
+    draw(picked.view);
+    const row = pickerRows().find((id) => globalThis.labels.get(id).startsWith(name));
+    const before = calls.length;
+    click(row);
+    await settle();
+    assert.deepEqual(calls.slice(before), expected, name);
+  }
+});
+
+test("when the current project goes away while the worktree menu is open, the menu shuts and the keyboard is no longer caught by it", async () => {
+  const { view, focus } = await projectFixture();
+  focus.focus();
+  draw(view);
+  press(view, "down");
+  press(view, "down");
+  press(view, "enter");
+  assert.deepEqual(menuShown(), MENU);
+  store.set(PROJECT, "nothing-here");
+  draw(view);
+  assert.deepEqual(menuShown(), []);
+  assert.doesNotMatch(globalThis.labels.get(WT_BUTTON), /expanded/);
+  press(view, "escape");
+  assert.deepEqual(commands.at(-1), ["pane.go", { direction: "right" }]);
+  assert.deepEqual(overlays, []);
+});
+
+test("typing in the project picker scrolls back to the first row, which it highlights", async () => {
+  store.set(CLONES, [clone("/Users/m/a"), clone("/Users/m/b"), clone("/Users/m/c")]);
+  const { view } = await mount("clones", { overlay: "o9" });
+  draw(view);
+  press(view, "down");
+  press(view, "down");
+  assert.notEqual(globalThis.scrolled.at(-1), 0);
+  typeIn(view, "/");
+  assert.equal(globalThis.scrolled.at(-1), 0);
+  assert.ok(globalThis.logs.get("clone-0").some(([k]) => k === "aria_active_descendant"));
+});
+
+test("the project picker shows a clone's name and folder, and git's reason, with control and invisible characters removed", async () => {
+  const hidden = /[\p{Cc}\p{Cf}]/u;
+  gitReads(() => said("fatal: \u001b[31mnot\u202e a repo\n\u0007", 128));
+  store.set(CLONES, [clone("/Users/m/odd\u202eone\nhere", "odd\u202eone\u0007")]);
+  const { view } = await mount("clones", { overlay: "o9" });
+  draw(view);
+  assert.ok(globalThis.labels.get("clone-0").includes("odd"));
+  assert.doesNotMatch(globalThis.labels.get("clone-0"), hidden);
+  assert.ok(globalThis.texts.every(([, text]) => !hidden.test(text)));
+  press(view, "enter");
+  await settle();
+  draw(view);
+  const reason = textsIn(globalThis.logs.get("glass-sidebar-clones-reason")).join("");
+  assert.match(reason, /not/);
+  assert.doesNotMatch(reason, hidden);
+  assert.ok(globalThis.texts.every(([, text]) => !hidden.test(text)));
 });

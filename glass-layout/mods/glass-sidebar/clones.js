@@ -323,9 +323,10 @@ export async function usable(clone) {
   if (bare.stdout.trim() !== "true") return clone.path;
   const listed = await git(["worktree", "list", "--porcelain", "-z"]);
   if (listed.code !== 0) throw new Error(reason(listed, `git worktree list failed in ${clone.path}.`));
-  const tree = treesOf(listed.stdout).find(w => !w.prunable);
-  if (!tree) throw new Error(`${clone.name} is a bare repo with no worktree, so Herdr's worktree dialog has no checkout to start from.`);
-  return tree.path;
+  for (const tree of treesOf(listed.stdout).filter(w => !w.prunable)) {
+    if ((await exec("test", ["-d", tree.path], { on: null, timeout: QUICK })).code === 0) return tree.path;
+  }
+  throw new Error(`${clone.name} is a bare repo with no worktree folder, so Herdr's worktree dialog has no checkout to start from.`);
 }
 
 export const spaceAt = (rows, folder) => rows.find(r => r.checkout?.id === placeKey(null, folder))?.space ?? null;
