@@ -119,7 +119,7 @@ for (const [name, theme] of themes) {
     }
   });
 
-  test(`${name}: a pull request's number passes 4.5:1 on its ready and its draft pill, each review badge passes 3:1 on the card, and a badge's mark passes 3:1 on it`, () => {
+  test(`${name}: a pull request's number passes 4.5:1 on its ready and its draft pill, and each review badge passes 3:1 on the card`, () => {
     for (const [pill, fill] of [["ready", theme.ansi[2]], ["draft", c.dim]]) {
       const r = ratio(parse(c.surface).rgb, parse(fill).rgb);
       assert.ok(r >= 4.5, `surface on the ${pill} pill ${fill} is ${r.toFixed(2)}:1`);
@@ -129,10 +129,6 @@ for (const [name, theme] of themes) {
         const r = ratio(parse(theme.ansi[i]).rgb, rgb);
         assert.ok(r >= 3, `ansi${i} ${theme.ansi[i]} is ${r.toFixed(2)}:1 on ${ground}`);
       }
-    }
-    for (const i of [1, 2]) {
-      const r = ratio(parse(c.surface).rgb, parse(theme.ansi[i]).rgb);
-      assert.ok(r >= 3, `surface on ansi${i} is ${r.toFixed(2)}:1`);
     }
   });
 

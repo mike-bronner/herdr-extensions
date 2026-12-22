@@ -100,7 +100,7 @@ export function usageRing(t, a, size, id) {
 }
 
 const REVIEW = { approved: "approved", changes: "requested changes", commented: "commented", waiting: "waiting for review" };
-const BADGE = { approved: ["ansi2", "check"], changes: ["ansi1", "x"], commented: ["ansi4", null], waiting: ["ansi3", null] };
+const DOT = { approved: "ansi2", changes: "ansi1", commented: "ansi4", waiting: "ansi3" };
 
 export const prLabel = pr => `Pull request #${pr.number}, ${pr.draft ? "draft" : "ready for review"}`;
 export const faceLabel = r => `${r.name}, ${REVIEW[r.state]}`;
@@ -131,10 +131,8 @@ export const authorLabel = pr => pr.author ? `by ${pr.author}` : null;
 export const authorFace = (t, pr, id) => pr.author ? face(t, pr.author, pr.authorAvatar, id, authorLabel(pr)) : null;
 
 export function reviewerFace(t, r, id) {
-  const [badge, icon] = BADGE[r.state];
   return face(t, r.name, r.avatar, id, faceLabel(r)).ml(-3)
-    .child(h_flex().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[badge]).border_1().border_color(t.popover)
-      .items_center().justify_center().when(Boolean(icon), el => el.child(glyph(icon, 6).text_color(t.background))));
+    .child(div().id(`${id}-badge`).absolute().bottom(-3).left(-4).size(9).rounded_full().bg(t[DOT[r.state]]).border_1().border_color(t.popover));
 }
 
 export function reviewerFaces(t, pr, id) {

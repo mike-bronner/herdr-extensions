@@ -987,7 +987,7 @@ test("a draft pull request's pill is drawn apart from a ready one's, and its spo
   assert.notEqual(globalThis.labels.get(id), readyLabel);
 });
 
-test("each reviewer shows as a face whose badge tells approved, changes requested, commented and waiting apart, with a spoken label naming the reviewer and the state", async () => {
+test("each reviewer shows as a face whose badge, a plain dot with nothing inside it, tells approved, changes requested, commented and waiting apart, with a spoken label naming the reviewer and the state", async () => {
   prs.feature = [open(412, FOUR)];
   const { view, tick } = await mount();
   await tick();
@@ -995,6 +995,7 @@ test("each reviewer shows as a face whose badge tells approved, changes requeste
   const faces = [0, 1, 2, 3].map((i) => `${CARD}-face-${i}`);
   assert.deepEqual(globalThis.ids.filter((id) => id?.startsWith(`${CARD}-face-`) && !id.endsWith("-badge")), faces);
   assert.equal(new Set(faces.map((id) => without(globalThis.logs.get(`${id}-badge`)))).size, 4);
+  faces.forEach((id) => assert.ok(!globalThis.logs.get(`${id}-badge`).some(([k]) => k === "child" || k === "children"), id));
   faces.forEach((id, i) => {
     const name = ["ada", "bob", "cy", "dee"][i];
     assert.match(globalThis.labels.get(id), new RegExp(name), id);
