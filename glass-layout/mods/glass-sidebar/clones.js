@@ -115,7 +115,7 @@ const unsigned = text => String(text).replace(SIGNED, (_, scheme, user) => /^(gi
 
 const treesOf = text => text.split("\0\0").map(block => {
   const lines = block.split("\0"), field = name => lines.find(l => l.startsWith(`${name} `))?.slice(name.length + 1);
-  return { path: field("worktree"), head: field("HEAD") ?? "", branch: field("branch")?.replace(/^refs\/heads\//, "") ?? null, bare: lines.includes("bare") };
+  return { path: field("worktree"), head: field("HEAD") ?? "", branch: field("branch")?.replace(/^refs\/heads\//, "") ?? null, bare: lines.includes("bare"), prunable: lines.some(l => l === "prunable" || l.startsWith("prunable ")) };
 }).filter(w => w.path && !w.bare);
 
 const reason = (r, fallback) => (r.stderr || r.stdout || "").trim() || fallback;
@@ -316,6 +316,18 @@ async function opening({ repo, branch: wanted, fork, head, clones }, { root, hom
   return { folder, made: true, notices };
 }
 
+export async function usable(clone) {
+  const git = args => exec("git", args, { cwd: clone.path, on: null, timeout: QUICK });
+  const bare = await git(["rev-parse", "--is-bare-repository"]);
+  if (bare.code !== 0) throw new Error(reason(bare, `git could not read ${clone.path}.`));
+  if (bare.stdout.trim() !== "true") return clone.path;
+  const listed = await git(["worktree", "list", "--porcelain", "-z"]);
+  if (listed.code !== 0) throw new Error(reason(listed, `git worktree list failed in ${clone.path}.`));
+  const tree = treesOf(listed.stdout).find(w => !w.prunable);
+  if (!tree) throw new Error(`${clone.name} is a bare repo with no worktree, so Herdr's worktree dialog has no checkout to start from.`);
+  return tree.path;
+}
+
 export const spaceAt = (rows, folder) => rows.find(r => r.checkout?.id === placeKey(null, folder))?.space ?? null;
 
 export class Clones {
@@ -323,6 +335,7 @@ export class Clones {
     this.at = null;
     this.wait = EVERY;
     this.pending = false;
+    this.scanned = false;
     this.found = clonesOf(saved);
   }
 
@@ -338,7 +351,7 @@ export class Clones {
       const r = await exec("sh", ["-c", SCRIPT, "sh", home], { on: null, timeout: SCAN });
       if (r.code === 0) found = readClones(r.stdout);
     } catch {}
-    if (found) this.found = found;
+    if (found) [this.found, this.scanned] = [found, true];
     this.wait = found ? EVERY : RETRY;
     this.at = Date.now();
     this.pending = false;
