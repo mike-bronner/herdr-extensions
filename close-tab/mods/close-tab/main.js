@@ -1,10 +1,12 @@
-import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { View, div, uniform_list } from "gpui-kit";
+import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, terminals, focused, checking, notify, home } from "herdr";
-import { checkout, git, marks, own, place, risks, running, status, unseen, users } from "./worktree.js";
+import { checkout, git, groups, marks, own, place, risks, running, status, unseen, users } from "./worktree.js";
 
 const WAIT = 10_000;
 const LONG = 600_000;
+const ROW = 18;
+const ROWS = 6;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -199,11 +201,18 @@ export default class CloseTab extends View {
     const list = this.choices();
     if (!list.includes(this.at)) this.at = list.includes("close") ? "close" : "cancel";
     const reason = this.target && !this.busy ? this.blocked() : "";
-    const lose = this.target ? losses(this.found) : [];
-    const ignored = this.target ? this.found?.ignored ?? [] : [];
-    if (this.target && this.found) this.drawn = new Set([...this.drawn, ...marks(this.found)]);
+    if (this.target && this.found && this.shown !== this.found) {
+      this.shown = this.found;
+      this.lose = losses(this.found);
+      this.ignored = groups(this.found.ignored).map((g) => (g.count > 1 ? `${g.key} (${g.count} ignored entries)` : g.key));
+      this.drawn = new Set([...this.drawn, ...marks(this.found)]);
+    }
+    const lose = this.target ? this.lose ?? [] : [];
+    const ignored = this.target ? this.ignored ?? [] : [];
     const scroll = (id, color, head, rows) => v_flex().gap(4).text_color(color).child(head)
-      .child(v_flex().id(id).max_h(140).overflow_y_scrollbar().children(rows.map((line) => div().child(`• ${line}`))));
+      .child(div().relative().w_full().h(Math.min(rows.length, ROWS) * ROW)
+        .child(uniform_list(id, rows.length, (i) => `${id}-${i}`, (range) => rows.slice(range.start, range.end).map((line) => div().h(ROW).truncate().child(`• ${line}`))).size_full())
+        .child(Scrollbar.vertical(id).absolute().inset_0()));
     const button = (id, label, solid) =>
       h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1()
         .border_color(this.at === id ? t.accent : solid ? t.solid : t.input)

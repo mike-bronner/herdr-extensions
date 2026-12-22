@@ -16,6 +16,7 @@ Object.assign(process.env, {
 });
 
 const element = `const el = (kind, arg) => {
+  globalThis.built = (globalThis.built ?? 0) + 1;
   const node = { kind, arg, kids: [], ids: [], calls: [] };
   const e = new Proxy(node, { get(t, name) {
     if (name in t) return t[name];
@@ -33,8 +34,8 @@ const element = `const el = (kind, arg) => {
 };`;
 const HERDR = ["run", "props", "closeOverlay", "openOverlay", "theme", "spaces", "panes", "terminals", "focused", "checking", "notify", "home", "exec", "keys", "window"];
 const stubs = {
-  "gpui-kit": `${element} export class View {} export const div = () => el('div'); export const svg = (path) => el('svg', path);`,
-  "gpui-base": `${element} export const h_flex = () => el('h_flex'); export const v_flex = () => el('v_flex');`,
+  "gpui-kit": `${element} export class View {} export const div = () => el('div'); export const svg = (path) => el('svg', path); export const uniform_list = (id, count, key, rows) => { const e = el('uniform_list', id); e.ids.push(id); e.count = count; e.rows = rows; return e; };`,
+  "gpui-base": `${element} export const h_flex = () => el('h_flex'); export const v_flex = () => el('v_flex'); export const Scrollbar = { vertical: (id) => el('scrollbar', id) };`,
   herdr: HERDR.map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -139,7 +140,7 @@ function find(node, id) {
   }
   return null;
 }
-const texts = (node) => (typeof node === "string" ? [node] : (node?.kids ?? []).flatMap(texts));
+const texts = (node) => (typeof node === "string" ? [node] : node?.kind === "uniform_list" ? node.rows({ start: 0, end: node.count }, {}).flatMap(texts) : (node?.kids ?? []).flatMap(texts));
 const handler = (node, name) => node?.calls.find(([call]) => call === name)?.[1];
 const buttons = (root) => ["delete", "cancel", "close"].filter((id) => find(root, id));
 const clickable = (root) => buttons(root).filter((id) => handler(find(root, id), "on_click"));
@@ -727,14 +728,91 @@ test("another space whose own folder is in the worktree counts as a user even af
   assert.match(texts(root2).join("\n"), /elsewhere/);
 });
 
-test("every uncommitted file is named in a list that scrolls", async () => {
-  const { wt } = repo();
-  const names = Array.from({ length: 12 }, (_, i) => `file-${i}`);
-  for (const name of names) writeFileSync(join(wt, name), "x\n");
+const many = (dir, count, name) => {
+  for (let i = 0; i < count; i++) {
+    const folder = join(dir, name(i), "..");
+    execFileSync("mkdir", ["-p", folder]);
+    writeFileSync(join(dir, name(i)), "x\n");
+  }
+};
+
+function costOf(dialog, cx) {
+  dialog.render(cx);
+  const before = globalThis.built;
+  const root = dialog.render(cx);
+  return { root, built: globalThis.built - before };
+}
+
+const drawnRows = (list, visible) => list.rows({ start: 0, end: Math.min(visible, list.count) }, {}).length;
+
+test("every uncommitted file is named in a lazy list, and a draw costs the same with three files or four hundred", async () => {
+  const costs = [];
+  for (const count of [3, 400]) {
+    const { wt } = repo();
+    const names = Array.from({ length: count }, (_, i) => `file-${i}`);
+    many(wt, count, (i) => names[i]);
+    reset({ folder: wt });
+    const { dialog, cx } = await open();
+    const { root, built } = costOf(dialog, cx);
+    const list = find(root, "losses");
+    assert.equal(list.kind, "uniform_list");
+    assert.equal(list.count, count);
+    const shown = new Set(texts(list).map((line) => line.replace(/^• /, "")));
+    for (const name of names) assert.ok(shown.has(name), name);
+    assert.equal(drawnRows(list, 7), Math.min(count, 7));
+    costs.push(built);
+  }
+  assert.equal(costs[0], costs[1]);
+});
+
+test("hundreds of ignored entries show by folder, a lone file keeps its path, and a draw costs the same as with a few", async () => {
+  const { main, wt } = ignoring(["*.log", "*.db"]);
+  many(wt, 300, (i) => `storage/framework/f${i}.log`);
+  many(wt, 200, (i) => `vendor/p${i}/x.log`);
+  many(wt, 1, () => "conf/one.log");
+  writeFileSync(join(wt, "local.db"), "x\n");
   reset({ folder: wt });
   const { dialog, cx } = await open();
-  const list = find(dialog.render(cx), "losses");
+  assert.equal(dialog.found.ignored.length, 502);
+  const { root, built } = costOf(dialog, cx);
+  const list = find(root, "ignored");
+  assert.equal(list.count, 4);
   const shown = texts(list).join("\n");
-  for (const name of names) assert.ok(shown.includes(name), name);
-  assert.ok(list.calls.some(([call]) => call.startsWith("overflow_y")));
+  for (const part of ["storage/", "300", "vendor/", "200", "conf/one.log", "local.db"]) assert.ok(shown.includes(part), part);
+  assert.equal(find(root, "losses"), null);
+
+  const { wt: small } = ignoring(["*.db"]);
+  writeFileSync(join(small, "local.db"), "x\n");
+  reset({ folder: small });
+  const few = await open();
+  assert.equal(costOf(few.dialog, few.cx).built, built);
+
+  reset({ folder: wt });
+  const again = await open();
+  again.dialog.render(again.cx);
+  writeFileSync(join(wt, "storage", "framework", "fresh.log"), "x\n");
+  click(again.dialog, again.cx, "delete");
+  await settle(again.cx);
+  assert.equal(commands[0]?.[0], "space.close");
+  assert.ok(!existsSync(wt));
+  assert.ok(branches(main).includes("three"));
+});
+
+test("a new ignored file that no shown line covers asks again, in a folder shown by one path or at the top", async () => {
+  for (const late of ["conf/two.log", "other.db"]) {
+    const { wt } = ignoring(["*.log", "*.db"]);
+    many(wt, 50, (i) => `storage/f${i}.log`);
+    many(wt, 1, () => "conf/one.log");
+    reset({ folder: wt });
+    const { dialog, cx } = await open();
+    dialog.render(cx);
+    many(wt, 1, () => late);
+    click(dialog, cx, "delete");
+    await settle(cx);
+    assert.deepEqual(commands, [], late);
+    assert.ok(existsSync(wt), late);
+    click(dialog, cx, "delete");
+    await settle(cx);
+    assert.ok(!existsSync(wt), late);
+  }
 });

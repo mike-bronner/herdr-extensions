@@ -30,9 +30,15 @@ worktree.
   list that scrolls. It reads them with untracked files shown and submodule
   changes not ignored, whatever git's settings say. It also looks inside each
   checked-out submodule.
-- Ignored files, such as a local database, show in their own list. A whole
-  ignored folder, such as `node_modules/`, is one entry. They go with the
-  worktree, so a worktree that holds only those goes in one press.
+- Ignored files, such as a local database, show in their own list, by folder:
+  - a top-level ignored file or folder, such as `node_modules/`, by its name.
+  - a top-level folder that holds several ignored entries, such as `vendor/`,
+    as one line with how many it holds.
+  - an ignored file that sits alone in its folder, by its path.
+- They go with the worktree, so a worktree that holds only those goes in one
+  press.
+- Both lists draw only the rows in view, so a long list does not slow the
+  dialog down.
 
 1. Checks the worktree again.
 2. Names any work that would be lost, and stops until you choose Close and
@@ -42,7 +48,8 @@ worktree.
      of that submodule does not hold. A submodule taken out with `git rm`
      still counts.
    - commits on no branch, in a detached worktree.
-   - an ignored entry that was not listed yet.
+   - an ignored file or folder that no shown line covers. A new file in a
+     folder already shown by count does not ask again.
 3. Closes the space and waits up to 10 seconds for its programs to stop.
 4. Checks for new work again, and reads the status once more as the last step.
    It stops if anything new appeared.

@@ -134,11 +134,22 @@ export async function risks(top, on) {
   return { files, ignored, loose, unpushed, submodules: found.length };
 }
 
+export function groups(ignored) {
+  const by = new Map();
+  for (const path of ignored) {
+    const cut = path.indexOf("/");
+    const key = cut >= 0 && cut < path.length - 1 ? path.slice(0, cut + 1) : path;
+    if (!by.has(key)) by.set(key, []);
+    by.get(key).push(path);
+  }
+  return [...by].map(([key, paths]) => (paths.length > 1 ? { key, count: paths.length } : { key: paths[0], count: 1 }));
+}
+
 export function marks(found) {
   if (!found) return new Set();
   return new Set([
     ...found.files.map((f) => `file ${f}`),
-    ...found.ignored.map((f) => `ignored ${f}`),
+    ...groups(found.ignored).map((g) => `ignored ${g.key}`),
     ...found.loose.map((c) => `commit ${c}`),
     ...found.unpushed.flatMap((u) => u.commits.map((c) => `submodule ${u.name} ${c}`)),
   ]);
