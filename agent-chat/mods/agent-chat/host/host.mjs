@@ -1205,6 +1205,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
   let reported = false;
   let starting = false;
   let unheard = false;
+  let opening = false;
   let settle = null;
   let deadline = null;
 
@@ -1237,6 +1238,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     sent.push({ uuid, qids: items.map((item) => item.qid), items, context, text: plainText(content) });
     for (const item of items) fate.set(item.qid, "sent");
     if (state.session_state === "idle") starting = true;
+    if (!state.main_turn) opening = true;
     state.main_turn = true;
     unheard = true;
     write({ kind: "sent", qids: items.map((item) => item.qid), uuid, now, context: context.length });
@@ -1260,6 +1262,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     queue.items.unshift(...back);
     holdContext(results, true);
     if (back.length) writeQueue();
+    if (opening && !sent.length) {
+      opening = false;
+      unheard = false;
+      starting = false;
+      state.main_turn = false;
+      flush();
+    }
     changed();
   };
   const taken = (msg) => {
@@ -1268,11 +1277,14 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     const byText = (list) => list.find((message) => message.text === text);
     const message = byUuid(sent) ?? byUuid(retired) ?? byText(sent) ?? byText(retired);
     if (!message) return;
+    opening = false;
     write({ kind: "taken", qids: message.qids, uuid: message.uuid, replay_uuid: msg.uuid ?? null });
     for (const qid of message.qids) fate.set(qid, "taken");
     for (const result of message.context) spent.add(result);
-    if (sent.includes(message)) sent.splice(sent.indexOf(message), 1);
-    else {
+    if (sent.includes(message)) {
+      sent.splice(sent.indexOf(message), 1);
+      if (!sent.length) unheard = false;
+    } else {
       retired.splice(retired.indexOf(message), 1);
       const before = queue.items.length;
       queue.items.splice(0, queue.items.length, ...queue.items.filter((item) => !message.qids.includes(item.qid)));
@@ -1566,33 +1578,40 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     },
     busy: () => state.session_state === "running" || starting,
     observe(msg) {
-      if (msg.type === "result" || state.session_state === "idle") heeded();
       if (msg.type === "assistant") {
-        if (msg.parent_tool_use_id == null) state.main_turn = true;
+        if (msg.parent_tool_use_id == null) {
+          state.main_turn = true;
+          opening = false;
+        }
         for (const block of Array.isArray(msg.message?.content) ? msg.message.content : []) if (block?.type === "tool_use" && typeof block.id === "string") tools.set(block.id, { agent_id: msg.agent_id ?? null, parent_tool_use_id: msg.parent_tool_use_id ?? null });
       } else if (msg.type === "user" && msg.isReplay === true) taken(msg);
       else if (msg.type === "system" && msg.subtype === "init") {
         state.main_turn = true;
+        opening = false;
         if (!reported) {
           clearTimeout(settle);
           state.session_state = "running";
         }
       } else if (msg.type === "system" && msg.subtype === "session_state_changed") {
         reported = true;
-        starting = false;
         clearTimeout(settle);
+        const stale = state.session_state === "idle" && unheard;
+        starting = stale;
+        if (!stale) opening = false;
         if (state.session_state === "idle" && !unheard) state.main_turn = false;
         unheard = false;
         flush();
       } else if (msg.type === "result") {
         tools.clear();
         starting = false;
+        opening = false;
         if (interrupting) interrupting.result = true;
         if (doomed) withdraw(doomed.filter((message) => sent.includes(message)));
         doomed = null;
         clearTimeout(settle);
         unheard = false;
-        if (reported) {
+        if (Number.isInteger(msg.queued_turn_count) && msg.queued_turn_count > 0) state.main_turn = true;
+        else if (reported) {
           state.main_turn = false;
           flush();
         } else
@@ -1604,6 +1623,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
             flush();
           }, LIMITS.settle);
       }
+      if (msg.type === "result" || idle()) heeded();
     },
     end() {
       this.halt();
