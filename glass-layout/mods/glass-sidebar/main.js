@@ -39,9 +39,10 @@ const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
 const branchName = r => r.branch ?? (r.detached ? "detached" : null);
 const folded = (line, open) => line.rows.length ? (open ? "expanded" : "collapsed") : null;
-const lineWords = (card, line) => [...(!card.repo ? [] : line.main === null ? [card.project] : [kindWord(line.main), branchName(line)]), line.count];
+const otherRepo = (card, line) => line.repo && line.repo !== card.name ? line.repo : null;
+const lineWords = (card, line, named = true) => [...(!card.repo ? [] : line.main === null ? [card.project] : [named ? otherRepo(card, line) : null, kindWord(line.main), branchName(line)]), line.count];
 const current = card => card.active ? CURRENT : null;
-const lineLabel = (card, line, open, machine) => [card.name, current(card), machine, ...lineWords(card, line), folded(line, open)].filter(Boolean).join(", ");
+const lineLabel = (card, line, open, machine) => [otherRepo(card, line) ?? card.name, current(card), machine, ...lineWords(card, line, false), folded(line, open)].filter(Boolean).join(", ");
 const repoLabel = (card, open, machine) => [card.name, current(card), machine, ...card.lines.map(l => lineWords(card, l).filter(Boolean).join(" ")), card.rows.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
 const rowLabel = r => [r.title, ...(r.checkout ? [r.card.name, kindWord(r.checkout.main), branchName(r)] : [r.project]), STATUS[r.status]].filter(Boolean).join(", ");
 const agentOf = card => [card.lead, ...card.rows].find(r => r?.kind === "agent") ?? null;
@@ -657,7 +658,7 @@ export default class GlassSidebar extends View {
   }
 
   lineRow(t, card, line, open, color) {
-    const id = `line-${line.id}`, name = !card.repo ? card.name : line.main === null ? card.project : branchName(line) ?? "";
+    const id = `line-${line.id}`, name = !card.repo ? card.name : line.main === null ? card.project : [otherRepo(card, line), branchName(line)].filter(Boolean).join(" · ");
     const face = h_flex().gap(7).px(6).py(4).rounded(7).items_center().hover(s => s.bg(t.hover))
       .child(this.chevron(t, line, open))
       .child(card.repo && line.main !== null ? this.checkoutMark(t, line.main) : projectMark(t, card.repo ? { name: card.project } : card, color, 18))

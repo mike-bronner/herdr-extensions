@@ -111,7 +111,7 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
       const top = lead?.pr ? lead : leadOf(pulls), extra = [...new Map(pulls.filter(r => pullKey(r) !== pullKey(top)).map(r => [pullKey(r), r.pr])).values()];
       spaceCards.push({ key, pr: top.pr, extra, mark: top.card, name: top.checkout.name, main: top.checkout.main, branch: top.branch, machine: top.machine, rows: own, lead });
     } else if (crew.length) {
-      agentCards.push({ key, pr: null, kind: "mine", reason: statusOf(own) === "blocked" ? "needs" : null, mark: lead.card, name: lead.card.name, machine: lead.machine,
+      agentCards.push({ key, pr: null, kind: "mine", kinds: ["mine"], reason: statusOf(own) === "blocked" ? "needs" : null, mark: lead.card, name: lead.card.name, machine: lead.machine,
         main: lead.checkout?.main ?? null, branch: lead.branch, rows: own, lead, status: statusOf(own), activity: lead.since });
     } else cards.push(otherCard(space, own, marks));
   }
@@ -128,27 +128,39 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   const me = away.me?.toLowerCase();
   const handedOf = pr => Boolean(me) && (own.has(pr.url) || pr.author?.toLowerCase() === me) && Array.isArray(pr.assignees)
     && pr.assignees.some(login => login.toLowerCase() !== me);
-  for (const card of [...spaceCards, ...feed.values()]) Object.assign(card, { kind: sideOf(card.pr), handed: handedOf(card.pr) });
+  for (const card of [...spaceCards, ...feed.values()]) {
+    const all = [card.pr, ...card.extra];
+    Object.assign(card, { kind: sideOf(card.pr), kinds: [...new Set(all.map(sideOf))], handed: all.every(handedOf) });
+  }
   for (const pr of [...away.mine, ...away.review]) {
     if (seen.has(pr.url)) continue;
     seen.add(pr.url);
     const repo = repoOf(pr.url), name = repo.split("/")[1];
-    feed.set(pr.url, { key: JSON.stringify([pr.url]), pr, extra: [], kind: sideOf(pr), handed: handedOf(pr), url: pr.url, repo, mark: { key: repo, name }, name, branch: pr.branch, rows: [], lead: null });
+    feed.set(pr.url, { key: JSON.stringify([pr.url]), pr, extra: [], kind: sideOf(pr), kinds: [sideOf(pr)], handed: handedOf(pr), url: pr.url, repo, mark: { key: repo, name }, name, branch: pr.branch, rows: [], lead: null });
   }
   const more = ["mine", "review"].filter(kind => away.total?.[kind] > away[kind].length && away.done?.[kind] !== true).map(kind => ({ kind, shown: away[kind].length, total: away.total[kind] }));
   const feedCards = [...spaceCards, ...feed.values()].map(card => Object.assign(card, { reason: reasonOf(card.pr, card.rows, card.kind), activity: card.pr.updated, status: statusOf(card.rows) }))
     .sort((a, b) => REASONS.indexOf(a.reason) - REASONS.indexOf(b.reason) || (b.activity ?? -Infinity) - (a.activity ?? -Infinity) || a.pr.number - b.pr.number);
   const focus = rows.find(r => r.selected);
-  for (const card of [...feedCards, ...agentCards, ...cards]) card.active = Boolean(focus) && card.rows.includes(focus);
+  for (const card of [...feedCards, ...agentCards, ...cards]) {
+    card.active = Boolean(focus) && card.rows.includes(focus);
+    card.repos = reposOf([{ name: card.name, space: card.mark?.space ?? card.space }, ...card.rows.filter(r => r.checkout).map(r => r.card)]);
+  }
   return { rows, feed: feedCards, agents: agentCards, more, checkouts: [...checkouts.values()], cards };
+}
+
+function reposOf(marks) {
+  const found = new Map();
+  for (const { name, space } of marks) if (name && !found.has(name)) found.set(name, { name, space: space ?? null });
+  return [...found.values()];
 }
 
 function otherCard(space, own, marks) {
   const lines = new Map(), first = own.find(r => r.checkout);
-  if (!own.length) lines.set(space.id, { id: space.id, main: null, rows: [], space: space.id, branch: null, detached: false });
+  if (!own.length) lines.set(space.id, { id: space.id, main: null, repo: null, rows: [], space: space.id, branch: null, detached: false });
   for (const r of own) {
     const c = r.checkout, id = c ? `${space.id}:${c.id}` : space.id;
-    if (!lines.has(id)) lines.set(id, { id, main: c ? c.main : null, rows: [], space: space.id, branch: c ? r.branch : null, detached: r.detached });
+    if (!lines.has(id)) lines.set(id, { id, main: c ? c.main : null, repo: c ? r.card.name : null, rows: [], space: space.id, branch: c ? r.branch : null, detached: r.detached });
     lines.get(id).rows.push(r);
   }
   const sorted = [...lines.values()].sort((a, b) => (b.main === true) - (a.main === true)).map(line => ({ ...line, count: countText(line.rows) }));
@@ -162,7 +174,7 @@ export function filterOf(saved = shared(FILTER)) {
 
 export const setFilter = filter => setShared(FILTER, filter);
 
-export const filtered = (feed, filter) => filter === "all" ? feed : feed.filter(card => card.kind === filter || card.reason === "needs");
+export const filtered = (feed, filter) => filter === "all" ? feed : feed.filter(card => card.kinds.includes(filter) || card.reason === "needs");
 
 const placeOf = card => card.handed && (card.url || card.status === "idle") ? "handoff" : card.url ? "away" : card.status;
 
@@ -170,11 +182,11 @@ export const projectOf = (saved = shared(PROJECT)) => typeof saved === "string" 
 
 export const setProject = name => setShared(PROJECT, name);
 
-export const inProject = (cards, project) => project === null ? cards : cards.filter(card => card.name === project || card.reason === "needs");
+export const inProject = (cards, project) => project === null ? cards : cards.filter(card => card.repos.some(repo => repo.name === project) || card.reason === "needs");
 
 export function projects({ feed, agents, cards }, chosen = null) {
   const found = new Map();
-  for (const card of [...feed, ...agents, ...cards]) if (card.name && !found.has(card.name)) found.set(card.name, { name: card.name, space: card.mark?.space ?? card.space ?? null });
+  for (const repo of [...feed, ...agents, ...cards].flatMap(card => card.repos)) if (!found.has(repo.name)) found.set(repo.name, repo);
   if (chosen !== null && !found.has(chosen)) found.set(chosen, { name: chosen, space: null });
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }

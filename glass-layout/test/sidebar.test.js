@@ -68,7 +68,7 @@ export async function resolve(specifier, context, next) {
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
-const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, ageWords, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
+const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
@@ -3990,13 +3990,14 @@ test("the chosen project is shared state, so it survives a restart and the hover
 });
 
 test("the project list names each project once, sorted, keeps a saved choice that no card holds, and the project filter keeps only that project's cards and every card whose agent needs Mike", () => {
-  const card = (name, reason = null, extra = {}) => ({ name, reason, ...extra });
-  const data = { feed: [card("web", null, { mark: { space: null } }), card("shop", null, { mark: { space: "s1" } })], agents: [card("shop", "needs", { mark: { space: "s1" } })], cards: [card("blog", null, { space: "s2" })] };
-  assert.deepEqual(projects(data), [{ name: "blog", space: "s2" }, { name: "shop", space: "s1" }, { name: "web", space: null }]);
-  assert.deepEqual(projects(data, "gone").map((p) => p.name), ["blog", "gone", "shop", "web"]);
-  const all = [...data.feed, ...data.agents, ...data.cards, card("blog", "needs")];
+  const card = (repos, reason = null) => ({ repos: repos.map(([name, space]) => ({ name, space })), reason });
+  const data = { feed: [card([["web", null]]), card([["shop", "s1"]])], agents: [card([["shop", "s1"]], "needs")], cards: [card([["blog", "s2"], ["docs", "s3"]])] };
+  assert.deepEqual(projects(data), [{ name: "blog", space: "s2" }, { name: "docs", space: "s3" }, { name: "shop", space: "s1" }, { name: "web", space: null }]);
+  assert.deepEqual(projects(data, "gone").map((p) => p.name), ["blog", "docs", "gone", "shop", "web"]);
+  const all = [...data.feed, ...data.agents, ...data.cards, card([["blog", "s2"]], "needs")];
   assert.deepEqual(inProject(all, null), all);
   assert.deepEqual(inProject(all, "shop"), [data.feed[1], data.agents[0], all[4]]);
+  assert.deepEqual(inProject(all, "docs"), [data.agents[0], data.cards[0], all[4]]);
   assert.deepEqual(inProject(all, "gone"), [data.agents[0], all[4]]);
 });
 
@@ -4626,12 +4627,12 @@ test("the details of every batch reach their cards, and a batch that fails leave
   assert.ok(!globalThis.labels.get(away(225)).includes(words));
 });
 
-test("a card whose agent needs Mike shows under every chip, whichever kind it is, and the other kinds' cards do not", () => {
-  const card = (kind, reason) => ({ kind, reason });
-  const feed = [card("mine", "needs"), card("review", "needs"), card("mine", "review"), card("review", "asked")];
+test("a card whose agent needs Mike shows under every chip, whichever kind it is, a card holding both kinds shows under both chips, and the other kinds' cards do not", () => {
+  const card = (kinds, reason) => ({ kinds, reason });
+  const feed = [card(["mine"], "needs"), card(["review"], "needs"), card(["mine"], "review"), card(["review"], "asked"), card(["mine", "review"], "review")];
   assert.deepEqual(filtered(feed, "all"), feed);
-  assert.deepEqual(filtered(feed, "mine"), [feed[0], feed[1], feed[2]]);
-  assert.deepEqual(filtered(feed, "review"), [feed[0], feed[1], feed[3]]);
+  assert.deepEqual(filtered(feed, "mine"), [feed[0], feed[1], feed[2], feed[4]]);
+  assert.deepEqual(filtered(feed, "review"), [feed[0], feed[1], feed[3], feed[4]]);
 });
 
 test("a card whose agent needs Mike shows under All, Mine and To review, in the list and in the rail", async () => {
@@ -8185,13 +8186,14 @@ test("a redraw where only a pane, an agent or the focus changed cleans, dresses 
   const cards = view.data().data.feed;
   livePanes = livePanes.map((p) => ({ ...p, focused: p.pane === "p1", title: p.pane === "p3" ? "write more docs" : p.title }));
   liveAgents = liveAgents.map((a) => ({ ...a, since: a.since === null ? NOW - 1000 : a.since - 1000 }));
-  livePanes.push(pane("p8", "a1", { status: "working", title: "a new agent", program: agent() }));
+  livePanes.push(pane("p8", "a1", { status: "blocked", title: "a new agent", program: agent() }));
+  liveAgents.push({ pane: "p8", address: "a-p8", since: NOW });
   draw(view);
   draw(view);
   assert.deepEqual(work(view), before);
   const again = view.data().data.feed;
   for (const card of cards) assert.equal(again.find((c) => c.key === card.key).pr, card.pr, card.key);
-  assert.ok(view.data().data.agents.find((c) => c.key === "space:s1").rows.some((r) => r.pane === "p8"));
+  assert.equal(drawnTitle(AGENT("p8")), "a new agent");
 });
 
 test("a change to the saved search, pull requests, avatars, details or clones shows on the next draw, exactly as a sidebar that starts with it draws it", async () => {
@@ -9561,9 +9563,9 @@ test("two spaces on one checkout with no agent and no pull request each get thei
   assert.deepEqual(gathered().cards.map((c) => c.key), ["s1", "s2", "s3", "s4"]);
 });
 
-test("a space holding two pull requests shows the lead pane's on its card with a +1 on the number pill, its spoken label names the other one, and neither shows anywhere else", async () => {
+test("a space holding two pull requests shows the lead pane's on its card with a +1 on the number pill, counting two panes on the other one once, its spoken label names the other one once, and neither shows anywhere else", async () => {
   repos["/wt/shop/fix"] = { top: "/wt/shop/fix", dir: "/r/shop/.git/worktrees/fix", common: "/r/shop/.git", head: "refs/heads/fix" };
-  livePanes.push(pane("p8", "b1", { title: "tests", cwd: "/wt/shop/fix", branch: "fix" }));
+  livePanes.push(pane("p8", "b1", { title: "tests", cwd: "/wt/shop/fix", branch: "fix" }), pane("p9", "b1", { title: "lint", cwd: "/wt/shop/fix", branch: "fix" }));
   prs.feature = [open(412)];
   prs.fix = [open(413, { headRefName: "fix", title: "Fix the cart" })];
   found.mine = [mine(413, { url: "https://github.com/acme/shop/pull/413", headRefName: "fix", title: "Fix the cart" })];
@@ -9575,11 +9577,11 @@ test("a space holding two pull requests shows the lead pane's on its card with a
   const pill = textsIn(globalThis.logs.get(`${CARD}-pr`)).join("");
   assert.match(pill, /412/);
   assert.match(pill, /\+1/);
-  assert.doesNotMatch(pill, /413/);
+  assert.doesNotMatch(pill, /413|\+2/);
   const label = globalThis.labels.get(CARD);
   assert.match(label, /#412/);
   assert.match(label, /1 more/);
-  assert.match(label, /#413/);
+  assert.equal(label.match(/#413/g)?.length, 1);
   assert.match(label, /Fix the cart/);
   assert.ok(!globalThis.ids.includes(away(413, "acme/shop")) && !globalThis.ids.includes("away"));
   shownLayout = tree(RAIL);
@@ -9587,7 +9589,7 @@ test("a space holding two pull requests shows the lead pane's on its card with a
   assert.match(textsIn(globalThis.logs.get("rail-pr-space:s2-pr")).join(""), /\+1/);
   assert.equal(globalThis.labels.get("rail-pr-space:s2"), label);
   shownLayout = tree();
-  livePanes = livePanes.filter((p) => p.pane !== "p8");
+  livePanes = livePanes.filter((p) => !["p8", "p9"].includes(p.pane));
   draw(view);
   assert.doesNotMatch(textsIn(globalThis.logs.get(`${CARD}-pr`)).join(""), /\+/);
   assert.doesNotMatch(globalThis.labels.get(CARD), /more/);
@@ -9637,4 +9639,178 @@ test("exactly one card is current while a pane of an open space is focused, also
   assert.deepEqual(current(), ["space:s4"]);
   assert.deepEqual(saidCurrent(), ["card-space:s4"]);
   assert.deepEqual([...order.at(-1)].sort(), ["a-p1", "a-p3", "a-p5", "a-p7", "a-p8"]);
+});
+
+const DOCS_MAIN = JSON.stringify([null, "/r/docs"]), DOCS_TREE = JSON.stringify([null, "/wt/docs/notes"]);
+const docsRepo = (head) => {
+  repos["/r/docs"] = { top: "/r/docs", dir: "/r/docs/.git", common: "/r/docs/.git", head: `refs/heads/${head}` };
+  repos["/wt/docs/notes"] = { top: "/wt/docs/notes", dir: "/r/docs/.git/worktrees/notes", common: "/r/docs/.git", head: "refs/heads/notes" };
+};
+
+test("the project picker lists every repo a space's card holds, the pull request behind +1 and an Other panes checkout included, and a pick of that repo shows the agent, pull request and Other panes cards that hold it, in the list and the rail", async () => {
+  docsRepo("guide");
+  livePanes = livePanes.map((p) => (p.pane === "p1" ? { ...p, status: "working" } : p));
+  livePanes.push(
+    pane("p8", "b1", { title: "guide", cwd: "/r/docs", branch: "guide" }),
+    pane("p9", "a1", { title: "notes", cwd: "/wt/docs/notes", branch: "notes" }),
+    pane("p10", "d1"),
+    pane("p11", "d1", { title: "notes", cwd: "/wt/docs/notes", branch: "notes" }),
+  );
+  liveSpaces.push({ id: "s4", name: "spare", active: false, machine: null, folder: "/r/shop", tabs: [{ id: "d1", active: true }] });
+  prs.feature = [open(412)];
+  prs.guide = [open(500, { headRefName: "guide", title: "Write the guide" })];
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  const { feed, agents, cards } = view.data().data;
+  assert.deepEqual(feed.find((c) => c.key === "space:s2").extra.map((pr) => pr.number), [500]);
+  assert.equal(feed.find((c) => c.key === "space:s2").name, "shop");
+  assert.equal(agents.find((c) => c.key === "space:s1").name, "shop");
+  assert.equal(cards.find((c) => c.key === "s4").name, "shop");
+  click(PROJECT_PILL);
+  draw(view);
+  const names = optionIds().map((id) => globalThis.labels.get(id));
+  assert.equal(names.filter((name) => name === "docs").length, 1);
+  click(optionNamed("docs"));
+  assert.equal(store.get(PROJECT), "docs");
+  draw(view);
+  assert.deepEqual(new Set(spaceCards()), new Set(["card-space:s1", "card-space:s2"]));
+  assert.ok(globalThis.ids.includes(`line-s4:${DOCS_TREE}`) && !globalThis.ids.includes("line-s3"));
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.deepEqual(new Set(railSpaces()), new Set(["rail-agent-space:s1", "rail-pr-space:s2"]));
+  assert.ok(globalThis.ids.includes("rail-card-s4") && !globalThis.ids.includes("rail-card-s3"));
+  shownLayout = tree();
+  store.set(PROJECT, "notes");
+  draw(view);
+  assert.deepEqual(spaceCards(), []);
+  assert.ok(globalThis.ids.includes("line-s3") && !globalThis.ids.includes(`line-s4:${DOCS_TREE}`));
+});
+
+test("an Other panes card that spans two repos names each line's own repo on screen and in its spoken label, so two main checkouts read apart, and its rail card names both", async () => {
+  shellsOnly();
+  docsRepo("main");
+  livePanes.push(pane("p8", "a1", { title: "docs", cwd: "/r/docs", branch: "main" }));
+  const { view } = await mount();
+  draw(view);
+  const label = (id) => globalThis.labels.get(id), docs = `line-s1:${DOCS_MAIN}`, shop = `line-${MAIN_LINE}`;
+  assert.ok(globalThis.ids.includes(docs) && globalThis.ids.includes(shop));
+  assert.deepEqual(textsIn(globalThis.logs.get("repo-s1")).slice(-1), ["shop"]);
+  assert.match(drawnTitle(docs), /docs/);
+  assert.doesNotMatch(drawnTitle(shop), /docs/);
+  assert.notEqual(drawnTitle(docs), drawnTitle(shop));
+  assert.match(label(docs), /docs/);
+  assert.doesNotMatch(label(docs), /shop/);
+  assert.match(label(shop), /shop/);
+  assert.doesNotMatch(label(shop), /docs/);
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.match(label("rail-card-s1"), /shop/);
+  assert.match(label("rail-card-s1"), /docs/);
+});
+
+const pullAt = (n, branch, extra = {}) => ({ number: n, draft: false, title: `PR ${n}`, reviewers: [], review: null, checks: null, conflicts: false, updated: NOW - n, url: `https://github.com/acme/shop/pull/${n}`, branch, author: "mike", assignees: [], ...extra });
+const oneSpace = (panes, pulls, away = {}, agents = []) => gather({
+  panes, spaces: [{ id: "sA", name: "a", tabs: [{ id: "tA" }] }], agents,
+  checkoutOf: (p) => ({ repo: "R", name: "shop", id: p.cwd, main: false, branch: p.branch, remotes: [] }),
+  pullOf: (_r, branch) => pulls[branch] ?? null, away: { me: "mike", mine: [], review: [], total: {}, ...away },
+});
+
+test("a space's card shows under Mine and under To review when any pull request it holds is of that kind, and an idle space's card sits under Handed off only when every pull request it holds is handed off", () => {
+  const panes = [pane("x1", "tA", { cwd: "/wt/a", branch: "a", status: "idle", program: agent() }), pane("x2", "tA", { cwd: "/wt/b", branch: "b" })];
+  const placeIn = (feed) => arrange({ feed, agents: [] }, "all").sections.find((s) => s.cards.some((c) => c.key === "space:sA"))?.status;
+  const handed = pullAt(1, "a", { assignees: ["sam"] }), asked = pullAt(2, "b", { author: "ann" });
+  const both = oneSpace(panes, { a: handed, b: asked }, { mine: [handed], review: [asked] }).feed;
+  assert.equal(both[0].pr.number, 1);
+  assert.deepEqual(both[0].extra.map((pr) => pr.number), [2]);
+  assert.deepEqual(filtered(both, "mine").map((c) => c.key), ["space:sA"]);
+  assert.deepEqual(filtered(both, "review").map((c) => c.key), ["space:sA"]);
+  assert.equal(placeIn(both), "idle");
+  const kept = pullAt(2, "b");
+  const one = oneSpace(panes, { a: handed, b: kept }, { mine: [handed, kept] }).feed;
+  assert.deepEqual(filtered(one, "review"), []);
+  assert.equal(placeIn(one), "idle");
+  const gone = pullAt(2, "b", { assignees: ["ann"] });
+  const all = oneSpace(panes, { a: handed, b: gone }, { mine: [handed, gone] }).feed;
+  assert.equal(placeIn(all), "handoff");
+  const busy = oneSpace(panes.map((p) => (p.pane === "x1" ? { ...p, status: "working" } : p)), { a: handed, b: gone }, { mine: [handed, gone] }).feed;
+  assert.equal(placeIn(busy), "working");
+});
+
+test("a space's card shows the lead pane's pull request when a pane before it sits on another one, a shell or a less recent agent alike", () => {
+  const a = pullAt(1, "a"), b = pullAt(2, "b");
+  const shell = oneSpace([pane("x0", "tA", { cwd: "/wt/b", branch: "b" }), pane("x1", "tA", { cwd: "/wt/a", branch: "a", status: "working", program: agent() })], { a, b }).feed[0];
+  assert.equal(shell.lead.pane, "x1");
+  assert.equal(shell.pr.number, 1);
+  assert.deepEqual(shell.extra.map((pr) => pr.number), [2]);
+  const crew = [pane("y0", "tA", { cwd: "/wt/b", branch: "b", status: "done", program: agent() }), pane("y1", "tA", { cwd: "/wt/a", branch: "a", status: "done", program: agent() })];
+  const older = oneSpace(crew, { a, b }, {}, [{ pane: "y0", since: NOW - 60000 }, { pane: "y1", since: NOW - 1000 }]).feed[0];
+  assert.equal(older.lead.pane, "y1");
+  assert.equal(older.pr.number, 1);
+  assert.deepEqual(older.extra.map((pr) => pr.number), [2]);
+});
+
+const parentOf = (log, id) => {
+  for (const k of kids(log)) {
+    if (k.some(([op, a]) => op === "id" && a === id)) return log;
+    const hit = parentOf(k, id);
+    if (hit) return hit;
+  }
+  return null;
+};
+const listMark = (id) => JSON.stringify(kids(parentOf(globalThis.logs.get(id), `${id}-title`)).at(-1));
+const railMark = (id) => JSON.stringify(kids(globalThis.logs.get(id))[0]);
+
+test("an agent card and a pull request card, and their rail tiles, show and speak the most pressing status when the lead pane has a less pressing one", async () => {
+  prs.feature = [open(412)];
+  livePanes = livePanes.map((p) => (p.pane === "p1" ? { ...p, status: "working" } : p));
+  liveAgents = liveAgents.map((a) => (a.pane === "p3" ? { ...a, since: NOW - 1000 } : a));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  const s1 = AGENT("p1");
+  assert.equal(view.data().data.agents.find((c) => c.key === "space:s1").lead.pane, "p3");
+  assert.equal(view.data().data.feed.find((c) => c.key === "space:s2").lead.pane, "p7");
+  assert.equal(sectionOf(s1), "section-working");
+  assert.ok(globalThis.labels.get(s1).includes(STATUS.working) && !globalThis.labels.get(s1).includes(STATUS.done));
+  assert.equal(listMark(s1), listMark(CARD));
+  const working = listMark(s1);
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.equal(railMark("rail-agent-mark-space:s1"), railMark("rail-pr-mark-space:s2"));
+  const railWorking = railMark("rail-agent-mark-space:s1");
+  assert.ok(globalThis.labels.get("rail-agent-space:s1").includes(STATUS.working) && !globalThis.labels.get("rail-agent-space:s1").includes(STATUS.done));
+  livePanes = livePanes.map((p) => (p.pane === "p7" ? { ...p, status: "done" } : p.pane === "p5" ? { ...p, status: "working" } : p));
+  shownLayout = tree();
+  draw(view);
+  assert.equal(view.data().data.feed.find((c) => c.key === "space:s2").lead.pane, "p7");
+  assert.equal(sectionOf(CARD), "section-working");
+  assert.equal(listMark(CARD), working);
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.equal(railMark("rail-pr-mark-space:s2"), railWorking);
+});
+
+test("an opened pull request that its new space holds behind +1, beside the lead pane's pull request, ends the opening state", async () => {
+  prs.feature = [open(412)];
+  gitDouble();
+  const { view, tick } = await withClone();
+  click(away(7));
+  await settle();
+  const [, { folder }] = commands[0];
+  await tick();
+  draw(view);
+  assert.ok(globalThis.logs.has(`${away(7)}-opening`));
+  repos[folder] = { top: folder, dir: `${WEB}/.git/worktrees/fix-parser`, common: `${WEB}/.git`, head: "refs/heads/fix/parser", remotes: WEB_REMOTE };
+  liveSpaces.push({ id: "s9", name: "fix-parser", active: false, machine: null, folder, tabs: [{ id: "n1", active: true }] });
+  livePanes.push(pane("p9", "n1", { cwd: folder, branch: "fix/parser" }), pane("p10", "n1", { status: "working", title: "port", cwd: "/wt/shop/feature", branch: "feature", program: agent() }));
+  await tick();
+  await tick();
+  draw(view);
+  const card = view.data().data.feed.find((c) => c.key === "space:s9");
+  assert.equal(card.pr.number, 412);
+  assert.deepEqual(card.extra.map((pr) => pr.number), [7]);
+  assert.ok(!globalThis.ids.includes(away(7)));
+  assert.deepEqual(store.get(OPENING), {});
 });
