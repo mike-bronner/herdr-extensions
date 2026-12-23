@@ -49,7 +49,7 @@ const stubs = {
     const builder = (ops) => Object.fromEntries(["move_to", "line_to", "curve_to", "cubic_bezier_to", "arc_to", "add_polygon", "close", "dash_array"]
       .map((op) => [op, (...args) => builder([...ops, [op, ...args]])]).concat([["build", () => ({ ops })]]));
     export const PathBuilder = { stroke: (width) => builder([["stroke", width]]), fill: () => builder([["fill"]]) };`,
-  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i), offset: () => ({ x: 0, y: globalThis.scrollY }), viewport_size: () => ({ width: 0, height: globalThis.viewport && globalThis.viewport - (globalThis.drawn?.room ?? 0) }), content_size: () => ({ width: 0, height: 0 }) }) };
+  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i), offset: () => ({ x: 0, y: globalThis.scrollY }), viewport_size: () => ({ width: 0, height: globalThis.viewport && globalThis.rowsView() }), content_size: () => ({ width: 0, height: 0 }) }) };
     export const Popup = { new: (id, trigger) => { if (kindOf(trigger) === null) throw new TypeError("Popup.new(id, trigger) expects an element"); return make("popup", id).child(trigger); } };
     export const InputState = { new: (options) => { const handlers = {}; const state = { options, text: "", focused: false, on: (event, fn) => { handlers[event] = fn; return true; }, value: () => state.text, focus: () => { state.focused = true; }, type: (text, cx) => { state.text = text; handlers.change?.({}, cx); } }; globalThis.inputs.push(state); return state; } };
     export const Input = { new: (state) => make("input", state) };
@@ -162,6 +162,8 @@ beforeEach(() => {
   globalThis.scrolled = [];
   globalThis.scrollY = 0;
   globalThis.viewport = 0;
+  globalThis.squeeze = undefined;
+  globalThis.unlaid = false;
   globalThis.inputs = [];
   disk = new Map();
   downloads = [];
@@ -265,9 +267,37 @@ async function mount(part = "list", extra = {}) {
   return { view, focus, tick, cx };
 }
 
-function draw(view) {
+const AREA = "glass-sidebar-area";
+const STACK = "glass-sidebar-stack";
+const BELOW = "glass-sidebar-below";
+const HEAD_H = 30;
+const priorLogs = new WeakMap(), areaSeen = new WeakMap();
+const styleIn = (logs, id, key) => logs.get(id)?.find(([k]) => k === key)?.[1] ?? 0;
+const blockIn = (logs, id) => {
+  const n = logs.get(id)?.find(([k]) => k === "children")?.[1].length ?? 0;
+  return n ? styleIn(logs, id, "pt") + styleIn(logs, id, "pb") + n * HEAD_H + (n - 1) * styleIn(logs, id, "gap") : 0;
+};
+globalThis.rowsView = (logs = priorLogs.get(globalThis.drawn)) => {
+  const area = globalThis.viewport;
+  if (!logs) return globalThis.unlaid ? 0 : area;
+  if (!logs.has(AREA)) return area;
+  const floor = globalThis.squeeze === "padding" ? styleIn(logs, "glass-sidebar-rows", "pt") + styleIn(logs, "glass-sidebar-rows", "pb") : 0;
+  return Math.max(floor, area - blockIn(logs, STACK) - blockIn(logs, BELOW));
+};
+
+function render(view) {
+  if (globalThis.drawn === view && globalThis.logs) priorLogs.set(view, globalThis.logs);
   Object.assign(globalThis, { drawn: view, ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tips: new Map(), tracked: [], logs: new Map(), hovers: new Map(), outs: new Map(), moves: new Map() });
   return view.render();
+}
+
+function draw(view) {
+  const out = render(view), area = globalThis.viewport, sized = globalThis.logs.get(AREA)?.find(([k]) => k === "on_size_change")?.[1];
+  if (!sized || !(area > 0) || areaSeen.get(view) === area) return out;
+  areaSeen.set(view, area);
+  const cx = { notified: 0, notify() { cx.notified++; } };
+  sized({ width: 240, height: area }, cx);
+  return cx.notified ? render(view) : out;
 }
 
 const eventCx = () => { const cx = { stop_propagation() {}, notify() {}, open_url: (url) => opened.push(url), write_to_clipboard: (text) => copied.push(text), spawn: (task) => task(cx) }; return cx; };
@@ -284,7 +314,7 @@ const holds = (log, id) => Array.isArray(log) && log.some(([k, ...a]) => (k === 
 const drawnAt = (container, id) => globalThis.logs.get(container).find(([k]) => k === "children")[1].findIndex((el) => holds(el.__log, id));
 const inRow = (id) => holds(globalThis.logs.get("glass-sidebar-filters"), id);
 const STICKY = "glass-sidebar-sticky";
-const stuck = (id) => holds(globalThis.logs.get(STICKY), id);
+const stuck = (id) => holds(globalThis.logs.get(STICKY), id) || holds(globalThis.logs.get(STACK), id);
 const fixed = (id) => inRow(id) || stuck(id);
 const walk = (view, container, key) => {
   const seen = [];
@@ -1025,11 +1055,12 @@ test("a repo is named after the folder that holds its git folder, a bare repo af
   assert.equal(repoName("/r/plain"), "plain");
 });
 
-const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], assignees: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
+const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], assignees: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviews: [], reviewDecision: "",
   title: "Port the parser", statusCheckRollup: [], additions: 12, deletions: 3, mergeable: "MERGEABLE", updatedAt: new Date(NOW - 3600000).toISOString(), url: `https://github.com/acme/shop/pull/${number}`, ...extra });
 const node = (number, extra = {}) => {
-  const { latestReviews = [], reviewRequests = [{ __typename: "User", login: "mike" }], statusCheckRollup = [], closingIssuesReferences = [], assignees = [], ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
-  return { ...rest, assignees: Array.isArray(assignees) ? { totalCount: assignees.length, nodes: assignees } : assignees, closingIssuesReferences: { nodes: closingIssuesReferences }, latestReviews: { nodes: latestReviews }, reviewRequests: { nodes: reviewRequests.map((r) => ({ requestedReviewer: r })) }, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: statusCheckRollup } } } }] } };
+  const { latestReviews = [], latestOpinionatedReviews = [], reviewRequests = [{ __typename: "User", login: "mike" }], statusCheckRollup = [], closingIssuesReferences = [], assignees = [], reviews: _reviews, ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
+  const all = (list) => ({ totalCount: list.length, nodes: list });
+  return { ...rest, assignees: Array.isArray(assignees) ? all(assignees) : assignees, closingIssuesReferences: { nodes: closingIssuesReferences }, latestReviews: all(latestReviews), latestOpinionatedReviews: all(latestOpinionatedReviews), reviewRequests: all(reviewRequests.map((r) => ({ requestedReviewer: r }))), commits: { nodes: [{ commit: { statusCheckRollup: { contexts: all(statusCheckRollup) } } }] } };
 };
 const review = (login, state) => ({ author: { login }, state });
 const FOUR = { latestReviews: [review("ada", "APPROVED"), review("bob", "CHANGES_REQUESTED"), review("cy", "COMMENTED")], reviewRequests: [{ __typename: "User", login: "dee" }] };
@@ -1140,7 +1171,7 @@ test("only an open pull request from this repo whose head is the branch counts, 
 const run_ = (conclusion, status = "COMPLETED") => ({ __typename: "CheckRun", status, conclusion });
 const context = (state) => ({ __typename: "StatusContext", state });
 
-test("a pull request's checks pass only when every check and status passed, fail when any failed, run while any is unfinished, and are unknown with none", () => {
+test("a pull request's checks pass only when every check and status passed, fail when any failed, run while any is unfinished, are none with a list read empty, and are unknown when no list was read", () => {
   const checks = (statusCheckRollup) => readPull(JSON.stringify([open(1, { statusCheckRollup })]), "feature").checks;
   assert.equal(checks([run_("SUCCESS"), run_("SKIPPED"), run_("NEUTRAL"), context("SUCCESS")]), "passing");
   for (const failed of [run_("FAILURE"), run_("TIMED_OUT"), run_("CANCELLED"), run_("ACTION_REQUIRED"), run_("STARTUP_FAILURE"), context("FAILURE"), context("ERROR")]) {
@@ -1149,7 +1180,8 @@ test("a pull request's checks pass only when every check and status passed, fail
   for (const open_ of [run_(null, "IN_PROGRESS"), run_(null, "QUEUED"), context("PENDING"), context("EXPECTED"), null, run_("STALE")]) {
     assert.equal(checks([run_("SUCCESS"), open_]), "running", JSON.stringify(open_));
   }
-  for (const none of [[], null, undefined, "SUCCESS"]) assert.equal(checks(none), null, JSON.stringify(none));
+  assert.equal(checks([]), "none");
+  for (const none of [null, undefined, "SUCCESS"]) assert.equal(checks(none), null, JSON.stringify(none));
 });
 
 test("a pull request's review follows GitHub's decision, and without one, changes requested by any reviewer outrank an approval", () => {
@@ -1162,15 +1194,17 @@ test("a pull request's review follows GitHub's decision, and without one, change
   assert.equal(reviewOf({ reviewDecision: "", latestReviews: [review("ada", "COMMENTED")] }), null);
 });
 
-test("a pull request keeps its title, its lines added and removed, whether GitHub reports conflicts, and when it last changed, and drops a count or time it cannot read", () => {
+test("a pull request keeps its title, its lines added and removed, whether GitHub reports conflicts, reads a mergeable state GitHub has not worked out as unknown, and when it last changed, and drops a count or time it cannot read", () => {
   const pr = readPull(JSON.stringify([open(1, { additions: 412, deletions: 88, mergeable: "CONFLICTING" })]), "feature");
   assert.deepEqual([pr.title, pr.additions, pr.deletions, pr.conflicts, pr.updated], ["Port the parser", 412, 88, true, NOW - 3600000]);
-  for (const mergeable of ["MERGEABLE", "UNKNOWN", null]) assert.equal(readPull(JSON.stringify([open(1, { mergeable })]), "feature").conflicts, false, String(mergeable));
+  assert.equal(readPull(JSON.stringify([open(1, { mergeable: "MERGEABLE" })]), "feature").conflicts, false);
+  for (const mergeable of ["UNKNOWN", null, undefined]) assert.equal(readPull(JSON.stringify([open(1, { mergeable })]), "feature").conflicts, null, String(mergeable));
   const odd = readPull(JSON.stringify([open(1, { additions: -1, deletions: "8", updatedAt: "yesterday" })]), "feature");
   assert.deepEqual([odd.additions, odd.deletions, odd.updated], [null, null, null]);
   assert.deepEqual(pullOf({ [FEATURE_PR]: pr }, SHOP, "feature"), { ...pr, reviewers: [] });
   const shared = pullOf({ [FEATURE_PR]: { ...pr, review: "maybe", checks: "green", additions: 1.5, conflicts: "yes", updated: "now" } }, SHOP, "feature");
-  assert.deepEqual([shared.review, shared.checks, shared.additions, shared.conflicts, shared.updated], [null, null, null, false, null]);
+  assert.deepEqual([shared.review, shared.checks, shared.additions, shared.conflicts, shared.updated], [null, null, null, null, null]);
+  assert.equal(pullOf({ [FEATURE_PR]: { ...pr, conflicts: false } }, SHOP, "feature").conflicts, false);
   assert.equal(pullOf({ [FEATURE_PR]: { ...pr, title: "" } }, SHOP, "feature"), null);
 });
 
@@ -8517,7 +8551,7 @@ test("a wheel turn, a pointer move or the clock asks for a redraw only when the 
   cx.notify = () => ticked++;
   store.set(SEARCH, loaded(300));
   draw(view);
-  const wheel = handlerOf(away(1000), "on_scroll_wheel"), move = handlerOf(ROWS, "on_mouse_move"), sized = handlerOf(ROWS, "on_size_change");
+  const wheel = handlerOf(away(1000), "on_scroll_wheel"), move = handlerOf(ROWS, "on_mouse_move"), sized = handlerOf(AREA, "on_size_change");
   const turn = (y) => { const cx = counting(); wheel({ delta: { x: 0, y } }, cx); return cx.notified; };
   assert.equal(turn(-10), 0);
   assert.equal(turn(-2000), 1);
@@ -9107,18 +9141,15 @@ const laidOut = (view) => {
   return childrenOf(ROWS).map((el) => {
     const id = idOf(el), h = headingOf(id) ? 30 : 60;
     el.__log.find(([k]) => k === "on_size_change")[1]({ width: 240, height: h }, counting());
-    const at = { id, heading: headingOf(id), top, bottom: top + marginOf(el) + h };
+    const at = { id, heading: headingOf(id), top, bottom: top + marginOf(el) + h, joined: marginOf(el) < 0 };
     top = at.bottom + gap;
     return at;
   });
 };
-const STACK = "glass-sidebar-stack";
-const BELOW = "glass-sidebar-below";
-const ROOM = 30 + 4;
+const ROOM = HEAD_H + 4;
 const stacked = (id) => holds(globalThis.logs.get(STACK), id);
 const under = (id) => holds(globalThis.logs.get(BELOW), id);
-const count = (id) => (globalThis.logs.has(id) ? childrenOf(id).length : 0);
-const room = () => ({ up: count(STACK) * ROOM, down: count(BELOW) * ROOM });
+const room = () => ({ up: blockIn(globalThis.logs, STACK), down: blockIn(globalThis.logs, BELOW) });
 const heightOf = (el) => (idOf(el).startsWith(`${ROWS}-`) ? el.__log.find(([k]) => k === "h")[1] : marginOf(el) + (headingOf(idOf(el)) ? 30 : 60));
 const contentTops = () => {
   const gap = styleOf(ROWS, "gap");
@@ -9134,14 +9165,18 @@ const clear = (id, h = 60) => {
   return s !== undefined && s >= up - 0.5 && s + h <= globalThis.viewport - down + 0.5;
 };
 const likeGpui = (view) => {
-  const k = globalThis.scrolled.at(-1), kids = childrenOf(ROWS);
-  if (!(k >= 0)) return;
-  const top = contentTops()[k], bottom = top + heightOf(kids[k]), { up, down } = room(), shown = globalThis.viewport - up - down;
-  if (top < globalThis.scrollY) globalThis.scrollY = top;
-  else if (bottom > globalThis.scrollY + shown) globalThis.scrollY = bottom - shown;
+  const k = globalThis.scrolled.at(-1), kids = childrenOf(ROWS), tops = contentTops(), { up, down } = room(), shown = globalThis.viewport - up - down;
+  if (k >= 0) {
+    const top = tops[k], bottom = top + heightOf(kids[k]);
+    if (top < globalThis.scrollY) globalThis.scrollY = top;
+    else if (bottom > globalThis.scrollY + shown) globalThis.scrollY = bottom - shown;
+  }
+  const content = kids.length ? tops.at(-1) + heightOf(kids.at(-1)) + styleOf(ROWS, "pb") : 0;
+  globalThis.scrollY = Math.max(0, Math.min(globalThis.scrollY, content - shown));
   draw(view);
 };
-const places = (names) => ({ top: names.filter(stacked), list: names.filter((id) => drawnAt(ROWS, id) >= 0), bottom: names.filter(under) });
+const headingsIn = (id, names) => (globalThis.logs.has(id) ? childrenOf(id).map((el) => headingOf(idOf(el))).filter((h) => names.includes(h)) : []);
+const places = (names) => ({ top: headingsIn(STACK, names), list: headingsIn(ROWS, names), bottom: headingsIn(BELOW, names) });
 const leadIn = () => [...HEADINGS, "section-handoff"].find((id) => stuck(id) && !stacked(id));
 const fixedPlaces = async (part = "list", extra = {}) => {
   if (!liveSpaces.some((sp) => sp.id === "s7")) split();
@@ -9205,7 +9240,7 @@ test("at every scroll position, in the open sidebar and the hover overlay, each 
   }
 });
 
-test("a redraw at the same scroll position draws the same fixed places, and the measured heights, the scrolled area's new size and a pointer move ask for no redraw of their own", async () => {
+test("a redraw at the same scroll position draws the same fixed places, and the measured heights, the list area's unchanged size and a pointer move ask for no redraw of their own", async () => {
   const { view, names, end } = await fixedPlaces();
   for (const y of [0, end / 3, end / 2, end]) {
     globalThis.scrollY = y;
@@ -9214,7 +9249,7 @@ test("a redraw at the same scroll position draws the same fixed places, and the 
     let asked = 0;
     for (const el of measures) { const cx = counting(); el.__log.find(([k]) => k === "on_size_change")[1]({ width: 240, height: 30 }, cx); asked += cx.notified; }
     const sized = counting(), moved = counting();
-    handlerOf(ROWS, "on_size_change")({ width: 240, height: SCREEN - room().up - room().down }, sized);
+    handlerOf(AREA, "on_size_change")({ width: 240, height: SCREEN }, sized);
     handlerOf(ROWS, "on_mouse_move")({}, moved);
     assert.equal(asked + sized.notified + moved.notified, 0, `${y}`);
     draw(view);
@@ -9401,7 +9436,7 @@ test("folding the first section from its heading under the filter row while scro
   assert.ok(!shut("away") && stuck("away"));
 });
 
-test("folding the last section from under the filter row at the end of the list keeps its heading there over an empty block, and a second click in the same place unfolds it with its first entry under it", async () => {
+test("folding the last section from under the filter row at the end of the list keeps its heading there over an empty block that holds the offset Herdr would clamp, and a second click in the same place unfolds it with its first entry under it", async () => {
   split();
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   store.set("glass-sidebar.open", [MAIN, TREE, "s2", "s3"]);
@@ -9419,6 +9454,10 @@ test("folding the last section from under the filter row at the end of the list 
   draw(view);
   assert.ok(shut("others"));
   assert.deepEqual(spot(), was);
+  const at = globalThis.scrollY;
+  likeGpui(view);
+  assert.equal(globalThis.scrollY, at);
+  assert.deepEqual(spot(), was);
   assert.equal(idOf(childrenOf(ROWS).at(-1)), `${ROWS}-fill`);
   assert.equal(globalThis.ids.filter((id) => id === "others").length, 1);
   assert.deepEqual(globalThis.scrolled, []);
@@ -9429,7 +9468,7 @@ test("folding the last section from under the filter row at the end of the list 
   assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, "repo-s1")]);
 });
 
-test("after a fold under the filter row, entries below that measure shorter keep the room at the end, so the folded heading stays in its place with no scroll and no redraw asked, until a wheel turn hands the list back to its usual end", async () => {
+test("after a fold under the filter row, entries below that measure shorter keep the room at the end, so the folded heading stays in its place with no scroll and no redraw asked, also once Herdr holds the offset to the content, until a wheel turn hands the list back to its usual end", async () => {
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   store.set("glass-sidebar.open", []);
   const { view } = await mount();
@@ -9453,6 +9492,10 @@ test("after a fold under the filter row, entries below that measure shorter keep
   assert.deepEqual(spot(), was);
   assert.ok(fill() > folded);
   assert.deepEqual(globalThis.scrolled, []);
+  const at = globalThis.scrollY;
+  likeGpui(view);
+  assert.equal(globalThis.scrollY, at);
+  assert.deepEqual(spot(), was);
   const cx = counting();
   handlerOf(ROWS, "on_mouse_move")({}, cx);
   assert.equal(cx.notified, 0);
@@ -9539,6 +9582,212 @@ test("in a window too short for every heading and a card, the fixed places leave
   assert.deepEqual(reached, names);
 });
 
+const seenAt = (id, h) => {
+  const s = onScreen().get(id), { up, down } = room();
+  return s !== undefined && s + h > up && s < globalThis.viewport - down;
+};
+const cardSpans = (rows) => rows.filter((r) => !r.heading).reduce((cards, r) => {
+  if (r.joined && cards.length) cards.at(-1).push(r);
+  else cards.push([r]);
+  return cards;
+}, []).map((parts) => ({ id: parts[0].id, last: parts.at(-1).id, top: parts[0].top, h: parts.at(-1).bottom - parts[0].top }));
+const contiguous = (part, names) => part.length === 0 || names.join("|").includes(part.join("|"));
+const headingAbove = (rows, r, lead) => rows.filter((h) => h.heading && h.top < r.top).at(-1)?.heading ?? lead;
+
+test("in a window too short for every heading and a card, the fixed places keep the headings next to the cards on screen in section order, every card stays where the plain list puts it, and the same short height sent again asks for no redraw", async () => {
+  const { view, lead, names, rows } = await fixedPlaces();
+  globalThis.viewport = 150;
+  const end = rows.at(-1).bottom + 8 - 150;
+  let capped = 0;
+  for (let y = 0; y <= end; y += 3) {
+    globalThis.scrollY = y;
+    draw(view);
+    const why = `${y}`, { top, bottom } = places(names), list = places(names).list.filter((id) => seenAt(`fold-${id}`, 30)), { up, down } = room();
+    if (top.length + list.length + bottom.length < names.length) capped++;
+    assert.ok(contiguous(top, names) && contiguous(bottom, names), why);
+    const kept = [...top, ...list, ...bottom];
+    assert.deepEqual(kept, names.filter((id) => kept.includes(id)), why);
+    const seen = rows.filter((r) => !r.heading && r.bottom - y > up && r.top - y < 150 - down);
+    if (seen.length && top.length && !rows.some((h) => h.heading && list.includes(h.heading) && h.top < seen[0].top)) assert.equal(top.at(-1), headingAbove(rows, seen[0], lead), why);
+    if (seen.length && bottom.length) assert.equal(bottom[0], names[Math.max(names.indexOf(list.at(-1)), names.indexOf(headingAbove(rows, seen.at(-1), lead))) + 1], why);
+    flowMatches(rows, why);
+    const moved = counting(), resized = counting();
+    handlerOf(ROWS, "on_mouse_move")({}, moved);
+    handlerOf(AREA, "on_size_change")({ width: 240, height: 150 }, resized);
+    assert.equal(moved.notified + resized.notified, 0, why);
+    const was = places(names);
+    render(view);
+    assert.deepEqual(places(names), was, why);
+    const again = counting();
+    handlerOf(AREA, "on_size_change")({ width: 240, height: 150 }, again);
+    assert.equal(again.notified, 0, why);
+  }
+  assert.ok(capped > 0);
+});
+
+test("after the window shrinks in one step below all the headings together, and on a first draw in such a window, the fixed places leave room for a whole card and keep the headings that fit, with the list area's own size the only redraw asked, whether the squeezed list reports zero or its padding", async () => {
+  for (const squeeze of ["zero", "padding"]) {
+    globalThis.squeeze = squeeze;
+    const { view, rows, names, lead } = await fixedPlaces();
+    globalThis.scrollY = rows.find((r) => r.heading === "away").top + 40;
+    draw(view);
+    assert.deepEqual([lead, names], ["section-blocked", ["section-done", "section-working", "away", "others"]], squeeze);
+    assert.deepEqual([places(names).top, places(names).bottom], [["section-done", "section-working", "away"], ["others"]], squeeze);
+    const padding = styleOf(ROWS, "pt") + styleOf(ROWS, "pb");
+    assert.ok(120 - room().up - room().down < 0 && padding > 0, squeeze);
+    globalThis.viewport = 120;
+    const squeezed = globalThis.rowsView(globalThis.logs);
+    assert.equal(squeezed, squeeze === "zero" ? 0 : padding, squeeze);
+    draw(view);
+    const { up, down } = room(), shown = names.filter((id) => stacked(id) || under(id) || clear(`fold-${id}`, 30));
+    assert.deepEqual([places(names).top, places(names).bottom], [["away"], []], squeeze);
+    assert.ok(120 - up - down >= 60 + 2 * styleOf(ROWS, "pt"), squeeze);
+    assert.ok(rows.some((r) => !r.heading && seenAt(r.id, 60)), squeeze);
+    assert.ok(shown.includes("away") && stuck(lead), squeeze);
+    for (const id of [lead, ...names]) assert.ok(globalThis.ids.filter((x) => x === id).length <= 1, `${squeeze} ${id}`);
+    const fresh = await mount();
+    globalThis.unlaid = true;
+    globalThis.scrollY = 0;
+    draw(fresh.view);
+    globalThis.unlaid = false;
+    const left = 120 - room().up - room().down;
+    assert.deepEqual([leadIn(), places(names).top, places(names).bottom], ["section-blocked", [], ["section-working"]], `${squeeze} first draw`);
+    assert.ok(left >= 60 + 2 * styleOf(ROWS, "pt"), `${squeeze} first draw`);
+    for (const el of childrenOf(ROWS)) el.__log.find(([k]) => k === "on_size_change")?.[1]({ width: 240, height: headingOf(idOf(el)) ? 30 : 60 }, counting());
+    draw(fresh.view);
+    assert.ok(childrenOf(ROWS).some((el) => !headingOf(idOf(el)) && !idOf(el).startsWith(`${ROWS}-`) && clear(idOf(el))), `${squeeze} first draw`);
+    assert.ok(stuck(leadIn()), `${squeeze} first draw`);
+  }
+});
+
+test("a list area measured at zero is a measured size: the list draws no fixed heading below the lead and asks for no redraw until the size changes", async () => {
+  const { view } = await fixedPlaces();
+  globalThis.scrollY = 400;
+  draw(view);
+  const cx = counting();
+  handlerOf(AREA, "on_size_change")({ width: 240, height: 0 }, cx);
+  assert.equal(cx.notified, 1);
+  globalThis.viewport = undefined;
+  draw(view);
+  assert.ok(!globalThis.ids.includes(STACK) && !globalThis.ids.includes(BELOW));
+  const again = counting();
+  handlerOf(AREA, "on_size_change")({ width: 240, height: 0 }, again);
+  assert.equal(again.notified, 0);
+});
+
+test("with an Other panes card taller than the list area, unfolded and then folded, every other section's heading stays on screen at every scroll position", async () => {
+  split();
+  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
+  liveSpaces.push({ id: "s9", name: "big", active: false, machine: null, folder: "/big", tabs: [{ id: "t-s9", active: true }] });
+  for (let i = 0; i < 16; i++) livePanes.push(pane(`q${i}`, "t-s9", { cwd: "/big", branch: null }));
+  store.set("glass-sidebar.open", ["s9"]);
+  const { view } = await mount();
+  store.set(SEARCH, loaded(6));
+  const rows = laidOut(view), names = rows.filter((r) => r.heading).map((r) => r.heading), lead = leadIn();
+  const big = rows.filter((r) => r.id === "seg-line-s9" || /^seg-row-q/.test(r.id)), tall = big.at(-1).bottom - big[0].top;
+  const fits = Math.max(...cardSpans(rows).filter((c) => c.id !== big[0].id).map((c) => c.h));
+  const area = (names.length + 1) * ROOM + fits + 2 * styleOf(ROWS, "pt") + 20;
+  assert.ok(names.includes("others") && tall > area, `${tall} ${area}`);
+  globalThis.viewport = area;
+  const check = (why, end) => {
+    for (let y = 0; y <= end; y += 5) {
+      globalThis.scrollY = y;
+      globalThis.scrolled = [];
+      draw(view);
+      likeGpui(view);
+      assert.ok(stuck(lead), `${why} ${y}`);
+      for (const id of names) assert.ok(stacked(id) || under(id) || clear(`fold-${id}`, 30), `${why} ${y} ${id}`);
+    }
+  };
+  check("unfolded", rows.at(-1).bottom + 8 - area);
+  globalThis.scrollY = 0;
+  draw(view);
+  click("others");
+  draw(view);
+  assert.ok(shut("others"));
+  check("folded", rows.find((r) => r.heading === "others").bottom + 8);
+});
+
+const twoOthers = async () => {
+  split();
+  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
+  liveSpaces.push({ id: "s9", name: "big", active: false, machine: null, folder: "/big", tabs: [{ id: "t-s9", active: true }] });
+  liveSpaces.push({ id: "s10", name: "mid", active: false, machine: null, folder: "/mid", tabs: [{ id: "t-s10", active: true }] });
+  for (let i = 0; i < 16; i++) livePanes.push(pane(`q${i}`, "t-s9", { cwd: "/big", branch: null }));
+  for (let i = 0; i < 4; i++) livePanes.push(pane(`r${i}`, "t-s10", { cwd: "/mid", branch: null }));
+  store.set("glass-sidebar.open", ["s9", "s10"]);
+  const mounted = await mount();
+  store.set(SEARCH, loaded(6));
+  const rows = laidOut(mounted.view), names = rows.filter((r) => r.heading).map((r) => r.heading), cards = cardSpans(rows);
+  const big = cards.find((c) => c.id === "seg-line-s9"), mid = cards.find((c) => c.id === "seg-line-s10");
+  const area = mid.h + 2 * styleOf(ROWS, "pt") + 2 * ROOM;
+  assert.equal(mid.last, "seg-row-r3");
+  assert.ok(big.h > area && mid.h === Math.max(...cards.filter((c) => c !== big).map((c) => c.h)), `${big.h} ${mid.h}`);
+  assert.ok((names.length + 1) * ROOM + mid.h + 2 * styleOf(ROWS, "pt") > area, `${names.length}`);
+  globalThis.viewport = area;
+  return { ...mounted, rows, names, mid, area };
+};
+const midWhole = ({ view, focus, rows, mid, area }, why) => {
+  let whole = 0;
+  for (let y = 0; y <= rows.at(-1).bottom + 8 - area; y++) {
+    globalThis.scrollY = y;
+    draw(view);
+    if (clear(mid.id, mid.h)) whole++;
+  }
+  assert.ok(whole > 0, why);
+  globalThis.scrollY = 0;
+  focus.focus();
+  draw(view);
+  for (let i = 0; i < 200 && globalThis.tracked[0] !== "row-r3"; i++) {
+    const asked = globalThis.scrolled.length;
+    press(view, "down");
+    if (globalThis.scrolled.length > asked) likeGpui(view);
+  }
+  assert.deepEqual(globalThis.tracked, ["row-r3"], why);
+  assert.ok(clear(mid.id, mid.h), why);
+};
+
+test("beside an Other panes card taller than the list, a second Other panes card that fits shows whole between the fixed headings, reached by scrolling and by the keyboard, in a list too short for every heading and that card", async () => {
+  midWhole(await twoOthers(), "unfolded");
+});
+
+test("with Other panes folded, the room between the fixed headings still fits its second card as it was when unfolded, at every scroll position, and after unfolding that card shows whole by scrolling and by the keyboard", async () => {
+  const setup = await twoOthers(), { view, names, mid, area } = setup;
+  globalThis.scrollY = 0;
+  draw(view);
+  click("others");
+  draw(view);
+  assert.ok(shut("others") && !globalThis.ids.includes("seg-line-s10"));
+  let checked = 0;
+  for (let y = 0; y <= 400; y += 7) {
+    globalThis.scrollY = y;
+    globalThis.scrolled = [];
+    draw(view);
+    likeGpui(view);
+    const { up, down } = room();
+    assert.ok(area - up - down >= mid.h + 2 * styleOf(ROWS, "pt") - 0.5, `${y} ${up} ${down}`);
+    if (places(names).list.some((id) => onScreen().get(`fold-${id}`) + 30 <= up + 0.5)) checked++;
+  }
+  assert.ok(checked > 0);
+  globalThis.scrollY = 0;
+  draw(view);
+  click("others");
+  draw(view);
+  assert.ok(!shut("others"));
+  midWhole(setup, "unfolded again");
+});
+
+test("the list draws its parts in order: the filter row, the first heading, then the list area with the headings scrolled past, the cards and the headings below, then the usage rings", async () => {
+  store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent: 10, reset: "in 1h" }] });
+  const { view, rows } = await fixedPlaces();
+  globalThis.viewport = 280;
+  globalThis.scrollY = rows.find((r) => r.heading === "section-working").top + 20;
+  draw(view);
+  const parts = (id) => kids(globalThis.logs.get(id)).map((log) => log.find(([k]) => k === "id")?.[1]);
+  assert.deepEqual(parts("glass-sidebar-list"), ["glass-sidebar-keys-list", "glass-sidebar-filters", STICKY, AREA, "glass-sidebar-usage"]);
+  assert.deepEqual(parts(AREA), [STACK, ROWS, BELOW]);
+});
+
 test("with every section folded, with one section only and with an empty list, each heading shows once, the fixed places hold headings only while there are some, and the list draws no empty block", async () => {
   split();
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
@@ -9580,22 +9829,49 @@ test("with every section folded, with one section only and with an empty list, e
   assert.deepEqual(childrenOf(ROWS), []);
 });
 
-test("when the list starts with no heading, the place under the filter row is absent until a heading has scrolled up to it, then holds that heading alone", async () => {
+const areaTop = () => styleOf("glass-sidebar-filters", "pb") + (globalThis.logs.has(STICKY) ? HEAD_H + styleOf(STICKY, "pb") : 0);
+const noHeadingFirst = async () => {
   livePanes = [];
   store.set(SEARCH, { ...loaded(0), total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
-  const { view } = await mount();
-  const rows = laidOut(view);
-  assert.ok(!headingOf(rows[0].id));
-  const first = rows.find((r) => r.heading);
-  assert.ok(first);
+  const mounted = await mount();
+  return { ...mounted, rows: laidOut(mounted.view) };
+};
+
+test("when the list starts with no heading, the place under the filter row is absent until a heading has scrolled up to it, then holds that heading alone", async () => {
+  const { view, rows } = await noHeadingFirst();
+  assert.equal(rows[0].id, "feed-more-mine");
+  assert.deepEqual(rows.filter((r) => r.heading).map((r) => r.heading), ["others"]);
+  const others = rows.find((r) => r.heading === "others");
   globalThis.viewport = 120;
   globalThis.scrollY = 0;
   draw(view);
-  assert.ok(!globalThis.ids.includes(STICKY));
-  globalThis.scrollY = first.top;
+  assert.ok(!globalThis.ids.includes(STICKY) && !globalThis.ids.includes(STACK));
+  globalThis.scrollY = others.top;
   draw(view);
-  assert.deepEqual(HEADINGS.filter(stuck), [first.heading]);
-  assert.ok(stacked(first.heading) && drawnAt(ROWS, first.heading) === -1);
+  assert.deepEqual(HEADINGS.filter(stuck), ["others"]);
+  assert.ok(stacked("others") && !globalThis.ids.includes(STICKY) && drawnAt(ROWS, "others") === -1);
+});
+
+test("when the list starts with no heading, no card moves on screen beyond the scrolled distance as a heading joins the place under the filter row or leaves it", async () => {
+  const { view, rows } = await noHeadingFirst();
+  globalThis.viewport = 120;
+  const end = rows.at(-1).bottom + 8 - 120, flow = rows.filter((r) => !r.heading);
+  let joined = false, left = false, base = null;
+  for (const y of [...Array.from({ length: end + 1 }, (_, i) => i), ...Array.from({ length: end + 1 }, (_, i) => end - i)]) {
+    const was = stacked("others");
+    globalThis.scrollY = y;
+    draw(view);
+    if (stacked("others") !== was) [joined, left] = [joined || !was, left || was];
+    const shown = onScreen(), { up, down } = room();
+    for (const r of flow) {
+      const s = shown.get(r.id);
+      if (s === undefined || s + (r.bottom - r.top) <= up || s >= 120 - down) continue;
+      const at = areaTop() + s - (r.top - y);
+      base ??= at;
+      assert.ok(Math.abs(at - base) < 0.5, `${y} ${r.id} drawn ${at - base} from its place`);
+    }
+  }
+  assert.ok(joined && left && base !== null);
 });
 
 test("scrolled deep, a changed filter or a shorter list shows each heading once in section order, and a pointer move afterwards asks for no redraw", async () => {
@@ -9960,4 +10236,293 @@ test("an opened pull request that its new space holds behind +1, beside the lead
   assert.deepEqual(card.extra.map((pr) => pr.number), [7]);
   assert.ok(!globalThis.ids.includes(away(7)));
   assert.deepEqual(store.get(OPENING), {});
+});
+
+const WAITING = "section-waiting";
+const ADA = [{ __typename: "User", login: "ada" }];
+const waitingOn = (extra = {}, n = 1, branch = "a") => pullAt(n, branch, { reviewers: [{ name: "ada", state: "waiting" }], checks: "passing", wholeReviews: true, threads: 0, ...extra });
+const idleOn = (...branches) => branches.map((b, i) => pane(`w${i}`, "tA", { cwd: `/wt/${b}`, branch: b, status: "idle", program: agent() }));
+const placedIn = (feed) => arrange({ feed, agents: [] }, "all").sections.find((s) => s.cards.some((c) => c.key === "space:sA"))?.status;
+const placeOne = (pr, away = {}, panes = idleOn("a")) => placedIn(oneSpace(panes, { a: pr }, away).feed);
+const ranAt = (minutes) => new Date(NOW - minutes * 60000).toISOString();
+const namedRun = (name, conclusion, startedAt, extra = {}) => ({ ...run_(conclusion), name, workflowName: "CI", startedAt, ...extra });
+
+test("an idle card whose every pull request is Mike's, asks a reviewer and leaves him nothing sits under Waiting on others, also with checks still running, a list of checks read empty, a team asked, or a reviewer asked again after GitHub's decision says changes requested", () => {
+  assert.equal(placeOne(waitingOn()), "waiting");
+  assert.equal(placeOne(waitingOn({ checks: "running" })), "waiting");
+  assert.equal(placeOne(waitingOn({ checks: "none" })), "waiting");
+  assert.equal(placeOne(waitingOn({ reviewers: [{ name: "core", state: "waiting", team: true }] })), "waiting");
+  assert.equal(placeOne(waitingOn({ review: "changes", reviewers: [{ name: "ada", state: "waiting" }, { name: "bob", state: "commented" }] })), "waiting");
+  const searched = waitingOn({ author: null });
+  assert.equal(placeOne(searched, { mine: [searched] }), "waiting");
+});
+
+test("each thing left for Mike keeps an idle card in Idle on its own: a draft, conflicts, failing checks, an unresolved thread, an approval, a reviewer's open request for changes, no reviewer asked, and an unknown fact", () => {
+  const left = {
+    draft: { draft: true }, conflicts: { conflicts: true }, "failing checks": { checks: "failing" }, "an unresolved thread": { threads: 1 }, approved: { review: "approved" },
+    "changes requested": { reviewers: [{ name: "ada", state: "waiting" }, { name: "bob", state: "changes" }] },
+    "a reviewer who only commented": { reviewers: [{ name: "bob", state: "commented" }] }, "no reviewer": { reviewers: [] },
+    "conflicts unknown": { conflicts: null }, "checks unknown": { checks: null }, "threads unknown": { threads: null }, "threads not read": { threads: undefined },
+    "draft unknown": { draft: null }, "author unknown": { author: null }, "reviewers unknown": { reviewers: null },
+    "reviews or review requests cut short": { wholeReviews: false }, "reviews saved without the whole flag": { wholeReviews: undefined },
+  };
+  for (const [why, extra] of Object.entries(left)) assert.equal(placeOne(waitingOn(extra)), "idle", why);
+  assert.equal(placeOne(waitingOn(), { me: null }), "idle", "Mike's login unknown");
+});
+
+test("a card holding several pull requests sits under Waiting on others only when every one of them qualifies", () => {
+  const panes = idleOn("a", "b"), a = waitingOn();
+  const place = (b, away = {}) => placedIn(oneSpace(panes, { a, b }, away).feed);
+  assert.equal(place(waitingOn({}, 2, "b")), "waiting");
+  for (const extra of [{ draft: true }, { checks: "failing" }, { threads: 2 }, { author: "sam" }, { reviewers: [] }]) assert.equal(place(waitingOn(extra, 2, "b")), "idle", JSON.stringify(extra));
+  const asking = waitingOn({ author: "sam" }, 2, "b");
+  assert.equal(place(asking, { review: [asking] }), "idle");
+});
+
+test("a review asked of Mike, a card in Needs you, Done or Working, a Handed off card and an On GitHub only card stay where they are", () => {
+  const pr = waitingOn();
+  assert.equal(placeOne(pr, { review: [pr] }), "idle");
+  assert.equal(placeOne(waitingOn({ reviewers: [{ name: "ada", state: "waiting" }, { name: "Mike", state: "waiting" }] })), "idle");
+  for (const status of ["blocked", "done", "working"]) assert.equal(placeOne(pr, {}, idleOn("a").map((p) => ({ ...p, status }))), status, status);
+  assert.equal(placeOne(waitingOn({ assignees: ["sam"] })), "handoff");
+  const github = gather({ panes: [], spaces: [], agents: [], away: { me: "mike", mine: [pr], review: [], total: {} } }), shown = arrange(github, "all");
+  assert.deepEqual([shown.sections, shown.away.map((c) => c.pr.number)], [[], [1]]);
+});
+
+const waitingFixture = () => {
+  livePanes = livePanes.map((p) => (["p3", "p5", "p7"].includes(p.pane) ? { ...p, status: "idle" } : p));
+  alone("p3", "s4");
+  prs.feature = [open(412, { reviewDecision: "CHANGES_REQUESTED", latestReviews: [review("ada", "CHANGES_REQUESTED")], reviewRequests: ADA,
+    statusCheckRollup: [namedRun("PR Checks (8.5)", "CANCELLED", ranAt(10)), namedRun("PR Checks (8.5)", "SUCCESS", ranAt(5))] })];
+  threads.PR_412 = detail([true], 0);
+  found.mine = [mine(7, { assignees: who("ada") }), mine(8, { reviewRequests: ADA, statusCheckRollup: [run_("SUCCESS")] })];
+  threads.PR_8 = detail([], 0);
+};
+const waitingMounted = async (part = "list", extra = {}) => {
+  const mounted = await mount(part, extra);
+  await mounted.tick();
+  await mounted.tick();
+  draw(mounted.view);
+  return mounted;
+};
+
+test("Waiting on others shows after Idle and before Handed off with its count, in the list, the hover overlay and the rail's order, and On GitHub only keeps its cards", async () => {
+  waitingFixture();
+  const { view } = await waitingMounted();
+  const placed = () => {
+    assert.equal(sectionOf(CARD), WAITING);
+    assert.equal(sectionOf(AGENT("p3")), "section-idle");
+    assert.equal(sectionOf(away(7)), HANDOFF);
+    assert.equal(sectionOf(away(8)), "away");
+    assert.ok(before("section-idle", WAITING) && before(WAITING, HANDOFF));
+    assert.equal(headingCount(WAITING), "1");
+    assert.ok(globalThis.labels.get(WAITING).includes("1"));
+  };
+  placed();
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.deepEqual(railTiles(), [RAIL_AGENT("p1"), RAIL_AGENT("p3"), "rail-pr-space:s2", `rail-pr-${away(7).slice(5)}`, "rail-away-gap", `rail-pr-${away(8).slice(5)}`]);
+  const peek = await mount("peek", { overlay: "o1" });
+  draw(peek.view);
+  placed();
+});
+
+test("Waiting on others shows only while it holds a card", async () => {
+  waitingFixture();
+  threads.PR_412 = detail([false], 0);
+  await waitingMounted();
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.ok(!globalThis.ids.includes(WAITING));
+});
+
+test("the Waiting on others section folds by click and by keyboard, keeps its fold across a restart, is one keyboard stop, and its agents keep their place in the published agent order", async () => {
+  waitingFixture();
+  const { view, focus } = await waitingMounted();
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p5", "a-p7"]);
+  click("section-idle");
+  draw(view);
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p5", "a-p7", "a-p3"]);
+  click("section-idle");
+  focus.focus();
+  draw(view);
+  const walked = [];
+  for (let i = 0; i < 30 && !globalThis.tracked.includes(HANDOFF); i++) {
+    press(view, "down");
+    walked.push(globalThis.tracked[0]);
+  }
+  assert.equal(walked.filter((id) => id === WAITING).length, 1);
+  assert.ok(walked.indexOf(WAITING) < walked.indexOf(CARD) && walked.indexOf(CARD) < walked.indexOf(HANDOFF));
+  press(view, "up");
+  press(view, "up");
+  assert.ok(globalThis.tracked.includes(WAITING));
+  press(view, "left");
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["waiting"]);
+  assert.ok(!globalThis.ids.includes(CARD));
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(HANDOFF));
+  const again = await mount();
+  draw(again.view);
+  assert.ok(globalThis.ids.includes(WAITING) && !globalThis.ids.includes(CARD));
+  assert.equal(headingCount(WAITING), "1");
+  click(WAITING);
+  draw(again.view);
+  assert.deepEqual(store.get("glass-sidebar.folded"), []);
+  assert.ok(globalThis.ids.includes(CARD));
+});
+
+test("at every scroll position, in the open sidebar and the hover overlay, the Waiting on others heading shows once in section order with the other headings, and each heading stays one keyboard stop", async () => {
+  livePanes = livePanes.map((p) => (["p5", "p7"].includes(p.pane) ? { ...p, status: "idle" } : p));
+  const url = "https://github.com/acme/shop/pull/412";
+  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", author: "mike", url, reviewers: [{ name: "ada", state: "waiting" }], checks: "passing", wholeReviews: true, conflicts: false } });
+  store.set(DETAILS, { [url]: { threads: 0, behind: 0 } });
+  for (const part of ["list", "peek"]) {
+    if (part === "peek") shownLayout = tree(RAIL);
+    const { view, focus, lead, names, end } = await fixedPlaces(part, part === "peek" ? { overlay: "o1" } : {});
+    const all = [lead, ...names];
+    assert.ok(all.indexOf("section-done") < all.indexOf(WAITING) && all.indexOf(WAITING) < all.indexOf("away"), part);
+    for (let y = 0; y <= end; y += 13) {
+      globalThis.scrollY = y;
+      draw(view);
+      const { top, list, bottom } = places(names);
+      assert.deepEqual([...top, ...list, ...bottom], names, `${part} ${y}`);
+      assert.equal(globalThis.ids.filter((x) => x === WAITING).length, 1, `${part} ${y}`);
+    }
+    if (part === "peek") continue;
+    globalThis.scrollY = 0;
+    focus.focus();
+    draw(view);
+    const headings = [];
+    for (let i = 0; i < 200; i++) {
+      const from = globalThis.tracked[0], asked = globalThis.scrolled.length;
+      press(view, "down");
+      if (globalThis.tracked[0] === from) break;
+      if (globalThis.scrolled.length > asked) likeGpui(view);
+      if (all.includes(globalThis.tracked[0])) headings.push(globalThis.tracked[0]);
+    }
+    assert.deepEqual(headings, all);
+  }
+});
+
+const ZERO = "0001-01-01T00:00:00Z";
+const searchedRun = ({ workflowName, startedAt, event, ...c }) => (c.__typename === "StatusContext" ? { ...c, createdAt: startedAt }
+  : { ...c, startedAt: startedAt === ZERO ? null : startedAt, checkSuite: { workflowRun: { ...(event && { event }), workflow: { name: workflowName } } } });
+const branchChecks = (rollup) => readPull(JSON.stringify([open(1, { statusCheckRollup: rollup })]), "feature").checks;
+const searchChecks = (rollup) => readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { statusCheckRollup: rollup.map(searchedRun) })] } })).mine[0].checks;
+
+test("of several runs of one check only the latest by time counts on both routes, a run with no start time counting as the latest, while a check whose only or latest run was cancelled still fails and checks that share a name across workflows stay apart", () => {
+  const cases = [
+    ["a cancelled run done again", [namedRun("PR Checks (8.5)", "CANCELLED", ranAt(10)), namedRun("PR Checks (8.5)", "SUCCESS", ranAt(5))], "passing"],
+    ["the latest run cancelled, listed first", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
+    ["the only run cancelled", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Lint", "SUCCESS", ranAt(5))], "failing"],
+    ["a cancelled run started again and still queued", [namedRun("Build", "CANCELLED", ranAt(5)), namedRun("Build", null, ZERO, { status: "QUEUED" })], "running"],
+    ["a queued run listed before the cancelled one", [namedRun("Build", null, ZERO, { status: "QUEUED" }), namedRun("Build", "CANCELLED", ranAt(5))], "running"],
+    ["one name in two workflows", [namedRun("test", "CANCELLED", ranAt(10), { workflowName: "Nightly" }), namedRun("test", "SUCCESS", ranAt(5))], "failing"],
+    ["a status posted again, the newer listed first", [{ ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(5) }, { ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(10) }], "passing"],
+    ["a status that failed when posted again, the newer listed first", [{ ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(5) }, { ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(10) }], "failing"],
+    ["a status and a check run of one name", [{ ...context("FAILURE"), context: "Build", startedAt: ranAt(10) }, namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
+  ];
+  for (const [why, rollup, want] of cases) {
+    assert.equal(branchChecks(rollup), want, `branch read: ${why}`);
+    assert.equal(searchChecks(rollup), want, `search: ${why}`);
+  }
+  assert.match(QUERY, /\.\.\. on CheckRun \{[^}]*\bname\b[^}]*\bstartedAt\b.*\bworkflowRun \{ event workflow \{ name \} \}/);
+  assert.match(QUERY, /\.\.\. on StatusContext \{[^}]*\bcontext\b[^}]*\bcreatedAt\b[^}]*\}/);
+});
+
+test("runs of one check for different events stay apart where the event is known, and where it is not, a later run replaces a cancelled one while an older failure keeps counting", () => {
+  const failedThenPassed = (older, newer) => [namedRun("Build", "FAILURE", ranAt(10), { event: older }), namedRun("Build", "SUCCESS", ranAt(5), { event: newer })];
+  assert.equal(searchChecks(failedThenPassed("pull_request", "pull_request")), "passing");
+  assert.equal(searchChecks(failedThenPassed("push", "pull_request")), "failing");
+  assert.equal(searchChecks([namedRun("Build", "CANCELLED", ranAt(10), { event: "push" }), namedRun("Build", "SUCCESS", ranAt(5), { event: "pull_request" })]), "failing");
+  assert.equal(searchChecks(failedThenPassed(undefined, undefined)), "failing");
+  assert.equal(branchChecks(failedThenPassed()), "failing");
+  for (const failed of ["TIMED_OUT", "STARTUP_FAILURE"]) assert.equal(branchChecks([namedRun("Build", failed, ranAt(10)), namedRun("Build", "SUCCESS", ranAt(5))]), "failing", failed);
+  assert.equal(branchChecks([namedRun("Build", "CANCELLED", ranAt(10)), namedRun("Build", "SUCCESS", ranAt(5))]), "passing");
+});
+
+test("a list of checks read whole and empty is none on both routes, one not read is unknown, and one cut short is unknown unless a check it holds failed", () => {
+  const many = (n, extra = []) => [...Array.from({ length: n - extra.length }, (_, i) => namedRun(`check ${i}`, "SUCCESS", ranAt(5))), ...extra];
+  assert.equal(branchChecks([]), "none");
+  assert.equal(branchChecks(many(99)), "passing");
+  assert.equal(branchChecks(many(100)), null);
+  assert.equal(branchChecks(many(100, [namedRun("Build", "FAILURE", ranAt(5))])), "failing");
+  const search = (commits) => readSearch(answer({ mine: { issueCount: 1, nodes: [{ ...mine(7), commits }] } })).mine[0].checks;
+  const contexts = (list, totalCount = list.length) => ({ nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount, nodes: list.map(searchedRun) } } } }] });
+  assert.equal(search({ nodes: [{ commit: { statusCheckRollup: null } }] }), "none");
+  assert.equal(search(contexts([])), "none");
+  for (const unread of [{ nodes: [] }, undefined, { nodes: [{ commit: {} }] }, { nodes: [{ commit: { statusCheckRollup: {} } }] }]) assert.equal(search(unread), null, JSON.stringify(unread));
+  assert.equal(search(contexts(many(3), 101)), null);
+  assert.equal(search(contexts(many(3, [namedRun("Build", "FAILURE", ranAt(5))]), 101)), "failing");
+  assert.equal(search(contexts(many(3))), "passing");
+});
+
+test("reviews and review requests count as read whole only when GitHub holds no more than were read, on both routes", () => {
+  const branch = (extra) => readPull(JSON.stringify([open(1, extra)]), "feature").wholeReviews;
+  const hundred = (state) => Array.from({ length: 100 }, (_, i) => review(`r${i}`, state));
+  assert.equal(branch({}), true);
+  for (const [why, extra] of [["reviews", { reviews: hundred("COMMENTED") }], ["latest reviews", { latestReviews: hundred("COMMENTED") }],
+    ["review requests", { reviewRequests: Array.from({ length: 100 }, (_, i) => ({ __typename: "User", login: `r${i}` })) }], ["no reviews read", { reviews: undefined }]]) assert.equal(branch(extra), false, why);
+  const search = (extra) => readSearch(answer({ mine: { issueCount: 1, nodes: [{ ...mine(7), ...extra }] } })).mine[0].wholeReviews;
+  assert.equal(search({}), true);
+  for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) {
+    assert.equal(search({ [field]: { totalCount: 21, nodes: [] } }), false, field);
+    assert.equal(search({ [field]: undefined }), false, `${field} missing`);
+  }
+  assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
+  assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
+});
+
+test("a reviewer's request for changes stays open after a later comment until they approve, it is dismissed or they are asked again, on both routes, while a reviewer who only commented stays commented", () => {
+  const at = (minutes) => ({ submittedAt: ranAt(minutes) });
+  const branch = (reviews, extra = {}) => readPull(JSON.stringify([open(1, { reviews, latestReviews: [reviews.reduce((a, b) => (Date.parse(b.submittedAt) > Date.parse(a.submittedAt) ? b : a))], ...extra })]), "feature").reviewers;
+  const changed = { ...review("ada", "CHANGES_REQUESTED"), ...at(10) }, commented = { ...review("ada", "COMMENTED"), ...at(5) };
+  assert.deepEqual(branch([changed, commented]), [{ name: "ada", state: "changes" }]);
+  assert.deepEqual(branch([commented, changed]), [{ name: "ada", state: "changes" }]);
+  assert.deepEqual(branch([changed, commented], { reviewRequests: ADA }), [{ name: "ada", state: "waiting" }]);
+  assert.deepEqual(branch([changed, { ...review("ada", "APPROVED"), ...at(7) }, commented]), [{ name: "ada", state: "approved" }]);
+  assert.deepEqual(branch([{ ...changed, state: "DISMISSED" }, commented]), [{ name: "ada", state: "commented" }]);
+  assert.deepEqual(branch([{ ...review("bob", "COMMENTED"), ...at(5) }]), [{ name: "bob", state: "commented" }]);
+  const search = (latestOpinionatedReviews, extra = {}) => readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { latestReviews: [review("ada", "COMMENTED")], latestOpinionatedReviews, ...extra })] } })).mine[0].reviewers;
+  assert.deepEqual(search([review("ada", "CHANGES_REQUESTED")]), [{ name: "ada", state: "changes" }]);
+  assert.deepEqual(search([review("ada", "CHANGES_REQUESTED")], { reviewRequests: ADA }), [{ name: "ada", state: "waiting" }]);
+  assert.deepEqual(search([review("ada", "APPROVED")]), [{ name: "ada", state: "approved" }]);
+  assert.deepEqual(search([review("ada", "DISMISSED")]), [{ name: "ada", state: "commented" }]);
+  assert.deepEqual(search([]), [{ name: "ada", state: "commented" }]);
+  const card = (extra) => placeOne({ ...readPull(JSON.stringify([open(1, { headRefName: "a", reviews: [changed, commented], latestReviews: [commented], ...extra })]), "a"), threads: 0 });
+  assert.equal(card({ reviewRequests: [{ __typename: "User", login: "cy" }] }), "idle");
+  assert.equal(card({ reviewRequests: [...ADA, { __typename: "User", login: "cy" }] }), "waiting");
+});
+
+test("a qualifying pull request in a worktree with no pane sits under Waiting on others, and one with something left for Mike stays in Idle", () => {
+  const placeTree = (pr) => {
+    const { feed } = gather({
+      panes: [pane("x1", "tA", { cwd: "/wt/a", branch: "a", status: "idle", program: agent() })], spaces: [{ id: "sA", name: "a", tabs: [{ id: "tA" }] }], agents: [],
+      checkoutOf: (p) => ({ repo: "R", name: "shop", id: p.cwd, main: false, branch: p.branch, remotes: [] }),
+      pullOf: (_r, branch) => (branch === "d" ? pr : null), treesOf: () => [{ id: "/wt/d", branch: "d", path: "/wt/d", main: false, machine: null }],
+      away: { me: "mike", mine: [], review: [], total: {} },
+    });
+    const key = headKey("R", "d");
+    assert.ok(feed.some((c) => c.key === key && !c.url && c.rows.length === 0));
+    return arrange({ feed, agents: [] }, "all").sections.find((s) => s.cards.some((c) => c.key === key))?.status;
+  };
+  assert.equal(placeTree(waitingOn({}, 4, "d")), "waiting");
+  assert.equal(placeTree(waitingOn({ checks: "failing" }, 4, "d")), "idle");
+});
+
+test("with Waiting on others folded, every agent stays in the published order, its agents after those of the sections still open, also after a restart", async () => {
+  waitingFixture();
+  repos["/wt/shop/fix"] = { top: "/wt/shop/fix", dir: "/r/shop/.git/worktrees/fix", common: "/r/shop/.git", head: "refs/heads/fix" };
+  livePanes.push(pane("p9", "x9", { status: "idle", title: "hand off", cwd: "/wt/shop/fix", branch: "fix", program: agent() }));
+  alone("p9", "s9");
+  liveAgents.push({ pane: "p9", address: "a-p9", since: NOW - 30000 });
+  prs.fix = [open(413, { headRefName: "fix", assignees: who("sam") })];
+  const { view } = await waitingMounted();
+  assert.equal(sectionOf("card-space:s9"), HANDOFF);
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p5", "a-p7", "a-p9"]);
+  click(WAITING);
+  draw(view);
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p9", "a-p5", "a-p7"]);
+  order = [];
+  await waitingMounted();
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p9", "a-p5", "a-p7"]);
 });

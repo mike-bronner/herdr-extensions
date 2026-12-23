@@ -11,7 +11,7 @@ sidebar for every agent, not only for chats.
 
 ## What it does
 
-The chat features need the `agent-chat` mod, which is not on main yet. They
+The chat features need the [`agent-chat`](../agent-chat) mod. They
 turn on when `agent-chat` is installed in the app's mods: the chat cards, the
 Ended section, the **+** button and **Resume**. Without it, the list shows the
 terminal agents only and draws no **+** button.

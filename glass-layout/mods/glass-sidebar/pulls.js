@@ -11,12 +11,12 @@ export const MOST = 1000;
 export const BATCH = 2 * CAP;
 export const KINDS = ["mine", "review"];
 export const STATES = ["approved", "changes", "commented", "waiting"];
-export const CHECKS = ["passing", "failing", "running"];
-const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,author,reviewRequests,latestReviews,reviewDecision,title,statusCheckRollup,additions,deletions,mergeable,updatedAt,url,closingIssuesReferences,assignees";
-const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt additions deletions mergeable latestReviews(first: 20) { nodes { author { login } state } } "
+export const CHECKS = ["passing", "failing", "running", "none"];
+const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,author,reviewRequests,latestReviews,reviews,reviewDecision,title,statusCheckRollup,additions,deletions,mergeable,updatedAt,url,closingIssuesReferences,assignees";
+const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt additions deletions mergeable latestReviews(first: 20) { totalCount nodes { author { login } state } } latestOpinionatedReviews(first: 20) { totalCount nodes { author { login } state } } "
   + "closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } "
-  + "reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } "
-  + "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }";
+  + "reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } "
+  + "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } } ... on StatusContext { context state createdAt } } } } } } }";
 const TIMELINE = " timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT]) { nodes { __typename ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Team { name } } } ... on ReadyForReviewEvent { createdAt } } }";
 const WORDS = { mine: "author:@me", review: "review-requested:@me" };
 const find = (kind, after = "") => `search(query: "is:pr is:open archived:false ${WORDS[kind]} sort:updated-desc", type: ISSUE, first: ${CAP}${after}) { issueCount pageInfo { endCursor hasNextPage } nodes { ... on PullRequest { ${NODE}${kind === "review" ? TIMELINE : ""} } } }`;
@@ -32,6 +32,9 @@ export const detailsQuery = prs => `query(${prs.map((pr, i) => pr.fork ? `$i${i}
 const PULL = /^https:\/\/[^\s/?#@\\]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
 const ISSUE = /^https:\/\/[^\s/?#@\\]+\/[^\s/?#]+\/[^\s/?#]+\/issues\/(\d+)$/;
 const REVIEWED = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMMENTED: "commented" };
+const OPINION = { APPROVED: "approved", CHANGES_REQUESTED: "changes" };
+const OPINIONS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+const GH_PAGE = 100;
 const DECIDED = { APPROVED: "approved", CHANGES_REQUESTED: "changes", REVIEW_REQUIRED: null };
 const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
 const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
@@ -48,10 +51,28 @@ export const repoOf = url => PULL.exec(url ?? "")?.[1] ?? null;
 const issueOf = list => (Array.isArray(list) ? list : []).map(i => Number.isInteger(i?.number) && i.number > 0 && typeof i.url === "string" && ISSUE.exec(i.url)?.[1] === String(i.number)
   ? { number: i.number, url: i.url } : null).find(Boolean) ?? null;
 
-export function checksOf(rollup) {
-  if (!Array.isArray(rollup) || !rollup.length) return null;
-  const states = rollup.map(c => c?.__typename === "StatusContext" ? c.state : c?.status === "COMPLETED" ? c.conclusion : "PENDING");
+const status = c => c?.__typename === "StatusContext";
+const runOf = c => c?.checkSuite?.workflowRun;
+const checkKey = c => status(c) ? named(c.context) && JSON.stringify(["status", c.context])
+  : named(c?.name) && JSON.stringify(["run", named(c.workflowName ?? runOf(c)?.workflow?.name) ?? "", c.name, named(runOf(c)?.event) ?? ""]);
+const startOf = c => { const t = at(c?.startedAt ?? c?.createdAt); return t > 0 ? t : Infinity; };
+const stateOf = c => status(c) ? c.state : c?.status === "COMPLETED" ? c.conclusion : "PENDING";
+
+export function checksOf(rollup, whole = true) {
+  if (!Array.isArray(rollup)) return null;
+  if (!rollup.length) return whole ? "none" : null;
+  const runs = new Map();
+  rollup.forEach((c, i) => {
+    const key = checkKey(c) || i;
+    runs.set(key, [...runs.get(key) ?? [], c]);
+  });
+  const states = [...runs.values()].flatMap(list => {
+    const last = list.reduce((a, b) => startOf(b) >= startOf(a) ? b : a);
+    const sure = status(last) || named(runOf(last)?.event);
+    return [last, ...sure ? [] : list.filter(c => c !== last && FAILED.has(stateOf(c)) && stateOf(c) !== "CANCELLED")].map(stateOf);
+  });
   if (states.some(s => FAILED.has(s))) return "failing";
+  if (!whole) return null;
   return states.every(s => PASSED.has(s)) ? "passing" : "running";
 }
 
@@ -65,10 +86,14 @@ function readOne(pr) {
   if (!pr || !Number.isInteger(pr.number) || pr.number <= 0 || typeof pr.isDraft !== "boolean") return null;
   const { title, reviewDecision, statusCheckRollup, additions, deletions, mergeable, updatedAt } = pr;
   if (!named(title)) return null;
-  const author = named(pr.author?.login), seen = new Map();
-  for (const r of Array.isArray(pr.latestReviews) ? pr.latestReviews : []) {
+  const author = named(pr.author?.login), seen = new Map(), held = new Map();
+  for (const r of Array.isArray(pr.opinions) ? pr.opinions : []) {
     const who = named(r?.author?.login);
-    if (who && who !== author && REVIEWED[r.state]) seen.set(who, { name: who, state: REVIEWED[r.state] });
+    if (who && who !== author && OPINION[r.state]) held.set(who, OPINION[r.state]);
+  }
+  for (const r of [...Array.isArray(pr.latestReviews) ? pr.latestReviews : [], ...[...held.keys()].map(login => ({ author: { login } }))]) {
+    const who = named(r?.author?.login), state = held.get(who) ?? REVIEWED[r?.state];
+    if (who && who !== author && state && !seen.has(who)) seen.set(who, { name: who, state });
   }
   for (const r of Array.isArray(pr.reviewRequests) ? pr.reviewRequests : []) {
     const login = named(r?.login), who = login ?? named(r?.name);
@@ -76,8 +101,8 @@ function readOne(pr) {
   }
   const reviewers = [...seen.values()], updated = Date.parse(updatedAt);
   return {
-    number: pr.number, draft: pr.isDraft, title, reviewers, review: reviewOf(reviewDecision, reviewers), checks: checksOf(statusCheckRollup),
-    additions: count(additions), deletions: count(deletions), conflicts: mergeable === "CONFLICTING", updated: Number.isFinite(updated) ? updated : null,
+    number: pr.number, draft: pr.isDraft, title, reviewers, review: reviewOf(reviewDecision, reviewers), checks: checksOf(statusCheckRollup, pr.whole?.checks === true), wholeReviews: pr.whole?.reviews === true,
+    additions: count(additions), deletions: count(deletions), conflicts: mergeable === "CONFLICTING" ? true : mergeable === "MERGEABLE" ? false : null, updated: Number.isFinite(updated) ? updated : null,
     author, url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.headRefName), base: named(pr.baseRefName), fork: pr.isCrossRepository === true, issue: issueOf(pr.closingIssuesReferences),
     assignees: logins(Array.isArray(pr.assignees) ? pr.assignees.map(a => a?.login) : null),
@@ -87,17 +112,32 @@ function readOne(pr) {
 export function readPull(text, branch) {
   const list = JSON.parse(text);
   if (!Array.isArray(list)) throw new TypeError("gh did not list pull requests");
-  return readOne(list.find(p => p?.headRefName === branch && p.isCrossRepository !== true));
+  return readOne(fromGh(list.find(p => p?.headRefName === branch && p.isCrossRepository !== true)));
 }
 
+function opinionsOf(reviews) {
+  if (!Array.isArray(reviews)) return null;
+  const last = new Map();
+  for (const r of [...reviews].sort((a, b) => (at(a?.submittedAt) ?? 0) - (at(b?.submittedAt) ?? 0))) if (OPINIONS.has(r?.state) && named(r.author?.login)) last.set(r.author.login, r);
+  return [...last.values()];
+}
+
+const below = list => Array.isArray(list) && list.length < GH_PAGE;
+const fromGh = pr => pr && { ...pr, opinions: opinionsOf(pr.reviews), whole: { reviews: [pr.reviews, pr.latestReviews, pr.reviewRequests].every(below), checks: below(pr.statusCheckRollup) } };
+
 const nodes = list => Array.isArray(list?.nodes) ? list.nodes : [];
+const whole = list => Array.isArray(list?.nodes) && list.totalCount === list.nodes.length;
+const commitOf = node => nodes(node.commits)[0]?.commit;
+const rollupOf = commit => !commit ? null : commit.statusCheckRollup === null ? [] : Array.isArray(commit.statusCheckRollup?.contexts?.nodes) ? commit.statusCheckRollup.contexts.nodes : null;
 const flat = node => node && {
   ...node,
   latestReviews: nodes(node.latestReviews),
+  opinions: nodes(node.latestOpinionatedReviews),
   reviewRequests: nodes(node.reviewRequests).map(r => r?.requestedReviewer),
   closingIssuesReferences: nodes(node.closingIssuesReferences),
   assignees: Array.isArray(node.assignees?.nodes) && node.assignees.totalCount === node.assignees.nodes.length ? node.assignees.nodes : null,
-  statusCheckRollup: nodes(nodes(node.commits)[0]?.commit?.statusCheckRollup?.contexts),
+  statusCheckRollup: rollupOf(commitOf(node)),
+  whole: { reviews: [node.latestReviews, node.latestOpinionatedReviews, node.reviewRequests].every(whole), checks: commitOf(node)?.statusCheckRollup === null || whole(commitOf(node)?.statusCheckRollup?.contexts) },
 };
 
 const at = text => typeof text === "string" && Number.isFinite(Date.parse(text)) ? Date.parse(text) : null;
@@ -156,8 +196,8 @@ function cleanPull(pr) {
     number: pr.number, draft: pr.draft, title: pr.title,
     reviewers: reviewers.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })),
     review: ["approved", "changes"].includes(pr.review) ? pr.review : null,
-    checks: CHECKS.includes(pr.checks) ? pr.checks : null,
-    additions: count(pr.additions), deletions: count(pr.deletions), conflicts: pr.conflicts === true,
+    checks: CHECKS.includes(pr.checks) ? pr.checks : null, wholeReviews: pr.wholeReviews === true,
+    additions: count(pr.additions), deletions: count(pr.deletions), conflicts: typeof pr.conflicts === "boolean" ? pr.conflicts : null,
     updated: Number.isFinite(pr.updated) ? pr.updated : null,
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.branch), base: named(pr.base), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees),

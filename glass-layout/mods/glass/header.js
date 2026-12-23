@@ -125,6 +125,7 @@ export function paneHeader(pane, hovered, onHover, published = []) {
   const resting = Boolean(chat) && !hovered;
   const marked = hovered && published.some(({ controls }) => controls.some(c => c.tone && !c.action));
   const status = chat && marked ? null : mark(t, pane, chat ? chat.status : p.status);
+  const shown = resting ? [] : published.map(({ mod, controls }) => ({ mod, controls: hovered ? controls : controls.filter(c => !c.action) })).filter(({ controls }) => controls.length);
   const pic = resting ? null : icon(p.program, p.focused ? t.foreground : t.dim);
   return h_flex()
     .id(`pane-head-${pane}`)
@@ -148,7 +149,7 @@ export function paneHeader(pane, hovered, onHover, published = []) {
       .child(svg("mods/pane/unzoom.svg").size(12))
       .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
     .child(div().id(`gh-folder-${pane}`).flex_1().min_w(0).truncate().text_color(t.dim).child(resting ? "" : p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
-    .children((resting ? [] : published).map(({ mod, controls }) => h_flex().id(`gh-from-${mod}-${pane}`).flex_none().gap(2).items_center()
+    .children(shown.map(({ mod, controls }) => h_flex().id(`gh-from-${mod}-${pane}`).flex_none().gap(2).items_center()
       .children(controls.map(c => control(t, pane, mod, c)))))
     .when(Boolean(status), el => el.child(status))
     .when(hovered, el => BUTTONS.reduce((row, spec) => row.child(button(t, pane, spec, p.zoomed)), el));
