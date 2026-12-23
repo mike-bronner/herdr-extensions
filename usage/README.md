@@ -89,6 +89,26 @@ panels from made-up names and figures.
   machine and shares the ring entries, but draws nothing and never resizes
   its block. Give that block `"size": { "px": 0 }`.
 
+## Usage history
+
+`scan.py` adds up token, time and cost figures from the records the agents
+keep on disk. Nothing shows them yet: the usage window that will draw them
+is still being built.
+
+- It reads Claude Code's and Codex's session logs and OpenCode's database.
+  Cursor, GitHub Copilot, Grok, Kiro, Kimi and Pi keep no token records it
+  can read.
+- It runs on each machine through Herdr's `exec`, at low priority. It needs
+  Python 3.7 or newer. A machine without it says so.
+- It only reads the agents' folders. It keeps its own state in
+  `~/.cache/herdr-usage/`, or under `XDG_CACHE_HOME`, so a later scan reads
+  only what the agents wrote since. Delete that folder to start over.
+- The state holds counts, times, model names and project folders. No prompt,
+  reply or email is kept.
+- Cost is an estimate at the providers' public API list prices, kept with
+  their source page and date in `prices.js`. OpenCode's own recorded cost is
+  used as it is. A model with no list price is named, never counted as free.
+
 ## What each row means
 
 The block starts folded. Click the "Usage" header or any mark to unfold it,
