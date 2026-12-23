@@ -932,9 +932,15 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
 - `pending_context` counts the `!` results that wait for the next user
   message.
 - `tasks` lists the tasks started and not yet ended: `[{task_id,
-  tool_use_id, description, subagent_type, task_type, started_at, step,
-  last_tool_name, usage}]`, at most **tasks**, the oldest leaving first.
+  tool_use_id, description, subagent_type, task_type, spawn_depth,
+  started_at, step, last_tool_name, usage}]`, at most **tasks**, the oldest
+  leaving first.
   `task_started` adds a task, or replaces one with the same `task_id`.
+  `spawn_depth` is the nesting depth from `task_started`: 1 for an agent the
+  main thread started, N+1 for an agent started inside a depth-N agent. It
+  is null when `task_started` carries no positive whole number there, which
+  the SDK does for a task that is not an agent. No later line changes it. A
+  host before 1.24.0 writes no `spawn_depth`.
   `task_progress` sets `step` from its `description`, and updates
   `last_tool_name` and `usage`. `task_notification` removes the task, and
   so does `task_updated` whose `patch.status` is `completed`, `failed` or

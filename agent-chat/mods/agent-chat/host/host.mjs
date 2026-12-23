@@ -888,7 +888,7 @@ function trackTask(tasks, msg) {
   const description = (text) => (typeof text === "string" ? head(text, LIMITS.taskDescription) : null);
   if (msg.subtype === "task_started") {
     if (index >= 0) tasks.splice(index, 1);
-    tasks.push({ task_id: msg.task_id, tool_use_id: msg.tool_use_id ?? null, description: description(msg.description), subagent_type: msg.subagent_type ?? null, task_type: msg.task_type ?? null, started_at: Date.now(), step: null, last_tool_name: null, usage: null });
+    tasks.push({ task_id: msg.task_id, tool_use_id: msg.tool_use_id ?? null, description: description(msg.description), subagent_type: msg.subagent_type ?? null, task_type: msg.task_type ?? null, spawn_depth: Number.isSafeInteger(msg.spawn_depth) && msg.spawn_depth > 0 ? msg.spawn_depth : null, started_at: Date.now(), step: null, last_tool_name: null, usage: null });
     tasks.splice(0, Math.max(0, tasks.length - LIMITS.tasks));
   } else if (index < 0) return;
   else if (msg.subtype === "task_progress") Object.assign(tasks[index], { step: description(msg.description) ?? tasks[index].step, last_tool_name: msg.last_tool_name ?? tasks[index].last_tool_name, usage: msg.usage ?? tasks[index].usage });

@@ -232,7 +232,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.23.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.24.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -2344,7 +2344,7 @@ test("state.json follows system/init, status and session state, and lists the ru
   const current = await waitFor(() => state(ctx).tasks.length && state(ctx));
   assert.deepEqual([current.session_id, current.model, current.permission_mode], [init.session_id, init.model, init.permissionMode]);
   const [task] = current.tasks;
-  assert.deepEqual({ ...task, started_at: 0 }, { task_id: started.task_id, tool_use_id: started.tool_use_id, description: started.description, subagent_type: started.subagent_type, task_type: started.task_type, started_at: 0, step: progress.description, last_tool_name: progress.last_tool_name, usage: progress.usage });
+  assert.deepEqual({ ...task, started_at: 0 }, { task_id: started.task_id, tool_use_id: started.tool_use_id, description: started.description, subagent_type: started.subagent_type, task_type: started.task_type, spawn_depth: 1, started_at: 0, step: progress.description, last_tool_name: progress.last_tool_name, usage: progress.usage });
   assert.ok(task.started_at >= current.started_at);
 });
 
@@ -2360,6 +2360,29 @@ test("state.json keeps a task's own description across task_progress, and holds 
   const [kept] = state(ctx).tasks;
   assert.deepEqual([kept.description, kept.last_tool_name, kept.usage], ["Fix the parser", "Bash", { total_tokens: 20 }]);
   assert.ok(bytes(kept.step) <= LIMITS.taskDescription && long.startsWith(kept.step) && kept.step.length > 0);
+});
+
+test("state.json keeps a task's spawn_depth from its task_started across task_progress", async (t) => {
+  const ctx = setup(t);
+  const task = (subtype, extra) => ({ type: "system", subtype, task_id: "a1", uuid: randomUUID(), session_id: SESSION, ...extra });
+  await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [
+    task("task_started", { tool_use_id: "toolu_a1", description: "Fix the parser", subagent_type: "general-purpose", task_type: "local_agent", spawn_depth: 2 }),
+    task("task_progress", { description: "Reading the parser", last_tool_name: "Read", usage: { total_tokens: 10 }, spawn_depth: 5 }),
+    task("task_progress", { description: "Running the tests", last_tool_name: "Bash", usage: { total_tokens: 20 } }),
+  ]) });
+  const [kept] = state(ctx).tasks;
+  assert.deepEqual([kept.step, kept.spawn_depth], ["Running the tests", 2]);
+});
+
+test("state.json stores spawn_depth as null for a task_started without a positive whole spawn_depth", async (t) => {
+  const ctx = setup(t);
+  const depths = [undefined, null, 0, -1, 1.5, "2", true, [1], { depth: 1 }, 1e20];
+  const started = depths.map((spawn_depth, index) => ({ type: "system", subtype: "task_started", task_id: `task${index}`, tool_use_id: `toolu_${index}`, description: "Run", task_type: "local_agent", spawn_depth, uuid: randomUUID(), session_id: SESSION }));
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, started) });
+  const { tasks } = state(ctx);
+  assert.deepEqual(tasks.map((task) => [task.task_id, task.spawn_depth]), started.map((task) => [task.task_id, null]));
+  assert.equal(result.code, 0);
+  assert.deepEqual(kinds(log(ctx), "notice"), []);
 });
 
 test("state.json takes the permission mode of a status line and the state of a session state line", async (t) => {
@@ -4626,7 +4649,7 @@ test("a running host names its push port and token in state.json, pushes each lo
   await client.opened;
   client.send({ t: "hello", token: target.token });
   const [welcome] = await client.next(1);
-  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.23.0" });
+  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.24.0" });
   client.socket.addEventListener("message", (event) => client.send({ t: "ack", n: JSON.parse(event.data).n }));
   const id = command(ctx, { cmd: "unqueue", qid: randomUUID() });
   const pushed = await waitFor(() => client.frames.find((frame) => frame.t === "line" && JSON.parse(frame.text).cmd_id === id));
