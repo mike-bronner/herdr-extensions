@@ -385,6 +385,16 @@
                           "content": {
                             "mod": "copy-indicator"
                           }
+                        },
+                        {
+                          "id": "join-space",
+                          "type": "block",
+                          "size": {
+                            "px": 0
+                          },
+                          "content": {
+                            "mod": "join-space"
+                          }
                         }
                       ]
                     }

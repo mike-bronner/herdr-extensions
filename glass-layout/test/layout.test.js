@@ -23,6 +23,7 @@ const FUNCTIONS = [
   ["the side panel grip", "panel-grip", "side-panels"],
   ["agent alerts", "agent-alerts", "agent-alerts"],
   ["copy indicator", "copy-indicator", "copy-indicator"],
+  ["the second-space question, watched headless", "join-space", "join-space"],
 ];
 
 for (const [name, id, mod, part] of FUNCTIONS) {
@@ -309,7 +310,7 @@ test("the top bar is one full-width row, the root's first child, so it starts at
   assert.equal(byId.get("top-bar").resizable, false);
 });
 
-const HELPERS = ["usage", "agent-alerts", "copy-indicator"];
+const HELPERS = ["usage", "agent-alerts", "copy-indicator", "join-space"];
 const AGENT_CHAT = { id: "agent-chat", type: "block", content: { mod: "agent-chat", props: { housekeeping: true } }, size: { px: 0 } };
 
 test("the root column holds only the top bar over the body row and is not resizable, so both end at the window's right edge", () => {
