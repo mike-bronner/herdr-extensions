@@ -100,13 +100,16 @@ is still being built.
   can read.
 - It runs on each machine through Herdr's `exec`, at low priority. It needs
   Python 3.7 or newer. A machine without it says so, and so does an agent
-  folder or file it cannot read.
+  folder or file it cannot read, and names it.
 - A project is a repository, its worktrees included. A folder outside any
   repository counts at two levels below your home folder, so
   `~/Documents/Notes/Drafts` counts as `~/Documents/Notes`. Work in a
   temporary folder counts toward the folder its session started in.
 - Time is the agent's working time: the steps between a session's records,
-  leaving out any pause longer than 5 minutes.
+  leaving out any pause longer than 5 minutes. Within one main session, its
+  sub-agents included, each moment counts once, so a sub-agent's work and the
+  main session's wait for it are not added together. Separate main sessions
+  add up. Time is given per day, agent and project, not per model.
 - It only reads the agents' folders. It keeps its own state in
   `~/.cache/herdr-usage/`, or under `XDG_CACHE_HOME`, readable by you only,
   so a later scan reads only what the agents wrote since. Delete that folder
@@ -116,7 +119,8 @@ is still being built.
 - Cost is an estimate at the providers' public API list prices, kept with
   their source page and date in `prices.js`. Fast mode and long prompts take
   their own rates where the page lists them. OpenCode's own recorded cost is
-  used as it is. A model with no list price is named, never counted as free.
+  used as it is. A recorded cost of 0 counts as no recorded cost, and that
+  message takes the list price. A model with no list price is named, never counted as free.
 
 ## What each row means
 

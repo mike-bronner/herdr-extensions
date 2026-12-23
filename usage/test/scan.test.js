@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -57,6 +57,7 @@ function writeClaude(box, rel, lines, folder = ".claude") {
 const only = (out, agent = "claude") => out.rows.filter((r) => r.agent === agent);
 const total = (rows, f) => rows.reduce((sum, r) => sum + r[f], 0);
 const pick = (rows, ...fields) => rows.map((r) => Object.fromEntries(fields.map((f) => [f, r[f]])));
+const spent = (out, agent = "claude") => out.time.filter((t) => t.agent === agent).reduce((sum, t) => sum + t.seconds, 0);
 
 test("a response written on several lines counts once, with the figures of its last line", () => {
   const box = sandbox();
@@ -143,21 +144,23 @@ test("time adds the steps between all records of a session, user and tool result
   const box = sandbox();
   writeClaude(box, "p/a.jsonl", [claudeLine({ id: "m1", req: "r1", s: 0 }), userLine({ s: 200 }), claudeLine({ id: "m2", req: "r2", s: 400 }), userLine({ s: 1000 }), claudeLine({ id: "m3", req: "r3", s: 1030 })]);
   writeClaude(box, "p/b.jsonl", [claudeLine({ id: "m4", req: "r4", s: 0 }), claudeLine({ id: "m5", req: "r5", s: 300 })]);
-  assert.equal(total(only(scan(box)), "seconds"), 400 + 30 + 300);
+  assert.equal(spent(scan(box)), 400 + 30 + 300);
 });
 
-test("time carries across two scans", () => {
+test("time carries across a scan boundary, a user record before it included", () => {
   const box = sandbox();
-  const path = writeClaude(box, "p/a.jsonl", [claudeLine({ id: "m1", s: 0 })]);
-  scan(box);
-  appendFileSync(path, userLine({ s: 100 }) + claudeLine({ id: "m2", req: "r2", s: 200 }));
-  assert.equal(total(only(scan(box)), "seconds"), 200);
+  const path = writeClaude(box, "p/a.jsonl", [claudeLine({ id: "m1", s: 0 }), userLine({ s: 100 })]);
+  assert.equal(spent(scan(box)), 100);
+  appendFileSync(path, claudeLine({ id: "m2", req: "r2", s: 200 }));
+  assert.equal(spent(scan(box)), 200);
+  assert.equal(spent(scan(box)), 200);
 });
 
 test("time of a response written on several lines adds every step", () => {
   const box = sandbox();
   writeClaude(box, "p/a.jsonl", [claudeLine({ id: "m1", s: 0 }), claudeLine({ id: "m2", req: "r2", s: 30 }), userLine({ s: 35 }), claudeLine({ id: "m2", req: "r2", s: 40 }), claudeLine({ id: "m2", req: "r2", s: 50 })]);
-  assert.deepEqual(pick(only(scan(box)), "messages", "seconds"), [{ messages: 2, seconds: 50 }]);
+  const out = scan(box);
+  assert.deepEqual([total(only(out), "messages"), spent(out)], [2, 50]);
 });
 
 test("time of a response copied into a resumed file counts once", () => {
@@ -165,13 +168,13 @@ test("time of a response copied into a resumed file counts once", () => {
   const lines = [claudeLine({ id: "m1", s: 0 }), claudeLine({ id: "m2", req: "r2", s: 60 }), claudeLine({ id: "m3", req: "r3", s: 120 })];
   writeClaude(box, "p/a.jsonl", lines);
   writeClaude(box, "p/b.jsonl", [...lines, claudeLine({ id: "m4", req: "r4", s: 180 })]);
-  assert.equal(total(only(scan(box)), "seconds"), 180);
+  assert.equal(spent(scan(box)), 180);
 });
 
 test("a record earlier than the one before it adds no time", () => {
   const box = sandbox();
   writeClaude(box, "p/a.jsonl", [claudeLine({ id: "m1", s: 100 }), claudeLine({ id: "m2", req: "r2", s: 0 }), claudeLine({ id: "m3", req: "r3", s: 160 })]);
-  assert.equal(total(only(scan(box)), "seconds"), 60);
+  assert.equal(spent(scan(box)), 60);
 });
 
 test("a day is the local calendar day of the record", () => {
@@ -334,8 +337,10 @@ test("Codex cached input and cache writes are taken out of its input figure", ()
   writeCodex(box, "rollout-a.jsonl", [cx.meta(0), cx.turn(1), cx.message(5),
     cx.record(10, "resp_1", codexUsage(1000, 600, 50, 100)), cx.count(10, codexUsage(1000, 600, 50, 100), codexUsage(1000, 600, 50, 100)),
     cx.record(40, "resp_2", codexUsage(2000, 1500, 70)), cx.count(40, codexUsage(2000, 1500, 70), codexUsage(3000, 2100, 120, 100))]);
-  assert.deepEqual(pick(only(scan(box), "codex"), "model", "input", "cacheRead", "cacheWrite", "output", "messages", "seconds"),
-    [{ model: "gpt-6-luna", input: 800, cacheRead: 2100, cacheWrite: 100, output: 120, messages: 2, seconds: 40 }]);
+  const out = scan(box);
+  assert.deepEqual(pick(only(out, "codex"), "model", "input", "cacheRead", "cacheWrite", "output", "messages"),
+    [{ model: "gpt-6-luna", input: 800, cacheRead: 2100, cacheWrite: 100, output: 120, messages: 2 }]);
+  assert.equal(spent(out, "codex"), 40);
 });
 
 test("older Codex files count each step once from its token count events, an archived copy included", () => {
@@ -373,7 +378,8 @@ test("a growing Codex file is read only from where the last scan stopped", () =>
   appendFileSync(path, added);
   const out = scan(box);
   assert.equal(out.stats.bytesRead, Buffer.byteLength(added));
-  assert.deepEqual(pick(only(out, "codex"), "messages", "seconds", "input"), [{ messages: 2, seconds: 40, input: 300 }]);
+  assert.deepEqual(pick(only(out, "codex"), "messages", "input"), [{ messages: 2, input: 300 }]);
+  assert.equal(spent(out, "codex"), 40);
 });
 
 function writeOpencode(box, { sessions = [{ id: "ses_1", directory: "/nowhere/oc" }], messages = [], mode = "wal" } = {}) {
@@ -416,11 +422,15 @@ test("OpenCode counts each assistant message on its own day with its own model, 
   writeOpencode(box, { messages: [ocUser("u1", T0 - 20_000), ocAssistant("a1", T0), ocAssistant("a2", T0 + 30_000, { model: "other-model", cost: 0.5 }), ocAssistant("a3", DAY2, { cost: null }), ocAssistant("a4", DAY2 + 1000, { model: null })] });
   const out = scan(box);
   assert.equal(out.agents.opencode.status, "found");
-  assert.deepEqual(pick(only(out, "opencode"), "day", "project", "model", "input", "output", "cacheRead", "cacheWrite", "recordedCost", "seconds"), [
-    { day: "2026-12-10", project: "/nowhere/oc", model: "other-model", input: 100, output: 25, cacheRead: 300, cacheWrite: 40, recordedCost: 0.5, seconds: 30 },
-    { day: "2026-12-10", project: "/nowhere/oc", model: "seaglass-alpha", input: 100, output: 25, cacheRead: 300, cacheWrite: 40, recordedCost: 0.25, seconds: 20 },
-    { day: "2026-12-11", project: "/nowhere/oc", model: "(unknown)", input: 100, output: 25, cacheRead: 300, cacheWrite: 40, recordedCost: 0.25, seconds: 1 },
-    { day: "2026-12-11", project: "/nowhere/oc", model: "seaglass-alpha", input: 100, output: 25, cacheRead: 300, cacheWrite: 40, recordedCost: null, seconds: 0 },
+  assert.deepEqual(pick(only(out, "opencode"), "day", "project", "model", "input", "output", "cacheRead", "cacheWrite", "recordedCost"), [
+    { day: "2026-12-10", project: "/nowhere/oc", model: "other-model", input: 100, output: 25, cacheRead: 300, cacheWrite: 40, recordedCost: 0.5 },
+    { day: "2026-12-10", project: "/nowhere/oc", model: "seaglass-alpha", input: 100, output: 25, cacheRead: 300, cacheWrite: 40, recordedCost: 0.25 },
+    { day: "2026-12-11", project: "/nowhere/oc", model: "(unknown)", input: 100, output: 25, cacheRead: 300, cacheWrite: 40, recordedCost: 0.25 },
+    { day: "2026-12-11", project: "/nowhere/oc", model: "seaglass-alpha", input: 100, output: 25, cacheRead: 300, cacheWrite: 40, recordedCost: null },
+  ]);
+  assert.deepEqual(out.time.filter((t) => t.agent === "opencode"), [
+    { day: "2026-12-10", agent: "opencode", project: "/nowhere/oc", seconds: 50 },
+    { day: "2026-12-11", agent: "opencode", project: "/nowhere/oc", seconds: 1 },
   ]);
 });
 
@@ -554,7 +564,7 @@ test("a second scan while one holds the lock is refused as busy", async () => {
   try {
     await new Promise((resolve) => holder.stdout.once("data", resolve));
     const out = scan(box);
-    assert.deepEqual(out, { version: 2, ok: false, error: "busy" });
+    assert.deepEqual(out, { version: 3, ok: false, error: "busy" });
     assert.deepEqual(parseScan({ code: 0, stdout: JSON.stringify(out), stderr: "" }), { ok: false, code: "busy" });
   } finally {
     holder.kill();
@@ -572,6 +582,7 @@ test("no prompt, reply, email or credential reaches the output or the saved stat
   writeClaude(box, "p/a.jsonl", [userLine(), claudeLine()]);
   writeFileSync(join(box.home, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: TOKEN, email: EMAIL } }));
   writeCodex(box, "rollout-a.jsonl", [cx.meta(0), cx.turn(1), cx.message(5), cx.record(10, "resp_1", codexUsage(1000, 600, 50))]);
+  writeCodex(box, "rollout-b.jsonl", [cx.meta(0), cx.turn(1), cx.count(10, codexUsage(1000, 600, 50), { ...codexUsage(1000, 600, 50), note: SECRET })]);
   writeFileSync(join(box.home, ".codex", "auth.json"), JSON.stringify({ tokens: { access_token: TOKEN }, email: EMAIL }));
   writeOpencode(box, { messages: [ocUser("u1", T0 - 1000), ocAssistant("a1", T0)] });
   writeFileSync(join(box.home, ".local", "share", "opencode", "auth.json"), JSON.stringify({ opencode: { key: TOKEN } }));
@@ -611,7 +622,7 @@ test("runScan sends the script through the launcher to the named machine", async
   let seen;
   const exec = async (cmd, args, options) => {
     seen = { cmd, args, options };
-    return { code: 0, stdout: JSON.stringify({ version: 2, ok: true, host: "box", since: "2026-12-01", complete: true, agents: {}, rows: [], stats: {} }), stderr: "" };
+    return { code: 0, stdout: JSON.stringify({ version: 3, ok: true, host: "box", since: "2026-12-01", complete: true, agents: {}, rows: [], time: [], stats: {} }), stderr: "" };
   };
   assert.equal((await runScan({ exec, script: "SCRIPT", on: "studio", since: "2026-12-01", budget: 60 })).ok, true);
   assert.deepEqual(seen, { cmd: "/bin/sh", args: ["-c", LAUNCH, "scan", "SCRIPT", "--since", "2026-12-01", "--budget", "60", "--long", JSON.stringify(LONG)], options: { on: "studio", timeout: SCAN_TIMEOUT_MS } });
@@ -624,26 +635,28 @@ test("runScan gives a code for an unreachable machine and a missing script", asy
 });
 
 test("parseScan gives a code for a failed, empty or malformed answer", () => {
-  const good = { day: "2026-12-10", agent: "claude", project: "/p", model: "m", input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, seconds: 0, messages: 1, recordedCost: null };
-  const answer = (o) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 2, ok: true, agents: { claude: { status: "found" } }, ...o }) });
+  const good = { day: "2026-12-10", agent: "claude", project: "/p", model: "m", input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, messages: 1, recordedCost: null };
+  const answer = (o) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 3, ok: true, agents: { claude: { status: "found" } }, time: [], ...o }) });
   const code = (r) => parseScan(r).code;
   assert.deepEqual(parseScan({ code: 1, stdout: "", stderr: "boom" }), { ok: false, code: "exit", detail: 1 });
   assert.equal(code({ code: 0, stdout: "", stderr: "" }), "no-output");
-  assert.equal(code({ code: 0, stdout: '{"version":2,"ok":false,"error":"old-python"}', stderr: "" }), "old-python");
-  assert.equal(code({ code: 0, stdout: '{"version":2,"ok":false,"error":"strange"}', stderr: "" }), "unknown-form");
+  assert.equal(code({ code: 0, stdout: '{"version":3,"ok":false,"error":"old-python"}', stderr: "" }), "old-python");
+  assert.equal(code({ code: 0, stdout: '{"version":3,"ok":false,"error":"strange"}', stderr: "" }), "unknown-form");
   assert.equal(code({ code: 0, stdout: '{"version":1,"ok":true}', stderr: "" }), "unknown-form");
   assert.equal(code(answer({ rows: [{ ...good, input: -1 }] })), "unknown-form");
   assert.equal(code(answer({ rows: [{ ...good, day: "yesterday" }] })), "unknown-form");
   assert.equal(code(answer({ rows: [{ ...good, recordedCost: "1" }] })), "unknown-form");
   assert.equal(code(answer({ rows: [good], agents: { claude: {} } })), "unknown-form");
+  assert.equal(code(answer({ rows: [good], time: [{ day: "2026-12-10", agent: "claude", project: "/p", seconds: -1 }] })), "unknown-form");
+  assert.equal(code(answer({ rows: [good], time: undefined })), "unknown-form");
   assert.equal(parseScan(answer({ rows: [good] })).ok, true);
 });
 
 test("the scan refuses arguments it cannot read", () => {
-  assert.deepEqual(scan(sandbox(), ["--long", "[1]"]), { version: 2, ok: false, error: "bad-arguments" });
+  assert.deepEqual(scan(sandbox(), ["--long", "[1]"]), { version: 3, ok: false, error: "bad-arguments" });
 });
 
-const row = (over) => ({ day: "2026-12-10", agent: "claude", project: "/p", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, seconds: 0, messages: 1, recordedCost: null, ...over });
+const row = (over) => ({ day: "2026-12-10", agent: "claude", project: "/p", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, messages: 1, recordedCost: null, ...over });
 
 test("estimate prices each token kind at its list price", () => {
   const { rows, unpriced } = estimate([row({ input: 1e6, output: 1e6, cacheRead: 1e6, cacheWrite: 1e6, cacheWriteLong: 1e6 })]);
@@ -669,7 +682,8 @@ test("model names with a date, a context tag, fast mode or a long prompt find th
   assert.deepEqual(priceOf("claude", "claude-haiku-5-5-20261001 (long)"), PRICES.anthropic.models["claude-haiku-5-5 (long)"]);
   assert.deepEqual(priceOf("codex", "gpt-6.2-sol (long)"), PRICES.openai.models["gpt-6.2-sol (long)"]);
   assert.equal(priceOf("claude", "claude-sonnet-4-5 (fast)"), null);
-  assert.equal(priceOf("opencode", "gpt-6-luna"), null);
+  assert.deepEqual(priceOf("opencode", "gpt-6-luna"), PRICES.openai.models["gpt-6-luna"]);
+  assert.equal(priceOf("opencode", "seaglass-alpha"), null);
 });
 
 test("every price list names its source page and the date it was read, and every long-prompt limit has a long price", () => {
@@ -679,4 +693,121 @@ test("every price list names its source page and the date it was read, and every
     for (const p of Object.values(list.models)) assert.equal(p.length, 5);
     for (const model of Object.keys(list.long)) assert.ok(list.models[`${model} (long)`], model);
   }
+});
+
+test("within one main session each moment counts once, with one or with several sub-agents, and separate sessions add up", () => {
+  const box = sandbox();
+  writeClaude(box, "p/s.jsonl", [userLine({ s: 0 }), claudeLine({ id: "m1", s: 10 }), userLine({ s: 200 }), claudeLine({ id: "m2", req: "r2", s: 210 })]);
+  writeClaude(box, "p/s/subagents/agent-1.jsonl", [userLine({ s: 20 }), claudeLine({ id: "a1", req: "ra1", s: 100 }), claudeLine({ id: "a2", req: "ra2", s: 180 })]);
+  const one = scan(box);
+  assert.equal(spent(one), 210);
+  writeClaude(box, "p/s/subagents/agent-2.jsonl", [userLine({ s: 30 }), claudeLine({ id: "b1", req: "rb1", s: 150 }), claudeLine({ id: "b2", req: "rb2", s: 260 })]);
+  writeClaude(box, "p/s/subagents/agent-3.jsonl", [userLine({ s: 40 }), claudeLine({ id: "c1", req: "rc1", s: 190 })]);
+  const several = scan(box);
+  assert.equal(spent(several), 260);
+  writeClaude(box, "p/other.jsonl", [userLine({ s: 0 }), claudeLine({ id: "o1", req: "ro1", s: 100 })]);
+  assert.equal(spent(scan(box)), 360);
+  assert.equal(spent(scan(box)), 360);
+});
+
+test("a Claude session resumed on a later day leaves the earlier day's figures and time in place", () => {
+  const box = sandbox();
+  const lines = [claudeLine({ id: "m1", s: 0 }), claudeLine({ id: "m2", req: "r2", s: 60 })];
+  writeClaude(box, "p/a.jsonl", lines);
+  const before = scan(box);
+  writeClaude(box, "p/b.jsonl", [...lines, userLine({ s: 86400 - 30 }), claudeLine({ id: "m3", req: "r3", s: 86400 })]);
+  const after = scan(box);
+  const day = (out, d) => [only(out).filter((r) => r.day === d).map((r) => r.messages), out.time.filter((t) => t.day === d).map((t) => t.seconds)];
+  assert.deepEqual(day(after, "2026-12-10"), day(before, "2026-12-10"));
+  assert.deepEqual(day(before, "2026-12-10"), [[2], [60]]);
+  assert.deepEqual(day(after, "2026-12-11"), [[1], [30]]);
+});
+
+test("a dated model name above its long-prompt limit is named and priced at the long rate", () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine({ model: "claude-haiku-5-5-20261001", usage: { input_tokens: 150_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 } } })]);
+  const { rows } = estimate(only(scan(box)));
+  assert.deepEqual(rows.map((r) => [r.model, r.cost]), [["claude-haiku-5-5-20261001 (long)", 0.5 * 0.15]]);
+});
+
+test("a start folder known only from a user record takes the session's temporary-folder work", () => {
+  const box = sandbox();
+  writeClaude(box, "p/s.jsonl", [userLine({ s: 0, cwd: "/nowhere/site" }), claudeLine({ id: "m1", s: 10, cwd: "/private/tmp/claude-1/x" })]);
+  const out = scan(box);
+  assert.deepEqual(only(out).map((r) => r.project), ["/nowhere/site"]);
+  assert.deepEqual(out.time.map((t) => [t.project, t.seconds]), [["/nowhere/site", 10]]);
+});
+
+test("an agent home that cannot be searched is named as unreadable for each agent, and the scan is not complete", { skip: process.getuid?.() === 0 }, () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine()]);
+  writeCodex(box, "rollout-a.jsonl", [cx.meta(0), cx.turn(1), cx.record(10, "r1", codexUsage(100, 0, 10))]);
+  writeOpencode(box, { messages: [ocAssistant("a1", T0)] });
+  const home = realpathSync(box.home);
+  const locked = [join(home, ".claude"), join(home, ".codex"), join(home, ".local", "share", "opencode")];
+  for (const dir of locked) chmodSync(dir, 0o000);
+  try {
+    const out = scan(box);
+    assert.deepEqual(Object.values(out.agents).map((a) => [a.status, a.error]), [["error", "unreadable"], ["error", "unreadable"], ["error", "unreadable"]]);
+    assert.deepEqual(out.agents.claude.paths, [join(home, ".claude", "projects")]);
+    assert.deepEqual(out.agents.codex.paths, [join(home, ".codex", "sessions"), join(home, ".codex", "archived_sessions")]);
+    assert.deepEqual(out.agents.opencode.paths, [join(box.home, ".local", "share", "opencode", "opencode.db")]);
+    assert.equal(out.complete, false);
+  } finally {
+    for (const dir of locked) chmodSync(dir, 0o755);
+  }
+});
+
+test("an OpenCode recorded cost of 0 counts as no recorded cost, priced at the list price when the model has one", () => {
+  const box = sandbox();
+  writeOpencode(box, { messages: [ocAssistant("a1", T0, { model: "gpt-6-luna", cost: 0, input: 100_000 }), ocAssistant("a2", T0 + 1000, { model: "free-model", cost: 0 })] });
+  const { rows, unpriced } = estimate(only(scan(box), "opencode"));
+  assert.deepEqual(rows.map((r) => [r.model, r.recordedCost, r.costSource]), [["free-model", null, null], ["gpt-6-luna", null, "list"]]);
+  assert.ok(Math.abs(rows[1].cost - ((100_000 * 0.1 + 25 * 0.5 + 300 * 0.01 + 40 * 0.125) / 1e6)) < 1e-12);
+  assert.deepEqual(unpriced, [{ agent: "opencode", model: "free-model" }]);
+});
+
+test("an OpenCode message updated after a scan replaces its figures and adds no time", () => {
+  const box = sandbox();
+  writeOpencode(box, { messages: [ocUser("u1", T0 - 10_000), ocAssistant("a1", T0)] });
+  const first = scan(box);
+  const updated = ocAssistant("a1", T0, { input: 777 });
+  writeOpencode(box, { messages: [{ ...updated, updated: T0 + 60_000 }] });
+  const out = scan(box);
+  assert.equal(out.agents.opencode.messages, 1);
+  assert.deepEqual(pick(only(out, "opencode"), "input", "messages"), [{ input: 777, messages: 1 }]);
+  assert.equal(spent(out, "opencode"), spent(first, "opencode"));
+  assert.equal(spent(first, "opencode"), 10);
+});
+
+test("an unchanged OpenCode database is not read again and keeps its figures", () => {
+  const box = sandbox();
+  writeOpencode(box, { messages: [ocAssistant("a1", T0)] });
+  const first = scan(box);
+  const again = scan(box);
+  assert.equal(again.agents.opencode.messages, 0);
+  assert.deepEqual([only(again, "opencode"), again.time], [only(first, "opencode"), first.time]);
+});
+
+test("OpenCode time adds up across two sessions and carries across scans", () => {
+  const box = sandbox();
+  const two = (id, session, created) => ({ ...ocAssistant(id, created), session });
+  writeOpencode(box, { sessions: [{ id: "ses_1", directory: "/nowhere/oc" }, { id: "ses_2", directory: "/nowhere/oc" }],
+    messages: [two("a1", "ses_1", T0), two("a2", "ses_1", T0 + 60_000), two("b1", "ses_2", T0 + 10_000), two("b2", "ses_2", T0 + 40_000)] });
+  assert.equal(spent(scan(box), "opencode"), 60 + 30);
+  writeOpencode(box, { sessions: [], messages: [two("a3", "ses_1", T0 + 100_000)] });
+  assert.equal(spent(scan(box), "opencode"), 100 + 30);
+});
+
+test("no OpenCode copy is left after a damaged or an unknown database", () => {
+  const box = sandbox();
+  const path = join(box.home, ".local", "share", "opencode", "opencode.db");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "not a database at all, just bytes ".repeat(200));
+  scan(box);
+  assert.equal(existsSync(`${box.cache}.opencode`), false);
+  rmSync(path);
+  spawnSync("python3", ["-I", "-c", "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute('CREATE TABLE other (x)'); db.commit()", path]);
+  scan(box);
+  assert.equal(existsSync(`${box.cache}.opencode`), false);
 });

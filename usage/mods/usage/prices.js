@@ -2,7 +2,7 @@ const MTOK = 1_000_000;
 
 export const PRICES = {
   anthropic: {
-    agents: ["claude"],
+    agents: ["claude", "opencode"],
     source: "https://platform.claude.com/docs/en/about-claude/pricing",
     checked: "2026-12-23",
     terms: "Claude API list prices in USD per million tokens: input, output, cache hits, 5-minute cache writes, 1-hour cache writes. Claude 4.6 and later models, except Claude Haiku 5.5, have one rate for the whole context window. Claude Haiku 5.5 takes its higher rate for a prompt over 100,000 tokens, cache reads and writes included. Fast mode lists input and output, and each model's own cache multipliers apply on top.",
@@ -40,7 +40,7 @@ export const PRICES = {
     },
   },
   openai: {
-    agents: ["codex"],
+    agents: ["codex", "opencode"],
     source: "https://developers.openai.com/api/docs/pricing",
     checked: "2026-12-23",
     terms: "OpenAI API Standard list prices in USD per million tokens: input, output, cached input, 30-minute cache writes, 12-hour cache writes. Short rates apply up to 272,000 input tokens, cached input included, and Long rates above that.",
@@ -66,8 +66,8 @@ const normal = (model) => {
 };
 
 export function priceOf(agent, model) {
-  const list = Object.values(PRICES).find((p) => p.agents.includes(agent));
-  return list?.models[normal(model)] ?? null;
+  const key = normal(model);
+  return Object.values(PRICES).find((p) => p.agents.includes(agent) && p.models[key])?.models[key] ?? null;
 }
 
 export function estimate(rows) {

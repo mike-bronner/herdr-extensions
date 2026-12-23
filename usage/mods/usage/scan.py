@@ -6,13 +6,15 @@ import re
 import shutil
 import socket
 import sqlite3
+import stat
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
-VERSION = 2
+VERSION = 3
 IDLE_S = 300
 COMMIT_S = 2.0
+NAMED_PATHS = 50
 UNKNOWN_MODEL = "(unknown)"
 TEMP_ROOTS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
 TS_KEY = b'","timestamp":"'
@@ -21,17 +23,20 @@ STRING = re.compile(rb'((?:[^"\\]|\\.)*)"')
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, agent TEXT, size INTEGER, mtime REAL, ino INTEGER, offset INTEGER, state TEXT);
-CREATE TABLE IF NOT EXISTS msgs (key TEXT PRIMARY KEY, agent TEXT, ts REAL, cwd TEXT, model TEXT, input INTEGER, output INTEGER,
-  cache_read INTEGER, cache_write INTEGER, cache_write_long INTEGER, prompt INTEGER, secs REAL, cost REAL);
+CREATE TABLE IF NOT EXISTS msgs (key TEXT PRIMARY KEY, fid TEXT, agent TEXT, ts REAL, cwd TEXT, model TEXT, input INTEGER, output INTEGER,
+  cache_read INTEGER, cache_write INTEGER, cache_write_long INTEGER, prompt INTEGER, cost REAL);
 CREATE INDEX IF NOT EXISTS msgs_ts ON msgs (ts);
+CREATE TABLE IF NOT EXISTS spans (fid TEXT, start REAL, end REAL, agent TEXT, cwd TEXT, PRIMARY KEY (fid, start));
+CREATE INDEX IF NOT EXISTS spans_end ON spans (end);
+CREATE TABLE IF NOT EXISTS groups (fid TEXT PRIMARY KEY, parent TEXT);
 CREATE TABLE IF NOT EXISTS roots (cwd TEXT PRIMARY KEY, project TEXT, repo INTEGER);
 """
 UPSERT = """
-INSERT INTO msgs (key, agent, ts, cwd, model, input, output, cache_read, cache_write, cache_write_long, prompt, secs, cost)
+INSERT INTO msgs (key, fid, agent, ts, cwd, model, input, output, cache_read, cache_write, cache_write_long, prompt, cost)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (key) DO UPDATE SET agent = excluded.agent, ts = excluded.ts, cwd = excluded.cwd, model = excluded.model,
   input = excluded.input, output = excluded.output, cache_read = excluded.cache_read, cache_write = excluded.cache_write,
-  cache_write_long = excluded.cache_write_long, prompt = excluded.prompt, secs = MAX(msgs.secs, excluded.secs), cost = excluded.cost
+  cache_write_long = excluded.cache_write_long, prompt = excluded.prompt, cost = excluded.cost
 """
 
 
@@ -58,29 +63,16 @@ def is_temp(cwd):
     return any((cwd + "/").startswith(root) for root in TEMP_ROOTS)
 
 
-def gap(state, ts):
-    prev = state.get("prev")
-    state["prev"] = ts if prev is None else max(prev, ts)
-    if prev is None:
-        return 0.0
-    step = ts - prev
-    return step if 0 < step <= IDLE_S else 0.0
-
-
-def take(state, ts):
-    return state.pop("pending", 0.0) + gap(state, ts)
-
-
-def hold(state, ts):
-    state["pending"] = state.get("pending", 0.0) + gap(state, ts)
-
-
 def placed(cwd, start):
     if not cwd:
         return start or ""
     if is_temp(cwd) and start and not is_temp(start):
         return start
     return cwd
+
+
+def unreadable(failed, seen=0):
+    return {"status": "partial" if seen else "error", "error": "unreadable", "unreadable": len(failed), "paths": failed[:NAMED_PATHS]}
 
 
 class Scan:
@@ -91,6 +83,8 @@ class Scan:
         self.files_read = 0
         self.bytes_read = 0
         self.pending = 0
+        self.fid = None
+        self.agent = None
         self.known = {r[0]: r[1:] for r in db.execute("SELECT id, size, mtime, ino, offset, state FROM files")}
 
     def tick(self):
@@ -101,8 +95,38 @@ class Scan:
     def out_of_time(self):
         return time.monotonic() >= self.deadline
 
-    def upsert(self, key, agent, ts, cwd, model, figures, prompt, secs, cost=None):
-        self.db.execute(UPSERT, (key, agent, ts, cwd, model) + tuple(figures) + (prompt, secs, cost))
+    def upsert(self, key, ts, cwd, model, figures, prompt, cost=None):
+        self.db.execute(UPSERT, (key, self.fid, self.agent, ts, cwd, model) + tuple(figures) + (prompt, cost))
+
+    def first_of_file(self, state, key):
+        if state.get("joined"):
+            return
+        state["joined"] = True
+        row = self.db.execute("SELECT fid FROM msgs WHERE key = ?", (key,)).fetchone()
+        if row and row[0] and row[0] != self.fid:
+            self.join(self.fid, row[0])
+
+    def join(self, fid, parent):
+        self.db.execute("INSERT OR REPLACE INTO groups (fid, parent) VALUES (?, ?)", (fid, parent))
+
+    def flush(self, span):
+        if span and span[1] > span[0]:
+            self.db.execute("INSERT OR REPLACE INTO spans (fid, start, end, agent, cwd) VALUES (?, ?, ?, ?, ?)", (self.fid, span[0], span[1], self.agent, span[2]))
+
+    def step(self, state, ts, cwd):
+        prev = state.get("prev")
+        if prev is not None and ts <= prev:
+            return
+        state["prev"] = ts
+        span = state.get("span")
+        if prev is None or ts - prev > IDLE_S:
+            self.flush(span)
+            state["span"] = [ts, ts, cwd]
+        elif span and span[2] == cwd and span[1] == prev:
+            span[1] = ts
+        else:
+            self.flush(span)
+            state["span"] = [prev, ts, cwd]
 
     def save(self, fid, agent, size, mtime, ino, offset, state):
         self.known[fid] = (size, mtime, ino, offset, state)
@@ -117,8 +141,11 @@ class Scan:
         if self.out_of_time():
             self.pending += 1
             return
+        self.fid, self.agent = fid, agent
         fresh = not row or row[2] != st.st_ino or st.st_size < row[3]
-        offset, state = (0, reader.start(path)) if fresh else (row[3], json.loads(row[4]))
+        if fresh:
+            self.db.execute("DELETE FROM spans WHERE fid = ?", (fid,))
+        offset, state = (0, reader.start(self, path)) if fresh else (row[3], json.loads(row[4]))
         with open(path, "rb") as handle:
             handle.seek(offset)
             for line in handle:
@@ -126,6 +153,7 @@ class Scan:
                     break
                 offset += len(line)
                 reader.line(self, line, state)
+        self.flush(state.get("span"))
         self.files_read += 1
         self.bytes_read += offset - (0 if fresh else row[3])
         self.save(fid, agent, st.st_size, st.st_mtime, st.st_ino, offset, json.dumps(state))
@@ -167,11 +195,13 @@ def head_cwd(path):
 
 class Claude:
     @staticmethod
-    def start(path):
+    def start(scan, path):
         if "/subagents/" not in path:
             return {}
-        start = head_cwd(path.split("/subagents/")[0] + ".jsonl")
-        return {"start": start} if start else {}
+        parent = path.split("/subagents/")[0] + ".jsonl"
+        scan.join(scan.fid, digest(parent))
+        start = head_cwd(parent)
+        return {"joined": True, "start": start} if start else {"joined": True}
 
     @staticmethod
     def line(scan, line, state):
@@ -184,7 +214,7 @@ class Claude:
             cwd = line_cwd(line)
             if cwd:
                 state["start"] = cwd
-        hold(state, ts)
+        scan.step(state, ts, state.get("cwd") or state.get("start") or "")
 
     @staticmethod
     def usage(scan, line, state):
@@ -203,21 +233,20 @@ class Claude:
         cwd = record.get("cwd") if isinstance(record.get("cwd"), str) else ""
         if cwd and "start" not in state:
             state["start"] = cwd
+        state["cwd"] = placed(cwd, state.get("start"))
+        scan.step(state, ts, state["cwd"])
         if model.startswith("<"):
-            hold(state, ts)
             return True
-        step = take(state, ts)
         ident = "%s:%s" % (message.get("id"), record.get("requestId"))
         key = "c:" + digest(ident if message.get("id") else line.decode("utf-8", "replace"))
-        secs = state.get("secs", 0.0) + step if state.get("key") == key else step
-        state["key"], state["secs"] = key, secs
+        scan.first_of_file(state, key)
         writes = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else None
         write_long = count(writes.get("ephemeral_1h_input_tokens")) if writes else 0
         write = count(writes.get("ephemeral_5m_input_tokens")) if writes else count(usage.get("cache_creation_input_tokens"))
         figures = (count(usage.get("input_tokens")), count(usage.get("output_tokens")), count(usage.get("cache_read_input_tokens")), write, write_long)
         if usage.get("speed") == "fast":
             model += " (fast)"
-        scan.upsert(key, "claude", ts, placed(cwd, state.get("start")), model, figures, figures[0] + figures[2] + figures[3] + figures[4], secs)
+        scan.upsert(key, ts, state["cwd"], model, figures, figures[0] + figures[2] + figures[3] + figures[4])
         return True
 
 
@@ -232,57 +261,60 @@ def codex_figures(usage):
 
 class Codex:
     @staticmethod
-    def start(path):
+    def start(scan, path):
         return {}
 
     @staticmethod
     def line(scan, line, state):
         ts = stamp(line[14:line.find(b'"', 14)]) if line.startswith(b'{"timestamp":"') else None
-        if any(word in line for word in (b"token_usage_record", b"token_count", b"turn_context", b"session_meta")) and Codex.event(scan, line, state, ts):
-            return
+        if any(word in line for word in (b"token_usage_record", b"token_count", b"turn_context", b"session_meta")):
+            Codex.event(scan, line, state, ts)
         if ts is not None:
-            hold(state, ts)
+            scan.step(state, ts, placed(state.get("cwd", ""), state.get("start")))
 
     @staticmethod
     def event(scan, line, state, ts):
         try:
             record = json.loads(line)
         except ValueError:
-            return False
+            return
         payload = record.get("payload") if isinstance(record, dict) else None
         if not isinstance(payload, dict) or ts is None:
-            return False
+            return
         kind = record.get("type")
+        cwd = placed(state.get("cwd", ""), state.get("start"))
         if kind in ("session_meta", "turn_context"):
             if isinstance(payload.get("cwd"), str) and payload["cwd"]:
                 state.setdefault("start", payload["cwd"])
                 state["cwd"] = payload["cwd"]
             if isinstance(payload.get("model"), str) and payload["model"]:
                 state["model"] = payload["model"]
-            return False
+            return
         if kind == "token_usage_record":
             figures, prompt = codex_figures(payload.get("usage"))
             if not figures:
-                return False
+                return
             state["records"] = True
             model = payload.get("model") if isinstance(payload.get("model"), str) and payload.get("model") else state.get("model", UNKNOWN_MODEL)
             ident = payload.get("response_id") or "%s:%s" % (record.get("timestamp"), json.dumps(payload.get("thread_token_usage"), sort_keys=True))
-            scan.upsert("x:" + digest(str(ident)), "codex", ts, placed(state.get("cwd", ""), state.get("start")), model, figures, prompt, take(state, ts))
-            return True
+            key = "x:" + digest(str(ident))
+            scan.first_of_file(state, key)
+            scan.upsert(key, ts, cwd, model, figures, prompt)
+            return
         if kind != "event_msg" or payload.get("type") != "token_count" or state.get("records"):
-            return False
+            return
         info = payload.get("info")
         total = info.get("total_token_usage") if isinstance(info, dict) else None
         figures, prompt = codex_figures(info.get("last_token_usage")) if isinstance(info, dict) else (None, 0)
         if not isinstance(total, dict) or not figures:
-            return False
-        running = json.dumps(total, sort_keys=True)
+            return
+        running = digest(json.dumps(total, sort_keys=True))
         if running == state.get("total"):
-            return False
+            return
         state["total"] = running
-        scan.upsert("x:" + digest("%s:%s" % (record.get("timestamp"), running)), "codex", ts, placed(state.get("cwd", ""), state.get("start")),
-                    state.get("model", UNKNOWN_MODEL), figures, prompt, take(state, ts))
-        return True
+        key = "x:" + digest("%s:%s" % (record.get("timestamp"), running))
+        scan.first_of_file(state, key)
+        scan.upsert(key, ts, cwd, state.get("model", UNKNOWN_MODEL), figures, prompt)
 
 
 def walk(root, keep, failed):
@@ -301,28 +333,37 @@ def walk(root, keep, failed):
             failed.append(entry.path)
 
 
-def homes(home, base, env):
+def present(path, failed):
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        failed.append(path)
+        return False
+
+
+def homes(home, base, env, failed):
     found = [os.path.join(home, base)]
     try:
         found += [os.path.join(home, n) for n in sorted(os.listdir(home)) if n.startswith(base + "-")]
     except OSError:
-        pass
+        failed.append(home)
     if os.environ.get(env):
         found.append(os.environ[env])
     unique = []
     for path in found:
         real = os.path.realpath(path)
-        if os.path.isdir(real) and real not in unique:
+        if real not in unique and present(real, failed):
             unique.append(real)
     return unique
 
 
-def scan_logs(scan, agent, roots, keep, reader, since):
+def scan_logs(scan, agent, roots, keep, reader, since, failed):
     seen = 0
     listed = set()
-    failed = []
     for root in roots:
-        if not os.path.isdir(root):
+        if not present(root, failed):
             continue
         for path, st in walk(root, keep, failed):
             seen += 1
@@ -336,7 +377,7 @@ def scan_logs(scan, agent, roots, keep, reader, since):
     gone = [fid for (fid, mtime) in scan.db.execute("SELECT id, mtime FROM files WHERE agent = ?", (agent,)) if fid not in listed and mtime >= since]
     scan.db.executemany("DELETE FROM files WHERE id = ?", [(fid,) for fid in gone])
     if failed:
-        return {"status": "partial" if seen else "error", "error": "unreadable", "unreadable": len(failed), "files": seen}
+        return dict(unreadable(failed, seen), files=seen)
     return {"status": "found" if seen else "none", "files": seen}
 
 
@@ -363,15 +404,19 @@ def opencode_message(raw):
     model = data.get("model")
     model = model.get("id") if isinstance(model, dict) else model
     cost = data.get("cost")
+    recorded = isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost > 0
     figures = (count(tokens.get("input")), count(tokens.get("output")) + count(tokens.get("reasoning")), count(cache.get("read")), count(cache.get("write")), 0)
-    return (model if isinstance(model, str) and model else UNKNOWN_MODEL, figures,
-            float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None)
+    return model if isinstance(model, str) and model else UNKNOWN_MODEL, figures, float(cost) if recorded else None
 
 
 def scan_opencode(scan, data_home, work):
     path = os.path.join(data_home, "opencode", "opencode.db")
-    if not os.path.isfile(path):
+    try:
+        os.stat(path)
+    except FileNotFoundError:
         return {"status": "none"}
+    except OSError:
+        return unreadable([path])
     if scan.out_of_time():
         scan.pending += 1
         return {"status": "pending"}
@@ -381,7 +426,7 @@ def scan_opencode(scan, data_home, work):
     try:
         sign = json.dumps([[st.st_size, st.st_mtime] for st in (os.stat(f) for f in (path, path + "-wal") if os.path.isfile(f))])
     except OSError:
-        return {"status": "error", "error": "opencode-unreadable"}
+        return unreadable([path])
     if row and row[4] == sign:
         return {"status": "found", "messages": 0}
     try:
@@ -398,25 +443,27 @@ def scan_opencode(scan, data_home, work):
                           "ORDER BY m.session_id, m.time_created, m.id", (mark,)).fetchall()
         sessions = {}
         counted = 0
+        scan.agent = "opencode"
         for mid, sid, kind, created, updated, raw, folder in rows:
             if not isinstance(created, (int, float)) or not isinstance(updated, (int, float)):
                 continue
-            sfid = digest("opencode-session:%s:%s" % (path, sid))
-            if sfid not in sessions:
-                saved = scan.known.get(sfid)
-                sessions[sfid] = json.loads(saved[4]) if saved else {}
-            state = sessions[sfid]
+            scan.fid = digest("opencode-session:%s:%s" % (path, sid))
+            if scan.fid not in sessions:
+                saved = scan.known.get(scan.fid)
+                sessions[scan.fid] = json.loads(saved[4]) if saved else {}
+            state = sessions[scan.fid]
             ts = created / 1000
             mark = max(mark, updated)
+            folder = folder if isinstance(folder, str) else ""
+            scan.step(state, ts, folder)
             message = opencode_message(raw) if kind == "assistant" else None
-            if not message:
-                hold(state, ts)
-                continue
-            model, figures, cost = message
-            scan.upsert("o:" + digest(str(mid)), "opencode", ts, folder if isinstance(folder, str) else "", model, figures,
-                        figures[0] + figures[2] + figures[3], take(state, ts), cost)
-            counted += 1
+            if message:
+                model, figures, cost = message
+                scan.upsert("o:" + digest(str(mid)), ts, folder, model, figures, figures[0] + figures[2] + figures[3], cost)
+                counted += 1
         for sfid, state in sessions.items():
+            scan.fid = sfid
+            scan.flush(state.get("span"))
             scan.save(sfid, "opencode-session", 0, 0, 0, 0, json.dumps(state))
         scan.save(fid, "opencode", 0, 0, 0, mark, sign)
         return {"status": "found", "messages": counted}
@@ -510,6 +557,11 @@ def resolver(db, home):
         inside = repo_of(parent) if parent and os.path.isdir(parent) else None
         return inside or grouped(cwd, home)
 
+    def warm(cwds):
+        for cwd in sorted(set(cwds), key=lambda c: (not os.path.isdir(c), c)):
+            resolve(cwd)
+
+    resolve.warm = warm
     return resolve
 
 
@@ -517,31 +569,65 @@ def normal(model):
     return re.sub(r"-\d{8}$", "", re.sub(r"\[[^\]]*\]$", "", model))
 
 
-def figures(db, since, limits, home):
+def figures(db, since, limits, resolve):
     db.execute("CREATE TEMP TABLE IF NOT EXISTS limits (model TEXT PRIMARY KEY, tokens INTEGER)")
     db.execute("DELETE FROM temp.limits")
     for (model,) in db.execute("SELECT DISTINCT model FROM msgs WHERE ts >= ?", (since,)).fetchall():
         if normal(model) in limits:
             db.execute("INSERT INTO temp.limits VALUES (?, ?)", (model, limits[normal(model)]))
     query = ("SELECT date(m.ts, 'unixepoch', 'localtime'), m.agent, m.cwd, m.model, m.cost IS NOT NULL, l.tokens IS NOT NULL AND m.prompt > l.tokens, "
-             "SUM(m.input), SUM(m.output), SUM(m.cache_read), SUM(m.cache_write), SUM(m.cache_write_long), SUM(m.secs), COUNT(*), SUM(m.cost) "
+             "SUM(m.input), SUM(m.output), SUM(m.cache_read), SUM(m.cache_write), SUM(m.cache_write_long), COUNT(*), SUM(m.cost) "
              "FROM msgs m LEFT JOIN temp.limits l ON l.model = m.model WHERE m.ts >= ? GROUP BY 1, 2, 3, 4, 5, 6")
     rows = db.execute(query, (since,)).fetchall()
-    resolve = resolver(db, home)
-    for cwd in sorted({r[2] for r in rows}, key=lambda c: (not os.path.isdir(c), c)):
-        resolve(cwd)
+    resolve.warm(r[2] for r in rows)
     merged = {}
-    for day, agent, cwd, model, recorded, long, tin, tout, tread, write, write_long, secs, n, cost in rows:
+    for day, agent, cwd, model, recorded, long, tin, tout, tread, write, write_long, n, cost in rows:
         name = model + " (long)" if long else model
         key = (day, agent, resolve(cwd), name, recorded)
         row = merged.setdefault(key, {"day": day, "agent": agent, "project": key[2], "model": name, "input": 0, "output": 0, "cacheRead": 0,
-                                      "cacheWrite": 0, "cacheWriteLong": 0, "seconds": 0.0, "messages": 0, "recordedCost": 0.0 if recorded else None})
+                                      "cacheWrite": 0, "cacheWriteLong": 0, "messages": 0, "recordedCost": 0.0 if recorded else None})
         for field, value in (("input", tin), ("output", tout), ("cacheRead", tread), ("cacheWrite", write), ("cacheWriteLong", write_long), ("messages", n)):
             row[field] += value
-        row["seconds"] = round(row["seconds"] + secs, 1)
         if recorded:
             row["recordedCost"] = round(row["recordedCost"] + cost, 6)
     return sorted(merged.values(), key=lambda r: (r["day"], r["agent"], r["project"], r["model"], r["recordedCost"] is None))
+
+
+def by_day(start, end):
+    while start < end:
+        day = datetime.fromtimestamp(start).date()
+        midnight = time.mktime((day + timedelta(days=1)).timetuple())
+        cut = min(end, midnight)
+        yield day.isoformat(), cut - start
+        start = cut
+
+
+def worktime(db, since, resolve):
+    parents = dict(db.execute("SELECT fid, parent FROM groups"))
+
+    def root(fid):
+        seen = set()
+        while fid in parents and fid not in seen:
+            seen.add(fid)
+            fid = parents[fid]
+        return fid
+
+    groups = {}
+    for fid, start, end, agent, cwd in db.execute("SELECT fid, start, end, agent, cwd FROM spans WHERE end > ?", (since,)):
+        groups.setdefault(root(fid), []).append((max(start, since), end, agent, cwd))
+    resolve.warm(span[3] for spans in groups.values() for span in spans)
+    totals = {}
+    for spans in groups.values():
+        spans.sort()
+        covered = float("-inf")
+        for start, end, agent, cwd in spans:
+            if end <= covered:
+                continue
+            start, covered = max(start, covered), end
+            for day, secs in by_day(start, end):
+                key = (day, agent, resolve(cwd))
+                totals[key] = totals.get(key, 0.0) + secs
+    return [{"day": d, "agent": a, "project": p, "seconds": round(s, 1)} for (d, a, p), s in sorted(totals.items())]
 
 
 def arguments(argv):
@@ -566,7 +652,7 @@ def main(argv):
     home = os.path.expanduser("~")
     cache = options["cache"] or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache"), "herdr-usage", "scan.sqlite")
     try:
-        start = datetime.strptime(options["since"], "%Y-%m-%d") if options["since"] else datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=90)
+        start = datetime.strptime(options["since"], "%Y-%m-%d") if options["since"] else datetime.combine(date.today(), datetime.min.time()) - timedelta(days=90)
         budget = float(options["budget"])
         limits = json.loads(options["long"])
         if not isinstance(limits, dict) or not all(isinstance(v, int) for v in limits.values()):
@@ -589,25 +675,28 @@ def main(argv):
     db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
     known = db.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
     if known and known[0] != str(VERSION):
-        db.executescript("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS msgs; DROP TABLE IF EXISTS roots;")
+        db.executescript("".join("DROP TABLE IF EXISTS %s;" % t for t in ("files", "msgs", "spans", "groups", "roots")))
     db.executescript(SCHEMA)
     db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)", (str(VERSION),))
     scan = Scan(db, budget)
-    claude = [os.path.join(r, "projects") for r in homes(home, ".claude", "CLAUDE_CONFIG_DIR")]
-    codex = [os.path.join(r, sub) for r in homes(home, ".codex", "CODEX_HOME") for sub in ("sessions", "archived_sessions")]
+    claude_failed, codex_failed = [], []
+    claude = [os.path.join(r, "projects") for r in homes(home, ".claude", "CLAUDE_CONFIG_DIR", claude_failed)]
+    codex = [os.path.join(r, sub) for r in homes(home, ".codex", "CODEX_HOME", codex_failed) for sub in ("sessions", "archived_sessions")]
     agents = {
-        "claude": scan_logs(scan, "claude", claude, lambda n: n.endswith(".jsonl"), Claude, since),
-        "codex": scan_logs(scan, "codex", codex, lambda n: n.startswith("rollout-") and n.endswith(".jsonl"), Codex, since),
+        "claude": scan_logs(scan, "claude", claude, lambda n: n.endswith(".jsonl"), Claude, since, claude_failed),
+        "codex": scan_logs(scan, "codex", codex, lambda n: n.startswith("rollout-") and n.endswith(".jsonl"), Codex, since, codex_failed),
         "opencode": scan_opencode(scan, os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), work),
     }
     db.commit()
-    rows = figures(db, since, limits, home)
+    resolve = resolver(db, home)
+    rows = figures(db, since, limits, resolve)
+    spent = worktime(db, since, resolve)
     db.commit()
     db.close()
     private_folder(os.path.dirname(cache))
     return {
         "version": VERSION, "ok": True, "host": socket.gethostname(), "since": start.strftime("%Y-%m-%d"),
-        "complete": scan.pending == 0 and all(a["status"] in ("found", "none") for a in agents.values()), "agents": agents, "rows": rows,
+        "complete": scan.pending == 0 and all(a["status"] in ("found", "none") for a in agents.values()), "agents": agents, "rows": rows, "time": spent,
         "stats": {"filesRead": scan.files_read, "bytesRead": scan.bytes_read, "pending": scan.pending, "ms": round((time.monotonic() - began) * 1000)},
     }
 
