@@ -479,11 +479,11 @@ test("a damaged OpenCode database or one of an unknown form is named by its code
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, "not a database at all, just bytes ".repeat(200));
   const damaged = scan(box);
-  assert.deepEqual([damaged.agents.opencode, damaged.complete], [{ status: "error", error: "opencode-unreadable" }, false]);
+  assert.deepEqual([damaged.agents.opencode, damaged.complete], [{ status: "error", error: "opencode-unreadable", paths: [realpathSync(path)] }, false]);
   rmSync(path);
   spawnSync("python3", ["-I", "-c", "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute('CREATE TABLE other (x)'); db.commit()", path]);
   const unknown = scan(box);
-  assert.deepEqual([unknown.agents.opencode, unknown.complete], [{ status: "error", error: "opencode-unknown-form" }, false]);
+  assert.deepEqual([unknown.agents.opencode, unknown.complete], [{ status: "error", error: "opencode-unknown-form", paths: [realpathSync(path)] }, false]);
 });
 
 test("a leftover OpenCode copy is gone after the next scan, with or without a database, and when out of time", () => {
@@ -751,7 +751,7 @@ test("an agent home that cannot be searched is named as unreadable for each agen
     assert.deepEqual(Object.values(out.agents).map((a) => [a.status, a.error]), [["error", "unreadable"], ["error", "unreadable"], ["error", "unreadable"]]);
     assert.deepEqual(out.agents.claude.paths, [join(home, ".claude", "projects")]);
     assert.deepEqual(out.agents.codex.paths, [join(home, ".codex", "sessions"), join(home, ".codex", "archived_sessions")]);
-    assert.deepEqual(out.agents.opencode.paths, [join(box.home, ".local", "share", "opencode", "opencode.db")]);
+    assert.deepEqual(out.agents.opencode.paths, [join(home, ".local", "share", "opencode", "opencode.db")]);
     assert.equal(out.complete, false);
   } finally {
     for (const dir of locked) chmodSync(dir, 0o755);
@@ -810,4 +810,32 @@ test("no OpenCode copy is left after a damaged or an unknown database", () => {
   spawnSync("python3", ["-I", "-c", "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute('CREATE TABLE other (x)'); db.commit()", path]);
   scan(box);
   assert.equal(existsSync(`${box.cache}.opencode`), false);
+});
+
+test("files that share any response count as one main session, whichever is read first, across scans and through a third file", () => {
+  const m = (n, s) => claudeLine({ id: `m${n}`, req: `r${n}`, s });
+  const original = [m(1, 0), m(2, 60), m(3, 120)];
+  const copy = [m(2, 60), m(3, 120), m(4, 180)];
+  for (const [first, second] of [["0.jsonl", "a.jsonl"], ["a.jsonl", "0.jsonl"]]) {
+    const box = sandbox();
+    writeClaude(box, `p/${first}`, copy);
+    writeClaude(box, `p/${second}`, original);
+    assert.equal(spent(scan(box)), 180, first);
+    assert.equal(spent(scan(box)), 180, first);
+  }
+  for (const [early, late] of [[copy, original], [original, copy]]) {
+    const box = sandbox();
+    writeClaude(box, "p/a.jsonl", early);
+    assert.equal(spent(scan(box)), 120);
+    writeClaude(box, "p/b.jsonl", late);
+    assert.equal(spent(scan(box)), 180);
+  }
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", original);
+  writeClaude(box, "p/c.jsonl", [m(6, 150), m(4, 180), m(5, 240)]);
+  assert.equal(spent(scan(box)), 120 + 90);
+  writeClaude(box, "p/b.jsonl", [m(3, 120), m(4, 180)]);
+  const out = scan(box);
+  assert.equal(spent(out), 240);
+  assert.equal(only(out).reduce((a, r) => a + r.messages, 0), 6);
 });

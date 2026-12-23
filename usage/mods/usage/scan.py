@@ -12,6 +12,7 @@ import time
 from datetime import date, datetime, timedelta
 
 VERSION = 3
+STATE = 4
 IDLE_S = 300
 COMMIT_S = 2.0
 NAMED_PATHS = 50
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS msgs (key TEXT PRIMARY KEY, fid TEXT, agent TEXT, ts 
 CREATE INDEX IF NOT EXISTS msgs_ts ON msgs (ts);
 CREATE TABLE IF NOT EXISTS spans (fid TEXT, start REAL, end REAL, agent TEXT, cwd TEXT, PRIMARY KEY (fid, start));
 CREATE INDEX IF NOT EXISTS spans_end ON spans (end);
-CREATE TABLE IF NOT EXISTS groups (fid TEXT PRIMARY KEY, parent TEXT);
+CREATE TABLE IF NOT EXISTS links (fid TEXT, other TEXT, PRIMARY KEY (fid, other));
 CREATE TABLE IF NOT EXISTS roots (cwd TEXT PRIMARY KEY, project TEXT, repo INTEGER);
 """
 UPSERT = """
@@ -98,16 +99,13 @@ class Scan:
     def upsert(self, key, ts, cwd, model, figures, prompt, cost=None):
         self.db.execute(UPSERT, (key, self.fid, self.agent, ts, cwd, model) + tuple(figures) + (prompt, cost))
 
-    def first_of_file(self, state, key):
-        if state.get("joined"):
-            return
-        state["joined"] = True
+    def shared(self, key):
         row = self.db.execute("SELECT fid FROM msgs WHERE key = ?", (key,)).fetchone()
         if row and row[0] and row[0] != self.fid:
-            self.join(self.fid, row[0])
+            self.link(self.fid, row[0])
 
-    def join(self, fid, parent):
-        self.db.execute("INSERT OR REPLACE INTO groups (fid, parent) VALUES (?, ?)", (fid, parent))
+    def link(self, fid, other):
+        self.db.execute("INSERT OR IGNORE INTO links (fid, other) VALUES (?, ?)", (fid, other))
 
     def flush(self, span):
         if span and span[1] > span[0]:
@@ -199,9 +197,9 @@ class Claude:
         if "/subagents/" not in path:
             return {}
         parent = path.split("/subagents/")[0] + ".jsonl"
-        scan.join(scan.fid, digest(parent))
+        scan.link(scan.fid, digest(parent))
         start = head_cwd(parent)
-        return {"joined": True, "start": start} if start else {"joined": True}
+        return {"start": start} if start else {}
 
     @staticmethod
     def line(scan, line, state):
@@ -239,7 +237,7 @@ class Claude:
             return True
         ident = "%s:%s" % (message.get("id"), record.get("requestId"))
         key = "c:" + digest(ident if message.get("id") else line.decode("utf-8", "replace"))
-        scan.first_of_file(state, key)
+        scan.shared(key)
         writes = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else None
         write_long = count(writes.get("ephemeral_1h_input_tokens")) if writes else 0
         write = count(writes.get("ephemeral_5m_input_tokens")) if writes else count(usage.get("cache_creation_input_tokens"))
@@ -298,7 +296,7 @@ class Codex:
             model = payload.get("model") if isinstance(payload.get("model"), str) and payload.get("model") else state.get("model", UNKNOWN_MODEL)
             ident = payload.get("response_id") or "%s:%s" % (record.get("timestamp"), json.dumps(payload.get("thread_token_usage"), sort_keys=True))
             key = "x:" + digest(str(ident))
-            scan.first_of_file(state, key)
+            scan.shared(key)
             scan.upsert(key, ts, cwd, model, figures, prompt)
             return
         if kind != "event_msg" or payload.get("type") != "token_count" or state.get("records"):
@@ -313,7 +311,7 @@ class Codex:
             return
         state["total"] = running
         key = "x:" + digest("%s:%s" % (record.get("timestamp"), running))
-        scan.first_of_file(state, key)
+        scan.shared(key)
         scan.upsert(key, ts, cwd, state.get("model", UNKNOWN_MODEL), figures, prompt)
 
 
@@ -348,7 +346,7 @@ def homes(home, base, env, failed):
     try:
         found += [os.path.join(home, n) for n in sorted(os.listdir(home)) if n.startswith(base + "-")]
     except OSError:
-        failed.append(home)
+        failed.append(os.path.realpath(home))
     if os.environ.get(env):
         found.append(os.environ[env])
     unique = []
@@ -410,7 +408,7 @@ def opencode_message(raw):
 
 
 def scan_opencode(scan, data_home, work):
-    path = os.path.join(data_home, "opencode", "opencode.db")
+    path = os.path.join(os.path.realpath(data_home), "opencode", "opencode.db")
     try:
         os.stat(path)
     except FileNotFoundError:
@@ -433,11 +431,11 @@ def scan_opencode(scan, data_home, work):
         db = snapshot(path, work)
     except (OSError, sqlite3.Error):
         shutil.rmtree(work, ignore_errors=True)
-        return {"status": "error", "error": "opencode-unreadable"}
+        return {"status": "error", "error": "opencode-unreadable", "paths": [path]}
     try:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         if not {"session_v2", "session_message"} <= tables:
-            return {"status": "error", "error": "opencode-unknown-form"}
+            return {"status": "error", "error": "opencode-unknown-form", "paths": [path]}
         rows = db.execute("SELECT m.id, m.session_id, m.type, m.time_created, m.time_updated, CASE WHEN m.type = 'assistant' THEN m.data END, s.directory "
                           "FROM session_message m LEFT JOIN session_v2 s ON s.id = m.session_id WHERE m.time_updated > ? "
                           "ORDER BY m.session_id, m.time_created, m.id", (mark,)).fetchall()
@@ -468,7 +466,7 @@ def scan_opencode(scan, data_home, work):
         scan.save(fid, "opencode", 0, 0, 0, mark, sign)
         return {"status": "found", "messages": counted}
     except sqlite3.Error:
-        return {"status": "error", "error": "opencode-unreadable"}
+        return {"status": "error", "error": "opencode-unreadable", "paths": [path]}
     finally:
         db.close()
         shutil.rmtree(work, ignore_errors=True)
@@ -603,14 +601,18 @@ def by_day(start, end):
 
 
 def worktime(db, since, resolve):
-    parents = dict(db.execute("SELECT fid, parent FROM groups"))
+    parents = {}
 
     def root(fid):
-        seen = set()
-        while fid in parents and fid not in seen:
-            seen.add(fid)
+        while parents.get(fid, fid) != fid:
+            parents[fid] = parents.get(parents[fid], parents[fid])
             fid = parents[fid]
         return fid
+
+    for fid, other in db.execute("SELECT fid, other FROM links"):
+        a, b = root(fid), root(other)
+        if a != b:
+            parents[max(a, b)] = min(a, b)
 
     groups = {}
     for fid, start, end, agent, cwd in db.execute("SELECT fid, start, end, agent, cwd FROM spans WHERE end > ?", (since,)):
@@ -674,10 +676,10 @@ def main(argv):
     db.execute("PRAGMA journal_mode = WAL")
     db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
     known = db.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
-    if known and known[0] != str(VERSION):
-        db.executescript("".join("DROP TABLE IF EXISTS %s;" % t for t in ("files", "msgs", "spans", "groups", "roots")))
+    if known and known[0] != str(STATE):
+        db.executescript("".join("DROP TABLE IF EXISTS %s;" % t for t in ("files", "msgs", "spans", "groups", "links", "roots")))
     db.executescript(SCHEMA)
-    db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)", (str(VERSION),))
+    db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)", (str(STATE),))
     scan = Scan(db, budget)
     claude_failed, codex_failed = [], []
     claude = [os.path.join(r, "projects") for r in homes(home, ".claude", "CLAUDE_CONFIG_DIR", claude_failed)]
