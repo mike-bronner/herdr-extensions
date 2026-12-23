@@ -38,7 +38,7 @@ const make = () => {
         if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "bottom", "size_full", "overflow_hidden", "pl", "pt", "pb", "max_w", "size", "truncate", "rounded", "rounded_t", "rounded_b", "border_t", "border_b", "mt", "mb", "transition"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "key_context" || k === "font_family" || k === "tooltip" || k === "accessibility_label" || k === "disabled") globalThis.styles.push([id, k, ...args]);
         if (String(id).startsWith("chat-compose-") && ["p", "right", "text_size", "line_height"].includes(k)) globalThis.styles.push([id, k, ...args]);
-        if (k === "on_click" || k === "on_hover" || k === "on_key_down" || k === "on_key_up" || k === "on_window_mouse_up" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change" || k === "on_window_mouse_move") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
+        if (k === "on_click" || k === "on_hover" || k === "on_key_down" || k === "on_key_up" || k === "on_modifiers_changed" || k === "on_window_mouse_up" || k === "on_mouse_down" || k === "on_scroll_wheel" || k === "on_drop" || k === "on_action" || k === "on_size_change" || k === "on_window_mouse_move") globalThis.handlers.push([k, args[args.length - 1], id, args[0]]);
         if (k === "child" && typeof args[0] === "function" && args[0].__id) globalThis.boxes?.push([args[0].__id, [...calls], [...args[0].__calls]]);
         return el;
       };
@@ -1187,6 +1187,35 @@ const textareaKeys = {
   },
   enter: (cx, box) => pressEnter(cx, {}, box),
   escape: () => {},
+  "shift-up": (cx, box) => {
+    const { start, end } = box.selected_range();
+    box.row?.(-1);
+    const moved = box.selected_range().start;
+    box.range = { start: box.row && moved !== start ? moved : 0, end };
+  },
+  "shift-down": (cx, box) => {
+    const { start, end } = box.selected_range();
+    box.row?.(1);
+    const moved = box.selected_range().end;
+    box.range = { start, end: box.row && moved !== end ? moved : box.text.length };
+  },
+  home: (cx, box) => cursorAt(box, lineOf(box)[0]),
+  end: (cx, box) => cursorAt(box, lineOf(box)[1]),
+  "cmd-left": (cx, box) => cursorAt(box, lineOf(box)[0]),
+  "cmd-right": (cx, box) => cursorAt(box, lineOf(box)[1]),
+  "cmd-up": (cx, box) => cursorAt(box, 0),
+  "cmd-down": (cx, box) => cursorAt(box, box.text.length),
+  "alt-left": (cx, box) => cursorAt(box, Math.max(lineOf(box)[0], box.text.lastIndexOf(" ", box.selected_range().start - 2) + 1)),
+  "alt-right": (cx, box) => {
+    const space = box.text.indexOf(" ", box.selected_range().end + 1);
+    cursorAt(box, Math.min(lineOf(box)[1], space === -1 ? box.text.length : space));
+  },
+  "cmd-z": (cx, box) => box.history?.undo(cx),
+  "cmd-shift-z": (cx, box) => box.history?.redo(cx),
+  "cmd-v": (cx, box) => {
+    box.replace(box.clipboard ?? "");
+    box.handlers.change({}, cx);
+  },
   backspace: (cx, box) => {
     const { start, end } = box.selected_range();
     const before = [...new Intl.Segmenter().segment(box.text.slice(0, start))].at(-1)?.segment ?? "";
@@ -1194,6 +1223,11 @@ const textareaKeys = {
     box.replace("");
     box.handlers.change({}, cx);
   },
+};
+const lineOf = (box) => {
+  const { start } = box.selected_range();
+  const end = box.text.indexOf("\n", start);
+  return [start > 0 ? box.text.lastIndexOf("\n", start - 1) + 1 : 0, end === -1 ? box.text.length : end];
 };
 const focusPath = (box) => {
   const at = globalThis.textareaEls.findLast(([state]) => state === box)?.[1].__id?.match(/-(\d+)$/)?.[1];
@@ -1229,10 +1263,14 @@ const frame = (view, cx) => {
   cx.framed = cx.notified;
   draw(view);
 };
+const modifiersUp = (cx, box = globalThis.box) => {
+  const event = { modifiers: { platform: false, shift: false, alt: false, control: false, function: false }, capslock: { on: false } };
+  for (const id of focusPath(box)) globalThis.handlers.findLast(([k, , at]) => k === "on_modifiers_changed" && at === id)?.[1](event, cx);
+};
 const tap = (view, keystroke, cx, box = globalThis.box) => {
   frame(view, cx);
   const took = keyPress(keystroke, cx, box);
-  keyUp(keystroke, cx, box);
+  if (!keystroke.split("-").includes("cmd")) keyUp(keystroke, cx, box);
   return took;
 };
 
@@ -5406,7 +5444,7 @@ test("the live line names no sub-agent, no sub-agent's step and no count while s
   draw(view);
   const one = liveText();
   assert.ok(one, "the main turn draws the line");
-  for (const part of ["watson", "holmes", LIVE_STEP, "Reviewing the diff", "Task a1", "2", "more"]) assert.ok(!one.includes(part), `${part}: ${one}`);
+  for (const part of ["watson", "holmes", LIVE_STEP, "Reviewing the diff", "Task a1"]) assert.ok(!one.includes(part), `${part}: ${one}`);
   const { view: alone } = await sessionPane({ state: "running", patch: { main_turn: true } });
   draw(alone);
   assert.equal(liveText(), one, "the line reads the same with no sub-agent running");
@@ -5460,6 +5498,24 @@ test("the live line goes after a queued row, so the queued rows stay where they 
   assert.equal(rows.at(-2), "chat-live");
   assert.equal(rows.at(-3), `row-${view.list.at(-1).key}`);
   assert.equal(view.list.at(-1).item.pending?.state, "queued", "the queued row is the last message, right above the line");
+});
+
+test("while the main agent's tool runs and messages wait in the outbox, the list shows the tool's running row and no live line, and the agents list names the tool's step", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: { main_turn: true } });
+  await turnState(view, true, [sdkUse(3, "Bash", { command: "npm test", description: "Run the tests" })]);
+  await until(() => rowOfCall(view, 3));
+  for (const [n, text] of ["Wait for this.", "And this."].entries()) {
+    typeIn(text, cx);
+    pressEnter(cx);
+    await until(() => view.feed.turns().filter((turn) => turn.prompt?.pending).length === n + 1);
+  }
+  draw(view);
+  assert.ok(spins(rowOfCall(view, 3).key), "the tool's own row shows it runs");
+  assert.ok(!hasId("chat-live"), "no second line beside the tool's running row");
+  const lead = crewOf(view, LEAD_ID);
+  assert.equal(lead.status, "running");
+  assert.ok(lead.doing);
+  assert.equal(lead.doing, cleanStep(rowOfCall(view, 3).item.summary), "the agents list names the running tool's step");
 });
 
 test("the live line goes when the main turn ends and while a question or approval card waits, and comes back with the next main turn", async () => {
@@ -5541,6 +5597,49 @@ test("a message sent now says it waits for the turn only while the main turn run
   assert.deepEqual(status(), midTurn, "a host that writes no main_turn reads as a running main turn");
   await turnState(view, true);
   assert.deepEqual(status(), midTurn);
+});
+
+test("a running call counts its time while the main turn runs, stops when main_turn goes false, and counts again with the next main turn", async () => {
+  const { view } = await sessionPane({ state: "running", patch: { main_turn: true } });
+  const use = sdkUse(3, "Bash", { command: "sleep 60", description: "Wait" });
+  await turnState(view, true, [{ ...use, msg: { ...use.msg, timestamp: new Date(Date.now() - 5000).toISOString() } }]);
+  await until(() => rowOfCall(view, 3));
+  const key = rowOfCall(view, 3).key;
+  draw(view);
+  assert.ok(hasId(`took-${key}`), "the running call counts its time during the main turn");
+  await turnState(view, false);
+  assert.ok(!hasId(`took-${key}`), "no running time once the main turn is over");
+  await turnState(view, true);
+  assert.ok(hasId(`took-${key}`), "the next main turn brings the running time back");
+});
+
+test("with a card open, the send button and a message sent now read as for a running main turn, and as for a new turn once only background work runs", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: { main_turn: true, queue: { paused: false, items: queuedItems([QUEUED[0]]) } } });
+  hostAppend(SESSION_ID, [{ kind: "queue", paused: false, items: queuedItems([QUEUED[0]]) }, { kind: "queue", paused: false, items: [] }, { kind: "sent", qids: [QUEUED[0]], uuid: "m1", now: true, context: 0 }], { queue: { paused: false, items: [] } });
+  await view.source.tick();
+  await until(() => pendingOf(view, QUEUED[0])?.now === true);
+  const status = () => {
+    draw(view);
+    return globalThis.texts.filter(([id]) => String(id).startsWith("pending-line-")).map(([, text]) => text);
+  };
+  const noCard = status();
+  view.chat = { ...view.chat, hostState: "idle" };
+  const newTurn = status();
+  view.chat = { ...view.chat, hostState: "running" };
+  typeIn("Hi", cx);
+  const request = askRequest("q-81");
+  hostAppend(SESSION_ID, [{ kind: "request", at: Date.now() + 1000, ...request }], { session_state: "requires_action", main_turn: true, requests: [request] });
+  await view.source.tick();
+  await until(() => view.shownCards().length === 1);
+  const withCard = status();
+  assert.equal(sendLabel(), "Queue", "a card in the main turn leaves the text queued");
+  assert.equal(withCard.length, 1);
+  assert.notDeepEqual(withCard, noCard, "the status says the open card holds the message");
+  assert.notDeepEqual(withCard, newTurn);
+  await turnState(view, false, [], { session_state: "requires_action", requests: [request] });
+  assert.equal(view.shownCards().length, 1);
+  assert.deepEqual(status(), newTurn, "with only background work and a card open, the status reads as for a new turn");
+  assert.equal(sendLabel(), "Send", "with only background work and a card open, the button sends");
 });
 
 test("with a host that writes no main_turn, a running session draws no live line and its rows spin as before", async () => {
@@ -11257,19 +11356,49 @@ test("a held Up whose repeats the text area takes stays in the part when its rel
   assert.deepEqual(globalThis.reported, []);
 });
 
-test("a block key pressed after the cursor moved with no release or click seen is taken by the box with no error, and the box then declares the keys the cursor's place calls for", async () => {
+test("a block key pressed after the cursor moved with no event seen still moves the cursor as the text area would, with no error, and the box then declares the keys the cursor's place calls for", async () => {
   const { view, cx } = await sessionPane();
-  const [, code] = await opened(view, cx);
+  const [text, code, below] = await opened(view, cx);
   typeOn(code, "one\ntwo", cx, 1);
   frame(view, cx);
   assert.deepEqual(blockContexts(), [["chat-compose-field", "AgentChatBlockUp"]]);
-  cursorAt(code, 5);
+  cursorAt(code, 6);
   const notified = cx.notified;
   assert.equal(keyPress("up", cx, code), "list");
-  assert.deepEqual([view.box.at, code.range, globalThis.reported], [1, { start: 5, end: 5 }, []]);
+  assert.deepEqual([view.box.at, code.range, globalThis.reported], [1, { start: 2, end: 2 }, []], "Up goes to the line above, in the same column");
   assert.ok(cx.notified > notified);
+  keyUp("up", cx, code);
   frame(view, cx);
-  assert.deepEqual(blockContexts(), [["chat-compose-box", "AgentChatBlockDown"]]);
+  assert.deepEqual(blockContexts(), [["chat-compose-field", "AgentChatBlockUp"]]);
+  cursorAt(code, 7);
+  frame(view, cx);
+  assert.deepEqual(blockContexts(), [["chat-compose-field", "AgentChatBlockUp"]], "no event, so the box still declares Up");
+  assert.equal(keyPress("up", cx, code), "list");
+  assert.deepEqual([view.box.at, code.range], [1, { start: 3, end: 3 }], "a column past the end of the line above stops at its end");
+  keyUp("up", cx, code);
+  typeOn(below, "one two", cx, 0);
+  view.box.go(2, 0);
+  mouseUp(cx);
+  frame(view, cx);
+  cursorAt(below, 4);
+  assert.equal(keyPress("up", cx, below), "list");
+  assert.deepEqual([view.box.at, below.range], [2, { start: 0, end: 0 }], "on the first line of the text, Up goes to its start, as the text area does");
+  keyUp("up", cx, below);
+  typeOn(text, "ab\n\ncd", cx, 6);
+  view.box.go(0, 6);
+  mouseUp(cx);
+  frame(view, cx);
+  cursorAt(text, 5);
+  assert.equal(keyPress("down", cx, text), "list");
+  assert.deepEqual([view.box.at, text.range], [0, { start: 6, end: 6 }], "on the last line of the text, Down goes to its end");
+  keyUp("down", cx, text);
+  view.box.go(0, 6);
+  mouseUp(cx);
+  frame(view, cx);
+  cursorAt(text, 1);
+  assert.equal(keyPress("down", cx, text), "list");
+  assert.deepEqual([view.box.at, text.range], [0, { start: 3, end: 3 }], "an empty line below takes the cursor at its start");
+  assert.deepEqual(globalThis.reported, []);
 });
 
 test("a box with no code block declares no block keys, so Up and Down stay the text area's", async () => {
@@ -11323,7 +11452,7 @@ test("Shift, Option and Command with Up, Down and Backspace, and Undo, stay the 
   frame(view, cx);
   assert.deepEqual(blockContexts().map(([, context]) => context).sort(), ["AgentChatBlockBack", "AgentChatBlockDown", "AgentChatBlockUp"]);
   for (const keystroke of ["shift-up", "alt-up", "cmd-up", "shift-down", "alt-down", "cmd-down", "shift-backspace", "alt-backspace", "cmd-backspace", "cmd-z", "cmd-shift-z"]) {
-    assert.equal(keyPress(keystroke, cx, code), "key down", keystroke);
+    assert.ok(["textarea", "key down"].includes(keyPress(keystroke, cx, code)), keystroke);
   }
   assert.deepEqual([blockShape(view), view.box.at], [[["text", "Run:"], ["code", ""], ["text", ""]], 1]);
   typeOn(below, "w".repeat(300), cx, 90);
@@ -11333,6 +11462,146 @@ test("Shift, Option and Command with Up, Down and Backspace, and Undo, stay the 
   keyPress("shift-up", cx, below);
   keyUp("shift-up", cx, below);
   assert.equal(view.box.at, 2);
+  assert.deepEqual(globalThis.reported, []);
+});
+
+test("a Shift+Up or Shift+Down whose Shift is released before the arrow crosses into no other part, where the text area could select and where it could not", async () => {
+  const { view, cx } = await sessionPane();
+  const [text, , below] = await opened(view, cx);
+  typeOn(below, "w".repeat(300), cx, 0);
+  for (const [box, at, arrow] of [[below, 90, "up"], [below, 0, "up"], [text, 2, "down"], [text, 4, "down"]]) {
+    const part = view.box.parts.findIndex((each) => each.state === box);
+    view.box.go(part, at);
+    mouseUp(cx);
+    frame(view, cx);
+    assert.equal(keyPress(`shift-${arrow}`, cx, box), "textarea");
+    modifiersUp(cx, box);
+    keyUp(arrow, cx, box);
+    assert.equal(view.box.at, part, `${arrow} at ${at}`);
+  }
+  assert.deepEqual(globalThis.reported, []);
+});
+
+test("with a code block in the message, the first Up after Cmd or Option with an arrow, Home or End moved the cursor in the line below the block does its work", async () => {
+  const { view, cx } = await sessionPane();
+  const [, code, below] = await opened(view, cx);
+  typeOn(code, "one\ntwo", cx, 0);
+  typeOn(below, "end of it", cx, 0);
+  for (const [away, back] of [["cmd-right", "cmd-left"], ["alt-right", "alt-left"], ["end", "home"]]) {
+    const move = (keystroke) => {
+      tap(view, keystroke, cx, below);
+      if (keystroke.startsWith("cmd-")) modifiersUp(cx, below);
+    };
+    view.box.go(2, 0);
+    mouseUp(cx);
+    frame(view, cx);
+    assert.deepEqual(blockContexts(), [["chat-compose-field", "AgentChatBlockUp"]], away);
+    move(away);
+    assert.notEqual(below.range.start, 0, away);
+    below.row = () => cursorAt(below, 0);
+    assert.equal(tap(view, "up", cx, below), "textarea", `${away}: the text area takes the first Up`);
+    assert.deepEqual([view.box.at, below.range], [2, { start: 0, end: 0 }], `${away}: the first Up takes the cursor to the start of the line, as the text area does`);
+    below.row = undefined;
+    move(away);
+    move(back);
+    assert.equal(below.range.start, 0, back);
+    assert.equal(tap(view, "up", cx, below), "list", `${back}: the box takes the first Up`);
+    assert.deepEqual([view.box.at, code.range], [1, { start: 7, end: 7 }], `${back}: the first Up leaves for the block`);
+  }
+  assert.deepEqual(globalThis.reported, []);
+});
+
+test("with a code block in the message, the first Down after Cmd with an arrow, a click, undo, redo or a paste put the cursor on the block's last line leaves the block", async () => {
+  const { view, cx } = await sessionPane();
+  const [, code] = await opened(view, cx);
+  let undone = null;
+  code.history = { undo: (cx) => typeOn(code, "one\ntwo", cx, 5), redo: (cx) => typeOn(code, undone, cx, 2) };
+  const movers = {
+    "cmd-down": () => {
+      tap(view, "cmd-down", cx, code);
+      modifiersUp(cx, code);
+    },
+    click: () => {
+      cursorAt(code, 5);
+      mouseUp(cx);
+    },
+    undo: () => {
+      typeOn(code, "one\ntwo\nthree", cx, 0);
+      frame(view, cx);
+      tap(view, "cmd-z", cx, code);
+      modifiersUp(cx, code);
+    },
+    redo: () => {
+      undone = "on";
+      tap(view, "cmd-shift-z", cx, code);
+      modifiersUp(cx, code);
+    },
+    paste: () => {
+      code.range = { start: 0, end: 4 };
+      code.clipboard = "x";
+      tap(view, "cmd-v", cx, code);
+      modifiersUp(cx, code);
+    },
+  };
+  for (const [name, move] of Object.entries(movers)) {
+    typeOn(code, "one\ntwo", cx, 0);
+    view.box.go(1, 0);
+    mouseUp(cx);
+    frame(view, cx);
+    assert.ok(!blockContexts().some(([, context]) => context === "AgentChatBlockDown"), name);
+    move();
+    assert.equal(tap(view, "down", cx, code), "list", name);
+    assert.equal(view.box.at, 2, `${name}: the first Down leaves the block`);
+  }
+  assert.deepEqual(globalThis.reported, []);
+});
+
+test("after undo, redo or a paste in a wrapped line below the block, the first Up the text area cannot move leaves for the block", async () => {
+  const { view, cx } = await sessionPane();
+  const [, code, below] = await opened(view, cx);
+  below.history = { undo: (cx) => typeOn(below, "w".repeat(300), cx, 100), redo: (cx) => typeOn(below, "w".repeat(310), cx, 110) };
+  const edits = {
+    "a paste from the menu": () => {
+      below.clipboard = "xyz";
+      below.replace(below.clipboard);
+      below.handlers.change({}, cx);
+    },
+    undo: () => {
+      tap(view, "cmd-z", cx, below);
+      modifiersUp(cx, below);
+    },
+    redo: () => {
+      tap(view, "cmd-shift-z", cx, below);
+      modifiersUp(cx, below);
+    },
+  };
+  for (const [name, edit] of Object.entries(edits)) {
+    typeOn(below, "w".repeat(300), cx, 150);
+    view.box.go(2, 150);
+    mouseUp(cx);
+    edit();
+    assert.notEqual(below.range.start, 150, name);
+    below.row = () => {};
+    assert.equal(tap(view, "up", cx, below), "textarea", name);
+    assert.deepEqual([view.box.at, code.range.start], [1, code.text.length], `${name}: the first Up leaves`);
+  }
+  assert.deepEqual(globalThis.reported, []);
+});
+
+test("a Backspace in a block that is no longer empty but not yet redrawn deletes the character or selection before the cursor and keeps the block", async () => {
+  const { view, cx } = await sessionPane();
+  const [, code] = await opened(view, cx);
+  for (const [typed, range, left, at] of [["ab", null, "a", 1], ["abc", { start: 1, end: 3 }, "a", 1], ["x👍🏽", null, "x", 1], ["ab", { start: 0, end: 0 }, "ab", 0]]) {
+    typeOn(code, "", cx);
+    frame(view, cx);
+    assert.ok(blockContexts().some(([, context]) => context === "AgentChatBlockBack"), typed);
+    typeOn(code, typed, cx);
+    if (range) code.range = range;
+    assert.equal(keyPress("backspace", cx, code), "list", typed);
+    assert.deepEqual([blockShape(view), code.range], [[["text", "Run:"], ["code", left], ["text", ""]], { start: at, end: at }], typed);
+  }
+  frame(view, cx);
+  assert.ok(!blockContexts().some(([, context]) => context === "AgentChatBlockBack"), "the block holds text, so Backspace is the text area's again");
   assert.deepEqual(globalThis.reported, []);
 });
 

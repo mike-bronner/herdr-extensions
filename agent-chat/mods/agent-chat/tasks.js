@@ -1,4 +1,4 @@
-import { cleanStep, crewHeading, leadAgent, waitingFor } from "./doing.js";
+import { cleanStep, crewHeading, leadAgent, begun, waitingFor } from "./doing.js";
 import { activity, crewLine } from "./panel.js";
 import { plain } from "./session.js";
 import { TASK_LIMIT } from "./stream.js";
@@ -201,7 +201,7 @@ export function sessionCrew({ turns, stat, state, cards, tasks, now }) {
   const own = open.find(ownCard) ?? null;
   const active = state === "running" || state === "requires_action";
   const status = !active ? "idle" : own || (state === "requires_action" && !open.length) ? "blocked" : "working";
-  const shown = asList(turns).some((turn) => !turn?.prompt?.queued) ? turns : [{ id: "start", prompt: null, items: [] }];
+  const shown = asList(turns).some(begun) ? turns : [{ id: "start", prompt: null, items: [] }];
   const lead = leadAgent(shown, stat, status, own);
   const waiting = own ? waitingFor(own) : status === "blocked" ? lead.waiting : null;
   const rows = marked(tasks, open);

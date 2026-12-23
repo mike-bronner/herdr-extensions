@@ -125,6 +125,10 @@ that contract.
     interrupted: it neither worked nor failed. It sits where the check
     and the cross sit, so the times still line up. While Claude's own
     turn runs, running calls keep their spinner.
+  - When a chat ended and its session can be resumed, a call left
+    running keeps its spinner and shows no running time. If Claude's
+    turn was over when the chat ended, a background sub-agent's row keeps
+    its still clock icon instead.
   - A folded failed call shows the first lines of its error under its
     line, such as the exit code and the error output of a Bash command.
     Open the call to see the whole error.
@@ -199,9 +203,13 @@ that contract.
   - The line never names a sub-agent, its step or a count of them.
   - It goes when Claude's turn ends, while a question or approval card
     waits, and when the chat ends.
-  - Once Claude's turn is over, nothing in the message list moves. The
-    row of an agent or command that still runs in the background stays,
-    with a still clock icon in place of its spinner and no running time.
+  - A message waiting in the queue is no turn of Claude's yet. While it
+    waits, a running row of the turn before it still counts as Claude's
+    step, so no second line shows beside that row.
+  - Once Claude's turn is over, nothing in the message list moves. Only
+    the row of a sub-agent that still runs in the background keeps a
+    still clock icon in place of its spinner, with no running time. A
+    command started in the background shows as done once it started.
   - It is no message row: selection, the keys and copying skip it, and
     the chat still stays at the bottom.
   - A host before 1.21.0 does not tell the pane when Claude's own turn
@@ -242,7 +250,8 @@ that contract.
   down the same way. It names the tool, and
   the agent when a sub-agent asks, and shows the input in short form: the
   Bash command, the file path, and an edit's removed and added lines, then
-  every other input field.
+  every other input field. Each line of the file shows as one line, also
+  in a file with CRLF line endings.
   - **Allow once** allows this call.
   - **Always allow** also saves the rule Claude Code suggests to the
     project's `.claude/settings.local.json`. The card names that rule, and
@@ -314,6 +323,9 @@ that contract.
     or **Send** sends.
   - Backspace in an empty code block removes the block and puts the
     cursor back in the text where the block was.
+  - With a code block in the box, Up, Down and Backspace do their work on
+    the first press after any cursor move, such as Cmd or Option with an
+    arrow, Home or End, undo, redo, a paste, a click or a held key.
   - The box keeps an unsent draft and its attachments for each session.
     **Clear** (the ×, or Cmd+Shift+Backspace) empties both.
   - A message sent while Claude's own turn runs waits in the host's

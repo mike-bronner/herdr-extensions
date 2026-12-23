@@ -1,5 +1,7 @@
 import { afterEnter, joinParts, offsetIn, opensBlock, splitFences, withoutNewline } from "./composer.js";
 
+const lineStart = (text, at) => (at > 0 ? text.lastIndexOf("\n", at - 1) + 1 : 0);
+
 export class Blocks {
   constructor(make, value) {
     this.make = make;
@@ -212,6 +214,35 @@ export class Blocks {
     if (plan !== "move") return plan;
     this.leave(this.current(), step);
     return "moved";
+  }
+
+  row(step) {
+    const { state } = this.current();
+    const text = state.value();
+    const { start, end } = state.selected_range();
+    const at = step < 0 ? start : end;
+    const head = lineStart(text, at);
+    const next = text.indexOf("\n", at);
+    const from = step < 0 ? (head ? lineStart(text, head - 1) : null) : next === -1 ? null : next + 1;
+    const stop = from === null ? -1 : text.indexOf("\n", from);
+    const to = from === null ? (step < 0 ? 0 : text.length) : from + Math.min(at - head, (stop === -1 ? text.length : stop) - from);
+    state.set_selected_range({ start: to, end: to });
+  }
+
+  erase() {
+    const { state } = this.current();
+    const text = state.value();
+    const { start, end } = state.selected_range();
+    if (start === end && start === 0) return false;
+    const before = start === end ? [...new Intl.Segmenter().segment(text.slice(0, start))].at(-1).segment.length : 0;
+    state.set_selected_range({ start: start - before, end });
+    state.replace("");
+    return true;
+  }
+
+  collapsed() {
+    const { start, end } = this.current().state.selected_range();
+    return start === end;
   }
 
   keys() {

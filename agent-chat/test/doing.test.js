@@ -107,6 +107,25 @@ test("liveLine shows no line while a row of the main agent's own shows a running
   assert.equal(line([turn(asked, [bash]), turn(ask("p10", "Later", "2026-11-27T12:01:00.000Z", { queued: true }), [])]), "", "a queued message is no turn yet");
 });
 
+const waitingMessage = (n, state = "queued") => {
+  const prompt = { id: `pending-q${n}`, kind: "prompt", display: "expanded", summary: `Waiting ${n}`, detail: `Waiting ${n}`, pending: { qid: `q${n}`, state } };
+  return { id: prompt.id, prompt, items: [prompt] };
+};
+
+test("liveLine shows no line while the main agent's tool runs and one or more messages wait in the outbox", () => {
+  for (const waiting of [[waitingMessage(1)], [waitingMessage(1), waitingMessage(2, "sending")]]) {
+    assert.equal(line([turn(asked, [bash]), ...waiting]), "", `${waiting.length} waiting`);
+    assert.ok(line([turn(asked, [{ ...bash, status: "done" }]), ...waiting]), `${waiting.length} waiting, no running row`);
+  }
+});
+
+test("leadAgent names the running turn's prompt and step while messages wait in the outbox, and takes no entry from waiting messages alone", () => {
+  const turns = [turn(ask("p1", "Fix the build", "2026-11-27T12:00:00.000Z"), [bash]), waitingMessage(1), waitingMessage(2)];
+  const lead = leadAgent(turns, stat, "working");
+  assert.deepEqual([lead.description, lead.doing, lead.started], ["Fix the build", "Bash: run the tests", Date.parse("2026-11-27T12:00:00.000Z")]);
+  assert.equal(leadAgent([waitingMessage(1)], stat, "working"), null);
+});
+
 test("liveLine counts a row for background work as no running step of the main agent's, and never carries a sub-agent's name or step", () => {
   const text = line([turn(asked, [backgroundAgent])]);
   assert.ok(text, "a background agent's row leaves the main agent's line");

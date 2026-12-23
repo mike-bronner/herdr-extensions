@@ -79,6 +79,12 @@ test("an edit shows its file path and the removed and added lines, a write its p
   assert.equal(shownInput("Bash", null), null);
 });
 
+test("an edit, a write and a command from a CRLF file show one line per line of the file, with no added blank line", () => {
+  assert.deepEqual(texts({ shown: shownInput("Edit", { file_path: "/p/a.js", old_string: "one\r\ntwo\r\n", new_string: "uno\r\n\r\ndos" }) }), [["path", "/p/a.js"], ["del", "one"], ["del", "two"], ["del", ""], ["add", "uno"], ["add", ""], ["add", "dos"]]);
+  assert.deepEqual(texts({ shown: shownInput("Write", { file_path: "/p/b.md", content: "# B\r\nbody\rold mac\n  last  " }) }), [["path", "/p/b.md"], ["add", "# B"], ["add", "body"], ["add", "old mac"], ["add", "  last  "]]);
+  assert.deepEqual(texts({ shown: shownInput("Bash", { command: "a \\\r\n  b" }) }), [["code", "a \\"], ["code", "  b"]]);
+});
+
 test("the shown input stays within its line, width and character bounds however large the input, and says when it cut", () => {
   const lines = shownInput("Bash", { command: Array.from({ length: 500 }, (_v, n) => `echo ${n}`).join("\n") });
   assert.deepEqual([lines.lines.length, lines.cut], [SHOWN_LINES, true]);

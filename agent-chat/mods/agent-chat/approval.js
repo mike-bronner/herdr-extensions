@@ -10,7 +10,7 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const asList = (value) => (Array.isArray(value) ? value : []);
 const asText = (value) => (typeof value === "string" ? value : "");
 
-const split = (mark, text) => String(text).split("\n").map((part) => ({ mark, text: part }));
+const split = (mark, text) => String(text).split(/\r\n?|\n/).map((part) => ({ mark, text: part }));
 const valueText = (value) => (typeof value === "string" ? value : JSON.stringify(value) ?? String(value));
 const strings = (input, keys) => keys.filter((key) => typeof input[key] === "string");
 const fields = (input, used) => Object.entries(input).filter(([key]) => !used.includes(key)).flatMap(([key, value]) => split("code", `${key}: ${valueText(value)}`));

@@ -296,8 +296,15 @@ test("the main agent's row carries the lead's spend, and null when the lead has 
   assert.equal(lead(crewOf({ stat: { woke: BEAT - 1000, last: null, tokens: 2000 } })).spent, null);
 });
 
+test("the main agent's row names the running turn and its step while messages wait in the outbox", () => {
+  const running = { ...turn, items: [turn.prompt, { kind: "tool", status: "running", summary: "Bash: run the tests" }] };
+  const waiting = (n) => ({ id: `pending-q${n}`, prompt: { id: `pending-q${n}`, kind: "prompt", summary: `Later ${n}`, pending: { qid: `q${n}`, state: "queued" } }, items: [] });
+  const row = lead(crewOf({ turns: [running, waiting(1), waiting(2)] }));
+  assert.deepEqual([row.status, row.description, row.doing], ["running", "Fix the build", "Bash: run the tests"]);
+});
+
 test("the main agent's row shows while the session runs before any turn is read", () => {
-  for (const turns of [[], [{ id: "q", prompt: { queued: true }, items: [] }]]) assert.equal(lead(crewOf({ turns })).status, "running");
+  for (const turns of [[], [{ id: "q", prompt: { queued: true }, items: [] }], [{ id: "pending-q1", prompt: { id: "pending-q1", kind: "prompt", pending: { qid: "q1", state: "queued" } }, items: [] }]]) assert.equal(lead(crewOf({ turns })).status, "running");
   assert.equal(lead(crewOf({ turns: [], state: "idle", stat: { woke: null, last: null, tokens: null } })), undefined);
 });
 

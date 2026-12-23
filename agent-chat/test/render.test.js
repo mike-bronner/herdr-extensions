@@ -1135,6 +1135,18 @@ test("an approval's blank line keeps its own line, and an edit's removed lines a
   assert.ok(!viewOf(root, "card-md-p-ed-input-3"));
 });
 
+test("an edit and a write card for a CRLF file draw one line per line of the file, so the text shows and copies with no added blank line", async () => {
+  const { literalLines } = await import("../mods/agent-chat/panel.js");
+  const cards = [
+    approval({ request_id: "p-crlf", tool_name: "Edit", input: { file_path: "/w/a.txt", old_string: "one\r\ntwo", new_string: "uno\r\n\r\n  dos" } }),
+    approval({ request_id: "p-wr", tool_name: "Write", input: { file_path: "/w/b.txt", content: "first\r\nsecond\r\n" } }),
+  ];
+  const { view } = open({ cards, answers: new Map() });
+  const root = view.render();
+  [["/w/a.txt"], ["- one", "- two"], ["+ uno", "+ ", "+   dos"]].forEach((lines, n) => assert.equal(viewOf(root, `card-md-p-crlf-input-${n}`).args[1], literalLines(lines), String(n)));
+  assert.equal(viewOf(root, "card-md-p-wr-input-1").args[1], literalLines(["+ first", "+ second", "+ "]));
+});
+
 function cardDrag(cards, answers) {
   const { view } = open({ cards, answers });
   const cx = { ...context(), ...clipboard(), spawned: 0, spawn() { cx.spawned += 1; } };

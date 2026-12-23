@@ -16,7 +16,8 @@ export function cleanStep(text) {
 
 const made = (item) => RUNS.has(item?.kind) && typeof item.status === "string" && !item.background && (item.kind !== "message" || item.direction === "out");
 
-const latest = (turns) => (Array.isArray(turns) ? turns : []).filter((one) => !one?.prompt?.queued).at(-1);
+export const begun = (turn) => !turn?.prompt?.queued && !turn?.prompt?.pending;
+const latest = (turns) => (Array.isArray(turns) ? turns : []).filter(begun).at(-1);
 const asksNow = (turn) => (turn?.items ?? []).some((item) => item?.kind === "question" && item.status === "open");
 
 export function stepOf(turns) {
