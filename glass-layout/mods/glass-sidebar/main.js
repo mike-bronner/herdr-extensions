@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
-import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, toggleProject, usageRings } from "./model.js";
+import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, withFacts } from "./pulls.js";
@@ -151,6 +151,8 @@ export default class GlassSidebar extends View {
     this.kept = { looks: new Kept(([faces, details]) => ({ faces, details })), pulls: new Kept(raw => ({ raw })), search: new Kept(searchOf), clones: new Kept(clonesOf) };
     this.matches = new Matches();
     this.dressed = 0;
+    this.gathered = 0;
+    this.grouped = 0;
     this.sizes = new Map();
     this.shapes = new Map();
     this.band = null;
@@ -186,10 +188,10 @@ export default class GlassSidebar extends View {
     if (checking() || !this.part) return;
     if (this.part === "ask") return this.focus.focus();
     if (this.part === "clones") return this.startPicker();
-    if (this.part === "list" && Object.keys(openingOf()).length) setShared(OPENING, {});
+    if (this.part === "list" && Object.keys(openingOf()).length) save(OPENING, {});
     if (this.part === "top") cx.timer.every(STILL, () => this.fit(layout()));
     if (this.part === "list" && Object.keys(moreOf(shared(MORE))).length) setShared(MORE, {});
-    if (this.part === "list" && KINDS.some(kind => searchOf(shared(SEARCH))[kind].length > CAP)) setShared(SEARCH, this.search.shown());
+    if (this.part === "list" && KINDS.some(kind => searchOf(shared(SEARCH))[kind].length > CAP)) save(SEARCH, this.search.shown());
     if (this.part !== "top") {
       this.look(cx);
       cx.timer.every(LOOK, cx => {
@@ -217,16 +219,14 @@ export default class GlassSidebar extends View {
   look(cx) {
     const where = places(spaces(), livePanes()), repos = new Map();
     for (const place of this.git.take(where, Date.now())) cx.spawn(async cx => {
-      await this.git.look(place);
-      cx.notify();
+      if (await this.git.look(place)) cx.notify();
     });
     for (const { machine, cwd, key } of where.values()) {
       const c = this.git.at(key);
       if (c && !repos.has(c.repo)) repos.set(c.repo, { key: c.repo, machine, cwd });
     }
     for (const repo of this.trees.take(repos, Date.now())) cx.spawn(async cx => {
-      await this.trees.look(repo);
-      cx.notify();
+      if (await this.trees.look(repo)) cx.notify();
     });
   }
 
@@ -249,7 +249,7 @@ export default class GlassSidebar extends View {
     const wanted = this.pulls.due(heads, Date.now());
     const publish = () => {
       const shown = this.pulls.shown();
-      if (JSON.stringify(shown) !== JSON.stringify(shared(PULLS) ?? {})) setShared(PULLS, shown);
+      if (JSON.stringify(shown) !== JSON.stringify(shared(PULLS) ?? {})) save(PULLS, shown);
     };
     if (!wanted.length) publish();
     for (const head of wanted) cx.spawn(async () => {
@@ -258,7 +258,7 @@ export default class GlassSidebar extends View {
     });
     const shareSearch = () => {
       const found = this.search.shown();
-      if (JSON.stringify(found) !== JSON.stringify(shared(SEARCH) ?? {})) setShared(SEARCH, found);
+      if (JSON.stringify(found) !== JSON.stringify(shared(SEARCH) ?? {})) save(SEARCH, found);
     };
     const settleMore = (kinds, state) => {
       const rest = moreOf(shared(MORE));
@@ -288,7 +288,7 @@ export default class GlassSidebar extends View {
     if (this.clones.due(Date.now())) cx.spawn(async () => {
       await this.clones.look(home());
       const found = this.clones.shown();
-      if (this.clones.scanned && JSON.stringify(found) !== JSON.stringify(shared(CLONES))) setShared(CLONES, found);
+      if (this.clones.scanned && JSON.stringify(found) !== JSON.stringify(shared(CLONES))) save(CLONES, found);
     });
   }
 
@@ -301,7 +301,7 @@ export default class GlassSidebar extends View {
     if (!card.url) return card.place ? () => run("space.new", { folder: card.place.folder, machine: card.place.machine ?? "" }) : () => showPane(card.lead);
     if (!worktreeable(card)) return cx => cx.open_url(card.url);
     return cx => {
-      setShared(OPENING, { ...openingOf(), [card.url]: { repo: card.repo, branch: card.pr.branch, number: card.pr.number, title: card.pr.title, fork: card.pr.fork, head: card.pr.head, clones: card.clones } });
+      save(OPENING, { ...openingOf(), [card.url]: { repo: card.repo, branch: card.pr.branch, number: card.pr.number, title: card.pr.title, fork: card.pr.fork, head: card.pr.head, clones: card.clones } });
       if (this.part === "list") this.start(cx);
       else run("glass-sidebar.open");
     };
@@ -337,7 +337,7 @@ export default class GlassSidebar extends View {
         else if (overlay !== null) rest[url] = { ...saved, asking: overlay };
         else if (made) rest[url] = { ...saved, opened: Date.now() };
         else delete rest[url];
-        setShared(OPENING, rest);
+        save(OPENING, rest);
         cx.notify();
       });
     }
@@ -348,7 +348,7 @@ export default class GlassSidebar extends View {
     if (!Object.values(opening).some(opened)) return;
     const local = new Set(this.data().data.feed.filter(card => card.rows.length > 0).flatMap(card => [card.pr, ...card.extra].map(pr => pr.url)));
     const rest = Object.fromEntries(Object.entries(opening).filter(([url, saved]) => !opened(saved) || (!local.has(url) && now - saved.opened < SETTLE)));
-    if (Object.keys(rest).length < Object.keys(opening).length) setShared(OPENING, rest);
+    if (Object.keys(rest).length < Object.keys(opening).length) save(OPENING, rest);
   }
 
   ask(cx) {
@@ -358,7 +358,7 @@ export default class GlassSidebar extends View {
     cx.spawn(async () => {
       await this.details.look(groups);
       const shown = this.details.shown();
-      if (JSON.stringify(shown) !== JSON.stringify(shared(DETAILS) ?? {})) setShared(DETAILS, shown);
+      if (JSON.stringify(shown) !== JSON.stringify(shared(DETAILS) ?? {})) save(DETAILS, shown);
     });
   }
 
@@ -369,7 +369,7 @@ export default class GlassSidebar extends View {
     for (const login of this.avatars.due(logins, Date.now())) cx.spawn(async () => {
       await this.avatars.fetch(login);
       const shown = this.avatars.shown();
-      if (JSON.stringify(shown) !== JSON.stringify(shared(AVATARS) ?? {})) setShared(AVATARS, shown);
+      if (JSON.stringify(shown) !== JSON.stringify(shared(AVATARS) ?? {})) save(AVATARS, shown);
     });
   }
 
@@ -387,7 +387,7 @@ export default class GlassSidebar extends View {
     const { asking: _, ...rest } = saved, left = { ...opening };
     if (yes) left[url] = { ...rest, agreed: true };
     else delete left[url];
-    setShared(OPENING, left);
+    save(OPENING, left);
     if (yes) run("glass-sidebar.open");
   }
 
@@ -809,8 +809,8 @@ export default class GlassSidebar extends View {
     return this.framed(t, card, id, body);
   }
 
-  chips(t, feed, filter) {
-    const id = "glass-sidebar-filter", counts = { all: feed.length, mine: filtered(feed, "mine").length, review: filtered(feed, "review").length };
+  chips(t, counts, filter) {
+    const id = "glass-sidebar-filter";
     const chip = name => div().id(`filter-${name}`).flex_none().flex().items_center().h(22).px(9).rounded(11).text_size(12).cursor_pointer()
       .role("radio_button").aria_selected(name === filter).accessibility_label(`${CHIP[name]}, ${counts[name]}`)
       .when(name === filter, el => el.bg(t.background).font_semibold().text_color(t.foreground))
@@ -859,13 +859,14 @@ export default class GlassSidebar extends View {
   }
 
   filters(t, data, colors, where) {
-    const filter = filterOf(), project = projectOf(), all = [...data.feed, ...data.agents], full = Boolean(all.length || project !== null);
-    this.options = [{ name: null, space: null }, ...projects(data, project)];
+    const filter = filterOf(), project = projectOf(), full = Boolean(data.feed.length || data.agents.length || project !== null);
+    this.options = [{ name: null, space: null }, ...this.per(data, JSON.stringify(["projects", project]), () => projects(data, project))];
     this.here = this.current(data, where);
     if (this.menu === "worktree" && !this.here) this.menu = false;
     this.actions = ACTIONS.map(a => ({ ...a, words: a.key === "other" ? "Other project" : `${a.label} of ${this.here?.name}` }));
+    const counts = full ? this.counts(data, project) : null;
     const draw = () => h_flex().id("glass-sidebar-filters").flex_none().flex_wrap().px(10).gap(6).items_center().justify_between()
-      .when(full, el => el.child(this.chips(t, inProject(all, project), filter)))
+      .when(full, el => el.child(this.chips(t, counts, filter)))
       .child(h_flex().id("glass-sidebar-filters-end").min_w(0).ml_auto().p(INNER).gap(2 * INNER).rounded(13).bg(t.hover).items_center()
         .when(full, el => el.child(this.projectPill(t, project, colors)))
         .child(this.worktreeButton(t)));
@@ -928,7 +929,7 @@ export default class GlassSidebar extends View {
   entries(t, data, colors) {
     const open = openProjects(), now = Date.now(), out = [];
     const add = (key, shape, draw, stops = [], more = {}) => out.push({ key, shape, draw, stops, ...more });
-    const filter = filterOf(), project = projectOf(), { sections, away } = arrange(data, filter, project);
+    const filter = filterOf(), project = projectOf(), { sections, away } = this.arranged(data, filter, project);
     const folds = foldedSections();
     const section = (key, id, title, n, urgent = false) => {
       const shut = folds.has(key);
@@ -945,7 +946,7 @@ export default class GlassSidebar extends View {
       const asked = moreOf(shared(MORE));
       for (const more of data.more.filter(m => filter === "all" || m.kind === filter)) add(`feed-more-${more.kind}`, "more", () => this.moreRow(t, more, asked[more.kind]), [this.moreStop(more.kind)], { halo: `feed-more-${more.kind}` });
     }
-    const others = inProject(data.cards, project);
+    const others = this.others(data, project);
     if (others.length && !section("others", "others", "Other panes", others.reduce((n, c) => n + c.rows.length, 0))) return out;
     for (const card of others) {
       const color = colors[card.space], parts = [];
@@ -968,21 +969,54 @@ export default class GlassSidebar extends View {
     const all = spaces(), ps = livePanes();
     const { colors, changed } = spaceColors(all);
     if (changed && this.part === "list" && !checking()) setShared(COLORS, colors);
-    const where = places(all, ps);
-    const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
-    const { prOf, away, clones } = this.saved();
-    this.many = machines().filter(m => m.layout !== "unavailable").length > 1;
-    const data = gather({ panes: ps, spaces: all, agents: agents(), checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away });
-    const local = localOf(data.checkouts), opening = openingOf();
-    for (const card of data.feed) {
-      if (card.url) card.clones = this.matches.of(card.pr.fork ? [card.repo, card.pr.head] : card.repo, local, clones);
-      card.opening = holds(card, opening) && !asking(opening[card.pr.url]);
+    const { prOf, away, clones, stamps } = this.saved(), live = machines(), crew = agents();
+    const sig = JSON.stringify([all, ps, crew, live, this.git.version, this.trees.version, stamps]);
+    if (this.feedFor?.sig !== sig) {
+      const where = places(all, ps);
+      const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
+      const data = gather({ panes: ps, spaces: all, agents: crew, checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away });
+      const local = localOf(data.checkouts), opening = openingOf();
+      for (const card of data.feed) {
+        if (card.url) card.clones = this.matches.of(card.pr.fork ? [card.repo, card.pr.head] : card.repo, local, clones);
+        card.opening = holds(card, opening) && !asking(opening[card.pr.url]);
+      }
+      this.gathered++;
+      this.feedFor = { sig, data, where, many: live.filter(m => m.layout !== "unavailable").length > 1 };
     }
+    const { data, where, many } = this.feedFor;
+    this.many = many;
     return { data, colors, where };
   }
 
+  per(data, key, make) {
+    if (this.sorted?.data !== data) this.sorted = { data, by: new Map() };
+    const by = this.sorted.by;
+    if (!by.has(key)) {
+      const made = make();
+      this.grouped++;
+      by.set(key, made);
+    }
+    return by.get(key);
+  }
+
+  arranged(data, filter, project) {
+    return this.per(data, JSON.stringify(["arrange", filter, project]), () => arrange(data, filter, project));
+  }
+
+  others(data, project) {
+    return this.per(data, JSON.stringify(["others", project]), () => inProject(data.cards, project));
+  }
+
+  counts(data, project) {
+    return this.per(data, JSON.stringify(["counts", project]), () => {
+      const shown = inProject([...data.feed, ...data.agents], project);
+      return { all: shown.length, mine: filtered(shown, "mine").length, review: filtered(shown, "review").length };
+    });
+  }
+
   saved() {
-    const looks = this.kept.looks.of([shared(AVATARS), shared(DETAILS)]), pulls = this.kept.pulls.of(shared(PULLS)), search = this.kept.search.of(shared(SEARCH));
+    const all = shared(STAMPS), at = key => stampOf(key, all);
+    const looks = this.kept.looks.of(`${at(AVATARS)}:${at(DETAILS)}`, () => [shared(AVATARS), shared(DETAILS)]), pulls = this.kept.pulls.of(at(PULLS), () => shared(PULLS)), search = this.kept.search.of(at(SEARCH), () => shared(SEARCH));
     if (this.ownPulls?.looks !== looks || this.ownPulls.pulls !== pulls) this.ownPulls = { looks, pulls, by: new Map() };
     if (this.foundPulls?.looks !== looks || this.foundPulls.search !== search) this.foundPulls = { looks, search, found: { ...search, mine: search.mine.map(pr => this.dress(pr, looks, false)), review: search.review.map(pr => this.dress(pr, looks, false)) } };
     const by = this.ownPulls.by, prOf = (repo, branch) => {
@@ -990,7 +1024,7 @@ export default class GlassSidebar extends View {
       if (!by.has(key)) by.set(key, this.dress(pullOf(pulls.raw, repo, branch), looks, true));
       return by.get(key);
     };
-    return { prOf, away: this.foundPulls.found, clones: this.kept.clones.of(shared(CLONES)) };
+    return { prOf, away: this.foundPulls.found, clones: this.kept.clones.of(at(CLONES), () => shared(CLONES)), stamps: [AVATARS, DETAILS, PULLS, SEARCH, CLONES, OPENING].map(at) };
   }
 
   dress(pr, { faces, details }, branch) {
@@ -1001,10 +1035,12 @@ export default class GlassSidebar extends View {
   }
 
   order(data, folds = new Set()) {
-    const groups = [...arrange(data, "all").sections.map(s => [s.status, s.cards.flatMap(c => c.rows)]), ["others", data.cards.flatMap(c => c.rows)]];
-    const shown = [...groups.filter(([key]) => !folds.has(key)), ...groups.filter(([key]) => folds.has(key))].flatMap(([, rows]) => rows);
-    const address = new Map(agents().map(a => [a.pane, a.address]));
-    const addresses = shown.map(r => address.get(r.pane)).filter(Boolean);
+    const addresses = this.per(data, JSON.stringify(["order", [...folds]]), () => {
+      const groups = [...this.arranged(data, "all", null).sections.map(s => [s.status, s.cards.flatMap(c => c.rows)]), ["others", data.cards.flatMap(c => c.rows)]];
+      const shown = [...groups.filter(([key]) => !folds.has(key)), ...groups.filter(([key]) => folds.has(key))].flatMap(([, rows]) => rows);
+      const address = new Map(agents().map(a => [a.pane, a.address]));
+      return shown.map(r => address.get(r.pane)).filter(Boolean);
+    });
     const key = addresses.join(" ");
     if (key === this.ordered || checking()) return;
     this.ordered = key;
@@ -1226,7 +1262,7 @@ export default class GlassSidebar extends View {
     this.order(data);
     const open = openProjects(), rows = [];
     const add = (id, shape, face, label, act, fold, card = null, section = null) => rows.push({ key: id, shape, halo: id, held: card && heldOf(card), section, draw: () => this.pressable(t, id, face(), 10, label(), act), stop: { id, act, fold } });
-    const project = projectOf(), { sections, away } = arrange(data, filterOf(), project), others = inProject(data.cards, project);
+    const project = projectOf(), { sections, away } = this.arranged(data, filterOf(), project), others = this.others(data, project);
     const gap = id => { if (rows.length) rows.push({ key: id, shape: "rail-gap", draw: () => div().id(id).flex_none().h(RAIL_GAP) }); };
     const tile = section => card => card.pr ? add(`rail-pr-${card.key}`, "rail-pr", () => this.prTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card), null, card, section)
       : add(`rail-agent-${card.key}`, "rail-agent", () => this.agentTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card), null, card, section);

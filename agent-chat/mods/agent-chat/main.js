@@ -1890,15 +1890,16 @@ export default class AgentChat extends View {
     saveFiles(this.filesAt, list, storage());
   }
 
-  sendChat(cx, read = false) {
+  sendChat(cx, asked = null) {
     if (this.plainBox(cx)) return;
-    if (!read && !this.chat.machine && !this.commands && this.diskRead) {
-      const disk = this.diskRead;
-      disk.catch(() => null).then(() => this.pump.later((cx) => this.sendChat(cx, true)));
-      return;
-    }
     const written = this.box.value();
     const files = this.files;
+    if (asked && (asked.written !== written || JSON.stringify(asked.files) !== JSON.stringify(files))) return;
+    if (!asked && !this.chat.machine && !this.commands && this.diskRead) {
+      const disk = this.diskRead;
+      disk.catch(() => null).then(() => this.pump.later((cx) => this.sendChat(cx, { written, files })));
+      return;
+    }
     const outbox = this.outbox;
     if (!withPaths(written, files).trim()) return;
     if (endsSession(written)) return this.stopSession(cx);

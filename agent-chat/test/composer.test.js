@@ -242,6 +242,55 @@ test("splitFences reads a list item's fence with CRLF line endings, where a line
   assert.equal(openFence("- ```\r\n\r\n  x\r"), true);
 });
 
+test("a tab-indented line under a list item's fence counts to the next multiple of four columns, so it stays inside an open fence and Enter there adds a line", () => {
+  assert.equal(openFence("- ```\n\tnpm i"), true);
+  assert.equal(openFence("1. ```\n  \tx"), true, "two spaces and a tab reach column four, past the item's three");
+  assert.equal(openFence("- ```\n\t  ```"), true, "a fence line six columns in sits four columns into the item, so it is code and not a close");
+  assert.equal(openFence("- ```\n\tx\nprose"), false, "a line indented less than the item's text still ends the fence");
+  assert.deepEqual(afterEnter("- ```\n\tnpm i", "- ```\n\tnpm i\n", at(13), false), { act: "keep" });
+  assert.deepEqual(opensBlock("- ```\n\tx\n```", at(12)), { before: "- ```\n\tx", code: "", after: "" }, "backticks back at the margin end the item's fence and open a block");
+  assert.equal(opensBlock("- ```\n\tx\n  ```", at(14)), null, "backticks that close the item's fence open no block");
+});
+
+test("a tab-indented line under a list item's fence stays inside a closed fence, and a tab-indented closing fence closes it, so the block after it is drawn", () => {
+  const inside = "- ```\n\tx\n  ```\n```\ny\n```";
+  assert.deepEqual(pieces(inside), [["text", "- ```\n\tx\n  ```", false], ["code", "y", "```", "```"], ["text", "", false]]);
+  assert.equal(joinParts(splitFences(inside)), inside);
+  assert.equal(openFence("- ```\n  x\n\t```"), false, "a tab reaches past the item's two columns and leaves a closing fence");
+  assert.equal(openFence("1. ```\n   x\n\t```"), false, "a tab reaches past the item's three columns and leaves a closing fence");
+  assert.equal(openFence("- ```\n  x\n\t```\n\tmore"), false, "the line after the close is plain");
+});
+
+test("a fence that starts on a continuation line of a list item and is never closed ends with the item, so Enter in plain text after it sends", () => {
+  const text = "- step:\n  ```\n  npm i\nthen restart";
+  assert.equal(openFence(text), false);
+  assert.deepEqual(afterEnter(text, `${text}\n`, at(text.length + 1), false), { act: "send", text });
+  assert.equal(openFence("- step:\n  ```\n  npm i"), true, "inside the item the fence is still open");
+  assert.equal(openFence("- step:\n  ```\n\n  npm i"), true, "a blank line stays in the item");
+  assert.equal(openFence("- step:\n  ```\n\tnpm i"), true, "a tab-indented line stays in the item");
+  assert.deepEqual(afterEnter("- step:\n  ```\n  npm i", "- step:\n  ```\n  npm i\n", at(22), false), { act: "keep" });
+  assert.deepEqual(splitFences(text), [{ kind: "text", text, keep: false, from: 0 }]);
+  assert.deepEqual(opensBlock(`${text}\n\`\`\``, at(text.length + 4)), { before: text, code: "", after: "" });
+  const nested = "1. a\n   - b\n     ```\n     x\n   c";
+  assert.equal(openFence(nested), false, "a line back at the outer item's text ends the inner item's fence");
+  assert.equal(openFence(`${nested}\n   \`\`\`\n   y\nz`), false, "a fence on the outer item's continuation line ends with that item");
+  assert.equal(openFence(`${nested}\n   \`\`\`\n   y`), true);
+});
+
+test("a fence that starts on a continuation line of a list item and is closed is still drawn as a block, and each text joins back to the exact input", () => {
+  const cases = {
+    "- step:\n  ```\n  npm i\n  ```\nthen restart": [["text", "- step:", false], ["code", "  npm i", "  ```", "  ```"], ["text", "then restart", false]],
+    "- step:\n  ```sh\n  npm i\nnpm run\n  ```\nthen": [["text", "- step:", false], ["code", "  npm i\nnpm run", "  ```sh", "  ```"], ["text", "then", false]],
+    "- a\n  ```\n  x\n  ```\n- b\n  ```\n  y\nthen restart": [["text", "- a", false], ["code", "  x", "  ```", "  ```"], ["text", "- b\n  ```\n  y\nthen restart", false]],
+  };
+  for (const [text, want] of Object.entries(cases)) {
+    assert.deepEqual(pieces(text), want, JSON.stringify(text));
+    assert.equal(joinParts(splitFences(text)), text, JSON.stringify(text));
+  }
+  const unclosed = "- a\n  ```\n  x\n  ```\n- b\n  ```\n  y\nthen restart";
+  assert.equal(openFence(unclosed), false, "the second item's fence ends with that item");
+});
+
 test("joinParts leaves a list item's open fence as typed when the block below ends it, and closes it at the item's indent when the block's fence line would stay inside it", () => {
   assert.equal(joinParts([{ kind: "text", text: "- ```" }, { kind: "code", text: "x" }, { kind: "text", text: "" }]), "- ```\n```\nx\n```");
   const indented = joinParts([{ kind: "text", text: "- ```" }, { kind: "code", text: "x", fence: { open: "  ```", close: "  ```" } }, { kind: "text", text: "" }]);

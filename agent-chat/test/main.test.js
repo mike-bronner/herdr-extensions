@@ -11467,6 +11467,92 @@ test("a send that waits on the command list read, and runs after a ! comes to th
   assert.equal(below.released, true);
 });
 
+const readHeld = (view) => {
+  let finish;
+  view.commands = null;
+  view.diskRead = new Promise((resolve) => (finish = resolve));
+  return () => finish();
+};
+
+test("a send that waits on the command list read sends nothing when the text changes before the read ends, leaves the draft as typed, and the next Enter sends the new text", async () => {
+  const { view, cx } = await sessionPane();
+  const finish = readHeld(view);
+  typeIn("Hello", cx);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(inboxOf(), [], "the send waits on the read");
+  typeIn("Hello there", cx);
+  finish();
+  await settle();
+  assert.deepEqual(inboxOf(), [], "the waiting send belongs to the text it was asked for");
+  assert.deepEqual([view.box.value(), saved.get(draftKey(SESSION_ID)), blockShape(view)], ["Hello there", "Hello there", [["text", "Hello there"]]]);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  assert.equal(inboxCommand(inboxOf()[0]).text, "Hello there");
+});
+
+test("a send that waits on the command list read sends nothing when the attachments change before the read ends, and keeps the text and the new attachments", async () => {
+  const { view, cx } = await sessionPane();
+  const finish = readHeld(view);
+  view.setFiles(["/work/a.md"]);
+  typeIn("Look", cx);
+  pressEnter(cx);
+  await settle();
+  view.setFiles(["/work/a.md", "/work/b.md"]);
+  finish();
+  await settle();
+  assert.deepEqual(inboxOf(), []);
+  assert.deepEqual([view.box.value(), view.files, storedFiles()], ["Look", ["/work/a.md", "/work/b.md"], ["/work/a.md", "/work/b.md"]]);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  assert.deepEqual([inboxCommand(inboxOf()[0]).text, inboxCommand(inboxOf()[0]).paths], ["Look", ["/work/a.md", "/work/b.md"]]);
+});
+
+test("a send that waits on the command list read sends the message when the attachments are set again with the same files", async () => {
+  const { view, cx } = await sessionPane();
+  const finish = readHeld(view);
+  view.setFiles(["/work/a.md"]);
+  typeIn("Look", cx);
+  pressEnter(cx);
+  await settle();
+  view.setFiles(["/work/a.md"]);
+  finish();
+  await until(() => inboxOf().length === 1);
+  assert.deepEqual([inboxCommand(inboxOf()[0]).text, inboxCommand(inboxOf()[0]).paths], ["Look", ["/work/a.md"]]);
+});
+
+test("a send that waits on the command list read, when a ! typed at the front turns the box into plain text before the read ends, sends nothing, and only the next send goes to the shell", async () => {
+  const { view, cx } = await sessionPane();
+  const [text] = await shellBox(view, cx);
+  const finish = readHeld(view);
+  clickOn("chat-compose-send", cx);
+  await settle();
+  typeOn(text, "!Run:", cx, 1);
+  await until(() => view.box.parts.length === 1);
+  finish();
+  await settle();
+  isPlainShell(view);
+  draw(view);
+  clickOn("chat-compose-send", cx);
+  await sentToShell();
+});
+
+test("text typed between two Enters that arrive while pasted fenced text is cut into blocks stays in the box, and nothing is sent", async () => {
+  const { view, cx } = await sessionPane();
+  const [first] = blockStates(view);
+  const pasted = "See:\n```js\nx\n```";
+  typeIn(pasted, cx);
+  pressEnter(cx, {}, first);
+  typeOn(first, `${pasted}\ny`, cx);
+  pressEnter(cx, {}, first);
+  await until(() => view.box.parts.length === 3);
+  await settle();
+  assert.deepEqual(inboxOf(), []);
+  assert.deepEqual(blockShape(view), [["text", "See:"], ["code", "x"], ["text", "y"]]);
+  assert.equal(view.box.value(), `${pasted}\ny`);
+  assert.equal(saved.get(draftKey(SESSION_ID)), `${pasted}\ny`);
+});
+
 test("two Enters that arrive while pasted fenced text is cut into blocks send nothing and leave the value and the draft exactly as pasted", async () => {
   const { view, cx } = await sessionPane();
   const [first] = blockStates(view);

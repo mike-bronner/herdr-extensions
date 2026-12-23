@@ -260,9 +260,13 @@ that contract.
     line between them, and a fence that starts on a list item's line. The
     list item's fence ends where the item ends, as in CommonMark: at its
     closing fence, or at the first line that is not blank and is indented
-    less than the item's text. Enter inside it adds a line. That line ends
-    the fence, so it can open a fence of its own, and Enter in plain text
-    after it sends.
+    less than the item's text. A tab counts to the next multiple of four
+    columns. Enter inside the fence adds a line. The less-indented line
+    that ends the fence is read again as a line of its own, so it can open
+    a fence of its own, and Enter in plain text after it sends.
+  - A fence that starts on a later line of a list item, indented under the
+    item's text, shows as a code block once it is complete. While it has
+    no closing fence, it ends where the item ends, in the same way.
   - A message that starts with `!` runs in a shell, so the box never draws
     a block in it. When the message comes to start with `!` while blocks
     are in the box, by typing, by Backspace, by paste or by a message put
@@ -271,6 +275,11 @@ that contract.
     change, by Enter, by **Send** or after the command list is read,
     sends nothing and turns the box into plain text itself. The next send
     goes to the shell.
+  - A send made while the command list is still being read waits for the
+    read to end. It sends only the text and attachments it was asked to
+    send. If the box or its attachments change while it waits, it sends
+    nothing and leaves the draft as it stands, and only a new Enter or
+    **Send** sends.
   - Backspace in an empty code block removes the block and puts the
     cursor back in the text where the block was.
   - The box keeps an unsent draft and its attachments for each session.

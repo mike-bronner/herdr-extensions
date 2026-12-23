@@ -503,6 +503,19 @@ test("two Enters that would send, waiting while the box changes shape, both have
   assert.deepEqual([shape(shell), shell.parts[0].state.range], [[["text", "!a\n```\nx\n```"]], { start: 2, end: 2 }]);
 });
 
+test("text typed between two Enters that would send, waiting while the box changes shape, stays, and only the second Enter's new line is taken out", () => {
+  const blocks = new Blocks(fake([]), "");
+  const pasted = "See:\n```js\nx\n```";
+  typed(blocks, pasted);
+  const part = blocks.parts[0];
+  enter(blocks, part);
+  typed(blocks, `${pasted}\ny`);
+  assert.deepEqual(enter(blocks, part), { now: `${pasted}\ny\n`, text: `${pasted}\ny`, at: pasted.length + 2 });
+  assert.equal(blocks.unfold(part), true);
+  assert.equal(blocks.value(), `${pasted}\ny`);
+  assert.deepEqual(shape(blocks), [["text", "See:"], ["code", "x"], ["text", "y"]]);
+});
+
 test("an Enter that adds a line, by Shift, in a code part or inside an open fence, keeps its new line when the box changes shape", () => {
   const blocks = new Blocks(fake([]), "");
   typed(blocks, "a\n```\nx\n```");

@@ -9,26 +9,64 @@ export const boxKey = (event) => ({ [PICK_KEY]: "pick", [CLEAR_KEY]: "clear", [B
 const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)\r?$/;
 const ITEM = /^(?: *(?:[-+*]|\d{1,9}[.)]) +)+/;
 
+const width = (line) => {
+  let col = 0;
+  for (const c of line) {
+    if (c === " ") col += 1;
+    else if (c === "\t") col += 4 - (col % 4);
+    else break;
+  }
+  return col;
+};
+
+const strip = (line, cols) => {
+  let col = 0;
+  let i = 0;
+  while (col < cols && (line[i] === " " || line[i] === "\t")) {
+    col += line[i] === "\t" ? 4 - (col % 4) : 1;
+    i += 1;
+  }
+  return " ".repeat(Math.max(0, col - cols)) + line.slice(i);
+};
+
+const listAt = (line, list) => {
+  if (!/\S/.test(line)) return list;
+  const kept = list.filter((col) => col <= width(line));
+  const item = ITEM.exec(line)?.[0].length;
+  return item ? [...kept, item] : kept;
+};
+
 const opener = (line) => {
   const item = ITEM.exec(line)?.[0].length ?? 0;
   const m = FENCE.exec(line.slice(item));
   return m && !(m[2][0] === "`" && m[3].includes("`")) ? { mark: m[2][0], size: m[2].length, item } : null;
 };
 
-const ends = (line, open) => open.item > 0 && /\S/.test(line) && /^ */.exec(line)[0].length < open.item;
+const ends = (line, open) => open.item > 0 && /\S/.test(line) && width(line) < open.item;
 
 const closes = (line, open) => {
-  const m = FENCE.exec(line.slice(Math.min(open.item, /^ */.exec(line)[0].length)));
+  const m = FENCE.exec(strip(line, open.item));
   return Boolean(m) && m[2][0] === open.mark && m[2].length >= open.size && !m[3].trim();
 };
 
+const openAt = (lines, i, list) => {
+  const open = opener(lines[i]);
+  return open && !open.item && list.length && !lines.slice(i + 1).some((line) => closes(line, open)) ? { ...open, item: list.at(-1) } : open;
+};
+
 function fenceOf(text) {
+  const lines = String(text ?? "").split("\n");
   let open = null;
-  for (const line of String(text ?? "").split("\n")) {
+  let list = [];
+  lines.forEach((line, i) => {
     if (open && ends(line, open)) open = null;
-    if (!open) open = opener(line);
-    else if (closes(line, open)) open = null;
-  }
+    if (open) {
+      if (closes(line, open)) open = null;
+      return;
+    }
+    list = listAt(line, list);
+    open = openAt(lines, i, list);
+  });
   return open;
 }
 
@@ -88,11 +126,13 @@ export function splitFences(text) {
   };
   const parts = [];
   let open = null;
+  let list = [];
   let from = 0;
   lines.forEach((line, i) => {
     if (open && ends(line, open)) open = null;
     if (!open) {
-      const fence = opener(line);
+      list = listAt(line, list);
+      const fence = openAt(lines, i, list);
       open = fence && { ...fence, at: i };
       return;
     }

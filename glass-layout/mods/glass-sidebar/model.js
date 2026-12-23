@@ -308,20 +308,29 @@ export function usageRings(saved = shared(RINGS)) {
   });
 }
 
+export const STAMPS = "glass-sidebar.stamps";
+const stampsOf = (saved = shared(STAMPS)) => saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+export const stampOf = (key, saved) => Number.isInteger(stampsOf(saved)[key]) ? stampsOf(saved)[key] : 0;
+
+export function save(key, value) {
+  setShared(key, value);
+  const stamps = stampsOf();
+  setShared(STAMPS, { ...stamps, [key]: stampOf(key, stamps) + 1 });
+}
+
 export class Kept {
   constructor(make) {
     this.make = make;
-    this.text = undefined;
+    this.kept = null;
     this.made = 0;
   }
 
-  of(raw) {
-    const text = JSON.stringify(raw) ?? "";
-    if (text !== this.text) {
-      this.made++;
-      [this.text, this.value] = [text, this.make(raw)];
-    }
-    return this.value;
+  of(stamp, read) {
+    if (this.kept?.stamp === stamp) return this.kept.value;
+    const value = this.make(read());
+    this.made++;
+    this.kept = { stamp, value };
+    return value;
   }
 }
 
