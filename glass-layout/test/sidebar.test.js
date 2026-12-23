@@ -285,18 +285,19 @@ globalThis.rowsView = () => {
   return Math.max(floor, area - blockIn(logs, STACK) - blockIn(logs, BELOW));
 };
 
+function render(view) {
+  if (globalThis.drawn === view && globalThis.logs) priorLogs.set(view, globalThis.logs);
+  Object.assign(globalThis, { drawn: view, ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tips: new Map(), tracked: [], logs: new Map(), hovers: new Map(), outs: new Map(), moves: new Map() });
+  return view.render();
+}
+
 function draw(view) {
-  for (let n = 0; ; n++) {
-    assert.ok(n < 4, "a redraw repeats without end");
-    if (globalThis.drawn === view && globalThis.logs) priorLogs.set(view, globalThis.logs);
-    Object.assign(globalThis, { drawn: view, ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tips: new Map(), tracked: [], logs: new Map(), hovers: new Map(), outs: new Map(), moves: new Map() });
-    const out = view.render(), area = globalThis.viewport, sized = globalThis.logs.get(AREA)?.find(([k]) => k === "on_size_change")?.[1];
-    if (!sized || !(area > 0) || areaSeen.get(view) === area) return out;
-    areaSeen.set(view, area);
-    const cx = { notified: 0, notify() { cx.notified++; } };
-    sized({ width: 240, height: area }, cx);
-    if (!cx.notified) return out;
-  }
+  const out = render(view), area = globalThis.viewport, sized = globalThis.logs.get(AREA)?.find(([k]) => k === "on_size_change")?.[1];
+  if (!sized || !(area > 0) || areaSeen.get(view) === area) return out;
+  areaSeen.set(view, area);
+  const cx = { notified: 0, notify() { cx.notified++; } };
+  sized({ width: 240, height: area }, cx);
+  return cx.notified ? render(view) : out;
 }
 
 const eventCx = () => { const cx = { stop_propagation() {}, notify() {}, open_url: (url) => opened.push(url), write_to_clipboard: (text) => copied.push(text), spawn: (task) => task(cx) }; return cx; };
@@ -9136,7 +9137,7 @@ const laidOut = (view) => {
   return childrenOf(ROWS).map((el) => {
     const id = idOf(el), h = headingOf(id) ? 30 : 60;
     el.__log.find(([k]) => k === "on_size_change")[1]({ width: 240, height: h }, counting());
-    const at = { id, heading: headingOf(id), top, bottom: top + marginOf(el) + h };
+    const at = { id, heading: headingOf(id), top, bottom: top + marginOf(el) + h, joined: marginOf(el) < 0 };
     top = at.bottom + gap;
     return at;
   });
@@ -9581,10 +9582,15 @@ const seenAt = (id, h) => {
   const s = onScreen().get(id), { up, down } = room();
   return s !== undefined && s + h > up && s < globalThis.viewport - down;
 };
+const cardSpans = (rows) => rows.filter((r) => !r.heading).reduce((cards, r) => {
+  if (r.joined && cards.length) cards.at(-1).push(r);
+  else cards.push([r]);
+  return cards;
+}, []).map((parts) => ({ id: parts[0].id, last: parts.at(-1).id, top: parts[0].top, h: parts.at(-1).bottom - parts[0].top }));
 const contiguous = (part, names) => part.length === 0 || names.join("|").includes(part.join("|"));
 const headingAbove = (rows, r, lead) => rows.filter((h) => h.heading && h.top < r.top).at(-1)?.heading ?? lead;
 
-test("in a window too short for every heading and a card, the fixed places keep the headings next to the cards on screen in section order, every card stays where the plain list puts it, and no redraw repeats", async () => {
+test("in a window too short for every heading and a card, the fixed places keep the headings next to the cards on screen in section order, every card stays where the plain list puts it, and the same short height sent again asks for no redraw", async () => {
   const { view, lead, names, rows } = await fixedPlaces();
   globalThis.viewport = 150;
   const end = rows.at(-1).bottom + 8 - 150;
@@ -9601,12 +9607,16 @@ test("in a window too short for every heading and a card, the fixed places keep 
     if (seen.length && top.length && !rows.some((h) => h.heading && list.includes(h.heading) && h.top < seen[0].top)) assert.equal(top.at(-1), headingAbove(rows, seen[0], lead), why);
     if (seen.length && bottom.length) assert.equal(bottom[0], names[Math.max(names.indexOf(list.at(-1)), names.indexOf(headingAbove(rows, seen.at(-1), lead))) + 1], why);
     flowMatches(rows, why);
-    const moved = counting();
+    const moved = counting(), resized = counting();
     handlerOf(ROWS, "on_mouse_move")({}, moved);
-    assert.equal(moved.notified, 0, why);
+    handlerOf(AREA, "on_size_change")({ width: 240, height: 150 }, resized);
+    assert.equal(moved.notified + resized.notified, 0, why);
     const was = places(names);
-    draw(view);
+    render(view);
     assert.deepEqual(places(names), was, why);
+    const again = counting();
+    handlerOf(AREA, "on_size_change")({ width: 240, height: 150 }, again);
+    assert.equal(again.notified, 0, why);
   }
   assert.ok(capped > 0);
 });
@@ -9615,16 +9625,18 @@ test("after the window shrinks in one step below all the headings together, and 
   for (const squeeze of ["zero", "padding"]) {
     globalThis.squeeze = squeeze;
     const { view, rows, names, lead } = await fixedPlaces();
-    const fullest = (y) => { globalThis.scrollY = y; draw(view); return room().up + room().down; };
-    const end = rows.at(-1).bottom + 8 - SCREEN, ys = Array.from({ length: Math.floor(end / 10) + 1 }, (_, i) => i * 10);
-    fullest(ys.reduce((a, b) => (fullest(b) > fullest(a) ? b : a)));
+    globalThis.scrollY = rows.find((r) => r.heading === "section-working").top + 20;
+    draw(view);
+    assert.deepEqual([lead, names], ["section-blocked", ["section-done", "section-working", "away", "others"]], squeeze);
+    assert.deepEqual([places(names).top, places(names).bottom], [["section-done", "section-working"], ["others"]], squeeze);
     assert.ok(room().up + room().down + 60 + 2 * styleOf(ROWS, "pt") > 120, squeeze);
     globalThis.viewport = 120;
     draw(view);
     const { up, down } = room(), shown = names.filter((id) => stacked(id) || under(id) || clear(`fold-${id}`, 30));
+    assert.deepEqual([places(names).top, places(names).bottom], [["section-working"], []], squeeze);
     assert.ok(120 - up - down >= 60 + 2 * styleOf(ROWS, "pt"), squeeze);
     assert.ok(rows.some((r) => !r.heading && seenAt(r.id, 60)), squeeze);
-    assert.ok(shown.length > 0 && stuck(lead), squeeze);
+    assert.ok(shown.includes("section-working") && stuck(lead), squeeze);
     for (const id of [lead, ...names]) assert.ok(globalThis.ids.filter((x) => x === id).length <= 1, `${squeeze} ${id}`);
     const fresh = await mount();
     globalThis.unlaid = true;
@@ -9632,6 +9644,7 @@ test("after the window shrinks in one step below all the headings together, and 
     draw(fresh.view);
     globalThis.unlaid = false;
     const left = 120 - room().up - room().down;
+    assert.deepEqual([leadIn(), places(names).top, places(names).bottom], ["section-blocked", [], ["section-working"]], `${squeeze} first draw`);
     assert.ok(left >= 60 + 2 * styleOf(ROWS, "pt"), `${squeeze} first draw`);
     for (const el of childrenOf(ROWS)) el.__log.find(([k]) => k === "on_size_change")?.[1]({ width: 240, height: headingOf(idOf(el)) ? 30 : 60 }, counting());
     draw(fresh.view);
@@ -9665,7 +9678,8 @@ test("with an Other panes card taller than the list area, unfolded and then fold
   store.set(SEARCH, loaded(6));
   const rows = laidOut(view), names = rows.filter((r) => r.heading).map((r) => r.heading), lead = leadIn();
   const big = rows.filter((r) => r.id === "seg-line-s9" || /^seg-row-q/.test(r.id)), tall = big.at(-1).bottom - big[0].top;
-  const area = (names.length + 1) * ROOM + 60 + 2 * styleOf(ROWS, "pt") + 20;
+  const fits = Math.max(...cardSpans(rows).filter((c) => c.id !== big[0].id).map((c) => c.h));
+  const area = (names.length + 1) * ROOM + fits + 2 * styleOf(ROWS, "pt") + 20;
   assert.ok(names.includes("others") && tall > area, `${tall} ${area}`);
   globalThis.viewport = area;
   const check = (why, end) => {
@@ -9685,6 +9699,42 @@ test("with an Other panes card taller than the list area, unfolded and then fold
   draw(view);
   assert.ok(shut("others"));
   check("folded", rows.find((r) => r.heading === "others").bottom + 8);
+});
+
+test("beside an Other panes card taller than the list, a second Other panes card that fits shows whole between the fixed headings, reached by scrolling and by the keyboard, in a list too short for every heading and that card", async () => {
+  split();
+  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
+  liveSpaces.push({ id: "s9", name: "big", active: false, machine: null, folder: "/big", tabs: [{ id: "t-s9", active: true }] });
+  liveSpaces.push({ id: "s10", name: "mid", active: false, machine: null, folder: "/mid", tabs: [{ id: "t-s10", active: true }] });
+  for (let i = 0; i < 16; i++) livePanes.push(pane(`q${i}`, "t-s9", { cwd: "/big", branch: null }));
+  for (let i = 0; i < 4; i++) livePanes.push(pane(`r${i}`, "t-s10", { cwd: "/mid", branch: null }));
+  store.set("glass-sidebar.open", ["s9", "s10"]);
+  const { view, focus } = await mount();
+  store.set(SEARCH, loaded(6));
+  const rows = laidOut(view), names = rows.filter((r) => r.heading).map((r) => r.heading), cards = cardSpans(rows);
+  const big = cards.find((c) => c.id === "seg-line-s9"), mid = cards.find((c) => c.id === "seg-line-s10");
+  const area = mid.h + 2 * styleOf(ROWS, "pt") + 2 * ROOM;
+  assert.equal(mid.last, "seg-row-r3");
+  assert.ok(big.h > area && mid.h === Math.max(...cards.filter((c) => c !== big).map((c) => c.h)), `${big.h} ${mid.h}`);
+  assert.ok((names.length + 1) * ROOM + mid.h + 2 * styleOf(ROWS, "pt") > area, `${names.length}`);
+  globalThis.viewport = area;
+  let whole = 0;
+  for (let y = 0; y <= rows.at(-1).bottom + 8 - area; y++) {
+    globalThis.scrollY = y;
+    draw(view);
+    if (clear(mid.id, mid.h)) whole++;
+  }
+  assert.ok(whole > 0);
+  globalThis.scrollY = 0;
+  focus.focus();
+  draw(view);
+  for (let i = 0; i < 200 && globalThis.tracked[0] !== "row-r3"; i++) {
+    const asked = globalThis.scrolled.length;
+    press(view, "down");
+    if (globalThis.scrolled.length > asked) likeGpui(view);
+  }
+  assert.deepEqual(globalThis.tracked, ["row-r3"]);
+  assert.ok(clear(mid.id, mid.h));
 });
 
 test("the list draws its parts in order: the filter row, the first heading, then the list area with the headings scrolled past, the cards and the headings below, then the usage rings", async () => {

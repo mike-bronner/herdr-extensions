@@ -1100,10 +1100,10 @@ export default class GlassSidebar extends View {
     const runs = new Map();
     for (let i = 0, j = 0; i < items.length; i = ++j) {
       while (items[i].card !== undefined && items[j + 1]?.card === items[i].card) j++;
-      if (!items[i].heading) runs.set(items[i].section, Math.max(runs.get(items[i].section) ?? 0, span(i, j)));
+      if (!items[i].heading) (runs.get(items[i].section) ?? runs.set(items[i].section, []).get(items[i].section)).push(span(i, j));
     }
-    if (stick) this.tallest = new Map([lead, ...items].filter(it => it?.heading).map(it => [it.section, it.shut ? this.tallest.get(it.section) ?? 0 : runs.get(it.section) ?? 0]));
-    const tallest = Math.max(0, ...[runs.get(undefined) ?? 0, ...(stick ? this.tallest.values() : runs.values())].filter(h => h + 2 * pad <= area + EPS));
+    if (stick) this.tallest = new Map([lead, ...items].filter(it => it?.heading).map(it => [it.section, it.shut ? this.tallest.get(it.section) ?? [] : runs.get(it.section) ?? []]));
+    const tallest = [runs.get(undefined) ?? [], ...(stick ? this.tallest.values() : runs.values())].flat().reduce((most, h) => h + 2 * pad <= area + EPS ? Math.max(most, h) : most, 0);
     const config = stacking(stick ? items.flatMap((it, i) => it.heading ? [i] : []) : [], starts, sizes, gap, area, tallest + 2 * pad);
     const fixedIn = (c, i) => c.top.includes(i) || c.bottom.includes(i), here = config(now);
     const key = folding ? reveal : items[want] && !fixedIn(here, want) ? want : null;
