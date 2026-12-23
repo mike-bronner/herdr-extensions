@@ -4,7 +4,7 @@ import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCo
 import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
-import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf } from "./pulls.js";
+import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, withFacts } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
 import { HOSTED, withChats } from "./chats.js";
 import { CLONES, Clones, Matches, OPENING, SETTLE, clonesOf, localOf, openPull, plain, question, spaceAt, usable, worktreeRoot, worktreeable } from "./clones.js";
@@ -995,8 +995,8 @@ export default class GlassSidebar extends View {
   dress(pr, { faces, details }) {
     if (!pr) return pr;
     this.dressed++;
-    const seen = detailOf(details, pr.url);
-    return { ...pr, ...seen, authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: pr.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
+    const { facts, ...seen } = detailOf(details, pr.url), known = withFacts(pr, facts);
+    return { ...known, ...seen, authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: known.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
   }
 
   order(data, folds = new Set()) {

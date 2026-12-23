@@ -71,7 +71,7 @@ const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull: readBranch, readSearch, searchOf, BRANCH: BRANCH_QUERY, branchArgs } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf, withFacts } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -203,30 +203,34 @@ beforeEach(() => {
         disk.set(args[args.indexOf("--output") + 1], new Uint8Array(bytes));
         return { code: 0, stdout: "", stderr: "" };
       }
-      if (command === "gh" && args[3] === `query=${BRANCH_QUERY}`) {
-        asks.push([args, options]);
-        const head = args.find((a) => a.startsWith("branch="))?.slice(7);
-        return { code: 0, stdout: JSON.stringify(branchAnswer(prs[head] ?? [])), stderr: "" };
-      }
       const paged = Object.keys(PAGES).find((k) => args[3] === `query=${PAGES[k]}`);
       if (command === "gh" && args[0] === "api" && paged) {
         pages.push([paged, args, options]);
         const from = Number(args.find((a, i) => args[i - 1] === "-f" && a.startsWith("after="))?.slice(6) ?? 0);
         return { code: 0, stdout: JSON.stringify({ data: { page: githubPage(paged, from) } }), stderr: "" };
       }
-      if (command === "gh" && args[0] === "api" && ![QUERY, BRANCH_QUERY].some((q) => args[3] === `query=${q}`)) {
+      if (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}`) {
         lookups.push([args, options]);
         const asked = args.filter((a, i) => args[i - 1] === "-f" && /^i\d+=/.test(a)).map((a) => a.split("=")[1]);
         const part = (i) => args[3].split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)) ?? "";
+        const factsOf = (id) => {
+          const p = [...Object.values(prs).flat().map(asNode), ...found.mine, ...found.review].find((one) => one?.id === id);
+          return p && { author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits };
+        };
         const answered = (id, i) => {
-          const { starters, ...rest } = threads[id] ?? {};
-          return threads[id] ? { ...rest, ...(starters && part(i).includes("starters: reviewThreads(") && { starters }) } : null;
+          const { starters, ...rest } = threads[id] ?? {}, facts = factsOf(id);
+          return threads[id] || facts ? { ...facts, ...rest, ...(starters && part(i).includes("starters: reviewThreads(") && { starters }) } : null;
         };
         return { code: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((id, i) => [`p${i}`, answered(id, i)])) }), stderr: "" };
       }
       if (command === "gh" && args[0] === "api") {
         searches.push([args, options]);
         return { code: 0, stdout: JSON.stringify({ data: { viewer: { login: found.me }, mine: githubPage("mine", 0), review: githubPage("review", 0) } }), stderr: "" };
+      }
+      if (command === "gh") {
+        asks.push([args, options]);
+        const head = args.find((a) => a.startsWith("--head="))?.slice(7);
+        return { code: 0, stdout: JSON.stringify(prs[head] ?? []), stderr: "" };
       }
       looks.push([command, args, options]);
       return gitAnswer(args, repos[options.cwd]);
@@ -1064,8 +1068,6 @@ const whole = (list) => (Array.isArray(list) ? { totalCount: list.length, nodes:
 const asNode = (p) => p && typeof p === "object" ? { ...p, latestReviews: whole(p.latestReviews), latestOpinionatedReviews: whole(p.latestOpinionatedReviews ?? []),
   reviewRequests: whole(Array.isArray(p.reviewRequests) ? p.reviewRequests.map((r) => ({ requestedReviewer: r })) : p.reviewRequests), assignees: whole(p.assignees),
   closingIssuesReferences: { nodes: p.closingIssuesReferences }, commits: { nodes: [{ commit: { statusCheckRollup: Array.isArray(p.statusCheckRollup) ? { contexts: whole(p.statusCheckRollup.map(asRun)) } : {} } }] } } : p;
-const branchAnswer = (list) => ({ data: { repository: { pullRequests: { nodes: list.map(asNode) } } } });
-const readPull = (text, branch) => readBranch(JSON.stringify(branchAnswer(JSON.parse(text))), branch);
 const node = (number, extra = {}) => {
   const { reviewRequests = [{ __typename: "User", login: "mike" }], ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
   return asNode({ ...rest, reviewRequests });
@@ -1172,14 +1174,15 @@ test("only an open pull request from this repo whose head is the branch counts, 
   assert.equal(one([open(1, { isDraft: "yes" })]), null);
   for (const title of [undefined, null, "", "  ", 7]) assert.equal(one([open(1, { title })]), null, JSON.stringify(title));
   assert.equal(one([]), null);
-  for (const bad of ["{}", "[]", JSON.stringify({ data: { repository: { pullRequests: {} } } }), "not json"]) assert.throws(() => readBranch(bad, "feature"), bad);
+  assert.throws(() => readPull("{}", "feature"));
+  assert.throws(() => readPull("not json", "feature"));
 });
 
 const run_ = (conclusion, status = "COMPLETED") => ({ __typename: "CheckRun", status, conclusion });
 const context = (state) => ({ __typename: "StatusContext", state });
 
 test("a pull request's checks pass only when every check and status passed, fail when any failed, run while any is unfinished, are none with a list read empty, and are unknown when no list was read", () => {
-  const checks = (statusCheckRollup) => readPull(JSON.stringify([open(1, { statusCheckRollup })]), "feature").checks;
+  const checks = (statusCheckRollup) => readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { statusCheckRollup })] } })).mine[0].checks;
   assert.equal(checks([run_("SUCCESS"), run_("SKIPPED"), run_("NEUTRAL"), context("SUCCESS")]), "passing");
   for (const failed of [run_("FAILURE"), run_("TIMED_OUT"), run_("CANCELLED"), run_("ACTION_REQUIRED"), run_("STARTUP_FAILURE"), context("FAILURE"), context("ERROR")]) {
     assert.equal(checks([run_("SUCCESS"), failed, run_(null, "IN_PROGRESS")]), "failing", JSON.stringify(failed));
@@ -1219,11 +1222,9 @@ test("gh is asked only to list open pull requests, once per repo and branch on t
   liveSpaces[1].machine = "studio";
   const { tick } = await mount();
   await tick();
-  assert.ok(asks.every(([args]) => args.join(" ") === branchArgs(args.at(-1).slice(7)).join(" ")));
-  assert.match(BRANCH_QUERY, /pullRequests\(states: OPEN, headRefName: \$branch/);
-  assert.doesNotMatch(BRANCH_QUERY, /\b(mutation|subscription)\b/i);
-  assert.deepEqual(asks.map(([args, { cwd, on }]) => [args.find((a) => a.startsWith("branch=")), cwd, on]).sort(), [
-    ["branch=feature", "/wt/shop/feature", "studio"], ["branch=main", "/r/shop", null],
+  assert.ok(asks.every(([args]) => args[0] === "pr" && args[1] === "list" && args.includes("--state") && args[args.indexOf("--state") + 1] === "open"));
+  assert.deepEqual(asks.map(([args, { cwd, on }]) => [args.find((a) => a.startsWith("--head=")), cwd, on]).sort(), [
+    ["--head=feature", "/wt/shop/feature", "studio"], ["--head=main", "/r/shop", null],
   ]);
   Date.now = () => NOW + EVERY - 1;
   await tick();
@@ -1249,7 +1250,7 @@ test("a checkout whose only pane is a mod pane with no branch of its own asks gh
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const ask = asks.find(([args]) => args.includes("branch=login-flow-overhaul"));
+  const ask = asks.find(([args]) => args.includes("--head=login-flow-overhaul"));
   assert.ok(ask);
   assert.equal(ask[1].cwd, "/wt/shop/login");
   const card = "card-space:s3";
@@ -1282,7 +1283,7 @@ test("a gh call that has not answered for one branch holds back no other branch'
   prs.main = [open(7, { headRefName: "main" })];
   prs.feature = [open(412)];
   globalThis.host.exec = ((real) => async (command, args, options) => {
-    if (command !== "gh" || !args.includes("branch=main")) return real(command, args, options);
+    if (command !== "gh" || !args.includes("--head=main")) return real(command, args, options);
     asks.push([args, options]);
     return new Promise(() => {});
   })(globalThis.host.exec);
@@ -1294,23 +1295,29 @@ test("a gh call that has not answered for one branch holds back no other branch'
   assert.ok(!Object.hasOwn(store.get(PULLS), headKey(SHOP, "main")));
   Date.now = () => NOW + EVERY;
   await tick();
-  const heads = asks.map(([args]) => args.find((a) => a.startsWith("branch=")));
-  assert.deepEqual(heads.filter((h) => h === "branch=main"), ["branch=main"]);
-  assert.deepEqual(heads.filter((h) => h === "branch=feature"), ["branch=feature", "branch=feature"]);
+  const heads = asks.map(([args]) => args.find((a) => a.startsWith("--head=")));
+  assert.deepEqual(heads.filter((h) => h === "--head=main"), ["--head=main"]);
+  assert.deepEqual(heads.filter((h) => h === "--head=feature"), ["--head=feature", "--head=feature"]);
 });
 
-test("the branch read asks for the same pull request fields as the search, in one read-only call per branch, and every gh call carries a finite time limit", async () => {
+test("gh is asked for exactly the fields a pull request is read from, and every gh call carries a finite time limit", async () => {
   prs.feature = [open(412, FOUR)];
   const { tick } = await mount();
   await tick();
   assert.ok(asks.length >= 2);
-  for (const [args, options] of asks) {
-    assert.equal(args[3], `query=${BRANCH_QUERY}`);
-    assert.ok(Number.isFinite(options.timeout) && options.timeout > 0, String(options.timeout));
+  const lists = new Set(asks.map(([args]) => args[args.indexOf("--json") + 1]));
+  assert.equal(lists.size, 1);
+  for (const [, options] of asks) assert.ok(Number.isFinite(options.timeout) && options.timeout > 0, String(options.timeout));
+  const read = new Set(), parse = JSON.parse, text = JSON.stringify([open(412, FOUR)]);
+  JSON.parse = (t) => parse(t).map((pr) => new Proxy(pr, { get: (o, k) => { if (typeof k === "string") read.add(k); return o[k]; } }));
+  let pr;
+  try {
+    pr = readPull(text, "feature");
+  } finally {
+    JSON.parse = parse;
   }
-  const fields = BRANCH_QUERY.slice(BRANCH_QUERY.indexOf("nodes { ") + 8, -" } } } }".length);
-  assert.ok(QUERY.includes(`... on PullRequest { ${fields}`));
-  assert.equal(readPull(JSON.stringify([open(412, FOUR)]), "feature").reviewers.length, 4);
+  assert.equal(pr.reviewers.length, 4);
+  assert.deepEqual(new Set([...lists][0].split(",")), read);
 });
 
 test("the control row never asks gh and never writes the shared pull requests, while the list in the same state does both", async () => {
@@ -1354,13 +1361,13 @@ const branchFailures = [
 
 const failBranch = (answer) => {
   let failing = true;
-  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[3] === `query=${BRANCH_QUERY}` && args.includes("branch=feature") && failing
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "pr" && args.includes("--head=feature") && failing
     ? (asks.push([args, options]), answer())
     : real(command, args, options)))(globalThis.host.exec);
   return () => { failing = false; };
 };
 
-const readsOf = (branch) => asks.filter(([args]) => args.includes(`branch=${branch}`)).length;
+const readsOf = (branch) => asks.filter(([args]) => args.includes(`--head=${branch}`)).length;
 
 for (const [why, answer] of branchFailures) {
   test(`when ${why} after a good branch read, the card keeps its pull request, the shared pull requests stay, and no error shows`, async () => {
@@ -2792,6 +2799,7 @@ test("on a row short of room, the conflicts word is the one part of a pull reque
   prs.feature = [open(412, { ...FOUR, mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
   const { view, tick } = await mount();
   await tick();
+  await tick();
   draw(view);
   const pull = kids(faceOf(CARD)).flatMap(kids)[2];
   const has = (log, key) => log.some(([k]) => k === key);
@@ -2805,6 +2813,7 @@ for (const [which, status] of [["a pane at work", null], ["only idle panes", "id
   if (status) livePanes = livePanes.map((p) => (p.cwd === "/wt/shop/feature" ? { ...p, status } : p));
   prs.feature = [open(412, { ...FOUR, additions: 9876, deletions: 5432, mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
   const { view, tick } = await mount();
+  await tick();
   await tick();
   draw(view);
   const rows = kids(faceOf(CARD)).flatMap(kids), [head, place, pull] = rows;
@@ -2850,6 +2859,7 @@ test("checks that pass, fail or run are drawn apart and named in the card's spok
     prs.feature = [open(412, { statusCheckRollup: rollup })];
     const { view, tick } = await mount();
     await tick();
+    await tick();
     draw(view);
     looks.push([JSON.stringify(kids(globalThis.logs.get(`${CARD}-checks`))), globalThis.labels.get(`${CARD}-checks`)]);
     assert.ok(globalThis.labels.get(CARD).includes(globalThis.labels.get(`${CARD}-checks`)));
@@ -2858,6 +2868,7 @@ test("checks that pass, fail or run are drawn apart and named in the card's spok
   assert.equal(new Set(looks.map(([, label]) => label)).size, 3);
   prs.feature = [open(412)];
   const { view, tick } = await mount();
+  await tick();
   await tick();
   draw(view);
   assert.ok(!globalThis.ids.includes(`${CARD}-checks`));
@@ -3496,7 +3507,7 @@ test("the search runs again only after the refresh interval, only while the wind
   await tick();
   assert.equal(searches.length, 2);
   globalThis.host.exec = ((real) => async (command, args, options) => {
-    if (command !== "gh" || args[0] !== "api" || args[3] === `query=${BRANCH_QUERY}`) return real(command, args, options);
+    if (command !== "gh" || args[0] !== "api") return real(command, args, options);
     searches.push([args, options]);
     return new Promise(() => {});
   })(globalThis.host.exec);
@@ -4774,10 +4785,10 @@ test("the branch read and the search ask GitHub for the new fields within their 
   prs.feature = [open(412)];
   const { tick } = await mount();
   await tick();
-  const query = asks.find(([args]) => args.includes("branch=feature"))[0][3];
-  for (const field of ["id", "baseRefName", "closingIssuesReferences"]) assert.match(query, new RegExp(`\\b${field}\\b`), field);
+  const fields = asks.find(([args]) => args.includes("--head=feature"))[0].at(-1).split(",");
+  for (const field of ["id", "baseRefName", "closingIssuesReferences"]) assert.ok(fields.includes(field), field);
   for (const field of ["id", "headRefName", "baseRefName", "isCrossRepository", "closingIssuesReferences"]) assert.match(QUERY, new RegExp(`\\b${field}\\b`), field);
-  assert.equal(asks.filter(([args]) => args.includes("branch=feature")).length, 1);
+  assert.equal(asks.filter(([args]) => args.includes("--head=feature")).length, 1);
   assert.equal(searches.length, 1);
 });
 
@@ -4837,19 +4848,19 @@ test("readDetails counts unresolved threads only when GitHub listed them all, re
     p2: null,
     p3: { reviewThreads: thread(), headRef: { compare: { aheadBy: 0 } } },
   } }), asked);
-  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3, addressed: null }, [urlOf(2)]: { threads: null, behind: null, addressed: null }, [urlOf(4)]: { threads: 0, behind: 0, addressed: null } });
+  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3, addressed: null, facts: null }, [urlOf(2)]: { threads: null, behind: null, addressed: null, facts: null }, [urlOf(4)]: { threads: 0, behind: 0, addressed: null, facts: null } });
   for (const bad of ["<html>", "{}", JSON.stringify({ data: null }), JSON.stringify({ data: 3 })]) assert.throws(() => readDetails(bad, asked), bad);
-  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3, addressed: null });
+  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3, addressed: null, facts: null });
   for (const saved of [null, "x", {}, { [urlOf(1)]: { threads: -1, behind: 1.5 } }, { [urlOf(1)]: { threads: "2", behind: null } }]) {
-    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null, addressed: null }, JSON.stringify(saved));
+    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null, addressed: null, facts: null }, JSON.stringify(saved));
   }
-  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null, addressed: null });
+  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null, addressed: null, facts: null });
 });
 
 for (const [why, stdout] of [["prints nothing", ""], ["prints no JSON", "<html>"], ["prints JSON with no data", JSON.stringify({ errors: [{ message: "Could not resolve" }] })]]) {
   test(`a details call that exits non-zero and ${why} shares no details, so the card's spoken label leaves out threads and behind base while it keeps every other field`, async () => {
     let refused = 0;
-    globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && ![QUERY, BRANCH_QUERY].some((q) => args[3] === `query=${q}`) ? (refused++, { code: 1, stdout, stderr: "gh: Could not resolve" }) : real(command, args, options)))(globalThis.host.exec);
+    globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (refused++, { code: 1, stdout, stderr: "gh: Could not resolve" }) : real(command, args, options)))(globalThis.host.exec);
     await shownCard();
     assert.equal(refused, 1);
     assert.deepEqual(store.get(DETAILS) ?? {}, {});
@@ -4862,13 +4873,13 @@ for (const [why, stdout] of [["prints nothing", ""], ["prints no JSON", "<html>"
 test("a details call that exits non-zero with an error for one pull request keeps the details GitHub returned for the others", async () => {
   found.mine = [mine(7)];
   const errors = [{ type: "NOT_FOUND", path: ["p1"], message: "Could not resolve to a node with the global id of 'PR_7'" }];
-  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && ![QUERY, BRANCH_QUERY].some((q) => args[3] === `query=${q}`)
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}`
     ? (lookups.push([args, options]), { code: 1, stdout: JSON.stringify({ data: { p0: detail([false, false, true], 7), p1: null }, errors }), stderr: "gh: Could not resolve" })
     : real(command, args, options)))(globalThis.host.exec);
   await shownCard();
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0][0].filter((a) => /^i\d=/.test(a)), ["i0=PR_412", "i1=PR_7"]);
-  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7, addressed: null } });
+  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7, addressed: null, facts: null } });
   for (const words of [...counted("threads", 2), ...counted("behind", 7)]) assert.ok(globalThis.labels.get(CARD).includes(words), words);
   for (const words of [...counted("threads", 0, 1, 2), ...counted("behind", 0, 1, 7)]) assert.ok(!globalThis.labels.get(away(7)).includes(words), words);
 });
@@ -4876,7 +4887,7 @@ test("a details call that exits non-zero with an error for one pull request keep
 const holdBranch = (branch) => {
   const held = [];
   let holding = true;
-  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args.includes(`branch=${branch}`) && holding
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args.includes(`--head=${branch}`) && holding
     ? new Promise((resolve) => held.push(() => resolve(real(command, args, options))))
     : real(command, args, options)))(globalThis.host.exec);
   return () => { holding = false; held.forEach((go) => go()); };
@@ -4906,7 +4917,7 @@ test("the details call waits while git has not answered for a place, and runs on
   await tick();
   await tick();
   assert.equal(searches.length, 1);
-  assert.ok(asks.some(([args]) => args.includes("branch=feature")));
+  assert.ok(asks.some(([args]) => args.includes("--head=feature")));
   assert.equal(lookups.length, 0);
   git.release("/home/u");
   await settle();
@@ -5031,7 +5042,7 @@ test("a reviewer keeps their ring with an unresolved thread of their own or with
 
 for (const [why, answer] of [
   ["GitHub held back threads", () => { threads.PR_412 = { reviewThreads: thread(true, true), starters: { totalCount: 51, nodes: [by("bob", true), by("cy", true)] }, headRef: null }; }],
-  ["the details call failed", () => { globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && ![QUERY, BRANCH_QUERY].some((q) => args[3] === `query=${q}`) ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: error" }) : real(command, args, options)))(globalThis.host.exec); }],
+  ["the details call failed", () => { globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: error" }) : real(command, args, options)))(globalThis.host.exec); }],
 ]) {
   test(`every reviewer keeps their ring and spoken label when ${why}`, async () => {
     prs.feature = [open(412, FOUR)];
@@ -5067,7 +5078,7 @@ test("the details query really sent asks for the first comment's author on at mo
   for (const id of ["PR_412", "PR_31"]) assert.ok(part(id).includes(counted) && part(id).includes(authors), id);
   for (const id of ["PR_7", "PR_8"]) {
     assert.ok(part(id).includes(counted), id);
-    assert.ok(!part(id).includes("comments(") && !part(id).includes("author") && !part(id).includes("starters"), id);
+    assert.ok(!part(id).includes("comments(") && !part(id).includes("starters"), id);
   }
   assert.equal(query.split("comments(first: 1)").length - 1, 2);
 });
@@ -5834,9 +5845,9 @@ test("assignees come within the branch read's and the search's own one call each
   prs.feature = [open(412, { assignees: who("sam") })];
   const { tick } = await mount();
   await tick();
-  const reads = asks.filter(([args]) => args.includes("branch=feature"));
+  const reads = asks.filter(([args]) => args.includes("--head=feature"));
   assert.equal(reads.length, 1);
-  assert.match(reads[0][0][3], /\bassignees\(first: \d+\) \{ totalCount nodes \{ login \} \}/);
+  assert.ok(reads[0][0].at(-1).split(",").includes("assignees"));
   assert.match(QUERY, /\bassignees\(first: \d+\) \{ totalCount nodes \{ login \} \}/);
   assert.doesNotMatch(QUERY, /\b(mutation|subscription)\b/i);
   assert.equal(searches.length, 1);
@@ -5884,6 +5895,7 @@ test("no element the sidebar draws, in the list, the rail, the hover overlay or 
   const rail = [RAIL_AGENT("p1"), "rail-row-p8", `rail-pr-space:s2`, `rail-pr-space:s2-pr`, `rail-pr-${AWAY_KEY}`, `rail-pr-away-${AWAY_KEY}`, "rail-card-s4", "rail-card-s6", "rail-ring-0"];
   shownLayout = tree();
   const { view, tick } = await mount();
+  await tick();
   await tick();
   const top = (await mount("top")).view;
   for (const [place, layoutOf, viewOf, ids] of [
@@ -10440,12 +10452,12 @@ test("with Waiting on others folded, every agent stays in the published order, i
   assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p9", "a-p5", "a-p7"]);
 });
 
-const viaBranch = (n) => readBranch(JSON.stringify({ data: { repository: { pullRequests: { nodes: [n] } } } }), n.headRefName);
 const viaSearch = (n) => readSearch(answer({ mine: { issueCount: 1, nodes: [n] } })).mine[0];
-const ROUTES = [["branch read", viaBranch], ["search", viaSearch]];
+const viaDetails = (n) => readDetails(JSON.stringify({ data: { p0: n } }), [{ url: urlOf(7) }])[urlOf(7)].facts;
+const ROUTES = [["search", viaSearch], ["details", viaDetails]];
 const bothChecks = (rollup, want, why) => { for (const [route, read] of ROUTES) assert.equal(read(mine(7, { statusCheckRollup: rollup })).checks, want, `${route}: ${why}`); };
 
-test("of several runs of one check only the latest by time counts on both routes, a run with no start time counting as the latest, while a check whose only or latest run was cancelled still fails and checks that share a name across workflows stay apart", () => {
+test("of several runs of one check only the latest by time counts in the search and the details read, a run with no start time counting as the latest, while a check whose only or latest run was cancelled still fails and checks that share a name across workflows stay apart", () => {
   const cases = [
     ["a cancelled run done again", [namedRun("PR Checks (8.5)", "CANCELLED", ranAt(10)), namedRun("PR Checks (8.5)", "SUCCESS", ranAt(5))], "passing"],
     ["the latest run cancelled, listed first", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
@@ -10458,13 +10470,9 @@ test("of several runs of one check only the latest by time counts on both routes
     ["a status and a check run of one name", [{ ...context("FAILURE"), context: "Build", startedAt: ranAt(10) }, namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
   ];
   for (const [why, rollup, want] of cases) bothChecks(rollup, want, why);
-  for (const query of [QUERY, BRANCH_QUERY]) {
-    assert.match(query, /\.\.\. on CheckRun \{[^}]*\bname\b[^}]*\bstartedAt\b.*\bworkflowRun \{ event workflow \{ name \} \}/);
-    assert.match(query, /\.\.\. on StatusContext \{[^}]*\bcontext\b[^}]*\bcreatedAt\b[^}]*\}/);
-  }
 });
 
-test("on both routes a failure followed by a passing run of the same event reads passing, and a failure of one event beside a passing run of another reads failing, as on GitHub's own list", () => {
+test("in the search and the details read a failure followed by a passing run of the same event reads passing, and a failure of one event beside a passing run of another reads failing, as on GitHub's own list", () => {
   const runs = (older, newer, failed = "FAILURE") => [namedRun("Build", failed, ranAt(10), { event: older }), namedRun("Build", "SUCCESS", ranAt(5), { event: newer })];
   bothChecks(runs("pull_request", "pull_request"), "passing", "same event");
   bothChecks(runs("push", "push", "TIMED_OUT"), "passing", "same event, timed out first");
@@ -10473,7 +10481,7 @@ test("on both routes a failure followed by a passing run of the same event reads
   bothChecks([{ ...run_("FAILURE"), name: "CodeRabbit", startedAt: ranAt(10) }, { ...run_("SUCCESS"), name: "CodeRabbit", startedAt: ranAt(5) }], "passing", "a check from no workflow run again");
 });
 
-test("a list of checks read whole and empty is none on both routes, one not read is unknown, and one cut short is unknown unless a check it holds failed", () => {
+test("a list of checks read whole and empty is none in the search and the details read, one not read is unknown, and one cut short is unknown unless a check it holds failed", () => {
   const contexts = (list, totalCount = list.length) => ({ nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount, nodes: list.map(asRun) } } } }] });
   const three = [namedRun("a", "SUCCESS", ranAt(5)), namedRun("b", "SUCCESS", ranAt(5)), namedRun("c", "SUCCESS", ranAt(5))];
   for (const [route, read] of ROUTES) {
@@ -10487,20 +10495,34 @@ test("a list of checks read whole and empty is none on both routes, one not read
   }
 });
 
-test("reviews and review requests count as read whole only when GitHub holds no more than were read, on both routes", () => {
+test("the search and the details read ask for the total count of every list whose completeness they judge, and the run's event, workflow, name and start", () => {
+  for (const query of [QUERY, detailsQuery([{ id: "PR_1", base: "main" }])]) {
+    assert.match(query, /\bcontexts\(first: 100\) \{ totalCount nodes/);
+    for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) assert.match(query, new RegExp(`\\b${field}\\(first: \\d+\\) \\{ totalCount nodes`), field);
+    assert.match(query, /\.\.\. on CheckRun \{[^}]*\bname\b[^}]*\bstartedAt\b.*\bworkflowRun \{ event workflow \{ name \} \}/);
+    assert.match(query, /\.\.\. on StatusContext \{[^}]*\bcontext\b[^}]*\bcreatedAt\b[^}]*\}/);
+    assert.doesNotMatch(query, /\b(mutation|subscription)\b/i);
+  }
+});
+
+test("reviews and review requests count as read whole only when GitHub holds no more than were read, in the search and the details read, and a saved copy keeps what it was told", () => {
   for (const [route, read] of ROUTES) {
     assert.equal(read(mine(7)).wholeReviews, true, route);
     for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) {
       assert.equal(read({ ...mine(7), [field]: { totalCount: 21, nodes: [] } }).wholeReviews, false, `${route} ${field}`);
-      assert.equal(read({ ...mine(7), [field]: undefined }).wholeReviews, false, `${route} ${field} missing`);
+      assert.equal(read({ ...mine(7), [field]: undefined })?.wholeReviews ?? false, false, `${route} ${field} missing`);
     }
   }
   assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
   assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
-  for (const query of [QUERY, BRANCH_QUERY]) for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) assert.match(query, new RegExp(`\\b${field}\\(first: \\d+\\) \\{ totalCount nodes`), field);
+  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", wholeReviews: true };
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
+  for (const bad of [{ ...facts, reviewers: [{ name: "ada", state: "asleep" }] }, { ...facts, reviewers: "ada" }, "facts", null]) assert.equal(detailOf({ [urlOf(7)]: { facts: bad } }, urlOf(7)).facts, null, JSON.stringify(bad));
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, checks: "green", wholeReviews: "yes" } } }, urlOf(7)).facts, { ...facts, checks: null, wholeReviews: false });
+  assert.equal(readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread() } } }), [{ url: urlOf(7) }])[urlOf(7)].facts, null);
 });
 
-test("a reviewer's request for changes stays open after a later comment until they approve, it is dismissed or they are asked again, on both routes, while a reviewer who only commented stays commented", () => {
+test("a reviewer's request for changes stays open after a later comment until they approve, it is dismissed or they are asked again, in the search and the details read, a request known only from the opinionated reviews included, while a reviewer who only commented stays commented", () => {
   for (const [route, read] of ROUTES) {
     const reviewers = (latestOpinionatedReviews, extra = {}) => read(mine(7, { latestReviews: [review("ada", "COMMENTED")], latestOpinionatedReviews, ...extra })).reviewers;
     assert.deepEqual(reviewers([review("ada", "CHANGES_REQUESTED")]), [{ name: "ada", state: "changes" }], route);
@@ -10508,8 +10530,41 @@ test("a reviewer's request for changes stays open after a later comment until th
     assert.deepEqual(reviewers([review("ada", "APPROVED")]), [{ name: "ada", state: "approved" }], route);
     assert.deepEqual(reviewers([review("ada", "DISMISSED")]), [{ name: "ada", state: "commented" }], route);
     assert.deepEqual(reviewers([]), [{ name: "ada", state: "commented" }], route);
+    assert.deepEqual(reviewers([review("bob", "CHANGES_REQUESTED")], { latestReviews: [] }), [{ name: "bob", state: "changes" }], `${route} opinion only`);
   }
-  const card = (extra) => placeOne({ ...readPull(JSON.stringify([open(1, { headRefName: "a", latestReviews: [review("ada", "COMMENTED")], latestOpinionatedReviews: [review("ada", "CHANGES_REQUESTED")], ...extra })]), "a"), threads: 0 });
-  assert.equal(card({ reviewRequests: [{ __typename: "User", login: "cy" }] }), "idle");
-  assert.equal(card({ reviewRequests: [...ADA, { __typename: "User", login: "cy" }] }), "waiting");
+});
+
+test("the branch read finds the pull request as gh pr list does, the first open one gh lists for the branch, sends gh exactly that list command, and leaves the checks and the reviews' completeness unknown until the details read answers", async () => {
+  prs.feature = [open(413, { title: "Newer" }), open(412, { title: "Older" })];
+  assert.equal(readPull(JSON.stringify(prs.feature), "feature").number, 413);
+  const one = readPull(JSON.stringify([open(412, { statusCheckRollup: [run_("SUCCESS")], latestOpinionatedReviews: [review("ada", "CHANGES_REQUESTED")] })]), "feature");
+  assert.deepEqual([one.checks, one.wholeReviews], [null, false]);
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.match(globalThis.labels.get(CARD), /#413/);
+  assert.doesNotMatch(globalThis.labels.get(CARD), /#412/);
+  const [args] = asks.find(([a]) => a.includes("--head=feature"));
+  assert.deepEqual(args.slice(0, 6), ["pr", "list", "--state", "open", "--head=feature", "--json"]);
+  assert.equal(args.length, 7);
+});
+
+test("a pull request from the branch read takes its checks, reviewers and review from the details read, and an approval hidden behind a later comment keeps the card in Idle unless GitHub's decision still asks for reviews", () => {
+  const pr = waitingOn({ checks: null, wholeReviews: false, decision: "", reviewers: [{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }] });
+  assert.equal(placeOne(pr), "idle");
+  const facts = (reviewers) => ({ reviewers, checks: "passing", wholeReviews: true });
+  const approved = [{ name: "ada", state: "approved" }, { name: "cy", state: "waiting" }];
+  assert.equal(placeOne(withFacts(pr, facts([{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }]))), "waiting");
+  assert.equal(withFacts(pr, facts(approved)).review, "approved");
+  assert.equal(placeOne(withFacts(pr, facts(approved))), "idle");
+  assert.equal(placeOne(withFacts({ ...pr, decision: "REVIEW_REQUIRED" }, facts(approved))), "waiting");
+  assert.equal(withFacts(pr, null), pr);
+});
+
+test("a checked-out pull request whose details read failed shows no checks mark and stays in Idle", async () => {
+  waitingFixture();
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? { code: 1, stdout: "", stderr: "gh: failed" } : real(command, args, options)))(globalThis.host.exec);
+  await waitingMounted();
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.ok(!globalThis.ids.includes(`${CARD}-checks`));
 });
