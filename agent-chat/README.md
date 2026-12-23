@@ -115,15 +115,16 @@ that contract.
     with how long it ran. The time runs from the call to its result,
     both as Claude Code wrote them. When the call or its result has no time, or
     a sub-agent ran in the background, the line shows no time.
-  - While the session works, a running call counts its time so far. A
-    call left running in an ended or idle session shows no time.
+  - While Claude's own turn runs, a running call counts its time so far.
+    A call left running in an ended or idle session, or after Claude's
+    turn is over, shows no time.
   - When a chat ended and its session cannot be resumed, nothing will
     finish a call that was still running. Such a call, a run that holds
     it, and a sub-agent left running show a still dash icon in place of
     the spinner, in the muted color. The dash means the call was
     interrupted: it neither worked nor failed. It sits where the check
-    and the cross sit, so the times still line up. While the session
-    works, or can still be resumed, running calls keep their spinner.
+    and the cross sit, so the times still line up. While Claude's own
+    turn runs, running calls keep their spinner.
   - A folded failed call shows the first lines of its error under its
     line, such as the exit code and the error output of a Bash command.
     Open the call to see the whole error.
@@ -185,24 +186,27 @@ that contract.
     session's file and each sub-agent's file, and keeps the totals in
     `state.json` across restarts. It shows with `≈`, and as a dash until
     a rate exists.
-- Ends the message list with a live line once Claude's own turn is over
-  and a background agent or background command still runs, such as
-  `⠋ watson: running the Request model tests`. The line follows the
-  agent's step as it changes.
-  - With several background agents, it names the first and counts the
-    rest, such as `watson and 2 more: …`. An agent counts before the
-    commands it starts, so the line names the agent. With only background
-    commands, it names the command's description.
-  - Only the outermost agents count, so an agent's own sub-agent adds
-    nothing. When the pane opens on a running session, it takes each
-    task's depth from the `spawn_depth` the host writes in `state.json`.
-    A host that writes none leaves every task there as outermost.
-  - It goes when the background work ends, when Claude's next turn
-    starts, and when the chat ends.
+- Shows in the message list only that Claude's own turn runs, which is
+  also when a message you send waits in the queue. Sub-agents show in
+  the agents list below the message box, not in the messages.
+  - While Claude's turn runs and no row of its own shows a running step,
+    the list ends with a live line, such as `⠋ Claude is working`. It
+    shows between a sent message and the first output, and while Claude
+    thinks between steps. A row of Claude's own running call, such as a
+    tool or a sub-agent it waits for, shows the step instead, with no
+    second line. A row for work that runs in the background does not
+    count as Claude's step.
+  - The line never names a sub-agent, its step or a count of them.
+  - It goes when Claude's turn ends, while a question or approval card
+    waits, and when the chat ends.
+  - Once Claude's turn is over, nothing in the message list moves. The
+    row of an agent or command that still runs in the background stays,
+    with a still clock icon in place of its spinner and no running time.
   - It is no message row: selection, the keys and copying skip it, and
     the chat still stays at the bottom.
   - A host before 1.21.0 does not tell the pane when Claude's own turn
-    ends, so with such a host the line never shows.
+    runs, so with such a host the line never shows and running rows keep
+    their spinner as before.
 - Shows each question Claude asks as a raised card that slides up from
   behind the message box and pushes the chat up as it rises, so no entry
   hides behind it. The card rises once Herdr reports its size. If Herdr
@@ -316,7 +320,11 @@ that contract.
     queue, and its row says so. It moves into the transcript once Claude
     takes it. Once Claude's turn ends, a message goes out at once, even
     while background agents or background commands still run. Queued
-    messages go out then too, unless Stop paused the queue.
+    messages go out then too, unless Stop paused the queue. The send
+    button says **Queue** only while Claude's own turn runs, or while the
+    session runs on a host that does not say whether its turn runs. When
+    only background work runs, it says **Send**, and a message sent now
+    says that it starts a new turn.
   - **Send now** on a queued row, or `s`, sends that message at once
     without stopping the turn. Claude Code takes it after its current
     step, as it does with a message typed in the terminal during a turn.
@@ -337,8 +345,9 @@ that contract.
     run, such as `/plugin`, is marked **Terminal only**. `/exit` or `/quit`
     ends the session.
   - While Claude works and the box is empty, the send button turns into
-    **Stop** (or `x`), which interrupts the turn. If Claude Code does not
-    stop within 8 s, the host ends it, and the chat offers **Resume**.
+    **Stop** (or `x`), which interrupts the turn. It does so while only
+    background work runs, too. If Claude Code does not stop within 8 s,
+    the host ends it, and the chat offers **Resume**.
   - A turn with no output from Claude Code for 90 s gets a notice. The turn
     goes on, because a long tool run can be quiet.
 - Shows the session's model, effort and permission mode in the box's bottom

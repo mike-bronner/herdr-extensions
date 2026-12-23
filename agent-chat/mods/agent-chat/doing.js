@@ -1,4 +1,4 @@
-import { agentName, crewSummary } from "./panel.js";
+import { crewSummary } from "./panel.js";
 
 export const STEP_LENGTH = 80;
 
@@ -68,19 +68,8 @@ export function crewHeading(crew, waiting = crew.filter((agent) => agent.waiting
   return waiting ? summary.replace(/^Agents/, `Agents · ${waiting} waiting`) : summary;
 }
 
-const BUSY = new Set(["running", "requires_action"]);
-
-export function liveLine({ state, mainTurn, ended, agents }) {
-  if (ended || mainTurn !== false || !BUSY.has(state)) return "";
-  const running = (Array.isArray(agents) ? agents : []).filter((agent) => agent?.status === "running");
-  const own = running.filter((agent) => !agent.command);
-  const pool = own.length ? own : running;
-  const depthOf = (agent) => (Number.isFinite(agent.depth) ? agent.depth : 1);
-  const top = Math.min(...pool.map(depthOf));
-  const shown = pool.filter((agent) => depthOf(agent) === top);
-  if (!shown.length) return "";
-  const [first] = shown;
-  const what = cleanStep(first.waiting || first.doing || first.description);
-  const more = shown.length > 1 ? ` and ${shown.length - 1} more` : "";
-  return `${agentName(first)}${more}${what ? `: ${what}` : ""}`;
+export function liveLine({ mainTurn, ended, waiting, turns }) {
+  if (ended || waiting || mainTurn !== true) return "";
+  const shown = (latest(turns)?.items ?? []).some((item) => made(item) && item.status === "running");
+  return shown ? "" : "Claude is working";
 }

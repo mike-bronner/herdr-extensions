@@ -72,6 +72,13 @@ test("sendButton sends text, queues it while Claude works, offers Stop for an em
   assert.deepEqual(sendButton(), { label: "Send", act: null });
 });
 
+test("sendButton sends text directly when only background work runs, and still offers Stop for an empty box", () => {
+  assert.deepEqual(sendButton({ text: "Hi", working: true, queues: false }), sendButton({ text: "Hi" }));
+  assert.deepEqual(sendButton({ text: "Hi", working: true, queues: true }), sendButton({ text: "Hi", working: true }));
+  assert.deepEqual(sendButton({ text: "", working: true, queues: false }), { label: "Stop", act: "stop" });
+  assert.deepEqual(sendButton({ text: "", working: true, queues: false, stopping: true }), { label: "Stopping…", act: null });
+});
+
 test("the draft is kept per session", () => {
   assert.equal(draftKey("0d6f4b8a-7c11-4c3a-9e21-5f0c2b9d4e10"), "agent-chat.draft.0d6f4b8a-7c11-4c3a-9e21-5f0c2b9d4e10");
 });

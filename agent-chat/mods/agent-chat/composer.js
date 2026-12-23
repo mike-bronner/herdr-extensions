@@ -173,9 +173,9 @@ export function afterEnter(prev, now, range, shift) {
   return { act: "send", text };
 }
 
-export function sendButton({ stopping = false, text = "", working = false } = {}) {
+export function sendButton({ stopping = false, text = "", working = false, queues = working } = {}) {
   if (stopping) return { label: "Stopping…", act: null };
-  if (String(text ?? "").trim()) return { label: working ? "Queue" : "Send", act: "send" };
+  if (String(text ?? "").trim()) return { label: queues ? "Queue" : "Send", act: "send" };
   return working ? { label: "Stop", act: "stop" } : { label: "Send", act: null };
 }
 

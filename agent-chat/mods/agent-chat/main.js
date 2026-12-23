@@ -87,7 +87,7 @@ const PR_STATES = { OPEN: "Open", CLOSED: "Closed", MERGED: "Merged" };
 const ringIcon = (step) => `mods/agent-chat/ring-${step}.svg`;
 const icon = (name) => `mods/agent-chat/${name}.svg`;
 const disclosure = (open) => icon(open ? "chevron-down" : "chevron-right");
-const MARK_ICONS = { done: icon("check"), error: icon("x"), failed: icon("x"), waiting: icon("circle-question-mark"), interrupted: icon("minus") };
+const MARK_ICONS = { done: icon("check"), error: icon("x"), failed: icon("x"), waiting: icon("circle-question-mark"), interrupted: icon("minus"), background: icon("clock") };
 const markIcon = (status) => MARK_ICONS[status] ?? MARK_ICONS.done;
 const CALL_MARK = 10;
 const markColor = (t, status, other) => (status === "done" ? t.ok : status === "error" || status === "failed" ? t.blocked : status === "interrupted" ? t.dim : other);
@@ -2053,12 +2053,21 @@ export default class AgentChat extends View {
     return this.chat.hostState === "running" || this.chat.hostState === "requires_action";
   }
 
+  queues() {
+    return this.working() && this.chat.mainTurn !== false;
+  }
+
   shownStatus(status) {
     return status === "running" && this.chat?.end?.kind === "ended" && !resumable(this.chat.end) ? "interrupted" : status;
   }
 
+  rowStatus(status) {
+    const shown = this.shownStatus(status);
+    return shown === "running" && this.chat?.mainTurn === false ? "background" : shown;
+  }
+
   liveNow() {
-    return this.chat && !this.chat.end && this.working() ? Date.now() : null;
+    return this.chat && !this.chat.end && this.working() && this.chat.mainTurn !== false ? Date.now() : null;
   }
 
   timing() {
@@ -2739,7 +2748,7 @@ export default class AgentChat extends View {
 
   live() {
     if (!this.feed?.ready || !this.chat) return "";
-    return liveLine({ state: this.chat.hostState, mainTurn: this.chat.mainTurn, ended: Boolean(this.chat.end), agents: sessionAgents({ tasks: this.feed.agents(), cards: this.shownCards() }) });
+    return liveLine({ mainTurn: this.chat.mainTurn, ended: Boolean(this.chat.end), waiting: this.shownCards().length > 0, turns: this.feed.turns() });
   }
 
   liveRow(t, text) {
@@ -2817,7 +2826,7 @@ export default class AgentChat extends View {
   pendingLine(t, key, pending) {
     const marked = ["refused", "withdrawn", "cancelled"].includes(pending.state);
     const waiting = pending.state === "sending" && Boolean(this.startingState());
-    const line = div().id(waiting ? `pending-start-${key}` : `pending-line-${key}`).text_size(12).text_color(marked ? t.blocked : t.dim).whitespace_normal().child(pendingText(waiting ? { ...pending, state: "starting" } : pending, { working: this.working(), card: Boolean(this.activeCard()) }));
+    const line = div().id(waiting ? `pending-start-${key}` : `pending-line-${key}`).text_size(12).text_color(marked ? t.blocked : t.dim).whitespace_normal().child(pendingText(waiting ? { ...pending, state: "starting" } : pending, { working: this.queues(), card: Boolean(this.activeCard()) }));
     if (!stillQueued(pending)) return line;
     const link = (id, label, act) => div().id(`${id}-${key}`).flex_none().text_size(12).text_color(t.accent).cursor_pointer()
       .on_click((_e, cx) => {
@@ -2842,7 +2851,7 @@ export default class AgentChat extends View {
     const status = statusText(item);
     const icon = iconOf(item);
     const call = callState(item, this.liveNow());
-    const mark = this.shownStatus(item.status);
+    const mark = this.rowStatus(item.status);
     const failure = row.open ? null : failureOf(item);
     const line = h_flex().h(24).pl(8).pr(8 + SCROLLBAR_WIDTH).gap(6).items_center().text_size(11).text_color(focus ? t.foreground : t.dim).hover((s) => s.text_color(focus ? t.foreground : t.muted))
       .child(svg(disclosure(row.open)).flex_none().size(10))
@@ -2876,7 +2885,7 @@ export default class AgentChat extends View {
 
   callMark(t, key, call) {
     const time = tookText(call.ms);
-    const status = this.shownStatus(call.status);
+    const status = this.rowStatus(call.status);
     return h_flex().id(`call-${status}-${key}`).flex_none().gap(6).items_center()
       .when(Boolean(time), (el) => el.child(div().id(`took-${key}`).flex_none().text_color(t.dim).child(time)))
       .child(h_flex().id(`mark-${key}`).flex_none().w(CALL_MARK).justify_center()
@@ -3345,7 +3354,7 @@ export default class AgentChat extends View {
   composer(t) {
     const { stopping, note } = this.compose;
     const text = this.box.value();
-    const send = sendButton({ stopping, text: withPaths(text, this.files), working: this.working() });
+    const send = sendButton({ stopping, text: withPaths(text, this.files), working: this.working(), queues: this.queues() });
     const button = (id, icon, name, tip, enabled, act) => div().id(id).flex_none().size(26).rounded(6).flex().items_center().justify_center().cursor_pointer()
       .text_color(enabled ? t.foreground : t.dim)
       .accessibility_label(name)

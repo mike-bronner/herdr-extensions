@@ -705,10 +705,8 @@ export function costText(dollars) {
   return `≈$${dollars < 99.995 ? dollars.toFixed(2) : Math.round(dollars)}`;
 }
 
-export const agentName = (agent) => String(agent.type ?? "").split(":").pop() || "agent";
-
 export function crewLine(agent, now) {
-  const name = agentName(agent);
+  const name = String(agent.type ?? "").split(":").pop() || "agent";
   const ran = Number.isFinite(agent.started) ? duration((agent.status === "running" ? now : endOf(agent)) - agent.started) : "";
   const what = agent.status === "running" ? agent.doing || agent.description : agent.description;
   const tokens = tokenText(agent.tokens);

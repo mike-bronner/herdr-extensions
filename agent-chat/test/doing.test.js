@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEAD_ID, STEP_LENGTH, crewHeading, leadAgent, liveLine } from "../mods/agent-chat/doing.js";
+import { LEAD_ID, crewHeading, leadAgent, liveLine } from "../mods/agent-chat/doing.js";
 
 const turn = (prompt, items) => ({ id: prompt?.id ?? "start", prompt, items: prompt ? [prompt, ...items] : items });
 const ask = (id, summary, timestamp, extra = {}) => ({ id, kind: "prompt", summary, timestamp, ...extra });
@@ -90,67 +90,35 @@ test("leadAgent counts its time from Mike's prompt, or from when Claude last wok
   assert.equal(leadAgent([turn(asked, [bash])], { ...stat, woke }, "idle").started, woke);
 });
 
-const watson = (id, extra = {}) => ({ agentId: id, status: "running", type: "workbench-dev-team:watson", description: `Task ${id}`, depth: 1, doing: "", command: false, ...extra });
-const command = (id, extra = {}) => ({ agentId: id, status: "running", type: "Bash", description: `Run ${id}`, depth: 1, doing: "", command: true, ...extra });
-const between = (agents, extra = {}) => liveLine({ state: "running", mainTurn: false, ended: false, agents, ...extra });
+const asked = ask("p9", "Fix the build", "2026-11-27T12:00:00.000Z");
+const line = (turns, extra = {}) => liveLine({ mainTurn: true, ended: false, waiting: false, turns, ...extra });
+const backgroundAgent = { kind: "agent", status: "running", background: true, summary: "watson: Fix the parser", transcript: [{ kind: "tool", status: "running", summary: "Bash: run the parser tests" }] };
 
-const has = (text, ...parts) => parts.every((part) => text.includes(part));
-
-test("liveLine names a running background agent and its step once the main turn is over, and its task while it has no step", () => {
-  assert.ok(has(between([watson("a1", { doing: "running the Request model tests" })]), "watson", "running the Request model tests"));
-  assert.ok(has(between([watson("a1")]), "watson", "Task a1"), "with no step the line shows the task");
-  const bare = between([watson("a1", { description: "" })]);
-  assert.ok(bare.endsWith("watson"), `nothing follows the name of an agent with no task and no step: ${bare}`);
-  const waiting = between([watson("a1", { doing: "reading", waiting: "waiting for approval" })]);
-  assert.ok(waiting.includes("waiting for approval") && !waiting.includes("reading"), "an agent's wait comes before its step");
-  assert.ok(has(between([watson("a1", { doing: "running" })], { state: "requires_action" }), "watson", "running"));
+test("liveLine shows a line while the main turn runs and no row of the main agent's own shows a running step, also before the first output", () => {
+  assert.ok(line([turn(asked, [])]), "between a sent message and its first output");
+  assert.ok(line([]), "before the first turn is read");
+  assert.ok(line([turn(asked, [{ ...bash, status: "done" }, { kind: "reply", summary: "Done with that" }])]), "while Claude thinks between steps");
+  assert.ok(line([turn(asked, [bash]), turn(ask("p10", "Then this", "2026-11-27T12:01:00.000Z"), [])]), "a running row in an earlier turn is no step of this one");
 });
 
-test("liveLine stays short with several background agents, naming the first and its step and none of the others", () => {
-  const one = between([watson("a1", { doing: "testing" })]);
-  const several = between([watson("a1", { doing: "testing" }), watson("a2", { type: "workbench-dev-team:holmes", doing: "reviewing" }), watson("a3", { doing: "reading" })]);
-  assert.ok(has(several, "watson", "testing"), several);
-  for (const other of ["holmes", "reviewing", "reading", "Task a2", "Task a3"]) assert.ok(!several.includes(other), other);
-  assert.notEqual(several, one, "several agents read differently from one");
-  const two = between([watson("a1", { doing: "testing" }), watson("a2", { doing: "reviewing" })]);
-  const three = between([watson("a1", { doing: "testing" }), watson("a2", { doing: "reviewing" }), watson("a3", { doing: "reading" })]);
-  assert.ok(has(two, "watson", "testing") && has(three, "watson", "testing"), `${two} / ${three}`);
-  assert.notEqual(three, two, "three agents read differently from two");
+test("liveLine shows no line while a row of the main agent's own shows a running step", () => {
+  assert.equal(line([turn(asked, [bash])]), "");
+  assert.equal(line([turn(asked, [{ kind: "agent", status: "running", summary: "watson: Fix the parser" }])]), "", "the main agent's own Agent call is its step");
+  assert.equal(line([turn(asked, [bash]), turn(ask("p10", "Later", "2026-11-27T12:01:00.000Z", { queued: true }), [])]), "", "a queued message is no turn yet");
 });
 
-test("liveLine names the agent, not the commands it or the main agent started, and a command only when no agent runs", () => {
-  const agent = between([watson("a1", { doing: "testing" })]);
-  assert.equal(between([watson("a1", { doing: "testing" }), command("b1"), command("b2", { depth: 2 })]), agent, "commands add nothing beside an agent");
-  const suite = between([command("b1", { description: "Run the suite" })]);
-  assert.ok(suite.includes("Run the suite"), suite);
-  const two = between([command("b1", { description: "Run the suite" }), command("b2", { description: "Watch the log" })]);
-  assert.ok(two.includes("Run the suite") && !two.includes("Watch the log"), two);
-  assert.notEqual(two, suite, "several commands read differently from one");
-  const three = between([command("b1", { description: "Run the suite" }), command("b2", { description: "Watch the log" }), command("b3", { description: "Serve the docs" })]);
-  assert.ok(three.includes("Run the suite"), three);
-  assert.notEqual(three, two, "three commands read differently from two");
-  assert.equal(between([watson("a1", { status: "done" }), command("b1", { description: "Run the suite" })]), suite, "an ended agent leaves the line to the command");
+test("liveLine counts a row for background work as no running step of the main agent's, and never carries a sub-agent's name or step", () => {
+  const text = line([turn(asked, [backgroundAgent])]);
+  assert.ok(text, "a background agent's row leaves the main agent's line");
+  for (const part of ["watson", "Fix the parser", "Bash", "parser tests"]) assert.ok(!text.includes(part), part);
+  assert.equal(line([turn(asked, [{ ...bash, background: true }])]), text);
+  assert.equal(line([turn(asked, [backgroundAgent, backgroundAgent])]), text, "several sub-agents read the same as one");
 });
 
-test("liveLine counts only the outermost agents, so a sub-agent's own sub-agent adds nothing", () => {
-  assert.equal(between([watson("a1", { doing: "testing" }), watson("a2", { depth: 2, doing: "nested" })]), between([watson("a1", { doing: "testing" })]));
-  const deeper = between([watson("a2", { depth: 2, doing: "nested" }), watson("a3", { depth: 3, doing: "deepest" })]);
-  assert.equal(deeper, between([watson("a2", { depth: 2, doing: "nested" })]));
-  assert.ok(deeper.includes("nested") && !deeper.includes("deepest"), deeper);
-});
-
-test("liveLine cuts a long step to the step length", () => {
-  const text = between([watson("a1", { doing: "x".repeat(STEP_LENGTH * 2) })]);
-  assert.ok(text.includes("x".repeat(STEP_LENGTH - 1)) && !text.includes("x".repeat(STEP_LENGTH)), text);
-});
-
-test("liveLine draws nothing during a main turn, with a host that writes no main_turn, in an ended chat, while idle, or with no background work running", () => {
-  const agents = [watson("a1", { doing: "testing" })];
-  assert.ok(has(between(agents), "watson", "testing"), "the same agents draw a line between turns");
-  for (const mainTurn of [true, undefined, null, 0, "false"]) assert.equal(between(agents, { mainTurn }), "", `main_turn ${String(mainTurn)}`);
-  assert.equal(between(agents, { ended: true }), "");
-  for (const state of ["idle", undefined, "stopped"]) assert.equal(between(agents, { state }), "", `session_state ${String(state)}`);
-  assert.equal(between([]), "");
-  assert.equal(between(undefined), "");
-  assert.equal(between([watson("a1", { status: "done" }), command("b1", { status: "error" })]), "");
+test("liveLine shows no line once the main turn is over, with a host that writes no main_turn, while a card waits, or in an ended chat", () => {
+  const turns = [turn(asked, [backgroundAgent])];
+  assert.ok(line(turns), "the same turns draw a line during the main turn");
+  for (const mainTurn of [false, undefined, null, 1, "true"]) assert.equal(line(turns, { mainTurn }), "", `main_turn ${String(mainTurn)}`);
+  assert.equal(line(turns, { waiting: true }), "");
+  assert.equal(line(turns, { ended: true }), "");
 });
