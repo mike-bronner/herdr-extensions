@@ -277,8 +277,8 @@ const blockIn = (logs, id) => {
   const n = logs.get(id)?.find(([k]) => k === "children")?.[1].length ?? 0;
   return n ? styleIn(logs, id, "pt") + styleIn(logs, id, "pb") + n * HEAD_H + (n - 1) * styleIn(logs, id, "gap") : 0;
 };
-globalThis.rowsView = () => {
-  const logs = priorLogs.get(globalThis.drawn), area = globalThis.viewport;
+globalThis.rowsView = (logs = priorLogs.get(globalThis.drawn)) => {
+  const area = globalThis.viewport;
   if (!logs) return globalThis.unlaid ? 0 : area;
   if (!logs.has(AREA)) return area;
   const floor = globalThis.squeeze === "padding" ? styleIn(logs, "glass-sidebar-rows", "pt") + styleIn(logs, "glass-sidebar-rows", "pb") : 0;
@@ -9625,18 +9625,21 @@ test("after the window shrinks in one step below all the headings together, and 
   for (const squeeze of ["zero", "padding"]) {
     globalThis.squeeze = squeeze;
     const { view, rows, names, lead } = await fixedPlaces();
-    globalThis.scrollY = rows.find((r) => r.heading === "section-working").top + 20;
+    globalThis.scrollY = rows.find((r) => r.heading === "away").top + 40;
     draw(view);
     assert.deepEqual([lead, names], ["section-blocked", ["section-done", "section-working", "away", "others"]], squeeze);
-    assert.deepEqual([places(names).top, places(names).bottom], [["section-done", "section-working"], ["others"]], squeeze);
-    assert.ok(room().up + room().down + 60 + 2 * styleOf(ROWS, "pt") > 120, squeeze);
+    assert.deepEqual([places(names).top, places(names).bottom], [["section-done", "section-working", "away"], ["others"]], squeeze);
+    const padding = styleOf(ROWS, "pt") + styleOf(ROWS, "pb");
+    assert.ok(120 - room().up - room().down < 0 && padding > 0, squeeze);
     globalThis.viewport = 120;
+    const squeezed = globalThis.rowsView(globalThis.logs);
+    assert.equal(squeezed, squeeze === "zero" ? 0 : padding, squeeze);
     draw(view);
     const { up, down } = room(), shown = names.filter((id) => stacked(id) || under(id) || clear(`fold-${id}`, 30));
-    assert.deepEqual([places(names).top, places(names).bottom], [["section-working"], []], squeeze);
+    assert.deepEqual([places(names).top, places(names).bottom], [["away"], []], squeeze);
     assert.ok(120 - up - down >= 60 + 2 * styleOf(ROWS, "pt"), squeeze);
     assert.ok(rows.some((r) => !r.heading && seenAt(r.id, 60)), squeeze);
-    assert.ok(shown.includes("section-working") && stuck(lead), squeeze);
+    assert.ok(shown.includes("away") && stuck(lead), squeeze);
     for (const id of [lead, ...names]) assert.ok(globalThis.ids.filter((x) => x === id).length <= 1, `${squeeze} ${id}`);
     const fresh = await mount();
     globalThis.unlaid = true;
@@ -9701,7 +9704,7 @@ test("with an Other panes card taller than the list area, unfolded and then fold
   check("folded", rows.find((r) => r.heading === "others").bottom + 8);
 });
 
-test("beside an Other panes card taller than the list, a second Other panes card that fits shows whole between the fixed headings, reached by scrolling and by the keyboard, in a list too short for every heading and that card", async () => {
+const twoOthers = async () => {
   split();
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   liveSpaces.push({ id: "s9", name: "big", active: false, machine: null, folder: "/big", tabs: [{ id: "t-s9", active: true }] });
@@ -9709,22 +9712,25 @@ test("beside an Other panes card taller than the list, a second Other panes card
   for (let i = 0; i < 16; i++) livePanes.push(pane(`q${i}`, "t-s9", { cwd: "/big", branch: null }));
   for (let i = 0; i < 4; i++) livePanes.push(pane(`r${i}`, "t-s10", { cwd: "/mid", branch: null }));
   store.set("glass-sidebar.open", ["s9", "s10"]);
-  const { view, focus } = await mount();
+  const mounted = await mount();
   store.set(SEARCH, loaded(6));
-  const rows = laidOut(view), names = rows.filter((r) => r.heading).map((r) => r.heading), cards = cardSpans(rows);
+  const rows = laidOut(mounted.view), names = rows.filter((r) => r.heading).map((r) => r.heading), cards = cardSpans(rows);
   const big = cards.find((c) => c.id === "seg-line-s9"), mid = cards.find((c) => c.id === "seg-line-s10");
   const area = mid.h + 2 * styleOf(ROWS, "pt") + 2 * ROOM;
   assert.equal(mid.last, "seg-row-r3");
   assert.ok(big.h > area && mid.h === Math.max(...cards.filter((c) => c !== big).map((c) => c.h)), `${big.h} ${mid.h}`);
   assert.ok((names.length + 1) * ROOM + mid.h + 2 * styleOf(ROWS, "pt") > area, `${names.length}`);
   globalThis.viewport = area;
+  return { ...mounted, rows, names, mid, area };
+};
+const midWhole = ({ view, focus, rows, mid, area }, why) => {
   let whole = 0;
   for (let y = 0; y <= rows.at(-1).bottom + 8 - area; y++) {
     globalThis.scrollY = y;
     draw(view);
     if (clear(mid.id, mid.h)) whole++;
   }
-  assert.ok(whole > 0);
+  assert.ok(whole > 0, why);
   globalThis.scrollY = 0;
   focus.focus();
   draw(view);
@@ -9733,8 +9739,38 @@ test("beside an Other panes card taller than the list, a second Other panes card
     press(view, "down");
     if (globalThis.scrolled.length > asked) likeGpui(view);
   }
-  assert.deepEqual(globalThis.tracked, ["row-r3"]);
-  assert.ok(clear(mid.id, mid.h));
+  assert.deepEqual(globalThis.tracked, ["row-r3"], why);
+  assert.ok(clear(mid.id, mid.h), why);
+};
+
+test("beside an Other panes card taller than the list, a second Other panes card that fits shows whole between the fixed headings, reached by scrolling and by the keyboard, in a list too short for every heading and that card", async () => {
+  midWhole(await twoOthers(), "unfolded");
+});
+
+test("with Other panes folded, the room between the fixed headings still fits its second card as it was when unfolded, at every scroll position, and after unfolding that card shows whole by scrolling and by the keyboard", async () => {
+  const setup = await twoOthers(), { view, names, mid, area } = setup;
+  globalThis.scrollY = 0;
+  draw(view);
+  click("others");
+  draw(view);
+  assert.ok(shut("others") && !globalThis.ids.includes("seg-line-s10"));
+  let checked = 0;
+  for (let y = 0; y <= 400; y += 7) {
+    globalThis.scrollY = y;
+    globalThis.scrolled = [];
+    draw(view);
+    likeGpui(view);
+    const { up, down } = room();
+    assert.ok(area - up - down >= mid.h + 2 * styleOf(ROWS, "pt") - 0.5, `${y} ${up} ${down}`);
+    if (places(names).list.some((id) => onScreen().get(`fold-${id}`) + 30 <= up + 0.5)) checked++;
+  }
+  assert.ok(checked > 0);
+  globalThis.scrollY = 0;
+  draw(view);
+  click("others");
+  draw(view);
+  assert.ok(!shut("others"));
+  midWhole(setup, "unfolded again");
 });
 
 test("the list draws its parts in order: the filter row, the first heading, then the list area with the headings scrolled past, the cards and the headings below, then the usage rings", async () => {
