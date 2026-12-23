@@ -68,7 +68,7 @@ export async function resolve(specifier, context, next) {
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
-const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
+const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf, withFacts } = await import("../mods/glass-sidebar/pulls.js");
@@ -10829,7 +10829,7 @@ test("reviews and review requests count as read whole only when GitHub holds no 
   }
   assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
   assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
-  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", wholeReviews: true, updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   for (const bad of [{ ...facts, reviewers: [{ name: "ada", state: "asleep" }] }, { ...facts, reviewers: "ada" }, { ...facts, updated: "now" }, { ...facts, oid: "" }, "facts", null]) assert.equal(detailOf({ [urlOf(7)]: { facts: bad } }, urlOf(7)).facts, null, JSON.stringify(bad));
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, checks: "green", wholeReviews: "yes" } } }, urlOf(7)).facts, { ...facts, checks: null, wholeReviews: false });
@@ -11059,4 +11059,197 @@ test("an error inside one pull request's review threads leaves its thread count 
   assert.deepEqual(whole[urlOf(8)], clean[urlOf(8)]);
   const pathless = read(one(7), [{ message: "Something went wrong" }]);
   for (const url of [urlOf(7), urlOf(8)]) assert.deepEqual(pathless[url], { threads: null, behind: null, addressed: null, facts: null }, url);
+});
+
+const RUN_CHECKS = (conclusion = "FAILURE") => namedRun("run-checks", conclusion, ranAt(5));
+const withList = (ignores, sidebar = {}) => {
+  const root = tree(sidebar);
+  root.children[0].children = [{ id: "sidebar-list", type: "block", content: { mod: "glass-sidebar", props: { part: "list", ...(ignores !== undefined && { waiting_ignores_checks: ignores }) } } }];
+  return root;
+};
+const placeIgnoring = (pr, ignores) => placedIn(gather({
+  panes: idleOn("a"), spaces: [{ id: "sA", name: "a", tabs: [{ id: "tA" }] }], agents: [],
+  checkoutOf: (p) => ({ repo: "R", name: "shop", id: p.cwd, main: false, branch: p.branch, remotes: [] }),
+  pullOf: (_r, branch) => (branch === "a" ? pr : null), away: { me: "mike", mine: [], review: [], total: {} }, ignores: ignoresOf(ignores),
+}).feed);
+const SHOP_LIST = { "acme/shop": ["run-checks"] };
+const onlyListed = (extra = {}) => waitingOn({ checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", ...extra });
+
+test("the search, the details read and the branch read keep the names of the failing checks, by check or status name, beside what the other checks say, which only a whole list of checks can tell", () => {
+  const rollup = [RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5)), { ...context("ERROR"), context: "ci/deploy", startedAt: ranAt(5) }];
+  for (const [route, read] of ROUTES) {
+    const one = (statusCheckRollup) => read(mine(7, { statusCheckRollup }));
+    assert.deepEqual([one(rollup).checks, one(rollup).failedChecks, one(rollup).otherChecks], ["failing", ["run-checks", "ci/deploy"], "passing"], route);
+    assert.deepEqual([one([RUN_CHECKS(), namedRun("Build", null, ZERO, { status: "IN_PROGRESS" })]).failedChecks, one([RUN_CHECKS(), namedRun("Build", null, ZERO, { status: "IN_PROGRESS" })]).otherChecks], [["run-checks"], "running"], route);
+    assert.deepEqual([one([RUN_CHECKS()]).failedChecks, one([RUN_CHECKS()]).otherChecks], [["run-checks"], "none"], route);
+    assert.deepEqual([one([namedRun("run-checks", "CANCELLED", ranAt(10)), RUN_CHECKS("SUCCESS")]).failedChecks, one([namedRun("run-checks", "CANCELLED", ranAt(10)), RUN_CHECKS("SUCCESS")]).otherChecks], [[], "passing"], route);
+    const cut = read({ ...mine(7), commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount: 101, nodes: [RUN_CHECKS()].map(asRun) } } } }] } });
+    assert.deepEqual([cut.checks, cut.failedChecks, cut.otherChecks], ["failing", ["run-checks"], null], `${route} cut short`);
+  }
+  const branch = readPull(JSON.stringify([open(412, { statusCheckRollup: rollup })]), "feature");
+  assert.deepEqual([branch.checks, branch.failedChecks, branch.otherChecks], ["failing", ["run-checks", "ci/deploy"], null]);
+  const broken = readDetails(JSON.stringify({ data: { p0: mine(7, { statusCheckRollup: rollup }) }, errors: [{ path: ["p0", ...CHECKS_PATH] }] }), [{ url: urlOf(7) }])[urlOf(7)].facts;
+  assert.deepEqual([broken.checks, broken.failedChecks, broken.otherChecks], [null, null, null]);
+});
+
+test("with a check listed for a repository, Mike's pull request there whose only failing check is that one sits under Waiting on others when nothing else is left for him, and in Idle when something is", () => {
+  assert.equal(placeIgnoring(onlyListed(), SHOP_LIST), "waiting");
+  assert.equal(placeIgnoring(onlyListed({ otherChecks: "running" }), SHOP_LIST), "waiting");
+  assert.equal(placeIgnoring(onlyListed({ otherChecks: "none" }), SHOP_LIST), "waiting");
+  assert.equal(placeIgnoring(onlyListed(), { "Acme/Shop": ["run-checks"] }), "waiting");
+  for (const extra of [{ draft: true }, { conflicts: true }, { threads: 1 }, { review: "approved" }, { reviewers: [] }, { author: "sam" }, { wholeReviews: false }]) {
+    assert.equal(placeIgnoring(onlyListed(extra), SHOP_LIST), "idle", JSON.stringify(extra));
+  }
+  assert.equal(placeIgnoring(onlyListed(), {}), "idle");
+});
+
+test("a pull request with any other failing check stays in Idle, and the same check name counts as before in a repository it is not listed for", () => {
+  assert.equal(placeIgnoring(onlyListed({ failedChecks: ["run-checks", "Lint"] }), SHOP_LIST), "idle");
+  assert.equal(placeIgnoring(onlyListed({ failedChecks: ["run-checks", "Lint"] }), { "acme/shop": ["run-checks", "Lint"] }), "waiting");
+  assert.equal(placeIgnoring(onlyListed({ failedChecks: [""] }), SHOP_LIST), "idle");
+  assert.equal(placeIgnoring(onlyListed(), { "acme/web": ["run-checks"] }), "idle");
+  assert.equal(placeIgnoring(onlyListed(), { "acme/shop": ["Run-Checks"] }), "idle");
+  assert.equal(placeIgnoring(onlyListed({ url: null }), SHOP_LIST), "idle");
+});
+
+test("both routes that read checks give the same section, and an unknown, errored or cut short checks answer keeps the card in Idle", () => {
+  const node = mine(7, { reviewRequests: ADA, statusCheckRollup: [RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5))] });
+  const list = { "acme/web": ["run-checks"] }, ready = { threads: 0, branch: "a" };
+  const branch = readPull(JSON.stringify([{ ...open(7, { reviewRequests: ADA, url: urlOf(7), statusCheckRollup: node.commits.nodes[0].commit.statusCheckRollup.contexts.nodes }), headRefName: "a" }]), "a");
+  const searched = { ...viaSearch(node), ...ready }, detailed = { ...withFacts(branch, viaDetails(node)), ...ready };
+  assert.deepEqual([placeIgnoring(searched, list), placeIgnoring(detailed, list)], ["waiting", "waiting"]);
+  assert.deepEqual([placeIgnoring(searched, {}), placeIgnoring(detailed, {})], ["idle", "idle"]);
+  const lint = mine(7, { reviewRequests: ADA, statusCheckRollup: [RUN_CHECKS(), namedRun("Lint", "FAILURE", ranAt(5))] });
+  assert.deepEqual([placeIgnoring({ ...viaSearch(lint), ...ready }, list), placeIgnoring({ ...withFacts(branch, viaDetails(lint)), ...ready }, list)], ["idle", "idle"]);
+  assert.equal(placeIgnoring({ ...branch, ...ready }, list), "idle", "no details answer");
+  const errored = readDetails(JSON.stringify({ data: { p0: node }, errors: [{ path: ["p0", ...CHECKS_PATH] }] }), [{ url: urlOf(7) }])[urlOf(7)].facts;
+  assert.equal(placeIgnoring({ ...withFacts(branch, errored), ...ready }, list), "idle", "errored checks");
+  const cut = { ...node, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount: 101, nodes: node.commits.nodes[0].commit.statusCheckRollup.contexts.nodes } } } }] } };
+  assert.equal(placeIgnoring({ ...viaSearch(cut), ...ready }, list), "idle", "search cut short");
+  assert.equal(placeIgnoring({ ...withFacts(branch, viaDetails(cut)), ...ready }, list), "idle", "details cut short");
+  assert.equal(placeIgnoring(onlyListed({ failedChecks: null }), SHOP_LIST), "idle", "names unknown");
+  assert.equal(placeIgnoring(onlyListed({ otherChecks: null }), SHOP_LIST), "idle", "other checks unknown");
+  assert.equal(placeIgnoring(onlyListed({ failedChecks: [] }), SHOP_LIST), "idle", "failing with no name read");
+  const unnamed = withFacts({ ...branch, failedChecks: null }, viaDetails(node));
+  assert.equal(placeIgnoring({ ...unnamed, ...ready }, list), "idle", "a branch failure whose names were lost");
+});
+
+test("a saved pull request and saved details keep the failing checks' names and what the other checks say, and a saved value of the wrong shape reads as unknown", () => {
+  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", wholeReviews: true, updated: NOW, oid: "c0ffee" };
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
+  const one = searchOf({ mine: [saved(7, { checks: "failing", failedChecks: ["run-checks"], otherChecks: "running" })] }).mine[0];
+  assert.deepEqual([one.failedChecks, one.otherChecks], [["run-checks"], "running"]);
+  for (const [failedChecks, otherChecks] of [["run-checks", "failing"], [[7], "green"], [null, null], [undefined, undefined]]) {
+    const bad = searchOf({ mine: [saved(7, { checks: "failing", failedChecks, otherChecks })] }).mine[0], badFacts = detailOf({ [urlOf(7)]: { facts: { ...facts, failedChecks, otherChecks } } }, urlOf(7)).facts;
+    assert.deepEqual([bad.failedChecks, bad.otherChecks, badFacts.failedChecks, badFacts.otherChecks], [null, null, null, null], JSON.stringify([failedChecks, otherChecks]));
+  }
+  assert.deepEqual(pullOf({ [FEATURE_PR]: readPull(JSON.stringify([open(412, { statusCheckRollup: [RUN_CHECKS()] })]), "feature") }, SHOP, "feature").failedChecks, ["run-checks"]);
+});
+
+test("an empty, missing or malformed list sorts as before, and a list entry of the wrong shape is dropped while the others still count", () => {
+  for (const value of [undefined, null, {}, [], "run-checks", 7, true, ["acme/shop", "run-checks"]]) {
+    assert.deepEqual([...ignoresOf(value)], [], JSON.stringify(value));
+    assert.equal(placeIgnoring(onlyListed(), value), "idle", JSON.stringify(value));
+    assert.equal(placeIgnoring(waitingOn(), value), "waiting", JSON.stringify(value));
+  }
+  for (const bad of [{ "acme/shop": "run-checks" }, { "acme/shop": [7] }, { "acme/shop": [""] }, { "acme/shop": ["run-checks", null] }, { "acme/shop": ["run-checks", 7] }, { "acme/shop": ["run-checks", ""] }, { acme: ["run-checks"] }, { "acme/shop/extra": ["run-checks"] }]) {
+    assert.equal(placeIgnoring(onlyListed(), bad), "idle", JSON.stringify(bad));
+  }
+  assert.equal(placeIgnoring(onlyListed(), { "acme/shop": ["run-checks"], acme: 7, "acme/web": [null] }), "waiting");
+  assert.deepEqual(ignoresIn(withList(SHOP_LIST)), SHOP_LIST);
+  for (const root of [withList(), tree(), null, { id: "root", children: [{ content: { mod: "glass-sidebar", props: { part: "top", waiting_ignores_checks: SHOP_LIST } } }] }]) assert.equal(ignoresIn(root), null);
+});
+
+const listedFixture = () => {
+  waitingFixture();
+  prs.feature = [open(412, { reviewRequests: ADA, statusCheckRollup: [RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5))] })];
+};
+
+test("in the sidebar, a listed check moves the card under Waiting on others in the list and the hover overlay, a change of the list takes effect on the next draw, and the card keeps its red checks mark and is not ready to merge", async () => {
+  listedFixture();
+  const { view } = await waitingMounted();
+  assert.equal(sectionOf(CARD), "section-idle");
+  const mark = globalThis.logs.get(`${CARD}-checks`);
+  assert.ok(mark);
+  shownLayout = withList(SHOP_LIST);
+  draw(view);
+  assert.equal(sectionOf(CARD), WAITING);
+  assert.deepEqual(globalThis.logs.get(`${CARD}-checks`), mark);
+  shownLayout = withList(SHOP_LIST, RAIL);
+  const peek = await mount("peek", { overlay: "o1" });
+  draw(peek.view);
+  assert.equal(sectionOf(CARD), WAITING);
+  shownLayout = withList({ "acme/web": ["run-checks"] });
+  draw(view);
+  assert.equal(sectionOf(CARD), "section-idle");
+  shownLayout = withList("run-checks");
+  draw(view);
+  assert.equal(sectionOf(CARD), "section-idle");
+});
+
+test("an approved pull request whose only failing check is listed keeps its checks mark and is not ready to merge", async () => {
+  listedFixture();
+  prs.feature = [open(412, { reviewDecision: "APPROVED", statusCheckRollup: [RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5))] })];
+  const { view } = await waitingMounted();
+  const mark = globalThis.logs.get(`${CARD}-checks`), label = globalThis.labels.get(CARD);
+  shownLayout = withList(SHOP_LIST);
+  draw(view);
+  assert.deepEqual(globalThis.logs.get(`${CARD}-checks`), mark);
+  assert.equal(globalThis.labels.get(CARD), label);
+  assert.ok(!label.includes(REASON.ready), label);
+  assert.equal(sectionOf(CARD), "section-idle");
+});
+
+test("with a list set, a draw for which nothing changed gathers and arranges no card again, and a change of the list gathers once", async () => {
+  listedFixture();
+  shownLayout = withList(SHOP_LIST);
+  const { view } = await waitingMounted();
+  const before = stepsOf(view);
+  shownLayout = withList(SHOP_LIST);
+  draw(view);
+  draw(view);
+  assert.deepEqual(stepsOf(view), before);
+  shownLayout = withList({});
+  draw(view);
+  draw(view);
+  assert.equal(view.gathered, before.gathered + 1);
+  assert.equal(sectionOf(CARD), "section-idle");
+});
+
+const branchOf = (rollup) => readPull(JSON.stringify([{ ...open(7, { reviewRequests: ADA, url: urlOf(7), statusCheckRollup: rollup }), headRefName: "a" }]), "a");
+const detailsOf = (rollup) => viaDetails(mine(7, { reviewRequests: ADA, statusCheckRollup: rollup }));
+const WEB_LIST = { "acme/web": ["run-checks"] };
+const READY = { threads: 0, branch: "a" };
+
+test("a branch read that saw the listed check still running takes the details answer that has it failed, so the card sits under Waiting on others with the list and in Idle without it or beside another failure", () => {
+  const branch = branchOf([RUN_CHECKS(null), namedRun("Build", "SUCCESS", ranAt(5))].map((c) => (c.conclusion === null ? { ...c, status: "IN_PROGRESS" } : c)));
+  assert.deepEqual([branch.checks, branch.failedChecks], [null, []]);
+  const failedNow = { ...withFacts(branch, detailsOf([RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5))])), ...READY };
+  assert.deepEqual([failedNow.checks, failedNow.failedChecks, failedNow.otherChecks], ["failing", ["run-checks"], "passing"]);
+  assert.equal(placeIgnoring(failedNow, WEB_LIST), "waiting");
+  assert.equal(placeIgnoring(failedNow, {}), "idle");
+  const withLint = { ...withFacts(branch, detailsOf([RUN_CHECKS(), namedRun("Build", "SUCCESS", ranAt(5)), namedRun("Lint", "FAILURE", ranAt(5))])), ...READY };
+  assert.equal(placeIgnoring(withLint, WEB_LIST), "idle");
+});
+
+test("a failure the branch read saw stays among the failing names when the details answer no longer has it, so the card stays in Idle", () => {
+  const branch = branchOf([RUN_CHECKS(), namedRun("Lint", "FAILURE", ranAt(5))]);
+  const merged = { ...withFacts(branch, detailsOf([RUN_CHECKS(), namedRun("Lint", "SUCCESS", ranAt(5))])), ...READY };
+  assert.ok(merged.failedChecks.includes("Lint"), JSON.stringify(merged.failedChecks));
+  assert.equal(placeIgnoring(merged, WEB_LIST), "idle");
+});
+
+test("a pull request whose owner and repository GitHub writes with capitals matches a list entry in lower case", () => {
+  assert.equal(placeIgnoring(onlyListed({ url: "https://github.com/Acme/Shop/pull/1" }), SHOP_LIST), "waiting");
+});
+
+test("a failing check with no name, read through the search and through the details, keeps the card in Idle beside a listed failure", () => {
+  const rollup = [RUN_CHECKS(), run_("FAILURE")];
+  const searched = { ...viaSearch(mine(7, { reviewRequests: ADA, statusCheckRollup: rollup })), ...READY };
+  const detailed = { ...withFacts(branchOf(rollup), detailsOf(rollup)), ...READY };
+  for (const [route, pr] of [["search", searched], ["details", detailed]]) {
+    assert.deepEqual(pr.failedChecks, ["run-checks", ""], route);
+    assert.equal(placeIgnoring(pr, WEB_LIST), "idle", route);
+  }
+  assert.equal(placeIgnoring({ ...viaSearch(mine(7, { reviewRequests: ADA, statusCheckRollup: [RUN_CHECKS()] })), ...READY }, WEB_LIST), "waiting");
 });
