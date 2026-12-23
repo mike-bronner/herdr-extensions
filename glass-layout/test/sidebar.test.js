@@ -9787,9 +9787,12 @@ test("an agent card and a pull request card, and their rail tiles, show and spea
   assert.equal(view.data().data.feed.find((c) => c.key === "space:s2").lead.pane, "p7");
   assert.equal(sectionOf(CARD), "section-working");
   assert.equal(listMark(CARD), working);
+  const busy = view.data().data.rows.find((r) => r.pane === "p5"), spoken = `${busy.title} ${STATUS.working.toLowerCase()}`;
+  assert.ok(globalThis.labels.get(CARD).includes(spoken));
   shownLayout = tree(RAIL);
   draw(view);
   assert.equal(railMark("rail-pr-mark-space:s2"), railWorking);
+  assert.ok(globalThis.labels.get("rail-pr-space:s2").includes(spoken));
 });
 
 test("an opened pull request that its new space holds behind +1, beside the lead pane's pull request, ends the opening state", async () => {
