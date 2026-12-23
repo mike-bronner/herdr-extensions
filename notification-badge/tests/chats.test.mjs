@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import test from "node:test";
 import { clickCommand, notifierArgs } from "../mods/agent-alerts/banner.js";
 import { HOSTED, chatAgents, chatStatus, hostOf, withChats } from "../mods/agent-alerts/chats.js";
-import { bannerFocus, compare, focusOf, jumpTo, movedOn, needsYou } from "../mods/agent-alerts/watch.js";
+import { bannerFocus, bannerKey, compare, focusOf, jumpTo, movedOn, needsYou } from "../mods/agent-alerts/watch.js";
 
 const S1 = "11111111-2222-4333-8444-555555555555";
 const S2 = "66666666-7777-4888-8999-aaaaaaaaaaaa";
@@ -18,7 +18,7 @@ const world = (status, more = {}) => ({
   spaces,
   ...more,
 });
-const watched = (agents, live) => withChats(agents, chatAgents(live));
+const watched = (agents, live) => withChats(agents, chatAgents(live), live);
 
 test("HOSTED names the record agent-chat shares", () => {
   assert.equal(HOSTED, "agent-chat.hosted");
@@ -36,7 +36,7 @@ test("the badge drops when the chat no longer waits", () => {
 
 test("a chat row carries the host's address and status, the pane's place and the chat's title", () => {
   assert.deepEqual(chatAgents(world("blocked")), [{
-    address: "t9", status: "blocked", chat: true, pane: "p1", tab: "tab-c", space_name: "web", tab_name: "Chat",
+    address: "t9", status: "blocked", chat: true, pane: "p1", tab: "tab-c", tabs: ["tab-c"], space_name: "web", tab_name: "Chat",
     title: "Fix the login", pane_name: null, program: { name: "Agent chat" },
   }]);
 });
@@ -59,6 +59,18 @@ test("two chat panes that point at the same host count once", () => {
   const live = world("blocked", { panes: [chatPane("p1"), chatPane("p2")], hosted: { p1: { session: S1 }, p2: { session: S1 } } });
   assert.deepEqual(chatAgents(live).map((c) => c.pane), ["p1"]);
   assert.equal(needsYou(watched([], live), []), 1);
+});
+
+test("with two chat panes on one session in different tabs, either pane on screen stops the jump", () => {
+  const live = world("blocked", { panes: [chatPane("p1", "tab-c"), chatPane("p2", "tab-d"), chatPane("p3", "tab-d")], hosted: { p1: { session: S1 }, p2: { session: S1 }, p3: { session: S1 } } });
+  const list = watched([agent("t3", "blocked", { tab: "tab-t1" })], live);
+  assert.deepEqual(chatAgents(live).map((c) => c.tabs), [["tab-c", "tab-d"]]);
+  assert.equal(needsYou(list, []), 2);
+  assert.equal(jumpTo(activation(list, { focus: { tab: "tab-c" } })), null);
+  assert.equal(jumpTo(activation(list, { focus: { tab: "tab-d" } })), null);
+  assert.deepEqual(jumpTo(activation(list, { focus: { tab: "tab-x" } })), ["pane.focus", { pane: "p1" }]);
+  const banners = new Map([["t9", bannerKey("blocked", ["pane.focus", { pane: "p1" }])]]);
+  assert.equal(bannerFocus(banners, list, { tab: "tab-x" }, { tab: "tab-d", terminal: null }), true);
 });
 
 test("two chats with their own hosts each count", () => {
@@ -91,6 +103,36 @@ test("a missing or malformed shared record adds nothing and throws nothing", () 
   }
 });
 
+test("a session of any shape adds nothing and throws nothing, and a blocked terminal agent beside it still counts, alerts and jumps", () => {
+  const throwing = { get session() { throw new Error("bad record"); } };
+  const sessions = [{ toString: 1 }, { toString: () => S1 }, Object.create(null), [S1], Symbol("s"), 12n, true, () => S1, `${S1}\n`, ` ${S1}`];
+  for (const session of sessions) {
+    const live = world("blocked", { hosted: { p1: { session } } });
+    assert.deepEqual(chatAgents(live), [], String(typeof session));
+    const list = watched([agent("t1", "blocked")], live);
+    assert.equal(needsYou(list, live.terminals), 1);
+    assert.deepEqual(compare(new Map([["t1", "working"]]), list, live.terminals, false).alerts.map((a) => a.focus), [["agent.focus", { terminal: "t1" }]]);
+    assert.deepEqual(jumpTo(activation(list, { focus: { tab: "tab-x" } })), ["agent.focus", { terminal: "t1" }]);
+  }
+  assert.deepEqual(chatAgents(world("blocked", { hosted: { p1: throwing } })), []);
+  const trap = new Proxy({}, { has() { throw new Error("trap"); }, getOwnPropertyDescriptor() { throw new Error("trap"); } });
+  assert.deepEqual(chatAgents(world("blocked", { hosted: trap })), []);
+});
+
+test("a record with no session never pairs with a live blocked terminal that has no session label", () => {
+  const bare = { address: "t7", state: "live", status: "blocked", labels: {} };
+  const unlabelled = { address: "t6", state: "live", status: "blocked" };
+  for (const hosted of [{ p1: {} }, { p1: { session: undefined } }, { p1: { session: null } }, {}]) {
+    const live = world("blocked", { terminals: [bare, unlabelled], hosted });
+    assert.deepEqual(chatAgents(live), [], JSON.stringify(hosted));
+    assert.equal(hostOf(live.terminals, hosted, "p1"), null);
+  }
+});
+
+test("only the pane's own entry in the record counts, not one it inherits", () => {
+  assert.deepEqual(chatAgents(world("blocked", { panes: [chatPane("toString")], hosted: Object.create({ toString: { session: S1 } }) })), []);
+});
+
 test("missing or malformed lists add nothing and throw nothing", () => {
   for (const broken of [{ panes: undefined }, { panes: null }, { panes: "x" }, { panes: [null, 3] }, { terminals: undefined }, { terminals: {} }, { terminals: [null, "t9"] }]) {
     assert.deepEqual(chatAgents(world("blocked", broken)), [], JSON.stringify(broken));
@@ -108,6 +150,25 @@ test("terminal agents and their sub-agents count as before when chats are presen
   const list = watched([agent("t1", "blocked"), agent("t2", "blocked"), null], world("blocked"));
   assert.equal(needsYou(list, terminals), 2);
   assert.equal(needsYou(watched([agent("t1", "blocked"), agent("t2", "blocked")], world("blocked", { panes: [] })), terminals), 1);
+});
+
+test("a turn that is not a whole number reads idle, not done", () => {
+  for (const turn of [2.5, "3", NaN, Infinity, -1, null]) assert.equal(chatStatus({ status: "idle", turn, labels: {} }), "idle", String(turn));
+});
+
+test("a blank title falls back to the pane's name", () => {
+  for (const title of ["", "   ", "\n\t"]) {
+    const live = world("blocked", { panes: [{ ...chatPane("p1"), name: "Billing" }], terminals: [host("t9", S1, "blocked", { report: { title } })] });
+    assert.equal(chatAgents(live)[0].title, "Billing", JSON.stringify(title));
+  }
+});
+
+test("a pane id with shell characters comes out of the click command unchanged", () => {
+  const pane = `p1'; echo "$(false)" \`true\` & | ; $HOME * \\ '"'`;
+  const live = world("blocked", { panes: [chatPane(pane)], hosted: { [pane]: { session: S1 } } });
+  const [alert] = compare(new Map(), watched([], live), [], false).alerts;
+  const output = execFileSync("/bin/sh", ["-c", clickCommand("/bin/echo", alert.focus)], { encoding: "utf8" });
+  assert.deepEqual(JSON.parse(output.slice("do pane.focus ".length)), { pane });
 });
 
 test("a chat's status reads done after a turn nobody has looked at, and idle once seen", () => {
@@ -146,13 +207,23 @@ test("with Herdr active, a chat posts no banner", () => {
   assert.deepEqual(compare(new Map([["t9", "working"]]), watched([], world("blocked")), [], true).alerts, []);
 });
 
+const p1 = ["pane.focus", { pane: "p1" }];
+
 test("a chat's banner goes away when the chat moves on or its host goes", () => {
-  const banners = new Map([["t9", "blocked"]]);
+  const banners = new Map([["t9", bannerKey("blocked", p1)]]);
   const seen = world("idle", { terminals: [host("t9", S1, "idle", { turn: 2, labels: { "agent-chat.session": S1, "herdr.seen": "2" } })] });
-  assert.deepEqual(movedOn(banners, compare(null, watched([], world("blocked")), [], false).statuses), []);
-  assert.deepEqual(movedOn(banners, compare(null, watched([], world("working")), [], false).statuses), ["t9"]);
-  assert.deepEqual(movedOn(new Map([["t9", "done"]]), compare(null, watched([], seen), [], false).statuses), ["t9"]);
-  assert.deepEqual(movedOn(banners, compare(null, watched([], world("blocked", { terminals: [] })), [], false).statuses), ["t9"]);
+  assert.deepEqual(movedOn(banners, compare(null, watched([], world("blocked")), [], false).keys), []);
+  assert.deepEqual(movedOn(banners, compare(null, watched([], world("working")), [], false).keys), ["t9"]);
+  assert.deepEqual(movedOn(new Map([["t9", bannerKey("done", p1)]]), compare(null, watched([], seen), [], false).keys), ["t9"]);
+  assert.deepEqual(movedOn(banners, compare(null, watched([], world("blocked", { terminals: [] })), [], false).keys), ["t9"]);
+});
+
+test("a chat's banner goes away when the chat moves to another pane with the same status", () => {
+  const [alert] = compare(new Map(), watched([], world("blocked")), [], false).alerts;
+  const banners = new Map([[alert.address, bannerKey(alert.status, alert.focus)]]);
+  const moved = world("blocked", { panes: [chatPane("p2", "tab-d")], hosted: { p2: { session: S1 } } });
+  assert.deepEqual(movedOn(banners, compare(null, watched([], world("blocked")), [], false).keys), []);
+  assert.deepEqual(movedOn(banners, compare(null, watched([], moved), [], false).keys), ["t9"]);
 });
 
 test("a chat's banner click runs pane.focus on its pane through the shell", () => {
@@ -179,8 +250,36 @@ test("Herdr coming to the front jumps to a waiting chat's pane", () => {
   assert.deepEqual(jumpTo(activation(watched([agent("t1", "working")], world("blocked")))), ["pane.focus", { pane: "p1" }]);
 });
 
-test("a waiting terminal agent earlier in the list still comes first, and is reached by agent.focus", () => {
-  assert.deepEqual(jumpTo(activation(watched([agent("t1", "working"), agent("t3", "blocked")], world("blocked")))), ["agent.focus", { terminal: "t3" }]);
+test("the jump takes the first waiting agent in space, tab and pane order, chat or terminal", () => {
+  const layout = [
+    { id: "s1", name: "web", tabs: [{ id: "tab-a", name: "A" }, { id: "tab-b", name: "B" }] },
+    { id: "s2", name: "api", tabs: [{ id: "tab-z", name: "Z" }] },
+  ];
+  const term = (address, pane, tab) => agent(address, "blocked", { pane, tab });
+  const at = (chatTab, panes) => world("blocked", { spaces: layout, panes, hosted: { p1: { session: S1 } }, ...(chatTab ? {} : {}) });
+  const chatIn = (tab) => chatPane("p1", tab);
+  const order = (agents, live) => watched(agents, live).map((a) => a.address);
+
+  const chatFirst = at(null, [chatIn("tab-a"), { pane: "q1", tab: "tab-b" }, { pane: "q2", tab: "tab-z" }]);
+  assert.deepEqual(order([term("t1", "q1", "tab-b"), term("t2", "q2", "tab-z")], chatFirst), ["t9", "t1", "t2"]);
+  assert.deepEqual(jumpTo(activation(watched([term("t1", "q1", "tab-b"), term("t2", "q2", "tab-z")], chatFirst), { focus: { tab: "tab-x" } })), ["pane.focus", { pane: "p1" }]);
+
+  const chatMiddle = at(null, [{ pane: "q1", tab: "tab-a" }, chatIn("tab-b"), { pane: "q2", tab: "tab-z" }]);
+  assert.deepEqual(order([term("t1", "q1", "tab-a"), term("t2", "q2", "tab-z")], chatMiddle), ["t1", "t9", "t2"]);
+  assert.deepEqual(jumpTo(activation(watched([term("t1", "q1", "tab-a"), term("t2", "q2", "tab-z")], chatMiddle), { focus: { tab: "tab-x" } })), ["agent.focus", { terminal: "t1" }]);
+
+  const chatLast = at(null, [{ pane: "q1", tab: "tab-a" }, { pane: "q2", tab: "tab-a" }, chatIn("tab-z")]);
+  assert.deepEqual(order([term("t1", "q1", "tab-a"), term("t2", "q2", "tab-a")], chatLast), ["t1", "t2", "t9"]);
+
+  const samePaneOrder = at(null, [{ pane: "q1", tab: "tab-a" }, chatIn("tab-a"), { pane: "q2", tab: "tab-a" }]);
+  assert.deepEqual(order([term("t1", "q1", "tab-a"), term("t2", "q2", "tab-a")], samePaneOrder), ["t1", "t9", "t2"]);
+});
+
+test("terminal agents keep their own order around chats, and a chat on an unknown tab comes last", () => {
+  const unknown = world("blocked", { panes: [chatPane("p1", "gone")] });
+  assert.deepEqual(watched([agent("t1", "blocked"), agent("t3", "blocked")], unknown).map((a) => a.address), ["t1", "t3", "t9"]);
+  const placed = world("blocked", { panes: [chatPane("p1", "tab-t1")] });
+  assert.deepEqual(watched([agent("t5", "blocked", { tab: "gone" }), agent("t3", "blocked", { tab: "gone" })], placed).map((a) => a.address), ["t5", "t3", "t9"]);
 });
 
 test("no jump when the chat on screen waits or has its banner up", () => {

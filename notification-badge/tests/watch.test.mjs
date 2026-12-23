@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
-import { STAND_ASIDE, badgeText, bannerFocus, bannerText, compare, jumpTo, movedOn, needsYou, quote, readable, topLevelAgents } from "../mods/agent-alerts/watch.js";
+import { STAND_ASIDE, badgeText, bannerFocus, bannerKey, bannerText, compare, jumpTo, movedOn, needsYou, quote, readable, topLevelAgents } from "../mods/agent-alerts/watch.js";
 
 const agent = (address, status, more = {}) => ({
   address,
@@ -153,9 +153,10 @@ test("banner text drops leading characters terminal-notifier cannot read", () =>
 });
 
 test("a banner moves on when its agent's status changes or the agent goes", () => {
-  const banners = before([["t1", "blocked"], ["t2", "done"], ["t3", "blocked"]]);
-  const statuses = before([["t1", "blocked"], ["t2", "idle"]]);
-  assert.deepEqual(movedOn(banners, statuses), ["t2", "t3"]);
+  const key = (address, status) => [address, bannerKey(status, ["agent.focus", { terminal: address }])];
+  const banners = before([key("t1", "blocked"), key("t2", "done"), key("t3", "blocked")]);
+  const { keys } = compare(null, [agent("t1", "blocked"), agent("t2", "idle")], [], inBackground);
+  assert.deepEqual(movedOn(banners, keys), ["t2", "t3"]);
 });
 
 test("quoting survives the shell for any text", () => {
