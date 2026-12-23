@@ -16,7 +16,7 @@ const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,auth
 const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt additions deletions mergeable latestReviews(first: 20) { nodes { author { login } state } } "
   + "closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } "
   + "reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } "
-  + "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }";
+  + "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { workflow { name } } } } ... on StatusContext { context state createdAt } } } } } } }";
 const TIMELINE = " timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT]) { nodes { __typename ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Team { name } } } ... on ReadyForReviewEvent { createdAt } } }";
 const WORDS = { mine: "author:@me", review: "review-requested:@me" };
 const find = (kind, after = "") => `search(query: "is:pr is:open archived:false ${WORDS[kind]} sort:updated-desc", type: ISSUE, first: ${CAP}${after}) { issueCount pageInfo { endCursor hasNextPage } nodes { ... on PullRequest { ${NODE}${kind === "review" ? TIMELINE : ""} } } }`;
@@ -48,9 +48,18 @@ export const repoOf = url => PULL.exec(url ?? "")?.[1] ?? null;
 const issueOf = list => (Array.isArray(list) ? list : []).map(i => Number.isInteger(i?.number) && i.number > 0 && typeof i.url === "string" && ISSUE.exec(i.url)?.[1] === String(i.number)
   ? { number: i.number, url: i.url } : null).find(Boolean) ?? null;
 
+const checkKey = c => c?.__typename === "StatusContext" ? named(c.context) && JSON.stringify(["status", c.context])
+  : named(c?.name) && JSON.stringify(["run", named(c.workflowName ?? c.checkSuite?.workflowRun?.workflow?.name) ?? "", c.name]);
+const startOf = c => at(c?.startedAt ?? c?.createdAt) ?? Infinity;
+
 export function checksOf(rollup) {
   if (!Array.isArray(rollup) || !rollup.length) return null;
-  const states = rollup.map(c => c?.__typename === "StatusContext" ? c.state : c?.status === "COMPLETED" ? c.conclusion : "PENDING");
+  const last = new Map();
+  rollup.forEach((c, i) => {
+    const key = checkKey(c) || i;
+    if (!last.has(key) || startOf(c) >= startOf(last.get(key))) last.set(key, c);
+  });
+  const states = [...last.values()].map(c => c?.__typename === "StatusContext" ? c.state : c?.status === "COMPLETED" ? c.conclusion : "PENDING");
   if (states.some(s => FAILED.has(s))) return "failing";
   return states.every(s => PASSED.has(s)) ? "passing" : "running";
 }
@@ -77,7 +86,7 @@ function readOne(pr) {
   const reviewers = [...seen.values()], updated = Date.parse(updatedAt);
   return {
     number: pr.number, draft: pr.isDraft, title, reviewers, review: reviewOf(reviewDecision, reviewers), checks: checksOf(statusCheckRollup),
-    additions: count(additions), deletions: count(deletions), conflicts: mergeable === "CONFLICTING", updated: Number.isFinite(updated) ? updated : null,
+    additions: count(additions), deletions: count(deletions), conflicts: mergeable === "CONFLICTING" ? true : mergeable === "MERGEABLE" ? false : null, updated: Number.isFinite(updated) ? updated : null,
     author, url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.headRefName), base: named(pr.baseRefName), fork: pr.isCrossRepository === true, issue: issueOf(pr.closingIssuesReferences),
     assignees: logins(Array.isArray(pr.assignees) ? pr.assignees.map(a => a?.login) : null),
@@ -157,7 +166,7 @@ function cleanPull(pr) {
     reviewers: reviewers.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })),
     review: ["approved", "changes"].includes(pr.review) ? pr.review : null,
     checks: CHECKS.includes(pr.checks) ? pr.checks : null,
-    additions: count(pr.additions), deletions: count(pr.deletions), conflicts: pr.conflicts === true,
+    additions: count(pr.additions), deletions: count(pr.deletions), conflicts: typeof pr.conflicts === "boolean" ? pr.conflicts : null,
     updated: Number.isFinite(pr.updated) ? pr.updated : null,
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.branch), base: named(pr.base), fork: pr.fork === true, ...(headOf(pr.head) && { head: pr.head }), ...(Number.isFinite(pr.requested) && { requested: pr.requested }), issue: issueOf([pr.issue]), assignees: logins(pr.assignees),

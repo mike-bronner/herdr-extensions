@@ -1192,15 +1192,17 @@ test("a pull request's review follows GitHub's decision, and without one, change
   assert.equal(reviewOf({ reviewDecision: "", latestReviews: [review("ada", "COMMENTED")] }), null);
 });
 
-test("a pull request keeps its title, its lines added and removed, whether GitHub reports conflicts, and when it last changed, and drops a count or time it cannot read", () => {
+test("a pull request keeps its title, its lines added and removed, whether GitHub reports conflicts, reads a mergeable state GitHub has not worked out as unknown, and when it last changed, and drops a count or time it cannot read", () => {
   const pr = readPull(JSON.stringify([open(1, { additions: 412, deletions: 88, mergeable: "CONFLICTING" })]), "feature");
   assert.deepEqual([pr.title, pr.additions, pr.deletions, pr.conflicts, pr.updated], ["Port the parser", 412, 88, true, NOW - 3600000]);
-  for (const mergeable of ["MERGEABLE", "UNKNOWN", null]) assert.equal(readPull(JSON.stringify([open(1, { mergeable })]), "feature").conflicts, false, String(mergeable));
+  assert.equal(readPull(JSON.stringify([open(1, { mergeable: "MERGEABLE" })]), "feature").conflicts, false);
+  for (const mergeable of ["UNKNOWN", null, undefined]) assert.equal(readPull(JSON.stringify([open(1, { mergeable })]), "feature").conflicts, null, String(mergeable));
   const odd = readPull(JSON.stringify([open(1, { additions: -1, deletions: "8", updatedAt: "yesterday" })]), "feature");
   assert.deepEqual([odd.additions, odd.deletions, odd.updated], [null, null, null]);
   assert.deepEqual(pullOf({ [FEATURE_PR]: pr }, SHOP, "feature"), { ...pr, reviewers: [] });
   const shared = pullOf({ [FEATURE_PR]: { ...pr, review: "maybe", checks: "green", additions: 1.5, conflicts: "yes", updated: "now" } }, SHOP, "feature");
-  assert.deepEqual([shared.review, shared.checks, shared.additions, shared.conflicts, shared.updated], [null, null, null, false, null]);
+  assert.deepEqual([shared.review, shared.checks, shared.additions, shared.conflicts, shared.updated], [null, null, null, null, null]);
+  assert.equal(pullOf({ [FEATURE_PR]: { ...pr, conflicts: false } }, SHOP, "feature").conflicts, false);
   assert.equal(pullOf({ [FEATURE_PR]: { ...pr, title: "" } }, SHOP, "feature"), null);
 });
 
@@ -10232,4 +10234,187 @@ test("an opened pull request that its new space holds behind +1, beside the lead
   assert.deepEqual(card.extra.map((pr) => pr.number), [7]);
   assert.ok(!globalThis.ids.includes(away(7)));
   assert.deepEqual(store.get(OPENING), {});
+});
+
+const WAITING = "section-waiting";
+const ADA = [{ __typename: "User", login: "ada" }];
+const waitingOn = (extra = {}, n = 1, branch = "a") => pullAt(n, branch, { reviewers: [{ name: "ada", state: "waiting" }], checks: "passing", threads: 0, ...extra });
+const idleOn = (...branches) => branches.map((b, i) => pane(`w${i}`, "tA", { cwd: `/wt/${b}`, branch: b, status: "idle", program: agent() }));
+const placedIn = (feed) => arrange({ feed, agents: [] }, "all").sections.find((s) => s.cards.some((c) => c.key === "space:sA"))?.status;
+const placeOne = (pr, away = {}, panes = idleOn("a")) => placedIn(oneSpace(panes, { a: pr }, away).feed);
+const ranAt = (minutes) => new Date(NOW - minutes * 60000).toISOString();
+const namedRun = (name, conclusion, startedAt, extra = {}) => ({ ...run_(conclusion), name, workflowName: "CI", startedAt, ...extra });
+
+test("an idle card whose every pull request is Mike's, asks a reviewer and leaves him nothing sits under Waiting on others, also with checks still running, a team asked, or a reviewer asked again after GitHub's decision says changes requested", () => {
+  assert.equal(placeOne(waitingOn()), "waiting");
+  assert.equal(placeOne(waitingOn({ checks: "running" })), "waiting");
+  assert.equal(placeOne(waitingOn({ reviewers: [{ name: "core", state: "waiting", team: true }] })), "waiting");
+  assert.equal(placeOne(waitingOn({ review: "changes", reviewers: [{ name: "ada", state: "waiting" }, { name: "bob", state: "commented" }] })), "waiting");
+  const searched = waitingOn({ author: null });
+  assert.equal(placeOne(searched, { mine: [searched] }), "waiting");
+});
+
+test("each thing left for Mike keeps an idle card in Idle on its own: a draft, conflicts, failing checks, an unresolved thread, an approval, a reviewer's open request for changes, no reviewer asked, and an unknown fact", () => {
+  const left = {
+    draft: { draft: true }, conflicts: { conflicts: true }, "failing checks": { checks: "failing" }, "an unresolved thread": { threads: 1 }, approved: { review: "approved" },
+    "changes requested": { reviewers: [{ name: "ada", state: "waiting" }, { name: "bob", state: "changes" }] },
+    "a reviewer who only commented": { reviewers: [{ name: "bob", state: "commented" }] }, "no reviewer": { reviewers: [] },
+    "conflicts unknown": { conflicts: null }, "checks unknown": { checks: null }, "threads unknown": { threads: null }, "threads not read": { threads: undefined },
+    "draft unknown": { draft: null }, "author unknown": { author: null }, "reviewers unknown": { reviewers: null },
+  };
+  for (const [why, extra] of Object.entries(left)) assert.equal(placeOne(waitingOn(extra)), "idle", why);
+  assert.equal(placeOne(waitingOn(), { me: null }), "idle", "Mike's login unknown");
+});
+
+test("a card holding several pull requests sits under Waiting on others only when every one of them qualifies", () => {
+  const panes = idleOn("a", "b"), a = waitingOn();
+  const place = (b, away = {}) => placedIn(oneSpace(panes, { a, b }, away).feed);
+  assert.equal(place(waitingOn({}, 2, "b")), "waiting");
+  for (const extra of [{ draft: true }, { checks: "failing" }, { threads: 2 }, { author: "sam" }, { reviewers: [] }]) assert.equal(place(waitingOn(extra, 2, "b")), "idle", JSON.stringify(extra));
+  const asking = waitingOn({ author: "sam" }, 2, "b");
+  assert.equal(place(asking, { review: [asking] }), "idle");
+});
+
+test("a review asked of Mike, a card in Needs you, Done or Working, a Handed off card and an On GitHub only card stay where they are", () => {
+  const pr = waitingOn();
+  assert.equal(placeOne(pr, { review: [pr] }), "idle");
+  assert.equal(placeOne(waitingOn({ reviewers: [{ name: "ada", state: "waiting" }, { name: "Mike", state: "waiting" }] })), "idle");
+  for (const status of ["blocked", "done", "working"]) assert.equal(placeOne(pr, {}, idleOn("a").map((p) => ({ ...p, status }))), status, status);
+  assert.equal(placeOne(waitingOn({ assignees: ["sam"] })), "handoff");
+  const github = gather({ panes: [], spaces: [], agents: [], away: { me: "mike", mine: [pr], review: [], total: {} } }), shown = arrange(github, "all");
+  assert.deepEqual([shown.sections, shown.away.map((c) => c.pr.number)], [[], [1]]);
+});
+
+test("of several runs of one check only the latest counts, in the branch read and the search alike, while a check whose only or latest run was cancelled still fails and checks that share a name across workflows stay apart", () => {
+  const cases = [
+    ["a cancelled run done again", [namedRun("PR Checks (8.5)", "CANCELLED", ranAt(10)), namedRun("PR Checks (8.5)", "SUCCESS", ranAt(5))], "passing"],
+    ["the latest run cancelled, listed first", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
+    ["the only run cancelled", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Lint", "SUCCESS", ranAt(5))], "failing"],
+    ["a failed run started again and still queued", [namedRun("Build", "FAILURE", ranAt(5)), namedRun("Build", null, null, { status: "QUEUED" })], "running"],
+    ["one name in two workflows", [namedRun("test", "CANCELLED", ranAt(10), { workflowName: "Nightly" }), namedRun("test", "SUCCESS", ranAt(5))], "failing"],
+    ["a status posted again", [{ ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(10) }, { ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(5) }], "passing"],
+    ["a status and a check run of one name", [{ ...context("FAILURE"), context: "Build", startedAt: ranAt(10) }, namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
+  ];
+  for (const [why, rollup, want] of cases) {
+    assert.equal(readPull(JSON.stringify([open(1, { statusCheckRollup: rollup })]), "feature").checks, want, `branch read: ${why}`);
+    const nodes = rollup.map(({ workflowName, startedAt, ...c }) => c.__typename === "StatusContext" ? { ...c, createdAt: startedAt }
+      : { ...c, startedAt, checkSuite: { workflowRun: { workflow: { name: workflowName } } } });
+    assert.equal(readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { statusCheckRollup: nodes })] } })).mine[0].checks, want, `search: ${why}`);
+  }
+  assert.match(QUERY, /\.\.\. on CheckRun \{[^}]*\bname\b[^}]*\bstartedAt\b.*\bworkflowRun \{ workflow \{ name \} \}/);
+  assert.match(QUERY, /\.\.\. on StatusContext \{[^}]*\bcontext\b[^}]*\bcreatedAt\b[^}]*\}/);
+});
+
+const waitingFixture = () => {
+  livePanes = livePanes.map((p) => (["p3", "p5", "p7"].includes(p.pane) ? { ...p, status: "idle" } : p));
+  alone("p3", "s4");
+  prs.feature = [open(412, { reviewDecision: "CHANGES_REQUESTED", latestReviews: [review("ada", "CHANGES_REQUESTED")], reviewRequests: ADA,
+    statusCheckRollup: [namedRun("PR Checks (8.5)", "CANCELLED", ranAt(10)), namedRun("PR Checks (8.5)", "SUCCESS", ranAt(5))] })];
+  threads.PR_412 = detail([true], 0);
+  found.mine = [mine(7, { assignees: who("ada") }), mine(8, { reviewRequests: ADA, statusCheckRollup: [run_("SUCCESS")] })];
+  threads.PR_8 = detail([], 0);
+};
+const waitingMounted = async (part = "list", extra = {}) => {
+  const mounted = await mount(part, extra);
+  await mounted.tick();
+  await mounted.tick();
+  draw(mounted.view);
+  return mounted;
+};
+
+test("Waiting on others shows after Idle and before Handed off with its count, in the list, the hover overlay and the rail's order, and On GitHub only keeps its cards", async () => {
+  waitingFixture();
+  const { view } = await waitingMounted();
+  const placed = () => {
+    assert.equal(sectionOf(CARD), WAITING);
+    assert.equal(sectionOf(AGENT("p3")), "section-idle");
+    assert.equal(sectionOf(away(7)), HANDOFF);
+    assert.equal(sectionOf(away(8)), "away");
+    assert.ok(before("section-idle", WAITING) && before(WAITING, HANDOFF));
+    assert.equal(headingCount(WAITING), "1");
+    assert.ok(globalThis.labels.get(WAITING).includes("1"));
+  };
+  placed();
+  shownLayout = tree(RAIL);
+  draw(view);
+  assert.deepEqual(railTiles(), [RAIL_AGENT("p1"), RAIL_AGENT("p3"), "rail-pr-space:s2", `rail-pr-${away(7).slice(5)}`, "rail-away-gap", `rail-pr-${away(8).slice(5)}`]);
+  const peek = await mount("peek", { overlay: "o1" });
+  draw(peek.view);
+  placed();
+});
+
+test("Waiting on others shows only while it holds a card", async () => {
+  waitingFixture();
+  threads.PR_412 = detail([false], 0);
+  await waitingMounted();
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.ok(!globalThis.ids.includes(WAITING));
+});
+
+test("the Waiting on others section folds by click and by keyboard, keeps its fold across a restart, is one keyboard stop, and its agents keep their place in the published agent order", async () => {
+  waitingFixture();
+  const { view, focus } = await waitingMounted();
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p5", "a-p7"]);
+  click("section-idle");
+  draw(view);
+  assert.deepEqual(order.at(-1), ["a-p1", "a-p5", "a-p7", "a-p3"]);
+  click("section-idle");
+  focus.focus();
+  draw(view);
+  const walked = [];
+  for (let i = 0; i < 30 && !globalThis.tracked.includes(HANDOFF); i++) {
+    press(view, "down");
+    walked.push(globalThis.tracked[0]);
+  }
+  assert.equal(walked.filter((id) => id === WAITING).length, 1);
+  assert.ok(walked.indexOf(WAITING) < walked.indexOf(CARD) && walked.indexOf(CARD) < walked.indexOf(HANDOFF));
+  press(view, "up");
+  press(view, "up");
+  assert.ok(globalThis.tracked.includes(WAITING));
+  press(view, "left");
+  assert.deepEqual(store.get("glass-sidebar.folded"), ["waiting"]);
+  assert.ok(!globalThis.ids.includes(CARD));
+  press(view, "down");
+  assert.ok(globalThis.tracked.includes(HANDOFF));
+  const again = await mount();
+  draw(again.view);
+  assert.ok(globalThis.ids.includes(WAITING) && !globalThis.ids.includes(CARD));
+  assert.equal(headingCount(WAITING), "1");
+  click(WAITING);
+  draw(again.view);
+  assert.deepEqual(store.get("glass-sidebar.folded"), []);
+  assert.ok(globalThis.ids.includes(CARD));
+});
+
+test("at every scroll position, in the open sidebar and the hover overlay, the Waiting on others heading shows once in section order with the other headings, and each heading stays one keyboard stop", async () => {
+  livePanes = livePanes.map((p) => (["p5", "p7"].includes(p.pane) ? { ...p, status: "idle" } : p));
+  const url = "https://github.com/acme/shop/pull/412";
+  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", author: "mike", url, reviewers: [{ name: "ada", state: "waiting" }], checks: "passing", conflicts: false } });
+  store.set(DETAILS, { [url]: { threads: 0, behind: 0 } });
+  for (const part of ["list", "peek"]) {
+    if (part === "peek") shownLayout = tree(RAIL);
+    const { view, focus, lead, names, end } = await fixedPlaces(part, part === "peek" ? { overlay: "o1" } : {});
+    const all = [lead, ...names];
+    assert.ok(all.indexOf("section-done") < all.indexOf(WAITING) && all.indexOf(WAITING) < all.indexOf("away"), part);
+    for (let y = 0; y <= end; y += 13) {
+      globalThis.scrollY = y;
+      draw(view);
+      const { top, list, bottom } = places(names);
+      assert.deepEqual([...top, ...list, ...bottom], names, `${part} ${y}`);
+      assert.equal(globalThis.ids.filter((x) => x === WAITING).length, 1, `${part} ${y}`);
+    }
+    if (part === "peek") continue;
+    globalThis.scrollY = 0;
+    focus.focus();
+    draw(view);
+    const headings = [];
+    for (let i = 0; i < 200; i++) {
+      const from = globalThis.tracked[0], asked = globalThis.scrolled.length;
+      press(view, "down");
+      if (globalThis.tracked[0] === from) break;
+      if (globalThis.scrolled.length > asked) likeGpui(view);
+      if (all.includes(globalThis.tracked[0])) headings.push(globalThis.tracked[0]);
+    }
+    assert.deepEqual(headings, all);
+  }
 });

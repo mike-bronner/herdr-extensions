@@ -3,7 +3,7 @@ import { headKey, repoOf } from "./pulls.js";
 import { pullBranch } from "./repos.js";
 
 export const INBOX = ["blocked", "working", "done"];
-export const SECTIONS = ["blocked", "done", "working", "idle", "handoff"];
+export const SECTIONS = ["blocked", "done", "working", "idle", "waiting", "handoff"];
 export const OPEN = "glass-sidebar.open";
 export const FILTER = "glass-sidebar.filter";
 export const PROJECT = "glass-sidebar.project";
@@ -128,9 +128,13 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   const me = away.me?.toLowerCase();
   const handedOf = pr => Boolean(me) && (own.has(pr.url) || pr.author?.toLowerCase() === me) && Array.isArray(pr.assignees)
     && pr.assignees.some(login => login.toLowerCase() !== me);
+  const reviewers = pr => Array.isArray(pr.reviewers) ? pr.reviewers : [];
+  const waitsOn = pr => Boolean(me) && !asked.has(pr.url) && (own.has(pr.url) || pr.author?.toLowerCase() === me)
+    && reviewers(pr).some(r => r.state === "waiting") && !reviewers(pr).some(r => r.state === "changes" || r.name?.toLowerCase() === me)
+    && pr.draft === false && pr.conflicts === false && ["passing", "running"].includes(pr.checks) && pr.threads === 0 && pr.review !== "approved";
   for (const card of [...spaceCards, ...feed.values()]) {
     const all = [card.pr, ...card.extra];
-    Object.assign(card, { kind: sideOf(card.pr), kinds: [...new Set(all.map(sideOf))], handed: all.every(handedOf) });
+    Object.assign(card, { kind: sideOf(card.pr), kinds: [...new Set(all.map(sideOf))], handed: all.every(handedOf), waiting: all.every(waitsOn) });
   }
   for (const pr of [...away.mine, ...away.review]) {
     if (seen.has(pr.url)) continue;
@@ -176,7 +180,7 @@ export const setFilter = filter => setShared(FILTER, filter);
 
 export const filtered = (feed, filter) => filter === "all" ? feed : feed.filter(card => card.kinds.includes(filter) || card.reason === "needs");
 
-const placeOf = card => card.handed && (card.url || card.status === "idle") ? "handoff" : card.url ? "away" : card.status;
+const placeOf = card => card.handed && (card.url || card.status === "idle") ? "handoff" : card.url ? "away" : card.status === "idle" && card.waiting ? "waiting" : card.status;
 
 export const projectOf = (saved = shared(PROJECT)) => typeof saved === "string" && saved ? saved : null;
 

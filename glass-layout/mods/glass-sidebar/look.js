@@ -10,7 +10,7 @@ const ARC_STEP = 3;
 const EMOJI = /^\p{Extended_Pictographic}\uFE0F?/u;
 
 export const STATUS = { blocked: "Needs you", working: "Working", done: "Done", idle: "Idle" };
-export const HEADING = { ...STATUS, handoff: "Handed off" };
+export const HEADING = { ...STATUS, waiting: "Waiting on others", handoff: "Handed off" };
 
 const translucent = color => /^#[0-9a-f]{8}$/i.test(color ?? "") && !/ff$/i.test(color);
 export const grounded = t => translucent(t.background) ? { ...t, background: t.surface } : t;
