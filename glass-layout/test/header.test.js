@@ -320,29 +320,54 @@ test("on hover an agent-chat pane shows one status mark: the publisher's when it
   assert.equal(called("gh-blocked-c1", "id"), true);
 });
 
-test("a terminal pane at rest keeps its program icon, its zoom chip and its published controls", () => {
-  livePanes = [shell({ program: { name: "claude", agent: true, icon: "mods/x/claude.svg" }, zoomed: true, status: "working" })];
-  publish("agent-chat", "p1", chatSwitch);
+const statusMark = { id: "state", icon: "mods/agent-chat/dot.svg", label: "Waiting", tone: "blocked" };
+
+test("a terminal pane at rest keeps its program icon, name, folder, zoom chip, status and published marks, and hides its published buttons", () => {
+  livePanes = [shell({ program: { name: "claude", agent: true, icon: "mods/x/claude.svg" }, zoomed: true, status: "working", branch: "main" })];
+  publish("agent-chat", "p1", [...chatSwitch, statusMark]);
+  publish("notes", "p1", [{ id: "pin", icon: "mods/notes/pin.svg", tooltip: "Pin note", action: "pin" }]);
   draw();
   assert.equal(globalThis.icons.includes("mods/x/claude.svg"), true);
   assert.equal(globalThis.icons.includes("mods/workspace-chrome/spinner.svg"), true);
   assert.equal(called("gh-zoomed-p1", "id"), true);
-  assert.equal(drawn("agent-chat", "chat"), true);
-  assert.equal(drawn("agent-chat", "terminal"), true);
   assert.deepEqual(textOf("gh-name-p1"), ["claude"]);
-  assert.ok(textOf("gh-folder-p1")[0].includes("shop"));
+  assert.deepEqual(textOf("gh-folder-p1"), ["~/shop · main"]);
+  assert.equal(drawn("agent-chat", "state"), true);
+  for (const [mod, id] of [["agent-chat", "chat"], ["agent-chat", "terminal"], ["notes", "pin"]]) assert.equal(drawn(mod, id), false, id);
+  assert.equal(called("gh-from-notes-p1", "id"), false);
   assert.equal(called("gh-close-p1", "id"), false);
 });
 
-test("a pane of another mod at rest keeps its published controls and is not named as a chat", () => {
+test("hovering a terminal pane shows every published control, and each button still works", () => {
+  publish("agent-chat", "p1", [...chatSwitch, statusMark]);
+  publish("notes", "p1", [{ id: "pin", icon: "mods/notes/pin.svg", tooltip: "Pin note", action: "pin" }]);
+  const view = draw();
+  globalThis.hovers.get("pane-head-p1")(true, { notify() {} });
+  assert.equal(view.hovered, true);
+  draw({ hovered: true });
+  for (const [mod, id] of [["agent-chat", "chat"], ["agent-chat", "terminal"], ["agent-chat", "state"], ["notes", "pin"]]) assert.equal(drawn(mod, id), true, id);
+  click("gh-x-agent-chat:terminal-p1");
+  assert.equal(store.get("glass.header.click.agent-chat.p1").action, "show-terminal");
+  click("gh-x-notes:pin-p1");
+  assert.equal(store.get("glass.header.click.notes.p1").action, "pin");
+});
+
+test("a pane of another mod hides its published buttons at rest, keeps its marks, shows the buttons on hover, and is not named as a chat", () => {
   livePanes = [chat({ pane: "c1", mod: "my-chat", title: "my-chat" })];
   liveTerminals = [hostTerminal()];
   store.set("agent-chat.hosted", { c1: { session: SESSION, machine: null } });
   shownProps = { pane: "c1", terminal: null };
-  publish("my-chat", "c1", chatSwitch);
+  publish("my-chat", "c1", [...chatSwitch, statusMark]);
   draw();
-  assert.equal(drawn("my-chat", "chat", "c1"), true);
+  assert.equal(drawn("my-chat", "chat", "c1"), false);
+  assert.equal(drawn("my-chat", "terminal", "c1"), false);
+  assert.equal(drawn("my-chat", "state", "c1"), true);
   assert.deepEqual(textOf("gh-name-c1"), ["my-chat"]);
+  draw({ hovered: true });
+  assert.equal(drawn("my-chat", "chat", "c1"), true);
+  assert.equal(drawn("my-chat", "state", "c1"), true);
+  click("gh-x-my-chat:chat-c1");
+  assert.equal(store.get("glass.header.click.my-chat.c1").action, "show-chat");
 });
 
 test("each status shows its own mark, and none shows without a status", () => {
@@ -439,28 +464,28 @@ const drawn = (mod, id, pane = "p1") => called(`gh-x-${mod}:${id}-${pane}`, "id"
 test("a published control shows in its own pane's header and in no other", () => {
   livePanes = [shell(), shell({ pane: "p2" })];
   publish("agent-chat", "p1", chatSwitch);
-  draw();
+  draw({ hovered: true });
   assert.equal(drawn("agent-chat", "chat"), true);
   assert.deepEqual(textOf("gh-x-agent-chat:chat-p1"), [chatSwitch[0].label]);
   assert.deepEqual(textOf("gh-x-agent-chat:terminal-p1"), [chatSwitch[1].label]);
   shownProps = { pane: "p2", terminal: "t1" };
-  draw();
+  draw({ hovered: true });
   assert.equal(drawn("agent-chat", "chat", "p2"), false);
 });
 
 test("withdrawing a pane's controls takes them out of its header", () => {
   publish("agent-chat", "p1", chatSwitch);
-  draw();
+  draw({ hovered: true });
   assert.equal(drawn("agent-chat", "chat"), true);
   store.set("glass.header.controls.agent-chat.p1", null);
-  draw();
+  draw({ hovered: true });
   assert.equal(drawn("agent-chat", "chat"), false);
 });
 
 test("several publishers add controls to one pane without overwriting each other", () => {
   publish("agent-chat", "p1", chatSwitch);
   publish("notes", "p1", [{ id: "pin", icon: "mods/notes/pin.svg", tooltip: "Pin note", action: "pin" }]);
-  draw();
+  draw({ hovered: true });
   assert.equal(drawn("agent-chat", "chat"), true);
   assert.equal(drawn("notes", "pin"), true);
   assert.equal(called("gh-from-agent-chat-p1", "id"), true);
@@ -519,7 +544,7 @@ test("a malformed entry or control is dropped, and the well-formed ones still sh
     { label: "No id" },
     { id: "ok", icon: "mods/good/b.svg", tooltip: "Fine", action: "b" },
   ] });
-  draw();
+  draw({ hovered: true });
   for (const mod of ["bad-expiry", "bad-list", "../escape"]) assert.equal(drawn(mod, "x"), false, mod);
   assert.equal(drawn("good", "nameless"), false);
   assert.equal(drawn("good", "empty"), false);
@@ -535,7 +560,7 @@ test("a publisher list that is not a list draws nothing", () => {
 
 test("clicking a control hands the publisher its action for this pane through the shared store", () => {
   publish("agent-chat", "p1", chatSwitch);
-  draw();
+  draw({ hovered: true });
   click("gh-x-agent-chat:terminal-p1");
   const first = store.get("glass.header.click.agent-chat.p1");
   assert.equal(first.pane, "p1");
@@ -550,7 +575,7 @@ test("clicking a control hands the publisher its action for this pane through th
 test("a click goes only to the publisher that owns the control", () => {
   publish("agent-chat", "p1", chatSwitch);
   publish("notes", "p1", [{ id: "pin", label: "Pin", action: "pin" }]);
-  draw();
+  draw({ hovered: true });
   click("gh-x-notes:pin-p1");
   assert.equal(store.get("glass.header.click.notes.p1").action, "pin");
   assert.equal(store.has("glass.header.click.agent-chat.p1"), false);
@@ -589,7 +614,7 @@ const toggles = [
 
 test("an icon-only on toggle shows its state by more than color, and hover and press keep it", () => {
   publish("notes", "p1", toggles);
-  draw();
+  draw({ hovered: true });
   const on = new Set(declared("gh-x-notes:a-p1", "idle").filter((m) => !colour(m) && !text(m)));
   const off = new Set(declared("gh-x-notes:b-p1", "idle").filter((m) => !colour(m) && !text(m)));
   assert.notDeepEqual(on, off);
@@ -602,7 +627,7 @@ test("an icon-only on toggle shows its state by more than color, and hover and p
 
 test("a pressed control looks different from an idle on toggle", () => {
   publish("notes", "p1", toggles);
-  draw();
+  draw({ hovered: true });
   assert.notDeepEqual(look("gh-x-notes:a-p1", ["active"]), look("gh-x-notes:a-p1"));
 });
 
@@ -610,10 +635,10 @@ test("clicks on different panes keep their own records, so one never replaces th
   livePanes = [shell(), shell({ pane: "p2" })];
   publish("agent-chat", "p1", chatSwitch);
   publish("agent-chat", "p2", chatSwitch);
-  draw();
+  draw({ hovered: true });
   click("gh-x-agent-chat:terminal-p1");
   shownProps = { pane: "p2", terminal: "t1" };
-  draw();
+  draw({ hovered: true });
   click("gh-x-agent-chat:chat-p2");
   assert.equal(store.get("glass.header.click.agent-chat.p1").control, "terminal");
   assert.equal(store.get("glass.header.click.agent-chat.p1").pane, "p1");
@@ -623,7 +648,7 @@ test("clicks on different panes keep their own records, so one never replaces th
 
 test("a later control with an id already used is dropped, and the first one keeps the id", () => {
   publish("notes", "p1", [{ id: "pin", label: "First", action: "first" }, { id: "pin", label: "Second", action: "second" }]);
-  draw();
+  draw({ hovered: true });
   assert.equal(globalThis.calls.filter(([at, k]) => at === "gh-x-notes:pin-p1" && k === "id").length, 1);
   click("gh-x-notes:pin-p1");
   assert.equal(store.get("glass.header.click.notes.p1").action, "first");
@@ -631,7 +656,7 @@ test("a later control with an id already used is dropped, and the first one keep
 
 test("a dropped control does not hold its id, so a later valid control with that id is drawn", () => {
   publish("notes", "p1", [{ id: "pin", action: "broken" }, { id: "pin", label: "Pin", action: "pin" }]);
-  draw();
+  draw({ hovered: true });
   assert.equal(drawn("notes", "pin"), true);
   click("gh-x-notes:pin-p1");
   assert.equal(store.get("glass.header.click.notes.p1").action, "pin");
@@ -723,7 +748,7 @@ const REFERENCE = [{ id: "on", label: "On", action: "ref", on: true }, { id: "of
 const header = (pane) => {
   shownProps = { pane, terminal: null };
   publish("ref", pane, REFERENCE);
-  draw();
+  draw({ hovered: true });
 };
 const shape = (id) => [...new Set(declared(id, "idle"))].sort().join();
 const isOn = (id, pane = "p1") => {
@@ -776,7 +801,7 @@ test("the README's example renews only while its pane is shown, and publishes ag
   assert.ok(writes.includes("glass.header.controls.my-chat.p1"));
   assert.ok(store.get("glass.header.controls.my-chat.p1").expires > Date.now());
   shownProps = { pane: "p1", terminal: "t1" };
-  draw();
+  draw({ hovered: true });
   assert.equal(drawn("my-chat", "chat"), true);
 });
 
