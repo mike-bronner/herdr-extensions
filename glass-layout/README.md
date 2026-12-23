@@ -144,9 +144,9 @@ The Files and Changes icons come from Herdr's `files` and `changes` mods, the Br
 
 Each pane, terminal or chat, gets its header from the `glass` mod. It shows the program icon, the name, and the folder and branch. A terminal pane also shows its status: a spinner while the agent works, "Needs you" when it waits for you, and a dot when it is done. A chat pane shows a status only when a chat mod publishes one, as the paragraph above says. A 1px line in the theme's `border` color runs along the edge that faces the terminal.
 
-- Point at the header to show its split right, split down, zoom and close buttons. Each acts on that header's pane. A zoomed pane shows a chip that unzooms it.
+- Point at the header to show its split right, split down, zoom and close buttons, and every button other mods publish to it. Each acts on that header's pane. A zoomed pane shows a chip that unzooms it.
 - An `agent-chat` pane is named by its chat's session title. The header finds the chat's host terminal as the sidebar does: through the pane's session in the shared `agent-chat.hosted` key and the host's `agent-chat.session` label. With no live host or no title, it takes the pane's own name, then the title an ended host of that session reported, then the pane's title, and only then "Agent chat". It never shows "agent-chat".
-- At rest an `agent-chat` pane's header shows only that title and, while the chat works, waits for you or is done, the host's status mark. Point at it to show the program icon, the folder, the zoom chip, every control other mods publish, and the buttons. While a publisher draws its own status mark there, the header draws no second one. Terminal panes and other mod panes show everything at rest, as above.
+- At rest an `agent-chat` pane's header shows only that title and, while the chat works, waits for you or is done, the host's status mark. Point at it to show the program icon, the folder, the zoom chip, every control other mods publish, and the buttons. While a publisher draws its own status mark there, the header draws no second one. At rest a terminal pane or another mod's pane shows its program icon, name, folder and branch, zoom chip and status, and each published mark, but no published button.
 - Click the header to focus its pane.
 - From the keyboard, Herdr's own pane keys act on the focused pane: the keys bound to `pane.split:right`, `pane.split:down`, `pane.zoom` and `pane.close` in Settings > Keyboard. Mike's config binds them to `cmd-d`, `cmd-shift-d`, `cmd-shift-enter` and `cmd-shift-w`.
 - Other mods can add their own controls to a pane's header. The next section describes how.
@@ -213,7 +213,7 @@ The entry itself stays in Herdr's saved store. So when you publish, write `null`
 | `label` | string | Text drawn in the control. |
 | `icon` | string | An SVG path under `~/.config/herdr-app`, such as `mods/<mod>/icon.svg`. Drawn 14px and tinted, like the header's own buttons. |
 | `tooltip` | string | Shown while the pointer is on the control. Required when there is no `label`. |
-| `action` | string | Makes the control a button. A click hands this value back to you. Without it, the control is a mark that takes no click. |
+| `action` | string | Makes the control a button. A click hands this value back to you. A button shows only while the pointer is on the header. Without it, the control is a mark that takes no click and shows at rest too, except in an `agent-chat` pane, whose header hides every published control at rest. |
 | `on` | boolean | Makes the button a toggle. `true` draws it pressed in: on a filled plate with a 1px outline, in medium weight. Hover and press change only the fill and the text color, so the outline and the weight still show the on state under the pointer. A screen reader hears the name followed by "on" or "off". |
 | `tone` | `"working"`, `"blocked"` or `"done"` | Draws the control in that theme color, for status marks. Give it a label or an icon as well, so color is never the only sign. |
 | `spin` | boolean | Spins the icon, for a working mark. |
