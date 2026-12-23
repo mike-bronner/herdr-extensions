@@ -8537,6 +8537,19 @@ test("the rail and the hover overlay draw again after a minute with nothing else
   }
 });
 
+test("a draw Herdr stops after a finished one is asked again ten seconds after the stopped draw, not a minute after the finished one", async () => {
+  const { view, tick, cx } = await mount();
+  await tick();
+  Date.now = () => NOW;
+  draw(view);
+  const read = globalThis.host.shared;
+  globalThis.host.shared = (key) => { if (key === "usage.rings") throw new Error("interrupted"); return read(key); };
+  Date.now = () => NOW + 30000;
+  assert.throws(() => draw(view), /interrupted/);
+  globalThis.host.shared = read;
+  assert.deepEqual(await asksAt(tick, cx, [31, 35, 39, 40]), [40]);
+});
+
 test("the clone picker reads, cleans and sorts the saved clones only when their count moved, and shows a later save", async () => {
   freshCopies();
   const clone = (name) => ({ path: `/Users/m/${name}`, common: `/Users/m/${name}/.git`, name, remotes: [] });

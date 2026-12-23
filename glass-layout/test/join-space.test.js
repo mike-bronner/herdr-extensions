@@ -34,7 +34,7 @@ const HERDR = ["checking", "closeOverlay", "exec", "focused", "home", "machines"
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => el('div');`,
   "gpui-base": `${element} export const h_flex = () => el('h_flex'); export const v_flex = () => el('v_flex');`,
-  herdr: HERDR.map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
+  herdr: HERDR.map((name) => `export const ${name} = (...a) => { globalThis.counts[${JSON.stringify(name)}] = (globalThis.counts[${JSON.stringify(name)}] ?? 0) + 1; return globalThis.host.${name}(...a); };`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
 export async function resolve(specifier, context, next) {
@@ -42,9 +42,10 @@ export async function resolve(specifier, context, next) {
   return next(specifier, context);
 }`;
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
+globalThis.counts = {};
 
 const { default: JoinSpace } = await import("../mods/join-space/main.js");
-const { ANSWER } = await import("../mods/join-space/watch.js");
+const { ANSWER, ASKING, MOVING } = await import("../mods/join-space/watch.js");
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
@@ -66,15 +67,16 @@ function repo() {
   return { root, main, src, wt, inner, plain };
 }
 
-let state;
+let state, clock;
 
 function world() {
   state = {
     spaces: [], panes: [], terms: [], machines: [{ name: null, layout: "ready" }],
     focus: null, win: { active: true, visible: true }, shared: {}, props: null,
     commands: [], overlays: [], closed: [], notes: [], execs: [], queue: [],
-    park: true, keep: true, keepPlain: false,
+    park: true, keep: true, afterExec: null,
   };
+  globalThis.counts = {};
 }
 
 const select = (id) => {
@@ -83,7 +85,7 @@ const select = (id) => {
   if (space) state.focus = { space: id, tab: space.tabs[0].id };
 };
 
-function addSpace(id, cwd, { machine = null, active = false, tabs = 1, panes = 1, branch = "main" } = {}) {
+function addSpace(id, cwd, { machine = null, active = false, tabs = 1, panes = 1, branch = "topic" } = {}) {
   const at = machine ? `${machine}/` : "";
   const space = { id: `${at}${id}`, name: id, machine, active: false, tabs: [] };
   for (let i = 1; i <= tabs; i++) {
@@ -105,34 +107,41 @@ function dropSpace(id) {
   state.spaces = state.spaces.filter((s) => s.id !== id);
   const tabs = new Set(space.tabs.map((t) => t.id));
   state.panes = state.panes.filter((p) => !tabs.has(p.tab));
+  if (space.active && state.spaces.length) select(state.spaces[0].id);
 }
+
+const parkNow = (terminal) => {
+  const pane = state.panes.find((p) => p.terminal === terminal);
+  state.panes = state.panes.filter((p) => p !== pane);
+  const space = state.spaces.find((s) => s.tabs.some((t) => t.id === pane.tab));
+  if (space && !state.panes.some((p) => space.tabs.some((t) => t.id === p.tab))) dropSpace(space.id);
+};
 
 let made = 0;
 function runCommand(name, args) {
   state.commands.push([name, args]);
   if (name === "space.select") select(args.id);
-  if (name === "terminal.park" && state.park) state.queue.push(() => {
-    const pane = state.panes.find((p) => p.terminal === args.terminal);
-    state.panes = state.panes.filter((p) => p !== pane);
-    const space = state.spaces.find((s) => s.tabs.some((t) => t.id === pane.tab));
-    if (space && !state.panes.some((p) => space.tabs.some((t) => t.id === p.tab))) dropSpace(space.id);
-  });
-  if (name === "terminal.keep" && (args.place === "tab" ? state.keep : state.keepPlain)) state.queue.push(() => {
+  if (name === "terminal.park" && state.park) state.queue.push(() => parkNow(args.terminal));
+  if (name === "terminal.keep" && state.keep) state.queue.push(() => {
     const space = state.spaces.find((s) => s.active);
-    const tab = `kept-tab${++made}`;
+    const tab = `${space.machine ? `${space.machine}/` : ""}kept-tab${++made}`;
     space.tabs.push({ id: tab });
     state.panes.push({ pane: `kept-p${made}`, tab, terminal: args.terminal, cwd: null, branch: null });
   });
+  if (name === "space.new") state.queue.push(() => addSpace(`made${++made}`, args.folder, { machine: args.machine || null, active: true }));
 }
 
 beforeEach(() => {
   world();
+  clock = 1_000_000;
+  Date.now = () => clock;
   globalThis.host = {
     checking: () => false,
     closeOverlay: (id) => state.closed.push(id),
     exec: (cmd, args, opts) => {
       state.execs.push({ cmd, args, cwd: opts.cwd, on: opts.on });
       return new Promise((resolve, reject) => execFile(cmd, args, { cwd: opts.cwd, encoding: "utf8" }, (error, stdout, stderr) => {
+        state.afterExec?.();
         if (error && typeof error.code !== "number") return reject(error);
         resolve({ code: error ? error.code : 0, stdout, stderr });
       }));
@@ -144,7 +153,7 @@ beforeEach(() => {
     openOverlay: (spec) => { state.overlays.push(spec); return `o${state.overlays.length}`; },
     panes: () => state.panes,
     props: () => state.props,
-    run: runCommand,
+    run: (name, args) => runCommand(name, args),
     setShared: (key, value) => { state.shared[key] = value; },
     shared: (key) => state.shared[key],
     spaces: () => state.spaces,
@@ -163,7 +172,6 @@ function makeCx() {
     stop_propagation() {},
     focus_handle: () => ({ focus() {} }),
     spawn: (task) => { cx.tasks.push(task(cx)); },
-    sleep: async () => { for (const step of state.queue.splice(0)) step(); },
     timer: { every: (ms, fn) => { cx.timers.push(fn); return { cancel() {} }; } },
   };
   return cx;
@@ -186,6 +194,13 @@ async function look(watcher, cx) {
   await settle(cx);
 }
 
+async function drive(watcher, cx, times = 4) {
+  for (let i = 0; i < times; i++) {
+    for (const step of state.queue.splice(0)) step();
+    await look(watcher, cx);
+  }
+}
+
 function dialog(spec = state.overlays.at(-1)) {
   const cx = makeCx();
   const view = new JoinSpace();
@@ -198,7 +213,10 @@ const texts = (node) => (typeof node === "string" ? [node] : (node?.kids ?? []).
 const find = (node, id) => (node?.ids?.includes(id) ? node : (node?.kids ?? []).map((k) => find(k, id)).find(Boolean) ?? null);
 const handler = (node, name) => node?.calls.find(([call]) => call === name)?.[1];
 const key = (view, cx, keystroke) => handler(view.render(cx), "on_key_down")({ keystroke, key: keystroke }, cx);
+const click = (view, cx, id) => handler(find(view.render(cx), id), "on_click")({}, cx);
 const named = (name) => state.commands.filter(([n]) => n === name);
+const paneOf = (terminal) => state.panes.find((p) => p.terminal === terminal);
+const spaceOfTab = (tab) => state.spaces.find((s) => s.tabs.some((t) => t.id === tab));
 
 async function asked(cwd, existing, options = {}) {
   addSpace("api", existing);
@@ -206,6 +224,14 @@ async function asked(cwd, existing, options = {}) {
   const run = start();
   addSpace("fresh", cwd, { active: true, ...options });
   await look(run.watcher, run.cx);
+  return run;
+}
+
+async function moving() {
+  const { main, src } = repo();
+  const run = await asked(main, src);
+  const { view, cx } = dialog();
+  key(view, cx, "enter");
   return run;
 }
 
@@ -219,8 +245,8 @@ test("a new shown space whose terminal is in a checkout another space holds asks
   assert.equal(spec.props.target, "api");
   assert.equal(spec.props.space, "fresh");
   const { view, cx: dcx } = dialog(spec);
-  const words = texts(view.render(dcx)).join(" ");
-  assert.ok(words.includes("api") && words.includes("main"), words);
+  const line = texts(find(view.render(dcx), "join-space-line")).join(" ");
+  assert.ok(line.includes("api") && line.includes("topic"), line);
   for (let i = 0; i < 5; i++) await look(watcher, cx);
   assert.equal(state.overlays.length, 1);
   assert.deepEqual(state.commands, []);
@@ -228,11 +254,10 @@ test("a new shown space whose terminal is in a checkout another space holds asks
 
 test("with no branch checked out, the dialog names the checkout's folder instead", async () => {
   const { main, src } = repo();
-  git(main, "checkout", "-q", "--detach");
   await asked(main, src, { branch: null });
   const { view, cx } = dialog();
   const line = texts(find(view.render(cx), "join-space-line")).join(" ");
-  assert.ok(line.includes("api") && line.includes(main), line);
+  assert.ok(line.includes("api") && line.includes(main) && !line.includes("topic"), line);
 });
 
 test("a new space on another machine is asked about when a space on that machine holds its checkout, and git runs there", async () => {
@@ -244,46 +269,45 @@ test("a new space on another machine is asked about when a space on that machine
   addSpace("fresh", main, { machine: "box", active: true });
   await look(watcher, cx);
   assert.equal(state.overlays[0]?.props.target, "box/api");
-  assert.ok(state.execs.every((e) => e.on === "box"));
+  assert.ok(state.execs.length > 0 && state.execs.every((e) => e.on === "box"));
 });
 
 test("Enter moves the new terminal into the existing space as a new tab, shows it with the keyboard there, and leaves no empty space", async () => {
-  const { main, src } = repo();
-  const { watcher, cx } = await asked(main, src);
-  const { view, cx: dcx } = dialog();
-  key(view, dcx, "enter");
+  const { watcher, cx } = await moving();
+  assert.equal(state.shared[ANSWER].choice, "move");
   assert.deepEqual(state.closed, ["o-dialog"]);
-  await look(watcher, cx);
+  await drive(watcher, cx);
   assert.deepEqual(state.commands.map(([n]) => n), ["space.select", "terminal.park", "terminal.keep", "tab.select", "pane.focus"]);
   assert.deepEqual(state.commands[0][1], { id: "api" });
   assert.deepEqual(state.commands[1][1], { terminal: "fresh-t11" });
   assert.deepEqual(state.commands[2][1], { terminal: "fresh-t11", place: "tab" });
-  const pane = state.panes.find((p) => p.terminal === "fresh-t11");
-  assert.ok(state.spaces.find((s) => s.id === "api").tabs.some((t) => t.id === pane.tab));
+  const pane = paneOf("fresh-t11");
+  assert.equal(spaceOfTab(pane.tab).id, "api");
   assert.deepEqual(state.commands.slice(3).map(([, a]) => a), [{ id: pane.tab }, { pane: pane.pane }]);
   assert.ok(!state.spaces.some((s) => s.id === "fresh"));
-  assert.equal(state.terms.find((t) => t.address === "fresh-t11").state, "live");
+  assert.equal(state.shared[MOVING], null);
   assert.deepEqual(state.notes, []);
 });
 
-test("the move button and Space on the default choice move too", async () => {
-  for (const press of [(view, cx) => handler(find(view.render(cx), "join-space-move"), "on_click")({}, cx), (view, cx) => key(view, cx, "space")]) {
+test("the move button and Space on the chosen default move, each answering at the press", async () => {
+  for (const press of [(view, cx) => click(view, cx, "join-space-move"), (view, cx) => key(view, cx, "space")]) {
     world();
     const { main, src } = repo();
     const { watcher, cx } = await asked(main, src);
     const { view, cx: dcx } = dialog();
     press(view, dcx);
-    await look(watcher, cx);
+    assert.equal(state.shared[ANSWER]?.choice, "move");
+    await drive(watcher, cx);
     assert.equal(named("terminal.keep").length, 1);
   }
 });
 
-test("Esc, the keep button, a click beside the dialog and Tab then Space keep the new space as it is, and it is not asked about again", async () => {
+test("Esc, the keep button, and Tab or an arrow followed by Enter or Space keep the new space, each answering at the press", async () => {
   const presses = [
     (view, cx) => key(view, cx, "escape"),
-    (view, cx) => handler(find(view.render(cx), "join-space-keep"), "on_click")({}, cx),
-    (view) => view.close(),
-    (view, cx) => { key(view, cx, "tab"); key(view, cx, "space"); },
+    (view, cx) => click(view, cx, "join-space-keep"),
+    (view, cx) => { key(view, cx, "tab"); key(view, cx, "enter"); },
+    (view, cx) => { key(view, cx, "left"); key(view, cx, "space"); },
   ];
   for (const press of presses) {
     world();
@@ -291,26 +315,62 @@ test("Esc, the keep button, a click beside the dialog and Tab then Space keep th
     const { watcher, cx } = await asked(main, src);
     const { view, cx: dcx } = dialog();
     press(view, dcx);
-    view.close();
-    assert.equal(state.shared[ANSWER].choice, "keep");
-    await look(watcher, cx);
-    addSpace("other", "/nowhere");
-    await look(watcher, cx);
-    select("api");
-    select("fresh");
-    await look(watcher, cx);
+    assert.equal(state.shared[ANSWER]?.choice, "keep");
+    assert.deepEqual(state.closed, ["o-dialog"]);
+    await drive(watcher, cx);
     assert.deepEqual(state.commands, []);
-    assert.equal(state.overlays.length, 1);
-    assert.ok(state.spaces.some((s) => s.id === "fresh"));
   }
 });
 
-test("an answer meant for another dialog, such as one saved before a restart, moves nothing", async () => {
+test("Tab twice comes back to Move, so Enter moves again", async () => {
+  const { main, src } = repo();
+  await asked(main, src);
+  const { view, cx } = dialog();
+  key(view, cx, "tab");
+  key(view, cx, "shift-tab");
+  key(view, cx, "enter");
+  assert.equal(state.shared[ANSWER].choice, "move");
+});
+
+test("a click beside the dialog keeps the new space, and a kept space is not asked about again", async () => {
   const { main, src } = repo();
   const { watcher, cx } = await asked(main, src);
-  state.shared[ANSWER] = { ask: "an-older-ask", choice: "move" };
+  const { view } = dialog();
+  view.close();
+  assert.equal(state.shared[ANSWER].choice, "keep");
+  await look(watcher, cx);
+  addSpace("other", "/nowhere");
+  await look(watcher, cx);
+  select("api");
+  select("fresh");
   await look(watcher, cx);
   assert.deepEqual(state.commands, []);
+  assert.equal(state.overlays.length, 1);
+  assert.equal(state.shared[ASKING], null);
+});
+
+test("an answer saved before a restart moves nothing and says nothing", async () => {
+  const { main, src } = repo();
+  state.shared[ANSWER] = { ask: "older", choice: "move", at: clock - 3_600_000 };
+  const { watcher, cx } = await asked(main, src);
+  await drive(watcher, cx);
+  assert.deepEqual(state.commands, []);
+  assert.deepEqual(state.notes, []);
+});
+
+test("a move answer that comes after the mod stopped waiting moves nothing, and an info notice says so", async () => {
+  const { main, src } = repo();
+  const { watcher, cx } = await asked(main, src);
+  const { view, cx: dcx } = dialog();
+  clock += 11 * 60_000;
+  await look(watcher, cx);
+  assert.equal(state.shared[ASKING], null);
+  key(view, dcx, "enter");
+  await drive(watcher, cx);
+  assert.deepEqual(state.commands, []);
+  assert.equal(state.notes.length, 1);
+  assert.equal(state.notes[0].level, "info");
+  assert.match(state.notes[0].title, /fresh/);
 });
 
 const quiet = [
@@ -338,22 +398,20 @@ test("no dialog for the same folder held by a space on another machine", async (
   assert.ok(state.execs.every((e) => e.on === null));
 });
 
-test("no dialog for a space opened in the background, even when it is shown after the wait", async (t) => {
+test("no dialog for a space opened in the background, even when it is shown after the wait", async () => {
   const { main } = repo();
   addSpace("api", main, { active: true });
   const { watcher, cx } = start();
   addSpace("fresh", main);
   await look(watcher, cx);
-  assert.deepEqual(state.overlays, []);
-  const now = Date.now();
-  t.mock.method(Date, "now", () => now + 6000);
+  clock += 6000;
   select("fresh");
   await look(watcher, cx);
   assert.deepEqual(state.overlays, []);
   assert.deepEqual(state.execs, []);
 });
 
-test("no dialog while the Herdr window is not the active one, or for a space shown in the state but not focused", async () => {
+test("no dialog while the Herdr window is not the active one, or for a space marked shown that does not have the focus", async () => {
   const { main } = repo();
   state.win.active = false;
   await asked(main, main);
@@ -385,6 +443,37 @@ test("a space shown a moment after it appears, once its terminal has a folder, i
   assert.equal(state.overlays.length, 1);
 });
 
+test("a space the user looks away from during the git read is asked about when they come back within the wait, and not after it", async () => {
+  for (const back of [1000, 6000]) {
+    world();
+    const { main, src } = repo();
+    addSpace("api", src);
+    addSpace("home", "/nowhere", { active: true });
+    const { watcher, cx } = start();
+    addSpace("fresh", main, { active: true });
+    state.afterExec = () => { select("home"); state.afterExec = null; };
+    await look(watcher, cx);
+    assert.deepEqual(state.overlays, []);
+    clock += back;
+    select("fresh");
+    await look(watcher, cx);
+    assert.equal(state.overlays.length, back < 5000 ? 1 : 0, String(back));
+  }
+});
+
+test("no dialog when the existing space closes during the git read", async () => {
+  const { main, src } = repo();
+  addSpace("api", src);
+  addSpace("home", "/nowhere", { active: true });
+  const { watcher, cx } = start();
+  addSpace("fresh", main, { active: true });
+  let reads = 0;
+  state.afterExec = () => { if (++reads === 2) dropSpace("api"); };
+  await look(watcher, cx);
+  assert.equal(reads, 2);
+  assert.deepEqual(state.overlays, []);
+});
+
 test("no dialog for spaces present when the mod starts, or brought back when a machine's layout loads", async () => {
   const { main } = repo();
   state.machines = [{ name: null, layout: "loading" }];
@@ -401,6 +490,19 @@ test("no dialog for spaces present when the mod starts, or brought back when a m
   await look(second.watcher, second.cx);
   assert.deepEqual(state.overlays, []);
   assert.deepEqual(state.execs, []);
+});
+
+test("when this computer's layout loads with no change to the spaces, the next new space is still asked about", async () => {
+  const { main, src } = repo();
+  state.machines = [{ name: null, layout: "loading" }];
+  addSpace("api", src);
+  addSpace("home", "/nowhere", { active: true });
+  const { watcher, cx } = start();
+  state.machines = [{ name: null, layout: "ready" }];
+  await look(watcher, cx);
+  addSpace("fresh", main, { active: true });
+  await look(watcher, cx);
+  assert.equal(state.overlays.length, 1);
 });
 
 for (const [name, options] of [["more than one tab", { tabs: 2 }], ["more than one terminal", { panes: 2 }]]) {
@@ -433,27 +535,32 @@ test("when the new space or the existing one closes while the dialog is open, th
     const { view, cx: dcx } = dialog();
     dropSpace(gone);
     view.render(dcx);
-    view.close();
     assert.deepEqual(state.closed, ["o-dialog"], gone);
     assert.equal(state.shared[ANSWER].choice, "keep");
-    await look(watcher, cx);
+    await drive(watcher, cx);
     assert.deepEqual(state.commands, []);
     assert.deepEqual(state.notes, []);
   }
 });
 
-test("a move asked for after the existing space closed, or after the new space gained a terminal, moves nothing and says so", async () => {
-  for (const change of [() => dropSpace("api"), () => state.panes.push({ pane: "fresh-p2", tab: "fresh-tab1", terminal: "fresh-t2", cwd: "/" })]) {
+test("a move asked for after the existing space closed, the new space gained a terminal, or its terminal changed, moves nothing and names that reason", async () => {
+  const changes = [
+    [() => dropSpace("api"), /other space closed/],
+    [() => state.panes.push({ pane: "fresh-p2", tab: "fresh-tab1", terminal: "fresh-t2", cwd: "/" }), /more than one terminal/],
+    [() => { paneOf("fresh-t11").terminal = "fresh-t9"; state.terms.find((t) => t.address === "fresh-t11").state = "finished"; state.terms.push({ address: "fresh-t9", state: "live", labels: {} }); }, /terminal changed/],
+  ];
+  for (const [change, reason] of changes) {
     world();
     const { main, src } = repo();
     const { watcher, cx } = await asked(main, src);
     const { view, cx: dcx } = dialog();
     key(view, dcx, "enter");
     change();
-    await look(watcher, cx);
-    assert.deepEqual(state.commands, []);
+    await drive(watcher, cx);
+    assert.deepEqual(state.commands.filter(([n]) => n !== "space.select"), []);
     assert.equal(state.notes.length, 1);
     assert.equal(state.notes[0].level, "info");
+    assert.match(state.notes[0].body, reason);
   }
 });
 
@@ -462,79 +569,166 @@ test("a move whose new space closed before it ran does nothing", async () => {
   const { watcher, cx } = await asked(main, src);
   const { view, cx: dcx } = dialog();
   key(view, dcx, "enter");
+  assert.equal(state.shared[ANSWER].choice, "move");
   dropSpace("fresh");
-  await look(watcher, cx);
+  await drive(watcher, cx);
   assert.deepEqual(state.commands, []);
   assert.deepEqual(state.notes, []);
 });
 
-test("when Herdr does not take the terminal out of the new space, it stays there, shown again, and nothing is kept elsewhere", async () => {
-  const { main, src } = repo();
+test("when the park has not applied after ten seconds, the new space is shown again with a true warning, and a park that applies later still ends in a tab of the existing space", async () => {
   state.park = false;
-  const { watcher, cx } = await asked(main, src);
-  const { view, cx: dcx } = dialog();
-  key(view, dcx, "enter");
-  await look(watcher, cx);
-  assert.deepEqual(state.commands.map(([n, a]) => [n, a]), [["space.select", { id: "api" }], ["terminal.park", { terminal: "fresh-t11" }], ["space.select", { id: "fresh" }]]);
-  assert.ok(state.panes.some((p) => p.terminal === "fresh-t11"));
+  const { watcher, cx } = await moving();
+  await drive(watcher, cx);
+  assert.deepEqual(named("terminal.keep"), []);
+  clock += 11_000;
+  await drive(watcher, cx);
   assert.equal(state.focus.space, "fresh");
+  assert.ok(paneOf("fresh-t11"));
+  assert.equal(state.notes.length, 1);
   assert.equal(state.notes[0].level, "warning");
-});
-
-test("when the tab placement fails, the terminal is kept again without a place, and gets a pane", async () => {
-  const { main, src } = repo();
-  state.keep = false;
-  state.keepPlain = true;
-  const { watcher, cx } = await asked(main, src);
-  const { view, cx: dcx } = dialog();
-  key(view, dcx, "enter");
-  await look(watcher, cx);
-  assert.deepEqual(named("terminal.keep").map(([, a]) => a), [{ terminal: "fresh-t11", place: "tab" }, { terminal: "fresh-t11" }]);
-  assert.ok(state.panes.some((p) => p.terminal === "fresh-t11"));
+  assert.match(state.notes[0].body, /api/);
+  clock += 60_000;
+  parkNow("fresh-t11");
+  await drive(watcher, cx);
+  assert.equal(spaceOfTab(paneOf("fresh-t11").tab).id, "api");
   assert.equal(named("pane.focus").length, 1);
-  assert.deepEqual(state.notes, []);
+  assert.equal(state.notes.length, 1);
 });
 
-test("when no keep gives the terminal a pane, an error notice offers to place it, and nothing ends it", async () => {
-  const { main, src } = repo();
+test("a park that never applies is let go after five minutes with the terminal still in its pane", async () => {
+  state.park = false;
+  const { watcher, cx } = await moving();
+  await drive(watcher, cx);
+  clock += 11_000;
+  await drive(watcher, cx);
+  clock += 300_000;
+  await drive(watcher, cx);
+  assert.equal(state.shared[MOVING], null);
+  assert.ok(paneOf("fresh-t11"));
+});
+
+test("when a keep gives no pane, it is asked again after ten seconds, then an error notice offers to place it, once, and nothing ends the terminal", async () => {
   state.keep = false;
-  const { watcher, cx } = await asked(main, src);
-  const { view, cx: dcx } = dialog();
-  key(view, dcx, "enter");
-  await look(watcher, cx);
+  const { watcher, cx } = await moving();
+  await drive(watcher, cx);
+  assert.equal(named("terminal.keep").length, 1);
+  assert.deepEqual(state.notes, []);
+  clock += 10_000;
+  await drive(watcher, cx);
+  assert.equal(named("terminal.keep").length, 2);
   assert.equal(state.notes.length, 1);
   assert.equal(state.notes[0].level, "error");
   assert.deepEqual(state.notes[0].action, { name: "terminal.keep", args: { terminal: "fresh-t11", place: "tab" } });
+  clock += 10_000;
+  state.keep = true;
+  await drive(watcher, cx);
+  assert.equal(named("terminal.keep").length, 3);
+  assert.equal(state.notes.length, 1);
+  assert.equal(spaceOfTab(paneOf("fresh-t11").tab).id, "api");
   assert.ok(!state.commands.some(([n]) => n === "terminal.kill" || n === "pane.close" || n === "space.close"));
 });
 
-test("when the existing space closes while the terminal is parked, it is kept in the space shown then", async () => {
-  const { main, src } = repo();
-  const { watcher, cx } = await asked(main, src);
-  const { view, cx: dcx } = dialog();
-  key(view, dcx, "enter");
-  const park = runCommand;
-  globalThis.host.run = (name, args) => {
-    park(name, args);
-    if (name === "terminal.park") state.queue.push(() => { dropSpace("api"); select("home"); });
-  };
-  await look(watcher, cx);
-  const pane = state.panes.find((p) => p.terminal === "fresh-t11");
-  assert.ok(state.spaces.find((s) => s.id === "home").tabs.some((t) => t.id === pane.tab));
+test("when the existing space closes while the terminal has no pane, it is kept in a space on its own machine, the shown one when it is there", async () => {
+  const cases = [
+    { shown: "home", want: "home" },
+    { shown: "box/far", want: "home" },
+  ];
+  for (const { shown, want } of cases) {
+    world();
+    state.machines.push({ name: "box", layout: "ready" });
+    const { main, src } = repo();
+    addSpace("far", "/", { machine: "box" });
+    const { watcher, cx } = await asked(main, src);
+    const { view, cx: dcx } = dialog();
+    key(view, dcx, "enter");
+    await look(watcher, cx);
+    for (const step of state.queue.splice(0)) step();
+    dropSpace("api");
+    select(shown);
+    await drive(watcher, cx);
+    assert.equal(spaceOfTab(paneOf("fresh-t11").tab).id, want, shown);
+  }
 });
 
-test("when the program ends while it is parked, nothing is kept and no notice shows", async () => {
+test("when no space is left on the terminal's machine, a new space opens in its checkout and the terminal is kept there", async () => {
+  state.machines.push({ name: "box", layout: "ready" });
   const { main, src } = repo();
-  const { watcher, cx } = await asked(main, src);
+  addSpace("api", src, { machine: "box" });
+  addSpace("home", "/nowhere", { active: true });
+  const { watcher, cx } = start();
+  addSpace("fresh", main, { machine: "box", active: true });
+  await look(watcher, cx);
   const { view, cx: dcx } = dialog();
   key(view, dcx, "enter");
-  globalThis.host.run = (name, args) => {
-    runCommand(name, args);
-    if (name === "terminal.park") state.terms.find((t) => t.address === "fresh-t11").state = "finished";
-  };
   await look(watcher, cx);
-  assert.deepEqual(named("terminal.keep"), []);
-  assert.deepEqual(state.notes, []);
+  for (const step of state.queue.splice(0)) step();
+  dropSpace("box/api");
+  await drive(watcher, cx, 6);
+  assert.deepEqual(named("space.new").map(([, a]) => a), [{ machine: "box", folder: main, focus: true }]);
+  const space = spaceOfTab(paneOf("box/fresh-t11").tab);
+  assert.equal(space.machine, "box");
+  assert.equal(named("terminal.keep").length, 1);
+});
+
+test("when the program ends while it has no pane, or after a keep was asked, nothing more is asked and no notice shows", async () => {
+  for (const when of ["parked", "kept"]) {
+    world();
+    state.keep = when !== "kept";
+    const { watcher, cx } = await moving();
+    await look(watcher, cx);
+    for (const step of state.queue.splice(0)) step();
+    if (when === "kept") await look(watcher, cx);
+    state.terms.find((t) => t.address === "fresh-t11").state = "finished";
+    clock += 20_000;
+    await drive(watcher, cx);
+    assert.equal(named("terminal.keep").length, when === "kept" ? 1 : 0, when);
+    assert.equal(state.shared[MOVING], null);
+    assert.deepEqual(state.notes, []);
+  }
+});
+
+test("a reload of the mod at any step of the move still ends with the terminal in a tab of the existing space", async () => {
+  const steps = [
+    ["after the answer, before the watcher heard it", async () => {}],
+    ["after the park was asked", async ({ watcher, cx }) => { await look(watcher, cx); }],
+    ["while the terminal has no pane", async ({ watcher, cx }) => { await look(watcher, cx); for (const step of state.queue.splice(0)) step(); }],
+    ["after the keep was asked", async ({ watcher, cx }) => { await look(watcher, cx); for (const step of state.queue.splice(0)) step(); await look(watcher, cx); }],
+  ];
+  for (const [name, before] of steps) {
+    world();
+    const run = await moving();
+    await before(run);
+    const queued = state.queue.splice(0);
+    const fresh = start();
+    for (const step of queued) step();
+    await drive(fresh.watcher, fresh.cx);
+    const pane = paneOf("fresh-t11");
+    assert.ok(pane, name);
+    assert.equal(spaceOfTab(pane.tab).id, "api", name);
+    assert.equal(named("terminal.keep").length, 1, name);
+    assert.equal(named("pane.focus").length, 1, name);
+    assert.equal(state.shared[MOVING], null, name);
+  }
+});
+
+test("a move found at a start before the terminal's machine has loaded waits for it, and then ends in a tab of the existing space", async () => {
+  const run = await moving();
+  await look(run.watcher, run.cx);
+  for (const step of state.queue.splice(0)) step();
+  const live = state.terms, shown = state.spaces;
+  state.machines = [{ name: null, layout: "loading" }];
+  state.terms = [];
+  state.spaces = [];
+  const fresh = start();
+  await drive(fresh.watcher, fresh.cx);
+  assert.deepEqual(state.commands.filter(([n]) => n !== "space.select" && n !== "terminal.park"), []);
+  assert.notEqual(state.shared[MOVING], null);
+  state.machines = [{ name: null, layout: "ready" }];
+  state.terms = live;
+  state.spaces = shown;
+  await drive(fresh.watcher, fresh.cx);
+  assert.equal(spaceOfTab(paneOf("fresh-t11").tab).id, "api");
 });
 
 test("while no space opens, the watcher starts no process, asks for no redraw and runs no command, in draws and timer ticks alike", async () => {
@@ -550,8 +744,18 @@ test("while no space opens, the watcher starts no process, asks for no redraw an
   await settle(cx);
   assert.deepEqual(state.execs, []);
   assert.equal(cx.notified, 0);
-  assert.deepEqual(state.commands.filter(([n]) => n !== "space.select"), []);
+  assert.deepEqual(state.commands, []);
   assert.deepEqual(state.overlays, []);
+  assert.equal(cx.tasks.length, 0);
+});
+
+test("with 20 spaces and 25 terminals and no space opening, a check reads only the check flag, the space list, the machines and three shared values", () => {
+  for (let i = 0; i < 20; i++) addSpace(`s${i}`, `/work/${i}`, { panes: i < 5 ? 2 : 1, active: i === 0 });
+  assert.equal(state.terms.length, 25);
+  const { watcher, cx } = start();
+  globalThis.counts = {};
+  for (let i = 0; i < 100; i++) watcher.render(cx);
+  assert.deepEqual(globalThis.counts, { checking: 100, spaces: 100, machines: 100, shared: 300 });
   assert.equal(cx.tasks.length, 0);
 });
 
