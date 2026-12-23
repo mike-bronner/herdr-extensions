@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEAD_ID, crewHeading, leadAgent } from "../mods/agent-chat/doing.js";
+import { LEAD_ID, STEP_LENGTH, crewHeading, leadAgent, liveLine } from "../mods/agent-chat/doing.js";
 
 const turn = (prompt, items) => ({ id: prompt?.id ?? "start", prompt, items: prompt ? [prompt, ...items] : items });
 const ask = (id, summary, timestamp, extra = {}) => ({ id, kind: "prompt", summary, timestamp, ...extra });
@@ -88,4 +88,48 @@ test("leadAgent counts its time from Mike's prompt, or from when Claude last wok
   assert.equal(leadAgent([turn(null, [bash])], { ...stat, woke }, "working").started, woke);
   assert.equal(leadAgent([turn(null, [bash])], { ...stat, woke: "soon" }, "working").started, null);
   assert.equal(leadAgent([turn(asked, [bash])], { ...stat, woke }, "idle").started, woke);
+});
+
+const watson = (id, extra = {}) => ({ agentId: id, status: "running", type: "workbench-dev-team:watson", description: `Task ${id}`, depth: 1, doing: "", command: false, ...extra });
+const command = (id, extra = {}) => ({ agentId: id, status: "running", type: "Bash", description: `Run ${id}`, depth: 1, doing: "", command: true, ...extra });
+const between = (agents, extra = {}) => liveLine({ state: "running", mainTurn: false, ended: false, agents, ...extra });
+
+test("liveLine names a running background agent and its step once the main turn is over, and its task while it has no step", () => {
+  assert.equal(between([watson("a1", { doing: "running the Request model tests" })]), "watson: running the Request model tests");
+  assert.equal(between([watson("a1")]), "watson: Task a1");
+  assert.equal(between([watson("a1", { description: "" })]), "watson");
+  assert.equal(between([watson("a1", { doing: "reading", waiting: "waiting for approval" })]), "watson: waiting for approval", "an agent's wait comes before its step");
+  assert.equal(between([watson("a1", { doing: "running" })], { state: "requires_action" }), "watson: running");
+});
+
+test("liveLine stays short with several background agents, naming the first and counting the rest", () => {
+  assert.equal(between([watson("a1", { doing: "testing" }), watson("a2", { type: "workbench-dev-team:holmes" }), watson("a3")]), "watson and 2 more: testing");
+});
+
+test("liveLine names the agent, not the commands it or the main agent started, and a command only when no agent runs", () => {
+  assert.equal(between([watson("a1", { doing: "testing" }), command("b1"), command("b2", { depth: 2 })]), "watson: testing");
+  assert.equal(between([command("b1", { description: "Run the suite" })]), "Bash: Run the suite");
+  assert.equal(between([command("b1", { description: "Run the suite" }), command("b2")]), "Bash and 1 more: Run the suite");
+  assert.equal(between([watson("a1", { status: "done" }), command("b1", { description: "Run the suite" })]), "Bash: Run the suite", "an ended agent leaves the line to the command");
+});
+
+test("liveLine counts only the outermost agents, so a sub-agent's own sub-agent adds nothing", () => {
+  assert.equal(between([watson("a1", { doing: "testing" }), watson("a2", { depth: 2 })]), "watson: testing");
+  assert.equal(between([watson("a2", { depth: 2, doing: "nested" }), watson("a3", { depth: 3 })]), "watson: nested");
+});
+
+test("liveLine cuts a long step to the step length", () => {
+  const text = between([watson("a1", { doing: "x".repeat(STEP_LENGTH * 2) })]);
+  assert.equal(Array.from(text.slice("watson: ".length)).length, STEP_LENGTH);
+});
+
+test("liveLine draws nothing during a main turn, with a host that writes no main_turn, in an ended chat, while idle, or with no background work running", () => {
+  const agents = [watson("a1", { doing: "testing" })];
+  assert.equal(between(agents), "watson: testing", "the same agents draw a line between turns");
+  for (const mainTurn of [true, undefined, null, 0, "false"]) assert.equal(between(agents, { mainTurn }), "", `main_turn ${String(mainTurn)}`);
+  assert.equal(between(agents, { ended: true }), "");
+  for (const state of ["idle", undefined, "stopped"]) assert.equal(between(agents, { state }), "", `session_state ${String(state)}`);
+  assert.equal(between([]), "");
+  assert.equal(between(undefined), "");
+  assert.equal(between([watson("a1", { status: "done" }), command("b1", { status: "error" })]), "");
 });

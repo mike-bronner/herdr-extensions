@@ -160,6 +160,20 @@ that contract.
     session's file and each sub-agent's file, and keeps the totals in
     `state.json` across restarts. It shows with `≈`, and as a dash until
     a rate exists.
+- Ends the message list with a live line once Claude's own turn is over
+  and a background agent or background command still runs, such as
+  `⠋ watson: running the Request model tests`. The line follows the
+  agent's step as it changes.
+  - With several background agents, it names the first and counts the
+    rest, such as `watson and 2 more: …`. An agent counts before the
+    commands it starts, so the line names the agent. With only background
+    commands, it names the command's description.
+  - It goes when the background work ends, when Claude's next turn
+    starts, and when the chat ends.
+  - It is no message row: selection, the keys and copying skip it, and
+    the chat still stays at the bottom.
+  - A host before 1.21.0 does not tell the pane when Claude's own turn
+    ends, so with such a host the line never shows.
 - Shows each question Claude asks as a raised card that slides up from
   behind the message box and pushes the chat up as it rises, so no entry
   hides behind it. The card rises once Herdr reports its size. If Herdr

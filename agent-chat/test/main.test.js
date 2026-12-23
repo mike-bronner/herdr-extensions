@@ -5279,6 +5279,125 @@ test("a session pane's task lines start, update and end rows, and the main agent
   assert.deepEqual(["a1", "b1", "k1", LEAD_ID].map((id) => crewOf(view, id)?.status), ["done", "error", "error", "done"]);
 });
 
+const LIVE_STEP = "running the Request model tests";
+const liveRows = () => kidsOf("chat-rows");
+const liveText = () => (hasId("chat-live") ? globalThis.drawn.filter((item) => /^(watson|Bash)( and \d+ more)?(: |$)/.test(item) && item.includes(":")) : []);
+
+test("with the main turn over and a background agent running, the message list ends with a live line that names the agent and its step, after the last reply, and follows the step", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP })] } });
+  await until(() => crewOf(view, "a1"));
+  draw(view);
+  const rows = liveRows();
+  assert.equal(rows.at(-1), "chat-end");
+  assert.equal(rows.at(-2), "chat-live", "the live line is the last thing in the list");
+  assert.equal(rows.at(-3), `row-${view.list.at(-1).key}`, "it sits right after the last reply");
+  assert.ok(kidsOf("chat-live").includes("chat-live-mark"), "the line has a working mark");
+  assert.deepEqual(liveText(), [`watson: ${LIVE_STEP}`]);
+  hostAppend(SESSION_ID, [taskLine({ subtype: "task_progress", task_id: "a1", description: "Reading the parser", usage: { total_tokens: 900 } })]);
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(liveText(), ["watson: Reading the parser"], "the line follows the step");
+  press(view, cx, "end");
+  scrolled = [];
+  draw(view);
+  assert.deepEqual(scrolled, [liveRows().indexOf("chat-end")], "staying at the end scrolls to the gap under the live line");
+});
+
+test("the live line is no row of the list, so selection, the keyboard actions and copying act on the messages as before", async () => {
+  const { view: before } = await sessionPane({ state: "running", patch: { main_turn: true, tasks: [listedTask("a1", { step: LIVE_STEP })] } });
+  const plainList = before.list.map((row) => row.key);
+  const { view, cx } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP })] } });
+  await until(() => crewOf(view, "a1"));
+  draw(view);
+  assert.ok(hasId("chat-live"));
+  assert.deepEqual(view.list.map((row) => row.key), plainList, "the list holds the same rows with the line drawn");
+  press(view, cx, "end");
+  assert.equal(view.state.selected, view.list.at(-1).key, "End selects the last message, not the line");
+  press(view, cx, "home");
+  press(view, cx, "down");
+  press(view, cx, "end");
+  press(view, cx, "down");
+  assert.equal(view.state.selected, view.list.at(-1).key, "moving down from the last message stays on it");
+  draw(view);
+  assert.ok(!globalThis.handlers.some(([, , id]) => String(id).startsWith("chat-live")), "the line takes no clicks and offers no copy");
+});
+
+test("the live line goes after a queued row, so the queued rows stay where they are", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: { main_turn: true } });
+  typeIn("Wait for this.", cx);
+  pressEnter(cx);
+  await until(() => controlFiles("user").length === 1);
+  const [held] = controlFiles("user");
+  const queue = { paused: true, items: [{ qid: held.id, text: "Wait for this.", paths: [], at: 1 }] };
+  hostAppend(SESSION_ID, [{ kind: "queue", ...queue }, taskLine({ subtype: "task_started", task_id: "a1", tool_use_id: "toolu_a1", description: "Fix the parser", subagent_type: "workbench-dev-team:watson", task_type: "local_agent" }), taskLine({ subtype: "task_progress", task_id: "a1", description: LIVE_STEP })], { session_state: "running", main_turn: false, queue });
+  await view.source.tick();
+  await until(() => crewOf(view, "a1"));
+  assert.deepEqual(pendingRows(view), [["Wait for this.", "queued"]]);
+  draw(view);
+  const rows = liveRows();
+  assert.equal(rows.at(-2), "chat-live");
+  assert.equal(rows.at(-3), `row-${view.list.at(-1).key}`);
+  assert.equal(view.list.at(-1).item.pending?.state, "queued", "the queued row is the last message, right above the line");
+});
+
+test("the live line is gone when the background work ends, during a main turn, and in an ended chat", async () => {
+  const { view } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP })] } });
+  await until(() => crewOf(view, "a1"));
+  draw(view);
+  assert.ok(hasId("chat-live"));
+  hostAppend(SESSION_ID, [], { session_state: "running", main_turn: true });
+  await view.source.tick();
+  await until(() => view.chat.mainTurn === true);
+  draw(view);
+  assert.ok(!hasId("chat-live"), "a main turn draws no line");
+  hostAppend(SESSION_ID, [], { session_state: "running", main_turn: false });
+  await view.source.tick();
+  await until(() => view.chat.mainTurn === false);
+  draw(view);
+  assert.ok(hasId("chat-live"), "the line comes back when the main turn ends again");
+  hostAppend(SESSION_ID, [taskLine({ subtype: "task_notification", task_id: "a1", status: "completed" })], { session_state: "running", main_turn: false, tasks: [] });
+  await view.source.tick();
+  await until(() => crewOf(view, "a1")?.status === "done");
+  draw(view);
+  assert.ok(!hasId("chat-live"), "the line goes when the background agent ends");
+  assert.equal(liveRows().at(-1), "chat-end");
+  assert.equal(liveRows().at(-2), `row-${view.list.at(-1).key}`);
+});
+
+test("an ended chat draws no live line, even with the last state still naming a running background agent", async () => {
+  const { view } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP })] } });
+  await until(() => crewOf(view, "a1"));
+  draw(view);
+  assert.ok(hasId("chat-live"));
+  hostAppend(SESSION_ID, [exitOf("stopped")], { session_state: "running", main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP })], ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  draw(view);
+  assert.ok(hasId("chat-ended"));
+  assert.ok(!hasId("chat-live"));
+});
+
+test("with a host that writes no main_turn, a running session with a background agent draws what it drew before, with no live line", async () => {
+  const { view, cx } = await sessionPane({ state: "running", patch: { tasks: [listedTask("a1", { step: LIVE_STEP })] } });
+  await until(() => crewOf(view, "a1"));
+  assert.equal(view.chat.mainTurn, null);
+  draw(view);
+  assert.ok(hasId("agent-a1"), "the Agents strip still shows the agent");
+  assert.ok(!hasId("chat-live"));
+  assert.equal(liveRows().at(-2), `row-${view.list.at(-1).key}`);
+  press(view, cx, "end");
+  scrolled = [];
+  draw(view);
+  assert.deepEqual(scrolled, [endOf(view)], "the end it scrolls to is the same as before");
+});
+
+test("with only a background command running, the live line names the command's description", async () => {
+  const { view } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("b1", { subagent_type: null, task_type: "local_bash", description: "Run the suite", usage: null })] } });
+  await until(() => crewOf(view, "b1"));
+  draw(view);
+  assert.deepEqual(liveText(), ["Bash: Run the suite"]);
+});
+
 test("the main agent's row costs its tokens at its model's rate from the result's modelUsage, and has no cost before that result", async () => {
   const { view } = await sessionPane({ state: "running" });
   const usage = { input_tokens: 4, cache_creation_input_tokens: 1000, cache_read_input_tokens: 2996, output_tokens: 0 };

@@ -39,6 +39,7 @@ function rowOf(entry, started, depth) {
     tokens: tokensOf(entry.usage),
     model: null,
     doing: cleanStep(entry.step),
+    command: asText(entry.task_type) === "local_bash",
   };
 }
 
