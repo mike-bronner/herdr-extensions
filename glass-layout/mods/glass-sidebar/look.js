@@ -118,10 +118,10 @@ export function initials(name) {
 
 const faceFill = (t, name) => markFill(t, PALETTE[[...name].reduce((sum, c) => sum + c.codePointAt(0), 0) % PALETTE.length]);
 
-export function prPill(t, pr, id) {
+export function prPill(t, pr, id, more = 0) {
   const color = pr.draft ? t.dim : t.ansi2;
   return div().id(id).flex_none().px(5).rounded(8).bg(color).text_size(10).font_semibold().text_color(t.background)
-    .accessibility_label(prLabel(pr)).child(`#${pr.number}`);
+    .accessibility_label(prLabel(pr)).child(more ? `#${pr.number} +${more}` : `#${pr.number}`);
 }
 
 function face(t, name, avatar, id, label, size) {

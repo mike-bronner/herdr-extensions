@@ -39,7 +39,7 @@ const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
 const branchName = r => r.branch ?? (r.detached ? "detached" : null);
 const folded = (line, open) => line.rows.length ? (open ? "expanded" : "collapsed") : null;
-const lineWords = (card, line) => [...(card.repo ? [kindWord(line.main), branchName(line)] : []), line.count];
+const lineWords = (card, line) => [...(!card.repo ? [] : line.main === null ? [card.project] : [kindWord(line.main), branchName(line)]), line.count];
 const current = card => card.active ? CURRENT : null;
 const lineLabel = (card, line, open, machine) => [card.name, current(card), machine, ...lineWords(card, line), folded(line, open)].filter(Boolean).join(", ");
 const repoLabel = (card, open, machine) => [card.name, current(card), machine, ...card.lines.map(l => lineWords(card, l).filter(Boolean).join(" ")), card.rows.length ? (open ? "expanded" : "collapsed") : null].filter(Boolean).join(", ");
@@ -49,7 +49,8 @@ const agentWords = r => r && [r.program?.name, "agent session open"].filter(Bool
 const foldWords = shut => shut ? "collapsed" : "expanded";
 const waitedOf = card => card.url && card.kind === "review" && Number.isFinite(card.pr.requested) ? card.pr.requested : null;
 const waitWords = card => waitedOf(card) === null ? null : `waiting ${ageWords(Date.now() - waitedOf(card))}`;
-const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel(card.lead), machine].filter(Boolean).join(", ") : [REASON[card.reason], waitWords(card), current(card), prLabel(card.pr), card.pr.title, agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
+const extraWords = card => card.extra.length ? `${card.extra.length} more: ${card.extra.map(pr => `${prLabel(pr)}, ${pr.title}`).join("; ")}` : null;
+const cardLabel = (card, machine) => !card.pr ? [REASON[card.reason], current(card), rowLabel({ ...card.lead, status: card.status }), machine].filter(Boolean).join(", ") : [REASON[card.reason], waitWords(card), current(card), prLabel(card.pr), card.pr.title, extraWords(card), agentWords(agentOf(card)), card.url ? card.repo : card.name, machine, authorLabel(card.pr), assignedWords(card.pr), kindWord(card.main), card.branch, checksWords(card.pr.checks),
   diffWords(card.pr), card.pr.conflicts ? "has conflicts" : null, threadWords(card.pr), behindWords(card.pr), issueWords(card.pr), ...card.pr.reviewers.map(faceLabel), ...card.rows.map(r => `${r.title} ${STATUS[r.status].toLowerCase()}`), card.opening ? OPENING_WORDS : card.url ? awayWords(card) : card.place ? NO_PANE : null].filter(Boolean).join(", ");
 const heldOf = card => card.active ? card.key : null;
 const awayWords = card => worktreeable(card) ? WORKTREE : AWAY;
@@ -289,7 +290,7 @@ export default class GlassSidebar extends View {
   settleOpened() {
     const opening = openingOf(), now = Date.now();
     if (!Object.values(opening).some(opened)) return;
-    const local = new Set(this.data().data.feed.filter(card => card.rows.length > 0).map(card => card.pr.url));
+    const local = new Set(this.data().data.feed.filter(card => card.rows.length > 0).flatMap(card => [card.pr, ...card.extra].map(pr => pr.url)));
     const rest = Object.fromEntries(Object.entries(opening).filter(([url, saved]) => !opened(saved) || (!local.has(url) && now - saved.opened < SETTLE)));
     if (Object.keys(rest).length < Object.keys(opening).length) setShared(OPENING, rest);
   }
@@ -656,11 +657,11 @@ export default class GlassSidebar extends View {
   }
 
   lineRow(t, card, line, open, color) {
-    const id = `line-${line.id}`, name = card.repo ? branchName(line) ?? "" : card.name;
+    const id = `line-${line.id}`, name = !card.repo ? card.name : line.main === null ? card.project : branchName(line) ?? "";
     const face = h_flex().gap(7).px(6).py(4).rounded(7).items_center().hover(s => s.bg(t.hover))
       .child(this.chevron(t, line, open))
-      .child(card.repo ? this.checkoutMark(t, line.main) : projectMark(t, card, color, 18))
-      .child(this.title(id, name).flex_1().text_size(12).when(!card.repo || line.main, el => el.font_semibold()).text_color(t.foreground))
+      .child(card.repo && line.main !== null ? this.checkoutMark(t, line.main) : projectMark(t, card.repo ? { name: card.project } : card, color, 18))
+      .child(this.title(id, name).flex_1().text_size(12).when(line.main !== false, el => el.font_semibold()).text_color(t.foreground))
       .when(!card.repo && Boolean(this.machineOf(card)), el => el.child(this.machineTag(t, id, card)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(line.count));
     return this.pressable(t, id, face, 7, lineLabel(card, line, open, this.machineOf(card)), this.lineStop(line, open).act);
@@ -698,7 +699,7 @@ export default class GlassSidebar extends View {
   pullRow(t, card, id, faces, checks) {
     const pr = card.pr;
     return h_flex().id(`${id}-pull`).gap(4).items_center().text_size(11)
-      .child(prPill(t, pr, `${id}-pr`))
+      .child(prPill(t, pr, `${id}-pr`, card.extra.length))
       .when(Boolean(checks), el => el.child(checks))
       .when(pr.conflicts, el => el.child(div().id(`${id}-conflicts`).min_w(0).truncate().font_semibold().text_color(t.blocked).child("conflicts")))
       .child(div().flex_1())
@@ -895,7 +896,7 @@ export default class GlassSidebar extends View {
       if (card.repo) part(`repo-${card.key}`, "head", () => this.cardHead(t, card, color));
       for (const line of card.lines) {
         const unfolded = isOpen(line, open);
-        part(`line-${line.id}`, "line", () => this.lineRow(t, card, line, unfolded, color), { id: `line-${line.id}`, ...this.lineStop(line, unfolded) });
+        part(`line-${line.id}`, "line", () => this.lineRow(t, card, line, unfolded, card.repo && line.main === null ? colors[line.space] : color), { id: `line-${line.id}`, ...this.lineStop(line, unfolded) });
         if (unfolded) for (const r of line.rows) part(`row-${r.pane}`, "row", () => this.paneRow(t, r), { id: `row-${r.pane}`, act: () => showPane(r) });
       }
       parts.forEach((p, i) => {
@@ -1090,10 +1091,10 @@ export default class GlassSidebar extends View {
   agentTile(t, card, colors) {
     const r = card.lead, mark = statusMark(t, card.status);
     return v_flex().relative().w(36).flex_none().p(2).rounded(10).bg(cardGround(t, card)).border_1().border_color(t.border)
-      .child(v_flex().items_center().gap(3).py(3).rounded(7).when(r.selected, el => el.bg(t.selected))
+      .child(v_flex().items_center().gap(3).py(3).rounded(7).when(card.active, el => el.bg(t.selected))
         .child(projectMark(t, card.mark, colors[card.mark.space], 14))
         .child(programIcon(t, r, 14)))
-      .when(Boolean(mark), el => el.child(div().id(`rail-agent-mark-${r.pane}`).absolute().top(-3).right(-3).child(mark)));
+      .when(Boolean(mark), el => el.child(div().id(`rail-agent-mark-${card.key}`).absolute().top(-3).right(-3).child(mark)));
   }
 
   prTile(t, card, colors) {
@@ -1101,7 +1102,7 @@ export default class GlassSidebar extends View {
     return v_flex().relative().w(36).flex_none().p(2).rounded(10).bg(cardGround(t, card)).border_1().border_color(t.border)
       .child(v_flex().items_center().gap(2).py(2).rounded(7).when(card.rows.some(r => r.selected), el => el.bg(t.selected))
         .child(projectMark(t, card.mark, colors[card.mark.space], 14))
-        .child(prPill(t, card.pr, `rail-pr-${card.key}-pr`)))
+        .child(prPill(t, card.pr, `rail-pr-${card.key}-pr`, card.extra.length)))
       .when(Boolean(mark), el => el.child(div().id(`rail-pr-mark-${card.key}`).absolute().top(-3).right(-3).child(mark)));
   }
 
@@ -1137,7 +1138,7 @@ export default class GlassSidebar extends View {
     const project = projectOf(), { sections, away } = arrange(data, filterOf(), project), others = inProject(data.cards, project);
     const gap = id => { if (rows.length) rows.push({ key: id, shape: "rail-gap", draw: () => div().id(id).flex_none().h(RAIL_GAP) }); };
     const tile = section => card => card.pr ? add(`rail-pr-${card.key}`, "rail-pr", () => this.prTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card), null, card, section)
-      : add(`rail-agent-${card.lead.pane}`, "rail-agent", () => this.agentTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card), null, card, section);
+      : add(`rail-agent-${card.key}`, "rail-agent", () => this.agentTile(t, card, colors), () => cardLabel(card, this.machineOf(card)), this.act(card), null, card, section);
     sections.forEach(s => s.cards.forEach(tile(s.status)));
     if (away.length) gap("rail-away-gap");
     away.forEach(tile("away"));
