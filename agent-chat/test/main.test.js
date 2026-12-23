@@ -10809,11 +10809,36 @@ test("three backticks typed at the start of a line open a monospace code block a
   assert.deepEqual([text.wrap, code.wrap, below.wrap], [true, false, true], "code scrolls sideways, so each of its lines is one row");
 });
 
-test("three backticks that close a fence typed out by hand stay text, so a pasted or restored fenced message is not cut", async () => {
+test("pasted fenced text shows as a monospace code block, with the language kept, the cursor after the paste, and the exact text in the draft", async () => {
   const { view, cx } = await sessionPane();
-  typeIn("```js\nx\n```", cx);
+  const pasted = "See:\n```js\nx\n```\n";
+  typeIn(pasted, cx);
+  await until(() => view.box.parts.length === 3);
+  assert.deepEqual(blockShape(view), [["text", "See:"], ["code", "x"], ["text", ""]]);
+  assert.equal(view.box.value(), pasted);
+  assert.equal(saved.get(draftKey(SESSION_ID)), pasted);
+  const [, , below] = blockStates(view);
+  assert.deepEqual([view.box.at, below.focused, below.range], [2, 1, { start: 0, end: 0 }]);
+  draw(view);
+  assert.deepEqual(kidsOf("chat-compose-box"), ["chat-compose-input", "chat-compose-code-1", "chat-compose-input-2"]);
+  assert.ok(globalThis.styles.some(([id, k, family]) => id === "chat-compose-input-1" && k === "font_family" && family === "monospace"));
+  assert.equal(composeContext(), "AgentChatBlocks");
+});
+
+test("fenced text pasted between lines keeps the text around it, and a fence with no end stays text", async () => {
+  const { view, cx } = await sessionPane();
+  typeIn("Hi\n~~~ sh\nls\n~~~\nBye\n```\nopen", cx, { start: 16, end: 16 });
+  await until(() => view.box.parts.length === 3);
+  assert.deepEqual(blockShape(view), [["text", "Hi"], ["code", "ls"], ["text", "Bye\n```\nopen"]]);
+  assert.equal(view.box.value(), "Hi\n~~~ sh\nls\n~~~\nBye\n```\nopen");
+  assert.deepEqual([view.box.at, blockStates(view)[2].range], [2, { start: 0, end: 0 }]);
+});
+
+test("pasted fenced text in a message that starts with ! stays text, because the message runs as a shell command", async () => {
+  const { view, cx } = await sessionPane();
+  typeIn("!cat <<x\n```\ny\n```", cx);
   await settle();
-  assert.deepEqual(blockShape(view), [["text", "```js\nx\n```"]]);
+  assert.deepEqual(blockShape(view), [["text", "!cat <<x\n```\ny\n```"]]);
 });
 
 test("a message that starts with ! is a shell command, so three backticks in it open no block", async () => {
@@ -11040,15 +11065,102 @@ test("the draft follows typing in a block and below it, as Markdown", async () =
   assert.equal(saved.get(draftKey(SESSION_ID)), "Run:\n```\nnpm test\n```\nThanks");
 });
 
-test("a pane reopened on a saved draft with a four-backtick fence around a three-backtick one holds the exact text, and Enter sends it unchanged", async () => {
+test("a pane reopened on a saved draft with a four-backtick fence around a three-backtick one shows it as a code block, holds the exact text, and Enter sends it unchanged", async () => {
   const draft = "Look:\n````md\n```js\nx\n```\n````";
   saved.set(draftKey(SESSION_ID), draft);
   const { view, cx } = await sessionPane();
-  assert.deepEqual(blockShape(view), [["text", draft]]);
+  assert.deepEqual(blockShape(view), [["text", "Look:"], ["code", "```js\nx\n```"], ["text", ""]]);
   assert.equal(view.box.value(), draft);
-  pressEnter(cx);
+  assert.deepEqual([view.box.at, blockStates(view)[2].range], [2, { start: 0, end: 0 }]);
+  assert.equal(hasId("chat-compose-hint"), false);
+  pressEnter(cx, {}, blockStates(view)[2]);
   await until(() => inboxOf().length === 1);
   assert.equal(inboxCommand(inboxOf()[0]).text, draft);
+});
+
+test("a saved draft with tilde and indented fences, language names and blank lines around its blocks is sent exactly as saved", async () => {
+  const draft = "Intro\n\n~~~ sh\nls\n~~~\n\n  ```py\n  y\n  ```\n\nThanks";
+  saved.set(draftKey(SESSION_ID), draft);
+  const { view, cx } = await sessionPane();
+  assert.deepEqual(blockShape(view), [["text", "Intro\n"], ["code", "ls"], ["text", ""], ["code", "  y"], ["text", "\nThanks"]]);
+  assert.equal(view.box.value(), draft);
+  draw(view);
+  assert.deepEqual(kidsOf("chat-compose-box"), ["chat-compose-input", "chat-compose-code-1", "chat-compose-input-2", "chat-compose-code-3", "chat-compose-input-4"]);
+  pressEnter(cx, {}, blockStates(view)[4]);
+  await until(() => inboxOf().length === 1);
+  assert.equal(inboxCommand(inboxOf()[0]).text, draft);
+});
+
+test("a saved draft with a fence that has no end stays text, and Enter in that open fence adds a line", async () => {
+  const draft = "Look:\n```py\nx";
+  saved.set(draftKey(SESSION_ID), draft);
+  const { view, cx } = await sessionPane();
+  assert.deepEqual(blockShape(view), [["text", draft]]);
+  pressEnter(cx, {}, blockStates(view)[0]);
+  await settle();
+  assert.deepEqual(inboxOf(), []);
+});
+
+test("Clear empties a box opened on a draft with a block, and the hint comes back", async () => {
+  saved.set(draftKey(SESSION_ID), "```\nx\n```");
+  const { view, cx } = await sessionPane();
+  const [first, code, below] = blockStates(view);
+  draw(view);
+  assert.deepEqual(kidsOf("chat-compose-box"), ["chat-compose-code-1", "chat-compose-input-2"], "a draft that starts with a block shows no line above it");
+  boxKeyDown("cmd-shift-backspace", cx);
+  draw(view);
+  assert.deepEqual(blockShape(view), [["text", ""]]);
+  assert.deepEqual([first.released, code.released, below.released], [false, true, true]);
+  assert.equal(hasId("chat-compose-hint"), true);
+  assert.equal(saved.has(draftKey(SESSION_ID)), false);
+});
+
+test("Backspace in an empty code block removes it and leaves the cursor at the end of the text above, with the draft back to that text", async () => {
+  const { view, cx } = await sessionPane();
+  const [text, code, below] = await opened(view, cx);
+  const focused = text.focused;
+  assert.equal(keyPress("backspace", cx, code), "list");
+  assert.deepEqual(blockShape(view), [["text", "Run:"]]);
+  assert.deepEqual([code.released, below.released], [true, true]);
+  assert.deepEqual([view.box.at, text.range, text.focused], [0, { start: 4, end: 4 }, focused + 1]);
+  assert.equal(saved.get(draftKey(SESSION_ID)), "Run:");
+  draw(view);
+  assert.equal(composeContext(), undefined);
+  assert.deepEqual(kidsOf("chat-compose-box"), ["chat-compose-input"]);
+});
+
+test("Backspace in an empty block joins the text above and below it, and a block at the very start leaves the cursor at the start of the text below", async () => {
+  const { view, cx } = await sessionPane();
+  const [, code, below] = await opened(view, cx);
+  typeOn(below, "Thanks", cx);
+  draw(view);
+  assert.equal(keyPress("backspace", cx, code), "list");
+  assert.deepEqual(blockShape(view), [["text", "Run:\nThanks"]]);
+  assert.equal(saved.get(draftKey(SESSION_ID)), "Run:\nThanks");
+  view.clearDraft(cx);
+  const [first] = blockStates(view);
+  typeOn(first, "```", cx);
+  await until(() => view.box.parts.length === 3);
+  const [, start, after] = blockStates(view);
+  typeOn(after, "after", cx);
+  draw(view);
+  assert.equal(keyPress("backspace", cx, start), "list");
+  assert.deepEqual(blockShape(view), [["text", "after"]]);
+  assert.deepEqual(first.range, { start: 0, end: 0 });
+});
+
+test("Backspace in a block that holds code, or in the text around a block, is the text area's", async () => {
+  const { view, cx } = await sessionPane();
+  const [text, code, below] = await opened(view, cx);
+  typeOn(code, "x", cx);
+  draw(view);
+  assert.ok(everBound.flat().some((b) => b.keystroke === "backspace" && b.context === "AgentChatBlocks > Input" && b.action === "agent_chat_block_back"));
+  assert.notEqual(keyPress("backspace", cx, code), "list");
+  view.box.onFocus(below, true);
+  assert.notEqual(keyPress("backspace", cx, below), "list");
+  view.box.onFocus(text, true);
+  assert.notEqual(keyPress("backspace", cx, text), "list");
+  assert.deepEqual(blockShape(view), [["text", "Run:"], ["code", "x"], ["text", ""]]);
 });
 
 test("with a code block in the box the hint stays hidden, Clear from inside the block empties the box and gives the keyboard back to it, and no command list opens", async () => {
@@ -11095,7 +11207,7 @@ test("attached files go out on their own line after a message that ends in a cod
   assert.deepEqual(pendingRows(view), [["Run:\n```\nx\n```\n/work/a.md", "sending"]]);
 });
 
-test("messages held in a starting chat come back in the box after a block typed there, with the exact Markdown of both", async () => {
+test("messages held in a starting chat come back in the box as blocks after a block typed there, with the exact Markdown of both", async () => {
   chatMachine();
   const hc = globalThis.host.hc;
   let release;
@@ -11105,17 +11217,21 @@ test("messages held in a starting chat come back in the box after a block typed 
   const { view, cx } = await open(split.props);
   await until(() => view.chat.starting);
   typeIn("first\n````\n```\n````", cx);
-  pressEnter(cx);
-  await settle();
-  const [, code] = await opened(view, cx);
+  await until(() => view.box.parts.length === 3);
+  pressEnter(cx, {}, blockStates(view)[2]);
+  await until(() => view.box.parts.length === 1);
+  typeOn(blockStates(view)[0], "Run:\n```", cx);
+  await until(() => view.box.parts.length === 3);
+  const [, code] = blockStates(view);
   typeOn(code, "npm test", cx);
   release();
   await until(() => view.chat.failure);
   await settle();
-  assert.deepEqual(blockShape(view), [["text", "first\n````\n```\n````\n\nRun:\n```\nnpm test\n```"]]);
+  assert.deepEqual(blockShape(view), [["text", "first"], ["code", "```"], ["text", "\nRun:"], ["code", "npm test"], ["text", ""]]);
+  assert.equal(view.box.value(), "first\n````\n```\n````\n\nRun:\n```\nnpm test\n```");
 });
 
-test("unsent messages put back by Resume come after nothing lost from a box that holds a block, with the exact Markdown of both", async () => {
+test("unsent messages put back by Resume come after nothing lost from a box that holds a block, drawn as blocks with the exact Markdown of both", async () => {
   const { view, cx, calls } = await sessionPane({ patch: { cwd: RESUME_CWD, session_id: SESSION_ID } });
   hostAppend(SESSION_ID, [exitOf("stopped", [UNSENT_ITEM])], { ended: { at: 1, code: 0, reason: "stopped", unsent: [UNSENT_ITEM] } });
   await view.source.tick();
@@ -11126,5 +11242,6 @@ test("unsent messages put back by Resume come after nothing lost from a box that
   draw(view);
   clickOn("chat-resume", cx);
   await until(() => view.chat.attached && !view.chat.end);
-  assert.deepEqual(blockShape(view), [["text", "Then run the tests.\n\nRun:\n````\n```\nnested\n```\n````"]]);
+  assert.deepEqual(blockShape(view), [["text", "Then run the tests.\n\nRun:"], ["code", "```\nnested\n```"], ["text", ""]]);
+  assert.equal(view.box.value(), "Then run the tests.\n\nRun:\n````\n```\nnested\n```\n````");
 });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RING_STEPS, afterEnter, boxKey, draftKey, joinParts, openFence, opensBlock, sendButton, usageShown, withoutNewline } from "../mods/agent-chat/composer.js";
+import { RING_STEPS, afterEnter, boxKey, draftKey, joinParts, openFence, opensBlock, sendButton, splitFences, usageShown, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 
@@ -148,4 +148,48 @@ test("joinParts closes a raw fence left open in text before a block, and leaves 
   assert.equal(joinParts([{ kind: "text", text: "```\nx\n```" }, { kind: "code", text: "y" }, { kind: "text", text: "" }]), "```\nx\n```\n```\ny\n```", "a closed fence gets no second close");
   assert.equal(joinParts([{ kind: "code", text: "y" }, { kind: "text", text: "```\nstill open" }]), "```\ny\n```\n```\nstill open", "text after the last block stays as typed");
   assert.equal(joinParts([{ kind: "text", text: "```\nopen" }]), "```\nopen");
+});
+
+const pieces = (text) => splitFences(text).map(({ kind, text: part, keep, fence }) => (kind === "code" ? [kind, part, fence.open, fence.close] : [kind, part, keep]));
+
+test("splitFences cuts each complete fenced block out of the text, keeps its own fence lines, and joins back to the exact text", () => {
+  const cases = {
+    "Run:\n```js\nnpm test\n```\nThanks": [["text", "Run:", false], ["code", "npm test", "```js", "```"], ["text", "Thanks", false]],
+    "~~~ sh\nls\n~~~": [["text", "", false], ["code", "ls", "~~~ sh", "~~~"], ["text", "", false]],
+    "````md\n```js\nx\n```\n````": [["text", "", false], ["code", "```js\nx\n```", "````md", "````"], ["text", "", false]],
+    "~~~\na\n```\nb\n```\n~~~": [["text", "", false], ["code", "a\n```\nb\n```", "~~~", "~~~"], ["text", "", false]],
+    "  ```py\n  y\n   ````": [["text", "", false], ["code", "  y", "  ```py", "   ````"], ["text", "", false]],
+    "a\n\n```\nx\n```\n\n```\ny\n```\n\nb": [["text", "a\n", false], ["code", "x", "```", "```"], ["text", "", true], ["code", "y", "```", "```"], ["text", "\nb", false]],
+    "```\nx\n```\n```\ny\n```": [["text", "", false], ["code", "x", "```", "```"], ["text", "", false], ["code", "y", "```", "```"], ["text", "", false]],
+  };
+  for (const [text, want] of Object.entries(cases)) {
+    assert.deepEqual(pieces(text), want, text);
+    assert.equal(joinParts(splitFences(text)), text, text);
+  }
+});
+
+test("splitFences keeps a blank line written before or after a block as an empty text part that is still sent", () => {
+  assert.deepEqual(pieces("```\nx\n```\n"), [["text", "", false], ["code", "x", "```", "```"], ["text", "", true]]);
+  assert.deepEqual(pieces("\n```\nx\n```"), [["text", "", true], ["code", "x", "```", "```"], ["text", "", false]]);
+  for (const text of ["```\nx\n```\n", "\n```\nx\n```", "```\n\n```"]) assert.equal(joinParts(splitFences(text)), text);
+  assert.deepEqual(splitFences("a\n```\nx\n```\nb").map((part) => part.from), [0, 6, 12], "each part knows where its text starts in the whole");
+});
+
+test("splitFences leaves text without a complete block as one text part", () => {
+  for (const text of ["", "plain", "```py\nno end", "```\n```", "``` a`b\nx\n```", "    ```\n    x\n    ```", "```\nx\n~~~", "````\nx\n```"]) {
+    assert.deepEqual(splitFences(text), [{ kind: "text", text, keep: false, from: 0 }], text);
+  }
+  assert.deepEqual(pieces("x\n```\na\n```\n```\nopen"), [["text", "x", false], ["code", "a", "```", "```"], ["text", "```\nopen", false]], "a fence with no end after a block stays text");
+});
+
+test("joinParts writes a block in its own fence lines until its code holds a line that would close them, then in a longer fence of the same kind with the language kept", () => {
+  assert.equal(joinParts([{ kind: "code", text: "x", fence: { open: " ~~~ sh", close: "~~~~" } }]), " ~~~ sh\nx\n~~~~");
+  assert.equal(joinParts([{ kind: "code", text: "a\n```\nb", fence: { open: "```js", close: "```" } }]), "````js\na\n```\nb\n````");
+  assert.equal(joinParts([{ kind: "code", text: "a\n~~~~\nb", fence: { open: "  ~~~ sh", close: "~~~" } }]), "  ~~~~~ sh\na\n~~~~\nb\n  ~~~~~");
+  assert.equal(joinParts([{ kind: "code", text: "a\n```js\nb", fence: { open: "```", close: "```" } }]), "```\na\n```js\nb\n```", "a fence line with a language does not close the block");
+});
+
+test("joinParts sends an empty text part marked to keep as its own line", () => {
+  assert.equal(joinParts([{ kind: "code", text: "x" }, { kind: "text", text: "", keep: true }]), "```\nx\n```\n");
+  assert.equal(joinParts([{ kind: "text", text: "", keep: true }, { kind: "code", text: "x" }, { kind: "text", text: "" }]), "\n```\nx\n```");
 });

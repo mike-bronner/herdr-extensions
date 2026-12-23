@@ -102,7 +102,7 @@ const MENU_ACTIONS = { up: "agent_chat_menu_up", down: "agent_chat_menu_down", p
 const MENU_KEYS = { up: "up", "ctrl-p": "up", down: "down", "ctrl-n": "down", tab: "pick", escape: "close" };
 const MENU_BINDINGS = Object.entries(MENU_KEYS).map(([keystroke, act]) => ({ keystroke, action: MENU_ACTIONS[act], context: `${MENU_CONTEXT} > Input` }));
 const BLOCK_CONTEXT = "AgentChatBlocks";
-const BLOCK_ACTIONS = { up: "agent_chat_block_up", down: "agent_chat_block_down" };
+const BLOCK_ACTIONS = { up: "agent_chat_block_up", down: "agent_chat_block_down", backspace: "agent_chat_block_back" };
 const BLOCK_BINDINGS = Object.entries(BLOCK_ACTIONS).map(([keystroke, action]) => ({ keystroke, action, context: `${BLOCK_CONTEXT} > Input` }));
 
 const NOT_SENT = {
@@ -480,6 +480,7 @@ export default class AgentChat extends View {
       this.menuChanged(cx);
       const mark = this.box.opening(part);
       if (mark) this.pump?.later((cx) => this.openBlock(part, mark, cx));
+      else if (this.box.folded(part)) this.pump?.later((cx) => this.unfoldBlocks(part, cx));
       cx.notify();
     });
     state.on("submit", (e) => {
@@ -507,6 +508,17 @@ export default class AgentChat extends View {
 
   openBlock(part, mark, cx) {
     if (!this.box.open(part, mark)) return;
+    this.track();
+    this.menuChanged(cx);
+    cx.notify();
+  }
+
+  unfoldBlocks(part, cx) {
+    if (this.box.unfold(part)) cx.notify();
+  }
+
+  blockBack(cx) {
+    if (!this.box.drop()) return cx.propagate();
     this.track();
     this.menuChanged(cx);
     cx.notify();
@@ -3288,7 +3300,7 @@ export default class AgentChat extends View {
         .child(div().id("chat-compose-box").relative().w_full().min_w(0).p(COMPOSE_PAD)
           .on_key_down((e, cx) => this.composeKey(e, cx))
           .when(items.length > 0 || loading, (el) => Object.entries(MENU_ACTIONS).reduce((box, [act, action]) => box.on_action(action, (_e, cx) => this.menuAction(act, cx)), el.key_context(MENU_CONTEXT)))
-          .when(this.box.parts.length > 1, (el) => el.key_context(BLOCK_CONTEXT).on_action(BLOCK_ACTIONS.up, (_e, cx) => this.blockMove(-1, cx)).on_action(BLOCK_ACTIONS.down, (_e, cx) => this.blockMove(1, cx)))
+          .when(this.box.parts.length > 1, (el) => el.key_context(BLOCK_CONTEXT).on_action(BLOCK_ACTIONS.up, (_e, cx) => this.blockMove(-1, cx)).on_action(BLOCK_ACTIONS.down, (_e, cx) => this.blockMove(1, cx)).on_action(BLOCK_ACTIONS.backspace, (_e, cx) => this.blockBack(cx)))
           .children(this.box.shown().map((part) => this.composePart(t, part, this.box.parts.indexOf(part))))
           .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(COMPOSE_PAD).left(COMPOSE_PAD).right(COMPOSE_PAD).truncate().text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.dim).child(COMPOSE_HINT))))
         .child(h_flex().id("chat-composer-row").gap(2).items_center().min_w(0)

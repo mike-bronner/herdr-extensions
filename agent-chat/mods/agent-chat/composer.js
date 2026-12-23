@@ -6,16 +6,23 @@ export const draftKey = (id) => `agent-chat.draft.${id}`;
 
 export const boxKey = (event) => ({ [PICK_KEY]: "pick", [CLEAR_KEY]: "clear", [BOX_FILES_KEY]: "files" })[event?.keystroke] ?? null;
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+
+const opener = (line) => {
+  const m = FENCE.exec(line);
+  return m && !(m[2][0] === "`" && m[3].includes("`")) ? { mark: m[2][0], size: m[2].length } : null;
+};
+
+const closes = (line, open) => {
+  const m = FENCE.exec(line);
+  return Boolean(m) && m[2][0] === open.mark && m[2].length >= open.size && !m[3].trim();
+};
 
 function fenceOf(text) {
   let open = null;
   for (const line of String(text ?? "").split("\n")) {
-    const m = FENCE.exec(line);
-    if (!m) continue;
-    const mark = m[1][0];
-    if (!open && !(mark === "`" && m[2].includes("`"))) open = { mark, size: m[1].length };
-    else if (open && mark === open.mark && m[1].length >= open.size && !m[2].trim()) open = null;
+    if (!open) open = opener(line);
+    else if (closes(line, open)) open = null;
   }
   return open;
 }
@@ -32,11 +39,14 @@ export function opensBlock(text, range) {
   return { before: text.slice(0, Math.max(0, k - 1)), code: rest.slice(0, end), after: rest.slice(end + 1) };
 }
 
-const longestRun = (code) => Array.from(code.matchAll(/`+/g)).reduce((most, m) => Math.max(most, m[0].length), 0);
+const longestRun = (code, mark) => Array.from(code.matchAll(new RegExp(`${mark}+`, "g"))).reduce((most, m) => Math.max(most, m[0].length), 0);
 
-const fenced = (code) => {
-  const fence = "`".repeat(Math.max(3, longestRun(code) + 1));
-  return `${fence}\n${code}\n${fence}`;
+const fenced = (code, fence) => {
+  const open = fence && opener(fence.open);
+  if (open && !code.split("\n").some((line) => closes(line, open))) return `${fence.open}\n${code}\n${fence.close}`;
+  const [, indent, run, info] = open ? FENCE.exec(fence.open) : [null, "", "```", ""];
+  const mark = run[0].repeat(Math.max(run.length, longestRun(code, run[0]) + 1));
+  return `${indent}${mark}${info}\n${code}\n${indent}${mark}`;
 };
 
 const closed = (text) => {
@@ -45,9 +55,39 @@ const closed = (text) => {
 };
 
 export const joinParts = (parts) => parts
-  .map((part, at) => (part.kind === "code" ? fenced(part.text) : at < parts.length - 1 ? closed(part.text) : part.text))
-  .filter((text, at) => parts[at].kind === "code" || text !== "")
+  .map((part, at) => (part.kind === "code" ? fenced(part.text, part.fence) : at < parts.length - 1 ? closed(part.text) : part.text))
+  .filter((text, at) => parts[at].kind === "code" || text !== "" || parts[at].keep)
   .join("\n");
+
+export function splitFences(text) {
+  const whole = [{ kind: "text", text, keep: false, from: 0 }];
+  if (typeof text !== "string") return whole;
+  const lines = text.split("\n");
+  const starts = [0];
+  for (const line of lines) starts.push(starts.at(-1) + line.length + 1);
+  const plain = (from, to) => {
+    const kept = lines.slice(from, to).join("\n");
+    return { kind: "text", text: kept, keep: to > from && kept === "", from: starts[from] };
+  };
+  const parts = [];
+  let open = null;
+  let from = 0;
+  lines.forEach((line, i) => {
+    if (!open) {
+      const fence = opener(line);
+      open = fence && { ...fence, at: i };
+      return;
+    }
+    if (!closes(line, open)) return;
+    if (i > open.at + 1) {
+      parts.push(plain(from, open.at), { kind: "code", text: lines.slice(open.at + 1, i).join("\n"), fence: { open: lines[open.at], close: line }, from: starts[open.at + 1] });
+      from = i + 1;
+    }
+    open = null;
+  });
+  parts.push(plain(from, lines.length));
+  return parts.length > 1 && joinParts(parts) === text ? parts : whole;
+}
 
 export function withoutNewline(prev, now, range) {
   const at = range?.start;

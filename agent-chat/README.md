@@ -222,16 +222,23 @@ that contract.
     a block, and a block opened at the very start of the box has no line
     above it.
   - Enter in a block adds a line. Enter outside a block sends the message
-    as Markdown, with each block in a fence longer than any run of
-    backticks in its code. A fence typed as text above a block and left
-    open is closed before the block.
+    as Markdown. A block opened in the box gets a fence longer than any
+    run of backticks in its code. A block drawn from a fence keeps that
+    fence, until its code holds a line that would close it. A fence typed
+    as text above a block and left open is closed before the block.
   - A block's long lines scroll sideways instead of wrapping, so Down on
     its last line leaves it at once, and Up on its first line goes to the
     text above it. In the text around a block, a long line wraps, and Up
     and Down move one row at a time. They leave the text from its first or
     last row, or at once from its very start or end.
-  - A saved draft, a message put back in the box, and pasted text with
-    fences show as plain Markdown text.
+  - A saved draft, a message put back in the box, and pasted text show
+    each complete fenced block as a code block. The Markdown stays exactly
+    as it was: the language name, tilde fences, longer fences around
+    shorter ones, indented fences and blank lines around a block all come
+    back unchanged when the message is sent. A fence with no end stays
+    plain text, and so does a fence in a message that starts with `!`.
+  - Backspace in an empty code block removes the block and puts the
+    cursor back in the text where the block was.
   - The box keeps an unsent draft and its attachments for each session.
     **Clear** (the ×, or Cmd+Shift+Backspace) empties both.
   - A message sent while Claude works waits in the host's queue, and its
@@ -875,6 +882,7 @@ stops typing.
 | Up on a code block's first line | Go to the text above the block, if there is any |
 | Up on the first row below a code block | Go back into the block |
 | Down on the last row above a code block | Go into the block |
+| Backspace in an empty code block | Remove the block |
 | Cmd+Shift+Backspace | Clear the box |
 | Cmd+O | Pick files to attach |
 | Option+Tab | Move to the attachments |
