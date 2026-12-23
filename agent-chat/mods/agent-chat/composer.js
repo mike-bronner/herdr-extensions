@@ -15,6 +15,8 @@ const opener = (line) => {
   return m && !(m[2][0] === "`" && m[3].includes("`")) ? { mark: m[2][0], size: m[2].length, item } : null;
 };
 
+const ends = (line, open) => open.item > 0 && /\S/.test(line) && /^ */.exec(line)[0].length < open.item;
+
 const closes = (line, open) => {
   const m = FENCE.exec(line.slice(Math.min(open.item, /^ */.exec(line)[0].length)));
   return Boolean(m) && m[2][0] === open.mark && m[2].length >= open.size && !m[3].trim();
@@ -23,6 +25,7 @@ const closes = (line, open) => {
 function fenceOf(text) {
   let open = null;
   for (const line of String(text ?? "").split("\n")) {
+    if (open && ends(line, open)) open = null;
     if (!open) open = opener(line);
     else if (closes(line, open)) open = null;
   }
@@ -35,7 +38,8 @@ export function opensBlock(text, range) {
   const at = range?.start;
   if (typeof text !== "string" || !Number.isInteger(at) || at !== range.end || at < 3 || at > text.length) return null;
   const k = text.lastIndexOf("\n", at - 1) + 1;
-  if (text.slice(k, at) !== "```" || openFence(text.slice(0, k))) return null;
+  const open = fenceOf(text.slice(0, k));
+  if (text.slice(k, at) !== "```" || (open && !ends("```", open))) return null;
   const rest = text.slice(at);
   const end = rest.includes("\n") ? rest.indexOf("\n") : rest.length;
   return { before: text.slice(0, Math.max(0, k - 1)), code: rest.slice(0, end), after: rest.slice(end + 1) };
@@ -51,14 +55,17 @@ const fenced = (code, fence) => {
   return `${indent}${mark}${info}\n${code}\n${indent}${mark}`;
 };
 
-const closed = (text) => {
+const closed = (text, next) => {
   const open = fenceOf(text);
-  return open ? `${text}\n${open.mark.repeat(open.size)}` : text;
+  return open && !ends(next, open) ? `${text}\n${" ".repeat(open.item)}${open.mark.repeat(open.size)}` : text;
 };
 
-const written = (parts) => parts
-  .map((part, at) => (part.kind === "code" ? fenced(part.text, part.fence) : at < parts.length - 1 ? closed(part.text) : part.text))
-  .map((text, at) => (parts[at].kind === "code" || text !== "" || parts[at].keep ? text : null));
+const written = (parts) => {
+  const codes = parts.map((part) => (part.kind === "code" ? fenced(part.text, part.fence) : null));
+  return parts
+    .map((part, at) => codes[at] ?? (at < parts.length - 1 ? closed(part.text, codes[at + 1] ?? "") : part.text))
+    .map((text, at) => (parts[at].kind === "code" || text !== "" || parts[at].keep ? text : null));
+};
 
 export const joinParts = (parts) => written(parts).filter((text) => text !== null).join("\n");
 
@@ -83,6 +90,7 @@ export function splitFences(text) {
   let open = null;
   let from = 0;
   lines.forEach((line, i) => {
+    if (open && ends(line, open)) open = null;
     if (!open) {
       const fence = opener(line);
       open = fence && { ...fence, at: i };

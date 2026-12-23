@@ -524,9 +524,10 @@ export default class AgentChat extends View {
   }
 
   plainBox(cx) {
-    if (!this.box.plain()) return;
+    if (!this.box.plain()) return false;
     this.track();
     cx.notify();
+    return true;
   }
 
   blockBack(cx) {
@@ -1890,6 +1891,7 @@ export default class AgentChat extends View {
   }
 
   sendChat(cx, read = false) {
+    if (this.plainBox(cx)) return;
     if (!read && !this.chat.machine && !this.commands && this.diskRead) {
       const disk = this.diskRead;
       disk.catch(() => null).then(() => this.pump.later((cx) => this.sendChat(cx, true)));

@@ -413,6 +413,20 @@ test("plain puts a cursor from a later part at the same place in the joined text
   assert.equal(blocks.value().slice(10), "b\n```\ny");
 });
 
+test("plain keeps a selection whose ends differ over the same text in the joined message, and leaves the keyboard alone when the box does not have it", () => {
+  const made = [];
+  const blocks = new Blocks(fake(made), "x\n```sh\nab\n```\ny");
+  blocks.parts[0].state.text = "!x";
+  blocks.go(1, 0);
+  blocks.parts[1].state.range = { start: 0, end: 2 };
+  const focused = made[0].focused;
+  assert.equal(blocks.inside, false);
+  assert.equal(blocks.plain(), true);
+  assert.deepEqual(made[0].range, { start: 9, end: 11 });
+  assert.equal(blocks.value().slice(9, 11), "ab");
+  assert.equal(made[0].focused, focused, "a box without the keyboard does not take it");
+});
+
 test("Backspace that drops an empty first block and brings a ! line to the front leaves one text part with the exact text", () => {
   const made = [];
   const blocks = new Blocks(fake(made), "```\n\n```\n!ls\n```\ny\n```");
@@ -467,6 +481,26 @@ test("an Enter that would send, waiting while the box changes shape, has its new
   enter(shell, shell.parts[0]);
   assert.equal(shell.plain(), true);
   assert.deepEqual([shape(shell), shell.parts[0].state.range, shell.parts[0].cut], [[["text", "!a\n```\nx\n```"]], { start: 2, end: 2 }, 2]);
+});
+
+test("two Enters that would send, waiting while the box changes shape, both have their new lines taken out", () => {
+  const blocks = new Blocks(fake([]), "");
+  const pasted = "See:\n```js\nx\n```";
+  typed(blocks, pasted);
+  const part = blocks.parts[0];
+  enter(blocks, part);
+  assert.deepEqual(enter(blocks, part), { now: `${pasted}\n\n`, text: pasted, at: pasted.length });
+  assert.equal(blocks.unfold(part), true);
+  assert.equal(blocks.value(), pasted);
+  assert.deepEqual(shape(blocks), [["text", "See:"], ["code", "x"], ["text", ""]]);
+
+  const shell = new Blocks(fake([]), "a\n```\nx\n```");
+  shell.go(0, 1);
+  typed(shell, "!a", 2);
+  enter(shell, shell.parts[0]);
+  enter(shell, shell.parts[0]);
+  assert.equal(shell.plain(), true);
+  assert.deepEqual([shape(shell), shell.parts[0].state.range], [[["text", "!a\n```\nx\n```"]], { start: 2, end: 2 }]);
 });
 
 test("an Enter that adds a line, by Shift, in a code part or inside an open fence, keeps its new line when the box changes shape", () => {

@@ -254,14 +254,19 @@ that contract.
     come back unchanged when the message is sent.
   - Some fences stay plain text: a fence with no end, a fence pair with no
     line between them, and a fence that starts on a list item's line. The
-    list item's fence still ends at its closing fence, and Enter inside it
-    adds a line.
+    list item's fence ends where the item ends, as in CommonMark: at its
+    closing fence, or at the first line that is not blank and is indented
+    less than the item's text. Enter inside it adds a line. That line ends
+    the fence, so it can open a fence of its own, and Enter in plain text
+    after it sends.
   - A message that starts with `!` runs in a shell, so the box never draws
     a block in it. When the message comes to start with `!` while blocks
     are in the box, by typing, by Backspace, by paste or by a message put
     back, the box turns back into plain text with every fence shown. Then
-    you see exactly what the shell runs. An Enter pressed before that
-    change sends nothing.
+    you see exactly what the shell runs. A send that comes before that
+    change, by Enter, by **Send** or after the command list is read,
+    sends nothing and turns the box into plain text itself. The next send
+    goes to the shell.
   - Backspace in an empty code block removes the block and puts the
     cursor back in the text where the block was.
   - The box keeps an unsent draft and its attachments for each session.

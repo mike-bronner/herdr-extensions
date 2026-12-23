@@ -11342,6 +11342,94 @@ test("a ! typed before text with a block after it turns the box back into plain 
   assert.deepEqual([inboxCommand(inboxOf()[0]).cmd, inboxCommand(inboxOf()[0]).command], ["bang", "Run:\n```\nls\n```"], "the shell gets exactly the text shown");
 });
 
+const shellBox = async (view, cx) => {
+  const [text, code, below] = await opened(view, cx);
+  typeOn(code, "ls", cx);
+  typeOn(below, "Thanks", cx);
+  return [text, code, below];
+};
+const isPlainShell = (view) => {
+  assert.deepEqual(inboxOf(), [], "nothing goes out while the box shows blocks");
+  assert.deepEqual(blockShape(view), [["text", "!Run:\n```\nls\n```\nThanks"]]);
+  assert.equal(saved.get(draftKey(SESSION_ID)), "!Run:\n```\nls\n```\nThanks");
+};
+const sentToShell = async () => {
+  await until(() => inboxOf().length === 1);
+  assert.deepEqual([inboxCommand(inboxOf()[0]).cmd, inboxCommand(inboxOf()[0]).command], ["bang", "Run:\n```\nls\n```\nThanks"]);
+};
+
+test("an Enter in the text below a block, waiting when a ! is typed at the front, sends nothing and turns the box into plain text, and the next Enter goes to the shell", async () => {
+  const { view, cx } = await sessionPane();
+  const [text, , below] = await shellBox(view, cx);
+  below.handlers.focus({}, cx);
+  pressEnter(cx, {}, below);
+  typeOn(text, "!Run:", cx, 1);
+  await until(() => view.box.parts.length === 1);
+  await settle();
+  isPlainShell(view);
+  pressEnter(cx, {}, text);
+  await sentToShell();
+});
+
+test("the Send button clicked after a ! is typed in front of a block, before the box turns plain, sends nothing and turns the box into plain text", async () => {
+  const { view, cx } = await sessionPane();
+  const [text] = await shellBox(view, cx);
+  draw(view);
+  typeOn(text, "!Run:", cx, 1);
+  clickOn("chat-compose-send", cx);
+  assert.equal(view.box.parts.length, 1, "the click turns the box plain itself");
+  await settle();
+  isPlainShell(view);
+  draw(view);
+  clickOn("chat-compose-send", cx);
+  await sentToShell();
+});
+
+test("a send that waits on the command list read, and runs after a ! comes to the front of a box with blocks, sends nothing and turns the box into plain text", async () => {
+  const { view, cx } = await sessionPane();
+  const [text, , below] = await shellBox(view, cx);
+  let finish;
+  view.commands = null;
+  view.diskRead = new Promise((resolve) => (finish = resolve));
+  clickOn("chat-compose-send", cx);
+  await settle();
+  assert.deepEqual([inboxOf(), view.box.parts.length], [[], 3], "the send waits on the read");
+  finish();
+  for (let i = 0; i < 5; i += 1) await null;
+  typeOn(text, "!Run:", cx, 1);
+  assert.equal(view.box.parts.length, 3, "the box is still drawn as blocks when the waiting send runs");
+  await until(() => view.box.parts.length === 1);
+  await settle();
+  isPlainShell(view);
+  assert.equal(below.released, true);
+});
+
+test("two Enters that arrive while pasted fenced text is cut into blocks send nothing and leave the value and the draft exactly as pasted", async () => {
+  const { view, cx } = await sessionPane();
+  const [first] = blockStates(view);
+  const pasted = "See:\n```js\nx\n```";
+  typeIn(pasted, cx);
+  pressEnter(cx, {}, first);
+  pressEnter(cx, {}, first);
+  await until(() => view.box.parts.length === 3);
+  await settle();
+  assert.deepEqual(inboxOf(), []);
+  assert.deepEqual(blockShape(view), [["text", "See:"], ["code", "x"], ["text", ""]]);
+  assert.equal(view.box.value(), pasted);
+  assert.equal(saved.get(draftKey(SESSION_ID)), pasted);
+});
+
+test("plain text after a list item whose fence was never closed sends on Enter, and three backticks on a later line open a block", async () => {
+  const { view, cx } = await sessionPane();
+  typeIn("- ```\n  code\nprose", cx);
+  pressEnter(cx);
+  await until(() => inboxOf().length === 1);
+  assert.equal(inboxCommand(inboxOf()[0]).text, "- ```\n  code\nprose");
+  typeIn("- ```\n  code\nprose\n```", cx);
+  await until(() => view.box.parts.length === 3);
+  assert.deepEqual(blockShape(view), [["text", "- ```\n  code\nprose"], ["code", ""], ["text", ""]]);
+});
+
 test("pasted text that starts with ! in the line above a block turns the box back into plain text", async () => {
   const { view, cx } = await sessionPane();
   const [text, code] = await opened(view, cx, "```");

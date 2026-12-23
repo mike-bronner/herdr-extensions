@@ -46,7 +46,6 @@ export class Blocks {
   plain() {
     if (!this.shell()) return false;
     this.unpress();
-    if (!this.shell()) return true;
     const text = this.value();
     const { start, end } = this.current().state.selected_range();
     const [from, to] = [start, end].map((offset) => offsetIn(this.written(), this.at, offset));
@@ -66,7 +65,8 @@ export class Blocks {
     const now = part.state.value();
     const range = part.state.selected_range();
     const undo = part.kind === "text" ? withoutNewline(part.prev, now, range) : null;
-    part.enter = undo && afterEnter(part.prev, now, range, shift).act === "send" ? { now, ...undo } : null;
+    const first = part.enter?.now === part.prev ? part.enter : undo;
+    part.enter = undo && afterEnter(part.prev, now, range, shift).act === "send" ? { ...first, now } : null;
     return part.enter;
   }
 
