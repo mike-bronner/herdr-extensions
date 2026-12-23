@@ -4,3 +4,4 @@ __pycache__/
 *.app/
 /*/mods/*/jsconfig.json
 /*/mods/*/*.d.ts
+node_modules/

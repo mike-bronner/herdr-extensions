@@ -13,7 +13,8 @@ Every commit to `main` ships. There are no tagged or versioned releases.
 | [`notification-badge`](notification-badge) | A Dock badge and Notification Center banners when an agent needs you. macOS only. |
 | [`project-finder`](project-finder) | The app mod in `mods/project-finder`: pick git repos and worktrees from a fuzzy list and open them as spaces. |
 | [`usage`](usage) | Plan usage for every Claude Code and Codex account on this computer and every connected remote, in the sidebar under the agents list. |
-| [`agent-inbox`](agent-inbox) | The sidebar's agents list as an inbox: one card for each terminal agent, in status sections with the agents that need you on top. |
+| [`agent-chat`](agent-chat) | Claude Code sessions as chats, run through the Agent SDK, and a pane header that switches a session between its chat and a terminal. Two mods. See below. |
+| [`agent-inbox`](agent-inbox) | The sidebar's agents list as an inbox: one card for each terminal agent and agent chat, in status sections with the agents that need you on top. |
 | [`close-tab`](close-tab) | Closing a space's last tab asks Close, Cancel, or Close and delete its git worktree. |
 | [`glass-layout`](glass-layout) | A whole-window layout that looks like a Mac app with Liquid Glass: a frosted sidebar and top bar, opaque rounded cards, and light and dark themes that pass 4.5:1. It uses the mods above, plus its own `glass` mod for the pane headers and `side-panels` mod for the side panel buttons, and `glass-layout/install.sh` installs them all in one step. |
 
@@ -25,6 +26,20 @@ agent copies the folder's mods into `~/.config/herdr-app/mods/` and runs
 - Herdr's mod gallery lists each folder that has a `RECIPE.md` and a
   `preview.png` as its own card.
 - Mods never update by themselves. To update one, install it again.
+
+### agent-chat
+
+- Copy `agent-chat/mods/agent-chat` and `agent-chat/mods/agent-chat-pane`
+  into `~/.config/herdr-app/mods/`, keeping their folder names, and run
+  `herdr-app check` on each.
+- In a layout with Herdr's `sheet-pane` header, point the pane header at
+  `agent-chat-pane`.
+- Add the agent-chat block to the layout's root, so closed chats' hosts end
+  and a terminal pane's Glass header gets the **Continue in chat** button.
+- The first chat on a machine installs its host there with `npm ci`. It needs
+  Node.js, `npm` and Claude Code's `claude` on the `PATH`.
+- The block and every other step are in
+  [`agent-chat/README.md`](agent-chat/README.md#install).
 
 ## Plugins for Herdr in the terminal
 
