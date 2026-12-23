@@ -1469,21 +1469,28 @@ work the `interrupt` was aimed at, and only that work's end stops it:
 - Background agents and background commands that run while no main turn
   runs end at an `idle`, stale or not. A `result` does not end them,
   because it comes from a turn that started after the `interrupt`.
-- Each message sent and not yet taken at the `interrupt`, the messages a
-  turn waits for after a stale `idle` included, ends at a `result`, at a
-  take-back of it, or at a stale `idle` it did not make stale. When its
-  turn starts, through its replay, `system/init` or an `assistant` message
-  with no `parent_tool_use_id`, that turn becomes work the timer waits on.
+- The `interrupt` waits for each message that is not yet taken and was
+  sent after Claude Code's last `session_state_changed` or `result`, and
+  for each message a new main turn waits for: a message sent while no main
+  turn ran, and the messages a turn waits for after a stale `idle`. Such a
+  message stays in the wait only until its turn starts. It ends at a
+  `result`, at a take-back of it, at a stale `idle` it did not make stale,
+  or at the start of any main turn while no main turn the `interrupt` was
+  aimed at still runs: a replay, `system/init` or an `assistant` message
+  with no `parent_tool_use_id`. The turn that starts is not work the timer
+  waits on, so a turn longer than **interrupt wait** keeps the host
+  running. A new `interrupt` during that turn is aimed at it. If Claude
+  Code never starts the turn, the timer runs out.
 - The `idle` the host sets **settle** after a `result`, and an `idle` with
   no message waiting for its turn, end all of it.
 
 The timer stops when all the work it belongs to has ended. A message sent
-after the `interrupt` is not that work, so its take-back, its turn and its
-`result` neither stop the timer nor inherit it. The timer stops before
-the queue goes out, so a turn the queue then starts gets no timer from the
-earlier `interrupt`. A second `interrupt` does not restart the timer, and
-adds the work it is aimed at to the work the timer waits on. If it
-runs out, the host takes Claude Code as stuck. It ends Claude Code as for
+after the `interrupt` is not that work, so its take-back and its `result`
+do not stop the timer, and its turn does not inherit the timer. The timer
+stops before the queue goes out, so a turn the queue then starts gets no
+timer from the earlier `interrupt`. A second `interrupt` does not
+restart the timer, and adds the work it is aimed at to the work the timer
+waits on. If it runs out, the host takes Claude Code as stuck. It ends Claude Code as for
 `stop` and exits with reason `interrupt-ignored` and code 1. The chat
 shows the Ended bar with **Resume**, and the resume starts a new Claude
 Code on the same session. An `interrupt` whose control request Claude Code
