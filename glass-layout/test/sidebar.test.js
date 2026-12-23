@@ -215,7 +215,7 @@ beforeEach(() => {
         const part = (i) => args[3].split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)) ?? "";
         const factsOf = (id) => {
           const p = [...Object.values(prs).flat().map(asNode), ...found.mine, ...found.review].find((one) => one?.id === id);
-          return p && { updatedAt: p.updatedAt, headRefOid: p.headRefOid, author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits };
+          return p && { ...(/\bupdatedAt headRefOid\b/.test(args[3]) && { updatedAt: p.updatedAt, headRefOid: p.headRefOid }), author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits };
         };
         const answered = (id, i) => {
           const { starters, ...rest } = threads[id] ?? {}, facts = factsOf(id);
@@ -10640,10 +10640,10 @@ test("a checked-out pull request whose checks GitHub reads as null with no error
 });
 
 test("a pull request from the search keeps the checks and reviewers its own search read, also beside a details answer that says otherwise", async () => {
-  found.mine = [mine(9, { reviewDecision: "APPROVED", statusCheckRollup: [run_("FAILURE")] })];
+  found.mine = [mine(9, { reviewDecision: "APPROVED", statusCheckRollup: [run_(null, "IN_PROGRESS")] })];
   edited.length = 0;
   globalThis.host.exec = editNode("PR_9", (answer, key) => {
-    answer.data[key] = { ...answer.data[key], latestReviews: whole([]), latestOpinionatedReviews: whole([review("bob", "CHANGES_REQUESTED")]), commits: asNode(open(9, { statusCheckRollup: [run_("SUCCESS")] })).commits };
+    answer.data[key] = { ...answer.data[key], latestReviews: whole([]), latestOpinionatedReviews: whole([review("bob", "CHANGES_REQUESTED")]), commits: asNode(open(9, { statusCheckRollup: [run_("FAILURE")] })).commits };
     return { code: 0, stdout: JSON.stringify(answer), stderr: "" };
   });
   const { view, tick } = await mount();
@@ -10653,7 +10653,7 @@ test("a pull request from the search keeps the checks and reviewers its own sear
   assert.ok(edited.includes("PR_9"));
   const card = away(9), label = globalThis.labels.get(card);
   assert.ok(globalThis.ids.includes(`${card}-checks`), card);
-  assert.ok(label.includes(REASON.review) && !label.includes(REASON.ready) && !label.includes(REASON.changes), label);
+  assert.ok(label.includes(REASON.ready) && !label.includes(REASON.review) && !label.includes(REASON.changes), label);
 });
 
 test("an approved pull request with a failing check that gh pr list can see shows the failure and is not ready to merge while the details read has not answered, after it failed, and on another GitHub host", async () => {
@@ -10721,4 +10721,27 @@ test("a search answer or a further page that carries an error is not read, so th
   const page = { data: { page: { issueCount: 1, nodes: [mine(7)], pageInfo: { hasNextPage: false } } } };
   assert.equal(readPage(JSON.stringify(page), "mike").list.length, 1);
   assert.throws(() => readPage(JSON.stringify({ ...page, errors: [{ message: "boom" }] }), "mike"));
+});
+
+test("the details query asks for each pull request's last update and head commit, which decide whether its facts are as new as the branch read", () => {
+  const query = detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]);
+  for (const i of [0, 1]) assert.match(query.split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)), /\bupdatedAt\b.*\bheadRefOid\b/);
+});
+
+test("an error inside one pull request's review threads leaves its thread count unknown and the other's as read, one inside its thread starters leaves who is addressed unknown, and an error with no path leaves every fact of the answer unknown", () => {
+  const asked = [{ url: urlOf(7) }, { url: urlOf(8) }];
+  const starters = { totalCount: 1, nodes: [{ isResolved: true, comments: { nodes: [{ author: { login: "ada" } }] } }] };
+  const one = (n) => ({ ...mine(n), reviewThreads: thread(false, true), starters, headRef: { compare: { aheadBy: 2 } } });
+  const read = (p0, errors) => readDetails(JSON.stringify({ data: { p0, p1: one(8) }, ...(errors && { errors }) }), asked);
+  const clean = read(one(7));
+  assert.deepEqual([clean[urlOf(7)].threads, clean[urlOf(7)].behind, clean[urlOf(7)].addressed], [1, 2, ["ada"]]);
+  const broken = read({ ...one(7), reviewThreads: { totalCount: 2, nodes: [null, { isResolved: true }] } }, [{ message: "boom", path: ["p0", "reviewThreads", "nodes", 0] }]);
+  assert.equal(broken[urlOf(7)].threads, null);
+  assert.deepEqual(broken[urlOf(7)].addressed, ["ada"]);
+  assert.deepEqual(broken[urlOf(8)], clean[urlOf(8)]);
+  assert.equal(read({ ...one(7), reviewThreads: { totalCount: 2, nodes: [null, { isResolved: true }] } })[urlOf(7)].threads, null);
+  assert.equal(read(one(7), [{ path: ["p0", "starters", "nodes", 0, "comments"] }])[urlOf(7)].addressed, null);
+  assert.equal(read(one(7), [{ path: ["p0", "headRef", "compare"] }])[urlOf(7)].behind, null);
+  const pathless = read(one(7), [{ message: "Something went wrong" }]);
+  for (const url of [urlOf(7), urlOf(8)]) assert.deepEqual(pathless[url], { threads: null, behind: null, addressed: null, facts: null }, url);
 });

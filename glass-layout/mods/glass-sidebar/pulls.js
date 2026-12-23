@@ -252,11 +252,17 @@ const brokenIn = (errors, key) => !Array.isArray(errors) ? new Set()
 export function readDetails(text, asked) {
   const answer = JSON.parse(text), data = answer?.data;
   if (!data || typeof data !== "object") throw new TypeError("gh did not read pull request details");
+  const read = list => Array.isArray(list?.nodes) && list.totalCount === list.nodes.length && list.nodes.every(t => typeof t?.isResolved === "boolean");
   return Object.fromEntries(asked.flatMap((pr, i) => {
-    const node = data[`p${i}`], threads = node?.reviewThreads, starters = node?.starters;
+    const node = data[`p${i}`], broken = brokenIn(answer.errors, `p${i}`), threads = node?.reviewThreads, starters = node?.starters;
     if (!node || typeof node !== "object") return [];
-    const whole = Array.isArray(threads?.nodes) && threads.totalCount === threads.nodes.length;
-    return [[pr.url, { threads: whole ? threads.nodes.filter(t => t?.isResolved === false).length : null, behind: count(node.headRef?.compare?.aheadBy), addressed: Array.isArray(starters?.nodes) && starters.totalCount === starters.nodes.length ? addressedOf(starters.nodes) : null, facts: factsOf(node, brokenIn(answer.errors, `p${i}`)) }]];
+    if (broken.has("")) return [[pr.url, { threads: null, behind: null, addressed: null, facts: null }]];
+    return [[pr.url, {
+      threads: !broken.has("reviewThreads") && read(threads) ? threads.nodes.filter(t => !t.isResolved).length : null,
+      behind: broken.has("headRef") ? null : count(node.headRef?.compare?.aheadBy),
+      addressed: !broken.has("starters") && read(starters) ? addressedOf(starters.nodes) : null,
+      facts: factsOf(node, broken),
+    }]];
   }));
 }
 
