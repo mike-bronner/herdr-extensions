@@ -231,7 +231,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.19.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.20.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -2686,6 +2686,19 @@ test("a user message while a turn runs is queued, and the result sends every hel
   assert.ok(lastQueue(ctx).seq < sent.seq);
 });
 
+test("paths attached to a message that ends in a code block start on a new line, so the block closes before the paths and the next queued message", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), out(ended()), expectUser]);
+  const file = join(ctx.project, "a.md");
+  writeFileSync(file, "");
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  await ask(ctx, { cmd: "user", text: "Run:\n```\nnpm test\n```", paths: [file], now: false });
+  await ask(ctx, { cmd: "user", text: "and this", paths: [], now: false });
+  openGate(ctx, "busy");
+  await waitFor(() => userSent(run).length === 2);
+  assert.equal(userSent(run)[1].message.content, `Run:\n\`\`\`\nnpm test\n\`\`\`\n${file}\n\nand this`);
+});
+
 test("with no session_state_changed in the run, init makes the session running, and idle comes 400 ms after the result with the queue", async (t) => {
   const { ctx, run } = await session(t, (ctx) => [...busy(ctx), out(ended()), expectUser]);
   await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
@@ -4259,7 +4272,7 @@ test("a running host names its push port and token in state.json, pushes each lo
   await client.opened;
   client.send({ t: "hello", token: target.token });
   const [welcome] = await client.next(1);
-  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.19.0" });
+  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.20.0" });
   client.socket.addEventListener("message", (event) => client.send({ t: "ack", n: JSON.parse(event.data).n }));
   const id = command(ctx, { cmd: "unqueue", qid: randomUUID() });
   const pushed = await waitFor(() => client.frames.find((frame) => frame.t === "line" && JSON.parse(frame.text).cmd_id === id));

@@ -109,7 +109,12 @@ const escaped = (text) => size(text) - 2;
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const usable = (path) => typeof path === "string" && path.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(path);
 const quoted = (path) => (/[\s"]/.test(path) ? `"${path.replace(/["\\]/g, "\\$&")}"` : path);
-const withPaths = (text, paths) => (paths.length ? [text.trimEnd(), ...paths.map(quoted)].filter(Boolean).join(" ") : text);
+const FENCE_END = /(^|\n) {0,3}(`{3,}|~{3,})[^\n]*$/;
+const withPaths = (text, paths) => {
+  if (!paths.length) return text;
+  const body = text.trimEnd();
+  return [body, paths.map(quoted).join(" ")].filter(Boolean).join(FENCE_END.test(body) ? "\n" : " ");
+};
 const plainText = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.filter((block) => block?.type === "text").map((block) => block.text).join("\n") : "");
 const bashBlock = ({ command, stdout, stderr }) => `<bash-input>${command}</bash-input>\n<bash-stdout>${stdout}</bash-stdout><bash-stderr>${stderr}</bash-stderr>`;
 const segmentName = (first) => `${String(first).padStart(12, "0")}.jsonl`;

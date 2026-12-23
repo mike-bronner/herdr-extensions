@@ -207,13 +207,31 @@ that contract.
   - Drop files anywhere on the pane, or pick them with the paperclip
     (Cmd+O), to attach them. Each attachment shows as a thumbnail in the
     box. Hover it and click its × to remove it. A send adds the attached
-    paths after the text.
+    paths after the text, or on a new line when the text ends in a code
+    block's closing fence.
   - A screenshot thumbnail dropped from the macOS temporary folder, such as
     the floating thumbnail after Cmd+Shift+4, is copied at the drop into
     `~/.config/herdr-app/mods/agent-chat-images`, because macOS deletes the
     original soon after. A copy is at most 50 MiB. It is deleted after 30
     days unused. A draft that still attaches it keeps it fresh, once a day
     while the pane stays open.
+  - Three backticks typed at the start of a line open a code block at
+    once: a framed box in a monospace font, with the cursor in it. The rest
+    of that line moves into the block. A message that starts with `!` is
+    a shell command, so no block opens in it. An empty line always follows
+    a block, and a block opened at the very start of the box has no line
+    above it.
+  - Enter in a block adds a line. Enter outside a block sends the message
+    as Markdown, with each block in a fence longer than any run of
+    backticks in its code. A fence typed as text above a block and left
+    open is closed before the block.
+  - A block's long lines scroll sideways instead of wrapping, so Down on
+    its last line leaves it at once, and Up on its first line goes to the
+    text above it. In the text around a block, a long line wraps, and Up
+    and Down move one row at a time. They leave the text from its first or
+    last row, or at once from its very start or end.
+  - A saved draft, a message put back in the box, and pasted text with
+    fences show as plain Markdown text.
   - The box keeps an unsent draft and its attachments for each session.
     **Clear** (the ×, or Cmd+Shift+Backspace) empties both.
   - A message sent while Claude works waits in the host's queue, and its
@@ -845,13 +863,18 @@ stops typing.
 
 | Key | What it does |
 | --- | --- |
-| Enter | Send |
+| Enter | Send, or a new line in a code block |
 | `/` at the start | List the commands |
 | Up, Down, Ctrl+P, Ctrl+N | Move through the command list, showing the highlighted command in the box |
 | Tab, or Enter on part of a name | Put the picked command in the box |
 | Esc with the command list open | Close the list and put back what you typed |
 | Shift+Enter | New line |
-| Enter inside an open code fence | New line |
+| Enter inside an open fence typed as text | New line |
+| Three backticks at the start of a line | Open a code block |
+| Down on a code block's last line | Go to the line below the block |
+| Up on a code block's first line | Go to the text above the block, if there is any |
+| Up on the first row below a code block | Go back into the block |
+| Down on the last row above a code block | Go into the block |
 | Cmd+Shift+Backspace | Clear the box |
 | Cmd+O | Pick files to attach |
 | Option+Tab | Move to the attachments |

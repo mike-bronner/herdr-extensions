@@ -11,11 +11,14 @@ export function attach(list, paths) {
 
 export const detach = (list, at) => (list ?? []).filter((_path, n) => n !== at);
 
+const FENCE_END = /(^|\n) {0,3}(`{3,}|~{3,})[^\n]*$/;
+
 export function withPaths(text, paths) {
   const list = (paths ?? []).filter(usable);
   const value = String(text ?? "");
   if (!list.length) return value;
-  return [value.trimEnd(), ...list.map(quoted)].filter(Boolean).join(" ");
+  const body = value.trimEnd();
+  return [body, list.map(quoted).join(" ")].filter(Boolean).join(FENCE_END.test(body) ? "\n" : " ");
 }
 
 export const fileName = (path) => String(path).slice(String(path).lastIndexOf("/") + 1) || String(path);

@@ -8,7 +8,7 @@ export const boxKey = (event) => ({ [PICK_KEY]: "pick", [CLEAR_KEY]: "clear", [B
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
-export function openFence(text) {
+function fenceOf(text) {
   let open = null;
   for (const line of String(text ?? "").split("\n")) {
     const m = FENCE.exec(line);
@@ -17,8 +17,37 @@ export function openFence(text) {
     if (!open && !(mark === "`" && m[2].includes("`"))) open = { mark, size: m[1].length };
     else if (open && mark === open.mark && m[1].length >= open.size && !m[2].trim()) open = null;
   }
-  return open !== null;
+  return open;
 }
+
+export const openFence = (text) => fenceOf(text) !== null;
+
+export function opensBlock(text, range) {
+  const at = range?.start;
+  if (typeof text !== "string" || !Number.isInteger(at) || at !== range.end || at < 3 || at > text.length) return null;
+  const k = text.lastIndexOf("\n", at - 1) + 1;
+  if (text.slice(k, at) !== "```" || openFence(text.slice(0, k))) return null;
+  const rest = text.slice(at);
+  const end = rest.includes("\n") ? rest.indexOf("\n") : rest.length;
+  return { before: text.slice(0, Math.max(0, k - 1)), code: rest.slice(0, end), after: rest.slice(end + 1) };
+}
+
+const longestRun = (code) => Array.from(code.matchAll(/`+/g)).reduce((most, m) => Math.max(most, m[0].length), 0);
+
+const fenced = (code) => {
+  const fence = "`".repeat(Math.max(3, longestRun(code) + 1));
+  return `${fence}\n${code}\n${fence}`;
+};
+
+const closed = (text) => {
+  const open = fenceOf(text);
+  return open ? `${text}\n${open.mark.repeat(open.size)}` : text;
+};
+
+export const joinParts = (parts) => parts
+  .map((part, at) => (part.kind === "code" ? fenced(part.text) : at < parts.length - 1 ? closed(part.text) : part.text))
+  .filter((text, at) => parts[at].kind === "code" || text !== "")
+  .join("\n");
 
 export function withoutNewline(prev, now, range) {
   const at = range?.start;

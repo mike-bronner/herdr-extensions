@@ -29,6 +29,7 @@ import { agentLine, createTasks, sessionAgents, sessionCrew, sessionHeading } fr
 import { createStream } from "./stream.js";
 import { PUMP_MS, createPump } from "./pump.js";
 import { STARTING_LIST, endsSession, isCommandsChanged, matching, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
+import { Blocks } from "./blocks.js";
 import { COMPOSE_ROWS, afterEnter, boxKey, draftKey, sendButton, usageShown } from "./composer.js";
 import { FOLDER, createPreviews } from "./preview.js";
 import { gitFacts, linkable, panelKey, plain, sessionFacts, statFacts } from "./session.js";
@@ -100,6 +101,9 @@ const MENU_CONTEXT = "AgentChatCommands";
 const MENU_ACTIONS = { up: "agent_chat_menu_up", down: "agent_chat_menu_down", pick: "agent_chat_menu_pick", close: "agent_chat_menu_close" };
 const MENU_KEYS = { up: "up", "ctrl-p": "up", down: "down", "ctrl-n": "down", tab: "pick", escape: "close" };
 const MENU_BINDINGS = Object.entries(MENU_KEYS).map(([keystroke, act]) => ({ keystroke, action: MENU_ACTIONS[act], context: `${MENU_CONTEXT} > Input` }));
+const BLOCK_CONTEXT = "AgentChatBlocks";
+const BLOCK_ACTIONS = { up: "agent_chat_block_up", down: "agent_chat_block_down" };
+const BLOCK_BINDINGS = Object.entries(BLOCK_ACTIONS).map(([keystroke, action]) => ({ keystroke, action, context: `${BLOCK_CONTEXT} > Input` }));
 
 const NOT_SENT = {
   detached: "the chat is not attached to its host",
@@ -454,35 +458,72 @@ export default class AgentChat extends View {
     this.filesFocus = cx.focus_handle();
     this.chipAt = null;
     this.hovered = null;
-    this.box = TextareaState.new({ value: saved });
-    this.box.set_auto_grow(...COMPOSE_ROWS);
-    this.compose = { prev: saved, now: saved, stopping: false, note: null };
+    this.compose = { now: saved, stopping: false, note: null };
     this.composing = false;
     this.menu = { query: null, at: 0, shut: null };
-    this.box.on("change", (_e, cx) => {
-      this.track();
-      this.menuChanged(cx);
-      cx.notify();
-    });
-    this.box.on("submit", (e) => {
-      const shift = Boolean(e?.shift);
-      this.pump?.later((cx) => {
-        this.track();
-        this.enter(cx, this.compose.prev, shift);
-      });
-    });
-    this.box.on("focus", (_e, cx) => {
-      this.composing = true;
-      cx.notify();
-    });
-    this.box.on("blur", (_e, cx) => {
-      this.composing = false;
-      cx.notify();
-    });
+    this.box = new Blocks((value, part) => this.composeState(value, part), saved);
     if (checking()) return;
     try {
-      cx.bind_keys(MENU_BINDINGS);
+      cx.bind_keys([...MENU_BINDINGS, ...BLOCK_BINDINGS]);
     } catch {}
+  }
+
+  composeState(value, part) {
+    const state = TextareaState.new({ value });
+    state.set_auto_grow(...COMPOSE_ROWS);
+    if (part.kind === "code") state.set_soft_wrap(false);
+    const live = () => this.box.parts.includes(part);
+    state.on("change", (_e, cx) => {
+      if (!live()) return;
+      this.box.seen(part);
+      this.track();
+      this.menuChanged(cx);
+      const mark = this.box.opening(part);
+      if (mark) this.pump?.later((cx) => this.openBlock(part, mark, cx));
+      cx.notify();
+    });
+    state.on("submit", (e) => {
+      const shift = Boolean(e?.shift);
+      const cut = part.cut;
+      this.pump?.later((cx) => {
+        if (!live() || part.cut !== cut) return;
+        this.box.seen(part);
+        this.track();
+        this.enter(cx, part, shift);
+      });
+    });
+    state.on("focus", (_e, cx) => {
+      this.box.onFocus(part, true);
+      this.composing = this.box.inside;
+      cx.notify();
+    });
+    state.on("blur", (_e, cx) => {
+      this.box.onFocus(part, false);
+      this.composing = this.box.inside;
+      cx.notify();
+    });
+    return state;
+  }
+
+  openBlock(part, mark, cx) {
+    if (!this.box.open(part, mark)) return;
+    this.track();
+    this.menuChanged(cx);
+    cx.notify();
+  }
+
+  blockMove(step, cx) {
+    const part = this.box.current();
+    const was = part.state.selected_range();
+    const plan = this.box.step(step);
+    if (plan === "moved" || plan === "stay") return cx.notify();
+    cx.propagate();
+    if (plan !== "watch") return;
+    this.pump?.later((cx) => {
+      if (!this.box.parts.includes(part)) return;
+      const now = part.state.selected_range();
+      if (now.start === was.start && now.end === was.end && this.box.leave(part, step)) cx.notify();
+    });
   }
 
   openChat(session, cx, listed = false) {
@@ -1673,7 +1714,7 @@ export default class AgentChat extends View {
     const now = this.box.value();
     if (now === this.compose.now) return;
     if (this.menu.fill && this.menu.fill.text !== now) this.endFill();
-    this.compose = { ...this.compose, prev: this.compose.now, now, note: null };
+    this.compose = { ...this.compose, now, note: null };
     saveDraft(this.draft, now);
   }
 
@@ -1685,7 +1726,12 @@ export default class AgentChat extends View {
 
   setDraft(text) {
     this.box.set_value(text);
-    this.compose = { ...this.compose, prev: text, now: text };
+    this.synced();
+  }
+
+  synced() {
+    const text = this.box.value();
+    this.compose = { ...this.compose, now: text };
     this.menu = { ...this.menu, query: menuQuery(text), at: 0, fill: null };
     saveDraft(this.draft, text);
   }
@@ -1693,19 +1739,23 @@ export default class AgentChat extends View {
   showDraft(text) {
     this.box.set_value(text);
     this.box.set_selected_range({ start: text.length, end: text.length });
-    this.compose = { ...this.compose, prev: text, now: text };
+    this.compose = { ...this.compose, now: text };
     saveDraft(this.draft, text);
   }
 
-  enter(cx, prev, shift) {
-    const plan = afterEnter(prev, this.box.value(), this.box.selected_range(), shift);
-    if (plan.act === "newline") this.newline(cx);
-    this.compose = { ...this.compose, prev: this.compose.now };
+  enter(cx, part, shift) {
+    const plan = afterEnter(part.prev, part.state.value(), part.state.selected_range(), shift || part.kind === "code");
+    if (plan.act === "newline") this.newline(part, cx);
+    part.prev = part.now;
     if (plan.act !== "send") return;
-    const pick = this.menuPick(plan.text);
+    if (plan.text !== part.state.value()) {
+      this.box.put(part, plan.text);
+      this.synced();
+    }
+    const text = this.box.value();
+    const pick = this.menuPick(text);
     if (pick) return this.pickCommand(pick, cx);
-    if (plan.text !== this.box.value()) this.setDraft(plan.text);
-    const next = !withPaths(plan.text, this.files).trim() && this.nextQueued();
+    const next = !withPaths(text, this.files).trim() && this.nextQueued();
     if (next) return this.sendNow(next, cx);
     this.sendChat(cx);
   }
@@ -1801,10 +1851,11 @@ export default class AgentChat extends View {
     cx.notify();
   }
 
-  newline(cx) {
-    this.box.replace("\n");
+  newline(part, cx) {
+    part.state.replace("\n");
+    this.box.seen(part);
+    part.prev = part.now;
     this.track();
-    this.compose = { ...this.compose, prev: this.compose.now };
     cx.notify();
   }
 
@@ -3237,7 +3288,8 @@ export default class AgentChat extends View {
         .child(div().id("chat-compose-box").relative().w_full().min_w(0).p(COMPOSE_PAD)
           .on_key_down((e, cx) => this.composeKey(e, cx))
           .when(items.length > 0 || loading, (el) => Object.entries(MENU_ACTIONS).reduce((box, [act, action]) => box.on_action(action, (_e, cx) => this.menuAction(act, cx)), el.key_context(MENU_CONTEXT)))
-          .child(Textarea.new(this.box).id("chat-compose-input").w_full().p(0).text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.foreground))
+          .when(this.box.parts.length > 1, (el) => el.key_context(BLOCK_CONTEXT).on_action(BLOCK_ACTIONS.up, (_e, cx) => this.blockMove(-1, cx)).on_action(BLOCK_ACTIONS.down, (_e, cx) => this.blockMove(1, cx)))
+          .children(this.box.shown().map((part) => this.composePart(t, part, this.box.parts.indexOf(part))))
           .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(COMPOSE_PAD).left(COMPOSE_PAD).right(COMPOSE_PAD).truncate().text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.dim).child(COMPOSE_HINT))))
         .child(h_flex().id("chat-composer-row").gap(2).items_center().min_w(0)
           .child(button("chat-compose-files", PAPERCLIP_ICON, "Attach files", "Attach files · ⌘O, or drop them anywhere · ⌥⇥ moves to them", true, (cx) => this.pick(cx)))
@@ -3251,6 +3303,13 @@ export default class AgentChat extends View {
         .tooltip("The session folder's git branch")
         .child(svg(BRANCH_ICON).flex_none().size(12).text_color(t.dim))
         .child(div().id("chat-branch-name").min_w(0).truncate().child(branch)))));
+  }
+
+  composePart(t, part, at) {
+    const input = Textarea.new(part.state).id(at ? `chat-compose-input-${at}` : "chat-compose-input").w_full().p(0).text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.foreground);
+    if (part.kind === "text") return input;
+    return div().id(`chat-compose-code-${at}`).w_full().min_w(0).my(4).px(8).py(6).rounded(6).border_1().border_color(t.border).bg(t.background)
+      .child(input.font_family("monospace"));
   }
 
   sendButton(t, icon, send, act) {

@@ -33,6 +33,12 @@ test("withPaths adds the attached paths after the text, quoted when they hold a 
   assert.equal(withPaths("  ", ["/a.png"]), "/a.png");
   assert.equal(withPaths("keep  this  ", []), "keep  this  ");
   assert.equal(withPaths("keep", undefined), "keep");
+  assert.equal(withPaths("Run:\n```\nx\n```\n", ["/a.png", "/b c.md"]), "Run:\n```\nx\n```\n/a.png \"/b c.md\"", "after a closing fence the paths start on a new line");
+  assert.equal(withPaths("~~~\nx\n~~~", ["/a.png"]), "~~~\nx\n~~~\n/a.png");
+  assert.equal(withPaths("````", ["/a.png"]), "````\n/a.png");
+  assert.equal(withPaths("say ``` here", ["/a.png"]), "say ``` here /a.png", "backticks inside a line are no fence line");
+  assert.equal(withPaths("```\nx\n```\nafter", ["/a.png"]), "```\nx\n```\nafter /a.png", "text after the block keeps the paths on its line");
+  assert.equal(withPaths("    ```", ["/a.png"]), "    ``` /a.png", "an indented line is no fence line");
   assert.equal(withPaths(undefined, undefined), "");
   assert.equal(withPaths("x", ["rel", "/ok"]), "x /ok", "a path that is not absolute never reaches the text");
 });

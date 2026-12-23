@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RING_STEPS, afterEnter, boxKey, draftKey, openFence, sendButton, usageShown, withoutNewline } from "../mods/agent-chat/composer.js";
+import { RING_STEPS, afterEnter, boxKey, draftKey, joinParts, openFence, opensBlock, sendButton, usageShown, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 
@@ -99,4 +99,53 @@ test("usageShown shows no percent without both a token count and a context windo
   for (const [tokens, window] of [[undefined, 1000], [1000, undefined], [1000, 0], [-1, 1000], [1000, -5], [NaN, 1000], [1000, Infinity], ["10", 1000]]) assert.deepEqual(usageShown({ tokens, window }), { used: null, ring: null, cost: null }, `${tokens}/${window}`);
   for (const cost of [null, undefined, -0.01, NaN, Infinity, "6.89"]) assert.equal(usageShown({ cost }).cost, null, String(cost));
   assert.deepEqual(usageShown(), { used: null, ring: null, cost: null });
+});
+
+test("opensBlock cuts the text where three backticks end a line's start, so the rest of that line becomes code and later lines stay text", () => {
+  assert.deepEqual(opensBlock("```", at(3)), { before: "", code: "", after: "" });
+  assert.deepEqual(opensBlock("Look:\n```", at(9)), { before: "Look:", code: "", after: "" });
+  assert.deepEqual(opensBlock("Look:\n```npm test\nThanks\nBye", at(9)), { before: "Look:", code: "npm test", after: "Thanks\nBye" });
+  assert.deepEqual(opensBlock("a\n\n```\n", at(6)), { before: "a\n", code: "", after: "" }, "an empty line above stays in the text");
+  assert.deepEqual(opensBlock("```\nx\n```\n```", at(13)), { before: "```\nx\n```", code: "", after: "" }, "a closed raw fence above does not stop a new block");
+});
+
+test("opensBlock opens nothing unless the cursor sits right after three backticks at the start of a line, outside an open raw fence", () => {
+  assert.equal(opensBlock("``", at(2)), null);
+  assert.equal(opensBlock("````", at(4)), null, "a fourth backtick is not the third");
+  assert.equal(opensBlock("a```", at(4)), null, "backticks after text on the line");
+  assert.equal(opensBlock(" ```", at(4)), null, "an indented fence is not at the start of the line");
+  assert.equal(opensBlock("```js", at(5)), null, "the cursor is not right after the backticks");
+  assert.equal(opensBlock("```", at(2)), null);
+  assert.equal(opensBlock("```", { start: 0, end: 3 }), null, "a selection is not a typed backtick");
+  assert.equal(opensBlock("```py\nx\n```", at(12)), null, "three backticks that close a raw fence stay a closing fence");
+  assert.equal(opensBlock("~~~\n```", at(7)), null, "inside an open tilde fence");
+  assert.equal(opensBlock("```", null), null);
+  assert.equal(opensBlock("```", at(9)), null);
+  assert.equal(opensBlock(null, at(3)), null);
+});
+
+test("joinParts writes text and code blocks in order as Markdown, drops empty text, and fences code longer than any backtick run in it", () => {
+  assert.equal(joinParts([{ kind: "text", text: "hi" }]), "hi");
+  assert.equal(joinParts([{ kind: "text", text: "" }]), "");
+  assert.equal(joinParts([{ kind: "text", text: "Run:" }, { kind: "code", text: "npm test" }, { kind: "text", text: "" }]), "Run:\n```\nnpm test\n```");
+  assert.equal(joinParts([{ kind: "text", text: "" }, { kind: "code", text: "a\nb" }, { kind: "text", text: "then" }]), "```\na\nb\n```\nthen");
+  assert.equal(joinParts([{ kind: "code", text: "" }, { kind: "text", text: "" }]), "```\n\n```", "an empty block still sends its fences");
+  assert.equal(joinParts([{ kind: "code", text: "x" }, { kind: "text", text: "" }, { kind: "code", text: "y" }, { kind: "text", text: "\nend" }]), "```\nx\n```\n```\ny\n```\n\nend");
+  assert.equal(joinParts([{ kind: "code", text: "```js\nx\n```" }]), "````\n```js\nx\n```\n````", "code holding a fence gets a longer one");
+  assert.equal(joinParts([{ kind: "code", text: "`````" }]), "``````\n`````\n``````");
+  assert.equal(joinParts([{ kind: "code", text: "a `b` c" }]), "```\na `b` c\n```", "short backtick runs keep three");
+});
+
+test("joinParts fences code with any number of backtick runs, past the engine's argument limit", () => {
+  const code = `${"`a".repeat(300000)}\`\`\`\`\``;
+  assert.equal(joinParts([{ kind: "code", text: code }]), `\`\`\`\`\`\`\n${code}\n\`\`\`\`\`\``);
+});
+
+test("joinParts closes a raw fence left open in text before a block, and leaves the last text and closed fences as typed", () => {
+  assert.equal(joinParts([{ kind: "text", text: "```py\nx" }, { kind: "code", text: "y" }, { kind: "text", text: "" }]), "```py\nx\n```\n```\ny\n```");
+  assert.equal(joinParts([{ kind: "text", text: "~~~~\nx" }, { kind: "code", text: "y" }, { kind: "text", text: "" }]), "~~~~\nx\n~~~~\n```\ny\n```");
+  assert.equal(joinParts([{ kind: "text", text: "````\nx" }, { kind: "code", text: "y" }, { kind: "text", text: "" }]), "````\nx\n````\n```\ny\n```");
+  assert.equal(joinParts([{ kind: "text", text: "```\nx\n```" }, { kind: "code", text: "y" }, { kind: "text", text: "" }]), "```\nx\n```\n```\ny\n```", "a closed fence gets no second close");
+  assert.equal(joinParts([{ kind: "code", text: "y" }, { kind: "text", text: "```\nstill open" }]), "```\ny\n```\n```\nstill open", "text after the last block stays as typed");
+  assert.equal(joinParts([{ kind: "text", text: "```\nopen" }]), "```\nopen");
 });

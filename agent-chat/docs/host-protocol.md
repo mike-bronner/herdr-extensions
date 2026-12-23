@@ -1122,8 +1122,11 @@ Errors any command can get:
   `bad-command`. Each must exist, or the ack is `missing-path` with the
   missing paths in `paths`.
 - The host appends the paths to the text: the text with trailing white
-  space removed, then each path, joined by single spaces. A path that holds
-  white space or `"` goes in double quotes, with each `"` and `\` escaped.
+  space removed, then each path, joined by single spaces. When the text's
+  last line is a code fence line, such as the closing fence of a block, the
+  paths start on a new line, so the fence still closes. Hosts before 1.20.0
+  put them after a space. A path that holds white space or `"` goes in
+  double quotes, with each `"` and `\` escaped.
 - Text over **message** gets `too-long`.
 - The held items plus the items of every message sent and not yet taken or
   withdrawn, with this one added, must fit **pending**, or the ack is
