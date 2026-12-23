@@ -241,8 +241,11 @@ that contract.
     cursor back in the text where the block was.
   - The box keeps an unsent draft and its attachments for each session.
     **Clear** (the ×, or Cmd+Shift+Backspace) empties both.
-  - A message sent while Claude works waits in the host's queue, and its
-    row says so. It moves into the transcript once Claude takes it.
+  - A message sent while Claude's own turn runs waits in the host's
+    queue, and its row says so. It moves into the transcript once Claude
+    takes it. Once Claude's turn ends, a message goes out at once, even
+    while background agents or background commands still run. Queued
+    messages go out then too, unless Stop paused the queue.
   - **Send now** on a queued row, or `s`, sends that message at once
     without stopping the turn. Claude Code takes it after its current
     step, as it does with a message typed in the terminal during a turn.

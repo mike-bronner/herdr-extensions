@@ -770,6 +770,7 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   "permission_mode": "default",
   "effort": null,
   "session_state": "requires_action",
+  "main_turn": true,
   "first_seq": 1,
   "segments": [{"first": 1, "bytes": 262000}, {"first": 812, "bytes": 40311}],
   "requests": [],
@@ -815,8 +816,27 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
     again when the last one closes, and `idle` **settle** after each
     `result`. So a user message in the **settle** window after a `result`
     is queued. Once the first `session_state_changed` has come, the host
-    derives nothing more and waits for Claude Code's own `idle`. When
+    stops deriving `session_state` and waits for Claude Code's own
+    `idle`. When
     events come, Claude Code's `running` comes before `system/init`.
+- `main_turn` is true while the main agent's own turn runs, apart from
+  background agents and background commands. `session_state` stays
+  `running` after the main turn's `result` until the last of those ends,
+  and `main_turn` tells that time from a turn in progress.
+  - It is false at start. A message the host sends sets it true, and so
+    do `system/init` and an `assistant` message with no
+    `parent_tool_use_id`. So a turn a finished background agent starts,
+    with no user message, counts.
+  - A `result` sets it false. With no `session_state_changed` in the run,
+    the `idle` the host sets **settle** after the `result` sets it false
+    instead. A `session_state` of `idle` sets it false too.
+  - An `idle` that comes after a send, with no `result` and no other
+    `session_state_changed` between them, leaves it true. Claude Code
+    reported that `idle` before the message reached it.
+  - A sub-agent's messages, an open request and `session_state` do not
+    change it.
+  - The queue waits while it is true. A host before 1.21.0 writes no
+    `main_turn`, and its queue waits for `idle`.
 - `machine` is the host name of the computer the host runs on, so for a
   remote session it names the remote machine. A host before 1.16.0 writes
   none.
@@ -1134,9 +1154,9 @@ Errors any command can get:
   below, because a sent message can come back to the queue.
 - When `now` is true, the host sends it at once and alone, even mid-turn:
   `sent`.
-- When `session_state` is `idle`, and no earlier send waits for Claude Code
-  to start its turn (see "The queue"), the host sends every held item and
-  then this message, as one message, and clears `paused`: `sent`.
+- When `main_turn` is false, the host sends every held item and then this
+  message, as one message, and clears `paused`: `sent`. This holds while
+  background agents or background commands still run.
 - Otherwise the host queues it and clears `paused`: `queued`.
 - The command's `id` becomes the item's `qid`.
 
@@ -1229,13 +1249,14 @@ returns, then joins the same turn. So `sent` can come long before `taken`.
 
 - The host, not Claude Code, holds the queue, so Edit and Cancel work until
   an item is sent.
-- When the session turns `idle`, and the queue holds items and is not
+- When `main_turn` turns false, and the queue holds items and is not
   paused, the host sends every held item as one message, in queue order,
-  with the texts joined by a blank line.
-- The queue waits while the session is not `idle`. It also waits from a
-  send at `idle` until Claude Code's next `session_state_changed` or
-  `result`, so a second message never goes into the turn the first one
-  starts.
+  with the texts joined by a blank line. With background agents still
+  running, that is at the main turn's `result`, while `session_state` is
+  still `running`.
+- The queue waits while `main_turn` is true. A send sets it true until the
+  `result` of the turn the send starts, so a second message never goes
+  into that turn.
 - An interrupt pauses the queue. It goes out again with the next `user`
   command, after the held items, or item by item with `send_now`.
 - When the host ends, `exit.unsent` lists the held items.
