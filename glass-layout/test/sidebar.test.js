@@ -71,7 +71,7 @@ const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull: readBranch, readSearch, searchOf, BRANCH: BRANCH_QUERY, branchArgs } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -203,13 +203,18 @@ beforeEach(() => {
         disk.set(args[args.indexOf("--output") + 1], new Uint8Array(bytes));
         return { code: 0, stdout: "", stderr: "" };
       }
+      if (command === "gh" && args[3] === `query=${BRANCH_QUERY}`) {
+        asks.push([args, options]);
+        const head = args.find((a) => a.startsWith("branch="))?.slice(7);
+        return { code: 0, stdout: JSON.stringify(branchAnswer(prs[head] ?? [])), stderr: "" };
+      }
       const paged = Object.keys(PAGES).find((k) => args[3] === `query=${PAGES[k]}`);
       if (command === "gh" && args[0] === "api" && paged) {
         pages.push([paged, args, options]);
         const from = Number(args.find((a, i) => args[i - 1] === "-f" && a.startsWith("after="))?.slice(6) ?? 0);
         return { code: 0, stdout: JSON.stringify({ data: { page: githubPage(paged, from) } }), stderr: "" };
       }
-      if (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}`) {
+      if (command === "gh" && args[0] === "api" && ![QUERY, BRANCH_QUERY].some((q) => args[3] === `query=${q}`)) {
         lookups.push([args, options]);
         const asked = args.filter((a, i) => args[i - 1] === "-f" && /^i\d+=/.test(a)).map((a) => a.split("=")[1]);
         const part = (i) => args[3].split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)) ?? "";
@@ -222,11 +227,6 @@ beforeEach(() => {
       if (command === "gh" && args[0] === "api") {
         searches.push([args, options]);
         return { code: 0, stdout: JSON.stringify({ data: { viewer: { login: found.me }, mine: githubPage("mine", 0), review: githubPage("review", 0) } }), stderr: "" };
-      }
-      if (command === "gh") {
-        asks.push([args, options]);
-        const head = args.find((a) => a.startsWith("--head="))?.slice(7);
-        return { code: 0, stdout: JSON.stringify(prs[head] ?? []), stderr: "" };
       }
       looks.push([command, args, options]);
       return gitAnswer(args, repos[options.cwd]);
@@ -1055,12 +1055,20 @@ test("a repo is named after the folder that holds its git folder, a bare repo af
   assert.equal(repoName("/r/plain"), "plain");
 });
 
-const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], assignees: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviews: [], reviewDecision: "",
+const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], assignees: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
   title: "Port the parser", statusCheckRollup: [], additions: 12, deletions: 3, mergeable: "MERGEABLE", updatedAt: new Date(NOW - 3600000).toISOString(), url: `https://github.com/acme/shop/pull/${number}`, ...extra });
+const ZERO = "0001-01-01T00:00:00Z";
+const asRun = (c) => (!c || typeof c !== "object" ? c : (({ workflowName, startedAt, event, ...rest }) => (rest.__typename === "StatusContext" ? { ...rest, createdAt: startedAt }
+  : { ...rest, startedAt: startedAt === ZERO ? null : startedAt, checkSuite: { workflowRun: workflowName || event ? { ...(event && { event }), workflow: { name: workflowName } } : null } }))(c));
+const whole = (list) => (Array.isArray(list) ? { totalCount: list.length, nodes: list } : list);
+const asNode = (p) => p && typeof p === "object" ? { ...p, latestReviews: whole(p.latestReviews), latestOpinionatedReviews: whole(p.latestOpinionatedReviews ?? []),
+  reviewRequests: whole(Array.isArray(p.reviewRequests) ? p.reviewRequests.map((r) => ({ requestedReviewer: r })) : p.reviewRequests), assignees: whole(p.assignees),
+  closingIssuesReferences: { nodes: p.closingIssuesReferences }, commits: { nodes: [{ commit: { statusCheckRollup: Array.isArray(p.statusCheckRollup) ? { contexts: whole(p.statusCheckRollup.map(asRun)) } : {} } }] } } : p;
+const branchAnswer = (list) => ({ data: { repository: { pullRequests: { nodes: list.map(asNode) } } } });
+const readPull = (text, branch) => readBranch(JSON.stringify(branchAnswer(JSON.parse(text))), branch);
 const node = (number, extra = {}) => {
-  const { latestReviews = [], latestOpinionatedReviews = [], reviewRequests = [{ __typename: "User", login: "mike" }], statusCheckRollup = [], closingIssuesReferences = [], assignees = [], reviews: _reviews, ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
-  const all = (list) => ({ totalCount: list.length, nodes: list });
-  return { ...rest, assignees: Array.isArray(assignees) ? all(assignees) : assignees, closingIssuesReferences: { nodes: closingIssuesReferences }, latestReviews: all(latestReviews), latestOpinionatedReviews: all(latestOpinionatedReviews), reviewRequests: all(reviewRequests.map((r) => ({ requestedReviewer: r }))), commits: { nodes: [{ commit: { statusCheckRollup: { contexts: all(statusCheckRollup) } } }] } };
+  const { reviewRequests = [{ __typename: "User", login: "mike" }], ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
+  return asNode({ ...rest, reviewRequests });
 };
 const review = (login, state) => ({ author: { login }, state });
 const FOUR = { latestReviews: [review("ada", "APPROVED"), review("bob", "CHANGES_REQUESTED"), review("cy", "COMMENTED")], reviewRequests: [{ __typename: "User", login: "dee" }] };
@@ -1164,8 +1172,7 @@ test("only an open pull request from this repo whose head is the branch counts, 
   assert.equal(one([open(1, { isDraft: "yes" })]), null);
   for (const title of [undefined, null, "", "  ", 7]) assert.equal(one([open(1, { title })]), null, JSON.stringify(title));
   assert.equal(one([]), null);
-  assert.throws(() => readPull("{}", "feature"));
-  assert.throws(() => readPull("not json", "feature"));
+  for (const bad of ["{}", "[]", JSON.stringify({ data: { repository: { pullRequests: {} } } }), "not json"]) assert.throws(() => readBranch(bad, "feature"), bad);
 });
 
 const run_ = (conclusion, status = "COMPLETED") => ({ __typename: "CheckRun", status, conclusion });
@@ -1212,9 +1219,11 @@ test("gh is asked only to list open pull requests, once per repo and branch on t
   liveSpaces[1].machine = "studio";
   const { tick } = await mount();
   await tick();
-  assert.ok(asks.every(([args]) => args[0] === "pr" && args[1] === "list" && args.includes("--state") && args[args.indexOf("--state") + 1] === "open"));
-  assert.deepEqual(asks.map(([args, { cwd, on }]) => [args.find((a) => a.startsWith("--head=")), cwd, on]).sort(), [
-    ["--head=feature", "/wt/shop/feature", "studio"], ["--head=main", "/r/shop", null],
+  assert.ok(asks.every(([args]) => args.join(" ") === branchArgs(args.at(-1).slice(7)).join(" ")));
+  assert.match(BRANCH_QUERY, /pullRequests\(states: OPEN, headRefName: \$branch/);
+  assert.doesNotMatch(BRANCH_QUERY, /\b(mutation|subscription)\b/i);
+  assert.deepEqual(asks.map(([args, { cwd, on }]) => [args.find((a) => a.startsWith("branch=")), cwd, on]).sort(), [
+    ["branch=feature", "/wt/shop/feature", "studio"], ["branch=main", "/r/shop", null],
   ]);
   Date.now = () => NOW + EVERY - 1;
   await tick();
@@ -1240,7 +1249,7 @@ test("a checkout whose only pane is a mod pane with no branch of its own asks gh
   const { view, tick } = await mount();
   await tick();
   draw(view);
-  const ask = asks.find(([args]) => args.includes("--head=login-flow-overhaul"));
+  const ask = asks.find(([args]) => args.includes("branch=login-flow-overhaul"));
   assert.ok(ask);
   assert.equal(ask[1].cwd, "/wt/shop/login");
   const card = "card-space:s3";
@@ -1273,7 +1282,7 @@ test("a gh call that has not answered for one branch holds back no other branch'
   prs.main = [open(7, { headRefName: "main" })];
   prs.feature = [open(412)];
   globalThis.host.exec = ((real) => async (command, args, options) => {
-    if (command !== "gh" || !args.includes("--head=main")) return real(command, args, options);
+    if (command !== "gh" || !args.includes("branch=main")) return real(command, args, options);
     asks.push([args, options]);
     return new Promise(() => {});
   })(globalThis.host.exec);
@@ -1285,29 +1294,23 @@ test("a gh call that has not answered for one branch holds back no other branch'
   assert.ok(!Object.hasOwn(store.get(PULLS), headKey(SHOP, "main")));
   Date.now = () => NOW + EVERY;
   await tick();
-  const heads = asks.map(([args]) => args.find((a) => a.startsWith("--head=")));
-  assert.deepEqual(heads.filter((h) => h === "--head=main"), ["--head=main"]);
-  assert.deepEqual(heads.filter((h) => h === "--head=feature"), ["--head=feature", "--head=feature"]);
+  const heads = asks.map(([args]) => args.find((a) => a.startsWith("branch=")));
+  assert.deepEqual(heads.filter((h) => h === "branch=main"), ["branch=main"]);
+  assert.deepEqual(heads.filter((h) => h === "branch=feature"), ["branch=feature", "branch=feature"]);
 });
 
-test("gh is asked for exactly the fields a pull request is read from, and every gh call carries a finite time limit", async () => {
+test("the branch read asks for the same pull request fields as the search, in one read-only call per branch, and every gh call carries a finite time limit", async () => {
   prs.feature = [open(412, FOUR)];
   const { tick } = await mount();
   await tick();
   assert.ok(asks.length >= 2);
-  const lists = new Set(asks.map(([args]) => args[args.indexOf("--json") + 1]));
-  assert.equal(lists.size, 1);
-  for (const [, options] of asks) assert.ok(Number.isFinite(options.timeout) && options.timeout > 0, String(options.timeout));
-  const read = new Set(), parse = JSON.parse, text = JSON.stringify([open(412, FOUR)]);
-  JSON.parse = (t) => parse(t).map((pr) => new Proxy(pr, { get: (o, k) => { if (typeof k === "string") read.add(k); return o[k]; } }));
-  let pr;
-  try {
-    pr = readPull(text, "feature");
-  } finally {
-    JSON.parse = parse;
+  for (const [args, options] of asks) {
+    assert.equal(args[3], `query=${BRANCH_QUERY}`);
+    assert.ok(Number.isFinite(options.timeout) && options.timeout > 0, String(options.timeout));
   }
-  assert.equal(pr.reviewers.length, 4);
-  assert.deepEqual(new Set([...lists][0].split(",")), read);
+  const fields = BRANCH_QUERY.slice(BRANCH_QUERY.indexOf("nodes { ") + 8, -" } } } }".length);
+  assert.ok(QUERY.includes(`... on PullRequest { ${fields}`));
+  assert.equal(readPull(JSON.stringify([open(412, FOUR)]), "feature").reviewers.length, 4);
 });
 
 test("the control row never asks gh and never writes the shared pull requests, while the list in the same state does both", async () => {
@@ -1351,13 +1354,13 @@ const branchFailures = [
 
 const failBranch = (answer) => {
   let failing = true;
-  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "pr" && args.includes("--head=feature") && failing
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[3] === `query=${BRANCH_QUERY}` && args.includes("branch=feature") && failing
     ? (asks.push([args, options]), answer())
     : real(command, args, options)))(globalThis.host.exec);
   return () => { failing = false; };
 };
 
-const readsOf = (branch) => asks.filter(([args]) => args.includes(`--head=${branch}`)).length;
+const readsOf = (branch) => asks.filter(([args]) => args.includes(`branch=${branch}`)).length;
 
 for (const [why, answer] of branchFailures) {
   test(`when ${why} after a good branch read, the card keeps its pull request, the shared pull requests stay, and no error shows`, async () => {
@@ -3493,7 +3496,7 @@ test("the search runs again only after the refresh interval, only while the wind
   await tick();
   assert.equal(searches.length, 2);
   globalThis.host.exec = ((real) => async (command, args, options) => {
-    if (command !== "gh" || args[0] !== "api") return real(command, args, options);
+    if (command !== "gh" || args[0] !== "api" || args[3] === `query=${BRANCH_QUERY}`) return real(command, args, options);
     searches.push([args, options]);
     return new Promise(() => {});
   })(globalThis.host.exec);
@@ -4771,10 +4774,10 @@ test("the branch read and the search ask GitHub for the new fields within their 
   prs.feature = [open(412)];
   const { tick } = await mount();
   await tick();
-  const fields = asks.find(([args]) => args.includes("--head=feature"))[0].at(-1).split(",");
-  for (const field of ["id", "baseRefName", "closingIssuesReferences"]) assert.ok(fields.includes(field), field);
+  const query = asks.find(([args]) => args.includes("branch=feature"))[0][3];
+  for (const field of ["id", "baseRefName", "closingIssuesReferences"]) assert.match(query, new RegExp(`\\b${field}\\b`), field);
   for (const field of ["id", "headRefName", "baseRefName", "isCrossRepository", "closingIssuesReferences"]) assert.match(QUERY, new RegExp(`\\b${field}\\b`), field);
-  assert.equal(asks.filter(([args]) => args.includes("--head=feature")).length, 1);
+  assert.equal(asks.filter(([args]) => args.includes("branch=feature")).length, 1);
   assert.equal(searches.length, 1);
 });
 
@@ -4846,7 +4849,7 @@ test("readDetails counts unresolved threads only when GitHub listed them all, re
 for (const [why, stdout] of [["prints nothing", ""], ["prints no JSON", "<html>"], ["prints JSON with no data", JSON.stringify({ errors: [{ message: "Could not resolve" }] })]]) {
   test(`a details call that exits non-zero and ${why} shares no details, so the card's spoken label leaves out threads and behind base while it keeps every other field`, async () => {
     let refused = 0;
-    globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (refused++, { code: 1, stdout, stderr: "gh: Could not resolve" }) : real(command, args, options)))(globalThis.host.exec);
+    globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && ![QUERY, BRANCH_QUERY].some((q) => args[3] === `query=${q}`) ? (refused++, { code: 1, stdout, stderr: "gh: Could not resolve" }) : real(command, args, options)))(globalThis.host.exec);
     await shownCard();
     assert.equal(refused, 1);
     assert.deepEqual(store.get(DETAILS) ?? {}, {});
@@ -4859,7 +4862,7 @@ for (const [why, stdout] of [["prints nothing", ""], ["prints no JSON", "<html>"
 test("a details call that exits non-zero with an error for one pull request keeps the details GitHub returned for the others", async () => {
   found.mine = [mine(7)];
   const errors = [{ type: "NOT_FOUND", path: ["p1"], message: "Could not resolve to a node with the global id of 'PR_7'" }];
-  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}`
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && ![QUERY, BRANCH_QUERY].some((q) => args[3] === `query=${q}`)
     ? (lookups.push([args, options]), { code: 1, stdout: JSON.stringify({ data: { p0: detail([false, false, true], 7), p1: null }, errors }), stderr: "gh: Could not resolve" })
     : real(command, args, options)))(globalThis.host.exec);
   await shownCard();
@@ -4873,7 +4876,7 @@ test("a details call that exits non-zero with an error for one pull request keep
 const holdBranch = (branch) => {
   const held = [];
   let holding = true;
-  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args.includes(`--head=${branch}`) && holding
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args.includes(`branch=${branch}`) && holding
     ? new Promise((resolve) => held.push(() => resolve(real(command, args, options))))
     : real(command, args, options)))(globalThis.host.exec);
   return () => { holding = false; held.forEach((go) => go()); };
@@ -4903,7 +4906,7 @@ test("the details call waits while git has not answered for a place, and runs on
   await tick();
   await tick();
   assert.equal(searches.length, 1);
-  assert.ok(asks.some(([args]) => args.includes("--head=feature")));
+  assert.ok(asks.some(([args]) => args.includes("branch=feature")));
   assert.equal(lookups.length, 0);
   git.release("/home/u");
   await settle();
@@ -5028,7 +5031,7 @@ test("a reviewer keeps their ring with an unresolved thread of their own or with
 
 for (const [why, answer] of [
   ["GitHub held back threads", () => { threads.PR_412 = { reviewThreads: thread(true, true), starters: { totalCount: 51, nodes: [by("bob", true), by("cy", true)] }, headRef: null }; }],
-  ["the details call failed", () => { globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: error" }) : real(command, args, options)))(globalThis.host.exec); }],
+  ["the details call failed", () => { globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && ![QUERY, BRANCH_QUERY].some((q) => args[3] === `query=${q}`) ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: error" }) : real(command, args, options)))(globalThis.host.exec); }],
 ]) {
   test(`every reviewer keeps their ring and spoken label when ${why}`, async () => {
     prs.feature = [open(412, FOUR)];
@@ -5831,9 +5834,9 @@ test("assignees come within the branch read's and the search's own one call each
   prs.feature = [open(412, { assignees: who("sam") })];
   const { tick } = await mount();
   await tick();
-  const reads = asks.filter(([args]) => args.includes("--head=feature"));
+  const reads = asks.filter(([args]) => args.includes("branch=feature"));
   assert.equal(reads.length, 1);
-  assert.ok(reads[0][0].at(-1).split(",").includes("assignees"));
+  assert.match(reads[0][0][3], /\bassignees\(first: \d+\) \{ totalCount nodes \{ login \} \}/);
   assert.match(QUERY, /\bassignees\(first: \d+\) \{ totalCount nodes \{ login \} \}/);
   assert.doesNotMatch(QUERY, /\b(mutation|subscription)\b/i);
   assert.equal(searches.length, 1);
@@ -10403,96 +10406,6 @@ test("at every scroll position, in the open sidebar and the hover overlay, the W
   }
 });
 
-const ZERO = "0001-01-01T00:00:00Z";
-const searchedRun = ({ workflowName, startedAt, event, ...c }) => (c.__typename === "StatusContext" ? { ...c, createdAt: startedAt }
-  : { ...c, startedAt: startedAt === ZERO ? null : startedAt, checkSuite: { workflowRun: { ...(event && { event }), workflow: { name: workflowName } } } });
-const branchChecks = (rollup) => readPull(JSON.stringify([open(1, { statusCheckRollup: rollup })]), "feature").checks;
-const searchChecks = (rollup) => readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { statusCheckRollup: rollup.map(searchedRun) })] } })).mine[0].checks;
-
-test("of several runs of one check only the latest by time counts on both routes, a run with no start time counting as the latest, while a check whose only or latest run was cancelled still fails and checks that share a name across workflows stay apart", () => {
-  const cases = [
-    ["a cancelled run done again", [namedRun("PR Checks (8.5)", "CANCELLED", ranAt(10)), namedRun("PR Checks (8.5)", "SUCCESS", ranAt(5))], "passing"],
-    ["the latest run cancelled, listed first", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
-    ["the only run cancelled", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Lint", "SUCCESS", ranAt(5))], "failing"],
-    ["a cancelled run started again and still queued", [namedRun("Build", "CANCELLED", ranAt(5)), namedRun("Build", null, ZERO, { status: "QUEUED" })], "running"],
-    ["a queued run listed before the cancelled one", [namedRun("Build", null, ZERO, { status: "QUEUED" }), namedRun("Build", "CANCELLED", ranAt(5))], "running"],
-    ["one name in two workflows", [namedRun("test", "CANCELLED", ranAt(10), { workflowName: "Nightly" }), namedRun("test", "SUCCESS", ranAt(5))], "failing"],
-    ["a status posted again, the newer listed first", [{ ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(5) }, { ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(10) }], "passing"],
-    ["a status that failed when posted again, the newer listed first", [{ ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(5) }, { ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(10) }], "failing"],
-    ["a status and a check run of one name", [{ ...context("FAILURE"), context: "Build", startedAt: ranAt(10) }, namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
-  ];
-  for (const [why, rollup, want] of cases) {
-    assert.equal(branchChecks(rollup), want, `branch read: ${why}`);
-    assert.equal(searchChecks(rollup), want, `search: ${why}`);
-  }
-  assert.match(QUERY, /\.\.\. on CheckRun \{[^}]*\bname\b[^}]*\bstartedAt\b.*\bworkflowRun \{ event workflow \{ name \} \}/);
-  assert.match(QUERY, /\.\.\. on StatusContext \{[^}]*\bcontext\b[^}]*\bcreatedAt\b[^}]*\}/);
-});
-
-test("runs of one check for different events stay apart where the event is known, and where it is not, a later run replaces a cancelled one while an older failure keeps counting", () => {
-  const failedThenPassed = (older, newer) => [namedRun("Build", "FAILURE", ranAt(10), { event: older }), namedRun("Build", "SUCCESS", ranAt(5), { event: newer })];
-  assert.equal(searchChecks(failedThenPassed("pull_request", "pull_request")), "passing");
-  assert.equal(searchChecks(failedThenPassed("push", "pull_request")), "failing");
-  assert.equal(searchChecks([namedRun("Build", "CANCELLED", ranAt(10), { event: "push" }), namedRun("Build", "SUCCESS", ranAt(5), { event: "pull_request" })]), "failing");
-  assert.equal(searchChecks(failedThenPassed(undefined, undefined)), "failing");
-  assert.equal(branchChecks(failedThenPassed()), "failing");
-  for (const failed of ["TIMED_OUT", "STARTUP_FAILURE"]) assert.equal(branchChecks([namedRun("Build", failed, ranAt(10)), namedRun("Build", "SUCCESS", ranAt(5))]), "failing", failed);
-  assert.equal(branchChecks([namedRun("Build", "CANCELLED", ranAt(10)), namedRun("Build", "SUCCESS", ranAt(5))]), "passing");
-});
-
-test("a list of checks read whole and empty is none on both routes, one not read is unknown, and one cut short is unknown unless a check it holds failed", () => {
-  const many = (n, extra = []) => [...Array.from({ length: n - extra.length }, (_, i) => namedRun(`check ${i}`, "SUCCESS", ranAt(5))), ...extra];
-  assert.equal(branchChecks([]), "none");
-  assert.equal(branchChecks(many(99)), "passing");
-  assert.equal(branchChecks(many(100)), null);
-  assert.equal(branchChecks(many(100, [namedRun("Build", "FAILURE", ranAt(5))])), "failing");
-  const search = (commits) => readSearch(answer({ mine: { issueCount: 1, nodes: [{ ...mine(7), commits }] } })).mine[0].checks;
-  const contexts = (list, totalCount = list.length) => ({ nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount, nodes: list.map(searchedRun) } } } }] });
-  assert.equal(search({ nodes: [{ commit: { statusCheckRollup: null } }] }), "none");
-  assert.equal(search(contexts([])), "none");
-  for (const unread of [{ nodes: [] }, undefined, { nodes: [{ commit: {} }] }, { nodes: [{ commit: { statusCheckRollup: {} } }] }]) assert.equal(search(unread), null, JSON.stringify(unread));
-  assert.equal(search(contexts(many(3), 101)), null);
-  assert.equal(search(contexts(many(3, [namedRun("Build", "FAILURE", ranAt(5))]), 101)), "failing");
-  assert.equal(search(contexts(many(3))), "passing");
-});
-
-test("reviews and review requests count as read whole only when GitHub holds no more than were read, on both routes", () => {
-  const branch = (extra) => readPull(JSON.stringify([open(1, extra)]), "feature").wholeReviews;
-  const hundred = (state) => Array.from({ length: 100 }, (_, i) => review(`r${i}`, state));
-  assert.equal(branch({}), true);
-  for (const [why, extra] of [["reviews", { reviews: hundred("COMMENTED") }], ["latest reviews", { latestReviews: hundred("COMMENTED") }],
-    ["review requests", { reviewRequests: Array.from({ length: 100 }, (_, i) => ({ __typename: "User", login: `r${i}` })) }], ["no reviews read", { reviews: undefined }]]) assert.equal(branch(extra), false, why);
-  const search = (extra) => readSearch(answer({ mine: { issueCount: 1, nodes: [{ ...mine(7), ...extra }] } })).mine[0].wholeReviews;
-  assert.equal(search({}), true);
-  for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) {
-    assert.equal(search({ [field]: { totalCount: 21, nodes: [] } }), false, field);
-    assert.equal(search({ [field]: undefined }), false, `${field} missing`);
-  }
-  assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
-  assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
-});
-
-test("a reviewer's request for changes stays open after a later comment until they approve, it is dismissed or they are asked again, on both routes, while a reviewer who only commented stays commented", () => {
-  const at = (minutes) => ({ submittedAt: ranAt(minutes) });
-  const branch = (reviews, extra = {}) => readPull(JSON.stringify([open(1, { reviews, latestReviews: [reviews.reduce((a, b) => (Date.parse(b.submittedAt) > Date.parse(a.submittedAt) ? b : a))], ...extra })]), "feature").reviewers;
-  const changed = { ...review("ada", "CHANGES_REQUESTED"), ...at(10) }, commented = { ...review("ada", "COMMENTED"), ...at(5) };
-  assert.deepEqual(branch([changed, commented]), [{ name: "ada", state: "changes" }]);
-  assert.deepEqual(branch([commented, changed]), [{ name: "ada", state: "changes" }]);
-  assert.deepEqual(branch([changed, commented], { reviewRequests: ADA }), [{ name: "ada", state: "waiting" }]);
-  assert.deepEqual(branch([changed, { ...review("ada", "APPROVED"), ...at(7) }, commented]), [{ name: "ada", state: "approved" }]);
-  assert.deepEqual(branch([{ ...changed, state: "DISMISSED" }, commented]), [{ name: "ada", state: "commented" }]);
-  assert.deepEqual(branch([{ ...review("bob", "COMMENTED"), ...at(5) }]), [{ name: "bob", state: "commented" }]);
-  const search = (latestOpinionatedReviews, extra = {}) => readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { latestReviews: [review("ada", "COMMENTED")], latestOpinionatedReviews, ...extra })] } })).mine[0].reviewers;
-  assert.deepEqual(search([review("ada", "CHANGES_REQUESTED")]), [{ name: "ada", state: "changes" }]);
-  assert.deepEqual(search([review("ada", "CHANGES_REQUESTED")], { reviewRequests: ADA }), [{ name: "ada", state: "waiting" }]);
-  assert.deepEqual(search([review("ada", "APPROVED")]), [{ name: "ada", state: "approved" }]);
-  assert.deepEqual(search([review("ada", "DISMISSED")]), [{ name: "ada", state: "commented" }]);
-  assert.deepEqual(search([]), [{ name: "ada", state: "commented" }]);
-  const card = (extra) => placeOne({ ...readPull(JSON.stringify([open(1, { headRefName: "a", reviews: [changed, commented], latestReviews: [commented], ...extra })]), "a"), threads: 0 });
-  assert.equal(card({ reviewRequests: [{ __typename: "User", login: "cy" }] }), "idle");
-  assert.equal(card({ reviewRequests: [...ADA, { __typename: "User", login: "cy" }] }), "waiting");
-});
-
 test("a qualifying pull request in a worktree with no pane sits under Waiting on others, and one with something left for Mike stays in Idle", () => {
   const placeTree = (pr) => {
     const { feed } = gather({
@@ -10525,4 +10438,78 @@ test("with Waiting on others folded, every agent stays in the published order, i
   order = [];
   await waitingMounted();
   assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p9", "a-p5", "a-p7"]);
+});
+
+const viaBranch = (n) => readBranch(JSON.stringify({ data: { repository: { pullRequests: { nodes: [n] } } } }), n.headRefName);
+const viaSearch = (n) => readSearch(answer({ mine: { issueCount: 1, nodes: [n] } })).mine[0];
+const ROUTES = [["branch read", viaBranch], ["search", viaSearch]];
+const bothChecks = (rollup, want, why) => { for (const [route, read] of ROUTES) assert.equal(read(mine(7, { statusCheckRollup: rollup })).checks, want, `${route}: ${why}`); };
+
+test("of several runs of one check only the latest by time counts on both routes, a run with no start time counting as the latest, while a check whose only or latest run was cancelled still fails and checks that share a name across workflows stay apart", () => {
+  const cases = [
+    ["a cancelled run done again", [namedRun("PR Checks (8.5)", "CANCELLED", ranAt(10)), namedRun("PR Checks (8.5)", "SUCCESS", ranAt(5))], "passing"],
+    ["the latest run cancelled, listed first", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
+    ["the only run cancelled", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Lint", "SUCCESS", ranAt(5))], "failing"],
+    ["a cancelled run started again and still queued", [namedRun("Build", "CANCELLED", ranAt(5)), namedRun("Build", null, ZERO, { status: "QUEUED" })], "running"],
+    ["a queued run listed before the cancelled one", [namedRun("Build", null, ZERO, { status: "QUEUED" }), namedRun("Build", "CANCELLED", ranAt(5))], "running"],
+    ["one name in two workflows", [namedRun("test", "CANCELLED", ranAt(10), { workflowName: "Nightly" }), namedRun("test", "SUCCESS", ranAt(5))], "failing"],
+    ["a status posted again, the newer listed first", [{ ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(5) }, { ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(10) }], "passing"],
+    ["a status that failed when posted again, the newer listed first", [{ ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(5) }, { ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(10) }], "failing"],
+    ["a status and a check run of one name", [{ ...context("FAILURE"), context: "Build", startedAt: ranAt(10) }, namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
+  ];
+  for (const [why, rollup, want] of cases) bothChecks(rollup, want, why);
+  for (const query of [QUERY, BRANCH_QUERY]) {
+    assert.match(query, /\.\.\. on CheckRun \{[^}]*\bname\b[^}]*\bstartedAt\b.*\bworkflowRun \{ event workflow \{ name \} \}/);
+    assert.match(query, /\.\.\. on StatusContext \{[^}]*\bcontext\b[^}]*\bcreatedAt\b[^}]*\}/);
+  }
+});
+
+test("on both routes a failure followed by a passing run of the same event reads passing, and a failure of one event beside a passing run of another reads failing, as on GitHub's own list", () => {
+  const runs = (older, newer, failed = "FAILURE") => [namedRun("Build", failed, ranAt(10), { event: older }), namedRun("Build", "SUCCESS", ranAt(5), { event: newer })];
+  bothChecks(runs("pull_request", "pull_request"), "passing", "same event");
+  bothChecks(runs("push", "push", "TIMED_OUT"), "passing", "same event, timed out first");
+  bothChecks(runs("push", "pull_request"), "failing", "push failed, pull request passed");
+  bothChecks(runs("pull_request", "push", "CANCELLED"), "failing", "pull request cancelled, push passed");
+  bothChecks([{ ...run_("FAILURE"), name: "CodeRabbit", startedAt: ranAt(10) }, { ...run_("SUCCESS"), name: "CodeRabbit", startedAt: ranAt(5) }], "passing", "a check from no workflow run again");
+});
+
+test("a list of checks read whole and empty is none on both routes, one not read is unknown, and one cut short is unknown unless a check it holds failed", () => {
+  const contexts = (list, totalCount = list.length) => ({ nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount, nodes: list.map(asRun) } } } }] });
+  const three = [namedRun("a", "SUCCESS", ranAt(5)), namedRun("b", "SUCCESS", ranAt(5)), namedRun("c", "SUCCESS", ranAt(5))];
+  for (const [route, read] of ROUTES) {
+    const checks = (commits) => read({ ...mine(7), commits }).checks;
+    assert.equal(checks({ nodes: [{ commit: { statusCheckRollup: null } }] }), "none", route);
+    assert.equal(checks(contexts([])), "none", route);
+    for (const unread of [{ nodes: [] }, undefined, { nodes: [{ commit: {} }] }, { nodes: [{ commit: { statusCheckRollup: {} } }] }]) assert.equal(checks(unread), null, `${route} ${JSON.stringify(unread)}`);
+    assert.equal(checks(contexts(three, 101)), null, route);
+    assert.equal(checks(contexts([...three, namedRun("Build", "FAILURE", ranAt(5))], 101)), "failing", route);
+    assert.equal(checks(contexts(three)), "passing", route);
+  }
+});
+
+test("reviews and review requests count as read whole only when GitHub holds no more than were read, on both routes", () => {
+  for (const [route, read] of ROUTES) {
+    assert.equal(read(mine(7)).wholeReviews, true, route);
+    for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) {
+      assert.equal(read({ ...mine(7), [field]: { totalCount: 21, nodes: [] } }).wholeReviews, false, `${route} ${field}`);
+      assert.equal(read({ ...mine(7), [field]: undefined }).wholeReviews, false, `${route} ${field} missing`);
+    }
+  }
+  assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
+  assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
+  for (const query of [QUERY, BRANCH_QUERY]) for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) assert.match(query, new RegExp(`\\b${field}\\(first: \\d+\\) \\{ totalCount nodes`), field);
+});
+
+test("a reviewer's request for changes stays open after a later comment until they approve, it is dismissed or they are asked again, on both routes, while a reviewer who only commented stays commented", () => {
+  for (const [route, read] of ROUTES) {
+    const reviewers = (latestOpinionatedReviews, extra = {}) => read(mine(7, { latestReviews: [review("ada", "COMMENTED")], latestOpinionatedReviews, ...extra })).reviewers;
+    assert.deepEqual(reviewers([review("ada", "CHANGES_REQUESTED")]), [{ name: "ada", state: "changes" }], route);
+    assert.deepEqual(reviewers([review("ada", "CHANGES_REQUESTED")], { reviewRequests: ADA }), [{ name: "ada", state: "waiting" }], route);
+    assert.deepEqual(reviewers([review("ada", "APPROVED")]), [{ name: "ada", state: "approved" }], route);
+    assert.deepEqual(reviewers([review("ada", "DISMISSED")]), [{ name: "ada", state: "commented" }], route);
+    assert.deepEqual(reviewers([]), [{ name: "ada", state: "commented" }], route);
+  }
+  const card = (extra) => placeOne({ ...readPull(JSON.stringify([open(1, { headRefName: "a", latestReviews: [review("ada", "COMMENTED")], latestOpinionatedReviews: [review("ada", "CHANGES_REQUESTED")], ...extra })]), "a"), threads: 0 });
+  assert.equal(card({ reviewRequests: [{ __typename: "User", login: "cy" }] }), "idle");
+  assert.equal(card({ reviewRequests: [...ADA, { __typename: "User", login: "cy" }] }), "waiting");
 });

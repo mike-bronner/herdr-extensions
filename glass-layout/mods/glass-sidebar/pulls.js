@@ -12,7 +12,6 @@ export const BATCH = 2 * CAP;
 export const KINDS = ["mine", "review"];
 export const STATES = ["approved", "changes", "commented", "waiting"];
 export const CHECKS = ["passing", "failing", "running", "none"];
-const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,author,reviewRequests,latestReviews,reviews,reviewDecision,title,statusCheckRollup,additions,deletions,mergeable,updatedAt,url,closingIssuesReferences,assignees";
 const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt additions deletions mergeable latestReviews(first: 20) { totalCount nodes { author { login } state } } latestOpinionatedReviews(first: 20) { totalCount nodes { author { login } state } } "
   + "closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } "
   + "reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } "
@@ -22,6 +21,8 @@ const WORDS = { mine: "author:@me", review: "review-requested:@me" };
 const find = (kind, after = "") => `search(query: "is:pr is:open archived:false ${WORDS[kind]} sort:updated-desc", type: ISSUE, first: ${CAP}${after}) { issueCount pageInfo { endCursor hasNextPage } nodes { ... on PullRequest { ${NODE}${kind === "review" ? TIMELINE : ""} } } }`;
 export const QUERY = `query { viewer { login } mine: ${find("mine")} review: ${find("review")} }`;
 export const PAGES = Object.fromEntries(KINDS.map(kind => [kind, `query($after: String) { page: ${find(kind, ", after: $after")} }`]));
+export const BRANCH = `query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, headRefName: $branch, first: 20) { nodes { ${NODE} } } } }`;
+export const branchArgs = branch => ["api", "graphql", "-f", `query=${BRANCH}`, "-F", "owner={owner}", "-F", "name={repo}", "-f", `branch=${branch}`];
 const THREADS = "reviewThreads(first: 100) { totalCount nodes { isResolved } }";
 const STARTED = 50;
 const STARTERS = ` starters: reviewThreads(first: ${STARTED}) { totalCount nodes { isResolved comments(first: 1) { nodes { author { login } } } } }`;
@@ -33,8 +34,6 @@ const PULL = /^https:\/\/[^\s/?#@\\]+\/([^\s/?#]+\/[^\s/?#]+)\/pull\/(\d+)$/;
 const ISSUE = /^https:\/\/[^\s/?#@\\]+\/[^\s/?#]+\/[^\s/?#]+\/issues\/(\d+)$/;
 const REVIEWED = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMMENTED: "commented" };
 const OPINION = { APPROVED: "approved", CHANGES_REQUESTED: "changes" };
-const OPINIONS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
-const GH_PAGE = 100;
 const DECIDED = { APPROVED: "approved", CHANGES_REQUESTED: "changes", REVIEW_REQUIRED: null };
 const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
 const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
@@ -54,7 +53,7 @@ const issueOf = list => (Array.isArray(list) ? list : []).map(i => Number.isInte
 const status = c => c?.__typename === "StatusContext";
 const runOf = c => c?.checkSuite?.workflowRun;
 const checkKey = c => status(c) ? named(c.context) && JSON.stringify(["status", c.context])
-  : named(c?.name) && JSON.stringify(["run", named(c.workflowName ?? runOf(c)?.workflow?.name) ?? "", c.name, named(runOf(c)?.event) ?? ""]);
+  : named(c?.name) && JSON.stringify(["run", named(runOf(c)?.workflow?.name) ?? "", c.name, named(runOf(c)?.event) ?? ""]);
 const startOf = c => { const t = at(c?.startedAt ?? c?.createdAt); return t > 0 ? t : Infinity; };
 const stateOf = c => status(c) ? c.state : c?.status === "COMPLETED" ? c.conclusion : "PENDING";
 
@@ -66,11 +65,7 @@ export function checksOf(rollup, whole = true) {
     const key = checkKey(c) || i;
     runs.set(key, [...runs.get(key) ?? [], c]);
   });
-  const states = [...runs.values()].flatMap(list => {
-    const last = list.reduce((a, b) => startOf(b) >= startOf(a) ? b : a);
-    const sure = status(last) || named(runOf(last)?.event);
-    return [last, ...sure ? [] : list.filter(c => c !== last && FAILED.has(stateOf(c)) && stateOf(c) !== "CANCELLED")].map(stateOf);
-  });
+  const states = [...runs.values()].map(list => stateOf(list.reduce((a, b) => startOf(b) >= startOf(a) ? b : a)));
   if (states.some(s => FAILED.has(s))) return "failing";
   if (!whole) return null;
   return states.every(s => PASSED.has(s)) ? "passing" : "running";
@@ -110,20 +105,10 @@ function readOne(pr) {
 }
 
 export function readPull(text, branch) {
-  const list = JSON.parse(text);
+  const list = JSON.parse(text)?.data?.repository?.pullRequests?.nodes;
   if (!Array.isArray(list)) throw new TypeError("gh did not list pull requests");
-  return readOne(fromGh(list.find(p => p?.headRefName === branch && p.isCrossRepository !== true)));
+  return readOne(flat(list.find(p => p?.headRefName === branch && p.isCrossRepository !== true)));
 }
-
-function opinionsOf(reviews) {
-  if (!Array.isArray(reviews)) return null;
-  const last = new Map();
-  for (const r of [...reviews].sort((a, b) => (at(a?.submittedAt) ?? 0) - (at(b?.submittedAt) ?? 0))) if (OPINIONS.has(r?.state) && named(r.author?.login)) last.set(r.author.login, r);
-  return [...last.values()];
-}
-
-const below = list => Array.isArray(list) && list.length < GH_PAGE;
-const fromGh = pr => pr && { ...pr, opinions: opinionsOf(pr.reviews), whole: { reviews: [pr.reviews, pr.latestReviews, pr.reviewRequests].every(below), checks: below(pr.statusCheckRollup) } };
 
 const nodes = list => Array.isArray(list?.nodes) ? list.nodes : [];
 const whole = list => Array.isArray(list?.nodes) && list.totalCount === list.nodes.length;
@@ -273,7 +258,7 @@ export class Pulls {
   async look({ key, machine, cwd, branch }) {
     let found = null;
     try {
-      const r = await exec("gh", ["pr", "list", "--state", "open", `--head=${branch}`, "--json", FIELDS], { cwd, on: machine, timeout: 20000 });
+      const r = await exec("gh", branchArgs(branch), { cwd, on: machine, timeout: 20000 });
       if (r.code === 0) found = { pr: readPull(r.stdout, branch) };
     } catch {}
     this.known.set(key, { at: Date.now(), pr: found ? found.pr : this.known.get(key)?.pr ?? null, wait: found ? EVERY : RETRY });
