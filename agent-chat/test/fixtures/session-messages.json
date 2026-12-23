@@ -1,0 +1,5163 @@
+{
+ "sdk": "0.3.332",
+ "claude_code": "2.1.328",
+ "available": true,
+ "dir": "/Users/user/Developer/project",
+ "cases": [
+  {
+   "name": "compacted",
+   "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+   "transcript": [
+    {
+     "parentUuid": "e983c18d-b1e2-4c11-8c8a-3809ee6461bf",
+     "isSidechain": false,
+     "message": {
+      "model": "claude-opus-5-5",
+      "id": "msg_011ChCn4J8pTmLkmkm2vpBbn",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "scrubbed",
+        "signature": "scrubbed"
+       }
+      ],
+      "container": null,
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 181,
+       "cache_read_input_tokens": 228294,
+       "output_tokens": 170,
+       "output_tokens_details": {
+        "thinking_tokens": 26
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "scrubbed",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 181,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "scrubbed",
+       "iterations": [],
+       "speed": "scrubbed",
+       "fallback_credit": null
+      },
+      "input_transformations": [],
+      "diagnostics": null,
+      "context_management": null
+     },
+     "thinkingDurationMs": 277,
+     "thinkingDisplay": "updates",
+     "serverClassifierRequest": "525b14f9-c1e3-4a1b-afbd-4f626d9d5f20",
+     "apiBlockIndex": 0,
+     "requestId": "scrubbed",
+     "requestRef": "c2b3f580-98a7-48b1-af5c-049ad02b590a",
+     "requestedModel": "claude-opus-5-5",
+     "promptCacheRequested": "scrubbed",
+     "type": "assistant",
+     "uuid": "a0eac210-d78b-4c0a-9954-d11e07186d4a",
+     "timestamp": "2026-11-19T18:41:45.635Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "a0eac210-d78b-4c0a-9954-d11e07186d4a",
+     "isSidechain": false,
+     "message": {
+      "model": "claude-opus-5-5",
+      "id": "msg_011ChCn4J8pTmLkmkm2vpBbn",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_01AJ3qyc4bpPGWPL9EPfNz8q",
+        "name": "Bash",
+        "input": {
+         "command": "scrubbed",
+         "description": "scrubbed"
+        },
+        "caller": {
+         "type": "direct"
+        }
+       }
+      ],
+      "container": null,
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 181,
+       "cache_read_input_tokens": 228294,
+       "output_tokens": 170,
+       "output_tokens_details": {
+        "thinking_tokens": 26
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "scrubbed",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 181,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "scrubbed",
+       "iterations": [],
+       "speed": "scrubbed",
+       "fallback_credit": null
+      },
+      "input_transformations": [],
+      "diagnostics": null,
+      "context_management": null
+     },
+     "toolInputStreamMs": 723,
+     "serverClassifierRequest": "525b14f9-c1e3-4a1b-afbd-4f626d9d5f20",
+     "apiBlockIndex": 1,
+     "requestId": "scrubbed",
+     "requestRef": "c2b3f580-98a7-48b1-af5c-049ad02b590a",
+     "requestedModel": "claude-opus-5-5",
+     "promptCacheRequested": "scrubbed",
+     "type": "assistant",
+     "uuid": "dc4bd040-190c-4153-aefd-1f2d68fa3942",
+     "timestamp": "2026-11-19T18:41:46.389Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "dc4bd040-190c-4153-aefd-1f2d68fa3942",
+     "isSidechain": false,
+     "promptId": "97e67a2b-f64e-484c-830c-e52f65997e87",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "tool_use_id": "toolu_01AJ3qyc4bpPGWPL9EPfNz8q",
+        "type": "tool_result",
+        "content": "scrubbed",
+        "is_error": false
+       }
+      ]
+     },
+     "uuid": "69f8dcff-361c-4571-9d05-8d07455354d9",
+     "timestamp": "2026-11-19T18:41:48.407Z",
+     "toolUseResult": {
+      "stdout": "scrubbed",
+      "stderr": "scrubbed",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     },
+     "serverClassifierContext": {
+      "request": "525b14f9-c1e3-4a1b-afbd-4f626d9d5f20",
+      "context": {
+       "git_state": {
+        "cwd": "/Users/user/Developer/project",
+        "root": null,
+        "branch": null,
+        "default_branch": null,
+        "status": null,
+        "visibility": null,
+        "error": "scrubbed"
+       },
+       "live_cwd": "scrubbed",
+       "platform": "scrubbed"
+      }
+     },
+     "sandboxed": false,
+     "sourceToolAssistantUUID": "dc4bd040-190c-4153-aefd-1f2d68fa3942",
+     "permissionDecision": {
+      "decision": "scrubbed",
+      "source": "scrubbed",
+      "reasonType": "scrubbed"
+     },
+     "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "69f8dcff-361c-4571-9d05-8d07455354d9",
+     "isSidechain": false,
+     "attachment": {
+      "type": "output_style",
+      "style": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "acfb3016-4289-4d98-b6fa-f517c196fd40",
+     "timestamp": "2026-11-19T18:41:48.425Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "type": "api-request",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "id": "d6838eaa-7238-4ed4-bfbb-4abd36014a2c",
+     "timestamp": "2026-11-19T18:41:48.708Z",
+     "version": "2.1.328",
+     "querySource": "scrubbed",
+     "shapeHash": "scrubbed",
+     "params": {
+      "model": "claude-opus-5-5",
+      "betas": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "max_tokens": 128000,
+      "thinking": {
+       "type": "adaptive",
+       "display": "scrubbed"
+      },
+      "context_management": {
+       "edits": [
+        {
+         "type": "clear_thinking_20251015",
+         "keep": "scrubbed"
+        }
+       ]
+      },
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "base": "c2b3f580-98a7-48b1-af5c-049ad02b590a",
+     "keep": 249,
+     "tail": [
+      "scrubbed",
+      "scrubbed",
+      "scrubbed"
+     ],
+     "cacheControl": [
+      {
+       "path": [
+        "scrubbed",
+        1
+       ],
+       "value": {
+        "type": "ephemeral",
+        "ttl": "scrubbed",
+        "scope": "scrubbed"
+       }
+      },
+      {
+       "path": [
+        "scrubbed",
+        2
+       ],
+       "value": {
+        "type": "ephemeral",
+        "ttl": "scrubbed"
+       }
+      },
+      {
+       "path": [
+        "scrubbed",
+        251,
+        "scrubbed",
+        0
+       ],
+       "value": {
+        "type": "ephemeral",
+        "ttl": "scrubbed"
+       }
+      }
+     ],
+     "cut": {
+      "kind": "scrubbed",
+      "cuts": 3,
+      "placeholders": 3,
+      "messages": []
+     },
+     "cutRequestDigest": "scrubbed"
+    },
+    {
+     "parentUuid": "acfb3016-4289-4d98-b6fa-f517c196fd40",
+     "isSidechain": false,
+     "message": {
+      "model": "claude-opus-5-5",
+      "id": "msg_011ChCn4ck18pmwk3xmygiR1",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "scrubbed"
+       }
+      ],
+      "container": null,
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 225,
+       "cache_read_input_tokens": 228475,
+       "output_tokens": 550,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "scrubbed",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 225,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "scrubbed",
+       "iterations": [],
+       "speed": "scrubbed",
+       "fallback_credit": null
+      },
+      "input_transformations": [],
+      "diagnostics": null,
+      "context_management": null
+     },
+     "serverClassifierRequest": "0b1f4371-369f-4c4f-bea4-3ee87902e95e",
+     "apiBlockIndex": 0,
+     "requestId": "scrubbed",
+     "requestRef": "d6838eaa-7238-4ed4-bfbb-4abd36014a2c",
+     "requestedModel": "claude-opus-5-5",
+     "promptCacheRequested": "scrubbed",
+     "type": "assistant",
+     "uuid": "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+     "timestamp": "2026-11-19T18:41:55.190Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+     "isSidechain": false,
+     "type": "system",
+     "subtype": "stop_hook_summary",
+     "hookCount": 1,
+     "hookInfos": [
+      {
+       "command": "scrubbed",
+       "durationMs": 218
+      }
+     ],
+     "hookErrors": [],
+     "failedHookErrorIndexes": [],
+     "hookAdditionalContext": [],
+     "preventedContinuation": false,
+     "stopReason": "",
+     "hasOutput": false,
+     "level": "suggestion",
+     "timestamp": "2026-11-19T18:41:55.506Z",
+     "uuid": "01c2a039-fb06-499b-986e-b1d3655ac668",
+     "toolUseID": "eef25e24-eb9c-4848-bc29-7d702f1824b4",
+     "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "01c2a039-fb06-499b-986e-b1d3655ac668",
+     "isSidechain": false,
+     "type": "system",
+     "subtype": "turn_duration",
+     "durationMs": 8216481,
+     "messageCount": 415,
+     "timestamp": "2026-11-19T18:41:55.513Z",
+     "uuid": "1d285c4d-faf7-497b-9121-bd1581233bbc",
+     "isMeta": false,
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "1d285c4d-faf7-497b-9121-bd1581233bbc",
+     "isSidechain": false,
+     "type": "system",
+     "subtype": "away_summary",
+     "content": "scrubbed",
+     "timestamp": "2026-11-19T18:44:57.554Z",
+     "uuid": "01c939e3-af32-455f-83a3-830bcd489482",
+     "isMeta": false,
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "type": "last-prompt",
+     "lastPrompt": "scrubbed",
+     "leafUuid": "01c939e3-af32-455f-83a3-830bcd489482",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "ai-title",
+     "aiTitle": "scrubbed",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "mode",
+     "mode": "scrubbed",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "permission-mode",
+     "permissionMode": "auto",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "session-owner",
+     "accountUuid": "00000000-0000-4000-8000-000000000000",
+     "organizationUuid": "00000000-0000-4000-8000-000000000000",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "atis-latch",
+     "atis": "scrubbed",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "pr-link",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "prNumber": 887,
+     "prUrl": "scrubbed",
+     "prRepository": "scrubbed",
+     "timestamp": "2026-11-19T19:36:22.576Z"
+    },
+    {
+     "parentUuid": null,
+     "logicalParentUuid": "01c939e3-af32-455f-83a3-830bcd489482",
+     "isSidechain": false,
+     "type": "system",
+     "subtype": "compact_boundary",
+     "content": "scrubbed",
+     "isMeta": false,
+     "timestamp": "2026-11-19T19:36:22.576Z",
+     "uuid": "7f2c4a65-e112-4d3a-a7cc-11cab2c634e0",
+     "level": "info",
+     "compactMetadata": {
+      "trigger": "auto",
+      "preTokens": 229252,
+      "preCompactOrganizations": [
+       "00000000-0000-4000-8000-000000000000"
+      ],
+      "preCompactOrganizationsCoverStart": true,
+      "durationMs": 33857,
+      "preCompactDiscoveredTools": [
+       "Read"
+      ],
+      "preservedSegment": {
+       "headUuid": "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+       "anchorUuid": "3e09ee21-ceda-4ce2-92ec-cc8215ba983c",
+       "tailUuid": "01c939e3-af32-455f-83a3-830bcd489482"
+      },
+      "preservedMessages": {
+       "anchorUuid": "3e09ee21-ceda-4ce2-92ec-cc8215ba983c",
+       "uuids": [
+        "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+        "01c2a039-fb06-499b-986e-b1d3655ac668",
+        "1d285c4d-faf7-497b-9121-bd1581233bbc",
+        "01c939e3-af32-455f-83a3-830bcd489482"
+       ],
+       "allUuids": [
+        "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+        "5f78a00e-4f50-4e1f-b9b8-1ec4010994f8",
+        "01c2a039-fb06-499b-986e-b1d3655ac668",
+        "1d285c4d-faf7-497b-9121-bd1581233bbc",
+        "01c939e3-af32-455f-83a3-830bcd489482"
+       ]
+      },
+      "postTokens": 31710,
+      "cumulativeDroppedTokens": 197542
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "7f2c4a65-e112-4d3a-a7cc-11cab2c634e0",
+     "isSidechain": false,
+     "promptId": "97e67a2b-f64e-484c-830c-e52f65997e87",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "scrubbed"
+     },
+     "isVisibleInTranscriptOnly": true,
+     "isCompactSummary": true,
+     "uuid": "3e09ee21-ceda-4ce2-92ec-cc8215ba983c",
+     "timestamp": "2026-11-19T19:36:22.571Z",
+     "turnPosition": {
+      "promptIndex": 2,
+      "turnIndex": 6
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "3e09ee21-ceda-4ce2-92ec-cc8215ba983c",
+     "isSidechain": false,
+     "attachment": {
+      "type": "file",
+      "filename": "scrubbed",
+      "content": {
+       "type": "text",
+       "file": {
+        "filePath": "scrubbed",
+        "content": "scrubbed",
+        "numLines": 18,
+        "startLine": 1,
+        "totalLines": 18
+       }
+      },
+      "displayPath": "scrubbed",
+      "savedCopyFraming": {
+       "enveloped": false
+      }
+     },
+     "type": "attachment",
+     "uuid": "363fe337-0a7d-4425-a4ad-7e61f39e2dc6",
+     "timestamp": "2026-11-19T19:36:22.591Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      },
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "363fe337-0a7d-4425-a4ad-7e61f39e2dc6",
+     "isSidechain": false,
+     "attachment": {
+      "type": "file",
+      "filename": "scrubbed",
+      "content": {
+       "type": "text",
+       "file": {
+        "filePath": "scrubbed",
+        "content": "scrubbed",
+        "numLines": 125,
+        "startLine": 1,
+        "totalLines": 125
+       }
+      },
+      "displayPath": "scrubbed",
+      "savedCopyFraming": {
+       "enveloped": false
+      }
+     },
+     "type": "attachment",
+     "uuid": "d9abe83c-c89e-4e9f-a391-d5663a8f61b7",
+     "timestamp": "2026-11-19T19:36:22.591Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      },
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "d9abe83c-c89e-4e9f-a391-d5663a8f61b7",
+     "isSidechain": false,
+     "attachment": {
+      "type": "file",
+      "filename": "scrubbed",
+      "content": {
+       "type": "text",
+       "file": {
+        "filePath": "scrubbed",
+        "content": "scrubbed",
+        "numLines": 91,
+        "startLine": 1,
+        "totalLines": 91
+       }
+      },
+      "displayPath": "scrubbed",
+      "savedCopyFraming": {
+       "enveloped": false
+      }
+     },
+     "type": "attachment",
+     "uuid": "7b668956-154f-4ef2-80a5-e56446bf677c",
+     "timestamp": "2026-11-19T19:36:22.591Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      },
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "7b668956-154f-4ef2-80a5-e56446bf677c",
+     "isSidechain": false,
+     "attachment": {
+      "type": "file",
+      "filename": "scrubbed",
+      "content": {
+       "type": "text",
+       "file": {
+        "filePath": "scrubbed",
+        "content": "scrubbed",
+        "numLines": 61,
+        "startLine": 1,
+        "totalLines": 61
+       }
+      },
+      "displayPath": "scrubbed",
+      "savedCopyFraming": {
+       "enveloped": false
+      }
+     },
+     "type": "attachment",
+     "uuid": "acc08f5b-1158-4cdf-945e-185ad619346e",
+     "timestamp": "2026-11-19T19:36:22.591Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      },
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "acc08f5b-1158-4cdf-945e-185ad619346e",
+     "isSidechain": false,
+     "attachment": {
+      "type": "invoked_skills",
+      "skills": [
+       {
+        "name": "workbench-dev-team:orchestrate",
+        "path": "scrubbed",
+        "content": "scrubbed"
+       },
+       {
+        "name": "workbench-dev-team:git-commit",
+        "path": "scrubbed",
+        "content": "scrubbed"
+       }
+      ]
+     },
+     "type": "attachment",
+     "uuid": "37624a43-d649-4f3e-8fef-43ee27fd0f80",
+     "timestamp": "2026-11-19T19:36:22.592Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "37624a43-d649-4f3e-8fef-43ee27fd0f80",
+     "isSidechain": false,
+     "attachment": {
+      "type": "deferred_tools_delta",
+      "addedNames": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "addedLines": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "removedNames": [],
+      "wireHiddenNames": [],
+      "readdedNames": [],
+      "surfacedNames": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ]
+     },
+     "type": "attachment",
+     "uuid": "915dd7e3-d16f-466d-894c-9b0c46de47a1",
+     "timestamp": "2026-11-19T19:36:22.631Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "915dd7e3-d16f-466d-894c-9b0c46de47a1",
+     "isSidechain": false,
+     "attachment": {
+      "type": "agent_listing_delta",
+      "addedTypes": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "addedLines": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "builtInTypes": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "builtInPluginTypes": [],
+      "removedTypes": [],
+      "isInitial": true,
+      "showConcurrencyNote": true
+     },
+     "type": "attachment",
+     "uuid": "5674a7db-d6b4-452c-966d-2303ed528943",
+     "timestamp": "2026-11-19T19:36:22.631Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "5674a7db-d6b4-452c-966d-2303ed528943",
+     "isSidechain": false,
+     "attachment": {
+      "type": "skill_listing",
+      "content": "scrubbed",
+      "skillCount": 77,
+      "isInitial": true,
+      "names": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "digests": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ]
+     },
+     "type": "attachment",
+     "uuid": "65a83d45-8d42-4ac0-98b6-e20b3959dd51",
+     "timestamp": "2026-11-19T19:36:22.631Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "65a83d45-8d42-4ac0-98b6-e20b3959dd51",
+     "isSidechain": false,
+     "attachment": {
+      "type": "mcp_instructions_delta",
+      "addedNames": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "addedBlocks": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "removedNames": []
+     },
+     "type": "attachment",
+     "uuid": "5944ff56-003c-4814-b3b5-aeb5ed361a07",
+     "timestamp": "2026-11-19T19:36:22.631Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "5944ff56-003c-4814-b3b5-aeb5ed361a07",
+     "isSidechain": false,
+     "attachment": {
+      "type": "environment",
+      "snapshot": {
+       "workingDirectory": "scrubbed",
+       "isWorktree": true,
+       "isGitRepo": true,
+       "additionalWorkingDirectories": [
+        "scrubbed",
+        "scrubbed"
+       ],
+       "platform": "scrubbed",
+       "shell": "scrubbed",
+       "osVersion": "scrubbed",
+       "scratchpadDirectory": "scrubbed"
+      }
+     },
+     "type": "attachment",
+     "uuid": "645b2996-455d-44b7-8092-72de7fe52ff8",
+     "timestamp": "2026-11-19T19:36:22.631Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "645b2996-455d-44b7-8092-72de7fe52ff8",
+     "isSidechain": false,
+     "attachment": {
+      "type": "model",
+      "identity": {
+       "modelId": "scrubbed",
+       "marketingName": "scrubbed",
+       "knowledgeCutoff": "scrubbed"
+      },
+      "text": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "5efb4c87-0ae0-4b2f-a0a3-2739e2600f47",
+     "timestamp": "2026-11-19T19:36:22.631Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "5efb4c87-0ae0-4b2f-a0a3-2739e2600f47",
+     "isSidechain": false,
+     "attachment": {
+      "type": "output_style_instructions",
+      "style": {
+       "name": "Clear",
+       "prompt": "scrubbed"
+      }
+     },
+     "type": "attachment",
+     "uuid": "f2f38e27-7eac-4ea5-917f-389946cbc4d2",
+     "timestamp": "2026-11-19T19:36:22.631Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "f2f38e27-7eac-4ea5-917f-389946cbc4d2",
+     "isSidechain": false,
+     "attachment": {
+      "type": "hook_success",
+      "hookName": "scrubbed",
+      "toolUseID": "a9deaf33-95e7-4bef-ab77-7b32e359e75d",
+      "hookEvent": "scrubbed",
+      "content": "scrubbed",
+      "stdout": "scrubbed",
+      "stderr": "scrubbed",
+      "exitCode": 0,
+      "command": "scrubbed",
+      "durationMs": 268
+     },
+     "type": "attachment",
+     "uuid": "f6b6da2e-81c8-46fc-a741-4ea5f0775b68",
+     "timestamp": "2026-11-19T19:36:22.906Z",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "parentUuid": "f6b6da2e-81c8-46fc-a741-4ea5f0775b68",
+     "isSidechain": false,
+     "type": "system",
+     "subtype": "informational",
+     "content": "scrubbed",
+     "isMeta": false,
+     "timestamp": "2026-11-19T19:36:23.061Z",
+     "uuid": "33f8516a-839a-4668-b1a8-ca950f323083",
+     "level": "notice",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "version": "2.1.328",
+     "gitBranch": "main",
+     "slug": "scrubbed"
+    },
+    {
+     "type": "last-prompt",
+     "lastPrompt": "scrubbed",
+     "leafUuid": "33f8516a-839a-4668-b1a8-ca950f323083",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "ai-title",
+     "aiTitle": "scrubbed",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "mode",
+     "mode": "scrubbed",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "permission-mode",
+     "permissionMode": "auto",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "session-owner",
+     "accountUuid": "00000000-0000-4000-8000-000000000000",
+     "organizationUuid": "00000000-0000-4000-8000-000000000000",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "atis-latch",
+     "atis": "scrubbed",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82"
+    },
+    {
+     "type": "pr-link",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "prNumber": 887,
+     "prUrl": "scrubbed",
+     "prRepository": "scrubbed",
+     "timestamp": "2026-11-19T19:36:23.181Z"
+    },
+    {
+     "type": "cost-state",
+     "sessionId": "290db150-75be-4717-a711-073cc0b65d82",
+     "totalCostUSD": 19.73632240000002,
+     "totalAPIDuration": 2924254,
+     "totalAPIDurationWithoutRetries": 2920872,
+     "totalToolDuration": 2557802,
+     "totalLinesAdded": 477,
+     "totalLinesRemoved": 39,
+     "totalDuration": 29315604,
+     "startTime": 1795104539154,
+     "modelUsage": {
+      "claude-haiku-5-5": {
+       "inputTokens": 185640,
+       "outputTokens": 19330,
+       "thinkingTokens": 17601,
+       "cacheReadInputTokens": 0,
+       "cacheCreationInputTokens": 0,
+       "cacheCreationEphemeral5mInputTokens": 0,
+       "cacheCreationEphemeral1hInputTokens": 0,
+       "webSearchRequests": 0,
+       "costUSD": 0.028229
+      },
+      "claude-opus-5-5": {
+       "inputTokens": 3168,
+       "outputTokens": 225709,
+       "thinkingTokens": 94609,
+       "cacheReadInputTokens": 46164168,
+       "cacheCreationInputTokens": 814095,
+       "cacheCreationEphemeral5mInputTokens": 625880,
+       "cacheCreationEphemeral1hInputTokens": 188215,
+       "webSearchRequests": 0,
+       "costUSD": 18.394805600000016
+      },
+      "claude-sonnet-5-5": {
+       "inputTokens": 144,
+       "outputTokens": 41094,
+       "thinkingTokens": 11735,
+       "cacheReadInputTokens": 1423223,
+       "cacheCreationInputTokens": 303895,
+       "cacheCreationEphemeral5mInputTokens": 303895,
+       "cacheCreationEphemeral1hInputTokens": 0,
+       "webSearchRequests": 0,
+       "costUSD": 1.3132877999999995
+      }
+     },
+     "hasUnknownModelCost": false,
+     "modelCallCostUSD": 0.076026
+    }
+   ],
+   "calls": [
+    {
+     "options": {
+      "dir": "/Users/user/Developer/project"
+     },
+     "result": [
+      {
+       "type": "user",
+       "uuid": "3e09ee21-ceda-4ce2-92ec-cc8215ba983c",
+       "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+       "message": {
+        "role": "user",
+        "content": "scrubbed"
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "isCompactSummary": true,
+       "is_meta": true,
+       "timestamp": "2026-11-19T19:36:22.571Z"
+      },
+      {
+       "type": "assistant",
+       "uuid": "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+       "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011ChCn4ck18pmwk3xmygiR1",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "text",
+          "text": "scrubbed"
+         }
+        ],
+        "container": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 225,
+         "cache_read_input_tokens": 228475,
+         "output_tokens": 550,
+         "output_tokens_details": {
+          "thinking_tokens": 0
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 225,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T18:41:55.190Z"
+      }
+     ]
+    },
+    {
+     "options": {
+      "dir": "/Users/user/Developer/project",
+      "includeSystemMessages": true
+     },
+     "result": [
+      {
+       "type": "system",
+       "uuid": "7f2c4a65-e112-4d3a-a7cc-11cab2c634e0",
+       "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T19:36:22.576Z"
+      },
+      {
+       "type": "user",
+       "uuid": "3e09ee21-ceda-4ce2-92ec-cc8215ba983c",
+       "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+       "message": {
+        "role": "user",
+        "content": "scrubbed"
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "isCompactSummary": true,
+       "is_meta": true,
+       "timestamp": "2026-11-19T19:36:22.571Z"
+      },
+      {
+       "type": "assistant",
+       "uuid": "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+       "session_id": "290db150-75be-4717-a711-073cc0b65d82",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011ChCn4ck18pmwk3xmygiR1",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "text",
+          "text": "scrubbed"
+         }
+        ],
+        "container": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 225,
+         "cache_read_input_tokens": 228475,
+         "output_tokens": 550,
+         "output_tokens_details": {
+          "thinking_tokens": 0
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 225,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T18:41:55.190Z"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tools",
+   "session_id": "290db150-0000-4000-8000-000000000001",
+   "transcript": [
+    {
+     "parentUuid": "e983c18d-b1e2-4c11-8c8a-3809ee6461bf",
+     "isSidechain": false,
+     "message": {
+      "model": "claude-opus-5-5",
+      "id": "msg_011ChCn4J8pTmLkmkm2vpBbn",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "scrubbed",
+        "signature": "scrubbed"
+       }
+      ],
+      "container": null,
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 181,
+       "cache_read_input_tokens": 228294,
+       "output_tokens": 170,
+       "output_tokens_details": {
+        "thinking_tokens": 26
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "scrubbed",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 181,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "scrubbed",
+       "iterations": [],
+       "speed": "scrubbed",
+       "fallback_credit": null
+      },
+      "input_transformations": [],
+      "diagnostics": null,
+      "context_management": null
+     },
+     "thinkingDurationMs": 277,
+     "thinkingDisplay": "updates",
+     "serverClassifierRequest": "525b14f9-c1e3-4a1b-afbd-4f626d9d5f20",
+     "apiBlockIndex": 0,
+     "requestId": "scrubbed",
+     "requestRef": "c2b3f580-98a7-48b1-af5c-049ad02b590a",
+     "requestedModel": "claude-opus-5-5",
+     "promptCacheRequested": "scrubbed",
+     "type": "assistant",
+     "uuid": "a0eac210-d78b-4c0a-9954-d11e07186d4a",
+     "timestamp": "2026-11-19T18:41:45.635Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "290db150-0000-4000-8000-000000000001",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-0000-4000-8000-000000000001",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "a0eac210-d78b-4c0a-9954-d11e07186d4a",
+     "isSidechain": false,
+     "message": {
+      "model": "claude-opus-5-5",
+      "id": "msg_011ChCn4J8pTmLkmkm2vpBbn",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_01AJ3qyc4bpPGWPL9EPfNz8q",
+        "name": "Bash",
+        "input": {
+         "command": "scrubbed",
+         "description": "scrubbed"
+        },
+        "caller": {
+         "type": "direct"
+        }
+       }
+      ],
+      "container": null,
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 181,
+       "cache_read_input_tokens": 228294,
+       "output_tokens": 170,
+       "output_tokens_details": {
+        "thinking_tokens": 26
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "scrubbed",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 181,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "scrubbed",
+       "iterations": [],
+       "speed": "scrubbed",
+       "fallback_credit": null
+      },
+      "input_transformations": [],
+      "diagnostics": null,
+      "context_management": null
+     },
+     "toolInputStreamMs": 723,
+     "serverClassifierRequest": "525b14f9-c1e3-4a1b-afbd-4f626d9d5f20",
+     "apiBlockIndex": 1,
+     "requestId": "scrubbed",
+     "requestRef": "c2b3f580-98a7-48b1-af5c-049ad02b590a",
+     "requestedModel": "claude-opus-5-5",
+     "promptCacheRequested": "scrubbed",
+     "type": "assistant",
+     "uuid": "dc4bd040-190c-4153-aefd-1f2d68fa3942",
+     "timestamp": "2026-11-19T18:41:46.389Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "290db150-0000-4000-8000-000000000001",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-0000-4000-8000-000000000001",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "dc4bd040-190c-4153-aefd-1f2d68fa3942",
+     "isSidechain": false,
+     "promptId": "97e67a2b-f64e-484c-830c-e52f65997e87",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "tool_use_id": "toolu_01AJ3qyc4bpPGWPL9EPfNz8q",
+        "type": "tool_result",
+        "content": "scrubbed",
+        "is_error": false
+       }
+      ]
+     },
+     "uuid": "69f8dcff-361c-4571-9d05-8d07455354d9",
+     "timestamp": "2026-11-19T18:41:48.407Z",
+     "toolUseResult": {
+      "stdout": "scrubbed",
+      "stderr": "scrubbed",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     },
+     "serverClassifierContext": {
+      "request": "525b14f9-c1e3-4a1b-afbd-4f626d9d5f20",
+      "context": {
+       "git_state": {
+        "cwd": "/Users/user/Developer/project",
+        "root": null,
+        "branch": null,
+        "default_branch": null,
+        "status": null,
+        "visibility": null,
+        "error": "scrubbed"
+       },
+       "live_cwd": "scrubbed",
+       "platform": "scrubbed"
+      }
+     },
+     "sandboxed": false,
+     "sourceToolAssistantUUID": "dc4bd040-190c-4153-aefd-1f2d68fa3942",
+     "permissionDecision": {
+      "decision": "scrubbed",
+      "source": "scrubbed",
+      "reasonType": "scrubbed"
+     },
+     "session_id": "290db150-0000-4000-8000-000000000001",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-0000-4000-8000-000000000001",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "69f8dcff-361c-4571-9d05-8d07455354d9",
+     "isSidechain": false,
+     "attachment": {
+      "type": "output_style",
+      "style": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "acfb3016-4289-4d98-b6fa-f517c196fd40",
+     "timestamp": "2026-11-19T18:41:48.425Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "session_id": "290db150-0000-4000-8000-000000000001",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-0000-4000-8000-000000000001",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "type": "api-request",
+     "sessionId": "290db150-0000-4000-8000-000000000001",
+     "id": "d6838eaa-7238-4ed4-bfbb-4abd36014a2c",
+     "timestamp": "2026-11-19T18:41:48.708Z",
+     "version": "2.1.328",
+     "querySource": "scrubbed",
+     "shapeHash": "scrubbed",
+     "params": {
+      "model": "claude-opus-5-5",
+      "betas": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "max_tokens": 128000,
+      "thinking": {
+       "type": "adaptive",
+       "display": "scrubbed"
+      },
+      "context_management": {
+       "edits": [
+        {
+         "type": "clear_thinking_20251015",
+         "keep": "scrubbed"
+        }
+       ]
+      },
+      "output_config": {
+       "effort": "medium"
+      }
+     },
+     "base": "c2b3f580-98a7-48b1-af5c-049ad02b590a",
+     "keep": 249,
+     "tail": [
+      "scrubbed",
+      "scrubbed",
+      "scrubbed"
+     ],
+     "cacheControl": [
+      {
+       "path": [
+        "scrubbed",
+        1
+       ],
+       "value": {
+        "type": "ephemeral",
+        "ttl": "scrubbed",
+        "scope": "scrubbed"
+       }
+      },
+      {
+       "path": [
+        "scrubbed",
+        2
+       ],
+       "value": {
+        "type": "ephemeral",
+        "ttl": "scrubbed"
+       }
+      },
+      {
+       "path": [
+        "scrubbed",
+        251,
+        "scrubbed",
+        0
+       ],
+       "value": {
+        "type": "ephemeral",
+        "ttl": "scrubbed"
+       }
+      }
+     ],
+     "cut": {
+      "kind": "scrubbed",
+      "cuts": 3,
+      "placeholders": 3,
+      "messages": []
+     },
+     "cutRequestDigest": "scrubbed"
+    },
+    {
+     "parentUuid": "acfb3016-4289-4d98-b6fa-f517c196fd40",
+     "isSidechain": false,
+     "message": {
+      "model": "claude-opus-5-5",
+      "id": "msg_011ChCn4ck18pmwk3xmygiR1",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "scrubbed"
+       }
+      ],
+      "container": null,
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 225,
+       "cache_read_input_tokens": 228475,
+       "output_tokens": 550,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "scrubbed",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 225,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "scrubbed",
+       "iterations": [],
+       "speed": "scrubbed",
+       "fallback_credit": null
+      },
+      "input_transformations": [],
+      "diagnostics": null,
+      "context_management": null
+     },
+     "serverClassifierRequest": "0b1f4371-369f-4c4f-bea4-3ee87902e95e",
+     "apiBlockIndex": 0,
+     "requestId": "scrubbed",
+     "requestRef": "d6838eaa-7238-4ed4-bfbb-4abd36014a2c",
+     "requestedModel": "claude-opus-5-5",
+     "promptCacheRequested": "scrubbed",
+     "type": "assistant",
+     "uuid": "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+     "timestamp": "2026-11-19T18:41:55.190Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "290db150-0000-4000-8000-000000000001",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-0000-4000-8000-000000000001",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+     "isSidechain": false,
+     "type": "system",
+     "subtype": "stop_hook_summary",
+     "hookCount": 1,
+     "hookInfos": [
+      {
+       "command": "scrubbed",
+       "durationMs": 218
+      }
+     ],
+     "hookErrors": [],
+     "failedHookErrorIndexes": [],
+     "hookAdditionalContext": [],
+     "preventedContinuation": false,
+     "stopReason": "",
+     "hasOutput": false,
+     "level": "suggestion",
+     "timestamp": "2026-11-19T18:41:55.506Z",
+     "uuid": "01c2a039-fb06-499b-986e-b1d3655ac668",
+     "toolUseID": "eef25e24-eb9c-4848-bc29-7d702f1824b4",
+     "session_id": "290db150-0000-4000-8000-000000000001",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-0000-4000-8000-000000000001",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "01c2a039-fb06-499b-986e-b1d3655ac668",
+     "isSidechain": false,
+     "type": "system",
+     "subtype": "turn_duration",
+     "durationMs": 8216481,
+     "messageCount": 415,
+     "timestamp": "2026-11-19T18:41:55.513Z",
+     "uuid": "1d285c4d-faf7-497b-9121-bd1581233bbc",
+     "isMeta": false,
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-0000-4000-8000-000000000001",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "1d285c4d-faf7-497b-9121-bd1581233bbc",
+     "isSidechain": false,
+     "type": "system",
+     "subtype": "away_summary",
+     "content": "scrubbed",
+     "timestamp": "2026-11-19T18:44:57.554Z",
+     "uuid": "01c939e3-af32-455f-83a3-830bcd489482",
+     "isMeta": false,
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "290db150-0000-4000-8000-000000000001",
+     "version": "2.1.328",
+     "gitBranch": "main"
+    }
+   ],
+   "calls": [
+    {
+     "options": {
+      "dir": "/Users/user/Developer/project"
+     },
+     "result": [
+      {
+       "type": "assistant",
+       "uuid": "a0eac210-d78b-4c0a-9954-d11e07186d4a",
+       "session_id": "290db150-0000-4000-8000-000000000001",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011ChCn4J8pTmLkmkm2vpBbn",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "scrubbed",
+          "signature": "scrubbed"
+         }
+        ],
+        "container": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 181,
+         "cache_read_input_tokens": 228294,
+         "output_tokens": 170,
+         "output_tokens_details": {
+          "thinking_tokens": 26
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 181,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T18:41:45.635Z"
+      },
+      {
+       "type": "assistant",
+       "uuid": "dc4bd040-190c-4153-aefd-1f2d68fa3942",
+       "session_id": "290db150-0000-4000-8000-000000000001",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011ChCn4J8pTmLkmkm2vpBbn",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "tool_use",
+          "id": "toolu_01AJ3qyc4bpPGWPL9EPfNz8q",
+          "name": "Bash",
+          "input": {
+           "command": "scrubbed",
+           "description": "scrubbed"
+          },
+          "caller": {
+           "type": "direct"
+          }
+         }
+        ],
+        "container": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 181,
+         "cache_read_input_tokens": 228294,
+         "output_tokens": 170,
+         "output_tokens_details": {
+          "thinking_tokens": 26
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 181,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T18:41:46.389Z"
+      },
+      {
+       "type": "user",
+       "uuid": "69f8dcff-361c-4571-9d05-8d07455354d9",
+       "session_id": "290db150-0000-4000-8000-000000000001",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "tool_use_id": "toolu_01AJ3qyc4bpPGWPL9EPfNz8q",
+          "type": "tool_result",
+          "content": "scrubbed",
+          "is_error": false
+         }
+        ]
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T18:41:48.407Z"
+      },
+      {
+       "type": "assistant",
+       "uuid": "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+       "session_id": "290db150-0000-4000-8000-000000000001",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011ChCn4ck18pmwk3xmygiR1",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "text",
+          "text": "scrubbed"
+         }
+        ],
+        "container": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 225,
+         "cache_read_input_tokens": 228475,
+         "output_tokens": 550,
+         "output_tokens_details": {
+          "thinking_tokens": 0
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 225,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T18:41:55.190Z"
+      }
+     ]
+    },
+    {
+     "options": {
+      "dir": "/Users/user/Developer/project",
+      "includeSystemMessages": true
+     },
+     "result": [
+      {
+       "type": "assistant",
+       "uuid": "a0eac210-d78b-4c0a-9954-d11e07186d4a",
+       "session_id": "290db150-0000-4000-8000-000000000001",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011ChCn4J8pTmLkmkm2vpBbn",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "scrubbed",
+          "signature": "scrubbed"
+         }
+        ],
+        "container": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 181,
+         "cache_read_input_tokens": 228294,
+         "output_tokens": 170,
+         "output_tokens_details": {
+          "thinking_tokens": 26
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 181,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T18:41:45.635Z"
+      },
+      {
+       "type": "assistant",
+       "uuid": "dc4bd040-190c-4153-aefd-1f2d68fa3942",
+       "session_id": "290db150-0000-4000-8000-000000000001",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011ChCn4J8pTmLkmkm2vpBbn",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "tool_use",
+          "id": "toolu_01AJ3qyc4bpPGWPL9EPfNz8q",
+          "name": "Bash",
+          "input": {
+           "command": "scrubbed",
+           "description": "scrubbed"
+          },
+          "caller": {
+           "type": "direct"
+          }
+         }
+        ],
+        "container": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 181,
+         "cache_read_input_tokens": 228294,
+         "output_tokens": 170,
+         "output_tokens_details": {
+          "thinking_tokens": 26
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 181,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T18:41:46.389Z"
+      },
+      {
+       "type": "user",
+       "uuid": "69f8dcff-361c-4571-9d05-8d07455354d9",
+       "session_id": "290db150-0000-4000-8000-000000000001",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "tool_use_id": "toolu_01AJ3qyc4bpPGWPL9EPfNz8q",
+          "type": "tool_result",
+          "content": "scrubbed",
+          "is_error": false
+         }
+        ]
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T18:41:48.407Z"
+      },
+      {
+       "type": "assistant",
+       "uuid": "d82cd260-a92f-42a3-8bf3-ef061e5c2488",
+       "session_id": "290db150-0000-4000-8000-000000000001",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011ChCn4ck18pmwk3xmygiR1",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "text",
+          "text": "scrubbed"
+         }
+        ],
+        "container": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 225,
+         "cache_read_input_tokens": 228475,
+         "output_tokens": 550,
+         "output_tokens_details": {
+          "thinking_tokens": 0
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 225,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-11-19T18:41:55.190Z"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "rewound",
+   "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+   "transcript": [
+    {
+     "type": "last-prompt",
+     "leafUuid": "c62c43c6-ef36-4fb0-bdc9-8947ed0ec594",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "mode",
+     "mode": "scrubbed",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "permission-mode",
+     "permissionMode": "auto",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "parentUuid": null,
+     "isSidechain": false,
+     "attachment": {
+      "type": "hook_success",
+      "hookName": "scrubbed",
+      "toolUseID": "54358ecf-e732-44ef-b7f5-4b6150015c84",
+      "hookEvent": "scrubbed",
+      "content": "scrubbed",
+      "stdout": "scrubbed",
+      "stderr": "scrubbed",
+      "exitCode": 0,
+      "command": "scrubbed",
+      "durationMs": 216
+     },
+     "type": "attachment",
+     "uuid": "c62c43c6-ef36-4fb0-bdc9-8947ed0ec594",
+     "timestamp": "2026-10-14T12:37:31.881Z",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "type": "file-history-snapshot",
+     "messageId": "83c35114-6f31-4d64-81c5-138a4737cefa",
+     "snapshot": {
+      "messageId": "83c35114-6f31-4d64-81c5-138a4737cefa",
+      "trackedFileBackups": {},
+      "timestamp": "2026-10-14T12:37:34.626Z"
+     },
+     "isSnapshotUpdate": false
+    },
+    {
+     "parentUuid": "c62c43c6-ef36-4fb0-bdc9-8947ed0ec594",
+     "isSidechain": false,
+     "promptId": "1f53cf7b-1f3c-4c5a-9896-b31d6cdcd04f",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "scrubbed"
+     },
+     "uuid": "83c35114-6f31-4d64-81c5-138a4737cefa",
+     "timestamp": "2026-10-14T12:37:34.578Z",
+     "permissionMode": "auto",
+     "origin": {
+      "kind": "scrubbed"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPosition": {
+      "promptIndex": 1,
+      "turnIndex": 1
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "83c35114-6f31-4d64-81c5-138a4737cefa",
+     "isSidechain": false,
+     "attachment": {
+      "type": "environment",
+      "snapshot": {
+       "workingDirectory": "scrubbed",
+       "isWorktree": false,
+       "isGitRepo": true,
+       "additionalWorkingDirectories": [
+        "scrubbed",
+        "scrubbed"
+       ],
+       "platform": "scrubbed",
+       "shell": "scrubbed",
+       "osVersion": "scrubbed",
+       "scratchpadDirectory": "scrubbed"
+      }
+     },
+     "type": "attachment",
+     "uuid": "465c7ad9-eaa9-42ef-af47-b3a03de6cfe9",
+     "timestamp": "2026-10-14T12:37:34.577Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "465c7ad9-eaa9-42ef-af47-b3a03de6cfe9",
+     "isSidechain": false,
+     "attachment": {
+      "type": "model",
+      "identity": {
+       "modelId": "scrubbed",
+       "marketingName": "scrubbed",
+       "knowledgeCutoff": "scrubbed"
+      },
+      "text": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "88fd1c46-b4be-46cf-8cf5-cb5db748427e",
+     "timestamp": "2026-10-14T12:37:34.577Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "88fd1c46-b4be-46cf-8cf5-cb5db748427e",
+     "isSidechain": false,
+     "attachment": {
+      "type": "output_style_instructions",
+      "style": {
+       "name": "Clear",
+       "prompt": "scrubbed"
+      }
+     },
+     "type": "attachment",
+     "uuid": "bb5c2ca4-925b-45f6-a96a-29b1b8b6bd72",
+     "timestamp": "2026-10-14T12:37:34.577Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "bb5c2ca4-925b-45f6-a96a-29b1b8b6bd72",
+     "isSidechain": false,
+     "attachment": {
+      "type": "deferred_tools_delta",
+      "addedNames": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "addedLines": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "removedNames": [],
+      "wireHiddenNames": [],
+      "readdedNames": [],
+      "pendingMcpServers": [],
+      "failedMcpServers": [],
+      "surfacedNames": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ]
+     },
+     "type": "attachment",
+     "uuid": "8b62e383-688b-44bf-8993-26bd9f8d590d",
+     "timestamp": "2026-10-14T12:37:34.577Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "8b62e383-688b-44bf-8993-26bd9f8d590d",
+     "isSidechain": false,
+     "attachment": {
+      "type": "agent_listing_delta",
+      "addedTypes": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "addedLines": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "builtInTypes": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "removedTypes": [],
+      "isInitial": true,
+      "showConcurrencyNote": true
+     },
+     "type": "attachment",
+     "uuid": "2b2f65ba-9dbe-45dc-9e63-0387930c17fe",
+     "timestamp": "2026-10-14T12:37:34.577Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "2b2f65ba-9dbe-45dc-9e63-0387930c17fe",
+     "isSidechain": false,
+     "attachment": {
+      "type": "mcp_instructions_delta",
+      "addedNames": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "addedBlocks": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "removedNames": []
+     },
+     "type": "attachment",
+     "uuid": "1155b687-2aa5-4ca5-84a9-3e133820ac01",
+     "timestamp": "2026-10-14T12:37:34.577Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "1155b687-2aa5-4ca5-84a9-3e133820ac01",
+     "isSidechain": false,
+     "attachment": {
+      "type": "skill_listing",
+      "content": "scrubbed",
+      "skillCount": 45,
+      "isInitial": true,
+      "names": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ]
+     },
+     "type": "attachment",
+     "uuid": "c18d185e-a0cd-46c6-8213-3261e628dba2",
+     "timestamp": "2026-10-14T12:37:34.577Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "c18d185e-a0cd-46c6-8213-3261e628dba2",
+     "isSidechain": false,
+     "attachment": {
+      "type": "auto_mode",
+      "autoModeConsentFlow": false,
+      "bashFirst": true,
+      "bashFirstSteer": "scrubbed",
+      "steerOnly": true,
+      "bypass": false
+     },
+     "type": "attachment",
+     "uuid": "1a1b9b50-a7f2-48a5-8b6b-a18bf087f25f",
+     "timestamp": "2026-10-14T12:37:34.577Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "1a1b9b50-a7f2-48a5-8b6b-a18bf087f25f",
+     "isSidechain": false,
+     "attachment": {
+      "type": "total_tokens_reminder",
+      "text": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "a2ad6feb-c65b-4bc2-89da-779b92f91161",
+     "timestamp": "2026-10-14T12:37:34.577Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "a2ad6feb-c65b-4bc2-89da-779b92f91161",
+     "isSidechain": false,
+     "attachment": {
+      "type": "output_style",
+      "style": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "eb4796f4-a8a4-4163-b0ea-ddfd80f9abfa",
+     "timestamp": "2026-10-14T12:37:34.577Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "type": "atis-latch",
+     "atis": "scrubbed",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "parentUuid": "eb4796f4-a8a4-4163-b0ea-ddfd80f9abfa",
+     "isSidechain": false,
+     "attachment": {
+      "type": "instructions",
+      "files": [
+       {
+        "path": "scrubbed",
+        "type": "User",
+        "content": "scrubbed"
+       },
+       {
+        "path": "scrubbed",
+        "type": "Project",
+        "content": "scrubbed"
+       }
+      ]
+     },
+     "type": "attachment",
+     "uuid": "304d1602-7f7b-4412-ba8c-77b4be5f19eb",
+     "timestamp": "2026-10-14T12:37:34.646Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "304d1602-7f7b-4412-ba8c-77b4be5f19eb",
+     "isSidechain": false,
+     "attachment": {
+      "type": "session_context",
+      "context": {
+       "userEmail": "scrubbed",
+       "gitStatus": "scrubbed"
+      }
+     },
+     "type": "attachment",
+     "uuid": "ca1f5e2a-77ee-415f-9454-8b30c8b48859",
+     "timestamp": "2026-10-14T12:37:34.646Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "ca1f5e2a-77ee-415f-9454-8b30c8b48859",
+     "isSidechain": false,
+     "attachment": {
+      "type": "date",
+      "date": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "0d54f6d7-f695-45f8-9c64-f3b7e8a639fe",
+     "timestamp": "2026-10-14T12:37:34.646Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "0d54f6d7-f695-45f8-9c64-f3b7e8a639fe",
+     "isSidechain": false,
+     "attachment": {
+      "type": "credential_org",
+      "organizationUuid": "00000000-0000-4000-8000-000000000000"
+     },
+     "type": "attachment",
+     "uuid": "f30303c7-d829-4d13-9248-7111ded99219",
+     "timestamp": "2026-10-14T12:37:34.648Z",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "f30303c7-d829-4d13-9248-7111ded99219",
+     "isSidechain": false,
+     "attachment": {
+      "type": "prompt_snapshot",
+      "systemPrompt": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "reminderFold": false,
+      "echoWireToolInputs": false,
+      "contextRendering": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "85b68c68-810b-4d46-ab60-950cc0748b58",
+     "timestamp": "2026-10-14T12:37:34.648Z",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "type": "last-prompt",
+     "lastPrompt": "scrubbed",
+     "leafUuid": "85b68c68-810b-4d46-ab60-950cc0748b58",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "mode",
+     "mode": "scrubbed",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "permission-mode",
+     "permissionMode": "auto",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "atis-latch",
+     "atis": "scrubbed",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "ai-title",
+     "aiTitle": "scrubbed",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "file-history-snapshot",
+     "messageId": "4abcefb3-78a0-4d06-9f13-35a4fd86b2e7",
+     "snapshot": {
+      "messageId": "4abcefb3-78a0-4d06-9f13-35a4fd86b2e7",
+      "trackedFileBackups": {},
+      "timestamp": "2026-10-14T12:38:13.249Z"
+     },
+     "isSnapshotUpdate": false
+    },
+    {
+     "parentUuid": "c62c43c6-ef36-4fb0-bdc9-8947ed0ec594",
+     "isSidechain": false,
+     "promptId": "b499189c-c3a6-4928-a8ca-864127b6e69c",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "scrubbed"
+     },
+     "uuid": "4abcefb3-78a0-4d06-9f13-35a4fd86b2e7",
+     "timestamp": "2026-10-14T12:38:12.392Z",
+     "permissionMode": "auto",
+     "origin": {
+      "kind": "scrubbed"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPosition": {
+      "promptIndex": 1,
+      "turnIndex": 1
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "4abcefb3-78a0-4d06-9f13-35a4fd86b2e7",
+     "isSidechain": false,
+     "attachment": {
+      "type": "environment",
+      "snapshot": {
+       "workingDirectory": "scrubbed",
+       "isWorktree": false,
+       "isGitRepo": true,
+       "additionalWorkingDirectories": [
+        "scrubbed",
+        "scrubbed"
+       ],
+       "platform": "scrubbed",
+       "shell": "scrubbed",
+       "osVersion": "scrubbed",
+       "scratchpadDirectory": "scrubbed"
+      }
+     },
+     "type": "attachment",
+     "uuid": "ced23e41-52cf-4a65-98c2-257bdbbcc9a1",
+     "timestamp": "2026-10-14T12:38:12.391Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "ced23e41-52cf-4a65-98c2-257bdbbcc9a1",
+     "isSidechain": false,
+     "attachment": {
+      "type": "model",
+      "identity": {
+       "modelId": "scrubbed",
+       "marketingName": "scrubbed",
+       "knowledgeCutoff": "scrubbed"
+      },
+      "text": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "36af46c0-99de-4a0c-8ead-b6ad91089398",
+     "timestamp": "2026-10-14T12:38:12.391Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "36af46c0-99de-4a0c-8ead-b6ad91089398",
+     "isSidechain": false,
+     "attachment": {
+      "type": "output_style_instructions",
+      "style": {
+       "name": "Clear",
+       "prompt": "scrubbed"
+      }
+     },
+     "type": "attachment",
+     "uuid": "d1395fdd-2415-4478-8ec9-05afaef079e8",
+     "timestamp": "2026-10-14T12:38:12.391Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "d1395fdd-2415-4478-8ec9-05afaef079e8",
+     "isSidechain": false,
+     "attachment": {
+      "type": "deferred_tools_delta",
+      "addedNames": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "addedLines": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "removedNames": [],
+      "wireHiddenNames": [],
+      "readdedNames": [],
+      "pendingMcpServers": [],
+      "failedMcpServers": [],
+      "surfacedNames": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ]
+     },
+     "type": "attachment",
+     "uuid": "b22b6991-3de1-43cf-abdf-f4fe65da759c",
+     "timestamp": "2026-10-14T12:38:12.391Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "b22b6991-3de1-43cf-abdf-f4fe65da759c",
+     "isSidechain": false,
+     "attachment": {
+      "type": "agent_listing_delta",
+      "addedTypes": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "addedLines": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "builtInTypes": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "removedTypes": [],
+      "isInitial": true,
+      "showConcurrencyNote": true
+     },
+     "type": "attachment",
+     "uuid": "5c2a0531-7d6a-48c0-9278-23079293be33",
+     "timestamp": "2026-10-14T12:38:12.391Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "5c2a0531-7d6a-48c0-9278-23079293be33",
+     "isSidechain": false,
+     "attachment": {
+      "type": "mcp_instructions_delta",
+      "addedNames": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "addedBlocks": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "removedNames": []
+     },
+     "type": "attachment",
+     "uuid": "61a23df3-0b67-42cc-9000-8b4397527683",
+     "timestamp": "2026-10-14T12:38:12.391Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "61a23df3-0b67-42cc-9000-8b4397527683",
+     "isSidechain": false,
+     "attachment": {
+      "type": "auto_mode",
+      "autoModeConsentFlow": false,
+      "bashFirst": true,
+      "bashFirstSteer": "scrubbed",
+      "steerOnly": true,
+      "bypass": false
+     },
+     "type": "attachment",
+     "uuid": "94105abc-bb8d-4832-a6d8-66f805990644",
+     "timestamp": "2026-10-14T12:38:12.391Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "94105abc-bb8d-4832-a6d8-66f805990644",
+     "isSidechain": false,
+     "attachment": {
+      "type": "total_tokens_reminder",
+      "text": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "9c4c121b-66b5-47d0-ac1a-1a03431956ab",
+     "timestamp": "2026-10-14T12:38:12.391Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "9c4c121b-66b5-47d0-ac1a-1a03431956ab",
+     "isSidechain": false,
+     "attachment": {
+      "type": "output_style",
+      "style": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "29315815-baa7-481d-bfe8-d998458c18b1",
+     "timestamp": "2026-10-14T12:38:12.391Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "29315815-baa7-481d-bfe8-d998458c18b1",
+     "isSidechain": false,
+     "attachment": {
+      "type": "hook_additional_context",
+      "content": [
+       "scrubbed"
+      ],
+      "hookName": "scrubbed",
+      "toolUseID": "scrubbed",
+      "hookEvent": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "0e7c3283-5a1b-464c-b8cb-78ca23c18aa0",
+     "timestamp": "2026-10-14T12:38:13.247Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "type": "last-prompt",
+     "leafUuid": "00000000-0000-0000-0000-000000000000",
+     "explicit": true,
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "parentUuid": "0e7c3283-5a1b-464c-b8cb-78ca23c18aa0",
+     "isSidechain": false,
+     "attachment": {
+      "type": "instructions",
+      "files": [
+       {
+        "path": "scrubbed",
+        "type": "User",
+        "content": "scrubbed"
+       },
+       {
+        "path": "scrubbed",
+        "type": "Project",
+        "content": "scrubbed"
+       }
+      ]
+     },
+     "type": "attachment",
+     "uuid": "fb3de5e0-2724-41b5-9409-b119d84df318",
+     "timestamp": "2026-10-14T12:38:13.276Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "fb3de5e0-2724-41b5-9409-b119d84df318",
+     "isSidechain": false,
+     "attachment": {
+      "type": "session_context",
+      "context": {
+       "userEmail": "scrubbed",
+       "gitStatus": "scrubbed"
+      }
+     },
+     "type": "attachment",
+     "uuid": "fe2b58a4-5852-4dfb-8e39-f3983d6366d6",
+     "timestamp": "2026-10-14T12:38:13.276Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "fe2b58a4-5852-4dfb-8e39-f3983d6366d6",
+     "isSidechain": false,
+     "attachment": {
+      "type": "date",
+      "date": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "6a505e32-8ec2-4992-89e4-47d40b541895",
+     "timestamp": "2026-10-14T12:38:13.276Z",
+     "rendered": [
+      {
+       "content": "scrubbed"
+      }
+     ],
+     "renderedRole": "scrubbed",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "6a505e32-8ec2-4992-89e4-47d40b541895",
+     "isSidechain": false,
+     "attachment": {
+      "type": "credential_org",
+      "organizationUuid": "00000000-0000-4000-8000-000000000000"
+     },
+     "type": "attachment",
+     "uuid": "f341e2e6-ffb1-4d07-a605-b6f87dba55f6",
+     "timestamp": "2026-10-14T12:38:13.277Z",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "f341e2e6-ffb1-4d07-a605-b6f87dba55f6",
+     "isSidechain": false,
+     "attachment": {
+      "type": "prompt_snapshot",
+      "systemPrompt": [
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed",
+       "scrubbed"
+      ],
+      "reminderFold": false,
+      "echoWireToolInputs": false,
+      "contextRendering": "scrubbed"
+     },
+     "type": "attachment",
+     "uuid": "ab88075e-7e6d-4035-94bf-6ed230b94dd4",
+     "timestamp": "2026-10-14T12:38:13.278Z",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "type": "last-prompt",
+     "lastPrompt": "scrubbed",
+     "leafUuid": "ab88075e-7e6d-4035-94bf-6ed230b94dd4",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "ai-title",
+     "aiTitle": "scrubbed",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "mode",
+     "mode": "scrubbed",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "permission-mode",
+     "permissionMode": "auto",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "type": "atis-latch",
+     "atis": "scrubbed",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f"
+    },
+    {
+     "parentUuid": "ab88075e-7e6d-4035-94bf-6ed230b94dd4",
+     "isSidechain": false,
+     "attachment": {
+      "type": "deferred_tools_record",
+      "entries": [
+       {
+        "name": "mcp__claude_ai_Claude_Docs__batch",
+        "description": "scrubbed",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "batch": {
+           "type": "array"
+          },
+          "container": {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string"
+            },
+            "id": {
+             "type": "string"
+            },
+            "create": {
+             "type": "object"
+            }
+           },
+           "required": [
+            "scrubbed"
+           ]
+          },
+          "verbose": {
+           "type": "boolean"
+          },
+          "opId": {
+           "type": "string"
+          }
+         }
+        },
+        "defer_loading": true
+       },
+       {
+        "name": "mcp__claude_ai_Claude_Docs__guide",
+        "description": "scrubbed",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "items": {
+           "type": "array",
+           "description": "scrubbed"
+          }
+         }
+        },
+        "defer_loading": true
+       },
+       {
+        "name": "mcp__claude_ai_Claude_Docs__update",
+        "description": "scrubbed",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "object",
+           "properties": {
+            "object": {
+             "type": "string",
+             "enum": [
+              "scrubbed",
+              "scrubbed",
+              "scrubbed",
+              "scrubbed",
+              "scrubbed"
+             ]
+            },
+            "id": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "scrubbed",
+            "scrubbed"
+           ]
+          },
+          "engine": {
+           "type": "string"
+          },
+          "payload": {
+           "anyOf": [
+            {
+             "type": "object"
+            },
+            {
+             "type": "string"
+            }
+           ]
+          },
+          "container": {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string"
+            },
+            "id": {
+             "type": "string"
+            },
+            "version": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "scrubbed",
+            "scrubbed"
+           ]
+          },
+          "verbose": {
+           "type": "boolean"
+          },
+          "opId": {
+           "type": "string"
+          },
+          "answering": {
+           "type": "string",
+           "maxLength": 64
+          }
+         },
+         "required": [
+          "scrubbed",
+          "scrubbed"
+         ]
+        },
+        "defer_loading": true
+       }
+      ]
+     },
+     "type": "attachment",
+     "uuid": "14b6c259-cf5d-42a3-921a-81b2e7f2c154",
+     "timestamp": "2026-10-14T12:38:15.860Z",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "14b6c259-cf5d-42a3-921a-81b2e7f2c154",
+     "isSidechain": false,
+     "message": {
+      "model": "claude-opus-5-5",
+      "id": "msg_011Cg29DYn4SEaqJneUW2SzB",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "scrubbed",
+        "signature": "scrubbed"
+       }
+      ],
+      "container": null,
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 32237,
+       "cache_read_input_tokens": 28243,
+       "output_tokens": 444,
+       "output_tokens_details": {
+        "thinking_tokens": 216
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "scrubbed",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 32237,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "scrubbed",
+       "iterations": [],
+       "speed": "scrubbed",
+       "fallback_credit": null
+      },
+      "input_transformations": [],
+      "diagnostics": null,
+      "context_management": null
+     },
+     "thinkingDurationMs": 1889,
+     "thinkingDisplay": "updates",
+     "serverClassifierRequest": "cded2504-4e1c-4359-950d-64d9b6e04329",
+     "apiBlockIndex": 0,
+     "requestId": "scrubbed",
+     "requestedModel": "claude-opus-5-5",
+     "type": "assistant",
+     "uuid": "13c0dfe7-e181-4c05-8a19-c0dd92abcf0d",
+     "timestamp": "2026-10-14T12:38:15.860Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "13c0dfe7-e181-4c05-8a19-c0dd92abcf0d",
+     "isSidechain": false,
+     "message": {
+      "model": "claude-opus-5-5",
+      "id": "msg_011Cg29DYn4SEaqJneUW2SzB",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_01Dmfz8mYAv4kgiwv1FVST3a",
+        "name": "Bash",
+        "input": {
+         "command": "scrubbed",
+         "description": "scrubbed"
+        },
+        "caller": {
+         "type": "direct"
+        }
+       }
+      ],
+      "container": null,
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 32237,
+       "cache_read_input_tokens": 28243,
+       "output_tokens": 444,
+       "output_tokens_details": {
+        "thinking_tokens": 216
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "scrubbed",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 32237,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "scrubbed",
+       "iterations": [],
+       "speed": "scrubbed",
+       "fallback_credit": null
+      },
+      "input_transformations": [],
+      "diagnostics": null,
+      "context_management": null
+     },
+     "serverClassifierRequest": "cded2504-4e1c-4359-950d-64d9b6e04329",
+     "apiBlockIndex": 1,
+     "requestId": "scrubbed",
+     "requestedModel": "claude-opus-5-5",
+     "type": "assistant",
+     "uuid": "51b78572-acf9-4429-aa9b-742a07c7206b",
+     "timestamp": "2026-10-14T12:38:17.564Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    },
+    {
+     "parentUuid": "51b78572-acf9-4429-aa9b-742a07c7206b",
+     "isSidechain": false,
+     "promptId": "b499189c-c3a6-4928-a8ca-864127b6e69c",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "content": "scrubbed",
+        "is_error": true,
+        "tool_use_id": "toolu_01Dmfz8mYAv4kgiwv1FVST3a"
+       }
+      ]
+     },
+     "uuid": "e76d43c3-501f-4ce8-88df-d9101c463fa3",
+     "timestamp": "2026-10-14T12:38:17.586Z",
+     "toolUseResult": "scrubbed",
+     "toolDenialKind": "scrubbed",
+     "sourceToolAssistantUUID": "51b78572-acf9-4429-aa9b-742a07c7206b",
+     "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/Users/user/Developer/project",
+     "sessionId": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+     "version": "2.1.299",
+     "gitBranch": "main"
+    }
+   ],
+   "calls": [
+    {
+     "options": {
+      "dir": "/Users/user/Developer/project"
+     },
+     "result": [
+      {
+       "type": "user",
+       "uuid": "4abcefb3-78a0-4d06-9f13-35a4fd86b2e7",
+       "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+       "message": {
+        "role": "user",
+        "content": "scrubbed"
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-10-14T12:38:12.392Z",
+       "origin": {
+        "kind": "scrubbed"
+       }
+      },
+      {
+       "type": "assistant",
+       "uuid": "13c0dfe7-e181-4c05-8a19-c0dd92abcf0d",
+       "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011Cg29DYn4SEaqJneUW2SzB",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "scrubbed",
+          "signature": "scrubbed"
+         }
+        ],
+        "container": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 32237,
+         "cache_read_input_tokens": 28243,
+         "output_tokens": 444,
+         "output_tokens_details": {
+          "thinking_tokens": 216
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 32237,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-10-14T12:38:15.860Z"
+      },
+      {
+       "type": "assistant",
+       "uuid": "51b78572-acf9-4429-aa9b-742a07c7206b",
+       "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011Cg29DYn4SEaqJneUW2SzB",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "tool_use",
+          "id": "toolu_01Dmfz8mYAv4kgiwv1FVST3a",
+          "name": "Bash",
+          "input": {
+           "command": "scrubbed",
+           "description": "scrubbed"
+          },
+          "caller": {
+           "type": "direct"
+          }
+         }
+        ],
+        "container": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 32237,
+         "cache_read_input_tokens": 28243,
+         "output_tokens": 444,
+         "output_tokens_details": {
+          "thinking_tokens": 216
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 32237,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-10-14T12:38:17.564Z"
+      },
+      {
+       "type": "user",
+       "uuid": "e76d43c3-501f-4ce8-88df-d9101c463fa3",
+       "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "content": "scrubbed",
+          "is_error": true,
+          "tool_use_id": "toolu_01Dmfz8mYAv4kgiwv1FVST3a"
+         }
+        ]
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-10-14T12:38:17.586Z"
+      }
+     ]
+    },
+    {
+     "options": {
+      "dir": "/Users/user/Developer/project",
+      "includeSystemMessages": true
+     },
+     "result": [
+      {
+       "type": "user",
+       "uuid": "4abcefb3-78a0-4d06-9f13-35a4fd86b2e7",
+       "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+       "message": {
+        "role": "user",
+        "content": "scrubbed"
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-10-14T12:38:12.392Z",
+       "origin": {
+        "kind": "scrubbed"
+       }
+      },
+      {
+       "type": "assistant",
+       "uuid": "13c0dfe7-e181-4c05-8a19-c0dd92abcf0d",
+       "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011Cg29DYn4SEaqJneUW2SzB",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "scrubbed",
+          "signature": "scrubbed"
+         }
+        ],
+        "container": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 32237,
+         "cache_read_input_tokens": 28243,
+         "output_tokens": 444,
+         "output_tokens_details": {
+          "thinking_tokens": 216
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 32237,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-10-14T12:38:15.860Z"
+      },
+      {
+       "type": "assistant",
+       "uuid": "51b78572-acf9-4429-aa9b-742a07c7206b",
+       "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+       "message": {
+        "model": "claude-opus-5-5",
+        "id": "msg_011Cg29DYn4SEaqJneUW2SzB",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "tool_use",
+          "id": "toolu_01Dmfz8mYAv4kgiwv1FVST3a",
+          "name": "Bash",
+          "input": {
+           "command": "scrubbed",
+           "description": "scrubbed"
+          },
+          "caller": {
+           "type": "direct"
+          }
+         }
+        ],
+        "container": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "stop_details": null,
+        "usage": {
+         "input_tokens": 2,
+         "cache_creation_input_tokens": 32237,
+         "cache_read_input_tokens": 28243,
+         "output_tokens": 444,
+         "output_tokens_details": {
+          "thinking_tokens": 216
+         },
+         "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+         },
+         "service_tier": "scrubbed",
+         "cache_creation": {
+          "ephemeral_1h_input_tokens": 32237,
+          "ephemeral_5m_input_tokens": 0
+         },
+         "inference_geo": "scrubbed",
+         "iterations": [],
+         "speed": "scrubbed",
+         "fallback_credit": null
+        },
+        "input_transformations": [],
+        "diagnostics": null,
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-10-14T12:38:17.564Z"
+      },
+      {
+       "type": "user",
+       "uuid": "e76d43c3-501f-4ce8-88df-d9101c463fa3",
+       "session_id": "dea234b8-fdfd-44e6-bf55-13d6cc946d0f",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "content": "scrubbed",
+          "is_error": true,
+          "tool_use_id": "toolu_01Dmfz8mYAv4kgiwv1FVST3a"
+         }
+        ]
+       },
+       "parent_tool_use_id": null,
+       "parent_agent_id": null,
+       "timestamp": "2026-10-14T12:38:17.586Z"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

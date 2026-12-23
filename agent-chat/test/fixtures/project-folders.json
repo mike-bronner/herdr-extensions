@@ -1,0 +1,72 @@
+{
+  "claude_code": "2.1.333",
+  "sdk": "0.3.332",
+  "folders": [
+    {
+      "seen": "transcripts",
+      "cwd": "/Users/user/Developer/project",
+      "folder": "-Users-user-Developer-project"
+    },
+    {
+      "seen": "transcripts",
+      "cwd": "/Users/user/Developer/project/.claude/worktrees/fix-bug-1a2b3c",
+      "folder": "-Users-user-Developer-project--claude-worktrees-fix-bug-1a2b3c"
+    },
+    {
+      "seen": "transcripts",
+      "cwd": "/Users/user/Developer/Sites/example.com",
+      "folder": "-Users-user-Developer-Sites-example-com"
+    },
+    {
+      "seen": "transcripts",
+      "cwd": "/Users/user/Documents/Racing Team",
+      "folder": "-Users-user-Documents-Racing-Team"
+    },
+    {
+      "seen": "transcripts",
+      "cwd": "/private/tmp/claude-501/-Users-user-Developer-project/1f2e3d4c-5b6a-4789-8abc-def012345678/scratchpad/watson.Ab12Cd",
+      "folder": "-private-tmp-claude-501--Users-user-Developer-project-1f2e3d4c-5b6a-4789-8abc-def012345678-scratchpad-watson-Ab12Cd"
+    },
+    {
+      "seen": "sdk",
+      "cwd": "/work/snake_case/dir",
+      "folder": "-work-snake-case-dir"
+    },
+    {
+      "seen": "sdk",
+      "cwd": "/work/a b.c~d@e+f(g)",
+      "folder": "-work-a-b-c-d-e-f-g-"
+    },
+    {
+      "seen": "sdk",
+      "cwd": "/work/caf\u00e9/projekt",
+      "folder": "-work-caf--projekt"
+    },
+    {
+      "seen": "sdk",
+      "platform": "darwin",
+      "cwd": "/work/cafe\u0301/nfd",
+      "folder": "-work-caf--nfd"
+    },
+    {
+      "seen": "sdk",
+      "cwd": "/work/emoji\ud83d\ude00/x",
+      "folder": "-work-emoji---x"
+    },
+    {
+      "seen": "sdk",
+      "cwd": "/work/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/long-segment/end",
+      "folder": "-work-long-segment-long-segment-long-segment-long-segment-long-segment-long-segment-long-segment-long-segment-long-segment-long-segment-long-segment-long-segment-long-segment-long-segment-long-segment-caz498"
+    },
+    {
+      "seen": "code",
+      "cwd": "/work/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "folder": "-work-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "seen": "code",
+      "cwd": "/work/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "folder": "-work-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-jwmlar"
+    }
+  ]
+}

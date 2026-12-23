@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Agent chat",
+  "focusable": true,
+  "palette": [
+    { "title": "New chat", "command": "tab.new", "args": { "mod": "agent-chat", "props": { "draft": true } }, "words": "claude chat agent new project prompt message account" }
+  ]
+}
