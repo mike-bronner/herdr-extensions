@@ -215,7 +215,7 @@ beforeEach(() => {
         const part = (i) => args[3].split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)) ?? "";
         const factsOf = (id) => {
           const p = [...Object.values(prs).flat().map(asNode), ...found.mine, ...found.review].find((one) => one?.id === id);
-          return p && { author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits };
+          return p && { updatedAt: p.updatedAt, headRefOid: p.headRefOid, author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits };
         };
         const answered = (id, i) => {
           const { starters, ...rest } = threads[id] ?? {}, facts = factsOf(id);
@@ -1059,7 +1059,7 @@ test("a repo is named after the folder that holds its git folder, a bare repo af
   assert.equal(repoName("/r/plain"), "plain");
 });
 
-const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], assignees: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
+const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", headRefOid: "c0ffee", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], assignees: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
   title: "Port the parser", statusCheckRollup: [], additions: 12, deletions: 3, mergeable: "MERGEABLE", updatedAt: new Date(NOW - 3600000).toISOString(), url: `https://github.com/acme/shop/pull/${number}`, ...extra });
 const ZERO = "0001-01-01T00:00:00Z";
 const asRun = (c) => (!c || typeof c !== "object" ? c : (({ workflowName, startedAt, event, ...rest }) => (rest.__typename === "StatusContext" ? { ...rest, createdAt: startedAt }
@@ -2746,6 +2746,7 @@ test("the open sidebar lists pull request cards by the section of their most urg
   feedFixture();
   const { view, tick } = await mount();
   await tick();
+  await tick();
   draw(view);
   assert.deepEqual(cardIds(), SECTIONED.map(cardOf));
   assert.deepEqual(SECTIONED.map((b) => sectionOf(cardOf(b))), ["section-blocked", "section-done", "section-working", "section-idle", "section-idle", "section-idle"]);
@@ -2758,7 +2759,7 @@ test("the open sidebar lists pull request cards by the section of their most urg
   });
 });
 
-test("a card's reason: an agent needing you outranks everything, then changes requested, a draft's included, then drafts, and ready to merge needs an approval with no failing checks and no conflicts, so running checks count as ready", () => {
+test("a card's reason: an agent needing you outranks everything, then changes requested, a draft's included, then drafts, and ready to merge needs an approval with checks known and none failing and no conflicts, so running checks count as ready and unknown checks do not", () => {
   const pr = (extra = {}) => ({ draft: false, review: null, checks: null, conflicts: false, ...extra });
   const idle = [{ status: "idle" }], blocked = [{ status: "working" }, { status: "blocked" }];
   assert.equal(reasonOf(pr({ draft: true, review: "changes" }), blocked), "needs");
@@ -2766,8 +2767,8 @@ test("a card's reason: an agent needing you outranks everything, then changes re
   assert.equal(reasonOf(pr({ draft: true, review: "approved", checks: "passing" }), idle), "draft");
   assert.equal(reasonOf(pr({ draft: true }), idle), "draft");
   assert.equal(reasonOf(pr({ review: "changes", checks: "passing" }), idle), "changes");
-  for (const checks of ["passing", "running", null]) assert.equal(reasonOf(pr({ review: "approved", checks }), idle), "ready", String(checks));
-  for (const extra of [{ checks: "failing" }, { conflicts: true }, { checks: "running", conflicts: true }]) assert.equal(reasonOf(pr({ review: "approved", ...extra }), idle), "review", JSON.stringify(extra));
+  for (const checks of ["passing", "running", "none"]) assert.equal(reasonOf(pr({ review: "approved", checks }), idle), "ready", String(checks));
+  for (const extra of [{ checks: "failing" }, { checks: null }, { conflicts: true }, { checks: "running", conflicts: true }]) assert.equal(reasonOf(pr({ review: "approved", ...extra }), idle), "review", JSON.stringify(extra));
   assert.equal(reasonOf(pr({ checks: "passing" }), [{ status: "working" }]), "review");
 });
 
@@ -2776,6 +2777,7 @@ test("a draft with changes requested sorts with changes requested above a ready 
   prs.feature = [open(412, { isDraft: true, reviewDecision: "CHANGES_REQUESTED" })];
   prs.main = [open(7, { headRefName: "main", reviewDecision: "APPROVED", statusCheckRollup: [run_(null, "IN_PROGRESS")] })];
   const { view, tick } = await mount();
+  await tick();
   await tick();
   draw(view);
   assert.deepEqual(cardIds(), [cardOf("feature"), cardOf("main")]);
@@ -2932,6 +2934,8 @@ test("the rail shows one tile per space with a pull request or agent in section 
   feedFixture();
   livePanes.push(pane("p9", "a1", { title: "loose", status: "working", program: agent() }));
   const { view, tick } = await mount();
+  await tick();
+  await tick();
   await tick();
   shownLayout = tree(RAIL);
   draw(view);
@@ -10515,10 +10519,11 @@ test("reviews and review requests count as read whole only when GitHub holds no 
   }
   assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
   assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
-  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", wholeReviews: true };
+  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", wholeReviews: true, updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
-  for (const bad of [{ ...facts, reviewers: [{ name: "ada", state: "asleep" }] }, { ...facts, reviewers: "ada" }, "facts", null]) assert.equal(detailOf({ [urlOf(7)]: { facts: bad } }, urlOf(7)).facts, null, JSON.stringify(bad));
+  for (const bad of [{ ...facts, reviewers: [{ name: "ada", state: "asleep" }] }, { ...facts, reviewers: "ada" }, { ...facts, updated: "now" }, { ...facts, oid: "" }, "facts", null]) assert.equal(detailOf({ [urlOf(7)]: { facts: bad } }, urlOf(7)).facts, null, JSON.stringify(bad));
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, checks: "green", wholeReviews: "yes" } } }, urlOf(7)).facts, { ...facts, checks: null, wholeReviews: false });
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, reviewers: null } } }, urlOf(7)).facts, { ...facts, reviewers: null, wholeReviews: false });
   assert.equal(readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread() } } }), [{ url: urlOf(7) }])[urlOf(7)].facts, null);
 });
 
@@ -10550,15 +10555,23 @@ test("the branch read finds the pull request as gh pr list does, the first open 
 });
 
 test("a pull request from the branch read takes its checks, reviewers and review from the details read, and an approval hidden behind a later comment keeps the card in Idle unless GitHub's decision still asks for reviews", () => {
-  const pr = waitingOn({ checks: null, wholeReviews: false, decision: "", reviewers: [{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }] });
+  const pr = waitingOn({ checks: null, wholeReviews: false, decision: "", oid: "c0ffee", updated: NOW, reviewers: [{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }] });
   assert.equal(placeOne(pr), "idle");
-  const facts = (reviewers) => ({ reviewers, checks: "passing", wholeReviews: true });
+  const facts = (reviewers) => ({ reviewers, checks: "passing", wholeReviews: true, updated: NOW, oid: "c0ffee" });
   const approved = [{ name: "ada", state: "approved" }, { name: "cy", state: "waiting" }];
   assert.equal(placeOne(withFacts(pr, facts([{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }]))), "waiting");
   assert.equal(withFacts(pr, facts(approved)).review, "approved");
   assert.equal(placeOne(withFacts(pr, facts(approved))), "idle");
   assert.equal(placeOne(withFacts({ ...pr, decision: "REVIEW_REQUIRED" }, facts(approved))), "waiting");
   assert.equal(withFacts(pr, null), pr);
+  const known = facts([{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }]);
+  for (const stale of [{ updated: NOW - 1 }, { oid: "beef" }]) assert.equal(withFacts(pr, { ...known, ...stale }), pr, JSON.stringify(stale));
+  assert.equal(withFacts({ ...pr, updated: null }, known).checks, null);
+  assert.equal(placeOne(withFacts(pr, { ...known, updated: NOW + 1 })), "waiting");
+  const unread = withFacts({ ...pr, checks: "failing" }, { ...known, reviewers: null, checks: null });
+  assert.deepEqual([unread.reviewers, unread.wholeReviews, unread.checks], [pr.reviewers, false, "failing"]);
+  assert.equal(withFacts({ ...pr, checks: "failing" }, known).checks, "failing");
+  assert.equal(withFacts(pr, { ...known, checks: null }).checks, null);
 });
 
 test("a checked-out pull request whose details read failed shows no checks mark and stays in Idle", async () => {
@@ -10567,4 +10580,145 @@ test("a checked-out pull request whose details read failed shows no checks mark 
   await waitingMounted();
   assert.equal(sectionOf(CARD), "section-idle");
   assert.ok(!globalThis.ids.includes(`${CARD}-checks`));
+});
+
+const detailsWith = (change) => ((real) => async (command, args, options) => {
+  const r = await real(command, args, options);
+  if (command !== "gh" || args[0] !== "api" || args[3] === `query=${QUERY}` || Object.values(PAGES).some((q) => args[3] === `query=${q}`)) return r;
+  return change(JSON.parse(r.stdout), args) ?? r;
+})(globalThis.host.exec);
+const CHECKS_PATH = ["commits", "nodes", 0, "commit", "statusCheckRollup"];
+const edited = [];
+const editNode = (id, edit) => detailsWith((answer, args) => {
+  const key = `p${args.filter((a, j) => args[j - 1] === "-f" && /^i\d+=/.test(a)).findIndex((a) => a.endsWith(`=${id}`))}`;
+  if (!answer.data?.[key]) return null;
+  edited.push(id);
+  return edit(answer, key);
+});
+
+test("a details answer whose errors touch a pull request's checks, reviews or review requests leaves those facts unknown, a null list of checks with no error still reads as none, and an error on one pull request leaves the others' facts as read", () => {
+  const asked = [{ url: urlOf(7) }, { url: urlOf(8) }];
+  const empty = (n) => ({ ...mine(n, { reviewRequests: ADA }), commits: { nodes: [{ commit: { statusCheckRollup: null } }] } });
+  const read = (errors) => readDetails(JSON.stringify({ data: { p0: empty(7), p1: empty(8) }, ...(errors && { errors }) }), asked);
+  const clean = read();
+  assert.deepEqual([clean[urlOf(7)].facts.checks, clean[urlOf(7)].facts.wholeReviews], ["none", true]);
+  const checks = read([{ message: "boom", path: ["p0", ...CHECKS_PATH] }]);
+  assert.equal(checks[urlOf(7)].facts.checks, null);
+  assert.equal(checks[urlOf(7)].facts.wholeReviews, true);
+  assert.deepEqual(checks[urlOf(8)].facts, clean[urlOf(8)].facts);
+  for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests", "author"]) {
+    const facts = read([{ path: ["p0", field, "nodes", 0] }])[urlOf(7)].facts;
+    assert.deepEqual([facts.reviewers, facts.wholeReviews, facts.checks], [null, false, "none"], field);
+  }
+  for (const errors of [[{ path: ["p0"] }], [{ message: "no path" }], [{ path: [] }], [{ path: ["p0", "updatedAt"] }]]) assert.equal(read(errors)[urlOf(7)].facts, null, JSON.stringify(errors));
+  assert.equal(read([{ message: "no path" }])[urlOf(8)].facts, null);
+  assert.equal(read([{ path: ["p0", "reviewThreads"] }])[urlOf(7)].facts.checks, "none");
+});
+
+test("a checked-out pull request whose details answer carries an error on its checks stays in Idle, while one whose checks GitHub reads as null with no error moves under Waiting on others", async () => {
+  waitingFixture();
+  edited.length = 0;
+  globalThis.host.exec = editNode("PR_412", (answer, key) => {
+    answer.data[key].commits = { nodes: [{ commit: { statusCheckRollup: null } }] };
+    return { code: 1, stdout: JSON.stringify({ ...answer, errors: [{ message: "Something went wrong", path: [key, ...CHECKS_PATH] }] }), stderr: "" };
+  });
+  await waitingMounted();
+  assert.ok(edited.includes("PR_412"));
+  assert.equal(sectionOf(CARD), "section-idle");
+});
+
+test("a checked-out pull request whose checks GitHub reads as null with no error moves under Waiting on others", async () => {
+  waitingFixture();
+  edited.length = 0;
+  globalThis.host.exec = editNode("PR_412", (answer, key) => {
+    answer.data[key].commits = { nodes: [{ commit: { statusCheckRollup: null } }] };
+    return { code: 0, stdout: JSON.stringify(answer), stderr: "" };
+  });
+  await waitingMounted();
+  assert.ok(edited.includes("PR_412"));
+  assert.equal(sectionOf(CARD), WAITING);
+});
+
+test("a pull request from the search keeps the checks and reviewers its own search read, also beside a details answer that says otherwise", async () => {
+  found.mine = [mine(9, { reviewDecision: "APPROVED", statusCheckRollup: [run_("FAILURE")] })];
+  edited.length = 0;
+  globalThis.host.exec = editNode("PR_9", (answer, key) => {
+    answer.data[key] = { ...answer.data[key], latestReviews: whole([]), latestOpinionatedReviews: whole([review("bob", "CHANGES_REQUESTED")]), commits: asNode(open(9, { statusCheckRollup: [run_("SUCCESS")] })).commits };
+    return { code: 0, stdout: JSON.stringify(answer), stderr: "" };
+  });
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  assert.ok(edited.includes("PR_9"));
+  const card = away(9), label = globalThis.labels.get(card);
+  assert.ok(globalThis.ids.includes(`${card}-checks`), card);
+  assert.ok(label.includes(REASON.review) && !label.includes(REASON.ready) && !label.includes(REASON.changes), label);
+});
+
+test("an approved pull request with a failing check that gh pr list can see shows the failure and is not ready to merge while the details read has not answered, after it failed, and on another GitHub host", async () => {
+  livePanes = livePanes.map((p) => (p.status ? { ...p, status: "idle" } : p));
+  prs.feature = [open(412, { reviewDecision: "APPROVED", url: "https://git.acme.dev/acme/shop/pull/412", statusCheckRollup: [namedRun("Build", "SUCCESS", ranAt(30)), namedRun("Lint", "FAILURE", ranAt(5))] })];
+  globalThis.host.exec = detailsWith(() => ({ code: 1, stdout: "", stderr: "gh: Could not resolve to a node" }));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${CARD}-checks`));
+  assert.ok(globalThis.labels.get(CARD).includes(REASON.review));
+  assert.ok(!globalThis.labels.get(CARD).includes(REASON.ready));
+  await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${CARD}-checks`));
+  assert.ok(!globalThis.labels.get(CARD).includes(REASON.ready));
+});
+
+test("the branch read takes a check as failing only when its latest run by workflow and name failed, so a cancelled run that ran again, or an older failure of a run whose event gh does not give, reads unknown, and it never reads passing or none", () => {
+  const checks = (statusCheckRollup) => readPull(JSON.stringify([open(412, { statusCheckRollup })]), "feature").checks;
+  assert.equal(checks([namedRun("PR Checks", "CANCELLED", ranAt(10)), namedRun("PR Checks", "SUCCESS", ranAt(5))]), null);
+  assert.equal(checks([namedRun("PR Checks", "SUCCESS", ranAt(5)), namedRun("PR Checks", "CANCELLED", ranAt(10))]), null);
+  assert.equal(checks([namedRun("Build", "FAILURE", ranAt(10)), namedRun("Build", "SUCCESS", ranAt(5))]), null);
+  assert.equal(checks([namedRun("Build", "SUCCESS", ranAt(10)), namedRun("Build", "FAILURE", ranAt(5))]), "failing");
+  assert.equal(checks([namedRun("Build", "CANCELLED", ranAt(10)), namedRun("Build", null, ZERO, { status: "QUEUED" })]), null);
+  assert.equal(checks([namedRun("test", "FAILURE", ranAt(5), { workflowName: "Nightly" }), namedRun("test", "SUCCESS", ranAt(1))]), "failing");
+  assert.equal(checks([{ ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(5) }]), "failing");
+  for (const rollup of [[], [namedRun("Build", "SUCCESS", ranAt(5))], [namedRun("Build", null, ZERO, { status: "IN_PROGRESS" })], undefined]) assert.equal(checks(rollup), null, JSON.stringify(rollup));
+});
+
+test("GitHub's review decision travels from the branch read through the saved copy to the card's section, so an approval keeps the card in Idle", () => {
+  const read = (reviewDecision) => readPull(JSON.stringify([open(412, { reviewDecision, reviewRequests: ADA })]), "feature");
+  const placed = (reviewDecision) => {
+    const pr = pullOf({ [FEATURE_PR]: read(reviewDecision) }, SHOP, "feature");
+    const facts = { reviewers: [{ name: "ada", state: "waiting" }], checks: "passing", wholeReviews: true, updated: pr.updated, oid: pr.oid };
+    return placeOne({ ...withFacts(pr, facts), threads: 0 });
+  };
+  assert.equal(read("APPROVED").decision, "APPROVED");
+  assert.equal(placed("APPROVED"), "idle");
+  assert.equal(placed("REVIEW_REQUIRED"), "waiting");
+  assert.equal(placed(""), "waiting");
+});
+
+test("the details query asks for the author, and your own comment on your pull request never makes you its reviewer in the details facts", () => {
+  assert.match(detailsQuery([{ id: "PR_1", base: "main" }]), /\bauthor \{ login \}/);
+  const facts = viaDetails(mine(7, { latestReviews: [review("mike", "COMMENTED"), review("ada", "COMMENTED")], latestOpinionatedReviews: [review("mike", "APPROVED")], reviewRequests: [] }));
+  assert.deepEqual(facts.reviewers, [{ name: "ada", state: "commented" }]);
+  const unknown = viaDetails({ ...mine(7, { latestReviews: [review("mike", "COMMENTED")] }), author: null });
+  assert.deepEqual([unknown.reviewers, unknown.wholeReviews], [null, false]);
+});
+
+test("a reviewer known only from the details read gets their avatar downloaded too", async () => {
+  prs.feature = [open(412, { latestReviews: [], latestOpinionatedReviews: [review("bob", "CHANGES_REQUESTED")] })];
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  await tick();
+  assert.ok(fetched().includes("bob"), JSON.stringify(fetched()));
+});
+
+test("a search answer or a further page that carries an error is not read, so the last good search stays", () => {
+  const good = answer({ mine: { issueCount: 1, nodes: [mine(7)] } });
+  assert.equal(readSearch(good).mine.length, 1);
+  assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(good), errors: [{ message: "boom", path: ["mine", "nodes", 0, "commits"] }] })));
+  const page = { data: { page: { issueCount: 1, nodes: [mine(7)], pageInfo: { hasNextPage: false } } } };
+  assert.equal(readPage(JSON.stringify(page), "mike").list.length, 1);
+  assert.throws(() => readPage(JSON.stringify({ ...page, errors: [{ message: "boom" }] }), "mike"));
 });

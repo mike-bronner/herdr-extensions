@@ -46,7 +46,7 @@ export function reasonOf(pr, rows, kind = "mine") {
   if (kind === "review") return "asked";
   if (pr.review === "changes") return "changes";
   if (pr.draft) return "draft";
-  if (pr.review === "approved" && pr.checks !== "failing" && !pr.conflicts) return "ready";
+  if (pr.review === "approved" && ["passing", "running", "none"].includes(pr.checks) && !pr.conflicts) return "ready";
   return "review";
 }
 

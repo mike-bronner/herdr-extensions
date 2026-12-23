@@ -364,7 +364,8 @@ export default class GlassSidebar extends View {
 
   fetchFaces(cx) {
     const found = this.search.shown(), all = [...Object.values(this.pulls.shown()), ...found.mine, ...found.review];
-    const logins = new Set(all.flatMap(pr => [...pr.reviewers, { name: pr.author }].map(loginOf)).filter(Boolean));
+    const later = Object.values(this.details.shown()).flatMap(d => Array.isArray(d?.facts?.reviewers) ? d.facts.reviewers : []);
+    const logins = new Set([...all.flatMap(pr => [...pr.reviewers, { name: pr.author }]), ...later].map(loginOf).filter(Boolean));
     for (const login of this.avatars.due(logins, Date.now())) cx.spawn(async () => {
       await this.avatars.fetch(login);
       const shown = this.avatars.shown();
@@ -983,19 +984,19 @@ export default class GlassSidebar extends View {
   saved() {
     const looks = this.kept.looks.of([shared(AVATARS), shared(DETAILS)]), pulls = this.kept.pulls.of(shared(PULLS)), search = this.kept.search.of(shared(SEARCH));
     if (this.ownPulls?.looks !== looks || this.ownPulls.pulls !== pulls) this.ownPulls = { looks, pulls, by: new Map() };
-    if (this.foundPulls?.looks !== looks || this.foundPulls.search !== search) this.foundPulls = { looks, search, found: { ...search, mine: search.mine.map(pr => this.dress(pr, looks)), review: search.review.map(pr => this.dress(pr, looks)) } };
+    if (this.foundPulls?.looks !== looks || this.foundPulls.search !== search) this.foundPulls = { looks, search, found: { ...search, mine: search.mine.map(pr => this.dress(pr, looks, false)), review: search.review.map(pr => this.dress(pr, looks, false)) } };
     const by = this.ownPulls.by, prOf = (repo, branch) => {
       const key = headKey(repo, branch);
-      if (!by.has(key)) by.set(key, this.dress(pullOf(pulls.raw, repo, branch), looks));
+      if (!by.has(key)) by.set(key, this.dress(pullOf(pulls.raw, repo, branch), looks, true));
       return by.get(key);
     };
     return { prOf, away: this.foundPulls.found, clones: this.kept.clones.of(shared(CLONES)) };
   }
 
-  dress(pr, { faces, details }) {
+  dress(pr, { faces, details }, branch) {
     if (!pr) return pr;
     this.dressed++;
-    const { facts, ...seen } = detailOf(details, pr.url), known = withFacts(pr, facts);
+    const { facts, ...seen } = detailOf(details, pr.url), known = branch ? withFacts(pr, facts) : pr;
     return { ...known, ...seen, authorAvatar: avatarOf(faces, { name: pr.author }), reviewers: known.reviewers.map(r => ({ ...r, avatar: avatarOf(faces, r), addressed: addressedBy(seen.addressed, r) })) };
   }
 
