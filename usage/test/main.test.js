@@ -23,8 +23,8 @@ const make = () => {
 };`;
 const stubs = {
   "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { const el = make(); el.icon(path); return el; };`,
-  "gpui-base": `${element} export const v_flex = () => make(); export const h_flex = () => make();`,
-  herdr: ["exec", "readTextFile", "appHome", "machines", "checking", "settings", "theme", "window", "run", "layout", "props", "shared", "setShared"]
+  "gpui-base": `${element} export const v_flex = () => make(); export const h_flex = () => make(); export const ScrollHandle = { new: () => globalThis.host.scrollHandle() };`,
+  herdr: ["exec", "readTextFile", "appHome", "machines", "checking", "settings", "theme", "window", "run", "layout", "props", "shared", "setShared", "nextCommand", "openOverlay", "closeOverlay"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -36,6 +36,7 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const { default: Usage } = await import("../mods/usage/main.js");
 const { REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, clock, heat } = await import("../mods/usage/usage.js");
+const { live } = await import("../mods/usage/window.js");
 
 const SCRIPT = "#!/bin/sh\necho probe\n";
 const START = Date.parse("2026-11-29T12:00:00Z");
@@ -166,7 +167,7 @@ const grok = (overrides = {}) => ({
 
 const answer = (accounts) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", os: "Darwin" }, generatedAt: "x", accounts }) });
 
-let now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites;
+let now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites, overlays, commands, scrolled, area, sharedValues;
 
 function deferred() {
   let resolve, reject;
@@ -191,6 +192,13 @@ beforeEach(() => {
   given = {};
   sharedStore = new Map();
   sharedWrites = [];
+  overlays = [];
+  commands = [];
+  scrolled = [];
+  area = { y: 0, h: 0, c: 0 };
+  sharedValues = [];
+  live.copies.clear();
+  live.windows.clear();
   globalThis.localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -213,7 +221,16 @@ beforeEach(() => {
     layout: () => tree,
     props: () => given,
     shared: (key) => sharedStore.get(key),
-    setShared: (key, value) => { sharedWrites.push(key); sharedStore.set(key, value); },
+    setShared: (key, value) => { sharedWrites.push(key); sharedValues.push(JSON.stringify([key, value])); sharedStore.set(key, value); },
+    nextCommand: () => new Promise((resolve) => commands.push(resolve)),
+    openOverlay: (spec) => { overlays.push(spec); return `overlay-${overlays.length}`; },
+    closeOverlay: (id) => { overlays.push({ closed: id }); return null; },
+    scrollHandle: () => ({
+      scroll_to_item: (i) => scrolled.push(i),
+      offset: () => ({ x: 0, y: area.y }),
+      viewport_size: () => ({ width: 0, height: area.h }),
+      content_size: () => ({ width: 0, height: area.c }),
+    }),
   };
 });
 
@@ -243,7 +260,14 @@ function context() {
     notify() { cx.notified++; },
     spawn(body) { cx.tasks.push(body(cx)); },
     timer: { every: (ms, handler) => { cx.timers.push({ ms, handler }); }, after: (ms, handler) => { cx.later.push({ ms, handler }); } },
-    stop_propagation() {},
+    stopped: 0,
+    stop_propagation() { cx.stopped++; },
+    handles: [],
+    focus_handle() {
+      const h = { focused: false, focus() { for (const x of cx.handles) x.focused = false; h.focused = true; }, is_focused: () => h.focused };
+      cx.handles.push(h);
+      return h;
+    },
   };
   cx.settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
@@ -1420,9 +1444,9 @@ test("an account kind with no view folds to its name, with the reason on hover",
   assert.equal(tip(byId(view, "usage-local:a0-cell")), "gem · This computer\nThis mod cannot show gemini accounts yet");
 });
 
-test("clicking the header or a logo unfolds the block, and the choice is kept across restarts", async () => {
+test("clicking the header unfolds the block, and the choice is kept across restarts", async () => {
   const { view, cx } = await start({ expanded: false });
-  call(byId(view, "usage-local:a0-cell"), "on_click")[1]({}, cx);
+  call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
   assert.ok(byId(view, "usage-local:a0-figures"));
   assert.deepEqual(JSON.parse(store.get("view")), { expanded: true });
   assert.deepEqual(flat(byId(view, "usage-toggle")), ["Usage", "▾"]);
@@ -1925,4 +1949,687 @@ test("without headless, the same measure resizes its block, so the headless test
   view.render();
   view.measured("rowHeight", { height: 40 });
   assert.ok(resized.some((r) => r.name === "layout.resize"));
+});
+
+const WINDOW = { mod: "usage", kind: "dialog", props: { part: "window" } };
+const opened = () => overlays.map((o) => (o.closed ? o : { mod: o.mod, kind: o.kind, props: o.props }));
+
+function openWin(overlay = "overlay-9") {
+  given = { part: "window", overlay };
+  const view = new Usage();
+  const cx = context();
+  view.init({}, cx);
+  return { view, cx };
+}
+
+const meters = (view, card) => {
+  const found = [];
+  const walk = (node) => {
+    if (typeof node === "string") return;
+    if (new RegExp(`^${card}-l\\d+$`).test(node.id ?? "") && call(node, "role")?.[1] === "meter") found.push(node.id);
+    node.kids.forEach(walk);
+  };
+  walk(view.render().node);
+  return found;
+};
+const press = (view, cx, key) => call(view.render().node, "on_key_down")[1]({ key }, cx);
+const pick = (view, cx, id) => call(byId(view, `usage-window-tab-${id}`), "on_click")[1]({}, cx);
+
+test("a click on a logo in the folded row opens the Usage window as a dialog and leaves the fold alone", async () => {
+  const { view } = await start({ expanded: false });
+  call(byId(view, "usage-local:a0-cell"), "on_click")[1]({}, context());
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.equal(byId(view, "usage-local:a0-figures"), null);
+  assert.equal(store.get("view"), undefined);
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell"), "role"), ["role", "button"]);
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell"), "accessibility_label"), ["accessibility_label", "Claude, open the Usage window"]);
+});
+
+test("a click on a card in the unfolded list opens the Usage window", async () => {
+  const { view } = await start();
+  call(byId(view, "usage-local:a0"), "on_click")[1]({}, context());
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.deepEqual(call(byId(view, "usage-local:a0"), "role"), ["role", "button"]);
+});
+
+test("the refresh button still refreshes and opens no window", async () => {
+  const { view, cx } = await start();
+  call(byId(view, "usage-refresh"), "on_click")[1]({}, cx);
+  assert.deepEqual(overlays, []);
+});
+
+test("another mod opens the window with the usage.window command, also while the block is headless", async () => {
+  given = { headless: true };
+  await start({ expanded: false });
+  assert.equal(commands.length, 1);
+  commands.shift()("focus");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(overlays, []);
+  commands.shift()("window");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.equal(commands.length, 1);
+});
+
+test("during herdr-app check the block waits for no command", async () => {
+  isChecking = true;
+  (await start()).view.render();
+  assert.equal(commands.length, 0);
+});
+
+
+test("the window copy runs no probe, starts no probe timer, waits for no command and shares nothing", async () => {
+  const { cx } = openWin();
+  await cx.settle();
+  assert.equal(calls.length, 0);
+  assert.deepEqual(cx.timers.map((x) => x.ms), [60_000]);
+  assert.equal(commands.length, 0);
+  assert.deepEqual(sharedWrites, []);
+});
+
+test("the window has the title Usage, the three tabs, and a close button, each with a spoken label", async () => {
+  const { view } = openWin();
+  const root = view.render().node;
+  assert.deepEqual(call(root, "role"), ["role", "dialog"]);
+  assert.deepEqual(flat(byId(view, "usage-window-title")), ["Usage"]);
+  for (const [i, label] of ["Limits", "Projects", "Trends"].entries()) {
+    const tab = byId(view, `usage-window-tab-${label.toLowerCase()}`);
+    assert.deepEqual(call(tab, "role"), ["role", "tab"]);
+    assert.deepEqual(call(tab, "accessibility_label"), ["accessibility_label", label]);
+    assert.deepEqual(call(tab, "set_position"), ["set_position", i + 1, 3]);
+    assert.ok(call(tab, "tab_index"));
+    assert.ok(call(tab, "track_focus"));
+  }
+  const close = byId(view, "usage-window-close");
+  assert.deepEqual(call(close, "accessibility_label"), ["accessibility_label", "Close the Usage window"]);
+  assert.ok(call(close, "tab_index"));
+  assert.ok(call(close, "track_focus"));
+});
+
+test("the window takes the keyboard when it opens, but not during herdr-app check", async () => {
+  const { cx } = openWin();
+  assert.equal(cx.handles[0].focused, true);
+  isChecking = true;
+  const checked = openWin();
+  assert.equal(checked.cx.handles.some((h) => h.focused), false);
+  assert.equal(checked.cx.timers.length, 0);
+});
+
+test("Limits shows one bar per limit of every account, with the name, percent and reset", async () => {
+  replies[""] = answer([claude(), codex()]);
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(meters(view, "win-usage-local:a0").length, 3);
+  assert.deepEqual(meters(view, "win-usage-local:a1").length, 4);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")), ["5-hour", "43%", "resets in 3h 0m"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l1")), ["Weekly", "86%", "resets Wed 9am"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l2")), ["Sonnet", "3%", "not started"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a1-l2")).slice(0, 2), ["Code review · Weekly", "5%"]);
+  assert.deepEqual(call(byId(view, "win-usage-local:a0-l0"), "accessibility_label"), ["accessibility_label", "5-hour, 43% used, resets in 3h 0m"]);
+});
+
+test("a Limits card shows the logo, account, plan, label, machines, email and apps", async () => {
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.equal(call(byId(view, "win-usage-local:a0-face").kids[0], "icon")[1], "mods/usage/claude.svg");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-name")), ["Claude"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-plan")), ["Max (20x)"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-label")), ["Acme Inc"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-machines")), ["This computer"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-who")), ["m@example.com · used by Claude Code"]);
+  assert.match(call(byId(view, "win-usage-local:a0"), "accessibility_label")[1], /^Claude · Max \(20x\) · Acme Inc · This computer\nused by Claude Code\n5-hour 43%/);
+});
+
+test("Limits shows credits with their amounts, and the spend cap when it is hit", async () => {
+  replies[""] = answer([
+    claude(),
+    claude({ folder: "/b", label: "Capped", usage: { ...claude().usage, credits: { ...claude().usage.credits, usedPercent: 100, capped: true, resetsAt: new Date(2026, 11, 20).toISOString() } } }),
+    codex(),
+  ]);
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-credits")), ["Credits", "4%", "$12.50 used of $300.00 · auto-reload on"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a1-credits")).slice(-1), ["You've hit your monthly spend limit · Resets Dec 20"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a2-credits")), ["Credits", "balance 12.50"]);
+});
+
+test("Limits names sign-in and network problems, and shows kept figures fainter", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "down", layout: "unavailable" }];
+  replies[""] = answer([
+    claude({ folder: "/a", label: "Locked", plan: null, usage: { ok: false, error: "keychain-locked", message: "The keychain is locked." } }),
+    { agent: "gemini", name: "gemini", folder: "/g", label: "gem", usage: { ok: true, limits: [], credits: null } },
+  ]);
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-notices")), ["down · Unreachable · Herdr cannot reach this machine"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-notice")), ["The keychain is locked."]);
+  assert.equal(byId(view, "win-usage-local:a0-figures"), null);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a1-notice")), ["This mod cannot show gemini accounts yet"]);
+});
+
+test("after a failed refresh, Limits keeps the last figures, fainter, under the reason", async () => {
+  const { view: block, cx } = await start();
+  block.render();
+  replies[""] = { code: 1, stdout: "", stderr: "boom\n" };
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.match(flat(byId(view, "win-notices"))[0], /boom/);
+  assert.deepEqual(call(byId(view, "win-usage-local:a0-figures"), "opacity"), ["opacity", 0.5]);
+});
+
+test("Limits shows one account found on several machines as one card naming each machine, and each other machine's problem", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies.studio = answer([claude({ name: ".claude-x", folder: "/x", email: "m@example.com", usage: { ok: false, error: "keychain-locked", message: "Locked there." } })]);
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.equal(byId(view, "win-usage-m:studio:a0"), null);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-machines")), ["This computer", "·", "studio !"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-other0")), ["studio: Locked there."]);
+});
+
+test("Limits puts two cards in a row, and one in a narrow window", async () => {
+  replies[""] = answer([claude(), codex(), opencode()]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  const rows = () => byId(view, "usage-window-rows").kids;
+  assert.deepEqual(rows().map((r) => r.kids.length), [2, 2]);
+  assert.equal(rows()[1].kids[1].id, null);
+  const before = cx.notified;
+  call(view.render().node, "on_size_change")[1]({ width: 500, height: 400 }, cx);
+  assert.equal(cx.notified, before + 1);
+  assert.deepEqual(rows().map((r) => r.kids.length), [1, 1, 1]);
+  call(view.render().node, "on_size_change")[1]({ width: 480, height: 400 }, cx);
+  assert.equal(cx.notified, before + 1);
+});
+
+test("the window follows the shared figures while it is open", async () => {
+  const { view: block, cx } = await start();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "43%"]);
+  const fresher = claude().usage.limits.map((l, i) => (i === 0 ? { ...l, usedPercent: 70 } : l));
+  replies[""] = answer([claude({ usage: { ...claude().usage, limits: fresher } })]);
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "70%"]);
+});
+
+
+test("Projects and Trends can be chosen and say in one line that their figures are not available yet", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "projects");
+  assert.deepEqual(call(byId(view, "usage-window-tab-projects"), "aria_selected"), ["aria_selected", true]);
+  assert.deepEqual(flat(byId(view, "usage-window-projects")), ["Project figures are not available yet."]);
+  pick(view, cx, "trends");
+  assert.deepEqual(flat(byId(view, "usage-window-trends")), ["Trend figures are not available yet."]);
+  assert.deepEqual(call(byId(view, "usage-window-tab-projects"), "aria_selected"), ["aria_selected", false]);
+  pick(view, cx, "limits");
+});
+
+test("the last chosen tab is where the next window opens", async () => {
+  const first = openWin();
+  pick(first.view, first.cx, "trends");
+  const second = openWin();
+  assert.ok(byId(second.view, "usage-window-trends"));
+  assert.deepEqual(call(byId(second.view, "usage-window-tab-trends"), "aria_selected"), ["aria_selected", true]);
+  pick(second.view, second.cx, "limits");
+});
+
+test("Escape closes the window once", async () => {
+  const { view, cx } = openWin("overlay-7");
+  press(view, cx, "escape");
+  press(view, cx, "escape");
+  assert.deepEqual(overlays, [{ closed: "overlay-7" }]);
+});
+
+test("the close button closes the window by click, Enter or Space", async () => {
+  const clicked = openWin("overlay-1");
+  call(byId(clicked.view, "usage-window-close"), "on_click")[1]({}, clicked.cx);
+  const keyed = openWin("overlay-2");
+  keyed.cx.handles.at(-1).focus();
+  press(keyed.view, keyed.cx, "enter");
+  const spaced = openWin("overlay-3");
+  spaced.cx.handles.at(-1).focus();
+  press(spaced.view, spaced.cx, "space");
+  assert.deepEqual(overlays, [{ closed: "overlay-1" }, { closed: "overlay-2" }, { closed: "overlay-3" }]);
+});
+
+test("Left and Right move between tabs, wrapping, and carry the keyboard along when it is on a tab", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  press(view, cx, "right");
+  assert.ok(byId(view, "usage-window-projects"));
+  assert.equal(cx.handles[0].focused, true);
+  press(view, cx, "left");
+  press(view, cx, "left");
+  assert.ok(byId(view, "usage-window-trends"));
+  cx.handles[3].focus();
+  press(view, cx, "right");
+  assert.ok(byId(view, "usage-window-limits"));
+  assert.equal(cx.handles[1].focused, true);
+  assert.deepEqual(overlays, []);
+});
+
+test("Enter or Space on a focused tab chooses it", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  cx.handles[2].focus();
+  press(view, cx, "enter");
+  assert.ok(byId(view, "usage-window-projects"));
+  cx.handles[3].focus();
+  press(view, cx, "space");
+  assert.ok(byId(view, "usage-window-trends"));
+  pick(view, cx, "limits");
+});
+
+test("the block shares only a change count for the window, and only when its figures change", async () => {
+  const { view: block, cx } = await start();
+  block.render();
+  block.render();
+  assert.deepEqual(sharedWrites.filter((key) => key === "usage.changed"), ["usage.changed"]);
+  assert.equal(sharedStore.get("usage.changed"), 1);
+  replies[""] = answer([claude({ label: "Other" })]);
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  assert.equal(sharedStore.get("usage.changed"), 2);
+  assert.equal(sharedStore.has("usage.state"), false);
+});
+
+test("a click on a row of the narrow rail, not a card, opens the Usage window", async () => {
+  const { view } = await start();
+  view.width = 100;
+  assert.equal(byId(view, "usage-cards"), null);
+  const row = find(byId(view, "usage-rail"), "usage-local:a0");
+  assert.deepEqual(flat(row), ["86%"]);
+  call(row, "on_click")[1]({}, context());
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.deepEqual(call(row, "accessibility_label"), ["accessibility_label", "Claude, open the Usage window"]);
+});
+
+test("a click on the heading folds the block and opens no window", async () => {
+  const { view, cx } = await start({ expanded: false });
+  call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
+  assert.deepEqual(overlays, []);
+});
+
+const fits = (o, room, zoom) => o.width > 1 && o.height > 1 && o.width < room.width / zoom && o.height < room.height / zoom;
+
+test("in a small Herdr window the Usage window fits inside it, at the person's zoom", async () => {
+  const room = { width: 1400, height: 1000 };
+  globalThis.window = { viewport_size: () => room };
+  look = { zoom: 2 };
+  const { view, cx } = await start({ expanded: false });
+  view.render(cx);
+  call(byId(view, "usage-local:a0-cell"), "on_click")[1]({}, context());
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.ok(fits(overlays[0], room, 2), JSON.stringify(overlays[0]));
+});
+
+test("in a large Herdr window the Usage window still fits, and is no smaller than in a small one", async () => {
+  const sizes = [];
+  for (const room of [{ width: 900, height: 700 }, { width: 4000, height: 3000 }]) {
+    overlays = [];
+    live.windows.clear();
+    globalThis.window = { viewport_size: () => room };
+    const { view, cx } = await start({ expanded: false });
+    view.render(cx);
+    call(byId(view, "usage-local:a0-cell"), "on_click")[1]({}, context());
+    assert.ok(fits(overlays[0], room, 1), JSON.stringify(overlays[0]));
+    sizes.push(overlays[0]);
+  }
+  assert.ok(sizes[1].width >= sizes[0].width && sizes[1].height >= sizes[0].height);
+});
+
+test("the usage.window command redraws the block after it opens the window", async () => {
+  const { cx } = await start({ expanded: false });
+  const before = cx.notified;
+  commands.shift()("window");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.equal(cx.notified, before + 1);
+});
+
+test("with two copies of the block, the window shows the newer figures whichever copy drew last", async () => {
+  const older = await start();
+  older.view.render();
+  now += 60_000;
+  const fresher = claude().usage.limits.map((l, i) => (i === 0 ? { ...l, usedPercent: 70 } : l));
+  replies[""] = answer([claude({ usage: { ...claude().usage, limits: fresher } })]);
+  const newer = await start();
+  newer.view.tick(newer.cx, true);
+  await newer.cx.settle();
+  newer.view.render();
+  older.view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "70%"]);
+  await newer.view.close();
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "43%"]);
+  await older.view.close();
+});
+
+test("after a good check and then a failed one for the same account, Limits keeps the old figures, the plan and the account's reason", async () => {
+  const { view: block, cx } = await start();
+  block.render();
+  replies[""] = answer([claude({ plan: null, usage: { ok: false, error: "token-rejected", message: "Sign in to Claude Code again." } })]);
+  block.tick(cx, true);
+  await cx.settle();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-notice")), ["Sign in to Claude Code again."]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-plan")), ["Max (20x)"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "43%"]);
+  assert.deepEqual(call(byId(view, "win-usage-local:a0-figures"), "opacity"), ["opacity", 0.5]);
+});
+
+test("a key the window uses is stopped there, and a key it does not use passes through", async () => {
+  const used = openWin();
+  press(used.view, used.cx, "right");
+  assert.equal(used.cx.stopped, 1);
+  const unused = openWin();
+  const before = unused.cx.notified;
+  press(unused.view, unused.cx, "a");
+  assert.equal(unused.cx.stopped, 0);
+  assert.equal(unused.cx.notified, before);
+  assert.deepEqual(overlays, []);
+  pick(used.view, used.cx, "limits");
+});
+
+test("the window, the tab strip and the tab panel each carry a role and a spoken label", async () => {
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  const root = view.render().node;
+  assert.deepEqual([call(root, "role"), call(root, "accessibility_label")], [["role", "dialog"], ["accessibility_label", "Usage"]]);
+  const strip = byId(view, "usage-window-tabs");
+  assert.deepEqual([call(strip, "role"), call(strip, "accessibility_label")], [["role", "tab_list"], ["accessibility_label", "Usage views"]]);
+  const panel = byId(view, "usage-window-limits");
+  assert.deepEqual([call(panel, "role"), call(panel, "accessibility_label")], [["role", "tab_panel"], ["accessibility_label", "Limits"]]);
+});
+
+test("the window's minute timer asks for a redraw", async () => {
+  const { cx } = openWin();
+  const before = cx.notified;
+  cx.timers[0].handler(cx);
+  assert.equal(cx.notified, before + 1);
+});
+
+const measure = (view, cx, height) => call(byId(view, "usage-window-rows"), "on_size_change")[1]({ width: 800, height }, cx);
+const anchorTops = (view, tab = "limits") => byId(view, `usage-window-${tab}`).kids.slice(1).map((a) => a.calls.find(([k]) => k === "top")[1]);
+const reveals = (view, tab) => anchorTops(view, tab)[scrolled.at(-1) - 1];
+
+test("Up, Down, Page Up and Page Down move the view from where it stands now, also after a wheel scroll", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 500, h: 300, c: 2000 };
+  measure(view, cx, area.c);
+  const after = (key) => {
+    press(view, cx, key);
+    const top = reveals(view);
+    return key === "down" || key === "pagedown" ? top - area.h + 1 : top;
+  };
+  const down = after("down");
+  assert.ok(down > area.y && down < area.y + area.h / 2, `down to ${down}`);
+  const up = after("up");
+  assert.ok(up < area.y && up > area.y - area.h / 2, `up to ${up}`);
+  const pageDown = after("pagedown");
+  assert.ok(pageDown > area.y + area.h / 2 && pageDown <= area.y + area.h, `page down to ${pageDown}`);
+  const pageUp = after("pageup");
+  assert.ok(pageUp < area.y - area.h / 2 && pageUp >= area.y - area.h, `page up to ${pageUp}`);
+  area.y = 1200;
+  assert.ok(after("down") > 1200);
+});
+
+test("Home and End go to the very top and the very bottom", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 500, h: 300, c: 2000 };
+  measure(view, cx, area.c);
+  press(view, cx, "home");
+  assert.equal(reveals(view), 0);
+  press(view, cx, "end");
+  assert.equal(reveals(view), area.c - 1);
+});
+
+test("every part of a card taller than the panel can be scrolled into view", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 0, h: 120, c: 1000 };
+  measure(view, cx, area.c);
+  const tops = anchorTops(view);
+  assert.equal(tops[0], 0);
+  assert.equal(tops.at(-1), area.c - 1);
+  for (let i = 1; i < tops.length; i++) assert.ok(tops[i] - tops[i - 1] < area.h, `a gap of ${tops[i] - tops[i - 1]}`);
+  for (const a of byId(view, "usage-window-limits").kids.slice(1)) assert.ok(call(a, "absolute"));
+});
+
+test("at the bottom, Down stays at the bottom", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 1700, h: 300, c: 2000 };
+  measure(view, cx, area.c);
+  press(view, cx, "down");
+  assert.equal(reveals(view), area.c - 1);
+});
+
+test("no email, label, organization, folder or machine name is ever written to shared state, though the window shows them", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies.studio = answer([codex({ label: "remote-coder" })]);
+  given = { headless: true };
+  const { view: block, cx } = await start();
+  block.render();
+  block.tick(cx, true);
+  await cx.settle();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  const drawn = flat(view.render().node).join("\n");
+  const secrets = ["m@example.com", "Acme Inc", "studio", "remote-coder", "remotecoder@example.com"];
+  for (const secret of secrets) assert.ok(drawn.includes(secret), `the window does not show ${secret}`);
+  assert.deepEqual([...new Set(sharedValues.map((v) => JSON.parse(v)[0]))].sort(), ["usage.changed", "usage.rings"]);
+  for (const value of sharedValues) for (const secret of [...secrets, "/Users/m"]) assert.ok(!value.includes(secret), `${secret} reached shared state: ${value}`);
+});
+
+test("with no block running, the window says the machines are not checked yet", async () => {
+  live.copies.clear();
+  live.windows.clear();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-notices")), ["Not checked yet"]);
+});
+
+const click = async (view) => call(byId(view, "usage-local:a0-cell"), "on_click")[1]({}, context());
+const openCopy = (id) => {
+  const keep = given;
+  const copy = openWin(id);
+  given = keep;
+  return copy;
+};
+
+test("opening the window again closes the Usage window that is open now, by the id it has", async () => {
+  const { view } = await start({ expanded: false });
+  await click(view);
+  openCopy("overlay-1");
+  await click(view);
+  assert.deepEqual(opened(), [WINDOW, { closed: "overlay-1" }, WINDOW]);
+});
+
+test("after a source reload, the open window still names itself, so opening again closes it and no second dialog stacks", async () => {
+  const { view } = await start({ expanded: false });
+  await click(view);
+  live.windows.clear();
+  openCopy("overlay-1");
+  const reloaded = await start({ expanded: false });
+  await click(reloaded.view);
+  assert.deepEqual(opened(), [WINDOW, { closed: "overlay-1" }, WINDOW]);
+});
+
+test("a window that closed itself, or that Herdr closed, is never closed again by the next opening", async () => {
+  const { view } = await start({ expanded: false });
+  const self = openCopy("overlay-7");
+  press(self.view, self.cx, "escape");
+  const herdr = openCopy("overlay-8");
+  await herdr.view.close();
+  overlays.length = 0;
+  await click(view);
+  assert.deepEqual(opened(), [WINDOW]);
+});
+
+test("no dialog id is kept in local storage or shared state, so after a restart nothing stale can be closed", async () => {
+  const { view } = await start({ expanded: false });
+  await click(view);
+  openCopy("overlay-1");
+  assert.ok(![...store.values()].some((v) => v.includes("overlay-1")), JSON.stringify([...store]));
+  assert.ok(!sharedValues.some((v) => v.includes("overlay-1")));
+  live.windows.clear();
+  overlays.length = 0;
+  const restarted = await start({ expanded: false });
+  await click(restarted.view);
+  assert.deepEqual(opened(), [WINDOW]);
+});
+
+test("during herdr-app check the window copy registers no id", async () => {
+  isChecking = true;
+  openCopy("overlay-3");
+  assert.equal(live.windows.size, 0);
+});
+
+test("the scroll markers follow the tab's own content when cards go away, whatever extent the area reported before", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 0, h: 300, c: 5000 };
+  measure(view, cx, 2000);
+  assert.equal(anchorTops(view).at(-1), 1999);
+  const before = cx.notified;
+  measure(view, cx, 500);
+  assert.equal(cx.notified, before + 1);
+  assert.equal(anchorTops(view).at(-1), 499);
+  press(view, cx, "end");
+  assert.equal(reveals(view), 499);
+});
+
+test("after a switch from a long tab to a short one, the scroll markers follow the short tab", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 0, h: 300, c: 5000 };
+  measure(view, cx, 2000);
+  pick(view, cx, "projects");
+  assert.deepEqual(anchorTops(view, "projects"), [0]);
+  measure(view, cx, 60);
+  assert.equal(anchorTops(view, "projects").at(-1), 59);
+  press(view, cx, "end");
+  assert.equal(reveals(view, "projects"), 59);
+  pick(view, cx, "limits");
+});
+
+test("two openings with no window copy started in between leave one window", async () => {
+  const { view } = await start({ expanded: false });
+  await click(view);
+  await click(view);
+  assert.deepEqual(opened(), [WINDOW, { closed: "overlay-1" }, WINDOW]);
+});
+
+test("the usage.window command reaching two copies of the block leaves one window", async () => {
+  await start({ expanded: false });
+  await start({ expanded: false });
+  assert.equal(commands.length, 2);
+  for (const send of commands.splice(0)) send("window");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(opened(), [WINDOW, { closed: "overlay-1" }, WINDOW]);
+});
+
+test("near the top, Up and Page Up reach the very top", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 30, h: 300, c: 2000 };
+  measure(view, cx, area.c);
+  press(view, cx, "up");
+  assert.equal(reveals(view), 0);
+  area.y = 200;
+  press(view, cx, "pageup");
+  assert.equal(reveals(view), 0);
+});
+
+test("of two copies checked at the same moment, the window shows the one with the later recheck, in either draw order", async () => {
+  for (const order of [["one", "two"], ["two", "one"]]) {
+    live.copies.clear();
+    store.clear();
+    given = {};
+    replies[""] = answer([claude()]);
+    const one = await start();
+    const two = await start();
+    assert.equal(two.view.state[""].at, one.view.state[""].at);
+    now += 60_000;
+    replies[""] = { code: 1, stdout: "", stderr: "boom\n" };
+    two.view.tick(two.cx, true);
+    await two.cx.settle();
+    const copies = { one, two };
+    for (const name of order) copies[name].view.render();
+    const { view } = openWin();
+    pick(view, context(), "limits");
+    assert.match(flat(byId(view, "win-notices"))[0], /boom/, order.join(" then "));
+    assert.deepEqual(call(byId(view, "win-usage-local:a0-figures"), "opacity"), ["opacity", 0.5]);
+  }
+});
+
+test("the window shows the newer figures also when the newer copy registers first", async () => {
+  const older = await start();
+  now += 60_000;
+  const fresher = claude().usage.limits.map((l, i) => (i === 0 ? { ...l, usedPercent: 70 } : l));
+  replies[""] = answer([claude({ usage: { ...claude().usage, limits: fresher } })]);
+  const newer = await start();
+  newer.view.tick(newer.cx, true);
+  await newer.cx.settle();
+  live.copies.clear();
+  newer.view.render();
+  older.view.render();
+  assert.deepEqual([...live.copies.keys()], [newer.view, older.view]);
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "70%"]);
+});
+
+test("a card from a good check is not shown fainter", async () => {
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(call(byId(view, "win-usage-local:a0-figures"), "opacity"), ["opacity", 1]);
+});
+
+test("a tab change starts at the top, by click and by key, and choosing the current tab again leaves the view where it is", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  scrolled.length = 0;
+  pick(view, cx, "projects");
+  assert.deepEqual(scrolled, [1]);
+  press(view, cx, "right");
+  assert.deepEqual(scrolled, [1, 1]);
+  pick(view, cx, "trends");
+  cx.handles[3].focus();
+  press(view, cx, "enter");
+  assert.deepEqual(scrolled, [1, 1]);
+  pick(view, cx, "limits");
+});
+
+test("at zoom 2, a rows height reported in window pixels gives markers that end at the content's own end, and End reaches it", async () => {
+  look = { zoom: 2 };
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 0, h: 300, c: 5000 };
+  measure(view, cx, 2000);
+  assert.equal(anchorTops(view).at(-1), 999);
+  press(view, cx, "end");
+  assert.equal(reveals(view), 999);
 });

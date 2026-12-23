@@ -85,15 +85,48 @@ panels from made-up names and figures.
   reset text, or null when the account has no such window open. Codex's
   per-model and code review windows count as neither. Shared values persist and every mod can read them, so the entries
   carry no email, account label, organization or machine name.
+- Hands its figures to its own Usage window in memory, never through shared
+  state. It shares only a count under `usage.changed`, which goes up when its
+  figures change, so an open window redraws. The count names no account and
+  no machine.
 - With `"props": { "headless": true }` on its block, it still asks every
   machine and shares the ring entries, but draws nothing and never resizes
   its block. Give that block `"size": { "px": 0 }`.
+- Another mod opens the Usage window with `run("usage.window")`, also while
+  the block is headless. A key in `keys.json` can do the same with
+  `"usage.window"`.
+
+## The Usage window
+
+A dialog in the middle of Herdr, 880 by 640 pixels, or smaller so that it
+fits inside a small Herdr window. It dims the window behind it. Escape, the
+round close button, or a click beside it closes it. Its content scrolls.
+
+- **Top bar:** the title "Usage" at the left, the tabs Limits, Projects and
+  Trends in the middle, and the close button at the right. The window opens
+  on the tab chosen last while Herdr runs.
+- **Limits:** a line for each machine that cannot be read, then one card per
+  account, two to a row, or one in a narrow window. A card has the account's
+  logo, title and label, its plan in a pill, the machines it is on, its email
+  address and the apps that use it. Then its reason when it failed, and each
+  other machine's reason. Then one block per limit: its name and percent, a
+  bar in the limit's color, and when it resets. Credits come last. Figures
+  kept from an earlier check show fainter.
+- **Projects and Trends:** a line that says their figures are not available
+  yet.
+- **Keyboard:** the window takes the keyboard when it opens. Tab moves
+  between the tabs and the close button, and Enter or Space uses the one in
+  focus. Left and Right change the tab. Up and Down scroll a short step and
+  Page Up and Page Down about a screen, from wherever the view stands, also
+  after a wheel scroll. Home and End go to the top and the bottom. Escape
+  closes the window. Each tab, the close button,
+  each card and each bar has a spoken label.
 
 ## Usage history
 
 `scan.py` adds up token, time and cost figures from the records the agents
-keep on disk. Nothing shows them yet: the usage window that will draw them
-is still being built.
+keep on disk. Nothing shows them yet. The Usage window's Projects and Trends
+tabs, which will draw them, say their figures are not available yet.
 
 - It reads Claude Code's and Codex's session logs and OpenCode's database.
   Cursor, GitHub Copilot, Grok, Kiro, Kimi and Pi keep no token records it
@@ -124,8 +157,10 @@ is still being built.
 
 ## What each row means
 
-The block starts folded. Click the "Usage" header or any mark to unfold it,
-and click the header again to fold it. The block remembers the choice.
+The block starts folded. Click the "Usage" header to unfold it, and click it
+again to fold it. The block remembers the choice. Click a mark in the folded
+row, a card in the unfolded list, or a row on the narrow rail to open the
+Usage window.
 
 The block sets its own height. Folded, it is as tall as its header and its
 rows of marks, and the lists above it take the rest of the sidebar. Unfolded,
