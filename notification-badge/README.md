@@ -6,14 +6,15 @@ A [Herdr](https://herdr.dev) mod for macOS that tells you when an agent needs yo
 
 The preview shows a light-mode `Claude Code needs you` banner, a dark-mode `Codex finished` banner, and Herdr's Dock icon with a badge of 2. It is an illustration with made-up project names, drawn from Herdr's app icon, not a screen capture.
 
-- **Dock badge:** the number of top-level agents in status `blocked`. It refreshes every 2 seconds and goes away at zero.
+- **Dock badge:** the number of top-level agents in status `blocked`, agent chats that need you included. It refreshes every 2 seconds and goes away at zero.
 - **Needs you:** a banner when a top-level agent turns `blocked`, or first shows up already `blocked`, while Herdr's window is not active.
 - **Finished:** a banner when an agent stops working while Herdr's window is not active.
 - **Herdr active:** no banners of either kind. Herdr shows its own toast then. An alert that comes up while Herdr is active is dropped. It does not post later when you switch away. An agent that still needs you stays on the Dock badge.
+- **Agent chats:** an `agent-chat` pane counts, alerts and jumps like a terminal agent. Its status comes from the chat's host terminal, which has no pane of its own. The banner reads `Agent chat needs you` or `Agent chat finished`. A chat counts once, even when its host also shows as an agent.
 - **Sub-agents:** never count and never alert.
 - **At start:** agents that already need you count on the badge but get no banner.
 - **Banner text:** for example `Claude Code needs you`, then `api › Tab 2`, then the conversation title. No images.
-- **Click:** shows that agent in Herdr.
+- **Click:** shows that agent in Herdr. For a chat, it shows the chat's pane.
 - **Dock icon:** when Herdr comes to the front while the badge shows a count, Herdr shows the first agent that needs you. First means first in Herdr's own order: space, then tab, then pane. Switching to Herdr with Cmd-Tab, or any other way, does the same while an agent needs you.
 - **No jump:** when no agent needs you, or within a second of a banner click. There is also no jump when the tab on screen holds an agent that needs you, or an agent whose banner is still up. So a banner click always shows its own agent, and the agent that needs you stays on the badge. The jump happens once each time Herdr comes to the front.
 - **Removal:** when the agent's status changes again, or the agent closes, its banner leaves Notification Center.
@@ -24,7 +25,7 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
 
 ## What it runs
 
-It runs programs. It makes no network requests and writes no files. From Herdr it reads only the lists of agents and terminals, the focus and the window state. It runs one Herdr command, `agent.focus`, to show the first agent that needs you.
+It runs programs. It makes no network requests and writes no files. From Herdr it reads only the lists of agents, terminals, panes and spaces, the shared `agent-chat.hosted` record, the focus and the window state. It runs two Herdr commands to show the first agent that needs you: `agent.focus` for a terminal agent and `pane.focus` for a chat.
 
 - The two notifier copies in its folder, when you have built them.
 - `terminal-notifier` from Homebrew, when installed.
@@ -88,7 +89,7 @@ The first time a copy is not allowed to notify, the mod launches it once so macO
 ## Tests
 
 ```sh
-node --test tests/watch.test.mjs tests/banner.test.mjs
+node --test tests/watch.test.mjs tests/banner.test.mjs tests/chats.test.mjs
 ```
 
 To build the mod again from a description, read [RECIPE.md](RECIPE.md).

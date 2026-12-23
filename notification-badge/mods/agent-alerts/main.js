@@ -1,5 +1,6 @@
 import { View, div } from "gpui-kit";
-import { agents, terminals, focused, window, exec, run, appHome, setBadge, checking } from "herdr";
+import { agents, terminals, panes, spaces, shared, focused, window, exec, run, appHome, setBadge, checking } from "herdr";
+import { HOSTED, chatAgents, withChats } from "./chats.js";
 import { badgeText, bannerFocus, compare, jumpTo, movedOn, needsYou } from "./watch.js";
 import { askOnce, clickCommand, deliver, groupOf, notifierArgs, rememberSenders, removeEverywhere } from "./banner.js";
 
@@ -39,8 +40,8 @@ export default class AgentAlerts extends View {
     if (!this.live()) return;
     let badge, result, target;
     try {
-      const list = agents();
       const terms = terminals();
+      const list = withChats(agents(), chatAgents({ panes: panes(), terminals: terms, hosted: shared(HOSTED), spaces: spaces() }));
       const win = window();
       const focus = focused();
       const now = Date.now();
@@ -66,9 +67,9 @@ export default class AgentAlerts extends View {
     }
   }
 
-  jump(address) {
+  jump([command, args]) {
     try {
-      run("agent.focus", { terminal: address });
+      run(command, args);
     } catch {}
   }
 
@@ -90,7 +91,7 @@ export default class AgentAlerts extends View {
 
   async post(alert) {
     const herdrApp = await this.herdrApp();
-    const args = notifierArgs(alert, herdrApp && clickCommand(herdrApp, alert.address));
+    const args = notifierArgs(alert, herdrApp && clickCommand(herdrApp, alert.focus));
     const launch = (bundle) => exec("/usr/bin/open", ["-n", bundle, "--args", ...args], { timeout: TIMEOUT });
     const sent = await deliver({
       dark: await this.dark(),
