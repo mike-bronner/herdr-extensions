@@ -1,12 +1,15 @@
 export const ANSWER = "join-space.answer";
 export const ASKING = "join-space.asking";
 export const MOVING = "join-space.moving";
+export const ALIVE = "join-space.alive";
 export const WINDOW = 5000;
 export const WAIT = 5000;
 export const FRESH = 60_000;
 export const KEEP_WAIT = 10_000;
 export const TRIES = 3;
-export const ASK_LIMIT = 600_000;
+export const LINGER = 300_000;
+export const BEAT = 3000;
+export const DEAD = 10_000;
 
 export const under = (top, cwd) => cwd === top || cwd.startsWith(top.endsWith("/") ? top : `${top}/`);
 

@@ -113,6 +113,10 @@ export function literal(text) {
   return paragraphs.filter((lines) => lines.length).map((lines) => lines.join("\\\n")).join("\n\n");
 }
 
+export function literalLines(lines) {
+  return Array.isArray(lines) ? lines.map((line) => literal(line) || LEAD[" "]).join("\\\n") : "";
+}
+
 export const PICTURE = /\.(png|jpe?g|gif|webp|svg)$/i;
 const IMAGE_LINE = /^ {0,3}!\[[^\]]*\]\((?:<([^<>\n]+)>|([^\s()<>]+))(?:\s+"[^"\n]*")?\)\s*$/;
 

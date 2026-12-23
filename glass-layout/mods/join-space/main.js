@@ -1,11 +1,16 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { checking, closeOverlay, exec, focused, home, machines, notify, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme, window } from "herdr";
-import { ANSWER, ASKING, ASK_LIMIT, FRESH, KEEP_WAIT, MOVING, TRIES, WAIT, WINDOW, Watch, holders, keepSpace, shape, shown } from "./watch.js";
+import { ALIVE, ANSWER, ASKING, BEAT, DEAD, FRESH, KEEP_WAIT, LINGER, MOVING, TRIES, WAIT, WINDOW, Watch, holders, keepSpace, shape, shown } from "./watch.js";
 
 const TICK = 1000;
 const WIDTH = 460;
 const stop = (_e, cx) => cx.stop_propagation();
+const ready = (machine) => machines().some((m) => (m.name ?? null) === (machine ?? null) && m.layout === "ready");
+const freshMove = (now) => {
+  const move = shared(MOVING);
+  return Boolean(move) && now - move.at <= FRESH;
+};
 
 async function topOf(cwd, machine) {
   try {
@@ -25,6 +30,10 @@ export default class JoinSpace extends View {
       this.handle.focus();
       this.at = "move";
       this.answered = false;
+      if (checking()) return;
+      const beat = () => setShared(ALIVE, { ask: this.ask, at: Date.now() });
+      cx.timer.every(BEAT, beat);
+      beat();
       return;
     }
     this.watch = new Watch();
@@ -46,18 +55,24 @@ export default class JoinSpace extends View {
 
   hear(now) {
     const asking = shared(ASKING);
-    if (asking && now - asking.at > ASK_LIMIT) setShared(ASKING, null);
+    if (asking) {
+      const alive = shared(ALIVE);
+      if (now - Math.max(asking.at, alive?.ask === asking.ask ? alive.at : 0) > DEAD) setShared(ASKING, null);
+    }
     const answer = shared(ANSWER);
     if (!answer || answer.done) return;
+    const fresh = now - answer.at <= FRESH;
+    if (answer.choice === "move" && fresh && !ready(answer.machine)) return;
     setShared(ANSWER, { ...answer, done: true });
     if (shared(ASKING)?.ask === answer.ask) setShared(ASKING, null);
     if (answer.choice !== "move") return;
-    if (now - answer.at > FRESH) notify({ title: `${answer.name} stays its own space`, body: "Move was chosen more than a minute before Join space could act on it, so nothing moved.", level: "info" });
-    else this.start(answer, now);
+    if (fresh) return this.start(answer, now);
+    const own = spaces().find((s) => s.id === answer.space);
+    if (own) notify({ title: `${own.name} stays its own space`, body: "Move was chosen more than a minute before Join space could act on it, so nothing moved.", level: "info" });
   }
 
   consider(cx, list, now) {
-    const all = panes(), terms = terminals(), focus = focused(), win = window(), asking = shared(ASKING);
+    const all = panes(), terms = terminals(), focus = focused(), win = window(), busy = shared(ASKING) || freshMove(now);
     for (const [id, at] of this.watch.pending) {
       const space = list.find((s) => s.id === id);
       const found = shape(space, all, terms);
@@ -65,7 +80,7 @@ export default class JoinSpace extends View {
         this.watch.pending.delete(id);
         continue;
       }
-      if (found === "none" || asking || this.looking || !shown(space, focus, win)) continue;
+      if (found === "none" || busy || this.looking || !shown(space, focus, win)) continue;
       this.watch.pending.delete(id);
       this.looking = true;
       cx.spawn(async () => {
@@ -88,8 +103,7 @@ export default class JoinSpace extends View {
     if (!target) return;
     const now = spaces(), still = now.find((s) => s.id === space.id), same = shape(still, panes(), terminals());
     if (!still || !now.some((s) => s.id === target.id) || same === "many" || (same !== "none" && same.terminal !== pane.terminal)) return;
-    const moving = shared(MOVING);
-    if (same === "none" || shared(ASKING) || (moving && Date.now() - moving.at <= FRESH) || !shown(still, focused(), window())) {
+    if (same === "none" || shared(ASKING) || freshMove(Date.now()) || !shown(still, focused(), window())) {
       this.watch.pending.set(space.id, at);
       return;
     }
@@ -110,49 +124,58 @@ export default class JoinSpace extends View {
       return;
     }
     const old = shared(MOVING);
-    if (old) this.end(old, old.parked);
+    if (old) this.end(old);
     const { terminal, tab, space, target, machine, top, name, at } = answer;
-    setShared(MOVING, { terminal, tab, space, target, machine, top, name, at: Math.min(at, now), tries: 0, triedAt: null, parked: false, made: false, opened: false });
+    setShared(MOVING, { terminal, tab, space, target, machine, top, name, at: Math.min(at, now), tries: 0, triedAt: null, made: false, opened: false });
     run("space.select", { id: target });
     run("terminal.park", { terminal });
   }
 
-  end(move, stranded) {
+  end(move) {
     setShared(MOVING, null);
-    if (stranded) notify({ title: "A terminal runs without a pane", body: `Join space could not give the terminal of ${move.name} a pane. Click to see it and keep it in a tab.`, level: "warning", action: { name: "terminal.peek", args: { terminal: move.terminal } } });
+    const from = move.name ? `from ${move.name} ` : "";
+    if (!ready(move.machine)) {
+      notify({ title: "A terminal may have no pane", body: `The terminal ${from}was being moved when its machine could not be reached. Once the machine is back, check whether the terminal has a pane.`, level: "warning" });
+      return;
+    }
+    if (!terminals().some((t) => t.address === move.terminal && t.state === "live") || panes().some((p) => p.terminal === move.terminal)) return;
+    const room = spaces().some((s) => (s.machine ?? null) === (move.machine ?? null));
+    notify({ title: "A terminal runs without a pane", body: room ? `The terminal ${from}has no pane. Click to see it and keep it in a tab.` : `The terminal ${from}has no pane. Click to see it. To keep it in a tab, open a space on its machine first.`, level: "warning", action: { name: "terminal.peek", args: { terminal: move.terminal } } });
   }
 
   tend(now) {
     const move = shared(MOVING);
-    const fresh = now - move.at <= FRESH;
-    const save = (patch) => setShared(MOVING, { ...move, ...patch });
-    if (!machines().some((m) => (m.name ?? null) === (move.machine ?? null) && m.layout === "ready")) {
-      if (!fresh) this.end(move, move.parked);
+    const age = now - move.at;
+    if (!ready(move.machine)) {
+      if (age > LINGER) this.end(move);
       return;
     }
-    if (!terminals().some((t) => t.address === move.terminal && t.state === "live")) return this.end(move, false);
     const pane = panes().find((p) => p.terminal === move.terminal);
-    if (pane) {
-      const moved = pane.tab !== move.tab;
-      if (moved && fresh) {
+    const alive = terminals().some((t) => t.address === move.terminal && t.state === "live");
+    if (!alive || (pane && pane.tab !== move.tab)) {
+      if (alive && age <= FRESH) {
         run("tab.select", { id: pane.tab });
         run("pane.focus", { pane: pane.pane });
       }
-      if (moved || !fresh) this.end(move, false);
+      return this.end(move);
+    }
+    if (pane) {
+      if (age > LINGER) this.end(move);
       return;
     }
-    if (!move.parked && !fresh) return this.end(move, false);
-    const list = spaces();
-    const to = fresh ? keepSpace(move, list) : list.find((s) => s.active && (s.machine ?? null) === (move.machine ?? null) && s.id !== move.space);
+    if (age > FRESH || move.tries >= TRIES) {
+      if (age > FRESH || now - move.triedAt >= KEEP_WAIT) this.end(move);
+      return;
+    }
+    const to = keepSpace(move, spaces());
     if (move.triedAt !== null && now - move.triedAt < KEEP_WAIT && !(move.opened && to)) return;
-    if (move.tries >= TRIES || (!fresh && !to)) return this.end(move, true);
     if (!to) {
       if (!move.made) run("space.new", { machine: move.machine ?? "", folder: move.top, focus: true });
     } else {
       if (!to.active) run("space.select", { id: to.id });
       run("terminal.keep", { terminal: move.terminal, place: "tab" });
     }
-    save({ parked: true, tries: move.tries + 1, triedAt: now, made: move.made || !to, opened: !to });
+    setShared(MOVING, { ...move, tries: move.tries + 1, triedAt: now, made: move.made || !to, opened: !to });
   }
 
   reply(choice) {

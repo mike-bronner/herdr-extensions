@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, FAILURE_LIMIT, FAILURE_LINES, PAGE, WINDOW, activity, callState, failureOf, ranState, tookText, allot, imagePaths, localImage, palette, say, fenced, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, literal, bubbleOf, fills, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
+import { DETAIL_LIMIT, DETAIL_LINES, RESULT_LIMIT, RESULT_LINES, DONE_MS, FAILED_MS, FAILURE_LIMIT, FAILURE_LINES, PAGE, WINDOW, activity, callState, failureOf, ranState, tookText, allot, imagePaths, localImage, palette, say, fenced, pieces, crewLine, crewSummary, costText, duration, tokenText, atEnd, follow, complete, iconOf, indexOf, inert, keyAction, literal, literalLines, bubbleOf, fills, rawOf, rows, statusText, step, utf8Length, detailView, bounded, codeFence, outputView, ranWith, windowStart } from "../mods/agent-chat/panel.js";
 
 const HOME = "/home/me";
 
@@ -943,4 +943,11 @@ test("literal keeps each line break as a hard break, a blank line as a paragraph
 
 test("literal gives nothing for blank or non-text input", () => {
   for (const value of ["", "  \n\t\n", null, undefined, 3, {}]) assert.equal(literal(value), "", JSON.stringify(value));
+});
+
+test("literalLines keeps every line as its own hard-broken line, a blank one as a space, with each line escaped as literal escapes it", () => {
+  assert.equal(literalLines(["a *b*", "", "  c", "\t"]), `${literal("a *b*")}\\\n&#32;\\\n${literal("  c")}\\\n&#32;`);
+  assert.equal(literalLines(["only"]), "only");
+  assert.equal(literalLines([]), "");
+  for (const value of [null, undefined, "text", 3]) assert.equal(literalLines(value), "", JSON.stringify(value));
 });

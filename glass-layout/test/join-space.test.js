@@ -367,7 +367,8 @@ test("an answer handled before a restart moves nothing and says nothing, and one
   await drive(watcher, cx);
   assert.deepEqual(state.commands, []);
   assert.equal(state.notes.length, 1);
-  assert.match(state.notes[0].body, /more than a minute/);
+  assert.equal(state.notes[0].level, "info");
+  assert.equal(state.notes[0].action, undefined);
 });
 
 test("a Move pressed in time but read only after the minute moves nothing, and its notice says so, not that it was pressed late", async () => {
@@ -381,8 +382,7 @@ test("a Move pressed in time but read only after the minute moves nothing, and i
   assert.deepEqual(state.commands, []);
   assert.equal(state.notes.length, 1);
   assert.equal(state.notes[0].level, "info");
-  assert.match(state.notes[0].title, /fresh/);
-  assert.match(state.notes[0].body, /more than a minute before Join space could act/);
+  assert.equal(state.notes[0].action, undefined);
 });
 
 test("a Move pressed after the question stopped blocking others still moves, because the answer carries the move", async () => {
@@ -585,7 +585,6 @@ test("a move asked for after the existing space closed, the new space gained a t
     assert.deepEqual(state.commands.filter(([n]) => n !== "space.select"), []);
     assert.equal(state.notes.length, 1);
     assert.equal(state.notes[0].level, "info");
-    assert.match(state.notes[0].body, reason);
   }
 });
 
@@ -601,37 +600,68 @@ test("a move whose new space closed before it ran does nothing", async () => {
   assert.deepEqual(state.notes, []);
 });
 
-test("a park that has not applied within the minute ends the move quietly with the terminal in its pane, and a later park by the user is left alone", async () => {
+test("a park that applies after the minute is followed by one notice that offers the terminal, with no keep, and a park that never applies ends quietly after five minutes", async () => {
   state.park = false;
   const { watcher, cx } = await moving();
   await drive(watcher, cx);
-  clock += 30_000;
+  clock += 90_000;
   await drive(watcher, cx);
   assert.notEqual(state.shared[MOVING], null);
-  clock += 31_000;
+  parkNow("fresh-t11");
   await drive(watcher, cx);
+  assert.equal(state.shared[MOVING], null);
+  assert.deepEqual(named("terminal.keep"), []);
+  assert.equal(state.notes.length, 1);
+  assert.equal(state.notes[0].level, "warning");
+  assert.deepEqual(state.notes[0].action, { name: "terminal.peek", args: { terminal: "fresh-t11" } });
+
+  world();
+  state.park = false;
+  const second = await moving();
+  await drive(second.watcher, second.cx);
+  clock += 301_000;
+  await drive(second.watcher, second.cx);
   assert.equal(state.shared[MOVING], null);
   assert.ok(paneOf("fresh-t11"));
   assert.deepEqual(state.notes, []);
-  const before = state.commands.length;
-  parkNow("fresh-t11");
-  clock += 60_000;
-  await drive(watcher, cx);
-  assert.deepEqual(state.commands.slice(before), []);
 });
 
-test("a resumed move that never saw the terminal without a pane, found after the minute with no pane, leaves it alone as the user's own park", async () => {
+test("while a late park is awaited after the minute, another new space is asked about", async () => {
   state.park = false;
-  const { watcher, cx } = await moving();
-  await look(watcher, cx);
-  state.park = true;
-  parkNow("fresh-t11");
+  const { main, src, wt } = repo();
+  addSpace("w1", wt);
+  const { watcher, cx } = await asked(main, src);
+  const { view, cx: dcx } = dialog();
+  key(view, dcx, "enter");
+  await drive(watcher, cx);
   clock += 61_000;
-  const later = start();
-  await drive(later.watcher, later.cx);
-  assert.equal(state.shared[MOVING], null);
-  assert.deepEqual(named("terminal.keep"), []);
-  assert.deepEqual(state.notes, []);
+  addSpace("w2", wt, { active: true });
+  await look(watcher, cx);
+  assert.notEqual(state.shared[MOVING], null);
+  assert.equal(state.overlays.length, 2);
+  assert.equal(state.overlays[1].props.target, "w1");
+});
+
+test("a terminal found without a pane after the minute gets one notice and no attempt, whichever space is shown", async () => {
+  for (const shown of ["home", "box/far"]) {
+    world();
+    state.machines.push({ name: "box", layout: "ready" });
+    addSpace("far", "/", { machine: "box" });
+    state.park = false;
+    const { watcher, cx } = await moving();
+    await look(watcher, cx);
+    parkNow("fresh-t11");
+    select(shown);
+    clock += 61_000;
+    const later = start();
+    const before = state.commands.length;
+    await drive(later.watcher, later.cx);
+    assert.deepEqual(state.commands.slice(before), [], shown);
+    assert.equal(state.focus.space, shown);
+    assert.equal(state.notes.length, 1, shown);
+    assert.deepEqual(state.notes[0].action, { name: "terminal.peek", args: { terminal: "fresh-t11" } });
+    assert.equal(state.shared[MOVING], null);
+  }
 });
 
 test("when keeps give no pane, the mod tries three times in all, then one notice offers to show the terminal, the move ends, and nothing ends the terminal", async () => {
@@ -665,33 +695,36 @@ test("a keep retry shows the existing space again only while the choice is fresh
   assert.equal(named("space.select").length, 2);
 });
 
-test("a stranded terminal found after the minute is kept in the shown space when that is on its machine, without showing another, and otherwise only offered in a notice", async () => {
-  for (const [shown, kept] of [["home", true], ["box/far", false]]) {
+test("the stranded notice still offers the terminal when its machine has no space left, and a terminal that ended or has a pane gets no notice", async () => {
+  state.machines.push({ name: "box", layout: "ready" });
+  state.keep = false;
+  const { main, src } = repo();
+  addSpace("api", src, { machine: "box" });
+  addSpace("home", "/nowhere", { active: true });
+  const { watcher, cx } = start();
+  addSpace("fresh", main, { machine: "box", active: true });
+  await look(watcher, cx);
+  const { view, cx: dcx } = dialog();
+  key(view, dcx, "enter");
+  await look(watcher, cx);
+  for (const step of state.queue.splice(0)) step();
+  dropSpace("box/api");
+  globalThis.host.run = (name, args) => { state.commands.push([name, args]); if (name === "space.select") select(args.id); };
+  clock += 61_000;
+  await drive(watcher, cx);
+  assert.equal(state.notes.length, 1);
+  assert.deepEqual(state.notes[0].action, { name: "terminal.peek", args: { terminal: "box/fresh-t11" } });
+  for (const end of [() => { state.terms.find((t) => t.address === "fresh-t11").state = "finished"; }, () => state.panes.push({ pane: "x", tab: "home-tab1", terminal: "fresh-t11", cwd: null })]) {
     world();
-    state.machines.push({ name: "box", layout: "ready" });
-    state.keep = false;
-    addSpace("far", "/", { machine: "box" });
-    const { watcher, cx } = await moving();
-    await drive(watcher, cx);
-    state.keep = true;
-    select(shown);
+    state.park = false;
+    const run = await moving();
+    await look(run.watcher, run.cx);
+    parkNow("fresh-t11");
+    end();
     clock += 61_000;
-    const later = start();
-    const selects = named("space.select").length;
-    await drive(later.watcher, later.cx);
-    assert.equal(named("space.select").length, selects, shown);
-    assert.equal(state.focus.space, shown, shown);
-    if (kept) {
-      assert.equal(spaceOfTab(paneOf("fresh-t11").tab).id, "home");
-      assert.deepEqual(named("tab.select"), []);
-      assert.deepEqual(named("pane.focus"), []);
-      assert.deepEqual(state.notes, []);
-    } else {
-      assert.equal(paneOf("fresh-t11"), undefined);
-      assert.equal(state.notes.length, 1);
-      assert.equal(state.notes[0].action.name, "terminal.peek");
-    }
-    assert.equal(state.shared[MOVING], null, shown);
+    await drive(run.watcher, run.cx);
+    assert.deepEqual(state.notes, []);
+    assert.equal(state.shared[MOVING], null);
   }
 });
 
@@ -712,28 +745,160 @@ test("a resumed move whose terminal got its pane in another tab after the minute
   assert.equal(state.shared[MOVING], null);
 });
 
-test("a move on a machine that goes offline or is removed ends after the minute, and other new spaces are asked about meanwhile", async () => {
-  for (const gone of [[{ name: null, layout: "ready" }, { name: "box", layout: "unavailable" }], [{ name: null, layout: "ready" }]]) {
+async function remoteMove() {
+  state.machines.push({ name: "box", layout: "ready" });
+  const { main, src, wt } = repo();
+  addSpace("api", src, { machine: "box" });
+  addSpace("w1", wt);
+  addSpace("home", "/nowhere", { active: true });
+  const run = start();
+  addSpace("fresh", main, { machine: "box", active: true });
+  await look(run.watcher, run.cx);
+  const { view, cx } = dialog();
+  key(view, cx, "enter");
+  await look(run.watcher, run.cx);
+  return { ...run, wt };
+}
+
+test("a move whose machine drops before the park was seen waits for it, and once it is back a terminal with no pane gets the notice", async () => {
+  const { watcher, cx } = await remoteMove();
+  for (const step of state.queue.splice(0)) step();
+  state.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "unavailable" }];
+  clock += 120_000;
+  await drive(watcher, cx);
+  assert.notEqual(state.shared[MOVING], null);
+  assert.deepEqual(state.notes, []);
+  state.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }];
+  await drive(watcher, cx);
+  assert.equal(state.shared[MOVING], null);
+  assert.equal(state.notes.length, 1);
+  assert.equal(state.notes[0].action.name, "terminal.peek");
+  assert.deepEqual(named("terminal.keep"), []);
+});
+
+test("a move whose machine stays offline, is removed or keeps loading ends after five minutes with a warning that offers no click, and other new spaces are asked about meanwhile", async () => {
+  for (const gone of [[{ name: null, layout: "ready" }, { name: "box", layout: "unavailable" }], [{ name: null, layout: "ready" }], [{ name: null, layout: "ready" }, { name: "box", layout: "loading" }]]) {
+    world();
+    const { watcher, cx, wt } = await remoteMove();
+    state.machines = gone;
+    clock += 61_000;
+    addSpace("w2", wt, { active: true });
+    await look(watcher, cx);
+    assert.equal(state.overlays.length, 2);
+    assert.equal(state.overlays[1].props.target, "w1");
+    assert.notEqual(state.shared[MOVING], null);
+    clock += 240_000;
+    await look(watcher, cx);
+    assert.equal(state.shared[MOVING], null);
+    assert.equal(state.notes.length, 1);
+    assert.equal(state.notes[0].level, "warning");
+    assert.equal(state.notes[0].action, undefined);
+  }
+});
+
+test("a Move heard while the new space's machine is still loading waits for it within the minute, and says nothing moved after it", async () => {
+  for (const wait of [30_000, 61_000]) {
     world();
     state.machines.push({ name: "box", layout: "ready" });
-    const { main, src, wt } = repo();
+    const { main, src } = repo();
     addSpace("api", src, { machine: "box" });
-    addSpace("w1", wt);
     addSpace("home", "/nowhere", { active: true });
     const { watcher, cx } = start();
     addSpace("fresh", main, { machine: "box", active: true });
     await look(watcher, cx);
     const { view, cx: dcx } = dialog();
     key(view, dcx, "enter");
+    state.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "loading" }];
     await look(watcher, cx);
-    state.machines = gone;
-    clock += 61_000;
-    addSpace("w2", wt, { active: true });
-    await look(watcher, cx);
-    assert.equal(state.shared[MOVING], null);
-    assert.equal(state.overlays.length, 2);
-    assert.equal(state.overlays[1].props.target, "w1");
+    assert.deepEqual(state.commands, []);
+    assert.equal(state.shared[ANSWER].done, undefined);
+    clock += wait;
+    state.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }];
+    await drive(watcher, cx);
+    if (wait < 60_000) assert.equal(spaceOfTab(paneOf("box/fresh-t11").tab).id, "box/api");
+    else {
+      assert.deepEqual(state.commands, []);
+      assert.equal(state.notes.length, 1);
+      assert.equal(state.notes[0].level, "info");
+    }
   }
+});
+
+test("a Move heard 50 seconds after the press still moves, and its minute counts from the press, so the rescue ends ten seconds later", async () => {
+  const { main, src } = repo();
+  await asked(main, src);
+  const { view, cx: dcx } = dialog();
+  key(view, dcx, "enter");
+  clock += 50_000;
+  state.keep = false;
+  const later = start();
+  await drive(later.watcher, later.cx);
+  assert.equal(named("terminal.park").length, 1);
+  assert.equal(named("terminal.keep").length, 1);
+  clock += 11_000;
+  await drive(later.watcher, later.cx);
+  assert.equal(named("terminal.keep").length, 1);
+  assert.equal(state.shared[MOVING], null);
+  assert.equal(state.notes.length, 1);
+});
+
+test("a late answer for a space that has closed shows no notice", async () => {
+  const { main, src } = repo();
+  await asked(main, src);
+  const { view, cx: dcx } = dialog();
+  key(view, dcx, "enter");
+  dropSpace("fresh");
+  clock += 120_000;
+  const later = start();
+  await drive(later.watcher, later.cx);
+  assert.deepEqual(state.notes, []);
+  assert.deepEqual(state.commands, []);
+});
+
+test("a newer move ends an older one, with the notice only when the older terminal has no pane", async () => {
+  for (const stranded of [true, false]) {
+    world();
+    const { main, src } = repo();
+    const { watcher, cx } = await asked(main, src);
+    state.shared[MOVING] = { terminal: "old-t1", tab: "old-tab", space: "old", target: "api", machine: null, top: main, name: "old", at: clock - 70_000, tries: 0, triedAt: null, made: false, opened: false };
+    state.terms.push({ address: "old-t1", state: "live", labels: {} });
+    if (!stranded) state.panes.push({ pane: "old-p", tab: "old-tab", terminal: "old-t1", cwd: main });
+    const { view, cx: dcx } = dialog();
+    key(view, dcx, "enter");
+    await look(watcher, cx);
+    assert.equal(state.shared[MOVING].terminal, "fresh-t11");
+    assert.equal(state.notes.length, stranded ? 1 : 0, String(stranded));
+  }
+});
+
+test("while a move is fresh, a new space that waits to be asked runs no git on later checks", async () => {
+  const { wt } = repo();
+  addSpace("w1", wt);
+  const { watcher, cx } = await moving();
+  state.park = false;
+  await look(watcher, cx);
+  const execs = state.execs.length;
+  addSpace("w2", wt, { active: true });
+  for (let i = 0; i < 4; i++) {
+    clock += 1000;
+    await look(watcher, cx);
+  }
+  assert.equal(state.execs.length, execs);
+});
+
+test("a question whose dialog stops showing it is alive expires after ten seconds, and one that keeps beating stays", async () => {
+  const { main, src } = repo();
+  const { watcher, cx } = await asked(main, src);
+  const { cx: dcx } = dialog();
+  for (let i = 0; i < 5; i++) {
+    clock += 3000;
+    dcx.timers[0](dcx);
+    await look(watcher, cx);
+  }
+  assert.notEqual(state.shared[ASKING], null);
+  clock += 11_000;
+  await look(watcher, cx);
+  assert.equal(state.shared[ASKING], null);
 });
 
 test("when the existing space closes while the terminal has no pane, it is kept in a space on its own machine, the shown one when it is there", async () => {

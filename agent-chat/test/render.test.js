@@ -1055,3 +1055,159 @@ test("a drag that ended outside the row does not swallow the next press's click"
   drag.click();
   assert.ok(!drag.open());
 });
+
+const viewOf = (root, id) => textViews(root).find((each) => each.args[0] === id);
+const holderOf = (root, id) => descendants(root).find((node) => node.kids.includes(viewOf(root, id)));
+const asked = (id, extra) => ({ id, kind: "question", display: "expanded", status: "answered", summary: "Asked", questions: [question()], attached: [], ...extra });
+
+function cardViews(cards) {
+  const { view } = open(cards ? { cards } : {});
+  const float = byIdOf(view.render()).get("chat-cards-float");
+  const list = [asked("q-own", { answers: { "Which one?": "Mine" }, annotations: { "Which one?": { notes: "Why", preview: "pre" } } }), asked("q-no", { status: "declined", answers: undefined, result: "the user said:\nnot now" })];
+  const { byId } = drawCalls({ list, open: ["q-own", "q-no"] });
+  const { byId: closed } = drawCalls({ list: [asked("q-line", { answers: { "Which one?": "A" } })] });
+  return [...textViews(float), ...["row-q-own", "row-q-no"].flatMap((id) => textViews(byId.get(id))), ...textViews(closed.get("row-q-line"))];
+}
+
+test("the question and approval cards and answered question rows draw their text as selectable views that copy exactly the settled selection", () => {
+  const views = cardViews();
+  const ids = views.map((each) => each.args[0]);
+  const want = [
+    "card-md-toolu_1-asker", "card-md-toolu_1-header-0", "card-md-toolu_1-question-0", "card-md-toolu_1-label-0-0", "card-md-toolu_1-label-0-1", "card-md-toolu_1-description-0-0", "card-md-toolu_1-preview-0-0",
+    "card-md-toolu_p-asker", "card-md-toolu_p-title", "card-md-toolu_p-input-0", "card-md-toolu_p-rules",
+    "asked-md-q-own-0-header", "asked-md-q-own-0-question", "asked-md-q-own-0-label-0", "asked-md-q-own-0-description-0", "asked-md-q-own-0-own", "asked-md-q-own-0-note", "asked-md-q-own-0-preview", "asked-md-q-no-why", "asked-md-q-line-0-picks",
+  ];
+  for (const id of want) assert.ok(ids.includes(id), `${id} in ${JSON.stringify(ids)}`);
+  for (const each of views) {
+    assert.ok(each.calls.some(([name, value]) => name === "selectable" && value === true), each.args[0]);
+    assert.ok(each.calls.some(([name, value]) => name === "raw_html" && value === false), each.args[0]);
+    const cx = clipboard();
+    pick(each, "  ls -la\n| grep x ", cx);
+    assert.deepEqual(cx.copied, ["  ls -la\n| grep x "], each.args[0]);
+  }
+});
+
+test("a card's cleared or blank selection leaves the clipboard alone, and with copy_on_select off a card copies nothing", () => {
+  for (const each of cardViews()) {
+    const cx = clipboard();
+    for (const text of [undefined, "", "   ", "\n\t"]) pick(each, text, cx);
+    assert.deepEqual(cx.copied, [], each.args[0]);
+  }
+  reset({ settings: () => ({ copy_on_select: false }) });
+  const views = cardViews();
+  assert.ok(views.length > 0);
+  for (const each of views) {
+    const cx = clipboard();
+    pick(each, "word", cx);
+    assert.deepEqual(cx.copied, [], each.args[0]);
+  }
+});
+
+test("agent text in a card with Markdown or HTML in it is drawn as typed, at its old size and color", async () => {
+  const { literal, literalLines } = await import("../mods/agent-chat/panel.js");
+  const odd = { question: "Run `rm` *now*?", header: "<b>Go</b>", options: [{ label: "**Yes**", description: "[link](http://x) & more", preview: "# not a heading\n    indented" }, { label: "No" }] };
+  const command = "if true; then\n  echo *hi*\n\nfi";
+  const cards = [ask("q-odd", [odd]), approval({ request_id: "p-odd", tool_name: "Bash", input: { command, description: "Say <hi>" } })];
+  const { view } = open({ cards, answers: new Map() });
+  const root = view.render();
+  const textOf = (id) => viewOf(root, id).args[1];
+  assert.equal(textOf("card-md-q-odd-question-0"), literal(odd.question));
+  assert.equal(textOf("card-md-q-odd-header-0"), literal(odd.header));
+  assert.equal(textOf("card-md-q-odd-label-0-0"), literal("**Yes**"));
+  assert.equal(textOf("card-md-q-odd-description-0-0"), literal("[link](http://x) & more"));
+  assert.equal(textOf("card-md-q-odd-preview-0-0"), literal(odd.options[0].preview));
+  assert.equal(textOf("card-md-p-odd-input-0"), literalLines(command.split("\n")));
+  assert.equal(textOf("card-md-p-odd-input-1"), literalLines(["Say <hi>"]));
+  assert.ok(!viewOf(root, "card-md-p-odd-input-2"), "the command's lines share one view, so a selection can span them");
+  const has = (node, name, value) => node.calls.some(([n, v]) => n === name && v === value);
+  const sizes = [["question-0", 14, "foreground"], ["header-0", 11, "accent"], ["label-0-0", 13, "foreground"], ["description-0-0", 12, "muted"], ["preview-0-0", 12, "muted"]];
+  for (const [part, size, color] of sizes) {
+    const id = `card-md-q-odd-${part}`;
+    const holder = holderOf(root, id);
+    assert.ok(has(viewOf(root, id), "text_size", size) && has(holder, "text_size", size), id);
+    assert.ok(has(holder, "text_color", fullTheme[color]), id);
+  }
+  const box = holderOf(root, "card-md-q-odd-preview-0-0");
+  assert.ok(has(box, "font_family", "monospace") && has(box, "bg", fullTheme.background), "the preview keeps its monospace box");
+  assert.ok(has(holderOf(root, "card-md-p-odd-input-0"), "text_color", fullTheme.foreground), "a command keeps its color");
+});
+
+test("an approval's blank line keeps its own line, and an edit's removed and added lines each share a view in their own color", async () => {
+  const { literalLines } = await import("../mods/agent-chat/panel.js");
+  const cards = [approval({ request_id: "p-ed", tool_name: "Edit", input: { file_path: "/w/a.txt", old_string: "one\ntwo", new_string: "uno\n\ndos" } })];
+  const { view } = open({ cards, answers: new Map() });
+  const root = view.render();
+  const runs = [["/w/a.txt"], ["- one", "- two"], ["+ uno", "+ ", "+ dos"]];
+  runs.forEach((lines, n) => assert.equal(viewOf(root, `card-md-p-ed-input-${n}`).args[1], literalLines(lines), String(n)));
+  const color = (n) => holderOf(root, `card-md-p-ed-input-${n}`).calls.filter(([name]) => name === "text_color").at(-1)[1];
+  assert.deepEqual([0, 1, 2].map(color), [fullTheme.accent, fullTheme.blocked, palette(fullTheme).ok]);
+});
+
+function cardDrag(cards, answers) {
+  const { view } = open({ cards, answers });
+  const cx = { ...context(), ...clipboard(), spawned: 0, spawn() { cx.spawned += 1; } };
+  const handler = (id, name) => {
+    const node = byIdOf(view.render()).get(id);
+    assert.ok(node, `${id} is drawn`);
+    return node.calls.filter(([n]) => n === name).at(-1).at(-1);
+  };
+  return {
+    view,
+    down: (x, y) => handler("chat-cards-column", "on_mouse_down")({ button: "left", click_count: 1, position: { x, y }, modifiers: {} }, cx),
+    move: (x, y) => handler("chat-cards-float", "on_window_mouse_move")({ position: { x, y }, local_position: { x, y }, modifiers: {}, pressed_button: "left" }, cx),
+    click: (id) => handler(id, "on_click")({ click_count: 1, modifiers: {} }, cx),
+    cx,
+  };
+}
+
+const TARGETS = ["card-q-d-stop-1", "card-q-d-tab-1", "card-q-d-stop-2", "card-q-d-cancel", "card-p-d-allow", "card-p-d-deny", "card-p-d-note-row"];
+const dragCards = () => {
+  const two = () => ask("q-d", [question(), question({ question: "Second?" })]);
+  return cardDrag([two(), approval({ request_id: "p-d" })], new Map([["q-d", freshState(two())], ["p-d", freshApproval()]]));
+};
+const answersOf = (drag) => JSON.stringify([drag.cx.spawned, ...drag.view.answers.entries()]);
+
+test("a plain click on each option, tab and button changes the card's answer state, so the drag test below can see a click", () => {
+  for (const id of TARGETS) {
+    const drag = dragCards();
+    const was = answersOf(drag);
+    drag.down(10, 10);
+    drag.click(id);
+    assert.notEqual(answersOf(drag), was, id);
+  }
+});
+
+test("a drag that selects text on an option, a tab or a button picks, switches, answers and approves nothing, and the next plain click does", () => {
+  const drag = dragCards();
+  const was = answersOf(drag);
+  for (const id of TARGETS) {
+    drag.down(10, 10);
+    drag.move(40, 12);
+    drag.click(id);
+    assert.equal(answersOf(drag), was, id);
+  }
+  drag.down(10, 10);
+  drag.move(11, 11);
+  drag.click("card-q-d-stop-1");
+  assert.deepEqual(drag.view.answers.get("q-d").picks[0], [1], "a plain click with a small jitter still picks");
+  drag.down(10, 10);
+  drag.click("card-q-d-tab-1");
+  assert.equal(drag.view.answers.get("q-d").tab, 1, "a plain click still switches the tab");
+});
+
+test("a drag that ended off a card does not swallow the next press's click on it", () => {
+  const card = ask("q-e", [question()]);
+  const drag = cardDrag([card], new Map([["q-e", freshState(card)]]));
+  drag.down(10, 10);
+  drag.move(300, 300);
+  drag.down(10, 10);
+  drag.click("card-q-e-stop-0");
+  assert.deepEqual(drag.view.answers.get("q-e").picks[0], [0]);
+});
+
+test("the card's own answer field carries no selection copy", () => {
+  const { view } = open({ extra: { typing: { id: "toolu_1", q: 0 } } });
+  const card = byIdOf(view.render()).get("card-toolu_1-input");
+  assert.ok(card && descendants(card).some((node) => node.kind === "Input"), "the card's field is drawn");
+  assert.ok(!descendants(card).some((node) => node.calls.some(([name]) => name === "on_selection_change")));
+});
