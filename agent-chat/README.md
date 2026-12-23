@@ -232,11 +232,22 @@ that contract.
     and Down move one row at a time. They leave the text from its first or
     last row, or at once from its very start or end.
   - A saved draft, a message put back in the box, and pasted text show
-    each complete fenced block as a code block. The Markdown stays exactly
-    as it was: the language name, tilde fences, longer fences around
-    shorter ones, indented fences and blank lines around a block all come
-    back unchanged when the message is sent. A fence with no end stays
-    plain text, and so does a fence in a message that starts with `!`.
+    each complete fenced block as a code block. So does a complete fenced
+    block typed out by hand, such as one with tilde fences, once its
+    closing fence is typed. The Markdown stays exactly as it was: the
+    language name, tilde fences, longer fences around shorter ones,
+    indented fences, CRLF line endings and blank lines around a block all
+    come back unchanged when the message is sent.
+  - Some fences stay plain text: a fence with no end, a fence pair with no
+    line between them, and a fence that starts on a list item's line. The
+    list item's fence still ends at its closing fence, and Enter inside it
+    adds a line.
+  - A message that starts with `!` runs in a shell, so the box never draws
+    a block in it. When the message comes to start with `!` while blocks
+    are in the box, by typing, by Backspace, by paste or by a message put
+    back, the box turns back into plain text with every fence shown. Then
+    you see exactly what the shell runs. An Enter pressed before that
+    change sends nothing.
   - Backspace in an empty code block removes the block and puts the
     cursor back in the text where the block was.
   - The box keeps an unsent draft and its attachments for each session.

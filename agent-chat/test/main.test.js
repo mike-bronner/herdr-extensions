@@ -11149,6 +11149,134 @@ test("Backspace in an empty block joins the text above and below it, and a block
   assert.deepEqual(first.range, { start: 0, end: 0 });
 });
 
+test("Backspace in an empty block with empty text on both sides leaves one empty text line with the cursor in it and no draft", async () => {
+  const { view, cx } = await sessionPane();
+  const [first, code, below] = await opened(view, cx, "```");
+  assert.equal(keyPress("backspace", cx, code), "list");
+  assert.deepEqual(blockShape(view), [["text", ""]]);
+  assert.equal(view.box.value(), "");
+  assert.deepEqual([first.released, code.released, below.released], [false, true, true]);
+  assert.deepEqual([view.box.at, first.range], [0, { start: 0, end: 0 }]);
+  assert.equal(saved.has(draftKey(SESSION_ID)), false);
+  draw(view);
+  assert.equal(hasId("chat-compose-hint"), true);
+});
+
+test("the command list opens again when Backspace in an empty block leaves only a slash command in the box", async () => {
+  const { view, cx } = await sessionPane();
+  const [, code, below] = await opened(view, cx, "```");
+  typeOn(below, "/he", cx);
+  assert.equal(listText(view), null);
+  assert.equal(keyPress("backspace", cx, code), "list");
+  assert.deepEqual(blockShape(view), [["text", "/he"]]);
+  assert.notEqual(listText(view), null, "the slash command is at the start of the box again");
+});
+
+test("an Enter that arrives while pasted fenced text is cut into blocks sends nothing and leaves the exact pasted text", async () => {
+  const { view, cx } = await sessionPane();
+  const [first] = blockStates(view);
+  const pasted = "See:\n```js\nx\n```";
+  typeIn(pasted, cx);
+  pressEnter(cx, {}, first);
+  await until(() => view.box.parts.length === 3);
+  await settle();
+  assert.deepEqual(inboxOf(), []);
+  assert.deepEqual(globalThis.usedReleased, []);
+  assert.deepEqual(blockShape(view), [["text", "See:"], ["code", "x"], ["text", ""]]);
+  assert.equal(view.box.value(), pasted);
+  assert.equal(saved.get(draftKey(SESSION_ID)), pasted);
+});
+
+test("an Enter that arrives while an empty block is dropped sends nothing, touches no released text area, and leaves the exact text", async () => {
+  const { view, cx } = await sessionPane();
+  const [text, code, below] = await opened(view, cx);
+  pressEnter(cx, {}, below);
+  pressEnter(cx, {}, text);
+  assert.equal(keyPress("backspace", cx, code), "list");
+  await settle();
+  assert.deepEqual(inboxOf(), []);
+  assert.deepEqual(globalThis.usedReleased, []);
+  assert.deepEqual(blockShape(view), [["text", "Run:"]]);
+  assert.deepEqual(text.range, { start: 4, end: 4 });
+  assert.equal(saved.get(draftKey(SESSION_ID)), "Run:");
+});
+
+test("a ! typed before text with a block after it turns the box back into plain text with every fence shown, before an Enter can send it", async () => {
+  const { view, cx } = await sessionPane();
+  const [text, code, below] = await opened(view, cx);
+  typeOn(code, "ls", cx);
+  text.handlers.focus({}, cx);
+  typeOn(text, "!Run:", cx, 1);
+  pressEnter(cx, {}, text);
+  await until(() => view.box.parts.length === 1);
+  await settle();
+  assert.deepEqual(inboxOf(), [], "the Enter that came before the box turned plain sends nothing");
+  assert.deepEqual(globalThis.usedReleased, []);
+  assert.deepEqual(blockShape(view), [["text", "!Run:\n```\nls\n```"]]);
+  assert.deepEqual([code.released, below.released, text.range], [true, true, { start: 1, end: 1 }]);
+  assert.equal(saved.get(draftKey(SESSION_ID)), "!Run:\n```\nls\n```");
+  draw(view);
+  assert.equal(composeContext(), undefined);
+  assert.deepEqual(kidsOf("chat-compose-box"), ["chat-compose-input"]);
+  pressEnter(cx, {}, text);
+  await until(() => inboxOf().length === 1);
+  assert.deepEqual([inboxCommand(inboxOf()[0]).cmd, inboxCommand(inboxOf()[0]).command], ["bang", "Run:\n```\nls\n```"], "the shell gets exactly the text shown");
+});
+
+test("pasted text that starts with ! in the line above a block turns the box back into plain text", async () => {
+  const { view, cx } = await sessionPane();
+  const [text, code] = await opened(view, cx, "```");
+  typeOn(code, "y", cx);
+  text.handlers.focus({}, cx);
+  typeOn(text, "!cat <<x", cx);
+  await until(() => view.box.parts.length === 1);
+  assert.deepEqual(blockShape(view), [["text", "!cat <<x\n```\ny\n```"]]);
+  assert.deepEqual(text.range, { start: 8, end: 8 });
+});
+
+test("Backspace in an empty first block that brings a ! line to the front turns the box back into plain text with the cursor at its start", async () => {
+  const draft = "```\n\n```\n!ls\n```\ny\n```";
+  saved.set(draftKey(SESSION_ID), draft);
+  const { view, cx } = await sessionPane();
+  assert.deepEqual(blockShape(view), [["text", ""], ["code", ""], ["text", "!ls"], ["code", "y"], ["text", ""]]);
+  const [first, code] = blockStates(view);
+  view.box.go(1, 0);
+  draw(view);
+  assert.equal(keyPress("backspace", cx, code), "list");
+  assert.deepEqual(blockShape(view), [["text", "!ls\n```\ny\n```"]]);
+  assert.deepEqual([view.box.at, first.range], [0, { start: 0, end: 0 }]);
+  assert.equal(saved.get(draftKey(SESSION_ID)), "!ls\n```\ny\n```");
+  assert.equal(first.released, false);
+});
+
+test("a message that starts with ! put back in a box that holds a block shows as plain text", async () => {
+  const { view, cx } = await sessionPane();
+  const [, code, below] = await opened(view, cx);
+  view.setDraft("!echo\n```\ny\n```");
+  assert.deepEqual(blockShape(view), [["text", "!echo\n```\ny\n```"]]);
+  assert.deepEqual([code.released, below.released], [true, true]);
+  assert.equal(saved.get(draftKey(SESSION_ID)), "!echo\n```\ny\n```");
+});
+
+test("a saved draft with CRLF line endings shows its fenced block as a code block and is sent exactly as saved", async () => {
+  const draft = "Look:\r\n```sh\r\nls\r\n```\r\nThanks";
+  saved.set(draftKey(SESSION_ID), draft);
+  const { view, cx } = await sessionPane();
+  assert.deepEqual(blockShape(view), [["text", "Look:\r"], ["code", "ls\r"], ["text", "Thanks"]]);
+  pressEnter(cx, {}, blockStates(view)[2]);
+  await until(() => inboxOf().length === 1);
+  assert.equal(inboxCommand(inboxOf()[0]).text, draft);
+});
+
+test("a fence on a list item's line stays text when pasted, and a later block is still drawn", async () => {
+  const { view, cx } = await sessionPane();
+  const pasted = "1. ```\n   code\n   ```\ntext\n\n```\nx\n```";
+  typeIn(pasted, cx);
+  await until(() => view.box.parts.length === 3);
+  assert.deepEqual(blockShape(view), [["text", "1. ```\n   code\n   ```\ntext\n"], ["code", "x"], ["text", ""]]);
+  assert.equal(view.box.value(), pasted);
+});
+
 test("Backspace in a block that holds code, or in the text around a block, is the text area's", async () => {
   const { view, cx } = await sessionPane();
   const [text, code, below] = await opened(view, cx);

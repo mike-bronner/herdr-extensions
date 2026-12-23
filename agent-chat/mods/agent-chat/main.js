@@ -481,12 +481,15 @@ export default class AgentChat extends View {
       const mark = this.box.opening(part);
       if (mark) this.pump?.later((cx) => this.openBlock(part, mark, cx));
       else if (this.box.folded(part)) this.pump?.later((cx) => this.unfoldBlocks(part, cx));
+      else if (this.box.shell()) this.pump?.later((cx) => this.plainBox(cx));
       cx.notify();
     });
     state.on("submit", (e) => {
       const shift = Boolean(e?.shift);
       const cut = part.cut;
+      const pressed = live() ? this.box.press(part, shift || part.kind === "code") : null;
       this.pump?.later((cx) => {
+        if (part.enter === pressed) part.enter = null;
         if (!live() || part.cut !== cut) return;
         this.box.seen(part);
         this.track();
@@ -514,7 +517,15 @@ export default class AgentChat extends View {
   }
 
   unfoldBlocks(part, cx) {
-    if (this.box.unfold(part)) cx.notify();
+    if (!this.box.unfold(part)) return;
+    this.track();
+    cx.notify();
+  }
+
+  plainBox(cx) {
+    if (!this.box.plain()) return;
+    this.track();
+    cx.notify();
   }
 
   blockBack(cx) {

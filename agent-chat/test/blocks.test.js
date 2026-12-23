@@ -255,7 +255,7 @@ test("fenced text pasted into a text part becomes code parts with the exact text
   assert.equal(blocks.unfold(part), true);
   assert.deepEqual(shape(blocks), [["text", "Hi"], ["code", "a"], ["text", "Bye"]]);
   assert.equal(blocks.value(), "Hi\n```js\na\n```\nBye");
-  assert.deepEqual([blocks.at, blocks.parts[2].state.range, blocks.parts[2].state.focused], [2, { start: 0, end: 0 }, 1], "a cursor on the closing fence goes to the line below");
+  assert.deepEqual([blocks.at, blocks.parts[2].state.range, blocks.parts[2].state.focused], [2, { start: 0, end: 0 }, 1], "a cursor at the start of the line below the block stays there");
   assert.equal(part.cut, 1, "an Enter still waiting on the old text is dropped");
   assert.equal(blocks.unfold(part), false, "nothing is left to cut");
 
@@ -263,6 +263,17 @@ test("fenced text pasted into a text part becomes code parts with the exact text
   typed(inside, "```\nabc\n```", 6);
   inside.unfold(inside.parts[0]);
   assert.deepEqual([inside.at, inside.parts[1].state.range], [1, { start: 2, end: 2 }]);
+
+  for (const end of [11, 13, 14]) {
+    const fence = new Blocks(fake([]), "");
+    typed(fence, "Hi\n```js\na\n```\nBye", end);
+    fence.unfold(fence.parts[0]);
+    assert.deepEqual([fence.at, fence.parts[2].state.range], [2, { start: 0, end: 0 }], `a cursor at ${end}, on the closing fence line, goes to the start of the line below`);
+  }
+  const last = new Blocks(fake([]), "");
+  typed(last, "Hi\n```js\na\n```\nBye", 10);
+  last.unfold(last.parts[0]);
+  assert.deepEqual([last.at, last.parts[1].state.range], [1, { start: 1, end: 1 }], "a cursor at the end of the code's last line stays in the block");
 
   const above = new Blocks(fake([]), "");
   typed(above, "top\n```\nx\n```", 2);
@@ -345,6 +356,19 @@ test("drop keeps a blank line written below the block and later blocks in place"
   assert.equal(blocks.drop(), true);
   assert.deepEqual(shape(blocks), [["text", "a\n"], ["code", "y"], ["text", ""]]);
   assert.equal(blocks.value(), "a\n\n```\ny\n```");
+  assert.deepEqual([blocks.at, blocks.parts[0].state.range], [0, { start: 1, end: 1 }], "the cursor goes to the end of the text above, before the kept blank line");
+});
+
+test("drop of an empty block with empty text on both sides leaves one empty text part with the cursor at its start", () => {
+  const made = [];
+  const blocks = new Blocks(fake(made), "");
+  typed(blocks, "```");
+  openNow(blocks);
+  assert.equal(blocks.drop(), true);
+  assert.deepEqual(shape(blocks), [["text", ""]]);
+  assert.equal(blocks.value(), "");
+  assert.deepEqual(made.map((state) => state.released), [false, true, true]);
+  assert.deepEqual([blocks.at, made[0].range, made[0].focused], [0, { start: 0, end: 0 }, 1]);
 });
 
 test("drop does nothing in a code block that holds code, or in a text part", () => {
@@ -357,4 +381,115 @@ test("drop does nothing in a code block that holds code, or in a text part", () 
   assert.equal(blocks.drop(), false);
   assert.equal(blocks.parts.length, 3);
   assert.equal(new Blocks(fake([]), "").drop(), false);
+});
+
+test("text that comes to start with ! turns the box back into one text part with the exact text, the cursor where it was, and any waiting Enter dropped", () => {
+  const made = [];
+  const blocks = new Blocks(fake(made), "Run:\n```\nls\n```\nThanks");
+  blocks.go(0, 0);
+  blocks.onFocus(blocks.parts[0], true);
+  assert.equal(blocks.shell(), false);
+  typed(blocks, "!Run:", 1);
+  assert.equal(blocks.shell(), true);
+  assert.equal(blocks.plain(), true);
+  assert.deepEqual(shape(blocks), [["text", "!Run:\n```\nls\n```\nThanks"]]);
+  assert.deepEqual(made.map((state) => state.released), [false, true, true]);
+  assert.deepEqual([blocks.at, made[0].range, blocks.parts[0].cut, blocks.parts[0].keep], [0, { start: 1, end: 1 }, 1, false]);
+  assert.equal(blocks.shell(), false);
+  assert.equal(blocks.plain(), false, "a box that is already plain is left alone");
+  assert.equal(blocks.opening(blocks.parts[0]), null);
+  assert.equal(blocks.folded(blocks.parts[0]), null);
+});
+
+test("plain puts a cursor from a later part at the same place in the joined text, and gives the keyboard to the text part when the box had it", () => {
+  const made = [];
+  const blocks = new Blocks(fake(made), "x\n```sh\nab\n```\ny");
+  blocks.parts[0].state.text = "!x";
+  blocks.go(1, 1);
+  blocks.onFocus(blocks.parts[1], true);
+  assert.equal(blocks.plain(), true);
+  assert.equal(blocks.value(), "!x\n```sh\nab\n```\ny");
+  assert.deepEqual([made[0].range, made[0].focused], [{ start: 10, end: 10 }, 1]);
+  assert.equal(blocks.value().slice(10), "b\n```\ny");
+});
+
+test("Backspace that drops an empty first block and brings a ! line to the front leaves one text part with the exact text", () => {
+  const made = [];
+  const blocks = new Blocks(fake(made), "```\n\n```\n!ls\n```\ny\n```");
+  assert.deepEqual(shape(blocks), [["text", ""], ["code", ""], ["text", "!ls"], ["code", "y"], ["text", ""]]);
+  blocks.go(1, 0);
+  assert.equal(blocks.drop(), true);
+  assert.deepEqual(shape(blocks), [["text", "!ls\n```\ny\n```"]]);
+  assert.equal(blocks.value(), "!ls\n```\ny\n```");
+  assert.deepEqual(made.map((state) => state.released), [false, true, true, true, true]);
+  assert.deepEqual([blocks.at, made[0].range], [0, { start: 0, end: 0 }]);
+});
+
+test("set_value with text that starts with ! releases every block and leaves one text part", () => {
+  const made = [];
+  const blocks = new Blocks(fake(made), "a\n```\nx\n```");
+  blocks.set_value("!x\n```\ny\n```");
+  assert.deepEqual(shape(blocks), [["text", "!x\n```\ny\n```"]]);
+  assert.deepEqual(made.map((state) => state.released), [false, true, true]);
+  assert.equal(blocks.at, 0);
+});
+
+const enter = (blocks, part, shift = false) => {
+  const { state } = part;
+  const at = state.selected_range().start;
+  state.text = state.text.slice(0, at) + "\n" + state.text.slice(at);
+  state.range = { start: at + 1, end: at + 1 };
+  blocks.seen(part);
+  return blocks.press(part, shift);
+};
+
+test("an Enter that would send, waiting while the box changes shape, has its new line taken out and is dropped", () => {
+  const pasted = new Blocks(fake([]), "");
+  typed(pasted, "See:\n```js\nx\n```");
+  const part = pasted.parts[0];
+  assert.deepEqual(enter(pasted, part), { now: "See:\n```js\nx\n```\n", text: "See:\n```js\nx\n```", at: 16 });
+  assert.equal(pasted.unfold(part), true);
+  assert.equal(pasted.value(), "See:\n```js\nx\n```");
+  assert.deepEqual(shape(pasted), [["text", "See:"], ["code", "x"], ["text", ""]]);
+  assert.equal(part.cut, 2, "the waiting Enter sees its part was cut");
+
+  const dropped = new Blocks(fake([]), "");
+  typed(dropped, "Run:\n```");
+  openNow(dropped);
+  enter(dropped, dropped.parts[0]);
+  dropped.go(1, 0);
+  assert.equal(dropped.drop(), true);
+  assert.deepEqual([shape(dropped), dropped.parts[0].state.range], [[["text", "Run:"]], { start: 4, end: 4 }]);
+
+  const shell = new Blocks(fake([]), "a\n```\nx\n```");
+  shell.go(0, 1);
+  typed(shell, "!a", 2);
+  enter(shell, shell.parts[0]);
+  assert.equal(shell.plain(), true);
+  assert.deepEqual([shape(shell), shell.parts[0].state.range, shell.parts[0].cut], [[["text", "!a\n```\nx\n```"]], { start: 2, end: 2 }, 2]);
+});
+
+test("an Enter that adds a line, by Shift, in a code part or inside an open fence, keeps its new line when the box changes shape", () => {
+  const blocks = new Blocks(fake([]), "");
+  typed(blocks, "a\n```\nx\n```");
+  assert.equal(enter(blocks, blocks.parts[0], true), null);
+  assert.equal(blocks.unfold(blocks.parts[0]), true);
+  assert.equal(blocks.value(), "a\n```\nx\n```\n");
+  const code = blocks.parts[1];
+  blocks.go(1, 1);
+  assert.equal(enter(blocks, code, true), null);
+  const open = new Blocks(fake([]), "");
+  typed(open, "```py");
+  assert.equal(enter(open, open.parts[0]), null);
+  assert.equal(open.parts[0].state.text, "```py\n");
+});
+
+test("a waiting Enter whose text changed again before the box changed shape is left as it is", () => {
+  const blocks = new Blocks(fake([]), "");
+  typed(blocks, "```\nx\n```");
+  enter(blocks, blocks.parts[0]);
+  typed(blocks, "```\nx\n```\nmore");
+  blocks.unfold(blocks.parts[0]);
+  assert.equal(blocks.value(), "```\nx\n```\nmore");
+  assert.equal(blocks.parts[0].enter, null);
 });

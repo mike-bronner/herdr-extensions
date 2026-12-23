@@ -6,15 +6,17 @@ export const draftKey = (id) => `agent-chat.draft.${id}`;
 
 export const boxKey = (event) => ({ [PICK_KEY]: "pick", [CLEAR_KEY]: "clear", [BOX_FILES_KEY]: "files" })[event?.keystroke] ?? null;
 
-const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)\r?$/;
+const ITEM = /^(?: *(?:[-+*]|\d{1,9}[.)]) +)+/;
 
 const opener = (line) => {
-  const m = FENCE.exec(line);
-  return m && !(m[2][0] === "`" && m[3].includes("`")) ? { mark: m[2][0], size: m[2].length } : null;
+  const item = ITEM.exec(line)?.[0].length ?? 0;
+  const m = FENCE.exec(line.slice(item));
+  return m && !(m[2][0] === "`" && m[3].includes("`")) ? { mark: m[2][0], size: m[2].length, item } : null;
 };
 
 const closes = (line, open) => {
-  const m = FENCE.exec(line);
+  const m = FENCE.exec(line.slice(Math.min(open.item, /^ */.exec(line)[0].length)));
   return Boolean(m) && m[2][0] === open.mark && m[2].length >= open.size && !m[3].trim();
 };
 
@@ -54,10 +56,18 @@ const closed = (text) => {
   return open ? `${text}\n${open.mark.repeat(open.size)}` : text;
 };
 
-export const joinParts = (parts) => parts
+const written = (parts) => parts
   .map((part, at) => (part.kind === "code" ? fenced(part.text, part.fence) : at < parts.length - 1 ? closed(part.text) : part.text))
-  .filter((text, at) => parts[at].kind === "code" || text !== "" || parts[at].keep)
-  .join("\n");
+  .map((text, at) => (parts[at].kind === "code" || text !== "" || parts[at].keep ? text : null));
+
+export const joinParts = (parts) => written(parts).filter((text) => text !== null).join("\n");
+
+export function offsetIn(parts, i, offset) {
+  const texts = written(parts);
+  const head = texts.slice(0, i).reduce((sum, text) => (text === null ? sum : sum + text.length + 1), 0);
+  const inner = parts[i].kind === "code" ? texts[i].indexOf("\n") + 1 : 0;
+  return Math.min(joinParts(parts).length, head + inner + offset);
+}
 
 export function splitFences(text) {
   const whole = [{ kind: "text", text, keep: false, from: 0 }];
@@ -79,7 +89,7 @@ export function splitFences(text) {
       return;
     }
     if (!closes(line, open)) return;
-    if (i > open.at + 1) {
+    if (i > open.at + 1 && !open.item) {
       parts.push(plain(from, open.at), { kind: "code", text: lines.slice(open.at + 1, i).join("\n"), fence: { open: lines[open.at], close: line }, from: starts[open.at + 1] });
       from = i + 1;
     }

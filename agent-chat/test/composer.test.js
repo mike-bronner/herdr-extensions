@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RING_STEPS, afterEnter, boxKey, draftKey, joinParts, openFence, opensBlock, sendButton, splitFences, usageShown, withoutNewline } from "../mods/agent-chat/composer.js";
+import { RING_STEPS, afterEnter, boxKey, draftKey, joinParts, offsetIn, openFence, opensBlock, sendButton, splitFences, usageShown, withoutNewline } from "../mods/agent-chat/composer.js";
 
 const at = (n) => ({ start: n, end: n });
 
@@ -171,6 +171,7 @@ test("splitFences cuts each complete fenced block out of the text, keeps its own
 test("splitFences keeps a blank line written before or after a block as an empty text part that is still sent", () => {
   assert.deepEqual(pieces("```\nx\n```\n"), [["text", "", false], ["code", "x", "```", "```"], ["text", "", true]]);
   assert.deepEqual(pieces("\n```\nx\n```"), [["text", "", true], ["code", "x", "```", "```"], ["text", "", false]]);
+  assert.deepEqual(pieces("```\n\n```"), [["text", "", false], ["code", "", "```", "```"], ["text", "", false]], "a block that holds one empty line is a block");
   for (const text of ["```\nx\n```\n", "\n```\nx\n```", "```\n\n```"]) assert.equal(joinParts(splitFences(text)), text);
   assert.deepEqual(splitFences("a\n```\nx\n```\nb").map((part) => part.from), [0, 6, 12], "each part knows where its text starts in the whole");
 });
@@ -192,4 +193,49 @@ test("joinParts writes a block in its own fence lines until its code holds a lin
 test("joinParts sends an empty text part marked to keep as its own line", () => {
   assert.equal(joinParts([{ kind: "code", text: "x" }, { kind: "text", text: "", keep: true }]), "```\nx\n```\n");
   assert.equal(joinParts([{ kind: "text", text: "", keep: true }, { kind: "code", text: "x" }, { kind: "text", text: "" }]), "\n```\nx\n```");
+});
+
+test("splitFences leaves a fence that starts on a list item's line as text, ends it at the item's closing fence, and still draws a later block", () => {
+  const list = "1. ```\n   code\n   ```\ntext\n\n```\nx\n```";
+  assert.deepEqual(pieces(list), [["text", "1. ```\n   code\n   ```\ntext\n", false], ["code", "x", "```", "```"], ["text", "", false]]);
+  assert.equal(joinParts(splitFences(list)), list);
+  const nested = "- a\n  - ~~~ sh\n    ls\n    ~~~\n~~~\ny\n~~~";
+  assert.deepEqual(pieces(nested), [["text", "- a\n  - ~~~ sh\n    ls\n    ~~~", false], ["code", "y", "~~~", "~~~"], ["text", "", false]]);
+  assert.equal(joinParts(splitFences(nested)), nested);
+  for (const text of ["* ```\nx\n```", "2) ```js\nx\n  ```"]) assert.deepEqual(splitFences(text), [{ kind: "text", text, keep: false, from: 0 }], text);
+});
+
+test("a fence that starts on a list item's line is open until its closing fence, so Enter in it adds a line and no block opens there", () => {
+  assert.equal(openFence("1. ```\n   code"), true);
+  assert.equal(openFence("1. ```\n   code\n   ```"), false);
+  assert.equal(openFence("-```"), false, "a dash with no space after it is not a list item");
+  assert.deepEqual(afterEnter("- ```", "- ```\n", at(6), false), { act: "keep" });
+  assert.equal(opensBlock("- ```\nx\n```", at(11)), null, "three backticks that close the item's fence open no block");
+});
+
+test("splitFences draws the blocks of text with CRLF or mixed line endings, keeps each \\r, and joins back to the exact text", () => {
+  const cases = {
+    "a\r\n```js\r\nx\r\n```\r\nb": [["text", "a\r", false], ["code", "x\r", "```js\r", "```\r"], ["text", "b", false]],
+    "a\r\n~~~\nx\r\ny\n~~~\r\n": [["text", "a\r", false], ["code", "x\r\ny", "~~~", "~~~\r"], ["text", "", true]],
+    "```\r\n\r\n```\r": [["text", "", false], ["code", "\r", "```\r", "```\r"], ["text", "", false]],
+  };
+  for (const [text, want] of Object.entries(cases)) {
+    assert.deepEqual(pieces(text), want, JSON.stringify(text));
+    assert.equal(joinParts(splitFences(text)), text, JSON.stringify(text));
+  }
+  assert.equal(openFence("```\r\nx\r\n```\r"), false, "a closing fence that ends in \\r closes");
+  assert.equal(joinParts([{ kind: "code", text: "a\r\n```\r\nb", fence: { open: "```\r", close: "```\r" } }]), "````\na\r\n```\r\nb\n````", "a code line that ends in \\r still counts as a closing fence");
+});
+
+test("offsetIn gives where a cursor in one part sits in the joined text, inside a block's fence lines, and never past the end", () => {
+  const parts = [{ kind: "text", text: "!a" }, { kind: "code", text: "xy", fence: { open: "```sh", close: "```" } }, { kind: "text", text: "b" }];
+  const text = joinParts(parts);
+  assert.equal(text, "!a\n```sh\nxy\n```\nb");
+  assert.equal(offsetIn(parts, 0, 1), 1);
+  assert.equal(text.slice(offsetIn(parts, 1, 1)), "y\n```\nb");
+  assert.equal(text.slice(offsetIn(parts, 2, 0)), "b");
+  const empty = [{ kind: "text", text: "!a" }, { kind: "code", text: "x" }, { kind: "text", text: "" }];
+  assert.equal(offsetIn(empty, 2, 0), joinParts(empty).length, "an empty last line that is not sent puts the cursor at the end");
+  const hidden = [{ kind: "text", text: "" }, { kind: "code", text: "x" }, { kind: "text", text: "!" }];
+  assert.equal(offsetIn(hidden, 0, 0), 0);
 });

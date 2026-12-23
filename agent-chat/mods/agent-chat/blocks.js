@@ -1,4 +1,4 @@
-import { joinParts, opensBlock, splitFences } from "./composer.js";
+import { afterEnter, joinParts, offsetIn, opensBlock, splitFences, withoutNewline } from "./composer.js";
 
 export class Blocks {
   constructor(make, value) {
@@ -31,8 +31,54 @@ export class Blocks {
     return part === this.parts[0] && this.parts.length > 1 && this.at !== 0 && !part.keep && part.state.value() === "";
   }
 
+  written() {
+    return this.parts.map((part) => ({ kind: part.kind, text: part.state.value(), fence: part.fence, keep: part.keep }));
+  }
+
   value() {
-    return joinParts(this.parts.map((part) => ({ kind: part.kind, text: part.state.value(), fence: part.fence, keep: part.keep })));
+    return joinParts(this.written());
+  }
+
+  shell() {
+    return this.parts.length > 1 && this.value().startsWith("!");
+  }
+
+  plain() {
+    if (!this.shell()) return false;
+    this.unpress();
+    if (!this.shell()) return true;
+    const text = this.value();
+    const { start, end } = this.current().state.selected_range();
+    const [from, to] = [start, end].map((offset) => offsetIn(this.written(), this.at, offset));
+    const [first, ...rest] = this.parts;
+    const moved = this.at !== 0;
+    for (const part of rest) part.state.release();
+    this.parts = [first];
+    this.at = 0;
+    this.put(first, text);
+    Object.assign(first, { cut: first.cut + 1, keep: false });
+    first.state.set_selected_range({ start: from, end: to });
+    if (moved && this.inside) first.state.focus();
+    return true;
+  }
+
+  press(part, shift) {
+    const now = part.state.value();
+    const range = part.state.selected_range();
+    const undo = part.kind === "text" ? withoutNewline(part.prev, now, range) : null;
+    part.enter = undo && afterEnter(part.prev, now, range, shift).act === "send" ? { now, ...undo } : null;
+    return part.enter;
+  }
+
+  unpress() {
+    for (const part of this.parts) {
+      const { enter } = part;
+      part.enter = null;
+      if (!enter || part.state.value() !== enter.now) continue;
+      this.put(part, enter.text);
+      part.state.set_selected_range({ start: enter.at, end: enter.at });
+      part.cut += 1;
+    }
   }
 
   seen(part) {
@@ -93,8 +139,10 @@ export class Blocks {
   }
 
   unfold(part) {
+    if (!this.folded(part)) return false;
+    this.unpress();
     const pieces = this.folded(part);
-    if (!pieces) return false;
+    if (!pieces) return true;
     const [head, ...more] = pieces;
     const end = part.state.selected_range().end;
     const i = this.parts.indexOf(part);
@@ -115,6 +163,7 @@ export class Blocks {
     const i = this.at;
     const part = this.parts[i];
     if (part.kind !== "code" || part.state.value() !== "") return false;
+    this.unpress();
     const [before, after] = [this.parts[i - 1], this.parts[i + 1]];
     const kept = [before, after].filter((side) => side.keep || side.state.value() !== "");
     const offset = kept[0] === before ? before.state.value().length : 0;
@@ -125,6 +174,7 @@ export class Blocks {
     this.put(before, text);
     Object.assign(before, { cut: before.cut + 1, keep: before.keep || after.keep });
     this.go(i - 1, offset);
+    this.plain();
     return true;
   }
 
