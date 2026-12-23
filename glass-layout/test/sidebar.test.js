@@ -8484,6 +8484,59 @@ test("with nothing else changing, a shown age reads its new value after a minute
   assert.equal(asked, 2);
 });
 
+const asksAt = async (tick, cx, seconds) => {
+  let asked = 0;
+  cx.notify = () => { asked++; };
+  const times = [];
+  for (const s of seconds) {
+    Date.now = () => NOW + s * 1000;
+    const was = asked;
+    await tick();
+    if (asked > was) times.push(s);
+  }
+  return times;
+};
+
+test("while every draw is stopped the sidebar asks again about every ten seconds, not every second, from its first draw on, and once a draw finishes it asks at most once a minute, with nothing asked while the window is hidden", async () => {
+  const { view, tick, cx } = await mount();
+  await tick();
+  const read = globalThis.host.shared;
+  globalThis.host.shared = (key) => { if (key === "usage.rings") throw new Error("interrupted"); return read(key); };
+  assert.throws(() => draw(view), /interrupted/);
+  const seconds = Array.from({ length: 25 }, (_, i) => i + 1);
+  let n = 0;
+  const stopping = async (s) => { const times = await asksAt(tick, cx, [s]); if (times.length) { n++; assert.throws(() => draw(view), /interrupted/); } return times; };
+  const asked = [];
+  for (const s of seconds) asked.push(...await stopping(s));
+  assert.deepEqual(asked, [10, 20]);
+  assert.equal(n, 2);
+  shownWindow = { ...shownWindow, visible: false };
+  assert.deepEqual(await asksAt(tick, cx, [40, 60]), []);
+  shownWindow = { ...shownWindow, visible: true };
+  assert.deepEqual(await asksAt(tick, cx, [61]), [61]);
+  globalThis.host.shared = read;
+  draw(view);
+  assert.deepEqual(await asksAt(tick, cx, [62, 70, 80, 100, 120, 121]), [121]);
+});
+
+test("the rail and the hover overlay draw again after a minute with nothing else changing, so the rail's spoken waiting time and the overlay's card read their later value", async () => {
+  const waitingCard = { me: "mike", mine: [], review: [saved(5, { author: "dee", requested: NOW - 5 * 60000 })], total: { mine: 0, review: 1 }, done: { mine: true, review: true } };
+  for (const [part, id] of [["list", `rail-pr-${JSON.stringify([urlOf(5)])}`], ["peek", away(5)]]) {
+    shownLayout = tree(RAIL);
+    save(SEARCH, waitingCard);
+    const { view, tick, cx } = await mount(part, part === "peek" ? { overlay: "o1" } : {});
+    await tick();
+    save(SEARCH, waitingCard);
+    Date.now = () => NOW;
+    draw(view);
+    assert.ok(waitedFor(id, 5 * 60000), `${part} ${globalThis.labels.get(id)}`);
+    assert.deepEqual(await asksAt(tick, cx, [30, 59, 60]), [60], part);
+    draw(view);
+    assert.ok(waitedFor(id, 6 * 60000), `${part} ${globalThis.labels.get(id)}`);
+    assert.deepEqual(await asksAt(tick, cx, [61, 90]), [], part);
+  }
+});
+
 test("the clone picker reads, cleans and sorts the saved clones only when their count moved, and shows a later save", async () => {
   freshCopies();
   const clone = (name) => ({ path: `/Users/m/${name}`, common: `/Users/m/${name}/.git`, name, remotes: [] });

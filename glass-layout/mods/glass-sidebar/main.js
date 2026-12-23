@@ -16,6 +16,7 @@ const TRIES = 2;
 const TOP = 46;
 const LOOK = 1000;
 const MINUTE = 60000;
+const AGAIN = 10000;
 const GAP = 4;
 const SHUT_GRACE = 400;
 const VIEW = 1200;
@@ -220,7 +221,8 @@ export default class GlassSidebar extends View {
   }
 
   behind() {
-    return window()?.visible !== false && Date.now() - this.drewAt >= MINUTE;
+    const now = Date.now(), stopped = this.triedAt !== undefined && !(this.drewAt >= this.triedAt);
+    return window()?.visible !== false && (stopped ? now - this.triedAt >= AGAIN : now - this.drewAt >= MINUTE);
   }
 
   look(cx) {
@@ -1315,7 +1317,9 @@ export default class GlassSidebar extends View {
     const t = grounded(theme());
     if (this.part === "top") return this.top(t);
     if (this.part === "list" || this.part === "peek") {
-      const now = Date.now(), drawn = this.part === "peek" ? this.peekView(t) : collapsed(layout()) ? this.railView(t) : this.list(t);
+      const now = Date.now();
+      this.triedAt = now;
+      const drawn = this.part === "peek" ? this.peekView(t) : collapsed(layout()) ? this.railView(t) : this.list(t);
       this.drewAt = now;
       return drawn;
     }
