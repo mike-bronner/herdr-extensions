@@ -69,7 +69,7 @@ const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
-const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
+const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
 const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
@@ -2214,6 +2214,134 @@ test("with no shared usage, the sidebar draws no usage row", async () => {
   const { view } = await mount();
   draw(view);
   assert.ok(!globalThis.ids.includes("glass-sidebar-usage"));
+});
+
+const TWO_RINGS = { accounts: [
+  { name: "Claude", logo: "mods/usage/claude.svg", percent: 62, color: "#d97757", reset: "in 2h" },
+  { name: "ChatGPT", logo: "mods/usage/openai.svg", percent: 10, color: "#22aa44", reset: "in 3d" },
+] };
+const RING_GROUPS = [["list", false, "glass-sidebar-usage", "usage-"], ["list", true, "rail-usage", "rail-ring-"], ["peek", true, "glass-sidebar-usage", "usage-"]];
+const stopCounting = () => { const cx = eventCx(); cx.stopped = 0; cx.stop_propagation = () => { cx.stopped++; }; return cx; };
+const walkToEnd = (view) => {
+  const seen = [];
+  for (let i = 0; i < 60; i++) {
+    press(view, "down");
+    if (globalThis.tracked[0] === seen.at(-1)) break;
+    seen.push(globalThis.tracked[0]);
+  }
+  return seen;
+};
+
+test("a click anywhere on the ring group opens the Usage window through the usage mod's command, in the list, the rail and the hover overlay, and the press stops at the group", async () => {
+  store.set("usage.rings", TWO_RINGS);
+  for (const [mode, rail, id, ring] of RING_GROUPS) {
+    shownLayout = tree(rail ? RAIL : {});
+    const { view } = await mount(mode, { overlay: "o1" });
+    draw(view);
+    const log = globalThis.logs.get(id), kept = JSON.stringify([...store]);
+    assert.ok(holds(log, `${ring}0`) && holds(log, `${ring}1`), `${mode} ${id}`);
+    assert.ok(log.some(([k, v]) => k === "role" && v === "button"), `${mode} ${id}`);
+    commands = [];
+    closed = [];
+    overlays = [];
+    const cx = stopCounting();
+    log.find(([k, button]) => k === "on_mouse_down" && button === "left")[2](null, cx);
+    globalThis.clicks.get(id)(null, cx);
+    assert.equal(cx.stopped, 2, `${mode} ${id}`);
+    assert.deepEqual(commands, [["usage.window", undefined]], `${mode} ${id}`);
+    assert.deepEqual(closed, [], `${mode} ${id}`);
+    assert.deepEqual(overlays, [], `${mode} ${id}`);
+    assert.equal(JSON.stringify([...store]), kept, `${mode} ${id}`);
+  }
+});
+
+test("with no usage figures there is no ring control and no keyboard stop for it, in the list, the rail and the hover overlay", async () => {
+  for (const saved of [undefined, { accounts: [] }, { accounts: [{ name: 3, logo: "mods/usage/claude.svg" }, null] }]) {
+    store.set("usage.rings", saved);
+    for (const [mode, rail, id] of RING_GROUPS) {
+      shownLayout = tree(rail ? RAIL : {});
+      const { view, focus } = await mount(mode, { overlay: "o1" });
+      if (mode === "list") focus.focus();
+      draw(view);
+      assert.ok(!globalThis.ids.includes(id), `${mode} ${id}`);
+      if (mode === "list") assert.ok(!walkToEnd(view).includes(id), `${mode} ${id}`);
+      assert.ok(!view.stops.some((stop) => stop.id === id), `${mode} ${id}`);
+    }
+  }
+});
+
+test("with a usage mod that is missing or older than the Usage window, a click or Enter on the rings throws nothing and changes nothing else", async () => {
+  store.set("usage.rings", TWO_RINGS);
+  for (const fails of [true, false]) {
+    const ran = [];
+    globalThis.host.run = (name, args) => {
+      ran.push([name, args]);
+      if (fails && name === "usage.window") throw new Error("no mod named usage");
+      return null;
+    };
+    for (const [mode, rail, id] of RING_GROUPS) {
+      shownLayout = tree(rail ? RAIL : {});
+      const { view, focus } = await mount(mode, { overlay: "o1" });
+      if (mode === "list") focus.focus();
+      draw(view);
+      const kept = JSON.stringify([...store]);
+      ran.length = 0;
+      assert.doesNotThrow(() => click(id), `${mode} ${id}`);
+      if (mode === "list") {
+        walkToEnd(view);
+        assert.equal(globalThis.tracked[0], id, `${mode} ${id}`);
+        assert.doesNotThrow(() => press(view, "enter"), `${mode} ${id}`);
+      }
+      assert.deepEqual(ran.map(([name]) => name).filter((name) => name !== "usage.window"), [], `${mode} ${id}`);
+      assert.equal(ran.length, mode === "list" ? 2 : 1, `${mode} ${id}`);
+      assert.equal(JSON.stringify([...store]), kept, `${mode} ${id}`);
+      draw(view);
+      assert.ok(globalThis.ids.includes(id), `${mode} ${id}`);
+    }
+  }
+});
+
+test("with no card at all and usage figures present, the keyboard walks down to the rings as the last stop with no error, in the list and the rail, and Enter and Space each open the Usage window", async () => {
+  store.set("usage.rings", TWO_RINGS);
+  for (const [rail, id] of [[false, "glass-sidebar-usage"], [true, "rail-usage"]]) {
+    shownLayout = tree(rail ? RAIL : {});
+    livePanes = [];
+    liveSpaces = [];
+    const { view, focus } = await mount();
+    focus.focus();
+    draw(view);
+    assert.deepEqual(view.stops.filter((stop) => stop.child !== null), [], id);
+    assert.equal(view.stops.at(-1).id, id);
+    let seen;
+    assert.doesNotThrow(() => { seen = walkToEnd(view); }, id);
+    assert.equal(seen.at(-1), id);
+    assert.equal(globalThis.tracked[0], id);
+    commands = [];
+    press(view, "enter");
+    press(view, "space");
+    assert.deepEqual(commands, [["usage.window", undefined], ["usage.window", undefined]], id);
+  }
+});
+
+test("in the rail the ring group is the last keyboard stop, after the panes of the unfolded lines: Enter and Space open the Usage window, Up moves back, and the group has a spoken name from its rings", async () => {
+  shownLayout = tree(RAIL);
+  store.set("glass-sidebar.open", [SPARE_LINE]);
+  store.set("usage.rings", TWO_RINGS);
+  spare();
+  const { view, focus } = await mount();
+  focus.focus();
+  draw(view);
+  const seen = walkToEnd(view);
+  assert.equal(seen.at(-1), "rail-usage");
+  assert.equal(seen.at(-2), "rail-row-p8");
+  commands = [];
+  press(view, "enter");
+  press(view, "space");
+  assert.deepEqual(commands, [["usage.window", undefined], ["usage.window", undefined]]);
+  press(view, "up");
+  assert.deepEqual(globalThis.tracked, ["rail-row-p8"]);
+  const label = globalThis.labels.get("rail-usage");
+  assert.ok(usageRings(TWO_RINGS).every((a) => label.includes(ringLabel(a))));
 });
 
 test("the test element refuses what Herdr's child() and children() refuse, so a render that passes one fails", () => {
@@ -9786,6 +9914,51 @@ test("the list draws its parts in order: the filter row, the first heading, then
   const parts = (id) => kids(globalThis.logs.get(id)).map((log) => log.find(([k]) => k === "id")?.[1]);
   assert.deepEqual(parts("glass-sidebar-list"), ["glass-sidebar-keys-list", "glass-sidebar-filters", STICKY, AREA, "glass-sidebar-usage"]);
   assert.deepEqual(parts(AREA), [STACK, ROWS, BELOW]);
+});
+
+test("in the list the ring group is the keyboard stop right after the headings fixed below the cards, as on screen: Enter and Space open the Usage window, Up moves back, and the group has a spoken name from its rings", async () => {
+  store.set("usage.rings", TWO_RINGS);
+  const { view, focus } = await fixedPlaces();
+  globalThis.viewport = 280;
+  focus.focus();
+  draw(view);
+  const below = childrenOf(BELOW).map((el) => idOf(el)).map(headingOf);
+  assert.ok(below.length > 0);
+  const seen = walkToEnd(view);
+  assert.equal(seen.at(-1), "glass-sidebar-usage");
+  assert.equal(seen.at(-2), below.at(-1));
+  assert.ok(under(seen.at(-2)));
+  commands = [];
+  press(view, "enter");
+  press(view, "space");
+  assert.deepEqual(commands, [["usage.window", undefined], ["usage.window", undefined]]);
+  assert.equal(store.get("glass-sidebar.folded").join(), "others");
+  press(view, "up");
+  assert.deepEqual(globalThis.tracked, [below.at(-1)]);
+  const label = globalThis.labels.get("glass-sidebar-usage");
+  assert.ok(usageRings(TWO_RINGS).every((a) => label.includes(ringLabel(a))));
+});
+
+test("with every section folded and usage figures present, the rings' keyboard stop comes right after the last heading, as on screen", async () => {
+  split();
+  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
+  store.set("glass-sidebar.folded", ["blocked", "done", "working", "idle", "waiting", "handoff", "away", "others"]);
+  store.set("usage.rings", TWO_RINGS);
+  const { view, focus } = await mount();
+  store.set(SEARCH, loaded(5));
+  globalThis.viewport = SCREEN;
+  focus.focus();
+  draw(view);
+  const headings = globalThis.ids.filter((id) => /^fold-/.test(id ?? "")).map(headingOf);
+  assert.ok(headings.length >= 5);
+  const seen = walkToEnd(view);
+  assert.equal(seen.at(-1), "glass-sidebar-usage");
+  assert.equal(seen.at(-2), headings.at(-1));
+  assert.deepEqual(seen.slice(seen.indexOf(headings[0]), -1), headings);
+  commands = [];
+  press(view, "enter");
+  press(view, "space");
+  assert.deepEqual(commands, [["usage.window", undefined], ["usage.window", undefined]]);
 });
 
 test("with every section folded, with one section only and with an empty list, each heading shows once, the fixed places hold headings only while there are some, and the list draws no empty block", async () => {

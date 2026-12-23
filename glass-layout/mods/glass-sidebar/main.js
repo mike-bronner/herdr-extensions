@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
 import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, toggleProject, usageRings } from "./model.js";
-import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, statusMark, threadWords, usageRing, veil } from "./look.js";
+import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf } from "./pulls.js";
 import { AVATARS, Avatars, avatarOf, loginOf } from "./avatars.js";
@@ -38,6 +38,9 @@ const pickProject = () => openOverlay({ mod: "glass-sidebar", kind: "dialog", ..
 const tildeOf = (path, userHome) => userHome && path.startsWith(`${userHome}/`) ? `~${path.slice(userHome.length)}` : path;
 const stop = (_e, cx) => cx.stop_propagation();
 const BUTTONS = ["left", "right", "middle", "back", "forward"];
+const USAGE_WINDOW = "usage.window";
+const openUsage = () => { try { run(USAGE_WINDOW); } catch {} };
+const usageLabel = rings => ["Open usage", ...rings.map(ringLabel)].join(". ");
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
 const branchName = r => r.branch ?? (r.detached ? "detached" : null);
 const folded = (line, open) => line.rows.length ? (open ? "expanded" : "collapsed") : null;
@@ -633,6 +636,10 @@ export default class GlassSidebar extends View {
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); act(cx); });
   }
 
+  usage(t, rings, id, face, ring) {
+    return this.pressable(t, id, face.children(rings.map((a, i) => usageRing(t, a, 28, `${ring}${i}`))), 10, usageLabel(rings), openUsage);
+  }
+
   title(id, text) {
     return div().id(`${id}-title`).min_w(0).truncate().child(text);
   }
@@ -1015,7 +1022,8 @@ export default class GlassSidebar extends View {
     if (keyboard) this.order(data, foldedSections());
     const head = this.filters(t, data, colors, where), entries = this.entries(t, data, colors);
     const lead = entries[0]?.heading ? entries[0] : null, rows = lead ? entries.slice(1) : entries;
-    if (keyboard) this.settle([...head.stops.map(stop => ({ ...stop, child: null })), ...(lead ? lead.stops.map(stop => ({ ...stop, child: "lead" })) : []), ...rows.flatMap((e, child) => e.stops.map(stop => ({ ...stop, child })))]);
+    const rings = usageRings(), usage = rings.length ? [{ id: "glass-sidebar-usage", act: openUsage, child: null }] : [];
+    if (keyboard) this.settle([...head.stops.map(stop => ({ ...stop, child: null })), ...(lead ? lead.stops.map(stop => ({ ...stop, child: "lead" })) : []), ...rows.flatMap((e, child) => e.stops.map(stop => ({ ...stop, child }))), ...usage]);
     const held = keyboard && this.holder() !== null && rows[this.stops[this.at].child];
     if (held) held.keep = true;
     if (this.after !== null) {
@@ -1023,7 +1031,6 @@ export default class GlassSidebar extends View {
       this.reveal = { fold: rows.findIndex(e => e.key === key), key, folded };
       this.after = null;
     }
-    const rings = usageRings();
     const { top, bottom, draw } = this.lazy("glass-sidebar-rows", rows, GAP, [HALO, ROWS_FOOT], lead, true);
     const filterRow = head.draw().pt(sheetInset(layout())).when(!lead, el => el.pb(FOLD));
     const body = v_flex().id("glass-sidebar-list").relative().size_full().min_h(0);
@@ -1035,8 +1042,7 @@ export default class GlassSidebar extends View {
         .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pt(HALO).pb(ROWS_FOOT).gap(GAP).overflow_y_scrollbar(), false)
           .children(draw()))
         .when(bottom.length > 0, el => el.child(v_flex().id("glass-sidebar-below").flex_none().px(10).pt(GAP).gap(GAP).children(bottom))))
-      .when(rings.length > 0, el => el.child(h_flex().id("glass-sidebar-usage").flex_none().flex_wrap().px(14).pt(8).pb(12).gap(10)
-        .children(rings.map((a, i) => usageRing(t, a, 28, `usage-${i}`)))));
+      .when(rings.length > 0, el => el.child(this.usage(t, rings, "glass-sidebar-usage", h_flex().flex_wrap().px(14).pt(8).pb(12).gap(10), "usage-")));
   }
 
   scrolled(el, sized = true) {
@@ -1238,15 +1244,14 @@ export default class GlassSidebar extends View {
       add(`rail-card-${card.key}`, `rail-card:${card.lines.length}`, () => this.railCard(t, card, colors[card.space]), () => repoLabel(card, own.unfolded, this.machineOf(card)), own.act, own.fold, card, "others");
       for (const line of card.lines) if (isOpen(line, open)) for (const r of line.rows) add(`rail-row-${r.pane}`, "rail-row", () => this.railPane(t, r), () => rowLabel(r), () => showPane(r), null, card, "others");
     }
-    this.settle(rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : []));
-    if (this.holder() !== null) rows[this.stops[this.at].child].keep = true;
     const rings = usageRings();
+    this.settle([...rows.flatMap((e, child) => e.stop ? [{ ...e.stop, child }] : []), ...(rings.length ? [{ id: "rail-usage", act: openUsage, child: null }] : [])]);
+    if (this.holder() !== null && rows[this.stops[this.at].child]) rows[this.stops[this.at].child].keep = true;
     return this.keyed(v_flex().id("glass-sidebar-rail").relative().size_full().min_h(0).items_center()
       .on_hover(hovered => { if (hovered) this.peek(); }))
       .child(this.scrolled(v_flex().id("rail-rows").flex_1().min_h(0).w_full().items_center().py(RAIL_PAD).gap(RAIL_GAP).overflow_y_scrollbar())
         .children(this.lazy("rail-rows", rows, RAIL_GAP, [RAIL_PAD, RAIL_PAD]).draw()))
-      .when(rings.length > 0, el => el.child(v_flex().id("rail-usage").flex_none().items_center().pb(12).gap(8)
-        .children(rings.map((a, i) => usageRing(t, a, 28, `rail-ring-${i}`)))));
+      .when(rings.length > 0, el => el.child(this.usage(t, rings, "rail-usage", v_flex().items_center().pb(12).gap(8), "rail-ring-")));
   }
 
   peekView(t) {
