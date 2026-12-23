@@ -1212,8 +1212,15 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
   const idle = () => state.session_state === "idle" && !starting;
   const drop = (list, message) => list?.includes(message) && list.splice(list.indexOf(message), 1);
   const heeded = () => {
-    clearTimeout(deadline);
+    clearTimeout(deadline?.timer);
     deadline = null;
+  };
+  const aimed = () => {
+    if (deadline && !deadline.turn && !deadline.rest && !deadline.waiting.size) heeded();
+  };
+  const begun = () => {
+    opening = null;
+    if (deadline?.waiting.size) deadline.turn = true;
   };
   const writeQueue = () => {
     write({ kind: "queue", paused: queue.paused, items: queue.items });
@@ -1260,6 +1267,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
       const context = message.context.filter((result) => !spent.has(result));
       back.push(...returned);
       results.push(...context);
+      deadline?.waiting.delete(message);
       write({ kind: "withdrawn", qids: message.qids, uuid: message.uuid, requeued: returned.length > 0, context: context.length });
     }
     retired.splice(0, Math.max(0, retired.length - LIMITS.pendingItems));
@@ -1271,9 +1279,9 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
       opening = null;
       starting = false;
       state.main_turn = false;
-      heeded();
       flush();
     }
+    aimed();
     changed();
   };
   const taken = (msg) => {
@@ -1282,7 +1290,8 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     const byText = (list) => list.find((message) => message.text === text);
     const message = byUuid(sent) ?? byUuid(retired) ?? byText(sent) ?? byText(retired);
     if (!message) return;
-    opening = null;
+    begun();
+    deadline?.waiting.delete(message);
     write({ kind: "taken", qids: message.qids, uuid: message.uuid, replay_uuid: msg.uuid ?? null });
     for (const qid of message.qids) fate.set(qid, "taken");
     for (const result of message.context) spent.add(result);
@@ -1487,7 +1496,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
         writeQueue();
       }
       bang?.stop();
-      if (!idle()) deadline ??= setTimeout(ignored, LIMITS.interruptWait);
+      if (!idle()) {
+        const turn = state.main_turn && !opening;
+        deadline ??= { timer: setTimeout(ignored, LIMITS.interruptWait), turn: false, rest: false, waiting: new Set() };
+        deadline.turn ||= turn;
+        deadline.rest ||= !turn && state.session_state !== "idle";
+        for (const message of [...unheard, ...(opening ?? [])]) deadline.waiting.add(message);
+      }
       const watch = { result: false };
       interrupting = watch;
       let receipt;
@@ -1585,13 +1600,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
       if (msg.type === "assistant") {
         if (msg.parent_tool_use_id == null) {
           state.main_turn = true;
-          opening = null;
+          begun();
         }
         for (const block of Array.isArray(msg.message?.content) ? msg.message.content : []) if (block?.type === "tool_use" && typeof block.id === "string") tools.set(block.id, { agent_id: msg.agent_id ?? null, parent_tool_use_id: msg.parent_tool_use_id ?? null });
       } else if (msg.type === "user" && msg.isReplay === true) taken(msg);
       else if (msg.type === "system" && msg.subtype === "init") {
         state.main_turn = true;
-        opening = null;
+        begun();
         if (!reported) {
           clearTimeout(settle);
           state.session_state = "running";
@@ -1601,8 +1616,12 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
         clearTimeout(settle);
         const stale = state.session_state === "idle" && unheard.length > 0;
         starting = stale;
-        if (!stale) opening = null;
-        if (state.session_state === "idle" && !stale) {
+        opening = stale ? [...unheard] : null;
+        if (stale && deadline) {
+          deadline.turn = deadline.rest = false;
+          for (const message of deadline.waiting) if (!opening.includes(message)) deadline.waiting.delete(message);
+          aimed();
+        } else if (state.session_state === "idle" && !stale) {
           state.main_turn = false;
           heeded();
         }
@@ -1616,7 +1635,11 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
         if (doomed) withdraw(doomed.filter((message) => sent.includes(message)));
         doomed = null;
         clearTimeout(settle);
-        heeded();
+        if (deadline) {
+          deadline.turn = false;
+          deadline.waiting.clear();
+          aimed();
+        }
         unheard.length = 0;
         if (Number.isInteger(msg.queued_turn_count) && msg.queued_turn_count > 0) state.main_turn = true;
         else if (reported) {
