@@ -850,23 +850,29 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
     the turn as still starting: the **interrupt wait** and the **quiet**
     clock run as for a message sent at `idle`. Only the replay of a message
     sent in that time counts. A message from before it, whose replay never
-    came, does not.
-  - A message sent while it was false, and taken back with `unqueue`
-    before Claude Code takes it, sets it false again when no other message
-    sent since it turned true waits, and no turn has started since. A
-    replay, `system/init`, an `assistant` message with no
-    `parent_tool_use_id`, a `result` and any `session_state_changed` but
-    one of those stale `idle`s end that time. A message from an earlier
-    turn whose replay never came does not hold it true. The items put back
-    then go out at once, unless the queue is paused. A Send now message
-    taken back while it was already true leaves it true.
+    came, does not. A message taken back with `unqueue` does not count
+    either.
+  - A take-back can set it false again. A message the host sends while it
+    is false opens a window of waiting messages, and a stale `idle` opens
+    one with the messages that made it stale. A message sent while a window
+    is open joins it. A message taken back with `unqueue` before Claude
+    Code takes it leaves the window, and the take-back that empties the
+    window sets it false, whatever the order of the take-backs. A replay,
+    `system/init`, an `assistant` message with no `parent_tool_use_id`, a
+    `result` and any `session_state_changed` but a stale `idle` close the
+    window, and a stale `idle` replaces it. A message from an earlier turn
+    whose replay never came is in no window. The items put back then go
+    out at once, unless the queue is paused. A Send now message taken back
+    while it is true with no window open leaves it true.
   - A sub-agent's messages, an open request and a `session_state` other
     than `idle` do not change it.
   - The queue waits while it is true. A host before 1.21.0 writes no
     `main_turn`, and its queue waits for `idle`. A host 1.21.0 reads no
     `queued_turn_count`, and a message taken back leaves it true. In a host
     1.22.0, a sent message whose replay never came keeps a later message
-    that is taken back from setting it false.
+    that is taken back from setting it false. In a host 1.24.0 and earlier,
+    a stale `idle` opens no window, so taking back the message that made it
+    stale leaves it true.
 - `machine` is the host name of the computer the host runs on, so for a
   remote session it names the remote machine. A host before 1.16.0 writes
   none.
@@ -1302,11 +1308,11 @@ returns, then joins the same turn. So `sent` can come long before `taken`.
 - The queue waits while `main_turn` is true. A send sets it true until the
   `result` of the turn the send starts, so a second message never goes
   into that turn.
-- A message taken back with `unqueue` before Claude Code takes it, from a
-  send that started no turn yet, ends that wait when it is the last
-  message sent since `main_turn` turned true. Its other items then go out
-  at once unless the queue is paused. A sent message from an earlier turn
-  whose replay never came does not count.
+- A message taken back with `unqueue` before Claude Code takes it ends
+  that wait when no other message of its window still waits, whatever the
+  order of the take-backs (see "`main_turn`" for the windows). Its other
+  items then go out at once unless the queue is paused. A sent message
+  from an earlier turn whose replay never came does not count.
 - An interrupt pauses the queue. It goes out again with the next `user`
   command, after the held items, or item by item with `send_now`.
 - When the host ends, `exit.unsent` lists the held items.
@@ -1455,12 +1461,28 @@ the ack.
 `idle`, or while a message sent at `idle` waits for its turn to start,
 starts a timer of **interrupt wait**. A message sent at a `result` and
 followed by an `idle` that Claude Code reported before the message
-reached it also waits for its turn to start. A second `interrupt` does not
-restart the timer. A `result`, or a `session_state` of `idle` with no
-message waiting for its turn, stops it. So does the `idle` the host sets
-**settle** after a `result`, and a take-back that ends the main turn. Each
-stops it before the queue goes out, so a turn the queue then starts gets
-no timer from the earlier `interrupt`. If it
+reached it also waits for its turn to start. The timer belongs to the
+work the `interrupt` was aimed at, and only that work's end stops it:
+
+- The main turn running at the `interrupt` ends at its `result`, or at an
+  `idle` with no `result`, the stale `idle` of "`main_turn`" included.
+- Background agents and background commands that run while no main turn
+  runs end at an `idle`, stale or not. A `result` does not end them,
+  because it comes from a turn that started after the `interrupt`.
+- Each message sent and not yet taken at the `interrupt`, the messages a
+  turn waits for after a stale `idle` included, ends at a `result`, at a
+  take-back of it, or at a stale `idle` it did not make stale. When its
+  turn starts, through its replay, `system/init` or an `assistant` message
+  with no `parent_tool_use_id`, that turn becomes work the timer waits on.
+- The `idle` the host sets **settle** after a `result`, and an `idle` with
+  no message waiting for its turn, end all of it.
+
+The timer stops when all the work it belongs to has ended. A message sent
+after the `interrupt` is not that work, so its take-back, its turn and its
+`result` neither stop the timer nor inherit it. The timer stops before
+the queue goes out, so a turn the queue then starts gets no timer from the
+earlier `interrupt`. A second `interrupt` does not restart the timer, and
+adds the work it is aimed at to the work the timer waits on. If it
 runs out, the host takes Claude Code as stuck. It ends Claude Code as for
 `stop` and exits with reason `interrupt-ignored` and code 1. The chat
 shows the Ended bar with **Resume**, and the resume starts a new Claude
