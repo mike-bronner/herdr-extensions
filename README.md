@@ -16,7 +16,7 @@ Every commit to `main` ships. There are no tagged or versioned releases.
 | [`agent-chat`](agent-chat) | Claude Code sessions as chats, run through the Agent SDK, and a pane header that switches a session between its chat and a terminal. Two mods. See below. |
 | [`agent-inbox`](agent-inbox) | The sidebar's agents list as an inbox: one card for each terminal agent and agent chat, in status sections with the agents that need you on top. |
 | [`close-tab`](close-tab) | Closing a space's last tab asks Close, Cancel, or Close and delete its git worktree. |
-| [`glass-layout`](glass-layout) | A whole-window layout that looks like a Mac app with Liquid Glass: a frosted sidebar and top bar, opaque rounded cards, and light and dark themes that pass 4.5:1. It uses the mods above, plus its own `glass` mod for the pane headers and `side-panels` mod for the side panel buttons, and `glass-layout/install.sh` installs them all in one step. |
+| [`glass-layout`](glass-layout) | A whole-window layout that looks like a Mac app with Liquid Glass: a frosted sidebar and top bar, opaque rounded cards, and light and dark themes that pass 4.5:1. `glass-layout/install.sh` installs it in one step, with its own `glass`, `glass-sidebar` and `side-panels` mods and the mods it uses from `browser-panel`, `usage`, `copy-indicator`, `notification-badge` and `close-tab`. It does not install agent-chat. |
 
 To install a mod, give your Herdr agent the folder's address, such as
 https://github.com/mike-bronner/herdr-extensions/tree/main/copy-indicator. The
@@ -34,8 +34,11 @@ agent copies the folder's mods into `~/.config/herdr-app/mods/` and runs
   `herdr-app check` on each.
 - In a layout with Herdr's `sheet-pane` header, point the pane header at
   `agent-chat-pane`.
-- Add the agent-chat block to the layout's root, so closed chats' hosts end
-  and a terminal pane's Glass header gets the **Continue in chat** button.
+- Add the agent-chat block, so closed chats' hosts end and a terminal pane's
+  Glass header gets the **Continue in chat** button. In most layouts it goes
+  in the root's `children`. In Glass it goes in the `children` of the
+  `helpers` column, never the root, as
+  [`glass-layout/RECIPE.md`](glass-layout/RECIPE.md) says.
 - The first chat on a machine installs its host there with `npm ci`. It needs
   Node.js, `npm` and Claude Code's `claude` on the `PATH`.
 - The block and every other step are in

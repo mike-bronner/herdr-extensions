@@ -992,7 +992,7 @@ replays the recorded sessions in `test/fixtures/stream/`, so they need the
 host's SDK installed first.
 
 ```sh
-(cd mods/agent-chat/host && npm ci --omit=optional)
+(cd mods/agent-chat/host && npm ci --omit=optional --ignore-scripts --no-audit --no-fund)
 npm test
 ```
 
