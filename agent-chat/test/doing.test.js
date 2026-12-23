@@ -100,7 +100,7 @@ test("liveLine names a running background agent and its step once the main turn 
   assert.ok(has(between([watson("a1", { doing: "running the Request model tests" })]), "watson", "running the Request model tests"));
   assert.ok(has(between([watson("a1")]), "watson", "Task a1"), "with no step the line shows the task");
   const bare = between([watson("a1", { description: "" })]);
-  assert.ok(bare.includes("watson") && !bare.includes("Task a1"), bare);
+  assert.ok(bare.endsWith("watson"), `nothing follows the name of an agent with no task and no step: ${bare}`);
   const waiting = between([watson("a1", { doing: "reading", waiting: "waiting for approval" })]);
   assert.ok(waiting.includes("waiting for approval") && !waiting.includes("reading"), "an agent's wait comes before its step");
   assert.ok(has(between([watson("a1", { doing: "running" })], { state: "requires_action" }), "watson", "running"));
@@ -112,6 +112,10 @@ test("liveLine stays short with several background agents, naming the first and 
   assert.ok(has(several, "watson", "testing"), several);
   for (const other of ["holmes", "reviewing", "reading", "Task a2", "Task a3"]) assert.ok(!several.includes(other), other);
   assert.notEqual(several, one, "several agents read differently from one");
+  const two = between([watson("a1", { doing: "testing" }), watson("a2", { doing: "reviewing" })]);
+  const three = between([watson("a1", { doing: "testing" }), watson("a2", { doing: "reviewing" }), watson("a3", { doing: "reading" })]);
+  assert.ok(has(two, "watson", "testing") && has(three, "watson", "testing"), `${two} / ${three}`);
+  assert.notEqual(three, two, "three agents read differently from two");
 });
 
 test("liveLine names the agent, not the commands it or the main agent started, and a command only when no agent runs", () => {
@@ -122,6 +126,9 @@ test("liveLine names the agent, not the commands it or the main agent started, a
   const two = between([command("b1", { description: "Run the suite" }), command("b2", { description: "Watch the log" })]);
   assert.ok(two.includes("Run the suite") && !two.includes("Watch the log"), two);
   assert.notEqual(two, suite, "several commands read differently from one");
+  const three = between([command("b1", { description: "Run the suite" }), command("b2", { description: "Watch the log" }), command("b3", { description: "Serve the docs" })]);
+  assert.ok(three.includes("Run the suite"), three);
+  assert.notEqual(three, two, "three commands read differently from two");
   assert.equal(between([watson("a1", { status: "done" }), command("b1", { description: "Run the suite" })]), suite, "an ended agent leaves the line to the command");
 });
 

@@ -5336,6 +5336,12 @@ test("the live line is no row of the list, so selection, the keyboard actions an
   const click = { ...context(), write_to_clipboard: (text) => copied.push(text) };
   copy[1]({}, click);
   assert.deepEqual(copied, ["npm test"], "Copy puts the last message's code on the clipboard");
+  const parents = new Map(globalThis.tree.map(([parent, kid]) => [kid, parent]));
+  const chain = [];
+  for (let id = copy[2]; id != null; id = parents.get(id)) chain.push(id);
+  const last = view.list.at(-1).key;
+  assert.equal(liveRows().at(-3), `row-${last}`, "the last row of the message list sits right above the line");
+  assert.ok(chain.includes(`reply-${last}`), `the copied reply is the last row of the message list: ${chain.join(" < ")}`);
 });
 
 test("the live line goes after a queued row, so the queued rows stay where they are", async () => {
@@ -5356,7 +5362,7 @@ test("the live line goes after a queued row, so the queued rows stay where they 
   assert.equal(view.list.at(-1).item.pending?.state, "queued", "the queued row is the last message, right above the line");
 });
 
-test("the live line is gone when the background work ends, during a main turn, and in an ended chat", async () => {
+test("the live line is gone during a main turn and when the background work ends, and comes back when the main turn ends", async () => {
   const { view } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP })] } });
   await until(() => crewOf(view, "a1"));
   draw(view);
