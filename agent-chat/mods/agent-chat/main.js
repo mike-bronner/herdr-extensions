@@ -36,7 +36,7 @@ import { FOLDER, createPreviews } from "./preview.js";
 import { gitFacts, linkable, panelKey, plain, sessionFacts, statFacts } from "./session.js";
 import { REFRESH_MS, fleeting, keepFiles, lostNote, refreshKept } from "./keep.js";
 import { FIT, pan, placed, toggle, viewerHint, viewerKey, wheelStep, zoomable } from "./viewer.js";
-import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, bubbleOf, callState, codeFence, codeType, costText, detailView, duration, failureOf, fenced, fills, folded, follow, iconOf, imagePaths, indexOf, inert, keyAction, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tokenText, tookText, windowStart } from "./panel.js";
+import { CREW_ROWS, NO_COST, PICTURE, PREVIEWS, THUMB, WINDOW, allot, atEnd, bounded, bubbleOf, callState, codeFence, codeType, costText, detailView, duration, failureOf, fenced, fills, folded, follow, iconOf, imagePaths, indexOf, inert, keyAction, literal, literalLines, outputView, palette, pieces, ranState, ranWith, rawOf, rows, say, statusText, step, tokenText, tookText, windowStart } from "./panel.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CLOCK_MS = 1000;
@@ -57,6 +57,7 @@ const COST_TIP = "Estimate of the tokens shown at Claude Code's cost per token f
 const SPENT_TIP = "Estimate: this agent's spend over its whole run, each turn's tokens at Claude Code's cost per token for its model.";
 const MEASURE = 620;
 const COPIED_MS = 1500;
+const DRAG_SLOP = 4;
 const CHIP = 64;
 const CHIP_NAME_WIDTH = 120;
 const FILE_ICON = "mods/agent-chat/file.svg";
@@ -185,8 +186,21 @@ const within = (event) => {
 
 const column = () => v_flex().w_full().max_w(MEASURE).mx_auto().min_w(0);
 
+const copySelected = (selection, cx) => {
+  const text = say(selection?.text);
+  if (text.trim() && settings()?.copy_on_select !== false) cx.write_to_clipboard(text);
+};
+
 const prose = (id, markdown, size) => TextView.markdown(id, inert(markdown)).raw_html(false).on_link_click(() => {})
-  .text_size(size).w_full().min_w(0).scrollable(false).selectable(true);
+  .text_size(size).w_full().min_w(0).scrollable(false).selectable(true).on_selection_change(copySelected);
+
+const plainText = (id, text, size) => prose(id, literal(say(text)), size);
+
+const markRuns = (lines) => lines.reduce((runs, line) => {
+  if (runs.at(-1)?.mark === line.mark) runs.at(-1).lines.push(line);
+  else runs.push({ mark: line.mark, lines: [line] });
+  return runs;
+}, []);
 
 const shownAs = (card) => (card.unreadable ? `${card.id}?` : card.id);
 
@@ -1656,6 +1670,7 @@ export default class AgentChat extends View {
   }
 
   cardClick(id, at, action, cx) {
+    if (!this.pressed()) return;
     this.h.focus();
     if (!this.shownCards().some((card) => card.id === id)) return;
     this.cardAct(id, action, cx, at);
@@ -1663,6 +1678,7 @@ export default class AgentChat extends View {
   }
 
   tabClick(id, tab, cx) {
+    if (!this.pressed()) return;
     this.h.focus();
     const card = this.cards.find((c) => c.id === id);
     const state = this.answers.get(id);
@@ -2478,12 +2494,31 @@ export default class AgentChat extends View {
           : div().id(`chat-session-${key}-value`).flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(value))));
   }
 
+  pressDown(e) {
+    this.press = { at: e?.position ?? null, moved: false };
+  }
+
+  pressed() {
+    const dragged = this.press?.moved === true;
+    this.press = null;
+    return !dragged;
+  }
+
   click(key, cx) {
+    if (!this.pressed()) return;
     this.h.focus();
     this.zone = "feed";
     this.state = { ...this.state, selected: key };
     this.apply("toggle");
     cx.notify();
+  }
+
+  drag(e) {
+    const { press } = this;
+    if (!press || press.moved || e?.pressed_button !== "left") return;
+    const at = press.at;
+    const to = e.position;
+    press.moved = !at || !to || Math.hypot(to.x - at.x, to.y - at.y) > DRAG_SLOP;
   }
 
   async close() {
@@ -2516,7 +2551,7 @@ export default class AgentChat extends View {
     if (follows) this.toEnd = false;
     this.asked ||= follows;
     this.reveal = null;
-    return v_flex().id("chat-wheel").relative().flex_1().min_h(0).on_scroll_wheel((e) => this.wheel(e)).child(v_flex().id("chat-rows").absolute().inset_0().pt(8).overflow_y_scroll().track_scroll(this.scroll)
+    return v_flex().id("chat-wheel").relative().flex_1().min_h(0).on_scroll_wheel((e) => this.wheel(e)).on_window_mouse_move((e) => this.drag(e)).child(v_flex().id("chat-rows").absolute().inset_0().pt(8).overflow_y_scroll().track_scroll(this.scroll)
       .on_size_change((_size, cx) => this.settle(cx))
       .when(earlier, (el) => el.child(div().id("chat-earlier").flex_none().py(6).text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
         .on_click((_e, cx) => {
@@ -2726,6 +2761,7 @@ export default class AgentChat extends View {
     const focus = selected && this.h.is_focused();
     const base = div().id(`row-${key}`).flex_none().w_full().max_w(MEASURE).mx_auto().min_w(0).pl(row.depth * 16)
       .on_size_change((_size, cx) => this.settle(cx))
+      .on_mouse_down("left", (e) => this.pressDown(e))
       .on_click((_e, cx) => this.click(key, cx));
     if (folded(item)) return base.child(this.foldedRow(t, row, focus, slots));
     if (item.kind === "prompt") return base.mt(14).mb(6).child(h_flex().w_full().justify_end().child(v_flex().id(`you-${key}`).min_w(0).max_w_4_5()
@@ -2737,7 +2773,7 @@ export default class AgentChat extends View {
       .when(Boolean(item.pending), (el) => el.child(this.pendingLine(t, key, item.pending)))));
     if (item.kind === "question") return base.my(6).child(this.question(t, row));
     const nested = row.depth > 0;
-    if (item.kind === "error") return base.my(4).child((nested ? v_flex().px(10) : v_flex().px(12).py(8).rounded(10).bg(t.surface)).text_size(13).text_color(t.blocked).whitespace_normal().child(say(item.detail)));
+    if (item.kind === "error") return base.my(4).child((nested ? v_flex().px(10) : v_flex().px(12).py(8).rounded(10).bg(t.surface)).text_size(13).text_color(t.blocked).child(plainText(`error-md-${key}`, item.detail, 13)));
     const bubble = v_flex().id(`reply-${key}`).gap(8).px(nested ? 10 : 12);
     const reply = bubble.text_color(nested ? t.muted : t.foreground).children(this.markdown(t, key, item, slots, nested ? 13 : 14));
     return base.my(4).child(bubbleOf(row) ? h_flex().w_full().justify_start().child(reply.min_w(0).max_w_4_5().py(8).rounded(14).rounded_bl(2).bg(paint.agent)) : reply);
@@ -2839,14 +2875,14 @@ export default class AgentChat extends View {
 
   failureLine(t, key, failure) {
     return div().id(`failure-${key}`).ml(24).mr(8).mb(6).px(10).py(6).rounded(6).bg(t.surface).text_size(12).text_color(t.blocked)
-      .font_family("monospace").whitespace_normal().child(failure.more ? `${failure.text}…` : failure.text);
+      .font_family("monospace").child(plainText(`failure-md-${key}`, failure.more ? `${failure.text}…` : failure.text, 12));
   }
 
   detailBlock(t, id, block) {
     if (block.pairs) {
       return v_flex().id(`pairs-${id}`).gap(2).children(block.pairs.map(([name, value], n) => h_flex().id(`pair-${id}-${n}`).gap(8).items_start()
         .child(div().flex_none().w(96).truncate().text_color(t.dim).child(say(name)))
-        .child(div().flex_1().min_w(0).text_color(t.foreground).whitespace_normal().child(say(value)))));
+        .child(div().flex_1().min_w(0).text_color(t.foreground).child(plainText(`pair-md-${id}-${n}`, value, 12)))));
     }
     const label = say(block.label);
     if (block.markdown) {
@@ -2857,7 +2893,7 @@ export default class AgentChat extends View {
     const lang = block.json ? "json" : say(block.lang);
     const type = say(block.type) || codeType(lang);
     return this.codeFrame(t, id, label ? `${label} · ${type}` : type, block.full ?? block.text,
-      lang ? prose(`detail-md-${id}`, codeFence(block.text, lang), 12) : div().px(10).py(6).font_family("monospace").whitespace_normal().child(say(block.text)));
+      lang ? prose(`detail-md-${id}`, codeFence(block.text, lang), 12) : div().px(10).py(6).font_family("monospace").child(plainText(`plain-md-${id}`, block.text, 12)));
   }
 
   codeBlock(t, id, { text, code, info, type }, size) {
@@ -2908,7 +2944,7 @@ export default class AgentChat extends View {
         .when(!asking, (el) => el.child(svg(disclosure(row.open)).flex_none().size(10)))
         .child(div().flex_1().min_w(0).child(outcome.label)))
       .children((Array.isArray(item.questions) ? item.questions : []).flatMap((q, at) => (q && typeof q === "object" ? [(full ? this.askedFull : this.askedLine).call(this, t, item, q, at, replyOf(item, at), outcome.none)] : [])))
-      .when(full && Boolean(outcome.why), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(outcome.why)));
+      .when(full && Boolean(outcome.why), (el) => el.child(div().text_size(12).text_color(t.muted).child(plainText(`asked-md-${item.id}-why`, outcome.why, 12))));
   }
 
   askedLine(t, item, q, at, reply, none) {
@@ -2916,7 +2952,7 @@ export default class AgentChat extends View {
       .child(div().flex_none().w(96).truncate().text_size(12).text_color(t.dim).child(say(q.header) || `Question ${at + 1}`))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .when(!reply && Boolean(none), (el) => el.child(div().text_color(t.dim).child(none)))
-        .when(Boolean(reply?.picks.length), (el) => el.child(div().text_color(t.accent).whitespace_normal().child(reply.picks.join(" · "))))
+        .when(Boolean(reply?.picks.length), (el) => el.child(div().text_color(t.accent).child(plainText(`asked-md-${item.id}-${at}-picks`, reply.picks.join(" · "), 13))))
         .when(Boolean(reply?.own), (el) => el.child(div().truncate().text_color(t.foreground).child(`“${reply.own.split("\n")[0]}”`)))
         .when(Boolean(reply?.note), (el) => el.child(div().truncate().text_size(12).text_color(t.muted).child(`Note: ${reply.note.split("\n")[0]}`))));
   }
@@ -2924,16 +2960,16 @@ export default class AgentChat extends View {
   askedFull(t, item, q, at, reply, none) {
     const picked = new Set(reply?.picks ?? []);
     return v_flex().id(`q-${item.id}-${at}`).gap(4)
-      .when(Boolean(say(q.header)), (el) => el.child(div().text_size(11).text_color(t.accent).child(say(q.header))))
-      .child(div().text_size(14).text_color(t.foreground).whitespace_normal().child(say(q.question)))
+      .when(Boolean(say(q.header)), (el) => el.child(div().text_size(11).text_color(t.accent).child(plainText(`asked-md-${item.id}-${at}-header`, q.header, 11))))
+      .child(div().text_size(14).text_color(t.foreground).child(plainText(`asked-md-${item.id}-${at}-question`, q.question, 14)))
       .children((Array.isArray(q.options) ? q.options : []).map((o, n) => h_flex().id(`q-${item.id}-${at}-${n}`).gap(6).items_start().text_size(13)
         .child(svg(icon(picked.has(o?.label) ? "check" : "dot")).flex_none().size(12).text_color(picked.has(o?.label) ? t.accent : t.dim))
-        .child(div().flex_none().text_color(picked.has(o?.label) ? t.accent : t.foreground).child(say(o?.label)))
-        .when(Boolean(say(o?.description)), (el) => el.child(div().flex_1().min_w(0).text_color(t.dim).whitespace_normal().child(say(o.description))))))
+        .child(div().flex_none().text_color(picked.has(o?.label) ? t.accent : t.foreground).child(plainText(`asked-md-${item.id}-${at}-label-${n}`, o?.label, 13)))
+        .when(Boolean(say(o?.description)), (el) => el.child(div().flex_1().min_w(0).text_color(t.dim).child(plainText(`asked-md-${item.id}-${at}-description-${n}`, o.description, 13))))))
       .when(!reply && Boolean(none), (el) => el.child(div().text_size(12).text_color(t.dim).child(none)))
-      .when(Boolean(reply?.own), (el) => el.child(div().text_size(13).text_color(t.foreground).whitespace_normal().child(`Own answer: ${reply.own}`)))
-      .when(Boolean(reply?.note), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(`Note: ${reply.note}`)))
-      .when(Boolean(reply?.preview), (el) => el.child(div().px(10).py(8).rounded(6).bg(t.surface).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(reply.preview)));
+      .when(Boolean(reply?.own), (el) => el.child(div().text_size(13).text_color(t.foreground).child(plainText(`asked-md-${item.id}-${at}-own`, `Own answer: ${reply.own}`, 13))))
+      .when(Boolean(reply?.note), (el) => el.child(div().text_size(12).text_color(t.muted).child(plainText(`asked-md-${item.id}-${at}-note`, `Note: ${reply.note}`, 12))))
+      .when(Boolean(reply?.preview), (el) => el.child(div().px(10).py(8).rounded(6).bg(t.surface).text_size(12).font_family("monospace").text_color(t.muted).child(plainText(`asked-md-${item.id}-${at}-preview`, reply.preview, 12))));
   }
 
   cardFloat(t, cx) {
@@ -2956,15 +2992,16 @@ export default class AgentChat extends View {
     const active = cards.find((card) => card.id === this.slide.active) ?? null;
     const hint = div().id("chat-cards-hint").text_size(11).text_color(t.dim).whitespace_normal()
       .child(keys ? `j/k move${active?.questions && tabbed(active) ? " · ←/→ question" : ""} · Space pick · Enter answers · Esc back to chat` : this.composing ? "Press Esc to leave the message box, then a or Tab to answer" : "Press a or Tab to answer");
-    return [div().id("chat-cards-float").relative().flex_none().overflow_hidden()
+    return [div().id("chat-cards-float").relative().flex_none().overflow_hidden().on_window_mouse_move((e) => this.drag(e))
       .when(sized, (el) => el.h(Math.max(slideHeight(this.slide), CARD_SHADOW_ROOM + this.tuck))).mt(-CARD_SHADOW_ROOM).mb(-this.tuck)
       .transition("height", { duration: SLIDE_MS, easing: live ? "ease-out" : "ease-in" })
       .child(v_flex().id(`chat-cards:${round}`).when(sized, (el) => el.absolute().top(0).left(0).right(0)).px(12).pt(CARD_SHADOW_ROOM).pb(this.tuck ? 0 : CARD_GAP).overflow_y_scroll()
         .when(this.stageHeight > 0, (el) => el.max_h(Math.floor((this.stageHeight * 2) / 3)))
         .on_size_change((size, cx) => this.measureCards(size, cx))
         .child(column().id("chat-cards-column").gap(CARD_GAP)
-          .on_mouse_down("left", (_e, cx) => {
+          .on_mouse_down("left", (e, cx) => {
             cx.stop_propagation();
+            this.pressDown(e);
             this.h.focus();
           })
           .on_click((_e, cx) => cx.stop_propagation())
@@ -3040,7 +3077,7 @@ export default class AgentChat extends View {
       ? [div().id(`card-${card.id}-unreadable`).text_size(13).text_color(t.muted).whitespace_normal().child("This question is too large to show in the chat. You can cancel it.")]
       : [...(tabbed(card) ? [this.cardTabs(t, card, state, tab)] : []), this.cardQuestion(t, card, state, card.questions[tab], tab, here)];
     return v_flex().id(`card-${card.id}`).px(12).py(CARD_PAD).gap(10).rounded(SHAPE_RADIUS).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
-      .child(div().text_size(11).text_color(t.dim).child(this.askedBy(card)))
+      .child(div().text_size(11).text_color(t.dim).child(plainText(`card-md-${card.id}-asker`, this.askedBy(card), 11)))
       .children(body)
       .when(Boolean(state.note), (el) => el.child(div().id(`card-${card.id}-note`).text_size(12).text_color(t.blocked).whitespace_normal().child(state.note)))
       .child(h_flex().gap(8)
@@ -3087,14 +3124,14 @@ export default class AgentChat extends View {
     const color = { path: t.accent, text: t.muted, del: t.blocked, add: t.ok, code: t.foreground };
     const sign = { del: "- ", add: "+ " };
     return v_flex().id(`card-${card.id}`).px(12).py(CARD_PAD).gap(8).rounded(SHAPE_RADIUS).border_1().border_color(keyed ? t.accent : t.border).bg(t.surface)
-      .child(div().text_size(11).text_color(t.dim).whitespace_normal().child(state.sending ? "Sending your answer…" : `${who} asks to use ${card.tool_name}${asker?.description ? ` · ${asker.description}` : ""}`))
-      .child(div().text_size(14).text_color(t.foreground).child(card.tool_name))
+      .child(div().text_size(11).text_color(t.dim).child(plainText(`card-md-${card.id}-asker`, state.sending ? "Sending your answer…" : `${who} asks to use ${card.tool_name}${asker?.description ? ` · ${asker.description}` : ""}`, 11)))
+      .child(div().text_size(14).text_color(t.foreground).child(plainText(`card-md-${card.id}-title`, card.tool_name, 14)))
       .child(card.unreadable
         ? div().id(`card-${card.id}-unreadable`).text_size(13).text_color(t.muted).whitespace_normal().child("The input of this request is too large to show in the chat. You can still allow or deny it.")
         : v_flex().id(`card-${card.id}-input`).px(8).py(6).gap(1).rounded(6).bg(t.background).text_size(12).font_family("monospace")
-          .children(card.shown.lines.map((line) => div().text_color(color[line.mark]).whitespace_normal().child(`${sign[line.mark] ?? ""}${line.text}`)))
+          .children(markRuns(card.shown.lines).map((run, n) => div().text_color(color[run.mark]).child(prose(`card-md-${card.id}-input-${n}`, literalLines(run.lines.map((line) => `${sign[line.mark] ?? ""}${line.text}`)), 12))))
           .when(card.shown.cut, (el) => el.child(div().id(`card-${card.id}-cut`).text_color(t.dim).child("… more input than the card shows"))))
-      .when(card.rules.length > 0, (el) => el.child(div().id(`card-${card.id}-rules`).text_size(12).text_color(t.muted).whitespace_normal().child(`Always allow saves ${card.rules.join(", ")}${card.more ? ` and ${card.more} more` : ""} to this project's local settings.`)))
+      .when(card.rules.length > 0, (el) => el.child(div().id(`card-${card.id}-rules`).text_size(12).text_color(t.muted).child(plainText(`card-md-${card.id}-rules`, `Always allow saves ${card.rules.join(", ")}${card.more ? ` and ${card.more} more` : ""} to this project's local settings.`, 12))))
       .when(!state.sending, (el) => el
         .child(div().id(`card-${card.id}-note-row`).px(8).py(4).rounded(6).cursor_pointer()
           .hover((s) => s.bg(t.hover))
@@ -3124,17 +3161,17 @@ export default class AgentChat extends View {
       .when(here(n), (el) => el.bg(t.selected))
       .on_click((_e, cx) => this.cardClick(card.id, n, action, cx));
     return v_flex().id(`card-${card.id}-q-${at}`).gap(4)
-      .when(Boolean(q.header), (el) => el.child(div().text_size(11).text_color(t.accent).child(q.header)))
-      .child(div().text_size(14).text_color(t.foreground).whitespace_normal().child(q.question))
+      .when(Boolean(q.header), (el) => el.child(div().text_size(11).text_color(t.accent).child(plainText(`card-md-${card.id}-header-${at}`, q.header, 11))))
+      .child(div().text_size(14).text_color(t.foreground).child(plainText(`card-md-${card.id}-question-${at}`, q.question, 14)))
       .child(div().text_size(11).text_color(t.dim).child(q.multiSelect ? "Choose any" : "Choose one"))
       .children(q.options.map((o, n) => {
         const picked = state.picks[at].includes(n);
         return row(stopOf(card, { q: at, option: n }, at), q.multiSelect ? "toggle" : "choose").child(h_flex().gap(8).items_start()
           .child(svg(icon(q.multiSelect ? (picked ? "square-check" : "square") : (picked ? "circle-dot" : "circle"))).flex_none().size(13).text_color(picked ? t.accent : t.dim))
           .child(v_flex().flex_1().min_w(0).gap(2)
-            .child(div().text_size(13).text_color(t.foreground).whitespace_normal().child(o.label))
-            .when(Boolean(o.description), (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(o.description)))
-            .when(typeof o.preview === "string", (el) => el.child(div().mt(4).px(8).py(6).rounded(6).bg(t.background).text_size(12).font_family("monospace").text_color(t.muted).whitespace_normal().child(o.preview)))));
+            .child(div().text_size(13).text_color(t.foreground).child(plainText(`card-md-${card.id}-label-${at}-${n}`, o.label, 13)))
+            .when(Boolean(o.description), (el) => el.child(div().text_size(12).text_color(t.muted).child(plainText(`card-md-${card.id}-description-${at}-${n}`, o.description, 12))))
+            .when(typeof o.preview === "string", (el) => el.child(div().mt(4).px(8).py(6).rounded(6).bg(t.background).text_size(12).font_family("monospace").text_color(t.muted).child(plainText(`card-md-${card.id}-preview-${at}-${n}`, o.preview, 12))))));
       }))
       .child(row(other).child(h_flex().gap(8).items_center()
         .child(svg(icon("pencil")).flex_none().size(13).text_color(state.texts[at].trim() ? t.accent : t.dim))
@@ -3259,11 +3296,11 @@ export default class AgentChat extends View {
     const note = resume?.failure ? resumeText(resume.failure, machine) : resume?.busy ? installText(resume.install, machine) ?? "Resuming the session…" : null;
     return v_flex().id("chat-ended").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(column().gap(6)
       .child(h_flex().gap(8).items_center()
-        .child(div().id("chat-ended-reason").flex_1().min_w(0).text_size(12).text_color(t.foreground).whitespace_normal().child(endText(end, kept)))
+        .child(div().id("chat-ended-reason").flex_1().min_w(0).text_size(12).text_color(t.foreground).child(plainText("chat-ended-reason-md", endText(end, kept), 12)))
         .when(offered, (el) => el.child(this.endButton(t, "chat-resume", "Resume", resume?.busy, (cx) => this.resume(cx))))
         .when(end.reason === "session-not-found", (el) => el.child(this.endButton(t, "chat-new", "New chat", this.chat.fresh, (cx) => this.newChat(cx)))))
       .children(listed.map((text, n) => this.codeBlock(t, `chat-ended-unsent-${n}`, { text: codeFence(text), code: whole[n], info: "" }, 12)))
-      .when(Boolean(note), (el) => el.child(div().id("chat-ended-note").text_size(12).text_color(resume?.failure ? t.blocked : t.dim).whitespace_normal().child(note))));
+      .when(Boolean(note), (el) => el.child(div().id("chat-ended-note").text_size(12).text_color(resume?.failure ? t.blocked : t.dim).child(plainText("chat-ended-note-md", note, 12)))));
   }
 
   endButton(t, id, label, busy, act) {
@@ -3317,7 +3354,7 @@ export default class AgentChat extends View {
     const loading = this.menuLoading(text);
     const branch = this.chat.branch;
     return v_flex().id("chat-composer").flex_none().px(12).pt(4).pb(8).child(column().gap(6)
-      .when(Boolean(note), (el) => el.child(div().id("chat-composer-note").text_size(12).text_color(t.blocked).whitespace_normal().child(note)))
+      .when(Boolean(note), (el) => el.child(div().id("chat-composer-note").text_size(12).text_color(t.blocked).child(plainText("chat-composer-note-md", note, 12))))
       .child(this.controlPanels(t))
       .when(items.length > 0, (el) => el.child(this.commandList(t, items)))
       .when(loading, (el) => el.child(div().id("chat-commands-loading").px(8).py(3).rounded(8).border_1().border_color(t.border).bg(t.background).text_size(12).text_color(t.dim).child("Loading this session's commands…")))

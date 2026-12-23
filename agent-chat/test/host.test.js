@@ -232,7 +232,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.25.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.26.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -3251,16 +3251,90 @@ test("an interrupt during turn A, a Send now message B, and A's idle with no res
   await endsIgnored(ctx, run, asked);
 });
 
-test("an interrupt made after a Send now message B was sent during turn A still ends the host with interrupt-ignored when B's turn ignores it after A's idle with no result, even when a later message is taken back", async (t) => {
-  const { ctx, run } = await session(t, (ctx) => [...turnA(ctx), { dir: "reply", subtype: "interrupt", keep: [1] }, cancels, expectUser, awaitGate(ctx, "idle"), out(turnState("idle")), out(turnState("running")), out(turn()), { dir: "replay", nth: 1 }, expectUser, awaitGate(ctx, "end")], { limits: WATCH });
+const B_STARTS = [
+  ["its replay", [{ dir: "replay", nth: 1 }], (ctx) => kinds(log(ctx), "taken").length === 2],
+  ["an assistant message with no replay", [out(assistant("on B"))], (ctx) => kinds(log(ctx), "sdk").some((line) => line.msg.type === "assistant")],
+];
+
+for (const [how, start, started] of B_STARTS) {
+  test(`an interrupt made after a Send now message B was sent during turn A, heeded by keeping B and ending A with idle and no result, leaves B's turn free of the interrupt wait once it starts through ${how}, and an interrupt B's turn ignores still ends the host`, async (t) => {
+    const { ctx, run } = await session(t, (ctx) => [...turnA(ctx), { dir: "reply", subtype: "interrupt", keep: [1] }, expectUser, awaitGate(ctx, "idle"), out(turnState("idle")), out(turnState("running")), ...start, awaitGate(ctx, "end")], { limits: WATCH });
+    await startA(ctx);
+    await sendNow(ctx, run, "B");
+    assert.deepEqual((await ask(ctx, { cmd: "interrupt" })).result, { still_queued: [userSent(run)[1].uuid] });
+    openGate(ctx, "idle");
+    await waitFor(() => started(ctx) && state(ctx).session_state === "running");
+    await keepsRunning(ctx);
+    const asked = Date.now();
+    await ask(ctx, { cmd: "interrupt" });
+    await endsIgnored(ctx, run, asked);
+  });
+}
+
+for (const [how, reply] of [["answers it keeping B", { keep: [1] }], ["never answers it", { delay: 600000 }]]) {
+  test(`an interrupt made after a Send now message B was sent during turn A still ends the host with interrupt-ignored when A ends with idle and no result, B's turn never starts, and Claude Code ${how}`, async (t) => {
+    const { ctx, run } = await session(t, (ctx) => [...turnA(ctx), { dir: "reply", subtype: "interrupt", ...reply }, expectUser, awaitGate(ctx, "idle"), out(turnState("idle")), awaitGate(ctx, "end")], { limits: WATCH });
+    await startA(ctx);
+    await sendNow(ctx, run, "B");
+    const asked = Date.now();
+    command(ctx, { cmd: "interrupt" });
+    openGate(ctx, "idle");
+    await waitFor(() => state(ctx).session_state === "idle");
+    assert.deepEqual([state(ctx).main_turn, kinds(log(ctx), "taken").length], [true, 1]);
+    await endsIgnored(ctx, run, asked);
+  });
+}
+
+test("an interrupt made after a Send now message B was sent during turn A, heeded with A's result and no replay of B, clears B from the interrupt wait, so the host keeps running", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...turnA(ctx), { dir: "reply", subtype: "interrupt", keep: [1] }, expectUser, awaitGate(ctx, "done"), out(ended()), awaitGate(ctx, "end")], { limits: WATCH });
   await startA(ctx);
   await sendNow(ctx, run, "B");
-  const asked = Date.now();
   assert.deepEqual((await ask(ctx, { cmd: "interrupt" })).result, { still_queued: [userSent(run)[1].uuid] });
+  openGate(ctx, "done");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result"));
+  assert.equal(kinds(log(ctx), "taken").length, 1);
+  await keepsRunning(ctx);
+});
+
+test("with the main turn over and a background agent running, an interrupt the idle that follows heeds leaves the host running past the interrupt wait", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...background(ctx), awaitGate(ctx, "idle"), out(turnState("idle")), awaitGate(ctx, "end")], { limits: WATCH });
+  await mainTurnEnded(ctx, run);
+  await ask(ctx, { cmd: "interrupt" });
   openGate(ctx, "idle");
-  await waitFor(() => kinds(log(ctx), "taken").length === 2);
-  const later = await sendNow(ctx, run, "C");
-  assert.equal((await takeBack(ctx, later)).main_turn, true);
+  await waitFor(() => state(ctx).session_state === "idle");
+  await keepsRunning(ctx);
+});
+
+test("an interrupt during the main turn heeded with the main turn's result, while a background agent keeps the session running, leaves the host running past the interrupt wait", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...background(ctx), awaitGate(ctx, "end")], { limits: WATCH });
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1 && state(ctx).main_turn === true);
+  await ask(ctx, { cmd: "interrupt" });
+  openGate(ctx, "busy");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result") && state(ctx).main_turn === false);
+  assert.deepEqual([state(ctx).session_state, userSent(run).length], ["running", 1]);
+  await keepsRunning(ctx);
+});
+
+test("with the main turn over and a background agent running, a message sent after an interrupt and a stale idle before its turn leave the host running past the interrupt wait while that turn runs", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...background(ctx), expectUser, awaitGate(ctx, "idle"), out(turnState("idle")), out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "end")], { limits: WATCH });
+  await mainTurnEnded(ctx, run);
+  await ask(ctx, { cmd: "interrupt" });
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "sent" });
+  openGate(ctx, "idle");
+  await waitFor(() => kinds(log(ctx), "taken").length === 2 && state(ctx).session_state === "running");
+  await keepsRunning(ctx);
+});
+
+test("with the main turn over and a background agent running, a second interrupt adds the message sent after the first to the interrupt wait, so the host ends with interrupt-ignored when that message's turn never starts after the stale idle", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...background(ctx), expectUser, awaitGate(ctx, "idle"), out(turnState("idle")), awaitGate(ctx, "end")], { limits: WATCH });
+  await mainTurnEnded(ctx, run);
+  const asked = Date.now();
+  await ask(ctx, { cmd: "interrupt" });
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "sent" });
+  await ask(ctx, { cmd: "interrupt" });
+  openGate(ctx, "idle");
+  await waitFor(() => state(ctx).session_state === "idle");
   await endsIgnored(ctx, run, asked);
 });
 
@@ -4809,7 +4883,7 @@ test("a running host names its push port and token in state.json, pushes each lo
   await client.opened;
   client.send({ t: "hello", token: target.token });
   const [welcome] = await client.next(1);
-  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.25.0" });
+  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.26.0" });
   client.socket.addEventListener("message", (event) => client.send({ t: "ack", n: JSON.parse(event.data).n }));
   const id = command(ctx, { cmd: "unqueue", qid: randomUUID() });
   const pushed = await waitFor(() => client.frames.find((frame) => frame.t === "line" && JSON.parse(frame.text).cmd_id === id));

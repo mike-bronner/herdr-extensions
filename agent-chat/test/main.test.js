@@ -14,11 +14,13 @@ const make = () => {
   let id = null;
   let ink;
   const calls = [];
+  const plain = [];
   const el = new Proxy(function () {}, {
     get: (_t, k) => {
       if (k === "then") return undefined;
       if (k === "__id") return id;
       if (k === "__calls") return calls;
+      if (k === "__plain") return plain;
       return (...args) => {
         calls.push(k);
         if (k === "child" || k === "children") for (const kid of k === "child" ? [args[0]] : args[0]) if (typeof kid === "function" && kid.__id) globalThis.tree.push([id, kid.__id]);
@@ -28,6 +30,8 @@ const make = () => {
         if (k === "child" && (typeof args[0] === "string" || typeof args[0] === "number")) globalThis.texts?.push([id, String(args[0])]);
         if (k === "text_color") ink = args[0];
         if (k === "child" && typeof args[0] === "string") globalThis.inked?.push([args[0], ink]);
+        if (k === "child" && typeof args[0] === "string" && ink === undefined) plain.push(args[0]);
+        if (k === "child" && typeof args[0] === "function" && ink !== undefined) for (const text of args[0].__plain ?? []) globalThis.inked?.push([text, ink]);
         if (k === "frames") globalThis.drawn.push("spinner");
         if (k === "frames") globalThis.frames?.push([id, ...args]);
         if (k === "bg") globalThis.paints?.push([id, args[0]]);
@@ -53,7 +57,9 @@ const stubs = {
     export const TextareaState = { new: (options) => globalThis.host.textarea(options) };
     export const ScrollHandle = { new: () => globalThis.scroll };
     export const Scrollbar = { vertical: (name) => { const el = make(); el.id("scrollbar:" + name); return el; } };
-    export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
+    const LITERAL = /^(error|failure|pair|plain|card|asked)-md-|^chat-(composer-note|ended-(reason|note))-md$/;
+    const readable = (text) => text.replace(/\\\\([!-/:-@[-\`{-~\\n])|&#32;|&#9;/g, (whole, mark) => mark ?? (whole === "&#9;" ? "\\t" : " "));
+    export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); const el = make(); if (LITERAL.test(id)) el.child(readable(text)); return el; } };`,
   herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
   websocket: `export const WebSocket = { connect: (...a) => (globalThis.host?.connect ? globalThis.host.connect(...a) : Promise.reject(new Error("no socket in this test"))) };`,
@@ -5152,11 +5158,11 @@ test("an approval card draws an edit's added lines in the theme's success color 
   const t = palette(globalThis.host.theme());
   const { view } = await approving("p-24", { tool_name: "Edit", display_name: "Edit", input: { file_path: "/work/a.txt", old_string: "gone one\ngone two", new_string: "came one\ncame two" } });
   draw(view);
-  const inkOf = (text) => globalThis.inked.filter(([drawn]) => drawn === text).map(([, ink]) => ink);
+  const inkOf = (text) => globalThis.inked.filter(([drawn, ink]) => drawn === text && ink !== undefined).map(([, ink]) => ink);
   assert.equal(typeof t.ok, "string", "the palette defines a success color");
   assert.notEqual(t.ok, t.blocked, "success and blocked are different colors");
-  for (const text of ["+ came one", "+ came two"]) assert.deepEqual(inkOf(text), [t.ok], text);
-  for (const text of ["- gone one", "- gone two"]) assert.deepEqual(inkOf(text), [t.blocked], text);
+  assert.deepEqual(inkOf("+ came one\n+ came two"), [t.ok]);
+  assert.deepEqual(inkOf("- gone one\n- gone two"), [t.blocked]);
 });
 
 test("shortening an over-limit deny note clears the card's limit note", async () => {

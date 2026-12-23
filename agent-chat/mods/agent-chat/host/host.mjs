@@ -1220,7 +1220,10 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
   };
   const begun = () => {
     opening = null;
-    if (deadline?.waiting.size) deadline.turn = true;
+    if (deadline && !deadline.turn) {
+      deadline.waiting.clear();
+      aimed();
+    }
   };
   const writeQueue = () => {
     write({ kind: "queue", paused: queue.paused, items: queue.items });

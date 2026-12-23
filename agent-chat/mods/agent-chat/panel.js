@@ -97,6 +97,31 @@ export function inert(markdown) {
   }).join("\n");
 }
 
+const PUNCTUATION = /[!-/:-@[-`{-~]/g;
+const SPACES = { " ": "&#32;", "\t": "&#9;" };
+const EDGES = /^[ \t]+|[ \t]+$/g;
+
+const literalLine = (line) => line.replace(PUNCTUATION, "\\$&").replace(EDGES, (run) => [...run].map((c) => SPACES[c]).join(""));
+
+const hardBroken = (lines) => {
+  const shown = lines.map(literalLine);
+  if (shown.at(-1) === "") shown[shown.length - 1] = SPACES[" "];
+  return shown.join("\\\n");
+};
+
+const split = (text) => text.replace(/\r\n?/g, "\n").split("\n");
+
+export function literal(text) {
+  if (typeof text !== "string" || text === "") return "";
+  const lines = split(text);
+  if (lines.length > 1 && lines.at(-1) === "") lines.pop();
+  return hardBroken(lines);
+}
+
+export function literalLines(lines) {
+  return Array.isArray(lines) && lines.length ? hardBroken(lines.flatMap((line) => split(say(line)))) : "";
+}
+
 export const PICTURE = /\.(png|jpe?g|gif|webp|svg)$/i;
 const IMAGE_LINE = /^ {0,3}!\[[^\]]*\]\((?:<([^<>\n]+)>|([^\s()<>]+))(?:\s+"[^"\n]*")?\)\s*$/;
 

@@ -70,6 +70,31 @@ that contract.
     the clipboard, without the fence. A shell command and its output each
     have their own, and output copies whole even when it shows cut. The
     button says "Copied", with a check icon, for a moment.
+  - Text you can read in a message can be highlighted: your prompts,
+    Claude's replies, code blocks, thinking, a tool call's details,
+    errors, answered questions, and the notices above the message box
+    and in the Ended bar. The question and approval cards above the
+    message box copy the same way: a question, its options and their
+    descriptions and previews, and an approval's title, asker, the
+    command, file path or other input it shows, and the rule Always
+    allow saves. Each run of input lines in one color is one block, so
+    a command of several lines can be highlighted whole. An answered
+    question's folded line copies only its picks: open it to highlight
+    the rest.
+    Text from Claude and its tools shows and copies with every line
+    break, blank line and space kept, so a mockup or a command reads
+    as it will run.
+    When a selection settles, its text goes on the clipboard, as in a
+    Herdr terminal. Herdr's `copy_on_select` setting turns this off when
+    set to `false`. A blank or cleared selection leaves the clipboard as
+    it was. The message box and the other fields you type in copy
+    nothing when you highlight in them, so a paste can still replace
+    what you selected.
+  - A drag that highlights text does not count as a click on its row,
+    so it does not fold, open or select the row. On a card, a drag that
+    highlights text does not pick an option, switch a question, or press
+    a button, so it never answers, allows or denies. A plain click still
+    does.
   - A shell line you ran from the pane says whether it worked, its exit
     code when it failed, and how long it ran. A shell line read back from
     the session's history shows no outcome, because the history does not

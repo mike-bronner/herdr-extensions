@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { agents, terminals, panes, spaces, shared, focused, window, exec, run, appHome, setBadge, checking } from "herdr";
 import { HOSTED, chatAgents, withChats } from "./chats.js";
-import { badgeText, bannerFocus, compare, jumpTo, movedOn, needsYou } from "./watch.js";
+import { badgeText, bannerFocus, bannerKey, compare, jumpTo, movedOn, needsYou } from "./watch.js";
 import { askOnce, clickCommand, deliver, groupOf, notifierArgs, rememberSenders, removeEverywhere } from "./banner.js";
 
 const FOLDER = "mods/agent-alerts";
@@ -41,7 +41,8 @@ export default class AgentAlerts extends View {
     let badge, result, target;
     try {
       const terms = terminals();
-      const list = withChats(agents(), chatAgents({ panes: panes(), terminals: terms, hosted: shared(HOSTED), spaces: spaces() }));
+      const live = { panes: panes(), spaces: spaces() };
+      const list = withChats(agents(), chatAgents({ ...live, terminals: terms, hosted: shared(HOSTED) }), live);
       const win = window();
       const focus = focused();
       const now = Date.now();
@@ -57,12 +58,12 @@ export default class AgentAlerts extends View {
     if (target) this.jump(target);
     this.badge(badge);
     this.statuses = result.statuses;
-    for (const address of movedOn(this.banners, result.statuses)) {
+    for (const address of movedOn(this.banners, result.keys)) {
       this.banners.delete(address);
       this.queue(cx, () => this.remove(address));
     }
     for (const alert of result.alerts) {
-      this.banners.set(alert.address, alert.status);
+      this.banners.set(alert.address, bannerKey(alert.status, alert.focus));
       this.queue(cx, () => this.post(alert));
     }
   }

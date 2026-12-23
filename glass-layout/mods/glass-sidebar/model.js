@@ -1,5 +1,5 @@
 import { run, setShared, settings, shared, window } from "herdr";
-import { headKey, repoOf } from "./pulls.js";
+import { headKey, ignoredIn, repoOf, sortedChecks } from "./pulls.js";
 import { pullBranch } from "./repos.js";
 
 export const INBOX = ["blocked", "working", "done"];
@@ -58,7 +58,7 @@ export function leadOf(rows) {
 
 export const statusOf = rows => rows.reduce((worst, r) => urgency(r.status) < urgency(worst) ? r.status : worst, "idle");
 
-export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf = () => null, treesOf = () => [], away = { mine: [], review: [] } }) {
+export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf = () => null, treesOf = () => [], away = { mine: [], review: [] }, ignores = null }) {
   const where = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, { space, tab }])));
   const since = new Map(agents.map(a => [a.pane, a.since]));
   const rows = panes.flatMap(p => {
@@ -131,7 +131,7 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   const reviewers = pr => Array.isArray(pr.reviewers) ? pr.reviewers : [];
   const waitsOn = pr => Boolean(me) && !asked.has(pr.url) && (own.has(pr.url) || pr.author?.toLowerCase() === me)
     && reviewers(pr).some(r => r.state === "waiting") && !reviewers(pr).some(r => r.state === "changes" || r.name?.toLowerCase() === me)
-    && pr.draft === false && pr.conflicts === false && ["passing", "running", "none"].includes(pr.checks) && pr.wholeReviews === true && pr.threads === 0 && pr.review !== "approved";
+    && pr.draft === false && pr.conflicts === false && ["passing", "running", "none"].includes(sortedChecks(pr, ignoredIn(ignores, pr))) && pr.wholeReviews === true && pr.threads === 0 && pr.review !== "approved";
   for (const card of [...spaceCards, ...feed.values()]) {
     const all = [card.pr, ...card.extra];
     Object.assign(card, { kind: sideOf(card.pr), kinds: [...new Set(all.map(sideOf))], handed: all.every(handedOf), waiting: all.every(waitsOn) });
@@ -348,6 +348,17 @@ export function spans(sizes, gap, from, to, keep = new Set()) {
   });
   if (skip) out.push(skip);
   return out;
+}
+
+const IGNORES = "waiting_ignores_checks";
+const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+const listBlock = node => node?.content?.mod === "glass-sidebar" && node.content.props?.part === "list" ? node : (node?.children ?? []).reduce((found, child) => found ?? listBlock(child), null);
+export const ignoresIn = root => listBlock(root)?.content.props[IGNORES] ?? null;
+
+export function ignoresOf(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return new Map();
+  return new Map(Object.entries(value).filter(([repo, names]) => REPO.test(repo) && Array.isArray(names) && names.every(name => typeof name === "string" && name.trim()))
+    .map(([repo, names]) => [repo.toLowerCase(), new Set(names)]));
 }
 
 export function findNode(node, id) {

@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, ScrollHandle } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window } from "herdr";
-import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
+import { COLORS, EDGE, FILTERS, Kept, PILL, SIDEBAR, STAMPS, TOP as TOP_BLOCK, age, ageWords, arrange, collapse, collapsed, expand, filterOf, findNode, filtered, fitting, foldedSections, gather, ignoresIn, ignoresOf, inProject, isOpen, markFill, openProjects, openWidth, projectOf, rowStart, projects, save, setFilter, setFolded, setOpen, setProject, showPane, spaceColors, spans, stampOf, toggleProject, usageRings } from "./model.js";
 import { AWAY, CURRENT, HALO, HEADING, OPENING as OPENING_WORDS, REASON, STATUS, WORKTREE, assignedWords, authorFace, authorLabel, awayMark, behindWords, cardGround, checksMark, checksWords, diffWords, faceLabel, glyph, grounded, halo, issueWords, prLabel, prPill, programIcon, projectMark, reviewerFaces, openingMark, ringLabel, statusMark, threadWords, usageRing, veil } from "./look.js";
 import { Checkouts, Worktrees, places } from "./repos.js";
 import { CAP, DETAILS, Details, KINDS, MORE, PULLS, Pulls, SEARCH, Search, addressedBy, askable, batches, detailOf, headKey, moreOf, pullOf, searchOf, withFacts } from "./pulls.js";
@@ -983,12 +983,12 @@ export default class GlassSidebar extends View {
     const all = spaces(), ps = livePanes();
     const { colors, changed } = spaceColors(all);
     if (changed && this.part === "list" && !checking()) setShared(COLORS, colors);
-    const { prOf, away, clones, stamps } = this.saved(), live = machines(), crew = agents();
-    const sig = JSON.stringify([all, ps, crew, live, this.git.version, this.trees.version, stamps]);
+    const { prOf, away, clones, stamps } = this.saved(), live = machines(), crew = agents(), ignoring = ignoresIn(layout());
+    const sig = JSON.stringify([all, ps, crew, live, this.git.version, this.trees.version, stamps, ignoring]);
     if (this.feedFor?.sig !== sig) {
       const where = places(all, ps);
       const checkoutOf = p => where.has(p.pane) ? this.git.at(where.get(p.pane).key) : null;
-      const data = gather({ panes: ps, spaces: all, agents: crew, checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away });
+      const data = gather({ panes: ps, spaces: all, agents: crew, checkoutOf, pullOf: prOf, treesOf: repo => this.trees.of(repo), away, ignores: ignoresOf(ignoring) });
       const local = localOf(data.checkouts), opening = openingOf();
       for (const card of data.feed) {
         if (card.url) card.clones = this.matches.of(card.pr.fork ? [card.repo, card.pr.head] : card.repo, local, clones);

@@ -1,9 +1,15 @@
 export const ANSWER = "join-space.answer";
+export const ASKING = "join-space.asking";
+export const MOVING = "join-space.moving";
+export const ALIVE = "join-space.alive";
 export const WINDOW = 5000;
 export const WAIT = 5000;
-export const STEP = 100;
-export const TRIES = 100;
-export const ASK_LIMIT = 600_000;
+export const FRESH = 60_000;
+export const KEEP_WAIT = 10_000;
+export const TRIES = 3;
+export const LINGER = 300_000;
+export const BEAT = 3000;
+export const DEAD = 10_000;
 
 export const under = (top, cwd) => cwd === top || cwd.startsWith(top.endsWith("/") ? top : `${top}/`);
 
@@ -36,7 +42,7 @@ export class Watch {
 
   see(list, machines, now) {
     const ready = new Set(machines.filter((m) => m.layout === "ready").map((m) => m.name ?? ""));
-    const sig = `${list.map((s) => s.id).join("\n")}\0${[...ready].join("\n")}`;
+    const sig = JSON.stringify([list.map((s) => s.id), [...ready]]);
     if (sig === this.sig) return;
     this.sig = sig;
     const ids = new Set(list.map((s) => s.id));
@@ -60,4 +66,10 @@ export function holders(space, top, list, panes) {
     if (s && p.terminal && p.cwd && under(top, p.cwd)) found.push({ space: s, cwd: p.cwd });
   }
   return found;
+}
+
+export function keepSpace(move, list) {
+  const machine = move.machine ?? null;
+  const there = list.filter((s) => (s.machine ?? null) === machine && s.id !== move.space);
+  return there.find((s) => s.id === move.target) ?? there.find((s) => s.active) ?? there[0] ?? null;
 }
