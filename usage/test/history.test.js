@@ -1,13 +1,13 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { history, reset, want, due, wake, begin, settle, summarize, refresh, identify, sinceOf, dayOf, OTHER, SLOTS, FRESH_MS, RETRY_MS, WANT_MS, WAKE_MS, DAYS } from "../mods/usage/history.js";
+import { history, reset, want, due, wake, begin, settle, summarize, trends, back, refresh, identify, sinceOf, dayOf, OTHER, SLOTS, FRESH_MS, RETRY_MS, WANT_MS, WAKE_MS, DAYS } from "../mods/usage/history.js";
 import { estimate } from "../mods/usage/prices.js";
 import { SCAN_TIMEOUT_MS } from "../mods/usage/scan.js";
 
 const NOW = new Date(2026, 11, 23, 15, 0).getTime();
 const LOCAL = [{ name: null, layout: "ready" }];
 const TWO = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
-const agents = { claude: { status: "found" }, codex: { status: "none" }, opencode: { status: "none" } };
+const agents = { claude: { status: "found", older: false }, codex: { status: "none" }, opencode: { status: "none" } };
 
 const row = (o = {}) => ({ day: dayOf(NOW), agent: "claude", project: "/Users/m/Developer/shop", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, messages: 1, recordedCost: null, ...o });
 const spent = (o = {}) => ({ day: dayOf(NOW), agent: "claude", project: "/Users/m/Developer/shop", seconds: 60, ...o });
@@ -395,4 +395,365 @@ test("the home folders of two machines join into one card", () => {
   const [home] = summarize(TWO, 7).projects;
   assert.equal(home.name, "~");
   assert.equal(home.input, 3);
+});
+
+const close = (a, b) => Math.abs(a - b) < 1e-9;
+const chart = (list, days, id) => trends(list, days).charts.find((c) => c.id === id);
+const figureOn = (c, i, key) => c.days[i].get(key) ?? null;
+
+test("Trends gives one day per local day of the range, ending today, and one chart for the total and one per provider with use in it", () => {
+  load("", result([row({ input: 1e6 }), row({ agent: "codex", model: "gpt-6.2-sol", input: 1e6, day: dayOf(NOW, 3) }), row({ agent: "opencode", model: "x", recordedCost: 1, day: dayOf(NOW, 20) })]));
+  for (const days of [7, 30, 90]) {
+    const t = trends(LOCAL, days);
+    assert.equal(t.days.length, days);
+    assert.equal(t.days.at(-1), dayOf(NOW));
+    assert.equal(t.days[0], dayOf(NOW, days - 1));
+    assert.equal(t.today, dayOf(NOW));
+    for (const c of t.charts) assert.equal(c.days.length, days);
+  }
+  assert.deepEqual(trends(LOCAL, 7).charts.map((c) => c.id), ["total", "claude", "codex"]);
+  assert.deepEqual(trends(LOCAL, 30).charts.map((c) => c.id), ["total", "claude", "codex", "opencode"]);
+});
+
+test("each day is split by model, summed over machines, and the chart totals equal the Projects totals for the same range", () => {
+  const rows = (o) => [
+    row({ input: 100, output: 10, cacheRead: 1000, cacheWrite: 20, cacheWriteLong: 30, day: dayOf(NOW, 1), ...o }),
+    row({ model: "claude-sonnet-5-6", input: 5e4, day: dayOf(NOW, 10), ...o }),
+    row({ agent: "codex", model: "gpt-6.2-sol", input: 7e4, output: 3, day: dayOf(NOW, 40), ...o }),
+    row({ project: "/r/other", agent: "codex", model: "gpt-6.2-sol", recordedCost: 2.5, input: 9, day: dayOf(NOW, 40), ...o }),
+  ];
+  load("", result(rows({})));
+  load("studio", result(rows({ project: "/home/m/src/shop" })));
+  for (const days of [7, 30, 90]) {
+    const s = summarize(TWO, days);
+    const t = trends(TWO, days);
+    const cost = s.projects.reduce((a, p) => a + p.cost, 0);
+    const tokens = s.projects.reduce((a, p) => a + p.input + p.output, 0);
+    const [total, ...providers] = t.charts;
+    assert.ok(close(total.cost, cost));
+    assert.equal(total.tokens, tokens);
+    for (const c of providers) {
+      const own = s.projects.flatMap((p) => p.models).filter((m) => m.agent === c.agent).reduce((a, m) => a + m.cost, 0);
+      assert.ok(close(c.cost, own));
+    }
+    assert.ok(close(providers.reduce((a, c) => a + c.cost, 0), total.cost));
+  }
+  const c = chart(TWO, 7, "claude");
+  const one = estimate([row({ input: 100, output: 10, cacheRead: 1000, cacheWrite: 20, cacheWriteLong: 30 })]).rows[0].cost;
+  const opus = figureOn(c, 5, "claude\nclaude-opus-5-5");
+  assert.ok(close(opus.cost, 2 * one));
+  assert.equal(opus.tokens, 2 * (100 + 10 + 1000 + 20 + 30));
+  assert.equal(figureOn(c, 6, "claude\nclaude-opus-5-5"), null);
+  assert.equal(figureOn(c, 5, "claude\nclaude-sonnet-5-6"), null);
+  assert.ok(figureOn(chart(TWO, 30, "total"), 19, "claude\nclaude-sonnet-5-6").cost > 0);
+});
+
+test("each model keeps the color slot it has in Projects, in every range, and the models without their own color share one part on top", () => {
+  load("", result([
+    row({ model: "claude-opus-4-1", input: 4e3 }),
+    row({ model: "claude-haiku-5-5", input: 3e5 }),
+    row({ model: "claude-opus-5-5", input: 1e3 }),
+    row({ model: "claude-sonnet-5-6", input: 1e3 }),
+    row({ model: "claude-sonnet-4-5", input: 10 }),
+    row({ agent: "codex", model: "gpt-6.2-sol", input: 1e3, day: dayOf(NOW, 50) }),
+  ]));
+  const projectSlots = Object.fromEntries(summarize(LOCAL, 7).projects.flatMap((p) => p.models.map((m) => [m.key, m.slot])));
+  for (const days of [7, 90]) {
+    const c = chart(LOCAL, days, "claude");
+    assert.deepEqual(Object.fromEntries(c.models.map((m) => [m.key, m.slot])), projectSlots);
+    assert.deepEqual(c.groups.map((g) => g.slot), [...SLOTS.claude, OTHER]);
+    assert.deepEqual([...c.groups.at(-1).keys].sort(), ["claude\nclaude-sonnet-4-5", "claude\nclaude-sonnet-5-6"]);
+    assert.deepEqual(c.models.map((m) => m.key), c.groups.flatMap((g) => g.keys));
+  }
+  const total = chart(LOCAL, 90, "total");
+  assert.deepEqual(total.groups.map((g) => g.slot), [...SLOTS.claude, SLOTS.codex[0], OTHER]);
+});
+
+test("the 7-day average uses the days before the range when they were read, and is missing where a day of its window was not read", () => {
+  const backs = Array.from({ length: 96 }, (_, i) => i);
+  load("", result(backs.map((b) => row({ agent: "codex", model: "gpt-6.2-sol", input: 1000 * (b + 1), day: dayOf(NOW, b) }))));
+  const tokensOn = (b) => (b < DAYS ? 1000 * (b + 1) : 0);
+  const avg = (b) => [0, 1, 2, 3, 4, 5, 6].reduce((a, k) => a + tokensOn(b + k), 0) / 7;
+  const week = chart(LOCAL, 7, "codex");
+  assert.equal(week.trend.tokens[0], avg(6));
+  assert.equal(week.trend.tokens[5], avg(1));
+  const quarter = chart(LOCAL, 90, "codex");
+  assert.deepEqual(quarter.trend.tokens.slice(0, 6), [null, null, null, null, null, null]);
+  assert.equal(quarter.trend.tokens[6], avg(83));
+  assert.ok(close(quarter.trend.cost[6], [0, 1, 2, 3, 4, 5, 6].reduce((a, k) => a + figureOn(quarter, 6 - k, "codex\ngpt-6.2-sol").cost, 0) / 7));
+});
+
+test("an unfinished today has no average, so the line ends at yesterday", () => {
+  load("", result([0, 1, 2, 3, 4, 5, 6, 7, 8].map((b) => row({ agent: "codex", model: "gpt-6.2-sol", input: 1000, day: dayOf(NOW, b) }))));
+  for (const days of [7, 30, 90]) {
+    const c = chart(LOCAL, days, "codex");
+    assert.equal(c.trend.tokens.at(-1), null);
+    assert.equal(c.trend.cost.at(-1), null);
+    assert.equal(c.trend.tokens.at(-2), 1000);
+  }
+});
+
+test("Claude Code's use before its earliest record on any machine is not known, so no average covers it, while Codex and OpenCode days with no records are real zeros and get no mark", () => {
+  const first = dayOf(NOW, 12);
+  load("", result([
+    row({ day: first, input: 1e3 }),
+    row({ day: dayOf(NOW, 1), input: 1e3 }),
+    row({ agent: "codex", model: "gpt-6.2-sol", day: dayOf(NOW, 20), input: 1e3 }),
+    row({ agent: "codex", model: "gpt-6.2-sol", day: dayOf(NOW, 2), input: 1e3 }),
+    row({ agent: "opencode", model: "x", recordedCost: 1, day: dayOf(NOW, 9), input: 1e3 }),
+  ]));
+  const at = (b) => 29 - b;
+  const c = chart(LOCAL, 30, "claude");
+  assert.equal(c.known, first);
+  assert.deepEqual(c.marks, [{ day: first, machine: null, at: at(12) }]);
+  assert.equal(c.trend.tokens[at(7)], null);
+  assert.equal(c.trend.tokens[at(6)], 1e3 / 7);
+  const total = chart(LOCAL, 30, "total");
+  assert.equal(total.known, first);
+  assert.deepEqual(total.marks, c.marks);
+  assert.equal(total.trend.tokens[at(7)], null);
+  assert.equal(total.trend.tokens[at(6)], 2e3 / 7);
+  for (const id of ["codex", "opencode"]) {
+    const other = chart(LOCAL, 30, id);
+    assert.equal(other.known, sinceOf(NOW));
+    assert.deepEqual(other.marks, []);
+    assert.equal(other.held, null);
+  }
+  const codex = chart(LOCAL, 30, "codex");
+  assert.equal(codex.trend.tokens[at(25)], 0);
+  assert.equal(codex.trend.tokens[at(20)], 1e3 / 7);
+});
+
+test("each machine whose Claude Code records start inside the range gets its own mark naming it, and the earliest record on any machine sets the known days", () => {
+  const list = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }, { name: "lab", layout: "ready" }];
+  load("", result([row({ day: dayOf(NOW, 40), input: 1 }), row({ input: 1 })]));
+  load("studio", result([row({ day: dayOf(NOW, 5), input: 1 })]));
+  load("lab", result([row({ day: dayOf(NOW, 3), input: 1 }), row({ agent: "codex", model: "gpt-6.2-sol", day: dayOf(NOW, 2), input: 1 })]));
+  for (const id of ["claude", "total"]) {
+    const c = chart(list, 30, id);
+    assert.equal(c.known, dayOf(NOW, 40));
+    assert.deepEqual(c.marks, [{ day: dayOf(NOW, 5), machine: "studio", at: 24 }, { day: dayOf(NOW, 3), machine: "lab", at: 26 }]);
+    assert.notEqual(c.trend.tokens[0], null);
+  }
+  assert.deepEqual(chart(list, 30, "codex").marks, []);
+  assert.deepEqual(chart(list, 90, "claude").marks.map((m) => m.machine), [null, "studio", "lab"]);
+  assert.deepEqual(chart(list, 7, "claude").marks.map((m) => m.machine), ["studio", "lab"]);
+});
+
+test("a first record on the range's first day or up to five days before it holds back the average, and says why, and an earlier one does not", () => {
+  for (const [b, held] of [[6, true], [8, true], [11, true], [12, false], [20, false]]) {
+    reset();
+    load("", result([row({ day: dayOf(NOW, b), input: 1 }), row({ input: 1 })]));
+    const c = chart(LOCAL, 7, "claude");
+    assert.equal(c.held !== null, held, `${b}`);
+    if (held) {
+      assert.deepEqual(c.held, { from: dayOf(NOW, b), until: dayOf(NOW, b - 6), reason: "record" });
+      assert.equal(c.trend.tokens[0], null);
+    } else assert.notEqual(c.trend.tokens[0], null);
+    assert.deepEqual(chart(LOCAL, 7, "total").held, c.held);
+  }
+  assert.deepEqual(chart(LOCAL, 7, "claude").marks, []);
+});
+
+test("in the 90-day range the average waits a week for want of earlier reads, and says why", () => {
+  load("", result([row({ agent: "codex", model: "gpt-6.2-sol", day: dayOf(NOW, 89), input: 1 }), row({ agent: "codex", model: "gpt-6.2-sol", input: 1 })]));
+  const c = chart(LOCAL, 90, "codex");
+  assert.deepEqual(c.held, { from: sinceOf(NOW), until: dayOf(NOW, 83), reason: "read" });
+  assert.equal(c.trend.tokens[5], null);
+  assert.notEqual(c.trend.tokens[6], null);
+  assert.equal(chart(LOCAL, 30, "codex").held, null);
+});
+
+test("the 7-day average counts every model of the chart in its week, also one with no use inside the range, which stays out of the legend", () => {
+  load("", result([
+    row({ agent: "codex", model: "gpt-a", day: dayOf(NOW, 12), input: 7000 }),
+    row({ agent: "codex", model: "gpt-b", day: dayOf(NOW, 3), input: 10 }),
+  ]));
+  for (const id of ["codex", "total"]) {
+    const c = chart(LOCAL, 7, id);
+    assert.equal(c.trend.tokens[0], 1000);
+    assert.deepEqual(c.models.map((m) => m.model), ["gpt-b"]);
+  }
+});
+
+test("use dated after this computer's today counts as today in both tabs, so the totals agree and every mark falls inside the range", () => {
+  const tomorrow = dayOf(NOW, -1);
+  load("", result([row({ input: 1e3, day: dayOf(NOW, 2) })]));
+  load("studio", result([row({ input: 5e5, output: 7, day: tomorrow }), row({ agent: "codex", model: "gpt-6.2-sol", input: 3e3, day: tomorrow })], [spent({ day: tomorrow })]));
+  for (const days of [7, 30, 90]) {
+    const s = summarize(TWO, days);
+    const t = trends(TWO, days);
+    const [total] = t.charts;
+    assert.ok(close(total.cost, s.projects.reduce((a, p) => a + p.cost, 0)), `${days}`);
+    assert.equal(total.tokens, s.projects.reduce((a, p) => a + p.input + p.output, 0));
+    for (const c of t.charts) for (const m of c.marks) assert.ok(m.at >= 0 && m.at < days, JSON.stringify(m));
+    assert.equal(figureOn(chart(TWO, days, "claude"), days - 1, "claude\nclaude-opus-5-5").tokens, 5e5 + 7);
+  }
+  assert.deepEqual(chart(TWO, 7, "claude").marks, [{ day: dayOf(NOW, 2), machine: null, at: 4 }, { day: dayOf(NOW), machine: "studio", at: 6 }]);
+});
+
+test("in cost, a week with use but no price has no average, and a week with priced and unpriced use is marked as leaving something out", () => {
+  load("", result([
+    ...[0, 1, 2, 3, 4, 5, 6, 7, 8].map((b) => row({ agent: "codex", model: "mystery", day: dayOf(NOW, b), input: 100 })),
+    row({ agent: "codex", model: "gpt-6.2-sol", day: dayOf(NOW, 3), input: 1e6 }),
+  ]));
+  const c = chart(LOCAL, 7, "codex");
+  assert.equal(c.trend.cost[0], null);
+  assert.equal(c.partial[0], false);
+  assert.ok(c.trend.tokens[0] > 0);
+  assert.ok(c.trend.cost[3] > 0);
+  assert.equal(c.partial[3], true);
+  load("", result([row({ agent: "codex", model: "gpt-6.2-sol", day: dayOf(NOW, 3), input: 1e6 })]));
+  const priced = chart(LOCAL, 7, "codex");
+  assert.equal(priced.partial[3], false);
+  assert.equal(priced.trend.cost[0], 0);
+});
+
+test("the first record counts working time with no tokens, and comes from the earliest machine", () => {
+  load("", result([row({ day: dayOf(NOW, 2), input: 1 })], [spent({ day: dayOf(NOW, 9) })]));
+  load("studio", result([row({ day: dayOf(NOW, 15), input: 1 })]));
+  assert.equal(chart(LOCAL, 30, "claude").known, dayOf(NOW, 9));
+  assert.equal(chart(TWO, 30, "claude").known, dayOf(NOW, 15));
+});
+
+test("a model without a price is marked on its days and in the chart, never given a price of zero, and its tokens count", () => {
+  load("", result([row({ model: "claude-new-9", input: 500, output: 5 }), row({ input: 1e6, day: dayOf(NOW, 1) })]));
+  const c = chart(LOCAL, 7, "claude");
+  const m = c.models.find((x) => x.model === "claude-new-9");
+  assert.equal(m.priced, false);
+  assert.equal(m.unpriced, true);
+  assert.equal(m.tokens, 505);
+  const day = figureOn(c, 6, m.key);
+  assert.deepEqual([day.priced, day.unpriced, day.tokens], [false, true, 505]);
+  assert.equal(c.unpriced, true);
+  assert.equal(chart(LOCAL, 7, "total").unpriced, true);
+});
+
+test("with no reads there are no days and no charts, and the same figures give the same answer without counting again", () => {
+  assert.deepEqual(trends(LOCAL, 30).charts, []);
+  load("", result([row({ input: 1 })]));
+  const a = trends(LOCAL, 30);
+  assert.equal(trends(LOCAL, 30), a);
+  load("", result([row({ input: 2 })]));
+  assert.notEqual(trends(LOCAL, 30), a);
+});
+
+test("back counts local days across a month end and across both daylight saving changes of a time zone that has them", () => {
+  const was = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    assert.notEqual(new Date(2026, 9, 31, 12).getTimezoneOffset(), new Date(2026, 10, 1, 12).getTimezoneOffset());
+    assert.notEqual(new Date(2026, 2, 7, 12).getTimezoneOffset(), new Date(2026, 2, 8, 12).getTimezoneOffset());
+    assert.equal(back("2026-03-01", 1), "2026-02-28");
+    assert.equal(back("2026-03-09", 1), "2026-03-08");
+    assert.equal(back("2026-03-09", 2), "2026-03-07");
+    assert.equal(back("2026-11-02", 1), "2026-11-01");
+    assert.equal(back("2026-11-08", 7), "2026-11-01");
+    assert.equal(back("2026-11-01", -1), "2026-11-02");
+    assert.equal(back("2026-01-03", 0), "2026-01-03");
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
+});
+
+const olderAgents = (claude) => ({ ...agents, claude: { status: "found", ...claude } });
+
+test("a machine that holds Claude Code records older than the read has every day of the read known, with no mark, and only the read holds back the average", () => {
+  load("", result([row({ day: dayOf(NOW, 88), input: 1e3 }), row({ day: dayOf(NOW, 2), input: 1e3 })], [], { agents: olderAgents({ older: true }) }));
+  for (const id of ["claude", "total"]) {
+    const c = chart(LOCAL, 90, id);
+    assert.equal(c.known, sinceOf(NOW));
+    assert.deepEqual(c.marks, []);
+    assert.deepEqual(c.held, { from: sinceOf(NOW), until: dayOf(NOW, 83), reason: "read" });
+    assert.equal(c.trend.tokens[6], 1e3 / 7);
+  }
+});
+
+test("use that resumed inside the range after a long pause is known from the read's start when older records exist", () => {
+  load("", result([row({ day: dayOf(NOW, 20), input: 7e3 })], [], { agents: olderAgents({ older: true }) }));
+  const c = chart(LOCAL, 30, "claude");
+  assert.equal(c.known, sinceOf(NOW));
+  assert.deepEqual(c.marks, []);
+  assert.equal(c.held, null);
+  assert.equal(c.trend.tokens[0], 0);
+  assert.equal(c.trend.tokens[9], 1e3);
+});
+
+test("a complete read that holds nothing older than its first Claude Code record marks that record and gives it as the reason the days before are not known", () => {
+  load("", result([row({ day: dayOf(NOW, 20), input: 7e3 })], [], { agents: olderAgents({ older: false }) }));
+  const c = chart(LOCAL, 30, "claude");
+  assert.equal(c.known, dayOf(NOW, 20));
+  assert.deepEqual(c.marks, [{ day: dayOf(NOW, 20), machine: null, at: 9 }]);
+  assert.deepEqual(c.held, { from: dayOf(NOW, 20), until: dayOf(NOW, 14), reason: "record" });
+  assert.equal(c.trend.tokens[0], null);
+});
+
+test("with Claude Code read in part, a read still pending, or no answer from the scanner, no first record is claimed, and the days before the earliest record read stay not known because the read is not complete", () => {
+  const cases = [
+    { agents: olderAgents({ older: true, status: "partial" }) },
+    { agents: olderAgents({ older: true }), stats: { pending: 3 } },
+    { agents: olderAgents({ older: null, status: "partial" }) },
+    { agents: olderAgents({}) },
+  ];
+  for (const extra of cases) {
+    reset();
+    load("", result([row({ day: dayOf(NOW, 20), input: 7e3 })], [], extra));
+    for (const id of ["claude", "total"]) {
+      const c = chart(LOCAL, 30, id);
+      assert.equal(c.known, dayOf(NOW, 20), JSON.stringify(extra));
+      assert.deepEqual(c.marks, [], JSON.stringify(extra));
+      assert.equal(c.held?.reason, "unread", JSON.stringify(extra));
+      assert.notEqual(c.basis, "record", JSON.stringify(extra));
+      assert.equal(c.trend.tokens[0], null);
+    }
+  }
+});
+
+test("of two machines, the one read in full with nothing older gets its mark, the one read in part gets none, and the read in part is the reason for the days not known", () => {
+  load("", result([row({ day: dayOf(NOW, 2), input: 1 })]));
+  load("studio", result([row({ day: dayOf(NOW, 5), input: 1 })], [], { agents: olderAgents({ older: null, status: "partial" }) }));
+  const c = chart(TWO, 30, "claude");
+  assert.equal(c.known, dayOf(NOW, 5));
+  assert.deepEqual(c.marks, [{ day: dayOf(NOW, 2), machine: null, at: 27 }]);
+  assert.equal(c.held?.reason, "unread");
+});
+
+test("a listed machine with no Claude Code row in the read still makes the reason unread when its read is partial, failed, pending or missing, and this computer keeps its mark and its first known day", () => {
+  const studio = [
+    result([], [], { complete: false, agents: olderAgents({ older: true, status: "partial" }) }),
+    result([], [], { complete: false, agents: { ...agents, claude: { status: "error", error: "unreadable" } } }),
+    result([], [], { agents: olderAgents({ older: true }), stats: { filesRead: 1, bytesRead: 1, pending: 2, ms: 1 } }),
+    null,
+  ];
+  for (const outcome of studio) {
+    reset();
+    load("", result([row({ day: dayOf(NOW, 20), input: 7e3 })]));
+    if (outcome) load("studio", outcome);
+    for (const id of ["claude", "total"]) {
+      const c = chart(TWO, 30, id);
+      assert.equal(c.held?.reason, "unread", `${id} ${JSON.stringify(outcome?.agents?.claude ?? null)}`);
+      assert.equal(c.known, dayOf(NOW, 20));
+      assert.deepEqual(c.marks, [{ day: dayOf(NOW, 20), machine: null, at: 9 }]);
+    }
+  }
+});
+
+test("when every listed machine is read in full, one with no Claude Code row leaves the first record as the reason and the earliest record read as the first known day", () => {
+  load("", result([row({ day: dayOf(NOW, 20), input: 7e3 })]));
+  load("studio", result([], [], { agents: { ...agents, claude: { status: "none", older: false } } }));
+  for (const id of ["claude", "total"]) {
+    const c = chart(TWO, 30, id);
+    assert.equal(c.held?.reason, "record");
+    assert.equal(c.known, dayOf(NOW, 20));
+    assert.deepEqual(c.marks, [{ day: dayOf(NOW, 20), machine: null, at: 9 }]);
+  }
+});
+
+test("of two machines, one that holds older records makes the read known, and the other still gets its mark", () => {
+  load("", result([row({ day: dayOf(NOW, 2), input: 1 })], [], { agents: olderAgents({ older: true }) }));
+  load("studio", result([row({ day: dayOf(NOW, 5), input: 1 })]));
+  const c = chart(TWO, 30, "claude");
+  assert.equal(c.known, sinceOf(NOW));
+  assert.deepEqual(c.marks, [{ day: dayOf(NOW, 5), machine: "studio", at: 24 }]);
 });

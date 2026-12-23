@@ -6,6 +6,7 @@ import { gather } from "./accounts.js";
 import { limitsTab } from "./limits.js";
 import { projectsTab } from "./projects.js";
 import { want, wake, RANGES } from "./history.js";
+import { trendsTab, METRICS, CHARTS } from "./trends.js";
 
 export const CHANGED = "usage.changed";
 export const live = { copies: new Map(), windows: new Set() };
@@ -17,18 +18,23 @@ const MINUTE = 60_000;
 const STEP = 40;
 const CLEAR = "#00000000";
 
-const later = (text) => (t) => [div().id("usage-window-later").text_color(t.muted).child(text)];
-
 export const TABS = [
   { id: "limits", label: "Limits", body: limitsTab },
   { id: "projects", label: "Projects", body: projectsTab, history: true },
-  { id: "trends", label: "Trends", body: later("Trend figures are not available yet.") },
+  { id: "trends", label: "Trends", body: trendsTab, history: true, charts: true },
 ];
 
 let chosen = TABS[0].id;
 let span = 30;
+let metric = METRICS[0];
 
+const METRIC_LABELS = { cost: "Cost", tokens: "Tokens" };
 const rangeKey = (days) => `range-${days}`;
+const metricKey = (m) => `metric-${m}`;
+const chartKey = (c) => `chart-${c}`;
+const RANGE_AT = TABS.length + 1;
+const METRIC_AT = RANGE_AT + RANGES.length;
+const CHART_AT = METRIC_AT + METRICS.length;
 const zoomOf = () => Number(settings()?.zoom) || 1;
 const columnsOf = (width) => (width !== null && width < ONE_COLUMN ? 1 : 2);
 
@@ -51,10 +57,11 @@ function newest(states) {
 export class UsageWindow {
   constructor(cx) {
     this.focus = cx.focus_handle();
-    this.handles = Object.fromEntries([...TABS.map((x) => x.id), ...RANGES.map(rangeKey), "close"].map((k) => [k, cx.focus_handle()]));
+    this.handles = Object.fromEntries([...TABS.map((x) => x.id), ...RANGES.map(rangeKey), ...METRICS.map(metricKey), ...CHARTS.map(chartKey), "close"].map((k) => [k, cx.focus_handle()]));
     this.scroll = ScrollHandle.new();
     this.width = null;
     this.tall = 0;
+    this.day = null;
     this.closed = false;
     this.id = props()?.overlay ?? null;
     if (checking()) return;
@@ -74,6 +81,7 @@ export class UsageWindow {
   select(id) {
     if (id === chosen) return;
     chosen = id;
+    this.day = null;
     this.ask();
     this.tall = 0;
     this.scroll.scroll_to_item(1);
@@ -115,7 +123,34 @@ export class UsageWindow {
   }
 
   pickRange(days) {
+    if (days !== span) this.day = null;
     span = days;
+  }
+
+  pickMetric(m) {
+    metric = m;
+  }
+
+  stepMetric(by) {
+    const next = METRICS[(METRICS.indexOf(metric) + by + METRICS.length) % METRICS.length];
+    this.pickMetric(next);
+    this.handles[metricKey(next)].focus();
+  }
+
+  point(index, count, cx) {
+    if (count !== span || (index !== null && !(index >= 0 && index < span))) return;
+    if (index === null && this.day?.by !== "mouse") return;
+    const next = index === null ? null : { index, by: "mouse" };
+    if (next?.index === this.day?.index && next?.by === this.day?.by) return;
+    this.day = next;
+    cx.notify();
+  }
+
+  moveDay(k) {
+    const last = span - 1;
+    const at = this.day?.index;
+    const index = k === "home" ? 0 : k === "end" ? last : at === undefined ? last : Math.min(last, Math.max(0, at + (k === "left" ? -1 : 1)));
+    this.day = { index, by: "key" };
   }
 
   stepRange(by) {
@@ -128,7 +163,12 @@ export class UsageWindow {
     const k = e.key;
     const focusedTab = TABS.find((x) => this.handles[x.id].is_focused());
     const focusedRange = this.tab().history ? RANGES.find((d) => this.handles[rangeKey(d)].is_focused()) : undefined;
+    const focusedMetric = this.tab().charts ? METRICS.find((m) => this.handles[metricKey(m)].is_focused()) : undefined;
+    const focusedChart = this.tab().charts ? CHARTS.find((c) => this.handles[chartKey(c)].is_focused()) : undefined;
     if (k === "escape") this.close();
+    else if ((k === "enter" || k === "space") && focusedMetric) this.pickMetric(focusedMetric);
+    else if ((k === "left" || k === "right") && focusedMetric) this.stepMetric(k === "left" ? -1 : 1);
+    else if ((k === "left" || k === "right" || k === "home" || k === "end") && focusedChart) this.moveDay(k);
     else if ((k === "enter" || k === "space") && focusedTab) this.select(focusedTab.id);
     else if ((k === "enter" || k === "space") && focusedRange) this.pickRange(focusedRange);
     else if ((k === "enter" || k === "space") && this.handles.close.is_focused()) this.close();
@@ -172,7 +212,7 @@ export class UsageWindow {
         const handle = this.handles[rangeKey(d)];
         return div().id(`usage-window-range-${d}`).h(22).px(11).flex().items_center().rounded(6).border(1)
           .border_color(this.ring(t, handle)).text_size(12)
-          .track_focus(handle).tab_index(TABS.length + 1 + i)
+          .track_focus(handle).tab_index(RANGE_AT + i)
           .role("radio_button").aria_selected(on).set_position(i + 1, RANGES.length).accessibility_label(`Last ${d} days`)
           .cursor_pointer()
           .when(on, (el) => el.bg(t.raised ?? t.background).font_medium().text_color(t.foreground))
@@ -180,6 +220,35 @@ export class UsageWindow {
           .on_click((_e, cx) => { this.pickRange(d); cx.notify(); })
           .child(`${d} days`);
       }));
+  }
+
+  metricBar(t) {
+    return h_flex().id("usage-window-metric").flex_none().p(2).gap(2).rounded(8).bg(t.foreground + "0f")
+      .role("radio_group").accessibility_label("Figures shown")
+      .children(METRICS.map((m, i) => {
+        const on = m === metric;
+        const handle = this.handles[metricKey(m)];
+        return div().id(`usage-window-metric-${m}`).h(22).px(11).flex().items_center().rounded(6).border(1)
+          .border_color(this.ring(t, handle)).text_size(12)
+          .track_focus(handle).tab_index(METRIC_AT + i)
+          .role("radio_button").aria_selected(on).set_position(i + 1, METRICS.length).accessibility_label(METRIC_LABELS[m])
+          .cursor_pointer()
+          .when(on, (el) => el.bg(t.raised ?? t.background).font_medium().text_color(t.foreground))
+          .when(!on, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+          .on_click((_e, cx) => { this.pickMetric(m); cx.notify(); })
+          .child(METRIC_LABELS[m]);
+      }));
+  }
+
+  trend(t) {
+    return {
+      metric,
+      day: this.day?.index ?? null,
+      control: () => this.metricBar(t),
+      focus: (id) => ({ handle: this.handles[chartKey(id)], index: CHART_AT + CHARTS.indexOf(id) }),
+      ring: (handle) => this.ring(t, handle),
+      point: (index, count, cx) => this.point(index, count, cx),
+    };
   }
 
   ask() {
@@ -205,7 +274,7 @@ export class UsageWindow {
     const tab = this.tab();
     const list = machineList(machines());
     const v = gather(newest([...live.copies.values()]), list, now);
-    const rows = tab.body(t, { v, now, list, columns: columnsOf(this.width), range: { days: span, control: () => this.rangeBar(t) } });
+    const rows = tab.body(t, { v, now, list, columns: columnsOf(this.width), range: { days: span, control: () => this.rangeBar(t) }, trend: this.trend(t) });
     const head = h_flex().id("usage-window-head").flex_none().h(52).px(16).items_center().border_b(1).border_color(t.border)
       .child(div().id("usage-window-title").flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).role("heading").child("Usage"))
       .child(this.tabs(t))

@@ -139,11 +139,56 @@ round close button, or a click beside it closes it. Its content scrolls.
     cannot reach, each agent folder that could not be read, and a read that
     ran out of time, with what to do. When the figures are incomplete, an
     empty range says so.
-- **Trends:** a line that says its figures are not available yet.
+- **Trends:** use per day over the last 7, 30 or 90 days, from the same
+  records and the same reads as Projects. Choose the range, and Cost or
+  Tokens, at the top.
+  - A wide chart for all providers, then one chart each for Claude Code,
+    Codex and OpenCode, side by side, for each provider with use in the
+    range. Each has its total and its own value scale.
+  - One bar per local day, split by model, with each model in the color it
+    has in Projects. Grey models share one part on top. The legend names
+    every model in the order the bars stack them, from the bottom, and
+    outlines a model with no price, as Projects does.
+  - The line is the 7-day average of all the chart's use in that week. It
+    uses the days before the range when they were read, and is left out
+    where a day of its week was not. It ends at yesterday, and today's bar
+    is fainter, because today is not over.
+  - In cost, a week whose use has no price has no average, and an average
+    that leaves unpriced use out ends in "+".
+  - Use dated after today, from a machine whose clock is ahead, counts as
+    today, in Trends and in Projects.
+  - Claude Code deletes old session files. When a machine's Claude Code
+    records were read in full and one is from before the 90 days read,
+    every day of the read is known there. Otherwise its use before its
+    earliest record read on any machine is not known: those days have no
+    figure and no average, and a line says when the average starts and
+    why. The tab speaks of a first Claude Code record, in a mark, a line
+    or a day, only for a machine whose records were read in full and hold
+    nothing older. That machine gets a dashed mark and a line that names
+    it when its first record lies inside the range, so a rise there
+    explains itself. That machine gets no mark when its records were read
+    only in part, are still being read, or the scan does not say whether
+    older ones remain. The days not known give the first record as their
+    reason only when every machine Herdr lists was read in full. A machine
+    read in part, failed, still being read or not read yet makes the
+    reason that the records could not all be read, even when it has no
+    Claude Code use in the 90 days. Codex and OpenCode keep their records, so their empty days are
+    real zeros, with no mark.
+  - Limit: when one machine's Claude Code records start later than
+    another's, its earlier use is missing from the days between, and only
+    its mark tells.
+  - Tokens are tokens in, cached ones included, plus tokens out. The totals
+    match the Projects tab for the same range.
+  - Point at a day, or Tab to a chart and press Left or Right, to read that
+    day's date, total, average and figure per model in every chart.
+  - The lines about unread machines, folders, reads out of time and
+    unpriced models are the same as on Projects.
 - **Keyboard:** the window takes the keyboard when it opens. Tab moves
   between the tabs and the close button, and Enter or Space uses the one in
-  focus. Left and Right change the tab. On Projects, Tab also reaches the
-  range, and Left and Right on it change the range. Up and Down scroll a
+  focus. Left and Right change the tab. On Projects and Trends, Tab also
+  reaches the range, and Left and Right on it change the range. On Trends,
+  Tab then reaches Cost and Tokens and each chart. Left and Right on a chart
+  pick a day, and Home and End pick the first and the last day. Up and Down scroll a
   short step and Page Up and Page Down about a screen, from wherever the
   view stands, also after a wheel scroll. Home and End go to the top and the
   bottom. Escape closes the window. Each tab, the close button, each card and
@@ -152,9 +197,9 @@ round close button, or a click beside it closes it. Its content scrolls.
 ## Usage history
 
 `scan.py` adds up token, time and cost figures from the records the agents
-keep on disk. The Usage window's Projects tab draws them.
+keep on disk. The Usage window's Projects and Trends tabs draw them.
 
-- It runs only while the Projects tab shows, or up to 2 minutes after the
+- It runs only while the Projects or Trends tab shows, or up to 2 minutes after the
   tab last asked, at most one read per machine at a time. The first read on a machine can take about a minute. Later reads
   take about 2 seconds and read only what is new. While the tab is open it
   looks for new history every 5 minutes, and shows the figures it has until
@@ -162,7 +207,8 @@ keep on disk. The Usage window's Projects tab draws them.
 - The figures stay in memory while Herdr runs. Nothing that names a project
   or a folder goes to the mod's storage or Herdr's shared state.
 - Not covered: usage older than 90 days, what your plan actually bills,
-  working time per model, and agents that keep no token records.
+  working time per model, working time in Trends, Claude Code use whose
+  session files it deleted, and agents that keep no token records.
 - It reads Claude Code's and Codex's session logs and OpenCode's database.
   Cursor, GitHub Copilot, Grok, Kiro, Kimi and Pi keep no token records it
   can read.

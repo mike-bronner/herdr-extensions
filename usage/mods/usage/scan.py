@@ -12,7 +12,7 @@ import time
 from datetime import date, datetime, timedelta
 
 VERSION = 3
-STATE = 4
+STATE = 5
 IDLE_S = 300
 COMMIT_S = 2.0
 NAMED_PATHS = 50
@@ -23,10 +23,11 @@ CWD_KEY = b'"cwd":"'
 STRING = re.compile(rb'((?:[^"\\]|\\.)*)"')
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, agent TEXT, size INTEGER, mtime REAL, ino INTEGER, offset INTEGER, state TEXT);
+CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, agent TEXT, size INTEGER, mtime REAL, ino INTEGER, offset INTEGER, state TEXT, root TEXT);
 CREATE TABLE IF NOT EXISTS msgs (key TEXT PRIMARY KEY, fid TEXT, agent TEXT, ts REAL, cwd TEXT, model TEXT, input INTEGER, output INTEGER,
   cache_read INTEGER, cache_write INTEGER, cache_write_long INTEGER, prompt INTEGER, cost REAL);
 CREATE INDEX IF NOT EXISTS msgs_ts ON msgs (ts);
+CREATE INDEX IF NOT EXISTS msgs_agent_ts ON msgs (agent, ts);
 CREATE TABLE IF NOT EXISTS spans (fid TEXT, start REAL, end REAL, agent TEXT, cwd TEXT, PRIMARY KEY (fid, start));
 CREATE INDEX IF NOT EXISTS spans_end ON spans (end);
 CREATE TABLE IF NOT EXISTS links (fid TEXT, other TEXT, PRIMARY KEY (fid, other));
@@ -126,12 +127,12 @@ class Scan:
             self.flush(span)
             state["span"] = [prev, ts, cwd]
 
-    def save(self, fid, agent, size, mtime, ino, offset, state):
+    def save(self, fid, agent, size, mtime, ino, offset, state, root=None):
         self.known[fid] = (size, mtime, ino, offset, state)
-        self.db.execute("INSERT OR REPLACE INTO files (id, agent, size, mtime, ino, offset, state) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (fid, agent, size, mtime, ino, offset, state))
+        self.db.execute("INSERT OR REPLACE INTO files (id, agent, size, mtime, ino, offset, state, root) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (fid, agent, size, mtime, ino, offset, state, root))
 
-    def file(self, agent, path, st, reader):
+    def file(self, agent, path, st, reader, root):
         fid = digest(path)
         row = self.known.get(fid)
         if row and row[0] == st.st_size and row[1] == st.st_mtime and row[2] == st.st_ino:
@@ -154,7 +155,7 @@ class Scan:
         self.flush(state.get("span"))
         self.files_read += 1
         self.bytes_read += offset - (0 if fresh else row[3])
-        self.save(fid, agent, st.st_size, st.st_mtime, st.st_ino, offset, json.dumps(state))
+        self.save(fid, agent, st.st_size, st.st_mtime, st.st_ino, offset, json.dumps(state), root)
         self.tick()
 
 
@@ -357,26 +358,42 @@ def homes(home, base, env, failed):
     return unique
 
 
+def saved_older(db, agent, since):
+    return db.execute("SELECT 1 FROM msgs WHERE agent = ? AND ts < ? LIMIT 1", (agent, since)).fetchone() is not None
+
+
 def scan_logs(scan, agent, roots, keep, reader, since, failed):
     seen = 0
+    aged = False
     listed = set()
+    full = set()
     for root in roots:
-        if not present(root, failed):
+        missed = []
+        if not present(root, missed):
+            failed.extend(missed)
             continue
-        for path, st in walk(root, keep, failed):
+        place = digest(root)
+        for path, st in walk(root, keep, missed):
             seen += 1
-            listed.add(digest(path))
+            fid = digest(path)
+            listed.add(fid)
             if st.st_mtime < since:
+                aged = True
                 continue
             try:
-                scan.file(agent, path, st, reader)
+                scan.file(agent, path, st, reader, place)
             except OSError:
                 failed.append(path)
-    gone = [fid for (fid, mtime) in scan.db.execute("SELECT id, mtime FROM files WHERE agent = ?", (agent,)) if fid not in listed and mtime >= since]
-    scan.db.executemany("DELETE FROM files WHERE id = ?", [(fid,) for fid in gone])
+        failed.extend(missed)
+        if not missed:
+            full.add(place)
+    rows = scan.db.execute("SELECT id, mtime, root FROM files WHERE agent = ?", (agent,))
+    gone = [(fid,) for (fid, mtime, place) in rows if fid not in listed and mtime >= since and place in full]
+    scan.db.executemany("DELETE FROM files WHERE id = ?", gone)
+    older = aged or saved_older(scan.db, agent, since)
     if failed:
-        return dict(unreadable(failed, seen), files=seen)
-    return {"status": "found" if seen else "none", "files": seen}
+        return dict(unreadable(failed, seen), files=seen, older=True if older else None)
+    return {"status": "found" if seen else "none", "files": seen, "older": older}
 
 
 def snapshot(path, work):
@@ -689,6 +706,8 @@ def main(argv):
         "codex": scan_logs(scan, "codex", codex, lambda n: n.startswith("rollout-") and n.endswith(".jsonl"), Codex, since, codex_failed),
         "opencode": scan_opencode(scan, os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), work),
     }
+    if agents["opencode"]["status"] in ("found", "none"):
+        agents["opencode"]["older"] = saved_older(db, "opencode", since)
     db.commit()
     resolve = resolver(db, home)
     rows = figures(db, since, limits, resolve)

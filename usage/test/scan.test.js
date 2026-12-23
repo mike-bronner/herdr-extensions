@@ -557,6 +557,104 @@ db.commit()
   assert.deepEqual(only(scan(box)).map((row) => [row.project, row.messages]), [["/nowhere/project", 1]]);
 });
 
+test("a state of the version before this one is dropped and built again, so the files are read again and the figures come from the records", () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine({ usage: { input_tokens: 70 } })]);
+  const first = only(scan(box));
+  const made = sql(box, "db.executescript(\"UPDATE msgs SET input = 999999; ALTER TABLE files DROP COLUMN root; UPDATE meta SET value = '4' WHERE key = 'version';\"); db.commit()");
+  assert.equal(made.status, 0, made.stderr);
+  const again = scan(box);
+  assert.equal(again.stats.filesRead, 1);
+  assert.deepEqual(only(again), first);
+  assert.equal(total(first, "input"), 70);
+  const kept = sql(box, "print(db.execute(\"SELECT value FROM meta WHERE key = 'version'\").fetchone()[0], db.execute('SELECT count(*) FROM files WHERE root IS NOT NULL').fetchone()[0])");
+  assert.equal(kept.stdout.trim(), "5 1");
+});
+
+test("the query for records older than the read searches the agent and time index", () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine()]);
+  scan(box);
+  const plan = sql(box, "print(db.execute('EXPLAIN QUERY PLAN SELECT 1 FROM msgs WHERE agent = ? AND ts < ? LIMIT 1', ('claude', 0.0)).fetchall())");
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.match(plan.stdout, /msgs_agent_ts/);
+});
+
+function sql(box, code) {
+  return spawnSync("python3", ["-I", "-c", `import sqlite3, sys\ndb = sqlite3.connect(sys.argv[1])\n${code}`, box.cache], { encoding: "utf8" });
+}
+
+const savedFiles = (box) => Number(sql(box, "print(db.execute('SELECT count(*) FROM files').fetchone()[0])").stdout.trim());
+
+test("a records folder that one scan does not see keeps its saved positions, so the next scan that sees it reads nothing again, while a file gone from a folder that was read loses its position", () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine()]);
+  const gone = writeClaude(box, "p/b.jsonl", [claudeLine({ id: "m2", req: "r2", s: 30 })]);
+  writeClaude(box, "w/c.jsonl", [claudeLine({ id: "m3", req: "r3", s: 60 })], ".claude-work");
+  assert.equal(total(only(scan(box)), "messages"), 3);
+  assert.equal(savedFiles(box), 3);
+  const work = join(box.home, ".claude-work");
+  const away = join(box.root, "away");
+  renameSync(work, away);
+  rmSync(gone);
+  const hidden = scan(box);
+  assert.equal(total(only(hidden), "messages"), 3);
+  assert.equal(savedFiles(box), 2);
+  renameSync(away, work);
+  const back = scan(box);
+  assert.deepEqual([back.stats.filesRead, back.stats.bytesRead], [0, 0]);
+  assert.equal(total(only(back), "messages"), 3);
+});
+
+test("a records folder that cannot be read for one scan keeps its saved positions, so the next scan reads nothing again", { skip: process.getuid?.() === 0 }, () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine()]);
+  const locked = writeClaude(box, "q/b.jsonl", [claudeLine({ id: "m2", req: "r2", s: 30 })]);
+  const root = join(box.home, ".claude", "projects");
+  assert.equal(total(only(scan(box)), "messages"), 2);
+  chmodSync(root, 0o000);
+  try {
+    const out = scan(box);
+    assert.equal(out.agents.claude.status, "error");
+  } finally {
+    chmodSync(root, 0o755);
+  }
+  chmodSync(dirname(locked), 0o000);
+  try {
+    assert.equal(scan(box).agents.claude.status, "partial");
+  } finally {
+    chmodSync(dirname(locked), 0o755);
+  }
+  assert.equal(savedFiles(box), 2);
+  const again = scan(box);
+  assert.deepEqual([again.stats.filesRead, again.stats.bytesRead], [0, 0]);
+  assert.equal(total(only(again), "messages"), 2);
+});
+
+test("a scan with another CLAUDE_CONFIG_DIR or CODEX_HOME keeps the saved positions of the folders it does not see", () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine()]);
+  const config = join(box.root, "config");
+  const path = join(config, "projects", "p", "b.jsonl");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, claudeLine({ id: "m2", req: "r2", s: 30 }));
+  const session = (id) => [cx.meta(0), cx.turn(1), cx.record(10, id, codexUsage(100, 0, 10))];
+  writeCodex(box, "rollout-a.jsonl", session("resp_1"));
+  const codexHome = join(box.root, "codex");
+  const env = { CLAUDE_CONFIG_DIR: config, CODEX_HOME: codexHome };
+  mkdirSync(join(codexHome, "sessions"), { recursive: true });
+  writeFileSync(join(codexHome, "sessions", "rollout-b.jsonl"), jsonl(session("resp_2")));
+  const first = scan(box, [], env);
+  assert.equal(first.stats.filesRead, 4);
+  const saved = savedFiles(box);
+  scan(box);
+  assert.equal(savedFiles(box), saved);
+  const again = scan(box, [], env);
+  assert.deepEqual([again.stats.filesRead, again.stats.bytesRead], [0, 0]);
+  assert.equal(total(only(again), "messages"), 2);
+  assert.equal(total(only(again, "codex"), "messages"), 2);
+});
+
 test("a second scan while one holds the lock is refused as busy", async () => {
   const box = sandbox();
   mkdirSync(dirname(box.cache));
@@ -571,10 +669,72 @@ test("a second scan while one holds the lock is refused as busy", async () => {
   }
 });
 
-test("agents with no records are reported as not found", () => {
+test("agents with no records are reported as not found, with no record older than the read", () => {
   const out = scan(sandbox());
-  assert.deepEqual(out.agents, { claude: { status: "none", files: 0 }, codex: { status: "none", files: 0 }, opencode: { status: "none" } });
+  assert.deepEqual(out.agents, { claude: { status: "none", files: 0, older: false }, codex: { status: "none", files: 0, older: false }, opencode: { status: "none", older: false } });
   assert.deepEqual([out.rows, out.complete], [[], true]);
+});
+
+test("a saved response from before the read, in a file changed inside it, says the agent holds older records, and only the later response counts", () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine({ id: "before", s: -11 * 86400 }), claudeLine({ id: "after", req: "r2", s: -7 * 86400 })]);
+  const out = scan(box);
+  assert.equal(out.agents.claude.older, true);
+  assert.deepEqual(only(out).map((r) => [r.day, r.messages]), [["2026-12-03", 1]]);
+  assert.equal(scan(box).agents.claude.older, true);
+});
+
+test("a file last changed before the read says the agent holds older records, and is still not opened", () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine({ id: "new" })]);
+  const old = writeClaude(box, "p/b.jsonl", [claudeLine({ id: "x", req: "rx" })]);
+  utimesSync(old, new Date("2026-11-01"), new Date("2026-11-01"));
+  const out = scan(box);
+  assert.equal(out.agents.claude.older, true);
+  assert.equal(out.stats.filesRead, 1);
+  assert.equal(total(only(out), "messages"), 1);
+  const codexBox = sandbox();
+  const rollout = writeCodex(codexBox, "rollout-old.jsonl", []);
+  utimesSync(rollout, new Date("2026-11-01"), new Date("2026-11-01"));
+  const codex = scan(codexBox);
+  assert.deepEqual([codex.agents.codex.older, codex.stats.filesRead], [true, 0]);
+});
+
+test("records only inside the read say the agent holds no older record, and a record seen by an earlier scan still counts after its file is gone", () => {
+  const box = sandbox();
+  const path = writeClaude(box, "p/a.jsonl", [claudeLine({ id: "inside", s: -5 * 86400 })]);
+  assert.equal(scan(box).agents.claude.older, false);
+  writeClaude(box, "p/b.jsonl", [claudeLine({ id: "early", req: "re", s: -12 * 86400 })]);
+  assert.equal(scan(box).agents.claude.older, true);
+  rmSync(path);
+  rmSync(join(box.home, ".claude", "projects", "p", "b.jsonl"));
+  assert.equal(scan(box).agents.claude.older, true);
+});
+
+test("an agent that could not be read in full gives no answer on older records unless it found one", { skip: process.getuid?.() === 0 }, () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine()]);
+  const locked = writeClaude(box, "q/b.jsonl", [claudeLine({ id: "m2" })]);
+  chmodSync(dirname(locked), 0o000);
+  try {
+    const out = scan(box);
+    assert.deepEqual([out.agents.claude.status, out.agents.claude.older], ["partial", null]);
+    const old = writeClaude(box, "r/c.jsonl", [claudeLine({ id: "m3", req: "r3" })]);
+    utimesSync(old, new Date("2026-11-01"), new Date("2026-11-01"));
+    const again = scan(box);
+    assert.deepEqual([again.agents.claude.status, again.agents.claude.older], ["partial", true]);
+  } finally {
+    chmodSync(dirname(locked), 0o755);
+  }
+});
+
+test("an OpenCode message from before the read says OpenCode holds older records", () => {
+  const box = sandbox();
+  const created = Date.parse("2026-11-20T10:00:00Z");
+  writeOpencode(box, { messages: [ocAssistant("msg_old", created)] });
+  const out = scan(box);
+  assert.deepEqual([out.agents.opencode.status, out.agents.opencode.older], ["found", true]);
+  assert.deepEqual(only(out, "opencode"), []);
 });
 
 test("no prompt, reply, email or credential reaches the output or the saved state, and the agents' folders are left as they were", () => {

@@ -20,6 +20,7 @@ export function reset() {
   history.woken = 0;
   history.version++;
   memo.key = null;
+  trendMemo.key = null;
 }
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -90,6 +91,13 @@ function bundle(result, now) {
   const ranges = RANGES.map(() => new Map());
   const spent = new Map();
   const paths = new Set();
+  const today = dayOf(now);
+  const daily = new Map();
+  const first = {};
+  const upTo = (day) => (day > today ? today : day);
+  const seen = (agent, day) => {
+    if (!first[agent] || day < first[agent]) first[agent] = day;
+  };
   const project = (range, path) => {
     if (!range.has(path)) range.set(path, { path, seconds: 0, input: 0, uncached: 0, output: 0, models: new Map() });
     return range.get(path);
@@ -98,6 +106,18 @@ function bundle(result, now) {
     const key = modelKey(r);
     if (r.cost !== null) spent.set(key, (spent.get(key) ?? 0) + r.cost);
     paths.add(r.project);
+    const on = upTo(r.day);
+    seen(r.agent, on);
+    if (!daily.has(on)) daily.set(on, new Map());
+    const day = daily.get(on);
+    if (!day.has(key)) day.set(key, { cost: 0, tokens: 0, priced: false, unpriced: false });
+    const d = day.get(key);
+    d.tokens += r.input + r.cacheRead + r.cacheWrite + r.cacheWriteLong + r.output;
+    if (r.cost === null) d.unpriced = true;
+    else {
+      d.priced = true;
+      d.cost += r.cost;
+    }
     froms.forEach((from, i) => {
       if (r.day < from) return;
       const p = project(ranges[i], r.project);
@@ -115,11 +135,12 @@ function bundle(result, now) {
   }
   for (const t of result.time) {
     paths.add(t.project);
+    seen(t.agent, upTo(t.day));
     froms.forEach((from, i) => {
       if (t.day >= from) project(ranges[i], t.project).seconds += t.seconds;
     });
   }
-  return { today: dayOf(now), spent, paths, ranges: Object.fromEntries(RANGES.map((days, i) => [days, ranges[i]])) };
+  return { today, spent, paths, daily, first, ranges: Object.fromEntries(RANGES.map((days, i) => [days, ranges[i]])) };
 }
 
 function common(a, b) {
@@ -274,5 +295,145 @@ export function summarize(list, days) {
   const value = { projects: ranked, top: ranked[0]?.cost ?? 0, read: sources.length > 0, complete, busy, notices };
   memo.key = key;
   memo.value = value;
+  return value;
+}
+
+const AGENT_ORDER = ["claude", "codex", "opencode"];
+const DELETES_RECORDS = "claude";
+const AVERAGE = 7;
+const trendMemo = { key: null, value: null };
+
+export function back(day, n) {
+  const [y, m, d] = day.split("-").map(Number);
+  return dayOf(new Date(y, m - 1, d, 12).getTime(), n);
+}
+
+const slotRank = (slot) => (slot === OTHER ? Infinity : slot);
+const counts = (chartAgent, agent) => chartAgent === null || chartAgent === agent;
+
+function merged(sources, ext, slots, rangeStart) {
+  const daily = new Map();
+  const models = new Map();
+  for (const [, s] of sources) {
+    for (const day of ext) {
+      const src = s.bundle.daily.get(day);
+      if (!src) continue;
+      if (!daily.has(day)) daily.set(day, new Map());
+      const into = daily.get(day);
+      for (const [k, d] of src) {
+        if (!into.has(k)) into.set(k, { cost: 0, tokens: 0, priced: false, unpriced: false });
+        const sum = into.get(k);
+        sum.cost += d.cost;
+        sum.tokens += d.tokens;
+        sum.priced ||= d.priced;
+        sum.unpriced ||= d.unpriced;
+        if (day < rangeStart) continue;
+        if (!models.has(k)) {
+          const [agent, model] = k.split("\n");
+          models.set(k, { key: k, agent, model, slot: slots.get(k) ?? OTHER, cost: 0, tokens: 0, priced: false, unpriced: false });
+        }
+        const m = models.get(k);
+        m.cost += d.cost;
+        m.tokens += d.tokens;
+        m.priced ||= d.priced;
+        m.unpriced ||= d.unpriced;
+      }
+    }
+  }
+  return { daily, models };
+}
+
+function chartOf(agent, models, daily, ext, range, today, known, basis, start, marks) {
+  const own = [...models.values()].filter((m) => counts(agent, m.agent));
+  if (!own.length) return null;
+  own.sort((a, b) => slotRank(a.slot) - slotRank(b.slot) || b.cost - a.cost || b.tokens - a.tokens || (a.key < b.key ? -1 : 1));
+  const groups = [];
+  for (const m of own) {
+    const id = m.slot === OTHER ? OTHER : m.key;
+    if (!groups.some((g) => g.id === id)) groups.push({ id, slot: m.slot, keys: [] });
+    groups.find((g) => g.id === id).keys.push(m.key);
+  }
+  const lead = ext.length - range.length;
+  const whole = ext.map((day) => {
+    const out = { cost: 0, tokens: 0, priced: false, unpriced: false };
+    for (const [k, d] of daily.get(day) ?? []) {
+      if (!counts(agent, k.split("\n")[0])) continue;
+      out.cost += d.cost;
+      out.tokens += d.tokens;
+      out.priced ||= d.priced;
+      out.unpriced ||= d.unpriced;
+    }
+    return out;
+  });
+  const average = { cost: [], tokens: [] };
+  const partial = range.map(() => false);
+  range.forEach((day, i) => {
+    const j = i + lead;
+    const week = whole.slice(j - AVERAGE + 1, j + 1);
+    const open = j < AVERAGE - 1 || day >= today || ext[j - AVERAGE + 1] < known;
+    average.tokens.push(open ? null : week.reduce((a, d) => a + d.tokens, 0) / AVERAGE);
+    const priced = week.some((d) => d.priced);
+    const unpriced = week.some((d) => d.unpriced);
+    average.cost.push(open || (!priced && unpriced) ? null : week.reduce((a, d) => a + d.cost, 0) / AVERAGE);
+    partial[i] = !open && priced && unpriced;
+  });
+  const from = known > start ? known : start;
+  const held = back(range[0], AVERAGE - 1) < from && from <= today ? { from, until: back(from, -(AVERAGE - 1)), reason: known > start ? basis : "read" } : null;
+  const days = ext.slice(lead).map((day) => {
+    const out = new Map();
+    for (const m of own) {
+      const d = daily.get(day)?.get(m.key);
+      if (d) out.set(m.key, d);
+    }
+    return out;
+  });
+  return {
+    id: agent ?? "total",
+    agent,
+    models: own,
+    groups,
+    days,
+    known,
+    basis,
+    marks,
+    held,
+    trend: average,
+    partial,
+    cost: own.reduce((a, m) => a + m.cost, 0),
+    tokens: own.reduce((a, m) => a + m.tokens, 0),
+    unpriced: own.some((m) => m.unpriced),
+  };
+}
+
+function readOf(result, agent) {
+  const a = result?.agents?.[agent];
+  if (!(a?.status === "found" || a?.status === "none") || pendingOf(result)) return "unsure";
+  return a.older === true ? "older" : a.older === false ? "none" : "unsure";
+}
+
+export function trends(list, days) {
+  const key = `${history.version}|${days}|${JSON.stringify(list)}`;
+  if (trendMemo.key === key) return trendMemo.value;
+  const sources = list.map((m) => [m.name, history.machines.get(keyOf(m.name))]).filter(([, s]) => s?.result);
+  const today = sources.reduce((a, [, s]) => (s.bundle.today > a ? s.bundle.today : a), "");
+  let value = { today, days: [], charts: [] };
+  if (sources.length) {
+    const start = back(today, DAYS - 1);
+    const range = Array.from({ length: days }, (_, i) => back(today, days - 1 - i));
+    const ext = [...Array.from({ length: AVERAGE - 1 }, (_, i) => back(range[0], AVERAGE - 1 - i)).filter((d) => d >= start), ...range];
+    const { daily, models } = merged(sources, ext, colorSlots(sources.map(([, s]) => s.bundle.spent)), range[0]);
+    const firsts = sources.map(([machine, s]) => ({ machine, day: s.bundle.first[DELETES_RECORDS], read: readOf(s.result, DELETES_RECORDS) })).filter((f) => f.day || f.read === "older");
+    const claudeKnown = firsts.some((f) => f.read === "older") ? start : firsts.reduce((a, f) => (a === null || f.day < a ? f.day : a), null);
+    const claudeBasis = list.every((m) => readOf(history.machines.get(keyOf(m.name))?.result, DELETES_RECORDS) !== "unsure") ? "record" : "unread";
+    const claudeMarks = firsts.filter((f) => f.read === "none" && f.day > range[0] && f.day <= today)
+      .map((f) => ({ day: f.day, machine: f.machine, at: range.indexOf(f.day) }))
+      .sort((a, b) => a.at - b.at || ((a.machine ?? "") < (b.machine ?? "") ? -1 : 1));
+    const knownOf = (agent) => ((agent === null || agent === DELETES_RECORDS) && claudeKnown ? claudeKnown : start);
+    const marksOf = (agent) => (agent === null || agent === DELETES_RECORDS ? claudeMarks : []);
+    const charts = [null, ...AGENT_ORDER].map((a) => chartOf(a, models, daily, ext, range, today, knownOf(a), claudeBasis, start, marksOf(a))).filter(Boolean);
+    value = { today, days: range, charts };
+  }
+  trendMemo.key = key;
+  trendMemo.value = value;
   return value;
 }

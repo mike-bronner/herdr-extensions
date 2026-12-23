@@ -8,7 +8,7 @@ export const PALETTE = {
   light: ["#9a3412", "#dd5a1f", "#ee8f5e", "#1757ac", "#519ced", "#007a63"],
   dark: ["#f9b48f", "#e76624", "#a8431a", "#84b9f3", "#2370cd", "#5fd6bf"],
 };
-const AGENTS = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+export const AGENTS = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 const NOTE = "Cost is an estimate at API list prices. Tokens in include cached tokens.";
 
 export const colorOf = (t, slot) => (slot === OTHER ? t.muted : PALETTE[isLight(t.chrome) ? "light" : "dark"][slot]);
@@ -137,11 +137,13 @@ function card(t, p, i, top, narrow) {
     .child(legend(t, id, p));
 }
 
-function noticeLine(t, id, n) {
+export function noticeLine(t, id, n) {
   return h_flex().id(id).gap(6).items_center().text_size(11.5).text_color(tones(t)[n.tone]).role("status")
     .when(Boolean(n.busy), (el) => el.child(svg("mods/workspace-chrome/spinner.svg").flex_none().size(12).spin(900)))
     .child(div().min_w(0).child(n.text));
 }
+
+export const emptyText = (s, days) => (s.complete ? `No agent usage in the last ${days} days.` : `No agent usage found in the last ${days} days, but the figures are incomplete. The lines above say why.`);
 
 export function projectsTab(t, { columns, list, range }) {
   const s = summarize(list, range.days);
@@ -152,7 +154,7 @@ export function projectsTab(t, { columns, list, range }) {
       .child(div().id("proj-note").min_w(0).text_size(11.5).text_color(t.muted).child(NOTE)),
   ];
   if (s.notices.length) rows.push(v_flex().id("proj-notices").flex_none().gap(4).children(s.notices.map((n, k) => noticeLine(t, `proj-notice-${k}`, noticeText(n, many)))));
-  if (s.read && !s.projects.length) rows.push(div().id("proj-empty").text_color(t.muted).child(s.complete ? `No agent usage in the last ${range.days} days.` : `No agent usage found in the last ${range.days} days, but the figures are incomplete. The lines above say why.`));
+  if (s.read && !s.projects.length) rows.push(div().id("proj-empty").text_color(t.muted).child(emptyText(s, range.days)));
   if (s.projects.length) rows.push(v_flex().id("proj-cards").flex_none().gap(7).children(s.projects.map((p, i) => card(t, p, i, s.top, columns === 1))));
   return rows;
 }
