@@ -49,7 +49,7 @@ const stubs = {
     const builder = (ops) => Object.fromEntries(["move_to", "line_to", "curve_to", "cubic_bezier_to", "arc_to", "add_polygon", "close", "dash_array"]
       .map((op) => [op, (...args) => builder([...ops, [op, ...args]])]).concat([["build", () => ({ ops })]]));
     export const PathBuilder = { stroke: (width) => builder([["stroke", width]]), fill: () => builder([["fill"]]) };`,
-  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i), offset: () => ({ x: 0, y: globalThis.scrollY }), viewport_size: () => ({ width: 0, height: globalThis.viewport }), content_size: () => ({ width: 0, height: 0 }) }) };
+  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i), offset: () => ({ x: 0, y: globalThis.scrollY }), viewport_size: () => ({ width: 0, height: globalThis.viewport && globalThis.viewport - (globalThis.drawn?.room ?? 0) }), content_size: () => ({ width: 0, height: 0 }) }) };
     export const Popup = { new: (id, trigger) => { if (kindOf(trigger) === null) throw new TypeError("Popup.new(id, trigger) expects an element"); return make("popup", id).child(trigger); } };
     export const InputState = { new: (options) => { const handlers = {}; const state = { options, text: "", focused: false, on: (event, fn) => { handlers[event] = fn; return true; }, value: () => state.text, focus: () => { state.focused = true; }, type: (text, cx) => { state.text = text; handlers.change?.({}, cx); } }; globalThis.inputs.push(state); return state; } };
     export const Input = { new: (state) => make("input", state) };
@@ -8431,14 +8431,14 @@ test("the worktree menu opens from the filter row by click while the list is scr
   draw(view);
   globalThis.scrollY = 200 * 78;
   draw(view);
-  assert.ok(leadingSkip() && !globalThis.ids.includes("section-blocked"));
+  assert.ok(leadingSkip() && drawnAt(ROWS, "section-blocked") === -1);
   click(WT_BUTTON);
   draw(view);
   assert.deepEqual(menuShown(), MENU);
   assert.ok(leadingSkip());
 });
 
-test("far down the list, the keyboard opens and shuts each menu in the filter row, walks to the first section heading in its fixed place with the list scrolled to its top, then into the cards, and walks back to the row", async () => {
+test("far down the list, the keyboard opens and shuts each menu in the filter row, walks to the first section heading in its fixed place with no scroll, then into the cards with a scroll to the first one, and walks back to the row", async () => {
   globalThis.viewport = SCREEN;
   const { view, focus } = await projectFixture();
   store.set(SEARCH, loaded(300));
@@ -8465,20 +8465,21 @@ test("far down the list, the keyboard opens and shuts each menu in the filter ro
   press(view, "down");
   const heading = globalThis.tracked[0];
   assert.ok(heading !== WT_BUTTON && stuck(heading) && drawnAt(ROWS, heading) === -1, heading);
-  assert.deepEqual(globalThis.scrolled, [0]);
-  globalThis.scrollY = 0;
+  assert.deepEqual(globalThis.scrolled, []);
   press(view, "down");
   const card = globalThis.tracked[0];
   assert.ok(card !== heading && drawnAt(ROWS, card) >= 0, card);
-  assert.deepEqual(globalThis.scrolled, [0, drawnAt(ROWS, card)]);
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, card)]);
+  globalThis.scrollY = 0;
   press(view, "up");
   assert.deepEqual(globalThis.tracked, [heading]);
-  assert.equal(globalThis.scrolled.length, 2);
+  assert.ok(stuck(heading));
+  assert.equal(globalThis.scrolled.length, 1);
   press(view, "up");
   assert.deepEqual(globalThis.tracked, [WT_BUTTON]);
   press(view, "up");
   assert.deepEqual(globalThis.tracked, [PROJECT_PILL]);
-  assert.equal(globalThis.scrolled.length, 2);
+  assert.equal(globalThis.scrolled.length, 1);
 });
 
 const reserved = (id, h) => { const cx = counting(); handlerOf(id, "on_size_change")({ width: 240, height: h }, cx); return cx.notified === 0; };
@@ -9096,6 +9097,7 @@ test("in the rail away from the top, a selected tile that moves to a place still
 const styleOf = (id, key) => globalThis.logs.get(id).find(([k]) => k === key)?.[1] ?? 0;
 const idOf = (el) => el.__log.find(([k]) => k === "id")[1];
 const headingOf = (id) => (/^fold-/.test(id) ? id.slice(5) : null);
+const marginOf = (el) => el.__log.find(([k]) => k === "mt")?.[1] ?? 0;
 const laidOut = (view) => {
   globalThis.viewport = TALL;
   globalThis.scrollY = 0;
@@ -9105,200 +9107,266 @@ const laidOut = (view) => {
   return childrenOf(ROWS).map((el) => {
     const id = idOf(el), h = headingOf(id) ? 30 : 60;
     el.__log.find(([k]) => k === "on_size_change")[1]({ width: 240, height: h }, counting());
-    const at = { id, heading: headingOf(id), top, bottom: top + h };
-    top += h + gap;
+    const at = { id, heading: headingOf(id), top, bottom: top + marginOf(el) + h };
+    top = at.bottom + gap;
     return at;
   });
 };
-const stuckHeadings = () => HEADINGS.filter(stuck);
-
-test("at every scroll position, in the open sidebar and the hover overlay, the fixed place under the filter row holds one heading outside the scrolled list: the first section's until another heading has scrolled out above the list, then the last one that has, and a heading never shows there and in the list at once", async () => {
-  split();
-  for (const part of ["list", "peek"]) {
-    livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-    if (part === "peek") shownLayout = tree(RAIL);
-    store.set("glass-sidebar.folded", ["others"]);
-    const { view } = await mount(part, part === "peek" ? { overlay: "o1" } : {});
-    store.set(SEARCH, loaded(40));
-    const rows = laidOut(view), headings = rows.filter((r) => r.heading);
-    assert.ok(headings.length >= 4, part);
-    assert.ok(!rows.some((r) => r.heading === "section-blocked"), part);
-    globalThis.viewport = SCREEN;
-    globalThis.scrolled = [];
-    const end = rows.at(-1).bottom - SCREEN, points = [...headings.flatMap((r) => [r.bottom - 1, r.bottom, r.bottom + 1, r.top]), 0, end];
-    for (let y = 0; y < end; y += 23) points.push(y);
-    for (const y of points.filter((y) => y <= end)) {
-      globalThis.scrollY = y;
-      draw(view);
-      const want = headings.filter((r) => r.bottom <= y).at(-1)?.heading ?? "section-blocked", why = `${part} ${y}`;
-      assert.deepEqual(stuckHeadings(), [want], why);
-      assert.equal(drawnAt(ROWS, want), -1, why);
-      assert.ok(before(FILTER_ROW, want) && before(want, ROWS), why);
-      for (const r of headings.filter((r) => r.heading !== want && r.bottom > y && r.top < y + SCREEN)) assert.ok(drawnAt(ROWS, r.heading) >= 0, `${why} ${r.heading}`);
+const STACK = "glass-sidebar-stack";
+const BELOW = "glass-sidebar-below";
+const ROOM = 30 + 4;
+const stacked = (id) => holds(globalThis.logs.get(STACK), id);
+const under = (id) => holds(globalThis.logs.get(BELOW), id);
+const count = (id) => (globalThis.logs.has(id) ? childrenOf(id).length : 0);
+const room = () => ({ up: count(STACK) * ROOM, down: count(BELOW) * ROOM });
+const heightOf = (el) => (idOf(el).startsWith(`${ROWS}-`) ? el.__log.find(([k]) => k === "h")[1] : marginOf(el) + (headingOf(idOf(el)) ? 30 : 60));
+const contentTops = () => {
+  const gap = styleOf(ROWS, "gap");
+  let y = styleOf(ROWS, "pt");
+  return childrenOf(ROWS).map((el) => { const at = y; y += heightOf(el) + gap; return at; });
+};
+const onScreen = () => {
+  const tops = contentTops(), { up } = room();
+  return new Map(childrenOf(ROWS).map((el, i) => [idOf(el), up + tops[i] - globalThis.scrollY]));
+};
+const clear = (id, h = 60) => {
+  const s = onScreen().get(id), { up, down } = room();
+  return s !== undefined && s >= up - 0.5 && s + h <= globalThis.viewport - down + 0.5;
+};
+const likeGpui = (view) => {
+  const k = globalThis.scrolled.at(-1), kids = childrenOf(ROWS);
+  if (!(k >= 0)) return;
+  const top = contentTops()[k], bottom = top + heightOf(kids[k]), { up, down } = room(), shown = globalThis.viewport - up - down;
+  if (top < globalThis.scrollY) globalThis.scrollY = top;
+  else if (bottom > globalThis.scrollY + shown) globalThis.scrollY = bottom - shown;
+  draw(view);
+};
+const places = (names) => ({ top: names.filter(stacked), list: names.filter((id) => drawnAt(ROWS, id) >= 0), bottom: names.filter(under) });
+const leadIn = () => [...HEADINGS, "section-handoff"].find((id) => stuck(id) && !stacked(id));
+const fixedPlaces = async (part = "list", extra = {}) => {
+  if (!liveSpaces.some((sp) => sp.id === "s7")) split();
+  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
+  store.set("glass-sidebar.folded", ["others"]);
+  const mounted = await mount(part, extra);
+  store.set(SEARCH, loaded(12));
+  const rows = laidOut(mounted.view);
+  globalThis.viewport = SCREEN;
+  draw(mounted.view);
+  const lead = leadIn();
+  return { ...mounted, rows, lead, names: rows.filter((r) => r.heading).map((r) => r.heading), end: rows.at(-1).bottom + 8 - SCREEN };
+};
+const flowMatches = (rows, why) => {
+  const gap = styleOf(ROWS, "gap"), shown = onScreen(), { up, down } = room();
+  const flow = rows.filter((r) => !r.heading || !(stacked(r.heading) || under(r.heading)));
+  let at = 0;
+  for (const el of childrenOf(ROWS)) {
+    const id = idOf(el);
+    if (id === `${ROWS}-fill`) continue;
+    if (id.startsWith(`${ROWS}-skip-`)) {
+      let sum = 0;
+      while (sum < heightOf(el) + gap - 0.5) sum += flow[at++].bottom - flow[at - 1].top + gap;
+      assert.ok(Math.abs(sum - heightOf(el) - gap) < 0.5, `${why} ${id}`);
+      continue;
     }
-    assert.deepEqual(globalThis.scrolled, [], part);
+    const r = flow[at++];
+    assert.equal(id, r.id, why);
+    const s = shown.get(id);
+    if (s + (r.bottom - r.top) > up && s < globalThis.viewport - down) assert.ok(Math.abs(s - (r.top - globalThis.scrollY)) < 0.5, `${why} ${id} drawn at ${s}, laid out at ${r.top - globalThis.scrollY}`);
+  }
+  assert.equal(at, flow.length, why);
+};
+
+test("at every scroll position, in the open sidebar and the hover overlay, each section with a card shows its heading and count once, in section order: those scrolled past under the filter row with the current section's last, those of sections below the cards above the usage rings, and the rest among the cards on screen, with every card where the plain list would put it", async () => {
+  for (const part of ["list", "peek"]) {
+    if (part === "peek") shownLayout = tree(RAIL);
+    const { view, rows, lead, names, end } = await fixedPlaces(part, part === "peek" ? { overlay: "o1" } : {});
+    assert.ok(names.length >= 4, part);
+    const points = [0, end];
+    for (let y = 0; y <= end; y += 7) points.push(y);
+    for (const r of rows.filter((r) => r.heading)) for (let k = 0; k <= names.length; k++) for (const d of [-1, 0, 1]) points.push(r.top - k * ROOM + d, r.bottom - SCREEN + k * ROOM + d);
+    for (const y of points.filter((y) => y >= 0 && y <= end)) {
+      globalThis.scrollY = y;
+      globalThis.scrolled = [];
+      draw(view);
+      const why = `${part} ${y}`, { top, list, bottom } = places(names), { up, down } = room();
+      assert.equal(leadIn(), lead, why);
+      assert.deepEqual([...top, ...list, ...bottom], names, why);
+      for (const id of [lead, ...names]) assert.equal(globalThis.ids.filter((x) => x === id).length, 1, `${why} ${id}`);
+      for (const id of list) assert.ok(clear(`fold-${id}`, 30), `${why} ${id}`);
+      const seen = rows.filter((r) => !r.heading && r.bottom - y > up && r.top - y < SCREEN - down);
+      for (const r of seen) {
+        const heading = rows.filter((h) => h.heading && h.top < r.top).at(-1)?.heading ?? lead;
+        assert.ok(!bottom.includes(heading), `${why} ${r.id}`);
+        if (!rows.some((h) => h.heading && list.includes(h.heading) && h.top < r.top)) assert.equal(top.at(-1) ?? lead, heading, `${why} ${r.id}`);
+      }
+      flowMatches(rows, why);
+      assert.deepEqual(globalThis.scrolled, [], why);
+    }
   }
 });
 
-test("a wheel turn or a pointer move asks for a redraw when the fixed heading would change, and not for a move that keeps it", async () => {
-  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-  const { view } = await mount();
-  store.set(SEARCH, loaded(40));
-  const away = laidOut(view).find((r) => r.heading === "away");
-  globalThis.viewport = SCREEN;
-  globalThis.scrollY = away.bottom - 3;
+test("a redraw at the same scroll position draws the same fixed places, and the measured heights, the scrolled area's new size and a pointer move ask for no redraw of their own", async () => {
+  const { view, names, end } = await fixedPlaces();
+  for (const y of [0, end / 3, end / 2, end]) {
+    globalThis.scrollY = y;
+    draw(view);
+    const was = places(names), measures = [STACK, BELOW].filter((id) => globalThis.logs.has(id)).flatMap(childrenOf);
+    let asked = 0;
+    for (const el of measures) { const cx = counting(); el.__log.find(([k]) => k === "on_size_change")[1]({ width: 240, height: 30 }, cx); asked += cx.notified; }
+    const sized = counting(), moved = counting();
+    handlerOf(ROWS, "on_size_change")({ width: 240, height: SCREEN - room().up - room().down }, sized);
+    handlerOf(ROWS, "on_mouse_move")({}, moved);
+    assert.equal(asked + sized.notified + moved.notified, 0, `${y}`);
+    draw(view);
+    assert.deepEqual(places(names), was, `${y}`);
+  }
+});
+
+const boundary = (view, names, from) => {
+  globalThis.scrollY = from;
+  draw(view);
+  let was = JSON.stringify(places(names));
+  for (let y = from + 1; ; y++) {
+    globalThis.scrollY = y;
+    draw(view);
+    const now = JSON.stringify(places(names));
+    if (now !== was) return y;
+    was = now;
+  }
+};
+
+test("a wheel turn or a pointer move asks for a redraw when the fixed places would change, a wheel turn also one step ahead, and not for a move that keeps them", async () => {
+  const { view, names } = await fixedPlaces();
+  const b = boundary(view, names, 0);
+  globalThis.scrollY = b - 3;
   draw(view);
   const move = (y) => { globalThis.scrollY = y; const cx = counting(); handlerOf(ROWS, "on_mouse_move")({}, cx); return cx.notified; };
-  const wheel = (y) => { globalThis.scrollY = y; const cx = counting(); handlerOf(ROWS, "on_scroll_wheel")({ delta: { x: 0, y: 0 } }, cx); return cx.notified; };
-  assert.equal(move(away.bottom - 1), 0);
-  assert.equal(move(away.bottom + 2), 1);
-  assert.equal(wheel(away.bottom - 2), 0);
-  assert.equal(wheel(away.bottom + 3), 1);
+  const wheel = (y, d = 0) => { globalThis.scrollY = y; const cx = counting(); handlerOf(ROWS, "on_scroll_wheel")({ delta: { x: 0, y: d } }, cx); return cx.notified; };
+  assert.equal(move(b - 1), 0);
+  assert.equal(move(b + 1), 1);
+  assert.equal(wheel(b - 2), 0);
+  assert.equal(wheel(b + 1), 1);
+  assert.equal(wheel(b - 3, 1), 0);
+  assert.equal(wheel(b - 3, 10), 1);
 });
 
-test("a click on the fixed heading folds its section, then the list scrolls to what follows so the folded heading stays in its place, and a second click unfolds it with its cards under it", async () => {
-  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-  prs.feature = [open(412)];
-  const { view, tick } = await mount();
-  await tick();
-  store.set(SEARCH, loaded(40));
-  const working = laidOut(view).find((r) => r.heading === "section-working");
-  globalThis.viewport = SCREEN;
-  globalThis.scrollY = working.bottom + 10;
+test("the first card shows whole at the top with only the first heading fixed, and the last card shows whole at the end with nothing fixed below it", async () => {
+  const { view, rows, names, end } = await fixedPlaces();
+  globalThis.scrollY = 0;
   draw(view);
-  assert.deepEqual(stuckHeadings(), ["section-working"]);
+  assert.deepEqual(places(names).top, []);
+  assert.ok(clear(rows[0].id));
+  globalThis.scrollY = end;
+  draw(view);
+  assert.deepEqual(places(names).bottom, []);
+  const last = rows.filter((r) => !r.heading).at(-1);
+  assert.ok(clear(last.id));
+});
+
+const reach = (view, focus, id) => {
+  if (!focus.is_focused()) { focus.focus(); draw(view); }
+  for (let i = 0; i < 80 && globalThis.tracked[0] !== id; i++) press(view, "down");
+  assert.deepEqual(globalThis.tracked, [id]);
+};
+const useOn = (view, focus, id, use) => {
+  if (use !== "click") reach(view, focus, id);
   globalThis.scrolled = [];
-  click("section-working");
-  draw(view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), ["working"]);
-  assert.deepEqual(stuckHeadings(), ["section-working"]);
-  assert.ok(!globalThis.ids.includes(CARD));
-  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, "away")]);
-  draw(view);
-  assert.equal(globalThis.scrolled.length, 1);
-  click("section-working");
-  draw(view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), []);
-  assert.deepEqual(stuckHeadings(), ["section-working"]);
-  assert.deepEqual(globalThis.scrolled.slice(1), [drawnAt(ROWS, CARD)]);
-});
+  if (use === "click") {
+    click(id);
+    draw(view);
+  } else press(view, use);
+};
+const shut = (id) => (store.get("glass-sidebar.folded") ?? []).includes(id);
 
-test("the keyboard reaches the fixed heading with no scroll, Left and Right fold and unfold its section there, and the first section's heading takes the keyboard in the same place", async () => {
-  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-  const { view, focus } = await mount();
-  store.set(SEARCH, loaded(40));
-  const away = laidOut(view).find((r) => r.heading === "away");
-  globalThis.viewport = SCREEN;
-  globalThis.scrollY = away.bottom + 200;
-  focus.focus();
+test("a click, Enter or Space on a heading under the filter row folds its section, keeps the heading in its place and scrolls what follows right under it, and a second use there unfolds it and scrolls its first card whole into view right under it", async () => {
+  const { view, focus, rows } = await fixedPlaces();
+  const working = rows.find((r) => r.heading === "section-working"), card = rows[rows.indexOf(working) + 1], away = rows.find((r) => r.heading === "away");
+  const deep = working.top + 20, after = rows[rows.indexOf(away) + 1];
+  const spot = () => [stacked("section-working"), drawnAt(STACK, "section-working")];
+  globalThis.scrollY = deep;
   draw(view);
-  for (let i = 0; i < 3; i++) press(view, "down");
-  assert.deepEqual(globalThis.tracked, ["section-blocked"]);
-  assert.ok(stuck("section-blocked"));
-  for (let i = 0; i < 30 && !globalThis.tracked.includes("away"); i++) {
-    const asked = globalThis.scrolled.length;
-    press(view, "down");
-    if (globalThis.tracked.includes("away")) assert.equal(globalThis.scrolled.length, asked);
+  const was = spot();
+  assert.ok(was[0]);
+  for (const use of ["click", "enter", "space"]) {
+    globalThis.scrollY = deep;
+    draw(view);
+    globalThis.scrolled = [];
+    useOn(view, focus, "section-working", use);
+    assert.ok(shut("working"), use);
+    assert.deepEqual(spot(), was, use);
+    assert.equal(globalThis.scrolled.length, 1, use);
+    likeGpui(view);
+    assert.deepEqual(spot(), was, use);
+    assert.ok(stacked("away"), use);
+    assert.ok(Math.abs(onScreen().get(after.id) - room().up) < 0.5, use);
+    useOn(view, focus, "section-working", use);
+    assert.ok(!shut("working"), use);
+    assert.deepEqual(spot(), was, use);
+    assert.equal(globalThis.scrolled.length, 1, use);
+    likeGpui(view);
+    assert.deepEqual(spot(), was, use);
+    assert.ok(Math.abs(onScreen().get(card.id) - room().up) < 0.5, use);
   }
-  assert.deepEqual(globalThis.tracked, ["away"]);
-  assert.ok(stuck("away") && drawnAt(ROWS, "away") === -1);
-  press(view, "down");
-  assert.match(globalThis.tracked[0], /^card-\[/);
-  const asked = globalThis.scrolled.length;
-  press(view, "up");
-  assert.deepEqual(globalThis.tracked, ["away"]);
-  assert.ok(stuck("away"));
-  assert.equal(globalThis.scrolled.length, asked);
   press(view, "left");
-  assert.deepEqual(store.get("glass-sidebar.folded"), ["away"]);
-  assert.deepEqual(globalThis.tracked, ["away"]);
+  assert.ok(shut("working"));
+  assert.deepEqual(spot(), was);
   press(view, "right");
-  assert.deepEqual(store.get("glass-sidebar.folded"), []);
-  assert.deepEqual(globalThis.tracked, ["away"]);
+  assert.ok(!shut("working"));
+  assert.deepEqual(spot(), was);
 });
 
-test("with every section folded, with one section only and with an empty list, each heading shows once, the fixed place holds a heading only while there is one, and the list draws no empty block", async () => {
-  split();
-  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-  store.set("glass-sidebar.folded", ["blocked", "done", "working", "idle", "away", "others"]);
-  const folded = await mount();
-  store.set(SEARCH, loaded(5));
-  draw(folded.view);
-  const shown = HEADINGS.filter((id) => globalThis.ids.includes(id));
-  assert.ok(shown.length >= 5);
-  for (const id of shown) assert.equal(globalThis.ids.filter((x) => x === id).length, 1, id);
-  assert.deepEqual(stuckHeadings(), [shown[0]]);
-  assert.equal(childrenOf(ROWS).length, shown.length - 1);
-  assert.ok(!globalThis.ids.some((id) => /^passed-/.test(id ?? "")));
-  store.set("glass-sidebar.folded", []);
-  livePanes = [];
-  liveSpaces = [];
-  const one = await mount();
-  store.set(SEARCH, loaded(3));
-  draw(one.view);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  assert.equal(globalThis.ids.filter((x) => x === "away").length, 1);
-  assert.equal(cardIds().length, 3);
-  assert.ok(!childrenOf(ROWS).some((el) => headingOf(idOf(el))));
-  assert.deepEqual(skips(ROWS), []);
-  store.set(SEARCH, loaded(0));
-  draw(one.view);
-  assert.ok(!globalThis.ids.includes(STICKY));
-  assert.deepEqual(stuckHeadings(), []);
-  assert.deepEqual(childrenOf(ROWS), []);
-});
-
-test("with the keyboard on the first section's heading, a wheel turn deep into the list shows the current heading in the fixed place, moves the keyboard to it and scrolls nothing", async () => {
-  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-  const { view, focus } = await mount();
-  store.set(SEARCH, loaded(40));
-  const away = laidOut(view).find((r) => r.heading === "away");
-  globalThis.viewport = SCREEN;
-  focus.focus();
+test("a click, Enter or Space on a heading above the usage rings folds its section with no scroll, keeps it and the headings after it in their places and every card on screen where it was, and a second use there unfolds it the same way", async () => {
+  const { view, focus, names } = await fixedPlaces();
+  globalThis.viewport = 280;
+  globalThis.scrollY = 0;
   draw(view);
-  for (let i = 0; i < 3; i++) press(view, "down");
-  assert.deepEqual(globalThis.tracked, ["section-blocked"]);
-  globalThis.scrolled = [];
-  globalThis.scrollY = away.bottom + 300;
+  assert.ok(places(names).bottom.length >= 2 && under("away"));
+  const snapshot = () => {
+    const { up, down } = room();
+    return { bottom: places(names).bottom, seen: [...onScreen()].filter(([, s]) => s + 60 > up && s < globalThis.viewport - down) };
+  };
+  const was = snapshot();
+  for (const use of ["click", "enter", "space"]) {
+    if (use !== "click") { reach(view, focus, "away"); draw(view); }
+    globalThis.scrolled = [];
+    useOn(view, focus, "away", use);
+    assert.ok(shut("away"), use);
+    assert.deepEqual(snapshot(), was, use);
+    useOn(view, focus, "away", use);
+    assert.ok(!shut("away"), use);
+    assert.deepEqual(snapshot(), was, use);
+    assert.deepEqual(globalThis.scrolled, [], use);
+  }
+  globalThis.viewport = 200;
   draw(view);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  assert.deepEqual(globalThis.tracked, ["away"]);
+  const open = places(names).bottom.filter((id) => !shut(id.replace("section-", ""))), before = snapshot();
+  assert.ok(open.length >= 2);
+  for (const id of open) {
+    click(id);
+    draw(view);
+    assert.deepEqual(snapshot(), before, id);
+  }
   assert.deepEqual(globalThis.scrolled, []);
-  press(view, "down");
-  assert.match(globalThis.tracked[0], /^card-\[/);
 });
 
-test("folding the last section from the fixed place keeps it there with room below, so a second click in the same place unfolds it, and its heading shows once", async () => {
-  split();
-  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-  store.set("glass-sidebar.open", [MAIN, TREE, "s2", "s3"]);
-  const { view } = await mount();
-  store.set(SEARCH, loaded(40));
-  const rows = laidOut(view), others = rows.find((r) => r.heading === "others");
-  globalThis.viewport = 80;
-  globalThis.scrollY = others.bottom + 10;
+test("a click, Enter or Space on a heading among the cards folds and unfolds its section with no scroll and leaves the heading where it was", async () => {
+  const { view, focus, names } = await fixedPlaces();
+  globalThis.scrollY = 0;
   draw(view);
-  assert.deepEqual(stuckHeadings(), ["others"]);
-  globalThis.scrolled = [];
-  click("others");
-  draw(view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), ["others"]);
-  assert.deepEqual(stuckHeadings(), ["others"]);
-  assert.equal(globalThis.ids.filter((id) => id === "others").length, 1);
-  const fill = childrenOf(ROWS).length - 1;
-  assert.equal(idOf(childrenOf(ROWS)[fill]), `${ROWS}-fill`);
-  assert.deepEqual(globalThis.scrolled, [fill]);
-  globalThis.scrollY = rows.find((r) => r.heading === "others").bottom;
-  draw(view);
-  assert.deepEqual(stuckHeadings(), ["others"]);
-  click("others");
-  draw(view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), []);
-  assert.deepEqual(stuckHeadings(), ["others"]);
-  assert.ok(globalThis.ids.includes("repo-s1"));
+  const id = places(names).list[0], at = () => onScreen().get(`fold-${id}`), was = at();
+  assert.ok(was !== undefined);
+  for (const use of ["click", "enter", "space"]) {
+    useOn(view, focus, id, use);
+    assert.ok(shut(id.replace("section-", "")), use);
+    assert.equal(at(), was, use);
+    useOn(view, focus, id, use);
+    assert.ok(!shut(id.replace("section-", "")), use);
+    assert.equal(at(), was, use);
+    assert.deepEqual(globalThis.scrolled, [], use);
+  }
 });
 
-test("folding the first section from the fixed place while scrolled inside it, by click and by Left, keeps its heading there, and unfolding brings its cards back under it", async () => {
+test("folding the first section from its heading under the filter row while scrolled inside it, by click and by Left, keeps the heading there with what follows under it, and unfolding scrolls its first card right under it", async () => {
   livePanes = [];
   const { view, focus } = await mount();
   store.set(SEARCH, loaded(40));
@@ -9307,59 +9375,212 @@ test("folding the first section from the fixed place while scrolled inside it, b
   globalThis.viewport = SCREEN;
   globalThis.scrollY = 900;
   draw(view);
-  assert.deepEqual(stuckHeadings(), ["away"]);
+  assert.ok(stuck("away") && !stacked("away"));
   globalThis.scrolled = [];
   click("away");
   draw(view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), ["away"]);
-  assert.deepEqual(stuckHeadings(), ["away"]);
+  assert.ok(shut("away") && stuck("away"));
   assert.equal(cardIds().length, 0);
+  assert.equal(globalThis.scrolled.length, 1);
+  likeGpui(view);
+  assert.ok(stuck("away") && stacked("others"));
+  globalThis.scrolled = [];
   click("away");
   draw(view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), []);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  assert.ok(cardIds().length > 0);
+  assert.ok(!shut("away") && stuck("away"));
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, rows[0].id)]);
+  likeGpui(view);
+  assert.ok(Math.abs(onScreen().get(rows[0].id) - room().up) < 0.5);
   focus.focus();
   draw(view);
-  for (let i = 0; i < 6 && !globalThis.tracked.includes("away"); i++) press(view, "down");
-  assert.deepEqual(globalThis.tracked, ["away"]);
+  reach(view, focus, "away");
   press(view, "left");
-  assert.deepEqual(store.get("glass-sidebar.folded"), ["away"]);
-  assert.deepEqual(stuckHeadings(), ["away"]);
+  assert.ok(shut("away") && stuck("away"));
   assert.deepEqual(globalThis.tracked, ["away"]);
   press(view, "right");
-  assert.deepEqual(store.get("glass-sidebar.folded"), []);
-  assert.deepEqual(stuckHeadings(), ["away"]);
+  assert.ok(!shut("away") && stuck("away"));
 });
 
-test("scrolled deep, a changed filter or a shorter list shows one correct heading or none in the fixed place, and a pointer move afterwards asks for no redraw", async () => {
+test("folding the last section from under the filter row at the end of the list keeps its heading there over an empty block, and a second click in the same place unfolds it with its first entry under it", async () => {
+  split();
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
+  store.set("glass-sidebar.open", [MAIN, TREE, "s2", "s3"]);
+  const { view } = await mount();
+  store.set(SEARCH, loaded(12));
+  const rows = laidOut(view), others = rows.find((r) => r.heading === "others");
+  globalThis.viewport = 240;
+  globalThis.scrollY = others.top + 10;
+  assert.ok(globalThis.scrollY <= rows.at(-1).bottom + 8 - 240);
+  draw(view);
+  const spot = () => [stacked("others"), drawnAt(STACK, "others")], was = spot();
+  assert.ok(was[0]);
+  globalThis.scrolled = [];
+  click("others");
+  draw(view);
+  assert.ok(shut("others"));
+  assert.deepEqual(spot(), was);
+  assert.equal(idOf(childrenOf(ROWS).at(-1)), `${ROWS}-fill`);
+  assert.equal(globalThis.ids.filter((id) => id === "others").length, 1);
+  assert.deepEqual(globalThis.scrolled, []);
+  click("others");
+  draw(view);
+  assert.ok(!shut("others"));
+  assert.deepEqual(spot(), was);
+  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, "repo-s1")]);
+});
+
+test("after a fold under the filter row, entries below that measure shorter keep the room at the end, so the folded heading stays in its place with no scroll and no redraw asked, until a wheel turn hands the list back to its usual end", async () => {
+  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
+  store.set("glass-sidebar.open", []);
   const { view } = await mount();
   store.set(SEARCH, loaded(40));
-  laidOut(view);
-  globalThis.viewport = SCREEN;
-  globalThis.scrollY = 2000;
+  const rows = laidOut(view), away = rows.find((r) => r.heading === "away");
+  globalThis.viewport = 400;
+  globalThis.scrollY = away.bottom + 600;
   draw(view);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  const check = (why) => {
-    const shown = stuckHeadings();
-    assert.ok(shown.length <= 1, why);
-    for (const id of shown) assert.equal(drawnAt(ROWS, id), -1, why);
-    for (const id of HEADINGS.filter((id) => !shown.includes(id) && globalThis.ids.includes(id))) assert.ok(drawnAt(ROWS, id) >= 0, `${why} ${id}`);
-    const cx = counting();
-    handlerOf(ROWS, "on_mouse_move")({}, cx);
-    assert.equal(cx.notified, 0, why);
-  };
-  click("filter-review");
+  const spot = () => [stacked("away"), drawnAt(STACK, "away")], was = spot();
+  assert.ok(was[0]);
+  globalThis.scrolled = [];
+  click("away");
   draw(view);
-  check("review");
-  click("filter-all");
-  store.set(SEARCH, loaded(3));
+  likeGpui(view);
+  assert.deepEqual(spot(), was);
+  globalThis.scrolled = [];
+  const shrink = (h) => { for (const el of childrenOf(ROWS).filter((el) => /^seg-/.test(idOf(el)))) el.__log.find(([k]) => k === "on_size_change")[1]({ width: 240, height: h }, counting()); };
+  const fill = () => childrenOf(ROWS).find((el) => idOf(el) === `${ROWS}-fill`)?.__log.find(([k]) => k === "h")[1] ?? 0, folded = fill();
+  shrink(20);
   draw(view);
-  check("shorter");
+  assert.deepEqual(spot(), was);
+  assert.ok(fill() > folded);
+  assert.deepEqual(globalThis.scrolled, []);
+  const cx = counting();
+  handlerOf(ROWS, "on_mouse_move")({}, cx);
+  assert.equal(cx.notified, 0);
+  draw(view);
+  assert.deepEqual(spot(), was);
+  const turned = counting();
+  handlerOf(ROWS, "on_scroll_wheel")({ delta: { x: 0, y: 0 } }, turned);
+  assert.equal(turned.notified, 1);
+  const held = fill();
+  shrink(5);
+  draw(view);
+  assert.equal(fill(), held);
 });
 
-test("when the list starts with no heading, the fixed place is absent until a heading has scrolled out above the list, then shows it", async () => {
+test("each heading is one keyboard stop in section order wherever it sits, a heading in a fixed place takes the keyboard with no scroll, and each card the keyboard reaches shows whole, clear of the fixed headings", async () => {
+  const { view, focus, lead, names } = await fixedPlaces();
+  globalThis.viewport = 300;
+  globalThis.scrollY = 0;
+  focus.focus();
+  draw(view);
+  for (const key of ["down", "up"]) {
+    const headings = [];
+    for (let moved = true; moved;) {
+      const from = globalThis.tracked[0], asked = globalThis.scrolled.length;
+      press(view, key);
+      const id = globalThis.tracked[0];
+      moved = id !== from;
+      if (!moved) break;
+      const fixedHeading = stuck(id) || under(id);
+      if (globalThis.scrolled.length > asked) likeGpui(view);
+      if ([lead, ...names].includes(id)) {
+        headings.push(id);
+        if (fixedHeading) assert.equal(globalThis.scrolled.length, asked, `${key} ${id}`);
+        assert.ok(stuck(id) || under(id) || clear(`fold-${id}`, 30), `${key} ${id}`);
+      } else if (/^card-/.test(id)) assert.ok(clear(id), `${key} ${id}`);
+    }
+    assert.deepEqual(headings, key === "down" ? [lead, ...names] : [...names].reverse().slice(1).concat(lead), key);
+  }
+});
+
+test("a selected card that comes into view shows whole, clear of the fixed headings, from below the screen and from above it", async () => {
+  const { view, rows } = await fixedPlaces();
+  globalThis.viewport = 200;
+  for (const [pane, y] of [["p5", 0], ["p1", rows.at(-1).bottom + 8 - 200]]) {
+    globalThis.scrollY = y;
+    draw(view);
+    globalThis.scrolled = [];
+    focusOn(pane);
+    draw(view);
+    assert.equal(globalThis.scrolled.length, 1, pane);
+    likeGpui(view);
+    assert.ok(clear(AGENT(pane)), pane);
+  }
+});
+
+test("in a window too short for every heading and a card, the fixed places leave room for the tallest card, and every heading can be reached by scrolling and by the keyboard", async () => {
+  const { view, focus, lead, names, rows } = await fixedPlaces();
+  globalThis.viewport = 150;
+  const end = rows.at(-1).bottom + 8 - 150, seen = new Set();
+  for (let y = 0; y <= end; y += 5) {
+    globalThis.scrollY = y;
+    draw(view);
+    const { up, down } = room();
+    assert.ok(150 - up - down >= 60 + 2 * styleOf(ROWS, "pt"), `${y}`);
+    for (const id of [lead, ...names]) assert.ok(globalThis.ids.filter((x) => x === id).length <= 1, `${y} ${id}`);
+    for (const id of names) if (stacked(id) || under(id) || clear(`fold-${id}`, 30)) seen.add(id);
+  }
+  assert.deepEqual(names.filter((id) => seen.has(id)), names);
+  globalThis.scrollY = 0;
+  focus.focus();
+  draw(view);
+  const reached = [];
+  for (let moved = true; moved;) {
+    const from = globalThis.tracked[0], asked = globalThis.scrolled.length;
+    press(view, "down");
+    const id = globalThis.tracked[0];
+    moved = id !== from;
+    if (globalThis.scrolled.length > asked) likeGpui(view);
+    if (moved && names.includes(id)) {
+      reached.push(id);
+      assert.ok(stacked(id) || under(id) || clear(`fold-${id}`, 30), id);
+    }
+  }
+  assert.deepEqual(reached, names);
+});
+
+test("with every section folded, with one section only and with an empty list, each heading shows once, the fixed places hold headings only while there are some, and the list draws no empty block", async () => {
+  split();
+  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
+  store.set("glass-sidebar.folded", ["blocked", "done", "working", "idle", "handoff", "away", "others"]);
+  const folded = await mount();
+  store.set(SEARCH, loaded(5));
+  globalThis.viewport = SCREEN;
+  draw(folded.view);
+  const shown = HEADINGS.filter((id) => globalThis.ids.includes(id));
+  assert.ok(shown.length >= 5);
+  for (const id of shown) assert.equal(globalThis.ids.filter((x) => x === id).length, 1, id);
+  assert.deepEqual(shown.filter(stuck), [shown[0]]);
+  assert.ok(!globalThis.ids.includes(STACK) && !globalThis.ids.includes(BELOW));
+  assert.equal(childrenOf(ROWS).length, shown.length - 1);
+  globalThis.viewport = 90;
+  for (const y of [0, 20, 60, 200]) {
+    globalThis.scrollY = y;
+    draw(folded.view);
+    for (const id of shown) assert.equal(globalThis.ids.filter((x) => x === id).length, 1, `${y} ${id}`);
+  }
+  store.set("glass-sidebar.folded", []);
+  livePanes = [];
+  liveSpaces = [];
+  globalThis.viewport = SCREEN;
+  globalThis.scrollY = 0;
+  const one = await mount();
+  store.set(SEARCH, loaded(3));
+  draw(one.view);
+  assert.deepEqual(HEADINGS.filter(stuck), ["away"]);
+  assert.equal(globalThis.ids.filter((x) => x === "away").length, 1);
+  assert.equal(cardIds().length, 3);
+  assert.ok(!globalThis.ids.includes(STACK) && !globalThis.ids.includes(BELOW));
+  assert.ok(!childrenOf(ROWS).some((el) => headingOf(idOf(el))));
+  assert.deepEqual(skips(ROWS), []);
+  store.set(SEARCH, loaded(0));
+  draw(one.view);
+  assert.ok(!globalThis.ids.includes(STICKY) && !globalThis.ids.includes(BELOW));
+  assert.deepEqual(HEADINGS.filter(stuck), []);
+  assert.deepEqual(childrenOf(ROWS), []);
+});
+
+test("when the list starts with no heading, the place under the filter row is absent until a heading has scrolled up to it, then holds that heading alone", async () => {
   livePanes = [];
   store.set(SEARCH, { ...loaded(0), total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
   const { view } = await mount();
@@ -9367,117 +9588,40 @@ test("when the list starts with no heading, the fixed place is absent until a he
   assert.ok(!headingOf(rows[0].id));
   const first = rows.find((r) => r.heading);
   assert.ok(first);
-  globalThis.viewport = 60;
+  globalThis.viewport = 120;
   globalThis.scrollY = 0;
   draw(view);
   assert.ok(!globalThis.ids.includes(STICKY));
-  globalThis.scrollY = first.bottom;
+  globalThis.scrollY = first.top;
   draw(view);
-  assert.deepEqual(stuckHeadings(), [first.heading]);
+  assert.deepEqual(HEADINGS.filter(stuck), [first.heading]);
+  assert.ok(stacked(first.heading) && drawnAt(ROWS, first.heading) === -1);
 });
 
-test("a wheel turn whose step would carry the list across a heading asks for a redraw before the offset moves", async () => {
-  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-  const { view } = await mount();
+test("scrolled deep, a changed filter or a shorter list shows each heading once in section order, and a pointer move afterwards asks for no redraw", async () => {
+  const { view } = await fixedPlaces();
   store.set(SEARCH, loaded(40));
-  const away = laidOut(view).find((r) => r.heading === "away");
+  laidOut(view);
   globalThis.viewport = SCREEN;
-  globalThis.scrollY = away.bottom - 20;
+  globalThis.scrollY = 2000;
   draw(view);
-  const turn = (y) => { const cx = counting(); handlerOf(ROWS, "on_scroll_wheel")({ delta: { x: 0, y } }, cx); return cx.notified; };
-  assert.equal(turn(-5), 0);
-  assert.equal(turn(-40), 1);
-});
-
-const foldMiddle = async () => {
-  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-  store.set("glass-sidebar.open", []);
-  const { view } = await mount();
-  store.set(SEARCH, loaded(40));
-  const rows = laidOut(view), away = rows.find((r) => r.heading === "away"), after = rows.find((r) => r.heading === "others");
-  assert.ok(rows.at(-1).bottom - after.top < 400);
-  globalThis.viewport = 400;
-  globalThis.scrollY = away.bottom + 600;
+  const check = (why) => {
+    const names = [...HEADINGS, "section-handoff"].filter((id) => globalThis.ids.includes(id)), { top, list, bottom } = places(names);
+    for (const id of names) assert.equal(globalThis.ids.filter((x) => x === id).length, 1, `${why} ${id}`);
+    const lead = names.find((id) => stuck(id) && !stacked(id));
+    assert.deepEqual([lead, ...top, ...list, ...bottom].filter(Boolean), names, why);
+    const cx = counting();
+    handlerOf(ROWS, "on_mouse_move")({}, cx);
+    assert.equal(cx.notified, 0, why);
+  };
+  check("deep");
+  click("filter-review");
   draw(view);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  globalThis.scrolled = [];
-  click("away");
+  check("review");
+  click("filter-all");
+  store.set(SEARCH, loaded(3));
   draw(view);
-  const gap = styleOf(ROWS, "gap");
-  return { view, target: away.bottom + gap };
-};
-
-test("folding a middle section from the fixed place when what follows is short adds room at the end, scrolls to the next heading, keeps the folded heading in the fixed place there, and a second click unfolds it", async () => {
-  const { view, target } = await foldMiddle();
-  assert.deepEqual(store.get("glass-sidebar.folded"), ["away"]);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  assert.equal(idOf(childrenOf(ROWS).at(-1)), `${ROWS}-fill`);
-  assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, "others")]);
-  globalThis.scrollY = target;
-  draw(view);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  assert.equal(globalThis.scrolled.length, 1);
-  click("away");
-  draw(view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), []);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  assert.ok(cardIds().length > 0);
-});
-
-test("after a fold from the fixed place, entries below that measure shorter than their guess keep the room at the end, so the folded heading stays in the fixed place with no scroll and no redraw asked, until a wheel turn hands the list back to the usual limit", async () => {
-  const { view, target } = await foldMiddle();
-  globalThis.scrollY = target;
-  draw(view);
-  const asked = globalThis.scrolled.length;
-  const shrink = (h) => { for (const el of childrenOf(ROWS).filter((el) => /^seg-/.test(idOf(el)))) el.__log.find(([k]) => k === "on_size_change")[1]({ width: 240, height: h }, counting()); };
-  shrink(20);
-  draw(view);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  assert.equal(globalThis.scrolled.length, asked);
-  const cx = counting();
-  handlerOf(ROWS, "on_mouse_move")({}, cx);
-  assert.equal(cx.notified, 0);
-  draw(view);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  handlerOf(ROWS, "on_scroll_wheel")({ delta: { x: 0, y: 0 } }, counting());
-  shrink(5);
-  draw(view);
-  assert.ok(!stuck("away"));
-});
-
-test("a click on a heading inside the list folds and unfolds its section and asks for no scroll", async () => {
-  split();
-  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-  const { view } = await mount();
-  store.set(SEARCH, loaded(40));
-  globalThis.viewport = SCREEN;
-  draw(view);
-  assert.ok(drawnAt(ROWS, "section-done") >= 0);
-  globalThis.scrolled = [];
-  click("section-done");
-  draw(view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), ["done"]);
-  click("section-done");
-  draw(view);
-  assert.deepEqual(store.get("glass-sidebar.folded"), []);
-  assert.deepEqual(globalThis.scrolled, []);
-});
-
-test("the list still draws its own copy of the heading the fixed place shows, as a plain entry of the same height that asks for no redraw", async () => {
-  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
-  const { view } = await mount();
-  store.set(SEARCH, loaded(40));
-  const away = laidOut(view).find((r) => r.heading === "away");
-  globalThis.viewport = SCREEN;
-  globalThis.scrollY = away.bottom + 5;
-  draw(view);
-  assert.deepEqual(stuckHeadings(), ["away"]);
-  const copy = drawnAt(ROWS, "passed-away");
-  assert.ok(copy >= 0 && drawnAt(ROWS, "away") === -1);
-  assert.ok(!globalThis.tracked.includes("passed-away"));
-  const cx = counting();
-  childrenOf(ROWS)[copy].__log.find(([k]) => k === "on_size_change")[1]({ width: 240, height: 30 }, cx);
-  assert.equal(cx.notified, 0);
+  check("shorter");
 });
 
 const spaceCards = () => globalThis.ids.filter((id) => /^card-space:[^-]*$/.test(id ?? ""));

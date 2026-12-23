@@ -22,6 +22,8 @@ const OVER = 320;
 const RAIL_GAP = 6;
 const INNER = 2;
 const FOLD = 6;
+const ROWS_FOOT = 8;
+const RAIL_PAD = 10;
 const GUESS = { heading: 28, pr: 74, agent: 52, more: 20, head: 34, line: 28, row: 26, "rail-pr": 52, "rail-agent": 50, "rail-card": 56, "rail-row": 28, "rail-gap": 6 };
 const guess = shape => GUESS[shape.split(":")[0]] ?? 40;
 const zoomOf = () => Number(settings()?.zoom) || 1;
@@ -73,7 +75,48 @@ const CHIP = { all: "All", mine: "Mine", review: "To review" };
 const AWAY_HEADING = "On GitHub only";
 const MORE_WORDS = { loading: "loading more", failed: "could not load more, try again" };
 const step = (filter, by) => FILTERS[Math.min(Math.max(FILTERS.indexOf(filter) + by, 0), FILTERS.length - 1)];
-const stuckAt = (marks, y) => marks.reduce((k, m) => m.bottom <= y ? m.i : k, -1);
+const EPS = 0.5;
+const stacking = (heads, starts, sizes, gap, area, least) => {
+  const room = i => sizes[i] + gap, sum = list => list.reduce((total, i) => total + room(i), 0);
+  const widest = heads.reduce((most, i) => Math.max(most, room(i)), 0), slots = widest ? Math.max(0, Math.floor((area - least) / widest)) : 0;
+  const ups = (y, cap) => {
+    const got = [];
+    for (const i of heads) {
+      if (starts[i] - y > sum(cap > 1 ? got.slice(1 - cap) : []) + EPS) break;
+      got.push(i);
+    }
+    return cap > 0 ? got.slice(-cap) : [];
+  };
+  const downs = (y, cap) => {
+    const got = [];
+    for (let n = heads.length - 1; n >= 0; n--) {
+      if (starts[heads[n]] + sizes[heads[n]] - y < area - sum(heads.slice(n + 1, n + cap)) - EPS) break;
+      got.unshift(heads[n]);
+    }
+    return got.slice(0, Math.max(0, cap));
+  };
+  const config = y => {
+    let top = ups(y, Infinity), bottom = downs(y, Infinity);
+    if (top.length + bottom.length > slots || bottom[0] <= top.at(-1)) {
+      const below = Math.min(bottom.length, Math.max(slots - top.length, Math.floor(slots / 2)));
+      top = ups(y, Math.min(top.length, slots - below));
+      bottom = downs(y, below);
+    }
+    bottom = bottom.filter(j => !(j <= top.at(-1)));
+    return { top, bottom, up: sum(top), down: sum(bottom), sig: `${top}|${bottom}` };
+  };
+  const search = (lo, hi, low) => {
+    for (let n = 0; n < 40; n++) {
+      const mid = (lo + hi) / 2;
+      if (low(mid)) lo = mid;
+      else hi = mid;
+    }
+    return [lo, hi];
+  };
+  config.upTo = top => heads.length ? top - config(search(top - area - 1, top, y => y + config(y).up <= top + EPS)[0]).up : top;
+  config.downTo = bottom => heads.length ? bottom - area + config(search(bottom - area - 1, bottom, y => y + area - config(y).down < bottom - EPS)[1]).down : bottom - area;
+  return config;
+};
 const sheetInset = root => { const p = findNode(root, "work-body")?.padding; return Array.isArray(p) ? p[0] ?? 0 : Number.isFinite(p) ? p : 0; };
 const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "machines" } });
 
@@ -114,14 +157,21 @@ export default class GlassSidebar extends View {
     this.reveal = undefined;
     this.placed = null;
     this.drawnFor = null;
-    this.marks = [];
-    this.stuck = -1;
     this.limit = Infinity;
     this.fill = 0;
-    this.stuckId = null;
+    this.room = 0;
+    this.sig = "";
+    this.signAt = () => "";
+    this.fixed = new Map();
+    this.tops = new Map();
+    this.tallest = new Map();
     this.after = null;
     this.pin = null;
-    this.wheel = (e, cx) => { this.pin = null; if (this.strays(Math.abs(e?.delta?.y ?? 0) / zoomOf())) cx.notify(); };
+    this.wheel = (e, cx) => {
+      const pinned = this.pin !== null;
+      this.pin = null;
+      if (pinned || this.strays(Math.abs(e?.delta?.y ?? 0) / zoomOf())) cx.notify();
+    };
     this.moved = (_e, cx) => { if (this.strays()) cx.notify(); };
     this.tall = 0;
     this.resized = (size, cx) => {
@@ -611,18 +661,18 @@ export default class GlassSidebar extends View {
     return this.keyed(row).child(this.pill(t, controls));
   }
 
-  heading(t, id, key, title, n, shut, urgent = false, own = id) {
+  heading(t, id, key, title, n, shut, urgent = false) {
     const face = h_flex().px(6).py(3).gap(6).rounded(7).items_center().text_size(11).font_semibold().hover(s => s.bg(t.hover))
       .text_color(urgent ? t.blocked : t.muted)
       .child(glyph(shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
       .child(title)
       .child(div().text_color(t.dim).font_medium().child(String(n)));
-    return div().id(`fold-${own}`).flex_none().pt(7).ml(-6).child(this.pressable(t, own, face, 7, `${title}, ${n}, ${foldWords(shut)}`, this.headingStop(id, key, shut).act));
+    return div().id(`fold-${id}`).flex_none().pt(7).ml(-6).child(this.pressable(t, id, face, 7, `${title}, ${n}, ${foldWords(shut)}`, this.headingStop(id, key, shut).act));
   }
 
   headingStop(id, key, shut) {
     const set = folded => {
-      if (this.stuckId === id) this.after = id;
+      this.after = { key: id, folded };
       setFolded(key, folded);
     };
     return { id, act: () => set(!shut), fold: want => { if (want === shut) set(!want); } };
@@ -876,7 +926,7 @@ export default class GlassSidebar extends View {
     const folds = foldedSections();
     const section = (key, id, title, n, urgent = false) => {
       const shut = folds.has(key);
-      add(id, "heading", own => this.heading(t, id, key, title, n, shut, urgent, own), [this.headingStop(id, key, shut)], { heading: true });
+      add(id, "heading", () => this.heading(t, id, key, title, n, shut, urgent), [this.headingStop(id, key, shut)], { heading: true, shut, section: key });
       return !shut;
     };
     const place = section => card => {
@@ -902,7 +952,7 @@ export default class GlassSidebar extends View {
       }
       parts.forEach((p, i) => {
         const first = i === 0, last = i === parts.length - 1;
-        add(p.key, `${p.kind}:${first ? "first" : ""}:${last ? "last" : ""}`, () => this.segment(t, card, p.key, p.draw(), first, last), p.stop ? [p.stop] : [], { top: first ? 4 : -GAP, held: heldOf(card), section: "others" });
+        add(p.key, `${p.kind}:${first ? "first" : ""}:${last ? "last" : ""}`, () => this.segment(t, card, p.key, p.draw(), first, last), p.stop ? [p.stop] : [], { top: first ? 4 : -GAP, held: heldOf(card), section: "others", card: card.key });
       });
     }
     return out;
@@ -964,20 +1014,23 @@ export default class GlassSidebar extends View {
     const held = keyboard && this.holder() !== null && rows[this.stops[this.at].child];
     if (held) held.keep = true;
     if (this.after !== null) {
-      const i = rows.findIndex(e => e.key === this.after);
-      this.reveal = { fold: i };
+      const { key, folded } = this.after;
+      this.reveal = { fold: rows.findIndex(e => e.key === key), key, folded };
       this.after = null;
     }
     const rings = usageRings();
-    const { slot, draw } = this.lazy("glass-sidebar-rows", rows, GAP, HALO, lead, true);
-    const filterRow = head.draw().pt(sheetInset(layout())).when(!slot, el => el.pb(FOLD));
-    const sticky = slot && div().id("glass-sidebar-sticky").flex_none().px(10).pb(FOLD).child(slot.draw());
+    const { top, bottom, draw } = this.lazy("glass-sidebar-rows", rows, GAP, [HALO, ROWS_FOOT], lead, true);
+    const stack = top.length > 0 && v_flex().id("glass-sidebar-stack").when(Boolean(lead), el => el.pt(FOLD)).gap(GAP).children(top);
+    const sticky = (lead || stack) && v_flex().id("glass-sidebar-sticky").flex_none().px(10).pb(stack ? GAP : FOLD)
+      .when(Boolean(lead), el => el.child(lead.draw())).when(Boolean(stack), el => el.child(stack));
+    const filterRow = head.draw().pt(sheetInset(layout())).when(!sticky, el => el.pb(FOLD));
     const body = v_flex().id("glass-sidebar-list").relative().size_full().min_h(0);
     return (keyboard ? this.keyed(body) : body)
       .child(filterRow)
       .when(Boolean(sticky), el => el.child(sticky))
-      .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pt(HALO).pb(8).gap(GAP).overflow_y_scrollbar())
+      .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pt(HALO).pb(ROWS_FOOT).gap(GAP).overflow_y_scrollbar())
         .children(draw()))
+      .when(bottom.length > 0, el => el.child(v_flex().id("glass-sidebar-below").flex_none().px(10).pt(GAP).gap(GAP).children(bottom)))
       .when(rings.length > 0, el => el.child(h_flex().id("glass-sidebar-usage").flex_none().flex_wrap().px(14).pt(8).pb(12).gap(10)
         .children(rings.map((a, i) => usageRing(t, a, 28, `usage-${i}`)))));
   }
@@ -993,11 +1046,11 @@ export default class GlassSidebar extends View {
   strays(d = 0) {
     if (!this.band) return false;
     const at = this.scroll.offset().y;
-    const turned = y => stuckAt(this.marks, Math.min(Math.max(y, 0), this.limit)) !== this.stuck;
+    const turned = y => this.signAt(Math.min(Math.max(y, 0), this.limit)) !== this.sig;
     return at - d < this.band.from || at + this.viewHeight() + d > this.band.to || turned(at) || turned(at - d) || turned(at + d);
   }
 
-  follow(id, items, at, height, topOf, span) {
+  follow(id, items, at, height, topOf, span, up = 0, down = 0) {
     if (this.holder() !== null) return null;
     const first = items.findIndex(it => it.held), was = this.placed;
     if (first < 0) {
@@ -1009,57 +1062,89 @@ export default class GlassSidebar extends View {
     const { held: card, section } = items[first], top = topOf(first), bottom = top + span(first, last);
     const found = items.slice(0, first).reduce((sum, it) => sum + (this.sizes.get(it.key)?.found ?? 0), 0);
     for (const it of items) if (this.sizes.get(it.key)?.found) this.sizes.get(it.key).found = 0;
-    this.placed = { id, card, section, top, bottom, height };
+    this.placed = { id, card, section, top, bottom, height, up, down };
     if (was?.id !== id || was.card !== card || was.section !== section) return { first, last };
-    const seen = (a, b, h = height) => a >= at && b <= at + h;
-    return (was.top + found !== top || was.height !== height) && seen(was.top + found, was.bottom + found, was.height) && !seen(top, bottom) ? { first, last } : null;
+    const seen = (a, b, h = height, u = up, d = down) => a >= at + u && b <= at + h - d;
+    return (was.top + found !== top || was.height !== height) && seen(was.top + found, was.bottom + found, was.height, was.up, was.down) && !seen(top, bottom) ? { first, last } : null;
   }
 
-  lazy(id, items, gap, pad, lead = null, stick = false) {
-    const zoom = zoomOf(), height = this.viewHeight(), want = this.reveal;
+  lazy(id, items, gap, [pad, foot], lead = null, stick = false) {
+    const zoom = zoomOf(), want = this.reveal, folding = want?.fold !== undefined, raw = this.scroll.offset().y, area = this.viewHeight() + this.room;
     this.reveal = undefined;
     const used = items.map(it => this.given(it));
     const sizes = items.map((it, i) => used[i] + (it.top ?? 0)), keep = new Set(items.flatMap((it, i) => it.keep ? [i] : []));
-    const span = (a, b) => sizes.slice(a, b + 1).reduce((sum, h) => sum + h + gap, -gap), topOf = i => pad + sizes.slice(0, i).reduce((sum, h) => sum + h + gap, 0);
-    const total = span(0, items.length - 1), base = pad + total + gap, raw = this.scroll.offset().y;
-    const folded = want?.fold ?? -1, next = folded + 1, past = folded >= 0 && (items[next] ? topOf(next) : topOf(folded) + sizes[folded]);
-    if (folded >= 0) this.pin = items[folded].key;
-    const pinned = items.findIndex(it => it.key === this.pin);
-    if (pinned < 0 || (folded < 0 && raw < topOf(pinned) + sizes[pinned])) this.pin = null;
-    const held = this.pin !== null && folded < 0 ? raw + height - base : 0;
-    const fill = stick ? Math.max(0, Math.min(this.fill, raw + height - base), past === false ? 0 : past + height - base, held) : 0;
-    const end = total + (fill > 0 ? gap + fill : 0), limit = Math.max(0, pad + end - height), now = Math.min(raw, limit);
-    const marks = stick ? items.flatMap((it, i) => it.heading ? [{ i, bottom: topOf(i) + sizes[i] }] : []) : [];
-    const key = want?.fold !== undefined ? (items[next] ? next : null)
-      : want === "lead" ? (stuckAt(marks, now) < 0 || !items.length ? null : 0)
-      : items[want] && !(items[want].heading && stuckAt(marks, now) === want) ? want : null;
-    const followed = this.follow(id, items, now, height, topOf, span), show = key === null ? followed : { first: key, last: key };
+    if (this.pin && !folding && (want !== undefined || Math.abs(raw - this.pin.at) > 1)) this.pin = null;
+    const shut = new Set([lead, ...items].filter(it => it?.heading && it.shut).map(it => it.key)), held = new Map([...this.pin?.rooms ?? []].filter(([key]) => shut.has(key)));
+    const starts = [];
+    const lay = () => sizes.forEach((h, i) => { starts[i] = i ? starts[i - 1] + sizes[i - 1] + gap + (held.get(items[i - 1].key) ?? 0) : pad; });
+    lay();
+    const span = (a, b) => b < a ? -gap : starts[b] + sizes[b] - starts[a];
+    let reveal = null;
+    if (folding) {
+      const next = items.findIndex((it, i) => i > want.fold && it.heading), place = want.fold < 0 ? "top" : this.fixed.get(want.key);
+      const room = place === "bottom" && next >= 0 && this.tops.has(items[next].key) ? Math.max(0, this.tops.get(items[next].key) - starts[next]) : 0;
+      if (want.folded) held.set(want.key, room);
+      else held.delete(want.key);
+      if (room) lay();
+      if (place === "top" && items[want.fold + 1] && (want.folded || !items[want.fold + 1].heading)) reveal = want.fold + 1;
+    }
+    this.pin = held.size ? { at: this.pin?.at ?? raw, rooms: held } : null;
+    const total = span(0, items.length - 1), base = pad + total + gap;
+    const reach = fill => Math.max(0, base - gap + foot + (fill > 0 ? gap + fill : 0) - area);
+    let fill = stick ? Math.max(0, this.pin ? raw + area - base : Math.min(this.fill, raw + area - base)) : 0;
+    const now = Math.min(raw, reach(fill));
+    const runs = new Map();
+    for (let i = 0, j = 0; i < items.length; i = ++j) {
+      while (items[i].card !== undefined && items[j + 1]?.card === items[i].card) j++;
+      if (!items[i].heading) runs.set(items[i].section, Math.max(runs.get(items[i].section) ?? 0, span(i, j)));
+    }
+    if (stick) this.tallest = new Map([lead, ...items].filter(it => it?.heading).map(it => [it.section, it.shut ? this.tallest.get(it.section) ?? 0 : runs.get(it.section) ?? 0]));
+    const tallest = Math.max(runs.get(undefined) ?? 0, ...(stick ? this.tallest.values() : runs.values()));
+    const config = stacking(stick ? items.flatMap((it, i) => it.heading ? [i] : []) : [], starts, sizes, gap, area, tallest + 2 * pad);
+    const fixedIn = (c, i) => c.top.includes(i) || c.bottom.includes(i), here = config(now);
+    const key = folding ? reveal : items[want] && !fixedIn(here, want) ? want : null;
+    const followed = this.follow(id, items, now, area, i => starts[i], span, here.up, here.down), show = key === null ? followed : { first: key, last: key };
     let at = now, aim = key;
     if (show) {
-      const { first, last } = show, top = topOf(first), bottom = top + span(first, last), end = bottom - top <= height ? last : first;
+      const { first, last } = show, top = starts[first], bottom = top + span(first, last);
+      let end = last;
       for (let i = first; i <= last; i++) keep.add(i);
-      if (top < now) at = top;
-      else if (bottom > now + height) at = top + span(first, end) - height;
-      if (key === null) aim = top < now ? first : end;
+      if (top < now + here.up - EPS) at = config.upTo(top);
+      else if (bottom > now + area - here.down + EPS) {
+        const whole = config.downTo(bottom), there = config(whole);
+        [at, end] = bottom - top <= area - there.up - there.down + EPS ? [whole, last] : [config.downTo(top + span(first, first)), first];
+      }
+      if (key === null) aim = top < now + here.up ? first : end;
     }
-    const toFill = past !== false && !items[next];
-    if (toFill) at = past;
-    const from = at - pad - OVER, to = at - pad + height + OVER;
-    const plan = spans(sizes, gap, from, to, keep);
+    if (aim !== null && fixedIn(config(at), aim)) {
+      const near = at < now ? aim + 1 : aim - 1;
+      if (items[near] && !items[near].heading) [at, aim] = [at < now ? config.upTo(starts[near]) : config.downTo(starts[near] + sizes[near]), near];
+      if (fixedIn(config(at), aim)) [at, aim] = [now, null];
+      else keep.add(aim);
+    }
+    if (this.pin) {
+      fill = Math.max(0, at + area - base);
+      if (folding) this.pin = { ...this.pin, at };
+    }
+    const limit = reach(fill), shown = config(at), flow = items.flatMap((_, i) => fixedIn(shown, i) ? [] : [i]), view = area - shown.up - shown.down;
+    const from = at - pad - OVER, to = at - pad + view + OVER, end = flow.reduce((sum, i) => sum + sizes[i] + gap, -gap) + (fill > 0 ? gap + fill : 0);
+    const plan = spans(flow.map(i => sizes[i]), gap, from, to, new Set(flow.flatMap((i, p) => keep.has(i) ? [p] : []))).map(p => typeof p === "number" ? flow[p] : { at: flow[p.at], h: p.h });
     this.band = { from: from <= 0 ? -Infinity : from + pad, to: to >= end ? Infinity : to + pad };
-    this.drawnFor = height;
+    this.drawnFor = view;
     this.fill = fill;
+    this.room = shown.up + shown.down;
+    this.limit = limit;
+    this.sig = shown.sig;
+    this.signAt = y => config(y).sig;
+    this.fixed = new Map([...shown.top.map(i => [items[i].key, "top"]), ...shown.bottom.map(i => [items[i].key, "bottom"])]);
+    this.tops = new Map(items.flatMap((it, i) => it.heading ? [[it.key, starts[i]]] : []));
     if (aim !== null) this.scroll.scroll_to_item(plan.indexOf(aim));
-    else if (toFill) this.scroll.scroll_to_item(plan.length);
-    [this.marks, this.limit, this.stuck] = [marks, limit, stuckAt(marks, at)];
-    const shown = this.stuck, slot = shown < 0 ? lead : items[shown];
-    if (lead && shown >= 0 && this.holder() === lead.key) this.at = this.stops.findIndex(s => s.id === slot.key);
-    this.stuckId = slot?.key ?? null;
-    return { slot, draw: () => [...plan.map(p => {
-      if (typeof p !== "number") return div().id(`${id}-skip-${p.at}`).flex_none().h(p.h).on_scroll_wheel(this.wheel);
-      const it = items[p], grown = it.halo && this.holder() === it.halo ? 2 * HALO : 0;
-      return it.draw(p === shown ? `passed-${it.key}` : undefined).on_size_change((size, cx) => this.measure(it, size.height / zoom - grown, used[p], cx)).on_scroll_wheel(this.wheel);
-    }), ...(fill > 0 ? [div().id(`${id}-fill`).flex_none().h(fill).on_scroll_wheel(this.wheel)] : [])] };
+    const drawn = i => {
+      const it = items[i], grown = it.halo && this.holder() === it.halo ? 2 * HALO : 0;
+      return it.draw().on_size_change((size, cx) => this.measure(it, size.height / zoom - grown, used[i], cx)).on_scroll_wheel(this.wheel);
+    };
+    return { top: shown.top.map(drawn), bottom: shown.bottom.map(drawn), draw: () => [...plan.map(p => typeof p === "number" ? drawn(p)
+      : div().id(`${id}-skip-${p.at}`).flex_none().h(p.h).on_scroll_wheel(this.wheel)), ...(fill > 0 ? [div().id(`${id}-fill`).flex_none().h(fill).on_scroll_wheel(this.wheel)] : [])] };
   }
 
   given(item) {
@@ -1154,8 +1239,8 @@ export default class GlassSidebar extends View {
     const rings = usageRings();
     return this.keyed(v_flex().id("glass-sidebar-rail").relative().size_full().min_h(0).items_center()
       .on_hover(hovered => { if (hovered) this.peek(); }))
-      .child(this.scrolled(v_flex().id("rail-rows").flex_1().min_h(0).w_full().items_center().py(10).gap(RAIL_GAP).overflow_y_scrollbar())
-        .children(this.lazy("rail-rows", rows, RAIL_GAP, 10).draw()))
+      .child(this.scrolled(v_flex().id("rail-rows").flex_1().min_h(0).w_full().items_center().py(RAIL_PAD).gap(RAIL_GAP).overflow_y_scrollbar())
+        .children(this.lazy("rail-rows", rows, RAIL_GAP, [RAIL_PAD, RAIL_PAD]).draw()))
       .when(rings.length > 0, el => el.child(v_flex().id("rail-usage").flex_none().items_center().pb(12).gap(8)
         .children(rings.map((a, i) => usageRing(t, a, 28, `rail-ring-${i}`)))));
   }
