@@ -37,7 +37,7 @@ export default class JoinSpace extends View {
       if (checking()) return;
       const beat = () => {
         const asking = shared(ASKING);
-        if (!asking || asking.ask === this.ask) setShared(ASKING, { ask: this.ask, at: Date.now() });
+        if (!this.answered && (!asking || asking.ask === this.ask)) setShared(ASKING, { ask: this.ask, at: Date.now() });
       };
       cx.timer.every(BEAT, beat);
       beat();

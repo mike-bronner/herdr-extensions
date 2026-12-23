@@ -466,10 +466,10 @@ The `join-space` mod keeps one space per git checkout. When a new space opens on
   - when the pane appears outside the new space;
   - when the program ends;
   - 10 seconds after the last try, when the three tries are used up or the minute is over;
-  - when the terminal has no pane after the minute, such as a park that Herdr applied late;
+  - when the terminal has no pane after the minute and 10 seconds have passed since the last try, at once when there was no try, such as a park that Herdr applied late;
   - five minutes after the press, when the terminal still has its pane in the new space;
   - when a newer move starts.
-- **Machines that are away.** While the terminal's machine is loading, offline or removed, the block waits for it, for at least five minutes from the press and at least two minutes from when the block first saw the move after a start, and then judges the terminal as above. When the machine is still away after both, the move ends with a warning that the terminal may have no pane, with no click, because a click cannot reach that machine. A move that waits this way, or any move past its minute, does not hold back questions about other new spaces.
+- **Machines that are away.** While the terminal's machine is loading, offline or removed, the block waits for it, for at least five minutes from the press and at least two minutes from when the block first saw the move after a start, and then judges the terminal as above. When the machine is still away after both, the move ends with a warning that the terminal may have no pane, with no click, because a click cannot reach that machine. A move holds back questions about other new spaces only during its first minute, whether or not it waits for its machine.
 - **Answers that come late.** A Move read while the new space's machine is still loading waits for it within its minute. When a Move is read more than a minute after it was pressed, nothing moves, and an info notice says so, unless the new space has closed by then. When the new space gained a terminal, its terminal changed or the existing space closed before the move starts, nothing moves, and an info notice says so.
 - **The gap.** While Glass is not the shown layout, no block runs. A move whose terminal lost its pane then gets its warning only when Glass shows again, however long that takes, because the record waits in shared state.
 

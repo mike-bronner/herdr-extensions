@@ -1212,3 +1212,44 @@ test("after the minute, a terminal whose machine has no space left gets neither 
   assert.equal(state.notes.length, 1);
   assert.equal(state.notes[0].action.name, "terminal.peek");
 });
+
+test("a Move that arrives during another new space's git read holds back its dialog, and that space is asked about once the answer is handled", async () => {
+  state.machines.push({ name: "box", layout: "ready" });
+  const { main, src, wt } = repo();
+  addSpace("api", src, { machine: "box" });
+  addSpace("w1", wt);
+  addSpace("home", "/nowhere", { active: true });
+  const { watcher, cx } = start();
+  addSpace("fresh", main, { machine: "box", active: true });
+  await look(watcher, cx);
+  const { view, cx: dcx } = dialog();
+  state.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "loading" }];
+  state.shared[ASKING] = null;
+  addSpace("w2", wt, { active: true });
+  state.afterExec = () => { state.afterExec = null; key(view, dcx, "enter"); };
+  await look(watcher, cx);
+  assert.equal(state.shared[ANSWER].choice, "move");
+  assert.equal(state.shared[ANSWER].done, undefined);
+  assert.equal(state.overlays.length, 1);
+  dropSpace("box/api");
+  state.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }];
+  await look(watcher, cx);
+  assert.equal(state.shared[ANSWER].done, true);
+  assert.equal(state.shared[MOVING], undefined);
+  select("w2");
+  await look(watcher, cx);
+  assert.equal(state.overlays.length, 2);
+  assert.equal(state.overlays[1].props.space, "w2");
+});
+
+test("the beat of a dialog that was already answered does not write its question back", async () => {
+  const { main, src } = repo();
+  const { watcher, cx } = await asked(main, src);
+  const { view, cx: dcx } = dialog();
+  key(view, dcx, "escape");
+  await look(watcher, cx);
+  assert.equal(state.shared[ASKING], null);
+  clock += 3000;
+  dcx.timers[0](dcx);
+  assert.equal(state.shared[ASKING], null);
+});
