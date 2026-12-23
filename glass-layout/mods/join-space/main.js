@@ -1,12 +1,16 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { checking, closeOverlay, exec, focused, home, machines, notify, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme, window } from "herdr";
-import { ALIVE, ANSWER, ASKING, BEAT, DEAD, FRESH, KEEP_WAIT, LINGER, MOVING, TRIES, WAIT, WINDOW, Watch, holders, keepSpace, shape, shown } from "./watch.js";
+import { ANSWER, ASKING, BEAT, DEAD, FRESH, KEEP_WAIT, LINGER, LOAD, MOVING, TRIES, WAIT, WINDOW, Watch, holders, keepSpace, shape, shown } from "./watch.js";
 
 const TICK = 1000;
 const WIDTH = 460;
 const stop = (_e, cx) => cx.stop_propagation();
 const ready = (machine) => machines().some((m) => (m.name ?? null) === (machine ?? null) && m.layout === "ready");
+const waiting = () => {
+  const answer = shared(ANSWER);
+  return Boolean(answer) && !answer.done;
+};
 const freshMove = (now) => {
   const move = shared(MOVING);
   return Boolean(move) && now - move.at <= FRESH;
@@ -31,7 +35,10 @@ export default class JoinSpace extends View {
       this.at = "move";
       this.answered = false;
       if (checking()) return;
-      const beat = () => setShared(ALIVE, { ask: this.ask, at: Date.now() });
+      const beat = () => {
+        const asking = shared(ASKING);
+        if (!asking || asking.ask === this.ask) setShared(ASKING, { ask: this.ask, at: Date.now() });
+      };
       cx.timer.every(BEAT, beat);
       beat();
       return;
@@ -55,10 +62,7 @@ export default class JoinSpace extends View {
 
   hear(now) {
     const asking = shared(ASKING);
-    if (asking) {
-      const alive = shared(ALIVE);
-      if (now - Math.max(asking.at, alive?.ask === asking.ask ? alive.at : 0) > DEAD) setShared(ASKING, null);
-    }
+    if (asking && now - asking.at > DEAD) setShared(ASKING, null);
     const answer = shared(ANSWER);
     if (!answer || answer.done) return;
     const fresh = now - answer.at <= FRESH;
@@ -72,7 +76,7 @@ export default class JoinSpace extends View {
   }
 
   consider(cx, list, now) {
-    const all = panes(), terms = terminals(), focus = focused(), win = window(), busy = shared(ASKING) || freshMove(now);
+    const all = panes(), terms = terminals(), focus = focused(), win = window(), busy = shared(ASKING) || waiting() || freshMove(now);
     for (const [id, at] of this.watch.pending) {
       const space = list.find((s) => s.id === id);
       const found = shape(space, all, terms);
@@ -103,7 +107,7 @@ export default class JoinSpace extends View {
     if (!target) return;
     const now = spaces(), still = now.find((s) => s.id === space.id), same = shape(still, panes(), terminals());
     if (!still || !now.some((s) => s.id === target.id) || same === "many" || (same !== "none" && same.terminal !== pane.terminal)) return;
-    if (same === "none" || shared(ASKING) || freshMove(Date.now()) || !shown(still, focused(), window())) {
+    if (same === "none" || shared(ASKING) || waiting() || freshMove(Date.now()) || !shown(still, focused(), window())) {
       this.watch.pending.set(space.id, at);
       return;
     }
@@ -146,8 +150,10 @@ export default class JoinSpace extends View {
   tend(now) {
     const move = shared(MOVING);
     const age = now - move.at;
+    const key = `${move.terminal} ${move.at}`;
+    if (this.seen?.key !== key) this.seen = { key, at: now };
     if (!ready(move.machine)) {
-      if (age > LINGER) this.end(move);
+      if (age > LINGER && now - this.seen.at > LOAD) this.end(move);
       return;
     }
     const pane = panes().find((p) => p.terminal === move.terminal);
@@ -164,7 +170,7 @@ export default class JoinSpace extends View {
       return;
     }
     if (age > FRESH || move.tries >= TRIES) {
-      if (age > FRESH || now - move.triedAt >= KEEP_WAIT) this.end(move);
+      if (move.triedAt === null || now - move.triedAt >= KEEP_WAIT) this.end(move);
       return;
     }
     const to = keepSpace(move, spaces());

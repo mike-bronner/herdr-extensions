@@ -1073,3 +1073,142 @@ test("during herdr-app check the mod starts nothing and draws", () => {
   assert.deepEqual(cx.timers, []);
   assert.deepEqual(state.execs, []);
 });
+
+test("after a stall that let the watcher drop an open question, the dialog's next beat holds it again, so no second dialog opens", async () => {
+  const { main, src, wt } = repo();
+  addSpace("w1", wt);
+  const { watcher, cx } = await asked(main, src);
+  const { cx: dcx } = dialog();
+  clock += 30_000;
+  await look(watcher, cx);
+  assert.equal(state.shared[ASKING], null);
+  dcx.timers[0](dcx);
+  assert.equal(state.shared[ASKING].ask, state.overlays[0].props.ask);
+  addSpace("w2", wt, { active: true });
+  await look(watcher, cx);
+  assert.equal(state.overlays.length, 1);
+});
+
+test("a dialog's beat does not renew a question that belongs to another dialog", async () => {
+  const { main, src } = repo();
+  await asked(main, src);
+  const { cx: dcx } = dialog();
+  state.shared[ASKING] = { ask: "another", at: clock - 5000 };
+  clock += 3000;
+  dcx.timers[0](dcx);
+  assert.deepEqual(state.shared[ASKING], { ask: "another", at: clock - 8000 });
+});
+
+test("a Move waiting for a loading machine holds back new questions, so no other answer replaces it, and it moves once the machine is ready", async () => {
+  state.machines.push({ name: "box", layout: "ready" });
+  const { main, src, wt } = repo();
+  addSpace("api", src, { machine: "box" });
+  addSpace("w1", wt);
+  addSpace("home", "/nowhere", { active: true });
+  const { watcher, cx } = start();
+  addSpace("fresh", main, { machine: "box", active: true });
+  await look(watcher, cx);
+  const { view, cx: dcx } = dialog();
+  key(view, dcx, "enter");
+  state.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "loading" }];
+  clock += 15_000;
+  await look(watcher, cx);
+  assert.equal(state.shared[ASKING], null);
+  addSpace("w2", wt, { active: true });
+  await look(watcher, cx);
+  assert.equal(state.overlays.length, 1);
+  state.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }];
+  await drive(watcher, cx);
+  assert.equal(spaceOfTab(paneOf("box/fresh-t11").tab).id, "box/api");
+});
+
+test("after a restart long past the press, a loading machine gets two minutes to load before the warning, and is judged as usual when it loads in time", async () => {
+  for (const loads of [true, false]) {
+    world();
+    state.keep = false;
+    const { watcher, cx } = await remoteMove();
+    for (const step of state.queue.splice(0)) step();
+    await look(watcher, cx);
+    state.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "loading" }];
+    clock += 360_000;
+    const later = start();
+    await drive(later.watcher, later.cx);
+    clock += 100_000;
+    await drive(later.watcher, later.cx);
+    assert.deepEqual(state.notes, [], String(loads));
+    assert.notEqual(state.shared[MOVING], null);
+    if (loads) state.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }];
+    clock += 21_000;
+    await drive(later.watcher, later.cx);
+    assert.equal(state.shared[MOVING], null);
+    assert.equal(state.notes.length, 1);
+    assert.equal(state.notes[0].action?.name, loads ? "terminal.peek" : undefined);
+  }
+});
+
+test("a keep sent just before the minute ends gets its ten seconds, so a pane that lands then gets no warning", async () => {
+  for (const lands of [true, false]) {
+    world();
+    state.keep = false;
+    const { watcher, cx } = await moving();
+    await look(watcher, cx);
+    for (const step of state.queue.splice(0)) step();
+    clock += 55_000;
+    await look(watcher, cx);
+    assert.equal(named("terminal.keep").length, 1);
+    clock += 6000;
+    await look(watcher, cx);
+    assert.deepEqual(state.notes, []);
+    if (lands) {
+      state.keep = true;
+      runCommand("terminal.keep", { terminal: "fresh-t11", place: "tab" });
+      state.commands.pop();
+    }
+    clock += 5000;
+    await drive(watcher, cx);
+    assert.equal(state.shared[MOVING], null);
+    assert.equal(state.notes.length, lands ? 0 : 1, String(lands));
+    assert.deepEqual(named("pane.focus"), []);
+  }
+});
+
+test("after the third try the move waits the full ten seconds before it ends", async () => {
+  state.keep = false;
+  const { watcher, cx } = await moving();
+  await drive(watcher, cx);
+  clock += 10_000;
+  await drive(watcher, cx);
+  clock += 10_000;
+  await drive(watcher, cx);
+  assert.equal(named("terminal.keep").length, 3);
+  clock += 9000;
+  await drive(watcher, cx);
+  assert.notEqual(state.shared[MOVING], null);
+  assert.deepEqual(state.notes, []);
+  clock += 1000;
+  await drive(watcher, cx);
+  assert.equal(state.shared[MOVING], null);
+  assert.equal(state.notes.length, 1);
+});
+
+test("after the minute, a terminal whose machine has no space left gets neither a new space nor a keep, only the notice", async () => {
+  state.machines.push({ name: "box", layout: "ready" });
+  state.park = false;
+  const { main, src } = repo();
+  addSpace("api", src, { machine: "box" });
+  addSpace("home", "/nowhere", { active: true });
+  const { watcher, cx } = start();
+  addSpace("fresh", main, { machine: "box", active: true });
+  await look(watcher, cx);
+  const { view, cx: dcx } = dialog();
+  key(view, dcx, "enter");
+  await look(watcher, cx);
+  parkNow("box/fresh-t11");
+  dropSpace("box/api");
+  clock += 61_000;
+  await drive(watcher, cx);
+  assert.deepEqual(named("space.new"), []);
+  assert.deepEqual(named("terminal.keep"), []);
+  assert.equal(state.notes.length, 1);
+  assert.equal(state.notes[0].action.name, "terminal.peek");
+});
