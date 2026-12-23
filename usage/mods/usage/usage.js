@@ -284,6 +284,7 @@ export function clock(at) {
   return `${h}${m ? `:${String(m).padStart(2, "0")}` : ""}${d.getHours() < 12 ? "am" : "pm"}`;
 }
 
+export const weekday = (at) => DAYS[new Date(at).getDay()];
 export const dayClock = (at) => `${DAYS[new Date(at).getDay()]} ${clock(at)}`;
 
 export function resetText(l, now) {

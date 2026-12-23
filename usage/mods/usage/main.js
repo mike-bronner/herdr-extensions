@@ -1,12 +1,14 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, appHome, machines, checking, settings, theme, window, run, layout, props, shared, setShared } from "herdr";
+import { exec, readTextFile, appHome, machines, checking, settings, theme, window, run, layout, props, shared, setShared, nextCommand } from "herdr";
 import {
-  REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, keyOf, machineList, parseProbe, merge, waitMs, isDue, worst,
-  limitLabel, percent, resetText, clock, creditsAmount, creditsDetail, notice, windowLabel, groupName, groupHeading, windowReset, codexCreditsText,
-  CAPPED, creditsReset, accountKey, heat, isLight, grounded, accountName, ownLabel, usedBy, sessionAndWeek,
+  TICK_MS, PROBE_TIMEOUT_MS, keyOf, machineList, parseProbe, merge, waitMs, isDue,
+  limitLabel, percent, clock, notice, windowLabel, groupHeading, grounded, accountName, ownLabel, sessionAndWeek,
 } from "./usage.js";
-import { CLAUDE_LOGO, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./logos.js";
+import { heatOf, tones, figuresOf, known, limitName, limitReset, logoOf, gather, creditsParts, creditsColor, summary, tintOf } from "./accounts.js";
+import { CHANGED, live, UsageWindow, openWindow } from "./window.js";
+import { runScan } from "./scan.js";
+import { due, begin, settle, sinceOf, readable, refresh } from "./history.js";
 
 const STORE = "machines";
 export const RINGS = "usage.rings";
@@ -17,7 +19,6 @@ const INSET = 16;
 const GUTTER = 10;
 const CARD_GAP = 6;
 const OPEN_PX = 360;
-const ORDER = { claude: 0, codex: 1, opencode: 2, cursor: 3, copilot: 4, grok: 5, kiro: 6, kimi: 7 };
 
 function load() {
   try {
@@ -37,25 +38,12 @@ function loadExpanded() {
   }
 }
 
-const heatOf = (t, l) => heat(l.usedPercent, l.severity, isLight(t.chrome));
-const tones = (t) => ({ low: t.ansi2, medium: t.ansi3, high: t.blocked ?? t.ansi3, critical: t.ansi1, quiet: t.dim, warn: t.ansi3, alert: t.blocked ?? t.ansi1 });
-const figuresOf = (a) => (a.usage.ok ? a.usage : a.kept?.usage);
-const known = (a) => Object.hasOwn(ORDER, a.agent);
-const limitName = (a, figures, l, i) => {
-  if (a.agent !== "codex") return limitLabel(l);
-  const group = groupName(figures.limits, i);
-  return group ? `${group} · ${windowLabel(l)}` : windowLabel(l);
-};
-const limitReset = (a, l, now) => (a.agent === "codex" ? windowReset(l, now) : resetText(l, now));
-const freshness = (a) => (a.usage.ok ? a.fetchedAt ?? 0 : a.kept?.at ?? -1);
-const LOGOS = {
-  codex: [OPENAI_LOGO, 1], opencode: [OPENCODE_LOGO, 0.8], cursor: [CURSOR_LOGO, 0.8775], copilot: [COPILOT_LOGO, 24 / 19],
-  grok: [GROK_LOGO, 24 / 23.04], kiro: [KIRO_LOGO, 666 / 800], kimi: [KIMI_LOGO, 20.77 / 20],
-};
-const logoOf = (a) => LOGOS[a.agent] ?? (a.usage.error === "api-key" ? [ANTHROPIC_LOGO, 24 / 16.48] : [CLAUDE_LOGO, 1]);
-
 export default class Usage extends View {
   init(_props, cx) {
+    if (props()?.part === "window") {
+      this.dialog = new UsageWindow(cx);
+      return;
+    }
     this.width = null;
     this.rowHeight = null;
     this.railHeight = null;
@@ -68,6 +56,24 @@ export default class Usage extends View {
     if (checking()) return;
     cx.timer.every(TICK_MS, (cx) => this.tick(cx));
     this.tick(cx);
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command === "scan") this.scan(cx);
+        if (command !== "window") continue;
+        this.openWindow();
+        cx.notify();
+      }
+    });
+  }
+
+  openWindow() {
+    openWindow();
+  }
+
+  async close() {
+    live.copies.delete(this);
+    this.dialog?.forget();
   }
 
   narrow() {
@@ -126,6 +132,7 @@ export default class Usage extends View {
       this.probe(m.name, cx);
       changed = true;
     }
+    this.scan(cx);
     const seen = `${Math.floor(now / 60_000)} ${JSON.stringify(list)}`;
     if (seen !== this.seen) changed = true;
     this.seen = seen;
@@ -149,6 +156,35 @@ export default class Usage extends View {
     });
   }
 
+  scan(cx) {
+    if (checking()) return;
+    const now = Date.now();
+    refresh(now);
+    let started = false;
+    for (const m of readable(machineList(machines()))) {
+      const key = keyOf(m.name);
+      if (!due(key, now)) continue;
+      const turn = begin(key, now);
+      started = true;
+      cx.spawn(async (cx) => {
+        let script = null;
+        try {
+          script = await readTextFile(`${appHome()}/mods/usage/scan.py`);
+        } catch {
+          script = null;
+        }
+        const outcome = await runScan({ exec, script, on: m.name, since: sinceOf(now) });
+        if (settle(key, turn, outcome, Date.now())) this.changed();
+        cx.notify();
+      });
+    }
+    if (started) this.changed();
+  }
+
+  changed() {
+    setShared(CHANGED, (Number(shared(CHANGED)) || 0) + 1);
+  }
+
   settle(key, outcome, now) {
     const s = this.state[key];
     this.state[key] = outcome.ok
@@ -156,54 +192,6 @@ export default class Usage extends View {
       : { ...s, busy: false, error: outcome.error, wait: undefined };
     const saved = Object.fromEntries(Object.entries(this.state).map(([k, { busy, ...rest }]) => [k, rest]));
     localStorage.setItem(STORE, JSON.stringify(saved));
-  }
-
-  machineNotice(m, s) {
-    if (m.name !== null && m.layout === "loading") return { tone: "quiet", text: "Connecting…" };
-    if (m.name !== null && m.layout === "unavailable") return { tone: "alert", text: "Unreachable · Herdr cannot reach this machine" };
-    if (s?.error) return { tone: "alert", text: s.error };
-    if (!s?.at && s?.busy) return { tone: "quiet", text: "Checking…" };
-    if (!s?.at && !s?.accounts?.length) return { tone: "quiet", text: "Not checked yet" };
-    if (s?.at && !s.accounts.length) return { tone: "quiet", text: "No sign-ins found for any supported agent" };
-    return null;
-  }
-
-  gather(list, now) {
-    const notices = [];
-    const groups = new Map();
-    for (const m of list) {
-      const s = this.state[keyOf(m.name)];
-      const id = m.name === null ? "usage-local" : `usage-m:${m.name.replace(/[%:]/g, encodeURIComponent)}`;
-      const n = this.machineNotice(m, s);
-      const ctx = { now, next: s?.attempt != null ? s.attempt + (s.wait ?? REFRESH_MS) : null, stale: Boolean(n && n.tone === "alert") || (m.name !== null && m.layout !== "ready") };
-      const machine = m.name ?? "This computer";
-      if (n) notices.push({ id, machine, n });
-      (s?.accounts ?? []).forEach((a, i) => {
-        const found = { a, id: `${id}:a${i}`, ctx, machine };
-        const key = accountKey(a) ?? found.id;
-        const g = groups.get(key);
-        if (!g) groups.set(key, { id: found.id, best: found, copies: [found] });
-        else {
-          g.copies.push(found);
-          if (freshness(a) > freshness(g.best.a)) g.best = found;
-        }
-      });
-    }
-    const accounts = [...groups.values()].map((g) => {
-      const figures = figuresOf(g.best.a);
-      const failed = g.copies.filter((c) => !c.a.usage.ok).map((c) => ({ machine: c.machine, n: notice(c.a, c.ctx.next, now), best: c === g.best }));
-      return {
-        id: g.id,
-        a: g.best.a,
-        ctx: g.best.ctx,
-        machines: [...new Set(g.copies.map((c) => c.machine))].map((name) => ({ name, n: failed.find((f) => f.machine === name)?.n ?? null })),
-        others: failed.filter((f) => !f.best && f.n),
-        apps: usedBy(g.copies.map((c) => c.a)),
-        top: figures ? worst(figures.limits, now) : null,
-      };
-    });
-    accounts.sort((x, y) => (ORDER[x.a.agent] ?? 8) - (ORDER[y.a.agent] ?? 8));
-    return { notices, accounts, many: list.length > 1 };
   }
 
   line(t, id, n) {
@@ -214,15 +202,9 @@ export default class Usage extends View {
     return div().id(id).flex_none().w(w).h(h).child(svg(path).w(w).h(h).text_color(color));
   }
 
-  tint(t, a, ctx) {
-    const figures = figuresOf(a);
-    const top = figures ? worst(figures.limits, ctx.now) : null;
-    return top ? heatOf(t, top.limit) : figures ? heat(0, null, isLight(t.chrome)) : notice(a, ctx.next, ctx.now)?.tone === "alert" ? tones(t).alert : t.dim;
-  }
-
   face(t, id, a, ctx, h) {
     const [path, ratio] = logoOf(a);
-    return this.logo(id, path, this.tint(t, a, ctx), Math.round(h * ratio * 2) / 2, h);
+    return this.logo(id, path, tintOf(t, a, ctx), Math.round(h * ratio * 2) / 2, h);
   }
 
   publish(t, v) {
@@ -236,7 +218,7 @@ export default class Usage extends View {
         logo,
         ratio,
         percent: e.top ? e.top.limit.usedPercent : null,
-        color: this.tint(t, e.a, e.ctx),
+        color: tintOf(t, e.a, e.ctx),
         reset: e.top ? limitReset(e.a, e.top.limit, e.ctx.now) : null,
         session: figure(session),
         week: figure(week),
@@ -279,24 +261,14 @@ export default class Usage extends View {
     });
   }
 
-  creditsColor(t, c) {
-    if (c.capped) return tones(t).critical;
-    return c.severity && c.severity !== "normal" ? tones(t).high : t.ansi5;
-  }
-
   creditsRows(t, a, id, c) {
-    if (a.agent === "copilot") return [this.plain(t, id, c.label, "unlimited")];
-    if (a.agent === "codex") {
-      const text = codexCreditsText(c);
-      return text ? [this.plain(t, id, "Credits", text)] : [];
-    }
-    if (!c.enabled && !c.capped) return [this.plain(t, id, "Credits", `off${c.disabledReason ? ` · ${c.disabledReason.replace(/_/g, " ")}` : ""}`)];
-    const detail = creditsDetail(c);
-    const reset = creditsReset(c);
+    const p = creditsParts(a, c);
+    if (!p) return [];
+    if (p.text) return [this.plain(t, id, p.label, p.text)];
     return [
-      this.row(t, id, "Credits", c.usedPercent, this.creditsColor(t, c), null),
-      ...(detail ? [this.sub(t, `${id}-detail`, detail, t.muted)] : []),
-      ...(c.capped ? [this.sub(t, `${id}-note`, [CAPPED, reset].filter(Boolean).join(" · "), tones(t).alert)] : reset ? [this.sub(t, `${id}-note`, reset, t.muted)] : []),
+      this.row(t, id, p.label, p.percent, creditsColor(t, c), null),
+      ...(p.detail ? [this.sub(t, `${id}-detail`, p.detail, t.muted)] : []),
+      ...(p.note ? [this.sub(t, `${id}-note`, p.note, c.capped ? tones(t).alert : t.muted)] : []),
     ];
   }
 
@@ -316,7 +288,9 @@ export default class Usage extends View {
         const name = div().flex_none().text_color(m.n ? tones(t)[m.n.tone] : t.dim).when(Boolean(m.n), (el) => el.tooltip(m.n.text)).child(mark ? `${m.name} !` : m.name);
         return k ? [div().flex_none().text_color(t.dim).child("·"), name] : [name];
       }));
-    const card = v_flex().id(id).px(7).pt(5).pb(6).gap(1).rounded(8).border(1).border_color(t.border).bg(t.background).child(head).child(machinesLine)
+    const card = v_flex().id(id).px(7).pt(5).pb(6).gap(1).rounded(8).border(1).border_color(t.border).bg(t.background)
+      .cursor_pointer().role("button").accessibility_label(this.opens(e)).on_click(() => this.openWindow())
+      .child(head).child(machinesLine)
       .when(Boolean(e.apps), (el) => el.child(div().id(`${id}-apps`).truncate().text_size(10.5).text_color(t.dim).child(e.apps)));
     if (!known(a)) return card.child(this.line(t, `${id}-notice`, { tone: "quiet", text: `This mod cannot show ${a.agent} accounts yet` }));
     const figures = figuresOf(a);
@@ -329,38 +303,18 @@ export default class Usage extends View {
         .children([...this.limitRows(t, a, id, figures, ctx.now), ...(figures.credits ? this.creditsRows(t, a, `${id}-credits`, figures.credits) : [])])));
   }
 
-  summary(e) {
-    const { a, ctx } = e;
-    const plan = a.plan ?? a.kept?.plan;
-    const lines = [[accountName(a), plan, ownLabel(a, plan), e.machines.map((m) => m.name).join(", ")].filter(Boolean).join(" · ")];
-    if (e.apps) lines.push(e.apps);
-    if (!known(a)) return [...lines, `This mod cannot show ${a.agent} accounts yet`].join("\n");
-    const figures = figuresOf(a);
-    const n = notice(a, ctx.next, ctx.now);
-    if (n) lines.push(n.text);
-    for (const o of e.others) lines.push(`${o.machine}: ${o.n.text}`);
-    if (figures) {
-      figures.limits.forEach((l, i) => lines.push(`${limitName(a, figures, l, i)} ${percent(l.usedPercent)} · ${limitReset(a, l, ctx.now)}`));
-      const c = figures.credits;
-      if (c && a.agent === "copilot") lines.push(`${c.label} unlimited`);
-      else if (c && a.agent === "codex") {
-        const text = codexCreditsText(c);
-        if (text) lines.push(`Credits ${text}`);
-      } else if (c) {
-        const parts = !c.enabled && !c.capped ? ["off"] : [percent(c.usedPercent), creditsAmount(c), c.capped ? CAPPED : null, creditsReset(c)];
-        lines.push(`Credits ${parts.filter(Boolean).join(" · ")}`);
-      }
-    }
-    return lines.join("\n");
+  opens(e) {
+    return `${accountName(e.a)}, open the Usage window`;
   }
 
   collapsed(t, v) {
     const cells = [];
     v.accounts.forEach((e) => {
       cells.push(div().id(`${e.id}-cell`).flex_none().px(1).py(3).cursor_pointer()
-        .tooltip(this.summary(e))
+        .tooltip(summary(e))
         .opacity((!e.a.usage.ok && figuresOf(e.a)) || e.ctx.stale ? 0.5 : 1)
-        .on_click((_e, cx) => this.toggle(cx))
+        .role("button").accessibility_label(this.opens(e))
+        .on_click(() => this.openWindow())
         .child(known(e.a) ? this.face(t, `${e.id}-cell-face`, e.a, e.ctx, 20) : div().h(20).px(4).flex().items_center().text_size(10).text_color(t.dim).child(e.a.label)));
     });
     for (const x of v.notices) {
@@ -385,7 +339,8 @@ export default class Usage extends View {
   narrowList(t, v) {
     const rows = v.accounts.map((e) => {
       const figures = figuresOf(e.a);
-      return div().id(e.id).h(22).px(4).text_size(11.5).text_center().tooltip(this.summary(e))
+      return div().id(e.id).h(22).px(4).text_size(11.5).text_center().tooltip(summary(e))
+        .cursor_pointer().role("button").accessibility_label(this.opens(e)).on_click(() => this.openWindow())
         .text_color(e.top ? heatOf(t, e.top.limit) : figures || !known(e.a) ? t.dim : tones(t)[notice(e.a, e.ctx.next, e.ctx.now)?.tone ?? "quiet"])
         .opacity(e.a.usage.ok ? 1 : 0.5)
         .child(e.top ? percent(e.top.limit.usedPercent) : figures || !known(e.a) || notice(e.a, e.ctx.next, e.ctx.now)?.tone !== "alert" ? "–" : "!");
@@ -406,7 +361,17 @@ export default class Usage extends View {
         : svg("mods/usage/refresh.svg").size(13));
   }
 
+  share() {
+    if (checking()) return;
+    live.copies.set(this, this.state);
+    const text = JSON.stringify(this.state);
+    if (text === this.sent) return;
+    this.sent = text;
+    this.changed();
+  }
+
   render(cx) {
+    if (this.dialog) return this.dialog.render(cx);
     const room = this.roomOf();
     if (room !== this.room) {
       this.room = room;
@@ -418,8 +383,9 @@ export default class Usage extends View {
     const narrow = this.narrow();
     const busy = list.some((m) => this.state[keyOf(m.name)]?.busy);
     const updated = Math.max(0, ...list.map((m) => this.state[keyOf(m.name)]?.at ?? 0)) || null;
-    const v = this.gather(list, now);
+    const v = gather(this.state, list, now);
     this.publish(t, v);
+    this.share();
     if (this.headless) return div().id("usage");
 
     const body = narrow

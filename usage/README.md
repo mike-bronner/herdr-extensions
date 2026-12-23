@@ -85,14 +85,163 @@ panels from made-up names and figures.
   reset text, or null when the account has no such window open. Codex's
   per-model and code review windows count as neither. Shared values persist and every mod can read them, so the entries
   carry no email, account label, organization or machine name.
+- Hands its figures to its own Usage window in memory, never through shared
+  state. It shares only a count under `usage.changed`, which goes up when its
+  figures change, so an open window redraws. The count names no account and
+  no machine.
 - With `"props": { "headless": true }` on its block, it still asks every
   machine and shares the ring entries, but draws nothing and never resizes
   its block. Give that block `"size": { "px": 0 }`.
+- Another mod opens the Usage window with `run("usage.window")`, also while
+  the block is headless. A key in `keys.json` can do the same with
+  `"usage.window"`.
+
+## The Usage window
+
+A dialog in the middle of Herdr, 880 by 640 pixels, or smaller so that it
+fits inside a small Herdr window. It dims the window behind it. Escape, the
+round close button, or a click beside it closes it. Its content scrolls.
+
+- **Top bar:** the title "Usage" at the left, the tabs Limits, Projects and
+  Trends in the middle, and the close button at the right. The window opens
+  on the tab chosen last while Herdr runs.
+- **Limits:** a line for each machine that cannot be read, then one card per
+  account, two to a row, or one in a narrow window. A card has the account's
+  logo, title and label, its plan in a pill, the machines it is on, its email
+  address and the apps that use it. Then its reason when it failed, and each
+  other machine's reason. Then one block per limit: its name and percent, a
+  bar in the limit's color, and when it resets. Credits come last. Figures
+  kept from an earlier check show fainter.
+- **Projects:** what each project cost over the last 7, 30 or 90 days, from
+  the agents' own records (see Usage history below). Choose the range at the
+  top.
+  - One card per project, most expensive first: its name, working time,
+    tokens in and out, and estimated cost.
+  - Tokens in include cached tokens: cache reads and cache writes.
+  - The bar splits the cost by model. All bars share one scale, so the
+    longest bar is the most expensive project.
+  - Under the bar each model is named with its cost. A model keeps its color
+    in every project: oranges for Claude Code, blues for Codex, green for
+    OpenCode. Models past the first three Claude, two Codex or one OpenCode
+    model are grey.
+  - Two folders with the same name on one machine are two cards, each named
+    with enough of its parent folders to tell them apart, such as `a/shop`
+    and `b/shop`.
+  - One folder of a name on each machine is one card, even under different
+    folders. When one machine has several folders of that name, a folder on
+    another machine joins the one whose path ends the same way, the same
+    full path first, and stays its own card when only the name matches. No
+    two cards share a name.
+  - A model without a list price is named and shown as "no price". When an
+    agent recorded a cost for part of its use, that part counts and shows
+    with a "+". A cost that leaves anything out ends in "+".
+  - A line names each machine that is being read, that failed, or that Herdr
+    cannot reach, each agent folder that could not be read, and a read that
+    ran out of time, with what to do. When the figures are incomplete, an
+    empty range says so.
+- **Trends:** use per day over the last 7, 30 or 90 days, from the same
+  records and the same reads as Projects. Choose the range, and Cost or
+  Tokens, at the top.
+  - A wide chart for all providers, then one chart each for Claude Code,
+    Codex and OpenCode, side by side, for each provider with use in the
+    range. Each has its total and its own value scale.
+  - One bar per local day, split by model, with each model in the color it
+    has in Projects. Grey models share one part on top. The legend names
+    every model in the order the bars stack them, from the bottom, and
+    outlines a model with no price, as Projects does.
+  - The line is the 7-day average of all the chart's use in that week. It
+    uses the days before the range when they were read, and is left out
+    where a day of its week was not. It ends at yesterday, and today's bar
+    is fainter, because today is not over.
+  - In cost, a week whose use has no price has no average, and an average
+    that leaves unpriced use out ends in "+".
+  - Use dated after today, from a machine whose clock is ahead, counts as
+    today, in Trends and in Projects.
+  - Claude Code deletes old session files. When a machine's Claude Code
+    records were read in full and one is from before the 90 days read,
+    every day of the read is known there. Otherwise its use before its
+    earliest record read on any machine is not known: those days have no
+    figure and no average, and a line says when the average starts and
+    why. The tab speaks of a first Claude Code record, in a mark, a line
+    or a day, only for a machine whose records were read in full and hold
+    nothing older. That machine gets a dashed mark and a line that names
+    it when its first record lies inside the range, so a rise there
+    explains itself. That machine gets no mark when its records were read
+    only in part, are still being read, or the scan does not say whether
+    older ones remain. The days not known give the first record as their
+    reason only when every machine Herdr lists was read in full. A machine
+    read in part, failed, still being read or not read yet makes the
+    reason that the records could not all be read, even when it has no
+    Claude Code use in the 90 days. Codex and OpenCode keep their records, so their empty days are
+    real zeros, with no mark.
+  - Limit: when one machine's Claude Code records start later than
+    another's, its earlier use is missing from the days between, and only
+    its mark tells.
+  - Tokens are tokens in, cached ones included, plus tokens out. The totals
+    match the Projects tab for the same range.
+  - Point at a day, or Tab to a chart and press Left or Right, to read that
+    day's date, total, average and figure per model in every chart.
+  - The lines about unread machines, folders, reads out of time and
+    unpriced models are the same as on Projects.
+- **Keyboard:** the window takes the keyboard when it opens. Tab moves
+  between the tabs and the close button, and Enter or Space uses the one in
+  focus. Left and Right change the tab. On Projects and Trends, Tab also
+  reaches the range, and Left and Right on it change the range. On Trends,
+  Tab then reaches Cost and Tokens and each chart. Left and Right on a chart
+  pick a day, and Home and End pick the first and the last day. Up and Down scroll a
+  short step and Page Up and Page Down about a screen, from wherever the
+  view stands, also after a wheel scroll. Home and End go to the top and the
+  bottom. Escape closes the window. Each tab, the close button, each card and
+  each bar has a spoken label.
+
+## Usage history
+
+`scan.py` adds up token, time and cost figures from the records the agents
+keep on disk. The Usage window's Projects and Trends tabs draw them.
+
+- It runs only while the Projects or Trends tab shows, or up to 2 minutes after the
+  tab last asked, at most one read per machine at a time. The first read on a machine can take about a minute. Later reads
+  take about 2 seconds and read only what is new. While the tab is open it
+  looks for new history every 5 minutes, and shows the figures it has until
+  the new ones arrive.
+- The figures stay in memory while Herdr runs. Nothing that names a project
+  or a folder goes to the mod's storage or Herdr's shared state.
+- Not covered: usage older than 90 days, what your plan actually bills,
+  working time per model, working time in Trends, Claude Code use whose
+  session files it deleted, and agents that keep no token records.
+- It reads Claude Code's and Codex's session logs and OpenCode's database.
+  Cursor, GitHub Copilot, Grok, Kiro, Kimi and Pi keep no token records it
+  can read.
+- It runs on each machine through Herdr's `exec`, at low priority. It needs
+  Python 3.7 or newer. A machine without it says so, and so does an agent
+  folder or file it cannot read, and names it.
+- A project is a repository, its worktrees included. A folder outside any
+  repository counts at two levels below your home folder, so
+  `~/Documents/Notes/Drafts` counts as `~/Documents/Notes`. Work in a
+  temporary folder counts toward the folder its session started in.
+- Time is the agent's working time: the steps between a session's records,
+  leaving out any pause longer than 5 minutes. Within one main session, its
+  sub-agents included, each moment counts once, so a sub-agent's work and the
+  main session's wait for it are not added together. Separate main sessions
+  add up. Time is given per day, agent and project, not per model.
+- It only reads the agents' folders. It keeps its own state in
+  `~/.cache/herdr-usage/`, or under `XDG_CACHE_HOME`, readable by you only,
+  so a later scan reads only what the agents wrote since. Delete that folder
+  to start over.
+- The state holds counts, times, model names and project folders. No prompt,
+  reply or email is kept.
+- Cost is an estimate at the providers' public API list prices, kept with
+  their source page and date in `prices.js`. Fast mode and long prompts take
+  their own rates where the page lists them. OpenCode's own recorded cost is
+  used as it is. A recorded cost of 0 counts as no recorded cost, and that
+  message takes the list price. A model with no list price is named, never counted as free.
 
 ## What each row means
 
-The block starts folded. Click the "Usage" header or any mark to unfold it,
-and click the header again to fold it. The block remembers the choice.
+The block starts folded. Click the "Usage" header to unfold it, and click it
+again to fold it. The block remembers the choice. Click a mark in the folded
+row, a card in the unfolded list, or a row on the narrow rail to open the
+Usage window.
 
 The block sets its own height. Folded, it is as tall as its header and its
 rows of marks, and the lists above it take the rest of the sidebar. Unfolded,

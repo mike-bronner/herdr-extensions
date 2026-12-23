@@ -22,9 +22,11 @@ const make = () => {
   return el;
 };`;
 const stubs = {
-  "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { const el = make(); el.icon(path); return el; };`,
-  "gpui-base": `${element} export const v_flex = () => make(); export const h_flex = () => make();`,
-  herdr: ["exec", "readTextFile", "appHome", "machines", "checking", "settings", "theme", "window", "run", "layout", "props", "shared", "setShared"]
+  "gpui-kit": `${element} export class View {} export const div = () => make(); export const svg = (path) => { const el = make(); el.icon(path); return el; };
+    const builder = (ops) => { const b = { ops }; for (const k of ["move_to", "line_to", "add_polygon", "close", "dash_array"]) b[k] = (...a) => { ops.push([k, ...a]); return b; }; b.build = () => ({ ops }); return b; };
+    export const PathBuilder = { stroke: (width) => builder([["stroke", width]]), fill: () => builder([["fill"]]) };`,
+  "gpui-base": `${element} export const v_flex = () => make(); export const h_flex = () => make(); export const ScrollHandle = { new: () => globalThis.host.scrollHandle() };`,
+  herdr: ["exec", "readTextFile", "appHome", "machines", "checking", "settings", "theme", "window", "run", "layout", "props", "shared", "setShared", "nextCommand", "openOverlay", "closeOverlay"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -36,6 +38,8 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const { default: Usage } = await import("../mods/usage/main.js");
 const { REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, clock, heat } = await import("../mods/usage/usage.js");
+const { live } = await import("../mods/usage/window.js");
+const { reset: resetHistory, history, dayOf } = await import("../mods/usage/history.js");
 
 const SCRIPT = "#!/bin/sh\necho probe\n";
 const START = Date.parse("2026-11-29T12:00:00Z");
@@ -164,9 +168,12 @@ const grok = (overrides = {}) => ({
   ...overrides,
 });
 
+const SCANNER = "print('scan')\n";
+const FOUND = { claude: { status: "found", files: 1, older: false }, codex: { status: "none", files: 0 }, opencode: { status: "none" } };
+const scanned = (rows, time = [], extra = {}) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 3, ok: true, host: "box", since: "2026-09-01", complete: true, agents: FOUND, rows, time, stats: { filesRead: 1, bytesRead: 1, pending: 0, ms: 5 }, ...extra }) });
 const answer = (accounts) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", os: "Darwin" }, generatedAt: "x", accounts }) });
 
-let now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites;
+let scans, scanReplies, now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites, overlays, commands, scrolled, area, sharedValues;
 
 function deferred() {
   let resolve, reject;
@@ -191,6 +198,16 @@ beforeEach(() => {
   given = {};
   sharedStore = new Map();
   sharedWrites = [];
+  overlays = [];
+  commands = [];
+  scrolled = [];
+  area = { y: 0, h: 0, c: 0 };
+  sharedValues = [];
+  scans = [];
+  scanReplies = {};
+  resetHistory();
+  live.copies.clear();
+  live.windows.clear();
   globalThis.localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -198,11 +215,16 @@ beforeEach(() => {
   };
   globalThis.host = {
     exec: (command, args, options) => {
+      if (args?.[2] === "scan") {
+        scans.push({ command, args, options });
+        const reply = scanReplies[options?.on ?? ""] ?? scanned([]);
+        return typeof reply === "function" ? reply() : Promise.resolve(reply);
+      }
       calls.push({ command, args, options });
       const reply = replies[options?.on ?? ""] ?? answer([claude()]);
       return typeof reply === "function" ? reply() : Promise.resolve(reply);
     },
-    readTextFile: async (path) => (path === "/home/m/.config/herdr-app/mods/usage/probe.sh" ? SCRIPT : null),
+    readTextFile: async (path) => (path === "/home/m/.config/herdr-app/mods/usage/probe.sh" ? SCRIPT : path === "/home/m/.config/herdr-app/mods/usage/scan.py" ? SCANNER : null),
     appHome: () => "/home/m/.config/herdr-app",
     machines: () => listed,
     checking: () => isChecking,
@@ -213,7 +235,16 @@ beforeEach(() => {
     layout: () => tree,
     props: () => given,
     shared: (key) => sharedStore.get(key),
-    setShared: (key, value) => { sharedWrites.push(key); sharedStore.set(key, value); },
+    setShared: (key, value) => { sharedWrites.push(key); sharedValues.push(JSON.stringify([key, value])); sharedStore.set(key, value); },
+    nextCommand: () => new Promise((resolve) => commands.push(resolve)),
+    openOverlay: (spec) => { overlays.push(spec); return `overlay-${overlays.length}`; },
+    closeOverlay: (id) => { overlays.push({ closed: id }); return null; },
+    scrollHandle: () => ({
+      scroll_to_item: (i) => scrolled.push(i),
+      offset: () => ({ x: 0, y: area.y }),
+      viewport_size: () => ({ width: 0, height: area.h }),
+      content_size: () => ({ width: 0, height: area.c }),
+    }),
   };
 });
 
@@ -243,7 +274,14 @@ function context() {
     notify() { cx.notified++; },
     spawn(body) { cx.tasks.push(body(cx)); },
     timer: { every: (ms, handler) => { cx.timers.push({ ms, handler }); }, after: (ms, handler) => { cx.later.push({ ms, handler }); } },
-    stop_propagation() {},
+    stopped: 0,
+    stop_propagation() { cx.stopped++; },
+    handles: [],
+    focus_handle() {
+      const h = { focused: false, focus() { for (const x of cx.handles) x.focused = false; h.focused = true; }, is_focused: () => h.focused };
+      cx.handles.push(h);
+      return h;
+    },
   };
   cx.settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
@@ -1420,9 +1458,9 @@ test("an account kind with no view folds to its name, with the reason on hover",
   assert.equal(tip(byId(view, "usage-local:a0-cell")), "gem · This computer\nThis mod cannot show gemini accounts yet");
 });
 
-test("clicking the header or a logo unfolds the block, and the choice is kept across restarts", async () => {
+test("clicking the header unfolds the block, and the choice is kept across restarts", async () => {
   const { view, cx } = await start({ expanded: false });
-  call(byId(view, "usage-local:a0-cell"), "on_click")[1]({}, cx);
+  call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
   assert.ok(byId(view, "usage-local:a0-figures"));
   assert.deepEqual(JSON.parse(store.get("view")), { expanded: true });
   assert.deepEqual(flat(byId(view, "usage-toggle")), ["Usage", "▾"]);
@@ -1925,4 +1963,1785 @@ test("without headless, the same measure resizes its block, so the headless test
   view.render();
   view.measured("rowHeight", { height: 40 });
   assert.ok(resized.some((r) => r.name === "layout.resize"));
+});
+
+const WINDOW = { mod: "usage", kind: "dialog", props: { part: "window" } };
+const opened = () => overlays.map((o) => (o.closed ? o : { mod: o.mod, kind: o.kind, props: o.props }));
+
+function openWin(overlay = "overlay-9") {
+  given = { part: "window", overlay };
+  const view = new Usage();
+  const cx = context();
+  view.init({}, cx);
+  return { view, cx };
+}
+
+const meters = (view, card) => {
+  const found = [];
+  const walk = (node) => {
+    if (typeof node === "string") return;
+    if (new RegExp(`^${card}-l\\d+$`).test(node.id ?? "") && call(node, "role")?.[1] === "meter") found.push(node.id);
+    node.kids.forEach(walk);
+  };
+  walk(view.render().node);
+  return found;
+};
+const press = (view, cx, key) => call(view.render().node, "on_key_down")[1]({ key }, cx);
+const pick = (view, cx, id) => call(byId(view, `usage-window-tab-${id}`), "on_click")[1]({}, cx);
+
+test("a click on a logo in the folded row opens the Usage window as a dialog and leaves the fold alone", async () => {
+  const { view } = await start({ expanded: false });
+  call(byId(view, "usage-local:a0-cell"), "on_click")[1]({}, context());
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.equal(byId(view, "usage-local:a0-figures"), null);
+  assert.equal(store.get("view"), undefined);
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell"), "role"), ["role", "button"]);
+  assert.deepEqual(call(byId(view, "usage-local:a0-cell"), "accessibility_label"), ["accessibility_label", "Claude, open the Usage window"]);
+});
+
+test("a click on a card in the unfolded list opens the Usage window", async () => {
+  const { view } = await start();
+  call(byId(view, "usage-local:a0"), "on_click")[1]({}, context());
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.deepEqual(call(byId(view, "usage-local:a0"), "role"), ["role", "button"]);
+});
+
+test("the refresh button still refreshes and opens no window", async () => {
+  const { view, cx } = await start();
+  call(byId(view, "usage-refresh"), "on_click")[1]({}, cx);
+  assert.deepEqual(overlays, []);
+});
+
+test("another mod opens the window with the usage.window command, also while the block is headless", async () => {
+  given = { headless: true };
+  await start({ expanded: false });
+  assert.equal(commands.length, 1);
+  commands.shift()("focus");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(overlays, []);
+  commands.shift()("window");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.equal(commands.length, 1);
+});
+
+test("during herdr-app check the block waits for no command", async () => {
+  isChecking = true;
+  (await start()).view.render();
+  assert.equal(commands.length, 0);
+});
+
+
+test("the window copy runs no probe, starts no probe timer, waits for no command and shares nothing", async () => {
+  const { cx } = openWin();
+  await cx.settle();
+  assert.equal(calls.length, 0);
+  assert.deepEqual(cx.timers.map((x) => x.ms), [60_000]);
+  assert.equal(commands.length, 0);
+  assert.deepEqual(sharedWrites, []);
+});
+
+test("the window has the title Usage, the three tabs, and a close button, each with a spoken label", async () => {
+  const { view } = openWin();
+  const root = view.render().node;
+  assert.deepEqual(call(root, "role"), ["role", "dialog"]);
+  assert.deepEqual(flat(byId(view, "usage-window-title")), ["Usage"]);
+  for (const [i, label] of ["Limits", "Projects", "Trends"].entries()) {
+    const tab = byId(view, `usage-window-tab-${label.toLowerCase()}`);
+    assert.deepEqual(call(tab, "role"), ["role", "tab"]);
+    assert.deepEqual(call(tab, "accessibility_label"), ["accessibility_label", label]);
+    assert.deepEqual(call(tab, "set_position"), ["set_position", i + 1, 3]);
+    assert.ok(call(tab, "tab_index"));
+    assert.ok(call(tab, "track_focus"));
+  }
+  const close = byId(view, "usage-window-close");
+  assert.deepEqual(call(close, "accessibility_label"), ["accessibility_label", "Close the Usage window"]);
+  assert.ok(call(close, "tab_index"));
+  assert.ok(call(close, "track_focus"));
+});
+
+test("the window takes the keyboard when it opens, but not during herdr-app check", async () => {
+  const { cx } = openWin();
+  assert.equal(cx.handles[0].focused, true);
+  isChecking = true;
+  const checked = openWin();
+  assert.equal(checked.cx.handles.some((h) => h.focused), false);
+  assert.equal(checked.cx.timers.length, 0);
+});
+
+test("Limits shows one bar per limit of every account, with the name, percent and reset", async () => {
+  replies[""] = answer([claude(), codex()]);
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(meters(view, "win-usage-local:a0").length, 3);
+  assert.deepEqual(meters(view, "win-usage-local:a1").length, 4);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")), ["5-hour", "43%", "resets in 3h 0m"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l1")), ["Weekly", "86%", "resets Wed 9am"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l2")), ["Sonnet", "3%", "not started"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a1-l2")).slice(0, 2), ["Code review · Weekly", "5%"]);
+  assert.deepEqual(call(byId(view, "win-usage-local:a0-l0"), "accessibility_label"), ["accessibility_label", "5-hour, 43% used, resets in 3h 0m"]);
+});
+
+test("a Limits card shows the logo, account, plan, label, machines, email and apps", async () => {
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.equal(call(byId(view, "win-usage-local:a0-face").kids[0], "icon")[1], "mods/usage/claude.svg");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-name")), ["Claude"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-plan")), ["Max (20x)"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-label")), ["Acme Inc"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-machines")), ["This computer"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-who")), ["m@example.com · used by Claude Code"]);
+  assert.match(call(byId(view, "win-usage-local:a0"), "accessibility_label")[1], /^Claude · Max \(20x\) · Acme Inc · This computer\nused by Claude Code\n5-hour 43%/);
+});
+
+test("Limits shows credits with their amounts, and the spend cap when it is hit", async () => {
+  replies[""] = answer([
+    claude(),
+    claude({ folder: "/b", label: "Capped", usage: { ...claude().usage, credits: { ...claude().usage.credits, usedPercent: 100, capped: true, resetsAt: new Date(2026, 11, 20).toISOString() } } }),
+    codex(),
+  ]);
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-credits")), ["Credits", "4%", "$12.50 used of $300.00 · auto-reload on"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a1-credits")).slice(-1), ["You've hit your monthly spend limit · Resets Dec 20"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a2-credits")), ["Credits", "balance 12.50"]);
+});
+
+test("Limits names sign-in and network problems, and shows kept figures fainter", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "down", layout: "unavailable" }];
+  replies[""] = answer([
+    claude({ folder: "/a", label: "Locked", plan: null, usage: { ok: false, error: "keychain-locked", message: "The keychain is locked." } }),
+    { agent: "gemini", name: "gemini", folder: "/g", label: "gem", usage: { ok: true, limits: [], credits: null } },
+  ]);
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-notices")), ["down · Unreachable · Herdr cannot reach this machine"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-notice")), ["The keychain is locked."]);
+  assert.equal(byId(view, "win-usage-local:a0-figures"), null);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a1-notice")), ["This mod cannot show gemini accounts yet"]);
+});
+
+test("after a failed refresh, Limits keeps the last figures, fainter, under the reason", async () => {
+  const { view: block, cx } = await start();
+  block.render();
+  replies[""] = { code: 1, stdout: "", stderr: "boom\n" };
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.match(flat(byId(view, "win-notices"))[0], /boom/);
+  assert.deepEqual(call(byId(view, "win-usage-local:a0-figures"), "opacity"), ["opacity", 0.5]);
+});
+
+test("Limits shows one account found on several machines as one card naming each machine, and each other machine's problem", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies.studio = answer([claude({ name: ".claude-x", folder: "/x", email: "m@example.com", usage: { ok: false, error: "keychain-locked", message: "Locked there." } })]);
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.equal(byId(view, "win-usage-m:studio:a0"), null);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-machines")), ["This computer", "·", "studio !"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-other0")), ["studio: Locked there."]);
+});
+
+test("Limits puts two cards in a row, and one in a narrow window", async () => {
+  replies[""] = answer([claude(), codex(), opencode()]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  const rows = () => byId(view, "usage-window-rows").kids;
+  assert.deepEqual(rows().map((r) => r.kids.length), [2, 2]);
+  assert.equal(rows()[1].kids[1].id, null);
+  const before = cx.notified;
+  call(view.render().node, "on_size_change")[1]({ width: 500, height: 400 }, cx);
+  assert.equal(cx.notified, before + 1);
+  assert.deepEqual(rows().map((r) => r.kids.length), [1, 1, 1]);
+  call(view.render().node, "on_size_change")[1]({ width: 480, height: 400 }, cx);
+  assert.equal(cx.notified, before + 1);
+});
+
+test("the window follows the shared figures while it is open", async () => {
+  const { view: block, cx } = await start();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "43%"]);
+  const fresher = claude().usage.limits.map((l, i) => (i === 0 ? { ...l, usedPercent: 70 } : l));
+  replies[""] = answer([claude({ usage: { ...claude().usage, limits: fresher } })]);
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "70%"]);
+});
+
+
+test("Trends can be chosen and shows the range and the cost or tokens switch, with no chart before a read", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "trends");
+  assert.deepEqual(call(byId(view, "usage-window-tab-trends"), "aria_selected"), ["aria_selected", true]);
+  assert.ok(byId(view, "usage-window-range"));
+  assert.ok(byId(view, "usage-window-metric"));
+  assert.equal(byId(view, "trend-total"), null);
+  assert.equal(byId(view, "trend-empty"), null);
+  pick(view, cx, "limits");
+});
+
+const crow = (o = {}) => ({ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/shop", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, messages: 1, recordedCost: null, ...o });
+const scanFailed = (error) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 3, ok: false, error }) });
+const wakes = () => resized.filter((r) => r.name === "usage.scan").length;
+const minute = (win) => win.cx.timers.find((x) => x.ms === 60_000).handler(win.cx);
+
+async function projects() {
+  const block = await start();
+  const win = openWin();
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  return { block, win };
+}
+
+async function deliver(block, command = "scan") {
+  commands.shift()(command);
+  await block.cx.settle();
+}
+
+const cards = (view) => (byId(view, "proj-cards")?.kids ?? []).map((k) => flat(find(k, `${k.id}-name`))[0]);
+const spins = (node) => (typeof node === "string" ? false : node.calls.some(([k]) => k === "spin") || node.kids.some(spins));
+
+test("Projects asks the block once for a scan of each machine and shows one card per project, most expensive first, one project on two machines as one", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }, { name: "lab", layout: "loading" }];
+  scanReplies[""] = scanned([crow({ project: "/r/cheap", input: 1e6 }), crow({ project: "/Users/m/Developer/dear", input: 3e6 })], [{ day: dayOf(START), agent: "claude", project: "/r/cheap", seconds: 3600 }]);
+  scanReplies.studio = scanned([crow({ project: "/home/m/src/dear", input: 1e6 })]);
+  const { block, win } = await projects();
+  assert.equal(wakes(), 1);
+  assert.equal(scans.length, 0);
+  await deliver(block);
+  assert.deepEqual(scans.map((s) => s.options.on), [null, "studio"]);
+  for (const s of scans) {
+    assert.equal(s.command, "/bin/sh");
+    assert.equal(s.args[3], SCANNER);
+    assert.equal(s.args[s.args.indexOf("--since") + 1], dayOf(START, 89));
+  }
+  assert.deepEqual(cards(win.view), ["dear", "cheap"]);
+  win.view.render();
+  block.view.tick(block.cx);
+  await deliver(block);
+  assert.equal(scans.length, 2);
+  pick(win.view, win.cx, "limits");
+});
+
+test("no scan starts before the Projects tab is shown, and none after the window closes", async () => {
+  const block = await start();
+  const win = openWin();
+  pick(win.view, win.cx, "limits");
+  win.view.render();
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 0);
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  press(win.view, win.cx, "escape");
+  now += 3 * 60_000;
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 0);
+  pick(win.view, win.cx, "limits");
+});
+
+test("the block's own tick starts a wanted scan when the scan command does not reach it", async () => {
+  const { block, win } = await projects();
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 1);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a draw never waits on a scan: the tab says a scan runs, keeps the figures it has while a newer one runs, and picks up the new ones", async () => {
+  const { block, win } = await projects();
+  const first = deferred();
+  scanReplies[""] = () => first.promise;
+  await deliver(block);
+  assert.equal(byId(win.view, "proj-cards"), null);
+  assert.ok(spins(byId(win.view, "proj-notices")));
+  assert.equal(byId(win.view, "proj-empty"), null);
+  first.resolve(scanned([crow({ input: 1e6 })]));
+  await block.cx.settle();
+  assert.deepEqual(cards(win.view), ["shop"]);
+  assert.ok(!spins(win.view.render().node));
+  now += 5 * 60_000;
+  minute(win);
+  const second = deferred();
+  scanReplies[""] = () => second.promise;
+  await deliver(block);
+  assert.equal(scans.length, 2);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  assert.ok(spins(byId(win.view, "proj-notices")));
+  second.resolve(scanned([crow({ input: 1e6 }), crow({ project: "/r/new", input: 9e6 })]));
+  await block.cx.settle();
+  assert.deepEqual(cards(win.view), ["new", "shop"]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("closing the window, switching tabs or changing the range during a scan throws nothing and starts no second scan of the machine", async () => {
+  const { block, win } = await projects();
+  const running = deferred();
+  scanReplies[""] = () => running.promise;
+  await deliver(block);
+  call(byId(win.view, "usage-window-range-7"), "on_click")[1]({}, win.cx);
+  pick(win.view, win.cx, "limits");
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  press(win.view, win.cx, "escape");
+  await win.view.close();
+  const again = openWin("overlay-2");
+  pick(again.view, again.cx, "projects");
+  again.view.render();
+  block.view.tick(block.cx);
+  while (commands.length > 1) commands.shift()("scan");
+  await block.cx.settle();
+  assert.equal(scans.length, 1);
+  running.resolve(scanned([crow({ input: 1e6 })]));
+  await block.cx.settle();
+  call(byId(again.view, "usage-window-range-30"), "on_click")[1]({}, again.cx);
+  assert.deepEqual(cards(again.view), ["shop"]);
+  pick(again.view, again.cx, "limits");
+});
+
+test("a scan the block lost when it closed holds the machine until the scan's time is up, then a new one may start", async () => {
+  const { block, win } = await projects();
+  scanReplies[""] = () => new Promise(() => {});
+  await deliver(block);
+  await block.view.close();
+  now += 300_000;
+  minute(win);
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 1);
+  now += 60_000;
+  minute(win);
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 2);
+  pick(win.view, win.cx, "limits");
+});
+
+test("the range shows 7, 30 or 90 days, by click and by keyboard, and stays chosen for the next window", async () => {
+  scanReplies[""] = scanned([crow({ day: dayOf(START, 10), input: 1e6 }), crow({ day: dayOf(START, 40), project: "/r/old", input: 1e6 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view, cx } = win;
+  const group = byId(view, "usage-window-range");
+  assert.deepEqual(call(group, "role"), ["role", "radio_group"]);
+  assert.ok(call(group, "accessibility_label"));
+  for (const [i, d] of [7, 30, 90].entries()) {
+    const b = byId(view, `usage-window-range-${d}`);
+    assert.deepEqual(call(b, "role"), ["role", "radio_button"]);
+    assert.deepEqual(call(b, "set_position"), ["set_position", i + 1, 3]);
+    assert.ok(call(b, "accessibility_label"));
+    assert.ok(call(b, "track_focus"));
+    assert.ok(call(b, "tab_index"));
+  }
+  const selected = () => [7, 30, 90].filter((d) => call(byId(view, `usage-window-range-${d}`), "aria_selected")[1]);
+  assert.deepEqual(selected(), [30]);
+  assert.deepEqual(cards(view), ["shop"]);
+  call(byId(view, "usage-window-range-7"), "on_click")[1]({}, cx);
+  assert.deepEqual(selected(), [7]);
+  assert.deepEqual(cards(view), []);
+  assert.ok(byId(view, "proj-empty"));
+  cx.handles[4].focus();
+  press(view, cx, "right");
+  press(view, cx, "right");
+  assert.deepEqual(selected(), [90]);
+  assert.equal(cx.handles[6].focused, true);
+  assert.deepEqual(cards(view).sort(), ["old", "shop"]);
+  assert.ok(byId(view, "usage-window-projects"));
+  press(view, cx, "right");
+  assert.deepEqual(selected(), [7]);
+  cx.handles[5].focus();
+  press(view, cx, "enter");
+  assert.deepEqual(selected(), [30]);
+  cx.handles[6].focus();
+  press(view, cx, "space");
+  assert.deepEqual(selected(), [90]);
+  const next = openWin("overlay-3");
+  assert.equal(call(byId(next.view, "usage-window-range-90"), "aria_selected")[1], true);
+  call(byId(view, "usage-window-range-30"), "on_click")[1]({}, cx);
+  cx.handles[2].focus();
+  press(view, cx, "left");
+  assert.ok(byId(view, "usage-window-limits"));
+  assert.equal(cx.handles[1].focused, true);
+  pick(view, cx, "limits");
+});
+
+test("each card has a bar on one shared scale with one part per priced model, the same model alike in every card, and a legend naming every model", async () => {
+  scanReplies[""] = scanned([
+    crow({ project: "/r/a", input: 3e6 }),
+    crow({ project: "/r/a", agent: "codex", model: "gpt-6.2-sol", input: 1e6 }),
+    crow({ project: "/r/b", input: 1e6 }),
+    crow({ project: "/r/b", model: "claude-new-9", input: 5 }),
+  ]);
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view } = win;
+  const segs = (i) => byId(view, `proj-${i}-bar`).kids.map((k) => ({ w: parseFloat(call(k, "w")[1]), bg: call(k.kids[0], "bg")[1] }));
+  const a = segs(0);
+  const b = segs(1);
+  assert.equal(a.length, 2);
+  assert.equal(b.length, 1);
+  assert.ok(Math.abs(a[0].w + a[1].w - 100) < 1e-9);
+  assert.ok(Math.abs(b[0].w - a[0].w / 3 * (3e6 / 3e6) * (1e6 / 3e6) * 3) < 1e-9);
+  assert.equal(b[0].bg, a[0].bg);
+  assert.notEqual(a[1].bg, a[0].bg);
+  assert.equal(byId(view, "proj-1-models").kids.length, 2);
+  const { modelName } = await import("../mods/usage/projects.js");
+  assert.ok(flat(byId(view, "proj-1-model1")).join(" ").includes(modelName("claude", "claude-new-9")));
+  for (const id of ["proj-0", "proj-0-bar", "proj-0-model0", "proj-1-model1"]) assert.ok(call(byId(view, id), "accessibility_label"), id);
+  assert.deepEqual(call(byId(view, "proj-0"), "role"), ["role", "group"]);
+  assert.ok(flat(byId(view, "proj-notices")).join(" ").includes(modelName("claude", "claude-new-9")));
+  pick(view, win.cx, "limits");
+});
+
+test("a project whose models have no price draws no bar and is not shown as costing nothing", async () => {
+  scanReplies[""] = scanned([crow({ model: "mystery", input: 5 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  assert.equal(byId(win.view, "proj-0-bar"), null);
+  const { usd } = await import("../mods/usage/projects.js");
+  assert.ok(!flat(byId(win.view, "proj-0-cost")).join("").startsWith(usd(0)));
+  pick(win.view, win.cx, "limits");
+});
+
+test("a failed machine, an unreadable agent folder and a scan out of time are each named, by machine when there are several", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  scanReplies[""] = scanned([crow({ input: 1e6 })], [], { complete: false, agents: { ...FOUND, codex: { status: "partial", error: "unreadable", unreadable: 3, paths: ["/Users/m/.codex/sessions/x"], files: 9 } }, stats: { filesRead: 1, bytesRead: 1, pending: 4, ms: 5 } });
+  scanReplies.studio = scanFailed("no-python");
+  const { block, win } = await projects();
+  await deliver(block);
+  const notes = byId(win.view, "proj-notices").kids;
+  assert.equal(notes.length, 3);
+  for (const n of notes) assert.deepEqual(call(n, "role"), ["role", "status"]);
+  const { noticeText } = await import("../mods/usage/projects.js");
+  const text = notes.map((n) => flat(n).join(" "));
+  assert.deepEqual(text, [
+    noticeText({ kind: "agent", machine: null, agent: "codex", status: "partial", code: "unreadable", count: 3, path: "/Users/m/.codex/sessions/x" }, true).text,
+    noticeText({ kind: "pending", machine: null, files: 4 }, true).text,
+    noticeText({ kind: "failed", machine: "studio", code: "no-python", detail: null, kept: false }, true).text,
+  ]);
+  assert.ok(text[0].includes("/Users/m/.codex/sessions/x"));
+  assert.ok(text[2].includes("studio"));
+  assert.deepEqual(cards(win.view), ["shop"]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("every scanner failure code gets its own line, an unknown one still gets a line, and an OpenCode error names its path when it has one", async () => {
+  const { noticeText } = await import("../mods/usage/projects.js");
+  const codes = ["no-python", "old-python", "busy", "no-script", "unreachable", "exit", "no-output", "unknown-form", "bad-arguments", "something-new"];
+  const lines = codes.map((code) => noticeText({ kind: "failed", machine: null, code, detail: 3, kept: false }, false).text);
+  for (const line of lines) assert.ok(line.length > 0);
+  assert.equal(new Set(lines.slice(0, 6)).size, 6);
+  assert.ok(lines[5].includes("3"));
+  assert.notEqual(noticeText({ kind: "failed", machine: null, code: "busy", kept: true }, false).text, noticeText({ kind: "failed", machine: null, code: "busy", kept: false }, false).text);
+  for (const code of ["opencode-unreadable", "opencode-unknown-form"]) {
+    const n = { kind: "agent", machine: null, agent: "opencode", status: "error", code, count: 0 };
+    assert.ok(noticeText({ ...n, path: "/Users/m/.local/share/opencode/opencode.db" }, false).text.includes("/Users/m/.local/share/opencode/opencode.db"));
+    assert.ok(noticeText({ ...n, path: null }, false).text.length > 0);
+  }
+});
+
+test("with no usage in the range, Projects says so; before any read it does not", async () => {
+  const { block, win } = await projects();
+  assert.equal(byId(win.view, "proj-empty"), null);
+  await deliver(block);
+  assert.ok(byId(win.view, "proj-empty"));
+  assert.equal(byId(win.view, "proj-cards"), null);
+  pick(win.view, win.cx, "limits");
+});
+
+test("in a narrow window a card puts its name and cost on the first line and its time and tokens under them", async () => {
+  scanReplies[""] = scanned([crow({ input: 1e6 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view, cx } = win;
+  const direct = () => byId(view, "proj-0-head").kids.map((k) => k.id);
+  assert.ok(direct().includes("proj-0-cost"));
+  call(view.render().node, "on_size_change")[1]({ width: 480, height: 400 }, cx);
+  assert.ok(!direct().includes("proj-0-cost"));
+  const [top, under] = byId(view, "proj-0-head").kids;
+  assert.ok(find(top, "proj-0-name") && find(top, "proj-0-cost"));
+  assert.ok(find(under, "proj-0-time") && find(under, "proj-0-in") && find(under, "proj-0-out"));
+  assert.ok(call(byId(view, "proj-0-name"), "truncate"));
+  pick(view, cx, "limits");
+});
+
+test("no project name, folder or machine name reaches shared state or local storage", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  scanReplies[""] = scanned([crow({ project: "/Users/m/Developer/secret-shop", input: 1e6 })], [{ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/secret-shop", seconds: 60 }]);
+  scanReplies.studio = scanned([crow({ project: "/home/m/hidden-lab", input: 1e6 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  block.view.render();
+  assert.deepEqual(cards(win.view).sort(), ["hidden-lab", "secret-shop"]);
+  for (const secret of ["secret-shop", "hidden-lab", "/Users/m/Developer", "/home/m", "studio"]) assert.ok(!sharedValues.join("\n").includes(secret), `${secret} reached shared state`);
+  for (const secret of ["secret-shop", "hidden-lab", "/Users/m/Developer", "/home/m"]) assert.ok(![...store.values()].join("\n").includes(secret), `${secret} reached local storage`);
+  pick(win.view, win.cx, "limits");
+});
+
+test("Left on the range steps back and wraps from the first part to the last", async () => {
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view, cx } = win;
+  const selected = () => [7, 30, 90].filter((d) => call(byId(view, `usage-window-range-${d}`), "aria_selected")[1]);
+  cx.handles[5].focus();
+  press(view, cx, "left");
+  assert.deepEqual(selected(), [7]);
+  assert.equal(cx.handles[4].focused, true);
+  press(view, cx, "left");
+  assert.deepEqual(selected(), [90]);
+  assert.equal(cx.handles[6].focused, true);
+  assert.ok(byId(view, "usage-window-projects"));
+  call(byId(view, "usage-window-range-30"), "on_click")[1]({}, cx);
+  pick(view, cx, "limits");
+});
+
+test("the change count rises when a scan starts and again when it settles", async () => {
+  const { block, win } = await projects();
+  const running = deferred();
+  scanReplies[""] = () => running.promise;
+  const count = () => sharedWrites.filter((k) => k === "usage.changed").length;
+  const before = count();
+  await deliver(block);
+  assert.equal(count(), before + 1);
+  running.resolve(scanned([crow({ input: 1 })]));
+  await block.cx.settle();
+  assert.equal(count(), before + 2);
+  pick(win.view, win.cx, "limits");
+});
+
+test("after midnight the block's tick moves each range on by a day", async () => {
+  scanReplies[""] = scanned([crow({ day: dayOf(START, 6), input: 1e6 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  call(byId(win.view, "usage-window-range-7"), "on_click")[1]({}, win.cx);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  now += 86_400_000;
+  assert.deepEqual(cards(win.view), ["shop"]);
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.deepEqual(cards(win.view), []);
+  call(byId(win.view, "usage-window-range-30"), "on_click")[1]({}, win.cx);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("during herdr-app check the Projects tab starts no scan and changes no scan state", async () => {
+  isChecking = true;
+  const block = await start();
+  const win = openWin();
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 0);
+  assert.equal(wakes(), 0);
+  assert.equal(history.wanted, 0);
+  assert.equal(history.machines.size, 0);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a card shows the project's own figures, and its spoken label carries them, with a priced, a partly priced and an unpriced model", async () => {
+  const { usd, tokens, hours, costText, spoken, modelName } = await import("../mods/usage/projects.js");
+  const { summarize } = await import("../mods/usage/history.js");
+  scanReplies[""] = scanned([
+    crow({ input: 1e6, output: 2000, cacheRead: 5e6, cacheWrite: 1000 }),
+    crow({ agent: "opencode", model: "free-model", recordedCost: 1.25, input: 10 }),
+    crow({ agent: "opencode", model: "free-model", input: 20 }),
+    crow({ model: "mystery", input: 30 }),
+  ], [{ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/shop", seconds: 5400 }]);
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view } = win;
+  const [p] = summarize([{ name: null, layout: "ready" }], 30).projects;
+  assert.equal(p.input, 1e6 + 5e6 + 1000 + 10 + 20 + 30);
+  assert.deepEqual(flat(byId(view, "proj-0-time")), [hours(5400)]);
+  assert.ok(flat(byId(view, "proj-0-in"))[0].startsWith(tokens(p.input)));
+  assert.ok(flat(byId(view, "proj-0-out"))[0].startsWith(tokens(2000)));
+  assert.deepEqual(flat(byId(view, "proj-0-cost")), [costText(p)]);
+  assert.ok(costText(p).startsWith(usd(p.cost)) && costText(p) !== usd(p.cost));
+  const label = call(byId(view, "proj-0"), "accessibility_label")[1];
+  assert.equal(label, spoken(p));
+  for (const part of [usd(p.cost), hours(5400), tokens(p.input), tokens(p.uncached), tokens(2000)]) assert.ok(label.includes(part), part);
+  const segments = byId(view, "proj-0-bar").kids.length;
+  assert.equal(segments, 2);
+  const legend = byId(view, "proj-0-models").kids.map((k) => flat(k).join(" "));
+  assert.equal(legend.length, 3);
+  assert.ok(legend[0].includes(modelName("claude", "claude-opus-5-5")) && legend[0].includes(usd(p.models[0].cost)));
+  assert.ok(legend[1].includes(modelName("opencode", "free-model")) && legend[1].includes(usd(1.25)));
+  assert.notEqual(legend[1], `${modelName("opencode", "free-model")} ${usd(1.25)}`);
+  assert.ok(legend[2].includes(modelName("claude", "mystery")) && !legend[2].includes("$"));
+  pick(view, win.cx, "limits");
+});
+
+test("the spoken label counts one unpriced model in the singular", async () => {
+  const { spoken } = await import("../mods/usage/projects.js");
+  const base = { name: "shop", seconds: 60, input: 1, uncached: 1, output: 1, cost: 1, unpriced: true };
+  const one = spoken({ ...base, models: [{ unpriced: true }, { unpriced: false }] });
+  const two = spoken({ ...base, models: [{ unpriced: true }, { unpriced: true }] });
+  assert.ok(!one.includes("1 models"));
+  assert.ok(two.includes("2 models"));
+});
+
+test("every notice kind and variant gets its own line, none the same as the fallback", async () => {
+  const { noticeText } = await import("../mods/usage/projects.js");
+  const kinds = [
+    { kind: "connecting", machine: "m" },
+    { kind: "unavailable", machine: "m", kept: false },
+    { kind: "unavailable", machine: "m", kept: true },
+    { kind: "scanning", machine: "m", first: true },
+    { kind: "scanning", machine: "m", first: false },
+    { kind: "waiting", machine: "m" },
+    ...["no-python", "old-python", "busy", "no-script", "unreachable", "exit"].flatMap((code) => [false, true].map((kept) => ({ kind: "failed", machine: "m", code, detail: 2, kept }))),
+    { kind: "agent", machine: "m", agent: "claude", status: "partial", code: "unreadable", count: 2, path: "/p" },
+    { kind: "agent", machine: "m", agent: "claude", status: "error", code: "unreadable", count: 2, path: "/p" },
+    { kind: "agent", machine: "m", agent: "claude", status: "partial", code: "unreadable", count: 2, path: null },
+    { kind: "agent", machine: "m", agent: "opencode", status: "error", code: "opencode-unreadable", count: 0, path: "/db" },
+    { kind: "agent", machine: "m", agent: "opencode", status: "error", code: "opencode-unreadable", count: 0, path: null },
+    { kind: "agent", machine: "m", agent: "opencode", status: "error", code: "opencode-unknown-form", count: 0, path: "/db" },
+    { kind: "agent", machine: "m", agent: "opencode", status: "error", code: "opencode-unknown-form", count: 0, path: null },
+    { kind: "pending", machine: "m", files: 3 },
+    { kind: "pending", machine: "m", files: 0 },
+    { kind: "unpriced", agent: "claude", model: "mystery" },
+  ];
+  const texts = kinds.map((n) => noticeText(n, true).text);
+  const fallback = noticeText({ kind: "never-heard-of", machine: "m" }, true).text;
+  assert.equal(new Set(texts).size, texts.length);
+  for (const text of texts) assert.notEqual(text, fallback);
+  for (const n of kinds) if (n.machine) assert.notEqual(noticeText(n, true).text, noticeText(n, false).text);
+});
+
+test("with no usage in the range but an incomplete read, the empty line says the figures are incomplete", async () => {
+  scanReplies[""] = scanned([], [], { complete: false, stats: { filesRead: 1, bytesRead: 1, pending: 2, ms: 5 } });
+  const { block, win } = await projects();
+  await deliver(block);
+  const incomplete = flat(byId(win.view, "proj-empty")).join(" ");
+  now += 10 * 60_000;
+  scanReplies[""] = scanned([]);
+  minute(win);
+  await deliver(block);
+  const complete = flat(byId(win.view, "proj-empty")).join(" ");
+  assert.notEqual(incomplete, complete);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a recorded cost on part of a model's use shows in the bar and the legend, and the parts add up to the card's cost", async () => {
+  const { usd } = await import("../mods/usage/projects.js");
+  scanReplies[""] = scanned([crow({ agent: "opencode", model: "free-model", recordedCost: 1.25, input: 1 }), crow({ agent: "opencode", model: "free-model", input: 2 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  assert.equal(byId(win.view, "proj-0-bar").kids.length, 1);
+  assert.ok(flat(byId(win.view, "proj-0-model0")).join(" ").includes(usd(1.25)));
+  assert.ok(flat(byId(win.view, "proj-0-cost")).join(" ").includes(usd(1.25)));
+  pick(win.view, win.cx, "limits");
+});
+
+test("the window asks for a scan from its events and its minute timer, never from a draw", async () => {
+  const block = await start();
+  const win = openWin();
+  pick(win.view, win.cx, "projects");
+  assert.equal(wakes(), 1);
+  await deliver(block);
+  now += 10 * 60_000;
+  win.view.render();
+  win.view.render();
+  assert.equal(wakes(), 1);
+  minute(win);
+  assert.equal(wakes(), 2);
+  pick(win.view, win.cx, "limits");
+});
+
+function realistic(projectCount) {
+  const models = [["claude", "claude-opus-5-5"], ["claude", "claude-sonnet-5-6"], ["claude", "claude-haiku-5-5"], ["codex", "gpt-6.2-sol"], ["codex", "gpt-6-luna"], ["opencode", "big-pickle"]];
+  const rows = [];
+  const time = [];
+  for (let d = 0; d < 90; d++) {
+    for (let p = 0; p < projectCount; p++) {
+      const project = `/Users/m/Developer/project-${p}`;
+      for (let k = 0; k < 3; k++) {
+        const [agent, model] = models[(p + k * 2) % models.length];
+        rows.push(crow({ day: dayOf(START, d), agent, project, model, input: 1000 * (k + 1), output: 500, cacheRead: 2e6, cacheWrite: 1e4, messages: 40 }));
+        rows.push(crow({ day: dayOf(START, d), agent, project, model: `${model} (fast)`, input: 10, output: 5, messages: 1 }));
+      }
+      time.push({ day: dayOf(START, d), agent: "claude", project, seconds: 1800 });
+      time.push({ day: dayOf(START, d), agent: "codex", project, seconds: 600 });
+    }
+  }
+  return scanned(rows, time);
+}
+
+for (const [count, label] of [[50, "the real count of projects"], [300, "six times that many"]]) {
+  test(`a Projects draw with 90 days of ${label} stays well under Herdr's 50 ms`, async (t) => {
+    scanReplies[""] = realistic(count);
+    const { block, win } = await projects();
+    await deliver(block);
+    const { view, cx } = win;
+    call(byId(view, "usage-window-range-90"), "on_click")[1]({}, cx);
+    const time = (draw) => { const at = performance.now(); draw(); return performance.now() - at; };
+    const median = (xs) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+    const cold = median(Array.from({ length: 7 }, () => { history.version++; return time(() => view.render()); }));
+    const warm = median(Array.from({ length: 7 }, () => time(() => view.render())));
+    t.diagnostic(`${count} projects: median first draw after a scan ${cold.toFixed(1)} ms, median later draw ${warm.toFixed(1)} ms`);
+    assert.equal(byId(view, "proj-cards").kids.length, count);
+    assert.ok(cold < 50, `the median first draw took ${cold} ms`);
+    assert.ok(warm < 50, `the median later draw took ${warm} ms`);
+    call(byId(view, "usage-window-range-30"), "on_click")[1]({}, cx);
+    pick(view, cx, "limits");
+  });
+}
+
+test("the last chosen tab is where the next window opens", async () => {
+  const first = openWin();
+  pick(first.view, first.cx, "trends");
+  const second = openWin();
+  assert.ok(byId(second.view, "usage-window-trends"));
+  assert.deepEqual(call(byId(second.view, "usage-window-tab-trends"), "aria_selected"), ["aria_selected", true]);
+  pick(second.view, second.cx, "limits");
+});
+
+test("Escape closes the window once", async () => {
+  const { view, cx } = openWin("overlay-7");
+  press(view, cx, "escape");
+  press(view, cx, "escape");
+  assert.deepEqual(overlays, [{ closed: "overlay-7" }]);
+});
+
+test("the close button closes the window by click, Enter or Space", async () => {
+  const clicked = openWin("overlay-1");
+  call(byId(clicked.view, "usage-window-close"), "on_click")[1]({}, clicked.cx);
+  const keyed = openWin("overlay-2");
+  keyed.cx.handles.at(-1).focus();
+  press(keyed.view, keyed.cx, "enter");
+  const spaced = openWin("overlay-3");
+  spaced.cx.handles.at(-1).focus();
+  press(spaced.view, spaced.cx, "space");
+  assert.deepEqual(overlays, [{ closed: "overlay-1" }, { closed: "overlay-2" }, { closed: "overlay-3" }]);
+});
+
+test("Left and Right move between tabs, wrapping, and carry the keyboard along when it is on a tab", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  press(view, cx, "right");
+  assert.ok(byId(view, "usage-window-projects"));
+  assert.equal(cx.handles[0].focused, true);
+  press(view, cx, "left");
+  press(view, cx, "left");
+  assert.ok(byId(view, "usage-window-trends"));
+  cx.handles[3].focus();
+  press(view, cx, "right");
+  assert.ok(byId(view, "usage-window-limits"));
+  assert.equal(cx.handles[1].focused, true);
+  assert.deepEqual(overlays, []);
+});
+
+test("Enter or Space on a focused tab chooses it", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  cx.handles[2].focus();
+  press(view, cx, "enter");
+  assert.ok(byId(view, "usage-window-projects"));
+  cx.handles[3].focus();
+  press(view, cx, "space");
+  assert.ok(byId(view, "usage-window-trends"));
+  pick(view, cx, "limits");
+});
+
+test("the block shares only a change count for the window, and only when its figures change", async () => {
+  const { view: block, cx } = await start();
+  block.render();
+  block.render();
+  assert.deepEqual(sharedWrites.filter((key) => key === "usage.changed"), ["usage.changed"]);
+  assert.equal(sharedStore.get("usage.changed"), 1);
+  replies[""] = answer([claude({ label: "Other" })]);
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  assert.equal(sharedStore.get("usage.changed"), 2);
+  assert.equal(sharedStore.has("usage.state"), false);
+});
+
+test("a click on a row of the narrow rail, not a card, opens the Usage window", async () => {
+  const { view } = await start();
+  view.width = 100;
+  assert.equal(byId(view, "usage-cards"), null);
+  const row = find(byId(view, "usage-rail"), "usage-local:a0");
+  assert.deepEqual(flat(row), ["86%"]);
+  call(row, "on_click")[1]({}, context());
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.deepEqual(call(row, "accessibility_label"), ["accessibility_label", "Claude, open the Usage window"]);
+});
+
+test("a click on the heading folds the block and opens no window", async () => {
+  const { view, cx } = await start({ expanded: false });
+  call(byId(view, "usage-toggle"), "on_click")[1]({}, cx);
+  assert.deepEqual(overlays, []);
+});
+
+const fits = (o, room, zoom) => o.width > 1 && o.height > 1 && o.width < room.width / zoom && o.height < room.height / zoom;
+
+test("in a small Herdr window the Usage window fits inside it, at the person's zoom", async () => {
+  const room = { width: 1400, height: 1000 };
+  globalThis.window = { viewport_size: () => room };
+  look = { zoom: 2 };
+  const { view, cx } = await start({ expanded: false });
+  view.render(cx);
+  call(byId(view, "usage-local:a0-cell"), "on_click")[1]({}, context());
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.ok(fits(overlays[0], room, 2), JSON.stringify(overlays[0]));
+});
+
+test("in a large Herdr window the Usage window still fits, and is no smaller than in a small one", async () => {
+  const sizes = [];
+  for (const room of [{ width: 900, height: 700 }, { width: 4000, height: 3000 }]) {
+    overlays = [];
+    live.windows.clear();
+    globalThis.window = { viewport_size: () => room };
+    const { view, cx } = await start({ expanded: false });
+    view.render(cx);
+    call(byId(view, "usage-local:a0-cell"), "on_click")[1]({}, context());
+    assert.ok(fits(overlays[0], room, 1), JSON.stringify(overlays[0]));
+    sizes.push(overlays[0]);
+  }
+  assert.ok(sizes[1].width >= sizes[0].width && sizes[1].height >= sizes[0].height);
+});
+
+test("the usage.window command redraws the block after it opens the window", async () => {
+  const { cx } = await start({ expanded: false });
+  const before = cx.notified;
+  commands.shift()("window");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(opened(), [WINDOW]);
+  assert.equal(cx.notified, before + 1);
+});
+
+test("with two copies of the block, the window shows the newer figures whichever copy drew last", async () => {
+  const older = await start();
+  older.view.render();
+  now += 60_000;
+  const fresher = claude().usage.limits.map((l, i) => (i === 0 ? { ...l, usedPercent: 70 } : l));
+  replies[""] = answer([claude({ usage: { ...claude().usage, limits: fresher } })]);
+  const newer = await start();
+  newer.view.tick(newer.cx, true);
+  await newer.cx.settle();
+  newer.view.render();
+  older.view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "70%"]);
+  await newer.view.close();
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "43%"]);
+  await older.view.close();
+});
+
+test("after a good check and then a failed one for the same account, Limits keeps the old figures, the plan and the account's reason", async () => {
+  const { view: block, cx } = await start();
+  block.render();
+  replies[""] = answer([claude({ plan: null, usage: { ok: false, error: "token-rejected", message: "Sign in to Claude Code again." } })]);
+  block.tick(cx, true);
+  await cx.settle();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-notice")), ["Sign in to Claude Code again."]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-plan")), ["Max (20x)"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "43%"]);
+  assert.deepEqual(call(byId(view, "win-usage-local:a0-figures"), "opacity"), ["opacity", 0.5]);
+});
+
+test("a key the window uses is stopped there, and a key it does not use passes through", async () => {
+  const used = openWin();
+  press(used.view, used.cx, "right");
+  assert.equal(used.cx.stopped, 1);
+  const unused = openWin();
+  const before = unused.cx.notified;
+  press(unused.view, unused.cx, "a");
+  assert.equal(unused.cx.stopped, 0);
+  assert.equal(unused.cx.notified, before);
+  assert.deepEqual(overlays, []);
+  pick(used.view, used.cx, "limits");
+});
+
+test("the window, the tab strip and the tab panel each carry a role and a spoken label", async () => {
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  const root = view.render().node;
+  assert.deepEqual([call(root, "role"), call(root, "accessibility_label")], [["role", "dialog"], ["accessibility_label", "Usage"]]);
+  const strip = byId(view, "usage-window-tabs");
+  assert.deepEqual([call(strip, "role"), call(strip, "accessibility_label")], [["role", "tab_list"], ["accessibility_label", "Usage views"]]);
+  const panel = byId(view, "usage-window-limits");
+  assert.deepEqual([call(panel, "role"), call(panel, "accessibility_label")], [["role", "tab_panel"], ["accessibility_label", "Limits"]]);
+});
+
+test("the window's minute timer asks for a redraw", async () => {
+  const { cx } = openWin();
+  const before = cx.notified;
+  cx.timers[0].handler(cx);
+  assert.equal(cx.notified, before + 1);
+});
+
+const measure = (view, cx, height) => call(byId(view, "usage-window-rows"), "on_size_change")[1]({ width: 800, height }, cx);
+const anchorTops = (view, tab = "limits") => byId(view, `usage-window-${tab}`).kids.slice(1).map((a) => a.calls.find(([k]) => k === "top")[1]);
+const reveals = (view, tab) => anchorTops(view, tab)[scrolled.at(-1) - 1];
+
+test("Up, Down, Page Up and Page Down move the view from where it stands now, also after a wheel scroll", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 500, h: 300, c: 2000 };
+  measure(view, cx, area.c);
+  const after = (key) => {
+    press(view, cx, key);
+    const top = reveals(view);
+    return key === "down" || key === "pagedown" ? top - area.h + 1 : top;
+  };
+  const down = after("down");
+  assert.ok(down > area.y && down < area.y + area.h / 2, `down to ${down}`);
+  const up = after("up");
+  assert.ok(up < area.y && up > area.y - area.h / 2, `up to ${up}`);
+  const pageDown = after("pagedown");
+  assert.ok(pageDown > area.y + area.h / 2 && pageDown <= area.y + area.h, `page down to ${pageDown}`);
+  const pageUp = after("pageup");
+  assert.ok(pageUp < area.y - area.h / 2 && pageUp >= area.y - area.h, `page up to ${pageUp}`);
+  area.y = 1200;
+  assert.ok(after("down") > 1200);
+});
+
+test("Home and End go to the very top and the very bottom", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 500, h: 300, c: 2000 };
+  measure(view, cx, area.c);
+  press(view, cx, "home");
+  assert.equal(reveals(view), 0);
+  press(view, cx, "end");
+  assert.equal(reveals(view), area.c - 1);
+});
+
+test("every part of a card taller than the panel can be scrolled into view", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 0, h: 120, c: 1000 };
+  measure(view, cx, area.c);
+  const tops = anchorTops(view);
+  assert.equal(tops[0], 0);
+  assert.equal(tops.at(-1), area.c - 1);
+  for (let i = 1; i < tops.length; i++) assert.ok(tops[i] - tops[i - 1] < area.h, `a gap of ${tops[i] - tops[i - 1]}`);
+  for (const a of byId(view, "usage-window-limits").kids.slice(1)) assert.ok(call(a, "absolute"));
+});
+
+test("at the bottom, Down stays at the bottom", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 1700, h: 300, c: 2000 };
+  measure(view, cx, area.c);
+  press(view, cx, "down");
+  assert.equal(reveals(view), area.c - 1);
+});
+
+test("no email, label, organization, folder or machine name is ever written to shared state, though the window shows them", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies.studio = answer([codex({ label: "remote-coder" })]);
+  given = { headless: true };
+  const { view: block, cx } = await start();
+  block.render();
+  block.tick(cx, true);
+  await cx.settle();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  const drawn = flat(view.render().node).join("\n");
+  const secrets = ["m@example.com", "Acme Inc", "studio", "remote-coder", "remotecoder@example.com"];
+  for (const secret of secrets) assert.ok(drawn.includes(secret), `the window does not show ${secret}`);
+  assert.deepEqual([...new Set(sharedValues.map((v) => JSON.parse(v)[0]))].sort(), ["usage.changed", "usage.rings"]);
+  for (const value of sharedValues) for (const secret of [...secrets, "/Users/m"]) assert.ok(!value.includes(secret), `${secret} reached shared state: ${value}`);
+});
+
+test("with no block running, the window says the machines are not checked yet", async () => {
+  live.copies.clear();
+  live.windows.clear();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-notices")), ["Not checked yet"]);
+});
+
+const click = async (view) => call(byId(view, "usage-local:a0-cell"), "on_click")[1]({}, context());
+const openCopy = (id) => {
+  const keep = given;
+  const copy = openWin(id);
+  given = keep;
+  return copy;
+};
+
+test("opening the window again closes the Usage window that is open now, by the id it has", async () => {
+  const { view } = await start({ expanded: false });
+  await click(view);
+  openCopy("overlay-1");
+  await click(view);
+  assert.deepEqual(opened(), [WINDOW, { closed: "overlay-1" }, WINDOW]);
+});
+
+test("after a source reload, the open window still names itself, so opening again closes it and no second dialog stacks", async () => {
+  const { view } = await start({ expanded: false });
+  await click(view);
+  live.windows.clear();
+  openCopy("overlay-1");
+  const reloaded = await start({ expanded: false });
+  await click(reloaded.view);
+  assert.deepEqual(opened(), [WINDOW, { closed: "overlay-1" }, WINDOW]);
+});
+
+test("a window that closed itself, or that Herdr closed, is never closed again by the next opening", async () => {
+  const { view } = await start({ expanded: false });
+  const self = openCopy("overlay-7");
+  press(self.view, self.cx, "escape");
+  const herdr = openCopy("overlay-8");
+  await herdr.view.close();
+  overlays.length = 0;
+  await click(view);
+  assert.deepEqual(opened(), [WINDOW]);
+});
+
+test("no dialog id is kept in local storage or shared state, so after a restart nothing stale can be closed", async () => {
+  const { view } = await start({ expanded: false });
+  await click(view);
+  openCopy("overlay-1");
+  assert.ok(![...store.values()].some((v) => v.includes("overlay-1")), JSON.stringify([...store]));
+  assert.ok(!sharedValues.some((v) => v.includes("overlay-1")));
+  live.windows.clear();
+  overlays.length = 0;
+  const restarted = await start({ expanded: false });
+  await click(restarted.view);
+  assert.deepEqual(opened(), [WINDOW]);
+});
+
+test("during herdr-app check the window copy registers no id", async () => {
+  isChecking = true;
+  openCopy("overlay-3");
+  assert.equal(live.windows.size, 0);
+});
+
+test("the scroll markers follow the tab's own content when cards go away, whatever extent the area reported before", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 0, h: 300, c: 5000 };
+  measure(view, cx, 2000);
+  assert.equal(anchorTops(view).at(-1), 1999);
+  const before = cx.notified;
+  measure(view, cx, 500);
+  assert.equal(cx.notified, before + 1);
+  assert.equal(anchorTops(view).at(-1), 499);
+  press(view, cx, "end");
+  assert.equal(reveals(view), 499);
+});
+
+test("after a switch from a long tab to a short one, the scroll markers follow the short tab", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 0, h: 300, c: 5000 };
+  measure(view, cx, 2000);
+  pick(view, cx, "projects");
+  assert.deepEqual(anchorTops(view, "projects"), [0]);
+  measure(view, cx, 60);
+  assert.equal(anchorTops(view, "projects").at(-1), 59);
+  press(view, cx, "end");
+  assert.equal(reveals(view, "projects"), 59);
+  pick(view, cx, "limits");
+});
+
+test("two openings with no window copy started in between leave one window", async () => {
+  const { view } = await start({ expanded: false });
+  await click(view);
+  await click(view);
+  assert.deepEqual(opened(), [WINDOW, { closed: "overlay-1" }, WINDOW]);
+});
+
+test("the usage.window command reaching two copies of the block leaves one window", async () => {
+  await start({ expanded: false });
+  await start({ expanded: false });
+  assert.equal(commands.length, 2);
+  for (const send of commands.splice(0)) send("window");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(opened(), [WINDOW, { closed: "overlay-1" }, WINDOW]);
+});
+
+test("near the top, Up and Page Up reach the very top", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 30, h: 300, c: 2000 };
+  measure(view, cx, area.c);
+  press(view, cx, "up");
+  assert.equal(reveals(view), 0);
+  area.y = 200;
+  press(view, cx, "pageup");
+  assert.equal(reveals(view), 0);
+});
+
+test("of two copies checked at the same moment, the window shows the one with the later recheck, in either draw order", async () => {
+  for (const order of [["one", "two"], ["two", "one"]]) {
+    live.copies.clear();
+    store.clear();
+    given = {};
+    replies[""] = answer([claude()]);
+    const one = await start();
+    const two = await start();
+    assert.equal(two.view.state[""].at, one.view.state[""].at);
+    now += 60_000;
+    replies[""] = { code: 1, stdout: "", stderr: "boom\n" };
+    two.view.tick(two.cx, true);
+    await two.cx.settle();
+    const copies = { one, two };
+    for (const name of order) copies[name].view.render();
+    const { view } = openWin();
+    pick(view, context(), "limits");
+    assert.match(flat(byId(view, "win-notices"))[0], /boom/, order.join(" then "));
+    assert.deepEqual(call(byId(view, "win-usage-local:a0-figures"), "opacity"), ["opacity", 0.5]);
+  }
+});
+
+test("the window shows the newer figures also when the newer copy registers first", async () => {
+  const older = await start();
+  now += 60_000;
+  const fresher = claude().usage.limits.map((l, i) => (i === 0 ? { ...l, usedPercent: 70 } : l));
+  replies[""] = answer([claude({ usage: { ...claude().usage, limits: fresher } })]);
+  const newer = await start();
+  newer.view.tick(newer.cx, true);
+  await newer.cx.settle();
+  live.copies.clear();
+  newer.view.render();
+  older.view.render();
+  assert.deepEqual([...live.copies.keys()], [newer.view, older.view]);
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "70%"]);
+});
+
+test("a card from a good check is not shown fainter", async () => {
+  (await start()).view.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.deepEqual(call(byId(view, "win-usage-local:a0-figures"), "opacity"), ["opacity", 1]);
+});
+
+test("a tab change starts at the top, by click and by key, and choosing the current tab again leaves the view where it is", async () => {
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  scrolled.length = 0;
+  pick(view, cx, "projects");
+  assert.deepEqual(scrolled, [1]);
+  press(view, cx, "right");
+  assert.deepEqual(scrolled, [1, 1]);
+  pick(view, cx, "trends");
+  cx.handles[3].focus();
+  press(view, cx, "enter");
+  assert.deepEqual(scrolled, [1, 1]);
+  pick(view, cx, "limits");
+});
+
+test("at zoom 2, a rows height reported in window pixels gives markers that end at the content's own end, and End reaches it", async () => {
+  look = { zoom: 2 };
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  area = { y: 0, h: 300, c: 5000 };
+  measure(view, cx, 2000);
+  assert.equal(anchorTops(view).at(-1), 999);
+  press(view, cx, "end");
+  assert.equal(reveals(view), 999);
+});
+
+const { div: kitDiv } = await import("gpui-kit");
+const { usd: usdOf, tokens: tokensOf, modelName: nameOfModel } = await import("../mods/usage/projects.js");
+const { summarize: summarizeHistory, trends: trendsOf, SLOTS: slotsOf } = await import("../mods/usage/history.js");
+const { monthDay } = await import("../mods/usage/usage.js");
+const { scale: scaleOf, axisText } = await import("../mods/usage/trends.js");
+const HANDLE = { cost: 7, tokens: 8, total: 9, claude: 10, codex: 11, opencode: 12 };
+const DAY = 86_400_000;
+
+function painter() {
+  globalThis.window = { paint_path: (path, color) => { const el = kitDiv(); el.painted(path, color); return el; } };
+}
+const paintedIn = (node) => (node.kids ?? []).filter((k) => typeof k !== "string" && call(k, "painted"));
+const painting = (view, id) => {
+  const node = byId(view, id);
+  return node && call(node, "painted") ? { ops: call(node, "painted")[1].ops, color: call(node, "painted")[2] } : null;
+};
+const polygonsOf = (p) => p.ops.filter(([k]) => k === "add_polygon").map(([, points]) => points.map(([x, y]) => [parseFloat(x), parseFloat(y)]));
+const pointsOf = (p) => p.ops.filter(([k]) => k === "move_to" || k === "line_to").map(([, x, y]) => [parseFloat(x), parseFloat(y)]);
+const text = (view, id) => flat(byId(view, id)).join(" ");
+const label = (view, id) => call(byId(view, id), "accessibility_label")[1];
+const chartIn = (days, id) => trendsOf(listed, days).charts.find((c) => c.id === id);
+const notesIn = (view, id) => (byId(view, id)?.kids ?? []).filter((k) => typeof k !== "string" && /-mark\d+$/.test(k.id ?? "")).map((k) => flat(k).join(" "));
+const legendItem = (view, id, name) => byId(view, `${id}-models`).kids.find((k) => call(k, "accessibility_label")[1].includes(name));
+const markOf = (view, id, name) => legendItem(view, id, name).kids[0];
+const range = (view, cx, days) => call(byId(view, `usage-window-range-${days}`), "on_click")[1]({}, cx);
+const metric = (view, cx, m) => call(byId(view, `usage-window-metric-${m}`), "on_click")[1]({}, cx);
+
+async function trendsWin() {
+  painter();
+  const block = await start();
+  const win = openWin();
+  pick(win.view, win.cx, "trends");
+  win.view.render();
+  return { block, win };
+}
+
+const leave = (win) => {
+  range(win.view, win.cx, 30);
+  metric(win.view, win.cx, "cost");
+  pick(win.view, win.cx, "limits");
+};
+
+const mixedRows = () => [
+  crow({ input: 2e6, day: dayOf(START, 1) }),
+  crow({ model: "claude-sonnet-5-6", input: 1e6, day: dayOf(START, 1) }),
+  crow({ input: 1e6 }),
+  crow({ agent: "codex", model: "gpt-6.2-sol", project: "/r/api", input: 3e6, output: 10, day: dayOf(START, 2) }),
+];
+const mixed = () => scanned(mixedRows());
+
+test("Trends asks the block for a scan once, as Projects does, and shows a total chart and one chart per provider with use in the range", async () => {
+  scanReplies[""] = mixed();
+  const { block, win } = await trendsWin();
+  assert.equal(wakes(), 1);
+  await deliver(block);
+  assert.equal(scans.length, 1);
+  const { view } = win;
+  for (const id of ["trend-total", "trend-claude", "trend-codex"]) {
+    assert.ok(byId(view, id), id);
+    assert.ok(byId(view, `${id}-axis`), id);
+    assert.ok(byId(view, `${id}-total`), id);
+  }
+  assert.equal(byId(view, "trend-opencode"), null);
+  assert.deepEqual(byId(view, "trend-providers").kids.map((k) => k.id).sort(), ["trend-claude", "trend-codex"]);
+  assert.ok(byId(view, "trend-note"));
+  range(view, win.cx, 7);
+  assert.equal(trendsOf(listed, 7).days.length, 7);
+  const dates = text(view, "trend-total-dates");
+  assert.ok(dates.includes(monthDay(START - 6 * DAY)) && dates.includes(monthDay(START)), dates);
+  assert.equal(scans.length, 1);
+  leave(win);
+});
+
+const valueOf = (label) => {
+  const [, num, unit] = label.match(/^\$?([\d.]+)([KMB]?)$/);
+  return Number(num) * ({ "": 1, K: 1e3, M: 1e6, B: 1e9 })[unit];
+};
+
+test("each chart's value scale starts at zero, has round steps, reaches past its highest bar, and labels each step with a different, right value", async () => {
+  for (const max of [0.0004, 0.004, 0.02, 0.07, 0.3, 1, 7.2, 13, 99, 250, 1234, 12_500, 4.5e7, 3.2e9]) {
+    const { top, ticks } = scaleOf(max);
+    assert.ok(top >= max, `${max}`);
+    assert.equal(ticks.at(-1), 0);
+    assert.equal(ticks[0], top);
+    const step = ticks[0] - ticks[1];
+    const mantissa = step / 10 ** Math.floor(Math.log10(step));
+    assert.ok([1, 2, 2.5, 5].some((m) => Math.abs(m - mantissa) < 1e-9), `${max}: ${step}`);
+    for (const m of ["cost", "tokens"]) {
+      const labels = ticks.map((v) => axisText(m, v, step));
+      assert.equal(new Set(labels).size, labels.length, `${m} ${max}: ${labels}`);
+      labels.forEach((l, k) => assert.ok(Math.abs(valueOf(l) - ticks[k]) <= 1e-9 * Math.max(1, ticks[k]), `${m} ${max}: ${l} for ${ticks[k]}`));
+    }
+  }
+});
+
+test("every model part is one fill, today's apart from the full days, inside the last day and a fainter form of the same color, and each chart has its own scale", async () => {
+  scanReplies[""] = mixed();
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view } = win;
+  const slot = 100 / 30;
+  const today = painting(view, "trend-claude-part0-today");
+  const full = painting(view, "trend-claude-part0");
+  const sonnet = painting(view, "trend-claude-part1");
+  assert.equal(painting(view, "trend-claude-part1-today"), null);
+  assert.equal(polygonsOf(today).length, 1);
+  for (const [x] of polygonsOf(today)[0]) assert.ok(x >= 29 * slot && x <= 30 * slot, `${x}`);
+  for (const p of [full, sonnet]) for (const poly of polygonsOf(p)) for (const [x] of poly) assert.ok(x >= 28 * slot && x <= 29 * slot, `${x}`);
+  assert.equal(paintedIn(byId(view, "trend-claude-plot")).filter((k) => /-part\d+(-today)?$/.test(k.id)).length, 3);
+  assert.notEqual(today.color, full.color);
+  assert.ok(today.color.startsWith(full.color), `${today.color} from ${full.color}`);
+  assert.notEqual(full.color, sonnet.color);
+  const tops = (id) => flat(byId(view, `${id}-axis`))[0];
+  assert.notEqual(tops("trend-claude"), tops("trend-codex"));
+  leave(win);
+});
+
+test("each model has the color and the legend entry it has in Projects, in every range and with cost or tokens, ranked by its use over 90 days", async () => {
+  scanReplies[""] = scanned([...mixedRows(), crow({ model: "claude-opus-4-1", input: 5e7, day: dayOf(START, 45) })]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  assert.equal(chartIn(7, "claude").models.find((m) => m.model === "claude-opus-5-5").slot, slotsOf.claude[1]);
+  const names = [nameOfModel("claude", "claude-opus-5-5"), nameOfModel("claude", "claude-sonnet-5-6"), nameOfModel("codex", "gpt-6.2-sol")];
+  const colors = (legends) => names.map((n) => {
+    const id = legends.find((l) => byId(view, `${l}-models`) && legendItem(view, l, n));
+    return call(markOf(view, id, n), "bg")[1];
+  });
+  for (const days of [7, 30, 90]) {
+    range(view, cx, days);
+    const seen = [];
+    for (const m of ["cost", "tokens"]) {
+      metric(view, cx, m);
+      seen.push(JSON.stringify(colors(["trend-claude", "trend-codex"])));
+      seen.push(JSON.stringify(colors(["trend-total"])));
+    }
+    assert.equal(new Set(seen).size, 1, `${days}`);
+    const trend = colors(["trend-claude", "trend-codex"]);
+    pick(view, cx, "projects");
+    assert.deepEqual(colors(["proj-0", "proj-1"]), trend, `${days}`);
+    if (days === 90) {
+      const old = nameOfModel("claude", "claude-opus-4-1");
+      const projectsOld = call(markOf(view, ["proj-0", "proj-1"].find((l) => legendItem(view, l, old)), old), "bg")[1];
+      pick(view, cx, "trends");
+      assert.equal(call(markOf(view, "trend-claude", old), "bg")[1], projectsOld);
+    } else pick(view, cx, "trends");
+  }
+  leave(win);
+});
+
+test("the switch shows cost or tokens by click and by keyboard, and both totals equal the Projects figures for the range", async () => {
+  scanReplies[""] = mixed();
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  const chosen = (m) => call(byId(view, `usage-window-metric-${m}`), "aria_selected")[1];
+  for (const days of [7, 30, 90]) {
+    range(view, cx, days);
+    const s = summarizeHistory(listed, days);
+    const cost = s.projects.reduce((a, p) => a + p.cost, 0);
+    const toks = s.projects.reduce((a, p) => a + p.input + p.output, 0);
+    const codex = s.projects.flatMap((p) => p.models).filter((m) => m.agent === "codex").reduce((a, m) => a + m.cost, 0);
+    metric(view, cx, "cost");
+    assert.ok(text(view, "trend-total-total").includes(usdOf(cost)));
+    assert.ok(text(view, "trend-codex-total").includes(usdOf(codex)));
+    cx.handles[HANDLE.tokens].focus();
+    press(view, cx, "enter");
+    assert.equal(chosen("tokens"), true);
+    assert.ok(text(view, "trend-total-total").includes(tokensOf(toks)));
+    cx.handles[HANDLE.cost].focus();
+    press(view, cx, "space");
+    assert.equal(chosen("cost"), true);
+    assert.ok(text(view, "trend-total-total").includes(usdOf(cost)));
+    press(view, cx, "right");
+    assert.equal(cx.handles[HANDLE.tokens].focused, true);
+    assert.equal(chosen("tokens"), true);
+    press(view, cx, "right");
+    assert.equal(chosen("cost"), true);
+    assert.ok(byId(view, "usage-window-trends"));
+  }
+  assert.deepEqual(call(byId(view, "usage-window-metric-cost"), "role"), ["role", "radio_button"]);
+  assert.deepEqual(call(byId(view, "usage-window-metric"), "role"), ["role", "radio_group"]);
+  leave(win);
+});
+
+test("a day's date, total and figure per model can be read by pointing at it, in every chart at once, and pointing away clears it", async () => {
+  scanReplies[""] = mixed();
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  const notes = cx.notified;
+  const move = (x) => call(byId(view, "trend-claude-plot"), "on_mouse_move")[1]({ local_position: { x, y: 5 }, bounds: { x: 0, y: 0, width: 300, height: 100 } }, cx);
+  move(300 * (28.5 / 30));
+  assert.equal(cx.notified, notes + 1);
+  move(300 * (28.6 / 30));
+  assert.equal(cx.notified, notes + 1);
+  const d = chartIn(30, "claude").days[28];
+  const opus = d.get("claude\nclaude-opus-5-5").cost;
+  const sonnet = d.get("claude\nclaude-sonnet-5-6").cost;
+  const caption = text(view, "trend-claude-caption");
+  assert.ok(caption.includes(monthDay(START - DAY)), caption);
+  assert.ok(caption.includes(usdOf(opus + sonnet)), caption);
+  assert.ok(text(view, "trend-claude-models").includes(usdOf(opus)));
+  assert.ok(text(view, "trend-claude-models").includes(usdOf(sonnet)));
+  assert.ok(text(view, "trend-total-caption").includes(usdOf(opus + sonnet)));
+  assert.ok(!text(view, "trend-codex-models").includes(usdOf(chartIn(30, "codex").cost)));
+  assert.deepEqual(call(byId(view, "trend-claude-caption"), "role"), ["role", "status"]);
+  assert.ok(byId(view, "trend-claude-day"));
+  call(byId(view, "trend-claude-plot"), "on_hover")[1](false, cx);
+  assert.ok(!text(view, "trend-claude-caption").includes(monthDay(START - DAY)));
+  assert.equal(byId(view, "trend-claude-day"), null);
+  leave(win);
+});
+
+test("with the keyboard on a chart, Left, Right, Home and End pick a day, and the chart's spoken label carries the date, the total and each model", async () => {
+  scanReplies[""] = mixed();
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  range(view, cx, 7);
+  assert.deepEqual(call(byId(view, "trend-claude"), "tab_index"), ["tab_index", HANDLE.claude]);
+  cx.handles[HANDLE.claude].focus();
+  const stopped = cx.stopped;
+  press(view, cx, "left");
+  assert.equal(cx.stopped, stopped + 1);
+  assert.ok(byId(view, "usage-window-trends"));
+  const today = chartIn(7, "claude").days[6].get("claude\nclaude-opus-5-5").cost;
+  assert.ok(text(view, "trend-claude-caption").includes(usdOf(today)));
+  press(view, cx, "left");
+  const said = label(view, "trend-claude");
+  assert.ok(said.includes(monthDay(START - DAY)), said);
+  assert.ok(said.includes(nameOfModel("claude", "claude-opus-5-5")), said);
+  assert.ok(said.includes(nameOfModel("claude", "claude-sonnet-5-6")), said);
+  const d = chartIn(7, "claude").days[5];
+  assert.ok(said.includes(usdOf(d.get("claude\nclaude-opus-5-5").cost + d.get("claude\nclaude-sonnet-5-6").cost)), said);
+  press(view, cx, "home");
+  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START - 6 * DAY)));
+  press(view, cx, "left");
+  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START - 6 * DAY)));
+  press(view, cx, "end");
+  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START)));
+  press(view, cx, "right");
+  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START)));
+  call(byId(view, "trend-claude-plot"), "on_hover")[1](false, cx);
+  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START)));
+  assert.deepEqual(call(byId(view, "trend-claude"), "role"), ["role", "group"]);
+  cx.handles[HANDLE.total].focus();
+  press(view, cx, "home");
+  assert.ok(text(view, "trend-total-caption").includes(monthDay(START - 6 * DAY)));
+  leave(win);
+});
+
+test("each chart's line is its 7-day average, drawn only where its whole week is known and never through today", async () => {
+  scanReplies[""] = scanned(Array.from({ length: 20 }, (_, b) => crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e5 * (b + 1), day: dayOf(START, b) })));
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  range(view, cx, 7);
+  const points = pointsOf(painting(view, "trend-codex-line"));
+  assert.equal(points.length, 6);
+  assert.ok(Math.max(...points.map(([x]) => x)) < 100 * (6 / 7));
+  const avg = chartIn(7, "codex").trend.cost[0];
+  const days30 = chartIn(30, "codex").days;
+  assert.ok(Math.abs(avg - [0, 1, 2, 3, 4, 5, 6].reduce((a, k) => a + days30[23 - k].get("codex\ngpt-6.2-sol").cost, 0) / 7) < 1e-9);
+  cx.handles[HANDLE.codex].focus();
+  press(view, cx, "home");
+  assert.ok(text(view, "trend-codex-caption").includes(usdOf(avg)));
+  press(view, cx, "end");
+  assert.ok(!text(view, "trend-codex-caption").includes(usdOf(avg)));
+  leave(win);
+});
+
+test("each machine whose Claude Code records start inside the range is marked by name, days before the earliest record read as not known, and the line waits a week after it and says so", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 10) }), crow({ input: 1e6, day: dayOf(START, 1) }), crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6, day: dayOf(START, 20) }), crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6 })]);
+  scanReplies.studio = scanned([crow({ input: 1e6, day: dayOf(START, 5) })]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  const claude = notesIn(view, "trend-claude").join(" | ");
+  for (const fact of [monthDay(START - 10 * DAY), monthDay(START - 5 * DAY), "studio", monthDay(START - 4 * DAY)]) assert.ok(claude.includes(fact), `${fact}: ${claude}`);
+  assert.deepEqual(notesIn(view, "trend-total"), notesIn(view, "trend-claude"));
+  assert.deepEqual(notesIn(view, "trend-codex"), []);
+  assert.ok(label(view, "trend-claude").includes("studio"));
+  assert.equal(pointsOf(painting(view, "trend-claude-marks")).length, 4);
+  assert.equal(painting(view, "trend-codex-marks"), null);
+  const xs = pointsOf(painting(view, "trend-claude-line")).map(([x]) => x);
+  assert.ok(Math.min(...xs) > 100 * ((29 - 10 + 6) / 30));
+  cx.handles[HANDLE.claude].focus();
+  press(view, cx, "home");
+  assert.ok(!text(view, "trend-claude-caption").includes("$"), text(view, "trend-claude-caption"));
+  assert.ok(!text(view, "trend-claude-models").includes("$"));
+  assert.ok(!label(view, "trend-claude").includes(usdOf(0)));
+  for (let i = 0; i < 9; i++) press(view, cx, "right");
+  assert.ok(text(view, "trend-total-caption").includes(monthDay(START - 20 * DAY)));
+  const codex = chartIn(30, "codex").days[9].get("codex\ngpt-6.2-sol").cost;
+  assert.ok(text(view, "trend-total-caption").includes(usdOf(codex)));
+  press(view, cx, "end");
+  assert.ok(text(view, "trend-claude-caption").includes("$"));
+  leave(win);
+});
+
+test("a first record on the range's first day or a few days before it says why the line waits, with no mark in the plot", async () => {
+  scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 9) }), crow({ input: 1e6 })]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  range(view, cx, 7);
+  const said = notesIn(view, "trend-claude").join(" ");
+  assert.ok(said.includes(monthDay(START - 9 * DAY)) && said.includes(monthDay(START - 3 * DAY)), said);
+  assert.equal(painting(view, "trend-claude-marks"), null);
+  assert.ok(label(view, "trend-claude").includes(monthDay(START - 9 * DAY)));
+  range(view, cx, 30);
+  assert.ok(notesIn(view, "trend-claude").join(" ").includes(monthDay(START - 9 * DAY)));
+  leave(win);
+});
+
+test("with Claude Code read in part, a read still pending, or no answer from the scanner, nothing in the tab names the earliest record read as a first record, and the line still waits with a reason", async () => {
+  const cases = [
+    { complete: false, agents: { ...FOUND, claude: { status: "partial", older: true, error: "unreadable", unreadable: 2, paths: ["/x"] } } },
+    { agents: { ...FOUND, claude: { status: "found", older: true } }, stats: { filesRead: 1, bytesRead: 1, pending: 3, ms: 5 } },
+    { complete: false, agents: { ...FOUND, claude: { status: "partial", older: null, error: "unreadable", unreadable: 2, paths: ["/x"] } } },
+    { agents: { ...FOUND, claude: { status: "found", files: 1 } } },
+  ];
+  for (const extra of cases) {
+    scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 10) }), crow({ input: 1e6 })], [], extra);
+    const { block, win } = await trendsWin();
+    await deliver(block);
+    const { view, cx } = win;
+    const first = monthDay(START - 10 * DAY);
+    for (const id of ["trend-claude", "trend-total"]) {
+      const said = notesIn(view, id);
+      assert.ok(said.length > 0, JSON.stringify(extra));
+      assert.ok(!said.join(" ").includes(first), said.join(" "));
+      assert.ok(!label(view, id).includes(first), label(view, id));
+      assert.equal(painting(view, `${id}-marks`), null);
+    }
+    cx.handles[HANDLE.claude].focus();
+    press(view, cx, "home");
+    const before = text(view, "trend-claude-caption");
+    assert.ok(!before.includes("$") && !before.includes(first), before);
+    leave(win);
+  }
+});
+
+test("unpriced models, failed machines, unreadable folders and unfinished scans are named as in Projects, nothing unpriced reads as zero, and an unpriced model's legend mark is drawn as in Projects", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  scanReplies[""] = scanned([crow({ model: "claude-new-9", input: 5 }), crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6 })], [], { complete: false, agents: { ...FOUND, claude: { status: "partial", error: "unreadable", unreadable: 2, paths: ["/x"] } }, stats: { filesRead: 1, bytesRead: 1, pending: 3, ms: 5 } });
+  scanReplies.studio = scanFailed("busy");
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  const lines = flat(byId(view, "trend-notices"));
+  assert.ok(lines.some((l) => l.includes(nameOfModel("claude", "claude-new-9"))));
+  assert.ok(!text(view, "trend-claude-total").includes(usdOf(0)));
+  assert.ok(!text(view, "trend-claude-models").includes(usdOf(0)));
+  const name = nameOfModel("claude", "claude-new-9");
+  const trendMark = markOf(view, "trend-claude", name);
+  cx.handles[HANDLE.claude].focus();
+  press(view, cx, "end");
+  assert.ok(!text(view, "trend-claude-caption").includes(usdOf(0)));
+  assert.ok(!text(view, "trend-claude-models").includes(usdOf(0)));
+  pick(view, cx, "projects");
+  assert.deepEqual(flat(byId(view, "proj-notices")), lines);
+  const projectMark = markOf(view, ["proj-0", "proj-1"].find((l) => byId(view, `${l}-models`) && legendItem(view, l, name)), name);
+  const style = (mark) => ["bg", "border", "border_color"].map((k) => Boolean(call(mark, k)));
+  assert.deepEqual(style(trendMark), style(projectMark));
+  assert.deepEqual(style(trendMark), [false, true, true]);
+  pick(view, cx, "trends");
+  leave(win);
+});
+
+test("in cost, a week of unpriced use has no average and no line, and a day and a week with priced and unpriced use say they leave something out", async () => {
+  scanReplies[""] = scanned([
+    ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((b) => crow({ agent: "codex", model: "mystery", input: 100, day: dayOf(START, b) })),
+    crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6, day: dayOf(START, 2) }),
+  ]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  range(view, cx, 7);
+  const xs = pointsOf(painting(view, "trend-codex-line")).map(([x]) => x);
+  assert.ok(Math.min(...xs) > 100 * (3 / 7), `${xs}`);
+  metric(view, cx, "tokens");
+  assert.ok(Math.min(...pointsOf(painting(view, "trend-codex-line")).map(([x]) => x)) < 100 * (1 / 7));
+  metric(view, cx, "cost");
+  cx.handles[HANDLE.codex].focus();
+  press(view, cx, "home");
+  assert.ok(!text(view, "trend-codex-caption").includes("$"), text(view, "trend-codex-caption"));
+  for (let i = 0; i < 4; i++) press(view, cx, "right");
+  const c = chartIn(7, "codex");
+  assert.ok(text(view, "trend-codex-caption").includes(`${usdOf(c.days[4].get("codex\ngpt-6.2-sol").cost)}+`), text(view, "trend-codex-caption"));
+  assert.ok(text(view, "trend-codex-caption").includes(`${usdOf(c.trend.cost[4])}+`), text(view, "trend-codex-caption"));
+  leave(win);
+});
+
+test("with no use in the range, Trends says so in the words Projects uses; before any read it does not", async () => {
+  scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 40) })]);
+  const { block, win } = await trendsWin();
+  assert.equal(byId(win.view, "trend-empty"), null);
+  await deliver(block);
+  const { view, cx } = win;
+  assert.ok(byId(view, "trend-empty"));
+  assert.equal(byId(view, "trend-total"), null);
+  const said = text(view, "trend-empty");
+  pick(view, cx, "projects");
+  assert.equal(text(view, "proj-empty"), said);
+  pick(view, cx, "trends");
+  range(view, cx, 90);
+  assert.equal(byId(view, "trend-empty"), null);
+  assert.ok(byId(view, "trend-total"));
+  leave(win);
+});
+
+test("a Trends draw never waits on a scan, keeps its charts while a newer scan runs, and starts no second scan of a machine", async () => {
+  const { block, win } = await trendsWin();
+  const first = deferred();
+  scanReplies[""] = () => first.promise;
+  await deliver(block);
+  assert.equal(byId(win.view, "trend-total"), null);
+  assert.ok(spins(byId(win.view, "trend-notices")));
+  first.resolve(scanned([crow({ input: 1e6 })]));
+  await block.cx.settle();
+  assert.ok(byId(win.view, "trend-total"));
+  now += 5 * 60_000;
+  minute(win);
+  const second = deferred();
+  scanReplies[""] = () => second.promise;
+  await deliver(block);
+  pick(win.view, win.cx, "projects");
+  pick(win.view, win.cx, "trends");
+  block.view.tick(block.cx);
+  while (commands.length > 1) commands.shift()("scan");
+  await block.cx.settle();
+  assert.equal(scans.length, 2);
+  assert.ok(byId(win.view, "trend-total"));
+  assert.ok(spins(byId(win.view, "trend-notices")));
+  second.resolve(scanned([crow({ input: 1e6 }), crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6 })]));
+  await block.cx.settle();
+  assert.ok(byId(win.view, "trend-codex"));
+  leave(win);
+});
+
+test("a pointer move from a draw of another range picks no day, so the next draw is unharmed", async () => {
+  scanReplies[""] = mixed();
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  const old = call(byId(view, "trend-total-plot"), "on_mouse_move")[1];
+  range(view, cx, 7);
+  const notes = cx.notified;
+  old({ local_position: { x: 290, y: 5 }, bounds: { x: 0, y: 0, width: 300, height: 100 } }, cx);
+  old({ local_position: { x: 5, y: 5 }, bounds: { x: 0, y: 0, width: 300, height: 100 } }, cx);
+  assert.equal(cx.notified, notes);
+  assert.equal(byId(view, "trend-total-day"), null);
+  call(byId(view, "trend-total-plot"), "on_mouse_move")[1]({ local_position: { x: 290, y: 5 }, bounds: { x: 0, y: 0, width: 300, height: 100 } }, cx);
+  assert.ok(text(view, "trend-total-caption").includes(monthDay(START)));
+  leave(win);
+});
+
+test("past midnight with the window open and a day picked, the next draw moves the range on and still reads a day inside it", async () => {
+  scanReplies[""] = mixed();
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  range(view, cx, 7);
+  cx.handles[HANDLE.claude].focus();
+  press(view, cx, "end");
+  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START)));
+  now += DAY;
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  const caption = text(view, "trend-claude-caption");
+  assert.ok(caption.includes(monthDay(START + DAY)), caption);
+  assert.ok(caption.includes(usdOf(0)), caption);
+  press(view, cx, "left");
+  assert.ok(text(view, "trend-claude-caption").includes(usdOf(chartIn(7, "claude").days[5].get("claude\nclaude-opus-5-5").cost)));
+  leave(win);
+});
+
+test("without a path painter the tab still draws its charts' text and throws nothing", async () => {
+  scanReplies[""] = mixed();
+  const { block, win } = await trendsWin();
+  delete globalThis.window;
+  await deliver(block);
+  assert.ok(byId(win.view, "trend-total-total"));
+  assert.deepEqual(paintedIn(byId(win.view, "trend-total-plot")), []);
+  leave(win);
+});
+
+test("no project name, folder or machine name reaches shared state or local storage from the Trends tab, though a mark names the machine", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio-box", layout: "ready" }];
+  scanReplies[""] = scanned([crow({ project: "/Users/m/Developer/secret-shop", input: 1e6, day: dayOf(START, 40) }), crow({ project: "/Users/m/Developer/secret-shop", input: 1e6 })]);
+  scanReplies["studio-box"] = scanned([crow({ project: "/home/m/hidden-api", input: 1e6, day: dayOf(START, 3) })]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  assert.ok(notesIn(win.view, "trend-claude").join(" ").includes("studio-box"));
+  block.view.render();
+  for (const secret of ["secret-shop", "hidden-api", "studio-box", "/Users/m/Developer", "/home/m/hidden"]) assert.ok(!sharedValues.join("\n").includes(secret), `${secret} reached shared state`);
+  for (const secret of ["secret-shop", "hidden-api", "/Users/m/Developer", "/home/m/hidden"]) assert.ok(![...store.values()].join("\n").includes(secret), `${secret} reached local storage`);
+  leave(win);
+});
+
+function trendData() {
+  const claude = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
+  const variants = [...claude, "claude-opus-5-6 (fast)", "claude-opus-5-5 (fast)", "claude-haiku-5-5 (long)"];
+  const models = [...variants.map((m) => ["claude", m]), ["codex", "gpt-6.2-sol"], ["codex", "gpt-6-luna"], ["codex", "gpt-6.3-astra"], ["opencode", "big-pickle"], ["opencode", "claude-sonnet-5-6"]];
+  const rows = [];
+  for (let d = 0; d < 90; d++) {
+    for (let p = 0; p < 50; p++) {
+      for (const [agent, model] of models.filter((_, k) => (k + p + d) % 3 === 0)) {
+        rows.push(crow({ day: dayOf(START, d), agent, project: `/Users/m/Developer/project-${p}`, model, input: 1000 + d, output: 500, cacheRead: 2e6, cacheWrite: 1e4, messages: 40 }));
+      }
+    }
+  }
+  return { reply: scanned(rows), models: models.length };
+}
+
+test("a Trends draw with 90 days, three providers and the real count of models stays well under Herdr's 50 ms", async (t) => {
+  const { reply, models } = trendData();
+  scanReplies[""] = reply;
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  range(view, cx, 90);
+  const time = (draw) => { const at = performance.now(); draw(); return performance.now() - at; };
+  const median = (xs) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  const cold = median(Array.from({ length: 7 }, () => { history.version++; return time(() => view.render()); }));
+  const warm = median(Array.from({ length: 7 }, () => time(() => view.render())));
+  const move = (x) => call(byId(view, "trend-total-plot"), "on_mouse_move")[1]({ local_position: { x, y: 5 }, bounds: { x: 0, y: 0, width: 900, height: 150 } }, cx);
+  const hover = median(Array.from({ length: 7 }, (_, i) => time(() => { move(i * 100 + 5); view.render(); })));
+  const polygons = paintedIn(byId(view, "trend-total-plot")).reduce((a, k) => a + call(k, "painted")[1].ops.filter(([op]) => op === "add_polygon").length, 0);
+  t.diagnostic(`${models} models: median first draw after a scan ${cold.toFixed(1)} ms, median later draw ${warm.toFixed(1)} ms, median draw after a pointer move ${hover.toFixed(1)} ms, ${polygons} bar parts in the total chart`);
+  assert.equal(byId(view, "trend-providers").kids.length, 3);
+  assert.equal(trendsOf(listed, 90).charts[0].models.length, models);
+  assert.ok(polygons > 500);
+  assert.ok(cold < 50, `the median first draw took ${cold} ms`);
+  assert.ok(warm < 20, `the median later draw took ${warm} ms`);
+  assert.ok(hover < 20, `the median draw after a pointer move took ${hover} ms`);
+  leave(win);
+});
+
+test("a lone day with an average draws a short line across that day", async () => {
+  scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 7) }), crow({ input: 1e6 })]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  range(view, cx, 7);
+  assert.deepEqual(chartIn(7, "claude").trend.tokens.map((v) => v !== null), [false, false, false, false, false, true, false]);
+  const points = pointsOf(painting(view, "trend-claude-line"));
+  assert.equal(points.length, 2);
+  assert.equal(points[0][1], points[1][1]);
+  for (const [x] of points) assert.ok(x > 100 * (5 / 7) && x < 100 * (6 / 7), `${x}`);
+  assert.ok(points[1][0] - points[0][0] > 100 / 7 / 3);
+  leave(win);
+});
+
+test("the spoken forms of a partly priced and a fully unpriced model say what Projects says, by range and by day", async () => {
+  scanReplies[""] = scanned([
+    crow({ agent: "codex", model: "mystery-a", project: "/r/a", recordedCost: 2, input: 10 }),
+    crow({ agent: "codex", model: "mystery-a", project: "/r/a", input: 20, day: dayOf(START, 1) }),
+    crow({ agent: "codex", model: "mystery-b", project: "/r/a", input: 30 }),
+  ]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  const partly = nameOfModel("codex", "mystery-a");
+  const none = nameOfModel("codex", "mystery-b");
+  const spoken = (id, name) => call(legendItem(view, id, name), "accessibility_label")[1];
+  const trend = [spoken("trend-codex", partly), spoken("trend-codex", none)];
+  assert.ok(trend[0].includes(partly) && trend[0].includes(usdOf(2)), trend[0]);
+  assert.ok(trend[1].includes(none) && !trend[1].includes("$"), trend[1]);
+  assert.notEqual(trend[0].split(usdOf(2))[1], "");
+  pick(view, cx, "projects");
+  assert.deepEqual([spoken("proj-0", partly), spoken("proj-0", none)], trend);
+  pick(view, cx, "trends");
+  cx.handles[HANDLE.codex].focus();
+  press(view, cx, "end");
+  const today = label(view, "trend-codex");
+  assert.ok(today.includes(partly) && today.includes(usdOf(2)), today);
+  assert.ok(today.includes(none), today);
+  assert.equal(spoken("trend-codex", none), trend[1]);
+  press(view, cx, "left");
+  const yesterday = spoken("trend-codex", partly);
+  assert.ok(yesterday.includes(partly) && !yesterday.includes("$"), yesterday);
+  leave(win);
 });
