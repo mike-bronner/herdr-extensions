@@ -1204,12 +1204,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
   let ended = false;
   let reported = false;
   let starting = false;
-  let unheard = false;
-  let opening = false;
+  let opening = null;
+  const unheard = [];
   let settle = null;
   let deadline = null;
 
   const idle = () => state.session_state === "idle" && !starting;
+  const drop = (list, message) => list?.includes(message) && list.splice(list.indexOf(message), 1);
   const heeded = () => {
     clearTimeout(deadline);
     deadline = null;
@@ -1235,12 +1236,14 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     named(text);
     const content = context.length ? [...context.map((result) => ({ type: "text", text: bashBlock(result) })), { type: "text", text }] : text;
     push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "", uuid });
-    sent.push({ uuid, qids: items.map((item) => item.qid), items, context, text: plainText(content) });
+    const message = { uuid, qids: items.map((item) => item.qid), items, context, text: plainText(content) };
+    sent.push(message);
     for (const item of items) fate.set(item.qid, "sent");
     if (state.session_state === "idle") starting = true;
-    if (!state.main_turn) opening = true;
+    if (!state.main_turn) opening = [];
+    opening?.push(message);
     state.main_turn = true;
-    unheard = true;
+    unheard.push(message);
     write({ kind: "sent", qids: items.map((item) => item.qid), uuid, now, context: context.length });
     changed();
   };
@@ -1250,6 +1253,8 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     const results = [];
     for (const message of list) {
       sent.splice(sent.indexOf(message), 1);
+      drop(unheard, message);
+      drop(opening, message);
       retired.push(message);
       const returned = kept(message).filter((item) => fate.get(item.qid) !== "taken");
       const context = message.context.filter((result) => !spent.has(result));
@@ -1262,11 +1267,11 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     queue.items.unshift(...back);
     holdContext(results, true);
     if (back.length) writeQueue();
-    if (opening && !sent.length) {
-      opening = false;
-      unheard = false;
+    if (opening && !opening.length) {
+      opening = null;
       starting = false;
       state.main_turn = false;
+      heeded();
       flush();
     }
     changed();
@@ -1277,14 +1282,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     const byText = (list) => list.find((message) => message.text === text);
     const message = byUuid(sent) ?? byUuid(retired) ?? byText(sent) ?? byText(retired);
     if (!message) return;
-    opening = false;
+    opening = null;
     write({ kind: "taken", qids: message.qids, uuid: message.uuid, replay_uuid: msg.uuid ?? null });
     for (const qid of message.qids) fate.set(qid, "taken");
     for (const result of message.context) spent.add(result);
-    if (sent.includes(message)) {
-      sent.splice(sent.indexOf(message), 1);
-      if (!sent.length) unheard = false;
-    } else {
+    drop(unheard, message);
+    if (sent.includes(message)) sent.splice(sent.indexOf(message), 1);
+    else {
       retired.splice(retired.indexOf(message), 1);
       const before = queue.items.length;
       queue.items.splice(0, queue.items.length, ...queue.items.filter((item) => !message.qids.includes(item.qid)));
@@ -1581,13 +1585,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
       if (msg.type === "assistant") {
         if (msg.parent_tool_use_id == null) {
           state.main_turn = true;
-          opening = false;
+          opening = null;
         }
         for (const block of Array.isArray(msg.message?.content) ? msg.message.content : []) if (block?.type === "tool_use" && typeof block.id === "string") tools.set(block.id, { agent_id: msg.agent_id ?? null, parent_tool_use_id: msg.parent_tool_use_id ?? null });
       } else if (msg.type === "user" && msg.isReplay === true) taken(msg);
       else if (msg.type === "system" && msg.subtype === "init") {
         state.main_turn = true;
-        opening = false;
+        opening = null;
         if (!reported) {
           clearTimeout(settle);
           state.session_state = "running";
@@ -1595,21 +1599,25 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
       } else if (msg.type === "system" && msg.subtype === "session_state_changed") {
         reported = true;
         clearTimeout(settle);
-        const stale = state.session_state === "idle" && unheard;
+        const stale = state.session_state === "idle" && unheard.length > 0;
         starting = stale;
-        if (!stale) opening = false;
-        if (state.session_state === "idle" && !unheard) state.main_turn = false;
-        unheard = false;
+        if (!stale) opening = null;
+        if (state.session_state === "idle" && !stale) {
+          state.main_turn = false;
+          heeded();
+        }
+        unheard.length = 0;
         flush();
       } else if (msg.type === "result") {
         tools.clear();
         starting = false;
-        opening = false;
+        opening = null;
         if (interrupting) interrupting.result = true;
         if (doomed) withdraw(doomed.filter((message) => sent.includes(message)));
         doomed = null;
         clearTimeout(settle);
-        unheard = false;
+        heeded();
+        unheard.length = 0;
         if (Number.isInteger(msg.queued_turn_count) && msg.queued_turn_count > 0) state.main_turn = true;
         else if (reported) {
           state.main_turn = false;
@@ -1623,7 +1631,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
             flush();
           }, LIMITS.settle);
       }
-      if (msg.type === "result" || idle()) heeded();
+      if (idle()) heeded();
     },
     end() {
       this.halt();

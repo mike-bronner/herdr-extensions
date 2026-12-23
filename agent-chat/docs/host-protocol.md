@@ -839,22 +839,34 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
     The queue then goes out at that turn's `result`. The host reads the
     count and not its list of sent messages, so a replay that never comes
     does not hold the queue. A count that is not a whole number counts as
-    0.
-  - An `idle` that comes after a send, with no `result`, no other
-    `session_state_changed` and no replay of the last sent message between
-    them, leaves it true. Claude Code reported that `idle` before the
-    message reached it, so the host takes the turn as still starting: the
-    **interrupt wait** and the **quiet** clock run as for a message sent at
-    `idle`.
+    0. When the queued turn never starts, Claude Code's own `idle` sets it
+    false. In a run with no `session_state_changed`, no `idle` comes, so it
+    stays true until a later turn's `result`, such as the turn of a Send
+    now message. Claude Code 2.1.347 reports its turn state, so the host
+    accepts this.
+  - An `idle` that comes while a message sent since the last `result` or
+    `session_state_changed` has had no replay leaves it true. Claude Code
+    reported that `idle` before the message reached it, so the host takes
+    the turn as still starting: the **interrupt wait** and the **quiet**
+    clock run as for a message sent at `idle`. Only the replay of a message
+    sent in that time counts. A message from before it, whose replay never
+    came, does not.
   - A message sent while it was false, and taken back with `unqueue`
-    before Claude Code takes it, sets it false again when no other sent
-    message waits and no turn has started since. The items put back then
-    go out at once, unless the queue is paused.
-  - A sub-agent's messages, an open request and `session_state` do not
-    change it.
+    before Claude Code takes it, sets it false again when no other message
+    sent since it turned true waits, and no turn has started since. A
+    replay, `system/init`, an `assistant` message with no
+    `parent_tool_use_id`, a `result` and any `session_state_changed` but
+    one of those stale `idle`s end that time. A message from an earlier
+    turn whose replay never came does not hold it true. The items put back
+    then go out at once, unless the queue is paused. A Send now message
+    taken back while it was already true leaves it true.
+  - A sub-agent's messages, an open request and a `session_state` other
+    than `idle` do not change it.
   - The queue waits while it is true. A host before 1.21.0 writes no
     `main_turn`, and its queue waits for `idle`. A host 1.21.0 reads no
-    `queued_turn_count`, and a message taken back leaves it true.
+    `queued_turn_count`, and a message taken back leaves it true. In a host
+    1.22.0, a sent message whose replay never came keeps a later message
+    that is taken back from setting it false.
 - `machine` is the host name of the computer the host runs on, so for a
   remote session it names the remote machine. A host before 1.16.0 writes
   none.
@@ -1269,16 +1281,26 @@ returns, then joins the same turn. So `sent` can come long before `taken`.
   an item is sent.
 - When `main_turn` turns false, and the queue holds items and is not
   paused, the host sends every held item as one message, in queue order,
-  with the texts joined by a blank line. That is at the main turn's
-  `result`, while `session_state` is still `running`, unless the `result`
-  has a `queued_turn_count` above 0. Then it is at the `result` of the turn
-  Claude Code queued.
+  with the texts joined by a blank line. That happens at one of these:
+  - The main turn's `result`, once Claude Code has sent a
+    `session_state_changed` in this run. With background agents or
+    background commands, `session_state` is still `running` then.
+  - **settle** after the main turn's `result`, with no
+    `session_state_changed` in the run.
+  - A `session_state` of `idle` with no `result`, unless it is the stale
+    `idle` that "`main_turn`" describes.
+  - A take-back that ends the main turn, as below.
+
+  A `result` with a `queued_turn_count` above 0 sends nothing. The queue
+  then goes out at the `result` of the turn Claude Code queued.
 - The queue waits while `main_turn` is true. A send sets it true until the
   `result` of the turn the send starts, so a second message never goes
   into that turn.
 - A message taken back with `unqueue` before Claude Code takes it, from a
-  send that started no turn yet, ends that wait, so its other items go out
-  at once unless the queue is paused.
+  send that started no turn yet, ends that wait when it is the last
+  message sent since `main_turn` turned true. Its other items then go out
+  at once unless the queue is paused. A sent message from an earlier turn
+  whose replay never came does not count.
 - An interrupt pauses the queue. It goes out again with the next `user`
   command, after the held items, or item by item with `send_now`.
 - When the host ends, `exit.unsent` lists the held items.
@@ -1430,7 +1452,9 @@ followed by an `idle` that Claude Code reported before the message
 reached it also waits for its turn to start. A second `interrupt` does not
 restart the timer. A `result`, or a `session_state` of `idle` with no
 message waiting for its turn, stops it. So does the `idle` the host sets
-**settle** after a `result`. If it
+**settle** after a `result`, and a take-back that ends the main turn. Each
+stops it before the queue goes out, so a turn the queue then starts gets
+no timer from the earlier `interrupt`. If it
 runs out, the host takes Claude Code as stuck. It ends Claude Code as for
 `stop` and exits with reason `interrupt-ignored` and code 1. The chat
 shows the Ended bar with **Resume**, and the resume starts a new Claude
