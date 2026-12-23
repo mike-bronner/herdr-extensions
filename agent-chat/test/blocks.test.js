@@ -145,6 +145,47 @@ test("a text part leaves at once only from its very start or end, and otherwise 
   assert.equal(blocks.step(1), "moved", "Down at the end of the text");
 });
 
+test("edge names what Up and Down would do without moving anything, and keys takes a key only where the box acts on it", () => {
+  const blocks = new Blocks(fake([]), "");
+  typed(blocks, "top\n```");
+  openNow(blocks);
+  typed(blocks, "one\ntwo", 1);
+  assert.deepEqual([blocks.edge(-1), blocks.edge(1), blocks.keys()], ["move", "pass", { up: true, down: false }]);
+  assert.deepEqual([blocks.at, blocks.parts[1].state.range], [1, { start: 1, end: 1 }], "edge moved nothing");
+  blocks.current().state.range = { start: 5, end: 5 };
+  assert.deepEqual([blocks.edge(-1), blocks.edge(1), blocks.keys()], ["pass", "move", { up: false, down: true }]);
+  blocks.go(0, 1);
+  assert.deepEqual([blocks.edge(-1), blocks.edge(1), blocks.keys()], ["pass", "watch", { up: false, down: false }], "a text part's wrapped rows stay the text area's");
+  blocks.go(0, 3);
+  assert.deepEqual([blocks.edge(1), blocks.keys()], ["move", { up: false, down: true }]);
+  blocks.go(2, 0);
+  assert.deepEqual([blocks.edge(-1), blocks.edge(1), blocks.keys()], ["move", "pass", { up: true, down: false }]);
+});
+
+test("a block with no part above it keeps Up from its first line, so keys takes it", () => {
+  const blocks = new Blocks(fake([]), "");
+  typed(blocks, "```");
+  openNow(blocks);
+  typed(blocks, "abc", 1);
+  assert.deepEqual([blocks.edge(-1), blocks.keys()], ["stay", { up: true, down: true }]);
+});
+
+test("still holds only while the part that has the cursor and its selection are what mark saw", () => {
+  const blocks = new Blocks(fake([]), "");
+  typed(blocks, "top\n```");
+  openNow(blocks);
+  assert.equal(blocks.still(), false, "nothing marked yet");
+  typed(blocks, "one\ntwo", 1);
+  blocks.mark();
+  assert.equal(blocks.still(), true);
+  blocks.current().state.range = { start: 1, end: 3 };
+  assert.equal(blocks.still(), false, "the selection grew");
+  blocks.mark();
+  blocks.go(0, 1);
+  blocks.parts[0].state.range = { start: 1, end: 3 };
+  assert.equal(blocks.still(), false, "another part has the cursor at the same offsets");
+});
+
 test("set_value brings the box back to one text part, releases the others, and gives the keyboard to the first part only when another part had it", () => {
   const made = [];
   const blocks = new Blocks(fake(made), "");

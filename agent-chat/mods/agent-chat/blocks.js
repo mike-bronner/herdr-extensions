@@ -197,15 +197,37 @@ export class Blocks {
     return true;
   }
 
-  step(step) {
+  edge(step) {
     const part = this.current();
     const text = part.state.value();
     const { start, end } = part.state.selected_range();
     if (step < 0 ? text.slice(0, start).includes("\n") : text.slice(end).includes("\n")) return "pass";
     if (this.target(step) === null) return part.kind === "code" ? "stay" : "pass";
     if (part.kind === "text" && (step < 0 ? start !== 0 : end !== text.length)) return "watch";
-    this.leave(part, step);
+    return "move";
+  }
+
+  step(step) {
+    const plan = this.edge(step);
+    if (plan !== "move") return plan;
+    this.leave(this.current(), step);
     return "moved";
+  }
+
+  keys() {
+    const taken = (plan) => plan === "stay" || plan === "move";
+    return { up: taken(this.edge(-1)), down: taken(this.edge(1)) };
+  }
+
+  mark() {
+    const part = this.current();
+    this.marked = { part, ...part.state.selected_range() };
+  }
+
+  still() {
+    const part = this.current();
+    const { start, end } = part.state.selected_range();
+    return this.marked?.part === part && this.marked.start === start && this.marked.end === end;
   }
 
   focus() {

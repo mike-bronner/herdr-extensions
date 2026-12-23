@@ -103,9 +103,12 @@ const MENU_CONTEXT = "AgentChatCommands";
 const MENU_ACTIONS = { up: "agent_chat_menu_up", down: "agent_chat_menu_down", pick: "agent_chat_menu_pick", close: "agent_chat_menu_close" };
 const MENU_KEYS = { up: "up", "ctrl-p": "up", down: "down", "ctrl-n": "down", tab: "pick", escape: "close" };
 const MENU_BINDINGS = Object.entries(MENU_KEYS).map(([keystroke, act]) => ({ keystroke, action: MENU_ACTIONS[act], context: `${MENU_CONTEXT} > Input` }));
-const BLOCK_CONTEXT = "AgentChatBlocks";
-const BLOCK_ACTIONS = { up: "agent_chat_block_up", down: "agent_chat_block_down", backspace: "agent_chat_block_back" };
-const BLOCK_BINDINGS = Object.entries(BLOCK_ACTIONS).map(([keystroke, action]) => ({ keystroke, action, context: `${BLOCK_CONTEXT} > Input` }));
+const BLOCK_KEYS = {
+  up: { context: "AgentChatBlockUp", action: "agent_chat_block_up" },
+  down: { context: "AgentChatBlockDown", action: "agent_chat_block_down" },
+  backspace: { context: "AgentChatBlockBack", action: "agent_chat_block_back" },
+};
+const BLOCK_BINDINGS = Object.entries(BLOCK_KEYS).map(([keystroke, { context, action }]) => ({ keystroke, action, context: `${context} > Input` }));
 
 const NOT_SENT = {
   detached: "the chat is not attached to its host",
@@ -545,24 +548,31 @@ export default class AgentChat extends View {
   }
 
   blockBack(cx) {
-    if (!this.box.drop()) return cx.propagate();
-    this.track();
-    this.menuChanged(cx);
+    if (this.box.drop()) {
+      this.track();
+      this.menuChanged(cx);
+    }
     cx.notify();
   }
 
   blockMove(step, cx) {
-    const part = this.box.current();
-    const was = part.state.selected_range();
-    const plan = this.box.step(step);
-    if (plan === "moved" || plan === "stay") return cx.notify();
-    cx.propagate();
-    if (plan !== "watch") return;
-    this.pump?.later((cx) => {
-      if (!this.box.parts.includes(part)) return;
-      const now = part.state.selected_range();
-      if (now.start === was.start && now.end === was.end && this.box.leave(part, step)) cx.notify();
-    });
+    this.blockTaken = true;
+    this.box.step(step);
+    cx.notify();
+  }
+
+  blockKeyUp(event, cx) {
+    const step = { up: -1, down: 1 }[event?.keystroke];
+    const taken = this.blockTaken;
+    this.blockTaken = false;
+    if (step && !taken && this.box.still() && ["watch", "move"].includes(this.box.edge(step)) && this.box.leave(this.box.current(), step)) cx.notify();
+    this.blockSync(cx);
+  }
+
+  blockSync(cx) {
+    this.box.mark();
+    const { up, down } = this.box.keys();
+    if (up !== this.blockKeys?.up || down !== this.blockKeys?.down) cx.notify();
   }
 
   openChat(session, cx, listed = false) {
@@ -1875,8 +1885,8 @@ export default class AgentChat extends View {
 
   menuAction(act, cx) {
     const items = this.menuItems();
-    if (act === "close" && this.panel) return cx.propagate();
-    if (!items.length && !(act === "close" && this.menuLoading())) return cx.propagate();
+    if (act === "close" && this.panel) return this.closePanel(cx);
+    if (!items.length && !(act === "close" && this.menuLoading())) return cx.notify();
     const at = this.menuAt(items);
     if (act === "pick") return this.pickCommand(items[at].name, cx);
     const typed = this.menuTyped();
@@ -3353,6 +3363,8 @@ export default class AgentChat extends View {
     const items = this.menuItems(text);
     const loading = this.menuLoading(text);
     const branch = this.chat.branch;
+    const blocks = this.box.parts.length > 1;
+    const keys = (this.blockKeys = blocks ? this.box.keys() : { up: false, down: false });
     return v_flex().id("chat-composer").flex_none().px(12).pt(4).pb(8).child(column().gap(6)
       .when(Boolean(note), (el) => el.child(div().id("chat-composer-note").text_size(12).text_color(t.blocked).child(plainText("chat-composer-note-md", note, 12))))
       .child(this.controlPanels(t))
@@ -3361,11 +3373,13 @@ export default class AgentChat extends View {
       .child(v_flex().id("chat-compose-field").px(10).pt(8).pb(6).gap(6).rounded(SHAPE_RADIUS).border_1().border_color(this.composing ? t.accent : t.border).bg(t.surface)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => this.box.focus())
+        .when(keys.up, (el) => el.key_context(BLOCK_KEYS.up.context).on_action(BLOCK_KEYS.up.action, (_e, cx) => this.blockMove(-1, cx)))
         .when(this.files.length > 0, (el) => el.child(div().pt(2).child(this.chipRow(t, "chat-files", this.files))))
         .child(div().id("chat-compose-box").relative().w_full().min_w(0).p(COMPOSE_PAD)
           .on_key_down((e, cx) => this.composeKey(e, cx))
           .when(items.length > 0 || loading, (el) => Object.entries(MENU_ACTIONS).reduce((box, [act, action]) => box.on_action(action, (_e, cx) => this.menuAction(act, cx)), el.key_context(MENU_CONTEXT)))
-          .when(this.box.parts.length > 1, (el) => el.key_context(BLOCK_CONTEXT).on_action(BLOCK_ACTIONS.up, (_e, cx) => this.blockMove(-1, cx)).on_action(BLOCK_ACTIONS.down, (_e, cx) => this.blockMove(1, cx)).on_action(BLOCK_ACTIONS.backspace, (_e, cx) => this.blockBack(cx)))
+          .when(keys.down, (el) => el.key_context(BLOCK_KEYS.down.context).on_action(BLOCK_KEYS.down.action, (_e, cx) => this.blockMove(1, cx)))
+          .when(blocks, (el) => el.on_key_up((e, cx) => this.blockKeyUp(e, cx)).on_window_mouse_up("left", (_e, cx) => this.blockSync(cx)))
           .children(this.box.shown().map((part) => this.composePart(t, part, this.box.parts.indexOf(part))))
           .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(COMPOSE_PAD).left(COMPOSE_PAD).right(COMPOSE_PAD).truncate().text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.dim).child(COMPOSE_HINT))))
         .child(h_flex().id("chat-composer-row").gap(2).items_center().min_w(0)
@@ -3386,6 +3400,7 @@ export default class AgentChat extends View {
     const input = Textarea.new(part.state).id(at ? `chat-compose-input-${at}` : "chat-compose-input").w_full().p(0).text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.foreground);
     if (part.kind === "text") return input;
     return div().id(`chat-compose-code-${at}`).w_full().min_w(0).my(4).px(8).py(6).rounded(6).border_1().border_color(t.border).bg(t.background)
+      .when(part.state.value() === "", (el) => el.key_context(BLOCK_KEYS.backspace.context).on_action(BLOCK_KEYS.backspace.action, (_e, cx) => this.blockBack(cx)))
       .child(input.font_family("monospace"));
   }
 
