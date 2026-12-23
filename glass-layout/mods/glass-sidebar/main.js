@@ -82,7 +82,7 @@ const stacking = (heads, starts, sizes, gap, area, least) => {
   const ups = (y, cap) => {
     const got = [];
     for (const i of heads) {
-      if (starts[i] - y > sum(cap > 1 ? got.slice(1 - cap) : []) + EPS) break;
+      if (starts[i] - y > sum(cap > 1 ? got.slice(1 - cap) : []) + EPS && starts[i] + sizes[i] - y > sum(cap > 0 ? got.slice(-cap) : []) + EPS) break;
       got.push(i);
     }
     return cap > 0 ? got.slice(-cap) : [];
@@ -90,7 +90,7 @@ const stacking = (heads, starts, sizes, gap, area, least) => {
   const downs = (y, cap) => {
     const got = [];
     for (let n = heads.length - 1; n >= 0; n--) {
-      if (starts[heads[n]] + sizes[heads[n]] - y < area - sum(heads.slice(n + 1, n + cap)) - EPS) break;
+      if (starts[heads[n]] + sizes[heads[n]] - y < area - sum(heads.slice(n + 1, n + cap)) - EPS && starts[heads[n]] - y < area - sum(heads.slice(n + 1, n + 1 + cap)) - EPS) break;
       got.unshift(heads[n]);
     }
     return got.slice(0, Math.max(0, cap));
@@ -174,10 +174,15 @@ export default class GlassSidebar extends View {
     };
     this.moved = (_e, cx) => { if (this.strays()) cx.notify(); };
     this.tall = 0;
-    this.resized = (size, cx) => {
-      this.tall = size.height / zoomOf();
-      if (this.drawnFor !== null && Math.abs(this.tall - this.drawnFor) > 1) cx.notify();
+    this.space = null;
+    const sized = key => (size, cx) => {
+      const h = size?.height / zoomOf();
+      if (!(h >= 0)) return;
+      this[key] = h;
+      if (this.drawnFor !== null && Math.abs(h - this.drawnFor) > 1) cx.notify();
     };
+    this.resized = sized("tall");
+    this.spaced = sized("space");
     if (checking() || !this.part) return;
     if (this.part === "ask") return this.focus.focus();
     if (this.part === "clones") return this.startPicker();
@@ -1020,23 +1025,22 @@ export default class GlassSidebar extends View {
     }
     const rings = usageRings();
     const { top, bottom, draw } = this.lazy("glass-sidebar-rows", rows, GAP, [HALO, ROWS_FOOT], lead, true);
-    const stack = top.length > 0 && v_flex().id("glass-sidebar-stack").when(Boolean(lead), el => el.pt(FOLD)).gap(GAP).children(top);
-    const sticky = (lead || stack) && v_flex().id("glass-sidebar-sticky").flex_none().px(10).pb(stack ? GAP : FOLD)
-      .when(Boolean(lead), el => el.child(lead.draw())).when(Boolean(stack), el => el.child(stack));
-    const filterRow = head.draw().pt(sheetInset(layout())).when(!sticky, el => el.pb(FOLD));
+    const filterRow = head.draw().pt(sheetInset(layout())).when(!lead, el => el.pb(FOLD));
     const body = v_flex().id("glass-sidebar-list").relative().size_full().min_h(0);
     return (keyboard ? this.keyed(body) : body)
       .child(filterRow)
-      .when(Boolean(sticky), el => el.child(sticky))
-      .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pt(HALO).pb(ROWS_FOOT).gap(GAP).overflow_y_scrollbar())
-        .children(draw()))
-      .when(bottom.length > 0, el => el.child(v_flex().id("glass-sidebar-below").flex_none().px(10).pt(GAP).gap(GAP).children(bottom)))
+      .when(Boolean(lead), el => el.child(v_flex().id("glass-sidebar-sticky").flex_none().px(10).pb(FOLD).child(lead.draw())))
+      .child(v_flex().id("glass-sidebar-area").flex_1().min_h(0).on_size_change(this.spaced)
+        .when(top.length > 0, el => el.child(v_flex().id("glass-sidebar-stack").flex_none().px(10).pb(GAP).gap(GAP).children(top)))
+        .child(this.scrolled(v_flex().id("glass-sidebar-rows").flex_1().min_h(0).px(10).pt(HALO).pb(ROWS_FOOT).gap(GAP).overflow_y_scrollbar(), false)
+          .children(draw()))
+        .when(bottom.length > 0, el => el.child(v_flex().id("glass-sidebar-below").flex_none().px(10).pt(GAP).gap(GAP).children(bottom))))
       .when(rings.length > 0, el => el.child(h_flex().id("glass-sidebar-usage").flex_none().flex_wrap().px(14).pt(8).pb(12).gap(10)
         .children(rings.map((a, i) => usageRing(t, a, 28, `usage-${i}`)))));
   }
 
-  scrolled(el) {
-    return el.track_scroll(this.scroll).on_size_change(this.resized).on_mouse_move(this.moved).on_scroll_wheel(this.wheel);
+  scrolled(el, sized = true) {
+    return el.track_scroll(this.scroll).when(sized, e => e.on_size_change(this.resized)).on_mouse_move(this.moved).on_scroll_wheel(this.wheel);
   }
 
   viewHeight() {
@@ -1069,7 +1073,7 @@ export default class GlassSidebar extends View {
   }
 
   lazy(id, items, gap, [pad, foot], lead = null, stick = false) {
-    const zoom = zoomOf(), want = this.reveal, folding = want?.fold !== undefined, raw = this.scroll.offset().y, area = this.viewHeight() + this.room;
+    const zoom = zoomOf(), want = this.reveal, folding = want?.fold !== undefined, raw = this.scroll.offset().y, area = stick && this.space !== null ? this.space : this.viewHeight() + this.room;
     this.reveal = undefined;
     const used = items.map(it => this.given(it));
     const sizes = items.map((it, i) => used[i] + (it.top ?? 0)), keep = new Set(items.flatMap((it, i) => it.keep ? [i] : []));
@@ -1099,7 +1103,7 @@ export default class GlassSidebar extends View {
       if (!items[i].heading) runs.set(items[i].section, Math.max(runs.get(items[i].section) ?? 0, span(i, j)));
     }
     if (stick) this.tallest = new Map([lead, ...items].filter(it => it?.heading).map(it => [it.section, it.shut ? this.tallest.get(it.section) ?? 0 : runs.get(it.section) ?? 0]));
-    const tallest = Math.max(runs.get(undefined) ?? 0, ...(stick ? this.tallest.values() : runs.values()));
+    const tallest = Math.max(0, ...[runs.get(undefined) ?? 0, ...(stick ? this.tallest.values() : runs.values())].filter(h => h + 2 * pad <= area + EPS));
     const config = stacking(stick ? items.flatMap((it, i) => it.heading ? [i] : []) : [], starts, sizes, gap, area, tallest + 2 * pad);
     const fixedIn = (c, i) => c.top.includes(i) || c.bottom.includes(i), here = config(now);
     const key = folding ? reveal : items[want] && !fixedIn(here, want) ? want : null;
@@ -1130,7 +1134,7 @@ export default class GlassSidebar extends View {
     const from = at - pad - OVER, to = at - pad + view + OVER, end = flow.reduce((sum, i) => sum + sizes[i] + gap, -gap) + (fill > 0 ? gap + fill : 0);
     const plan = spans(flow.map(i => sizes[i]), gap, from, to, new Set(flow.flatMap((i, p) => keep.has(i) ? [p] : []))).map(p => typeof p === "number" ? flow[p] : { at: flow[p.at], h: p.h });
     this.band = { from: from <= 0 ? -Infinity : from + pad, to: to >= end ? Infinity : to + pad };
-    this.drawnFor = view;
+    this.drawnFor = area;
     this.fill = fill;
     this.room = shown.up + shown.down;
     this.limit = limit;

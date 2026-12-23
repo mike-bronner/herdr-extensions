@@ -49,7 +49,7 @@ const stubs = {
     const builder = (ops) => Object.fromEntries(["move_to", "line_to", "curve_to", "cubic_bezier_to", "arc_to", "add_polygon", "close", "dash_array"]
       .map((op) => [op, (...args) => builder([...ops, [op, ...args]])]).concat([["build", () => ({ ops })]]));
     export const PathBuilder = { stroke: (width) => builder([["stroke", width]]), fill: () => builder([["fill"]]) };`,
-  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i), offset: () => ({ x: 0, y: globalThis.scrollY }), viewport_size: () => ({ width: 0, height: globalThis.viewport && globalThis.viewport - (globalThis.drawn?.room ?? 0) }), content_size: () => ({ width: 0, height: 0 }) }) };
+  "gpui-base": `${element} export const h_flex = () => make("h_flex"); export const v_flex = () => make("v_flex"); export const ScrollHandle = { new: () => ({ scroll_to_item: (i) => globalThis.scrolled.push(i), offset: () => ({ x: 0, y: globalThis.scrollY }), viewport_size: () => ({ width: 0, height: globalThis.viewport && globalThis.rowsView() }), content_size: () => ({ width: 0, height: 0 }) }) };
     export const Popup = { new: (id, trigger) => { if (kindOf(trigger) === null) throw new TypeError("Popup.new(id, trigger) expects an element"); return make("popup", id).child(trigger); } };
     export const InputState = { new: (options) => { const handlers = {}; const state = { options, text: "", focused: false, on: (event, fn) => { handlers[event] = fn; return true; }, value: () => state.text, focus: () => { state.focused = true; }, type: (text, cx) => { state.text = text; handlers.change?.({}, cx); } }; globalThis.inputs.push(state); return state; } };
     export const Input = { new: (state) => make("input", state) };
@@ -162,6 +162,8 @@ beforeEach(() => {
   globalThis.scrolled = [];
   globalThis.scrollY = 0;
   globalThis.viewport = 0;
+  globalThis.squeeze = undefined;
+  globalThis.unlaid = false;
   globalThis.inputs = [];
   disk = new Map();
   downloads = [];
@@ -265,9 +267,36 @@ async function mount(part = "list", extra = {}) {
   return { view, focus, tick, cx };
 }
 
+const AREA = "glass-sidebar-area";
+const STACK = "glass-sidebar-stack";
+const BELOW = "glass-sidebar-below";
+const HEAD_H = 30;
+const priorLogs = new WeakMap(), areaSeen = new WeakMap();
+const styleIn = (logs, id, key) => logs.get(id)?.find(([k]) => k === key)?.[1] ?? 0;
+const blockIn = (logs, id) => {
+  const n = logs.get(id)?.find(([k]) => k === "children")?.[1].length ?? 0;
+  return n ? styleIn(logs, id, "pt") + styleIn(logs, id, "pb") + n * HEAD_H + (n - 1) * styleIn(logs, id, "gap") : 0;
+};
+globalThis.rowsView = () => {
+  const logs = priorLogs.get(globalThis.drawn), area = globalThis.viewport;
+  if (!logs) return globalThis.unlaid ? 0 : area;
+  if (!logs.has(AREA)) return area;
+  const floor = globalThis.squeeze === "padding" ? styleIn(logs, "glass-sidebar-rows", "pt") + styleIn(logs, "glass-sidebar-rows", "pb") : 0;
+  return Math.max(floor, area - blockIn(logs, STACK) - blockIn(logs, BELOW));
+};
+
 function draw(view) {
-  Object.assign(globalThis, { drawn: view, ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tips: new Map(), tracked: [], logs: new Map(), hovers: new Map(), outs: new Map(), moves: new Map() });
-  return view.render();
+  for (let n = 0; ; n++) {
+    assert.ok(n < 4, "a redraw repeats without end");
+    if (globalThis.drawn === view && globalThis.logs) priorLogs.set(view, globalThis.logs);
+    Object.assign(globalThis, { drawn: view, ids: [], texts: [], clicks: new Map(), keys: new Map(), labels: new Map(), tips: new Map(), tracked: [], logs: new Map(), hovers: new Map(), outs: new Map(), moves: new Map() });
+    const out = view.render(), area = globalThis.viewport, sized = globalThis.logs.get(AREA)?.find(([k]) => k === "on_size_change")?.[1];
+    if (!sized || !(area > 0) || areaSeen.get(view) === area) return out;
+    areaSeen.set(view, area);
+    const cx = { notified: 0, notify() { cx.notified++; } };
+    sized({ width: 240, height: area }, cx);
+    if (!cx.notified) return out;
+  }
 }
 
 const eventCx = () => { const cx = { stop_propagation() {}, notify() {}, open_url: (url) => opened.push(url), write_to_clipboard: (text) => copied.push(text), spawn: (task) => task(cx) }; return cx; };
@@ -284,7 +313,7 @@ const holds = (log, id) => Array.isArray(log) && log.some(([k, ...a]) => (k === 
 const drawnAt = (container, id) => globalThis.logs.get(container).find(([k]) => k === "children")[1].findIndex((el) => holds(el.__log, id));
 const inRow = (id) => holds(globalThis.logs.get("glass-sidebar-filters"), id);
 const STICKY = "glass-sidebar-sticky";
-const stuck = (id) => holds(globalThis.logs.get(STICKY), id);
+const stuck = (id) => holds(globalThis.logs.get(STICKY), id) || holds(globalThis.logs.get(STACK), id);
 const fixed = (id) => inRow(id) || stuck(id);
 const walk = (view, container, key) => {
   const seen = [];
@@ -8517,7 +8546,7 @@ test("a wheel turn, a pointer move or the clock asks for a redraw only when the 
   cx.notify = () => ticked++;
   store.set(SEARCH, loaded(300));
   draw(view);
-  const wheel = handlerOf(away(1000), "on_scroll_wheel"), move = handlerOf(ROWS, "on_mouse_move"), sized = handlerOf(ROWS, "on_size_change");
+  const wheel = handlerOf(away(1000), "on_scroll_wheel"), move = handlerOf(ROWS, "on_mouse_move"), sized = handlerOf(AREA, "on_size_change");
   const turn = (y) => { const cx = counting(); wheel({ delta: { x: 0, y } }, cx); return cx.notified; };
   assert.equal(turn(-10), 0);
   assert.equal(turn(-2000), 1);
@@ -9112,13 +9141,10 @@ const laidOut = (view) => {
     return at;
   });
 };
-const STACK = "glass-sidebar-stack";
-const BELOW = "glass-sidebar-below";
-const ROOM = 30 + 4;
+const ROOM = HEAD_H + 4;
 const stacked = (id) => holds(globalThis.logs.get(STACK), id);
 const under = (id) => holds(globalThis.logs.get(BELOW), id);
-const count = (id) => (globalThis.logs.has(id) ? childrenOf(id).length : 0);
-const room = () => ({ up: count(STACK) * ROOM, down: count(BELOW) * ROOM });
+const room = () => ({ up: blockIn(globalThis.logs, STACK), down: blockIn(globalThis.logs, BELOW) });
 const heightOf = (el) => (idOf(el).startsWith(`${ROWS}-`) ? el.__log.find(([k]) => k === "h")[1] : marginOf(el) + (headingOf(idOf(el)) ? 30 : 60));
 const contentTops = () => {
   const gap = styleOf(ROWS, "gap");
@@ -9134,14 +9160,18 @@ const clear = (id, h = 60) => {
   return s !== undefined && s >= up - 0.5 && s + h <= globalThis.viewport - down + 0.5;
 };
 const likeGpui = (view) => {
-  const k = globalThis.scrolled.at(-1), kids = childrenOf(ROWS);
-  if (!(k >= 0)) return;
-  const top = contentTops()[k], bottom = top + heightOf(kids[k]), { up, down } = room(), shown = globalThis.viewport - up - down;
-  if (top < globalThis.scrollY) globalThis.scrollY = top;
-  else if (bottom > globalThis.scrollY + shown) globalThis.scrollY = bottom - shown;
+  const k = globalThis.scrolled.at(-1), kids = childrenOf(ROWS), tops = contentTops(), { up, down } = room(), shown = globalThis.viewport - up - down;
+  if (k >= 0) {
+    const top = tops[k], bottom = top + heightOf(kids[k]);
+    if (top < globalThis.scrollY) globalThis.scrollY = top;
+    else if (bottom > globalThis.scrollY + shown) globalThis.scrollY = bottom - shown;
+  }
+  const content = kids.length ? tops.at(-1) + heightOf(kids.at(-1)) + styleOf(ROWS, "pb") : 0;
+  globalThis.scrollY = Math.max(0, Math.min(globalThis.scrollY, content - shown));
   draw(view);
 };
-const places = (names) => ({ top: names.filter(stacked), list: names.filter((id) => drawnAt(ROWS, id) >= 0), bottom: names.filter(under) });
+const headingsIn = (id, names) => (globalThis.logs.has(id) ? childrenOf(id).map((el) => headingOf(idOf(el))).filter((h) => names.includes(h)) : []);
+const places = (names) => ({ top: headingsIn(STACK, names), list: headingsIn(ROWS, names), bottom: headingsIn(BELOW, names) });
 const leadIn = () => [...HEADINGS, "section-handoff"].find((id) => stuck(id) && !stacked(id));
 const fixedPlaces = async (part = "list", extra = {}) => {
   if (!liveSpaces.some((sp) => sp.id === "s7")) split();
@@ -9205,7 +9235,7 @@ test("at every scroll position, in the open sidebar and the hover overlay, each 
   }
 });
 
-test("a redraw at the same scroll position draws the same fixed places, and the measured heights, the scrolled area's new size and a pointer move ask for no redraw of their own", async () => {
+test("a redraw at the same scroll position draws the same fixed places, and the measured heights, the list area's unchanged size and a pointer move ask for no redraw of their own", async () => {
   const { view, names, end } = await fixedPlaces();
   for (const y of [0, end / 3, end / 2, end]) {
     globalThis.scrollY = y;
@@ -9214,7 +9244,7 @@ test("a redraw at the same scroll position draws the same fixed places, and the 
     let asked = 0;
     for (const el of measures) { const cx = counting(); el.__log.find(([k]) => k === "on_size_change")[1]({ width: 240, height: 30 }, cx); asked += cx.notified; }
     const sized = counting(), moved = counting();
-    handlerOf(ROWS, "on_size_change")({ width: 240, height: SCREEN - room().up - room().down }, sized);
+    handlerOf(AREA, "on_size_change")({ width: 240, height: SCREEN }, sized);
     handlerOf(ROWS, "on_mouse_move")({}, moved);
     assert.equal(asked + sized.notified + moved.notified, 0, `${y}`);
     draw(view);
@@ -9401,7 +9431,7 @@ test("folding the first section from its heading under the filter row while scro
   assert.ok(!shut("away") && stuck("away"));
 });
 
-test("folding the last section from under the filter row at the end of the list keeps its heading there over an empty block, and a second click in the same place unfolds it with its first entry under it", async () => {
+test("folding the last section from under the filter row at the end of the list keeps its heading there over an empty block that holds the offset Herdr would clamp, and a second click in the same place unfolds it with its first entry under it", async () => {
   split();
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   store.set("glass-sidebar.open", [MAIN, TREE, "s2", "s3"]);
@@ -9419,6 +9449,10 @@ test("folding the last section from under the filter row at the end of the list 
   draw(view);
   assert.ok(shut("others"));
   assert.deepEqual(spot(), was);
+  const at = globalThis.scrollY;
+  likeGpui(view);
+  assert.equal(globalThis.scrollY, at);
+  assert.deepEqual(spot(), was);
   assert.equal(idOf(childrenOf(ROWS).at(-1)), `${ROWS}-fill`);
   assert.equal(globalThis.ids.filter((id) => id === "others").length, 1);
   assert.deepEqual(globalThis.scrolled, []);
@@ -9429,7 +9463,7 @@ test("folding the last section from under the filter row at the end of the list 
   assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, "repo-s1")]);
 });
 
-test("after a fold under the filter row, entries below that measure shorter keep the room at the end, so the folded heading stays in its place with no scroll and no redraw asked, until a wheel turn hands the list back to its usual end", async () => {
+test("after a fold under the filter row, entries below that measure shorter keep the room at the end, so the folded heading stays in its place with no scroll and no redraw asked, also once Herdr holds the offset to the content, until a wheel turn hands the list back to its usual end", async () => {
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   store.set("glass-sidebar.open", []);
   const { view } = await mount();
@@ -9453,6 +9487,10 @@ test("after a fold under the filter row, entries below that measure shorter keep
   assert.deepEqual(spot(), was);
   assert.ok(fill() > folded);
   assert.deepEqual(globalThis.scrolled, []);
+  const at = globalThis.scrollY;
+  likeGpui(view);
+  assert.equal(globalThis.scrollY, at);
+  assert.deepEqual(spot(), was);
   const cx = counting();
   handlerOf(ROWS, "on_mouse_move")({}, cx);
   assert.equal(cx.notified, 0);
@@ -9539,6 +9577,127 @@ test("in a window too short for every heading and a card, the fixed places leave
   assert.deepEqual(reached, names);
 });
 
+const seenAt = (id, h) => {
+  const s = onScreen().get(id), { up, down } = room();
+  return s !== undefined && s + h > up && s < globalThis.viewport - down;
+};
+const contiguous = (part, names) => part.length === 0 || names.join("|").includes(part.join("|"));
+const headingAbove = (rows, r, lead) => rows.filter((h) => h.heading && h.top < r.top).at(-1)?.heading ?? lead;
+
+test("in a window too short for every heading and a card, the fixed places keep the headings next to the cards on screen in section order, every card stays where the plain list puts it, and no redraw repeats", async () => {
+  const { view, lead, names, rows } = await fixedPlaces();
+  globalThis.viewport = 150;
+  const end = rows.at(-1).bottom + 8 - 150;
+  let capped = 0;
+  for (let y = 0; y <= end; y += 3) {
+    globalThis.scrollY = y;
+    draw(view);
+    const why = `${y}`, { top, bottom } = places(names), list = places(names).list.filter((id) => seenAt(`fold-${id}`, 30)), { up, down } = room();
+    if (top.length + list.length + bottom.length < names.length) capped++;
+    assert.ok(contiguous(top, names) && contiguous(bottom, names), why);
+    const kept = [...top, ...list, ...bottom];
+    assert.deepEqual(kept, names.filter((id) => kept.includes(id)), why);
+    const seen = rows.filter((r) => !r.heading && r.bottom - y > up && r.top - y < 150 - down);
+    if (seen.length && top.length && !rows.some((h) => h.heading && list.includes(h.heading) && h.top < seen[0].top)) assert.equal(top.at(-1), headingAbove(rows, seen[0], lead), why);
+    if (seen.length && bottom.length) assert.equal(bottom[0], names[Math.max(names.indexOf(list.at(-1)), names.indexOf(headingAbove(rows, seen.at(-1), lead))) + 1], why);
+    flowMatches(rows, why);
+    const moved = counting();
+    handlerOf(ROWS, "on_mouse_move")({}, moved);
+    assert.equal(moved.notified, 0, why);
+    const was = places(names);
+    draw(view);
+    assert.deepEqual(places(names), was, why);
+  }
+  assert.ok(capped > 0);
+});
+
+test("after the window shrinks in one step below all the headings together, and on a first draw in such a window, the fixed places leave room for a whole card and keep the headings that fit, with the list area's own size the only redraw asked, whether the squeezed list reports zero or its padding", async () => {
+  for (const squeeze of ["zero", "padding"]) {
+    globalThis.squeeze = squeeze;
+    const { view, rows, names, lead } = await fixedPlaces();
+    const fullest = (y) => { globalThis.scrollY = y; draw(view); return room().up + room().down; };
+    const end = rows.at(-1).bottom + 8 - SCREEN, ys = Array.from({ length: Math.floor(end / 10) + 1 }, (_, i) => i * 10);
+    fullest(ys.reduce((a, b) => (fullest(b) > fullest(a) ? b : a)));
+    assert.ok(room().up + room().down + 60 + 2 * styleOf(ROWS, "pt") > 120, squeeze);
+    globalThis.viewport = 120;
+    draw(view);
+    const { up, down } = room(), shown = names.filter((id) => stacked(id) || under(id) || clear(`fold-${id}`, 30));
+    assert.ok(120 - up - down >= 60 + 2 * styleOf(ROWS, "pt"), squeeze);
+    assert.ok(rows.some((r) => !r.heading && seenAt(r.id, 60)), squeeze);
+    assert.ok(shown.length > 0 && stuck(lead), squeeze);
+    for (const id of [lead, ...names]) assert.ok(globalThis.ids.filter((x) => x === id).length <= 1, `${squeeze} ${id}`);
+    const fresh = await mount();
+    globalThis.unlaid = true;
+    globalThis.scrollY = 0;
+    draw(fresh.view);
+    globalThis.unlaid = false;
+    const left = 120 - room().up - room().down;
+    assert.ok(left >= 60 + 2 * styleOf(ROWS, "pt"), `${squeeze} first draw`);
+    for (const el of childrenOf(ROWS)) el.__log.find(([k]) => k === "on_size_change")?.[1]({ width: 240, height: headingOf(idOf(el)) ? 30 : 60 }, counting());
+    draw(fresh.view);
+    assert.ok(childrenOf(ROWS).some((el) => !headingOf(idOf(el)) && !idOf(el).startsWith(`${ROWS}-`) && clear(idOf(el))), `${squeeze} first draw`);
+    assert.ok(stuck(leadIn()), `${squeeze} first draw`);
+  }
+});
+
+test("a list area measured at zero is a measured size: the list draws no fixed heading below the lead and asks for no redraw until the size changes", async () => {
+  const { view } = await fixedPlaces();
+  globalThis.scrollY = 400;
+  draw(view);
+  const cx = counting();
+  handlerOf(AREA, "on_size_change")({ width: 240, height: 0 }, cx);
+  assert.equal(cx.notified, 1);
+  globalThis.viewport = undefined;
+  draw(view);
+  assert.ok(!globalThis.ids.includes(STACK) && !globalThis.ids.includes(BELOW));
+  const again = counting();
+  handlerOf(AREA, "on_size_change")({ width: 240, height: 0 }, again);
+  assert.equal(again.notified, 0);
+});
+
+test("with an Other panes card taller than the list area, unfolded and then folded, every other section's heading stays on screen at every scroll position", async () => {
+  split();
+  livePanes = livePanes.map((p) => ({ ...p, focused: false }));
+  liveSpaces.push({ id: "s9", name: "big", active: false, machine: null, folder: "/big", tabs: [{ id: "t-s9", active: true }] });
+  for (let i = 0; i < 16; i++) livePanes.push(pane(`q${i}`, "t-s9", { cwd: "/big", branch: null }));
+  store.set("glass-sidebar.open", ["s9"]);
+  const { view } = await mount();
+  store.set(SEARCH, loaded(6));
+  const rows = laidOut(view), names = rows.filter((r) => r.heading).map((r) => r.heading), lead = leadIn();
+  const big = rows.filter((r) => r.id === "seg-line-s9" || /^seg-row-q/.test(r.id)), tall = big.at(-1).bottom - big[0].top;
+  const area = (names.length + 1) * ROOM + 60 + 2 * styleOf(ROWS, "pt") + 20;
+  assert.ok(names.includes("others") && tall > area, `${tall} ${area}`);
+  globalThis.viewport = area;
+  const check = (why, end) => {
+    for (let y = 0; y <= end; y += 5) {
+      globalThis.scrollY = y;
+      globalThis.scrolled = [];
+      draw(view);
+      likeGpui(view);
+      assert.ok(stuck(lead), `${why} ${y}`);
+      for (const id of names) assert.ok(stacked(id) || under(id) || clear(`fold-${id}`, 30), `${why} ${y} ${id}`);
+    }
+  };
+  check("unfolded", rows.at(-1).bottom + 8 - area);
+  globalThis.scrollY = 0;
+  draw(view);
+  click("others");
+  draw(view);
+  assert.ok(shut("others"));
+  check("folded", rows.find((r) => r.heading === "others").bottom + 8);
+});
+
+test("the list draws its parts in order: the filter row, the first heading, then the list area with the headings scrolled past, the cards and the headings below, then the usage rings", async () => {
+  store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent: 10, reset: "in 1h" }] });
+  const { view, rows } = await fixedPlaces();
+  globalThis.viewport = 280;
+  globalThis.scrollY = rows.find((r) => r.heading === "section-working").top + 20;
+  draw(view);
+  const parts = (id) => kids(globalThis.logs.get(id)).map((log) => log.find(([k]) => k === "id")?.[1]);
+  assert.deepEqual(parts("glass-sidebar-list"), ["glass-sidebar-keys-list", "glass-sidebar-filters", STICKY, AREA, "glass-sidebar-usage"]);
+  assert.deepEqual(parts(AREA), [STACK, ROWS, BELOW]);
+});
+
 test("with every section folded, with one section only and with an empty list, each heading shows once, the fixed places hold headings only while there are some, and the list draws no empty block", async () => {
   split();
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
@@ -9580,22 +9739,49 @@ test("with every section folded, with one section only and with an empty list, e
   assert.deepEqual(childrenOf(ROWS), []);
 });
 
-test("when the list starts with no heading, the place under the filter row is absent until a heading has scrolled up to it, then holds that heading alone", async () => {
+const areaTop = () => styleOf("glass-sidebar-filters", "pb") + (globalThis.logs.has(STICKY) ? HEAD_H + styleOf(STICKY, "pb") : 0);
+const noHeadingFirst = async () => {
   livePanes = [];
   store.set(SEARCH, { ...loaded(0), total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
-  const { view } = await mount();
-  const rows = laidOut(view);
-  assert.ok(!headingOf(rows[0].id));
-  const first = rows.find((r) => r.heading);
-  assert.ok(first);
+  const mounted = await mount();
+  return { ...mounted, rows: laidOut(mounted.view) };
+};
+
+test("when the list starts with no heading, the place under the filter row is absent until a heading has scrolled up to it, then holds that heading alone", async () => {
+  const { view, rows } = await noHeadingFirst();
+  assert.equal(rows[0].id, "feed-more-mine");
+  assert.deepEqual(rows.filter((r) => r.heading).map((r) => r.heading), ["others"]);
+  const others = rows.find((r) => r.heading === "others");
   globalThis.viewport = 120;
   globalThis.scrollY = 0;
   draw(view);
-  assert.ok(!globalThis.ids.includes(STICKY));
-  globalThis.scrollY = first.top;
+  assert.ok(!globalThis.ids.includes(STICKY) && !globalThis.ids.includes(STACK));
+  globalThis.scrollY = others.top;
   draw(view);
-  assert.deepEqual(HEADINGS.filter(stuck), [first.heading]);
-  assert.ok(stacked(first.heading) && drawnAt(ROWS, first.heading) === -1);
+  assert.deepEqual(HEADINGS.filter(stuck), ["others"]);
+  assert.ok(stacked("others") && !globalThis.ids.includes(STICKY) && drawnAt(ROWS, "others") === -1);
+});
+
+test("when the list starts with no heading, no card moves on screen beyond the scrolled distance as a heading joins the place under the filter row or leaves it", async () => {
+  const { view, rows } = await noHeadingFirst();
+  globalThis.viewport = 120;
+  const end = rows.at(-1).bottom + 8 - 120, flow = rows.filter((r) => !r.heading);
+  let joined = false, left = false, base = null;
+  for (const y of [...Array.from({ length: end + 1 }, (_, i) => i), ...Array.from({ length: end + 1 }, (_, i) => end - i)]) {
+    const was = stacked("others");
+    globalThis.scrollY = y;
+    draw(view);
+    if (stacked("others") !== was) [joined, left] = [joined || !was, left || was];
+    const shown = onScreen(), { up, down } = room();
+    for (const r of flow) {
+      const s = shown.get(r.id);
+      if (s === undefined || s + (r.bottom - r.top) <= up || s >= 120 - down) continue;
+      const at = areaTop() + s - (r.top - y);
+      base ??= at;
+      assert.ok(Math.abs(at - base) < 0.5, `${y} ${r.id} drawn ${at - base} from its place`);
+    }
+  }
+  assert.ok(joined && left && base !== null);
 });
 
 test("scrolled deep, a changed filter or a shorter list shows each heading once in section order, and a pointer move afterwards asks for no redraw", async () => {
