@@ -1,25 +1,21 @@
+import { LONG } from "./prices.js";
+
 export const SCAN_TIMEOUT_MS = 300_000;
 export const SCAN_BUDGET_S = 240;
 export const COVERED = ["claude", "codex", "opencode"];
 export const NOT_COVERED = ["cursor", "copilot", "grok", "kiro", "kimi", "pi"];
 
 export const LAUNCH = [
-  `command -v python3 >/dev/null 2>&1 || { echo '{"version":1,"ok":false,"error":"no-python"}'; exit 0; }`,
-  `python3 -c 'import sys; sys.exit(sys.version_info < (3, 7))' || { echo '{"version":1,"ok":false,"error":"old-python"}'; exit 0; }`,
+  `command -v python3 >/dev/null 2>&1 || { echo '{"version":2,"ok":false,"error":"no-python"}'; exit 0; }`,
+  `python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 7))' || { echo '{"version":2,"ok":false,"error":"old-python"}'; exit 0; }`,
   `s=$1; shift`,
-  `if command -v taskpolicy >/dev/null 2>&1; then exec taskpolicy -c utility python3 -c "$s" "$@"; fi`,
-  `if command -v ionice >/dev/null 2>&1; then exec ionice -c 3 python3 -c "$s" "$@"; fi`,
-  `exec python3 -c "$s" "$@"`,
+  `if command -v taskpolicy >/dev/null 2>&1; then exec taskpolicy -c utility python3 -I -c "$s" "$@"; fi`,
+  `if command -v ionice >/dev/null 2>&1; then exec ionice -c 3 python3 -I -c "$s" "$@"; fi`,
+  `exec python3 -I -c "$s" "$@"`,
 ].join("\n");
 
-const REASONS = {
-  "no-python": "Python 3 is not installed on this machine, so its usage history cannot be read",
-  "old-python": "This machine's Python 3 is older than 3.7, so its usage history cannot be read",
-  busy: "Another usage scan is running on this machine",
-  "bad-arguments": "The mod asked the scan for a range it does not know",
-};
+const CODES = new Set(["no-python", "old-python", "busy", "bad-arguments"]);
 const FIELDS = ["input", "output", "cacheRead", "cacheWrite", "cacheWriteLong", "seconds", "messages"];
-const UNKNOWN = "The scan answered in a form the mod does not know";
 
 const amount = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
 const name = (v) => typeof v === "string";
@@ -29,25 +25,29 @@ function validRow(r) {
     && FIELDS.every((f) => amount(r[f])) && (r.recordedCost === null || amount(r.recordedCost));
 }
 
+const validAgents = (a) => a && typeof a === "object" && !Array.isArray(a) && Object.values(a).every((s) => s && name(s.status));
+
 export function parseScan(result) {
-  if (result.code !== 0) return { ok: false, error: `The usage scan exited with code ${result.code}` };
+  if (result.code !== 0) return { ok: false, code: "exit", detail: result.code };
   let out;
   try {
     out = JSON.parse(result.stdout.trim().split("\n").pop());
   } catch {
-    return { ok: false, error: "The usage scan returned no figures" };
+    return { ok: false, code: "no-output" };
   }
-  if (!out || out.version !== 1) return { ok: false, error: UNKNOWN };
-  if (out.ok !== true) return { ok: false, error: REASONS[out.error] ?? UNKNOWN };
-  if (!Array.isArray(out.rows) || !out.rows.every(validRow) || !out.agents || typeof out.agents !== "object") return { ok: false, error: UNKNOWN };
+  if (!out || out.version !== 2) return { ok: false, code: "unknown-form" };
+  if (out.ok !== true) return { ok: false, code: CODES.has(out.error) ? out.error : "unknown-form" };
+  if (!Array.isArray(out.rows) || !out.rows.every(validRow) || !validAgents(out.agents)) return { ok: false, code: "unknown-form" };
   return { ok: true, host: out.host, since: out.since, complete: out.complete === true, agents: out.agents, rows: out.rows, stats: out.stats };
 }
 
+export const scanArgs = (script, since, budget = SCAN_BUDGET_S) => ["-c", LAUNCH, "scan", script, "--since", since, "--budget", String(budget), "--long", JSON.stringify(LONG)];
+
 export async function runScan({ exec, script, on = null, since, budget = SCAN_BUDGET_S }) {
-  if (!script) return { ok: false, error: "The scan script is missing from the mod's folder" };
+  if (!script) return { ok: false, code: "no-script" };
   try {
-    return parseScan(await exec("/bin/sh", ["-c", LAUNCH, "scan", script, "--since", since, "--budget", String(budget)], { on, timeout: SCAN_TIMEOUT_MS }));
+    return parseScan(await exec("/bin/sh", scanArgs(script, since, budget), { on, timeout: SCAN_TIMEOUT_MS }));
   } catch (e) {
-    return { ok: false, error: `Could not run the usage scan: ${e?.message ?? String(e)}` };
+    return { ok: false, code: "unreachable", detail: e?.message ?? String(e) };
   }
 }

@@ -99,14 +99,23 @@ is still being built.
   Cursor, GitHub Copilot, Grok, Kiro, Kimi and Pi keep no token records it
   can read.
 - It runs on each machine through Herdr's `exec`, at low priority. It needs
-  Python 3.7 or newer. A machine without it says so.
+  Python 3.7 or newer. A machine without it says so, and so does an agent
+  folder or file it cannot read.
+- A project is a repository, its worktrees included. A folder outside any
+  repository counts at two levels below your home folder, so
+  `~/Documents/Notes/Drafts` counts as `~/Documents/Notes`. Work in a
+  temporary folder counts toward the folder its session started in.
+- Time is the agent's working time: the steps between a session's records,
+  leaving out any pause longer than 5 minutes.
 - It only reads the agents' folders. It keeps its own state in
-  `~/.cache/herdr-usage/`, or under `XDG_CACHE_HOME`, so a later scan reads
-  only what the agents wrote since. Delete that folder to start over.
+  `~/.cache/herdr-usage/`, or under `XDG_CACHE_HOME`, readable by you only,
+  so a later scan reads only what the agents wrote since. Delete that folder
+  to start over.
 - The state holds counts, times, model names and project folders. No prompt,
   reply or email is kept.
 - Cost is an estimate at the providers' public API list prices, kept with
-  their source page and date in `prices.js`. OpenCode's own recorded cost is
+  their source page and date in `prices.js`. Fast mode and long prompts take
+  their own rates where the page lists them. OpenCode's own recorded cost is
   used as it is. A model with no list price is named, never counted as free.
 
 ## What each row means
