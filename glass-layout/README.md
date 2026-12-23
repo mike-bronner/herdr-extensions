@@ -213,7 +213,7 @@ The entry itself stays in Herdr's saved store. So when you publish, write `null`
 | `label` | string | Text drawn in the control. |
 | `icon` | string | An SVG path under `~/.config/herdr-app`, such as `mods/<mod>/icon.svg`. Drawn 14px and tinted, like the header's own buttons. |
 | `tooltip` | string | Shown while the pointer is on the control. Required when there is no `label`. |
-| `action` | string | Makes the control a button. A click hands this value back to you. A button shows only while the pointer is on the header. Without it, the control is a mark that takes no click and shows at rest too. |
+| `action` | string | Makes the control a button. A click hands this value back to you. A button shows only while the pointer is on the header. Without it, the control is a mark that takes no click and shows at rest too, except in an `agent-chat` pane, whose header hides every published control at rest. |
 | `on` | boolean | Makes the button a toggle. `true` draws it pressed in: on a filled plate with a 1px outline, in medium weight. Hover and press change only the fill and the text color, so the outline and the weight still show the on state under the pointer. A screen reader hears the name followed by "on" or "off". |
 | `tone` | `"working"`, `"blocked"` or `"done"` | Draws the control in that theme color, for status marks. Give it a label or an icon as well, so color is never the only sign. |
 | `spin` | boolean | Spins the icon, for a working mark. |

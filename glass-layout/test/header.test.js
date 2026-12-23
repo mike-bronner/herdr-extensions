@@ -275,12 +275,14 @@ test("at rest an agent-chat pane hides its program icon, its folder, its zoom ch
   showChat({ zoomed: true, cwd: "/home/me/shop" }, [hostTerminal({ status: "working" })]);
   publish("agent-chat", "c1", chatSwitch);
   publish("notes", "c1", [{ id: "pin", label: "Pin", action: "pin" }]);
+  publish("marks", "c1", [{ id: "state", icon: "mods/marks/dot.svg", label: "Waiting", tone: "blocked" }]);
   draw();
   assert.deepEqual(textOf("gh-name-c1"), [hostTerminal().report.title]);
   assert.equal(globalThis.icons.includes(CHAT_ICON), false);
   assert.equal(globalThis.icons.includes("mods/workspace-chrome/spinner.svg"), true);
+  assert.equal(globalThis.icons.includes("mods/marks/dot.svg"), false);
   assert.deepEqual(textOf("gh-folder-c1").filter(Boolean), []);
-  for (const id of ["gh-from-agent-chat-c1", "gh-from-notes-c1", "gh-x-agent-chat:chat-c1", "gh-x-notes:pin-c1", "gh-zoomed-c1", "gh-close-c1"]) {
+  for (const id of ["gh-from-agent-chat-c1", "gh-from-notes-c1", "gh-from-marks-c1", "gh-x-agent-chat:chat-c1", "gh-x-notes:pin-c1", "gh-x-marks:state-c1", "gh-zoomed-c1", "gh-close-c1"]) {
     assert.equal(called(id, "id"), false, id);
   }
 });
@@ -495,7 +497,7 @@ test("several publishers add controls to one pane without overwriting each other
 test("controls whose lease ran out are not drawn, so a stopped publisher leaves nothing behind", () => {
   publish("agent-chat", "p1", chatSwitch, Date.now() - 1);
   publish("notes", "p1", [{ id: "pin", label: "Pin" }]);
-  draw();
+  draw({ hovered: true });
   assert.equal(drawn("agent-chat", "chat"), false);
   assert.equal(drawn("notes", "pin"), true);
 });
@@ -513,7 +515,7 @@ test("the header redraws once the earliest shown lease runs out, and not before"
   t.mock.timers.tick(1);
   tick();
   assert.equal(notified, 1);
-  draw();
+  draw({ hovered: true });
   assert.equal(drawn("agent-chat", "chat"), false);
   assert.equal(drawn("notes", "pin"), true);
 });
@@ -528,9 +530,11 @@ test("a header with no published controls never redraws on its timer", () => {
 
 test("controls of a mod missing from the publisher list are not drawn", () => {
   store.set("glass.header.controls.ghost.p1", { expires: soon(), controls: chatSwitch });
-  publish("agent-chat", "p1", []);
-  draw();
+  publish("agent-chat", "p1", chatSwitch);
+  draw({ hovered: true });
+  assert.equal(drawn("agent-chat", "chat"), true);
   assert.equal(drawn("ghost", "chat"), false);
+  assert.equal(called("gh-from-ghost-p1", "id"), false);
 });
 
 test("a malformed entry or control is dropped, and the well-formed ones still show", () => {
@@ -552,10 +556,13 @@ test("a malformed entry or control is dropped, and the well-formed ones still sh
 });
 
 test("a publisher list that is not a list draws nothing", () => {
-  store.set(PUBLISHERS, "agent-chat");
   store.set("glass.header.controls.agent-chat.p1", { expires: soon(), controls: chatSwitch });
-  draw();
-  assert.equal(drawn("agent-chat", "chat"), false);
+  for (const names of ["agent-chat", 42, { 0: "agent-chat", length: 1 }, null]) {
+    store.set(PUBLISHERS, names);
+    assert.doesNotThrow(() => draw({ hovered: true }), JSON.stringify(names));
+    assert.equal(drawn("agent-chat", "chat"), false, JSON.stringify(names));
+    assert.equal(called("gh-close-p1", "id"), true, JSON.stringify(names));
+  }
 });
 
 test("clicking a control hands the publisher its action for this pane through the shared store", () => {
