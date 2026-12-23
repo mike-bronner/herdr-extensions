@@ -119,7 +119,7 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/agent-alerts` reports no errors.
-- `node --test tests/watch.test.mjs tests/banner.test.mjs tests/chats.test.mjs tests/main.test.mjs` passes: 82 tests.
+- `node --test tests/watch.test.mjs tests/banner.test.mjs tests/chats.test.mjs tests/main.test.mjs` passes: 83 tests.
 - Each banner check below runs with another app in front, unless it says Herdr is active.
 - In any tab, a fake agent reports three states in a row, `working`, `blocked` and `working`. Switch to another app during the first 4 seconds:
 

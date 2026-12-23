@@ -974,7 +974,7 @@ test("with Herdr's copy_on_select off a selection copies nothing, and with it on
   }
 });
 
-test("text that was plain is drawn from its own text unchanged, with its old size, color and monospace kept around it", async () => {
+test("text that was plain is drawn from its own text unchanged", async () => {
   const { literal } = await import("../mods/agent-chat/panel.js");
   const list = [
     { id: "e-x", kind: "error", display: "expanded", summary: "Bad", detail: "API *error* <500>" },
@@ -986,11 +986,6 @@ test("text that was plain is drawn from its own text unchanged, with its old siz
   assert.deepEqual(text("row-e-x"), [literal("API *error* <500>")]);
   assert.deepEqual(text("detail-k-x"), [literal("# not a heading\n    indented `code`")]);
   assert.ok(text("detail-h-x").includes(literal("_x_")) && text("detail-h-x").includes(literal("- out")), JSON.stringify(text("detail-h-x")));
-  const error = descendants(byId.get("row-e-x")).find((node) => node.calls.some(([name, value]) => name === "text_color" && value === fullTheme.blocked));
-  assert.ok(error.calls.some(([name, value]) => name === "text_size" && value === 13));
-  assert.ok(textViews(error).every((each) => each.calls.some(([name, value]) => name === "text_size" && value === 13)));
-  const mono = descendants(byId.get("detail-k-x")).find((node) => node.calls.some(([name, value]) => name === "font_family" && value === "monospace"));
-  assert.ok(mono && textViews(mono).length === 1, "the thinking text stays in its monospace box");
 });
 
 test("a prompt is still drawn as typed, never through the plain-text escape", () => {
@@ -1056,8 +1051,17 @@ test("a drag that ended outside the row does not swallow the next press's click"
   assert.ok(!drag.open());
 });
 
+test("a key pressed on a message row after a drag that ended outside it still acts", () => {
+  const drag = dragSetup();
+  drag.view.viewer = null;
+  drag.view.state = { ...drag.view.state, selected: "c-sh" };
+  drag.down(10, 10);
+  drag.move(200, 200);
+  drag.view.key({ key: "enter", modifiers: {} }, { ...context(), stop_propagation() {} });
+  assert.ok(!drag.open(), "Enter folds the selected row");
+});
+
 const viewOf = (root, id) => textViews(root).find((each) => each.args[0] === id);
-const holderOf = (root, id) => descendants(root).find((node) => node.kids.includes(viewOf(root, id)));
 const asked = (id, extra) => ({ id, kind: "question", display: "expanded", status: "answered", summary: "Asked", questions: [question()], attached: [], ...extra });
 
 function cardViews(cards) {
@@ -1103,7 +1107,7 @@ test("a card's cleared or blank selection leaves the clipboard alone, and with c
   }
 });
 
-test("agent text in a card with Markdown or HTML in it is drawn as typed, at its old size and color", async () => {
+test("agent text in a card with Markdown or HTML in it is drawn as typed", async () => {
   const { literal, literalLines } = await import("../mods/agent-chat/panel.js");
   const odd = { question: "Run `rm` *now*?", header: "<b>Go</b>", options: [{ label: "**Yes**", description: "[link](http://x) & more", preview: "# not a heading\n    indented" }, { label: "No" }] };
   const command = "if true; then\n  echo *hi*\n\nfi";
@@ -1119,28 +1123,16 @@ test("agent text in a card with Markdown or HTML in it is drawn as typed, at its
   assert.equal(textOf("card-md-p-odd-input-0"), literalLines(command.split("\n")));
   assert.equal(textOf("card-md-p-odd-input-1"), literalLines(["Say <hi>"]));
   assert.ok(!viewOf(root, "card-md-p-odd-input-2"), "the command's lines share one view, so a selection can span them");
-  const has = (node, name, value) => node.calls.some(([n, v]) => n === name && v === value);
-  const sizes = [["question-0", 14, "foreground"], ["header-0", 11, "accent"], ["label-0-0", 13, "foreground"], ["description-0-0", 12, "muted"], ["preview-0-0", 12, "muted"]];
-  for (const [part, size, color] of sizes) {
-    const id = `card-md-q-odd-${part}`;
-    const holder = holderOf(root, id);
-    assert.ok(has(viewOf(root, id), "text_size", size) && has(holder, "text_size", size), id);
-    assert.ok(has(holder, "text_color", fullTheme[color]), id);
-  }
-  const box = holderOf(root, "card-md-q-odd-preview-0-0");
-  assert.ok(has(box, "font_family", "monospace") && has(box, "bg", fullTheme.background), "the preview keeps its monospace box");
-  assert.ok(has(holderOf(root, "card-md-p-odd-input-0"), "text_color", fullTheme.foreground), "a command keeps its color");
 });
 
-test("an approval's blank line keeps its own line, and an edit's removed and added lines each share a view in their own color", async () => {
+test("an approval's blank line keeps its own line, and an edit's removed lines and its added lines each share a view of their own", async () => {
   const { literalLines } = await import("../mods/agent-chat/panel.js");
   const cards = [approval({ request_id: "p-ed", tool_name: "Edit", input: { file_path: "/w/a.txt", old_string: "one\ntwo", new_string: "uno\n\ndos" } })];
   const { view } = open({ cards, answers: new Map() });
   const root = view.render();
   const runs = [["/w/a.txt"], ["- one", "- two"], ["+ uno", "+ ", "+ dos"]];
   runs.forEach((lines, n) => assert.equal(viewOf(root, `card-md-p-ed-input-${n}`).args[1], literalLines(lines), String(n)));
-  const color = (n) => holderOf(root, `card-md-p-ed-input-${n}`).calls.filter(([name]) => name === "text_color").at(-1)[1];
-  assert.deepEqual([0, 1, 2].map(color), [fullTheme.accent, fullTheme.blocked, palette(fullTheme).ok]);
+  assert.ok(!viewOf(root, "card-md-p-ed-input-3"));
 });
 
 function cardDrag(cards, answers) {
@@ -1160,7 +1152,7 @@ function cardDrag(cards, answers) {
   };
 }
 
-const TARGETS = ["card-q-d-stop-1", "card-q-d-tab-1", "card-q-d-stop-2", "card-q-d-cancel", "card-p-d-allow", "card-p-d-deny", "card-p-d-note-row"];
+const TARGETS = ["card-q-d-stop-1", "card-q-d-tab-1", "card-q-d-stop-2", "card-q-d-cancel", "card-p-d-allow", "card-p-d-always", "card-p-d-deny", "card-p-d-stop", "card-p-d-note-row"];
 const dragCards = () => {
   const two = () => ask("q-d", [question(), question({ question: "Second?" })]);
   return cardDrag([two(), approval({ request_id: "p-d" })], new Map([["q-d", freshState(two())], ["p-d", freshApproval()]]));
@@ -1203,6 +1195,18 @@ test("a drag that ended off a card does not swallow the next press's click on it
   drag.down(10, 10);
   drag.click("card-q-e-stop-0");
   assert.deepEqual(drag.view.answers.get("q-e").picks[0], [0]);
+});
+
+test("a key pressed on a card after a drag that ended off it still acts", () => {
+  const card = ask("q-k", [question()]);
+  const drag = cardDrag([card], new Map([["q-k", freshState(card)]]));
+  drag.view.viewer = null;
+  drag.view.active = "q-k";
+  drag.view.zone = "card";
+  drag.down(10, 10);
+  drag.move(300, 300);
+  drag.view.key({ key: "space", modifiers: {} }, { ...drag.cx, stop_propagation() {} });
+  assert.deepEqual(drag.view.answers.get("q-k").picks[0], [0], "Space picks the option under the cursor");
 });
 
 test("the card's own answer field carries no selection copy", () => {

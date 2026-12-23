@@ -81,6 +81,9 @@ that contract.
     a command of several lines can be highlighted whole. An answered
     question's folded line copies only its picks: open it to highlight
     the rest.
+    Text from Claude and its tools shows and copies with every line
+    break, blank line and space kept, so a mockup or a command reads
+    as it will run.
     When a selection settles, its text goes on the clipboard, as in a
     Herdr terminal. Herdr's `copy_on_select` setting turns this off when
     set to `false`. A blank or cleared selection leaves the clipboard as

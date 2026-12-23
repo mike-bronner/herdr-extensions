@@ -275,6 +275,26 @@ test("the jump takes the first waiting agent in space, tab and pane order, chat 
   assert.deepEqual(order([term("t1", "q1", "tab-a"), term("t2", "q2", "tab-a")], samePaneOrder), ["t1", "t9", "t2"]);
 });
 
+test("the jump visits two chats in space, tab and pane order when the panes are listed in another order", () => {
+  const layout = [
+    { id: "s1", name: "web", tabs: [{ id: "tab-a", name: "A" }, { id: "tab-b", name: "B" }] },
+    { id: "s2", name: "api", tabs: [{ id: "tab-z", name: "Z" }] },
+  ];
+  const two = (later, first, firstStatus = "blocked") => ({
+    spaces: layout,
+    panes: [chatPane("p2", later), chatPane("p1", first)],
+    terminals: [host("t2", S2, "blocked"), host("t1", S1, firstStatus)],
+    hosted: { p1: { session: S1 }, p2: { session: S2 } },
+  });
+  for (const [later, first] of [["tab-z", "tab-a"], ["tab-b", "tab-a"]]) {
+    const live = two(later, first);
+    assert.deepEqual(watched([], live).map((a) => a.address), ["t1", "t2"], later);
+    assert.deepEqual(jumpTo(activation(watched([], live), { focus: { tab: "tab-x" } })), ["pane.focus", { pane: "p1" }], later);
+    const answered = two(later, first, "working");
+    assert.deepEqual(jumpTo(activation(watched([], answered), { focus: { tab: first } })), ["pane.focus", { pane: "p2" }], later);
+  }
+});
+
 test("terminal agents keep their own order around chats, and a chat on an unknown tab comes last", () => {
   const unknown = world("blocked", { panes: [chatPane("p1", "gone")] });
   assert.deepEqual(watched([agent("t1", "blocked"), agent("t3", "blocked")], unknown).map((a) => a.address), ["t1", "t3", "t9"]);

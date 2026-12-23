@@ -933,20 +933,42 @@ test("literal escapes every ASCII punctuation mark, so no Markdown, HTML or enti
   assert.equal(literal("# h\n- x\n1. y\n> q\n```\n---"), "\\# h\\\n\\- x\\\n1\\. y\\\n\\> q\\\n\\`\\`\\`\\\n\\-\\-\\-");
 });
 
-test("literal keeps each line break as a hard break, a blank line as a paragraph, and leading spaces and tabs as characters", () => {
+test("literal keeps every line as its own hard-broken line, repeated, leading, trailing and whitespace-only lines included", () => {
   assert.equal(literal("one\ntwo"), "one\\\ntwo");
   assert.equal(literal("one\r\ntwo\rthree"), "one\\\ntwo\\\nthree");
-  assert.equal(literal("one\n\ntwo\n  \t \nthree"), "one\n\ntwo\n\nthree");
-  assert.equal(literal("    four\n\tone tab\n  a  b"), "&#32;&#32;&#32;&#32;four\\\n&#9;one tab\\\n&#32;&#32;a  b");
-  assert.equal(literal("\n\nmid\n\n"), "mid");
+  assert.equal(literal("one\n\n\n\ntwo"), "one\\\n\\\n\\\n\\\ntwo");
+  assert.equal(literal("\n\nmid"), "\\\n\\\nmid");
+  assert.equal(literal("mid\n\n\n"), "mid\\\n\\\n&#32;");
+  assert.equal(literal("one\n  \t \nthree"), "one\\\n&#32;&#32;&#9;&#32;\\\nthree");
+  assert.equal(literal("\n"), "&#32;");
 });
 
-test("literal gives nothing for blank or non-text input", () => {
-  for (const value of ["", "  \n\t\n", null, undefined, 3, {}]) assert.equal(literal(value), "", JSON.stringify(value));
+test("literal treats a final line break as the end of the last line, not a line of its own", () => {
+  assert.equal(literal("done\n"), "done");
+  assert.equal(literal("done\r\n"), "done");
 });
 
-test("literalLines keeps every line as its own hard-broken line, a blank one as a space, with each line escaped as literal escapes it", () => {
-  assert.equal(literalLines(["a *b*", "", "  c", "\t"]), `${literal("a *b*")}\\\n&#32;\\\n${literal("  c")}\\\n&#32;`);
+test("literal keeps leading, inner and trailing spaces and tabs, so a command of four spaces copies as it will run", () => {
+  assert.equal(literal("    "), "&#32;&#32;&#32;&#32;");
+  assert.equal(literal("    four\n\tone tab\n  a  b\tc"), "&#32;&#32;&#32;&#32;four\\\n&#9;one tab\\\n&#32;&#32;a  b\tc");
+  assert.equal(literal("trail  \ntab\t\t"), "trail&#32;&#32;\\\ntab&#9;&#9;");
+  assert.equal(literal("last line  "), "last line&#32;&#32;");
+});
+
+test("literal shows a line that ends in a backslash or in spaces as typed, and keeps the break after it", () => {
+  assert.equal(literal("end\\\nnext"), "end\\\\\\\nnext");
+  assert.equal(literal("end\\"), "end\\\\");
+  assert.equal(literal("two  \nnext"), "two&#32;&#32;\\\nnext");
+});
+
+test("literal gives nothing for empty or non-text input", () => {
+  for (const value of ["", null, undefined, 3, {}]) assert.equal(literal(value), "", JSON.stringify(value));
+});
+
+test("literalLines keeps every line as its own hard-broken line, blank and whitespace-only ones included, with each line escaped as literal escapes it", () => {
+  assert.equal(literalLines(["a *b*", "", "  c", "\t", "    "]), `${literal("a *b*")}\\\n\\\n${literal("  c")}\\\n&#9;\\\n&#32;&#32;&#32;&#32;`);
+  assert.equal(literalLines(["", "y"]), "\\\ny");
+  assert.equal(literalLines(["x", ""]), "x\\\n&#32;");
   assert.equal(literalLines(["only"]), "only");
   assert.equal(literalLines([]), "");
   for (const value of [null, undefined, "text", 3]) assert.equal(literalLines(value), "", JSON.stringify(value));
