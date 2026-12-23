@@ -668,10 +668,10 @@ export default class GlassSidebar extends View {
 
   heading(t, id, key, title, n, shut, urgent = false) {
     const face = h_flex().px(6).py(3).gap(6).rounded(7).items_center().text_size(11).font_semibold().hover(s => s.bg(t.hover))
-      .text_color(urgent ? t.blocked : t.muted)
-      .child(glyph(shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
+      .text_color(urgent ? t.blocked : t.foreground)
+      .child(glyph(shut ? "chevron-right" : "chevron-down", 11).text_color(t.foreground))
       .child(title)
-      .child(div().text_color(t.dim).font_medium().child(String(n)));
+      .child(div().text_color(t.foreground).font_medium().child(String(n)));
     return div().id(`fold-${id}`).flex_none().pt(7).ml(-6).child(this.pressable(t, id, face, 7, `${title}, ${n}, ${foldWords(shut)}`, this.headingStop(id, key, shut).act));
   }
 
