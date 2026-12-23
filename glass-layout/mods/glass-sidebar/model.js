@@ -310,7 +310,8 @@ export function usageRings(saved = shared(RINGS)) {
 
 export const STAMPS = "glass-sidebar.stamps";
 const stampsOf = (saved = shared(STAMPS)) => saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
-export const stampOf = (key, saved) => Number.isInteger(stampsOf(saved)[key]) ? stampsOf(saved)[key] : 0;
+const counted = n => Number.isSafeInteger(n) && n >= 0 && n < Number.MAX_SAFE_INTEGER;
+export const stampOf = (key, saved) => counted(stampsOf(saved)[key]) ? stampsOf(saved)[key] : 0;
 
 export function save(key, value) {
   setShared(key, value);

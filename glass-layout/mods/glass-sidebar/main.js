@@ -15,6 +15,7 @@ const STILL = 250;
 const TRIES = 2;
 const TOP = 46;
 const LOOK = 1000;
+const MINUTE = 60000;
 const GAP = 4;
 const SHUT_GRACE = 400;
 const VIEW = 1200;
@@ -37,6 +38,8 @@ const openWorktree = (action, where) => openOverlay({ mod: "worktree", kind: "di
 const pickProject = () => openOverlay({ mod: "glass-sidebar", kind: "dialog", ...PICKER, props: { part: "clones" } });
 const tildeOf = (path, userHome) => userHome && path.startsWith(`${userHome}/`) ? `~${path.slice(userHome.length)}` : path;
 const stop = (_e, cx) => cx.stop_propagation();
+const listed = (saved, userHome) => clonesOf(saved).map(c => ({ ...c, name: plain(c.name, 120), place: plain(tildeOf(c.path, userHome), 300) }))
+  .sort((a, b) => a.name.localeCompare(b.name) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
 const branchName = r => r.branch ?? (r.detached ? "detached" : null);
@@ -148,7 +151,7 @@ export default class GlassSidebar extends View {
     this.working = new Set();
     this.choice = 0;
     this.answered = false;
-    this.kept = { looks: new Kept(([faces, details]) => ({ faces, details })), pulls: new Kept(raw => ({ raw })), search: new Kept(searchOf), clones: new Kept(clonesOf) };
+    this.kept = { looks: new Kept(([faces, details]) => ({ faces, details })), pulls: new Kept(raw => ({ raw })), search: new Kept(searchOf), clones: new Kept(clonesOf), picked: new Kept(saved => ({ ready: Array.isArray(saved), all: listed(saved, home()) })) };
     this.matches = new Matches();
     this.dressed = 0;
     this.gathered = 0;
@@ -195,7 +198,7 @@ export default class GlassSidebar extends View {
     if (this.part !== "top") {
       this.look(cx);
       cx.timer.every(LOOK, cx => {
-        if (this.strays()) cx.notify();
+        if (this.behind() || this.strays()) cx.notify();
         this.look(cx);
         this.pull(cx);
         if (this.part === "list") this.start(cx);
@@ -214,6 +217,10 @@ export default class GlassSidebar extends View {
         cx.notify();
       }
     });
+  }
+
+  behind() {
+    return window()?.visible !== false && Date.now() - this.drewAt >= MINUTE;
   }
 
   look(cx) {
@@ -437,10 +444,8 @@ export default class GlassSidebar extends View {
   }
 
   clonesShown() {
-    const saved = shared(CLONES), userHome = home(), text = this.typed.trim().toLowerCase();
-    const all = clonesOf(saved).map(c => ({ ...c, name: plain(c.name, 120), place: plain(tildeOf(c.path, userHome), 300) }))
-      .sort((a, b) => a.name.localeCompare(b.name) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    return { ready: Array.isArray(saved), all, shown: all.filter(c => !text || c.name.toLowerCase().includes(text) || c.place.toLowerCase().includes(text)) };
+    const text = this.typed.trim().toLowerCase(), { ready, all } = this.kept.picked.of(stampOf(CLONES), () => shared(CLONES));
+    return { ready, all, shown: all.filter(c => !text || c.name.toLowerCase().includes(text) || c.place.toLowerCase().includes(text)) };
   }
 
   shutPicker() {
@@ -1309,8 +1314,11 @@ export default class GlassSidebar extends View {
   render() {
     const t = grounded(theme());
     if (this.part === "top") return this.top(t);
-    if (this.part === "list") return collapsed(layout()) ? this.railView(t) : this.list(t);
-    if (this.part === "peek") return this.peekView(t);
+    if (this.part === "list" || this.part === "peek") {
+      const now = Date.now(), drawn = this.part === "peek" ? this.peekView(t) : collapsed(layout()) ? this.railView(t) : this.list(t);
+      this.drewAt = now;
+      return drawn;
+    }
     if (this.part === "ask") return this.askView(t);
     if (this.part === "clones") return this.pickerView(t);
     return div();

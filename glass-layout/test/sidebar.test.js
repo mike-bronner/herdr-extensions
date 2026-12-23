@@ -8240,7 +8240,8 @@ test("save writes a saved value and moves only that key's stamp, and a missing o
   assert.equal(stampOf(SEARCH), 5);
   assert.equal(stampOf(PULLS), 0);
   assert.equal(stampOf(DETAILS), 0);
-  for (const broken of [null, [], "stamps", 7, { [SEARCH]: 1.5 }]) assert.equal(stampOf(SEARCH, broken), 0, JSON.stringify(broken));
+  for (const broken of [null, [], "stamps", 7, { [SEARCH]: 1.5 }, { [SEARCH]: -1 }, { [SEARCH]: Number.MAX_SAFE_INTEGER }, { [SEARCH]: 2 ** 53 }]) assert.equal(stampOf(SEARCH, broken), 0, JSON.stringify(broken));
+  assert.equal(stampOf(SEARCH, { [SEARCH]: Number.MAX_SAFE_INTEGER - 1 }), Number.MAX_SAFE_INTEGER - 1);
   saveShared(PULLS, { a: 1 });
   assert.equal(stampOf(PULLS), 1);
   assert.equal(stampOf(SEARCH), 5);
@@ -8437,6 +8438,7 @@ test("a git or worktree read that finds what the sidebar already knows asks for 
   const wrote = writes.length, read = looks.length;
   for (const n of [1, 2]) {
     Date.now = () => NOW + n * RETRY;
+    draw(view);
     await tick();
   }
   assert.ok(looks.slice(read).some(([, args]) => args[0] === "worktree"));
@@ -8447,10 +8449,88 @@ test("a git or worktree read that finds what the sidebar already knows asks for 
   assert.equal(view.gathered, gathered);
   repos["/r/shop/other"] = { top: "/wt/shop/other", dir: "/r/shop/.git/worktrees/other", common: "/r/shop/.git", head: "refs/heads/other" };
   Date.now = () => NOW + 3 * RETRY;
+  draw(view);
+  assert.equal(view.gathered, gathered);
   await tick();
   assert.ok(asked > 0);
   draw(view);
   assert.equal(view.gathered, gathered + 1);
+});
+
+test("with nothing else changing, a shown age reads its new value after a minute through at most one redraw a minute, and no redraw comes while the window is hidden", async () => {
+  const { view, tick, cx } = await mount();
+  await tick();
+  draw(view);
+  const id = AGENT("p1"), shown = () => textsIn(globalThis.logs.get(id));
+  assert.ok(shown().includes(age(5 * 60000)), JSON.stringify(shown()));
+  let asked = 0;
+  cx.notify = () => { asked++; };
+  Date.now = () => NOW + 30000;
+  await tick();
+  assert.equal(asked, 0);
+  Date.now = () => NOW + 60000;
+  await tick();
+  assert.equal(asked, 1);
+  draw(view);
+  await tick();
+  assert.equal(asked, 1);
+  assert.ok(shown().includes(age(6 * 60000)), JSON.stringify(shown()));
+  shownWindow = { ...shownWindow, visible: false };
+  Date.now = () => NOW + 5 * 60000;
+  await tick();
+  assert.equal(asked, 1);
+  shownWindow = { ...shownWindow, visible: true };
+  await tick();
+  assert.equal(asked, 2);
+});
+
+test("the clone picker reads, cleans and sorts the saved clones only when their count moved, and shows a later save", async () => {
+  freshCopies();
+  const clone = (name) => ({ path: `/Users/m/${name}`, common: `/Users/m/${name}/.git`, name, remotes: [] });
+  save(CLONES, [clone("web"), clone("api")]);
+  const { view } = await mount("clones");
+  draw(view);
+  const seen = savedReads([CLONES]);
+  draw(view);
+  draw(view);
+  assert.deepEqual(seen, []);
+  assert.deepEqual(globalThis.texts.filter(([id]) => /^clone-\d+-name$/.test(id ?? "")).map(([, t]) => t), ["api", "web"]);
+  save(CLONES, [clone("web"), clone("api"), clone("blog")]);
+  draw(view);
+  draw(view);
+  assert.deepEqual(seen, [CLONES]);
+  assert.deepEqual(globalThis.texts.filter(([id]) => /^clone-\d+-name$/.test(id ?? "")).map(([, t]) => t), ["api", "blog", "web"]);
+});
+
+test("a branch change in a folder that holds a pane asks for a redraw once git reads it, and the next draw has the checkout on the new branch", async () => {
+  const { view, tick, cx } = await mount();
+  await tick();
+  draw(view);
+  let asked = 0;
+  cx.notify = () => { asked++; };
+  repos["/wt/shop/feature"].head = "refs/heads/other";
+  livePanes = livePanes.map((p) => (p.cwd === "/wt/shop/feature" ? { ...p, branch: "other" } : p));
+  draw(view);
+  await tick();
+  assert.equal(asked, 1);
+  draw(view);
+  assert.equal(view.data().data.checkouts.find((e) => e.checkout.id === TREE).checkout.branch, "other");
+});
+
+test("a sidebar whose saved state holds no counts, a damaged count or one too large to raise draws what is saved and shows each later save", async () => {
+  for (const stamps of [undefined, "broken", { [SEARCH]: -3 }, { [SEARCH]: 1.5 }, { [SEARCH]: Number.MAX_SAFE_INTEGER }, { [SEARCH]: 2 ** 53 }]) {
+    store.clear();
+    store.set(SEARCH, loaded(3));
+    if (stamps !== undefined) store.set(STAMPS, stamps);
+    const { view } = await mount();
+    draw(view);
+    assert.ok(textsIn(globalThis.logs.get(away(1001))).includes("Saved 1001"), JSON.stringify(stamps));
+    for (const name of ["Renamed", "Again"]) {
+      saveShared(SEARCH, loaded(3, (i) => ({ title: `${name} ${i}` })));
+      draw(view);
+      assert.ok(textsIn(globalThis.logs.get(away(1001))).includes(`${name} 1`), `${JSON.stringify(stamps)} ${name}`);
+    }
+  }
 });
 
 test("the list draws about the same number of cards in full with 300 loaded pull requests as with 30, all of them from what is on screen", async () => {
@@ -10906,6 +10986,11 @@ test("an error inside one pull request's review threads leaves its thread count 
   assert.equal(read({ ...one(7), reviewThreads: { totalCount: 2, nodes: [null, { isResolved: true }] } })[urlOf(7)].threads, null);
   assert.equal(read(one(7), [{ path: ["p0", "starters", "nodes", 0, "comments"] }])[urlOf(7)].addressed, null);
   assert.equal(read(one(7), [{ path: ["p0", "headRef", "compare"] }])[urlOf(7)].behind, null);
+  const beside = read(one(7), [{ message: "boom", path: ["p0", "reviewThreads", "nodes", 1, "comments"] }]);
+  assert.deepEqual([beside[urlOf(7)].threads, beside[urlOf(7)].behind, beside[urlOf(7)].addressed], [null, 2, ["ada"]]);
+  const whole = read(one(7), [{ message: "boom", path: ["p0"] }]);
+  assert.deepEqual(whole[urlOf(7)], { threads: null, behind: null, addressed: null, facts: null });
+  assert.deepEqual(whole[urlOf(8)], clean[urlOf(8)]);
   const pathless = read(one(7), [{ message: "Something went wrong" }]);
   for (const url of [urlOf(7), urlOf(8)]) assert.deepEqual(pathless[url], { threads: null, behind: null, addressed: null, facts: null }, url);
 });
