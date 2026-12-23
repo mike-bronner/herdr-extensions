@@ -150,7 +150,7 @@ function render(setup) {
 const bad = (value) => value === null || value === undefined || (typeof value === "number" && !Number.isFinite(value));
 const badCalls = () => globalThis.chatRecord.calls.filter(([name, ...args]) => name !== "when" && args.some(bad));
 const called = (name) => globalThis.chatRecord.calls.some(([n]) => n === name);
-const childTexts = () => globalThis.chatRecord.calls.filter(([name, arg]) => name === "child" && typeof arg === "string").map(([, arg]) => arg);
+const childTexts = () => globalThis.chatRecord.calls.flatMap(([name, arg, text]) => (name === "child" && typeof arg === "string" ? [arg] : name === "markdown" ? [text] : []));
 
 test("the full panel renders every part with no null value, so the null cases below reach the same calls", () => {
   render({ zoomed: true, text: "/", extra: { typing: { id: "toolu_1", q: 0 } } });
@@ -335,7 +335,7 @@ function drawCalls({ list = calls(), open: opened = [], chat = {} } = {}) {
   return { view, byId, inRow };
 }
 
-const textIn = (node) => descendants(node).flatMap((each) => each.kids.filter((kid) => typeof kid === "string")).join("\n");
+const textIn = (node) => descendants(node).flatMap((each) => [...(each.kind === "markdown" ? [each.args[1]] : []), ...each.kids.filter((kid) => typeof kid === "string")]).join("\n");
 
 test("a finished call row carries a success mark and its run time, and one with no timing carries the mark alone", () => {
   const { inRow } = drawCalls();
@@ -915,4 +915,143 @@ test("on the Glass themes' clear background the enabled send button's icon is op
     assert.match(icon, /^#[0-9a-f]{6}$/i, glass.background);
     assert.ok(contrast(icon, button) >= 3, `${glass.background}: ${icon} on ${button}`);
   }
+});
+
+const textViews = (node) => descendants(node).filter((each) => each.kind === "markdown");
+const pick = (view, text, cx) => view.calls.find(([name]) => name === "on_selection_change")[1](text === undefined ? null : { text }, cx);
+const byIdOf = (root) => new Map(descendants(root).flatMap((node) => node.ids.map((id) => [id, node])));
+
+function messageViews() {
+  const { view } = open({ cards: [] });
+  const shown = textViews(view.render());
+  const { byId } = drawCalls();
+  const failure = textViews(byId.get("failure-c-bad"));
+  const next = (id) => ({ id, kind: "prompt", display: "expanded", summary: "Next", detail: "Next" });
+  const list = [
+    next("p-a"), { id: "k-x", kind: "thinking", display: "folded", summary: "Think", detail: "Hmm *so*", status: "done" },
+    next("p-b"), { id: "b-x", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls", description: "List *it*" }, result: "a\nb", status: "done" },
+    next("p-c"), { id: "a-code", kind: "reply", display: "expanded", summary: "Code", detail: "Look:\n\n```js\nx()\n```" },
+  ];
+  const { byId: more } = drawCalls({ list, open: ["k-x", "b-x"] });
+  const extra = ["row-k-x", "row-b-x", "row-a-code"].flatMap((id) => textViews(more.get(id)));
+  const { view: ended } = open({ cards: [] });
+  ended.chat = { ...ended.chat, end: { kind: "ended", reason: "exit", unsent: [] }, resume: { failure: { error: "state" } } };
+  return [...shown, ...failure, ...extra, ...textViews(ended.render())];
+}
+
+test("every message text view, from replies, code, prompts, thinking, tool details, errors and notices, is selectable and copies exactly the settled selection", () => {
+  const views = messageViews();
+  const ids = views.map((each) => each.args[0]);
+  for (const prefix of ["md-u1", "md-a1", "md-g1/g1a", "code-md-a-code", "detail-md-b-x", "plain-md-k-x-", "pair-md-h1-", "error-md-e1", "failure-md-c-bad", "chat-composer-note-md", "chat-ended-reason-md", "chat-ended-note-md"]) assert.ok(ids.some((id) => id.startsWith(prefix)), `${prefix} in ${JSON.stringify(ids)}`);
+  for (const each of views) {
+    assert.ok(each.calls.some(([name, value]) => name === "selectable" && value === true), each.args[0]);
+    const cx = clipboard();
+    pick(each, "  two words\nand a line ", cx);
+    assert.deepEqual(cx.copied, ["  two words\nand a line "], each.args[0]);
+  }
+});
+
+test("a cleared or blank selection leaves the clipboard alone", () => {
+  for (const each of messageViews()) {
+    const cx = clipboard();
+    for (const text of [undefined, "", "   ", "\n\t"]) pick(each, text, cx);
+    pick(each, { not: "text" }, cx);
+    assert.deepEqual(cx.copied, [], each.args[0]);
+  }
+});
+
+test("with Herdr's copy_on_select off a selection copies nothing, and with it on, unset or settings unreadable it copies", () => {
+  const cases = [[{ copy_on_select: false }, []], [{ copy_on_select: true }, ["word"]], [{ zoom: 1 }, ["word"]], [null, ["word"]]];
+  for (const [settings, copied] of cases) {
+    reset({ settings: () => settings });
+    const views = messageViews();
+    assert.ok(views.length > 0);
+    for (const each of views) {
+      const cx = clipboard();
+      pick(each, "word", cx);
+      assert.deepEqual(cx.copied, copied, `${JSON.stringify(settings)} ${each.args[0]}`);
+    }
+  }
+});
+
+test("text that was plain is drawn from its own text unchanged, with its old size, color and monospace kept around it", async () => {
+  const { literal } = await import("../mods/agent-chat/panel.js");
+  const list = [
+    { id: "e-x", kind: "error", display: "expanded", summary: "Bad", detail: "API *error* <500>" },
+    { id: "k-x", kind: "thinking", display: "folded", summary: "Think", detail: "# not a heading\n    indented `code`", status: "done" },
+    { id: "h-x", kind: "hook", display: "folded", summary: "Hook", event: "Stop", name: "_x_", type: "command", exitCode: 0, output: "- out" },
+  ];
+  const { byId } = drawCalls({ list, open: ["k-x", "h-x"] });
+  const text = (id) => textViews(byId.get(id)).map((each) => each.args[1]);
+  assert.deepEqual(text("row-e-x"), [literal("API *error* <500>")]);
+  assert.deepEqual(text("detail-k-x"), [literal("# not a heading\n    indented `code`")]);
+  assert.ok(text("detail-h-x").includes(literal("_x_")) && text("detail-h-x").includes(literal("- out")), JSON.stringify(text("detail-h-x")));
+  const error = descendants(byId.get("row-e-x")).find((node) => node.calls.some(([name, value]) => name === "text_color" && value === fullTheme.blocked));
+  assert.ok(error.calls.some(([name, value]) => name === "text_size" && value === 13));
+  assert.ok(textViews(error).every((each) => each.calls.some(([name, value]) => name === "text_size" && value === 13)));
+  const mono = descendants(byId.get("detail-k-x")).find((node) => node.calls.some(([name, value]) => name === "font_family" && value === "monospace"));
+  assert.ok(mono && textViews(mono).length === 1, "the thinking text stays in its monospace box");
+});
+
+test("a prompt is still drawn as typed, never through the plain-text escape", () => {
+  const typed = "Use **bold** and `code` # here";
+  const list = [{ id: "p-x", kind: "prompt", display: "expanded", summary: "Use", detail: typed }];
+  const { byId } = drawCalls({ list });
+  assert.deepEqual(textViews(byId.get("you-p-x")).map((each) => each.args[1]), [typed]);
+});
+
+test("the message box and other text fields carry no selection copy", () => {
+  const { view } = open({ cards: [], text: "draft" });
+  const nodes = descendants(view.render());
+  const fields = nodes.filter((node) => node.kind === "Input" || node.kind === "Textarea");
+  assert.ok(fields.length > 0);
+  for (const field of fields) assert.ok(!descendants(field).some((node) => node.calls.some(([name]) => name === "on_selection_change")), field.kind);
+  const box = byIdOf(view.render()).get("chat-compose-field");
+  assert.ok(box && textViews(box).length === 0, "nothing in the message box is a selectable text view");
+});
+
+function dragSetup() {
+  const list = [{ id: "c-sh", kind: "tool", display: "folded", name: "Bash", summary: "Bash: ls", input: { command: "ls" }, result: "a\nb", status: "done" }];
+  const { view, byId } = drawCalls({ list, open: ["c-sh"] });
+  const handler = (id, name) => byId.get(id).calls.filter(([n]) => n === name).at(-1).at(-1);
+  const cx = { ...context(), ...clipboard() };
+  return {
+    view,
+    down: (x, y) => handler("row-c-sh", "on_mouse_down")({ button: "left", click_count: 1, position: { x, y }, modifiers: {} }, cx),
+    move: (x, y, pressed = "left") => handler("chat-wheel", "on_window_mouse_move")({ position: { x, y }, local_position: { x, y }, modifiers: {}, ...(pressed ? { pressed_button: pressed } : {}) }, cx),
+    click: () => handler("row-c-sh", "on_click")({ click_count: 1, modifiers: {} }, cx),
+    open: () => view.state.open?.has("c-sh") === true,
+  };
+}
+
+test("a drag that selects text in a row does not fold, select or toggle the row, and the next plain click does", () => {
+  const drag = dragSetup();
+  drag.view.state = { ...drag.view.state, selected: null };
+  drag.down(10, 10);
+  drag.move(30, 12);
+  drag.click();
+  assert.ok(drag.open(), "the drag left the row open");
+  assert.equal(drag.view.state.selected, null, "the drag selected no row");
+  drag.down(10, 10);
+  drag.click();
+  assert.ok(!drag.open(), "a plain click folds it as before");
+  assert.equal(drag.view.state.selected, "c-sh");
+});
+
+test("a press with a small jitter, a move with no button held, or a click with no press seen still acts as a click", () => {
+  for (const steps of [(d) => { d.down(10, 10); d.move(12, 11); }, (d) => { d.down(10, 10); d.move(60, 60, null); }, (d) => { d.move(60, 60); }]) {
+    const drag = dragSetup();
+    steps(drag);
+    drag.click();
+    assert.ok(!drag.open(), steps.toString());
+  }
+});
+
+test("a drag that ended outside the row does not swallow the next press's click", () => {
+  const drag = dragSetup();
+  drag.down(10, 10);
+  drag.move(200, 200);
+  drag.down(10, 10);
+  drag.click();
+  assert.ok(!drag.open());
 });

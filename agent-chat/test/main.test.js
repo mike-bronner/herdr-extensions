@@ -53,7 +53,9 @@ const stubs = {
     export const TextareaState = { new: (options) => globalThis.host.textarea(options) };
     export const ScrollHandle = { new: () => globalThis.scroll };
     export const Scrollbar = { vertical: (name) => { const el = make(); el.id("scrollbar:" + name); return el; } };
-    export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); return make(); } };`,
+    const LITERAL = /^(error|failure|pair|plain)-md-|^chat-(composer-note|ended-(reason|note))-md$/;
+    const readable = (text) => text.replace(/\\\\([!-/:-@[-\`{-~\\n])|&#32;|&#9;/g, (whole, mark) => mark ?? (whole === "&#9;" ? "\\t" : " "));
+    export const TextView = { markdown: (id, text) => { globalThis.markdown.push([id, text]); const el = make(); if (LITERAL.test(id)) el.child(readable(text)); return el; } };`,
   herdr: ["agents", "appHome", "checking", "closeOverlay", "exec", "focused", "hc", "home", "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "pickFiles", "playSound", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "window", "writeTextFile"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
   websocket: `export const WebSocket = { connect: (...a) => (globalThis.host?.connect ? globalThis.host.connect(...a) : Promise.reject(new Error("no socket in this test"))) };`,

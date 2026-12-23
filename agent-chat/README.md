@@ -70,6 +70,18 @@ that contract.
     the clipboard, without the fence. A shell command and its output each
     have their own, and output copies whole even when it shows cut. The
     button says "Copied", with a check icon, for a moment.
+  - Text you can read in a message can be highlighted: your prompts,
+    Claude's replies, code blocks, thinking, a tool call's details,
+    errors, and the notices above the message box and in the Ended bar.
+    When a selection settles, its text goes on the clipboard, as in a
+    Herdr terminal. Herdr's `copy_on_select` setting turns this off when
+    set to `false`. A blank or cleared selection leaves the clipboard as
+    it was. The message box and the other fields you type in copy
+    nothing when you highlight in them, so a paste can still replace
+    what you selected.
+  - A drag that highlights text does not count as a click on its row,
+    so it does not fold, open or select the row. A plain click still
+    does.
   - A shell line you ran from the pane says whether it worked, its exit
     code when it failed, and how long it ran. A shell line read back from
     the session's history shows no outcome, because the history does not
