@@ -72,11 +72,14 @@ export function priceOf(agent, model) {
 
 export function estimate(rows) {
   const unpriced = new Map();
+  const known = new Map();
   const priced = rows.map((r) => {
     if (r.recordedCost !== null) return { ...r, cost: r.recordedCost, costSource: "recorded" };
-    const p = priceOf(r.agent, r.model);
+    const key = `${r.agent}\n${r.model}`;
+    if (!known.has(key)) known.set(key, priceOf(r.agent, r.model));
+    const p = known.get(key);
     if (!p) {
-      unpriced.set(`${r.agent}\n${r.model}`, { agent: r.agent, model: r.model });
+      unpriced.set(key, { agent: r.agent, model: r.model });
       return { ...r, cost: null, costSource: null };
     }
     const cost = (r.input * p[0] + r.output * p[1] + r.cacheRead * p[2] + r.cacheWrite * p[3] + r.cacheWriteLong * p[4]) / MTOK;

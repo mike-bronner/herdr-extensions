@@ -1,9 +1,11 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { openOverlay, closeOverlay, props, settings, machines, theme, checking } from "herdr";
+import { openOverlay, closeOverlay, props, settings, machines, theme, checking, run } from "herdr";
 import { machineList, grounded } from "./usage.js";
 import { gather } from "./accounts.js";
 import { limitsTab } from "./limits.js";
+import { projectsTab } from "./projects.js";
+import { want, wake, RANGES } from "./history.js";
 
 export const CHANGED = "usage.changed";
 export const live = { copies: new Map(), windows: new Set() };
@@ -19,12 +21,14 @@ const later = (text) => (t) => [div().id("usage-window-later").text_color(t.mute
 
 export const TABS = [
   { id: "limits", label: "Limits", body: limitsTab },
-  { id: "projects", label: "Projects", body: later("Project figures are not available yet.") },
+  { id: "projects", label: "Projects", body: projectsTab, history: true },
   { id: "trends", label: "Trends", body: later("Trend figures are not available yet.") },
 ];
 
 let chosen = TABS[0].id;
+let span = 30;
 
+const rangeKey = (days) => `range-${days}`;
 const zoomOf = () => Number(settings()?.zoom) || 1;
 const columnsOf = (width) => (width !== null && width < ONE_COLUMN ? 1 : 2);
 
@@ -47,7 +51,7 @@ function newest(states) {
 export class UsageWindow {
   constructor(cx) {
     this.focus = cx.focus_handle();
-    this.handles = Object.fromEntries([...TABS.map((x) => x.id), "close"].map((k) => [k, cx.focus_handle()]));
+    this.handles = Object.fromEntries([...TABS.map((x) => x.id), ...RANGES.map(rangeKey), "close"].map((k) => [k, cx.focus_handle()]));
     this.scroll = ScrollHandle.new();
     this.width = null;
     this.tall = 0;
@@ -56,7 +60,11 @@ export class UsageWindow {
     if (checking()) return;
     if (this.id) live.windows.add(this.id);
     this.focus.focus();
-    cx.timer.every(MINUTE, (cx) => cx.notify());
+    this.ask();
+    cx.timer.every(MINUTE, (cx) => {
+      this.ask();
+      cx.notify();
+    });
   }
 
   tab() {
@@ -66,6 +74,7 @@ export class UsageWindow {
   select(id) {
     if (id === chosen) return;
     chosen = id;
+    this.ask();
     this.tall = 0;
     this.scroll.scroll_to_item(1);
   }
@@ -105,12 +114,25 @@ export class UsageWindow {
     this.scroll.scroll_to_item(1 + (pick >= 0 ? pick : by > 0 ? tops.length - 1 : 0));
   }
 
+  pickRange(days) {
+    span = days;
+  }
+
+  stepRange(by) {
+    const next = RANGES[(RANGES.indexOf(span) + by + RANGES.length) % RANGES.length];
+    this.pickRange(next);
+    this.handles[rangeKey(next)].focus();
+  }
+
   key(e, cx) {
     const k = e.key;
     const focusedTab = TABS.find((x) => this.handles[x.id].is_focused());
+    const focusedRange = this.tab().history ? RANGES.find((d) => this.handles[rangeKey(d)].is_focused()) : undefined;
     if (k === "escape") this.close();
     else if ((k === "enter" || k === "space") && focusedTab) this.select(focusedTab.id);
+    else if ((k === "enter" || k === "space") && focusedRange) this.pickRange(focusedRange);
     else if ((k === "enter" || k === "space") && this.handles.close.is_focused()) this.close();
+    else if ((k === "left" || k === "right") && focusedRange) this.stepRange(k === "left" ? -1 : 1);
     else if (k === "left" || k === "right") this.step(k === "left" ? -1 : 1);
     else if (k === "down" || k === "up") this.move(k === "down" ? STEP : -STEP);
     else if (k === "pagedown" || k === "pageup") this.move((k === "pagedown" ? 1 : -1) * Math.max(STEP, this.scroll.viewport_size().height - STEP));
@@ -142,6 +164,31 @@ export class UsageWindow {
       }));
   }
 
+  rangeBar(t) {
+    return h_flex().id("usage-window-range").flex_none().p(2).gap(2).rounded(8).bg(t.foreground + "0f")
+      .role("radio_group").accessibility_label("Days shown")
+      .children(RANGES.map((d, i) => {
+        const on = d === span;
+        const handle = this.handles[rangeKey(d)];
+        return div().id(`usage-window-range-${d}`).h(22).px(11).flex().items_center().rounded(6).border(1)
+          .border_color(this.ring(t, handle)).text_size(12)
+          .track_focus(handle).tab_index(TABS.length + 1 + i)
+          .role("radio_button").aria_selected(on).set_position(i + 1, RANGES.length).accessibility_label(`Last ${d} days`)
+          .cursor_pointer()
+          .when(on, (el) => el.bg(t.raised ?? t.background).font_medium().text_color(t.foreground))
+          .when(!on, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+          .on_click((_e, cx) => { this.pickRange(d); cx.notify(); })
+          .child(`${d} days`);
+      }));
+  }
+
+  ask() {
+    if (checking() || this.closed || !this.tab().history) return;
+    const now = Date.now();
+    want(now);
+    if (wake(machineList(machines()), now)) run("usage.scan");
+  }
+
   closeButton(t) {
     return div().id("usage-window-close").flex_none().size(24).rounded_full().border(1).border_color(this.ring(t, this.handles.close))
       .flex().items_center().justify_center().text_size(12).text_color(t.muted).bg(t.foreground + "0f")
@@ -156,8 +203,9 @@ export class UsageWindow {
     const t = grounded(theme());
     const now = Date.now();
     const tab = this.tab();
-    const v = gather(newest([...live.copies.values()]), machineList(machines()), now);
-    const rows = tab.body(t, { v, now, columns: columnsOf(this.width) });
+    const list = machineList(machines());
+    const v = gather(newest([...live.copies.values()]), list, now);
+    const rows = tab.body(t, { v, now, list, columns: columnsOf(this.width), range: { days: span, control: () => this.rangeBar(t) } });
     const head = h_flex().id("usage-window-head").flex_none().h(52).px(16).items_center().border_b(1).border_color(t.border)
       .child(div().id("usage-window-title").flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).role("heading").child("Usage"))
       .child(this.tabs(t))

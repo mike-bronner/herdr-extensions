@@ -7,6 +7,8 @@ import {
 } from "./usage.js";
 import { heatOf, tones, figuresOf, known, limitName, limitReset, logoOf, gather, creditsParts, creditsColor, summary, tintOf } from "./accounts.js";
 import { CHANGED, live, UsageWindow, openWindow } from "./window.js";
+import { runScan } from "./scan.js";
+import { due, begin, settle, sinceOf, readable, refresh } from "./history.js";
 
 const STORE = "machines";
 export const RINGS = "usage.rings";
@@ -57,6 +59,7 @@ export default class Usage extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
+        if (command === "scan") this.scan(cx);
         if (command !== "window") continue;
         this.openWindow();
         cx.notify();
@@ -129,6 +132,7 @@ export default class Usage extends View {
       this.probe(m.name, cx);
       changed = true;
     }
+    this.scan(cx);
     const seen = `${Math.floor(now / 60_000)} ${JSON.stringify(list)}`;
     if (seen !== this.seen) changed = true;
     this.seen = seen;
@@ -150,6 +154,35 @@ export default class Usage extends View {
       this.settle(key, outcome, Date.now());
       cx.notify();
     });
+  }
+
+  scan(cx) {
+    if (checking()) return;
+    const now = Date.now();
+    refresh(now);
+    let started = false;
+    for (const m of readable(machineList(machines()))) {
+      const key = keyOf(m.name);
+      if (!due(key, now)) continue;
+      const turn = begin(key, now);
+      started = true;
+      cx.spawn(async (cx) => {
+        let script = null;
+        try {
+          script = await readTextFile(`${appHome()}/mods/usage/scan.py`);
+        } catch {
+          script = null;
+        }
+        const outcome = await runScan({ exec, script, on: m.name, since: sinceOf(now) });
+        if (settle(key, turn, outcome, Date.now())) this.changed();
+        cx.notify();
+      });
+    }
+    if (started) this.changed();
+  }
+
+  changed() {
+    setShared(CHANGED, (Number(shared(CHANGED)) || 0) + 1);
   }
 
   settle(key, outcome, now) {
@@ -334,7 +367,7 @@ export default class Usage extends View {
     const text = JSON.stringify(this.state);
     if (text === this.sent) return;
     this.sent = text;
-    setShared(CHANGED, (Number(shared(CHANGED)) || 0) + 1);
+    this.changed();
   }
 
   render(cx) {

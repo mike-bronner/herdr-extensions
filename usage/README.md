@@ -112,22 +112,57 @@ round close button, or a click beside it closes it. Its content scrolls.
   other machine's reason. Then one block per limit: its name and percent, a
   bar in the limit's color, and when it resets. Credits come last. Figures
   kept from an earlier check show fainter.
-- **Projects and Trends:** a line that says their figures are not available
-  yet.
+- **Projects:** what each project cost over the last 7, 30 or 90 days, from
+  the agents' own records (see Usage history below). Choose the range at the
+  top.
+  - One card per project, most expensive first: its name, working time,
+    tokens in and out, and estimated cost.
+  - Tokens in include cached tokens: cache reads and cache writes.
+  - The bar splits the cost by model. All bars share one scale, so the
+    longest bar is the most expensive project.
+  - Under the bar each model is named with its cost. A model keeps its color
+    in every project: oranges for Claude Code, blues for Codex, green for
+    OpenCode. Models past the first three Claude, two Codex or one OpenCode
+    model are grey.
+  - Two folders with the same name on one machine are two cards, each named
+    with enough of its parent folders to tell them apart, such as `a/shop`
+    and `b/shop`.
+  - One folder of a name on each machine is one card, even under different
+    folders. When one machine has several folders of that name, a folder on
+    another machine joins the one whose path ends the same way, the same
+    full path first, and stays its own card when only the name matches. No
+    two cards share a name.
+  - A model without a list price is named and shown as "no price". When an
+    agent recorded a cost for part of its use, that part counts and shows
+    with a "+". A cost that leaves anything out ends in "+".
+  - A line names each machine that is being read, that failed, or that Herdr
+    cannot reach, each agent folder that could not be read, and a read that
+    ran out of time, with what to do. When the figures are incomplete, an
+    empty range says so.
+- **Trends:** a line that says its figures are not available yet.
 - **Keyboard:** the window takes the keyboard when it opens. Tab moves
   between the tabs and the close button, and Enter or Space uses the one in
-  focus. Left and Right change the tab. Up and Down scroll a short step and
-  Page Up and Page Down about a screen, from wherever the view stands, also
-  after a wheel scroll. Home and End go to the top and the bottom. Escape
-  closes the window. Each tab, the close button,
-  each card and each bar has a spoken label.
+  focus. Left and Right change the tab. On Projects, Tab also reaches the
+  range, and Left and Right on it change the range. Up and Down scroll a
+  short step and Page Up and Page Down about a screen, from wherever the
+  view stands, also after a wheel scroll. Home and End go to the top and the
+  bottom. Escape closes the window. Each tab, the close button, each card and
+  each bar has a spoken label.
 
 ## Usage history
 
 `scan.py` adds up token, time and cost figures from the records the agents
-keep on disk. Nothing shows them yet. The Usage window's Projects and Trends
-tabs, which will draw them, say their figures are not available yet.
+keep on disk. The Usage window's Projects tab draws them.
 
+- It runs only while the Projects tab shows, or up to 2 minutes after the
+  tab last asked, at most one read per machine at a time. The first read on a machine can take about a minute. Later reads
+  take about 2 seconds and read only what is new. While the tab is open it
+  looks for new history every 5 minutes, and shows the figures it has until
+  the new ones arrive.
+- The figures stay in memory while Herdr runs. Nothing that names a project
+  or a folder goes to the mod's storage or Herdr's shared state.
+- Not covered: usage older than 90 days, what your plan actually bills,
+  working time per model, and agents that keep no token records.
 - It reads Claude Code's and Codex's session logs and OpenCode's database.
   Cursor, GitHub Copilot, Grok, Kiro, Kimi and Pi keep no token records it
   can read.

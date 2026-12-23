@@ -37,6 +37,7 @@ register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 const { default: Usage } = await import("../mods/usage/main.js");
 const { REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, clock, heat } = await import("../mods/usage/usage.js");
 const { live } = await import("../mods/usage/window.js");
+const { reset: resetHistory, history, dayOf } = await import("../mods/usage/history.js");
 
 const SCRIPT = "#!/bin/sh\necho probe\n";
 const START = Date.parse("2026-11-29T12:00:00Z");
@@ -165,9 +166,12 @@ const grok = (overrides = {}) => ({
   ...overrides,
 });
 
+const SCANNER = "print('scan')\n";
+const FOUND = { claude: { status: "found", files: 1 }, codex: { status: "none", files: 0 }, opencode: { status: "none" } };
+const scanned = (rows, time = [], extra = {}) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 3, ok: true, host: "box", since: "2026-09-01", complete: true, agents: FOUND, rows, time, stats: { filesRead: 1, bytesRead: 1, pending: 0, ms: 5 }, ...extra }) });
 const answer = (accounts) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", os: "Darwin" }, generatedAt: "x", accounts }) });
 
-let now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites, overlays, commands, scrolled, area, sharedValues;
+let scans, scanReplies, now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites, overlays, commands, scrolled, area, sharedValues;
 
 function deferred() {
   let resolve, reject;
@@ -197,6 +201,9 @@ beforeEach(() => {
   scrolled = [];
   area = { y: 0, h: 0, c: 0 };
   sharedValues = [];
+  scans = [];
+  scanReplies = {};
+  resetHistory();
   live.copies.clear();
   live.windows.clear();
   globalThis.localStorage = {
@@ -206,11 +213,16 @@ beforeEach(() => {
   };
   globalThis.host = {
     exec: (command, args, options) => {
+      if (args?.[2] === "scan") {
+        scans.push({ command, args, options });
+        const reply = scanReplies[options?.on ?? ""] ?? scanned([]);
+        return typeof reply === "function" ? reply() : Promise.resolve(reply);
+      }
       calls.push({ command, args, options });
       const reply = replies[options?.on ?? ""] ?? answer([claude()]);
       return typeof reply === "function" ? reply() : Promise.resolve(reply);
     },
-    readTextFile: async (path) => (path === "/home/m/.config/herdr-app/mods/usage/probe.sh" ? SCRIPT : null),
+    readTextFile: async (path) => (path === "/home/m/.config/herdr-app/mods/usage/probe.sh" ? SCRIPT : path === "/home/m/.config/herdr-app/mods/usage/scan.py" ? SCANNER : null),
     appHome: () => "/home/m/.config/herdr-app",
     machines: () => listed,
     checking: () => isChecking,
@@ -2166,16 +2178,523 @@ test("the window follows the shared figures while it is open", async () => {
 });
 
 
-test("Projects and Trends can be chosen and say in one line that their figures are not available yet", async () => {
+test("Trends can be chosen and says in one line that its figures are not available yet", async () => {
   const { view, cx } = openWin();
-  pick(view, cx, "projects");
-  assert.deepEqual(call(byId(view, "usage-window-tab-projects"), "aria_selected"), ["aria_selected", true]);
-  assert.deepEqual(flat(byId(view, "usage-window-projects")), ["Project figures are not available yet."]);
   pick(view, cx, "trends");
+  assert.deepEqual(call(byId(view, "usage-window-tab-trends"), "aria_selected"), ["aria_selected", true]);
   assert.deepEqual(flat(byId(view, "usage-window-trends")), ["Trend figures are not available yet."]);
-  assert.deepEqual(call(byId(view, "usage-window-tab-projects"), "aria_selected"), ["aria_selected", false]);
   pick(view, cx, "limits");
 });
+
+const crow = (o = {}) => ({ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/shop", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, messages: 1, recordedCost: null, ...o });
+const scanFailed = (error) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 3, ok: false, error }) });
+const wakes = () => resized.filter((r) => r.name === "usage.scan").length;
+const minute = (win) => win.cx.timers.find((x) => x.ms === 60_000).handler(win.cx);
+
+async function projects() {
+  const block = await start();
+  const win = openWin();
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  return { block, win };
+}
+
+async function deliver(block, command = "scan") {
+  commands.shift()(command);
+  await block.cx.settle();
+}
+
+const cards = (view) => (byId(view, "proj-cards")?.kids ?? []).map((k) => flat(find(k, `${k.id}-name`))[0]);
+const spins = (node) => (typeof node === "string" ? false : node.calls.some(([k]) => k === "spin") || node.kids.some(spins));
+
+test("Projects asks the block once for a scan of each machine and shows one card per project, most expensive first, one project on two machines as one", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }, { name: "lab", layout: "loading" }];
+  scanReplies[""] = scanned([crow({ project: "/r/cheap", input: 1e6 }), crow({ project: "/Users/m/Developer/dear", input: 3e6 })], [{ day: dayOf(START), agent: "claude", project: "/r/cheap", seconds: 3600 }]);
+  scanReplies.studio = scanned([crow({ project: "/home/m/src/dear", input: 1e6 })]);
+  const { block, win } = await projects();
+  assert.equal(wakes(), 1);
+  assert.equal(scans.length, 0);
+  await deliver(block);
+  assert.deepEqual(scans.map((s) => s.options.on), [null, "studio"]);
+  for (const s of scans) {
+    assert.equal(s.command, "/bin/sh");
+    assert.equal(s.args[3], SCANNER);
+    assert.equal(s.args[s.args.indexOf("--since") + 1], dayOf(START, 89));
+  }
+  assert.deepEqual(cards(win.view), ["dear", "cheap"]);
+  win.view.render();
+  block.view.tick(block.cx);
+  await deliver(block);
+  assert.equal(scans.length, 2);
+  pick(win.view, win.cx, "limits");
+});
+
+test("no scan starts before the Projects tab is shown, and none after the window closes", async () => {
+  const block = await start();
+  const win = openWin();
+  pick(win.view, win.cx, "limits");
+  win.view.render();
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 0);
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  press(win.view, win.cx, "escape");
+  now += 3 * 60_000;
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 0);
+  pick(win.view, win.cx, "limits");
+});
+
+test("the block's own tick starts a wanted scan when the scan command does not reach it", async () => {
+  const { block, win } = await projects();
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 1);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a draw never waits on a scan: the tab says a scan runs, keeps the figures it has while a newer one runs, and picks up the new ones", async () => {
+  const { block, win } = await projects();
+  const first = deferred();
+  scanReplies[""] = () => first.promise;
+  await deliver(block);
+  assert.equal(byId(win.view, "proj-cards"), null);
+  assert.ok(spins(byId(win.view, "proj-notices")));
+  assert.equal(byId(win.view, "proj-empty"), null);
+  first.resolve(scanned([crow({ input: 1e6 })]));
+  await block.cx.settle();
+  assert.deepEqual(cards(win.view), ["shop"]);
+  assert.ok(!spins(win.view.render().node));
+  now += 5 * 60_000;
+  minute(win);
+  const second = deferred();
+  scanReplies[""] = () => second.promise;
+  await deliver(block);
+  assert.equal(scans.length, 2);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  assert.ok(spins(byId(win.view, "proj-notices")));
+  second.resolve(scanned([crow({ input: 1e6 }), crow({ project: "/r/new", input: 9e6 })]));
+  await block.cx.settle();
+  assert.deepEqual(cards(win.view), ["new", "shop"]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("closing the window, switching tabs or changing the range during a scan throws nothing and starts no second scan of the machine", async () => {
+  const { block, win } = await projects();
+  const running = deferred();
+  scanReplies[""] = () => running.promise;
+  await deliver(block);
+  call(byId(win.view, "usage-window-range-7"), "on_click")[1]({}, win.cx);
+  pick(win.view, win.cx, "limits");
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  press(win.view, win.cx, "escape");
+  await win.view.close();
+  const again = openWin("overlay-2");
+  pick(again.view, again.cx, "projects");
+  again.view.render();
+  block.view.tick(block.cx);
+  while (commands.length > 1) commands.shift()("scan");
+  await block.cx.settle();
+  assert.equal(scans.length, 1);
+  running.resolve(scanned([crow({ input: 1e6 })]));
+  await block.cx.settle();
+  call(byId(again.view, "usage-window-range-30"), "on_click")[1]({}, again.cx);
+  assert.deepEqual(cards(again.view), ["shop"]);
+  pick(again.view, again.cx, "limits");
+});
+
+test("a scan the block lost when it closed holds the machine until the scan's time is up, then a new one may start", async () => {
+  const { block, win } = await projects();
+  scanReplies[""] = () => new Promise(() => {});
+  await deliver(block);
+  await block.view.close();
+  now += 300_000;
+  minute(win);
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 1);
+  now += 60_000;
+  minute(win);
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 2);
+  pick(win.view, win.cx, "limits");
+});
+
+test("the range shows 7, 30 or 90 days, by click and by keyboard, and stays chosen for the next window", async () => {
+  scanReplies[""] = scanned([crow({ day: dayOf(START, 10), input: 1e6 }), crow({ day: dayOf(START, 40), project: "/r/old", input: 1e6 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view, cx } = win;
+  const group = byId(view, "usage-window-range");
+  assert.deepEqual(call(group, "role"), ["role", "radio_group"]);
+  assert.ok(call(group, "accessibility_label"));
+  for (const [i, d] of [7, 30, 90].entries()) {
+    const b = byId(view, `usage-window-range-${d}`);
+    assert.deepEqual(call(b, "role"), ["role", "radio_button"]);
+    assert.deepEqual(call(b, "set_position"), ["set_position", i + 1, 3]);
+    assert.ok(call(b, "accessibility_label"));
+    assert.ok(call(b, "track_focus"));
+    assert.ok(call(b, "tab_index"));
+  }
+  const selected = () => [7, 30, 90].filter((d) => call(byId(view, `usage-window-range-${d}`), "aria_selected")[1]);
+  assert.deepEqual(selected(), [30]);
+  assert.deepEqual(cards(view), ["shop"]);
+  call(byId(view, "usage-window-range-7"), "on_click")[1]({}, cx);
+  assert.deepEqual(selected(), [7]);
+  assert.deepEqual(cards(view), []);
+  assert.ok(byId(view, "proj-empty"));
+  cx.handles[4].focus();
+  press(view, cx, "right");
+  press(view, cx, "right");
+  assert.deepEqual(selected(), [90]);
+  assert.equal(cx.handles[6].focused, true);
+  assert.deepEqual(cards(view).sort(), ["old", "shop"]);
+  assert.ok(byId(view, "usage-window-projects"));
+  press(view, cx, "right");
+  assert.deepEqual(selected(), [7]);
+  cx.handles[5].focus();
+  press(view, cx, "enter");
+  assert.deepEqual(selected(), [30]);
+  cx.handles[6].focus();
+  press(view, cx, "space");
+  assert.deepEqual(selected(), [90]);
+  const next = openWin("overlay-3");
+  assert.equal(call(byId(next.view, "usage-window-range-90"), "aria_selected")[1], true);
+  call(byId(view, "usage-window-range-30"), "on_click")[1]({}, cx);
+  cx.handles[2].focus();
+  press(view, cx, "left");
+  assert.ok(byId(view, "usage-window-limits"));
+  assert.equal(cx.handles[1].focused, true);
+  pick(view, cx, "limits");
+});
+
+test("each card has a bar on one shared scale with one part per priced model, the same model alike in every card, and a legend naming every model", async () => {
+  scanReplies[""] = scanned([
+    crow({ project: "/r/a", input: 3e6 }),
+    crow({ project: "/r/a", agent: "codex", model: "gpt-6.2-sol", input: 1e6 }),
+    crow({ project: "/r/b", input: 1e6 }),
+    crow({ project: "/r/b", model: "claude-new-9", input: 5 }),
+  ]);
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view } = win;
+  const segs = (i) => byId(view, `proj-${i}-bar`).kids.map((k) => ({ w: parseFloat(call(k, "w")[1]), bg: call(k.kids[0], "bg")[1] }));
+  const a = segs(0);
+  const b = segs(1);
+  assert.equal(a.length, 2);
+  assert.equal(b.length, 1);
+  assert.ok(Math.abs(a[0].w + a[1].w - 100) < 1e-9);
+  assert.ok(Math.abs(b[0].w - a[0].w / 3 * (3e6 / 3e6) * (1e6 / 3e6) * 3) < 1e-9);
+  assert.equal(b[0].bg, a[0].bg);
+  assert.notEqual(a[1].bg, a[0].bg);
+  assert.equal(byId(view, "proj-1-models").kids.length, 2);
+  const { modelName } = await import("../mods/usage/projects.js");
+  assert.ok(flat(byId(view, "proj-1-model1")).join(" ").includes(modelName("claude", "claude-new-9")));
+  for (const id of ["proj-0", "proj-0-bar", "proj-0-model0", "proj-1-model1"]) assert.ok(call(byId(view, id), "accessibility_label"), id);
+  assert.deepEqual(call(byId(view, "proj-0"), "role"), ["role", "group"]);
+  assert.ok(flat(byId(view, "proj-notices")).join(" ").includes(modelName("claude", "claude-new-9")));
+  pick(view, win.cx, "limits");
+});
+
+test("a project whose models have no price draws no bar and is not shown as costing nothing", async () => {
+  scanReplies[""] = scanned([crow({ model: "mystery", input: 5 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  assert.equal(byId(win.view, "proj-0-bar"), null);
+  const { usd } = await import("../mods/usage/projects.js");
+  assert.ok(!flat(byId(win.view, "proj-0-cost")).join("").startsWith(usd(0)));
+  pick(win.view, win.cx, "limits");
+});
+
+test("a failed machine, an unreadable agent folder and a scan out of time are each named, by machine when there are several", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  scanReplies[""] = scanned([crow({ input: 1e6 })], [], { complete: false, agents: { ...FOUND, codex: { status: "partial", error: "unreadable", unreadable: 3, paths: ["/Users/m/.codex/sessions/x"], files: 9 } }, stats: { filesRead: 1, bytesRead: 1, pending: 4, ms: 5 } });
+  scanReplies.studio = scanFailed("no-python");
+  const { block, win } = await projects();
+  await deliver(block);
+  const notes = byId(win.view, "proj-notices").kids;
+  assert.equal(notes.length, 3);
+  for (const n of notes) assert.deepEqual(call(n, "role"), ["role", "status"]);
+  const { noticeText } = await import("../mods/usage/projects.js");
+  const text = notes.map((n) => flat(n).join(" "));
+  assert.deepEqual(text, [
+    noticeText({ kind: "agent", machine: null, agent: "codex", status: "partial", code: "unreadable", count: 3, path: "/Users/m/.codex/sessions/x" }, true).text,
+    noticeText({ kind: "pending", machine: null, files: 4 }, true).text,
+    noticeText({ kind: "failed", machine: "studio", code: "no-python", detail: null, kept: false }, true).text,
+  ]);
+  assert.ok(text[0].includes("/Users/m/.codex/sessions/x"));
+  assert.ok(text[2].includes("studio"));
+  assert.deepEqual(cards(win.view), ["shop"]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("every scanner failure code gets its own line, an unknown one still gets a line, and an OpenCode error names its path when it has one", async () => {
+  const { noticeText } = await import("../mods/usage/projects.js");
+  const codes = ["no-python", "old-python", "busy", "no-script", "unreachable", "exit", "no-output", "unknown-form", "bad-arguments", "something-new"];
+  const lines = codes.map((code) => noticeText({ kind: "failed", machine: null, code, detail: 3, kept: false }, false).text);
+  for (const line of lines) assert.ok(line.length > 0);
+  assert.equal(new Set(lines.slice(0, 6)).size, 6);
+  assert.ok(lines[5].includes("3"));
+  assert.notEqual(noticeText({ kind: "failed", machine: null, code: "busy", kept: true }, false).text, noticeText({ kind: "failed", machine: null, code: "busy", kept: false }, false).text);
+  for (const code of ["opencode-unreadable", "opencode-unknown-form"]) {
+    const n = { kind: "agent", machine: null, agent: "opencode", status: "error", code, count: 0 };
+    assert.ok(noticeText({ ...n, path: "/Users/m/.local/share/opencode/opencode.db" }, false).text.includes("/Users/m/.local/share/opencode/opencode.db"));
+    assert.ok(noticeText({ ...n, path: null }, false).text.length > 0);
+  }
+});
+
+test("with no usage in the range, Projects says so; before any read it does not", async () => {
+  const { block, win } = await projects();
+  assert.equal(byId(win.view, "proj-empty"), null);
+  await deliver(block);
+  assert.ok(byId(win.view, "proj-empty"));
+  assert.equal(byId(win.view, "proj-cards"), null);
+  pick(win.view, win.cx, "limits");
+});
+
+test("in a narrow window a card puts its name and cost on the first line and its time and tokens under them", async () => {
+  scanReplies[""] = scanned([crow({ input: 1e6 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view, cx } = win;
+  const direct = () => byId(view, "proj-0-head").kids.map((k) => k.id);
+  assert.ok(direct().includes("proj-0-cost"));
+  call(view.render().node, "on_size_change")[1]({ width: 480, height: 400 }, cx);
+  assert.ok(!direct().includes("proj-0-cost"));
+  const [top, under] = byId(view, "proj-0-head").kids;
+  assert.ok(find(top, "proj-0-name") && find(top, "proj-0-cost"));
+  assert.ok(find(under, "proj-0-time") && find(under, "proj-0-in") && find(under, "proj-0-out"));
+  assert.ok(call(byId(view, "proj-0-name"), "truncate"));
+  pick(view, cx, "limits");
+});
+
+test("no project name, folder or machine name reaches shared state or local storage", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  scanReplies[""] = scanned([crow({ project: "/Users/m/Developer/secret-shop", input: 1e6 })], [{ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/secret-shop", seconds: 60 }]);
+  scanReplies.studio = scanned([crow({ project: "/home/m/hidden-lab", input: 1e6 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  block.view.render();
+  assert.deepEqual(cards(win.view).sort(), ["hidden-lab", "secret-shop"]);
+  for (const secret of ["secret-shop", "hidden-lab", "/Users/m/Developer", "/home/m", "studio"]) assert.ok(!sharedValues.join("\n").includes(secret), `${secret} reached shared state`);
+  for (const secret of ["secret-shop", "hidden-lab", "/Users/m/Developer", "/home/m"]) assert.ok(![...store.values()].join("\n").includes(secret), `${secret} reached local storage`);
+  pick(win.view, win.cx, "limits");
+});
+
+test("Left on the range steps back and wraps from the first part to the last", async () => {
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view, cx } = win;
+  const selected = () => [7, 30, 90].filter((d) => call(byId(view, `usage-window-range-${d}`), "aria_selected")[1]);
+  cx.handles[5].focus();
+  press(view, cx, "left");
+  assert.deepEqual(selected(), [7]);
+  assert.equal(cx.handles[4].focused, true);
+  press(view, cx, "left");
+  assert.deepEqual(selected(), [90]);
+  assert.equal(cx.handles[6].focused, true);
+  assert.ok(byId(view, "usage-window-projects"));
+  call(byId(view, "usage-window-range-30"), "on_click")[1]({}, cx);
+  pick(view, cx, "limits");
+});
+
+test("the change count rises when a scan starts and again when it settles", async () => {
+  const { block, win } = await projects();
+  const running = deferred();
+  scanReplies[""] = () => running.promise;
+  const count = () => sharedWrites.filter((k) => k === "usage.changed").length;
+  const before = count();
+  await deliver(block);
+  assert.equal(count(), before + 1);
+  running.resolve(scanned([crow({ input: 1 })]));
+  await block.cx.settle();
+  assert.equal(count(), before + 2);
+  pick(win.view, win.cx, "limits");
+});
+
+test("after midnight the block's tick moves each range on by a day", async () => {
+  scanReplies[""] = scanned([crow({ day: dayOf(START, 6), input: 1e6 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  call(byId(win.view, "usage-window-range-7"), "on_click")[1]({}, win.cx);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  now += 86_400_000;
+  assert.deepEqual(cards(win.view), ["shop"]);
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.deepEqual(cards(win.view), []);
+  call(byId(win.view, "usage-window-range-30"), "on_click")[1]({}, win.cx);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("during herdr-app check the Projects tab starts no scan and changes no scan state", async () => {
+  isChecking = true;
+  const block = await start();
+  const win = openWin();
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.equal(scans.length, 0);
+  assert.equal(wakes(), 0);
+  assert.equal(history.wanted, 0);
+  assert.equal(history.machines.size, 0);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a card shows the project's own figures, and its spoken label carries them, with a priced, a partly priced and an unpriced model", async () => {
+  const { usd, tokens, hours, costText, spoken, modelName } = await import("../mods/usage/projects.js");
+  const { summarize } = await import("../mods/usage/history.js");
+  scanReplies[""] = scanned([
+    crow({ input: 1e6, output: 2000, cacheRead: 5e6, cacheWrite: 1000 }),
+    crow({ agent: "opencode", model: "free-model", recordedCost: 1.25, input: 10 }),
+    crow({ agent: "opencode", model: "free-model", input: 20 }),
+    crow({ model: "mystery", input: 30 }),
+  ], [{ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/shop", seconds: 5400 }]);
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view } = win;
+  const [p] = summarize([{ name: null, layout: "ready" }], 30).projects;
+  assert.equal(p.input, 1e6 + 5e6 + 1000 + 10 + 20 + 30);
+  assert.deepEqual(flat(byId(view, "proj-0-time")), [hours(5400)]);
+  assert.ok(flat(byId(view, "proj-0-in"))[0].startsWith(tokens(p.input)));
+  assert.ok(flat(byId(view, "proj-0-out"))[0].startsWith(tokens(2000)));
+  assert.deepEqual(flat(byId(view, "proj-0-cost")), [costText(p)]);
+  assert.ok(costText(p).startsWith(usd(p.cost)) && costText(p) !== usd(p.cost));
+  const label = call(byId(view, "proj-0"), "accessibility_label")[1];
+  assert.equal(label, spoken(p));
+  for (const part of [usd(p.cost), hours(5400), tokens(p.input), tokens(p.uncached), tokens(2000)]) assert.ok(label.includes(part), part);
+  const segments = byId(view, "proj-0-bar").kids.length;
+  assert.equal(segments, 2);
+  const legend = byId(view, "proj-0-models").kids.map((k) => flat(k).join(" "));
+  assert.equal(legend.length, 3);
+  assert.ok(legend[0].includes(modelName("claude", "claude-opus-5-5")) && legend[0].includes(usd(p.models[0].cost)));
+  assert.ok(legend[1].includes(modelName("opencode", "free-model")) && legend[1].includes(usd(1.25)));
+  assert.notEqual(legend[1], `${modelName("opencode", "free-model")} ${usd(1.25)}`);
+  assert.ok(legend[2].includes(modelName("claude", "mystery")) && !legend[2].includes("$"));
+  pick(view, win.cx, "limits");
+});
+
+test("the spoken label counts one unpriced model in the singular", async () => {
+  const { spoken } = await import("../mods/usage/projects.js");
+  const base = { name: "shop", seconds: 60, input: 1, uncached: 1, output: 1, cost: 1, unpriced: true };
+  const one = spoken({ ...base, models: [{ unpriced: true }, { unpriced: false }] });
+  const two = spoken({ ...base, models: [{ unpriced: true }, { unpriced: true }] });
+  assert.ok(!one.includes("1 models"));
+  assert.ok(two.includes("2 models"));
+});
+
+test("every notice kind and variant gets its own line, none the same as the fallback", async () => {
+  const { noticeText } = await import("../mods/usage/projects.js");
+  const kinds = [
+    { kind: "connecting", machine: "m" },
+    { kind: "unavailable", machine: "m", kept: false },
+    { kind: "unavailable", machine: "m", kept: true },
+    { kind: "scanning", machine: "m", first: true },
+    { kind: "scanning", machine: "m", first: false },
+    { kind: "waiting", machine: "m" },
+    ...["no-python", "old-python", "busy", "no-script", "unreachable", "exit"].flatMap((code) => [false, true].map((kept) => ({ kind: "failed", machine: "m", code, detail: 2, kept }))),
+    { kind: "agent", machine: "m", agent: "claude", status: "partial", code: "unreadable", count: 2, path: "/p" },
+    { kind: "agent", machine: "m", agent: "claude", status: "error", code: "unreadable", count: 2, path: "/p" },
+    { kind: "agent", machine: "m", agent: "claude", status: "partial", code: "unreadable", count: 2, path: null },
+    { kind: "agent", machine: "m", agent: "opencode", status: "error", code: "opencode-unreadable", count: 0, path: "/db" },
+    { kind: "agent", machine: "m", agent: "opencode", status: "error", code: "opencode-unreadable", count: 0, path: null },
+    { kind: "agent", machine: "m", agent: "opencode", status: "error", code: "opencode-unknown-form", count: 0, path: "/db" },
+    { kind: "agent", machine: "m", agent: "opencode", status: "error", code: "opencode-unknown-form", count: 0, path: null },
+    { kind: "pending", machine: "m", files: 3 },
+    { kind: "pending", machine: "m", files: 0 },
+    { kind: "unpriced", agent: "claude", model: "mystery" },
+  ];
+  const texts = kinds.map((n) => noticeText(n, true).text);
+  const fallback = noticeText({ kind: "never-heard-of", machine: "m" }, true).text;
+  assert.equal(new Set(texts).size, texts.length);
+  for (const text of texts) assert.notEqual(text, fallback);
+  for (const n of kinds) if (n.machine) assert.notEqual(noticeText(n, true).text, noticeText(n, false).text);
+});
+
+test("with no usage in the range but an incomplete read, the empty line says the figures are incomplete", async () => {
+  scanReplies[""] = scanned([], [], { complete: false, stats: { filesRead: 1, bytesRead: 1, pending: 2, ms: 5 } });
+  const { block, win } = await projects();
+  await deliver(block);
+  const incomplete = flat(byId(win.view, "proj-empty")).join(" ");
+  now += 10 * 60_000;
+  scanReplies[""] = scanned([]);
+  minute(win);
+  await deliver(block);
+  const complete = flat(byId(win.view, "proj-empty")).join(" ");
+  assert.notEqual(incomplete, complete);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a recorded cost on part of a model's use shows in the bar and the legend, and the parts add up to the card's cost", async () => {
+  const { usd } = await import("../mods/usage/projects.js");
+  scanReplies[""] = scanned([crow({ agent: "opencode", model: "free-model", recordedCost: 1.25, input: 1 }), crow({ agent: "opencode", model: "free-model", input: 2 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  assert.equal(byId(win.view, "proj-0-bar").kids.length, 1);
+  assert.ok(flat(byId(win.view, "proj-0-model0")).join(" ").includes(usd(1.25)));
+  assert.ok(flat(byId(win.view, "proj-0-cost")).join(" ").includes(usd(1.25)));
+  pick(win.view, win.cx, "limits");
+});
+
+test("the window asks for a scan from its events and its minute timer, never from a draw", async () => {
+  const block = await start();
+  const win = openWin();
+  pick(win.view, win.cx, "projects");
+  assert.equal(wakes(), 1);
+  await deliver(block);
+  now += 10 * 60_000;
+  win.view.render();
+  win.view.render();
+  assert.equal(wakes(), 1);
+  minute(win);
+  assert.equal(wakes(), 2);
+  pick(win.view, win.cx, "limits");
+});
+
+function realistic(projectCount) {
+  const models = [["claude", "claude-opus-5-5"], ["claude", "claude-sonnet-5-6"], ["claude", "claude-haiku-5-5"], ["codex", "gpt-6.2-sol"], ["codex", "gpt-6-luna"], ["opencode", "big-pickle"]];
+  const rows = [];
+  const time = [];
+  for (let d = 0; d < 90; d++) {
+    for (let p = 0; p < projectCount; p++) {
+      const project = `/Users/m/Developer/project-${p}`;
+      for (let k = 0; k < 3; k++) {
+        const [agent, model] = models[(p + k * 2) % models.length];
+        rows.push(crow({ day: dayOf(START, d), agent, project, model, input: 1000 * (k + 1), output: 500, cacheRead: 2e6, cacheWrite: 1e4, messages: 40 }));
+        rows.push(crow({ day: dayOf(START, d), agent, project, model: `${model} (fast)`, input: 10, output: 5, messages: 1 }));
+      }
+      time.push({ day: dayOf(START, d), agent: "claude", project, seconds: 1800 });
+      time.push({ day: dayOf(START, d), agent: "codex", project, seconds: 600 });
+    }
+  }
+  return scanned(rows, time);
+}
+
+for (const [count, label] of [[50, "the real count of projects"], [300, "six times that many"]]) {
+  test(`a Projects draw with 90 days of ${label} stays well under Herdr's 50 ms`, async (t) => {
+    scanReplies[""] = realistic(count);
+    const { block, win } = await projects();
+    await deliver(block);
+    const { view, cx } = win;
+    call(byId(view, "usage-window-range-90"), "on_click")[1]({}, cx);
+    const time = (draw) => { const at = performance.now(); draw(); return performance.now() - at; };
+    const median = (xs) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+    const cold = median(Array.from({ length: 7 }, () => { history.version++; return time(() => view.render()); }));
+    const warm = median(Array.from({ length: 7 }, () => time(() => view.render())));
+    t.diagnostic(`${count} projects: median first draw after a scan ${cold.toFixed(1)} ms, median later draw ${warm.toFixed(1)} ms`);
+    assert.equal(byId(view, "proj-cards").kids.length, count);
+    assert.ok(cold < 50, `the median first draw took ${cold} ms`);
+    assert.ok(warm < 50, `the median later draw took ${warm} ms`);
+    call(byId(view, "usage-window-range-30"), "on_click")[1]({}, cx);
+    pick(view, cx, "limits");
+  });
+}
 
 test("the last chosen tab is where the next window opens", async () => {
   const first = openWin();
