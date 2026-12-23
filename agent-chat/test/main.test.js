@@ -29,6 +29,7 @@ const make = () => {
         if (k === "text_color") ink = args[0];
         if (k === "child" && typeof args[0] === "string") globalThis.inked?.push([args[0], ink]);
         if (k === "frames") globalThis.drawn.push("spinner");
+        if (k === "frames") globalThis.frames?.push([id, ...args]);
         if (k === "bg") globalThis.paints?.push([id, args[0]]);
         if (["flex_none", "flex_shrink", "flex_1", "min_h", "max_h", "max_h_2_3", "overflow_y_scrollbar", "overflow_y_scroll", "relative", "absolute", "inset_0", "h", "w", "left", "top", "bottom", "size_full", "overflow_hidden", "pl", "pt", "pb", "max_w", "size", "truncate", "rounded", "rounded_t", "rounded_b", "border_t", "border_b", "mt", "mb", "transition"].includes(k)) globalThis.styles.push([id, k, ...args]);
         if (k === "key_context" || k === "font_family" || k === "tooltip" || k === "accessibility_label" || k === "disabled") globalThis.styles.push([id, k, ...args]);
@@ -296,6 +297,7 @@ async function open(props, Chat = AgentChat) {
 function draw(view) {
   globalThis.drawn = [];
   globalThis.texts = [];
+  globalThis.frames = [];
   globalThis.paints = [];
   globalThis.inked = [];
   globalThis.boxes = [];
@@ -5281,7 +5283,7 @@ test("a session pane's task lines start, update and end rows, and the main agent
 
 const LIVE_STEP = "running the Request model tests";
 const liveRows = () => kidsOf("chat-rows");
-const liveText = () => (hasId("chat-live") ? globalThis.drawn.filter((item) => /^(watson|Bash)( and \d+ more)?(: |$)/.test(item) && item.includes(":")) : []);
+const liveText = () => globalThis.texts.filter(([id]) => id === "chat-live-text").map(([, text]) => text).join("");
 
 test("with the main turn over and a background agent running, the message list ends with a live line that names the agent and its step, after the last reply, and follows the step", async () => {
   const { view, cx } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP })] } });
@@ -5291,12 +5293,14 @@ test("with the main turn over and a background agent running, the message list e
   assert.equal(rows.at(-1), "chat-end");
   assert.equal(rows.at(-2), "chat-live", "the live line is the last thing in the list");
   assert.equal(rows.at(-3), `row-${view.list.at(-1).key}`, "it sits right after the last reply");
-  assert.ok(kidsOf("chat-live").includes("chat-live-mark"), "the line has a working mark");
-  assert.deepEqual(liveText(), [`watson: ${LIVE_STEP}`]);
+  assert.ok(kidsOf("chat-live").includes("chat-live-mark"), "the line has a mark");
+  const [[, frames, every]] = globalThis.frames.filter(([id]) => id === "chat-live-mark");
+  assert.ok(Array.isArray(frames) && new Set(frames).size > 1 && every > 0, "the mark is a spinner that steps through its frames");
+  assert.ok(liveText().includes("watson") && liveText().includes(LIVE_STEP), liveText());
   hostAppend(SESSION_ID, [taskLine({ subtype: "task_progress", task_id: "a1", description: "Reading the parser", usage: { total_tokens: 900 } })]);
   await view.source.tick();
   draw(view);
-  assert.deepEqual(liveText(), ["watson: Reading the parser"], "the line follows the step");
+  assert.ok(liveText().includes("Reading the parser") && !liveText().includes(LIVE_STEP), "the line follows the step");
   press(view, cx, "end");
   scrolled = [];
   draw(view);
@@ -5304,10 +5308,16 @@ test("with the main turn over and a background agent running, the message list e
 });
 
 test("the live line is no row of the list, so selection, the keyboard actions and copying act on the messages as before", async () => {
+  const reply = { kind: "sdk", at: Date.now() + 1000, msg: sdkText("c-last", "Run this:\n\n```sh\nnpm test\n```") };
   const { view: before } = await sessionPane({ state: "running", patch: { main_turn: true, tasks: [listedTask("a1", { step: LIVE_STEP })] } });
+  hostAppend(SESSION_ID, [reply]);
+  await before.source.tick();
+  await until(() => seen(before).includes("Run this"));
   const plainList = before.list.map((row) => row.key);
   const { view, cx } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP })] } });
-  await until(() => crewOf(view, "a1"));
+  hostAppend(SESSION_ID, [reply]);
+  await view.source.tick();
+  await until(() => seen(view).includes("Run this") && crewOf(view, "a1"));
   draw(view);
   assert.ok(hasId("chat-live"));
   assert.deepEqual(view.list.map((row) => row.key), plainList, "the list holds the same rows with the line drawn");
@@ -5320,6 +5330,12 @@ test("the live line is no row of the list, so selection, the keyboard actions an
   assert.equal(view.state.selected, view.list.at(-1).key, "moving down from the last message stays on it");
   draw(view);
   assert.ok(!globalThis.handlers.some(([, , id]) => String(id).startsWith("chat-live")), "the line takes no clicks and offers no copy");
+  const copy = globalThis.handlers.findLast(([kind, , id]) => kind === "on_click" && String(id).startsWith("copy-"));
+  assert.ok(copy, "the last message offers Copy with the line drawn");
+  const copied = [];
+  const click = { ...context(), write_to_clipboard: (text) => copied.push(text) };
+  copy[1]({}, click);
+  assert.deepEqual(copied, ["npm test"], "Copy puts the last message's code on the clipboard");
 });
 
 test("the live line goes after a queued row, so the queued rows stay where they are", async () => {
@@ -5364,17 +5380,26 @@ test("the live line is gone when the background work ends, during a main turn, a
   assert.equal(liveRows().at(-2), `row-${view.list.at(-1).key}`);
 });
 
-test("an ended chat draws no live line, even with the last state still naming a running background agent", async () => {
+test("an ended chat draws no live line, even while a running row is left", async () => {
   const { view } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP })] } });
   await until(() => crewOf(view, "a1"));
   draw(view);
   assert.ok(hasId("chat-live"));
+  const rows = view.feed.agents();
   hostAppend(SESSION_ID, [exitOf("stopped")], { session_state: "running", main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP })], ended: { at: 1, code: 0, reason: "stopped", unsent: [] } });
   await view.source.tick();
   await until(() => view.chat.end);
+  view.feed.agents = () => rows;
+  assert.equal(view.feed.agents().find((row) => row.agentId === "a1")?.status, "running", "the running row is left");
+  assert.deepEqual([view.chat.hostState, view.chat.mainTurn], ["running", false]);
   draw(view);
   assert.ok(hasId("chat-ended"));
-  assert.ok(!hasId("chat-live"));
+  assert.ok(!hasId("chat-live"), "the ended chat draws no line");
+  const end = view.chat.end;
+  view.chat = { ...view.chat, end: null };
+  draw(view);
+  assert.ok(hasId("chat-live"), "the same rows and state draw the line in a chat that has not ended");
+  view.chat = { ...view.chat, end };
 });
 
 test("with a host that writes no main_turn, a running session with a background agent draws what it drew before, with no live line", async () => {
@@ -5391,11 +5416,49 @@ test("with a host that writes no main_turn, a running session with a background 
   assert.deepEqual(scrolled, [endOf(view)], "the end it scrolls to is the same as before");
 });
 
-test("with only a background command running, the live line names the command's description", async () => {
-  const { view } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("b1", { subagent_type: null, task_type: "local_bash", description: "Run the suite", usage: null })] } });
-  await until(() => crewOf(view, "b1"));
+test("the live line shows an agent's wait while its request is open, and its step again once the request goes", async () => {
+  const { view } = await sessionPane({ state: "running", patch: { main_turn: false, tasks: [listedTask("a1", { step: LIVE_STEP }), listedTask("a2", { step: "Reviewing the diff" })] } });
+  await until(() => crewOf(view, "a1") && crewOf(view, "a2"));
+  const extra = { agent_id: "a1", parent_tool_use_id: "toolu_a1" };
+  hostAppend(SESSION_ID, [{ kind: "request", at: Date.now() + 1000, ...askRequest("q-70", [COLOR], extra) }], { session_state: "requires_action", main_turn: false, requests: [askRequest("q-70", [COLOR], extra)] });
+  await view.source.tick();
+  await until(() => crewOf(view, "a1")?.waiting);
+  const wait = crewOf(view, "a1").waiting;
   draw(view);
-  assert.deepEqual(liveText(), ["Bash: Run the suite"]);
+  assert.ok(liveText().includes(wait) && !liveText().includes(LIVE_STEP), liveText());
+  hostAppend(SESSION_ID, [{ kind: "cancelled", request_id: "q-70", reason: "withdrawn" }], { session_state: "running", main_turn: false, requests: [] });
+  await view.source.tick();
+  await until(() => !crewOf(view, "a1")?.waiting);
+  draw(view);
+  assert.ok(liveText().includes(LIVE_STEP) && !liveText().includes(wait), liveText());
+});
+
+async function restoredPane(tasks) {
+  chatMachine();
+  rmSync(hostDir(), { recursive: true, force: true });
+  hostWrites(SESSION_ID, [sdkReply(1)]);
+  const replayed = tasks.map((task) => taskLine({ subtype: "task_started", task_id: task.task_id, tool_use_id: task.tool_use_id, description: task.description, subagent_type: task.subagent_type, task_type: task.task_type, ...(task.spawn_depth === undefined ? {} : { spawn_depth: task.spawn_depth }) }, 1));
+  hostAppend(SESSION_ID, replayed, { session_state: "running", main_turn: false, pid: HOST_PID, tasks });
+  mkdirSync(join(hostDir(), "in"), { recursive: true });
+  const { view } = await open({ session: SESSION_ID, machine: null });
+  await until(() => seen(view).includes("Host reply 1") && tasks.every((task) => crewOf(view, task.task_id)));
+  draw(view);
+  return liveText();
+}
+
+test("after a pane reattaches, the live line counts only the outermost agents when the host's tasks carry spawn_depth, and reads as before when they carry none", async () => {
+  const outer = listedTask("a1", { step: LIVE_STEP, spawn_depth: 1 });
+  const nested = listedTask("a2", { subagent_type: "workbench-dev-team:holmes", step: "Reading the nested diff", spawn_depth: 2 });
+  const alone = await restoredPane([outer]);
+  assert.ok(alone.includes("watson") && alone.includes(LIVE_STEP), alone);
+  const withNested = await restoredPane([outer, nested]);
+  assert.equal(withNested, alone, "the nested agent changes nothing on the line");
+  assert.ok(!withNested.includes("holmes") && !withNested.includes("Reading the nested diff"), withNested);
+  const twoOuter = await restoredPane([outer, { ...nested, spawn_depth: 1 }]);
+  assert.notEqual(twoOuter, alone, "a second outermost agent reads differently from one");
+  assert.ok(twoOuter.includes("watson") && twoOuter.includes(LIVE_STEP) && !twoOuter.includes("Reading the nested diff"), twoOuter);
+  const noDepth = await restoredPane([{ ...outer, spawn_depth: undefined }, { ...nested, spawn_depth: undefined }]);
+  assert.equal(noDepth, twoOuter, "with no spawn_depth every restored task counts as outermost, as before");
 });
 
 test("the main agent's row costs its tokens at its model's rate from the result's modelUsage, and has no cost before that result", async () => {

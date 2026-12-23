@@ -390,6 +390,13 @@ test("spawn_depth sets a row's indent only when it is a positive whole number", 
   assert.deepEqual(store.agents().map((row) => row.depth), depths.map(([, want]) => want));
 });
 
+test("a restored state.json task takes its spawn_depth as its depth only when it is a positive whole number", () => {
+  const store = createTasks();
+  const depths = [[2, 2], [0, 1], [-1, 1], ["2", 1], [1.5, 1], [null, 1], [undefined, 1]];
+  assert.equal(store.state(state(depths.map(([depth], n) => listed(`d${n}`, depth === undefined ? {} : { spawn_depth: depth })))), true);
+  assert.deepEqual(store.agents().map((row) => row.depth), depths.map(([, want]) => want));
+});
+
 test("a card waits on the row named by its agent_id, and falls back to its parent_tool_use_id only when no row has that agent_id", () => {
   const tasks = [row("a1"), row("a2")];
   const waiting = (cards) => crewOf({ state: "requires_action", cards, tasks }).filter((agent) => agent.waiting).map((agent) => agent.agentId);

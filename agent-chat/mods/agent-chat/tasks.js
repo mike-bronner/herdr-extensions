@@ -12,6 +12,7 @@ const TASK_NAMES = new Map([["local_bash", "Bash"]]);
 
 const typeOf = (subagentType, taskType) => plain(subagentType) || TASK_NAMES.get(asText(taskType)) || plain(taskType);
 const tokensOf = (usage) => finite(usage?.total_tokens);
+const depthOf = (entry) => (Number.isInteger(entry.spawn_depth) && entry.spawn_depth > 0 ? entry.spawn_depth : 1);
 const MODEL_TOKENS = ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"];
 const costOf = (tokens, rate) => (Number.isFinite(tokens) && Number.isFinite(rate) ? tokens * rate : null);
 
@@ -78,7 +79,7 @@ export function createTasks(limit = TASK_LIMIT) {
     fresh = false;
     since = Number.isFinite(next.beat_at) ? next.beat_at : -Infinity;
     tasks.clear();
-    for (const entry of asList(next.tasks)) if (isObject(entry) && asText(entry.task_id)) put(rowOf(entry, finite(entry.started_at), 1));
+    for (const entry of asList(next.tasks)) if (isObject(entry) && asText(entry.task_id)) put(rowOf(entry, finite(entry.started_at), depthOf(entry)));
     return true;
   }
 
@@ -86,7 +87,7 @@ export function createTasks(limit = TASK_LIMIT) {
     if (!Number.isFinite(at) || at < since) return false;
     const id = asText(msg.task_id);
     const known = tasks.get(id);
-    if (msg.subtype === "task_started" && id) put(rowOf(msg, at, Number.isInteger(msg.spawn_depth) && msg.spawn_depth > 0 ? msg.spawn_depth : 1));
+    if (msg.subtype === "task_started" && id) put(rowOf(msg, at, depthOf(msg)));
     else if (!known) return false;
     else if (msg.subtype === "task_progress") Object.assign(known, { doing: cleanStep(msg.description), tokens: tokensOf(msg.usage) ?? known.tokens });
     else if (msg.subtype === "task_updated" && ENDED.has(msg.patch?.status)) finish(known, msg.patch.status, finite(msg.patch.end_time) ?? at);

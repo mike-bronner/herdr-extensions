@@ -168,6 +168,10 @@ that contract.
     rest, such as `watson and 2 more: …`. An agent counts before the
     commands it starts, so the line names the agent. With only background
     commands, it names the command's description.
+  - Only the outermost agents count, so an agent's own sub-agent adds
+    nothing. When the pane opens on a running session, it takes each
+    task's depth from the `spawn_depth` the host writes in `state.json`.
+    A host that writes none leaves every task there as outermost.
   - It goes when the background work ends, when Claude's next turn
     starts, and when the chat ends.
   - It is no message row: selection, the keys and copying skip it, and
