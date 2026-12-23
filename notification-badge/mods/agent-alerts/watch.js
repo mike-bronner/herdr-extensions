@@ -15,6 +15,8 @@ export const needsYou = (agents, terminals) => waiting(agents, terminals).length
 
 export const badgeText = (count) => (count > 0 ? String(count) : null);
 
+export const focusOf = (agent) => (agent.chat ? ["pane.focus", { pane: agent.pane }] : ["agent.focus", { terminal: agent.address }]);
+
 function alertKind(was, now) {
   if (was === now) return null;
   if (now === "blocked") return "blocked";
@@ -38,7 +40,7 @@ export function compare(before, agents, terminals, herdrActive) {
   for (const agent of topLevelAgents(agents, terminals)) {
     statuses.set(agent.address, agent.status);
     const kind = before && !herdrActive ? alertKind(before.get(agent.address), agent.status) : null;
-    if (kind) alerts.push({ ...bannerText(agent, kind), address: agent.address, status: agent.status });
+    if (kind) alerts.push({ ...bannerText(agent, kind), address: agent.address, status: agent.status, focus: focusOf(agent) });
   }
   return { statuses, alerts };
 }
@@ -57,7 +59,8 @@ export function jumpTo({ was, win, focus, agents, terminals, banners, now, click
   if (clickedAt != null && now - clickedAt < STAND_ASIDE) return null;
   const onScreen = topLevelAgents(agents, terminals).filter((a) => a.tab === focus?.tab);
   if (onScreen.some((a) => a.status === "blocked" || banners.has(a.address))) return null;
-  return waiting(agents, terminals)[0]?.address ?? null;
+  const first = waiting(agents, terminals)[0];
+  return first ? focusOf(first) : null;
 }
 
 export const quote = (text) => `'${String(text).replaceAll("'", `'"'"'`)}'`;

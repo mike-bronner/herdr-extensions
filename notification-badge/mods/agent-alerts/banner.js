@@ -5,7 +5,7 @@ const HERDR = "dev.herdr.app";
 
 export const groupOf = (address) => `herdr-agent-alerts-${address}`;
 
-export const clickCommand = (herdrApp, address) => [herdrApp, "do", "agent.focus", JSON.stringify({ terminal: address })].map(quote).join(" ");
+export const clickCommand = (herdrApp, [command, args]) => [herdrApp, "do", command, JSON.stringify(args)].map(quote).join(" ");
 
 export function notifierArgs(alert, click) {
   const shown = Object.entries({ "-title": alert.title, "-subtitle": alert.subtitle, "-message": alert.body }).filter(([, value]) => value);

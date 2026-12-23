@@ -13,6 +13,7 @@ const MODS = {
   glass: "glass-layout/mods/glass",
   "side-panels": "glass-layout/mods/side-panels",
   "glass-sidebar": "glass-layout/mods/glass-sidebar",
+  "join-space": "glass-layout/mods/join-space",
   "sheet-tabs-browser": "browser-panel/mods/sheet-tabs-browser",
   browser: "browser-panel/mods/browser",
   usage: "usage/mods/usage",

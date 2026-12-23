@@ -68,10 +68,10 @@ export async function resolve(specifier, context, next) {
 const { default: GlassSidebar } = await import("../mods/glass-sidebar/main.js");
 const { div } = await import("gpui-kit");
 const { Popup } = await import("gpui-base");
-const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
+const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf, withFacts } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -213,9 +213,13 @@ beforeEach(() => {
         lookups.push([args, options]);
         const asked = args.filter((a, i) => args[i - 1] === "-f" && /^i\d+=/.test(a)).map((a) => a.split("=")[1]);
         const part = (i) => args[3].split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)) ?? "";
+        const factsOf = (id) => {
+          const p = [...Object.values(prs).flat().map(asNode), ...found.mine, ...found.review].find((one) => one?.id === id);
+          return p && { ...(/\bupdatedAt headRefOid\b/.test(args[3]) && { updatedAt: p.updatedAt, headRefOid: p.headRefOid }), author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits };
+        };
         const answered = (id, i) => {
-          const { starters, ...rest } = threads[id] ?? {};
-          return threads[id] ? { ...rest, ...(starters && part(i).includes("starters: reviewThreads(") && { starters }) } : null;
+          const { starters, ...rest } = threads[id] ?? {}, facts = factsOf(id);
+          return threads[id] || facts ? { ...facts, ...rest, ...(starters && part(i).includes("starters: reviewThreads(") && { starters }) } : null;
         };
         return { code: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((id, i) => [`p${i}`, answered(id, i)])) }), stderr: "" };
       }
@@ -252,6 +256,11 @@ const githubPage = (k, from) => {
   return { issueCount: count, pageInfo: { endCursor: nodes.length ? String(from + nodes.length) : null, hasNextPage: nodes.length > 0 && from + nodes.length < count }, nodes };
 };
 
+const save = (key, value) => {
+  const stamps = store.get(STAMPS) ?? {};
+  store.set(key, value);
+  store.set(STAMPS, { ...stamps, [key]: (stamps[key] ?? 0) + 1 });
+};
 const TALL = 100000;
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -1055,12 +1064,18 @@ test("a repo is named after the folder that holds its git folder, a bare repo af
   assert.equal(repoName("/r/plain"), "plain");
 });
 
-const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], assignees: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviews: [], reviewDecision: "",
+const open = (number, extra = {}) => ({ id: `PR_${number}`, number, isDraft: false, headRefName: "feature", headRefOid: "c0ffee", baseRefName: "main", isCrossRepository: false, closingIssuesReferences: [], assignees: [], author: { login: "mike" }, reviewRequests: [], latestReviews: [], reviewDecision: "",
   title: "Port the parser", statusCheckRollup: [], additions: 12, deletions: 3, mergeable: "MERGEABLE", updatedAt: new Date(NOW - 3600000).toISOString(), url: `https://github.com/acme/shop/pull/${number}`, ...extra });
+const ZERO = "0001-01-01T00:00:00Z";
+const asRun = (c) => (!c || typeof c !== "object" ? c : (({ workflowName, startedAt, event, ...rest }) => (rest.__typename === "StatusContext" ? { ...rest, createdAt: startedAt }
+  : { ...rest, startedAt: startedAt === ZERO ? null : startedAt, checkSuite: { workflowRun: workflowName || event ? { ...(event && { event }), workflow: { name: workflowName } } : null } }))(c));
+const whole = (list) => (Array.isArray(list) ? { totalCount: list.length, nodes: list } : list);
+const asNode = (p) => p && typeof p === "object" ? { ...p, latestReviews: whole(p.latestReviews), latestOpinionatedReviews: whole(p.latestOpinionatedReviews ?? []),
+  reviewRequests: whole(Array.isArray(p.reviewRequests) ? p.reviewRequests.map((r) => ({ requestedReviewer: r })) : p.reviewRequests), assignees: whole(p.assignees),
+  closingIssuesReferences: { nodes: p.closingIssuesReferences }, commits: { nodes: [{ commit: { statusCheckRollup: Array.isArray(p.statusCheckRollup) ? { contexts: whole(p.statusCheckRollup.map(asRun)) } : {} } }] } } : p;
 const node = (number, extra = {}) => {
-  const { latestReviews = [], latestOpinionatedReviews = [], reviewRequests = [{ __typename: "User", login: "mike" }], statusCheckRollup = [], closingIssuesReferences = [], assignees = [], reviews: _reviews, ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
-  const all = (list) => ({ totalCount: list.length, nodes: list });
-  return { ...rest, assignees: Array.isArray(assignees) ? all(assignees) : assignees, closingIssuesReferences: { nodes: closingIssuesReferences }, latestReviews: all(latestReviews), latestOpinionatedReviews: all(latestOpinionatedReviews), reviewRequests: all(reviewRequests.map((r) => ({ requestedReviewer: r }))), commits: { nodes: [{ commit: { statusCheckRollup: { contexts: all(statusCheckRollup) } } }] } };
+  const { reviewRequests = [{ __typename: "User", login: "mike" }], ...rest } = { ...open(number, { author: { login: "sam" } }), ...extra };
+  return asNode({ ...rest, reviewRequests });
 };
 const review = (login, state) => ({ author: { login }, state });
 const FOUR = { latestReviews: [review("ada", "APPROVED"), review("bob", "CHANGES_REQUESTED"), review("cy", "COMMENTED")], reviewRequests: [{ __typename: "User", login: "dee" }] };
@@ -1172,7 +1187,7 @@ const run_ = (conclusion, status = "COMPLETED") => ({ __typename: "CheckRun", st
 const context = (state) => ({ __typename: "StatusContext", state });
 
 test("a pull request's checks pass only when every check and status passed, fail when any failed, run while any is unfinished, are none with a list read empty, and are unknown when no list was read", () => {
-  const checks = (statusCheckRollup) => readPull(JSON.stringify([open(1, { statusCheckRollup })]), "feature").checks;
+  const checks = (statusCheckRollup) => readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { statusCheckRollup })] } })).mine[0].checks;
   assert.equal(checks([run_("SUCCESS"), run_("SKIPPED"), run_("NEUTRAL"), context("SUCCESS")]), "passing");
   for (const failed of [run_("FAILURE"), run_("TIMED_OUT"), run_("CANCELLED"), run_("ACTION_REQUIRED"), run_("STARTUP_FAILURE"), context("FAILURE"), context("ERROR")]) {
     assert.equal(checks([run_("SUCCESS"), failed, run_(null, "IN_PROGRESS")]), "failing", JSON.stringify(failed));
@@ -1470,7 +1485,7 @@ test("a branch no pane is on any more is forgotten, so its pull request leaves s
 });
 
 test("the hover overlay asks gh nothing and shows the pull requests the open sidebar shares", async () => {
-  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [{ name: "ada", state: "approved" }] } });
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [{ name: "ada", state: "approved" }] } });
   shownLayout = tree(RAIL);
   const { view, tick } = await mount("peek");
   await tick();
@@ -1483,7 +1498,7 @@ test("the hover overlay asks gh nothing and shows the pull requests the open sid
 test("a shared pull request entry that is not one the sidebar wrote shows nothing, and a reviewer in an unknown state shows no face", async () => {
   shownLayout = tree(RAIL);
   const draw412 = async (entry) => {
-    store.set(PULLS, { [FEATURE_PR]: entry });
+    save(PULLS, { [FEATURE_PR]: entry });
     const { view } = await mount("peek");
     draw(view);
   };
@@ -1727,7 +1742,7 @@ test("every avatar download reads a small picture from GitHub over https on this
 
 test("the control row, the hover overlay and a hidden window download no avatar", async () => {
   prs.feature = [open(412, FOUR)];
-  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [{ name: "ada", state: "approved" }] } });
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [{ name: "ada", state: "approved" }] } });
   for (const part of ["top", "peek"]) {
     const { tick } = await mount(part);
     for (let i = 0; i < 3; i++) await tick();
@@ -1746,8 +1761,8 @@ test("the control row, the hover overlay and a hidden window download no avatar"
 test("a shared avatar entry the sidebar did not write shows initials, and one it wrote shows the avatar", async () => {
   shownLayout = tree(RAIL);
   const drawWith = async (avatars, reviewer = { name: "ada", state: "approved" }) => {
-    store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [reviewer] } });
-    store.set(AVATARS, avatars);
+    save(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [reviewer] } });
+    save(AVATARS, avatars);
     const { view } = await mount("peek");
     draw(view);
     return picture(`${CARD}-face-0`);
@@ -2356,7 +2371,7 @@ const drawnTitle = (id) => globalThis.logs.get(`${id}-title`).find(([k, v]) => k
 test("collapsed, the list block draws the rail with no controls of its own: one tile per space with an agent or pull request in section order, a card per space for the other panes and the usage rings, each named, with no row text", async () => {
   shownLayout = tree(RAIL);
   spare();
-  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
   store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent: 10, reset: "in 1h" }] });
   const { view } = await mount();
   draw(view);
@@ -2401,7 +2416,7 @@ test("one list view draws the full list while the sidebar is open, the rail once
 
 test("the keyboard operates the rail: Down walks the icons, Enter runs them, Right unfolds a card's checkouts, Left folds them, Up at the top moves to the control row above, Escape leaves", async () => {
   shownLayout = tree(RAIL);
-  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
   spare();
   const { view, focus } = await mount();
   focus.focus();
@@ -2435,7 +2450,7 @@ test("the keyboard operates the rail: Down walks the icons, Enter runs them, Rig
 
 test("in the rail a keyboard stop on an icon scrolls that icon's place among the drawn icons into view", async () => {
   shownLayout = tree(RAIL);
-  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
   store.set("glass-sidebar.open", [SPARE_LINE]);
   spare();
   const { view, focus } = await mount();
@@ -2640,7 +2655,7 @@ test("the control row's toggle expands a rail: it widens the column back to its 
 
 test("a click on a rail pane icon or agent tile shows its pane, and a click on a pull request tile shows its card's pane that needs you, else its last active pane", async () => {
   shownLayout = tree(RAIL);
-  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
   store.set("glass-sidebar.open", [SPARE_LINE]);
   spare();
   const { view } = await mount();
@@ -2710,7 +2725,7 @@ test("a new hover on the rail replaces the overlay it opened before, and the rai
 
 test("the hover overlay draws the open sidebar: the controls with a toggle that expands, the pull request cards, the other panes' cards with their names, and the rings", async () => {
   shownLayout = tree(RAIL);
-  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
   store.set("usage.rings", { accounts: [{ name: "Claude", logo: "mods/usage/claude.svg", percent: 10, reset: "in 1h" }] });
   store.set("glass-sidebar.open", [SPARE_LINE]);
   spare();
@@ -2864,6 +2879,7 @@ test("the open sidebar lists pull request cards by the section of their most urg
   feedFixture();
   const { view, tick } = await mount();
   await tick();
+  await tick();
   draw(view);
   assert.deepEqual(cardIds(), SECTIONED.map(cardOf));
   assert.deepEqual(SECTIONED.map((b) => sectionOf(cardOf(b))), ["section-blocked", "section-done", "section-working", "section-idle", "section-idle", "section-idle"]);
@@ -2876,7 +2892,7 @@ test("the open sidebar lists pull request cards by the section of their most urg
   });
 });
 
-test("a card's reason: an agent needing you outranks everything, then changes requested, a draft's included, then drafts, and ready to merge needs an approval with no failing checks and no conflicts, so running checks count as ready", () => {
+test("a card's reason: an agent needing you outranks everything, then changes requested, a draft's included, then drafts, and ready to merge needs an approval with checks known and none failing and no conflicts, so running checks count as ready and unknown checks do not", () => {
   const pr = (extra = {}) => ({ draft: false, review: null, checks: null, conflicts: false, ...extra });
   const idle = [{ status: "idle" }], blocked = [{ status: "working" }, { status: "blocked" }];
   assert.equal(reasonOf(pr({ draft: true, review: "changes" }), blocked), "needs");
@@ -2884,8 +2900,8 @@ test("a card's reason: an agent needing you outranks everything, then changes re
   assert.equal(reasonOf(pr({ draft: true, review: "approved", checks: "passing" }), idle), "draft");
   assert.equal(reasonOf(pr({ draft: true }), idle), "draft");
   assert.equal(reasonOf(pr({ review: "changes", checks: "passing" }), idle), "changes");
-  for (const checks of ["passing", "running", null]) assert.equal(reasonOf(pr({ review: "approved", checks }), idle), "ready", String(checks));
-  for (const extra of [{ checks: "failing" }, { conflicts: true }, { checks: "running", conflicts: true }]) assert.equal(reasonOf(pr({ review: "approved", ...extra }), idle), "review", JSON.stringify(extra));
+  for (const checks of ["passing", "running", "none"]) assert.equal(reasonOf(pr({ review: "approved", checks }), idle), "ready", String(checks));
+  for (const extra of [{ checks: "failing" }, { checks: null }, { conflicts: true }, { checks: "running", conflicts: true }]) assert.equal(reasonOf(pr({ review: "approved", ...extra }), idle), "review", JSON.stringify(extra));
   assert.equal(reasonOf(pr({ checks: "passing" }), [{ status: "working" }]), "review");
 });
 
@@ -2894,6 +2910,7 @@ test("a draft with changes requested sorts with changes requested above a ready 
   prs.feature = [open(412, { isDraft: true, reviewDecision: "CHANGES_REQUESTED" })];
   prs.main = [open(7, { headRefName: "main", reviewDecision: "APPROVED", statusCheckRollup: [run_(null, "IN_PROGRESS")] })];
   const { view, tick } = await mount();
+  await tick();
   await tick();
   draw(view);
   assert.deepEqual(cardIds(), [cardOf("feature"), cardOf("main")]);
@@ -2917,6 +2934,7 @@ test("on a row short of room, the conflicts word is the one part of a pull reque
   prs.feature = [open(412, { ...FOUR, mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
   const { view, tick } = await mount();
   await tick();
+  await tick();
   draw(view);
   const pull = kids(faceOf(CARD)).flatMap(kids)[2];
   const has = (log, key) => log.some(([k]) => k === key);
@@ -2930,6 +2948,7 @@ for (const [which, status] of [["a pane at work", null], ["only idle panes", "id
   if (status) livePanes = livePanes.map((p) => (p.cwd === "/wt/shop/feature" ? { ...p, status } : p));
   prs.feature = [open(412, { ...FOUR, additions: 9876, deletions: 5432, mergeable: "CONFLICTING", statusCheckRollup: [run_("FAILURE")] })];
   const { view, tick } = await mount();
+  await tick();
   await tick();
   draw(view);
   const rows = kids(faceOf(CARD)).flatMap(kids), [head, place, pull] = rows;
@@ -2975,6 +2994,7 @@ test("checks that pass, fail or run are drawn apart and named in the card's spok
     prs.feature = [open(412, { statusCheckRollup: rollup })];
     const { view, tick } = await mount();
     await tick();
+    await tick();
     draw(view);
     looks.push([JSON.stringify(kids(globalThis.logs.get(`${CARD}-checks`))), globalThis.labels.get(`${CARD}-checks`)]);
     assert.ok(globalThis.labels.get(CARD).includes(globalThis.labels.get(`${CARD}-checks`)));
@@ -2983,6 +3003,7 @@ test("checks that pass, fail or run are drawn apart and named in the card's spok
   assert.equal(new Set(looks.map(([, label]) => label)).size, 3);
   prs.feature = [open(412)];
   const { view, tick } = await mount();
+  await tick();
   await tick();
   draw(view);
   assert.ok(!globalThis.ids.includes(`${CARD}-checks`));
@@ -3046,6 +3067,8 @@ test("the rail shows one tile per space with a pull request or agent in section 
   feedFixture();
   livePanes.push(pane("p9", "a1", { title: "loose", status: "working", program: agent() }));
   const { view, tick } = await mount();
+  await tick();
+  await tick();
   await tick();
   shownLayout = tree(RAIL);
   draw(view);
@@ -3592,7 +3615,7 @@ test("the view reads the search through readSearch and the shared search through
   await tick();
   draw(view);
   assert.deepEqual(cardIds(), [away(21)]);
-  store.set(SEARCH, { mine: [saved(5, { url: "javascript:alert(1)" }), saved(6)], review: "x" });
+  save(SEARCH, { mine: [saved(5, { url: "javascript:alert(1)" }), saved(6)], review: "x" });
   shownLayout = tree(RAIL);
   const peek = await mount("peek");
   draw(peek.view);
@@ -3727,7 +3750,7 @@ test("a good search after a failed one replaces the shown result, so a pull requ
 });
 
 test("after a restart the sidebar shows the saved search until a search answers, keeps it when the first search fails, and replaces it with the first good answer", async () => {
-  store.set(SEARCH, { me: "mike", mine: [saved(5), saved(6)], review: [], total: { mine: 2, review: 0 } });
+  save(SEARCH, { me: "mike", mine: [saved(5), saved(6)], review: [], total: { mine: 2, review: 0 } });
   const before = searchOf(store.get(SEARCH));
   const recover = failSearch(searchFailures[3][1]);
   const { view, tick } = await mount();
@@ -4329,7 +4352,7 @@ test("Mike's own pull request on GitHub only shows no waiting time, even when Gi
 });
 
 test("a review request whose waiting time is unknown, as one saved by an earlier version or one with no request event, shows no time and still draws", async () => {
-  store.set(SEARCH, { me: "mike", mine: [], review: [saved(5, { author: "sam" }), saved(6, { author: "sam", requested: "x" })], total: { mine: 0, review: 2 } });
+  save(SEARCH, { me: "mike", mine: [], review: [saved(5, { author: "sam" }), saved(6, { author: "sam", requested: "x" })], total: { mine: 0, review: 2 } });
   const { view } = await mount();
   draw(view);
   for (const n of [5, 6]) {
@@ -4561,7 +4584,7 @@ test("with no press the sidebar asks for no further page, and after a restart it
   await first.tick();
   assert.equal(pages.length, 0);
   assert.equal(searches.length, 2);
-  store.set(SEARCH, { me: "mike", mine: Array.from({ length: 40 }, (_, i) => saved(200 + i)), review: [saved(400)], total: { mine: 45, review: 45 }, done: { mine: false, review: false } });
+  save(SEARCH, { me: "mike", mine: Array.from({ length: 40 }, (_, i) => saved(200 + i)), review: [saved(400)], total: { mine: 45, review: 45 }, done: { mine: false, review: false } });
   store.set(MORE, { mine: "loading", review: "failed" });
   const { view, tick } = await mount();
   assert.deepEqual(store.get(MORE), {});
@@ -4646,7 +4669,7 @@ test("one press makes one page call and takes fewer than 20 new ones when a pull
 });
 
 test("a press before any search has answered waits for the search and then makes one page call", async () => {
-  store.set(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(200 + i)), review: [], total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
+  save(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(200 + i)), review: [], total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
   found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
   const held = [];
   globalThis.host.exec = ((real) => async (command, args, options) => (args[3] === `query=${QUERY}` && !held.length
@@ -4672,7 +4695,7 @@ test("a press before any search has answered waits for the search and then makes
 
 test("a press that waits for a search fails when the search fails, another press waits again, and a later good search runs the load", async () => {
   globalThis.viewport = TALL;
-  store.set(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(200 + i)), review: [], total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
+  save(SEARCH, { me: "mike", mine: Array.from({ length: CAP }, (_, i) => saved(200 + i)), review: [], total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
   found.mine = Array.from({ length: 30 }, (_, i) => mine(200 + i));
   const recover = failSearch(searchFailures[3][1]);
   const { view, tick } = await mount();
@@ -4962,13 +4985,13 @@ test("readDetails counts unresolved threads only when GitHub listed them all, re
     p2: null,
     p3: { reviewThreads: thread(), headRef: { compare: { aheadBy: 0 } } },
   } }), asked);
-  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3, addressed: null }, [urlOf(2)]: { threads: null, behind: null, addressed: null }, [urlOf(4)]: { threads: 0, behind: 0, addressed: null } });
+  assert.deepEqual(read, { [urlOf(1)]: { threads: 2, behind: 3, addressed: null, facts: null }, [urlOf(2)]: { threads: null, behind: null, addressed: null, facts: null }, [urlOf(4)]: { threads: 0, behind: 0, addressed: null, facts: null } });
   for (const bad of ["<html>", "{}", JSON.stringify({ data: null }), JSON.stringify({ data: 3 })]) assert.throws(() => readDetails(bad, asked), bad);
-  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3, addressed: null });
+  assert.deepEqual(detailOf({ [urlOf(1)]: { threads: 2, behind: 3 } }, urlOf(1)), { threads: 2, behind: 3, addressed: null, facts: null });
   for (const saved of [null, "x", {}, { [urlOf(1)]: { threads: -1, behind: 1.5 } }, { [urlOf(1)]: { threads: "2", behind: null } }]) {
-    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null, addressed: null }, JSON.stringify(saved));
+    assert.deepEqual(detailOf(saved, urlOf(1)), { threads: null, behind: null, addressed: null, facts: null }, JSON.stringify(saved));
   }
-  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null, addressed: null });
+  assert.deepEqual(detailOf({}, "constructor"), { threads: null, behind: null, addressed: null, facts: null });
 });
 
 for (const [why, stdout] of [["prints nothing", ""], ["prints no JSON", "<html>"], ["prints JSON with no data", JSON.stringify({ errors: [{ message: "Could not resolve" }] })]]) {
@@ -4993,7 +5016,7 @@ test("a details call that exits non-zero with an error for one pull request keep
   await shownCard();
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0][0].filter((a) => /^i\d=/.test(a)), ["i0=PR_412", "i1=PR_7"]);
-  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7, addressed: null } });
+  assert.deepEqual(store.get(DETAILS), { "https://github.com/acme/shop/pull/412": { threads: 2, behind: 7, addressed: null, facts: null } });
   for (const words of [...counted("threads", 2), ...counted("behind", 7)]) assert.ok(globalThis.labels.get(CARD).includes(words), words);
   for (const words of [...counted("threads", 0, 1, 2), ...counted("behind", 0, 1, 7)]) assert.ok(!globalThis.labels.get(away(7)).includes(words), words);
 });
@@ -5070,8 +5093,8 @@ test("a pull request card's spoken label leaves out an issue it does not close, 
   for (const words of [...counted("threads", 2), ...counted("behind", 7)]) assert.ok(!label.includes(words), words);
 });
 test("the hover overlay names the shared details in its card's spoken label and never asks GitHub itself", async () => {
-  store.set(PULLS, { [FEATURE_PR]: readPull(JSON.stringify([open(412, { closingIssuesReferences: [issue(99)] })]), "feature") });
-  store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 4, behind: 6 } });
+  save(PULLS, { [FEATURE_PR]: readPull(JSON.stringify([open(412, { closingIssuesReferences: [issue(99)] })]), "feature") });
+  save(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 4, behind: 6 } });
   shownLayout = tree(RAIL);
   const { view, tick } = await mount("peek", { overlay: "o1" });
   await tick();
@@ -5192,14 +5215,14 @@ test("the details query really sent asks for the first comment's author on at mo
   for (const id of ["PR_412", "PR_31"]) assert.ok(part(id).includes(counted) && part(id).includes(authors), id);
   for (const id of ["PR_7", "PR_8"]) {
     assert.ok(part(id).includes(counted), id);
-    assert.ok(!part(id).includes("comments(") && !part(id).includes("author") && !part(id).includes("starters"), id);
+    assert.ok(!part(id).includes("comments(") && !part(id).includes("starters"), id);
   }
   assert.equal(query.split("comments(first: 1)").length - 1, 2);
 });
 
 test("the hover overlay keeps every ring and spoken label from details saved without the addressed list, and grays a ring from details saved with it", async () => {
-  store.set(PULLS, { [FEATURE_PR]: readPull(JSON.stringify([open(412, FOUR)]), "feature") });
-  store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 0, behind: 0 } });
+  save(PULLS, { [FEATURE_PR]: readPull(JSON.stringify([open(412, FOUR)]), "feature") });
+  save(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 0, behind: 0 } });
   shownLayout = tree(RAIL);
   const old = await mount("peek", { overlay: "o1" });
   await old.tick();
@@ -5207,7 +5230,7 @@ test("the hover overlay keeps every ring and spoken label from details saved wit
   const [before, spoken] = [statusRings(CARD, 4), faceLabels(CARD, 4)];
   assert.equal(new Set(before).size, 4);
   FOUR_NAMES.forEach(([name, state], i) => assert.equal(spoken[i], faceLabel({ name, state }), name));
-  store.set(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 0, behind: 0, addressed: ["bob"] } });
+  save(DETAILS, { "https://github.com/acme/shop/pull/412": { threads: 0, behind: 0, addressed: ["bob"] } });
   draw(old.view);
   const after = statusRings(CARD, 4);
   assert.ok(!before.includes(after[1]));
@@ -6009,6 +6032,7 @@ test("no element the sidebar draws, in the list, the rail, the hover overlay or 
   const rail = [RAIL_AGENT("p1"), "rail-row-p8", `rail-pr-space:s2`, `rail-pr-space:s2-pr`, `rail-pr-${AWAY_KEY}`, `rail-pr-away-${AWAY_KEY}`, "rail-card-s4", "rail-card-s6", "rail-ring-0"];
   shownLayout = tree();
   const { view, tick } = await mount();
+  await tick();
   await tick();
   const top = (await mount("top")).view;
   for (const [place, layoutOf, viewOf, ids] of [
@@ -7259,7 +7283,7 @@ test("the question comes from the rail and from the hover overlay, where the ope
   click(`rail-pr-${key}`);
   await settle();
   assert.equal(dialogs().length, 1);
-  store.set(OPENING, {});
+  save(OPENING, {});
   overlays = [];
   const waiting = [];
   globalThis.host.nextCommand = () => new Promise((resolve) => waiting.push(resolve));
@@ -7302,7 +7326,7 @@ test("a restart while the question is open frees the card, and the old question'
 
 test("the question shows the repo the code comes from in full on a line of its own above the branch, however long or padded the branch name is", async () => {
   const branch = `${"\u2800".repeat(40)}${" ".repeat(40)}${"x".repeat(300)}`;
-  store.set(OPENING, { [urlOf(7)]: { repo: "acme/web", branch, number: 7, title: "T", fork: true, head: "octo/Web", clones: [{ path: WEB, name: "web" }], asking: "overlay-1" } });
+  save(OPENING, { [urlOf(7)]: { repo: "acme/web", branch, number: 7, title: "T", fork: true, head: "octo/Web", clones: [{ path: WEB, name: "web" }], asking: "overlay-1" } });
   const dialog = await mount("ask", { url: urlOf(7), overlay: "overlay-1" });
   draw(dialog.view);
   const textOf = (id) => globalThis.texts.filter(([at]) => at === id).map(([, t]) => t).join("");
@@ -7320,7 +7344,7 @@ test("when the request is removed while the checks before the question still run
   click(away(7));
   await settle();
   assert.deepEqual(dialogs(), []);
-  store.set(OPENING, {});
+  save(OPENING, {});
   git.state.release();
   await settle();
   assert.equal(dialogs().length, 1);
@@ -7506,7 +7530,7 @@ test("the reads that find a pull request's branch ask git for the remote list wi
 
 test("a request left from before a restart is dropped when the open sidebar starts, so it makes no worktree on its own", async () => {
   const git = gitDouble();
-  store.set(OPENING, { [urlOf(7)]: { repo: "acme/web", branch: "fix/parser", number: 7, clones: [{ path: WEB, name: "web" }] } });
+  save(OPENING, { [urlOf(7)]: { repo: "acme/web", branch: "fix/parser", number: 7, clones: [{ path: WEB, name: "web" }] } });
   const { tick } = await mount();
   await tick();
   assert.deepEqual(store.get(OPENING), {});
@@ -8088,7 +8112,7 @@ const pickerRows = () => globalThis.ids.filter((id) => /^clone-\d+$/.test(id ?? 
 const typeIn = (view, text) => { globalThis.inputs.at(-1).type(text, eventCx()); draw(view); };
 
 test("the project picker lists every clone the scan found, two clones of one name apart by their folder, and typing part of a name narrows the list", async () => {
-  store.set(CLONES, [clone("/Users/m/Developer/web"), clone("/Users/m/forks/web"), clone("/Users/m/Developer/api"), clone("/srv/shop")]);
+  save(CLONES, [clone("/Users/m/Developer/web"), clone("/Users/m/forks/web"), clone("/Users/m/Developer/api"), clone("/srv/shop")]);
   const { view } = await mount("clones", { overlay: "o9" });
   draw(view);
   const labels = pickerRows().map((id) => globalThis.labels.get(id));
@@ -8107,7 +8131,7 @@ test("the project picker lists every clone the scan found, two clones of one nam
 
 test("a pick in the project picker, by pointer or by keyboard, offers Open worktree and New worktree, and the action starts Herdr's dialog in that clone and closes the picker", async () => {
   gitReads(() => said("false\n"));
-  store.set(CLONES, [clone("/Users/m/Developer/web"), clone("/Users/m/Developer/api")]);
+  save(CLONES, [clone("/Users/m/Developer/web"), clone("/Users/m/Developer/api")]);
   const first = await mount("clones", { overlay: "o9" });
   draw(first.view);
   click("clone-1");
@@ -8134,7 +8158,7 @@ test("a pick in the project picker, by pointer or by keyboard, offers Open workt
 
 test("a picked clone that is a bare repo starts Herdr's dialog in its worktree", async () => {
   gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(`worktree ${BARE}\0bare\0\0worktree /Users/m/wt/tools/main\0HEAD 2\0branch refs/heads/main\0\0`));
-  store.set(CLONES, [clone(BARE)]);
+  save(CLONES, [clone(BARE)]);
   const { view } = await mount("clones", { overlay: "o9" });
   draw(view);
   press(view, "enter");
@@ -8146,7 +8170,7 @@ test("a picked clone that is a bare repo starts Herdr's dialog in its worktree",
 
 test("in the project picker the arrows move the highlight among the shown clones and Enter picks the highlighted one", async () => {
   gitReads(() => said("false\n"));
-  store.set(CLONES, [clone("/Users/m/a"), clone("/Users/m/b"), clone("/Users/m/c")]);
+  save(CLONES, [clone("/Users/m/a"), clone("/Users/m/b"), clone("/Users/m/c")]);
   const { view } = await mount("clones", { overlay: "o9" });
   draw(view);
   press(view, "down");
@@ -8158,7 +8182,7 @@ test("in the project picker the arrows move the highlight among the shown clones
 
 test("a picked clone that cannot be used says why and offers no action, and Enter there starts nothing", async () => {
   gitReads((args) => args.includes("--is-bare-repository") ? said("true\n") : said(`worktree ${BARE}\0bare\0\0`));
-  store.set(CLONES, [clone(BARE)]);
+  save(CLONES, [clone(BARE)]);
   const { view } = await mount("clones", { overlay: "o9" });
   draw(view);
   press(view, "enter");
@@ -8177,7 +8201,7 @@ test("the project picker says so in place of a list when the scan has not finish
   assert.deepEqual(pickerRows(), []);
   const waiting = textsIn(globalThis.logs.get("glass-sidebar-clones-empty")).join("");
   assert.ok(waiting);
-  store.set(CLONES, []);
+  save(CLONES, []);
   draw(view);
   assert.deepEqual(pickerRows(), []);
   const none = textsIn(globalThis.logs.get("glass-sidebar-clones-empty")).join("");
@@ -8186,7 +8210,7 @@ test("the project picker says so in place of a list when the scan has not finish
 });
 
 test("Escape or a press outside closes the project picker and opens nothing", async () => {
-  store.set(CLONES, [clone("/Users/m/a")]);
+  save(CLONES, [clone("/Users/m/a")]);
   const first = await mount("clones", { overlay: "o9" });
   draw(first.view);
   press(first.view, "escape");
@@ -8226,7 +8250,7 @@ test("nothing but the bare check and the worktree list reaches git when an actio
     assert.deepEqual(calls.slice(before), ["rev-parse --is-bare-repository"], action);
   }
   assert.deepEqual(worktreeDialogs().map((o) => o.props.action), ["open", "new"]);
-  store.set(CLONES, [clone("/Users/m/Developer/web"), clone(BARE)]);
+  save(CLONES, [clone("/Users/m/Developer/web"), clone(BARE)]);
   for (const [name, expected] of [["web", ["rev-parse --is-bare-repository"]], ["tools", ["rev-parse --is-bare-repository", "worktree list --porcelain -z"]]]) {
     const picked = await mount("clones", { overlay: `o-${name}` });
     draw(picked.view);
@@ -8256,7 +8280,7 @@ test("when the current project goes away while the worktree menu is open, the me
 });
 
 test("typing in the project picker scrolls back to the first row, which it highlights", async () => {
-  store.set(CLONES, [clone("/Users/m/a"), clone("/Users/m/b"), clone("/Users/m/c")]);
+  save(CLONES, [clone("/Users/m/a"), clone("/Users/m/b"), clone("/Users/m/c")]);
   const { view } = await mount("clones", { overlay: "o9" });
   draw(view);
   press(view, "down");
@@ -8270,7 +8294,7 @@ test("typing in the project picker scrolls back to the first row, which it highl
 test("the project picker shows a clone's name and folder, and git's reason, with control and invisible characters removed", async () => {
   const hidden = /[\p{Cc}\p{Cf}]/u;
   gitReads(() => said("fatal: \u001b[31mnot\u202e a repo\n\u0007", 128));
-  store.set(CLONES, [clone("/Users/m/odd\u202eone\nhere", "odd\u202eone\u0007")]);
+  save(CLONES, [clone("/Users/m/odd\u202eone\nhere", "odd\u202eone\u0007")]);
   const { view } = await mount("clones", { overlay: "o9" });
   draw(view);
   assert.ok(globalThis.labels.get("clone-0").includes("odd"));
@@ -8285,7 +8309,7 @@ test("the project picker shows a clone's name and folder, and git's reason, with
   assert.ok(globalThis.texts.every(([, text]) => !hidden.test(text)));
 });
 
-const { Kept, spans } = await import("../mods/glass-sidebar/model.js");
+const { Kept, save: saveShared, spans, stampOf } = await import("../mods/glass-sidebar/model.js");
 const SCREEN = 600;
 const ROWS = "glass-sidebar-rows";
 const loaded = (n, extra = () => ({})) => ({ me: "mike", mine: Array.from({ length: n }, (_, i) => saved(1000 + i, extra(i))), review: [], total: { mine: n, review: 0 }, done: { mine: true, review: true } });
@@ -8318,19 +8342,38 @@ test("spans draws every entry that meets the window, folds each run of the other
   assert.deepEqual(spans([], 4, 0, 100), []);
 });
 
-test("Kept makes its value again only when what it is made from changes, a fresh copy of the same data included", () => {
-  let calls = 0;
-  const kept = new Kept((raw) => ({ calls: ++calls, raw }));
-  const first = kept.of({ a: [1, 2] });
-  assert.equal(kept.of({ a: [1, 2] }), first);
-  assert.equal(kept.of(structuredClone({ a: [1, 2] })), first);
-  const second = kept.of({ a: [1, 3] });
+test("Kept reads and makes its value only on its first use and when the stamp moves, and a make that is stopped keeps nothing", () => {
+  let calls = 0, reads = 0, stop = false;
+  const kept = new Kept((raw) => { if (stop) throw new Error("stopped"); return { calls: ++calls, raw }; });
+  const read = (raw) => () => { reads++; return raw; };
+  const first = kept.of(0, read({ a: [1, 2] }));
+  assert.equal(kept.of(0, read({ a: [9] })), first);
+  assert.equal(reads, 1);
+  const second = kept.of(1, read({ a: [1, 3] }));
   assert.notEqual(second, first);
-  assert.equal(second.calls, 2);
-  assert.equal(kept.of(undefined).calls, 3);
-  assert.equal(kept.of(undefined).calls, 3);
-  assert.equal(kept.of(null).calls, 4);
-  assert.equal(kept.made, 4);
+  assert.deepEqual(second, { calls: 2, raw: { a: [1, 3] } });
+  stop = true;
+  assert.throws(() => kept.of(2, read({ a: [4] })), /stopped/);
+  stop = false;
+  assert.deepEqual(kept.of(2, read({ a: [4] })), { calls: 3, raw: { a: [4] } });
+  assert.equal(kept.of(2, read(null)).calls, 3);
+  assert.equal(kept.made, 3);
+  assert.equal(reads, 4);
+});
+
+test("save writes a saved value and moves only that key's stamp, and a missing or broken stamp reads as 0", () => {
+  store.set(STAMPS, { [SEARCH]: 4, [PULLS]: "x" });
+  saveShared(SEARCH, { me: "mike" });
+  assert.deepEqual(store.get(SEARCH), { me: "mike" });
+  assert.equal(stampOf(SEARCH), 5);
+  assert.equal(stampOf(PULLS), 0);
+  assert.equal(stampOf(DETAILS), 0);
+  for (const broken of [null, [], "stamps", 7, { [SEARCH]: 1.5 }, { [SEARCH]: -1 }, { [SEARCH]: Number.MAX_SAFE_INTEGER }, { [SEARCH]: 2 ** 53 }]) assert.equal(stampOf(SEARCH, broken), 0, JSON.stringify(broken));
+  assert.equal(stampOf(SEARCH, { [SEARCH]: Number.MAX_SAFE_INTEGER - 1 }), Number.MAX_SAFE_INTEGER - 1);
+  saveShared(PULLS, { a: 1 });
+  assert.equal(stampOf(PULLS), 1);
+  assert.equal(stampOf(SEARCH), 5);
+  assert.deepEqual(writes, [SEARCH, STAMPS, PULLS, STAMPS]);
 });
 
 test("a redraw where only a pane, an agent or the focus changed cleans, dresses and matches clones for no saved pull request again, even when Herdr hands over a fresh copy of the saved data", async () => {
@@ -8338,10 +8381,10 @@ test("a redraw where only a pane, an agent or the focus changed cleans, dresses 
   prs.feature = [open(412)];
   const { view, tick } = await mount();
   await tick();
-  store.set(SEARCH, loaded(30, (i) => ({ reviewers: [{ name: `r${i}`, state: "approved" }], branch: `b${i}` })));
-  store.set(CLONES, [{ path: "/Users/m/web", common: "/Users/m/web/.git", name: "web", remotes: [{ name: "origin", repo: "acme/web" }] }]);
-  store.set(AVATARS, { r1: { next: NOW + 1, kind: "png" } });
-  store.set(DETAILS, { [urlOf(1001)]: { threads: 2, behind: 1, addressed: null } });
+  save(SEARCH, loaded(30, (i) => ({ reviewers: [{ name: `r${i}`, state: "approved" }], branch: `b${i}` })));
+  save(CLONES, [{ path: "/Users/m/web", common: "/Users/m/web/.git", name: "web", remotes: [{ name: "origin", repo: "acme/web" }] }]);
+  save(AVATARS, { r1: { next: NOW + 1, kind: "png" } });
+  save(DETAILS, { [urlOf(1001)]: { threads: 2, behind: 1, addressed: null } });
   draw(view);
   const before = work(view);
   assert.ok(before.dressed >= 31 && before.matched > 0, JSON.stringify(before));
@@ -8364,8 +8407,8 @@ test("a change to the saved search, pull requests, avatars, details or clones sh
   const { view, tick } = await mount();
   await tick();
   const web = { path: "/Users/m/web", common: "/Users/m/web/.git", name: "web", remotes: [{ name: "origin", repo: "acme/web" }] };
-  store.set(SEARCH, loaded(3, () => ({ branch: "fix", reviewers: [{ name: "ann", state: "commented" }] })));
-  store.set(CLONES, [web]);
+  save(SEARCH, loaded(3, () => ({ branch: "fix", reviewers: [{ name: "ann", state: "commented" }] })));
+  save(CLONES, [web]);
   draw(view);
   const id = away(1001), label = () => globalThis.labels.get(id);
   const flat = (v) => (typeof v === "function" ? (v.__log ? flat(v.__log) : null) : Array.isArray(v) ? v.map(flat) : v);
@@ -8380,11 +8423,11 @@ test("a change to the saved search, pull requests, avatars, details or clones sh
     assert.equal(drawing(), was);
   };
   const steps = [
-    () => store.set(SEARCH, loaded(3, (i) => ({ branch: "fix", title: `Renamed ${i}`, reviewers: [{ name: "ann", state: "commented" }] }))),
-    () => store.set(DETAILS, { [urlOf(1001)]: { threads: 3, behind: 2, addressed: ["ann"] } }),
-    () => store.set(AVATARS, { ann: { next: NOW + 1, kind: "png" } }),
-    () => store.set(CLONES, []),
-    () => store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: true, title: "Port the parser again", reviewers: [] } }),
+    () => save(SEARCH, loaded(3, (i) => ({ branch: "fix", title: `Renamed ${i}`, reviewers: [{ name: "ann", state: "commented" }] }))),
+    () => save(DETAILS, { [urlOf(1001)]: { threads: 3, behind: 2, addressed: ["ann"] } }),
+    () => save(AVATARS, { ann: { next: NOW + 1, kind: "png" } }),
+    () => save(CLONES, []),
+    () => save(PULLS, { [FEATURE_PR]: { number: 412, draft: true, title: "Port the parser again", reviewers: [] } }),
   ];
   for (const change of steps) {
     const was = drawing();
@@ -8398,11 +8441,316 @@ test("a change to the saved search, pull requests, avatars, details or clones sh
   assert.ok(textsIn(globalThis.logs.get(CARD)).includes("Port the parser again"));
 });
 
+const SAVED_KEYS = [AVATARS, DETAILS, PULLS, SEARCH, CLONES];
+const freshHost = () => {
+  freshCopies();
+  for (const name of ["panes", "spaces", "agents", "terminals", "machines"]) {
+    const read = globalThis.host[name];
+    globalThis.host[name] = () => structuredClone(read());
+  }
+};
+const savedReads = (keys) => {
+  const seen = [], read = globalThis.host.shared;
+  globalThis.host.shared = (key) => { if (keys.includes(key)) seen.push(key); return read(key); };
+  return seen;
+};
+const stopOnce = (key) => {
+  const read = globalThis.host.shared;
+  let armed = true;
+  globalThis.host.shared = (k) => { if (k === key && armed) { armed = false; throw new Error("interrupted"); } return read(k); };
+};
+const stepsOf = (view) => ({ gathered: view.gathered, grouped: view.grouped, ...work(view) });
+const newAgent = (title = "a new agent") => {
+  livePanes.push(pane("p8", "a1", { status: "blocked", title, program: agent() }));
+  liveAgents.push({ pane: "p8", address: "a-p8", since: NOW });
+};
+const loadedSidebar = async () => {
+  freshHost();
+  prs.feature = [open(412)];
+  const mounted = await mount();
+  await mounted.tick();
+  save(SEARCH, loaded(30, (i) => ({ reviewers: [{ name: `r${i}`, state: "approved" }], branch: `b${i}` })));
+  save(CLONES, [{ path: "/Users/m/web", common: "/Users/m/web/.git", name: "web", remotes: [{ name: "origin", repo: "acme/web" }] }]);
+  save(AVATARS, { r1: { next: NOW + 1, kind: "png" } });
+  save(DETAILS, { [urlOf(1001)]: { threads: 2, behind: 1, addressed: null } });
+  draw(mounted.view);
+  return mounted;
+};
+
+test("a draw for which no saved value changed reads none of the saved pull requests, search, details, avatars or clones, so it turns none of them into text, and a save is read once by the next draw", async () => {
+  const { view } = await loadedSidebar();
+  const seen = savedReads(SAVED_KEYS);
+  newAgent();
+  draw(view);
+  livePanes = livePanes.map((p) => ({ ...p, focused: p.pane === "p8" }));
+  draw(view);
+  draw(view);
+  assert.deepEqual(seen, []);
+  assert.equal(drawnTitle(AGENT("p8")), "a new agent");
+  save(SEARCH, loaded(30, (i) => ({ title: `Renamed ${i}`, branch: `b${i}` })));
+  draw(view);
+  draw(view);
+  assert.deepEqual(seen, [SEARCH]);
+  assert.ok(textsIn(globalThis.logs.get(away(1001))).includes("Renamed 1"));
+});
+
+test("a draw for which no pane, space, agent, machine, checkout or saved value changed gathers, sorts and arranges no card again, even when Herdr hands over fresh copies, and a change shows on the next draw", async () => {
+  const { view } = await loadedSidebar();
+  const before = stepsOf(view);
+  assert.ok(before.gathered > 0 && before.grouped > 0, JSON.stringify(before));
+  draw(view);
+  draw(view);
+  assert.deepEqual(stepsOf(view), before);
+  livePanes = livePanes.map((p) => (p.pane === "p7" ? { ...p, status: "blocked" } : p));
+  draw(view);
+  assert.equal(view.gathered, before.gathered + 1);
+  assert.ok(globalThis.labels.get(CARD).startsWith(REASON.needs), globalThis.labels.get(CARD));
+  const moved = stepsOf(view);
+  assert.ok(globalThis.ids.includes(away(1001)));
+  store.set(FILTER, "review");
+  draw(view);
+  assert.equal(view.gathered, moved.gathered);
+  assert.ok(view.grouped > moved.grouped);
+  assert.ok(!globalThis.ids.includes(away(1001)));
+  assert.ok(globalThis.ids.includes(CARD));
+  const filtered = stepsOf(view);
+  draw(view);
+  assert.deepEqual(stepsOf(view), filtered);
+});
+
+test("a draw stopped after its cards were gathered and arranged leaves them for the next draw, which repeats no step and shows the current cards", async () => {
+  const { view } = await loadedSidebar();
+  newAgent();
+  stopOnce("usage.rings");
+  assert.throws(() => draw(view), /interrupted/);
+  const done = stepsOf(view);
+  draw(view);
+  assert.deepEqual(stepsOf(view), done);
+  assert.equal(drawnTitle(AGENT("p8")), "a new agent");
+});
+
+test("on draws that reuse the kept cards, the rings still open the Usage window by click in the list, the rail and the hover overlay and by Enter and Space in the list and the rail, with no card gathered again, no saved value read and no shared write", async () => {
+  store.set("usage.rings", TWO_RINGS);
+  for (const [mode, rail, id] of RING_GROUPS) {
+    shownLayout = tree(rail ? RAIL : {});
+    freshHost();
+    prs.feature = [open(412)];
+    const { view, focus, tick } = await mount(mode, { overlay: "o1" });
+    await tick();
+    save(SEARCH, loaded(30, (i) => ({ reviewers: [{ name: `r${i}`, state: "approved" }], branch: `b${i}` })));
+    if (mode === "list") focus.focus();
+    draw(view);
+    draw(view);
+    const steps = stepsOf(view), seen = savedReads(SAVED_KEYS), kept = JSON.stringify([...store]);
+    assert.ok(steps.gathered > 0, `${mode} ${id}`);
+    commands = [];
+    draw(view);
+    globalThis.clicks.get(id)(null, eventCx());
+    assert.deepEqual(commands, [["usage.window", undefined]], `${mode} ${id}`);
+    if (mode === "list") {
+      for (let i = 0; i < 200 && view.stops[view.at]?.id !== id; i++) press(view, "down");
+      assert.equal(view.stops.at(-1).id, id, `${mode} ${id}`);
+      assert.equal(view.stops[view.at].id, id, `${mode} ${id}`);
+      press(view, "enter");
+      press(view, "space");
+      assert.deepEqual(commands, [["usage.window", undefined], ["usage.window", undefined], ["usage.window", undefined]], `${mode} ${id}`);
+    }
+    assert.deepEqual(stepsOf(view), steps, `${mode} ${id}`);
+    assert.deepEqual(seen, [], `${mode} ${id}`);
+    assert.equal(JSON.stringify([...store]), kept, `${mode} ${id}`);
+  }
+});
+
+test("a draw stopped while it reads a changed saved value keeps the old value for nothing, so the next draw reads it, shows it and makes no other saved value again", async () => {
+  const { view } = await loadedSidebar();
+  const before = work(view).kept;
+  save(SEARCH, loaded(30, (i) => ({ title: `Renamed ${i}`, branch: `b${i}` })));
+  stopOnce(SEARCH);
+  assert.throws(() => draw(view), /interrupted/);
+  draw(view);
+  assert.deepEqual(work(view).kept, { ...before, search: before.search + 1 });
+  assert.ok(textsIn(globalThis.logs.get(away(1001))).includes("Renamed 1"));
+});
+
+test("a draw stopped in the middle of gathering keeps no half-made cards, so the next draw gathers once and shows the current cards", async () => {
+  const { view } = await loadedSidebar();
+  const before = view.gathered, of = view.matches.of.bind(view.matches);
+  let armed = true;
+  view.matches.of = (...args) => { if (armed) { armed = false; throw new Error("interrupted"); } return of(...args); };
+  newAgent("gathered after a stop");
+  assert.throws(() => draw(view), /interrupted/);
+  assert.equal(view.gathered, before);
+  draw(view);
+  draw(view);
+  assert.equal(view.gathered, before + 1);
+  assert.equal(drawnTitle(AGENT("p8")), "gathered after a stop");
+});
+
+test("a git or worktree read that finds what the sidebar already knows asks for no redraw and writes no shared value, and one that finds a change asks for one", async () => {
+  prs.feature = [open(412)];
+  const { view, tick, cx } = await mount();
+  await tick();
+  await tick();
+  await tick();
+  draw(view);
+  let asked = 0;
+  cx.notify = () => { asked++; };
+  const wrote = writes.length, read = looks.length;
+  for (const n of [1, 2]) {
+    Date.now = () => NOW + n * RETRY;
+    draw(view);
+    await tick();
+  }
+  assert.ok(looks.slice(read).some(([, args]) => args[0] === "worktree"));
+  assert.equal(asked, 0);
+  assert.deepEqual(writes.slice(wrote), []);
+  const gathered = view.gathered;
+  draw(view);
+  assert.equal(view.gathered, gathered);
+  repos["/r/shop/other"] = { top: "/wt/shop/other", dir: "/r/shop/.git/worktrees/other", common: "/r/shop/.git", head: "refs/heads/other" };
+  Date.now = () => NOW + 3 * RETRY;
+  draw(view);
+  assert.equal(view.gathered, gathered);
+  await tick();
+  assert.ok(asked > 0);
+  draw(view);
+  assert.equal(view.gathered, gathered + 1);
+});
+
+test("with nothing else changing, a shown age reads its new value after a minute through at most one redraw a minute, and no redraw comes while the window is hidden", async () => {
+  const { view, tick, cx } = await mount();
+  await tick();
+  draw(view);
+  const id = AGENT("p1"), shown = () => textsIn(globalThis.logs.get(id));
+  assert.ok(shown().includes(age(5 * 60000)), JSON.stringify(shown()));
+  let asked = 0;
+  cx.notify = () => { asked++; };
+  Date.now = () => NOW + 30000;
+  await tick();
+  assert.equal(asked, 0);
+  Date.now = () => NOW + 60000;
+  await tick();
+  assert.equal(asked, 1);
+  draw(view);
+  await tick();
+  assert.equal(asked, 1);
+  assert.ok(shown().includes(age(6 * 60000)), JSON.stringify(shown()));
+  shownWindow = { ...shownWindow, visible: false };
+  Date.now = () => NOW + 5 * 60000;
+  await tick();
+  assert.equal(asked, 1);
+  shownWindow = { ...shownWindow, visible: true };
+  await tick();
+  assert.equal(asked, 2);
+});
+
+const asksAt = async (tick, cx, seconds) => {
+  let asked = 0;
+  cx.notify = () => { asked++; };
+  const times = [];
+  for (const s of seconds) {
+    Date.now = () => NOW + s * 1000;
+    const was = asked;
+    await tick();
+    if (asked > was) times.push(s);
+  }
+  return times;
+};
+
+test("while every draw is stopped the sidebar asks again about every ten seconds, not every second, from its first draw on, and once a draw finishes it asks at most once a minute, with nothing asked while the window is hidden", async () => {
+  const { view, tick, cx } = await mount();
+  await tick();
+  const read = globalThis.host.shared;
+  globalThis.host.shared = (key) => { if (key === "usage.rings") throw new Error("interrupted"); return read(key); };
+  assert.throws(() => draw(view), /interrupted/);
+  const seconds = Array.from({ length: 25 }, (_, i) => i + 1);
+  let n = 0;
+  const stopping = async (s) => { const times = await asksAt(tick, cx, [s]); if (times.length) { n++; assert.throws(() => draw(view), /interrupted/); } return times; };
+  const asked = [];
+  for (const s of seconds) asked.push(...await stopping(s));
+  assert.deepEqual(asked, [10, 20]);
+  assert.equal(n, 2);
+  shownWindow = { ...shownWindow, visible: false };
+  assert.deepEqual(await asksAt(tick, cx, [40, 60]), []);
+  shownWindow = { ...shownWindow, visible: true };
+  assert.deepEqual(await asksAt(tick, cx, [61]), [61]);
+  globalThis.host.shared = read;
+  draw(view);
+  assert.deepEqual(await asksAt(tick, cx, [62, 70, 80, 100, 120, 121]), [121]);
+});
+
+test("the rail and the hover overlay draw again after a minute with nothing else changing, so the rail's spoken waiting time and the overlay's card read their later value", async () => {
+  const waitingCard = { me: "mike", mine: [], review: [saved(5, { author: "dee", requested: NOW - 5 * 60000 })], total: { mine: 0, review: 1 }, done: { mine: true, review: true } };
+  for (const [part, id] of [["list", `rail-pr-${JSON.stringify([urlOf(5)])}`], ["peek", away(5)]]) {
+    shownLayout = tree(RAIL);
+    save(SEARCH, waitingCard);
+    const { view, tick, cx } = await mount(part, part === "peek" ? { overlay: "o1" } : {});
+    await tick();
+    save(SEARCH, waitingCard);
+    Date.now = () => NOW;
+    draw(view);
+    assert.ok(waitedFor(id, 5 * 60000), `${part} ${globalThis.labels.get(id)}`);
+    assert.deepEqual(await asksAt(tick, cx, [30, 59, 60]), [60], part);
+    draw(view);
+    assert.ok(waitedFor(id, 6 * 60000), `${part} ${globalThis.labels.get(id)}`);
+    assert.deepEqual(await asksAt(tick, cx, [61, 90]), [], part);
+  }
+});
+
+test("the clone picker reads, cleans and sorts the saved clones only when their count moved, and shows a later save", async () => {
+  freshCopies();
+  const clone = (name) => ({ path: `/Users/m/${name}`, common: `/Users/m/${name}/.git`, name, remotes: [] });
+  save(CLONES, [clone("web"), clone("api")]);
+  const { view } = await mount("clones");
+  draw(view);
+  const seen = savedReads([CLONES]);
+  draw(view);
+  draw(view);
+  assert.deepEqual(seen, []);
+  assert.deepEqual(globalThis.texts.filter(([id]) => /^clone-\d+-name$/.test(id ?? "")).map(([, t]) => t), ["api", "web"]);
+  save(CLONES, [clone("web"), clone("api"), clone("blog")]);
+  draw(view);
+  draw(view);
+  assert.deepEqual(seen, [CLONES]);
+  assert.deepEqual(globalThis.texts.filter(([id]) => /^clone-\d+-name$/.test(id ?? "")).map(([, t]) => t), ["api", "blog", "web"]);
+});
+
+test("a branch change in a folder that holds a pane asks for a redraw once git reads it, and the next draw has the checkout on the new branch", async () => {
+  const { view, tick, cx } = await mount();
+  await tick();
+  draw(view);
+  let asked = 0;
+  cx.notify = () => { asked++; };
+  repos["/wt/shop/feature"].head = "refs/heads/other";
+  livePanes = livePanes.map((p) => (p.cwd === "/wt/shop/feature" ? { ...p, branch: "other" } : p));
+  draw(view);
+  await tick();
+  assert.equal(asked, 1);
+  draw(view);
+  assert.equal(view.data().data.checkouts.find((e) => e.checkout.id === TREE).checkout.branch, "other");
+});
+
+test("a sidebar whose saved state holds no counts, a damaged count or one too large to raise draws what is saved and shows each later save", async () => {
+  for (const stamps of [undefined, "broken", { [SEARCH]: -3 }, { [SEARCH]: 1.5 }, { [SEARCH]: Number.MAX_SAFE_INTEGER }, { [SEARCH]: 2 ** 53 }]) {
+    store.clear();
+    store.set(SEARCH, loaded(3));
+    if (stamps !== undefined) store.set(STAMPS, stamps);
+    const { view } = await mount();
+    draw(view);
+    assert.ok(textsIn(globalThis.logs.get(away(1001))).includes("Saved 1001"), JSON.stringify(stamps));
+    for (const name of ["Renamed", "Again"]) {
+      saveShared(SEARCH, loaded(3, (i) => ({ title: `${name} ${i}` })));
+      draw(view);
+      assert.ok(textsIn(globalThis.logs.get(away(1001))).includes(`${name} 1`), `${JSON.stringify(stamps)} ${name}`);
+    }
+  }
+});
+
 test("the list draws about the same number of cards in full with 300 loaded pull requests as with 30, all of them from what is on screen", async () => {
   globalThis.viewport = SCREEN;
   const counted = async (n) => {
     const { view } = await mount();
-    store.set(SEARCH, loaded(n));
+    save(SEARCH, loaded(n));
     draw(view);
     return { cards: cardIds().length, built: globalThis.ids.length };
   };
@@ -8419,9 +8767,9 @@ test("the rail and the hover overlay draw about the same number of tiles and car
   globalThis.viewport = SCREEN;
   const counted = async (n, part, pattern) => {
     shownLayout = tree(RAIL);
-    store.set(SEARCH, loaded(n));
+    save(SEARCH, loaded(n));
     const { view } = await mount(part, part === "peek" ? { overlay: "o1" } : {});
-    store.set(SEARCH, loaded(n));
+    save(SEARCH, loaded(n));
     draw(view);
     return globalThis.ids.filter((id) => pattern.test(id ?? "")).length;
   };
@@ -8435,7 +8783,7 @@ test("the rail and the hover overlay draw about the same number of tiles and car
 test("scrolled down, the list draws the cards on screen in full, one gap above them for the cards it skips, and a click on one acts as before", async () => {
   globalThis.viewport = SCREEN;
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   globalThis.scrollY = 120 * 78;
   draw(view);
@@ -8446,7 +8794,7 @@ test("scrolled down, the list draws the cards on screen in full, one gap above t
   assert.equal(gaps.length, 2);
   assert.ok(gaps[0] > globalThis.scrollY - 420 && gaps[0] < globalThis.scrollY, String(gaps));
   const scrolls = globalThis.scrolled.length;
-  store.set(SEARCH, loaded(300, (i) => (i < 10 || i > 250 ? { title: `Changed ${i}` } : {})));
+  save(SEARCH, loaded(300, (i) => (i < 10 || i > 250 ? { title: `Changed ${i}` } : {})));
   livePanes[0] = { ...livePanes[0], title: "fix the login bug again" };
   draw(view);
   assert.deepEqual(cardIds(), shown);
@@ -8466,7 +8814,7 @@ test("the arrow keys reach every card of 120 loaded pull requests and the load b
   liveSpaces = [];
   globalThis.viewport = 400;
   const { view, focus } = await mount();
-  store.set(SEARCH, { ...loaded(120), total: { mine: 150, review: 0 }, done: { mine: false, review: true } });
+  save(SEARCH, { ...loaded(120), total: { mine: 150, review: 0 }, done: { mine: false, review: true } });
   focus.focus();
   draw(view);
   const skipped = (el) => Boolean(el?.__log.some(([k, a]) => k === "id" && String(a).startsWith(`${ROWS}-skip-`)));
@@ -8503,7 +8851,7 @@ test("scrolled away from the focused card, the list still draws it in full so th
   liveSpaces = [];
   globalThis.viewport = SCREEN;
   const { view, focus } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   focus.focus();
   draw(view);
   press(view, "down");
@@ -8531,7 +8879,7 @@ test("folding, the filters, the project filter and the load button work over a l
   globalThis.viewport = SCREEN;
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   const { view } = await mount();
-  store.set(SEARCH, { ...loaded(200), review: [saved(5, { title: "Asked 5", author: "sam" })], total: { mine: 250, review: 1 }, done: { mine: false, review: true } });
+  save(SEARCH, { ...loaded(200), review: [saved(5, { title: "Asked 5", author: "sam" })], total: { mine: 250, review: 1 }, done: { mine: false, review: true } });
   draw(view);
   click("away");
   draw(view);
@@ -8558,7 +8906,7 @@ test("at every scroll position, in the open sidebar and the hover overlay, the f
   for (const part of ["list", "peek"]) {
     if (part === "peek") shownLayout = tree(RAIL);
     const { view } = await mount(part, part === "peek" ? { overlay: "o1" } : {});
-    store.set(SEARCH, loaded(300));
+    save(SEARCH, loaded(300));
     for (const y of [0, 150 * 78, 1e7]) {
       globalThis.scrollY = y;
       draw(view);
@@ -8576,7 +8924,7 @@ test("at every scroll position, in the open sidebar and the hover overlay, the f
 test("the project menu opens from the filter row by click while the list is scrolled far down", async () => {
   globalThis.viewport = SCREEN;
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   globalThis.scrollY = 200 * 78;
   draw(view);
   click(PROJECT_PILL);
@@ -8589,7 +8937,7 @@ const leadingSkip = () => childrenOf(ROWS)[0].__log.some(([k, a]) => k === "id" 
 test("the worktree menu opens from the filter row by click while the list is scrolled far down", async () => {
   globalThis.viewport = SCREEN;
   const { view } = await projectFixture();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   globalThis.scrollY = 200 * 78;
   draw(view);
@@ -8603,7 +8951,7 @@ test("the worktree menu opens from the filter row by click while the list is scr
 test("far down the list, the keyboard opens and shuts each menu in the filter row, walks to the first section heading in its fixed place with no scroll, then into the cards with a scroll to the first one, and walks back to the row", async () => {
   globalThis.viewport = SCREEN;
   const { view, focus } = await projectFixture();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   focus.focus();
   draw(view);
   globalThis.scrollY = 200 * 78;
@@ -8651,7 +8999,7 @@ test("a card's measured height replaces the guess for it, a focused card's ring 
   liveSpaces = [];
   globalThis.viewport = SCREEN;
   const { view, focus } = await mount();
-  store.set(SEARCH, loaded(100));
+  save(SEARCH, loaded(100));
   draw(view);
   const first = away(1000), cx = counting();
   handlerOf(first, "on_size_change")({ width: 240, height: 74 }, cx);
@@ -8677,7 +9025,7 @@ test("a wheel turn, a pointer move or the clock asks for a redraw only when the 
   const { view, tick, cx } = await mount();
   let ticked = 0;
   cx.notify = () => ticked++;
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   const wheel = handlerOf(away(1000), "on_scroll_wheel"), move = handlerOf(ROWS, "on_mouse_move"), sized = handlerOf(AREA, "on_size_change");
   const turn = (y) => { const cx = counting(); wheel({ delta: { x: 0, y } }, cx); return cx.notified; };
@@ -8725,7 +9073,7 @@ test("opened, the list scrolls only as far as the bottom of the selected card be
   split();
   globalThis.viewport = SCREEN;
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   const parts = shopParts();
   assert.deepEqual(parts, ["repo-s1", `line-${MAIN_LINE}`, `line-${S1_TREE}`]);
@@ -8739,7 +9087,7 @@ test("when the focused pane moves to a card above the screen, the list scrolls t
   split();
   globalThis.viewport = SCREEN;
   const { view, tick } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   globalThis.scrollY = FAR;
   draw(view);
@@ -8751,7 +9099,7 @@ test("when the focused pane moves to a card above the screen, the list scrolls t
   globalThis.scrollY = 0;
   draw(view);
   await tick();
-  store.set(SEARCH, loaded(300, (i) => ({ title: `Changed ${i}` })));
+  save(SEARCH, loaded(300, (i) => ({ title: `Changed ${i}` })));
   livePanes[0] = { ...livePanes[0], title: "fix the login bug again" };
   draw(view);
   handlerOf(P1, "on_size_change")({ width: 240, height: 140 }, counting());
@@ -8769,7 +9117,7 @@ test("when the list gets shorter, a selected card that was fully in view and no 
   globalThis.viewport = SCREEN;
   focusOn("p1");
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   draw(view);
   globalThis.scrolled = [];
@@ -8792,7 +9140,7 @@ test("when the selected card moves to another section while the list is scrolled
   globalThis.viewport = SCREEN;
   focusOn("p1");
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   assert.ok(before("section-blocked", P1) && before(P1, "section-done"));
   globalThis.scrollY = 150 * 78;
@@ -8820,7 +9168,7 @@ test("a selected card fully in view at its new place leaves the list where it is
   draw(view);
   assert.equal(globalThis.scrolled.at(-1), drawnAt(ROWS, `line-${S1_TREE}`));
   const asked = globalThis.scrolled.length;
-  store.set(SEARCH, loaded(3));
+  save(SEARCH, loaded(3));
   draw(view);
   assert.ok(before(away(1002), "repo-s1"));
   assert.equal(globalThis.scrolled.length, asked);
@@ -8831,7 +9179,7 @@ test("a selected card in a folded section scrolls nothing and unfolds nothing, w
   globalThis.viewport = SCREEN;
   store.set("glass-sidebar.folded", ["others"]);
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   globalThis.scrollY = FAR;
   draw(view);
@@ -8853,13 +9201,13 @@ test("the rail scrolls the selected card's tile into view when it is opened and 
   globalThis.viewport = SCREEN;
   shownLayout = tree(RAIL);
   const { view, tick } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   assert.deepEqual(globalThis.scrolled, [drawnAt("rail-rows", "rail-card-s1")]);
   globalThis.scrollY = FAR;
   draw(view);
   await tick();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   assert.equal(globalThis.scrolled.length, 1);
   focusOn("p1");
@@ -8880,9 +9228,9 @@ test("the hover overlay opens with the selected card in view", async () => {
   split();
   globalThis.viewport = SCREEN;
   shownLayout = tree(RAIL);
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   const { view } = await mount("peek", { overlay: "o1" });
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, `line-${S1_TREE}`)]);
   draw(view);
@@ -8893,7 +9241,7 @@ test("while the sidebar holds the keyboard deep in the list, a move of the selec
   split();
   globalThis.viewport = SCREEN;
   const { view, focus } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   focus.focus();
   draw(view);
   while (globalThis.tracked[0] !== away(1100)) press(view, "down");
@@ -8919,7 +9267,7 @@ test("from a position scrolled away, a change of only the card beside the select
   globalThis.viewport = SCREEN;
   focusOn("p1");
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   globalThis.scrollY = FAR;
   draw(view);
@@ -8938,23 +9286,23 @@ test("100 more pull requests above a selected Other panes card in view ask for o
   split();
   globalThis.viewport = SCREEN;
   const shown = await mount();
-  store.set(SEARCH, loaded(20));
+  save(SEARCH, loaded(20));
   draw(shown.view);
   globalThis.scrollY = shown.view.placed.bottom - SCREEN + 20;
   assert.ok(shown.view.placed.top > globalThis.scrollY);
   draw(shown.view);
   globalThis.scrolled = [];
-  store.set(SEARCH, loaded(120));
+  save(SEARCH, loaded(120));
   draw(shown.view);
   assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, `line-${S1_TREE}`)]);
   globalThis.scrollY = 0;
   const hidden = await mount();
-  store.set(SEARCH, loaded(20));
+  save(SEARCH, loaded(20));
   draw(hidden.view);
   draw(hidden.view);
   assert.ok(hidden.view.placed.top > SCREEN);
   globalThis.scrolled = [];
-  store.set(SEARCH, loaded(120));
+  save(SEARCH, loaded(120));
   draw(hidden.view);
   assert.deepEqual(globalThis.scrolled, []);
 });
@@ -8964,7 +9312,7 @@ test("a focus on a card, a scroll away, a focus on a pane in a folded section an
   globalThis.viewport = SCREEN;
   focusOn("p1");
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   globalThis.scrollY = FAR;
   draw(view);
@@ -9004,7 +9352,7 @@ test("a card of several entries above the screen scrolls to its first entry, and
 
 test("a selected pull request card scrolls into view in the list and in the rail", async () => {
   split();
-  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", reviewers: [] } });
   for (const [layout, rows, id] of [[tree(), ROWS, CARD], [tree(RAIL), "rail-rows", `rail-pr-space:s2`]]) {
     globalThis.viewport = SCREEN;
     globalThis.scrollY = 0;
@@ -9012,7 +9360,7 @@ test("a selected pull request card scrolls into view in the list and in the rail
     focusOn("p1");
     liveSpaces = liveSpaces.map((sp) => ({ ...sp, active: sp.id === "s1" }));
     const { view } = await mount();
-    store.set(SEARCH, loaded(300));
+    save(SEARCH, loaded(300));
     draw(view);
     globalThis.scrollY = FAR;
     draw(view);
@@ -9034,7 +9382,7 @@ test("the rail scrolls to the last row of a selected Other panes card with unfol
   shownLayout = tree(RAIL);
   store.set("glass-sidebar.open", [MAIN_LINE]);
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   assert.ok(globalThis.ids.includes("rail-card-s1") && before("rail-card-s1", "rail-row-p4"));
   assert.deepEqual(globalThis.scrolled, [drawnAt("rail-rows", "rail-row-p4")]);
@@ -9044,7 +9392,7 @@ test("one view switched from the list to the rail and back asks each time for th
   split();
   globalThis.viewport = SCREEN;
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   assert.deepEqual(globalThis.scrolled, [drawnAt(ROWS, `line-${S1_TREE}`)]);
   shownLayout = tree(RAIL);
@@ -9062,7 +9410,7 @@ test("two cards of one kind keep their own measured heights, a card already give
   liveSpaces = [];
   globalThis.viewport = SCREEN;
   const { view } = await mount();
-  store.set(SEARCH, loaded(100));
+  save(SEARCH, loaded(100));
   draw(view);
   const [a, b, far] = [away(1000), away(1001), away(1090)];
   assert.ok(!globalThis.ids.includes(far));
@@ -9075,7 +9423,7 @@ test("two cards of one kind keep their own measured heights, a card already give
   draw(view);
   assert.ok(reserved(a, 80));
   assert.ok(reserved(b, 70));
-  store.set(SEARCH, { ...loaded(100), mine: [saved(999), ...loaded(100).mine] });
+  save(SEARCH, { ...loaded(100), mine: [saved(999), ...loaded(100).mine] });
   draw(view);
   assert.ok(reserved(away(999), 70));
   assert.ok(reserved(a, 80));
@@ -9087,14 +9435,14 @@ test("at a zoom of 2 a card's measured height counts in the px the script writes
   globalThis.viewport = SCREEN;
   globalThis.host.settings = () => ({ zoom: 2 });
   const { view } = await mount();
-  store.set(SEARCH, loaded(100));
+  save(SEARCH, loaded(100));
   draw(view);
   const first = away(1000);
   assert.ok(reserved(first, 148));
   assert.ok(!reserved(first, 160));
   draw(view);
   assert.ok(reserved(first, 160));
-  store.set(SEARCH, { ...loaded(100), mine: [saved(999), ...loaded(100).mine] });
+  save(SEARCH, { ...loaded(100), mine: [saved(999), ...loaded(100).mine] });
   draw(view);
   assert.ok(reserved(away(999), 160));
 });
@@ -9129,12 +9477,12 @@ test("after the list shrinks below a deep scroll position, the next draw holds i
   liveSpaces = [];
   globalThis.viewport = SCREEN;
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   globalThis.scrollY = 250 * 78;
   draw(view);
   assert.ok(cardIds().length > 0);
-  store.set(SEARCH, loaded(20));
+  save(SEARCH, loaded(20));
   draw(view);
   const kids = childrenOf(ROWS);
   assert.ok(holds(kids.at(-1).__log, away(1019)));
@@ -9147,7 +9495,7 @@ test("a switch from the list to the rail at a deep position draws the rail's las
   liveSpaces = [];
   globalThis.viewport = SCREEN;
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   globalThis.scrollY = 290 * 78;
   draw(view);
@@ -9170,7 +9518,7 @@ test("scrolled up past the drawn part from a deep position, a wheel turn asks fo
   liveSpaces = [];
   globalThis.viewport = SCREEN;
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   globalThis.scrollY = 200 * 78;
   draw(view);
@@ -9192,7 +9540,7 @@ test("from a deep position the up arrow reaches a card above the drawn part, dra
   liveSpaces = [];
   globalThis.viewport = SCREEN;
   const { view, focus } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   focus.focus();
   draw(view);
   while (globalThis.tracked[0] !== away(1005)) press(view, "down");
@@ -9213,7 +9561,7 @@ test("with the selected card fully in view near the bottom edge, the first measu
   split();
   globalThis.viewport = SCREEN;
   const { view } = await mount();
-  store.set(SEARCH, loaded(20));
+  save(SEARCH, loaded(20));
   draw(view);
   globalThis.scrollY = view.placed.bottom - SCREEN + 20;
   draw(view);
@@ -9240,17 +9588,17 @@ test("in the rail away from the top, a selected tile that moves to a place still
   globalThis.viewport = SCREEN;
   shownLayout = tree(RAIL);
   const { view } = await mount();
-  store.set(SEARCH, loaded(300));
+  save(SEARCH, loaded(300));
   draw(view);
   assert.equal(globalThis.scrolled.length, 1);
   globalThis.scrollY = view.placed.bottom - SCREEN + 60;
   draw(view);
   const was = view.placed.top;
-  store.set(SEARCH, loaded(301));
+  save(SEARCH, loaded(301));
   draw(view);
   assert.ok(view.placed.top > was && view.placed.bottom <= globalThis.scrollY + SCREEN && globalThis.scrollY > 0);
   assert.equal(globalThis.scrolled.length, 1);
-  store.set(SEARCH, loaded(303));
+  save(SEARCH, loaded(303));
   draw(view);
   assert.equal(globalThis.scrolled.length, 2);
   assert.equal(globalThis.scrolled.at(-1), drawnAt("rail-rows", "rail-card-s1"));
@@ -9311,7 +9659,7 @@ const fixedPlaces = async (part = "list", extra = {}) => {
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   store.set("glass-sidebar.folded", ["others"]);
   const mounted = await mount(part, extra);
-  store.set(SEARCH, loaded(12));
+  save(SEARCH, loaded(12));
   const rows = laidOut(mounted.view);
   globalThis.viewport = SCREEN;
   draw(mounted.view);
@@ -9532,7 +9880,7 @@ test("a click, Enter or Space on a heading among the cards folds and unfolds its
 test("folding the first section from its heading under the filter row while scrolled inside it, by click and by Left, keeps the heading there with what follows under it, and unfolding scrolls its first card right under it", async () => {
   livePanes = [];
   const { view, focus } = await mount();
-  store.set(SEARCH, loaded(40));
+  save(SEARCH, loaded(40));
   const rows = laidOut(view);
   assert.ok(!rows.some((r) => r.heading === "away"));
   globalThis.viewport = SCREEN;
@@ -9569,7 +9917,7 @@ test("folding the last section from under the filter row at the end of the list 
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   store.set("glass-sidebar.open", [MAIN, TREE, "s2", "s3"]);
   const { view } = await mount();
-  store.set(SEARCH, loaded(12));
+  save(SEARCH, loaded(12));
   const rows = laidOut(view), others = rows.find((r) => r.heading === "others");
   globalThis.viewport = 240;
   globalThis.scrollY = others.top + 10;
@@ -9600,7 +9948,7 @@ test("after a fold under the filter row, entries below that measure shorter keep
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   store.set("glass-sidebar.open", []);
   const { view } = await mount();
-  store.set(SEARCH, loaded(40));
+  save(SEARCH, loaded(40));
   const rows = laidOut(view), away = rows.find((r) => r.heading === "away");
   globalThis.viewport = 400;
   globalThis.scrollY = away.bottom + 600;
@@ -9810,7 +10158,7 @@ test("with an Other panes card taller than the list area, unfolded and then fold
   for (let i = 0; i < 16; i++) livePanes.push(pane(`q${i}`, "t-s9", { cwd: "/big", branch: null }));
   store.set("glass-sidebar.open", ["s9"]);
   const { view } = await mount();
-  store.set(SEARCH, loaded(6));
+  save(SEARCH, loaded(6));
   const rows = laidOut(view), names = rows.filter((r) => r.heading).map((r) => r.heading), lead = leadIn();
   const big = rows.filter((r) => r.id === "seg-line-s9" || /^seg-row-q/.test(r.id)), tall = big.at(-1).bottom - big[0].top;
   const fits = Math.max(...cardSpans(rows).filter((c) => c.id !== big[0].id).map((c) => c.h));
@@ -9845,7 +10193,7 @@ const twoOthers = async () => {
   for (let i = 0; i < 4; i++) livePanes.push(pane(`r${i}`, "t-s10", { cwd: "/mid", branch: null }));
   store.set("glass-sidebar.open", ["s9", "s10"]);
   const mounted = await mount();
-  store.set(SEARCH, loaded(6));
+  save(SEARCH, loaded(6));
   const rows = laidOut(mounted.view), names = rows.filter((r) => r.heading).map((r) => r.heading), cards = cardSpans(rows);
   const big = cards.find((c) => c.id === "seg-line-s9"), mid = cards.find((c) => c.id === "seg-line-s10");
   const area = mid.h + 2 * styleOf(ROWS, "pt") + 2 * ROOM;
@@ -9966,7 +10314,7 @@ test("with every section folded, with one section only and with an empty list, e
   livePanes = livePanes.map((p) => ({ ...p, focused: false }));
   store.set("glass-sidebar.folded", ["blocked", "done", "working", "idle", "handoff", "away", "others"]);
   const folded = await mount();
-  store.set(SEARCH, loaded(5));
+  save(SEARCH, loaded(5));
   globalThis.viewport = SCREEN;
   draw(folded.view);
   const shown = HEADINGS.filter((id) => globalThis.ids.includes(id));
@@ -9987,7 +10335,7 @@ test("with every section folded, with one section only and with an empty list, e
   globalThis.viewport = SCREEN;
   globalThis.scrollY = 0;
   const one = await mount();
-  store.set(SEARCH, loaded(3));
+  save(SEARCH, loaded(3));
   draw(one.view);
   assert.deepEqual(HEADINGS.filter(stuck), ["away"]);
   assert.equal(globalThis.ids.filter((x) => x === "away").length, 1);
@@ -9995,7 +10343,7 @@ test("with every section folded, with one section only and with an empty list, e
   assert.ok(!globalThis.ids.includes(STACK) && !globalThis.ids.includes(BELOW));
   assert.ok(!childrenOf(ROWS).some((el) => headingOf(idOf(el))));
   assert.deepEqual(skips(ROWS), []);
-  store.set(SEARCH, loaded(0));
+  save(SEARCH, loaded(0));
   draw(one.view);
   assert.ok(!globalThis.ids.includes(STICKY) && !globalThis.ids.includes(BELOW));
   assert.deepEqual(HEADINGS.filter(stuck), []);
@@ -10005,7 +10353,7 @@ test("with every section folded, with one section only and with an empty list, e
 const areaTop = () => styleOf("glass-sidebar-filters", "pb") + (globalThis.logs.has(STICKY) ? HEAD_H + styleOf(STICKY, "pb") : 0);
 const noHeadingFirst = async () => {
   livePanes = [];
-  store.set(SEARCH, { ...loaded(0), total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
+  save(SEARCH, { ...loaded(0), total: { mine: 30, review: 0 }, done: { mine: false, review: true } });
   const mounted = await mount();
   return { ...mounted, rows: laidOut(mounted.view) };
 };
@@ -10049,7 +10397,7 @@ test("when the list starts with no heading, no card moves on screen beyond the s
 
 test("scrolled deep, a changed filter or a shorter list shows each heading once in section order, and a pointer move afterwards asks for no redraw", async () => {
   const { view } = await fixedPlaces();
-  store.set(SEARCH, loaded(40));
+  save(SEARCH, loaded(40));
   laidOut(view);
   globalThis.viewport = SCREEN;
   globalThis.scrollY = 2000;
@@ -10068,7 +10416,7 @@ test("scrolled deep, a changed filter or a shorter list shows each heading once 
   draw(view);
   check("review");
   click("filter-all");
-  store.set(SEARCH, loaded(3));
+  save(SEARCH, loaded(3));
   draw(view);
   check("shorter");
 });
@@ -10546,8 +10894,8 @@ test("the Waiting on others section folds by click and by keyboard, keeps its fo
 test("at every scroll position, in the open sidebar and the hover overlay, the Waiting on others heading shows once in section order with the other headings, and each heading stays one keyboard stop", async () => {
   livePanes = livePanes.map((p) => (["p5", "p7"].includes(p.pane) ? { ...p, status: "idle" } : p));
   const url = "https://github.com/acme/shop/pull/412";
-  store.set(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", author: "mike", url, reviewers: [{ name: "ada", state: "waiting" }], checks: "passing", wholeReviews: true, conflicts: false } });
-  store.set(DETAILS, { [url]: { threads: 0, behind: 0 } });
+  save(PULLS, { [FEATURE_PR]: { number: 412, draft: false, title: "Port the parser", author: "mike", url, reviewers: [{ name: "ada", state: "waiting" }], checks: "passing", wholeReviews: true, conflicts: false } });
+  save(DETAILS, { [url]: { threads: 0, behind: 0 } });
   for (const part of ["list", "peek"]) {
     if (part === "peek") shownLayout = tree(RAIL);
     const { view, focus, lead, names, end } = await fixedPlaces(part, part === "peek" ? { overlay: "o1" } : {});
@@ -10574,96 +10922,6 @@ test("at every scroll position, in the open sidebar and the hover overlay, the W
     }
     assert.deepEqual(headings, all);
   }
-});
-
-const ZERO = "0001-01-01T00:00:00Z";
-const searchedRun = ({ workflowName, startedAt, event, ...c }) => (c.__typename === "StatusContext" ? { ...c, createdAt: startedAt }
-  : { ...c, startedAt: startedAt === ZERO ? null : startedAt, checkSuite: { workflowRun: { ...(event && { event }), workflow: { name: workflowName } } } });
-const branchChecks = (rollup) => readPull(JSON.stringify([open(1, { statusCheckRollup: rollup })]), "feature").checks;
-const searchChecks = (rollup) => readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { statusCheckRollup: rollup.map(searchedRun) })] } })).mine[0].checks;
-
-test("of several runs of one check only the latest by time counts on both routes, a run with no start time counting as the latest, while a check whose only or latest run was cancelled still fails and checks that share a name across workflows stay apart", () => {
-  const cases = [
-    ["a cancelled run done again", [namedRun("PR Checks (8.5)", "CANCELLED", ranAt(10)), namedRun("PR Checks (8.5)", "SUCCESS", ranAt(5))], "passing"],
-    ["the latest run cancelled, listed first", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
-    ["the only run cancelled", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Lint", "SUCCESS", ranAt(5))], "failing"],
-    ["a cancelled run started again and still queued", [namedRun("Build", "CANCELLED", ranAt(5)), namedRun("Build", null, ZERO, { status: "QUEUED" })], "running"],
-    ["a queued run listed before the cancelled one", [namedRun("Build", null, ZERO, { status: "QUEUED" }), namedRun("Build", "CANCELLED", ranAt(5))], "running"],
-    ["one name in two workflows", [namedRun("test", "CANCELLED", ranAt(10), { workflowName: "Nightly" }), namedRun("test", "SUCCESS", ranAt(5))], "failing"],
-    ["a status posted again, the newer listed first", [{ ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(5) }, { ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(10) }], "passing"],
-    ["a status that failed when posted again, the newer listed first", [{ ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(5) }, { ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(10) }], "failing"],
-    ["a status and a check run of one name", [{ ...context("FAILURE"), context: "Build", startedAt: ranAt(10) }, namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
-  ];
-  for (const [why, rollup, want] of cases) {
-    assert.equal(branchChecks(rollup), want, `branch read: ${why}`);
-    assert.equal(searchChecks(rollup), want, `search: ${why}`);
-  }
-  assert.match(QUERY, /\.\.\. on CheckRun \{[^}]*\bname\b[^}]*\bstartedAt\b.*\bworkflowRun \{ event workflow \{ name \} \}/);
-  assert.match(QUERY, /\.\.\. on StatusContext \{[^}]*\bcontext\b[^}]*\bcreatedAt\b[^}]*\}/);
-});
-
-test("runs of one check for different events stay apart where the event is known, and where it is not, a later run replaces a cancelled one while an older failure keeps counting", () => {
-  const failedThenPassed = (older, newer) => [namedRun("Build", "FAILURE", ranAt(10), { event: older }), namedRun("Build", "SUCCESS", ranAt(5), { event: newer })];
-  assert.equal(searchChecks(failedThenPassed("pull_request", "pull_request")), "passing");
-  assert.equal(searchChecks(failedThenPassed("push", "pull_request")), "failing");
-  assert.equal(searchChecks([namedRun("Build", "CANCELLED", ranAt(10), { event: "push" }), namedRun("Build", "SUCCESS", ranAt(5), { event: "pull_request" })]), "failing");
-  assert.equal(searchChecks(failedThenPassed(undefined, undefined)), "failing");
-  assert.equal(branchChecks(failedThenPassed()), "failing");
-  for (const failed of ["TIMED_OUT", "STARTUP_FAILURE"]) assert.equal(branchChecks([namedRun("Build", failed, ranAt(10)), namedRun("Build", "SUCCESS", ranAt(5))]), "failing", failed);
-  assert.equal(branchChecks([namedRun("Build", "CANCELLED", ranAt(10)), namedRun("Build", "SUCCESS", ranAt(5))]), "passing");
-});
-
-test("a list of checks read whole and empty is none on both routes, one not read is unknown, and one cut short is unknown unless a check it holds failed", () => {
-  const many = (n, extra = []) => [...Array.from({ length: n - extra.length }, (_, i) => namedRun(`check ${i}`, "SUCCESS", ranAt(5))), ...extra];
-  assert.equal(branchChecks([]), "none");
-  assert.equal(branchChecks(many(99)), "passing");
-  assert.equal(branchChecks(many(100)), null);
-  assert.equal(branchChecks(many(100, [namedRun("Build", "FAILURE", ranAt(5))])), "failing");
-  const search = (commits) => readSearch(answer({ mine: { issueCount: 1, nodes: [{ ...mine(7), commits }] } })).mine[0].checks;
-  const contexts = (list, totalCount = list.length) => ({ nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount, nodes: list.map(searchedRun) } } } }] });
-  assert.equal(search({ nodes: [{ commit: { statusCheckRollup: null } }] }), "none");
-  assert.equal(search(contexts([])), "none");
-  for (const unread of [{ nodes: [] }, undefined, { nodes: [{ commit: {} }] }, { nodes: [{ commit: { statusCheckRollup: {} } }] }]) assert.equal(search(unread), null, JSON.stringify(unread));
-  assert.equal(search(contexts(many(3), 101)), null);
-  assert.equal(search(contexts(many(3, [namedRun("Build", "FAILURE", ranAt(5))]), 101)), "failing");
-  assert.equal(search(contexts(many(3))), "passing");
-});
-
-test("reviews and review requests count as read whole only when GitHub holds no more than were read, on both routes", () => {
-  const branch = (extra) => readPull(JSON.stringify([open(1, extra)]), "feature").wholeReviews;
-  const hundred = (state) => Array.from({ length: 100 }, (_, i) => review(`r${i}`, state));
-  assert.equal(branch({}), true);
-  for (const [why, extra] of [["reviews", { reviews: hundred("COMMENTED") }], ["latest reviews", { latestReviews: hundred("COMMENTED") }],
-    ["review requests", { reviewRequests: Array.from({ length: 100 }, (_, i) => ({ __typename: "User", login: `r${i}` })) }], ["no reviews read", { reviews: undefined }]]) assert.equal(branch(extra), false, why);
-  const search = (extra) => readSearch(answer({ mine: { issueCount: 1, nodes: [{ ...mine(7), ...extra }] } })).mine[0].wholeReviews;
-  assert.equal(search({}), true);
-  for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) {
-    assert.equal(search({ [field]: { totalCount: 21, nodes: [] } }), false, field);
-    assert.equal(search({ [field]: undefined }), false, `${field} missing`);
-  }
-  assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
-  assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
-});
-
-test("a reviewer's request for changes stays open after a later comment until they approve, it is dismissed or they are asked again, on both routes, while a reviewer who only commented stays commented", () => {
-  const at = (minutes) => ({ submittedAt: ranAt(minutes) });
-  const branch = (reviews, extra = {}) => readPull(JSON.stringify([open(1, { reviews, latestReviews: [reviews.reduce((a, b) => (Date.parse(b.submittedAt) > Date.parse(a.submittedAt) ? b : a))], ...extra })]), "feature").reviewers;
-  const changed = { ...review("ada", "CHANGES_REQUESTED"), ...at(10) }, commented = { ...review("ada", "COMMENTED"), ...at(5) };
-  assert.deepEqual(branch([changed, commented]), [{ name: "ada", state: "changes" }]);
-  assert.deepEqual(branch([commented, changed]), [{ name: "ada", state: "changes" }]);
-  assert.deepEqual(branch([changed, commented], { reviewRequests: ADA }), [{ name: "ada", state: "waiting" }]);
-  assert.deepEqual(branch([changed, { ...review("ada", "APPROVED"), ...at(7) }, commented]), [{ name: "ada", state: "approved" }]);
-  assert.deepEqual(branch([{ ...changed, state: "DISMISSED" }, commented]), [{ name: "ada", state: "commented" }]);
-  assert.deepEqual(branch([{ ...review("bob", "COMMENTED"), ...at(5) }]), [{ name: "bob", state: "commented" }]);
-  const search = (latestOpinionatedReviews, extra = {}) => readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, { latestReviews: [review("ada", "COMMENTED")], latestOpinionatedReviews, ...extra })] } })).mine[0].reviewers;
-  assert.deepEqual(search([review("ada", "CHANGES_REQUESTED")]), [{ name: "ada", state: "changes" }]);
-  assert.deepEqual(search([review("ada", "CHANGES_REQUESTED")], { reviewRequests: ADA }), [{ name: "ada", state: "waiting" }]);
-  assert.deepEqual(search([review("ada", "APPROVED")]), [{ name: "ada", state: "approved" }]);
-  assert.deepEqual(search([review("ada", "DISMISSED")]), [{ name: "ada", state: "commented" }]);
-  assert.deepEqual(search([]), [{ name: "ada", state: "commented" }]);
-  const card = (extra) => placeOne({ ...readPull(JSON.stringify([open(1, { headRefName: "a", reviews: [changed, commented], latestReviews: [commented], ...extra })]), "a"), threads: 0 });
-  assert.equal(card({ reviewRequests: [{ __typename: "User", login: "cy" }] }), "idle");
-  assert.equal(card({ reviewRequests: [...ADA, { __typename: "User", login: "cy" }] }), "waiting");
 });
 
 test("a qualifying pull request in a worktree with no pane sits under Waiting on others, and one with something left for Mike stays in Idle", () => {
@@ -10698,4 +10956,299 @@ test("with Waiting on others folded, every agent stays in the published order, i
   order = [];
   await waitingMounted();
   assert.deepEqual(order.at(-1), ["a-p1", "a-p3", "a-p9", "a-p5", "a-p7"]);
+});
+
+const viaSearch = (n) => readSearch(answer({ mine: { issueCount: 1, nodes: [n] } })).mine[0];
+const viaDetails = (n) => readDetails(JSON.stringify({ data: { p0: n } }), [{ url: urlOf(7) }])[urlOf(7)].facts;
+const ROUTES = [["search", viaSearch], ["details", viaDetails]];
+const bothChecks = (rollup, want, why) => { for (const [route, read] of ROUTES) assert.equal(read(mine(7, { statusCheckRollup: rollup })).checks, want, `${route}: ${why}`); };
+
+test("of several runs of one check only the latest by time counts in the search and the details read, a run with no start time counting as the latest, while a check whose only or latest run was cancelled still fails and checks that share a name across workflows stay apart", () => {
+  const cases = [
+    ["a cancelled run done again", [namedRun("PR Checks (8.5)", "CANCELLED", ranAt(10)), namedRun("PR Checks (8.5)", "SUCCESS", ranAt(5))], "passing"],
+    ["the latest run cancelled, listed first", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
+    ["the only run cancelled", [namedRun("Build", "CANCELLED", ranAt(1)), namedRun("Lint", "SUCCESS", ranAt(5))], "failing"],
+    ["a cancelled run started again and still queued", [namedRun("Build", "CANCELLED", ranAt(5)), namedRun("Build", null, ZERO, { status: "QUEUED" })], "running"],
+    ["a queued run listed before the cancelled one", [namedRun("Build", null, ZERO, { status: "QUEUED" }), namedRun("Build", "CANCELLED", ranAt(5))], "running"],
+    ["one name in two workflows", [namedRun("test", "CANCELLED", ranAt(10), { workflowName: "Nightly" }), namedRun("test", "SUCCESS", ranAt(5))], "failing"],
+    ["a status posted again, the newer listed first", [{ ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(5) }, { ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(10) }], "passing"],
+    ["a status that failed when posted again, the newer listed first", [{ ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(5) }, { ...context("SUCCESS"), context: "ci/jenkins", startedAt: ranAt(10) }], "failing"],
+    ["a status and a check run of one name", [{ ...context("FAILURE"), context: "Build", startedAt: ranAt(10) }, namedRun("Build", "SUCCESS", ranAt(5))], "failing"],
+  ];
+  for (const [why, rollup, want] of cases) bothChecks(rollup, want, why);
+});
+
+test("in the search and the details read a failure followed by a passing run of the same event reads passing, and a failure of one event beside a passing run of another reads failing, as on GitHub's own list", () => {
+  const runs = (older, newer, failed = "FAILURE") => [namedRun("Build", failed, ranAt(10), { event: older }), namedRun("Build", "SUCCESS", ranAt(5), { event: newer })];
+  bothChecks(runs("pull_request", "pull_request"), "passing", "same event");
+  bothChecks(runs("push", "push", "TIMED_OUT"), "passing", "same event, timed out first");
+  bothChecks(runs("push", "pull_request"), "failing", "push failed, pull request passed");
+  bothChecks(runs("pull_request", "push", "CANCELLED"), "failing", "pull request cancelled, push passed");
+  bothChecks([{ ...run_("FAILURE"), name: "CodeRabbit", startedAt: ranAt(10) }, { ...run_("SUCCESS"), name: "CodeRabbit", startedAt: ranAt(5) }], "passing", "a check from no workflow run again");
+});
+
+test("a list of checks read whole and empty is none in the search and the details read, one not read is unknown, and one cut short is unknown unless a check it holds failed", () => {
+  const contexts = (list, totalCount = list.length) => ({ nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount, nodes: list.map(asRun) } } } }] });
+  const three = [namedRun("a", "SUCCESS", ranAt(5)), namedRun("b", "SUCCESS", ranAt(5)), namedRun("c", "SUCCESS", ranAt(5))];
+  for (const [route, read] of ROUTES) {
+    const checks = (commits) => read({ ...mine(7), commits }).checks;
+    assert.equal(checks({ nodes: [{ commit: { statusCheckRollup: null } }] }), "none", route);
+    assert.equal(checks(contexts([])), "none", route);
+    for (const unread of [{ nodes: [] }, undefined, { nodes: [{ commit: {} }] }, { nodes: [{ commit: { statusCheckRollup: {} } }] }]) assert.equal(checks(unread), null, `${route} ${JSON.stringify(unread)}`);
+    assert.equal(checks(contexts(three, 101)), null, route);
+    assert.equal(checks(contexts([...three, namedRun("Build", "FAILURE", ranAt(5))], 101)), "failing", route);
+    assert.equal(checks(contexts(three)), "passing", route);
+  }
+});
+
+test("the search and the details read ask for the total count of every list whose completeness they judge, and the run's event, workflow, name and start", () => {
+  for (const query of [QUERY, detailsQuery([{ id: "PR_1", base: "main" }])]) {
+    assert.match(query, /\bcontexts\(first: 100\) \{ totalCount nodes/);
+    for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) assert.match(query, new RegExp(`\\b${field}\\(first: \\d+\\) \\{ totalCount nodes`), field);
+    assert.match(query, /\.\.\. on CheckRun \{[^}]*\bname\b[^}]*\bstartedAt\b.*\bworkflowRun \{ event workflow \{ name \} \}/);
+    assert.match(query, /\.\.\. on StatusContext \{[^}]*\bcontext\b[^}]*\bcreatedAt\b[^}]*\}/);
+    assert.doesNotMatch(query, /\b(mutation|subscription)\b/i);
+  }
+});
+
+test("reviews and review requests count as read whole only when GitHub holds no more than were read, in the search and the details read, and a saved copy keeps what it was told", () => {
+  for (const [route, read] of ROUTES) {
+    assert.equal(read(mine(7)).wholeReviews, true, route);
+    for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests"]) {
+      assert.equal(read({ ...mine(7), [field]: { totalCount: 21, nodes: [] } }).wholeReviews, false, `${route} ${field}`);
+      assert.equal(read({ ...mine(7), [field]: undefined })?.wholeReviews ?? false, false, `${route} ${field} missing`);
+    }
+  }
+  assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
+  assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
+  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", wholeReviews: true, updated: NOW, oid: "c0ffee" };
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
+  for (const bad of [{ ...facts, reviewers: [{ name: "ada", state: "asleep" }] }, { ...facts, reviewers: "ada" }, { ...facts, updated: "now" }, { ...facts, oid: "" }, "facts", null]) assert.equal(detailOf({ [urlOf(7)]: { facts: bad } }, urlOf(7)).facts, null, JSON.stringify(bad));
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, checks: "green", wholeReviews: "yes" } } }, urlOf(7)).facts, { ...facts, checks: null, wholeReviews: false });
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, reviewers: null } } }, urlOf(7)).facts, { ...facts, reviewers: null, wholeReviews: false });
+  assert.equal(readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread() } } }), [{ url: urlOf(7) }])[urlOf(7)].facts, null);
+});
+
+test("a reviewer's request for changes stays open after a later comment until they approve, it is dismissed or they are asked again, in the search and the details read, a request known only from the opinionated reviews included, while a reviewer who only commented stays commented", () => {
+  for (const [route, read] of ROUTES) {
+    const reviewers = (latestOpinionatedReviews, extra = {}) => read(mine(7, { latestReviews: [review("ada", "COMMENTED")], latestOpinionatedReviews, ...extra })).reviewers;
+    assert.deepEqual(reviewers([review("ada", "CHANGES_REQUESTED")]), [{ name: "ada", state: "changes" }], route);
+    assert.deepEqual(reviewers([review("ada", "CHANGES_REQUESTED")], { reviewRequests: ADA }), [{ name: "ada", state: "waiting" }], route);
+    assert.deepEqual(reviewers([review("ada", "APPROVED")]), [{ name: "ada", state: "approved" }], route);
+    assert.deepEqual(reviewers([review("ada", "DISMISSED")]), [{ name: "ada", state: "commented" }], route);
+    assert.deepEqual(reviewers([]), [{ name: "ada", state: "commented" }], route);
+    assert.deepEqual(reviewers([review("bob", "CHANGES_REQUESTED")], { latestReviews: [] }), [{ name: "bob", state: "changes" }], `${route} opinion only`);
+  }
+});
+
+test("the branch read finds the pull request as gh pr list does, the first open one gh lists for the branch, sends gh exactly that list command, and leaves the checks and the reviews' completeness unknown until the details read answers", async () => {
+  prs.feature = [open(413, { title: "Newer" }), open(412, { title: "Older" })];
+  assert.equal(readPull(JSON.stringify(prs.feature), "feature").number, 413);
+  const one = readPull(JSON.stringify([open(412, { statusCheckRollup: [run_("SUCCESS")], latestOpinionatedReviews: [review("ada", "CHANGES_REQUESTED")] })]), "feature");
+  assert.deepEqual([one.checks, one.wholeReviews], [null, false]);
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.match(globalThis.labels.get(CARD), /#413/);
+  assert.doesNotMatch(globalThis.labels.get(CARD), /#412/);
+  const [args] = asks.find(([a]) => a.includes("--head=feature"));
+  assert.deepEqual(args.slice(0, 6), ["pr", "list", "--state", "open", "--head=feature", "--json"]);
+  assert.equal(args.length, 7);
+});
+
+test("a pull request from the branch read takes its checks, reviewers and review from the details read, and an approval hidden behind a later comment keeps the card in Idle unless GitHub's decision still asks for reviews", () => {
+  const pr = waitingOn({ checks: null, wholeReviews: false, decision: "", oid: "c0ffee", updated: NOW, reviewers: [{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }] });
+  assert.equal(placeOne(pr), "idle");
+  const facts = (reviewers) => ({ reviewers, checks: "passing", wholeReviews: true, updated: NOW, oid: "c0ffee" });
+  const approved = [{ name: "ada", state: "approved" }, { name: "cy", state: "waiting" }];
+  assert.equal(placeOne(withFacts(pr, facts([{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }]))), "waiting");
+  assert.equal(withFacts(pr, facts(approved)).review, "approved");
+  assert.equal(placeOne(withFacts(pr, facts(approved))), "idle");
+  assert.equal(placeOne(withFacts({ ...pr, decision: "REVIEW_REQUIRED" }, facts(approved))), "waiting");
+  assert.equal(withFacts(pr, null), pr);
+  const known = facts([{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }]);
+  for (const stale of [{ updated: NOW - 1 }, { oid: "beef" }]) assert.equal(withFacts(pr, { ...known, ...stale }), pr, JSON.stringify(stale));
+  assert.equal(withFacts({ ...pr, updated: null }, known).checks, null);
+  assert.equal(placeOne(withFacts(pr, { ...known, updated: NOW + 1 })), "waiting");
+  const unread = withFacts({ ...pr, checks: "failing" }, { ...known, reviewers: null, checks: null });
+  assert.deepEqual([unread.reviewers, unread.wholeReviews, unread.checks], [pr.reviewers, false, "failing"]);
+  assert.equal(withFacts({ ...pr, checks: "failing" }, known).checks, "failing");
+  assert.equal(withFacts(pr, { ...known, checks: null }).checks, null);
+});
+
+test("a checked-out pull request whose details read failed shows no checks mark and stays in Idle", async () => {
+  waitingFixture();
+  globalThis.host.exec = ((real) => async (command, args, options) => (command === "gh" && args[0] === "api" && args[3] !== `query=${QUERY}` ? { code: 1, stdout: "", stderr: "gh: failed" } : real(command, args, options)))(globalThis.host.exec);
+  await waitingMounted();
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.ok(!globalThis.ids.includes(`${CARD}-checks`));
+});
+
+const detailsWith = (change) => ((real) => async (command, args, options) => {
+  const r = await real(command, args, options);
+  if (command !== "gh" || args[0] !== "api" || args[3] === `query=${QUERY}` || Object.values(PAGES).some((q) => args[3] === `query=${q}`)) return r;
+  return change(JSON.parse(r.stdout), args) ?? r;
+})(globalThis.host.exec);
+const CHECKS_PATH = ["commits", "nodes", 0, "commit", "statusCheckRollup"];
+const edited = [];
+const editNode = (id, edit) => detailsWith((answer, args) => {
+  const key = `p${args.filter((a, j) => args[j - 1] === "-f" && /^i\d+=/.test(a)).findIndex((a) => a.endsWith(`=${id}`))}`;
+  if (!answer.data?.[key]) return null;
+  edited.push(id);
+  return edit(answer, key);
+});
+
+test("a details answer whose errors touch a pull request's checks, reviews or review requests leaves those facts unknown, a null list of checks with no error still reads as none, and an error on one pull request leaves the others' facts as read", () => {
+  const asked = [{ url: urlOf(7) }, { url: urlOf(8) }];
+  const empty = (n) => ({ ...mine(n, { reviewRequests: ADA }), commits: { nodes: [{ commit: { statusCheckRollup: null } }] } });
+  const read = (errors) => readDetails(JSON.stringify({ data: { p0: empty(7), p1: empty(8) }, ...(errors && { errors }) }), asked);
+  const clean = read();
+  assert.deepEqual([clean[urlOf(7)].facts.checks, clean[urlOf(7)].facts.wholeReviews], ["none", true]);
+  const checks = read([{ message: "boom", path: ["p0", ...CHECKS_PATH] }]);
+  assert.equal(checks[urlOf(7)].facts.checks, null);
+  assert.equal(checks[urlOf(7)].facts.wholeReviews, true);
+  assert.deepEqual(checks[urlOf(8)].facts, clean[urlOf(8)].facts);
+  for (const field of ["latestReviews", "latestOpinionatedReviews", "reviewRequests", "author"]) {
+    const facts = read([{ path: ["p0", field, "nodes", 0] }])[urlOf(7)].facts;
+    assert.deepEqual([facts.reviewers, facts.wholeReviews, facts.checks], [null, false, "none"], field);
+  }
+  for (const errors of [[{ path: ["p0"] }], [{ message: "no path" }], [{ path: [] }], [{ path: ["p0", "updatedAt"] }]]) assert.equal(read(errors)[urlOf(7)].facts, null, JSON.stringify(errors));
+  assert.equal(read([{ message: "no path" }])[urlOf(8)].facts, null);
+  assert.equal(read([{ path: ["p0", "reviewThreads"] }])[urlOf(7)].facts.checks, "none");
+});
+
+test("a checked-out pull request whose details answer carries an error on its checks stays in Idle, while one whose checks GitHub reads as null with no error moves under Waiting on others", async () => {
+  waitingFixture();
+  edited.length = 0;
+  globalThis.host.exec = editNode("PR_412", (answer, key) => {
+    answer.data[key].commits = { nodes: [{ commit: { statusCheckRollup: null } }] };
+    return { code: 1, stdout: JSON.stringify({ ...answer, errors: [{ message: "Something went wrong", path: [key, ...CHECKS_PATH] }] }), stderr: "" };
+  });
+  await waitingMounted();
+  assert.ok(edited.includes("PR_412"));
+  assert.equal(sectionOf(CARD), "section-idle");
+});
+
+test("a checked-out pull request whose checks GitHub reads as null with no error moves under Waiting on others", async () => {
+  waitingFixture();
+  edited.length = 0;
+  globalThis.host.exec = editNode("PR_412", (answer, key) => {
+    answer.data[key].commits = { nodes: [{ commit: { statusCheckRollup: null } }] };
+    return { code: 0, stdout: JSON.stringify(answer), stderr: "" };
+  });
+  await waitingMounted();
+  assert.ok(edited.includes("PR_412"));
+  assert.equal(sectionOf(CARD), WAITING);
+});
+
+test("a pull request from the search keeps the checks and reviewers its own search read, also beside a details answer that says otherwise", async () => {
+  found.mine = [mine(9, { reviewDecision: "APPROVED", statusCheckRollup: [run_(null, "IN_PROGRESS")] })];
+  edited.length = 0;
+  globalThis.host.exec = editNode("PR_9", (answer, key) => {
+    answer.data[key] = { ...answer.data[key], latestReviews: whole([]), latestOpinionatedReviews: whole([review("bob", "CHANGES_REQUESTED")]), commits: asNode(open(9, { statusCheckRollup: [run_("FAILURE")] })).commits };
+    return { code: 0, stdout: JSON.stringify(answer), stderr: "" };
+  });
+  const { view, tick } = await mount();
+  await tick();
+  await tick();
+  draw(view);
+  assert.ok(edited.includes("PR_9"));
+  const card = away(9), label = globalThis.labels.get(card);
+  assert.ok(globalThis.ids.includes(`${card}-checks`), card);
+  assert.ok(label.includes(REASON.ready) && !label.includes(REASON.review) && !label.includes(REASON.changes), label);
+});
+
+test("an approved pull request with a failing check that gh pr list can see shows the failure and is not ready to merge while the details read has not answered, after it failed, and on another GitHub host", async () => {
+  livePanes = livePanes.map((p) => (p.status ? { ...p, status: "idle" } : p));
+  prs.feature = [open(412, { reviewDecision: "APPROVED", url: "https://git.acme.dev/acme/shop/pull/412", statusCheckRollup: [namedRun("Build", "SUCCESS", ranAt(30)), namedRun("Lint", "FAILURE", ranAt(5))] })];
+  globalThis.host.exec = detailsWith(() => ({ code: 1, stdout: "", stderr: "gh: Could not resolve to a node" }));
+  const { view, tick } = await mount();
+  await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${CARD}-checks`));
+  assert.ok(globalThis.labels.get(CARD).includes(REASON.review));
+  assert.ok(!globalThis.labels.get(CARD).includes(REASON.ready));
+  await tick();
+  draw(view);
+  assert.ok(globalThis.ids.includes(`${CARD}-checks`));
+  assert.ok(!globalThis.labels.get(CARD).includes(REASON.ready));
+});
+
+test("the branch read takes a check as failing only when its latest run by workflow and name failed, so a cancelled run that ran again, or an older failure of a run whose event gh does not give, reads unknown, and it never reads passing or none", () => {
+  const checks = (statusCheckRollup) => readPull(JSON.stringify([open(412, { statusCheckRollup })]), "feature").checks;
+  assert.equal(checks([namedRun("PR Checks", "CANCELLED", ranAt(10)), namedRun("PR Checks", "SUCCESS", ranAt(5))]), null);
+  assert.equal(checks([namedRun("PR Checks", "SUCCESS", ranAt(5)), namedRun("PR Checks", "CANCELLED", ranAt(10))]), null);
+  assert.equal(checks([namedRun("Build", "FAILURE", ranAt(10)), namedRun("Build", "SUCCESS", ranAt(5))]), null);
+  assert.equal(checks([namedRun("Build", "SUCCESS", ranAt(10)), namedRun("Build", "FAILURE", ranAt(5))]), "failing");
+  assert.equal(checks([namedRun("Build", "CANCELLED", ranAt(10)), namedRun("Build", null, ZERO, { status: "QUEUED" })]), null);
+  assert.equal(checks([namedRun("test", "FAILURE", ranAt(5), { workflowName: "Nightly" }), namedRun("test", "SUCCESS", ranAt(1))]), "failing");
+  assert.equal(checks([{ ...context("FAILURE"), context: "ci/jenkins", startedAt: ranAt(5) }]), "failing");
+  for (const rollup of [[], [namedRun("Build", "SUCCESS", ranAt(5))], [namedRun("Build", null, ZERO, { status: "IN_PROGRESS" })], undefined]) assert.equal(checks(rollup), null, JSON.stringify(rollup));
+});
+
+test("GitHub's review decision travels from the branch read through the saved copy to the card's section, so an approval keeps the card in Idle", () => {
+  const read = (reviewDecision) => readPull(JSON.stringify([open(412, { reviewDecision, reviewRequests: ADA })]), "feature");
+  const placed = (reviewDecision) => {
+    const pr = pullOf({ [FEATURE_PR]: read(reviewDecision) }, SHOP, "feature");
+    const facts = { reviewers: [{ name: "ada", state: "waiting" }], checks: "passing", wholeReviews: true, updated: pr.updated, oid: pr.oid };
+    return placeOne({ ...withFacts(pr, facts), threads: 0 });
+  };
+  assert.equal(read("APPROVED").decision, "APPROVED");
+  assert.equal(placed("APPROVED"), "idle");
+  assert.equal(placed("REVIEW_REQUIRED"), "waiting");
+  assert.equal(placed(""), "waiting");
+});
+
+test("the details query asks for the author, and your own comment on your pull request never makes you its reviewer in the details facts", () => {
+  assert.match(detailsQuery([{ id: "PR_1", base: "main" }]), /\bauthor \{ login \}/);
+  const facts = viaDetails(mine(7, { latestReviews: [review("mike", "COMMENTED"), review("ada", "COMMENTED")], latestOpinionatedReviews: [review("mike", "APPROVED")], reviewRequests: [] }));
+  assert.deepEqual(facts.reviewers, [{ name: "ada", state: "commented" }]);
+  const unknown = viaDetails({ ...mine(7, { latestReviews: [review("mike", "COMMENTED")] }), author: null });
+  assert.deepEqual([unknown.reviewers, unknown.wholeReviews], [null, false]);
+});
+
+test("a reviewer known only from the details read gets their avatar downloaded too", async () => {
+  prs.feature = [open(412, { latestReviews: [], latestOpinionatedReviews: [review("bob", "CHANGES_REQUESTED")] })];
+  const { tick } = await mount();
+  await tick();
+  await tick();
+  await tick();
+  assert.ok(fetched().includes("bob"), JSON.stringify(fetched()));
+});
+
+test("a search answer or a further page that carries an error is not read, so the last good search stays", () => {
+  const good = answer({ mine: { issueCount: 1, nodes: [mine(7)] } });
+  assert.equal(readSearch(good).mine.length, 1);
+  assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(good), errors: [{ message: "boom", path: ["mine", "nodes", 0, "commits"] }] })));
+  const page = { data: { page: { issueCount: 1, nodes: [mine(7)], pageInfo: { hasNextPage: false } } } };
+  assert.equal(readPage(JSON.stringify(page), "mike").list.length, 1);
+  assert.throws(() => readPage(JSON.stringify({ ...page, errors: [{ message: "boom" }] }), "mike"));
+});
+
+test("the details query asks for each pull request's last update and head commit, which decide whether its facts are as new as the branch read", () => {
+  const query = detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]);
+  for (const i of [0, 1]) assert.match(query.split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)), /\bupdatedAt\b.*\bheadRefOid\b/);
+});
+
+test("an error inside one pull request's review threads leaves its thread count unknown and the other's as read, one inside its thread starters leaves who is addressed unknown, and an error with no path leaves every fact of the answer unknown", () => {
+  const asked = [{ url: urlOf(7) }, { url: urlOf(8) }];
+  const starters = { totalCount: 1, nodes: [{ isResolved: true, comments: { nodes: [{ author: { login: "ada" } }] } }] };
+  const one = (n) => ({ ...mine(n), reviewThreads: thread(false, true), starters, headRef: { compare: { aheadBy: 2 } } });
+  const read = (p0, errors) => readDetails(JSON.stringify({ data: { p0, p1: one(8) }, ...(errors && { errors }) }), asked);
+  const clean = read(one(7));
+  assert.deepEqual([clean[urlOf(7)].threads, clean[urlOf(7)].behind, clean[urlOf(7)].addressed], [1, 2, ["ada"]]);
+  const broken = read({ ...one(7), reviewThreads: { totalCount: 2, nodes: [null, { isResolved: true }] } }, [{ message: "boom", path: ["p0", "reviewThreads", "nodes", 0] }]);
+  assert.equal(broken[urlOf(7)].threads, null);
+  assert.deepEqual(broken[urlOf(7)].addressed, ["ada"]);
+  assert.deepEqual(broken[urlOf(8)], clean[urlOf(8)]);
+  assert.equal(read({ ...one(7), reviewThreads: { totalCount: 2, nodes: [null, { isResolved: true }] } })[urlOf(7)].threads, null);
+  assert.equal(read(one(7), [{ path: ["p0", "starters", "nodes", 0, "comments"] }])[urlOf(7)].addressed, null);
+  assert.equal(read(one(7), [{ path: ["p0", "headRef", "compare"] }])[urlOf(7)].behind, null);
+  const beside = read(one(7), [{ message: "boom", path: ["p0", "reviewThreads", "nodes", 1, "comments"] }]);
+  assert.deepEqual([beside[urlOf(7)].threads, beside[urlOf(7)].behind, beside[urlOf(7)].addressed], [null, 2, ["ada"]]);
+  const whole = read(one(7), [{ message: "boom", path: ["p0"] }]);
+  assert.deepEqual(whole[urlOf(7)], { threads: null, behind: null, addressed: null, facts: null });
+  assert.deepEqual(whole[urlOf(8)], clean[urlOf(8)]);
+  const pathless = read(one(7), [{ message: "Something went wrong" }]);
+  for (const url of [urlOf(7), urlOf(8)]) assert.deepEqual(pathless[url], { threads: null, behind: null, addressed: null, facts: null }, url);
 });

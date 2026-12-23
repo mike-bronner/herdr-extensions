@@ -1,17 +1,22 @@
-import { joinParts, opensBlock } from "./composer.js";
+import { afterEnter, joinParts, offsetIn, opensBlock, splitFences, withoutNewline } from "./composer.js";
 
 export class Blocks {
   constructor(make, value) {
     this.make = make;
-    this.at = 0;
     this.inside = false;
-    this.parts = [this.part("text", value)];
+    this.parts = this.pieces(value).map((piece) => this.part(piece.kind, piece.text, piece));
+    this.at = this.parts.length - 1;
+    if (this.at) this.toEnd();
   }
 
-  part(kind, value) {
-    const part = { kind, prev: value, now: value, cut: 0 };
+  part(kind, value, { fence, keep } = {}) {
+    const part = { kind, prev: value, now: value, cut: 0, fence, keep };
     part.state = this.make(value, part);
     return part;
+  }
+
+  pieces(text) {
+    return typeof text === "string" && !text.startsWith("!") ? splitFences(text) : [{ kind: "text", text }];
   }
 
   current() {
@@ -23,11 +28,57 @@ export class Blocks {
   }
 
   hidden(part) {
-    return part === this.parts[0] && this.parts.length > 1 && this.at !== 0 && part.state.value() === "";
+    return part === this.parts[0] && this.parts.length > 1 && this.at !== 0 && !part.keep && part.state.value() === "";
+  }
+
+  written() {
+    return this.parts.map((part) => ({ kind: part.kind, text: part.state.value(), fence: part.fence, keep: part.keep }));
   }
 
   value() {
-    return joinParts(this.parts.map((part) => ({ kind: part.kind, text: part.state.value() })));
+    return joinParts(this.written());
+  }
+
+  shell() {
+    return this.parts.length > 1 && this.value().startsWith("!");
+  }
+
+  plain() {
+    if (!this.shell()) return false;
+    this.unpress();
+    const text = this.value();
+    const { start, end } = this.current().state.selected_range();
+    const [from, to] = [start, end].map((offset) => offsetIn(this.written(), this.at, offset));
+    const [first, ...rest] = this.parts;
+    const moved = this.at !== 0;
+    for (const part of rest) part.state.release();
+    this.parts = [first];
+    this.at = 0;
+    this.put(first, text);
+    Object.assign(first, { cut: first.cut + 1, keep: false });
+    first.state.set_selected_range({ start: from, end: to });
+    if (moved && this.inside) first.state.focus();
+    return true;
+  }
+
+  press(part, shift) {
+    const now = part.state.value();
+    const range = part.state.selected_range();
+    const undo = part.kind === "text" ? withoutNewline(part.prev, now, range) : null;
+    const first = part.enter?.now === part.prev ? part.enter : undo;
+    part.enter = undo && afterEnter(part.prev, now, range, shift).act === "send" ? { ...first, now } : null;
+    return part.enter;
+  }
+
+  unpress() {
+    for (const part of this.parts) {
+      const { enter } = part;
+      part.enter = null;
+      if (!enter || part.state.value() !== enter.now) continue;
+      this.put(part, enter.text);
+      part.state.set_selected_range({ start: enter.at, end: enter.at });
+      part.cut += 1;
+    }
   }
 
   seen(part) {
@@ -40,14 +91,24 @@ export class Blocks {
     Object.assign(part, { prev: text, now: text });
   }
 
+  toEnd() {
+    const { state } = this.current();
+    const end = state.value().length;
+    state.set_selected_range({ start: end, end });
+  }
+
   set_value(text) {
     const [first, ...rest] = this.parts;
-    const moved = this.at !== 0;
+    const was = this.current();
     for (const part of rest) part.state.release();
+    const [head, ...more] = this.pieces(text);
     this.parts = [first];
-    this.at = 0;
-    this.put(first, text);
-    if (moved && this.inside) first.state.focus();
+    this.put(first, head.text);
+    first.keep = head.keep;
+    this.parts.push(...more.map((piece) => this.part(piece.kind, piece.text, piece)));
+    this.at = this.parts.length - 1;
+    if (this.at) this.toEnd();
+    if (was !== this.current() && this.inside) this.focus();
   }
 
   opening(part) {
@@ -65,9 +126,55 @@ export class Blocks {
     const offset = Math.max(0, Math.min(cut.code.length, part.state.selected_range().end - mark.at));
     const i = this.parts.indexOf(part);
     this.put(part, cut.before);
-    part.cut += 1;
+    Object.assign(part, { cut: part.cut + 1, keep: false });
     this.parts.splice(i + 1, 0, this.part("code", cut.code), this.part("text", cut.after));
     this.go(i + 1, offset);
+    return true;
+  }
+
+  folded(part) {
+    if (part.kind !== "text" || !this.parts.includes(part) || this.value().startsWith("!")) return null;
+    const pieces = splitFences(part.state.value());
+    return pieces.length > 1 ? pieces : null;
+  }
+
+  unfold(part) {
+    if (!this.folded(part)) return false;
+    this.unpress();
+    const pieces = this.folded(part);
+    if (!pieces) return true;
+    const [head, ...more] = pieces;
+    const end = part.state.selected_range().end;
+    const i = this.parts.indexOf(part);
+    const was = this.at;
+    this.put(part, head.text);
+    Object.assign(part, { cut: part.cut + 1, keep: head.keep });
+    this.parts.splice(i + 1, 0, ...more.map((piece) => this.part(piece.kind, piece.text, piece)));
+    if (was > i) this.at = was + more.length;
+    if (was !== i) return true;
+    const k = pieces.findLastIndex((piece) => piece.from <= end);
+    const piece = pieces[k];
+    const past = piece.kind === "code" && end > piece.from + piece.text.length;
+    this.go(i + k + (past ? 1 : 0), past ? 0 : Math.min(end - piece.from, piece.text.length));
+    return true;
+  }
+
+  drop() {
+    const i = this.at;
+    const part = this.parts[i];
+    if (part.kind !== "code" || part.state.value() !== "") return false;
+    this.unpress();
+    const [before, after] = [this.parts[i - 1], this.parts[i + 1]];
+    const kept = [before, after].filter((side) => side.keep || side.state.value() !== "");
+    const offset = kept[0] === before ? before.state.value().length : 0;
+    const text = kept.map((side) => side.state.value()).join("\n");
+    part.state.release();
+    after.state.release();
+    this.parts.splice(i, 2);
+    this.put(before, text);
+    Object.assign(before, { cut: before.cut + 1, keep: before.keep || after.keep });
+    this.go(i - 1, offset);
+    this.plain();
     return true;
   }
 

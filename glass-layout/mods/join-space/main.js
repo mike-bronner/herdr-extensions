@@ -1,0 +1,205 @@
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { checking, closeOverlay, exec, focused, home, machines, notify, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme, window } from "herdr";
+import { ANSWER, ASK_LIMIT, STEP, TRIES, WAIT, WINDOW, Watch, holders, shape, shown } from "./watch.js";
+
+const TICK = 1000;
+const WIDTH = 460;
+const stop = (_e, cx) => cx.stop_propagation();
+
+async function topOf(cwd, machine) {
+  try {
+    const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on: machine, timeout: WAIT });
+    const top = r.code === 0 ? r.stdout.trim() : "";
+    return top || null;
+  } catch {
+    return null;
+  }
+}
+
+async function until(cx, found) {
+  for (let i = 0; i < TRIES; i++) {
+    const value = found();
+    if (value) return value;
+    await cx.sleep(STEP);
+  }
+  return found() || null;
+}
+
+export default class JoinSpace extends View {
+  init(_props, cx) {
+    this.ask = props()?.ask ?? null;
+    if (this.ask) {
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      this.at = "move";
+      this.answered = false;
+      return;
+    }
+    this.watch = new Watch();
+    this.asking = null;
+    this.looking = false;
+    if (checking()) return;
+    cx.timer.every(TICK, (cx) => this.check(cx));
+    this.check(cx);
+  }
+
+  check(cx) {
+    if (checking()) return;
+    const now = Date.now();
+    const list = spaces();
+    this.watch.see(list, machines(), now);
+    this.hear(cx, now);
+    if (this.watch.pending.size) this.consider(cx, list, now);
+  }
+
+  hear(cx, now) {
+    if (!this.asking) return;
+    const answer = shared(ANSWER);
+    if (answer?.ask === this.asking.ask) {
+      const asked = this.asking;
+      this.asking = null;
+      if (answer.choice === "move") cx.spawn(async (cx) => this.move(cx, asked));
+    } else if (now - this.asking.at > ASK_LIMIT) this.asking = null;
+  }
+
+  consider(cx, list, now) {
+    const all = panes(), terms = terminals(), focus = focused(), win = window();
+    for (const [id, at] of this.watch.pending) {
+      const space = list.find((s) => s.id === id);
+      const found = shape(space, all, terms);
+      if (!space || found === "many" || now - at > WINDOW) {
+        this.watch.pending.delete(id);
+        continue;
+      }
+      if (found === "none" || this.asking || this.looking || !shown(space, focus, win)) continue;
+      this.watch.pending.delete(id);
+      this.looking = true;
+      cx.spawn(async () => {
+        try { await this.look(space, found); }
+        finally { this.looking = false; }
+      });
+    }
+  }
+
+  async look(space, pane) {
+    const top = await topOf(pane.cwd, space.machine);
+    if (!top) return;
+    const list = spaces();
+    const tops = new Map();
+    let target = null;
+    for (const { space: other, cwd } of holders(space, top, list, panes()).sort((a, b) => list.indexOf(a.space) - list.indexOf(b.space))) {
+      if (!tops.has(cwd)) tops.set(cwd, await topOf(cwd, space.machine));
+      if (tops.get(cwd) === top) { target = other; break; }
+    }
+    if (!target || this.asking) return;
+    const now = spaces(), still = now.find((s) => s.id === space.id), same = shape(still, panes(), terminals());
+    if (!now.some((s) => s.id === target.id) || !shown(still, focused(), window()) || same === "many" || same === "none" || same.terminal !== pane.terminal) return;
+    const ask = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    this.asking = { ask, at: Date.now(), space: space.id, terminal: pane.terminal, target: target.id };
+    openOverlay({ mod: "join-space", kind: "dialog", width: WIDTH, props: { ask, space: space.id, target: target.id, top, branch: same.branch ?? null, machine: space.machine ?? null } });
+  }
+
+  async move(cx, { space, terminal, target }) {
+    const paneOf = () => panes().find((p) => p.terminal === terminal);
+    const alive = () => terminals().some((t) => t.address === terminal && t.state === "live");
+    const exists = (id) => spaces().some((s) => s.id === id);
+    const own = spaces().find((s) => s.id === space);
+    if (!own) return;
+    const found = shape(own, panes(), terminals());
+    if (!exists(target) || found === "many" || found === "none" || found.terminal !== terminal) {
+      notify({ title: `${own.name} stays its own space`, body: exists(target) ? "It holds more than one terminal now, so nothing was moved." : "The other space closed, so nothing was moved.", level: "info" });
+      return;
+    }
+    run("space.select", { id: target });
+    run("terminal.park", { terminal });
+    if (!(await until(cx, () => !paneOf() || !alive()))) {
+      if (exists(space)) run("space.select", { id: space });
+      notify({ title: `${own.name} stays its own space`, body: "Herdr did not take the terminal out of it, so it stays there.", level: "warning" });
+      return;
+    }
+    if (!alive()) return;
+    if (exists(target) && focused()?.space !== target) run("space.select", { id: target });
+    run("terminal.keep", { terminal, place: "tab" });
+    let pane = await until(cx, () => (alive() ? paneOf() : true));
+    if (pane === true) return;
+    if (!pane) {
+      run("terminal.keep", { terminal });
+      pane = await until(cx, () => (alive() ? paneOf() : true));
+      if (pane === true) return;
+    }
+    if (pane) {
+      run("tab.select", { id: pane.tab });
+      run("pane.focus", { pane: pane.pane });
+      return;
+    }
+    notify({ title: "A terminal runs without a pane", body: `Herdr did not give ${terminal} a new pane. Click to place it in a tab.`, level: "error", action: { name: "terminal.keep", args: { terminal, place: "tab" } } });
+  }
+
+  reply(choice) {
+    if (this.answered) return;
+    this.answered = true;
+    setShared(ANSWER, { ask: this.ask, choice });
+    closeOverlay(props()?.overlay);
+  }
+
+  close() {
+    if (this.ask) this.reply("keep");
+  }
+
+  key(e, cx) {
+    const k = e.keystroke;
+    if (k === "escape") this.reply("keep");
+    else if (k === "enter") this.reply("move");
+    else if (k === "space") this.reply(this.at);
+    else if (["tab", "shift-tab", "left", "right"].includes(k)) this.at = this.at === "move" ? "keep" : "move";
+    else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  path(p, machine) {
+    const h = machine ? null : home();
+    return h && (p === h || p.startsWith(`${h}/`)) ? `~${p.slice(h.length)}` : p;
+  }
+
+  render(cx) {
+    if (!this.ask) {
+      this.check(cx);
+      return div().id("join-space");
+    }
+    const t = theme(), p = props() ?? {}, list = spaces();
+    const target = list.find((s) => s.id === p.target);
+    if (!target || !list.some((s) => s.id === p.space)) {
+      this.reply("keep");
+      return div().id("join-space-ask");
+    }
+    const where = this.path(p.top ?? "", p.machine);
+    const title = `Move this terminal to ${target.name}?`;
+    const line = p.branch ? `${target.name} already holds the branch ${p.branch}, in ${where}.` : `${target.name} already holds the checkout ${where}.`;
+    const button = (id, label, solid) =>
+      h_flex().id(`join-space-${id}`).h(32).px(14).items_center().rounded(8).border_1()
+        .border_color(this.at === id ? t.accent : solid ? t.solid : t.input)
+        .bg(solid ? t.solid : t.raised).text_color(solid ? t.solid_foreground : t.foreground)
+        .cursor_pointer().hover((s) => s.opacity(0.88)).role("button").accessibility_label(label)
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.reply(id); })
+        .child(label);
+    return v_flex()
+      .id("join-space-ask")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .role("alert_dialog")
+      .accessibility_label(`${title} ${line}`)
+      .w_full()
+      .p(18)
+      .gap(12)
+      .rounded(8)
+      .bg(t.popover)
+      .text_size(13)
+      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child(title)).child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .child(div().id("join-space-line").text_color(t.muted).child(line))
+      .child(div().text_color(t.muted).child(`Move puts it in a new tab of ${target.name}, still running, and this space closes. Keep leaves both spaces as they are.`))
+      .child(h_flex().gap(8).text_size(12).child(div().flex_1()).child(button("keep", "Keep both spaces", false)).child(button("move", `Move to ${target.name}`, true)))
+      .child(h_flex().justify_end().text_size(11).text_color(t.dim).child("↵ move · tab moves · space chooses · esc keep"));
+  }
+}

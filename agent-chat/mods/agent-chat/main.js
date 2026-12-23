@@ -26,6 +26,7 @@ import { createKeeper } from "./keeper.js";
 import { HEADER_MS, createHeader } from "./header.js";
 import { HANDBACK_MS } from "./pair.js";
 import { agentLine, createTasks, sessionAgents, sessionCrew, sessionHeading } from "./tasks.js";
+import { liveLine } from "./doing.js";
 import { createStream } from "./stream.js";
 import { PUMP_MS, createPump } from "./pump.js";
 import { STARTING_LIST, endsSession, isCommandsChanged, matching, menuQuery, menuShown, provisionalList, readCommands, sessionCommands, unsupportedOf } from "./commands.js";
@@ -102,7 +103,7 @@ const MENU_ACTIONS = { up: "agent_chat_menu_up", down: "agent_chat_menu_down", p
 const MENU_KEYS = { up: "up", "ctrl-p": "up", down: "down", "ctrl-n": "down", tab: "pick", escape: "close" };
 const MENU_BINDINGS = Object.entries(MENU_KEYS).map(([keystroke, act]) => ({ keystroke, action: MENU_ACTIONS[act], context: `${MENU_CONTEXT} > Input` }));
 const BLOCK_CONTEXT = "AgentChatBlocks";
-const BLOCK_ACTIONS = { up: "agent_chat_block_up", down: "agent_chat_block_down" };
+const BLOCK_ACTIONS = { up: "agent_chat_block_up", down: "agent_chat_block_down", backspace: "agent_chat_block_back" };
 const BLOCK_BINDINGS = Object.entries(BLOCK_ACTIONS).map(([keystroke, action]) => ({ keystroke, action, context: `${BLOCK_CONTEXT} > Input` }));
 
 const NOT_SENT = {
@@ -480,12 +481,16 @@ export default class AgentChat extends View {
       this.menuChanged(cx);
       const mark = this.box.opening(part);
       if (mark) this.pump?.later((cx) => this.openBlock(part, mark, cx));
+      else if (this.box.folded(part)) this.pump?.later((cx) => this.unfoldBlocks(part, cx));
+      else if (this.box.shell()) this.pump?.later((cx) => this.plainBox(cx));
       cx.notify();
     });
     state.on("submit", (e) => {
       const shift = Boolean(e?.shift);
       const cut = part.cut;
+      const pressed = live() ? this.box.press(part, shift || part.kind === "code") : null;
       this.pump?.later((cx) => {
+        if (part.enter === pressed) part.enter = null;
         if (!live() || part.cut !== cut) return;
         this.box.seen(part);
         this.track();
@@ -507,6 +512,26 @@ export default class AgentChat extends View {
 
   openBlock(part, mark, cx) {
     if (!this.box.open(part, mark)) return;
+    this.track();
+    this.menuChanged(cx);
+    cx.notify();
+  }
+
+  unfoldBlocks(part, cx) {
+    if (!this.box.unfold(part)) return;
+    this.track();
+    cx.notify();
+  }
+
+  plainBox(cx) {
+    if (!this.box.plain()) return false;
+    this.track();
+    cx.notify();
+    return true;
+  }
+
+  blockBack(cx) {
+    if (!this.box.drop()) return cx.propagate();
     this.track();
     this.menuChanged(cx);
     cx.notify();
@@ -1348,8 +1373,8 @@ export default class AgentChat extends View {
         const counted = tasks.counted(state);
         if (requests.state(state)) this.requestCards();
         const queued = outbox.state(state);
-        const patch = { hostState: state.session_state, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, branch: plain(state.branch) || null, configDir: absolute(state.config_dir) ? state.config_dir : null, hostName: textOf(state.machine) ?? null, upstream: state.upstream ?? null, pr: state.pr ?? null, startedAt: Number.isFinite(state.started_at) ? state.started_at : null, ...(machine ? {} : { cwd: state.cwd }) };
-        const moved = ["hostState", "model", "mode", "effort", "cwd", "folder", "session", "pid", "branch", "configDir", "hostName", "startedAt"].some((key) => patch[key] !== this.chat[key]) || ["upstream", "pr"].some((key) => JSON.stringify(patch[key]) !== JSON.stringify(this.chat[key] ?? null));
+        const patch = { hostState: state.session_state, mainTurn: typeof state.main_turn === "boolean" ? state.main_turn : null, model: textOf(state.model), mode: textOf(state.permission_mode), effort: effortOf(state.effort), folder: textOf(state.cwd) ?? this.chat.folder, session: UUID.test(state.session_id ?? "") ? state.session_id : this.chat.session, pid: hostPid(state.pid) ? state.pid : null, branch: plain(state.branch) || null, configDir: absolute(state.config_dir) ? state.config_dir : null, hostName: textOf(state.machine) ?? null, upstream: state.upstream ?? null, pr: state.pr ?? null, startedAt: Number.isFinite(state.started_at) ? state.started_at : null, ...(machine ? {} : { cwd: state.cwd }) };
+        const moved = ["hostState", "mainTurn", "model", "mode", "effort", "cwd", "folder", "session", "pid", "branch", "configDir", "hostName", "startedAt"].some((key) => patch[key] !== this.chat[key]) || ["upstream", "pr"].some((key) => JSON.stringify(patch[key]) !== JSON.stringify(this.chat[key] ?? null));
         if (!upgradeTried && upgradeDue(state, ready.version) && !outbox.busy() && !controls.busy()) {
           upgradeTried = true;
           this.upgrading = true;
@@ -1865,14 +1890,16 @@ export default class AgentChat extends View {
     saveFiles(this.filesAt, list, storage());
   }
 
-  sendChat(cx, read = false) {
-    if (!read && !this.chat.machine && !this.commands && this.diskRead) {
-      const disk = this.diskRead;
-      disk.catch(() => null).then(() => this.pump.later((cx) => this.sendChat(cx, true)));
-      return;
-    }
+  sendChat(cx, asked = null) {
+    if (this.plainBox(cx)) return;
     const written = this.box.value();
     const files = this.files;
+    if (asked && (asked.written !== written || JSON.stringify(asked.files) !== JSON.stringify(files))) return;
+    if (!asked && !this.chat.machine && !this.commands && this.diskRead) {
+      const disk = this.diskRead;
+      disk.catch(() => null).then(() => this.pump.later((cx) => this.sendChat(cx, { written, files })));
+      return;
+    }
     const outbox = this.outbox;
     if (!withPaths(written, files).trim()) return;
     if (endsSession(written)) return this.stopSession(cx);
@@ -2483,7 +2510,8 @@ export default class AgentChat extends View {
     const earlier = start > 0;
     const selected = indexOf(this.list, this.state.selected);
     const follows = this.reveal === null && this.stick.pinned && (this.toEnd || !atEnd(this.scroll));
-    const at = this.reveal !== null ? indexOf(this.list, this.reveal) - start + (earlier ? 1 : 0) : follows ? shown.length + (earlier ? 1 : 0) : -1;
+    const live = this.live();
+    const at = this.reveal !== null ? indexOf(this.list, this.reveal) - start + (earlier ? 1 : 0) : follows ? shown.length + (earlier ? 1 : 0) + (live ? 1 : 0) : -1;
     if (at >= 0) this.scroll.scroll_to_item(at);
     if (follows) this.toEnd = false;
     this.asked ||= follows;
@@ -2498,6 +2526,7 @@ export default class AgentChat extends View {
         })
         .child(`Show ${Math.min(WINDOW, start)} earlier`)))
       .children(this.rowsOf(t, shown, start, selected))
+      .when(Boolean(live), (el) => el.child(this.liveRow(t, live)))
       .child(div().id("chat-end").flex_none().h(END_GAP)))
       .child(div().id("chat-scrollbar").absolute().top(0).bottom(0).right(0).w(SCROLLBAR_WIDTH)
         .on_mouse_down("left", (_e, cx) => this.grab(cx))
@@ -2661,6 +2690,17 @@ export default class AgentChat extends View {
   pathThumbs(t, key, paths, slots, el) {
     const shown = paths.map((path, at) => this.thumb(t, `path-${key}-${at}`, path, slots)).filter(Boolean);
     return shown.length ? el.child(h_flex().id(`paths-${key}`).flex_wrap().gap(6).children(shown)) : el;
+  }
+
+  live() {
+    if (!this.feed?.ready || !this.chat) return "";
+    return liveLine({ state: this.chat.hostState, mainTurn: this.chat.mainTurn, ended: Boolean(this.chat.end), agents: sessionAgents({ tasks: this.feed.agents(), cards: this.shownCards() }) });
+  }
+
+  liveRow(t, text) {
+    return h_flex().id("chat-live").flex_none().w_full().max_w(MEASURE).mx_auto().min_w(0).gap(6).items_center().px(12).py(4).text_size(12).text_color(t.dim)
+      .child(div().id("chat-live-mark").flex_none().frames(SPINNER, 90))
+      .child(div().id("chat-live-text").min_w(0).truncate().child(text));
   }
 
   startingLine(t, state) {
@@ -3288,7 +3328,7 @@ export default class AgentChat extends View {
         .child(div().id("chat-compose-box").relative().w_full().min_w(0).p(COMPOSE_PAD)
           .on_key_down((e, cx) => this.composeKey(e, cx))
           .when(items.length > 0 || loading, (el) => Object.entries(MENU_ACTIONS).reduce((box, [act, action]) => box.on_action(action, (_e, cx) => this.menuAction(act, cx)), el.key_context(MENU_CONTEXT)))
-          .when(this.box.parts.length > 1, (el) => el.key_context(BLOCK_CONTEXT).on_action(BLOCK_ACTIONS.up, (_e, cx) => this.blockMove(-1, cx)).on_action(BLOCK_ACTIONS.down, (_e, cx) => this.blockMove(1, cx)))
+          .when(this.box.parts.length > 1, (el) => el.key_context(BLOCK_CONTEXT).on_action(BLOCK_ACTIONS.up, (_e, cx) => this.blockMove(-1, cx)).on_action(BLOCK_ACTIONS.down, (_e, cx) => this.blockMove(1, cx)).on_action(BLOCK_ACTIONS.backspace, (_e, cx) => this.blockBack(cx)))
           .children(this.box.shown().map((part) => this.composePart(t, part, this.box.parts.indexOf(part))))
           .when(!text, (el) => el.child(div().id("chat-compose-hint").absolute().top(COMPOSE_PAD).left(COMPOSE_PAD).right(COMPOSE_PAD).truncate().text_size(COMPOSE_TEXT).line_height(COMPOSE_LINE).text_color(t.dim).child(COMPOSE_HINT))))
         .child(h_flex().id("chat-composer-row").gap(2).items_center().min_w(0)

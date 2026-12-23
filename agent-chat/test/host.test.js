@@ -36,6 +36,7 @@ const LIMITS = {
   statusTitle: 192,
   statusMessage: 2048,
   mise: 5000,
+  settle: 400,
 };
 const ID = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const OTHER = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
@@ -231,7 +232,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.20.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.24.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -2343,7 +2344,7 @@ test("state.json follows system/init, status and session state, and lists the ru
   const current = await waitFor(() => state(ctx).tasks.length && state(ctx));
   assert.deepEqual([current.session_id, current.model, current.permission_mode], [init.session_id, init.model, init.permissionMode]);
   const [task] = current.tasks;
-  assert.deepEqual({ ...task, started_at: 0 }, { task_id: started.task_id, tool_use_id: started.tool_use_id, description: started.description, subagent_type: started.subagent_type, task_type: started.task_type, started_at: 0, step: progress.description, last_tool_name: progress.last_tool_name, usage: progress.usage });
+  assert.deepEqual({ ...task, started_at: 0 }, { task_id: started.task_id, tool_use_id: started.tool_use_id, description: started.description, subagent_type: started.subagent_type, task_type: started.task_type, spawn_depth: 1, started_at: 0, step: progress.description, last_tool_name: progress.last_tool_name, usage: progress.usage });
   assert.ok(task.started_at >= current.started_at);
 });
 
@@ -2359,6 +2360,29 @@ test("state.json keeps a task's own description across task_progress, and holds 
   const [kept] = state(ctx).tasks;
   assert.deepEqual([kept.description, kept.last_tool_name, kept.usage], ["Fix the parser", "Bash", { total_tokens: 20 }]);
   assert.ok(bytes(kept.step) <= LIMITS.taskDescription && long.startsWith(kept.step) && kept.step.length > 0);
+});
+
+test("state.json keeps a task's spawn_depth from its task_started across task_progress", async (t) => {
+  const ctx = setup(t);
+  const task = (subtype, extra) => ({ type: "system", subtype, task_id: "a1", uuid: randomUUID(), session_id: SESSION, ...extra });
+  await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [
+    task("task_started", { tool_use_id: "toolu_a1", description: "Fix the parser", subagent_type: "general-purpose", task_type: "local_agent", spawn_depth: 2 }),
+    task("task_progress", { description: "Reading the parser", last_tool_name: "Read", usage: { total_tokens: 10 }, spawn_depth: 5 }),
+    task("task_progress", { description: "Running the tests", last_tool_name: "Bash", usage: { total_tokens: 20 } }),
+  ]) });
+  const [kept] = state(ctx).tasks;
+  assert.deepEqual([kept.step, kept.spawn_depth], ["Running the tests", 2]);
+});
+
+test("state.json stores spawn_depth as null for a task_started without a positive whole spawn_depth", async (t) => {
+  const ctx = setup(t);
+  const depths = [undefined, null, 0, -1, 1.5, "2", true, [1], { depth: 1 }, 1e20];
+  const started = depths.map((spawn_depth, index) => ({ type: "system", subtype: "task_started", task_id: `task${index}`, tool_use_id: `toolu_${index}`, description: "Run", task_type: "local_agent", spawn_depth, uuid: randomUUID(), session_id: SESSION }));
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, started) });
+  const { tasks } = state(ctx);
+  assert.deepEqual(tasks.map((task) => [task.task_id, task.spawn_depth]), started.map((task) => [task.task_id, null]));
+  assert.equal(result.code, 0);
+  assert.deepEqual(kinds(log(ctx), "notice"), []);
 });
 
 test("state.json takes the permission mode of a status line and the state of a session state line", async (t) => {
@@ -2706,7 +2730,7 @@ test("with no session_state_changed in the run, init makes the session running, 
   assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
   openGate(ctx, "busy");
   const result = await waitFor(() => kinds(log(ctx), "sdk").find((line) => line.msg.type === "result"));
-  assert.equal(state(ctx).session_state, "running");
+  assert.deepEqual([state(ctx).session_state, state(ctx).main_turn], ["running", true]);
   await waitFor(() => state(ctx).session_state === "idle");
   const idleAt = Date.now();
   const sent = await waitFor(() => kinds(log(ctx), "sent")[1]);
@@ -2771,19 +2795,247 @@ test("a stop within 400 ms of a result with no events ends the 400 ms idle, so t
   assert.deepEqual(log(ctx).at(-1).unsent.map((item) => item.text), ["held"]);
 });
 
-test("once Claude Code reports its turn state, a result alone leaves the session running and the queue waits for Claude Code's idle", async (t) => {
-  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(ended()), awaitGate(ctx, "idle"), out(turnState("idle")), expectUser]);
+const background = (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(ended())];
+const helperSays = (text) => ({ ...assistant(text, "msg_helper"), parent_tool_use_id: "toolu_helper", agent_id: "ahelper" });
+const mainTurnEnded = async (ctx, run) => {
   await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
-  await waitFor(() => kinds(log(ctx), "taken").length === 1 && state(ctx).session_state === "running");
+  await waitFor(() => kinds(log(ctx), "taken").length === 1 && state(ctx).main_turn === true);
+  openGate(ctx, "busy");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result") && state(ctx).main_turn === false);
+  assert.deepEqual([state(ctx).session_state, userSent(run).length], ["running", 1]);
+};
+
+test("once Claude Code reports its turn state, the main turn's result with a background agent still running leaves session_state running, sets main_turn false, and a new message goes out at once", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...background(ctx), out(helperSays("still working")), awaitGate(ctx, "end")]);
+  assert.equal(state(ctx).main_turn, false);
+  await mainTurnEnded(ctx, run);
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.parent_tool_use_id === "toolu_helper"));
+  await sleep(LIMITS.settle + 200);
+  assert.deepEqual([state(ctx).session_state, state(ctx).main_turn], ["running", false]);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "second", paths: [], now: false })).result, { state: "sent" });
+  await waitFor(() => userSent(run).length === 2);
+  assert.equal(userSent(run)[1].message.content, "second");
+  assert.deepEqual(kinds(log(ctx), "queue"), []);
+  await waitFor(() => state(ctx).main_turn === true);
+});
+
+test("messages queued during the main turn go out at its result as one message in queue order, while a background agent keeps session_state running", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...background(ctx), expectUser, awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const one = await ask(ctx, { cmd: "user", text: "then this", paths: [], now: false });
+  const two = await ask(ctx, { cmd: "user", text: "and this", paths: [], now: false });
+  assert.deepEqual([one.result, two.result], [{ state: "queued" }, { state: "queued" }]);
+  openGate(ctx, "busy");
+  await waitFor(() => userSent(run).length === 2);
+  assert.equal(userSent(run)[1].message.content, "then this\n\nand this");
+  assert.deepEqual(kinds(log(ctx), "sent")[1].qids, [one.cmd_id, two.cmd_id]);
+  assert.deepEqual(lastQueue(ctx).items, []);
+  assert.equal(state(ctx).session_state, "running");
+});
+
+test("an idle Claude Code reported before it got the queue sent at the result leaves the main turn running, so the next message waits for that turn's result", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(ended()), out(turnState("idle")), expectUser, awaitGate(ctx, "next"), out(turnState("running")), out(turn()), { dir: "replay" }, out(ended()), out(turnState("idle")), expectUser, awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
   assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
   openGate(ctx, "busy");
-  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result"));
-  await sleep(800);
-  assert.deepEqual([state(ctx).session_state, userSent(run).length, lastQueue(ctx).items.length], ["running", 1, 1]);
-  openGate(ctx, "idle");
+  await waitFor(() => userSent(run).length === 2 && kinds(log(ctx), "sdk").some((line) => line.msg.state === "idle"));
+  await waitFor(() => state(ctx).session_state === "idle");
+  assert.equal(state(ctx).main_turn, true);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "third", paths: [], now: false })).result, { state: "queued" });
+  openGate(ctx, "next");
+  await waitFor(() => userSent(run).length === 3);
+  assert.equal(userSent(run)[2].message.content, "third");
+});
+
+test("a queue an interrupt paused stays paused when the main turn ends while a background agent runs", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...background(ctx), awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
+  assert.equal((await ask(ctx, { cmd: "interrupt" })).ok, true);
+  openGate(ctx, "busy");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result") && state(ctx).main_turn === false);
+  await sleep(300);
+  assert.deepEqual([userSent(run).length, lastQueue(ctx).paused, lastQueue(ctx).items.map((item) => item.text)], [1, true, ["held"]]);
+});
+
+test("a message sent after the main turn's result starts a turn, and a message sent before that turn's result is queued until it comes", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...background(ctx), expectUser, awaitGate(ctx, "start"), out(turn()), { dir: "replay" }, awaitGate(ctx, "done"), out(ended()), expectUser, awaitGate(ctx, "end")]);
+  await mainTurnEnded(ctx, run);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "second", paths: [], now: false })).result, { state: "sent" });
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "third", paths: [], now: false })).result, { state: "queued" });
+  openGate(ctx, "start");
+  await waitFor(() => kinds(log(ctx), "taken").length === 2);
+  await sleep(300);
+  assert.equal(userSent(run).length, 2);
+  openGate(ctx, "done");
+  await waitFor(() => userSent(run).length === 3);
+  assert.equal(userSent(run)[2].message.content, "third");
+});
+
+for (const [name, wake] of [["system/init", () => turn()], ["a main-thread assistant message", () => assistant("The helper finished.")]]) {
+  test(`a main turn that a finished background agent starts with ${name}, with no user message, queues a new message until its result`, async (t) => {
+    const { ctx, run } = await session(t, (ctx) => [...background(ctx), awaitGate(ctx, "wake"), out(wake()), awaitGate(ctx, "done"), out(ended()), expectUser, awaitGate(ctx, "end")]);
+    await mainTurnEnded(ctx, run);
+    openGate(ctx, "wake");
+    await waitFor(() => state(ctx).main_turn === true);
+    assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
+    openGate(ctx, "done");
+    await waitFor(() => userSent(run).length === 2);
+    assert.equal(userSent(run)[1].message.content, "held");
+  });
+}
+
+test("during the main turn, a foreground sub-agent's output and an open request leave the main turn running, so a message is queued until the result", async (t) => {
+  const request = requestOf(PERMISSION);
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, out(helperSays("working")), out(turnState("requires_action")), out(request), out(turnState("running")), awaitGate(ctx, "busy"), out(ended()), expectUser, awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await opened(ctx);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
+  await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow" });
+  await waitFor(() => kinds(log(ctx), "sdk").filter((line) => line.msg.subtype === "session_state_changed").length === 3);
+  await sleep(300);
+  assert.equal(userSent(run).length, 1);
+  openGate(ctx, "busy");
   await waitFor(() => userSent(run).length === 2);
   assert.equal(userSent(run)[1].message.content, "held");
-  assert.deepEqual(lastQueue(ctx).items, []);
+});
+
+test("after the main turn's result while a background agent runs, Herdr still sees working, Send now still sends, and an interrupt Claude Code ignores still ends the host with interrupt-ignored", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...background(ctx), awaitGate(ctx, "end")], { limits: WATCH });
+  await mainTurnEnded(ctx, run);
+  assert.match(reports(run.stdout()).at(-1), /^state=working:/);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "now", paths: [], now: true })).result, { state: "sent" });
+  const asked = Date.now();
+  await ask(ctx, { cmd: "interrupt" });
+  const result = await run.done;
+  const exit = kinds(log(ctx), "exit")[0];
+  assert.deepEqual([result.code, exit.reason], [1, "interrupt-ignored"]);
+  assert.ok(exit.at - asked >= WATCH.interruptWait);
+});
+
+const queuedTurn = (count) => ({ ...ended(), queued_turn_count: count });
+
+for (const [name, reported, replayed] of [["once Claude Code reports its turn state", true, true], ["when the queued turn's replay never comes", true, false], ["with no session_state_changed in the run", false, true]]) {
+  test(`a result with queued_turn_count above 0 keeps the main turn for the Send now message Claude Code queued, and the queue goes out at that turn's own result, ${name}`, async (t) => {
+    const states = (value) => (reported ? [out(turnState(value))] : []);
+    const { ctx, run } = await session(t, (ctx) => [expectUser, ...states("running"), out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(queuedTurn(1)), awaitGate(ctx, "next"), out(turn()), expectUser, ...(replayed ? [{ dir: "replay" }] : []), awaitGate(ctx, "done"), out(queuedTurn(0)), awaitGate(ctx, "end")]);
+    await ask(ctx, { cmd: "user", text: "A", paths: [], now: false });
+    await waitFor(() => kinds(log(ctx), "taken").length === 1);
+    assert.deepEqual((await ask(ctx, { cmd: "user", text: "B", paths: [], now: false })).result, { state: "queued" });
+    assert.deepEqual((await ask(ctx, { cmd: "user", text: "C", paths: [], now: true })).result, { state: "sent" });
+    openGate(ctx, "busy");
+    await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result"));
+    await sleep(LIMITS.settle + 200);
+    assert.deepEqual([userSent(run).length, state(ctx).main_turn, state(ctx).session_state], [2, true, "running"]);
+    assert.deepEqual((await ask(ctx, { cmd: "user", text: "D", paths: [], now: false })).result, { state: "queued" });
+    openGate(ctx, "next");
+    await waitFor(() => kinds(log(ctx), "sdk").filter((line) => line.msg.subtype === "init").length === 2);
+    await sleep(300);
+    assert.equal(userSent(run).length, 2);
+    openGate(ctx, "done");
+    await waitFor(() => userSent(run).length === 3);
+    assert.equal(userSent(run)[2].message.content, "B\n\nD");
+    assert.ok(kinds(log(ctx), "sdk").findLast((line) => line.msg.type === "result").seq < kinds(log(ctx), "sent").at(-1).seq);
+  });
+}
+
+test("an idle with no result ends the main turn, so the next message goes out at once", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(turnState("idle")), awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1 && state(ctx).session_state === "running");
+  assert.equal(state(ctx).main_turn, true);
+  openGate(ctx, "busy");
+  await waitFor(() => state(ctx).session_state === "idle");
+  assert.equal(state(ctx).main_turn, false);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "sent" });
+  await waitFor(() => userSent(run).length === 2);
+  assert.equal(userSent(run)[1].message.content, "next");
+});
+
+const flushedAtResult = async (ctx, run) => {
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  await ask(ctx, { cmd: "user", text: "held", paths: [], now: false });
+  openGate(ctx, "busy");
+  await waitFor(() => userSent(run).length === 2);
+};
+const staleIdle = (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(ended()), awaitGate(ctx, "idle"), out(turnState("idle")), awaitGate(ctx, "end")];
+
+for (const when of ["before", "after"]) {
+  test(`after the queue goes out at a result, an interrupt Claude Code ignores ${when} the stale idle that follows still ends the host with interrupt-ignored`, async (t) => {
+    const { ctx, run } = await session(t, staleIdle, { limits: WATCH });
+    await flushedAtResult(ctx, run);
+    if (when === "after") {
+      openGate(ctx, "idle");
+      await waitFor(() => state(ctx).session_state === "idle");
+      assert.equal(state(ctx).main_turn, true);
+    }
+    const asked = Date.now();
+    await ask(ctx, { cmd: "interrupt" });
+    if (when === "before") openGate(ctx, "idle");
+    const result = await run.done;
+    const exit = kinds(log(ctx), "exit")[0];
+    assert.deepEqual([result.code, exit.reason], [1, "interrupt-ignored"]);
+    assert.ok(exit.at - asked >= WATCH.interruptWait);
+    assert.ok(kinds(log(ctx), "sdk").some((line) => line.msg.state === "idle"));
+  });
+}
+
+test("after the queue goes out at a result and a stale idle follows with no running, the quiet notice still comes", async (t) => {
+  const { ctx, run } = await session(t, staleIdle, { limits: WATCH });
+  await flushedAtResult(ctx, run);
+  openGate(ctx, "idle");
+  await waitFor(() => state(ctx).session_state === "idle");
+  const idleAt = kinds(log(ctx), "sdk").at(-1);
+  const notice = await waitFor(() => quietNotices(ctx)[0], 15000);
+  assert.ok(notice.at - idleAt.at >= WATCH.quiet - 1);
+  assert.match(reports(run.stdout()).at(-1), /^state=idle:/);
+});
+
+const withdrawable = (ctx, replies = []) => [...background(ctx), ...replies, { dir: "reply", subtype: "cancel_async_message", response: { cancelled: true } }, awaitGate(ctx, "end")];
+const queuedThenFlushed = async (ctx, run, texts) => {
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const ids = [];
+  for (const text of texts) ids.push((await ask(ctx, { cmd: "user", text, paths: [], now: false })).cmd_id);
+  openGate(ctx, "busy");
+  await waitFor(() => userSent(run).length === 2 && state(ctx).main_turn === true);
+  assert.equal(state(ctx).session_state, "running");
+  return ids;
+};
+
+test("a sent message taken back before Claude Code takes it, while a background agent runs, ends the main turn, so the next message goes out at once", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => withdrawable(ctx));
+  const [id] = await queuedThenFlushed(ctx, run, ["held"]);
+  assert.deepEqual((await ask(ctx, { cmd: "unqueue", qid: id })).result, { state: "withdrawn" });
+  assert.equal(state(ctx).main_turn, false);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "sent" });
+  await waitFor(() => userSent(run).length === 3);
+  assert.equal(userSent(run)[2].message.content, "next");
+});
+
+test("the items put back when one item of a sent message is taken back, while a background agent runs, go out at once", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => withdrawable(ctx));
+  const [one] = await queuedThenFlushed(ctx, run, ["one", "two"]);
+  assert.deepEqual((await ask(ctx, { cmd: "unqueue", qid: one })).result, { state: "withdrawn" });
+  await waitFor(() => userSent(run).length === 3);
+  assert.equal(userSent(run)[2].message.content, "two");
+  assert.deepEqual([state(ctx).main_turn, lastQueue(ctx).items], [true, []]);
+});
+
+test("the items put back when one item of a sent message is taken back stay in a paused queue, and the next message sends them with it", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => withdrawable(ctx, [{ dir: "reply", subtype: "interrupt", keep: [1] }]), { limits: { interruptWait: 60000 } });
+  const [one] = await queuedThenFlushed(ctx, run, ["one", "two"]);
+  assert.deepEqual((await ask(ctx, { cmd: "interrupt" })).result, { still_queued: [userSent(run)[1].uuid] });
+  assert.deepEqual((await ask(ctx, { cmd: "unqueue", qid: one })).result, { state: "withdrawn" });
+  await sleep(300);
+  assert.deepEqual([userSent(run).length, state(ctx).main_turn, lastQueue(ctx).paused, lastQueue(ctx).items.map((item) => item.text)], [2, false, true, ["two"]]);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "sent" });
+  await waitFor(() => userSent(run).length === 3);
+  assert.equal(userSent(run)[2].message.content, "two\n\nnext");
 });
 
 test("a message sent at idle holds the next one in the queue until Claude Code reports the turn it starts", async (t) => {
@@ -2795,7 +3047,8 @@ test("a message sent at idle holds the next one in the queue until Claude Code r
   await waitFor(() => userSent(run).length === 2);
   assert.equal(userSent(run)[1].message.content, "second");
   const sent = kinds(log(ctx), "sent")[1];
-  assert.ok(kinds(log(ctx), "sdk").findLast((line) => line.msg.subtype === "session_state_changed" && line.msg.state === "idle").seq < sent.seq);
+  assert.ok(kinds(log(ctx), "taken")[0].seq < sent.seq);
+  assert.ok(kinds(log(ctx), "sdk").findLast((line) => line.msg.type === "result").seq < sent.seq);
 });
 
 test("a now: true message sent at idle holds the next one in the queue until Claude Code reports the turn it starts", async (t) => {
@@ -2806,6 +3059,126 @@ test("a now: true message sent at idle holds the next one in the queue until Cla
   openGate(ctx, "start");
   await waitFor(() => userSent(run).length === 2);
   assert.equal(userSent(run)[1].message.content, "second");
+});
+
+const cancels = { dir: "reply", subtype: "cancel_async_message", response: { cancelled: true } };
+
+test("a message that got its result but was never replayed does not hold the main turn, so taking back a later message ends it and the next message goes out at once", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), awaitGate(ctx, "busy"), out(ended()), out(turnState("idle")), cancels, expectUser, expectUser, awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => state(ctx).session_state === "running");
+  openGate(ctx, "busy");
+  await waitFor(() => state(ctx).session_state === "idle" && state(ctx).main_turn === false);
+  assert.deepEqual(kinds(log(ctx), "taken"), []);
+  const second = await ask(ctx, { cmd: "user", text: "second", paths: [], now: false });
+  assert.deepEqual(second.result, { state: "sent" });
+  assert.deepEqual((await ask(ctx, { cmd: "unqueue", qid: second.cmd_id })).result, { state: "withdrawn" });
+  assert.equal(state(ctx).main_turn, false);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "sent" });
+  await waitFor(() => userSent(run).length === 3);
+  assert.equal(userSent(run)[2].message.content, "next");
+});
+
+test("taking back a Send now message during a real main turn leaves the main turn on, so a new message is queued", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, cancels, expectUser, awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  const now = await ask(ctx, { cmd: "user", text: "now", paths: [], now: true });
+  await waitFor(() => userSent(run).length === 2);
+  assert.deepEqual((await ask(ctx, { cmd: "unqueue", qid: now.cmd_id })).result, { state: "withdrawn" });
+  assert.equal(state(ctx).main_turn, true);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "queued" });
+});
+
+test("taking back a message whose turn has begun with no replay leaves the main turn on, so a new message is queued", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), cancels, awaitGate(ctx, "end")]);
+  const first = await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.subtype === "init"));
+  assert.deepEqual((await ask(ctx, { cmd: "unqueue", qid: first.cmd_id })).result, { state: "withdrawn" });
+  assert.deepEqual([state(ctx).main_turn, kinds(log(ctx), "taken").length], [true, 0]);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "queued" });
+  assert.equal(userSent(run).length, 1);
+});
+
+test("taking back a message sent at idle before any running ends the main turn, and no quiet notice comes later", async (t) => {
+  const { ctx } = await session(t, (ctx) => [cancels, expectUser, awaitGate(ctx, "end")], { limits: WATCH });
+  const first = await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  assert.deepEqual((await ask(ctx, { cmd: "unqueue", qid: first.cmd_id })).result, { state: "withdrawn" });
+  assert.deepEqual([state(ctx).main_turn, state(ctx).session_state], [false, "idle"]);
+  await sleep(WATCH.quiet + 2 * LIMITS.beat);
+  assert.equal(quietNotices(ctx).length, 0);
+});
+
+test("one replay of two waiting messages, then a stale idle, leaves the main turn on, so a new message is queued", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(ended()), expectUser, expectUser, awaitGate(ctx, "idle"), { dir: "replay", nth: 1 }, out(turnState("idle")), awaitGate(ctx, "end")]);
+  await flushedAtResult(ctx, run);
+  await ask(ctx, { cmd: "user", text: "now", paths: [], now: true });
+  await waitFor(() => userSent(run).length === 3);
+  openGate(ctx, "idle");
+  await waitFor(() => kinds(log(ctx), "taken").length === 2 && state(ctx).session_state === "idle");
+  assert.equal(state(ctx).main_turn, true);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "queued" });
+  assert.equal(userSent(run).length, 3);
+});
+
+test("once Claude Code reports its turn state, a result with a queued turn that never starts ends the main turn at the idle that follows, and the queue goes out", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(queuedTurn(1)), awaitGate(ctx, "idle"), out(turnState("idle")), expectUser, awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
+  openGate(ctx, "busy");
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result"));
+  await sleep(LIMITS.settle + 200);
+  assert.deepEqual([userSent(run).length, state(ctx).main_turn], [1, true]);
+  openGate(ctx, "idle");
+  await waitFor(() => userSent(run).length === 2);
+  assert.equal(userSent(run)[1].message.content, "held");
+});
+
+test("with no session_state_changed in the run, a result with a queued turn that never starts keeps the main turn on past the settle time, and the queue goes out at the result of a Send now message", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(queuedTurn(1)), expectUser, awaitGate(ctx, "done"), out(queuedTurn(0)), expectUser, awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
+  openGate(ctx, "busy");
+  const result = await waitFor(() => kinds(log(ctx), "sdk").find((line) => line.msg.type === "result"));
+  await sleep(LIMITS.settle + 200);
+  assert.ok(Date.now() - result.at > LIMITS.settle);
+  assert.deepEqual([userSent(run).length, state(ctx).main_turn, state(ctx).session_state, lastQueue(ctx).items.map((item) => item.text)], [1, true, "running", ["held"]]);
+  const now = await ask(ctx, { cmd: "user", text: "now", paths: [], now: true });
+  assert.deepEqual(now.result, { state: "sent" });
+  openGate(ctx, "done");
+  await waitFor(() => userSent(run).length === 3);
+  assert.equal(userSent(run)[2].message.content, "held");
+});
+
+test("a turn the queue starts after an interrupted turn ended with idle and no result is not held to that interrupt's wait, and an interrupt it ignores still ends the host", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "busy"), out(turnState("idle")), expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, awaitGate(ctx, "end")], { limits: WATCH });
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  await ask(ctx, { cmd: "interrupt" });
+  assert.equal(lastQueue(ctx).paused, true);
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "held", paths: [], now: false })).result, { state: "queued" });
+  openGate(ctx, "busy");
+  await waitFor(() => userSent(run).length === 2 && kinds(log(ctx), "taken").length === 2 && state(ctx).session_state === "running");
+  await sleep(WATCH.interruptWait + 1000);
+  assert.deepEqual([state(ctx).ended, kinds(log(ctx), "exit")], [null, []]);
+  const asked = Date.now();
+  await ask(ctx, { cmd: "interrupt" });
+  const done = await run.done;
+  const exit = kinds(log(ctx), "exit")[0];
+  assert.deepEqual([done.code, exit.reason], [1, "interrupt-ignored"]);
+  assert.ok(exit.at - asked >= WATCH.interruptWait);
+});
+
+test("taking back the only message waiting for its turn clears the wait of an interrupt made while it waited, so the host keeps running", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [{ dir: "reply", subtype: "interrupt", keep: [0] }, cancels, expectUser, awaitGate(ctx, "end")], { limits: WATCH });
+  const first = await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  assert.deepEqual((await ask(ctx, { cmd: "interrupt" })).result, { still_queued: [userSent(run)[0].uuid] });
+  assert.deepEqual((await ask(ctx, { cmd: "unqueue", qid: first.cmd_id })).result, { state: "withdrawn" });
+  assert.equal(state(ctx).main_turn, false);
+  await sleep(WATCH.interruptWait + 1000);
+  assert.deepEqual([state(ctx).ended, kinds(log(ctx), "exit")], [null, []]);
 });
 
 test("pending counts held items and sent ones not yet taken, and refuses a message past 20 items with queue-full", async (t) => {
@@ -2892,8 +3265,8 @@ test("unqueue of a sent message calls cancel_async_message, writes withdrawn whe
   assert.equal(kinds(log(ctx), "withdrawn").length, 1);
 });
 
-test("unqueue of one item of a message that carries several puts the other items back at the head of the queue", async (t) => {
-  const { ctx } = await session(t, (ctx) => [...busy(ctx), out(ended()), awaitGate(ctx, "after"), { dir: "reply", subtype: "cancel_async_message", response: { cancelled: true } }]);
+test("unqueue of one item of a message that carries several puts the other items back at the head of the queue, and they go out with the queue, because no turn started", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [...busy(ctx), out(ended()), awaitGate(ctx, "after"), { dir: "reply", subtype: "cancel_async_message", response: { cancelled: true } }]);
   await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
   await waitFor(() => kinds(log(ctx), "taken").length === 1);
   const one = await ask(ctx, { cmd: "user", text: "one", paths: [], now: false });
@@ -2904,7 +3277,11 @@ test("unqueue of one item of a message that carries several puts the other items
   await ask(ctx, { cmd: "unqueue", qid: one.cmd_id });
   const withdrawn = kinds(log(ctx), "withdrawn")[0];
   assert.deepEqual([withdrawn.qids, withdrawn.requeued], [[one.cmd_id, two.cmd_id], true]);
-  assert.deepEqual(lastQueue(ctx).items.map((item) => item.qid), [two.cmd_id, later.cmd_id]);
+  const queues = kinds(log(ctx), "queue");
+  assert.deepEqual(queues.at(-2).items.map((item) => item.qid), [two.cmd_id, later.cmd_id]);
+  assert.deepEqual([queues.at(-1).items, kinds(log(ctx), "sent").at(-1).qids], [[], [two.cmd_id, later.cmd_id]]);
+  await waitFor(() => userSent(run).length === 3);
+  assert.equal(userSent(run)[2].message.content, "two\n\nlater");
 });
 
 test("send_now and now: true send one item at once mid-turn and leave the other held items and paused as they were", async (t) => {
@@ -4272,7 +4649,7 @@ test("a running host names its push port and token in state.json, pushes each lo
   await client.opened;
   client.send({ t: "hello", token: target.token });
   const [welcome] = await client.next(1);
-  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.20.0" });
+  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.24.0" });
   client.socket.addEventListener("message", (event) => client.send({ t: "ack", n: JSON.parse(event.data).n }));
   const id = command(ctx, { cmd: "unqueue", qid: randomUUID() });
   const pushed = await waitFor(() => client.frames.find((frame) => frame.t === "line" && JSON.parse(frame.text).cmd_id === id));

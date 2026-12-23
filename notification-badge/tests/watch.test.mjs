@@ -73,7 +73,7 @@ test("an agent that first shows up after the first check in any other status get
 test("alerts when an agent starts needing you", () => {
   for (const was of ["working", "done", "idle"]) {
     const { alerts } = compare(before([["t1", was]]), [agent("t1", "blocked")], [], inBackground);
-    assert.deepEqual(alerts, [{ address: "t1", status: "blocked", title: "Claude Code needs you", subtitle: "api › Tab 2", body: "Rename the billing job" }]);
+    assert.deepEqual(alerts, [{ address: "t1", status: "blocked", title: "Claude Code needs you", subtitle: "api › Tab 2", body: "Rename the billing job", focus: ["agent.focus", { terminal: "t1" }] }]);
   }
 });
 
@@ -164,16 +164,17 @@ test("quoting survives the shell for any text", () => {
   }
 });
 
+const to = (terminal) => ["agent.focus", { terminal }];
 const waitingList = [agent("t1", "working"), agent("t2", "blocked"), agent("t3", "blocked")];
 const activation = (more = {}) => ({ was: false, win: { active: true }, focus: { tab: "tab-t1" }, agents: waitingList, terminals: [], banners: new Map(), now: 10_000, clickedAt: null, ...more });
 
 test("Herdr turning active jumps to the first blocked agent in Herdr's order", () => {
-  assert.equal(jumpTo(activation()), "t2");
-  assert.equal(jumpTo(activation({ agents: [agent("t3", "blocked"), agent("t2", "blocked")] })), "t3");
+  assert.deepEqual(jumpTo(activation()), to("t2"));
+  assert.deepEqual(jumpTo(activation({ agents: [agent("t3", "blocked"), agent("t2", "blocked")] })), to("t3"));
 });
 
 test("the jump leaves out a blocked sub-agent, as the badge does", () => {
-  assert.equal(jumpTo(activation({ terminals: [{ address: "t2", parent: "t1" }] })), "t3");
+  assert.deepEqual(jumpTo(activation({ terminals: [{ address: "t2", parent: "t1" }] })), to("t3"));
   assert.equal(jumpTo(activation({ agents: [agent("t2", "blocked")], terminals: [{ address: "t2", parent: "t1" }] })), null);
 });
 
@@ -192,26 +193,26 @@ test("no jump when no agent is blocked", () => {
 test("no jump when the person already looks at a blocked agent's tab", () => {
   assert.equal(jumpTo(activation({ focus: { tab: "tab-t3" } })), null);
   assert.equal(jumpTo(activation({ focus: { tab: "tab-t2" } })), null);
-  assert.equal(jumpTo(activation({ focus: null })), "t2");
+  assert.deepEqual(jumpTo(activation({ focus: null })), to("t2"));
 });
 
 test("no jump when the tab on screen holds an agent whose banner is still up", () => {
   const finished = [agent("t1", "done"), agent("t2", "blocked")];
   assert.equal(jumpTo(activation({ agents: finished, banners: before([["t1", "done"]]) })), null);
-  assert.equal(jumpTo(activation({ agents: finished })), "t2");
-  assert.equal(jumpTo(activation({ agents: finished, banners: before([["t2", "blocked"]]) })), "t2");
-  assert.equal(jumpTo(activation({ agents: finished, banners: before([["t1", "done"]]), focus: { tab: "tab-t9" } })), "t2");
+  assert.deepEqual(jumpTo(activation({ agents: finished })), to("t2"));
+  assert.deepEqual(jumpTo(activation({ agents: finished, banners: before([["t2", "blocked"]]) })), to("t2"));
+  assert.deepEqual(jumpTo(activation({ agents: finished, banners: before([["t1", "done"]]), focus: { tab: "tab-t9" } })), to("t2"));
 });
 
 test("a banner up for a sub-agent on the tab on screen does not stop the jump", () => {
   const list = [agent("t1", "done"), agent("t2", "blocked")];
-  assert.equal(jumpTo(activation({ agents: list, terminals: [{ address: "t1", parent: "t0" }], banners: before([["t1", "done"]]) })), "t2");
+  assert.deepEqual(jumpTo(activation({ agents: list, terminals: [{ address: "t1", parent: "t0" }], banners: before([["t1", "done"]]) })), to("t2"));
 });
 
 test("no jump within a second of a banner click, and a jump after it", () => {
   assert.equal(jumpTo(activation({ clickedAt: 10_000 })), null);
   assert.equal(jumpTo(activation({ clickedAt: 10_000 - STAND_ASIDE + 1 })), null);
-  assert.equal(jumpTo(activation({ clickedAt: 10_000 - STAND_ASIDE })), "t2");
+  assert.deepEqual(jumpTo(activation({ clickedAt: 10_000 - STAND_ASIDE })), to("t2"));
   assert.equal(STAND_ASIDE, 1000);
 });
 

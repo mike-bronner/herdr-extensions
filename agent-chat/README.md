@@ -160,6 +160,24 @@ that contract.
     session's file and each sub-agent's file, and keeps the totals in
     `state.json` across restarts. It shows with `≈`, and as a dash until
     a rate exists.
+- Ends the message list with a live line once Claude's own turn is over
+  and a background agent or background command still runs, such as
+  `⠋ watson: running the Request model tests`. The line follows the
+  agent's step as it changes.
+  - With several background agents, it names the first and counts the
+    rest, such as `watson and 2 more: …`. An agent counts before the
+    commands it starts, so the line names the agent. With only background
+    commands, it names the command's description.
+  - Only the outermost agents count, so an agent's own sub-agent adds
+    nothing. When the pane opens on a running session, it takes each
+    task's depth from the `spawn_depth` the host writes in `state.json`.
+    A host that writes none leaves every task there as outermost.
+  - It goes when the background work ends, when Claude's next turn
+    starts, and when the chat ends.
+  - It is no message row: selection, the keys and copying skip it, and
+    the chat still stays at the bottom.
+  - A host before 1.21.0 does not tell the pane when Claude's own turn
+    ends, so with such a host the line never shows.
 - Shows each question Claude asks as a raised card that slides up from
   behind the message box and pushes the chat up as it rises, so no entry
   hides behind it. The card rises once Herdr reports its size. If Herdr
@@ -222,20 +240,58 @@ that contract.
     a block, and a block opened at the very start of the box has no line
     above it.
   - Enter in a block adds a line. Enter outside a block sends the message
-    as Markdown, with each block in a fence longer than any run of
-    backticks in its code. A fence typed as text above a block and left
-    open is closed before the block.
+    as Markdown. A block opened in the box gets a fence longer than any
+    run of backticks in its code. A block drawn from a fence keeps that
+    fence, until its code holds a line that would close it. A fence typed
+    as text above a block and left open is closed before the block.
   - A block's long lines scroll sideways instead of wrapping, so Down on
     its last line leaves it at once, and Up on its first line goes to the
     text above it. In the text around a block, a long line wraps, and Up
     and Down move one row at a time. They leave the text from its first or
     last row, or at once from its very start or end.
-  - A saved draft, a message put back in the box, and pasted text with
-    fences show as plain Markdown text.
+  - A saved draft, a message put back in the box, and pasted text show
+    each complete fenced block as a code block. So does a complete fenced
+    block typed out by hand, such as one with tilde fences, once its
+    closing fence is typed. The Markdown stays exactly as it was: the
+    language name, tilde fences, longer fences around shorter ones,
+    indented fences, CRLF line endings and blank lines around a block all
+    come back unchanged when the message is sent.
+  - Some fences stay plain text: a fence with no end, a fence pair with no
+    line between them, and a fence that starts on a list item's line. The
+    list item's fence ends where the item ends, as in CommonMark: at its
+    closing fence, or at the first line that is not blank and is indented
+    less than the item's text. A tab counts to the next multiple of four
+    columns. Enter inside the fence adds a line. The less-indented line
+    that ends the fence is read again as a line of its own, so it can open
+    a fence of its own, and Enter in plain text after it sends.
+  - A fence that starts on a later line of a list item, indented under the
+    item's text, shows as a code block once it is complete. Its closing
+    fence must belong to the item: indented at least to the item's text,
+    and before a less-indented line that starts a new item or a fence.
+    While it has no such closing fence, it ends where the item ends, in
+    the same way, and a later block is drawn.
+  - A message that starts with `!` runs in a shell, so the box never draws
+    a block in it. When the message comes to start with `!` while blocks
+    are in the box, by typing, by Backspace, by paste or by a message put
+    back, the box turns back into plain text with every fence shown. Then
+    you see exactly what the shell runs. A send that comes before that
+    change, by Enter, by **Send** or after the command list is read,
+    sends nothing and turns the box into plain text itself. The next send
+    goes to the shell.
+  - A send made while the command list is still being read waits for the
+    read to end. It sends only the text and attachments it was asked to
+    send. If the box or its attachments differ when the read ends, it
+    sends nothing and leaves the draft as it stands, and only a new Enter
+    or **Send** sends.
+  - Backspace in an empty code block removes the block and puts the
+    cursor back in the text where the block was.
   - The box keeps an unsent draft and its attachments for each session.
     **Clear** (the ×, or Cmd+Shift+Backspace) empties both.
-  - A message sent while Claude works waits in the host's queue, and its
-    row says so. It moves into the transcript once Claude takes it.
+  - A message sent while Claude's own turn runs waits in the host's
+    queue, and its row says so. It moves into the transcript once Claude
+    takes it. Once Claude's turn ends, a message goes out at once, even
+    while background agents or background commands still run. Queued
+    messages go out then too, unless Stop paused the queue.
   - **Send now** on a queued row, or `s`, sends that message at once
     without stopping the turn. Claude Code takes it after its current
     step, as it does with a message typed in the terminal during a turn.
@@ -875,6 +931,7 @@ stops typing.
 | Up on a code block's first line | Go to the text above the block, if there is any |
 | Up on the first row below a code block | Go back into the block |
 | Down on the last row above a code block | Go into the block |
+| Backspace in an empty code block | Remove the block |
 | Cmd+Shift+Backspace | Clear the box |
 | Cmd+O | Pick files to attach |
 | Option+Tab | Move to the attachments |

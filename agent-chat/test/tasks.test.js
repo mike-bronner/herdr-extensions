@@ -24,6 +24,14 @@ test("the first state.json of a run draws every listed task at once as a running
   assert.deepEqual([bash.agentId, bash.status, bash.type, bash.started, bash.tokens], ["b1", "running", "Bash", BEAT - 5000, null]);
 });
 
+test("a row marks a background command, from state.json and from a task_started line, so the live line can name an agent before its own commands", () => {
+  const store = createTasks();
+  store.state(state([listed("a1"), listed("b1", { subagent_type: null, task_type: "local_bash" })]));
+  store.line(sdk(started("c1", { subagent_type: null, task_type: "local_bash" }), BEAT + 1));
+  store.line(sdk(started("a2"), BEAT + 1));
+  assert.deepEqual(store.agents().map((row) => [row.agentId, row.command]), [["a1", false], ["b1", true], ["c1", true], ["a2", false]]);
+});
+
 test("a bidi override or separator in a task's subagent_type never reaches the agent's name", () => {
   const store = createTasks();
   store.state(state([listed("a1", { subagent_type: "evil\u202e\u2066name\u2028" }), listed("b1", { subagent_type: "\u202e", task_type: "local_bash" })]));
@@ -379,6 +387,13 @@ test("spawn_depth sets a row's indent only when it is a positive whole number", 
   store.state(state([]));
   const depths = [[0, 1], [-1, 1], ["2", 1], [1.5, 1], [undefined, 1], [3, 3]];
   for (const [n, [depth]] of depths.entries()) store.line(sdk(started(`d${n}`, depth === undefined ? {} : { spawn_depth: depth }), BEAT + 1));
+  assert.deepEqual(store.agents().map((row) => row.depth), depths.map(([, want]) => want));
+});
+
+test("a restored state.json task takes its spawn_depth as its depth only when it is a positive whole number", () => {
+  const store = createTasks();
+  const depths = [[2, 2], [0, 1], [-1, 1], ["2", 1], [1.5, 1], [null, 1], [undefined, 1]];
+  assert.equal(store.state(state(depths.map(([depth], n) => listed(`d${n}`, depth === undefined ? {} : { spawn_depth: depth })))), true);
   assert.deepEqual(store.agents().map((row) => row.depth), depths.map(([, want]) => want));
 });
 

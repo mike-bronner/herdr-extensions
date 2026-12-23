@@ -888,7 +888,7 @@ function trackTask(tasks, msg) {
   const description = (text) => (typeof text === "string" ? head(text, LIMITS.taskDescription) : null);
   if (msg.subtype === "task_started") {
     if (index >= 0) tasks.splice(index, 1);
-    tasks.push({ task_id: msg.task_id, tool_use_id: msg.tool_use_id ?? null, description: description(msg.description), subagent_type: msg.subagent_type ?? null, task_type: msg.task_type ?? null, started_at: Date.now(), step: null, last_tool_name: null, usage: null });
+    tasks.push({ task_id: msg.task_id, tool_use_id: msg.tool_use_id ?? null, description: description(msg.description), subagent_type: msg.subagent_type ?? null, task_type: msg.task_type ?? null, spawn_depth: Number.isSafeInteger(msg.spawn_depth) && msg.spawn_depth > 0 ? msg.spawn_depth : null, started_at: Date.now(), step: null, last_tool_name: null, usage: null });
     tasks.splice(0, Math.max(0, tasks.length - LIMITS.tasks));
   } else if (index < 0) return;
   else if (msg.subtype === "task_progress") Object.assign(tasks[index], { step: description(msg.description) ?? tasks[index].step, last_tool_name: msg.last_tool_name ?? tasks[index].last_tool_name, usage: msg.usage ?? tasks[index].usage });
@@ -1204,10 +1204,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
   let ended = false;
   let reported = false;
   let starting = false;
+  let opening = null;
+  const unheard = [];
   let settle = null;
   let deadline = null;
 
   const idle = () => state.session_state === "idle" && !starting;
+  const drop = (list, message) => list?.includes(message) && list.splice(list.indexOf(message), 1);
   const heeded = () => {
     clearTimeout(deadline);
     deadline = null;
@@ -1233,9 +1236,14 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     named(text);
     const content = context.length ? [...context.map((result) => ({ type: "text", text: bashBlock(result) })), { type: "text", text }] : text;
     push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "", uuid });
-    sent.push({ uuid, qids: items.map((item) => item.qid), items, context, text: plainText(content) });
+    const message = { uuid, qids: items.map((item) => item.qid), items, context, text: plainText(content) };
+    sent.push(message);
     for (const item of items) fate.set(item.qid, "sent");
     if (state.session_state === "idle") starting = true;
+    if (!state.main_turn) opening = [];
+    opening?.push(message);
+    state.main_turn = true;
+    unheard.push(message);
     write({ kind: "sent", qids: items.map((item) => item.qid), uuid, now, context: context.length });
     changed();
   };
@@ -1245,6 +1253,8 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     const results = [];
     for (const message of list) {
       sent.splice(sent.indexOf(message), 1);
+      drop(unheard, message);
+      drop(opening, message);
       retired.push(message);
       const returned = kept(message).filter((item) => fate.get(item.qid) !== "taken");
       const context = message.context.filter((result) => !spent.has(result));
@@ -1257,6 +1267,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     queue.items.unshift(...back);
     holdContext(results, true);
     if (back.length) writeQueue();
+    if (opening && !opening.length) {
+      opening = null;
+      starting = false;
+      state.main_turn = false;
+      heeded();
+      flush();
+    }
     changed();
   };
   const taken = (msg) => {
@@ -1265,9 +1282,11 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     const byText = (list) => list.find((message) => message.text === text);
     const message = byUuid(sent) ?? byUuid(retired) ?? byText(sent) ?? byText(retired);
     if (!message) return;
+    opening = null;
     write({ kind: "taken", qids: message.qids, uuid: message.uuid, replay_uuid: msg.uuid ?? null });
     for (const qid of message.qids) fate.set(qid, "taken");
     for (const result of message.context) spent.add(result);
+    drop(unheard, message);
     if (sent.includes(message)) sent.splice(sent.indexOf(message), 1);
     else {
       retired.splice(retired.indexOf(message), 1);
@@ -1289,7 +1308,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     if (cancelled === true && sent.includes(again)) withdraw([again]);
   };
   const flush = () => {
-    if (!idle() || !queue.items.length || queue.paused) return;
+    if (state.main_turn || !queue.items.length || queue.paused) return;
     const items = queue.items.splice(0);
     writeQueue();
     dispatch(items, false);
@@ -1386,7 +1405,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
         dispatch([item], true);
         return { state: "sent" };
       }
-      if (idle()) {
+      if (!state.main_turn) {
         const changes = queue.items.length > 0 || queue.paused;
         const items = queue.items.splice(0);
         queue.paused = false;
@@ -1563,33 +1582,56 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     },
     busy: () => state.session_state === "running" || starting,
     observe(msg) {
-      if (msg.type === "result" || state.session_state === "idle") heeded();
       if (msg.type === "assistant") {
+        if (msg.parent_tool_use_id == null) {
+          state.main_turn = true;
+          opening = null;
+        }
         for (const block of Array.isArray(msg.message?.content) ? msg.message.content : []) if (block?.type === "tool_use" && typeof block.id === "string") tools.set(block.id, { agent_id: msg.agent_id ?? null, parent_tool_use_id: msg.parent_tool_use_id ?? null });
       } else if (msg.type === "user" && msg.isReplay === true) taken(msg);
-      else if (msg.type === "system" && msg.subtype === "init" && !reported) {
-        clearTimeout(settle);
-        state.session_state = "running";
+      else if (msg.type === "system" && msg.subtype === "init") {
+        state.main_turn = true;
+        opening = null;
+        if (!reported) {
+          clearTimeout(settle);
+          state.session_state = "running";
+        }
       } else if (msg.type === "system" && msg.subtype === "session_state_changed") {
         reported = true;
-        starting = false;
         clearTimeout(settle);
+        const stale = state.session_state === "idle" && unheard.length > 0;
+        starting = stale;
+        if (!stale) opening = null;
+        if (state.session_state === "idle" && !stale) {
+          state.main_turn = false;
+          heeded();
+        }
+        unheard.length = 0;
         flush();
       } else if (msg.type === "result") {
         tools.clear();
         starting = false;
+        opening = null;
         if (interrupting) interrupting.result = true;
         if (doomed) withdraw(doomed.filter((message) => sent.includes(message)));
         doomed = null;
         clearTimeout(settle);
-        if (!reported)
+        heeded();
+        unheard.length = 0;
+        if (Number.isInteger(msg.queued_turn_count) && msg.queued_turn_count > 0) state.main_turn = true;
+        else if (reported) {
+          state.main_turn = false;
+          flush();
+        } else
           settle = setTimeout(() => {
             state.session_state = "idle";
+            state.main_turn = false;
             heeded();
             changed();
             flush();
           }, LIMITS.settle);
       }
+      if (idle()) heeded();
     },
     end() {
       this.halt();
@@ -1692,7 +1734,7 @@ async function run(args) {
   const wire = createPush({ run: runNumber, protocol: version.protocol, version: version.version });
   const target = await wire.listen().catch(() => null);
   const now = Date.now();
-  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), config_dir: resolve(claudeFolder()), machine: hostname(), branch: null, upstream: null, pr: null, model: opts.model ?? defaults.model, permission_mode: opts.permissionMode ?? defaults.mode, effort: defaults.effort, session_state: "idle", first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, push: target, ended: null };
+  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), config_dir: resolve(claudeFolder()), machine: hostname(), branch: null, upstream: null, pr: null, model: opts.model ?? defaults.model, permission_mode: opts.permissionMode ?? defaults.mode, effort: defaults.effort, session_state: "idle", main_turn: false, first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, push: target, ended: null };
   let pending = null;
   let lost = false;
   const saveState = () => {

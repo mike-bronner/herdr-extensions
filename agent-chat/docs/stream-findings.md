@@ -380,6 +380,23 @@ answered both in one reply (`:45`), and there was one `result` with
 seconds (`:51`). The SDK message type also has `priority: 'now' | 'next' |
 'later'`. The spike sent no priority.
 
+## A turn a background agent wakes
+
+Read on 2026-12-23 in the host logs of live agent-chat sessions, not in the
+recorded fixtures, so no line numbers are cited. When a background agent
+ends after the main turn's `result`, Claude Code starts a new main turn
+with no user message. The events came in this order, in many chats:
+
+1. `result` of the main turn.
+2. Later, `system/task_notification` for the background agent.
+3. `system/background_tasks_changed`.
+4. `system/init` of the new turn.
+
+No `session_state_changed` came between them, so `session_state` stayed
+`running` from the first turn into the new one. `queued_turn_count` was
+present on every recorded `result`, and was 0 on every one read. The host
+takes a count above 0 as a turn Claude Code queued and starts next.
+
 ## A "!" line
 
 Claude Code has no shell escape in stream-json. `!echo hello-from-bang`

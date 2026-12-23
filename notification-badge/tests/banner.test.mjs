@@ -79,9 +79,9 @@ test("the notifier arguments carry the banner text, group, app and click command
 });
 
 test("the click command reaches herdr-app intact through the shell", () => {
-  const output = execFileSync("/bin/sh", ["-c", clickCommand("/bin/echo", "vps/it's")], { encoding: "utf8" });
+  const output = execFileSync("/bin/sh", ["-c", clickCommand("/bin/echo", ["agent.focus", { terminal: "vps/it's" }])], { encoding: "utf8" });
   assert.equal(output, `do agent.focus {"terminal":"vps/it's"}\n`);
-  assert.equal(strictNotifier(["-execute", clickCommand(herdrApp, "t1")]).code, 0);
+  assert.equal(strictNotifier(["-execute", clickCommand(herdrApp, ["agent.focus", { terminal: "t1" }])]).code, 0);
 });
 
 test("text that starts with a character terminal-notifier cannot read still posts through the Herdr notifier", async () => {
@@ -98,7 +98,7 @@ test("text that starts with a character terminal-notifier cannot read still post
       assert.equal(alert[field], cleaned[field], `${field} ${start} cleaned`);
       const raw = strictNotifier(notifierArgs({ ...alert, [field]: `${start}${alert[field]}` }, null));
       assert.ok(raw.code === 2 || !raw.intact, `${field} ${start} raw`);
-      const args = notifierArgs(alert, clickCommand(herdrApp, alert.address));
+      const args = notifierArgs(alert, clickCommand(herdrApp, alert.focus));
       assert.deepEqual(strictNotifier(args), { code: 0, intact: true }, `${field} ${start} sent`);
       let fellBack = false;
       const sent = await deliver({

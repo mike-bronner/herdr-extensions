@@ -81,10 +81,13 @@ export function readWorktrees(text, machine, links = new Map()) {
   }).filter(Boolean);
 }
 
+const plainCheckout = c => c && { ...c, links: c.links && [...c.links] };
+
 export class Checkouts {
   constructor() {
     this.known = new Map();
     this.pending = new Map();
+    this.version = 0;
   }
 
   at(key) {
@@ -123,8 +126,12 @@ export class Checkouts {
         }
       }
     } catch {}
-    this.known.set(key, !done.sure && !done.checkout && before?.checkout ? { ...done, checkout: before.checkout } : done);
+    const was = before?.checkout ?? null, next = !done.sure && !done.checkout && was ? was : done.checkout;
+    const same = JSON.stringify(plainCheckout(was)) === JSON.stringify(plainCheckout(next));
+    this.known.set(key, { ...done, checkout: same ? was : next });
     this.pending.delete(key);
+    if (!same) this.version++;
+    return !same;
   }
 }
 
@@ -132,6 +139,7 @@ export class Worktrees {
   constructor() {
     this.known = new Map();
     this.pending = new Map();
+    this.version = 0;
   }
 
   of(repo) {
@@ -149,7 +157,10 @@ export class Worktrees {
       const [r, config, remote] = await Promise.all([git(["worktree", "list", "--porcelain", "-z"]), git(["config", "-z", "--get-regexp", LINKS]), git(["remote", "-v"])]);
       if (r.code === 0 && remote.code === 0 && (config.code === 0 || config.code === 1)) trees = readWorktrees(r.stdout, machine, readLinks(config.stdout, remoteRepos(remote.stdout)));
     } catch {}
-    this.known.set(key, { trees, at: Date.now() });
+    const same = JSON.stringify(trees) === JSON.stringify(this.of(key));
+    this.known.set(key, { trees: same ? this.of(key) : trees, at: Date.now() });
     this.pending.delete(key);
+    if (!same) this.version++;
+    return !same;
   }
 }
