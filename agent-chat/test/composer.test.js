@@ -291,6 +291,22 @@ test("a fence that starts on a continuation line of a list item and is closed is
   assert.equal(openFence(unclosed), false, "the second item's fence ends with that item");
 });
 
+test("a fence on a list item's continuation line is complete only when its closing line belongs to the item, so a later block is drawn and Enter at the end sends", () => {
+  const cases = {
+    "- step:\n  ```\n  npm i\nthen restart\n```\ny\n```\ndone": [["text", "- step:\n  ```\n  npm i\nthen restart", false], ["code", "y", "```", "```"], ["text", "done", false]],
+    "- a\n  ```\n  x\n- b\n  ```\n  y\n  ```": [["text", "- a\n  ```\n  x\n- b", false], ["code", "  y", "  ```", "  ```"], ["text", "", false]],
+    "- a\n  ```\n  x\n```\ny\n  ```": [["text", "- a\n  ```\n  x", false], ["code", "y", "```", "  ```"], ["text", "", false]],
+    "- step:\n  ```\n  npm i\n\t```\n```\ny\n```": [["text", "- step:", false], ["code", "  npm i", "  ```", "\t```"], ["text", "", false], ["code", "y", "```", "```"], ["text", "", false]],
+  };
+  for (const [text, want] of Object.entries(cases)) {
+    assert.deepEqual(pieces(text), want, JSON.stringify(text));
+    assert.equal(joinParts(splitFences(text)), text, JSON.stringify(text));
+    assert.deepEqual(afterEnter(text, `${text}\n`, at(text.length + 1), false), { act: "send", text }, JSON.stringify(text));
+  }
+  assert.equal(openFence("- step:\n  ```\n  npm i\nthen restart\n```\ny"), true, "inside the later block Enter adds a line");
+  assert.equal(openFence("- a\n  ```\n  x\n- b\n  ```\n  y"), true, "inside item b's block Enter adds a line");
+});
+
 test("joinParts leaves a list item's open fence as typed when the block below ends it, and closes it at the item's indent when the block's fence line would stay inside it", () => {
   assert.equal(joinParts([{ kind: "text", text: "- ```" }, { kind: "code", text: "x" }, { kind: "text", text: "" }]), "- ```\n```\nx\n```");
   const indented = joinParts([{ kind: "text", text: "- ```" }, { kind: "code", text: "x", fence: { open: "  ```", close: "  ```" } }, { kind: "text", text: "" }]);

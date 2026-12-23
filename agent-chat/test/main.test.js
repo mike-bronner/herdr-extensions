@@ -11497,6 +11497,41 @@ test("a send that waits on the command list read sends nothing when the text cha
   assert.equal(inboxCommand(inboxOf()[0]).text, "Hello there");
 });
 
+test("a send that waits on the command list read sends nothing when the code in a block changes before the read ends, and the next send sends the new code", async () => {
+  const { view, cx } = await sessionPane();
+  const [, code] = await opened(view, cx);
+  typeOn(code, "ls", cx);
+  const finish = readHeld(view);
+  draw(view);
+  clickOn("chat-compose-send", cx);
+  await settle();
+  assert.deepEqual(inboxOf(), [], "the send waits on the read");
+  typeOn(code, "ls -la", cx);
+  finish();
+  await settle();
+  assert.deepEqual(inboxOf(), [], "the waiting send belongs to the code it was asked for");
+  assert.deepEqual([view.box.value(), blockShape(view)], ["Run:\n```\nls -la\n```", [["text", "Run:"], ["code", "ls -la"], ["text", ""]]]);
+  draw(view);
+  clickOn("chat-compose-send", cx);
+  await until(() => inboxOf().length === 1);
+  assert.equal(inboxCommand(inboxOf()[0]).text, "Run:\n```\nls -la\n```");
+});
+
+test("two sends that wait on the command list read with different text send only the second text, once", async () => {
+  const { view, cx } = await sessionPane();
+  const finish = readHeld(view);
+  typeIn("Hello", cx);
+  pressEnter(cx);
+  typeIn("Hello there", cx);
+  pressEnter(cx);
+  await settle();
+  assert.deepEqual(inboxOf(), [], "both sends wait on the read");
+  finish();
+  await until(() => inboxOf().length === 1);
+  await settle();
+  assert.deepEqual(inboxOf().map((item) => inboxCommand(item).text), ["Hello there"]);
+});
+
 test("a send that waits on the command list read sends nothing when the attachments change before the read ends, and keeps the text and the new attachments", async () => {
   const { view, cx } = await sessionPane();
   const finish = readHeld(view);

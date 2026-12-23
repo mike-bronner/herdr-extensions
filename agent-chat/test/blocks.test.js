@@ -214,6 +214,17 @@ test("a box made from a saved draft shows its complete fenced blocks as code par
   assert.deepEqual(blocks.parts[1].fence, { open: "~~~ sh", close: "~~~" });
 });
 
+test("a block opened by typing after a list item's unclosed fence gives the same parts when its text comes back as a saved draft", () => {
+  for (const [head, code] of [["- step:\n  ```\n  npm i\nthen restart", "y"], ["- a\n  ```\n  x", "z"]]) {
+    const blocks = new Blocks(fake([]), "");
+    typed(blocks, `${head}\n\`\`\``);
+    openNow(blocks);
+    typed(blocks, code);
+    assert.deepEqual(shape(blocks), [["text", head], ["code", code], ["text", ""]], head);
+    assert.deepEqual(shape(new Blocks(fake([]), blocks.value())), shape(blocks), head);
+  }
+});
+
 test("a saved draft that starts with !, or holds no complete block, stays one text part", () => {
   for (const draft of ["!cat <<x\n```\ny\n```", "```py\nno end", "", undefined]) {
     const blocks = new Blocks(fake([]), draft);

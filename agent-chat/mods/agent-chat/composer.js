@@ -45,13 +45,20 @@ const opener = (line) => {
 const ends = (line, open) => open.item > 0 && /\S/.test(line) && width(line) < open.item;
 
 const closes = (line, open) => {
-  const m = FENCE.exec(strip(line, open.item));
+  const col = open.col ?? open.item;
+  const m = width(line) >= col && FENCE.exec(strip(line, col));
   return Boolean(m) && m[2][0] === open.mark && m[2].length >= open.size && !m[3].trim();
 };
 
+const leaves = (line, col) => /\S/.test(line) && width(line) < col && (ITEM.test(line) || opener(line) !== null);
+
 const openAt = (lines, i, list) => {
   const open = opener(lines[i]);
-  return open && !open.item && list.length && !lines.slice(i + 1).some((line) => closes(line, open)) ? { ...open, item: list.at(-1) } : open;
+  if (!open || open.item || !list.length) return open;
+  const col = list.at(-1);
+  const rest = lines.slice(i + 1);
+  const end = rest.findIndex((line) => leaves(line, col));
+  return rest.slice(0, end < 0 ? rest.length : end).some((line) => closes(line, { ...open, col })) ? { ...open, col } : { ...open, item: col };
 };
 
 function fenceOf(text) {

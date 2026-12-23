@@ -265,8 +265,11 @@ that contract.
     that ends the fence is read again as a line of its own, so it can open
     a fence of its own, and Enter in plain text after it sends.
   - A fence that starts on a later line of a list item, indented under the
-    item's text, shows as a code block once it is complete. While it has
-    no closing fence, it ends where the item ends, in the same way.
+    item's text, shows as a code block once it is complete. Its closing
+    fence must belong to the item: indented at least to the item's text,
+    and before a less-indented line that starts a new item or a fence.
+    While it has no such closing fence, it ends where the item ends, in
+    the same way, and a later block is drawn.
   - A message that starts with `!` runs in a shell, so the box never draws
     a block in it. When the message comes to start with `!` while blocks
     are in the box, by typing, by Backspace, by paste or by a message put
@@ -277,9 +280,9 @@ that contract.
     goes to the shell.
   - A send made while the command list is still being read waits for the
     read to end. It sends only the text and attachments it was asked to
-    send. If the box or its attachments change while it waits, it sends
-    nothing and leaves the draft as it stands, and only a new Enter or
-    **Send** sends.
+    send. If the box or its attachments differ when the read ends, it
+    sends nothing and leaves the draft as it stands, and only a new Enter
+    or **Send** sends.
   - Backspace in an empty code block removes the block and puts the
     cursor back in the text where the block was.
   - The box keeps an unsent draft and its attachments for each session.
