@@ -131,7 +131,7 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   const reviewers = pr => Array.isArray(pr.reviewers) ? pr.reviewers : [];
   const waitsOn = pr => Boolean(me) && !asked.has(pr.url) && (own.has(pr.url) || pr.author?.toLowerCase() === me)
     && reviewers(pr).some(r => r.state === "waiting") && !reviewers(pr).some(r => r.state === "changes" || r.name?.toLowerCase() === me)
-    && pr.draft === false && pr.conflicts === false && ["passing", "running"].includes(pr.checks) && pr.threads === 0 && pr.review !== "approved";
+    && pr.draft === false && pr.conflicts === false && ["passing", "running", "none"].includes(pr.checks) && pr.wholeReviews === true && pr.threads === 0 && pr.review !== "approved";
   for (const card of [...spaceCards, ...feed.values()]) {
     const all = [card.pr, ...card.extra];
     Object.assign(card, { kind: sideOf(card.pr), kinds: [...new Set(all.map(sideOf))], handed: all.every(handedOf), waiting: all.every(waitsOn) });
