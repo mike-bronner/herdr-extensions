@@ -2286,6 +2286,40 @@ test("a draw never waits on a scan: the tab says a scan runs, keeps the figures 
   pick(win.view, win.cx, "limits");
 });
 
+test("a remote whose scanner answers busy reads as a running scan in Projects and Trends, keeps the other figures, and is read again on the next tick once the other read ends", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  scanReplies[""] = scanned([crow({ input: 1e6 })]);
+  scanReplies.studio = scanFailed("busy");
+  const { block, win } = await projects();
+  await deliver(block);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  const notices = byId(win.view, "proj-notices").kids;
+  assert.equal(notices.length, 1);
+  assert.ok(spins(notices[0]));
+  pick(win.view, win.cx, "trends");
+  assert.ok(spins(byId(win.view, "trend-notices")));
+  assert.notEqual(byId(win.view, "trend-total"), null);
+  pick(win.view, win.cx, "projects");
+  scanReplies.studio = scanned([crow({ project: "/home/m/lab", input: 5e6 })]);
+  now += TICK_MS;
+  block.view.tick(block.cx);
+  await block.cx.settle();
+  assert.deepEqual(scans.map((s) => s.options.on), [null, "studio", "studio"]);
+  assert.deepEqual(cards(win.view), ["lab", "shop"]);
+  assert.equal(byId(win.view, "proj-notices"), null);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a lock held longer than any read can run is a fault, and a plain busy answer is not", async () => {
+  const { noticeText } = await import("../mods/usage/projects.js");
+  const reading = noticeText({ kind: "scanning", machine: null, first: false }, false);
+  const stuck = noticeText({ kind: "failed", machine: null, code: "stuck", detail: null, kept: true }, false);
+  assert.notEqual(reading.tone, "alert");
+  assert.equal(reading.busy, true);
+  assert.equal(stuck.tone, "alert");
+  assert.notEqual(stuck.busy, true);
+});
+
 test("closing the window, switching tabs or changing the range during a scan throws nothing and starts no second scan of the machine", async () => {
   const { block, win } = await projects();
   const running = deferred();
@@ -2439,12 +2473,12 @@ test("a failed machine, an unreadable agent folder and a scan out of time are ea
 
 test("every scanner failure code gets its own line, an unknown one still gets a line, and an OpenCode error names its path when it has one", async () => {
   const { noticeText } = await import("../mods/usage/projects.js");
-  const codes = ["no-python", "old-python", "busy", "no-script", "unreachable", "exit", "no-output", "unknown-form", "bad-arguments", "something-new"];
+  const codes = ["no-python", "old-python", "stuck", "no-script", "unreachable", "exit", "no-output", "unknown-form", "bad-arguments", "something-new"];
   const lines = codes.map((code) => noticeText({ kind: "failed", machine: null, code, detail: 3, kept: false }, false).text);
   for (const line of lines) assert.ok(line.length > 0);
   assert.equal(new Set(lines.slice(0, 6)).size, 6);
   assert.ok(lines[5].includes("3"));
-  assert.notEqual(noticeText({ kind: "failed", machine: null, code: "busy", kept: true }, false).text, noticeText({ kind: "failed", machine: null, code: "busy", kept: false }, false).text);
+  assert.notEqual(noticeText({ kind: "failed", machine: null, code: "stuck", kept: true }, false).text, noticeText({ kind: "failed", machine: null, code: "stuck", kept: false }, false).text);
   for (const code of ["opencode-unreadable", "opencode-unknown-form"]) {
     const n = { kind: "agent", machine: null, agent: "opencode", status: "error", code, count: 0 };
     assert.ok(noticeText({ ...n, path: "/Users/m/.local/share/opencode/opencode.db" }, false).text.includes("/Users/m/.local/share/opencode/opencode.db"));
@@ -2603,7 +2637,7 @@ test("every notice kind and variant gets its own line, none the same as the fall
     { kind: "scanning", machine: "m", first: true },
     { kind: "scanning", machine: "m", first: false },
     { kind: "waiting", machine: "m" },
-    ...["no-python", "old-python", "busy", "no-script", "unreachable", "exit"].flatMap((code) => [false, true].map((kept) => ({ kind: "failed", machine: "m", code, detail: 2, kept }))),
+    ...["no-python", "old-python", "stuck", "no-script", "unreachable", "exit"].flatMap((code) => [false, true].map((kept) => ({ kind: "failed", machine: "m", code, detail: 2, kept }))),
     { kind: "agent", machine: "m", agent: "claude", status: "partial", code: "unreadable", count: 2, path: "/p" },
     { kind: "agent", machine: "m", agent: "claude", status: "error", code: "unreadable", count: 2, path: "/p" },
     { kind: "agent", machine: "m", agent: "claude", status: "partial", code: "unreadable", count: 2, path: null },
@@ -3520,7 +3554,7 @@ test("with Claude Code read in part, a read still pending, or no answer from the
 test("unpriced models, failed machines, unreadable folders and unfinished scans are named as in Projects, nothing unpriced reads as zero, and an unpriced model's legend mark is drawn as in Projects", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
   scanReplies[""] = scanned([crow({ model: "claude-new-9", input: 5 }), crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6 })], [], { complete: false, agents: { ...FOUND, claude: { status: "partial", error: "unreadable", unreadable: 2, paths: ["/x"] } }, stats: { filesRead: 1, bytesRead: 1, pending: 3, ms: 5 } });
-  scanReplies.studio = scanFailed("busy");
+  scanReplies.studio = scanFailed("no-python");
   const { block, win } = await trendsWin();
   await deliver(block);
   const { view, cx } = win;

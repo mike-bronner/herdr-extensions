@@ -204,6 +204,11 @@ keep on disk. The Usage window's Projects and Trends tabs draw them.
   take about 2 seconds and read only what is new. While the tab is open it
   looks for new history every 5 minutes, and shows the figures it has until
   the new ones arrive.
+- When a read is already running on a machine, such as one left from before
+  Herdr restarted, the tab shows that machine as reading and tries again
+  every few seconds, so its own read starts within about 10 seconds of the
+  other one ending. A lock held for more than 5 minutes, longer than any read
+  can run, shows as a fault.
 - The figures stay in memory while Herdr runs. Nothing that names a project
   or a folder goes to the mod's storage or Herdr's shared state.
 - Not covered: usage older than 90 days, what your plan actually bills,

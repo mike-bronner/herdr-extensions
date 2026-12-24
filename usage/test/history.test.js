@@ -1,8 +1,9 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { history, reset, want, due, wake, begin, settle, summarize, trends, back, refresh, identify, sinceOf, dayOf, OTHER, SLOTS, FRESH_MS, RETRY_MS, WANT_MS, WAKE_MS, DAYS } from "../mods/usage/history.js";
+import { history, reset, want, due, wake, begin, settle, summarize, trends, back, refresh, identify, sinceOf, dayOf, OTHER, SLOTS, FRESH_MS, RETRY_MS, WANT_MS, WAKE_MS, BUSY_MS, DAYS } from "../mods/usage/history.js";
 import { estimate } from "../mods/usage/prices.js";
 import { SCAN_TIMEOUT_MS } from "../mods/usage/scan.js";
+import { TICK_MS } from "../mods/usage/usage.js";
 
 const NOW = new Date(2026, 11, 23, 15, 0).getTime();
 const LOCAL = [{ name: null, layout: "ready" }];
@@ -159,7 +160,7 @@ test("a finished scan is read again after a while, a failed one sooner, and one 
   want(NOW + FRESH_MS);
   assert.equal(due("", NOW + FRESH_MS), true);
   reset();
-  load("", { ok: false, code: "busy" });
+  load("", { ok: false, code: "unreachable", detail: "x" });
   want(NOW + RETRY_MS - 1);
   assert.equal(due("", NOW + RETRY_MS - 1), false);
   assert.equal(due("", NOW + RETRY_MS), true);
@@ -172,6 +173,65 @@ test("a finished scan is read again after a while, a failed one sooner, and one 
   reset();
   load("", result([], [], { complete: false, agents: { ...agents, claude: { status: "partial", error: "unreadable", unreadable: 1, paths: ["/p"] } } }));
   assert.equal(due("", NOW), false);
+});
+
+test("a busy answer from this Mac or a remote shows that machine as reading, with no failure, and keeps the figures it has", () => {
+  load("", result([row({ input: 1e6 })]));
+  load("", { ok: false, code: "busy" }, NOW + FRESH_MS);
+  load("studio", { ok: false, code: "busy" });
+  const s = summarize(TWO, 7);
+  assert.deepEqual(s.projects.map((p) => p.name), ["shop"]);
+  assert.deepEqual(s.notices, [
+    { kind: "scanning", machine: null, first: false },
+    { kind: "scanning", machine: "studio", first: true },
+  ]);
+  assert.deepEqual(s.busy, [null, "studio"]);
+  assert.equal(s.complete, false);
+  assert.equal(trends(TWO, 7).charts.length > 0, true);
+});
+
+test("after a busy answer the machine is read again on the next tick, and again after each further busy answer", () => {
+  assert.ok(BUSY_MS < TICK_MS);
+  load("studio", { ok: false, code: "busy" });
+  want(NOW + BUSY_MS - 1);
+  assert.equal(due("studio", NOW + BUSY_MS - 1), false);
+  assert.equal(due("studio", NOW + BUSY_MS), true);
+  load("studio", { ok: false, code: "busy" }, NOW + TICK_MS);
+  want(NOW + 2 * TICK_MS);
+  assert.equal(due("studio", NOW + 2 * TICK_MS), true);
+  load("studio", result([row({ input: 1 })]), NOW + 2 * TICK_MS);
+  assert.equal(due("studio", NOW + 2 * TICK_MS + BUSY_MS), false);
+  assert.deepEqual(summarize([{ name: "studio", layout: "ready" }], 7).notices, []);
+});
+
+test("a machine busy for longer than any read can run shows a fault with its reason, and tries again after the failure wait", () => {
+  load("", result([row({ input: 1e6 })]));
+  load("", { ok: false, code: "busy" }, NOW + FRESH_MS);
+  load("", { ok: false, code: "busy" }, NOW + FRESH_MS + SCAN_TIMEOUT_MS);
+  assert.deepEqual(summarize(LOCAL, 7).notices, [{ kind: "scanning", machine: null, first: false }]);
+  const late = NOW + FRESH_MS + SCAN_TIMEOUT_MS + 1;
+  load("", { ok: false, code: "busy" }, late);
+  const s = summarize(LOCAL, 7);
+  assert.deepEqual(s.notices, [{ kind: "failed", machine: null, code: "stuck", detail: null, kept: true }]);
+  assert.deepEqual(s.busy, []);
+  assert.equal(s.projects.length, 1);
+  want(late + RETRY_MS - 1);
+  assert.equal(due("", late + RETRY_MS - 1), false);
+  assert.equal(due("", late + RETRY_MS), true);
+  load("", result([row({ input: 2e6 })]), late + RETRY_MS);
+  load("", { ok: false, code: "busy" }, late + RETRY_MS + 1);
+  assert.deepEqual(summarize(LOCAL, 7).notices, [{ kind: "scanning", machine: null, first: false }]);
+});
+
+test("any other failure after a busy answer keeps its own notice and retry wait", () => {
+  load("", { ok: false, code: "busy" });
+  load("", { ok: false, code: "exit", detail: 2 }, NOW + BUSY_MS);
+  assert.deepEqual(summarize(LOCAL, 7).notices, [{ kind: "failed", machine: null, code: "exit", detail: 2, kept: false }]);
+  want(NOW + 2 * BUSY_MS);
+  assert.equal(due("", NOW + 2 * BUSY_MS), false);
+  assert.equal(due("", NOW + BUSY_MS + RETRY_MS), true);
+  load("", { ok: false, code: "busy" }, NOW + SCAN_TIMEOUT_MS + RETRY_MS);
+  assert.deepEqual(summarize(LOCAL, 7).notices, [{ kind: "scanning", machine: null, first: true }]);
 });
 
 test("a scan from an earlier turn cannot settle a newer one", () => {

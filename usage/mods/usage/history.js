@@ -8,6 +8,7 @@ export const FRESH_MS = 5 * 60_000;
 export const RETRY_MS = 60_000;
 export const WANT_MS = 2 * 60_000;
 export const WAKE_MS = 5_000;
+export const BUSY_MS = 3_000;
 export const SLOTS = { claude: [0, 1, 2], codex: [3, 4], opencode: [5] };
 export const OTHER = "other";
 
@@ -45,6 +46,7 @@ export function due(key, now) {
   if (!s) return true;
   if (s.busy !== null) return now - s.busy >= SCAN_TIMEOUT_MS + RETRY_MS;
   if (s.error) return now - s.finished >= RETRY_MS;
+  if (s.blocked != null) return now - s.finished >= BUSY_MS;
   return pendingOf(s.result) || now - s.finished >= FRESH_MS;
 }
 
@@ -66,9 +68,12 @@ export function begin(key, now) {
 export function settle(key, turn, outcome, now) {
   const s = history.machines.get(key);
   if (!s || s.turn !== turn) return false;
+  const blocked = outcome.code === "busy" ? s.blocked ?? now : null;
   history.machines.set(key, outcome.ok
-    ? { ...s, busy: null, finished: now, error: null, result: outcome, bundle: bundle(outcome, now) }
-    : { ...s, busy: null, finished: now, error: { code: outcome.code, detail: outcome.detail ?? null } });
+    ? { ...s, busy: null, finished: now, error: null, blocked, result: outcome, bundle: bundle(outcome, now) }
+    : blocked !== null
+      ? { ...s, busy: null, finished: now, blocked, error: now - blocked > SCAN_TIMEOUT_MS ? { code: "stuck", detail: null } : null }
+      : { ...s, busy: null, finished: now, blocked, error: { code: outcome.code, detail: outcome.detail ?? null } });
   history.version++;
   return true;
 }
@@ -232,6 +237,8 @@ function colorSlots(spentMaps) {
   return slots;
 }
 
+const reading = (s) => s?.busy != null || (s?.blocked != null && !s.error);
+
 const PARTIAL = new Set(["failed", "agent", "pending", "unavailable", "connecting", "scanning", "waiting"]);
 
 function noticesOf(list, extra) {
@@ -242,7 +249,7 @@ function noticesOf(list, extra) {
     const kept = Boolean(s?.result);
     if (m.name !== null && m.layout === "loading") notices.push({ kind: "connecting", machine });
     else if (m.name !== null && m.layout !== "ready") notices.push({ kind: "unavailable", machine, kept });
-    else if (s?.busy != null) notices.push({ kind: "scanning", machine, first: !kept });
+    else if (reading(s)) notices.push({ kind: "scanning", machine, first: !kept });
     else if (!s) notices.push({ kind: "waiting", machine });
     if (s?.error && s.busy == null) notices.push({ kind: "failed", machine, code: s.error.code, detail: s.error.detail, kept });
     if (!s?.result) continue;
@@ -289,7 +296,7 @@ export function summarize(list, days) {
   const ranked = [...projects.values()]
     .map((p) => ({ ...p, models: [...p.models.values()].sort(byCost) }))
     .sort((a, b) => b.cost - a.cost || b.seconds - a.seconds || (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
-  const busy = readable(list).filter((m) => history.machines.get(keyOf(m.name))?.busy != null).map((m) => m.name);
+  const busy = readable(list).filter((m) => reading(history.machines.get(keyOf(m.name)))).map((m) => m.name);
   const notices = noticesOf(list, [...unpriced.values()]);
   const complete = notices.every((n) => !PARTIAL.has(n.kind));
   const value = { projects: ranked, top: ranked[0]?.cost ?? 0, read: sources.length > 0, complete, busy, notices };
