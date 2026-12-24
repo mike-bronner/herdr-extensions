@@ -279,7 +279,7 @@ export class UsageWindow {
       .child(div().id("usage-window-title").flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).role("heading").child("Usage"))
       .child(this.tabs(t))
       .child(h_flex().flex_1().justify_end().child(this.closeButton(t)));
-    return v_flex().id("usage-window").size_full().min_h(0).bg(t.popover).text_size(13)
+    return v_flex().id("usage-window").size_full().min_h(0).rounded(8).bg(t.popover).text_size(13)
       .track_focus(this.focus).on_key_down((e, cx) => this.key(e, cx))
       .role("dialog").accessibility_label("Usage")
       .on_size_change((size, cx) => {

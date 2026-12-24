@@ -2883,6 +2883,20 @@ test("the window, the tab strip and the tab panel each carry a role and a spoken
   assert.deepEqual([call(panel, "role"), call(panel, "accessibility_label")], [["role", "tab_panel"], ["accessibility_label", "Limits"]]);
 });
 
+test("on every tab, in light and dark, the window rounds the background it paints and nothing between it and the frame paints a square one", async () => {
+  for (const palette of [PALETTES.paper, PALETTES.graphite]) {
+    colors = palette;
+    const { view } = openWin();
+    for (const tab of ["limits", "projects", "trends"]) {
+      pick(view, context(), tab);
+      const root = view.render().node;
+      assert.ok(call(root, "bg"), tab);
+      assert.ok(call(root, "rounded")?.[1] > 0, tab);
+      for (const id of ["usage-window-head", `usage-window-${tab}`]) assert.equal(call(byId(view, id), "bg"), undefined, `${tab} ${id}`);
+    }
+  }
+});
+
 test("the window's minute timer asks for a redraw", async () => {
   const { cx } = openWin();
   const before = cx.notified;
