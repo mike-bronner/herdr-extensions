@@ -714,11 +714,12 @@ test("a read that reaches its limit takes its temporary OpenCode copy with it, w
   writeFileSync(join(work, "opencode.db"), "copy");
   const code = "import importlib.util,sys,time; s=importlib.util.spec_from_file_location('scan', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.guard(0.3, sys.argv[2]); time.sleep(30)";
   const began = Date.now();
-  const out = await ended(spawn("python3", ["-I", "-c", code, SCAN, work]));
+  const out = await ended(spawn("python3", ["-I", "-B", "-c", code, SCAN, work]));
   assert.ok(Date.now() - began < 4000);
   assert.equal(out.code, 0);
   assert.deepEqual(JSON.parse(out.stdout.trim()), { version: 3, ok: false, error: "time-up" });
   assert.equal(existsSync(work), false);
+  assert.equal(existsSync(join(dirname(SCAN), "__pycache__")), false);
 });
 
 test("agents with no records are reported as not found, with no record older than the read", () => {
