@@ -9,6 +9,7 @@ export const RETRY_MS = 60_000;
 export const WANT_MS = 2 * 60_000;
 export const WAKE_MS = 5_000;
 export const BUSY_MS = 3_000;
+export const GAP_MS = 15_000;
 export const SLOTS = { claude: [0, 1, 2], codex: [3, 4], opencode: [5] };
 export const OTHER = "other";
 
@@ -68,7 +69,8 @@ export function begin(key, now) {
 export function settle(key, turn, outcome, now) {
   const s = history.machines.get(key);
   if (!s || s.turn !== turn) return false;
-  const blocked = outcome.code === "busy" ? s.blocked ?? now : null;
+  const unbroken = s.blocked != null && s.busy - s.finished <= (s.error ? RETRY_MS : BUSY_MS) + GAP_MS;
+  const blocked = outcome.code === "busy" ? (unbroken ? s.blocked : now) : null;
   history.machines.set(key, outcome.ok
     ? { ...s, busy: null, finished: now, error: null, blocked, result: outcome, bundle: bundle(outcome, now) }
     : blocked !== null

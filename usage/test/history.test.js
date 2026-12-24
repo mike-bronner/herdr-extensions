@@ -204,13 +204,18 @@ test("after a busy answer the machine is read again on the next tick, and again 
   assert.deepEqual(summarize([{ name: "studio", layout: "ready" }], 7).notices, []);
 });
 
-test("a machine busy for longer than any read can run shows a fault with its reason, and tries again after the failure wait", () => {
+function busyEveryTick(key, from, until) {
+  let at = from;
+  for (; at <= until; at += TICK_MS) load(key, { ok: false, code: "busy" }, at);
+  return at - TICK_MS;
+}
+
+test("busy answers on every tick for longer than a read may run show a fault, and it tries again after the failure wait", () => {
   load("", result([row({ input: 1e6 })]));
-  load("", { ok: false, code: "busy" }, NOW + FRESH_MS);
-  load("", { ok: false, code: "busy" }, NOW + FRESH_MS + SCAN_TIMEOUT_MS);
+  const first = NOW + FRESH_MS;
+  busyEveryTick("", first, first + SCAN_TIMEOUT_MS);
   assert.deepEqual(summarize(LOCAL, 7).notices, [{ kind: "scanning", machine: null, first: false }]);
-  const late = NOW + FRESH_MS + SCAN_TIMEOUT_MS + 1;
-  load("", { ok: false, code: "busy" }, late);
+  const late = busyEveryTick("", first + SCAN_TIMEOUT_MS + TICK_MS, first + SCAN_TIMEOUT_MS + TICK_MS);
   const s = summarize(LOCAL, 7);
   assert.deepEqual(s.notices, [{ kind: "failed", machine: null, code: "stuck", detail: null, kept: true }]);
   assert.deepEqual(s.busy, []);
@@ -218,9 +223,22 @@ test("a machine busy for longer than any read can run shows a fault with its rea
   want(late + RETRY_MS - 1);
   assert.equal(due("", late + RETRY_MS - 1), false);
   assert.equal(due("", late + RETRY_MS), true);
-  load("", result([row({ input: 2e6 })]), late + RETRY_MS);
-  load("", { ok: false, code: "busy" }, late + RETRY_MS + 1);
+  load("", { ok: false, code: "busy" }, late + RETRY_MS);
+  assert.equal(summarize(LOCAL, 7).notices[0].code, "stuck");
+  load("", result([row({ input: 2e6 })]), late + 2 * RETRY_MS);
+  load("", { ok: false, code: "busy" }, late + 2 * RETRY_MS + 1);
   assert.deepEqual(summarize(LOCAL, 7).notices, [{ kind: "scanning", machine: null, first: false }]);
+});
+
+test("a busy answer after a pause in tries starts the count again, so it reads as reading and not as a fault", () => {
+  load("studio", { ok: false, code: "busy" });
+  const back = NOW + WANT_MS + SCAN_TIMEOUT_MS;
+  load("studio", { ok: false, code: "busy" }, back);
+  assert.deepEqual(summarize([{ name: "studio", layout: "ready" }], 7).notices, [{ kind: "scanning", machine: "studio", first: true }]);
+  busyEveryTick("studio", back + TICK_MS, back + SCAN_TIMEOUT_MS);
+  assert.equal(summarize([{ name: "studio", layout: "ready" }], 7).notices[0].kind, "scanning");
+  busyEveryTick("studio", back + SCAN_TIMEOUT_MS + TICK_MS, back + SCAN_TIMEOUT_MS + TICK_MS);
+  assert.equal(summarize([{ name: "studio", layout: "ready" }], 7).notices[0].code, "stuck");
 });
 
 test("any other failure after a busy answer keeps its own notice and retry wait", () => {

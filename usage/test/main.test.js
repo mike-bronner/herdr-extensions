@@ -2310,7 +2310,7 @@ test("a remote whose scanner answers busy reads as a running scan in Projects an
   pick(win.view, win.cx, "limits");
 });
 
-test("a lock held longer than any read can run is a fault, and a plain busy answer is not", async () => {
+test("busy answers that kept coming for more than 5 minutes are a fault, and a plain busy answer is not", async () => {
   const { noticeText } = await import("../mods/usage/projects.js");
   const reading = noticeText({ kind: "scanning", machine: null, first: false }, false);
   const stuck = noticeText({ kind: "failed", machine: null, code: "stuck", detail: null, kept: true }, false);
@@ -2637,7 +2637,7 @@ test("every notice kind and variant gets its own line, none the same as the fall
     { kind: "scanning", machine: "m", first: true },
     { kind: "scanning", machine: "m", first: false },
     { kind: "waiting", machine: "m" },
-    ...["no-python", "old-python", "stuck", "no-script", "unreachable", "exit"].flatMap((code) => [false, true].map((kept) => ({ kind: "failed", machine: "m", code, detail: 2, kept }))),
+    ...["no-python", "old-python", "stuck", "time-up", "no-script", "unreachable", "exit"].flatMap((code) => [false, true].map((kept) => ({ kind: "failed", machine: "m", code, detail: 2, kept }))),
     { kind: "agent", machine: "m", agent: "claude", status: "partial", code: "unreadable", count: 2, path: "/p" },
     { kind: "agent", machine: "m", agent: "claude", status: "error", code: "unreadable", count: 2, path: "/p" },
     { kind: "agent", machine: "m", agent: "claude", status: "partial", code: "unreadable", count: 2, path: null },

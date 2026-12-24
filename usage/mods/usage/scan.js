@@ -2,6 +2,7 @@ import { LONG } from "./prices.js";
 
 export const SCAN_TIMEOUT_MS = 300_000;
 export const SCAN_BUDGET_S = 240;
+export const SCAN_LIMIT_S = 280;
 export const COVERED = ["claude", "codex", "opencode"];
 export const NOT_COVERED = ["cursor", "copilot", "grok", "kiro", "kimi", "pi"];
 
@@ -14,7 +15,7 @@ export const LAUNCH = [
   `exec python3 -I -c "$s" "$@"`,
 ].join("\n");
 
-const CODES = new Set(["no-python", "old-python", "busy", "bad-arguments"]);
+const CODES = new Set(["no-python", "old-python", "busy", "time-up", "bad-arguments"]);
 const FIELDS = ["input", "output", "cacheRead", "cacheWrite", "cacheWriteLong", "messages"];
 
 const amount = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
@@ -43,7 +44,7 @@ export function parseScan(result) {
   return { ok: true, host: out.host, since: out.since, complete: out.complete === true, agents: out.agents, rows: out.rows, time: out.time, stats: out.stats };
 }
 
-export const scanArgs = (script, since, budget = SCAN_BUDGET_S) => ["-c", LAUNCH, "scan", script, "--since", since, "--budget", String(budget), "--long", JSON.stringify(LONG)];
+export const scanArgs = (script, since, budget = SCAN_BUDGET_S) => ["-c", LAUNCH, "scan", script, "--since", since, "--budget", String(budget), "--limit", String(SCAN_LIMIT_S), "--long", JSON.stringify(LONG)];
 
 export async function runScan({ exec, script, on = null, since, budget = SCAN_BUDGET_S }) {
   if (!script) return { ok: false, code: "no-script" };

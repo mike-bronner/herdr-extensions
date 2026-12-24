@@ -207,8 +207,11 @@ keep on disk. The Usage window's Projects and Trends tabs draw them.
 - When a read is already running on a machine, such as one left from before
   Herdr restarted, the tab shows that machine as reading and tries again
   every few seconds, so its own read starts within about 10 seconds of the
-  other one ending. A lock held for more than 5 minutes, longer than any read
-  can run, shows as a fault.
+  other one ending. When busy answers keep coming for more than 5 minutes,
+  with no pause in the tries, the tab shows a fault.
+- A read ends itself after 280 seconds wherever it is, also when Herdr has
+  quit, so it frees the machine before Herdr's own 5-minute limit. What it
+  saved stays, and the next read goes on from there.
 - The figures stay in memory while Herdr runs. Nothing that names a project
   or a folder goes to the mod's storage or Herdr's shared state.
 - Not covered: usage older than 90 days, what your plan actually bills,

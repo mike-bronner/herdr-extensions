@@ -1,13 +1,16 @@
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import stat
 import sys
+import threading
 import time
 from datetime import date, datetime, timedelta
 
@@ -15,6 +18,7 @@ VERSION = 3
 STATE = 5
 IDLE_S = 300
 COMMIT_S = 2.0
+OUTPUT = threading.Lock()
 NAMED_PATHS = 50
 UNKNOWN_MODEL = "(unknown)"
 TEMP_ROOTS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
@@ -650,11 +654,31 @@ def worktime(db, since, resolve):
 
 
 def arguments(argv):
-    options = {"since": None, "cache": None, "budget": "240", "long": "{}"}
+    options = {"since": None, "cache": None, "budget": "240", "limit": "280", "long": "{}"}
     for i in range(0, len(argv) - 1, 2):
         if argv[i].startswith("--") and argv[i][2:] in options:
             options[argv[i][2:]] = argv[i + 1]
     return options
+
+
+def answer(result):
+    OUTPUT.acquire()
+    sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def guard(limit, work):
+    def stop():
+        shutil.rmtree(work, ignore_errors=True)
+        if OUTPUT.acquire(timeout=5):
+            sys.stdout.write(json.dumps({"version": VERSION, "ok": False, "error": "time-up"}, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+        os._exit(0)
+
+    timer = threading.Timer(limit, stop)
+    timer.daemon = True
+    timer.start()
+    signal.alarm(math.ceil(limit) + 5)
 
 
 def private_folder(folder):
@@ -673,6 +697,9 @@ def main(argv):
     try:
         start = datetime.strptime(options["since"], "%Y-%m-%d") if options["since"] else datetime.combine(date.today(), datetime.min.time()) - timedelta(days=90)
         budget = float(options["budget"])
+        limit = float(options["limit"])
+        if not 0 < limit < 3600:
+            raise ValueError
         limits = json.loads(options["long"])
         if not isinstance(limits, dict) or not all(isinstance(v, int) for v in limits.values()):
             raise ValueError
@@ -688,6 +715,7 @@ def main(argv):
         return {"version": VERSION, "ok": False, "error": "busy"}
     began = time.monotonic()
     work = cache + ".opencode"
+    guard(limit, work)
     shutil.rmtree(work, ignore_errors=True)
     db = sqlite3.connect(cache)
     db.execute("PRAGMA journal_mode = WAL")
@@ -727,4 +755,4 @@ if __name__ == "__main__":
         os.nice(19)
     except OSError:
         pass
-    sys.stdout.write(json.dumps(main(sys.argv[1:]), separators=(",", ":")) + "\n")
+    answer(main(sys.argv[1:]))

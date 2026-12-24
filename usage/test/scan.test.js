@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { COVERED, LAUNCH, parseScan, runScan, scanArgs, SCAN_TIMEOUT_MS } from "../mods/usage/scan.js";
+import { COVERED, LAUNCH, parseScan, runScan, scanArgs, SCAN_TIMEOUT_MS, SCAN_LIMIT_S, SCAN_BUDGET_S } from "../mods/usage/scan.js";
 import { estimate, LONG, priceOf, PRICES } from "../mods/usage/prices.js";
 
 const SCAN = join(dirname(fileURLToPath(import.meta.url)), "../mods/usage/scan.py");
@@ -669,6 +669,58 @@ test("a second scan while one holds the lock is refused as busy", async () => {
   }
 });
 
+const lockFree = (box) => spawnSync("python3", ["-I", "-c", "import fcntl,sys; fcntl.flock(open(sys.argv[1],'w'), fcntl.LOCK_EX | fcntl.LOCK_NB)", `${box.cache}.lock`]).status === 0;
+
+function ended(child) {
+  let stdout = "";
+  child.stdout.on("data", (d) => { stdout += d; });
+  return new Promise((resolve) => child.on("close", (code) => resolve({ code, stdout })));
+}
+
+test("the scanner's own limit ends a read after the read budget and before the app's limit, and a limit that is not a positive number is refused", () => {
+  assert.ok(SCAN_BUDGET_S < SCAN_LIMIT_S && SCAN_LIMIT_S * 1000 < SCAN_TIMEOUT_MS);
+  for (const limit of ["0", "-1", "nan", "never"]) assert.equal(scan(sandbox(), ["--limit", limit]).error, "bad-arguments");
+});
+
+test("a read held up past its limit inside a blocked database call ends itself, frees its lock, answers time-up, and the next read goes on from its saved work", async () => {
+  const box = sandbox();
+  writeClaude(box, "p/a.jsonl", [claudeLine({ input: 100 })]);
+  assert.equal(scan(box).stats.filesRead, 1);
+  const holder = spawn("python3", ["-I", "-c", "import sqlite3,sys,time; db=sqlite3.connect(sys.argv[1], isolation_level=None); db.execute('BEGIN EXCLUSIVE'); print('held', flush=True); time.sleep(30)", box.cache]);
+  try {
+    await new Promise((resolve) => holder.stdout.once("data", resolve));
+    const began = Date.now();
+    const { code, stdout } = await ended(spawn("python3", ["-I", SCAN, "--since", "2026-12-01", "--cache", box.cache, "--long", JSON.stringify(LONG), "--limit", "0.5"], { env: envOf(box) }));
+    assert.ok(Date.now() - began < 4000, `${Date.now() - began} ms`);
+    assert.equal(code, 0);
+    const last = stdout.trim().split("\n").pop();
+    assert.deepEqual(JSON.parse(last), { version: 3, ok: false, error: "time-up" });
+    assert.deepEqual(parseScan({ code, stdout, stderr: "" }), { ok: false, code: "time-up" });
+    assert.equal(lockFree(box), true);
+  } finally {
+    holder.kill();
+  }
+  await new Promise((resolve) => holder.on("close", resolve));
+  const next = scan(box);
+  assert.equal(next.ok, true);
+  assert.equal(next.stats.filesRead, 0);
+  assert.equal(total(only(next), "messages"), 1);
+});
+
+test("a read that reaches its limit takes its temporary OpenCode copy with it, wherever the read is", async () => {
+  const box = sandbox();
+  const work = `${box.cache}.opencode`;
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, "opencode.db"), "copy");
+  const code = "import importlib.util,sys,time; s=importlib.util.spec_from_file_location('scan', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.guard(0.3, sys.argv[2]); time.sleep(30)";
+  const began = Date.now();
+  const out = await ended(spawn("python3", ["-I", "-c", code, SCAN, work]));
+  assert.ok(Date.now() - began < 4000);
+  assert.equal(out.code, 0);
+  assert.deepEqual(JSON.parse(out.stdout.trim()), { version: 3, ok: false, error: "time-up" });
+  assert.equal(existsSync(work), false);
+});
+
 test("agents with no records are reported as not found, with no record older than the read", () => {
   const out = scan(sandbox());
   assert.deepEqual(out.agents, { claude: { status: "none", files: 0, older: false }, codex: { status: "none", files: 0, older: false }, opencode: { status: "none", older: false } });
@@ -785,7 +837,7 @@ test("runScan sends the script through the launcher to the named machine", async
     return { code: 0, stdout: JSON.stringify({ version: 3, ok: true, host: "box", since: "2026-12-01", complete: true, agents: {}, rows: [], time: [], stats: {} }), stderr: "" };
   };
   assert.equal((await runScan({ exec, script: "SCRIPT", on: "studio", since: "2026-12-01", budget: 60 })).ok, true);
-  assert.deepEqual(seen, { cmd: "/bin/sh", args: ["-c", LAUNCH, "scan", "SCRIPT", "--since", "2026-12-01", "--budget", "60", "--long", JSON.stringify(LONG)], options: { on: "studio", timeout: SCAN_TIMEOUT_MS } });
+  assert.deepEqual(seen, { cmd: "/bin/sh", args: ["-c", LAUNCH, "scan", "SCRIPT", "--since", "2026-12-01", "--budget", "60", "--limit", String(SCAN_LIMIT_S), "--long", JSON.stringify(LONG)], options: { on: "studio", timeout: SCAN_TIMEOUT_MS } });
 });
 
 test("runScan gives a code for an unreachable machine and a missing script", async () => {
