@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
-import { STAND_ASIDE, badgeText, bannerFocus, bannerKey, bannerText, compare, jumpTo, movedOn, needsYou, quote, readable, topLevelAgents } from "../mods/agent-alerts/watch.js";
+import { badgeText, bannerKey, bannerText, compare, movedOn, needsYou, quote, readable, topLevelAgents } from "../mods/agent-alerts/watch.js";
 
 const agent = (address, status, more = {}) => ({
   address,
@@ -163,72 +163,4 @@ test("quoting survives the shell for any text", () => {
   for (const text of ["t1", "it's", `{"terminal":"t1"}`, "$(rm -rf ~) `x` ; | &", "'"]) {
     assert.equal(execFileSync("/bin/sh", ["-c", `printf %s ${quote(text)}`], { encoding: "utf8" }), text);
   }
-});
-
-const to = (terminal) => ["agent.focus", { terminal }];
-const waitingList = [agent("t1", "working"), agent("t2", "blocked"), agent("t3", "blocked")];
-const activation = (more = {}) => ({ was: false, win: { active: true }, focus: { tab: "tab-t1" }, agents: waitingList, terminals: [], banners: new Map(), now: 10_000, clickedAt: null, ...more });
-
-test("Herdr turning active jumps to the first blocked agent in Herdr's order", () => {
-  assert.deepEqual(jumpTo(activation()), to("t2"));
-  assert.deepEqual(jumpTo(activation({ agents: [agent("t3", "blocked"), agent("t2", "blocked")] })), to("t3"));
-});
-
-test("the jump leaves out a blocked sub-agent, as the badge does", () => {
-  assert.deepEqual(jumpTo(activation({ terminals: [{ address: "t2", parent: "t1" }] })), to("t3"));
-  assert.equal(jumpTo(activation({ agents: [agent("t2", "blocked")], terminals: [{ address: "t2", parent: "t1" }] })), null);
-});
-
-test("the jump happens once per activation, only on the change from not active", () => {
-  assert.equal(jumpTo(activation({ was: true })), null);
-  assert.equal(jumpTo(activation({ was: null })), null);
-  assert.equal(jumpTo(activation({ was: false, win: { active: false } })), null);
-  assert.equal(jumpTo(activation({ was: false, win: null })), null);
-});
-
-test("no jump when no agent is blocked", () => {
-  assert.equal(jumpTo(activation({ agents: [agent("t1", "working"), agent("t2", "done"), agent("t3", "idle")] })), null);
-  assert.equal(jumpTo(activation({ agents: [] })), null);
-});
-
-test("no jump when the person already looks at a blocked agent's tab", () => {
-  assert.equal(jumpTo(activation({ focus: { tab: "tab-t3" } })), null);
-  assert.equal(jumpTo(activation({ focus: { tab: "tab-t2" } })), null);
-  assert.deepEqual(jumpTo(activation({ focus: null })), to("t2"));
-});
-
-test("no jump when the tab on screen holds an agent whose banner is still up", () => {
-  const finished = [agent("t1", "done"), agent("t2", "blocked")];
-  assert.equal(jumpTo(activation({ agents: finished, banners: before([["t1", "done"]]) })), null);
-  assert.deepEqual(jumpTo(activation({ agents: finished })), to("t2"));
-  assert.deepEqual(jumpTo(activation({ agents: finished, banners: before([["t2", "blocked"]]) })), to("t2"));
-  assert.deepEqual(jumpTo(activation({ agents: finished, banners: before([["t1", "done"]]), focus: { tab: "tab-t9" } })), to("t2"));
-});
-
-test("a banner up for a sub-agent on the tab on screen does not stop the jump", () => {
-  const list = [agent("t1", "done"), agent("t2", "blocked")];
-  assert.deepEqual(jumpTo(activation({ agents: list, terminals: [{ address: "t1", parent: "t0" }], banners: before([["t1", "done"]]) })), to("t2"));
-});
-
-test("no jump within a second of a banner click, and a jump after it", () => {
-  assert.equal(jumpTo(activation({ clickedAt: 10_000 })), null);
-  assert.equal(jumpTo(activation({ clickedAt: 10_000 - STAND_ASIDE + 1 })), null);
-  assert.deepEqual(jumpTo(activation({ clickedAt: 10_000 - STAND_ASIDE })), to("t2"));
-  assert.equal(STAND_ASIDE, 1000);
-});
-
-test("a banner click is a focus that moves onto the tab of an agent with a banner up", () => {
-  const banners = before([["t2", "blocked"]]);
-  assert.equal(bannerFocus(banners, waitingList, { tab: "tab-t1", terminal: "t1" }, { tab: "tab-t2", terminal: "t2" }), true);
-  assert.equal(bannerFocus(banners, waitingList, null, { tab: "tab-t2", terminal: "t2" }), true);
-  assert.equal(bannerFocus(banners, waitingList, { tab: "tab-t2", terminal: "x" }, { tab: "tab-t2", terminal: "t2" }), true);
-});
-
-test("a focus that stays put, or lands where no banner is up, is no banner click", () => {
-  const banners = before([["t2", "blocked"]]);
-  assert.equal(bannerFocus(banners, waitingList, { tab: "tab-t2", terminal: "t2" }, { tab: "tab-t2", terminal: "t2" }), false);
-  assert.equal(bannerFocus(banners, waitingList, { tab: "tab-t2", terminal: "t2" }, { tab: "tab-t3", terminal: "t3" }), false);
-  assert.equal(bannerFocus(banners, waitingList, { tab: "tab-t1" }, null), false);
-  assert.equal(bannerFocus(banners, null, { tab: "tab-t1" }, { tab: "tab-t2" }), false);
-  assert.equal(bannerFocus(new Map(), waitingList, { tab: "tab-t1" }, { tab: "tab-t2" }), false);
 });

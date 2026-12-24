@@ -69,7 +69,7 @@ const posts = () => execs.filter(([command, args]) => command === NOTIFIER && !a
 const removals = () => execs.filter(([command, args]) => command === NOTIFIER && args.includes("-remove")).map(([, args]) => args.at(-1));
 const clickOf = (args) => args[args.indexOf("-execute") + 1];
 
-test("a chat that needs Mike sets the badge, posts a banner and a jump to its pane, then clears the badge and removes the banner", async () => {
+test("a chat that needs Mike sets the badge and posts a banner whose click shows its pane, then clears the badge and removes the banner", async () => {
   await tick();
   assert.deepEqual(badges, [null]);
   assert.deepEqual(posts(), []);
@@ -80,17 +80,13 @@ test("a chat that needs Mike sets the badge, posts a banner and a jump to its pa
   assert.equal(posts().length, 1);
   assert.equal(clickOf(posts()[0]), `'/bin/herdr-app' 'do' 'pane.focus' '{"pane":"p1"}'`);
 
-  world.active = true;
-  await tick();
-  assert.deepEqual(runs, [["pane.focus", { pane: "p1" }]]);
-
   world.terminals = [chatHost("working")];
   await tick();
   assert.deepEqual(badges, [null, "1", null]);
   assert.deepEqual(removals(), ["herdr-agent-alerts-t9"]);
 });
 
-test("a chat record whose session has no usable toString leaves a blocked terminal agent its badge, banner and jump", async () => {
+test("a chat record whose session has no usable toString leaves a blocked terminal agent its badge and banner", async () => {
   world.hosted = { p1: { session: { toString: 1 } } };
   world.terminals = [chatHost("blocked")];
   world.agents = [terminalAgent("working")];
@@ -100,9 +96,6 @@ test("a chat record whose session has no usable toString leaves a blocked termin
   assert.deepEqual(badges, [null, "1"]);
   assert.equal(posts().length, 1);
   assert.equal(clickOf(posts()[0]), `'/bin/herdr-app' 'do' 'agent.focus' '{"terminal":"t1"}'`);
-  world.active = true;
-  await tick();
-  assert.deepEqual(runs, [["agent.focus", { terminal: "t1" }]]);
 });
 
 test("when a chat moves to another pane while its banner is up, the banner goes and no click leads to the old pane", async () => {
@@ -117,8 +110,22 @@ test("when a chat moves to another pane while its banner is up, the banner goes 
   assert.deepEqual(removals(), ["herdr-agent-alerts-t9"]);
   assert.equal(posts().length, 1);
   assert.deepEqual(badges, [null, "1"]);
+});
 
-  world.active = true;
+test("Herdr turning active while a chat and a terminal agent wait runs no Herdr command and reads no focus", async () => {
+  let focusReads = 0;
+  globalThis.host.focused = () => (focusReads++, world.focus);
+  world.agents = [terminalAgent("working")];
   await tick();
-  assert.deepEqual(runs, [["pane.focus", { pane: "p2" }]]);
+  world.terminals = [chatHost("blocked")];
+  world.agents = [terminalAgent("blocked")];
+  await tick();
+  assert.equal(posts().length, 2);
+  for (const active of [true, false, true, true, false, true]) {
+    world.active = active;
+    await tick();
+  }
+  assert.deepEqual(badges, [null, "2"]);
+  assert.deepEqual(runs, []);
+  assert.equal(focusReads, 0);
 });

@@ -1,7 +1,6 @@
 const FINISHED = new Set(["done", "idle"]);
 const HEADLINES = { blocked: "needs you", finished: "finished" };
 const UNREADABLE_START = /^[\s[({"<\\-]+/u;
-export const STAND_ASIDE = 1000;
 
 export function topLevelAgents(agents, terminals) {
   const children = new Set();
@@ -18,8 +17,6 @@ export const badgeText = (count) => (count > 0 ? String(count) : null);
 export const focusOf = (agent) => (agent.chat ? ["pane.focus", { pane: agent.pane }] : ["agent.focus", { terminal: agent.address }]);
 
 export const bannerKey = (status, focus) => JSON.stringify([status, focus]);
-
-const onTab = (agent, tab) => (Array.isArray(agent.tabs) ? agent.tabs.includes(tab) : agent.tab === tab);
 
 function alertKind(was, now) {
   if (was === now) return null;
@@ -53,20 +50,6 @@ export function compare(before, agents, terminals, herdrActive) {
 
 export function movedOn(banners, keys) {
   return [...banners].filter(([address, key]) => keys.get(address) !== key).map(([address]) => address);
-}
-
-export function bannerFocus(banners, agents, before, focus) {
-  if (!focus?.tab || (focus.tab === before?.tab && focus.terminal === before?.terminal)) return false;
-  return (agents ?? []).some((a) => a && onTab(a, focus.tab) && banners.has(a.address));
-}
-
-export function jumpTo({ was, win, focus, agents, terminals, banners, now, clickedAt }) {
-  if (was !== false || !win?.active) return null;
-  if (clickedAt != null && now - clickedAt < STAND_ASIDE) return null;
-  const onScreen = topLevelAgents(agents, terminals).filter((a) => onTab(a, focus?.tab));
-  if (onScreen.some((a) => a.status === "blocked" || banners.has(a.address))) return null;
-  const first = waiting(agents, terminals)[0];
-  return first ? focusOf(first) : null;
 }
 
 export const quote = (text) => `'${String(text).replaceAll("'", `'"'"'`)}'`;

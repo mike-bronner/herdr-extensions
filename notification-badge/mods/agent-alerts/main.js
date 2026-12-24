@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
-import { agents, terminals, panes, spaces, shared, focused, window, exec, run, appHome, setBadge, checking } from "herdr";
+import { agents, terminals, panes, spaces, shared, window, exec, appHome, setBadge, checking } from "herdr";
 import { HOSTED, chatAgents, withChats } from "./chats.js";
-import { badgeText, bannerFocus, bannerKey, compare, jumpTo, movedOn, needsYou } from "./watch.js";
+import { badgeText, bannerKey, compare, movedOn, needsYou } from "./watch.js";
 import { askOnce, clickCommand, deliver, groupOf, notifierArgs, rememberSenders, removeEverywhere } from "./banner.js";
 
 const FOLDER = "mods/agent-alerts";
@@ -18,9 +18,6 @@ export default class AgentAlerts extends View {
     this.jobs = [];
     this.draining = false;
     this.shown = undefined;
-    this.active = null;
-    this.focus = null;
-    this.clickedAt = null;
     this.own = {};
     this.bundles = new Map();
     for (const [appearance, name] of Object.entries(COPIES)) {
@@ -38,24 +35,15 @@ export default class AgentAlerts extends View {
 
   refresh(cx) {
     if (!this.live()) return;
-    let badge, result, target;
+    let badge, result;
     try {
       const terms = terminals();
-      const live = { panes: panes(), spaces: spaces() };
-      const list = withChats(agents(), chatAgents({ ...live, terminals: terms, hosted: shared(HOSTED) }), live);
-      const win = window();
-      const focus = focused();
-      const now = Date.now();
+      const list = withChats(agents(), chatAgents({ panes: panes(), spaces: spaces(), terminals: terms, hosted: shared(HOSTED) }));
       badge = badgeText(needsYou(list, terms));
-      result = compare(this.statuses, list, terms, Boolean(win?.active));
-      if (bannerFocus(this.banners, list, this.focus, focus)) this.clickedAt = now;
-      target = jumpTo({ was: this.active, win, focus, agents: list, terminals: terms, banners: this.banners, now, clickedAt: this.clickedAt });
-      this.active = Boolean(win?.active);
-      this.focus = focus;
+      result = compare(this.statuses, list, terms, Boolean(window()?.active));
     } catch {
       return;
     }
-    if (target) this.jump(target);
     this.badge(badge);
     this.statuses = result.statuses;
     for (const address of movedOn(this.banners, result.keys)) {
@@ -66,12 +54,6 @@ export default class AgentAlerts extends View {
       this.banners.set(alert.address, bannerKey(alert.status, alert.focus));
       this.queue(cx, () => this.post(alert));
     }
-  }
-
-  jump([command, args]) {
-    try {
-      run(command, args);
-    } catch {}
   }
 
   badge(text) {
