@@ -643,7 +643,9 @@ The life of a user message after it leaves the queue.
   went back to the held context.
 - A message gets `taken` or `withdrawn`, never both, with one exception: a
   replay that arrives after `withdrawn` still gets `taken`, and the host
-  then removes its requeued items and its `!` results again.
+  then removes its requeued items and its `!` results again. A turn that
+  starts late for a message an interrupt's answer gave back at `idle` does
+  the same, as **Interrupt** says.
 
 ### `bang` and `bang_result`
 
@@ -1453,6 +1455,18 @@ Code keeps. For each message sent and not yet taken:
   interrupt's `result` has come with no replay of it. Its items go back to
   the head of the paused queue, and its `!` results to the held context.
   **pending** already counted them, so they fit.
+- A message sent while `session_state` was `idle`, whose turn has not
+  started, goes back at the answer itself when `session_state` is still
+  `idle`, because Claude Code sends no `result` and no
+  `session_state_changed` after it. The `idle` the host sets **settle**
+  after a `result` in a run with no `session_state_changed` does not
+  count, because a `result` can still come then. If its turn starts late anyway,
+  before the next message goes out or a `result` comes, the host writes
+  `taken` for the message and removes its items and `!` results again, so
+  it runs once. The start is its replay, or `system/init` or an
+  `assistant` message with no `parent_tool_use_id`, which give a
+  `replay_uuid` of null. A message sent while background work ran, or at
+  a `result` before a stale `idle`, waits for a `result` as above.
 
 A session pane's Stop writes `interrupt` and sends no second one before
 the ack.
@@ -1468,7 +1482,13 @@ work the `interrupt` was aimed at, and only that work's end stops it:
   `idle` with no `result`, the stale `idle` of "`main_turn`" included.
 - Background agents and background commands that run while no main turn
   runs end at an `idle`, stale or not. A `result` does not end them,
-  because it comes from a turn that started after the `interrupt`.
+  because it comes from a turn that started after the `interrupt`. While
+  a main turn runs, they do not hold the timer. It stops when a main turn
+  starts, and starts again with the full **interrupt wait** when no main
+  turn runs, such as at that turn's `result` with no `queued_turn_count`.
+  So a message sent just before or after the `interrupt` can run a turn
+  longer than **interrupt wait**, and background work that still ignores
+  the `interrupt` after it ends the host.
 - The `interrupt` waits for each message that is not yet taken and was
   sent after Claude Code's last `session_state_changed` or `result`, and
   for each message a new main turn waits for: a message sent while no main
@@ -1480,7 +1500,8 @@ work the `interrupt` was aimed at, and only that work's end stops it:
   with no `parent_tool_use_id`. The turn that starts is not work the timer
   waits on, so a turn longer than **interrupt wait** keeps the host
   running. A new `interrupt` during that turn is aimed at it. If Claude
-  Code never starts the turn, the timer runs out.
+  Code never starts the turn, the timer runs out, unless the answer gave
+  the message back as above.
 - The `idle` the host sets **settle** after a `result`, and an `idle` with
   no message waiting for its turn, end all of it.
 
@@ -1497,7 +1518,9 @@ Code on the same session. An `interrupt` whose control request Claude Code
 never answers gets its `ack` when the host closes the SDK query: `ok:
 false`, error `claude`, and the SDK's message `Query closed before response
 received`. An `interrupt` at `idle` with no message waiting starts no
-timer.
+timer. A host 1.26.0 and earlier holds background work to the timer
+while a main turn runs, and gives a message dropped at `idle` no way
+back, so it ends Claude Code in both cases.
 
 ### A running Bash command
 

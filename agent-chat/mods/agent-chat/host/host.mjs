@@ -1208,8 +1208,11 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
   const unheard = [];
   let settle = null;
   let deadline = null;
+  let late = null;
+  let guessed = false;
 
   const idle = () => state.session_state === "idle" && !starting;
+  const running = () => state.main_turn && !opening;
   const drop = (list, message) => list?.includes(message) && list.splice(list.indexOf(message), 1);
   const heeded = () => {
     clearTimeout(deadline?.timer);
@@ -1218,8 +1221,19 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
   const aimed = () => {
     if (deadline && !deadline.turn && !deadline.rest && !deadline.waiting.size) heeded();
   };
+  const judge = () => {
+    if (!deadline) return;
+    const holds = deadline.turn || deadline.waiting.size > 0 || (deadline.rest && !running());
+    if (holds) deadline.timer ??= setTimeout(ignored, LIMITS.interruptWait);
+    else {
+      clearTimeout(deadline.timer);
+      deadline.timer = null;
+    }
+  };
   const begun = () => {
     opening = null;
+    for (const message of late ?? []) if (retired.includes(message)) take(message, null);
+    late = null;
     if (deadline && !deadline.turn) {
       deadline.waiting.clear();
       aimed();
@@ -1246,7 +1260,8 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     named(text);
     const content = context.length ? [...context.map((result) => ({ type: "text", text: bashBlock(result) })), { type: "text", text }] : text;
     push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "", uuid });
-    const message = { uuid, qids: items.map((item) => item.qid), items, context, text: plainText(content) };
+    const message = { uuid, qids: items.map((item) => item.qid), items, context, text: plainText(content), idle: state.session_state === "idle" };
+    late = null;
     sent.push(message);
     for (const item of items) fate.set(item.qid, "sent");
     if (state.session_state === "idle") starting = true;
@@ -1293,9 +1308,12 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
     const byText = (list) => list.find((message) => message.text === text);
     const message = byUuid(sent) ?? byUuid(retired) ?? byText(sent) ?? byText(retired);
     if (!message) return;
+    take(message, msg.uuid ?? null);
     begun();
+  };
+  const take = (message, replay) => {
     deadline?.waiting.delete(message);
-    write({ kind: "taken", qids: message.qids, uuid: message.uuid, replay_uuid: msg.uuid ?? null });
+    write({ kind: "taken", qids: message.qids, uuid: message.uuid, replay_uuid: replay });
     for (const qid of message.qids) fate.set(qid, "taken");
     for (const result of message.context) spent.add(result);
     drop(unheard, message);
@@ -1500,11 +1518,12 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
       }
       bang?.stop();
       if (!idle()) {
-        const turn = state.main_turn && !opening;
-        deadline ??= { timer: setTimeout(ignored, LIMITS.interruptWait), turn: false, rest: false, waiting: new Set() };
+        const turn = running();
+        deadline ??= { timer: null, turn: false, rest: false, waiting: new Set() };
         deadline.turn ||= turn;
         deadline.rest ||= !turn && state.session_state !== "idle";
         for (const message of [...unheard, ...(opening ?? [])]) deadline.waiting.add(message);
+        judge();
       }
       const watch = { result: false };
       interrupting = watch;
@@ -1516,8 +1535,13 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
       }
       const still = Array.isArray(receipt?.still_queued) ? receipt.still_queued : [];
       const lost = sent.filter((message) => !still.includes(message.uuid));
+      const dropped = state.session_state === "idle" && !guessed ? lost.filter((message) => message.idle && opening?.includes(message)) : [];
       if (watch.result) withdraw(lost);
-      else doomed = [...new Set([...(doomed ?? []), ...lost])];
+      else {
+        withdraw(dropped);
+        late = [...(late ?? []), ...dropped];
+        doomed = [...new Set([...(doomed ?? []), ...lost.filter((message) => !dropped.includes(message))])];
+      }
       return { still_queued: still };
     },
     async set_model(command) {
@@ -1616,6 +1640,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
         }
       } else if (msg.type === "system" && msg.subtype === "session_state_changed") {
         reported = true;
+        guessed = false;
         clearTimeout(settle);
         const stale = state.session_state === "idle" && unheard.length > 0;
         starting = stale;
@@ -1634,6 +1659,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
         tools.clear();
         starting = false;
         opening = null;
+        late = null;
         if (interrupting) interrupting.result = true;
         if (doomed) withdraw(doomed.filter((message) => sent.includes(message)));
         doomed = null;
@@ -1650,6 +1676,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
           flush();
         } else
           settle = setTimeout(() => {
+            guessed = true;
             state.session_state = "idle";
             state.main_turn = false;
             heeded();
@@ -1658,6 +1685,7 @@ function createTalk({ state, write, changed, push, query, cwd, env, named, ignor
           }, LIMITS.settle);
       }
       if (idle()) heeded();
+      judge();
     },
     end() {
       this.halt();
