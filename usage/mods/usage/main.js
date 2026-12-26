@@ -9,7 +9,7 @@ import { heatOf, tones, figuresOf, known, limitName, limitReset, logoOf, gather,
 import { CHANGED, live, UsageWindow, openWindow } from "./window.js";
 import { runScan } from "./scan.js";
 import { due, begin, settle, abandon, forget, want, sinceOf, readable, refresh, history } from "./history.js";
-import { saved, restored, restore, keep, queue, snapshot, saveResult, dropResult, forgetMachine, heard, leave, readMachine, SAVED, HEARD_MS } from "./saved.js";
+import { saved, restored, restore, keep, saveSaved, saveResult, dropResult, forgetMachine, heard, leave, readMachine, HEARD_MS } from "./saved.js";
 
 const STORE = "machines";
 export const RINGS = "usage.rings";
@@ -116,25 +116,25 @@ export default class Usage extends View {
     this.persist();
   }
 
-  persist() {
-    this.changed();
-    return queue(SAVED, snapshot).then((ok) => {
+  persist(quiet = false) {
+    if (!quiet) this.changed();
+    return saveSaved().then((ok) => {
       if (ok && localStorage.getItem(STORE) !== null) localStorage.removeItem(STORE);
-      this.changed();
+      if (!quiet) this.changed();
     });
   }
 
   beat(now) {
     if (now - (saved.own ?? 0) < HEARD_MS) return;
     heard(now);
-    restore([], now, false).then(() => {
-      if (this.gone) return;
-      heard(now);
-      this.persist();
-    });
+    this.persist(true);
   }
 
   prune(list, now) {
+    if (!list.some((m) => m.name !== null)) {
+      this.absent.clear();
+      return;
+    }
     const listed = new Set(list.map((m) => keyOf(m.name)));
     const known = new Set([...Object.keys(this.state), ...Object.keys(saved.limits), ...history.machines.keys()]);
     let gone = false;

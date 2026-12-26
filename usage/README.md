@@ -222,15 +222,22 @@ once, also after Herdr restarts or the mod reloads.
   counts, times, model names, project folders and the agent folders it could
   not read, in a short form. Only known fields are kept, so no file holds a
   token, a prompt or a reply.
-- A running block saves a small sign of life every 2 minutes. A window
-  that has not heard from any block for 5 minutes, as after a crash or a
-  quit, stops showing checks and reads as running.
+- A running block saves a small sign of life every 2 minutes. It does not
+  raise the `usage.changed` count, so no mod redraws for it. An open window
+  reads the file once a minute. A window that has not heard from any block
+  for 5 minutes, as after a crash or a quit, stops showing checks and reads
+  as running.
+- Each save reads `saved.json` first, so it keeps the newer figures and
+  history state that a block in another copy of the mod's code saved.
 - A block that closes waits for its last save. A check it started but never
   got an answer to does not hold back the next block, but a wait that a
   vendor asked for still counts.
 - When a machine has been gone from Herdr's machine list for 10 minutes, its
   saved figures are removed. A machine that is offline or still loading
-  stays in the list, so its figures stay.
+  stays in the list, so its figures stay. A list that holds no remote
+  machine at all, as when Herdr loses its connection, removes nothing, and
+  the 10 minutes start over. So a machine you take out while it is your only
+  remote keeps its saved figures.
 - A file is written in full and then moved into place, so a reader never
   sees half a file. `saved.json` names a history read only once that read's
   file is in place. A read of one machine larger than 1 MB is not saved, and
@@ -241,7 +248,10 @@ once, also after Herdr restarts or the mod reloads.
 - Figures saved in the mod's `localStorage` by an earlier version show after
   the update, move to `saved.json`, and are then removed from
   `localStorage`.
-- Delete the folder to start over.
+- Delete the folder to start over. The folder also holds the scanner's
+  state for this Mac, so the next read of this Mac is a full first read
+  again, which can take one to three minutes. After a restart, the window
+  has no saved figures to show until the first check and read end.
 
 ## Usage history
 
@@ -292,7 +302,8 @@ keep on disk. The Usage window's Projects and Trends tabs draw them.
 - It only reads the agents' folders. It keeps its own state in
   `~/.cache/herdr-usage/`, or under `XDG_CACHE_HOME`, readable by you only,
   so a later scan reads only what the agents wrote since. Delete that folder
-  to start over.
+  to start over. On this Mac that also removes the saved figures (see Saved
+  figures above).
 - The state holds counts, times, model names and project folders. No prompt,
   reply or email is kept.
 - Cost is an estimate at the providers' public API list prices, kept with

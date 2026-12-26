@@ -24,6 +24,7 @@ export const ID = `${Date.now().toString(36)}${Math.random().toString(36).slice(
 export const saved = { limits: table(), blocks: table(), own: null, written: 0 };
 export const restored = new Set();
 export const onDisk = new Map();
+export const dropped = new Set();
 
 export const folder = () => `${home()}/.cache/herdr-usage`;
 
@@ -125,8 +126,15 @@ export function parseResult(file, key, now) {
 
 const fresher = (x, y) => (x.at ?? 0) - (y.at ?? 0) || (x.attempt ?? 0) - (y.attempt ?? 0);
 
-export function keep(limits) {
-  for (const [key, s] of Object.entries(limits)) if (safe(key) && (!saved.limits[key] || fresher(s, saved.limits[key]) >= 0)) saved.limits[key] = s;
+const later = (x, y) => fresher(x, y) >= 0;
+const newerFigures = (x, y) => (x.at ?? 0) > (y.at ?? 0);
+
+export function keep(limits, wins = null) {
+  for (const [key, s] of Object.entries(limits)) {
+    if (!safe(key) || (wins && dropped.has(key))) continue;
+    if (!wins) dropped.delete(key);
+    if (!saved.limits[key] || (wins ?? later)(s, saved.limits[key])) saved.limits[key] = s;
+  }
 }
 
 export function heard(now) {
@@ -153,17 +161,22 @@ export function trusted(now) {
 export function forgetMachine(key) {
   delete saved.limits[key];
   onDisk.delete(key);
+  dropped.add(key);
 }
 
+function take(data, wins) {
+  keep(data.limits, wins);
+  saved.blocks = Object.assign(table(), data.blocks);
+  if (saved.own !== null) saved.blocks[ID] = saved.own;
+  else delete saved.blocks[ID];
+  history.heard = Math.max(0, ...Object.values(saved.blocks));
+}
+
+const readSaved = async (now) => parseSaved(await readJson(`${folder()}/${SAVED}`), now);
+
 export async function restore(keys, now, idle) {
-  const data = parseSaved(await readJson(`${folder()}/${SAVED}`), now);
-  if (data) {
-    keep(data.limits);
-    saved.blocks = Object.assign(table(), data.blocks);
-    if (saved.own !== null) saved.blocks[ID] = saved.own;
-    else delete saved.blocks[ID];
-    history.heard = Math.max(0, ...Object.values(saved.blocks));
-  }
+  const data = await readSaved(now);
+  if (data) take(data, later);
   for (const key of keys) {
     const status = data?.history[key];
     if (status) {
@@ -176,11 +189,12 @@ export async function restore(keys, now, idle) {
   }
 }
 
-export function snapshot() {
+export function snapshot(theirs = table()) {
   const status = {};
   for (const [key, s] of history.machines) {
     status[key] = { busy: s.busy ?? null, error: s.error ?? null, blocked: s.blocked ?? null, finished: s.finished ?? 0, read: onDisk.get(key) ?? null, changed: s.changed ?? 0 };
   }
+  for (const [key, s] of Object.entries(theirs)) if (!dropped.has(key) && !(status[key]?.changed >= s.changed)) status[key] = s;
   return JSON.stringify({ version: VERSION, written: saved.written, blocks: saved.blocks, limits: saved.limits, history: status });
 }
 
@@ -219,6 +233,12 @@ function chain(name, step) {
 }
 
 export const queue = (name, make) => chain(name, () => write(name, make()));
+
+export const saveSaved = () => chain(SAVED, async () => {
+  const data = await readSaved(Date.now());
+  if (data) take(data, newerFigures);
+  return write(SAVED, snapshot(data?.history));
+});
 
 export function saveResult(key) {
   return chain(resultName(key), async () => {

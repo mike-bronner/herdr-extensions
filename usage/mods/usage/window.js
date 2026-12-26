@@ -66,6 +66,7 @@ export class UsageWindow {
     cx.timer.every(MINUTE, (cx) => {
       refresh(Date.now());
       this.ask();
+      this.reload(cx);
       cx.notify();
     });
   }

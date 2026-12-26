@@ -2317,6 +2317,7 @@ test("the window follows the shared figures while it is open", async () => {
   const { view } = openWin();
   pick(view, context(), "limits");
   assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "43%"]);
+  now += 60_000;
   const fresher = claude().usage.limits.map((l, i) => (i === 0 ? { ...l, usedPercent: 70 } : l));
   replies[""] = answer([claude({ usage: { ...claude().usage, limits: fresher } })]);
   call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
@@ -3597,6 +3598,77 @@ test("a running block keeps a window's trust with a small save every two minutes
   assert.equal(limitsOf(win.view).notices !== null && notices(win.view, "win-notices").includes(NOT_CHECKED), false);
 });
 
+const changes = () => sharedWrites.filter((k) => k === "usage.changed").length;
+const savesOf = () => writes.filter((p) => p.startsWith(SAVED_FILE)).length;
+const topPercent = (file, key = "") => file.limits[key].accounts[0].usage.limits[0].usedPercent;
+
+const farBlock = async () => {
+  const keep = given;
+  given = { headless: true };
+  const view = new other.Usage();
+  const cx = context();
+  view.init({}, cx);
+  await flushed(cx);
+  given = keep;
+  return { view, cx };
+};
+
+test("a sign of life that changes no figure raises the change count at most once, and a window on another instance trusts the block while it runs and stops once it is gone", async () => {
+  visible = false;
+  const { view: block, cx } = await headlessBlock();
+  await flushed();
+  const win = await openOther();
+  assert.deepEqual(flat(limitsOf(win.view).notices), [CHECKING]);
+  const minute = win.cx.timers.find((t) => t.ms === 60_000);
+  let beats = 0;
+  for (let t = TICK_MS; t <= 2 * savedMod.ALIVE_MS; t += TICK_MS) {
+    now += TICK_MS;
+    const [saves, before] = [savesOf(), changes()];
+    block.tick(cx);
+    await flushed(cx);
+    if (savesOf() > saves) beats++;
+    assert.ok(changes() - before <= 1, `a sign of life raised the change count ${changes() - before} times`);
+    if (t % 60_000 === 0) {
+      minute.handler(win.cx);
+      await win.cx.settle();
+    }
+  }
+  assert.ok(beats >= 4, `${beats} signs of life`);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(flat(limitsOf(win.view).notices), [CHECKING]);
+  for (let t = 60_000; t <= savedMod.ALIVE_MS; t += 60_000) {
+    now += 60_000;
+    minute.handler(win.cx);
+    await win.cx.settle();
+  }
+  assert.deepEqual(flat(limitsOf(win.view).notices), [NOT_CHECKED]);
+});
+
+test("a save by a block keeps the newer figures and history read that a block on another instance saved", async () => {
+  const near = await start();
+  await flushed();
+  const far = await farBlock();
+  now += 60_000;
+  replies[""] = fresherReply();
+  far.view.tick(far.cx, true);
+  await flushed(far.cx);
+  assert.equal(topPercent(savedFile()), 70);
+  scanReplies[""] = scanned([crow({ input: 1e6 })]);
+  other.history.want(now);
+  far.view.tick(far.cx);
+  await flushed(far.cx);
+  const read = other.history.history.machines.get("").read;
+  assert.equal(savedFile().history[""].read, read);
+  assert.equal(topPercent({ limits: savedMod.saved.limits }), 42.5);
+  assert.equal(history.machines.size, 0);
+  await near.view.close();
+  assert.equal(topPercent(savedFile()), 70);
+  assert.equal(savedFile().history[""].read, read);
+  assert.ok(disk.has(resultPath()));
+  assert.deepEqual(Object.keys(savedFile().blocks), [other.saved.ID]);
+  await far.view.close();
+});
+
 test("a block closing on one instance leaves a block running on another named in the file", async () => {
   const keep = given;
   given = { headless: true };
@@ -3805,6 +3877,39 @@ test("saved figures of a machine gone from Herdr's list are cleared after a whil
   assert.equal(disk.has(resultPath("gone")), false);
   assert.ok(!disk.get(SAVED_FILE).includes("gone@example.com"));
   assert.ok(savedFile().limits.off);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a machine list that holds only this computer, as when Herdr loses its connection, clears no remote's saved figures, and a remote taken out while another stays listed is cleared once it is listed that way for a while", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }, { name: "lab", layout: "ready" }];
+  replies.studio = answer([codex({ email: "studio@example.com" })]);
+  replies.lab = answer([opencode()]);
+  scanReplies.studio = scanned([crow({ project: "/s/proj", input: 1 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  await flushed(block.cx);
+  assert.ok(disk.has(resultPath("studio")));
+  const step = async (machines, by) => {
+    listed = [{ name: null, layout: "ready" }, ...machines.map((name) => ({ name, layout: "ready" }))];
+    now += by;
+    block.view.tick(block.cx);
+    await flushed(block.cx);
+  };
+  await step(["lab"], 0);
+  await step([], 0);
+  await step([], ABSENT_MS);
+  await step([], 2 * ABSENT_MS);
+  for (const key of ["studio", "lab"]) assert.ok(savedFile().limits[key], key);
+  assert.ok(savedFile().history.studio);
+  assert.ok(disk.has(resultPath("studio")));
+  await step(["lab"], 0);
+  await step(["lab"], ABSENT_MS - 1);
+  assert.ok(savedFile().limits.studio);
+  await step(["lab"], 1);
+  assert.equal(savedFile().limits.studio, undefined);
+  assert.equal(savedFile().history.studio, undefined);
+  assert.equal(disk.has(resultPath("studio")), false);
+  assert.ok(savedFile().limits.lab);
   pick(win.view, win.cx, "limits");
 });
 
