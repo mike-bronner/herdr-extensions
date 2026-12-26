@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { percent, notice, accountName, ownLabel } from "./usage.js";
-import { heatOf, tones, figuresOf, known, limitName, limitReset, logoOf, creditsParts, creditsColor, summary, tintOf } from "./accounts.js";
+import { percent, notice, accountName, ownLabel, since } from "./usage.js";
+import { heatOf, tones, figuresOf, known, limitName, limitReset, logoOf, creditsParts, creditsColor, summary, tintOf, figuresFrom } from "./accounts.js";
 
 const resetWords = (text) => (text === "not started" || text === "reset" ? text : `resets ${text}`);
 const fill = (pct) => `${Math.min(Math.max(pct, 0), 100)}%`;
@@ -63,8 +63,10 @@ function card(t, e) {
   const figures = figuresOf(a);
   const n = notice(a, ctx.next, ctx.now);
   const stale = !a.usage.ok || ctx.stale;
+  const keptAt = !a.usage.ok && figures && a.kept?.at != null ? figuresFrom(since(a.kept.at, ctx.now)) : null;
   return base
     .when(Boolean(n), (el) => el.child(line(t, `${id}-notice`, n)))
+    .when(Boolean(keptAt), (el) => el.child(line(t, `${id}-kept`, { tone: "quiet", text: keptAt })))
     .children(e.others.map((o, k) => line(t, `${id}-other${k}`, { tone: o.n.tone, text: `${o.machine}: ${o.n.text}` })))
     .when(Boolean(figures), (el) => el.child(v_flex().id(`${id}-figures`).gap(10).opacity(stale ? 0.5 : 1).children(figureBlocks(t, a, id, figures, ctx.now))));
 }

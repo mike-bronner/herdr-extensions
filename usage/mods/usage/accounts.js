@@ -1,6 +1,6 @@
 import {
   REFRESH_MS, keyOf, worst, limitLabel, notice, windowLabel, groupName, windowReset, resetText, accountKey, heat, isLight, usedBy,
-  percent, codexCreditsText, creditsAmount, creditsDetail, creditsReset, CAPPED, accountName, ownLabel,
+  percent, codexCreditsText, creditsAmount, creditsDetail, creditsReset, CAPPED, accountName, ownLabel, since,
 } from "./usage.js";
 import { CLAUDE_LOGO, ANTHROPIC_LOGO, OPENAI_LOGO, OPENCODE_LOGO, CURSOR_LOGO, COPILOT_LOGO, GROK_LOGO, KIRO_LOGO, KIMI_LOGO } from "./logos.js";
 
@@ -23,24 +23,32 @@ const LOGOS = {
 };
 export const logoOf = (a) => LOGOS[a.agent] ?? (a.usage.error === "api-key" ? [ANTHROPIC_LOGO, 24 / 16.48] : [CLAUDE_LOGO, 1]);
 
-export function machineNotice(m, s) {
+export function machineNotice(m, s, due = false, old = null) {
   if (m.name !== null && m.layout === "loading") return { tone: "quiet", text: "Connecting…" };
   if (m.name !== null && m.layout === "unavailable") return { tone: "alert", text: "Unreachable · Herdr cannot reach this machine" };
   if (s?.error) return { tone: "alert", text: s.error };
-  if (!s?.at && s?.busy) return { tone: "quiet", text: "Checking…" };
+  if (!s?.at && (s?.busy || due)) return { tone: "quiet", text: "Checking…" };
   if (!s?.at && !s?.accounts?.length) return { tone: "quiet", text: "Not checked yet" };
   if (s?.at && !s.accounts.length) return { tone: "quiet", text: "No sign-ins found for any supported agent" };
+  if (old) return { tone: "quiet", text: figuresFrom(old) };
   return null;
 }
 
-export function gather(state, list, now) {
+export const figuresFrom = (when) => `Figures from ${when}`;
+
+export const OLD_CHECKS = 2;
+const oldOf = (s, now) => (s?.at && now - s.at >= OLD_CHECKS * (s.wait ?? REFRESH_MS) ? since(s.at, now) : null);
+
+export function gather(state, list, now, { due = () => false, aged = false } = {}) {
   const notices = [];
   const groups = new Map();
   for (const m of list) {
     const s = state[keyOf(m.name)];
     const id = m.name === null ? "usage-local" : `usage-m:${m.name.replace(/[%:]/g, encodeURIComponent)}`;
-    const n = machineNotice(m, s);
-    const ctx = { now, next: s?.attempt != null ? s.attempt + (s.wait ?? REFRESH_MS) : null, stale: Boolean(n && n.tone === "alert") || (m.name !== null && m.layout !== "ready") };
+    const told = machineNotice(m, s, due(s), aged ? oldOf(s, now) : null);
+    const dim = Boolean(told && told.tone === "alert") || (m.name !== null && m.layout !== "ready");
+    const n = aged && dim && s?.at && s.accounts.length ? { ...told, text: `${told.text} · ${figuresFrom(since(s.at, now))}` } : told;
+    const ctx = { now, next: s?.attempt != null ? s.attempt + (s.wait ?? REFRESH_MS) : null, stale: dim };
     const machine = m.name ?? "This computer";
     if (n) notices.push({ id, machine, n });
     (s?.accounts ?? []).forEach((a, i) => {

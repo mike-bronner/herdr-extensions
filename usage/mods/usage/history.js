@@ -1,10 +1,11 @@
 import { estimate } from "./prices.js";
-import { keyOf } from "./usage.js";
+import { keyOf, since } from "./usage.js";
 import { SCAN_TIMEOUT_MS } from "./scan.js";
 
 export const DAYS = 90;
 export const RANGES = [7, 30, DAYS];
 export const FRESH_MS = 5 * 60_000;
+export const OLD_MS = 2 * FRESH_MS;
 export const RETRY_MS = 60_000;
 export const WANT_MS = 2 * 60_000;
 export const WAKE_MS = 5_000;
@@ -13,15 +14,19 @@ export const GAP_MS = 15_000;
 export const SLOTS = { claude: [0, 1, 2], codex: [3, 4], opencode: [5] };
 export const OTHER = "other";
 
-export const history = { machines: new Map(), wanted: 0, woken: 0, version: 0, turn: 0 };
+export const history = { machines: new Map(), wanted: 0, woken: 0, version: 0, turn: 0, clock: 0, heard: 0 };
+export const HEARD_FOR_MS = 5 * 60_000;
 const memo = { key: null, value: null };
 
 export function reset() {
   history.machines.clear();
   history.wanted = 0;
   history.woken = 0;
+  history.clock = 0;
+  history.heard = 0;
   history.version++;
   memo.key = null;
+  told.key = null;
   trendMemo.key = null;
 }
 
@@ -34,6 +39,8 @@ export function dayOf(now, back = 0) {
 }
 
 export const sinceOf = (now) => dayOf(now, DAYS - 1);
+
+const stamp = (now) => (history.clock = Math.max(now, history.clock + 1));
 
 export function want(now) {
   history.wanted = now;
@@ -48,7 +55,7 @@ export function due(key, now) {
   if (s.busy !== null) return now - s.busy >= SCAN_TIMEOUT_MS + RETRY_MS;
   if (s.error) return now - s.finished >= RETRY_MS;
   if (s.blocked != null) return now - s.finished >= BUSY_MS;
-  return pendingOf(s.result) || now - s.finished >= FRESH_MS;
+  return !s.result || pendingOf(s.result) || now - s.finished >= FRESH_MS;
 }
 
 export const readable = (list) => list.filter((m) => m.name === null || m.layout === "ready");
@@ -61,9 +68,41 @@ export function wake(list, now) {
 
 export function begin(key, now) {
   const turn = ++history.turn;
-  history.machines.set(key, { result: null, error: null, finished: 0, ...history.machines.get(key), busy: now, turn });
+  history.machines.set(key, { result: null, error: null, finished: 0, read: null, ...history.machines.get(key), busy: now, turn, changed: stamp(now) });
   history.version++;
   return turn;
+}
+
+export function forget(key) {
+  if (history.machines.delete(key)) history.version++;
+}
+
+export function abandon(key, turn, now) {
+  const s = history.machines.get(key);
+  if (!s || s.turn !== turn || s.busy === null) return false;
+  history.machines.set(key, { ...s, busy: null, changed: stamp(now) });
+  history.version++;
+  return true;
+}
+
+export function adopt(key, saved, kept, now, idle) {
+  const s = history.machines.get(key);
+  history.clock = Math.max(history.clock, saved.changed);
+  const takeResult = Boolean(kept) && (s?.read == null || kept.read > s.read);
+  const takeState = !s || saved.changed > s.changed;
+  const held = takeState ? { ...saved, turn: s?.turn ?? 0 } : s;
+  const clear = idle && held.turn === 0 && held.busy !== null;
+  if (!takeResult && !takeState && !clear) return false;
+  history.machines.set(key, {
+    ...held,
+    result: takeResult ? kept.result : s?.result ?? null,
+    bundle: takeResult ? bundle(kept.result, now) : s?.bundle ?? null,
+    read: takeResult ? kept.read : s?.read ?? null,
+    busy: clear ? null : held.busy,
+    changed: clear ? stamp(now) : held.changed,
+  });
+  history.version++;
+  return true;
 }
 
 export function settle(key, turn, outcome, now) {
@@ -72,10 +111,10 @@ export function settle(key, turn, outcome, now) {
   const unbroken = s.blocked != null && s.busy - s.finished <= (s.error ? RETRY_MS : BUSY_MS) + GAP_MS;
   const blocked = outcome.code === "busy" ? (unbroken ? s.blocked : now) : null;
   history.machines.set(key, outcome.ok
-    ? { ...s, busy: null, finished: now, error: null, blocked, result: outcome, bundle: bundle(outcome, now) }
+    ? { ...s, busy: null, finished: now, changed: stamp(now), error: null, blocked, result: outcome, read: now, bundle: bundle(outcome, now) }
     : blocked !== null
-      ? { ...s, busy: null, finished: now, blocked, error: now - blocked > SCAN_TIMEOUT_MS ? { code: "stuck", detail: null } : null }
-      : { ...s, busy: null, finished: now, blocked, error: { code: outcome.code, detail: outcome.detail ?? null } });
+      ? { ...s, busy: null, finished: now, changed: stamp(now), blocked, error: now - blocked > SCAN_TIMEOUT_MS ? { code: "stuck", detail: null } : null }
+      : { ...s, busy: null, finished: now, changed: stamp(now), blocked, error: { code: outcome.code, detail: outcome.detail ?? null } });
   history.version++;
   return true;
 }
@@ -239,11 +278,12 @@ function colorSlots(spentMaps) {
   return slots;
 }
 
-const reading = (s) => s?.busy != null || (s?.blocked != null && !s.error);
+const believed = (s, now, since, within) => now === null || s.turn !== 0 || (now - history.heard < HEARD_FOR_MS && now - since < within);
+const reading = (s, now) => (s?.busy != null && believed(s, now, s.busy, SCAN_TIMEOUT_MS + RETRY_MS)) || (s?.blocked != null && !s.error && believed(s, now, s.finished, RETRY_MS));
 
 const PARTIAL = new Set(["failed", "agent", "pending", "unavailable", "connecting", "scanning", "waiting"]);
 
-function noticesOf(list, extra) {
+function noticesOf(list, extra, now) {
   const notices = [];
   for (const m of list) {
     const s = history.machines.get(keyOf(m.name));
@@ -251,9 +291,10 @@ function noticesOf(list, extra) {
     const kept = Boolean(s?.result);
     if (m.name !== null && m.layout === "loading") notices.push({ kind: "connecting", machine });
     else if (m.name !== null && m.layout !== "ready") notices.push({ kind: "unavailable", machine, kept });
-    else if (reading(s)) notices.push({ kind: "scanning", machine, first: !kept });
+    else if (reading(s, now)) notices.push({ kind: "scanning", machine, first: !kept });
     else if (!s) notices.push({ kind: "waiting", machine });
     if (s?.error && s.busy == null) notices.push({ kind: "failed", machine, code: s.error.code, detail: s.error.detail, kept });
+    if (now !== null && kept && s.read !== null && now - s.read >= OLD_MS) notices.push({ kind: "saved", machine, when: since(s.read, now) });
     if (!s?.result) continue;
     for (const [agent, a] of Object.entries(s.result.agents)) {
       if (a.status === "partial" || a.status === "error") notices.push({ kind: "agent", machine, agent, status: a.status, code: a.error ?? null, count: a.unreadable ?? 0, path: a.paths?.[0] ?? null });
@@ -265,7 +306,7 @@ function noticesOf(list, extra) {
 
 const byCost = (a, b) => b.cost - a.cost || a.unpriced - b.unpriced || (a.key < b.key ? -1 : 1);
 
-export function summarize(list, days) {
+function projectsOf(list, days) {
   const key = `${history.version}|${days}|${JSON.stringify(list)}`;
   if (memo.key === key) return memo.value;
   const sources = list.map((m) => [keyOf(m.name), history.machines.get(keyOf(m.name))]).filter(([, s]) => s?.result);
@@ -298,12 +339,23 @@ export function summarize(list, days) {
   const ranked = [...projects.values()]
     .map((p) => ({ ...p, models: [...p.models.values()].sort(byCost) }))
     .sort((a, b) => b.cost - a.cost || b.seconds - a.seconds || (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
-  const busy = readable(list).filter((m) => reading(history.machines.get(keyOf(m.name)))).map((m) => m.name);
-  const notices = noticesOf(list, [...unpriced.values()]);
-  const complete = notices.every((n) => !PARTIAL.has(n.kind));
-  const value = { projects: ranked, top: ranked[0]?.cost ?? 0, read: sources.length > 0, complete, busy, notices };
+  const value = { projects: ranked, top: ranked[0]?.cost ?? 0, read: sources.length > 0, unpriced: [...unpriced.values()] };
   memo.key = key;
   memo.value = value;
+  return value;
+}
+
+const told = { key: null, base: null, value: null };
+
+export function summarize(list, days, now = null) {
+  const base = projectsOf(list, days);
+  const key = `${history.version}|${now === null ? "" : Math.floor(now / 60_000)}|${JSON.stringify(list)}`;
+  if (told.key === key && told.base === base) return told.value;
+  const busy = readable(list).filter((m) => reading(history.machines.get(keyOf(m.name)), now)).map((m) => m.name);
+  const notices = noticesOf(list, base.unpriced, now);
+  const complete = notices.every((n) => !PARTIAL.has(n.kind));
+  const value = { projects: base.projects, top: base.top, read: base.read, complete, busy, notices };
+  Object.assign(told, { key, base, value });
   return value;
 }
 

@@ -26,20 +26,34 @@ const stubs = {
     const builder = (ops) => { const b = { ops }; for (const k of ["move_to", "line_to", "add_polygon", "close", "dash_array"]) b[k] = (...a) => { ops.push([k, ...a]); return b; }; b.build = () => ({ ops }); return b; };
     export const PathBuilder = { stroke: (width) => builder([["stroke", width]]), fill: () => builder([["fill"]]) };`,
   "gpui-base": `${element} export const v_flex = () => make(); export const h_flex = () => make(); export const ScrollHandle = { new: () => globalThis.host.scrollHandle() };`,
-  herdr: ["exec", "readTextFile", "appHome", "machines", "checking", "settings", "theme", "window", "run", "layout", "props", "shared", "setShared", "nextCommand", "openOverlay", "closeOverlay"]
+  herdr: ["exec", "readTextFile", "writeTextFile", "home", "appHome", "machines", "checking", "settings", "theme", "window", "run", "layout", "props", "shared", "setShared", "nextCommand", "openOverlay", "closeOverlay"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
 export async function resolve(specifier, context, next) {
   if (Object.hasOwn(stubs, specifier)) return { url: "data:text/javascript," + encodeURIComponent(stubs[specifier]), shortCircuit: true };
-  return next(specifier, context);
+  const found = await next(specifier, context);
+  const instance = context.parentURL?.startsWith("file:") ? new URL(context.parentURL).search : "";
+  if (instance && specifier.startsWith(".") && found.url.startsWith("file:")) return { ...found, url: found.url.split("?")[0] + instance };
+  return found;
 }`;
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
-const { default: Usage } = await import("../mods/usage/main.js");
-const { REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, clock, heat } = await import("../mods/usage/usage.js");
+const { default: Usage, ABSENT_MS } = await import("../mods/usage/main.js");
+const { REFRESH_MS, TICK_MS, PROBE_TIMEOUT_MS, clock, heat, since } = await import("../mods/usage/usage.js");
 const { live } = await import("../mods/usage/window.js");
-const { reset: resetHistory, history, dayOf } = await import("../mods/usage/history.js");
+const { machineNotice } = await import("../mods/usage/accounts.js");
+const other = {
+  Usage: (await import("../mods/usage/main.js?instance=other")).default,
+  live: (await import("../mods/usage/window.js?instance=other")).live,
+  saved: await import("../mods/usage/saved.js?instance=other"),
+  history: await import("../mods/usage/history.js?instance=other"),
+};
+const { reset: resetHistory, history, dayOf, FRESH_MS } = await import("../mods/usage/history.js");
+const { noticeText } = await import("../mods/usage/projects.js");
+const savedMod = await import("../mods/usage/saved.js");
+const FOLDER = "/home/m/.cache/herdr-usage";
+const SAVED_FILE = `${FOLDER}/saved.json`;
 
 const SCRIPT = "#!/bin/sh\necho probe\n";
 const START = Date.parse("2026-11-29T12:00:00Z");
@@ -173,7 +187,7 @@ const FOUND = { claude: { status: "found", files: 1, older: false }, codex: { st
 const scanned = (rows, time = [], extra = {}) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 3, ok: true, host: "box", since: "2026-09-01", complete: true, agents: FOUND, rows, time, stats: { filesRead: 1, bytesRead: 1, pending: 0, ms: 5 }, ...extra }) });
 const answer = (accounts) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", os: "Darwin" }, generatedAt: "x", accounts }) });
 
-let scans, scanReplies, now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites, overlays, commands, scrolled, area, sharedValues;
+let disk, writes, savesFail, unpaired, cut, cutCalls, scans, scanReplies, now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites, overlays, commands, scrolled, area, sharedValues;
 
 function deferred() {
   let resolve, reject;
@@ -206,8 +220,18 @@ beforeEach(() => {
   scans = [];
   scanReplies = {};
   resetHistory();
+  other.history.reset();
+  for (const mod of [savedMod, other.saved]) clearSaved(mod);
+  disk = new Map();
+  writes = [];
+  savesFail = null;
+  unpaired = [];
+  cut = false;
+  cutCalls = [];
   live.copies.clear();
   live.windows.clear();
+  other.live.copies.clear();
+  other.live.windows.clear();
   globalThis.localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -215,6 +239,11 @@ beforeEach(() => {
   };
   globalThis.host = {
     exec: (command, args, options) => {
+      if (cut) {
+        cutCalls.push(["exec", args?.[2]]);
+        return Promise.reject(new Error("closed"));
+      }
+      if (args?.[2] === "usage-save") return Promise.resolve(saveStub(args.slice(3)));
       if (args?.[2] === "scan") {
         scans.push({ command, args, options });
         const reply = scanReplies[options?.on ?? ""] ?? scanned([]);
@@ -224,7 +253,18 @@ beforeEach(() => {
       const reply = replies[options?.on ?? ""] ?? answer([claude()]);
       return typeof reply === "function" ? reply() : Promise.resolve(reply);
     },
-    readTextFile: async (path) => (path === "/home/m/.config/herdr-app/mods/usage/probe.sh" ? SCRIPT : path === "/home/m/.config/herdr-app/mods/usage/scan.py" ? SCANNER : null),
+    readTextFile: async (path) => (path === "/home/m/.config/herdr-app/mods/usage/probe.sh" ? SCRIPT : path === "/home/m/.config/herdr-app/mods/usage/scan.py" ? SCANNER : disk.get(path) ?? null),
+    writeTextFile: async (path, text, expected) => {
+      if (cut) {
+        cutCalls.push(["writeTextFile", path]);
+        throw new Error("closed");
+      }
+      if ((disk.get(path) ?? null) !== expected) throw new Error("stale snapshot");
+      writes.push(path);
+      disk.set(path, text);
+      return null;
+    },
+    home: () => "/home/m",
     appHome: () => "/home/m/.config/herdr-app",
     machines: () => listed,
     checking: () => isChecking,
@@ -235,7 +275,7 @@ beforeEach(() => {
     layout: () => tree,
     props: () => given,
     shared: (key) => sharedStore.get(key),
-    setShared: (key, value) => { sharedWrites.push(key); sharedValues.push(JSON.stringify([key, value])); sharedStore.set(key, value); },
+    setShared: (key, value) => { if (cut) cutCalls.push(["setShared", key]); sharedWrites.push(key); sharedValues.push(JSON.stringify([key, value])); sharedStore.set(key, value); },
     nextCommand: () => new Promise((resolve) => commands.push(resolve)),
     openOverlay: (spec) => { overlays.push(spec); return `overlay-${overlays.length}`; },
     closeOverlay: (id) => { overlays.push({ closed: id }); return null; },
@@ -248,10 +288,58 @@ beforeEach(() => {
   };
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await savedMod.settled();
+  await other.saved.settled();
+  assert.deepEqual(unpaired, [], "saved.json named a history read whose file was not there");
   Date.now = realNow;
   delete globalThis.window;
 });
+
+function clearSaved(mod) {
+  mod.saved.limits = Object.create(null);
+  mod.saved.blocks = Object.create(null);
+  mod.saved.own = null;
+  mod.saved.written = 0;
+  mod.restored.clear();
+  mod.onDisk.clear();
+}
+
+function saveStub([folder, draft, path]) {
+  if (folder !== FOLDER) return { code: 1, stdout: "", stderr: "wrong folder" };
+  if (draft === undefined) return { code: 0, stdout: "", stderr: "" };
+  if (path === undefined) {
+    disk.delete(draft);
+    return { code: 0, stdout: "", stderr: "" };
+  }
+  if (savesFail && savesFail(path)) {
+    disk.delete(draft);
+    return { code: 1, stdout: "", stderr: "no room" };
+  }
+  if (!disk.has(draft)) return { code: 1, stdout: "", stderr: "no draft" };
+  disk.set(path, disk.get(draft));
+  disk.delete(draft);
+  if (path === SAVED_FILE) {
+    for (const [key, st] of Object.entries(JSON.parse(disk.get(path)).history)) {
+      const file = disk.get(`${FOLDER}/${savedMod.resultName(key)}`);
+      let read = null;
+      try {
+        read = JSON.parse(file).read;
+      } catch {
+        read = null;
+      }
+      if (st.read !== null && (read === null || read < st.read)) unpaired.push({ key, read: st.read });
+    }
+  }
+  return { code: 0, stdout: "", stderr: "" };
+}
+
+const savedFile = () => JSON.parse(disk.get(SAVED_FILE));
+const flushed = async (cx) => {
+  await savedMod.settled();
+  await other.saved.settled();
+  if (cx) await cx.settle();
+};
 
 function sidebar(id) {
   return {
@@ -520,10 +608,21 @@ test("a rate-limited account keeps its figures and says when it is tried again",
   assert.equal(calls.length, 3);
 });
 
+const restart = async () => {
+  await flushed();
+  resetHistory();
+  clearSaved(savedMod);
+  live.copies.clear();
+  commands.length = 0;
+  given = {};
+};
+
 test("a restart shows the saved figures and waits out the 15 minutes before asking again", async () => {
   await start();
-  const saved = JSON.parse(store.get("machines"));
-  assert.equal(saved[""].busy, undefined);
+  await flushed();
+  assert.equal(savedFile().limits[""].busy, false);
+  assert.equal(store.has("machines"), false);
+  await restart();
   now += 60_000;
   calls = [];
   const { view } = await start();
@@ -531,11 +630,58 @@ test("a restart shows the saved figures and waits out the 15 minutes before aski
   assert.match(shown(view), /Acme Inc[\s\S]*43%/);
 });
 
-test("saved state that is not readable is dropped, and the mod asks again", async () => {
-  store.set("machines", "{not json");
+test("figures saved in local storage by an earlier version show after the update, move to the saved file and leave local storage", async () => {
   await start();
-  assert.equal(calls.length, 1);
+  await flushed();
+  const kept = savedFile().limits;
+  await restart();
+  disk.clear();
+  store.set("machines", JSON.stringify(kept));
+  now += 60_000;
+  calls = [];
+  const { view } = await start();
+  await flushed();
+  assert.equal(calls.length, 0);
+  assert.match(shown(view), /Acme Inc[\s\S]*43%/);
+  assert.deepEqual(Object.keys(savedFile().limits), [""]);
+  assert.equal(store.has("machines"), false);
 });
+
+for (const [what, text] of [
+  ["cut off", (good) => good.slice(0, good.length / 2)],
+  ["from another version", (good) => JSON.stringify({ ...JSON.parse(good), version: 0 })],
+  ["from a newer version", (good) => JSON.stringify({ ...JSON.parse(good), version: 2 })],
+  ["written in the future", (good) => JSON.stringify({ ...JSON.parse(good), written: now + 86_400_000 })],
+  ["with a check in the future", (good) => {
+    const file = JSON.parse(good);
+    file.limits[""].attempt = now + 86_400_000;
+    return JSON.stringify(file);
+  }],
+  ["with an account in another form", (good) => {
+    const file = JSON.parse(good);
+    file.limits[""].accounts = [{ agent: "claude" }];
+    return JSON.stringify(file);
+  }],
+  ["not JSON", () => "{not json"],
+]) {
+  test(`saved figures ${what} count as nothing saved: the block asks at once and the window waits for it`, async () => {
+    await start();
+    await flushed();
+    const good = disk.get(SAVED_FILE);
+    await restart();
+    disk.set(SAVED_FILE, text(good));
+    calls = [];
+    const reply = deferred();
+    replies[""] = () => reply.promise;
+    await start();
+    assert.equal(calls.length, 1);
+    const { view } = openWin();
+    pick(view, context(), "limits");
+    assert.deepEqual(flat(byId(view, "win-notices")), [machineNotice({ name: null }, { busy: true }).text]);
+    reply.resolve(answer([claude()]));
+    await flushed();
+  });
+}
 
 test("a hidden window runs no probe until it shows again", async () => {
   visible = false;
@@ -2345,21 +2491,27 @@ test("closing the window, switching tabs or changing the range during a scan thr
   pick(again.view, again.cx, "limits");
 });
 
-test("a scan the block lost when it closed holds the machine until the scan's time is up, then a new one may start", async () => {
+test("a block that closes during a scan leaves the machine not reading, and the next block copy may read it at once", async () => {
   const { block, win } = await projects();
   scanReplies[""] = () => new Promise(() => {});
   await deliver(block);
+  assert.ok(spins(byId(win.view, "proj-notices")));
   await block.view.close();
-  now += 300_000;
-  minute(win);
+  await flushed();
+  assert.equal(savedFile().history[""].busy, null);
+  assert.deepEqual(savedFile().blocks, {});
+  assert.ok(!spins(win.view.render().node));
   block.view.tick(block.cx);
   await block.cx.settle();
   assert.equal(scans.length, 1);
-  now += 60_000;
+  scanReplies[""] = scanned([crow({ input: 1e6 })]);
+  given = {};
+  const next = await start();
   minute(win);
-  block.view.tick(block.cx);
-  await block.cx.settle();
+  next.view.tick(next.cx);
+  await flushed(next.cx);
   assert.equal(scans.length, 2);
+  assert.deepEqual(cards(win.view), ["shop"]);
   pick(win.view, win.cx, "limits");
 });
 
@@ -2548,10 +2700,11 @@ test("the change count rises when a scan starts and again when it settles", asyn
   const count = () => sharedWrites.filter((k) => k === "usage.changed").length;
   const before = count();
   await deliver(block);
-  assert.equal(count(), before + 1);
+  const started = count();
+  assert.ok(started > before);
   running.resolve(scanned([crow({ input: 1 })]));
-  await block.cx.settle();
-  assert.equal(count(), before + 2);
+  await flushed(block.cx);
+  assert.ok(count() > started);
   pick(win.view, win.cx, "limits");
 });
 
@@ -2793,15 +2946,19 @@ test("Enter or Space on a focused tab chooses it", async () => {
 
 test("the block shares only a change count for the window, and only when its figures change", async () => {
   const { view: block, cx } = await start();
+  const count = sharedStore.get("usage.changed");
+  const writes = sharedWrites.length;
   block.render();
   block.render();
-  assert.deepEqual(sharedWrites.filter((key) => key === "usage.changed"), ["usage.changed"]);
-  assert.equal(sharedStore.get("usage.changed"), 1);
+  assert.ok(count > 0);
+  assert.deepEqual(sharedWrites.slice(writes).filter((key) => key === "usage.changed"), []);
   replies[""] = answer([claude({ label: "Other" })]);
   call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
   await cx.settle();
+  const later = sharedStore.get("usage.changed");
+  assert.ok(later > count);
   block.render();
-  assert.equal(sharedStore.get("usage.changed"), 2);
+  assert.equal(sharedStore.get("usage.changed"), later);
   assert.equal(sharedStore.has("usage.state"), false);
 });
 
@@ -2874,8 +3031,9 @@ test("with two copies of the block, the window shows the newer figures whichever
   pick(view, context(), "limits");
   assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "70%"]);
   await newer.view.close();
-  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "43%"]);
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "70%"]);
   await older.view.close();
+  assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "70%"]);
 });
 
 test("after a good check and then a failed one for the same account, Limits keeps the old figures, the plan and the account's reason", async () => {
@@ -3005,13 +3163,649 @@ test("no email, label, organization, folder or machine name is ever written to s
   block.tick(cx, true);
   await cx.settle();
   block.render();
+  scanReplies.studio = scanned([crow({ project: "/Users/m/Developer/secret-shop", input: 1e6 })]);
   const { view } = openWin();
+  pick(view, context(), "projects");
+  view.render();
+  commands.shift()("scan");
+  await flushed(cx);
+  assert.deepEqual(cards(view), ["secret-shop"]);
+  const far = await openOther();
+  pick(far.view, far.cx, "projects");
+  assert.deepEqual(cards(far.view), ["secret-shop"]);
   pick(view, context(), "limits");
   const drawn = flat(view.render().node).join("\n");
-  const secrets = ["m@example.com", "Acme Inc", "studio", "remote-coder", "remotecoder@example.com"];
-  for (const secret of secrets) assert.ok(drawn.includes(secret), `the window does not show ${secret}`);
+  for (const secret of ["m@example.com", "Acme Inc", "studio", "remote-coder", "remotecoder@example.com"]) assert.ok(drawn.includes(secret), `the window does not show ${secret}`);
+  const secrets = ["m@example.com", "Acme Inc", "studio", "remote-coder", "remotecoder@example.com", "secret-shop"];
   assert.deepEqual([...new Set(sharedValues.map((v) => JSON.parse(v)[0]))].sort(), ["usage.changed", "usage.rings"]);
-  for (const value of sharedValues) for (const secret of [...secrets, "/Users/m"]) assert.ok(!value.includes(secret), `${secret} reached shared state: ${value}`);
+  for (const value of [...sharedValues, ...store.values()]) for (const secret of [...secrets, "/Users/m"]) assert.ok(!value.includes(secret), `${secret} reached shared state or local storage: ${value}`);
+});
+
+const CHECKING = machineNotice({ name: null }, { busy: true }).text;
+const NOT_CHECKED = machineNotice({ name: null }, undefined).text;
+const FIRST_READ = noticeText({ kind: "scanning", machine: null, first: true }, false).text;
+const headlessBlock = async () => {
+  const keep = given;
+  given = { headless: true };
+  const block = await start({ expanded: false });
+  given = keep;
+  return block;
+};
+const limitsOf = (view) => {
+  pick(view, context(), "limits");
+  return { notices: byId(view, "win-notices"), first: byId(view, "win-usage-local:a0-l0") };
+};
+const percentOf = (view) => flat(limitsOf(view).first).slice(1, 2)[0];
+const openOther = async () => {
+  const keep = given;
+  given = { part: "window", overlay: "overlay-9" };
+  const view = new other.Usage();
+  const cx = context();
+  view.init({}, cx);
+  given = keep;
+  await cx.settle();
+  return { view, cx };
+};
+const redraw = async (win) => {
+  win.view.render(win.cx);
+  await win.cx.settle();
+};
+const fresherReply = () => answer([claude({ usage: { ...claude().usage, limits: claude().usage.limits.map((l, i) => (i === 0 ? { ...l, usedPercent: 70 } : l)) } })]);
+const notices = (view, id) => flat(byId(view, id) ?? { kids: [] }).join("\n");
+
+async function savedEverything() {
+  scanReplies[""] = scanned([crow({ input: 1e6 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  await flushed(block.cx);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  await win.view.close();
+  await block.view.close();
+  await flushed();
+  await restart();
+  calls = [];
+  scans = [];
+  resized = [];
+}
+
+test("after a restart, a window on another instance of the modules shows Limits, Projects and Trends from the saved files, with no check and no read", async () => {
+  await savedEverything();
+  now += 60_000;
+  const win = await openOther();
+  assert.equal(percentOf(win.view), "43%");
+  assert.equal(limitsOf(win.view).notices, null);
+  pick(win.view, win.cx, "projects");
+  assert.deepEqual(cards(win.view), ["shop"]);
+  pick(win.view, win.cx, "trends");
+  assert.notEqual(byId(win.view, "trend-total"), null);
+  assert.equal(calls.length, 0);
+  assert.equal(scans.length, 0);
+  assert.equal(win.cx.timers.some((x) => x.ms === TICK_MS), false);
+  pick(win.view, win.cx, "limits");
+});
+
+test("after a reload, a window that starts before the block shows the saved figures at once, and the block then starts no check and no read of fresh figures", async () => {
+  await savedEverything();
+  now += 60_000;
+  const win = openWin();
+  await win.cx.settle();
+  assert.equal(percentOf(win.view), "43%");
+  pick(win.view, win.cx, "projects");
+  assert.deepEqual(cards(win.view), ["shop"]);
+  given = {};
+  const block = await start();
+  await deliver(block);
+  block.view.tick(block.cx);
+  await flushed(block.cx);
+  assert.equal(calls.length, 0);
+  assert.equal(scans.length, 0);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("old saved figures say from when they are, in Limits and in Projects, and fresh ones say nothing of it", async () => {
+  await savedEverything();
+  const { cx } = await openOther();
+  assert.equal(cx.timers.some((x) => x.ms === TICK_MS), false);
+  const fresh = await openOther();
+  assert.equal(limitsOf(fresh.view).notices, null);
+  pick(fresh.view, fresh.cx, "projects");
+  assert.equal(byId(fresh.view, "proj-notices"), null);
+  now += 2 * REFRESH_MS;
+  const old = await openOther();
+  const at = since(START, now);
+  pick(old.view, old.cx, "limits");
+  assert.ok(notices(old.view, "win-notices").includes(at));
+  pick(old.view, old.cx, "projects");
+  assert.ok(notices(old.view, "proj-notices").includes(at));
+  assert.deepEqual(cards(old.view), ["shop"]);
+  pick(old.view, old.cx, "limits");
+});
+
+test("after a restart, a read starts only when the saved history is older than the refresh time, and the window starts no check of the vendors", async () => {
+  await savedEverything();
+  now += FRESH_MS - 60_000;
+  const block = await start();
+  const win = await openOther();
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  await deliver(block);
+  assert.equal(scans.length, 0);
+  now += 60_000;
+  minute(win);
+  assert.ok(wakes() > 0);
+  await deliver(block);
+  assert.equal(scans.length, 1);
+  assert.equal(calls.length, 0);
+  await flushed(block.cx);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a refresh behind saved figures is quiet: Projects keeps its cards with no first-read line, and Limits keeps its figures with no checking line", async () => {
+  await savedEverything();
+  now += 2 * REFRESH_MS;
+  const probe = deferred();
+  replies[""] = () => probe.promise;
+  const read = deferred();
+  scanReplies[""] = () => read.promise;
+  const block = await start();
+  assert.equal(calls.length, 1);
+  const win = await openOther();
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  await deliver(block);
+  assert.equal(scans.length, 1);
+  await flushed();
+  await redraw(win);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  assert.ok(!notices(win.view, "proj-notices").includes(FIRST_READ));
+  assert.ok(spins(byId(win.view, "proj-notices")));
+  assert.equal(percentOf(win.view), "43%");
+  assert.ok(!notices(win.view, "win-notices").includes(CHECKING));
+  probe.resolve(fresherReply());
+  read.resolve(scanned([crow({ input: 1e6 }), crow({ project: "/r/new", input: 9e6 })]));
+  await flushed(block.cx);
+  await redraw(win);
+  assert.equal(percentOf(win.view), "70%");
+  assert.equal(limitsOf(win.view).notices, null);
+  pick(win.view, win.cx, "projects");
+  assert.deepEqual(cards(win.view), ["new", "shop"]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a machine with nothing saved shows the first-read line in a window on another instance while the block reads it", async () => {
+  const block = await start();
+  const win = await openOther();
+  const read = deferred();
+  scanReplies[""] = () => read.promise;
+  pick(win.view, win.cx, "projects");
+  win.view.render();
+  await deliver(block);
+  await flushed();
+  await redraw(win);
+  assert.ok(notices(win.view, "proj-notices").includes(FIRST_READ));
+  read.resolve(scanned([crow({ input: 1e6 })]));
+  await flushed(block.cx);
+  await redraw(win);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  assert.equal(byId(win.view, "proj-notices"), null);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a new check reaches an open window on another instance by itself, and its Projects tab gets the block to read", async () => {
+  const { view: block, cx } = await headlessBlock();
+  const win = await openOther();
+  assert.equal(percentOf(win.view), "43%");
+  now += 60_000;
+  replies[""] = fresherReply();
+  block.tick(cx, true);
+  await flushed(cx);
+  await redraw(win);
+  assert.equal(percentOf(win.view), "70%");
+  scanReplies[""] = scanned([crow({ input: 1e6 })]);
+  resized = [];
+  pick(win.view, win.cx, "projects");
+  assert.equal(wakes(), 1);
+  commands.shift()("scan");
+  await flushed(cx);
+  assert.equal(scans.length, 1);
+  await redraw(win);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a window on another instance says a check is coming for a machine with nothing saved while a block runs, and that it is not checked yet once no block runs", async () => {
+  assert.notEqual(CHECKING, NOT_CHECKED);
+  visible = false;
+  const { view: block } = await headlessBlock();
+  visible = true;
+  assert.equal(calls.length, 0);
+  await flushed();
+  const win = await openOther();
+  assert.deepEqual(flat(limitsOf(win.view).notices), [CHECKING]);
+  await block.close();
+  await flushed();
+  await redraw(win);
+  assert.deepEqual(flat(limitsOf(win.view).notices), [NOT_CHECKED]);
+});
+
+test("a block that closes during a check leaves no checking line behind, also when the check ends after it closed", async () => {
+  const reply = deferred();
+  replies[""] = () => reply.promise;
+  const { view: block, cx } = await headlessBlock();
+  await flushed();
+  assert.equal(savedFile().limits[""].busy, true);
+  await block.close();
+  reply.resolve(answer([claude()]));
+  await flushed(cx);
+  assert.equal(savedFile().limits[""].busy, false);
+  assert.equal(savedFile().limits[""].at, undefined);
+  const win = await openOther();
+  assert.deepEqual(flat(limitsOf(win.view).notices), [NOT_CHECKED]);
+});
+
+for (const [what, damage] of [
+  ["cut off", (file) => file.slice(0, file.length / 2)],
+  ["from another version", (file) => JSON.stringify({ ...JSON.parse(file), version: 2 })],
+  ["for another machine", (file) => JSON.stringify({ ...JSON.parse(file), key: "studio" })],
+  ["read in the future", (file) => JSON.stringify({ ...JSON.parse(file), read: now + 86_400_000 })],
+  ["with rows in another form", (file) => {
+    const data = JSON.parse(file);
+    data.result.rows = [["2026-11-29", "claude"]];
+    return JSON.stringify(data);
+  }],
+]) {
+  test(`a saved history ${what} counts as none: Projects shows the first-read line and no cards while the block reads`, async () => {
+    await savedEverything();
+    const path = `${FOLDER}/${savedMod.resultName("")}`;
+    disk.set(path, damage(disk.get(path)));
+    const read = deferred();
+    scanReplies[""] = () => read.promise;
+    const block = await start();
+    const win = await openOther();
+    pick(win.view, win.cx, "projects");
+    win.view.render();
+    await deliver(block);
+    assert.equal(scans.length, 1);
+    await flushed();
+    await redraw(win);
+    assert.deepEqual(cards(win.view), []);
+    assert.ok(notices(win.view, "proj-notices").includes(FIRST_READ));
+    read.resolve(scanned([crow({ input: 1e6 })]));
+    await flushed(block.cx);
+    pick(win.view, win.cx, "limits");
+  });
+}
+
+test("the saved files hold no token, prompt or reply, the history is stored in short form, and a file past the read limit is not written", async () => {
+  await savedEverything();
+  const result = JSON.parse(disk.get(`${FOLDER}/${savedMod.resultName("")}`));
+  assert.deepEqual(result.result.projects, ["/Users/m/Developer/shop"]);
+  assert.ok(Array.isArray(result.result.rows[0]));
+  const back = savedMod.parseResult(result, "", now).result;
+  assert.deepEqual(back.rows, [crow({ input: 1e6 })]);
+  const timed = { ...back, time: [{ day: dayOf(START), agent: "claude", project: "/r/other", seconds: 90 }] };
+  assert.deepEqual(savedMod.decode(savedMod.encode(timed)).time, timed.time);
+  for (const text of disk.values()) assert.ok(!/token"|prompt|"reply|"message"|Bearer/i.test(text), text.slice(0, 200));
+  assert.equal(savedMod.bytes("aé€😀"), 1 + 2 + 3 + 4);
+  writes = [];
+  assert.equal(await savedMod.queue("big.json", () => "x".repeat(savedMod.LIMIT_BYTES + 1)), false);
+  assert.deepEqual(writes, []);
+  assert.equal(disk.has(`${FOLDER}/big.json`), false);
+});
+
+test("a saved file is in a folder only the user can open before it exists, is readable by the user only, and leaves no draft behind", async () => {
+  const { mkdtemp, mkdir, writeFile, readFile, readdir, stat, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { execFile } = await import("node:child_process");
+  const root = await mkdtemp(`${tmpdir()}/usage-saved-`);
+  try {
+    await mkdir(`${root}/.cache/herdr-usage`, { recursive: true, mode: 0o755 });
+    const modes = [];
+    const fake = globalThis.host;
+    globalThis.host = {
+      ...fake,
+      home: () => root,
+      writeTextFile: async (path, text) => {
+        modes.push((await stat(`${root}/.cache/herdr-usage`)).mode & 0o777);
+        await writeFile(path, text, { flag: "wx", mode: 0o644 });
+        return null;
+      },
+      readTextFile: async (path) => readFile(path, "utf8").catch(() => null),
+      exec: (command, args) => new Promise((resolve) => execFile(command, args, (e, stdout, stderr) => resolve({ code: e ? e.code ?? 1 : 0, stdout, stderr }))),
+    };
+    assert.equal(await savedMod.queue(savedMod.SAVED, () => "{\"secret\":1}"), true);
+    assert.deepEqual(modes, [0o700]);
+    assert.equal((await stat(`${root}/.cache/herdr-usage`)).mode & 0o777, 0o700);
+    assert.equal((await stat(`${root}/.cache/herdr-usage/${savedMod.SAVED}`)).mode & 0o777, 0o600);
+    assert.equal(await readFile(`${root}/.cache/herdr-usage/${savedMod.SAVED}`, "utf8"), "{\"secret\":1}");
+    assert.equal(await savedMod.queue(savedMod.SAVED, () => "{\"secret\":2}"), true);
+    assert.deepEqual(await readdir(`${root}/.cache/herdr-usage`), [savedMod.SAVED]);
+    assert.equal((await stat(`${root}/.cache/herdr-usage/${savedMod.SAVED}`)).mode & 0o777, 0o600);
+    await rm(`${root}/.cache/herdr-usage`, { recursive: true });
+    assert.equal(await savedMod.queue(savedMod.SAVED, () => "{\"secret\":3}"), true);
+    assert.deepEqual(modes, [0o700, 0o700, 0o700]);
+    assert.equal((await stat(`${root}/.cache/herdr-usage/${savedMod.SAVED}`)).mode & 0o777, 0o600);
+    globalThis.host = fake;
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+const resultPath = (key = "") => `${FOLDER}/${savedMod.resultName(key)}`;
+const fileRead = (key = "") => JSON.parse(disk.get(resultPath(key))).read;
+
+test("saved.json names a new history read only once its file is in place, so a window never pairs a read with other figures and ends on the newest", async () => {
+  scanReplies[""] = scanned([crow({ input: 1e6 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  await flushed(block.cx);
+  const first = fileRead();
+  const far = await openOther();
+  pick(far.view, far.cx, "projects");
+  assert.deepEqual(cards(far.view), ["shop"]);
+  savesFail = (path) => path === resultPath();
+  now += FRESH_MS;
+  scanReplies[""] = scanned([crow({ input: 1e6 }), crow({ project: "/r/new", input: 9e6 })]);
+  minute(win);
+  block.view.tick(block.cx);
+  await flushed(block.cx);
+  assert.equal(scans.length, 2);
+  assert.equal(fileRead(), first);
+  assert.equal(savedFile().history[""].read, first);
+  await redraw(far);
+  assert.deepEqual(cards(far.view), ["shop"]);
+  savesFail = null;
+  now += FRESH_MS;
+  minute(win);
+  block.view.tick(block.cx);
+  await flushed(block.cx);
+  assert.equal(scans.length, 3);
+  assert.equal(savedFile().history[""].read, now);
+  await redraw(far);
+  assert.deepEqual(cards(far.view), ["new", "shop"]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("close waits for its save: right after it resolves the file names no running check and no running block, and nothing issued later reaches Herdr", async () => {
+  const probe = deferred();
+  replies[""] = () => probe.promise;
+  const read = deferred();
+  scanReplies[""] = () => read.promise;
+  const { block, win } = await projects();
+  await deliver(block);
+  await block.view.close();
+  assert.equal(savedFile().limits[""].busy, false);
+  assert.equal(savedFile().history[""].busy, null);
+  assert.deepEqual(savedFile().blocks, {});
+  const before = new Map(disk);
+  cut = true;
+  probe.resolve(answer([claude()]));
+  read.resolve(scanned([crow({ input: 1e6 })]));
+  await flushed(block.cx);
+  cut = false;
+  assert.deepEqual(cutCalls, []);
+  assert.deepEqual([...disk], [...before]);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a window stops trusting a running block and running checks and reads once the block has not been heard of for long, as after a crash", async () => {
+  const probe = deferred();
+  replies[""] = () => probe.promise;
+  const read = deferred();
+  scanReplies[""] = () => read.promise;
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies.studio = answer([codex()]);
+  const { block } = await projects();
+  await deliver(block);
+  await flushed();
+  const crashed = new Map(disk);
+  await restart();
+  disk = crashed;
+  const fresh = await openOther();
+  pick(fresh.view, fresh.cx, "limits");
+  assert.ok(notices(fresh.view, "win-notices").includes(CHECKING));
+  pick(fresh.view, fresh.cx, "projects");
+  assert.ok(notices(fresh.view, "proj-notices").includes(FIRST_READ));
+  now += savedMod.ALIVE_MS;
+  const late = await openOther();
+  pick(late.view, late.cx, "limits");
+  assert.ok(!notices(late.view, "win-notices").includes(CHECKING));
+  assert.ok(notices(late.view, "win-notices").includes(NOT_CHECKED));
+  pick(late.view, late.cx, "projects");
+  assert.ok(!notices(late.view, "proj-notices").includes(FIRST_READ));
+  pick(late.view, late.cx, "limits");
+  probe.resolve(answer([claude()]));
+  read.resolve(scanned([]));
+});
+
+test("a running block keeps a window's trust with a small save every two minutes, also while Herdr is hidden", async () => {
+  const { view: block, cx } = await headlessBlock();
+  await flushed();
+  const count = () => writes.filter((p) => p.startsWith(SAVED_FILE)).length;
+  const first = count();
+  visible = false;
+  for (let t = 0; t < savedMod.HEARD_MS; t += TICK_MS) {
+    now += TICK_MS;
+    block.tick(cx);
+  }
+  await flushed(cx);
+  assert.equal(count(), first + 1);
+  now += savedMod.ALIVE_MS - savedMod.HEARD_MS;
+  const win = await openOther();
+  assert.equal(calls.length, 1);
+  assert.equal(limitsOf(win.view).notices !== null && notices(win.view, "win-notices").includes(NOT_CHECKED), false);
+});
+
+test("a block closing on one instance leaves a block running on another named in the file", async () => {
+  const keep = given;
+  given = { headless: true };
+  const far = new other.Usage();
+  const farCx = context();
+  far.init({}, farCx);
+  await flushed(farCx);
+  given = keep;
+  const near = await headlessBlock();
+  await flushed();
+  assert.equal(Object.keys(savedFile().blocks).length, 2);
+  await near.view.close();
+  assert.deepEqual(Object.values(savedFile().blocks), [now]);
+  live.copies.clear();
+  const win = await openOther();
+  pick(win.view, win.cx, "limits");
+  await far.close();
+});
+
+test("Limits says the age of kept figures when the machine's check failed, it is unreachable or still connecting, and when one account kept its figures on a healthy machine", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "down", layout: "ready" }, { name: "boot", layout: "ready" }];
+  replies.down = answer([codex()]);
+  replies.boot = answer([opencode()]);
+  const { view: block, cx } = await headlessBlock();
+  await flushed();
+  now += 60_000;
+  replies[""] = { code: 1, stdout: "", stderr: "boom\n" };
+  block.tick(cx, true);
+  await flushed(cx);
+  listed = [{ name: null, layout: "ready" }, { name: "down", layout: "unavailable" }, { name: "boot", layout: "loading" }];
+  const win = await openOther();
+  const lines = flat(limitsOf(win.view).notices);
+  assert.equal(lines.length, 3);
+  for (const [i, key] of ["", "down", "boot"].entries()) assert.ok(lines[i].includes(since(savedFile().limits[key].at, now)), lines[i]);
+  listed = [{ name: null, layout: "ready" }];
+  replies[""] = answer([claude({ usage: { ok: false, error: "rate-limited", message: "m", retryAfter: 60 } })]);
+  now += 60_000;
+  block.tick(cx, true);
+  await flushed(cx);
+  await redraw(win);
+  pick(win.view, win.cx, "limits");
+  assert.equal(limitsOf(win.view).notices, null);
+  assert.ok(flat(byId(win.view, "win-usage-local:a0-kept")).join("").includes(since(START, now)));
+  await block.close();
+});
+
+for (const [what, damage] of [
+  ["an account that is null", (file) => { file.limits[""].accounts = [null]; }],
+  ["a limit that is null", (file) => { file.limits[""].accounts[0].usage.limits = [null]; }],
+  ["kept figures with an empty usage", (file) => { file.limits[""].accounts[0].usage = { ok: false, error: "x", message: "m" }; file.limits[""].accounts[0].kept = { usage: {}, at: START, plan: null }; }],
+  ["a limit with no percent", (file) => { delete file.limits[""].accounts[0].usage.limits[0].usedPercent; }],
+  ["a machine named __proto__", (file) => { file.limits = JSON.parse(`{"__proto__": ${JSON.stringify(file.limits[""])}, "": ${JSON.stringify(file.limits[""])}}`); }],
+]) {
+  test(`saved figures with ${what} never stop a draw and change no prototype`, async () => {
+    await start();
+    await flushed();
+    const file = savedFile();
+    damage(file);
+    await restart();
+    disk.set(SAVED_FILE, JSON.stringify(file));
+    const win = await openOther();
+    for (const tab of ["limits", "projects", "trends"]) {
+      pick(win.view, win.cx, tab);
+      win.view.render();
+    }
+    assert.equal(Object.getPrototypeOf(other.saved.saved.limits), null);
+    assert.equal(Object.prototype.accounts, undefined);
+    pick(win.view, win.cx, "limits");
+  });
+}
+
+test("a reload during a first check does not hold back the next block, while a wait a vendor asked for still counts", async () => {
+  replies[""] = () => new Promise(() => {});
+  await start();
+  await flushed();
+  assert.equal(savedFile().limits[""].busy, true);
+  await restart();
+  calls = [];
+  replies[""] = answer([claude({ usage: { ok: false, error: "rate-limited", message: "m", retryAfter: 3600 } })]);
+  const next = await start();
+  assert.equal(calls.length, 1);
+  await flushed(next.cx);
+  await restart();
+  calls = [];
+  now += REFRESH_MS;
+  const third = await start();
+  assert.equal(calls.length, 0);
+  now += 3600_000;
+  third.view.tick(third.cx);
+  await flushed(third.cx);
+  assert.equal(calls.length, 1);
+});
+
+test("a write that fails while the figures move out of local storage keeps them there until a write succeeds", async () => {
+  await start();
+  await flushed();
+  const kept = savedFile().limits;
+  await restart();
+  disk.clear();
+  store.set("machines", JSON.stringify(kept));
+  savesFail = () => true;
+  const { view, cx } = await start();
+  await flushed(cx);
+  assert.equal(store.has("machines"), true);
+  assert.equal(disk.has(SAVED_FILE), false);
+  assert.equal([...disk.keys()].some((k) => k.endsWith(".tmp")), false);
+  savesFail = null;
+  view.save();
+  await flushed(cx);
+  assert.equal(store.has("machines"), false);
+  assert.ok(savedFile().limits[""]);
+});
+
+test("writes to one file that overlap land one after another, the newest last, and each write makes the folder private first", async () => {
+  const order = [];
+  const fake = globalThis.host.exec;
+  let folderSteps = 0;
+  globalThis.host.exec = (command, args, options) => {
+    if (args?.[2] === "usage-save" && args.length === 4) folderSteps++;
+    if (args?.[2] === "usage-save" && args.length === 6) order.push(disk.get(args[4]));
+    return fake(command, args, options);
+  };
+  const results = await Promise.all([1, 2, 3].map((n) => savedMod.queue("order.json", () => `{"n":${n}}`)));
+  globalThis.host.exec = fake;
+  assert.deepEqual(results, [true, true, true]);
+  assert.deepEqual(order, ['{"n":1}', '{"n":2}', '{"n":3}']);
+  assert.equal(disk.get(`${FOLDER}/order.json`), '{"n":3}');
+  assert.equal(folderSteps, 3);
+});
+
+test("Trends says the age of old saved figures", async () => {
+  await savedEverything();
+  now += 2 * FRESH_MS;
+  const win = await openOther();
+  pick(win.view, win.cx, "trends");
+  assert.ok(notices(win.view, "trend-notices").includes(since(START, now)));
+  assert.notEqual(byId(win.view, "trend-total"), null);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a window on old saved figures with no block running starts no check and no read", async () => {
+  await savedEverything();
+  writes = [];
+  now += 2 * REFRESH_MS;
+  const win = await openOther();
+  for (const tab of ["limits", "projects", "trends"]) pick(win.view, win.cx, tab);
+  minute(win);
+  await flushed(win.cx);
+  assert.equal(calls.length, 0);
+  assert.equal(scans.length, 0);
+  assert.deepEqual(writes, []);
+  pick(win.view, win.cx, "limits");
+});
+
+test("token, prompt and reply fields in a probe answer or a scanner answer reach no saved file", async () => {
+  const secret = "sk-secret-token-1234";
+  const leaky = { ...claude(), token: secret, prompt: secret, reply: secret, usage: { ...claude().usage, accessToken: secret } };
+  replies[""] = { code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", token: secret }, generatedAt: "x", token: secret, accounts: [leaky] }) };
+  scanReplies[""] = { code: 0, stderr: "", stdout: JSON.stringify({
+    version: 3, ok: true, host: "box", since: "2026-09-01", complete: true, prompt: secret,
+    agents: { ...FOUND, claude: { ...FOUND.claude, token: secret, reply: { text: secret } } },
+    rows: [{ ...crow({ input: 1e6 }), prompt: secret }], time: [], stats: { filesRead: 1, bytesRead: 1, pending: 0, ms: 5, prompt: secret },
+  }) };
+  const { block, win } = await projects();
+  await deliver(block);
+  await flushed(block.cx);
+  assert.deepEqual(cards(win.view), ["shop"]);
+  assert.ok(disk.size >= 2);
+  for (const [path, text] of disk) assert.ok(!text.includes(secret), `${path} holds the secret`);
+  pick(win.view, win.cx, "limits");
+});
+
+test("a draft left by a failed move is removed", async () => {
+  savesFail = () => true;
+  assert.equal(await savedMod.queue("x.json", () => "{}"), false);
+  assert.deepEqual([...disk.keys()], []);
+  const fake = globalThis.host.exec;
+  globalThis.host.exec = (command, args, options) => (args?.[2] === "usage-save" && args.length === 6 ? Promise.reject(new Error("gone")) : fake(command, args, options));
+  savesFail = null;
+  assert.equal(await savedMod.queue("x.json", () => "{}"), false);
+  globalThis.host.exec = fake;
+  assert.deepEqual([...disk.keys()], []);
+});
+
+test("saved figures of a machine gone from Herdr's list are cleared after a while, and those of a machine offline or loading stay", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "gone", layout: "ready" }, { name: "off", layout: "ready" }];
+  replies.gone = answer([codex({ email: "gone@example.com" })]);
+  replies.off = answer([opencode()]);
+  scanReplies.gone = scanned([crow({ project: "/g/proj", input: 1 })]);
+  const { block, win } = await projects();
+  await deliver(block);
+  await flushed(block.cx);
+  assert.ok(disk.has(resultPath("gone")));
+  listed = [{ name: null, layout: "ready" }, { name: "off", layout: "unavailable" }];
+  block.view.tick(block.cx);
+  now += ABSENT_MS - 1;
+  block.view.tick(block.cx);
+  await flushed(block.cx);
+  assert.ok(savedFile().limits.gone);
+  listed = [{ name: null, layout: "ready" }, { name: "off", layout: "loading" }];
+  now += 1;
+  block.view.tick(block.cx);
+  await flushed(block.cx);
+  assert.equal(savedFile().limits.gone, undefined);
+  assert.equal(savedFile().history.gone, undefined);
+  assert.equal(disk.has(resultPath("gone")), false);
+  assert.ok(!disk.get(SAVED_FILE).includes("gone@example.com"));
+  assert.ok(savedFile().limits.off);
+  pick(win.view, win.cx, "limits");
 });
 
 test("with no block running, the window says the machines are not checked yet", async () => {
@@ -3156,18 +3950,18 @@ test("of two copies checked at the same moment, the window shows the one with th
   }
 });
 
-test("the window shows the newer figures also when the newer copy registers first", async () => {
+test("the window shows the newer figures also when the copy with the older ones saves last", async () => {
   const older = await start();
+  older.view.state[""] = { ...older.view.state[""], attempt: START - 1 };
   now += 60_000;
   const fresher = claude().usage.limits.map((l, i) => (i === 0 ? { ...l, usedPercent: 70 } : l));
   replies[""] = answer([claude({ usage: { ...claude().usage, limits: fresher } })]);
   const newer = await start();
   newer.view.tick(newer.cx, true);
   await newer.cx.settle();
-  live.copies.clear();
-  newer.view.render();
-  older.view.render();
-  assert.deepEqual([...live.copies.keys()], [newer.view, older.view]);
+  older.view.save();
+  await flushed();
+  assert.equal(savedFile().limits[""].at, now);
   const { view } = openWin();
   pick(view, context(), "limits");
   assert.deepEqual(flat(byId(view, "win-usage-local:a0-l0")).slice(0, 2), ["5-hour", "70%"]);

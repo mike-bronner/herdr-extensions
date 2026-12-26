@@ -161,6 +161,28 @@ function account(v) {
   };
 }
 
+const iso = (v) => (typeof v === "number" && Number.isFinite(v) ? new Date(v).toISOString() : v);
+const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const asSent = (u) => (record(u)
+  ? { ...u, limits: Array.isArray(u.limits) ? u.limits.map((l) => (record(l) ? { ...l, resetsAt: iso(l.resetsAt) } : l)) : u.limits, credits: record(u.credits) ? { ...u.credits, resetsAt: iso(u.credits.resetsAt) } : u.credits }
+  : u);
+const when = (v) => (v === null || v === undefined ? null : number(v) ?? undefined);
+
+export function savedAccount(v) {
+  if (!record(v) || !record(v.usage) || typeof v.usage.ok !== "boolean") return null;
+  const a = account({ ...v, usage: asSent(v.usage) });
+  if (!a || a.usage.ok !== v.usage.ok || (!a.usage.ok && a.usage.error !== v.usage.error)) return null;
+  const fetchedAt = when(v.fetchedAt);
+  if (fetchedAt === undefined) return null;
+  if (v.kept === null || v.kept === undefined) return { ...a, fetchedAt, kept: null };
+  if (!record(v.kept)) return null;
+  const kept = usage(asSent(v.kept.usage), READERS[a.agent] ?? READERS.claude);
+  const at = when(v.kept.at);
+  const plan = v.kept.plan === null || v.kept.plan === undefined ? null : text(v.kept.plan);
+  if (!record(v.kept.usage) || v.kept.usage.ok !== true || !kept.ok || at === undefined || (v.kept.plan != null && plan === null)) return null;
+  return { ...a, fetchedAt, kept: { usage: kept, at, plan } };
+}
+
 export function parseProbe(result) {
   if (!result || result.code !== 0) {
     const why = String(result?.stderr ?? "").trim().split("\n").pop().slice(0, 200);

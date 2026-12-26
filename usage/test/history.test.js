@@ -1,6 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { history, reset, want, due, wake, begin, settle, summarize, trends, back, refresh, identify, sinceOf, dayOf, OTHER, SLOTS, FRESH_MS, RETRY_MS, WANT_MS, WAKE_MS, BUSY_MS, DAYS } from "../mods/usage/history.js";
+import { history, reset, want, due, wake, begin, settle, abandon, adopt, summarize, trends, back, refresh, identify, sinceOf, dayOf, OTHER, SLOTS, FRESH_MS, RETRY_MS, WANT_MS, WAKE_MS, BUSY_MS, DAYS, OLD_MS, HEARD_FOR_MS } from "../mods/usage/history.js";
 import { estimate } from "../mods/usage/prices.js";
 import { SCAN_TIMEOUT_MS } from "../mods/usage/scan.js";
 import { TICK_MS } from "../mods/usage/usage.js";
@@ -834,4 +834,93 @@ test("of two machines, one that holds older records makes the read known, and th
   const c = chart(TWO, 30, "claude");
   assert.equal(c.known, sinceOf(NOW));
   assert.deepEqual(c.marks, [{ day: dayOf(NOW, 5), machine: "studio", at: 24 }]);
+});
+
+const status = (o = {}) => ({ busy: null, error: null, blocked: null, finished: NOW, read: NOW, changed: NOW, ...o });
+
+test("every change of a machine's read state gets a newer stamp, also within one millisecond", () => {
+  want(NOW);
+  const turn = begin("", NOW);
+  const started = history.machines.get("").changed;
+  settle("", turn, result([row()]), NOW);
+  assert.ok(history.machines.get("").changed > started);
+});
+
+test("a saved read state is taken only when it is newer than the one held, and a held one is never replaced by an older file", () => {
+  assert.equal(adopt("", status(), { result: result([row({ input: 1e6 })]), read: NOW }, NOW, false), true);
+  assert.equal(summarize(LOCAL, 7).projects.length, 1);
+  assert.equal(adopt("", status({ error: { code: "exit", detail: 1 } }), null, NOW, false), false);
+  assert.equal(history.machines.get("").error, null);
+  assert.equal(adopt("", status({ changed: NOW + 1, busy: NOW + 1 }), null, NOW + 1, false), true);
+  assert.equal(history.machines.get("").busy, NOW + 1);
+  assert.equal(summarize(LOCAL, 7).projects.length, 1);
+});
+
+test("loading in the block clears a saved running read, also one a window loaded first, but not a read the block itself started", () => {
+  adopt("", status({ busy: NOW }), null, NOW, false);
+  assert.equal(history.machines.get("").busy, NOW);
+  assert.equal(adopt("", status({ busy: NOW }), null, NOW, true), true);
+  assert.equal(history.machines.get("").busy, null);
+  reset();
+  adopt("studio", status({ busy: NOW }), null, NOW, true);
+  assert.equal(history.machines.get("studio").busy, null);
+  reset();
+  want(NOW);
+  begin("", NOW);
+  assert.equal(adopt("", status({ busy: NOW, changed: 0 }), null, NOW, true), false);
+  assert.equal(history.machines.get("").busy, NOW);
+});
+
+test("a read state with no figures is due at once, so a damaged saved read counts as none", () => {
+  adopt("", status(), null, NOW, true);
+  want(NOW);
+  assert.equal(history.machines.get("").result, null);
+  assert.equal(due("", NOW), true);
+});
+
+test("a closed block's read is marked not running only for its own turn", () => {
+  want(NOW);
+  const first = begin("", NOW);
+  const second = begin("", NOW + 1);
+  assert.equal(abandon("", first, NOW + 2), false);
+  assert.equal(history.machines.get("").busy, NOW + 1);
+  assert.equal(abandon("", second, NOW + 2), true);
+  assert.equal(history.machines.get("").busy, null);
+  assert.equal(settle("", second, result([row()]), NOW + 3), true);
+});
+
+test("saved figures older than the old mark name the time of their read, and newer ones do not", () => {
+  load("", result([row({ input: 1e6 })]));
+  assert.deepEqual(summarize(LOCAL, 7, NOW + OLD_MS - 1).notices, []);
+  const [n] = summarize(LOCAL, 7, NOW + OLD_MS).notices;
+  assert.equal(n.kind, "saved");
+  assert.equal(n.machine, null);
+  assert.ok(n.when);
+  assert.deepEqual(summarize(LOCAL, 7).notices, []);
+});
+
+test("a saved read newer than the one held is taken even when its state is not newer, and an older one never replaces it", () => {
+  adopt("", status({ read: NOW }), { result: result([row({ input: 1e6 })]), read: NOW }, NOW, false);
+  assert.equal(adopt("", status({ read: NOW }), { result: result([row({ input: 1e6 }), row({ project: "/r/new", input: 9e6 })]), read: NOW + 1 }, NOW + 1, false), true);
+  assert.equal(history.machines.get("").read, NOW + 1);
+  assert.equal(summarize(LOCAL, 7).projects.length, 2);
+  assert.equal(adopt("", status({ read: NOW }), { result: result([row({ input: 1 })]), read: NOW }, NOW + 2, false), false);
+  assert.equal(summarize(LOCAL, 7).projects.length, 2);
+});
+
+test("a saved running read is believed only while a block was heard from lately and the read is young enough", () => {
+  adopt("", status({ busy: NOW, read: null }), null, NOW, false);
+  history.heard = NOW;
+  assert.equal(summarize(LOCAL, 7, NOW + 60_000).notices[0].kind, "scanning");
+  assert.notEqual(summarize(LOCAL, 7, NOW + HEARD_FOR_MS).notices[0]?.kind, "scanning");
+  history.heard = NOW + SCAN_TIMEOUT_MS + RETRY_MS;
+  assert.notEqual(summarize(LOCAL, 7, NOW + SCAN_TIMEOUT_MS + RETRY_MS).notices[0]?.kind, "scanning");
+});
+
+test("the project figures are built once per change, and only the notices follow the clock", () => {
+  load("", result([row({ input: 1e6 })]));
+  const first = summarize(LOCAL, 7, NOW);
+  const later = summarize(LOCAL, 7, NOW + OLD_MS);
+  assert.equal(later.projects, first.projects);
+  assert.notDeepEqual(later.notices, first.notices);
 });

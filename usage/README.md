@@ -73,7 +73,8 @@ panels from made-up names and figures.
   The refresh button in the header asks every machine at once. While the
   window is hidden, it asks nothing.
 - Keeps the last figures through a restart, and shows them dimmed when a newer
-  check failed.
+  check failed. It saves them, with the last history read, in files on this
+  Mac that only you can read (see Saved figures below).
 - Shares one ring entry per account it can draw under the shared key
   `usage.rings`, so another mod, such as the Glass sidebar, can draw usage
   without its own probe. Each entry has the account's product name, its logo
@@ -85,10 +86,15 @@ panels from made-up names and figures.
   reset text, or null when the account has no such window open. Codex's
   per-model and code review windows count as neither. Shared values persist and every mod can read them, so the entries
   carry no email, account label, organization or machine name.
-- Hands its figures to its own Usage window in memory, never through shared
-  state. It shares only a count under `usage.changed`, which goes up when its
-  figures change, so an open window redraws. The count names no account and
-  no machine.
+- Is the only part of the mod that asks the machines and reads the history.
+  The Usage window asks nothing itself. It shows what the block saved, and
+  when a tab wants new history, it asks the block to read.
+- Hands its figures to its own Usage window through the saved files and in
+  memory, never through shared state. It saves them as soon as it starts and
+  again when a check or a read starts and ends, whether or not Herdr draws the
+  block. It shares only a count under `usage.changed`, which goes up when
+  something new is saved, so an open window reads the files again and
+  redraws. The count names no account, machine or project.
 - With `"props": { "headless": true }` on its block, it still asks every
   machine and shares the ring entries, but draws nothing and never resizes
   its block. Give that block `"size": { "px": 0 }`.
@@ -111,7 +117,13 @@ round close button, or a click beside it closes it. Its content scrolls.
   address and the apps that use it. Then its reason when it failed, and each
   other machine's reason. Then one block per limit: its name and percent, a
   bar in the limit's color, and when it resets. Credits come last. Figures
-  kept from an earlier check show fainter.
+  kept from an earlier check show fainter. The saved figures show as soon as
+  the window opens, also after a restart. Figures older than two checks say
+  when they are from, and so do dimmed figures: those of a machine whose
+  check failed, that is unreachable or still connecting, and those an
+  account kept from an earlier check. A machine with nothing saved says that
+  it is checking while a check runs or is due, and that it is not checked
+  yet when no usage block runs.
 - **Projects:** what each project cost over the last 7, 30 or 90 days, from
   the agents' own records (see Usage history below). Choose the range at the
   top.
@@ -194,6 +206,43 @@ round close button, or a click beside it closes it. Its content scrolls.
   bottom. Escape closes the window. Each tab, the close button, each card and
   each bar has a spoken label.
 
+## Saved figures
+
+The block saves its last good figures, so the Usage window shows them at
+once, also after Herdr restarts or the mod reloads.
+
+- They are in `~/.cache/herdr-usage/` on this Mac, the scanner's own folder,
+  whatever `XDG_CACHE_HOME` says. The block makes that folder readable by you
+  only before it writes a file there, and each file is readable by you only.
+- `saved.json` holds each machine's limits and accounts, with each account's
+  email, label, organization, config folder and key id, the machine's host
+  name, and each machine's history state: when it was read, and whether a
+  read runs or failed. It also holds when each running block was last heard
+  from. Each `history-<hash>.json` holds the last good read of one machine:
+  counts, times, model names, project folders and the agent folders it could
+  not read, in a short form. Only known fields are kept, so no file holds a
+  token, a prompt or a reply.
+- A running block saves a small sign of life every 2 minutes. A window
+  that has not heard from any block for 5 minutes, as after a crash or a
+  quit, stops showing checks and reads as running.
+- A block that closes waits for its last save. A check it started but never
+  got an answer to does not hold back the next block, but a wait that a
+  vendor asked for still counts.
+- When a machine has been gone from Herdr's machine list for 10 minutes, its
+  saved figures are removed. A machine that is offline or still loading
+  stays in the list, so its figures stay.
+- A file is written in full and then moved into place, so a reader never
+  sees half a file. `saved.json` names a history read only once that read's
+  file is in place. A read of one machine larger than 1 MB is not saved, and
+  the window then keeps showing the last read that was saved.
+- A file that is missing, cut off, from another version or dated in the
+  future counts as nothing saved, and the tab behaves as it does after a
+  first start.
+- Figures saved in the mod's `localStorage` by an earlier version show after
+  the update, move to `saved.json`, and are then removed from
+  `localStorage`.
+- Delete the folder to start over.
+
 ## Usage history
 
 `scan.py` adds up token, time and cost figures from the records the agents
@@ -203,7 +252,14 @@ keep on disk. The Usage window's Projects and Trends tabs draw them.
   tab last asked, at most one read per machine at a time. The first read on a machine can take about a minute. Later reads
   take about 2 seconds and read only what is new. While the tab is open it
   looks for new history every 5 minutes, and shows the figures it has until
-  the new ones arrive.
+  the new ones arrive. Only a machine with no figures yet shows the line for
+  a first read. A later read shows a small reading line and keeps the
+  figures in place.
+- The window opens on the last saved history, also after a restart. It
+  asks for a read only when one is due: when that history is more than 5
+  minutes old, when the last read ran out of time with files left, a minute
+  after a failed read, or when the machine has no history yet. History more
+  than 10 minutes old says when it was read.
 - When a read is already running on a machine, such as one left from before
   Herdr restarted, the tab shows that machine as reading and tries again
   every few seconds, so its own read starts within about 10 seconds of the
@@ -212,8 +268,9 @@ keep on disk. The Usage window's Projects and Trends tabs draw them.
 - A read ends itself after 280 seconds wherever it is, also when Herdr has
   quit, so it frees the machine before Herdr's own 5-minute limit. What it
   saved stays, and the next read goes on from there.
-- The figures stay in memory while Herdr runs. Nothing that names a project
-  or a folder goes to the mod's storage or Herdr's shared state.
+- The block saves the last good read of each machine (see Saved figures
+  below). Nothing that names a project or a folder goes to the mod's storage
+  or Herdr's shared state.
 - Not covered: usage older than 90 days, what your plan actually bills,
   working time per model, working time in Trends, Claude Code use whose
   session files it deleted, and agents that keep no token records.

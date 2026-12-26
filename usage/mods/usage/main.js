@@ -8,7 +8,8 @@ import {
 import { heatOf, tones, figuresOf, known, limitName, limitReset, logoOf, gather, creditsParts, creditsColor, summary, tintOf } from "./accounts.js";
 import { CHANGED, live, UsageWindow, openWindow } from "./window.js";
 import { runScan } from "./scan.js";
-import { due, begin, settle, sinceOf, readable, refresh } from "./history.js";
+import { due, begin, settle, abandon, forget, want, sinceOf, readable, refresh, history } from "./history.js";
+import { saved, restored, restore, keep, queue, snapshot, saveResult, dropResult, forgetMachine, heard, leave, readMachine, SAVED, HEARD_MS } from "./saved.js";
 
 const STORE = "machines";
 export const RINGS = "usage.rings";
@@ -19,16 +20,20 @@ const INSET = 16;
 const GUTTER = 10;
 const CARD_GAP = 6;
 const OPEN_PX = 360;
+export const ABSENT_MS = 10 * 60_000;
 
 function load() {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORE) ?? "{}");
-    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
-    return Object.fromEntries(Object.entries(saved).filter(([, s]) => s && Array.isArray(s.accounts)).map(([k, s]) => [k, { ...s, busy: false }]));
+    const kept = JSON.parse(localStorage.getItem(STORE) ?? "{}");
+    if (!kept || typeof kept !== "object" || Array.isArray(kept)) return {};
+    const now = Date.now();
+    return Object.fromEntries(Object.entries(kept).filter(([k]) => k !== "__proto__").map(([k, s]) => [k, readMachine(s, now)]).filter(([, s]) => s));
   } catch {
     return {};
   }
 }
+
+const settled = (s) => (s.busy ? { ...s, busy: false, attempt: s.answered } : { ...s, busy: false });
 
 function loadExpanded() {
   try {
@@ -51,15 +56,30 @@ export default class Usage extends View {
     this.room = null;
     this.asked = null;
     this.headless = props()?.headless === true;
-    this.state = load();
+    this.state = Object.create(null);
+    this.turns = new Set();
+    this.absent = new Map();
     this.expanded = loadExpanded();
     if (checking()) return;
+    live.copies.add(this);
     cx.timer.every(TICK_MS, (cx) => this.tick(cx));
-    this.tick(cx);
+    cx.spawn(async (cx) => {
+      await restore(machineList(machines()).map((m) => keyOf(m.name)), Date.now(), true);
+      if (this.gone) return;
+      const kept = Object.entries(saved.limits);
+      this.state = Object.assign(Object.create(null), kept.length ? Object.fromEntries(kept.map(([k, s]) => [k, settled(s)])) : load());
+      this.ready = true;
+      this.save();
+      this.tick(cx);
+      cx.notify();
+    });
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
-        if (command === "scan") this.scan(cx);
+        if (command === "scan") {
+          want(Date.now());
+          this.scan(cx);
+        }
         if (command !== "window") continue;
         this.openWindow();
         cx.notify();
@@ -72,8 +92,67 @@ export default class Usage extends View {
   }
 
   async close() {
+    if (this.dialog) return this.dialog.forget();
+    if (checking() || this.gone) return;
+    this.gone = true;
     live.copies.delete(this);
-    this.dialog?.forget();
+    if (!this.ready) return;
+    const now = Date.now();
+    keep(this.state);
+    for (const [key, s] of Object.entries(this.state)) {
+      if (!s.busy) continue;
+      this.state[key] = settled(s);
+      if (saved.limits[key]?.attempt === s.attempt) saved.limits[key] = this.state[key];
+    }
+    for (const [key, s] of history.machines) if (this.turns.has(s.turn)) abandon(key, s.turn, now);
+    if (!live.copies.size) leave(now);
+    await this.persist();
+  }
+
+  save() {
+    if (checking() || this.gone || !this.ready) return;
+    keep(this.state);
+    heard(Date.now());
+    this.persist();
+  }
+
+  persist() {
+    this.changed();
+    return queue(SAVED, snapshot).then((ok) => {
+      if (ok && localStorage.getItem(STORE) !== null) localStorage.removeItem(STORE);
+      this.changed();
+    });
+  }
+
+  beat(now) {
+    if (now - (saved.own ?? 0) < HEARD_MS) return;
+    heard(now);
+    restore([], now, false).then(() => {
+      if (this.gone) return;
+      heard(now);
+      this.persist();
+    });
+  }
+
+  prune(list, now) {
+    const listed = new Set(list.map((m) => keyOf(m.name)));
+    const known = new Set([...Object.keys(this.state), ...Object.keys(saved.limits), ...history.machines.keys()]);
+    let gone = false;
+    for (const key of known) {
+      if (listed.has(key)) {
+        this.absent.delete(key);
+        continue;
+      }
+      if (!this.absent.has(key)) this.absent.set(key, now);
+      if (now - this.absent.get(key) < ABSENT_MS) continue;
+      this.absent.delete(key);
+      delete this.state[key];
+      forgetMachine(key);
+      forget(key);
+      dropResult(key);
+      gone = true;
+    }
+    if (gone) this.persist();
   }
 
   narrow() {
@@ -121,9 +200,12 @@ export default class Usage extends View {
   }
 
   tick(cx, force = false) {
-    if (!force && window()?.visible === false) return;
+    if (!this.ready || this.gone) return;
     const now = Date.now();
     const list = machineList(machines());
+    this.beat(now);
+    this.prune(list, now);
+    if (!force && window()?.visible === false) return;
     let changed = force;
     for (const m of list) {
       if (m.name !== null && m.layout !== "ready") continue;
@@ -142,6 +224,7 @@ export default class Usage extends View {
   probe(name, cx) {
     const key = keyOf(name);
     this.state[key] = { accounts: [], ...this.state[key], busy: true, attempt: Date.now() };
+    this.save();
     cx.spawn(async (cx) => {
       let outcome;
       try {
@@ -151,20 +234,30 @@ export default class Usage extends View {
       } catch (e) {
         outcome = { ok: false, error: `Could not run the probe: ${e?.message ?? String(e)}` };
       }
+      if (this.gone) return;
       this.settle(key, outcome, Date.now());
       cx.notify();
     });
   }
 
   scan(cx) {
-    if (checking()) return;
+    if (checking() || !this.ready || this.gone) return;
     const now = Date.now();
     refresh(now);
+    const keys = readable(machineList(machines())).map((m) => [m, keyOf(m.name)]);
+    const unread = keys.map(([, key]) => key).filter((key) => !restored.has(key));
+    if (unread.length) {
+      unread.forEach((key) => restored.add(key));
+      cx.spawn(async (cx) => {
+        await restore(unread, Date.now(), true);
+        this.scan(cx);
+      });
+    }
     let started = false;
-    for (const m of readable(machineList(machines()))) {
-      const key = keyOf(m.name);
-      if (!due(key, now)) continue;
+    for (const [m, key] of keys) {
+      if (unread.includes(key) || !due(key, now)) continue;
       const turn = begin(key, now);
+      this.turns.add(turn);
       started = true;
       cx.spawn(async (cx) => {
         let script = null;
@@ -174,11 +267,15 @@ export default class Usage extends View {
           script = null;
         }
         const outcome = await runScan({ exec, script, on: m.name, since: sinceOf(now) });
-        if (settle(key, turn, outcome, Date.now())) this.changed();
+        if (this.gone) return;
+        this.turns.delete(turn);
+        if (!settle(key, turn, outcome, Date.now())) return;
+        if (outcome.ok) saveResult(key).then(() => this.persist());
+        else this.persist();
         cx.notify();
       });
     }
-    if (started) this.changed();
+    if (started) this.persist();
   }
 
   changed() {
@@ -188,10 +285,9 @@ export default class Usage extends View {
   settle(key, outcome, now) {
     const s = this.state[key];
     this.state[key] = outcome.ok
-      ? { ...s, busy: false, error: null, host: outcome.host, at: now, accounts: merge(s.accounts, outcome.accounts, now), wait: waitMs(outcome.accounts) }
-      : { ...s, busy: false, error: outcome.error, wait: undefined };
-    const saved = Object.fromEntries(Object.entries(this.state).map(([k, { busy, ...rest }]) => [k, rest]));
-    localStorage.setItem(STORE, JSON.stringify(saved));
+      ? { ...s, busy: false, answered: s.attempt, error: null, host: outcome.host, at: now, accounts: merge(s.accounts, outcome.accounts, now), wait: waitMs(outcome.accounts) }
+      : { ...s, busy: false, answered: s.attempt, error: outcome.error, wait: undefined };
+    this.save();
   }
 
   line(t, id, n) {
@@ -361,15 +457,6 @@ export default class Usage extends View {
         : svg("mods/usage/refresh.svg").size(13));
   }
 
-  share() {
-    if (checking()) return;
-    live.copies.set(this, this.state);
-    const text = JSON.stringify(this.state);
-    if (text === this.sent) return;
-    this.sent = text;
-    this.changed();
-  }
-
   render(cx) {
     if (this.dialog) return this.dialog.render(cx);
     const room = this.roomOf();
@@ -385,7 +472,6 @@ export default class Usage extends View {
     const updated = Math.max(0, ...list.map((m) => this.state[keyOf(m.name)]?.at ?? 0)) || null;
     const v = gather(this.state, list, now);
     this.publish(t, v);
-    this.share();
     if (this.headless) return div().id("usage");
 
     const body = narrow

@@ -1,15 +1,16 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { openOverlay, closeOverlay, props, settings, machines, theme, checking, run } from "herdr";
-import { machineList, grounded } from "./usage.js";
+import { openOverlay, closeOverlay, props, settings, machines, theme, checking, run, shared } from "herdr";
+import { machineList, grounded, isDue, keyOf } from "./usage.js";
 import { gather } from "./accounts.js";
 import { limitsTab } from "./limits.js";
 import { projectsTab } from "./projects.js";
-import { want, wake, RANGES } from "./history.js";
+import { want, wake, refresh, RANGES } from "./history.js";
+import { restore, trusted, alive } from "./saved.js";
 import { trendsTab, METRICS, CHARTS } from "./trends.js";
 
 export const CHANGED = "usage.changed";
-export const live = { copies: new Map(), windows: new Set() };
+export const live = { copies: new Set(), windows: new Set() };
 export const SIZE = { width: 880, height: 640 };
 const MARGIN = 24;
 const SMALLEST = 240;
@@ -46,14 +47,6 @@ export function openWindow() {
   live.windows.add(openOverlay({ mod: "usage", kind: "dialog", width: fit(SIZE.width, room?.width), height: fit(SIZE.height, room?.height), props: { part: "window" } }));
 }
 
-const fresher = (x, y) => (x.at ?? 0) - (y.at ?? 0) || (x.attempt ?? 0) - (y.attempt ?? 0);
-
-function newest(states) {
-  const merged = {};
-  for (const state of states) for (const [key, s] of Object.entries(state)) if (!merged[key] || fresher(s, merged[key]) > 0) merged[key] = s;
-  return merged;
-}
-
 export class UsageWindow {
   constructor(cx) {
     this.focus = cx.focus_handle();
@@ -67,10 +60,20 @@ export class UsageWindow {
     if (checking()) return;
     if (this.id) live.windows.add(this.id);
     this.focus.focus();
+    this.count = shared(CHANGED);
+    this.reload(cx);
     this.ask();
     cx.timer.every(MINUTE, (cx) => {
+      refresh(Date.now());
       this.ask();
       cx.notify();
+    });
+  }
+
+  reload(cx) {
+    cx.spawn(async (cx) => {
+      await restore(machineList(machines()).map((m) => keyOf(m.name)), Date.now(), false);
+      if (!this.closed) cx.notify();
     });
   }
 
@@ -268,12 +271,16 @@ export class UsageWindow {
       .child("✕");
   }
 
-  render() {
+  render(cx) {
+    if (cx && !checking() && !this.closed && shared(CHANGED) !== this.count) {
+      this.count = shared(CHANGED);
+      this.reload(cx);
+    }
     const t = grounded(theme());
     const now = Date.now();
     const tab = this.tab();
     const list = machineList(machines());
-    const v = gather(newest([...live.copies.values()]), list, now);
+    const v = gather(trusted(now), list, now, { due: (s) => alive(now) && isDue(s, now), aged: true });
     const rows = tab.body(t, { v, now, list, columns: columnsOf(this.width), range: { days: span, control: () => this.rangeBar(t) }, trend: this.trend(t) });
     const head = h_flex().id("usage-window-head").flex_none().h(52).px(16).items_center().border_b(1).border_color(t.border)
       .child(div().id("usage-window-title").flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).role("heading").child("Usage"))

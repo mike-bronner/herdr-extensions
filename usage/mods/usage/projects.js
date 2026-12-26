@@ -63,6 +63,7 @@ export function noticeText(n, many) {
     case "unavailable": return { tone: "alert", text: `${at}Herdr cannot reach this machine, so its projects are ${n.kept ? "from the last read" : "missing"}. Check that it is on, then reconnect it in Settings, Machines.` };
     case "scanning": return { tone: "quiet", text: `${at}${n.first ? "Reading the agents' history. The first read on a machine can take a minute." : "Looking for new history…"}`, busy: true };
     case "waiting": return { tone: "quiet", text: `${at}Not read yet. Reading starts in a moment.` };
+    case "saved": return { tone: "quiet", text: `${at}Figures from the read at ${n.when}.` };
     case "failed": return { tone: "alert", text: `${at}${(FAILED[n.code] ?? UNKNOWN)(n)}${n.kept ? KEPT : ""}` };
     case "agent": {
       const agent = AGENTS[n.agent] ?? n.agent;
@@ -146,8 +147,8 @@ export function noticeLine(t, id, n) {
 
 export const emptyText = (s, days) => (s.complete ? `No agent usage in the last ${days} days.` : `No agent usage found in the last ${days} days, but the figures are incomplete. The lines above say why.`);
 
-export function projectsTab(t, { columns, list, range }) {
-  const s = summarize(list, range.days);
+export function projectsTab(t, { columns, list, range, now }) {
+  const s = summarize(list, range.days, now);
   const many = list.length > 1;
   const rows = [
     h_flex().id("proj-top").flex_none().flex_wrap().gap(12).items_center().justify_between()

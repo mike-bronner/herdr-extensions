@@ -255,8 +255,8 @@ function chartCard(t, chart, data, metric, trend, many) {
     .child(legend(t, id, chart, data, metric, at));
 }
 
-export function trendsTab(t, { list, range, trend }) {
-  const s = summarize(list, range.days);
+export function trendsTab(t, { list, range, trend, now }) {
+  const s = summarize(list, range.days, now);
   const data = trends(list, range.days);
   const many = list.length > 1;
   const shown = { ...trend, day: trend.day !== null && trend.day < data.days.length ? trend.day : null };
