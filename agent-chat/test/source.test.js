@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { ATTACH_BYTES, BACKOFF_MS, BEAT_MS, HOST_PROTOCOL, IDLE_MS, INIT_BYTES, LIVE_BYTES, PASS_LIMIT_MS, READ_LIMIT_MS, RECHECK_MS, SEGMENT_BYTES, STALE_MS, STATE_BYTES, TAIL_TIMEOUT_MS, TAIL_WAIT_MS, WATCH_MS, createSource, hostRunning, segmentName, startOf, streamSink } from "../mods/agent-chat/source.js";
+import { ATTACH_BYTES, BACKOFF_MS, BEAT_MS, HOST_PROTOCOL, IDLE_MS, INIT_BYTES, LIVE_BYTES, LOST_MS, PASS_LIMIT_MS, PULSE_GAP_MS, READ_LIMIT_MS, RECHECK_MS, SEGMENT_BYTES, STALE_MS, STATE_BYTES, TAIL_TIMEOUT_MS, TAIL_WAIT_MS, WATCH_MS, createSource, hostRunning, keepReading, segmentName, startOf, streamSink } from "../mods/agent-chat/source.js";
 import { createTrace } from "../mods/agent-chat/trace.js";
 import { createStream } from "../mods/agent-chat/stream.js";
 import { answerCommand, createRequests } from "../mods/agent-chat/requests.js";
@@ -2123,4 +2123,485 @@ test("a remote source opens no push link even when the host's state names one, a
   assert.deepEqual(record.seqs(), [1, 2, 3]);
   assert.deepEqual(io.calls.slice(1).map((call) => call.args.slice(2, 6)), [["--id", ID, "--from", "1"], ["--id", ID, "--from", "3"], ["--id", ID, "--from", "4"]]);
   assert.ok(io.calls.slice(1).every((call) => call.args.includes("--wait")));
+});
+
+function endable(host) {
+  const made = traced(host);
+  const { io } = made;
+  const working = { read: io.read, sleep: io.sleep, watch: io.watch, hosting: io.hosting };
+  const never = () => Object.assign(new Promise(() => {}), { cancel() {} });
+  made.end = () => Object.assign(io, { read: never, sleep: never, watch: never, hosting: never });
+  made.resume = () => Object.assign(io, working);
+  return made;
+}
+
+function questionFeed() {
+  const requests = createRequests();
+  const lines = [];
+  const sink = { state: (state) => requests.state(state), line: (line) => (lines.push(line.seq), requests.line(line)), request: (line) => requests.line(line), synced: (state) => requests.sync(state) };
+  return { requests, lines, sink, cards: () => requests.cards().map((card) => card.id) };
+}
+
+async function kept(host, sink, extra = {}) {
+  const made = endable(host);
+  Object.assign(made.io, extra);
+  const source = keepReading({ id: ID, root: ROOT, sink, io: made.io, trace: made.trace });
+  source.start();
+  await settle();
+  return { ...made, source };
+}
+
+const watchedAgain = async (io, paths) => {
+  io.watches.at(-1).resolve(paths);
+  await settle();
+};
+
+function quietFor(source, io, ms = LOST_MS, step = 1000) {
+  source.pulse(io.clock);
+  for (let spent = 0; spent < ms; spent += step) {
+    io.clock += step;
+    if (source.pulse(io.clock)) return true;
+  }
+  return false;
+}
+
+const revives = (lines) => lines().filter((event) => event.kind === "revive");
+
+test("a read loop whose job Herdr ends inside a pass, with no catch or finally run, reads its host again once the view timer has run for the lost time with nothing moving, and the trace records the dead pass and the revive", async () => {
+  const host = hostFolder({ session_state: "requires_action", requests: [asking(1, "old")], segments: [[asking(1, "old")]] });
+  const feed = questionFeed();
+  const { io, source, end, resume, lines } = await kept(host, feed.sink);
+  assert.deepEqual(feed.cards(), ["old"]);
+  io.clock = 1000;
+  end();
+  host.append(jsonl([{ seq: 2, at: 2, kind: "answered", request_id: "old", behavior: "allow", by: "elsewhere" }, asking(3, "new"), note(4)]));
+  host.patch({ session_state: "requires_action", requests: [asking(3, "new")] });
+  await watchedAgain(io, [segmentPath(1), `${DIR}/state.json`]);
+  assert.deepEqual([feed.cards(), feed.lines], [["old"], [1]]);
+  resume();
+  assert.equal(quietFor(source, io, LOST_MS - 1000), false);
+  await settle();
+  assert.deepEqual(feed.lines, [1]);
+  io.clock += 1000;
+  assert.equal(source.pulse(io.clock), true);
+  await settle();
+  assert.deepEqual(feed.cards(), ["new"]);
+  assert.deepEqual(feed.lines, [1, 2, 3, 4]);
+  const [revive] = revives(lines);
+  assert.deepEqual([revive.pass, revive.quiet_ms, revive.seq, revive.revives, revive.sink], ["batch", LOST_MS, 1, 1, null]);
+  const events = lines().map((event) => `${event.kind}:${event.pass ?? ""}`);
+  assert.ok(events.lastIndexOf("enter:batch") < events.indexOf("revive:batch"));
+});
+
+test("a Mac that sleeps and wakes revives no reader, because time the view timer did not run never counts, while a dead reader is still revived once the timer has run long enough after the wake", async () => {
+  const host = hostFolder({ session_state: "running" });
+  const { io, source, end, resume, lines } = await kept(host, questionFeed().sink);
+  source.pulse(io.clock);
+  io.clock += 10 * 3600 * 1000;
+  host.patch({ beat_at: io.clock });
+  assert.equal(source.pulse(io.clock), false, "the first timer run after the wake");
+  await beat(io);
+  assert.equal(quietFor(source, io, LOST_MS - 1000), false, "a beat after the wake keeps it healthy");
+  assert.deepEqual(revives(lines), []);
+  end();
+  host.append(jsonl([note(2)]));
+  await beat(io);
+  source.pulse(io.clock);
+  io.clock += 10 * 3600 * 1000;
+  assert.equal(source.pulse(io.clock), false);
+  assert.equal(quietFor(source, io, LOST_MS - PULSE_GAP_MS - 1000), false, "the sleep counted only one timer gap");
+  resume();
+  io.clock += 1000;
+  assert.equal(source.pulse(io.clock), true);
+});
+
+test("a read loop that dies again after a revive is revived again, and each revive reads on from where the last one got to", async () => {
+  const host = hostFolder();
+  const feed = questionFeed();
+  const { io, source, end, resume, lines } = await kept(host, feed.sink);
+  for (const round of [1, 2, 3]) {
+    end();
+    host.append(jsonl([note(round + 1)]));
+    await watchedAgain(io, [segmentPath(1)]);
+    assert.deepEqual(feed.lines, Array.from({ length: round }, (_, index) => index + 1), `round ${round}`);
+    resume();
+    assert.equal(quietFor(source, io), true, `round ${round}`);
+    await settle();
+    assert.deepEqual(feed.lines, Array.from({ length: round + 1 }, (_, index) => index + 1), `round ${round}`);
+  }
+  assert.deepEqual(revives(lines).map((event) => event.revives), [1, 2, 3]);
+  host.append(jsonl([note(5)]));
+  await watchedAgain(io, [segmentPath(1)]);
+  assert.deepEqual(feed.lines, [1, 2, 3, 4, 5]);
+});
+
+test("a pass the view timer finds in a sink step that never returns is named in the revive, the new reader gives that line again once, and nothing the old pass does later reaches the sink", async () => {
+  const host = hostFolder({ segments: [[note(1), note(2)]] });
+  const seen = [];
+  const cut = [];
+  const made = {};
+  const sink = {
+    line: (line) => {
+      if (line.seq !== 3 || cut.length) return void seen.push(line.seq);
+      cut.push(line.seq);
+      quietFor(made.source, made.io);
+    },
+  };
+  Object.assign(made, await kept(host, sink));
+  assert.deepEqual(seen, [1, 2]);
+  host.append(jsonl([note(3), note(4)]));
+  await watchedAgain(made.io, [segmentPath(1)]);
+  assert.deepEqual([cut, seen], [[3], [1, 2, 3, 4]]);
+  const [revive] = revives(made.lines);
+  assert.deepEqual([revive.pass, revive.sink, revive.seq], ["batch", "line:notice", 2]);
+  host.append(jsonl([note(5)]));
+  await watchedAgain(made.io, [segmentPath(1)]);
+  assert.deepEqual(seen, [1, 2, 3, 4, 5]);
+});
+
+test("a line that ends the job each time is tried again twice, then the reader goes past it, the trace records it and the sink hears that one entry was skipped", async () => {
+  const host = hostFolder({ segments: [[note(1), note(2)]] });
+  const seen = [];
+  const skipped = [];
+  let tries = 0;
+  const made = {};
+  const sink = {
+    line: (line) => {
+      if (line.seq !== 3) return void seen.push(line.seq);
+      tries += 1;
+      quietFor(made.source, made.io);
+    },
+    skipped: (range) => skipped.push(range),
+  };
+  Object.assign(made, await kept(host, sink));
+  host.append(jsonl([note(3), note(4)]));
+  await watchedAgain(made.io, [segmentPath(1)]);
+  await settle();
+  assert.equal(tries, 3);
+  assert.deepEqual(skipped, [{ from: 2, to: 3 }]);
+  assert.deepEqual(seen, [1, 2, 4]);
+  const [skip] = made.lines().filter((event) => event.kind === "skipped");
+  assert.deepEqual([skip.seq, skip.to, skip.sink], [2, 3, "line:notice"]);
+  assert.equal(revives(made.lines).length, 3);
+  host.append(jsonl([note(5)]));
+  await watchedAgain(made.io, [segmentPath(1)]);
+  assert.deepEqual(seen, [1, 2, 4, 5]);
+});
+
+test("a revived reader whose old reader showed Reconnecting reports the link back on its first good pass", async () => {
+  const host = hostFolder();
+  const record = recorder();
+  const { io, source, end, resume } = await kept(host, record.sink);
+  const read = io.read;
+  io.read = (path) => (path.endsWith("state.json") ? Promise.reject(new Error("refused")) : read(path));
+  await watchedAgain(io, [`${DIR}/state.json`]);
+  assert.deepEqual(record.named("link"), [[false]]);
+  io.read = read;
+  end();
+  await watchedAgain(io, [`${DIR}/state.json`]);
+  resume();
+  assert.equal(quietFor(source, io), true);
+  await settle();
+  assert.deepEqual(record.named("link"), [[false], [true]]);
+});
+
+test("a reader that dies in its first attach is followed by one that attaches from the start, so stub requests, init.json and every line still arrive", async () => {
+  const pad = (seq) => note(seq, "x".repeat(ATTACH_BYTES / 5));
+  const host = hostFolder({ segments: [[pad(1), asked(2)], [pad(3)], [pad(4)], [pad(5)], [pad(6)], [pad(7)]] });
+  host.patch({ requests: [stubOf(2)] });
+  host.files.set(`${DIR}/init.json`, JSON.stringify({ commands: [] }));
+  const made = endable(host);
+  const read = made.io.read;
+  let cut = true;
+  made.io.read = (path) => {
+    if (cut && path === segmentPath(5)) {
+      cut = false;
+      made.end();
+      return made.io.read(path);
+    }
+    return read(path);
+  };
+  const record = recorder();
+  const source = keepReading({ id: ID, root: ROOT, sink: record.sink, io: made.io, trace: made.trace });
+  source.start();
+  await settle();
+  assert.deepEqual([record.seqs(), record.named("init")], [[4], []]);
+  made.resume();
+  made.io.read = read;
+  assert.equal(quietFor(source, made.io), true);
+  await settle();
+  assert.deepEqual(record.named("request").map(([line]) => line.request_id), ["r2", "r2"]);
+  assert.deepEqual(record.named("init"), [[{ commands: [] }]]);
+  assert.deepEqual([...new Set(record.seqs())], [4, 5, 6, 7]);
+});
+
+test("an init.json read cut off by the job's end is read by the revived reader", async () => {
+  const host = hostFolder();
+  const record = recorder();
+  const { io, source, end, resume } = await kept(host, record.sink);
+  const inits = record.named("init").length;
+  host.files.set(`${DIR}/init.json`, JSON.stringify({ commands: [{ name: "clear" }] }));
+  host.append(jsonl([{ seq: 2, at: 1, kind: "initialize", claude_code_version: "2.1.332" }]));
+  const read = io.read;
+  io.read = (path) => {
+    if (!path.endsWith("/init.json")) return read(path);
+    end();
+    return io.read(path);
+  };
+  await watchedAgain(io, [segmentPath(1)]);
+  assert.equal(record.named("init").length, inits);
+  resume();
+  io.read = read;
+  assert.equal(quietFor(source, io), true);
+  await settle();
+  assert.deepEqual(record.named("init").slice(inits), [[{ commands: [{ name: "clear" }] }]]);
+  assert.deepEqual(record.seqs(), [1, 2]);
+});
+
+test("an answer check asked while the read loop is dead is asked again of the revived reader, and settles once a read shows the host took the answer", async () => {
+  const host = hostFolder({ session_state: "requires_action", requests: [asking(1, "old")], segments: [[asking(1, "old")]] });
+  const feed = questionFeed();
+  const { io, source, end, resume } = await kept(host, feed.sink);
+  const command = answerCommand({ id: "old", kind: "question", questions: feed.requests.cards()[0].questions }, { "0": { picked: [0], other: "" } }, { id: "c-1", from: "pane", at: 5 });
+  feed.requests.sent(command);
+  end();
+  host.append(jsonl([{ seq: 2, at: 2, kind: "answered", request_id: "old", behavior: "allow", by: "c-1" }, { seq: 3, at: 3, kind: "ack", cmd_id: "c-1", cmd: "answer", ok: true }]));
+  host.patch({ session_state: "running", requests: [] });
+  await watchedAgain(io, [segmentPath(1), `${DIR}/state.json`]);
+  const answers = [];
+  source.confirm().then((read) => answers.push(read));
+  await settle();
+  assert.deepEqual([answers, feed.requests.pending(command), feed.cards()], [[], true, ["old"]]);
+  resume();
+  quietFor(source, io);
+  await settle();
+  assert.deepEqual([answers, feed.requests.pending(command), feed.cards()], [[true], false, []]);
+});
+
+test("an answer check that a replaced reader settles later counts for nothing, and only the current reader's read settles it", async () => {
+  const host = hostFolder();
+  host.live({ rev: 1, message: null });
+  const { io, held, source, end, resume } = await kept(host, questionFeed().sink);
+  io.stall = `${DIR}/live.json`;
+  await watchedAgain(io, [`${DIR}/live.json`]);
+  assert.equal(held.length, 1);
+  const answers = [];
+  source.confirm().then((read) => answers.push(read));
+  end();
+  assert.equal(quietFor(source, io), true);
+  held[0].settle();
+  await settle();
+  assert.deepEqual(answers, [], "the old reader's late answer is ignored");
+  resume();
+  assert.equal(quietFor(source, io), true);
+  await settle();
+  assert.deepEqual(answers, [true]);
+});
+
+test("an answer check on a working reader settles after one fresh read, true when it read and false when the read failed", async () => {
+  const host = hostFolder();
+  const { io, source } = await kept(host, questionFeed().sink);
+  const reads = io.reads.length;
+  assert.equal(await source.confirm(), true);
+  assert.ok(io.reads.slice(reads).includes(`${DIR}/state.json`));
+  const read = io.read;
+  io.read = (path) => (path.endsWith("state.json") ? Promise.reject(new Error("refused")) : read(path));
+  assert.equal(await source.confirm(), false);
+});
+
+test("a reader that beats, or whose stuck pass the watchdog drops, is not revived, and nor is a closed or remote one", async () => {
+  const host = hostFolder({ session_state: "running" });
+  const { io, source, lines } = await kept(host, questionFeed().sink);
+  source.pulse(io.clock);
+  for (let round = 1; round <= 20; round += 1) {
+    for (let step = 0; step < 4; step += 1) {
+      io.clock += 1000;
+      assert.equal(source.pulse(io.clock), false);
+    }
+    host.patch({ beat_at: io.clock });
+    await beat(io);
+  }
+  const answers = [];
+  io.hosting = () => new Promise((resolve) => answers.push(resolve));
+  host.patch({ beat_at: io.clock - STALE_MS - 1 });
+  await beat(io);
+  io.clock += RECHECK_MS;
+  await beat(io);
+  assert.equal(answers.length, 1);
+  source.pulse(io.clock);
+  for (let step = 0; step < PASS_LIMIT_MS / 1000; step += 1) {
+    io.clock += 1000;
+    assert.equal(source.pulse(io.clock), false);
+  }
+  await watchdog(io, io.clock);
+  await watchdog(io, io.clock);
+  assert.equal(lines().filter((event) => event.kind === "stuck").length, 1);
+  assert.equal(quietFor(source, io, LOST_MS - 1000), false, "the dropped pass moved the reader");
+  source.close();
+  assert.equal(quietFor(source, io, LOST_MS * 2), false);
+  assert.deepEqual(revives(lines), []);
+  const far = remoteIo([latest()]);
+  const remoteSource = keepReading({ id: ID, machine: MACHINE, root: "~/.config/herdr-app/agent-chat", host: HOST, sink: recorder().sink, io: far });
+  remoteSource.start();
+  await settle();
+  remoteSource.pulse(0);
+  for (let at = 1000; at <= LOST_MS * 3; at += 1000) assert.equal(remoteSource.pulse(at), false);
+  assert.equal(await remoteSource.confirm(), true);
+  remoteSource.close();
+});
+
+test("a pushed line whose sink step never returns is revived as in the frozen chats: the trace names the push pass, its frame and the sink step, the old link closes and leaves the shared set, and a new link reads on from the last whole line", async () => {
+  const host = hostFolder({ push: PUSH });
+  const made = traced(host);
+  const net = sockets();
+  made.io.connect = net.connect;
+  const seen = [];
+  const cut = [];
+  let source;
+  const sink = {
+    line: (line) => {
+      if (line.seq !== 2 || cut.length) return void seen.push(line.seq);
+      cut.push(line.seq);
+      quietFor(source, made.io);
+    },
+  };
+  source = keepReading({ id: ID, root: ROOT, sink, io: made.io, trace: made.trace });
+  source.start();
+  await settle();
+  const links = globalThis[Symbol.for("agent-chat.links")];
+  net.made[0].frame({ t: "welcome", protocol: HOST_PROTOCOL, version: "1.18.0" });
+  await settle();
+  const before = links.size;
+  net.made[0].frame(appended(host, note(2)));
+  await settle();
+  assert.equal(net.made.length, 2);
+  assert.equal(net.made[0].closed, true);
+  assert.equal(links.size, before, "the closed link left the shared set, and only the new one is in it");
+  net.made[1].frame({ t: "welcome", protocol: HOST_PROTOCOL, version: "1.18.0" });
+  await settle();
+  assert.deepEqual([cut, seen], [[2], [1, 2]]);
+  net.made[1].frame(appended(host, note(3)));
+  await settle();
+  assert.deepEqual(seen, [1, 2, 3]);
+  const events = made.lines();
+  assert.ok(events.some((event) => event.kind === "enter" && event.pass === "push" && event.t === "line" && event.n === 2));
+  const [revive] = revives(made.lines);
+  assert.deepEqual([revive.pass, revive.sink, revive.seq], ["push", "line:notice", 1]);
+  source.close();
+});
+
+test("a pushed frame whose type is not a string is traced with no type", async () => {
+  const host = hostFolder({ push: PUSH });
+  const made = traced(host);
+  const net = sockets();
+  made.io.connect = net.connect;
+  const source = keepReading({ id: ID, root: ROOT, sink: recorder().sink, io: made.io, trace: made.trace });
+  source.start();
+  await settle();
+  net.made[0].frame({ t: "welcome", protocol: HOST_PROTOCOL, version: "1.18.0" });
+  await settle();
+  net.made[0].frame({ t: { line: true } });
+  await settle();
+  quietFor(source, made.io, LOST_MS, 1000);
+  await settle();
+  const push = made.lines().find((event) => event.kind === "enter" && event.pass === "push");
+  assert.equal(push.t, null);
+  source.close();
+});
+
+test("deaths while no line is being applied pass no line and show no note, even three in a row, and a death on the first try of the next line still delivers it", async () => {
+  const host = hostFolder();
+  const seen = [];
+  const skipped = [];
+  let tries = 0;
+  const made = {};
+  const sink = {
+    line: (line) => {
+      if (line.seq === 2 && tries === 0) {
+        tries += 1;
+        quietFor(made.source, made.io);
+        return;
+      }
+      seen.push(line.seq);
+    },
+    skipped: (range) => skipped.push(range),
+  };
+  Object.assign(made, await kept(host, sink));
+  for (const round of [1, 2, 3]) {
+    made.end();
+    await watchedAgain(made.io, [`${DIR}/state.json`]);
+    made.resume();
+    assert.equal(quietFor(made.source, made.io), true, `idle death ${round}`);
+    await settle();
+  }
+  assert.deepEqual([seen, skipped], [[1], []]);
+  assert.deepEqual(made.lines().filter((event) => event.kind === "skipped"), []);
+  for (const round of [1, 2]) {
+    made.end();
+    await watchedAgain(made.io, [`${DIR}/state.json`]);
+    made.resume();
+    assert.equal(quietFor(made.source, made.io), true, `idle death before the next line ${round}`);
+    await settle();
+  }
+  host.append(jsonl([note(2)]));
+  await watchedAgain(made.io, [segmentPath(1)]);
+  await settle();
+  assert.equal(tries, 1);
+  assert.deepEqual([seen, skipped], [[1, 2], []]);
+});
+
+test("a first attach that ends early after its place is set still commits later lines, so a reader replaced after them starts at the last applied line and hands on no earlier line again", async () => {
+  const host = hostFolder({ segments: [[note(1), note(2), note(3)]] });
+  const seen = [];
+  let thrown = false;
+  const sink = {
+    line: (line) => {
+      seen.push(line.seq);
+      if (line.seq === 2 && !thrown) {
+        thrown = true;
+        throw new Error("apply failed");
+      }
+    },
+  };
+  const { io, source, end, resume } = await kept(host, sink);
+  assert.deepEqual(seen, [1, 2]);
+  host.append(jsonl([note(4)]));
+  await watchedAgain(io, [segmentPath(1)]);
+  assert.deepEqual(seen, [1, 2, 3, 4]);
+  end();
+  await watchedAgain(io, [`${DIR}/state.json`]);
+  resume();
+  assert.equal(quietFor(source, io), true);
+  await settle();
+  host.append(jsonl([note(5)]));
+  await watchedAgain(io, [segmentPath(1)]);
+  assert.deepEqual(seen, [1, 2, 3, 4, 5]);
+});
+
+test("a replaced reader whose close throws does not keep the new reader from starting, and the trace records the throw", async () => {
+  const host = hostFolder();
+  const made = endable(host);
+  const seen = [];
+  let first = true;
+  const make = (options) => {
+    const source = createSource(options);
+    if (!first) return source;
+    first = false;
+    return { ...source, close: () => {
+      source.close();
+      throw new Error("close refused");
+    } };
+  };
+  const source = keepReading({ id: ID, root: ROOT, sink: { line: (line) => seen.push(line.seq) }, io: made.io, trace: made.trace }, make);
+  source.start();
+  await settle();
+  made.end();
+  await watchedAgain(made.io, [`${DIR}/state.json`]);
+  made.resume();
+  assert.equal(quietFor(source, made.io), true);
+  await settle();
+  host.append(jsonl([note(2)]));
+  await watchedAgain(made.io, [segmentPath(1)]);
+  assert.deepEqual(seen, [1, 2]);
+  assert.ok(made.lines().some((event) => event.kind === "threw" && event.pass === "close"));
 });

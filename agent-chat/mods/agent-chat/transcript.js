@@ -200,6 +200,8 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
   const clean = (text, shown = true) => unwrap(text, shown);
   const buffers = new Map();
   const seen = new Set();
+  let applying = null;
+  const joined = new WeakMap();
   const main = [];
   const agents = new Map();
   const parents = new Map();
@@ -286,9 +288,12 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
   };
 
   function add(context, index, kind, display, summary, detail, extra = {}) {
+    const id = extra.id || `${context.uuid || `line-${context.line}`}:${index}`;
+    const had = context.again ? context.list.find((item) => item.id === id) : null;
+    if (had) return had;
     const item = {
       ...extra,
-      id: extra.id || `${context.uuid || `line-${context.line}`}:${index}`,
+      id,
       kind,
       display: context.agentId === null ? display : "folded",
       summary: oneLine(summary) || kind,
@@ -478,7 +483,10 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
     }
     const join = (before, after) => [before, NO_OUTPUT.includes(after) ? "" : after].filter(Boolean).join("\n");
     const { text = "", error = "" } = ran.output ?? {};
-    ran.output = { text: join(text, outputOf(source, ["local-command-stdout", "bash-stdout"])), error: join(error, outputOf(source, ["local-command-stderr", "bash-stderr"])), ...ranOutcome(context.outcome) };
+    if (!context.again || joined.get(ran) !== context.uuid) {
+      ran.output = { text: join(text, outputOf(source, ["local-command-stdout", "bash-stdout"])), error: join(error, outputOf(source, ["local-command-stderr", "bash-stderr"])), ...ranOutcome(context.outcome) };
+      joined.set(ran, context.uuid);
+    }
     if (/^<bash-(input|stdout|stderr)>/.test(source)) ran = null;
   }
 
@@ -544,7 +552,7 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
       .filter(Boolean).join("\n");
     const record = { event: asText(hook.hookEvent), name: asText(hook.hookName), type: asText(hook.type), output, exitCode: typeof hook.exitCode === "number" ? hook.exitCode : null };
     const owner = calls.get(asText(hook.toolUseID));
-    if (owner) (owner.hooks ??= []).push(record);
+    if (owner && !(context.again && owner.hooks?.some((had) => had.event === record.event && had.name === record.name && had.output === record.output))) (owner.hooks ??= []).push(record);
     if (!routine(hook)) add(context, 0, "hook", "folded", `Hook ${record.name || record.event || record.type}`, output, { ...record, raw: hook });
   }
 
@@ -559,7 +567,7 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
   function queueEntry(context) {
     const { operation, content } = context.entry;
     const text = typeof content === "string" ? content : null;
-    if (operation === "enqueue") return queue.push({ text, line: context.line, timestamp: context.timestamp });
+    if (operation === "enqueue") return context.again && queue.some((waiting) => waiting.line === context.line) ? undefined : queue.push({ text, line: context.line, timestamp: context.timestamp });
     const next = queue.findIndex((waiting) => !waiting.text?.trimStart().startsWith(NOTICE));
     let at = operation === "dequeue" ? Math.max(next, 0) : -1;
     if (operation === "remove") at = queue.findIndex((waiting) => waiting.text === text);
@@ -663,16 +671,20 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
   }
 
   function accept(entry, outcome = null) {
-    lineCount += 1;
+    const uuid = isObject(entry) ? asText(entry.uuid) : "";
+    const again = uuid !== "" && applying?.uuid === uuid;
+    if (!again) lineCount += 1;
     if (!isObject(entry)) return;
-    const uuid = asText(entry.uuid);
     if (uuid && seen.has(uuid)) return;
-    if (uuid) {
+    if (uuid) applying = { uuid, line: lineCount };
+    const done = () => {
+      if (!uuid) return;
       seen.add(uuid);
       cap(seen);
-    }
+      applying = null;
+    };
     const sidechain = asText(entry.agentId) || (entry.isSidechain === true ? "" : null);
-    if (sidechain && gone.has(sidechain)) return;
+    if (sidechain && gone.has(sidechain)) return done();
     if (sidechain) nest(sidechain, asText(entry.parent_tool_use_id));
     if (sidechain === null && entry.type === "system" && wakes(entry)) {
       stopped = main.length;
@@ -682,7 +694,7 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
       const at = Date.parse(asText(entry.timestamp));
       if (Number.isFinite(at)) [lead.woke, asleep] = [at, false];
     }
-    const context = { entry, outcome, uuid, line: lineCount, timestamp: asText(entry.timestamp) || null, agentId: sidechain, list: sidechain === null ? main : stream(sidechain) };
+    const context = { entry, outcome, uuid, again, line: again ? applying.line : lineCount, timestamp: asText(entry.timestamp) || null, agentId: sidechain, list: sidechain === null ? main : stream(sidechain) };
     try {
       track(context);
       if ((entry.type === "user" || entry.type === "assistant") && isObject(entry.message)) (entry.type === "user" ? userEntry : assistantEntry)(context);
@@ -690,6 +702,7 @@ export function createReader({ rows = Infinity, bytes = Infinity, remembered = I
       else if (entry.type === "attachment" && isObject(entry.attachment) && asText(entry.attachment.type).startsWith("hook_")) hookEntry(context);
       else if (entry.type === "attachment" && isObject(entry.attachment) && entry.attachment.type === "queued_command") queuedEntry(context);
       else if (entry.type === "queue-operation" && sidechain === null) queueEntry(context);
+      done();
     } catch {
       return;
     } finally {

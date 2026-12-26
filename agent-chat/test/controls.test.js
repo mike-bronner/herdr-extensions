@@ -87,7 +87,23 @@ test("an ack for this pane's command ends it with its result, or with the error 
   assert.deepEqual(controls.picked(), { value: "opus", model: "claude-opus-5-5" });
   assert.deepEqual(controls.line(ack(2, "set_permission_mode", { ok: false, error: "claude", message: "Cannot set permission mode to bypassPermissions" })), { cmd: "set_permission_mode", refused: "claude", message: "Cannot set permission mode to bypassPermissions" });
   assert.deepEqual([controls.sending("set_model"), controls.sending("set_permission_mode")], [false, false]);
-  assert.equal(controls.line(ack(2, "set_permission_mode", { ok: true, result: { mode: "plan" } })), null, "a second ack for the same id changes nothing");
+  assert.equal(controls.line({ ...ack(2, "set_permission_mode", { ok: true, result: { mode: "plan" } }), seq: 20 }), null, "a second ack line for the same id changes nothing");
+});
+
+test("an ack line applied again after its apply was cut off gives the same outcome again, so the refusal or the stop it carries is not lost", () => {
+  const controls = createControls();
+  controls.sent(controlCommand("set_permission_mode", "bypassPermissions", meta(2)));
+  controls.sent(controlCommand("interrupt", undefined, meta(3)));
+  const refused = ack(2, "set_permission_mode", { ok: false, error: "claude", message: "no" });
+  const stopped = ack(3, "interrupt", { ok: true, result: { still_queued: ["q1"] } });
+  const first = [controls.line(refused), controls.line(stopped)];
+  assert.deepEqual([controls.line(stopped)], [first[1]]);
+  assert.equal(controls.busy(), false);
+  const again = createControls();
+  again.sent(controlCommand("set_permission_mode", "bypassPermissions", meta(2)));
+  const once = again.line(refused);
+  assert.deepEqual(again.line(refused), once);
+  assert.equal(again.line({ ...refused, seq: 21 }), null);
 });
 
 test("an interrupt ack hands back still_queued, and a refused ack with no error reads refused", () => {

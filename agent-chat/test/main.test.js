@@ -85,7 +85,7 @@ const { stops } = await import("../mods/agent-chat/card.js");
 const { PREVIEWS, THUMB, WINDOW, costText, fills, indexOf, palette, windowStart } = await import("../mods/agent-chat/panel.js");
 const { WINDOW_ROWS } = await import("../mods/agent-chat/transcript.js");
 const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/preview.js");
-const { BEAT_MS, READ_LIMIT_MS } = await import("../mods/agent-chat/source.js");
+const { BEAT_MS, LOST_MS, READ_LIMIT_MS, WATCH_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS, accountsArgs, transcriptArgs } = await import("../mods/agent-chat/continue.js");
 const { DRAFTS_KEY } = await import("../mods/agent-chat/open.js");
 const { HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, backText, claudeLine, killArgs, labelArgs, splitArgs, withHosted } = await import("../mods/agent-chat/switch.js");
@@ -10741,6 +10741,183 @@ test("a session prop that is not a lowercase UUID opens no chat and writes no tr
     await settle();
   });
   assert.ok(!existsSync(traceFolder()));
+});
+
+const traceOf = (id = SESSION_ID) => {
+  const file = join(traceFolder(), `${id}.jsonl`);
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+};
+
+async function deadChain(view, body) {
+  const real = Date.now;
+  const read = globalThis.host.readTextFile;
+  const watch = globalThis.host.watchFolder;
+  const sleep = view.pump.sleep;
+  const at = { skew: 0, gen: 0, dead: false, hung: [] };
+  const never = () => new Promise(() => {});
+  const alive = (promise, gen) => promise.then((value) => (gen === at.gen ? value : never()), (error) => (gen === at.gen ? Promise.reject(error) : never()));
+  const reader = (ms) => ms === BEAT_MS || ms === WATCH_MS;
+  globalThis.host.readTextFile = (path) => {
+    if (!path.startsWith(hostDir())) return read(path);
+    if (!at.dead) return alive(read(path), at.gen);
+    at.hung.push(path);
+    return never();
+  };
+  globalThis.host.watchFolder = (dir) => {
+    const given = watch(dir);
+    const kept = at.dead ? never() : alive(given, at.gen);
+    kept.cancel = given.cancel;
+    return kept;
+  };
+  view.pump.sleep = (ms) => (!reader(ms) ? sleep(ms) : at.dead ? never() : alive(sleep(ms), at.gen));
+  Date.now = () => real() + at.skew;
+  const end = () => {
+    at.gen += 1;
+    at.dead = true;
+    at.hung = [];
+  };
+  const resume = () => {
+    at.dead = false;
+  };
+  const pass = async (done) => {
+    const from = at.skew;
+    while (!(await done())) {
+      if (at.skew - from > LOST_MS * 3) assert.fail("no recovery");
+      at.skew += 1000;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    return at.skew - from;
+  };
+  try {
+    await new Promise((r) => setTimeout(r, WATCH_MS + 300));
+    await body({ at, end, resume, pass });
+  } finally {
+    Date.now = real;
+    globalThis.host.readTextFile = read;
+    globalThis.host.watchFolder = watch;
+    view.pump.sleep = sleep;
+  }
+}
+
+test("a chat pane whose whole read chain dies, reads, sleeps, watch and watchdog, reads its host again from the view timer, twice, closing a question the host closed, showing a new one, keeping draft, files, scroll and picks, and showing each message once", async (t) => {
+  rmSync(traceFolder(), { recursive: true, force: true });
+  t.after(() => rmSync(traceFolder(), { recursive: true, force: true }));
+  const { view, cx } = await asking("q-90", [COLOR, CHECKS]);
+  hostAppend(SESSION_ID, [askCall("q-89"), asksNow("q-89")], { requests: [askRequest("q-90", [COLOR, CHECKS]), askRequest("q-89")] });
+  await view.source.tick();
+  assert.deepEqual(view.cards.map((card) => card.id).sort(), ["q-89", "q-90"]);
+  view.active = "q-90";
+  clickOn("card-q-90-stop-1", cx);
+  await settle();
+  view.setDraft("half a thought");
+  view.setFiles(["/work/a.md"]);
+  handler("on_scroll_wheel", "chat-wheel")({ delta: { x: 0, y: 30 } }, cx);
+  at(0, 100, 4300);
+  draw(view);
+  assert.equal(view.stick.pinned, false);
+  scrolled = [];
+  const kept = { picks: view.answers.get("q-90"), draft: view.box.value(), files: [...view.files], stick: view.stick, shown: view.state.shown, selected: view.state.selected };
+  assert.equal(kept.picks.tab, 1);
+  await deadChain(view, async ({ at: dead, end, resume, pass }) => {
+    end();
+    hostAppend(SESSION_ID, [{ kind: "sdk", msg: sdkReply(2) }, { kind: "answered", request_id: "q-89", behavior: "allow", always: false, rules: [], interrupt: false, by: "another-pane" }, askCall("q-92"), asksNow("q-92")], { requests: [askRequest("q-90", [COLOR, CHECKS]), askRequest("q-92")] });
+    view.source.tick();
+    await until(() => dead.hung.length > 0);
+    resume();
+    const took = await pass(() => seen(view).includes("Host reply 2"));
+    assert.ok(took >= LOST_MS - 2000, "no revive before the lost time");
+    assert.deepEqual(view.cards.map((card) => card.id).sort(), ["q-90", "q-92"]);
+    end();
+    hostAppend(SESSION_ID, [{ kind: "sdk", msg: sdkReply(3) }]);
+    view.source.tick();
+    await until(() => dead.hung.length > 0);
+    resume();
+    await pass(() => seen(view).includes("Host reply 3"));
+    hostAppend(SESSION_ID, [{ kind: "sdk", msg: sdkReply(4) }]);
+    watches.at(-1).fire([join(hostDir(), "log", "000000000001.jsonl")]);
+    await until(() => seen(view).includes("Host reply 4"));
+  });
+  draw(view);
+  for (const text of ["Host reply 1", "Host reply 2", "Host reply 3", "Host reply 4"]) assert.equal(globalThis.markdown.filter(([, md]) => md.includes(text)).length, 1, text);
+  assert.equal(view.answers.get("q-90"), kept.picks);
+  assert.deepEqual(scrolled, [], "the scrolled-up chat is not moved");
+  assert.deepEqual({ draft: view.box.value(), files: view.files, stick: view.stick, shown: view.state.shown, selected: view.state.selected }, { draft: kept.draft, files: kept.files, stick: kept.stick, shown: kept.shown, selected: kept.selected });
+  await until(() => traceOf().filter((event) => event.kind === "revive").length === 2);
+});
+
+for (const [reply, closed] of [["answered", "answered"], ["already-answered", "lost"]]) {
+  test(`an answer the host replies to with ${reply} while the pane's read chain is dead closes its card as ${closed} once the revived loop reads, and the not-confirmed note never comes`, async (t) => {
+    rmSync(traceFolder(), { recursive: true, force: true });
+    t.after(() => rmSync(traceFolder(), { recursive: true, force: true }));
+    const { view, cx } = await asking("q-91");
+    const held = holdWait(view);
+    const events = [];
+    let staled = 0;
+    const stale = view.requests.stale;
+    view.requests.stale = (command) => {
+      staled += 1;
+      return stale(command);
+    };
+    const requestLine = view.requestLine.bind(view);
+    view.requestLine = (given) => {
+      events.push(...given);
+      return requestLine(given);
+    };
+    await deadChain(view, async ({ at: dead, end, resume, pass }) => {
+      clickOn("card-q-91-stop-0", cx);
+      await until(() => answerFiles().length === 1 && held.wake);
+      const [{ id }] = answerFiles();
+      end();
+      const lines = reply === "answered"
+        ? [{ kind: "answered", request_id: "q-91", behavior: "allow", always: false, rules: [], interrupt: false, by: id }, { kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: true, result: {} }]
+        : [{ kind: "ack", cmd_id: id, cmd: "answer", from: view.from, ok: false, error: "already-answered" }];
+      hostAppend(SESSION_ID, lines, { session_state: "running", requests: [] });
+      view.source.tick();
+      await until(() => dead.hung.length > 0);
+      held.wake();
+      await settle();
+      assert.equal(view.answers.get("q-91").sending, true, "the answer check waits on the dead loop");
+      resume();
+      await pass(() => view.cards.length === 0);
+      await settle();
+    });
+    assert.deepEqual(events.filter((event) => event.request_id === "q-91" && event.closed).map((event) => event.closed), [closed]);
+    assert.equal(view.answers.has("q-91"), false);
+    assert.equal(view.compose.note === null, closed === "answered");
+    assert.equal(staled, 0, "the not-confirmed note never came, not even before the recovery read");
+    await until(() => traceOf().some((event) => event.kind === "revive"));
+  });
+}
+
+test("a line that ends the pane's read job every time is tried twice more, then the chat goes past it, says that one entry was skipped, and shows the lines after it", async () => {
+  const { view } = await sessionPane();
+  const line = view.requests.line;
+  let tries = 0;
+  let now = Date.now();
+  view.requests.line = (given) => {
+    if (given.msg?.uuid !== "a-2") return line(given);
+    tries += 1;
+    view.source.pulse(now);
+    for (let step = 0; step < LOST_MS / 1000 && !view.source.pulse((now += 1000)); step += 1);
+    return [];
+  };
+  hostAppend(SESSION_ID, [{ kind: "sdk", msg: sdkReply(2) }, { kind: "sdk", msg: sdkReply(3) }]);
+  await view.source.tick();
+  await until(() => seen(view).includes("Host reply 3"));
+  assert.equal(tries, 3);
+  assert.notEqual(view.compose.note, null);
+});
+
+test("a revive check that throws is traced as a threw anomaly for the revive and leaves the view timer running", async () => {
+  const { view, cx } = await sessionPane();
+  const notes = traced(view);
+  view.source.pulse = () => {
+    throw new Error("revive refused");
+  };
+  view.pump.mark();
+  assert.doesNotThrow(() => cx.timers[PUMP_MS](context()));
+  assert.deepEqual(notes.filter(([, kind, fields]) => kind === "threw" && fields.pass === "revive").map(([, , fields]) => fields.error), ["revive refused"]);
+  assert.notEqual(cx.pumpCancelled, true);
 });
 
 test("a question card that closes on a stale cx has its redraw refused through the view timer, which reports it as a threw view anomaly in the trace and writes no card event", async (t) => {

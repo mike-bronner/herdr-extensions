@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { answerCommand, askerOf, cancelCommand, cardOf, createRequests } from "../mods/agent-chat/requests.js";
+import { CONFIRM_MS, answerCommand, askerOf, cancelCommand, cardOf, createRequests } from "../mods/agent-chat/requests.js";
+import { LOST_MS } from "../mods/agent-chat/source.js";
 import { answerOf, cardStep, freshState, stops, typed } from "../mods/agent-chat/card.js";
 
 const FROM = "0d6f4b8a-7c11-4c3a-9e21-5f0c2a9e1b7d";
@@ -195,7 +196,7 @@ test("a refusal of this pane's answer that says the request closed closes the ca
   assert.deepEqual(ack(3, "unknown-request"), [{ request_id: "r3", closed: "unknown" }]);
   assert.deepEqual(ack(4, "bad-answer"), [{ request_id: "r4", refused: "bad-answer" }]);
   assert.deepEqual(ids(store), ["r4"]);
-  assert.deepEqual(ack(4, "bad-answer"), [], "a repeated ack for one command reports once");
+  assert.deepEqual(store.line(line(30, "ack", { cmd_id: cmd(4), cmd: "answer", ok: false, error: "bad-answer" })), [], "a second ack line for one command reports once");
 });
 
 test("an ack for a command this pane did not send changes nothing", () => {
@@ -385,4 +386,27 @@ test("a card that a state.json read closed stays closed once a log line closes i
   assert.deepEqual(store.sync({ beat_at: 2, requests: [] }), [{ request_id: "r1", closed: "answered" }]);
   assert.deepEqual(store.sync({ beat_at: 3, requests: [request("r1")] }), []);
   assert.deepEqual(ids(store), []);
+});
+
+test("a line applied again after its apply was cut off gives the same close or refusal again, so the card still closes or comes back", () => {
+  const store = createRequests();
+  store.state({ beat_at: 1, requests: ["r1", "r2"].map((id) => request(id)) });
+  const one = cancelCommand(store.cards().find((c) => c.id === "r1"), meta(1));
+  const two = cancelCommand(store.cards().find((c) => c.id === "r2"), meta(2));
+  store.sent(one);
+  store.sent(two);
+  const answered = line(11, "answered", { request_id: "r1", by: cmd(1) });
+  const refused = line(12, "ack", { cmd_id: cmd(2), cmd: "answer", ok: false, error: "bad-answer" });
+  const closed = store.line(answered);
+  assert.deepEqual(store.line(answered), closed);
+  assert.equal(closed[0].closed, "answered");
+  const back = store.line(refused);
+  assert.deepEqual(store.line(refused), back);
+  assert.equal(back[0].refused, "bad-answer");
+  assert.deepEqual(store.line(answered), [], "only the last line is given again");
+  assert.deepEqual(ids(store), ["r2"]);
+});
+
+test("the answer check waits longer than the freeze limit, so a replaced reader reads before the not-confirmed note can come", () => {
+  assert.ok(CONFIRM_MS > LOST_MS);
 });

@@ -173,6 +173,9 @@ uses is stated there.
 | start hand-off | 30 s | Age of an `agent-chat.start` entry, past which a pane takes it as no start |
 | split check | 0.5 s | Wait for a new chat pane to show in Herdr's pane list |
 | view step | 25 ms | Time between two runs of the pane's timer that redraws it and wakes the mod's waits |
+| lost | 30 s | View timer time a reader on this computer may pass with no beat and no pass progress before the timer replaces it |
+| timer gap | 5 s | Most that one gap between two view timer runs counts toward **lost** |
+| confirm wait | 50 s | Longest wait for one more read of the host after the answer wait ends with no ack: **lost** plus 20 s for the new reader's read |
 | window | 300 rows and 2 MiB of row text | What the mod holds per chat |
 | attach read | 1 MiB | Log the mod reads when it attaches |
 | retention | 30 days | How long an ended or lost host's folder stays |
@@ -2147,7 +2150,29 @@ A read that answers after it was given up changes nothing. A pass that
 has no read waiting and has made no progress for 20 s, seen by two checks,
 is dropped the same way: it shows "Reconnecting", the next watch batch,
 beat or push runs, and anything the dropped pass does when it wakes changes
-nothing. The mod applies a line, `state.json` or push frame to its rows,
+nothing. Herdr can also end the job that runs a pass, or a loop of the
+reader, without running its `catch` or `finally`, so a dropped pass never
+wakes and the reader stops. A reader on this computer that makes no beat and
+no pass progress while the view timer runs for **lost** is replaced from that
+timer. A gap between two timer runs counts as at most **timer gap**, so the
+time a Mac sleeps never counts. The mod closes the old reader and its push
+link, and starts a new one that reads on from just after the last line whose
+rows and cards it applied in full. A reader that never finished its first
+attach is followed by one that attaches from the start, and an `init.json`
+read that was waiting carries over. The new reader reports the link on its
+first pass, so a good pass takes "Reconnecting" away. A line that was being
+applied when the job ended is applied again: a row added before the cut is
+not added twice, a `!` line's result still shows, and the last ack or
+`answered` line gives its refusal, close or stop again. A reader replaced
+while it applied a line counts toward that line, and any line applied since
+the last replacement starts the count again. The third such replacement for
+one line starts after that line, writes a `skipped` trace event, and the chat
+says that one entry could not be shown. Nothing an old reader does later reaches the rows or cards. A
+remote reader is never replaced. A question answer whose ack or `answered`
+line has not come within the answer wait gets one more full read of the
+host, on the replaced reader when one was replaced in that time, for up to
+**confirm wait**, before its card comes back with the not-confirmed note.
+An answer from a reader that was replaced counts for nothing. The mod applies a line, `state.json` or push frame to its rows,
 tasks, controls and cards with no Herdr view context. Only a timer that runs
 every **view step** redraws the pane, refreshes the cards, starts the work a
 line asks for, such as an upgrade or a resume, and wakes the waits between
@@ -2166,7 +2191,7 @@ or a launcher unfinished. Once the pane closes, the timer only wakes the
 waits still running, such as the start wait or a switch's hand-over, and
 stops once no wait, start wait, resume, switch, takeover, launcher or split
 is left. When a read is
-given up or answers late, a pass is dropped, a handler throws, the beat
+given up or answers late, a pass is dropped, a reader is replaced, a handler throws, the beat
 makes no pass for 10 s, or an open card has no size from Herdr 1 s after it opened, the mod
 writes its last 300 read, watch, beat and card events to
 `<root>/trace/<id>.jsonl`, outside `hosts/`, and goes on writing there for

@@ -1,12 +1,13 @@
 import { savedRules, shownInput } from "./approval.js";
 import { questionsOf } from "./card.js";
-import { HOST_PROTOCOL } from "./source.js";
+import { HOST_PROTOCOL, LOST_MS, PASS_LIMIT_MS } from "./source.js";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const asList = (value) => (Array.isArray(value) ? value : []);
 const asText = (value) => (typeof value === "string" ? value : "");
 const TYPES = ["question", "permission"];
 export const ANSWER_WAIT_MS = 30000;
+export const CONFIRM_MS = LOST_MS + PASS_LIMIT_MS;
 const CLOSES = { "already-answered": "lost", withdrawn: "withdrawn", "unknown-request": "unknown" };
 
 const readable = (entry) => entry.stub !== true && entry.dropped !== true && !asList(entry.cut).some((path) => typeof path === "string" && (path === "input" || path.startsWith("input.")));
@@ -60,6 +61,7 @@ export function createRequests() {
   const born = new Map();
   let fresh = true;
   let over = false;
+  let last = null;
   let since = -Infinity;
   let run = null;
 
@@ -93,6 +95,13 @@ export function createRequests() {
 
   function line(entry) {
     if (!isObject(entry)) return [];
+    if (Number.isInteger(entry.seq) && last?.seq === entry.seq && last.run === run) return last.events;
+    const events = apply(entry);
+    if (Number.isInteger(entry.seq)) last = { seq: entry.seq, run, events };
+    return events;
+  }
+
+  function apply(entry) {
     if (entry.kind === "answered" || entry.kind === "cancelled") guessed.delete(entry.request_id);
     if (entry.kind === "request") request(entry);
     else if (entry.kind === "answered") {
@@ -140,6 +149,7 @@ export function createRequests() {
   }
 
   function reset() {
+    last = null;
     open.clear();
     known.clear();
     guessed.clear();

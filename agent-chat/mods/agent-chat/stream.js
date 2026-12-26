@@ -225,10 +225,10 @@ export function createStream({ liveLimit = LIVE_LIMIT, taskLimit = TASK_LIMIT, r
     }
     if (line.kind !== "bang_result") return;
     const command = bangs.get(qid);
-    bangs.delete(qid);
     if (!command) return;
     const content = `<bash-input>${command}</bash-input><bash-stdout>${asText(line.stdout)}</bash-stdout><bash-stderr>${asText(line.stderr)}</bash-stderr>`;
     reader.accept({ uuid: `bang-${qid}`, timestamp: null, ...(session.cwd ? { cwd: session.cwd } : {}), type: "user", message: { role: "user", content } }, bangOutcome(line));
+    bangs.delete(qid);
   }
 
   function take(message) {

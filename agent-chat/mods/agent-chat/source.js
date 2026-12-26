@@ -19,6 +19,9 @@ export const WATCH_MS = 2500;
 export const PASS_LIMIT_MS = 20000;
 export const IDLE_MS = 10000;
 export const WATCH_PASSES = 2;
+export const LOST_MS = 30000;
+export const PULSE_GAP_MS = 5000;
+export const SKIP_AFTER = 2;
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const asList = (value) => (Array.isArray(value) ? value : []);
@@ -88,16 +91,20 @@ export function streamSink(make = createStream, rest = {}) {
   };
 }
 
-export function createSource({ id, machine = null, root, host, sink = {}, io, trace = quiet }) {
+export function createSource({ id, machine = null, root, host, sink = {}, io, trace = quiet, resume = null, revived = false }) {
   const dir = `${root}/hosts/${id}`;
   const remote = typeof machine === "string" && machine !== "";
-  const report = (name, ...args) => (typeof sink[name] === "function" ? sink[name](...args) : undefined);
-  let pos = null;
+  let pos = isObject(resume?.pos) ? { ...resume.pos } : null;
+  let done = pos && { ...pos };
+  let attaching = false;
+  let initPending = false;
+  let moves = 0;
+  let calling = null;
   let state = null;
   let live = null;
   let staleAt = null;
   let heard = new Set();
-  let wantInit = false;
+  let wantInit = resume?.init === true;
   let exited = null;
   let dying = false;
   let over = false;
@@ -108,7 +115,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
   let failing = false;
   let dropped = false;
   let waiting = false;
-  let linked = true;
+  let linked = revived ? null : true;
   let stuck = false;
   let from = null;
   let inside = null;
@@ -121,6 +128,17 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
   let pushedInit = false;
   const reading = new Set();
 
+  function report(name, ...args) {
+    if (typeof sink[name] !== "function") return undefined;
+    const was = calling;
+    calling = name === "line" ? `line:${args[0]?.kind}` : name;
+    try {
+      return sink[name](...args);
+    } finally {
+      calling = was;
+    }
+  }
+
   const fresh = (run, first) => ({ run, first, offset: 0, bytes: 0, seq: first - 1 });
   const mark = () => (pos ? `${pos.run}:${pos.first}:${pos.bytes}:${pos.seq}` : null);
 
@@ -130,7 +148,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     return next;
   }
 
-  const guarded = (pass, call, clears) => serial(async () => {
+  const guarded = (pass, call, clears, detail = {}) => serial(async () => {
     const run = { pass, at: io.now(), touched: io.now(), checks: 0, dropped: false, drop: null };
     const dropped = new Promise((resolve) => {
       run.drop = resolve;
@@ -138,7 +156,8 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     failed = false;
     from = mark();
     inside = run;
-    trace.note("enter", { pass });
+    moves += 1;
+    trace.note("enter", { pass, ...detail });
     try {
       await Promise.race([call(), dropped]);
       failed ||= run.dropped;
@@ -150,9 +169,11 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     }
     trace.note("exit", { pass, failed, ms: io.now() - run.at });
     inside = null;
+    moves += 1;
     stuck = failed && mark() === from;
     if (!over && failed !== failing && (failed || clears)) failing = failed;
     link();
+    return !failed;
   });
 
   function link() {
@@ -164,6 +185,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
 
   const touch = (run) => {
     if (!run) return;
+    moves += 1;
     run.touched = io.now();
     run.checks = 0;
   };
@@ -222,7 +244,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     run.checks += 1;
     if (run.checks < WATCH_PASSES || now - run.touched < PASS_LIMIT_MS) return;
     run.dropped = true;
-    trace.anomaly("stuck", { pass: run.pass, ms: now - run.at, quiet_ms: now - run.touched });
+    trace.anomaly("stuck", { pass: run.pass, ms: now - run.at, quiet_ms: now - run.touched, sink: calling });
     run.drop();
   }
 
@@ -271,6 +293,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     if (line.kind === "initialize") wantInit = true;
     if (line.kind === "exit") exited = { reason: line.reason ?? null, code: line.code ?? null, unsent: asList(line.unsent), error: typeof line.error === "string" ? line.error : null, signal: typeof line.signal === "string" ? line.signal : null };
     report("line", line);
+    if (!attaching) done = { ...pos };
     return true;
   }
 
@@ -300,6 +323,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
   function reset() {
     report("reset");
     pos = null;
+    done = null;
     state = null;
     live = null;
     staleAt = null;
@@ -407,8 +431,13 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
   async function readInit() {
     if (!wantInit) return;
     wantInit = false;
-    const init = await object("init.json", INIT_BYTES);
-    if (init) report("init", init);
+    initPending = true;
+    try {
+      const init = await object("init.json", INIT_BYTES);
+      if (init) report("init", init);
+    } finally {
+      initPending = false;
+    }
   }
 
   async function readLive() {
@@ -440,10 +469,16 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     const first = startOf(next.segments) ?? (Number.isInteger(next.first_seq) ? next.first_seq : 1);
     pos = fresh(next.run, first);
     wantInit = true;
-    await readStubs(stubSeqs(next, first), next.segments);
-    await readLog();
-    await readLive();
-    await readInit();
+    attaching = true;
+    try {
+      await readStubs(stubSeqs(next, first), next.segments);
+      await readLog();
+      await readLive();
+      await readInit();
+    } finally {
+      attaching = false;
+    }
+    done = { ...pos };
     settle();
   }
 
@@ -529,6 +564,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
       await io.sleep(BEAT_MS);
       await tick();
       beatAt = io.now();
+      moves += 1;
       idle = false;
       unbeaten = 0;
       trace.note("beat");
@@ -598,6 +634,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
     const link = { socket: null, n: 0, build: BUILD, retired: false };
     link.close = () => {
       link.retired = true;
+      LINKS.delete(link);
       Promise.resolve(link.socket?.close()).catch(() => {});
     };
     LINKS.add(link);
@@ -622,7 +659,7 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
         } else {
           const gap = frame.n !== link.n + 1;
           if (gap) trace.anomaly("push-gap", { expected: link.n + 1, got: frame.n });
-          await guarded("push", () => (gap ? full() : pushed(frame)), false);
+          await guarded("push", () => (gap ? full() : pushed(frame)), false, { t: typeof frame.t === "string" ? frame.t : null, n: frame.n });
         }
         link.n = frame.n;
         await link.socket.write(JSON.stringify({ t: "ack", n: frame.n }));
@@ -745,5 +782,113 @@ export function createSource({ id, machine = null, root, host, sink = {}, io, tr
       wire?.close();
     },
     position: () => (pos ? { ...pos } : null),
+    resumeAt(past = false) {
+      const at = past ? pos : done;
+      return at ? { pos: { ...at }, init: wantInit || initPending || attaching } : null;
+    },
+    confirm: () => (remote ? Promise.resolve(true) : guarded("confirm", reload, true).then((ok) => ok !== false)),
+    moves: () => moves,
+    stalled: (now) => (remote || over ? null : { pass: inside?.pass ?? null, in_pass_ms: inside ? now - inside.at : null, dropped: inside?.dropped ?? false, sink: calling, beat_ms: now - beatAt, seq: done?.seq ?? null, at: pos?.seq ?? null }),
+  };
+}
+
+export function keepReading(options, make = createSource) {
+  const trace = options.trace ?? quiet;
+  const asks = new Set();
+  let current = null;
+  let closed = false;
+  let revives = 0;
+  let lastPulse = null;
+  let seen = null;
+  let unmoved = 0;
+  let place = null;
+  let times = 0;
+
+  function open(resume, revived) {
+    const source = make({
+      ...options,
+      resume,
+      revived,
+      sink: new Proxy({}, {
+        get: (_, name) => {
+          const call = options.sink?.[name];
+          return typeof call === "function" ? (...args) => (source === current ? call(...args) : undefined) : undefined;
+        },
+      }),
+    });
+    current = source;
+    seen = null;
+    unmoved = 0;
+  }
+
+  function ask(entry) {
+    const source = current;
+    source.confirm().then((ok) => {
+      if (source !== current) return;
+      asks.delete(entry);
+      entry.resolve(ok);
+    });
+  }
+
+  function resumeOf(old, stall) {
+    const at = old.resumeAt();
+    const past = old.resumeAt(true);
+    const key = JSON.stringify(past?.pos ?? null);
+    if (key !== place) {
+      place = key;
+      times = 0;
+    }
+    if (!past || !String(stall.sink ?? "").startsWith("line:")) return at;
+    times += 1;
+    if (times <= SKIP_AFTER) return at;
+    place = null;
+    times = 0;
+    const from = at?.pos.seq ?? null;
+    const to = past.pos.seq;
+    trace.anomaly("skipped", { seq: from, to, pass: stall.pass, sink: stall.sink });
+    options.sink?.skipped?.({ from, to });
+    return past;
+  }
+
+  open(null, false);
+  return {
+    start: () => current.start(),
+    tick: () => current.tick(),
+    position: () => current.position(),
+    confirm: () => new Promise((resolve) => {
+      const entry = { resolve };
+      asks.add(entry);
+      ask(entry);
+    }),
+    pulse(now) {
+      if (closed) return false;
+      const step = lastPulse === null ? 0 : Math.min(Math.max(now - lastPulse, 0), PULSE_GAP_MS);
+      lastPulse = now;
+      const moves = current.moves();
+      if (moves !== seen) {
+        seen = moves;
+        unmoved = 0;
+        return false;
+      }
+      unmoved += step;
+      const stall = unmoved >= LOST_MS ? current.stalled(now) : null;
+      if (!stall) return false;
+      revives += 1;
+      trace.anomaly("revive", { ...stall, quiet_ms: unmoved, revives });
+      const old = current;
+      try {
+        old.close();
+      } catch (error) {
+        trace.anomaly("threw", { pass: "close", error: String(error?.message ?? error) });
+      }
+      open(resumeOf(old, stall), true);
+      Promise.resolve(current.start()).catch(() => {});
+      for (const entry of asks) ask(entry);
+      return true;
+    },
+    close() {
+      closed = true;
+      current.close();
+    },
   };
 }

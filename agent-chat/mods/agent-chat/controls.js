@@ -46,15 +46,18 @@ export const effortShort = (effort) => (effort === undefined ? "effort" : effort
 export function createControls() {
   const mine = new Map();
   let picked = null;
+  let last = null;
 
   function ack(line) {
+    if (Number.isInteger(line.seq) && last?.seq === line.seq && last.cmd_id === line.cmd_id) return last.outcome;
     const own = mine.get(line.cmd_id);
     if (!own) return null;
-    mine.delete(line.cmd_id);
-    if (line.ok !== true) return { cmd: own.cmd, refused: asText(line.error) || "refused", message: asText(line.message) || null };
     const result = isObject(line.result) ? line.result : {};
-    if (own.cmd === "set_model" && asText(result.model)) picked = { value: own.value, model: result.model };
-    return { cmd: own.cmd, result };
+    const outcome = line.ok !== true ? { cmd: own.cmd, refused: asText(line.error) || "refused", message: asText(line.message) || null } : { cmd: own.cmd, result };
+    if (line.ok === true && own.cmd === "set_model" && asText(result.model)) picked = { value: own.value, model: result.model };
+    last = { seq: line.seq, cmd_id: line.cmd_id, outcome };
+    mine.delete(line.cmd_id);
+    return outcome;
   }
 
   return {
@@ -69,6 +72,7 @@ export function createControls() {
     reset: () => {
       mine.clear();
       picked = null;
+      last = null;
     },
   };
 }

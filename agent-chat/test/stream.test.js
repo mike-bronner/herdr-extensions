@@ -796,3 +796,37 @@ test("a host ! line ended by a signal or by its time limit counts as failed, and
   assert.deepEqual(outcome({}), {});
   assert.deepEqual(outcome({ code: "1", duration_ms: -5 }), {});
 });
+
+const cutOnce = (block, key, value) => {
+  let cut = true;
+  return Object.defineProperty(block, key, {
+    enumerable: true,
+    get() {
+      if (!cut) return value;
+      cut = false;
+      throw new Error("cut off");
+    },
+  });
+};
+
+test("a message whose apply was cut off after its first row is applied again with its missing row added and no row twice", () => {
+  const stream = createStream();
+  const message = { type: "assistant", uuid: "a1", parent_tool_use_id: null, message: { id: "m1", role: "assistant", content: [{ type: "text", text: "First part." }, cutOnce({ type: "text" }, "text", "Second part.")] } };
+  stream.take(message);
+  assert.deepEqual(rows(stream.turns()).map((item) => item.detail), ["First part."]);
+  stream.take(message);
+  assert.deepEqual(rows(stream.turns()).map((item) => item.detail), ["First part.", "Second part."]);
+  stream.take(message);
+  assert.deepEqual(rows(stream.turns()).map((item) => item.detail), ["First part.", "Second part."], "a whole apply is not repeated");
+});
+
+test("a ! result whose apply was cut off shows its row once when applied again", () => {
+  const stream = createStream();
+  stream.bang({ seq: 1, kind: "bang", qid: "q1", command: "git status" });
+  const result = cutOnce({ seq: 2, kind: "bang_result", qid: "q1", stderr: "", code: 0 }, "stdout", "On branch main");
+  assert.throws(() => stream.bang(result));
+  stream.bang(result);
+  stream.bang(result);
+  const prompts = rows(stream.turns()).filter((item) => item.kind === "prompt");
+  assert.deepEqual(prompts.map((item) => [item.detail, item.output.text]), [["! git status", "On branch main"]]);
+});

@@ -241,7 +241,7 @@ that contract.
   - The card slides back down behind the box as soon as you answer, and the question's row
     shows again when Claude Code takes the answer. When the host refuses
     the answer, the answer cannot be sent, or the host does not confirm it
-    within 30 seconds, the card comes back with the reason, but only while the host still lists the question. When another chat pane answered first, Claude withdrew the
+    within 30 seconds and one more read of the host does not show it, the card comes back with the reason, but only while the host still lists the question. When another chat pane answered first, Claude withdrew the
     question, or the host ended, the card slides down and the chat says why.
   - The cards follow the host's open requests on every read of its `state.json`. A card the host no longer lists
     closes, and a request the host lists with no card opens one, even when the pane missed the host's log lines.
@@ -504,7 +504,19 @@ A read on this computer that gets no answer in 10 seconds counts as a failed
 read, so one stuck read cannot stop the chat. Any other step that makes no
 progress for 20 seconds is dropped the same way, so the chat goes on with
 later updates. If that read or step answers later, the chat ignores the
-answer. The chat applies each line, state and answer to its rows and cards
+answer. If a chat on this computer stops reading altogether, with no beat
+and no read while the pane's timer runs for 30 seconds, the timer starts a
+new reader that reads on from the last line the chat applied in full. Time
+the timer does not run, such as while the Mac sleeps, does not count. A line
+cut off halfway is applied again, and its row, refusal or stop then shows
+once. A question already answered closes, a new question shows, and the
+first good read takes **Reconnecting** away. The text in the message box,
+the attached files, the scroll position and the picks in an open question
+stay as they were. When the same line stops the reader three times, the chat
+goes past it and says that one entry could not be shown. Before an answer's
+card says that the host has not confirmed the answer, the chat reads the
+host once more, for up to 50 seconds, so a new reader has time to read
+first. Chats on another machine do not start a new reader. The chat applies each line, state and answer to its rows and cards
 at once, and a timer of its own redraws the pane and wakes its waits every
 25 milliseconds. The same timer starts a new chat, sends what Enter sends,
 and ends the wait for an answer's confirmation. Every other wait runs on it
@@ -512,8 +524,8 @@ too, such as a switch to the terminal, Chat on a terminal, Back to terminal,
 Continue in chat and the New chat launcher. So a step that Herdr refuses to
 run never leaves a line half applied, an answer card hidden, a message unsent
 with no note, or a switch half done. A switch goes on handing the session
-over after its chat pane closes. When a read or step gets stuck or answers late, a handler
-throws, the chat's beat stops for 10 seconds, or a question or approval card
+over after its chat pane closes. When a read or step gets stuck or answers late, the chat starts a new
+reader, a handler throws, the chat's beat stops for 10 seconds, or a question or approval card
 gets no size from Herdr within a second of opening, the chat writes its last
 few hundred read, beat and card events to
 `~/.config/herdr-app/agent-chat/trace/<session id>.jsonl`. It goes on writing

@@ -16,9 +16,9 @@ import { DRAFTS_KEY, openChat } from "./open.js";
 import { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, PROJECT_FINDER, REFRESH_OVERLAY, accountName, listNote, matchingAccounts, matchingProjects, newChatRequest, ownPlace, projectAccounts, projectKey, projectName, projectsOf } from "./newchat.js";
 import { commandOf, createOutbox, deliver, sendNowCommand, unqueueCommand } from "./outbox.js";
 import { CONFIRM_MODES, EFFORTS, MODES, controlCommand, createControls, effortLabel, effortOf, effortShort, modeLabel, modelsOf, shownModel } from "./controls.js";
-import { ANSWER_WAIT_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
+import { ANSWER_WAIT_MS, CONFIRM_MS, answerCommand, approvalCommand, askerOf, cancelCommand, createRequests } from "./requests.js";
 import { approvalStep, approvalStops, freshApproval, withNote } from "./approval.js";
-import { createSource, hostRunning, streamSink } from "./source.js";
+import { BEAT_MS, hostRunning, keepReading, streamSink } from "./source.js";
 import { createTrace, quiet } from "./trace.js";
 import { upgradeDue } from "./upgrade.js";
 import { EMPTY_KEY, SWEEP_MS, sweep } from "./sweep.js";
@@ -207,6 +207,8 @@ const markRuns = (lines) => lines.reduce((runs, line) => {
 
 const shownAs = (card) => (card.unreadable ? `${card.id}?` : card.id);
 
+const SKIPPED_NOTE = "One entry of this chat could not be shown, so the chat went on after it.";
+
 const CLOSED = {
   lost: (what) => `Another chat pane answered this ${what} first, so Claude did not get your answer.`,
   elsewhere: (what) => `Another chat pane answered Claude's ${what}.`,
@@ -381,9 +383,18 @@ export default class AgentChat extends View {
     this.pump = createPump(() => Date.now());
     this.pumping = cx.timer.every(PUMP_MS, (cx) => {
       if (this.pump.idle()) return this.pumping.cancel();
+      this.revive();
       this.pump.run(cx, (error) => this.trace?.anomaly("threw", { pass: "view", error: String(error?.message ?? error), stack: String(error?.stack ?? "") }));
     });
     return this.pump;
+  }
+
+  revive() {
+    try {
+      this.source?.pulse(Date.now());
+    } catch (error) {
+      this.trace?.anomaly("threw", { pass: "revive", error: String(error?.message ?? error), stack: String(error?.stack ?? "") });
+    }
   }
 
   splitter(cx) {
@@ -1444,6 +1455,10 @@ export default class AgentChat extends View {
         changed({ end: { kind: "refused", reason: error.message || null } });
       },
       request: (line) => this.requestLine(requests.line(line)),
+      skipped: () => {
+        this.compose = { ...this.compose, note: SKIPPED_NOTE };
+        changed();
+      },
       synced: (state) => this.requestLine(requests.sync(state)),
       link: (up) => changed({ link: up }),
       reset: () => {
@@ -1494,7 +1509,7 @@ export default class AgentChat extends View {
       now: () => Date.now(),
       io: { mkdir: (path) => mkdir(path, { recursive: true }), read: (path) => readTextFile(path), write: (path, text, expected) => writeTextFile(path, text, expected) },
     });
-    this.source = createSource({
+    this.source = keepReading({
       id,
       machine,
       root: ready.root,
@@ -1573,7 +1588,7 @@ export default class AgentChat extends View {
       if (event.refused && now) {
         this.answers.set(event.request_id, { ...now, sending: false, note: `The host refused this answer (${event.refused}). Try again, or ${card?.kind === "permission" ? "deny the request" : "cancel the question"}.` });
         this.cardBack(card);
-      } else if (event.closed === "answered" && card?.kind === "question") this.answeredHere.push(card);
+      } else if (event.closed === "answered" && card?.kind === "question") this.answeredHere = [...this.answeredHere.filter((had) => had.id !== card.id), card];
       else if (CLOSED[event.closed]) {
         this.compose = { ...this.compose, note: CLOSED[event.closed](asked(card)) };
         this.unknownNote = event.closed === "unknown" ? { id: event.request_id, note: this.compose.note } : null;
@@ -1633,12 +1648,22 @@ export default class AgentChat extends View {
   async awaitAnswer(card, command) {
     if (card.kind !== "question") return;
     await this.pump.sleep(ANSWER_WAIT_MS);
+    await this.confirmed(command);
     const now = this.answers.get(card.id);
     if (this.closed || !this.requests.pending(command) || !now?.sending) return;
     this.requests.stale(command);
     this.answers.set(card.id, { ...now, sending: false, note: "The host has not confirmed this answer, so it may not have arrived. Answer again, or cancel the question." });
     this.cardBack(card);
     this.pump.mark();
+  }
+
+  async confirmed(command) {
+    const until = Date.now() + CONFIRM_MS;
+    while (!this.closed && this.requests.pending(command) && Date.now() < until) {
+      const read = await Promise.race([this.source?.confirm() ?? true, this.pump.sleep(until - Date.now()).then(() => null)]);
+      if (read !== false) return;
+      await this.pump.sleep(BEAT_MS);
+    }
   }
 
   shownCards() {
