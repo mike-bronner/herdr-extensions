@@ -261,3 +261,18 @@ test("a quiet refresh whose publish throws warns and still closes", async () => 
   assert.deepEqual(state.notes.map((n) => n.level), ["warning"]);
   assert.deepEqual(state.closed, ["o7"]);
 });
+
+test("a record whose found time is ahead of the clock counts as oldest, so the search's result replaces it in the rows, the shared value and the saved cache", async () => {
+  const { shop, infra } = machinesOnDisk();
+  const ahead = Date.now() + 86_400_000;
+  const ghost = { machine: "devbox", home: "/home/box", root: "/home/box", found: ahead, rows: [{ path: "/home/box/ghost", repo: null, kind: "repo", touched: NOW }] };
+  state.shared[PROJECTS_KEY] = { at: null, projects: [], records: [ghost] };
+  memory.set(CACHE_KEY, JSON.stringify({ version: 1, machines: [ghost] }));
+  const view = open();
+  await state.spawned[0];
+  const value = state.shared[PROJECTS_KEY];
+  assert.deepEqual(view.entries.map((e) => e.path).sort(), [infra, shop].sort());
+  assert.deepEqual(sharedPaths(value), [infra, shop].sort());
+  assert.deepEqual(value.records.flatMap((r) => r.rows.map((row) => row.path)).sort(), [infra, shop].sort());
+  assert.deepEqual(savedPaths(), [infra, shop].sort());
+});

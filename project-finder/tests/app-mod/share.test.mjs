@@ -197,9 +197,12 @@ test("an older refresh's good result for a machine is shared and saved beside a 
 
 test("a newer refresh's good result for a machine is not replaced by an older refresh that ends later", async () => {
   const w = world({ before: undefined });
+  let clock = NOW * 1000;
+  w.io.now = () => clock;
   const older = gated(w.io, "devbox");
   const first = refreshProjects(w.setup, [], older.io);
-  await refreshProjects(w.setup, [], { ...w.io, now: () => NOW * 1000 + 5000 });
+  clock += 5000;
+  await refreshProjects(w.setup, [], w.io);
   const late = join(w.box, "late");
   makeRepo(late);
   older.release();

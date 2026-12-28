@@ -306,7 +306,8 @@ openOverlay({ mod: "project-finder", kind: "window", frame: "none", width: 1, he
   machine as the picker does, and closes itself.
   - It publishes at once, and again as each machine answers. It starts from
     the shared list as well as its own saved list, and per machine the
-    result of the most recently started search wins.
+    result of the most recently started search wins. A start time ahead of
+    the clock counts as oldest.
   - `at` changes only when a refresh has heard from every machine, and never
     moves back, even when two refreshes overlap.
   - A machine's result from an older refresh is kept unless a newer refresh

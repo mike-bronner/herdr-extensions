@@ -22,7 +22,7 @@ const isRecord = (record) =>
 
 const fact = ({ path, repo, kind, touched }) => ({ path, repo, kind, touched });
 const stamp = (found) => (Number.isFinite(found) ? { found } : {});
-const foundAt = (record) => record.found ?? 0;
+const foundAt = (record, now) => (record.found > now ? -Infinity : record.found ?? 0);
 
 export const storedRecord = ({ machine, home, root, found, rows }) => ({ machine, home, root, ...stamp(found), rows: rows.map(fact) });
 
@@ -51,15 +51,15 @@ export function readCache(text, machines) {
 
 export const cacheText = (records) => JSON.stringify({ version: CACHE_VERSION, machines: records.map(storedRecord) });
 
-export function mergeResult(records, result) {
+export function mergeResult(records, result, now = Infinity) {
   if (result.failed !== undefined) return records;
   const fresh = { machine: result.machine, home: result.home, root: result.root, ...stamp(result.found), rows: result.rows };
   const at = records.findIndex((record) => record.machine === result.machine);
-  if (at >= 0 && foundAt(records[at]) > foundAt(fresh)) return records;
+  if (at >= 0 && foundAt(records[at], now) > foundAt(fresh, now)) return records;
   return at < 0 ? [...records, fresh] : records.map((record, i) => (i === at ? fresh : record));
 }
 
-export const fresher = (records, others) => others.reduce(mergeResult, records);
+export const fresher = (records, others, now) => others.reduce((kept, other) => mergeResult(kept, other, now), records);
 
 export function cachedView(records, machines) {
   const order = [null, ...machines.map((m) => m.name)];

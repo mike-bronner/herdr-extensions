@@ -106,7 +106,7 @@ export default class ProjectFinder extends View {
     this.problems = plan.problems;
     this.agent = plan.agent;
     this.notes = plan.notes;
-    this.records = knownRecords(readCache(localStorage.getItem(CACHE_KEY), listed) ?? [], shared(PROJECTS_KEY), listed);
+    this.records = knownRecords(readCache(localStorage.getItem(CACHE_KEY), listed) ?? [], shared(PROJECTS_KEY), listed, io.now());
     const cached = this.records.length > 0;
     if (cached) {
       this.refreshing = true;
