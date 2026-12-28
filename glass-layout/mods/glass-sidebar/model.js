@@ -1,5 +1,5 @@
 import { run, setShared, settings, shared, window } from "herdr";
-import { headKey, ignoredIn, repoOf, sortedChecks } from "./pulls.js";
+import { headKey, ignoredIn, repoOf, sortedChecks, unsettled } from "./pulls.js";
 import { pullBranch } from "./repos.js";
 
 export const INBOX = ["blocked", "working", "done"];
@@ -131,7 +131,7 @@ export function gather({ panes, spaces, agents, checkoutOf = () => null, pullOf 
   const reviewers = pr => Array.isArray(pr.reviewers) ? pr.reviewers : [];
   const allAsked = away.total?.review <= away.review.length;
   const ownWaits = pr => reviewers(pr).some(r => r.state === "waiting") && !reviewers(pr).some(r => r.state === "changes" || r.name?.toLowerCase() === me)
-    && pr.draft === false && pr.conflicts === false && ["passing", "running", "none"].includes(sortedChecks(pr, ignoredIn(ignores, pr))) && pr.wholeReviews === true && pr.threads === 0 && pr.review !== "approved";
+    && pr.draft === false && pr.conflicts === false && ["passing", "running", "none"].includes(sortedChecks(pr, ignoredIn(ignores, pr))) && pr.wholeReviews === true && pr.threads === 0 && pr.review !== "approved" && !unsettled(pr);
   const othersWait = pr => Boolean(pr.author) && Array.isArray(pr.assignees) && !pr.assignees.some(login => login.toLowerCase() === me)
     && pr.wholeReviews === true && pr.namedRequests === true && Array.isArray(pr.reviewers) && !pr.reviewers.some(r => r.state === "waiting" && (r.team === true ? !allAsked : r.name?.toLowerCase() === me));
   const waitsOn = pr => Boolean(me) && !asked.has(pr.url) && ((own.has(pr.url) || pr.author?.toLowerCase() === me) ? ownWaits(pr) : othersWait(pr));

@@ -215,7 +215,7 @@ beforeEach(() => {
         const part = (i) => args[3].split(/ (?=p\d+: node\()/).find((one) => one.startsWith(`p${i}: node(`)) ?? "";
         const factsOf = (id) => {
           const p = [...Object.values(prs).flat().map(asNode), ...found.mine, ...found.review].find((one) => one?.id === id);
-          return p && { ...(/\bupdatedAt headRefOid\b/.test(args[3]) && { updatedAt: p.updatedAt, headRefOid: p.headRefOid }), author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits };
+          return p && { ...(/\bupdatedAt headRefOid\b/.test(args[3]) && { updatedAt: p.updatedAt, headRefOid: p.headRefOid }), author: p.author, latestReviews: p.latestReviews, latestOpinionatedReviews: p.latestOpinionatedReviews, reviewRequests: p.reviewRequests, commits: p.commits, baseRef: p.baseRef, pushers: p.pushers };
         };
         const answered = (id, i) => {
           const { starters, ...rest } = threads[id] ?? {}, facts = factsOf(id);
@@ -1199,12 +1199,12 @@ test("a pull request's checks pass only when every check and status passed, fail
   for (const none of [null, undefined, "SUCCESS"]) assert.equal(checks(none), null, JSON.stringify(none));
 });
 
-test("a pull request's review follows GitHub's decision, and without one, changes requested by any reviewer outrank an approval", () => {
+test("a pull request's review follows GitHub's decision, and without one, changes requested by any reviewer outrank an approval, which the branch read alone never takes as approved", () => {
   const reviewOf = (extra) => readPull(JSON.stringify([open(1, extra)]), "feature").review;
   assert.equal(reviewOf({ reviewDecision: "APPROVED" }), "approved");
   assert.equal(reviewOf({ reviewDecision: "CHANGES_REQUESTED" }), "changes");
   assert.equal(reviewOf({ reviewDecision: "REVIEW_REQUIRED", latestReviews: [review("ada", "APPROVED")] }), null);
-  assert.equal(reviewOf({ reviewDecision: "", latestReviews: [review("ada", "APPROVED")] }), "approved");
+  assert.equal(reviewOf({ reviewDecision: "", latestReviews: [review("ada", "APPROVED")] }), null);
   assert.equal(reviewOf({ reviewDecision: null, latestReviews: [review("ada", "APPROVED"), review("bob", "CHANGES_REQUESTED")] }), "changes");
   assert.equal(reviewOf({ reviewDecision: "", latestReviews: [review("ada", "COMMENTED")] }), null);
 });
@@ -11323,7 +11323,7 @@ test("reviews and review requests count as read whole only when GitHub holds no 
   }
   assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
   assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
-  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, namedRequests: true, updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, namedRequests: true, enough: true, updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   for (const bad of [{ ...facts, reviewers: [{ name: "ada", state: "asleep" }] }, { ...facts, reviewers: "ada" }, { ...facts, updated: "now" }, { ...facts, oid: "" }, "facts", null]) assert.equal(detailOf({ [urlOf(7)]: { facts: bad } }, urlOf(7)).facts, null, JSON.stringify(bad));
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, checks: "green", wholeReviews: "yes" } } }, urlOf(7)).facts, { ...facts, checks: null, wholeReviews: false });
@@ -11362,7 +11362,7 @@ test("the branch read finds the pull request as gh pr list does, the first open 
 test("a pull request from the branch read takes its checks, reviewers and review from the details read, and an approval hidden behind a later comment keeps the card in Idle unless GitHub's decision still asks for reviews", () => {
   const pr = waitingOn({ checks: null, wholeReviews: false, decision: "", oid: "c0ffee", updated: NOW, reviewers: [{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }] });
   assert.equal(placeOne(pr), "idle");
-  const facts = (reviewers) => ({ reviewers, checks: "passing", wholeReviews: true, updated: NOW, oid: "c0ffee" });
+  const facts = (reviewers) => ({ reviewers, checks: "passing", wholeReviews: true, enough: true, updated: NOW, oid: "c0ffee" });
   const approved = [{ name: "ada", state: "approved" }, { name: "cy", state: "waiting" }];
   assert.equal(placeOne(withFacts(pr, facts([{ name: "ada", state: "commented" }, { name: "cy", state: "waiting" }]))), "waiting");
   assert.equal(withFacts(pr, facts(approved)).review, "approved");
@@ -11502,6 +11502,179 @@ test("GitHub's review decision travels from the branch read through the saved co
   assert.equal(placed(""), "waiting");
 });
 
+const pusher = (state, can = true) => ({ state, authorCanPushToRepository: can });
+const prRule = (n) => ({ type: "PULL_REQUEST", parameters: { requiredApprovingReviewCount: n } });
+const CLASSIC = (n) => ({ requiresApprovingReviews: true, requiredApprovingReviewCount: n });
+const gate = ({ classic = null, rules = [], pushers = [], total } = {}) => ({ baseRef: { branchProtectionRule: classic, rules: { totalCount: total ?? rules.length, nodes: rules } }, pushers: whole(pushers) });
+const RICK = review("rickdubiel", "APPROVED");
+const RULES_22626 = [...Array.from({ length: 12 }, (_, i) => ({ type: i % 2 ? "DELETION" : "REQUIRED_STATUS_CHECKS", parameters: null })), prRule(2), prRule(2)];
+const ASKED_TWO = [{ __typename: "User", login: "ada" }, { __typename: "User", login: "bob" }];
+const shaped22626 = (approvers = [RICK], extra = {}) => ({ reviewDecision: null, latestReviews: approvers, latestOpinionatedReviews: approvers, reviewRequests: ASKED_TWO,
+  ...gate({ classic: CLASSIC(2), rules: RULES_22626, pushers: approvers.map(() => pusher("APPROVED")) }), ...extra });
+const GATE_ROUTES = [
+  ["search", (extra) => viaSearch(mine(7, extra))],
+  ["details", (extra) => withFacts(readPull(JSON.stringify([open(7, { reviewDecision: extra.reviewDecision ?? "" })]), "feature"), viaDetails(mine(7, extra)))],
+];
+const A = pusher("APPROVED");
+
+test("with no review decision, an approval reads as approved only once approvals from people who can push reach the highest count classic protection and every pull request rule ask, in the search and the details read", () => {
+  for (const [route, read] of GATE_ROUTES) {
+    const reviewOf = (args, opinions = [RICK]) => read({ reviewDecision: null, latestOpinionatedReviews: opinions, ...gate(args) });
+    const one = read(shaped22626());
+    assert.deepEqual([one.review, one.enough, one.decision], [null, false, null], `${route} #22626`);
+    assert.deepEqual([read(shaped22626([RICK, review("ada", "APPROVED")])).review, read(shaped22626([RICK, review("ada", "APPROVED")])).enough], ["approved", true], `${route} two approvals`);
+    const cases = [
+      ["classic 2", { classic: CLASSIC(2), pushers: [A] }, null],
+      ["classic 2, two approvals", { classic: CLASSIC(2), pushers: [A, A] }, "approved"],
+      ["rules 1 and 3, two approvals", { rules: [prRule(1), prRule(3)], pushers: [A, A] }, null],
+      ["rules 1 and 3, three approvals", { rules: [prRule(1), prRule(3)], pushers: [A, A, A] }, "approved"],
+      ["classic 3 above rule 1, two approvals", { classic: CLASSIC(3), rules: [prRule(1)], pushers: [A, A] }, null],
+      ["classic 3 above rule 1, three approvals", { classic: CLASSIC(3), rules: [prRule(1)], pushers: [A, A, A] }, "approved"],
+      ["one approver cannot push", { classic: CLASSIC(2), pushers: [A, pusher("APPROVED", false)] }, null],
+      ["push right not given", { classic: CLASSIC(2), pushers: [A, pusher("APPROVED", null)] }, null],
+      ["a request for changes does not count", { classic: CLASSIC(2), pushers: [A, pusher("CHANGES_REQUESTED")] }, null],
+      ["a dismissed approval does not count", { classic: CLASSIC(2), pushers: [A, pusher("DISMISSED")] }, null],
+    ];
+    for (const [why, args, want] of cases) assert.equal(reviewOf(args).review, want, `${route} ${why}`);
+  }
+});
+
+test("with no review decision and GitHub showing no approval requirement, an approval reads as approved as before, and none reads as approved with no approval", () => {
+  for (const [route, read] of GATE_ROUTES) {
+    const reviewOf = (args, opinions = [RICK]) => read({ reviewDecision: null, latestOpinionatedReviews: opinions, ...gate(args) });
+    assert.deepEqual([reviewOf({}).review, reviewOf({}).enough], ["approved", true], `${route} no rule`);
+    assert.equal(reviewOf({ pushers: [pusher("APPROVED", false)] }).review, "approved", `${route} an approver who cannot push`);
+    assert.equal(reviewOf({ classic: { requiresApprovingReviews: false, requiredApprovingReviewCount: 3 }, rules: [{ type: "DELETION", parameters: null }] }).review, "approved", `${route} classic asks no review`);
+    assert.equal(reviewOf({ rules: [prRule(0)] }).review, "approved", `${route} rule asks none`);
+    assert.equal(reviewOf({}, [review("ada", "COMMENTED")]).review, null, `${route} only a comment`);
+  }
+});
+
+test("with no review decision, an approval does not read as approved while the requirement is not read, cut short or of the wrong shape, or the approvals that count are not read whole", () => {
+  for (const [route, read] of GATE_ROUTES) {
+    const reviewOf = (fields) => read({ reviewDecision: null, latestOpinionatedReviews: [RICK], ...fields });
+    const twoRequired = gate({ classic: CLASSIC(2), pushers: [A] });
+    const cases = [
+      ["no base branch asked", {}],
+      ["base branch null", { baseRef: null, pushers: whole([A]) }],
+      ["rules not read", { baseRef: { branchProtectionRule: null }, pushers: whole([A]) }],
+      ["classic rule not read", { baseRef: { rules: whole([]) }, pushers: whole([A]) }],
+      ["rules cut short", gate({ rules: RULES_22626.slice(0, 13), total: 14, pushers: [A] })],
+      ["a rule of the wrong shape", gate({ rules: [null], pushers: [A] })],
+      ["a rule's count missing", gate({ rules: [{ type: "PULL_REQUEST", parameters: {} }], pushers: [A] })],
+      ["a rule's count of the wrong type", gate({ rules: [prRule("2")], pushers: [A] })],
+      ["classic count missing", gate({ classic: { requiresApprovingReviews: true }, pushers: [A] })],
+      ["classic of the wrong shape", gate({ classic: "yes", pushers: [A] })],
+      ["approvals cut short", { ...twoRequired, pushers: { totalCount: 21, nodes: [A] } }],
+      ["approvals not read", { ...twoRequired, pushers: undefined }],
+      ["an approval of the wrong shape", { ...twoRequired, pushers: whole([A, null]) }],
+    ];
+    for (const [why, fields] of cases) {
+      const pr = reviewOf(fields);
+      assert.deepEqual([pr.review, pr.enough], [null, null], `${route} ${why}`);
+    }
+  }
+});
+
+test("GitHub's review decision settles the review whatever the approval requirement says, and an open request for changes still counts as changes requested", () => {
+  for (const [route, read] of GATE_ROUTES) {
+    assert.equal(read({ reviewDecision: "APPROVED", latestOpinionatedReviews: [RICK] }).review, "approved", `${route} approved, requirement not read`);
+    assert.equal(read({ reviewDecision: "APPROVED", latestOpinionatedReviews: [RICK], ...gate({ classic: CLASSIC(2), pushers: [A] }) }).review, "approved", `${route} approved below the count`);
+    assert.equal(read({ reviewDecision: "REVIEW_REQUIRED", latestOpinionatedReviews: [RICK], ...gate({ pushers: [A] }) }).review, null, `${route} review required`);
+    assert.equal(read({ reviewDecision: "CHANGES_REQUESTED", latestOpinionatedReviews: [RICK], ...gate({ pushers: [A] }) }).review, "changes", `${route} changes requested`);
+    assert.equal(read({ reviewDecision: null, latestOpinionatedReviews: [RICK, review("bob", "CHANGES_REQUESTED")], ...gate({ pushers: [A] }) }).review, "changes", `${route} open request for changes`);
+    assert.equal(read({ reviewDecision: null, latestOpinionatedReviews: [RICK, review("bob", "CHANGES_REQUESTED")] }).review, "changes", `${route} open request for changes, requirement not read`);
+  }
+});
+
+test("Mike's own pull request with an approval and no review decision sits under Waiting on others only once the requirement is read and not met, stays in Idle while it is unknown or met, and a review decision places it as before", () => {
+  const approved = [{ name: "rickdubiel", state: "approved" }, { name: "ada", state: "waiting" }];
+  assert.equal(placeOne(waitingOn({ decision: null, enough: false, reviewers: approved })), "waiting");
+  assert.equal(placeOne(waitingOn({ decision: null, enough: null, reviewers: approved })), "idle");
+  assert.equal(placeOne(waitingOn({ decision: null, reviewers: approved })), "idle");
+  assert.equal(placeOne(waitingOn({ decision: null, enough: true, review: "approved", reviewers: approved })), "idle");
+  assert.equal(placeOne(waitingOn({ decision: "REVIEW_REQUIRED", enough: null, reviewers: approved })), "waiting");
+  assert.equal(placeOne(waitingOn({ decision: null, enough: null })), "waiting");
+  assert.equal(reasonOf(waitingOn({ ...viaSearch(mine(7, shaped22626())), checks: "passing" }), idleOn("a")), "review");
+  assert.equal(reasonOf(waitingOn({ ...viaSearch(mine(7, shaped22626([RICK, review("ada", "APPROVED")]))), checks: "passing" }), idleOn("a")), "ready");
+});
+
+test("Mike's checked-out pull request shaped like #22626 sits under Waiting on others with its thread resolved and does not read as ready to merge, stays in Idle with the thread open, and reads ready to merge once a second approval that counts arrives, with no more gh calls than before", async () => {
+  waitingFixture();
+  prs.feature = [open(412, shaped22626())];
+  threads.PR_412 = detail([true], 0);
+  const { view, tick } = await waitingMounted();
+  const card = () => view.data().data.feed.find((c) => c.key === "space:s2");
+  assert.equal(sectionOf(CARD), WAITING);
+  assert.equal(card().pr.review, null);
+  assert.notEqual(card().reason, "ready");
+  assert.deepEqual([searches.length, lookups.length], [1, 1]);
+  assert.match(lookups[0][0][3], /\bbaseRef \{ branchProtectionRule \{/);
+  let at = NOW;
+  const again = async () => {
+    at += EVERY;
+    Date.now = () => at;
+    await tick();
+    await tick();
+    draw(view);
+  };
+  threads.PR_412 = detail([false], 0);
+  await again();
+  assert.equal(sectionOf(CARD), "section-idle");
+  threads.PR_412 = detail([true], 0);
+  prs.feature = [open(412, shaped22626([RICK, review("ada", "APPROVED")]))];
+  await again();
+  assert.equal(sectionOf(CARD), "section-idle");
+  assert.equal(card().reason, "ready");
+  assert.deepEqual([searches.length, lookups.length], [3, 3]);
+});
+
+test("an error on the base branch's requirement or on who can push leaves the approval unsettled and every other fact of the search, a further page and the details answer as read", () => {
+  const met = (n) => mine(n, { reviewDecision: null, latestOpinionatedReviews: [RICK], reviewRequests: ADA, statusCheckRollup: [run_("SUCCESS")], ...gate({ classic: CLASSIC(1), pushers: [A] }) });
+  const facts = (pr) => [pr.reviewers, pr.checks, pr.wholeReviews, pr.namedRequests];
+  for (const path of [["baseRef", "rules"], ["baseRef"], ["pushers", "nodes", 0, "authorCanPushToRepository"]]) {
+    const good = answer({ mine: { issueCount: 2, nodes: [met(7), met(8)] } }), clean = readSearch(good);
+    const read = readSearch(JSON.stringify({ ...JSON.parse(good), errors: [{ message: "no", path: ["mine", "nodes", 0, ...path] }] }));
+    assert.deepEqual([clean.mine[0].enough, clean.mine[0].review], [true, "approved"], path.join("."));
+    assert.deepEqual([read.mine[0].enough, read.mine[0].review], [null, null], path.join("."));
+    assert.deepEqual(facts(read.mine[0]), facts(clean.mine[0]), path.join("."));
+    assert.deepEqual([read.mine[1].enough, read.review.length], [true, 1], path.join("."));
+    const page = readPage(JSON.stringify({ data: { page: { issueCount: 2, nodes: [met(7), met(8)], pageInfo: { hasNextPage: false } } }, errors: [{ path: ["page", "nodes", 1, ...path] }] }), "mike");
+    assert.deepEqual(page.list.map((pr) => pr.enough), [true, null], path.join("."));
+    const asked = [{ url: urlOf(7) }, { url: urlOf(8) }], body = { data: { p0: { ...met(7), reviewThreads: thread(false) }, p1: met(8) } };
+    const plain = readDetails(JSON.stringify(body), asked), broken = readDetails(JSON.stringify({ ...body, errors: [{ path: ["p0", ...path] }] }), asked);
+    assert.deepEqual([plain[urlOf(7)].facts.enough, broken[urlOf(7)].facts.enough, broken[urlOf(8)].facts.enough], [true, null, true], path.join("."));
+    assert.deepEqual({ ...broken[urlOf(7)], facts: facts(broken[urlOf(7)].facts) }, { ...plain[urlOf(7)], facts: facts(plain[urlOf(7)].facts) }, path.join("."));
+  }
+  assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: [{ path: ["mine", "nodes", 0, "latestOpinionatedReviews"] }] })));
+  assert.throws(() => readSearch(JSON.stringify({ ...JSON.parse(answer({})), errors: [{ path: ["mine", "baseRef"] }] })));
+});
+
+test("the search, a further page and the details query ask for the base branch's approval requirement and who can push in the queries they already make", () => {
+  for (const query of [QUERY, PAGES.mine, PAGES.review, detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }])]) {
+    assert.match(query, /\bbaseRef \{ branchProtectionRule \{ requiresApprovingReviews requiredApprovingReviewCount \} rules\(first: 100\) \{ totalCount nodes \{ type parameters \{ \.\.\. on PullRequestParameters \{ requiredApprovingReviewCount \} \} \} \} \}/);
+    assert.match(query, /\bpushers: latestOpinionatedReviews\(first: 20\) \{ totalCount nodes \{ state authorCanPushToRepository \} \}/);
+  }
+  assert.equal(detailsQuery([{ id: "PR_1", base: "main" }, { id: "PR_2", fork: true }]).match(/\bbaseRef \{/g).length, 2);
+});
+
+test("a saved pull request or saved details from an earlier version load with the requirement unknown, keep an approval only GitHub's decision or a met requirement gave, and the next read corrects them", () => {
+  const old = saved(7, { review: "approved", decision: null, reviewers: [{ name: "rickdubiel", state: "approved" }] });
+  assert.deepEqual([searchOf({ mine: [old] }).mine[0].review, searchOf({ mine: [old] }).mine[0].enough], [null, null]);
+  assert.equal(searchOf({ mine: [{ ...old, decision: "APPROVED" }] }).mine[0].review, "approved");
+  assert.equal(searchOf({ mine: [{ ...old, enough: true }] }).mine[0].review, "approved");
+  for (const enough of [false, "yes", 1]) assert.equal(searchOf({ mine: [{ ...old, enough }] }).mine[0].review, null, JSON.stringify(enough));
+  assert.equal(searchOf({ mine: [{ ...old, review: "changes" }] }).mine[0].review, "changes");
+  assert.deepEqual([pullOf({ [FEATURE_PR]: { ...old, url: undefined } }, SHOP, "feature").review, pullOf({ [FEATURE_PR]: { ...old, url: undefined, enough: true } }, SHOP, "feature").enough], [null, true]);
+  const facts = { reviewers: [{ name: "rickdubiel", state: "approved" }], checks: "passing", wholeReviews: true, namedRequests: true, updated: NOW, oid: "c0ffee" };
+  assert.equal(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts.enough, null);
+  assert.equal(detailOf({ [urlOf(7)]: { facts: { ...facts, enough: "yes" } } }, urlOf(7)).facts.enough, null);
+  const local = { ...readPull(JSON.stringify([open(7, { reviewDecision: "" })]), "feature"), updated: NOW };
+  assert.equal(withFacts(local, detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts).review, null);
+  assert.equal(readSearch(answer({ mine: { issueCount: 1, nodes: [mine(7, shaped22626([RICK, review("ada", "APPROVED")]))] } })).mine[0].review, "approved");
+  assert.equal(withFacts(local, viaDetails({ ...mine(7, shaped22626([RICK, review("ada", "APPROVED")])), updatedAt: new Date(NOW).toISOString() })).review, "approved");
+});
+
 test("the details query asks for the author, and your own comment on your pull request never makes you its reviewer in the details facts", () => {
   assert.match(detailsQuery([{ id: "PR_1", base: "main" }]), /\bauthor \{ login \}/);
   const facts = viaDetails(mine(7, { latestReviews: [review("mike", "COMMENTED"), review("ada", "COMMENTED")], latestOpinionatedReviews: [review("mike", "APPROVED")], reviewRequests: [] }));
@@ -11630,7 +11803,7 @@ test("both routes that read checks give the same section, and an unknown, errore
 });
 
 test("a saved pull request and saved details keep the failing checks' names and what the other checks say, and a saved value of the wrong shape reads as unknown", () => {
-  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", wholeReviews: true, namedRequests: true, updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", wholeReviews: true, namedRequests: true, enough: false, updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   const one = searchOf({ mine: [saved(7, { checks: "failing", failedChecks: ["run-checks"], otherChecks: "running" })] }).mine[0];
   assert.deepEqual([one.failedChecks, one.otherChecks], [["run-checks"], "running"]);
