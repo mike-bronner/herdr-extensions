@@ -156,9 +156,14 @@ round close button, or a click beside it closes it. Its content scrolls.
 - **Trends:** use per day over the last 7, 30 or 90 days, from the same
   records and the same reads as Projects. Choose the range, and Cost or
   Tokens, at the top.
-  - A wide chart for all providers, then one chart each for Claude Code,
-    Codex and OpenCode, side by side, for each provider with use in the
-    range. Each has its total and its own value scale.
+  - A wide chart for all providers, then one chart for each account with
+    use in the range, most expensive first, two to a row, or one to a row
+    in a narrow window. Each account chart is named as its Limits card is,
+    by its title, label and plan, so two accounts of one provider stay
+    apart. Use in an agent folder that no signed-in account owns, such as
+    OpenCode's, has a chart named by its app and folder, with the machine
+    first when Herdr lists more than one. The account charts add up to the
+    total. Each chart has its total and its own value scale.
   - One bar per local day, split by model, with each model in the color it
     has in Projects. Grey models share one part on top. The legend names
     every model in the order the bars stack them, from the bottom, and
@@ -176,9 +181,10 @@ round close button, or a click beside it closes it. Its content scrolls.
     every day of the read is known there. Otherwise its use before its
     earliest record read on any machine is not known: those days have no
     figure and no average, and a line says when the average starts and
-    why. The tab speaks of a first Claude Code record, in a mark, a line
+    why. An account chart judges this from its own folders alone. The tab speaks of a first Claude Code record, in a mark, a line
     or a day, only for a machine whose records were read in full and hold
-    nothing older. That machine gets a dashed mark and a line that names
+    nothing older. That machine gets a dashed mark, on the total and on the
+    chart of the account or folder the record is in, and a line that names
     it when its first record lies inside the range, so a rise there
     explains itself. That machine gets no mark when its records were read
     only in part, are still being read, or the scan does not say whether
@@ -201,7 +207,10 @@ round close button, or a click beside it closes it. Its content scrolls.
   between the tabs and the close button, and Enter or Space uses the one in
   focus. Left and Right change the tab. On Projects and Trends, Tab also
   reaches the range, and Left and Right on it change the range. On Trends,
-  Tab then reaches Cost and Tokens and each chart. Left and Right on a chart
+  Tab then reaches Cost and Tokens and each chart, the total first and then
+  the accounts in the order they show. When an account chart leaves, such
+  as after a change of range, the keyboard moves to the chart in its place,
+  or to the window when no chart is left. Left and Right on a chart
   pick a day, and Home and End pick the first and the last day. Up and Down scroll a
   short step and Page Up and Page Down about a screen, from wherever the
   view stands, also after a wheel scroll. Home and End go to the top and the
