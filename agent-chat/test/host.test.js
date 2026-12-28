@@ -232,7 +232,7 @@ test("the start line names the run, the session, the folder, the claude program 
   const ctx = setup(t);
   await host(ctx, ["run", "--id", ID]);
   const [first] = log(ctx);
-  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.29.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
+  assert.deepEqual({ ...first, at: 0 }, { seq: 1, at: 0, kind: "start", protocol: 1, version: "1.30.0", run: 1, id: ID, session_id: ID, resume: false, cwd: ctx.project, claude: FAKE, sdk: SDK_VERSION, node: process.version });
 });
 
 test("run starts Claude Code with the protocol's options in the host's working folder", async (t) => {
@@ -2917,6 +2917,62 @@ test("after the main turn's result while a background agent runs, Herdr still se
   assert.ok(exit.at - asked >= WATCH.interruptWait);
 });
 
+const levelTask = (task_id, task_type, extra = {}) => ({ task_id, run_id: `run-${task_id}`, task_type, description: "Run the build", start_time: Date.now(), ...extra });
+const level = (tasks) => ({ type: "system", subtype: "background_tasks_changed", tasks, uuid: randomUUID(), session_id: SESSION });
+const BASH = levelTask("b1", "local_bash");
+const AGENT = levelTask("a1", "local_agent", { subagent_type: "general-purpose" });
+const WATCHER = levelTask("w1", "local_bash", { ambient: true });
+
+test("after the main turn ends and Claude Code goes idle with background commands and a background agent left, Herdr sees working until the last one ends, and a new message goes out at once", async (t) => {
+  const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, out(level([BASH, AGENT])), awaitGate(ctx, "busy"), out(ended()), out(turnState("idle")), awaitGate(ctx, "agent"), out(level([BASH])), awaitGate(ctx, "bash"), out(level([])), awaitGate(ctx, "end")]);
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await waitFor(() => kinds(log(ctx), "taken").length === 1);
+  openGate(ctx, "busy");
+  await waitFor(() => state(ctx).session_state === "idle");
+  assert.deepEqual([state(ctx).main_turn, state(ctx).background_tasks], [false, ["b1", "a1"]]);
+  assert.equal(reports(run.stdout()).at(-1), report("working", { title: "first" }));
+  assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "sent" });
+  await waitFor(() => userSent(run).length === 2);
+  openGate(ctx, "agent");
+  await waitFor(() => state(ctx).background_tasks.length === 1);
+  assert.equal(reports(run.stdout()).at(-1), report("working", { title: "first" }));
+  openGate(ctx, "bash");
+  await waitFor(() => state(ctx).background_tasks.length === 0);
+  assert.equal(reports(run.stdout()).at(-1), report("idle", { title: "first" }));
+});
+
+test("an open request reports blocked while background work runs, and the background work reports working again once it is answered and the turn is over", async (t) => {
+  const request = requestOf(PERMISSION);
+  const { ctx, run } = await session(t, (ctx) => [out(level([BASH])), expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, out(turnState("requires_action")), out(request), out(turnState("running")), awaitGate(ctx, "done"), out(ended()), out(turnState("idle")), awaitGate(ctx, "end")]);
+  await waitFor(() => state(ctx).background_tasks.length === 1);
+  assert.equal(reports(run.stdout()).at(-1), report("working"));
+  await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
+  await opened(ctx);
+  assert.equal(reports(run.stdout()).at(-1), report("blocked", { kind: "permission", title: "first", msg: `${request.request.display_name}: ${request.request.input.command}` }));
+  await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow" });
+  openGate(ctx, "done");
+  await waitFor(() => state(ctx).session_state === "idle");
+  assert.equal(reports(run.stdout()).at(-1), report("working", { title: "first" }));
+});
+
+test("Herdr sees working at idle only while Claude Code's last background task list holds a task that is not ambient, and a list that is not an array changes nothing", async (t) => {
+  const ctx = setup(t);
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [level([WATCHER]), level([BASH, WATCHER, "b2", { task_id: 7 }]), { ...level([]), tasks: "b1" }, level([WATCHER]), level([AGENT]), { ...level([]), tasks: null }]) });
+  assert.equal(result.code, 0);
+  assert.deepEqual(reports(result.stdout), [report("idle"), report("working"), report("idle"), report("working"), CLEAR]);
+  assert.deepEqual(state(ctx).background_tasks, ["a1"]);
+});
+
+test("background work in an earlier run's state.json, and task_started lines with no background task list, leave a new run idle", async (t) => {
+  const ctx = setup(t);
+  mkdirSync(folder(ctx), { recursive: true });
+  writeFileSync(join(folder(ctx), "state.json"), JSON.stringify({ run: 1, session_id: OTHER, beat_at: 0, session_state: "running", tasks: [{ task_id: "b0", task_type: "local_bash" }], background_tasks: ["b0"], ended: { at: Date.now(), code: 0, reason: "stopped", unsent: [] } }));
+  const result = await host(ctx, ["run", "--id", ID, "--resume"], { wire: custom(ctx, [bashTask("b1", "toolu_b1", { is_backgrounded: true }), turnState("idle")]) });
+  assert.equal(result.code, 0);
+  assert.deepEqual(reports(result.stdout), [report("idle"), CLEAR]);
+  assert.deepEqual([state(ctx).tasks.map((task) => task.task_id), state(ctx).background_tasks], [["b1"], []]);
+});
+
 const queuedTurn = (count) => ({ ...ended(), queued_turn_count: count });
 
 for (const [name, reported, replayed] of [["once Claude Code reports its turn state", true, true], ["when the queued turn's replay never comes", true, false], ["with no session_state_changed in the run", false, true]]) {
@@ -4920,7 +4976,7 @@ test("a running host names its push port and token in state.json, pushes each lo
   await client.opened;
   client.send({ t: "hello", token: target.token });
   const [welcome] = await client.next(1);
-  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.29.0" });
+  assert.deepEqual(welcome, { t: "welcome", n: 1, run: 1, protocol: 1, version: "1.30.0" });
   client.socket.addEventListener("message", (event) => client.send({ t: "ack", n: JSON.parse(event.data).n }));
   const id = command(ctx, { cmd: "unqueue", qid: randomUUID() });
   const pushed = await waitFor(() => client.frames.find((frame) => frame.t === "line" && JSON.parse(frame.text).cmd_id === id));

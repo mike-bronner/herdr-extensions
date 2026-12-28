@@ -430,7 +430,8 @@ own folder, so each reader keeps its own copy of this lookup.
   `live`.
 - **Status:** the host reports `idle`, `working` or `blocked` over OSC 7501,
   and Herdr shows it as the host terminal's `status`. `blocked` means Claude
-  waits for you. The report format is in
+  waits for you. `working` also holds after Claude's own turn ends, while
+  background agents or background commands still run. The report format is in
   [docs/host-protocol.md](docs/host-protocol.md).
 - **Done:** a chat is done when its host is `idle`, the host's `turn` is an
   integer above 0, and the host's `herdr.seen` label is not that turn as
