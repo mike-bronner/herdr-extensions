@@ -40,9 +40,10 @@ test("the recent section grows with the apps open, so Herdr's area moves right w
   assert.equal(onDock(facts({ x: 1280 + (23.5 - 13) * 69 })), false);
 });
 
-test("with recent apps off only running apps fill that section, and Finder, kept apps and empty ids never count twice", () => {
-  assert.deepEqual(herdrSlots(facts({ showRecents: false, recent: ["com.example.gone"] })), { first: 12, last: 15, before: 1, count: 18, separators: 2 });
-  assert.deepEqual(herdrSlots(facts({ showRecents: false, running: [HERDR] })), { first: 12, last: 12, before: 1, count: 15, separators: 2 });
+test("with recent apps off only running apps fill that section, right after the kept apps with no separator before it, and Finder, kept apps and empty ids never count twice", () => {
+  assert.deepEqual(herdrSlots(facts({ showRecents: false, recent: ["com.example.gone"] })), { first: 12, last: 15, before: 0, count: 18, separators: 1 });
+  assert.deepEqual(herdrArea(facts({ showRecents: false })), [(12.5 - 9) * 69 - 17.25 - 69, (15.5 - 9) * 69 + 69]);
+  assert.deepEqual(herdrSlots(facts({ showRecents: false, running: [HERDR] })), { first: 12, last: 12, before: 0, count: 15, separators: 1 });
   assert.deepEqual(herdrSlots(facts({ running: [HERDR, null, "com.apple.finder", "com.apple.mail"], recent: null })), { first: 12, last: 12, before: 1, count: 15, separators: 2 });
 });
 

@@ -61,11 +61,12 @@ export function herdrSlots(facts) {
   if (recent != null && !ids(recent)) return null;
   const middle = [...new Set([...(showRecents === false ? [] : recent ?? []), ...running])].filter((id) => id !== null && id !== FINDER && !kept.includes(id));
   const count = 1 + kept.length + middle.length + others.length + 1;
-  const separators = middle.length ? 2 : 1;
+  const split = showRecents !== false && middle.length > 0;
+  const separators = split ? 2 : 1;
   const at = kept.indexOf(me);
   if (at !== -1) return { first: 1 + at, last: 1 + at, before: 0, count, separators };
   if (!middle.includes(me)) return null;
-  return { first: 1 + kept.length, last: kept.length + middle.length, before: 1, count, separators };
+  return { first: 1 + kept.length, last: kept.length + middle.length, before: split ? 1 : 0, count, separators };
 }
 
 export function herdrArea(facts) {
