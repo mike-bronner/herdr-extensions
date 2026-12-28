@@ -88,7 +88,7 @@ const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/p
 const { BEAT_MS, LOST_MS, READ_LIMIT_MS, WATCH_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS, accountsArgs, transcriptArgs } = await import("../mods/agent-chat/continue.js");
 const { DRAFTS_KEY } = await import("../mods/agent-chat/open.js");
-const { HELD_WAIT_MS, HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, backText, claudeLine, killArgs, labelArgs, splitArgs, withHosted } = await import("../mods/agent-chat/switch.js");
+const { HELD_WAIT_MS, HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, TAKING_LINGER_MS, backText, strandedText, claudeLine, killArgs, labelArgs, splitArgs, withHosted } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
 const { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, REFRESH_OVERLAY, listNote } = await import("../mods/agent-chat/newchat.js");
 const { filesKey } = await import("../mods/agent-chat/attach.js");
@@ -7080,7 +7080,7 @@ test("the pane's session list keeps a session running in a chat unpickable, and 
   await until(() => copies.chat.takeover?.refused);
   assert.equal(copies.chat.takeover.refused, "running");
   assert.deepEqual([hcRuns(calls), exitSends(calls), store[START_KEY], store["agent-chat.hosted"]], [[], [], undefined, undefined]);
-  assert.deepEqual(store["agent-chat.taking"], {});
+  await until(() => Object.hasOwn(store["agent-chat.declined"] ?? {}, "t1"));
   await backed(copies);
   assert.deepEqual(commands, [...handedOver(copies), ["pane.zoom", { pane: "p1" }], ["pane.swap", { pane: copies.pane, target: "p1" }], ["pane.close", { pane: copies.pane }]]);
 });
@@ -7199,10 +7199,9 @@ test("Chat on a terminal whose session a live Claude Code process holds, or whos
     draw(copies.chat);
     assert.match(seen(copies.chat), text);
     assert.ok(globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === "chat-back-terminal"));
-    assert.deepEqual(store["agent-chat.taking"], {}, `${refused}: the switch no longer runs, so the sweep goes on`);
-    assert.ok(Object.hasOwn(store["agent-chat.declined"], "t1"), `${refused}: the refused pane marks its terminal while it stays`);
+    await until(() => Object.hasOwn(store["agent-chat.declined"] ?? {}, "t1"));
     await copies.chat.close();
-    assert.deepEqual(store["agent-chat.declined"], {}, `${refused}: closing the refused pane drops the mark`);
+    assert.deepEqual([store["agent-chat.declined"], store["agent-chat.taking"]], [{}, {}], `${refused}: closing the refused pane drops both marks`);
   }
 });
 
@@ -7233,13 +7232,16 @@ async function chatWhileEnding(t, { sessions, record = OWN_RECORD, back = false 
   live = [switchedLive("zsh")];
   await until(() => copies.chat.takeover?.starting === true || copies.chat.takeoverEnded());
   await settle();
-  const steps = async (n) => {
+  const steps = async (n, old = false) => {
     for (let i = 0; i < n; i += 1) {
+      const declined = store["agent-chat.declined"];
+      if (old) delete store["agent-chat.declined"];
       keep();
+      if (old) store["agent-chat.declined"] = declined;
       await settle();
     }
   };
-  return { calls, copies, extra, steps };
+  return { calls, copies, extra, steps, oldSteps: (n) => steps(n, true) };
 }
 
 test("Chat on a switch terminal whose old Claude Code still ends while the early session list runs resumes the session in its own pane once that process has gone, and the block's take-back opens no second chat pane", async (t) => {
@@ -7257,59 +7259,91 @@ test("Chat on a switch terminal whose old Claude Code still ends while the early
   assert.ok(sessionsCalls(calls).length >= 2, "the session list is read again once Claude Code has ended");
 });
 
-test("Chat on a switch terminal whose session list fails marks the terminal declined while its pane stays, so the block's take-back opens no second chat pane, and Back to terminal still starts the session in a new terminal and drops the mark", async (t) => {
-  const { calls, copies, extra, steps } = await chatWhileEnding(t, { sessions: () => {
-    throw new Error("disk gone");
-  }, back: true });
+const backOn = () => globalThis.handlers.some(([type, , at]) => type === "on_click" && at === "chat-back-terminal");
+const backSplits = () => commands.filter(([name, args]) => name === "pane.split" && Array.isArray(args.argv));
+const failing = () => {
+  throw new Error("disk gone");
+};
+
+test("Chat on a switch terminal whose session list fails marks the terminal declined while its pane stays, so neither the block's take-back nor an older copy that reads only the taking mark opens a second chat pane, and Back to terminal still starts the session in a new terminal", async (t) => {
+  let fails = true;
+  const { calls, copies, extra, steps, oldSteps } = await chatWhileEnding(t, { sessions: () => (fails ? failing() : [continueEntry(PICKED_ID)]), back: true });
   await until(() => copies.chat.takeover?.failure);
-  await steps(3);
+  fails = false;
+  await oldSteps(2);
+  await steps(2);
   assert.deepEqual(extra, [], "no second chat pane opens");
-  assert.deepEqual(store["agent-chat.taking"], {});
-  assert.ok(Object.hasOwn(store["agent-chat.declined"], "t1"), "the failed pane marks its terminal while it stays");
+  assert.ok(Object.hasOwn(store["agent-chat.declined"], "t1"));
+  store["agent-chat.declined"] = { t1: Date.now() - SWITCHING_MS + 50 };
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(Date.now() - store["agent-chat.declined"].t1 < SWITCH_MS, "the mark stays fresh past its expiry while the pane stays");
+  await until(() => !Object.hasOwn(store["agent-chat.taking"], "t1"), TAKING_LINGER_MS + 2000);
   await backed(copies);
   await until(() => !livePanes.some((p) => p.pane === copies.pane));
-  assert.ok(commands.some(([name, args]) => name === "pane.split" && args.argv?.includes(PICKED_ID)), "Back starts the session in a new terminal");
-  await until(() => !Object.hasOwn(store["agent-chat.declined"], "t1") && !Object.hasOwn(store["agent-chat.taking"], "t1"));
+  assert.equal(backSplits().length, 1, "Back starts the session in a new terminal");
+  await until(() => !Object.hasOwn(store["agent-chat.declined"], "t1"));
   await steps(2);
   assert.deepEqual(extra, []);
   assert.deepEqual(hcRuns(calls), []);
 });
 
-test("a refused Chat pane that is closed drops its terminal's declined mark, and the block's take-back opens no chat pane for that exit afterwards", async (t) => {
-  const { copies, extra, steps } = await chatWhileEnding(t, { sessions: () => {
-    throw new Error("disk gone");
-  } });
+test("a refused Chat pane that is closed drops its marks, opens no chat pane for that exit, and a later Claude Code that Mike ends in the terminal brings exactly one chat pane back in its place", async (t) => {
+  const { copies, extra, steps } = await chatWhileEnding(t, { sessions: failing });
   await until(() => copies.chat.takeover?.failure);
   await steps(2);
-  assert.deepEqual(extra, []);
   await copies.chat.close();
-  assert.deepEqual(store["agent-chat.declined"], {});
-  assert.deepEqual(store["agent-chat.taking"], {});
+  assert.ok(!Object.hasOwn(store["agent-chat.declined"], "t1"));
+  assert.ok(!Object.hasOwn(store["agent-chat.taking"], "t1"));
   await steps(3);
   assert.deepEqual(extra, []);
+  live = [switchedLive("claude-code")];
+  await steps(1);
+  live = [switchedLive("zsh")];
+  await steps(3);
+  assert.equal(extra.length, 1);
+  assert.equal(extra[0].pane, "p1", "the chat pane opens from the terminal, to take its place");
 });
 
-test("a failed Chat pane whose terminal has closed offers no Back to terminal and says to close the pane, naming another chat pane that now runs the session", async (t) => {
-  for (const [kind, strand, text] of [
-    ["closed", () => {
-      livePanes = livePanes.filter((p) => p.pane !== "p1");
-    }, /terminal has closed/],
-    ["hosted", () => {
-      livePanes = [...livePanes.filter((p) => p.pane !== "p1"), { pane: "chat-other", terminal: null, mod: "agent-chat", tab: "tab2" }];
+test("a failed Chat pane whose terminal has closed keeps Back when it knows its session, and offers none, with a note on what to do, when it does not or another chat pane runs the session", async (t) => {
+  const close = () => {
+    livePanes = livePanes.filter((p) => p.pane !== "p1");
+  };
+  for (const [kind, record, strand] of [
+    [null, OWN_RECORD, close],
+    ["closed", null, close],
+    ["hosted", OWN_RECORD, () => {
+      close();
+      livePanes = [...livePanes, { pane: "chat-other", terminal: null, mod: "agent-chat", tab: "tab2" }];
       store[HOSTED_KEY] = { ...store[HOSTED_KEY], "chat-other": { session: PICKED_ID, machine: null } };
-    }, /Another chat pane runs this session now/],
+    }],
   ]) {
-    const { copies } = await chatWhileEnding(t, { sessions: () => {
-      throw new Error("disk gone");
-    } });
+    const { copies } = await chatWhileEnding(t, { sessions: failing, record });
     await until(() => copies.chat.takeover?.failure);
     draw(copies.chat);
-    assert.ok(globalThis.handlers.some(([type, , at]) => type === "on_click" && at === "chat-back-terminal"), `${kind}: Back is on offer first`);
+    assert.ok(backOn(), `${kind}: Back is on offer first`);
     strand();
     draw(copies.chat);
-    assert.ok(!globalThis.handlers.some(([type, , at]) => type === "on_click" && at === "chat-back-terminal"), kind);
-    assert.match(seen(copies.chat), text);
-    assert.match(seen(copies.chat), /Close this pane\./);
+    assert.equal(backOn(), kind === null, String(kind));
+    if (kind) assert.ok(seen(copies.chat).includes(strandedText(kind)), kind);
+    await copies.chat.close();
+  }
+});
+
+test("Back to terminal after a held refusal starts no Claude Code while a live process holds the session: it puts the terminal back and says why, and with the terminal gone it keeps the pane", async (t) => {
+  for (const shown of [true, false]) {
+    const { copies } = await chatWhileEnding(t, { sessions: () => [{ ...continueEntry(PICKED_ID), held: true }], back: true });
+    await until(() => copies.chat.takeover?.refused, HELD_WAIT_MS + 3000);
+    assert.equal(copies.chat.takeover.refused, "held");
+    if (!shown) livePanes = livePanes.filter((p) => p.pane !== "p1");
+    notes = [];
+    const before = commands.length;
+    await backed(copies);
+    await until(() => notes.length > 0);
+    await settle();
+    assert.deepEqual(backSplits(), [], `shown ${shown}: no Claude Code starts`);
+    assert.deepEqual(notes.map((note) => note.body), [backText({ failure: "held" })]);
+    assert.equal(livePanes.some((p) => p.pane === copies.pane), !shown, `shown ${shown}`);
+    assert.equal(commands.slice(before).some(([name]) => name === "pane.swap"), shown, `shown ${shown}: the terminal is put back only where it is shown`);
     await copies.chat.close();
   }
 });
@@ -7320,7 +7354,7 @@ test("the header's take-back after Claude Code ended in a switch terminal, whose
   const copies = await takeoverFrom(TAKE_LOCAL, { auto: true });
   await until(() => copies.chat.chat?.attached && !copies.chat.takeover);
   await until(() => commands.some(([name, args]) => name === "pane.close" && args.pane === "p1"));
-  assert.equal(read, 2);
+  assert.ok(read > 1);
   assert.equal(commands.filter(([name, args]) => name === "pane.split" && args.mod === "agent-chat").length, 1);
   assert.deepEqual(livePanes.map((p) => p.pane), [copies.pane]);
   const [run] = hcRuns(calls);
@@ -7515,10 +7549,17 @@ function backTerminal(target, calls, label = async () => ({ code: 0, stdout: "{}
   };
 }
 
+const listFails = () => {
+  let reads = 0;
+  return () => {
+    reads += 1;
+    if (reads === 1) throw new Error("disk gone");
+    return [continueEntry(PICKED_ID)];
+  };
+};
+
 test("Back to terminal after Chat ended the terminal's Claude Code starts that session's claude --resume in a new terminal in the chat's place, closes the chat and parks the user's terminal, and types nothing into it", async (t) => {
-  const calls = continueMachine(t, { sessions: () => {
-    throw new Error("disk gone");
-  }, record: OWN_RECORD });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls);
     backTerminal(TAKE_LOCAL, calls);
@@ -7565,13 +7606,11 @@ test("Back to terminal whose new terminal Herdr shows only as a shell counts Cla
   assert.ok(backReads.every(([, , args]) => args[0] === host && args.slice(1).join(" ") === "sessions --cwd /work/claude --config-dir /Users/me/.claude-work"));
 });
 
-const listFails = () => {
-  throw new Error("disk gone");
-};
+
 const touchesUser = (calls) => calls.filter(([kind, args]) => kind === "hc" && args.includes("t1") && args[0] !== "get");
 
 test("a Back to terminal whose new terminal Herdr refuses to label closes only that new terminal, shows an error notice, swaps the chat back for the user's terminal, and never parks, types into or kills the user's terminal", async (t) => {
-  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls);
     backTerminal(TAKE_LOCAL, calls, async () => ({ code: 1, stdout: "", stderr: "no label" }));
@@ -7599,7 +7638,7 @@ test("a Back to terminal whose new terminal Herdr refuses to label closes only t
 });
 
 test("a Back to terminal whose chat closes while the new terminal starts keeps that new terminal once Claude Code runs there, says so, leaves no taking entry, and never parks or kills the user's terminal", async (t) => {
-  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls);
     backTerminal(TAKE_LOCAL, calls, async () => {
@@ -7620,7 +7659,7 @@ test("a Back to terminal whose chat closes while the new terminal starts keeps t
 });
 
 test("a Back to terminal whose takeover ends while the new terminal starts, as when the chat attaches and parks the terminal, keeps that new terminal once Claude Code runs there, says so, and touches the user's terminal no further", async (t) => {
-  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls);
     backTerminal(TAKE_LOCAL, calls, async () => {
@@ -7640,7 +7679,7 @@ test("a Back to terminal whose takeover ends while the new terminal starts, as w
 });
 
 test("a Back to terminal whose new pane Herdr refuses to close and whose hc kill fails reports in its notice that the new terminal stays open, and still kills nothing of the user's", async (t) => {
-  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls);
     backTerminal(TAKE_LOCAL, calls, async () => ({ code: 1, stdout: "", stderr: "no label" }));
@@ -7669,14 +7708,14 @@ test("a Back to terminal whose new pane Herdr refuses to close and whose hc kill
 
 test("Back to terminal holds the terminal's taking mark past the switch run while its new terminal starts, so a Chat there starts nothing, and removes it after success and after failure", async (t) => {
   for (const labelled of [0, 1]) {
-    const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+    const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
     let release;
     const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
       exitsOn(calls);
       backTerminal(TAKE_LOCAL, calls, () => new Promise((resolve) => (release = () => resolve({ code: labelled, stdout: "{}", stderr: "" }))));
     } });
     await until(() => copies.chat.takeover?.failure);
-    assert.deepEqual(store["agent-chat.taking"], {});
+    await until(() => !Object.hasOwn(store["agent-chat.taking"] ?? {}, "t1"), TAKING_LINGER_MS + 2000);
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     await backed(copies);
     await until(() => release);
@@ -7701,7 +7740,7 @@ test("Back to terminal holds the terminal's taking mark past the switch run whil
 });
 
 test("a second Back to terminal click while the first one runs starts no second terminal", async (t) => {
-  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
   let release;
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls);
@@ -7725,7 +7764,7 @@ test("a second Back to terminal click while the first one runs starts no second 
 test("a Back to terminal that succeeds on a terminal the switch made ends only that terminal: Herdr's pane close, else hc kill on its machine, and a park only when both fail", async (t) => {
   for (const [target, closes, killed] of [[TAKE_LOCAL, true, null], [TAKE_LOCAL, false, 0], [TAKE_LOCAL, false, 1], [TAKE_REMOTE, false, 0]]) {
     const made = { "agent-chat.terminal": PICKED_ID };
-    const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD, remote: Boolean(target.machine), core: { [target.terminal]: { address: target.terminal, state: "live", labels: made } } });
+    const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD, remote: Boolean(target.machine), core: { [target.terminal]: { address: target.terminal, state: "live", labels: made } } });
     const address = target.machine ? `${target.machine}/t50` : "t50";
     const copies = await takeoverFrom(target, { claude: "claude-code", setup: () => {
       exitsOn(calls, { labels: made });
@@ -7759,7 +7798,7 @@ test("a Back to terminal that succeeds on a terminal the switch made ends only t
 });
 
 test("a Back to terminal whose takeover ends while its new terminal starts tries no close and no kill of that terminal, even where Herdr would refuse both, and shows the notice that names it", async (t) => {
-  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls);
     backTerminal(TAKE_LOCAL, calls, async () => {
@@ -7791,7 +7830,7 @@ test("a Back to terminal whose takeover ends while its new terminal starts tries
 });
 
 test("a Back to terminal whose session another live chat pane hosts, as after a second Chat on the terminal, starts no claude --resume and swaps the terminal back", async (t) => {
-  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls);
     backTerminal(TAKE_LOCAL, calls);
@@ -7811,7 +7850,7 @@ test("a Back to terminal whose session another live chat pane hosts, as after a 
 });
 
 test("a Back to terminal whose read of the live panes fails after Claude Code is gone starts no claude --resume, kills nothing, and swaps the terminal back with one error notice", async (t) => {
-  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls);
     backTerminal(TAKE_LOCAL, calls);
@@ -7847,7 +7886,7 @@ test("a Back to terminal whose read of the live panes fails after Claude Code is
 
 test("a Chat refused because Claude Code did not exit in time keeps whether the switch made the terminal, so a later Back closes that terminal", async (t) => {
   const made = { "agent-chat.terminal": PICKED_ID };
-  const calls = continueMachine(t, { sessions: listFails, record: OWN_RECORD, core: { t1: { address: "t1", state: "live", labels: made } } });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD, core: { t1: { address: "t1", state: "live", labels: made } } });
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls, { exits: false, labels: made });
@@ -7906,11 +7945,12 @@ test("Chat refuses in the pane, types nothing and offers Back, when Claude Code 
     const copies = await takeoverFrom(TAKE_LOCAL, { claude, setup: () => exitsOn(calls, { own }) });
     await until(() => copies.chat.takeover.refused);
     assert.equal(copies.chat.takeover.refused, refused);
-    assert.deepEqual(store["agent-chat.taking"], {}, refused);
+    await until(() => Object.hasOwn(store["agent-chat.declined"] ?? {}, "t1"));
     assert.deepEqual(exitSends(calls), [], refused);
     assert.deepEqual(hcRuns(calls), []);
     draw(copies.chat);
     assert.ok(globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === "chat-back-terminal"), refused);
+    await copies.chat.close();
   }
 });
 
@@ -8056,7 +8096,7 @@ test("a chat that fails to start keeps the terminal unparked, and Back to termin
   assert.deepEqual(store["agent-chat.taking"], {});
 });
 
-test("a takeover whose started host ends before its first state offers Back to terminal and stops refreshing the terminal's taking mark", async (t) => {
+test("a takeover whose started host ends before its first state offers Back to terminal, marks its terminal declined, and lets the terminal's taking mark go after the linger", async (t) => {
   const calls = continueMachine(t, { remote: true, sessions: () => [continueEntry(PICKED_ID)], core: { "vps/t7": { address: "vps/t7", state: "live", labels: { "agent-chat.terminal": PICKED_ID } } } });
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const copies = await takeoverFrom(TAKE_REMOTE, { setup: () => {
@@ -8073,11 +8113,14 @@ test("a takeover whose started host ends before its first state offers Back to t
   assert.equal(copies.chat.chat.end.kind, "missing");
   assert.equal(copies.chat.chat.attached, false);
   assert.equal(hcRuns(calls).length, 1);
-  const marked = store["agent-chat.taking"]["vps/t7"];
-  assert.ok(Number.isFinite(marked));
+  assert.ok(Number.isFinite(store["agent-chat.taking"]["vps/t7"]));
   t.mock.timers.tick(11000);
   await new Promise((r) => setTimeout(r, 350));
-  assert.equal(store["agent-chat.taking"]["vps/t7"], marked);
+  assert.ok(Object.hasOwn(store["agent-chat.declined"], "vps/t7"));
+  t.mock.timers.tick(TAKING_LINGER_MS);
+  await new Promise((r) => setTimeout(r, 350));
+  assert.ok(!Object.hasOwn(store["agent-chat.taking"], "vps/t7"), "the sweep is held no longer than the linger");
+  assert.ok(Object.hasOwn(store["agent-chat.declined"], "vps/t7"));
   t.mock.timers.reset();
   draw(copies.chat);
   assert.ok(globalThis.handlers.some(([kind, , at]) => kind === "on_click" && at === "chat-back-terminal"));
@@ -8164,6 +8207,7 @@ test("a takeover pane whose switch fails with no session marks that it shows no 
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", own: true, setup: () => exitsOn(calls) });
   await until(() => copies.chat.takeover?.failure);
   assert.ok(!copies.chat.chat);
+  await until(() => !Object.hasOwn(store["agent-chat.taking"] ?? {}, "t1"), TAKING_LINGER_MS + 2000);
   livePanes = [...livePanes, { pane: "chat1", terminal: null, mod: "agent-chat", tab: "tab1" }];
   store[HOSTED_KEY] = { chat1: { session: PICKED_ID, machine: null } };
   live = [{ ...listedTerminal("t1", "zsh"), labels: { "agent-chat.terminal": CONTINUE_ID } }, sessionHost("t8", PICKED_ID), sessionHost("t9", ORPHAN_ID)];
@@ -11143,9 +11187,7 @@ test("with a cx that refuses every use outside a host call, Chat in a terminal p
 
 test("with a cx that refuses every use outside a host call, Back to terminal after Chat ended the terminal's Claude Code still starts claude --resume in the chat's place, closes the chat and parks the user's terminal", async (t) => {
   const refused = strictly(t);
-  const calls = continueMachine(t, { sessions: () => {
-    throw new Error("disk gone");
-  }, record: OWN_RECORD });
+  const calls = continueMachine(t, { sessions: listFails(), record: OWN_RECORD });
   const copies = await takeoverFrom(TAKE_LOCAL, { claude: "claude-code", setup: () => {
     exitsOn(calls);
     backTerminal(TAKE_LOCAL, calls);

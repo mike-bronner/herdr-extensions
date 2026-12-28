@@ -21,6 +21,7 @@ export const SWITCH_STEP_MS = 50;
 export const SWITCH_CHARS = 500;
 export const HELD_WAIT_MS = 5000;
 export const HELD_STEP_MS = 250;
+export const TAKING_LINGER_MS = 3000;
 
 const listOf = (value) => (Array.isArray(value) ? value.filter((item) => item !== null && typeof item === "object") : []);
 const recordOf = (value) => (value !== null && typeof value === "object" && !Array.isArray(value) ? value : {});
@@ -423,8 +424,18 @@ export async function claudeBack({ entry, own, io, still, hostOf = () => null })
   }
 }
 
+export async function sessionHeld({ own, machine, hostOf, io }) {
+  const host = await Promise.resolve().then(hostOf).catch(() => null);
+  const listed = typeof host === "string" && host !== "" ? await listSessions({ machine, host, io, cwd: own.cwd, configDir: absolute(own.configDir) ? own.configDir : null }) : null;
+  if (!listed) return "unread";
+  const mine = listed.find((item) => item.id === own.id);
+  return mine?.held || mine?.alive ? "held" : null;
+}
+
 export function backText(outcome) {
   const why = outcome.reason ? `: ${outcome.reason}` : "";
+  if (outcome.failure === "held") return "A live Claude Code process holds this session, so Back started no Claude Code. End that Claude Code, then switch again.";
+  if (outcome.failure === "unread") return "Herdr could not tell whether a live Claude Code process holds this session, so Back started no Claude Code. Switch again once the session can be listed.";
   if (outcome.failure === "hosted") return "An agent-chat pane hosts this session, so Back started no Claude Code. The terminal is back in its place.";
   if (outcome.kept && outcome.failure === "closed") return `Claude Code runs in terminal ${outcome.address}, but the chat closed or changed while Back started it. The terminal stays open with the session.`;
   if (outcome.kept) return `The chat could not confirm within ${CLAUDE_WAIT_MS / 1000} s that Claude Code runs in terminal ${outcome.address}. Claude Code may run there, so that terminal stays open beside your terminal. Check it before you close it.`;
@@ -452,7 +463,7 @@ export function takeoverText(state, machine) {
   if (state.refused === "unknown") return "Herdr cannot tell whether Claude Code runs in the terminal, so nothing was typed and the chat started nothing.";
   if (state.refused === "folder") return "Herdr does not know the terminal's folder, so the chat started nothing.";
   if (state.refused === "alive") return "An agent-chat host runs the terminal's session already, so the chat started nothing. Open its chat instead.";
-  if (state.refused === "held") return `A Claude Code process still holds the terminal's session after ${HELD_WAIT_MS / 1000} s, so the chat started nothing.`;
+  if (state.refused === "held") return `A Claude Code process still holds the terminal's session after ${HELD_WAIT_MS / 1000} s, so the chat started nothing. End that Claude Code, then switch again.`;
   if (state.refused === "session") return "The terminal's session has no transcript to resume, so the chat started nothing.";
   if (state.failure === "sessions") return `Herdr could not list the Claude Code sessions in ${state.cwd} on ${where(machine)}, so the chat started nothing.`;
   if (state.failure === "install") return state.reason;

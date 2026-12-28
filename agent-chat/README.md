@@ -862,7 +862,7 @@ offers only the side the pane does not show now.
   session, the chat lists again once Claude Code has exited, and resumes
   the session in its own pane as soon as no process holds it. When a
   process still holds it after 5 seconds, the chat starts nothing and says
-  so. Once the chat is
+  so. End that Claude Code, then switch again. Once the chat is
   attached, a terminal that **Continue in a terminal** opened is closed,
   unless Claude Code runs in it again, and a terminal you started is put
   away.
@@ -885,12 +885,15 @@ offers only the side the pane does not show now.
   listed, the pane takes the terminal's place, says why, and offers **Back
   to terminal**. **Continue in chat** stays the manual way back.
 - When a step fails, the pane says why. A failed **Continue in chat** offers
-  **Back to terminal**, and so does the session list in the pane. While
-  that pane stays open, the chat does not take that terminal back by
-  itself, so no second chat pane opens beside it. When the terminal has
-  closed, no way back can work, so the pane offers no **Back to terminal**
-  and asks you to close it, and says so when another chat pane runs the
-  session now. When the
+  **Back to terminal**, and so does the session list in the pane. So does
+  a chat that ends before it attaches. While that pane stays open, the
+  chat does not take that terminal back by itself, so no second chat pane
+  opens beside it. Before **Back to terminal** starts Claude Code, it
+  checks that no live process holds the session. When one does, or the
+  check cannot be read, it starts nothing, says why, and puts your
+  terminal back. When your terminal has closed and the pane does not know
+  the session, or another chat pane runs it now, no way back can work, so
+  the pane offers no **Back to terminal** and asks you to close it. When the
   chat had already ended Claude Code in the terminal and knows its session,
   **Back to terminal** starts Claude Code on that session in a new
   terminal in the pane's place, puts your terminal away, and types nothing

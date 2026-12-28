@@ -2698,19 +2698,28 @@ hands over `{terminal, pane, chat, machine, cwd, at}` in
    terminal the switch made, it reads Claude Code's state there again, and
    leaves the terminal alone unless it reads `gone`.
 
-When Chat refuses or fails, as at its end or at a pick, the pane drops
-its terminal's `agent-chat.taking` entry, so the sweep goes on. It marks
-the terminal in the shared value `agent-chat.declined` instead, an object
-keyed by terminal address, `{"<terminal>": <ms>}`. It keeps that mark
-fresh while it stays with no session, and drops it after **Back to
-terminal** and when it closes. An entry younger than **switch run**
-counts. While it counts, no copy takes that terminal back by itself (see
-"Chat, by itself, once Claude Code exits"), so no second chat pane opens
-beside the refused one. Chat on that terminal is not held by it.
+When Chat refuses or fails, as at its end or at a pick, or its chat ends
+before it attaches, the pane marks the terminal in the shared value
+`agent-chat.declined`, an object keyed by terminal address,
+`{"<terminal>": <ms>}`. It keeps that mark fresh while it stays with no
+session, and drops it after **Back to terminal** and when it closes. An
+entry younger than **switch run** counts. While it counts, no copy takes
+that terminal back by itself (see "Chat, by itself, once Claude Code
+exits"), so no second chat pane opens beside the refused one. Chat on that
+terminal is not held by it. The pane drops its terminal's
+`agent-chat.taking` entry **taking linger** after the mark starts, and at
+once when it closes, so the sweep goes on. Until then, a copy whose code
+reads only `agent-chat.taking`, as a pane opened before this mark existed,
+also starts nothing.
 
 When a step fails, the pane offers **Back to terminal**, which brings
 Claude Code back on the session in a new terminal, with the line above, no
-host pid, and the account folder its record was found in. It confirms
+host pid, and the account folder its record was found in. First it calls
+`sessions` for the session's folder and account, through the host the
+install check found. When that lists the session as `held` or `alive`, or
+cannot be read, Back starts no Claude Code, gives a notice that says why,
+and puts the terminal back, or leaves the pane as it is when no pane shows
+the terminal. It confirms
 Claude Code in that terminal as step 5 of "Terminal, from a chat" does,
 reading `sessions` through the host the install check found. Without a
 host, only Herdr can confirm it. When the Claude wait runs out, Back closes
@@ -2720,12 +2729,15 @@ confirmed: when the chat closed or its takeover changed during the wait,
 the terminal stays open out of zoom, with a notice. A later Chat on that
 terminal refuses while Herdr shows Claude Code there or a Claude Code
 process holds the session, so the session never gets a second process.
-A failed pane offers no **Back to terminal** once no pane in `panes()`
-shows its terminal, because no way back can work then. It says so and
-asks you to close the pane, and names another live chat pane whose
-`agent-chat.hosted` entry names the session when there is one. While the
-terminal is still shown, Back stays on offer. When another chat pane runs
-the session then, Back starts no Claude Code and puts the terminal back.
+A failed pane offers no **Back to terminal** when no way back can work:
+no pane in `panes()` shows its terminal, and the pane does not know the
+terminal's session from its record, refused with `alive`, or finds
+another live chat pane whose `agent-chat.hosted` entry names the session.
+It then says so and asks you to close the pane. Back with a known session
+opens a new terminal, so it needs no old one, and it puts nothing away
+when no pane shows the old terminal. While the terminal is still shown,
+Back stays on offer. When another chat pane runs the session then, Back
+starts no Claude Code and puts the terminal back.
 
 **Chat, by itself, once Claude Code exits.** Each `agent-chat-pane` header
 copy watches its own terminal every **take-back step**, and the block copy
@@ -2824,6 +2836,7 @@ the session, starts nothing and gives a notice.
 | switch run | 120 s | Age of an `agent-chat.switching`, `agent-chat.taking` or `agent-chat.declined` entry, past which a switch no longer counts as running |
 | held wait | 5 s | Wait, after Claude Code reads `gone`, for `sessions` to list the session as no longer held |
 | held step | 250 ms | Time between two `sessions` calls in the held wait |
+| taking linger | 3 s | Time a refused or failed Chat pane keeps its terminal's `agent-chat.taking` entry after it marks `agent-chat.declined` |
 | end wait | 30 s | Wait for the host to end after the switch's `stop` |
 | gone probe | 5 s | `exec` timeout of the probe that looks for the host's pid |
 | show wait | 10 s | Wait for the new terminal to show in Herdr's pane list |
