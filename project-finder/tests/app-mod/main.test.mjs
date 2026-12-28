@@ -12,7 +12,7 @@ const stubs = {
     export const Scrollbar = { vertical: () => el() };
     export const ScrollHandle = { new: () => ({ scroll_to_item() {} }) };
     export const InputState = { new: () => globalThis.host.input() };`,
-  herdr: ["spaces", "panes", "machines", "run", "exec", "home", "appHome", "theme", "props", "closeOverlay", "readTextFile", "notify", "checking"]
+  herdr: ["spaces", "panes", "machines", "run", "exec", "home", "appHome", "theme", "props", "closeOverlay", "readTextFile", "notify", "checking", "shared", "setShared"]
     .map((name) => `export const ${name} = (...a) => globalThis.host.${name}(...a);`).join("\n"),
 };
 const hooks = `const stubs = ${JSON.stringify(stubs)};
@@ -34,6 +34,7 @@ beforeEach(() => {
   notices = [];
   globalThis.host = {
     checking: () => isChecking,
+    props: () => ({ overlay: "o1" }),
     notify: (n) => notices.push(n),
     theme: () => ({}),
     input: () => {

@@ -74,9 +74,9 @@ export function readSettings(modJson, appSettings, home, machine = null) {
   return { root, agent, ...worktreeLocations(directory, home), problems };
 }
 
-export function placeOf(space, panes) {
+function terminalFolder(space, panes) {
   const tabs = new Set((space.tabs ?? []).map((tab) => tab.id));
-  return panes.find((pane) => tabs.has(pane.tab) && pane.cwd)?.cwd || space.folder || null;
+  return panes.find((pane) => tabs.has(pane.tab) && pane.cwd)?.cwd || null;
 }
 
 export const isHomeSpace = (space) => space.name === HOME_LABEL;
@@ -95,8 +95,9 @@ export function openSpaces(spaces, panes, projects) {
   const places = projects.map((p) => (typeof p === "string" ? { path: p, machine: null } : p));
   const out = [];
   for (const space of spaces) {
-    if (isHomeSpace(space)) continue;
-    const at = placeOf(space, panes);
+    const own = terminalFolder(space, panes);
+    if (own && isHomeSpace(space)) continue;
+    const at = own || space.folder || null;
     if (!at) continue;
     const machine = machineOf(space);
     const place = places.filter((p) => machineOf(p) === machine && inside(at, p.path)).sort((a, b) => b.path.length - a.path.length)[0];
