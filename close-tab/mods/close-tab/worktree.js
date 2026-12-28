@@ -296,7 +296,7 @@ export function users(top, space, { spaces: spaceList, panes: paneList, terminal
     told.add(host.address);
   }
   for (const host of hosts(space, paneList, terminalList, hosted)) {
-    for (const d of descendants(host.address, terminalList)) names.add(describe(d, spaceList));
+    for (const d of descendants(host.address, terminalList)) if (!mine.has(d.address)) names.add(describe(d, spaceList));
   }
   for (const t of terminalList) {
     if (t.state !== "live" || mine.has(t.address) || told.has(t.address) || quiet.has(t.address) || machineOf(t.address) !== machine || !inside(t.cwd, top)) continue;

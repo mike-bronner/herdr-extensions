@@ -1159,3 +1159,20 @@ test("on another machine the chat host and idle shells are read and ended there,
   assert.equal(live[0].state, "live");
   assert.ok(!listed(main).includes(wt));
 });
+
+test("a chat host whose sub-agent shows in a pane of the closing space still gives the delete choice, and the delete completes", async () => {
+  const { root, wt } = repo();
+  reset({ folder: wt });
+  chatPane("p2", "tab1", SESSION);
+  const before = host.panes;
+  host.panes = () => [...before(), { pane: "p3", tab: "tab1", terminal: "t9", cwd: root }];
+  live.push(hostAt("t3", wt, SESSION), agentAt("t9", root, "t3"));
+  const realRun = host.run;
+  host.run = (name, args) => { realRun(name, args); if (name === "space.close") setTimeout(() => { live.find((t) => t.address === "t9").state = "finished"; }, 120); };
+  const { dialog, cx } = await open();
+  assert.ok(clickable(dialog.render(cx)).includes("delete"));
+  click(dialog, cx, "delete");
+  await settle(cx);
+  assert.deepEqual(kills(), ["t3"]);
+  assert.ok(!existsSync(wt));
+});
