@@ -7,4 +7,3 @@ export const COPILOT_LOGO = "mods/usage/copilot.svg";
 export const GROK_LOGO = "mods/usage/grok.svg";
 export const KIRO_LOGO = "mods/usage/kiro.svg";
 export const KIMI_LOGO = "mods/usage/kimi.svg";
-export const AGENT_LOGOS = { claude: [CLAUDE_LOGO, 1], codex: [OPENAI_LOGO, 1], opencode: [OPENCODE_LOGO, 0.8] };

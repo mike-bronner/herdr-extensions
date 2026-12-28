@@ -4,12 +4,13 @@ import { isLight } from "./usage.js";
 import { tones } from "./accounts.js";
 import { summarize, OTHER } from "./history.js";
 import { namesOf, UNKNOWN_ACCOUNT } from "./names.js";
-import { AGENT_LOGOS } from "./logos.js";
+import { CLAUDE_LOGO, OPENAI_LOGO, OPENCODE_LOGO } from "./logos.js";
 
 export const PALETTE = {
   light: ["#9a3412", "#dd5a1f", "#ee8f5e", "#1757ac", "#519ced", "#007a63"],
   dark: ["#f9b48f", "#e76624", "#a8431a", "#84b9f3", "#2370cd", "#5fd6bf"],
 };
+export const AGENT_LOGOS = { claude: [CLAUDE_LOGO, 1], codex: [OPENAI_LOGO, 1], opencode: [OPENCODE_LOGO, 0.8] };
 export const AGENTS = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 const NOTE = "Each account adds up its projects. Open an account to see them. All bars share one scale, so a project's bar is its part of its account's bar. Cost is an estimate at API list prices. Tokens in include cached tokens.";
 

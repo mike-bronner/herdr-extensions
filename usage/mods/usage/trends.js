@@ -2,9 +2,8 @@ import { div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { monthDay, weekday } from "./usage.js";
 import { summarize, trends, DAYS } from "./history.js";
-import { colorOf, usd, tokens, modelName, noticeText, noticeLine, emptyText, accountHead } from "./projects.js";
+import { colorOf, usd, tokens, modelName, noticeText, noticeLine, emptyText, accountHead, AGENT_LOGOS as LOGOS } from "./projects.js";
 import { namesOf } from "./names.js";
-import { AGENT_LOGOS as LOGOS } from "./logos.js";
 
 export const METRICS = ["cost", "tokens"];
 const TALL = { total: 150, account: 100 };
