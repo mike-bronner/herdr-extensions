@@ -1,4 +1,4 @@
-import { ownerIdOf } from "./history.js";
+import { ownerIdOf, accountOf } from "./history.js";
 
 export const UNKNOWN_ACCOUNT = "no known account";
 
@@ -8,9 +8,13 @@ const keyOf = (a, label) => JSON.stringify([a.name, a.plan, label]);
 export function namesOf(groups, entries, many) {
   const emails = new Map((entries ?? []).map((e) => [ownerIdOf(e.a), e.a.email ?? null]));
   const counts = new Map();
-  for (const g of groups) {
-    if (!g.account.signedIn) continue;
-    const key = keyOf(g.account, placeOf(g.account, many));
+  const ids = new Set();
+  for (const e of entries ?? []) {
+    const id = ownerIdOf(e.a);
+    if (!id || ids.has(id)) continue;
+    ids.add(id);
+    const a = accountOf(e.a);
+    const key = keyOf(a, placeOf(a, many));
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return new Map(groups.map((g) => {

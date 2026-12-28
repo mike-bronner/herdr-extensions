@@ -157,7 +157,8 @@ round close button, or a click beside it closes it. Its content scrolls.
     folders. When one machine has several folders of that name, a folder on
     another machine joins the one whose path ends the same way, the same
     full path first, and stays its own card when only the name matches. No
-    two cards share a name.
+    two cards in one account share a name. A project used from two accounts
+    has a card of the same name in each.
   - A model without a list price is named and shown as "no price". When an
     agent recorded a cost for part of its use, that part counts and shows
     with a "+". A cost that leaves anything out ends in "+".
@@ -223,7 +224,9 @@ round close button, or a click beside it closes it. Its content scrolls.
   focus. Left and Right change the tab. On Projects and Trends, Tab also
   reaches the range, and Left and Right on it change the range. On
   Projects, Tab then reaches each account group in the order they show,
-  and Enter or Space opens or closes it. When a group leaves, such as
+  and Enter or Space opens or closes it. Right opens a group and Left
+  closes it, and neither changes the tab there. A change of tab moves the
+  keyboard to the new tab. When a group leaves, such as
   after a change of range, the keyboard moves to the group in its place.
   On Trends,
   Tab then reaches Cost and Tokens and each chart, the total first and then

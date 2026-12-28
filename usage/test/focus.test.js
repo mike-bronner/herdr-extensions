@@ -129,3 +129,14 @@ test("when the target chart goes too before the timer runs, the keyboard goes to
   assert.equal(p.focused(), "c");
   assert.equal(fallback.focused, false);
 });
+
+test("a target that stays while a new chart arrives before the timer runs keeps the keyboard", () => {
+  const { cx, fallback, pool: p } = pool(4);
+  p.sync(["total", "a", "b", "c"], cx);
+  p.get("a").focus();
+  p.sync(["total", "b", "c"], cx);
+  p.sync(["total", "x", "b", "c"], cx);
+  cx.run();
+  assert.equal(p.focused(), "b");
+  assert.equal(fallback.focused, false);
+});

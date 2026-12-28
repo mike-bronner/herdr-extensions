@@ -14,6 +14,10 @@ export class FocusPool {
     return this.held.get(id) ?? null;
   }
 
+  owns() {
+    return this.focused() !== undefined || this.parked.some((h) => h.is_focused());
+  }
+
   focused() {
     for (const [id, h] of this.held) if (h.is_focused()) return id;
     return undefined;

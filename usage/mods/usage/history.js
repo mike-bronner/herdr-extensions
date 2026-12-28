@@ -325,13 +325,17 @@ export const ownerIdOf = (a) => {
   return ref ? `account-${hashOf(ref)}` : null;
 };
 
+export function accountOf(a) {
+  const plan = a.plan ?? a.kept?.plan ?? null;
+  return { name: accountName(a), label: ownLabel(a, plan), plan, signedIn: true, machine: null };
+}
+
 function ownersOf(accounts) {
   const owners = new Map();
   for (const e of accounts ?? []) {
     const id = ownerIdOf(e.a);
     if (!id) continue;
-    const plan = e.a.plan ?? e.a.kept?.plan ?? null;
-    const owner = { id, agent: e.a.agent, machines: new Set((e.folders ?? []).map((f) => f.key)), account: { name: accountName(e.a), label: ownLabel(e.a, plan), plan, signedIn: true, machine: null } };
+    const owner = { id, agent: e.a.agent, machines: new Set((e.folders ?? []).map((f) => f.key)), account: accountOf(e.a) };
     for (const f of e.folders ?? []) owners.set(`${f.key}\n${f.agent}\n${plain(f.folder)}`, owner);
   }
   return owners;

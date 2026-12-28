@@ -89,7 +89,9 @@ export class UsageWindow {
 
   select(id) {
     if (id === chosen) return;
+    const stranded = this.groups.owns() || this.charts.owns();
     chosen = id;
+    if (stranded) this.handles[id].focus();
     this.day = null;
     this.ask();
     this.tall = 0;
@@ -176,7 +178,7 @@ export class UsageWindow {
     const focusedChart = this.tab().charts ? this.charts.focused() : undefined;
     const focusedGroup = this.tab().groups ? this.groups.focused() : undefined;
     if (k === "escape") this.close();
-    else if ((k === "enter" || k === "space") && focusedGroup) this.toggle(focusedGroup);
+    else if ((k === "left" || k === "right") && focusedGroup) this.fold(focusedGroup, k === "right");
     else if ((k === "enter" || k === "space") && focusedMetric) this.pickMetric(focusedMetric);
     else if ((k === "left" || k === "right") && focusedMetric) this.stepMetric(k === "left" ? -1 : 1);
     else if ((k === "left" || k === "right" || k === "home" || k === "end") && focusedChart) this.moveDay(k);
@@ -265,15 +267,16 @@ export class UsageWindow {
     };
   }
 
-  toggle(id) {
-    if (!opened.delete(id)) opened.add(id);
+  fold(id, open) {
+    if (open) opened.add(id);
+    else opened.delete(id);
   }
 
-  fold(t, cx) {
+  folds(t, cx) {
     return {
       open: (id) => opened.has(id),
       toggle: (id, cx) => {
-        this.toggle(id);
+        this.fold(id, !opened.has(id));
         cx.notify();
       },
       track: (ids) => {
@@ -311,7 +314,7 @@ export class UsageWindow {
     const tab = this.tab();
     const list = machineList(machines());
     const v = gather(trusted(now), list, now, { due: (s) => alive(now) && isDue(s, now), aged: true });
-    const rows = tab.body(t, { v, now, list, columns: columnsOf(this.width), range: { days: span, control: () => this.rangeBar(t) }, trend: this.trend(t, cx), fold: this.fold(t, cx) });
+    const rows = tab.body(t, { v, now, list, columns: columnsOf(this.width), range: { days: span, control: () => this.rangeBar(t) }, trend: this.trend(t, cx), fold: this.folds(t, cx) });
     const head = h_flex().id("usage-window-head").flex_none().h(52).px(16).items_center().border_b(1).border_color(t.border)
       .child(div().id("usage-window-title").flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).role("heading").child("Usage"))
       .child(this.tabs(t))
