@@ -16,9 +16,12 @@ const FIELDS = "id,number,isDraft,headRefName,baseRefName,isCrossRepository,auth
 const REVIEWS = "latestReviews(first: 20) { totalCount nodes { author { login } state } } latestOpinionatedReviews(first: 20) { totalCount nodes { author { login } state } } ";
 const REQUESTS = "reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name } } } } ";
 const COMMITS = "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } } ... on StatusContext { context state createdAt } } } } } } }";
+const GATE = "baseRef { branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount } refUpdateRule { requiredApprovingReviewCount } rules(first: 100) { totalCount nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount } } } } } "
+  + "pushers: latestOpinionatedReviews(first: 20) { totalCount nodes { state authorCanPushToRepository } } ";
+const GATED = ["baseRef", "pushers"];
 const NODE = "id number isDraft title url headRefName baseRefName isCrossRepository headRepository { nameWithOwner } author { login } reviewDecision updatedAt additions deletions mergeable "
-  + `${REVIEWS}closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } ${REQUESTS}${COMMITS}`;
-const FACTS = ` updatedAt headRefOid author { login } ${REVIEWS}${REQUESTS}${COMMITS}`;
+  + `${REVIEWS}${GATE}closingIssuesReferences(first: 1) { nodes { number url } } assignees(first: 20) { totalCount nodes { login } } ${REQUESTS}${COMMITS}`;
+const FACTS = ` updatedAt headRefOid author { login } ${REVIEWS}${GATE}${REQUESTS}${COMMITS}`;
 const TIMELINE = " timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT]) { nodes { __typename ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Team { name } } } ... on ReadyForReviewEvent { createdAt } } }";
 const WORDS = { mine: "author:@me", review: "review-requested:@me" };
 const find = (kind, after = "") => `search(query: "is:pr is:open archived:false ${WORDS[kind]} sort:updated-desc", type: ISSUE, first: ${CAP}${after}) { issueCount pageInfo { endCursor hasNextPage } nodes { ... on PullRequest { ${NODE}${kind === "review" ? TIMELINE : ""} } } }`;
@@ -86,11 +89,28 @@ export const ignoredIn = (ignores, pr) => ignores?.get(repoOf(pr?.url)?.toLowerC
 export const sortedChecks = (pr, ignored) => pr.checks === "failing" && Array.isArray(pr.failedChecks) && pr.failedChecks.length > 0 && pr.failedChecks.every(name => ignored?.has(name))
   ? pr.otherChecks ?? null : pr.checks;
 
-const reviewOf = (decision, reviewers) => {
+const reviewOf = (decision, reviewers, enough) => {
   if (Object.hasOwn(DECIDED, decision ?? "")) return DECIDED[decision];
   if (reviewers.some(r => r.state === "changes")) return "changes";
-  return reviewers.some(r => r.state === "approved") ? "approved" : null;
+  return enough === true && reviewers.some(r => r.state === "approved") ? "approved" : null;
 };
+
+const objects = list => whole(list) && list.nodes.every(n => n && typeof n === "object");
+const classicOf = rule => rule === null ? 0 : rule?.requiresApprovingReviews === false ? 0 : rule?.requiresApprovingReviews === true ? count(rule.requiredApprovingReviewCount) : null;
+const updateOf = rule => rule === null ? 0 : rule && typeof rule === "object" && rule.requiredApprovingReviewCount === null ? 0 : count(rule?.requiredApprovingReviewCount);
+const requiredOf = ref => {
+  const rules = ref?.rules;
+  if (!objects(rules)) return null;
+  const counts = [classicOf(ref.branchProtectionRule), updateOf(ref.refUpdateRule), ...rules.nodes.filter(r => r.type === "PULL_REQUEST").map(r => count(r.parameters?.requiredApprovingReviewCount))];
+  return counts.includes(null) ? null : Math.max(...counts);
+};
+const enoughOf = (node, broken) => {
+  const required = broken ? null : requiredOf(node.baseRef);
+  if (required === null) return null;
+  if (required === 0) return true;
+  return objects(node.pushers) ? node.pushers.nodes.filter(r => r.state === "APPROVED" && r.authorCanPushToRepository === true).length >= required : null;
+};
+export const unsettled = pr => !pr.decision && typeof pr.enough !== "boolean" && Array.isArray(pr.reviewers) && pr.reviewers.some(r => r?.state === "approved");
 
 function reviewersOf(pr, author, opinions) {
   const seen = new Map(), held = new Map();
@@ -109,15 +129,17 @@ function reviewersOf(pr, author, opinions) {
   return [...seen.values()];
 }
 
+const namedIn = list => Array.isArray(list) && list.every(r => Boolean(named(r?.login) ?? named(r?.name)));
+
 const decisionOf = decision => Object.hasOwn(DECIDED, decision ?? "") ? decision : null;
 
-function readOne(pr, { opinions, statusCheckRollup, whole } = {}) {
+function readOne(pr, { opinions, statusCheckRollup, whole, enough = null } = {}) {
   if (!pr || !Number.isInteger(pr.number) || pr.number <= 0 || typeof pr.isDraft !== "boolean") return null;
   const { title, reviewDecision, additions, deletions, mergeable, updatedAt } = pr;
   if (!named(title)) return null;
   const author = named(pr.author?.login), reviewers = reviewersOf(pr, author, opinions), updated = Date.parse(updatedAt);
   return {
-    number: pr.number, draft: pr.isDraft, title, reviewers, review: reviewOf(reviewDecision, reviewers), decision: decisionOf(reviewDecision), checks: checksOf(statusCheckRollup, whole?.checks === true), ...failuresOf(statusCheckRollup, whole?.checks === true), wholeReviews: whole?.reviews === true,
+    number: pr.number, draft: pr.isDraft, title, reviewers, review: reviewOf(reviewDecision, reviewers, enough), decision: decisionOf(reviewDecision), enough, checks: checksOf(statusCheckRollup, whole?.checks === true), ...failuresOf(statusCheckRollup, whole?.checks === true), wholeReviews: whole?.reviews === true, namedRequests: namedIn(pr.reviewRequests),
     additions: count(additions), deletions: count(deletions), conflicts: mergeable === "CONFLICTING" ? true : mergeable === "MERGEABLE" ? false : null, updated: Number.isFinite(updated) ? updated : null, oid: named(pr.headRefOid),
     author, url: pullUrl(pr.url, pr.number),
     id: named(pr.id), branch: named(pr.headRefName), base: named(pr.baseRefName), fork: pr.isCrossRepository === true, issue: issueOf(pr.closingIssuesReferences),
@@ -163,23 +185,25 @@ function requestedOf(node, me) {
   return request === null ? null : Math.max(request, ready ?? request);
 }
 
-const headed = (node, me) => {
-  const pr = readOne(flat(node), node ? extrasOf(node) : {}), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
+const headed = (node, me, broken = false) => {
+  const pr = readOne(flat(node), node ? { ...extrasOf(node), enough: enoughOf(node, broken) } : {}), head = headOf(node?.headRepository?.nameWithOwner), requested = requestedOf(node, me);
   return pr && { ...pr, ...(head && { head }), ...(requested !== null && { requested }) };
 };
 
-const flawed = answer => Array.isArray(answer?.errors) && answer.errors.length > 0;
+const gated = e => Array.isArray(e?.path) && e.path[1] === "nodes" && Number.isInteger(e.path[2]) && GATED.includes(e.path[3]);
+const flawed = answer => Array.isArray(answer?.errors) && answer.errors.some(e => !gated(e));
+const gateBroken = (answer, key) => new Set(Array.isArray(answer?.errors) ? answer.errors.filter(e => gated(e) && e.path[0] === key).map(e => e.path[2]) : []);
 const searched = found => Array.isArray(found?.nodes) && count(found.issueCount) !== null;
 const CURSOR = /^[A-Za-z0-9+/=_-]{1,200}$/;
-const pageOf = (found, me) => {
+const pageOf = (found, me, broken = new Set()) => {
   const end = found.pageInfo?.endCursor;
-  return { list: found.nodes.slice(0, CAP).map(node => headed(node, me)).filter(pr => pr?.url), total: found.issueCount, after: found.pageInfo?.hasNextPage === true && typeof end === "string" && CURSOR.test(end) ? end : null };
+  return { list: found.nodes.slice(0, CAP).map((node, i) => headed(node, me, broken.has(i))).filter(pr => pr?.url), total: found.issueCount, after: found.pageInfo?.hasNextPage === true && typeof end === "string" && CURSOR.test(end) ? end : null };
 };
 
 export function readSearch(text) {
   const answer = JSON.parse(text), data = answer?.data, me = named(data?.viewer?.login);
   if (!me || flawed(answer) || !KINDS.every(kind => searched(data?.[kind]))) throw new TypeError("gh did not search pull requests");
-  const pages = Object.fromEntries(KINDS.map(kind => [kind, pageOf(data[kind], me)]));
+  const pages = Object.fromEntries(KINDS.map(kind => [kind, pageOf(data[kind], me, gateBroken(answer, kind))]));
   return {
     me, ...Object.fromEntries(KINDS.map(kind => [kind, pages[kind].list])),
     total: Object.fromEntries(KINDS.map(kind => [kind, pages[kind].total])),
@@ -191,7 +215,7 @@ export function readSearch(text) {
 export function readPage(text, me) {
   const answer = JSON.parse(text), found = answer?.data?.page;
   if (flawed(answer) || !searched(found)) throw new TypeError("gh did not search pull requests");
-  return pageOf(found, me);
+  return pageOf(found, me, gateBroken(answer, "page"));
 }
 
 const OTHERS = ["passing", "running", "none"];
@@ -211,8 +235,8 @@ function cleanPull(pr) {
   return {
     number: pr.number, draft: pr.draft, title: pr.title,
     reviewers: reviewers.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })),
-    review: ["approved", "changes"].includes(pr.review) ? pr.review : null,
-    decision: decisionOf(pr.decision), checks: CHECKS.includes(pr.checks) ? pr.checks : null, ...failuresIn(pr), wholeReviews: pr.wholeReviews === true,
+    review: pr.review === "changes" || (pr.review === "approved" && (decisionOf(pr.decision) === "APPROVED" || pr.enough === true)) ? pr.review : null,
+    decision: decisionOf(pr.decision), enough: typeof pr.enough === "boolean" ? pr.enough : null, checks: CHECKS.includes(pr.checks) ? pr.checks : null, ...failuresIn(pr), wholeReviews: pr.wholeReviews === true, namedRequests: pr.namedRequests === true,
     additions: count(pr.additions), deletions: count(pr.deletions), conflicts: typeof pr.conflicts === "boolean" ? pr.conflicts : null,
     updated: Number.isFinite(pr.updated) ? pr.updated : null, oid: named(pr.oid),
     author: named(pr.author), url: pullUrl(pr.url, pr.number),
@@ -262,8 +286,9 @@ const factsOf = (node, broken) => {
   if (broken.has("") || broken.has("updatedAt") || broken.has("headRefOid") || updated === null || !oid) return null;
   const x = extrasOf(node), reviews = author && !REVIEW_FIELDS.some(f => broken.has(f)) && Object.hasOwn(node, "latestOpinionatedReviews");
   return {
-    reviewers: reviews ? reviewersOf(flat(node), author, x.opinions) : null, wholeReviews: reviews ? x.whole.reviews : false,
+    reviewers: reviews ? reviewersOf(flat(node), author, x.opinions) : null, wholeReviews: reviews ? x.whole.reviews : false, namedRequests: reviews ? namedIn(flat(node).reviewRequests) : false,
     checks: broken.has("commits") ? null : checksOf(x.statusCheckRollup, x.whole.checks), ...failuresOf(broken.has("commits") ? null : x.statusCheckRollup, x.whole.checks), updated, oid,
+    enough: enoughOf(node, GATED.some(f => broken.has(f))),
   };
 };
 const brokenIn = (errors, key) => !Array.isArray(errors) ? new Set()
@@ -294,7 +319,7 @@ export function detailOf(saved, url) {
 
 const reviewersIn = list => Array.isArray(list) && list.every(r => named(r?.name) && STATES.includes(r.state)) ? list.map(r => ({ name: r.name, state: r.state, ...(r.team === true && { team: true }) })) : null;
 const factsIn = facts => facts && typeof facts === "object" && (facts.reviewers === null || reviewersIn(facts.reviewers)) && Number.isFinite(facts.updated) && named(facts.oid)
-  ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, updated: facts.updated, oid: facts.oid } : null;
+  ? { reviewers: facts.reviewers && reviewersIn(facts.reviewers), checks: CHECKS.includes(facts.checks) ? facts.checks : null, ...failuresIn(facts), wholeReviews: facts.reviewers !== null && facts.wholeReviews === true, namedRequests: facts.reviewers !== null && facts.namedRequests === true, enough: typeof facts.enough === "boolean" ? facts.enough : null, updated: facts.updated, oid: facts.oid } : null;
 
 const current = (pr, facts) => Boolean(facts) && facts.oid === pr.oid && Number.isFinite(pr.updated) && facts.updated >= pr.updated;
 export const withFacts = (pr, facts) => {
@@ -304,7 +329,7 @@ export const withFacts = (pr, facts) => {
     failedChecks: pr.checks !== "failing" ? facts.failedChecks : Array.isArray(pr.failedChecks) ? [...new Set([...pr.failedChecks, ...facts.failedChecks])] : null,
     otherChecks: facts.otherChecks ?? null,
   };
-  return { ...pr, reviewers, review: reviewOf(pr.decision, reviewers), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews };
+  return { ...pr, reviewers, enough: facts.enough ?? null, review: reviewOf(pr.decision, reviewers, facts.enough), checks: pr.checks === "failing" ? "failing" : facts.checks ?? pr.checks, ...failures, wholeReviews: facts.reviewers !== null && facts.wholeReviews, namedRequests: facts.reviewers !== null && facts.namedRequests };
 };
 
 export class Pulls {
@@ -335,9 +360,18 @@ export class Pulls {
   }
 }
 
+const gatedOnly = text => {
+  try {
+    const errors = JSON.parse(text)?.errors;
+    return Array.isArray(errors) && errors.length > 0 && errors.every(gated);
+  } catch {
+    return false;
+  }
+};
+
 const graphql = async args => {
   const r = await exec("gh", ["api", "graphql", ...args], { on: null, timeout: 20000 });
-  if (r.code !== 0) throw new Error("gh did not answer");
+  if (r.code !== 0 && !gatedOnly(r.stdout)) throw new Error("gh did not answer");
   return r.stdout;
 };
 
@@ -410,10 +444,20 @@ export class Search {
   }
 }
 
+const versionOf = pr => JSON.stringify([pr.url, pr.oid, pr.updated]);
+
 export class Details extends Search {
   constructor() {
     super();
     this.found = {};
+    this.tried = new Set();
+  }
+
+  due(now, local = []) {
+    const seen = local.filter(pr => pr?.url && pr.id && (pr.fork || pr.base) && named(pr.oid) && Number.isFinite(pr.updated)), fresh = seen.some(pr => !this.tried.has(versionOf(pr)) && !current(pr, detailOf(this.found, pr.url).facts));
+    if (!(fresh || this.at === null || now - this.at >= this.wait) || !this.take()) return false;
+    this.tried = new Set(seen.map(versionOf));
+    return true;
   }
 
   async look(groups) {

@@ -15,7 +15,8 @@ The preview shows a light-mode `Claude Code needs you` banner, a dark-mode `Code
 - **At start:** agents that already need you count on the badge but get no banner.
 - **Banner text:** for example `Claude Code needs you`, then `api › Tab 2`, then the conversation title. No images.
 - **Click:** shows that agent in Herdr. For a chat, it shows the chat's pane.
-- **Focus:** the mod never changes the space, tab or pane on screen. Only your click on a banner shows an agent. Switching to Herdr, by the Dock icon, Cmd-Tab or any other way, keeps the pane you were on.
+- **Dock click:** when a click on Herdr's Dock icon brings Herdr to the front while an agent or chat needs you, Herdr shows the first one that needs you, in the order the Glass sidebar's Needs you section shows them. Without the Glass sidebar, the order is Herdr's space, tab and pane order. It follows the activation within about half a second.
+- **Focus:** every other way back to Herdr keeps the pane you were on: Cmd-Tab, a click on Herdr's window, a banner click, and another app's window or popup closing. A Dock click while Herdr is already in front moves nothing either. When the mod is not sure that a Dock click brought Herdr forward, it moves nothing.
 - **Removal:** when the agent's status changes again, or the agent closes, its banner leaves Notification Center. A chat's banner also leaves when the chat moves to another pane, so a click never leads to a pane that is gone.
 - **Icon:** a dark tile with Herdr's ram in light mode, Herdr's ivory icon in dark mode.
 - **Herdr window:** unchanged. The mod's block has no height and shows nothing.
@@ -24,14 +25,14 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
 
 ## What it runs
 
-It runs programs. It makes no network requests and writes no files. From Herdr it reads only the lists of agents, terminals, panes and spaces, the shared `agent-chat.hosted` record and the window state. It runs no Herdr commands itself.
+It runs programs. It makes no network requests and writes no files. From Herdr it reads the lists of agents, terminals, panes and spaces, the shared `agent-chat.hosted` and `glass-sidebar.needs-you` records, the window state, and the focus when Herdr comes to the front. The only Herdr command it runs itself is `agent.focus` or `pane.focus`, after a Dock click.
 
 - The two notifier copies in its folder, when you have built them.
 - `terminal-notifier` from Homebrew, when installed.
 - `/usr/bin/defaults`, to read whether macOS is in dark mode.
 - `/usr/bin/open`, to make macOS ask for permission the first time a copy is refused.
 - `/usr/bin/which`, to find `herdr-app`.
-- `/usr/bin/osascript`, when nothing else posted the banner.
+- `/usr/bin/osascript`, when nothing else posted the banner, and each time Herdr comes to the front, to tell a Dock click from other ways back. That check reads the time since the last mouse press, key press and modifier change, the pointer's place, the Dock's settings and kept and recent apps, the running apps, the app in front, and the Dock's window while it shows. It needs no macOS permission.
 - `herdr-app`, when you click a banner.
 
 The Dock badge itself runs no programs. It uses Herdr's own `setBadge`.
@@ -83,12 +84,13 @@ The first time a copy is not allowed to notify, the mod launches it once so macO
 - A layout without the mod's block gets no badge and no banners.
 - AppleScript banners cannot be removed, and clicking one does not show the agent.
 - When `herdr-app` is not on your PATH, clicking a banner only brings Herdr forward.
+- macOS does not tell a mod why Herdr came to the front, so the mod works out a Dock click from what it can read about a third of a second later: a mouse press in the second before Herdr came forward, no key press or modifier change after it, the Dock showing on one screen, and the pointer still within a tile's depth of that Dock's edge and near where Herdr's own icon must be. The mod places Herdr's icon from the Dock's settings and the running apps: in its own slot when Herdr is kept in the Dock, or anywhere in the section of recent and running apps when it is not, give or take half a tile. It does not know where the press was, only where the pointer is now. It cannot see which Dock icon was clicked, so a click on another Dock item that hands the front back to Herdr, such as closing Launchpad with its own Dock icon, also counts. A click on another icon close to Herdr's, or in the same section of recent and running apps, can count too. A click followed at once by a move off the Dock, a Dock whose tile size or items macOS has not stored, and a Dock that shows only running apps, do not count, and then nothing moves. Minimized windows, which the Dock draws as extra tiles, a full Dock that macOS shrinks below the set tile size, and magnification can shift Herdr's icon past that tolerance. Then a real Dock click does not count, and nothing moves.
 - Banner text loses any `[`, `(`, `{`, `"`, `<`, `-`, `\` or spaces at its start. terminal-notifier cannot read a value that starts with most of them. A title such as `[WIP] login` shows as `WIP] login`.
 
 ## Tests
 
 ```sh
-node --test tests/watch.test.mjs tests/banner.test.mjs tests/chats.test.mjs tests/main.test.mjs
+node --test tests/*.test.mjs
 ```
 
 To build the mod again from a description, read [RECIPE.md](RECIPE.md).

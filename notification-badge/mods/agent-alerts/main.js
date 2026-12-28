@@ -1,7 +1,8 @@
 import { View, div } from "gpui-kit";
-import { agents, terminals, panes, spaces, shared, window, exec, appHome, setBadge, checking } from "herdr";
+import { agents, terminals, panes, spaces, shared, focused, window, exec, run, appHome, setBadge, checking } from "herdr";
 import { HOSTED, chatAgents, withChats } from "./chats.js";
-import { badgeText, bannerKey, compare, movedOn, needsYou } from "./watch.js";
+import { SIDEBAR_ORDER, badgeText, bannerKey, compare, firstWaiting, focusOf, movedOn, needsYou } from "./watch.js";
+import { LATE, WATCH, dockArgs, dockClick, readFacts, sameFocus } from "./dock.js";
 import { askOnce, clickCommand, deliver, groupOf, notifierArgs, rememberSenders, removeEverywhere } from "./banner.js";
 
 const FOLDER = "mods/agent-alerts";
@@ -18,6 +19,7 @@ export default class AgentAlerts extends View {
     this.jobs = [];
     this.draining = false;
     this.shown = undefined;
+    this.active = null;
     this.own = {};
     this.bundles = new Map();
     for (const [appearance, name] of Object.entries(COPIES)) {
@@ -27,6 +29,7 @@ export default class AgentAlerts extends View {
     }
     if (checking()) return;
     cx.timer.every(2000, (cx) => this.refresh(cx));
+    cx.timer.every(WATCH, (cx) => this.watch(cx));
   }
 
   live() {
@@ -37,8 +40,7 @@ export default class AgentAlerts extends View {
     if (!this.live()) return;
     let badge, result;
     try {
-      const terms = terminals();
-      const list = withChats(agents(), chatAgents({ panes: panes(), spaces: spaces(), terminals: terms, hosted: shared(HOSTED) }));
+      const { terms, list } = this.read();
       badge = badgeText(needsYou(list, terms));
       result = compare(this.statuses, list, terms, Boolean(window()?.active));
     } catch {
@@ -54,6 +56,37 @@ export default class AgentAlerts extends View {
       this.banners.set(alert.address, bannerKey(alert.status, alert.focus));
       this.queue(cx, () => this.post(alert));
     }
+  }
+
+  read() {
+    const terms = terminals();
+    const live = { panes: panes(), spaces: spaces() };
+    return { terms, live, list: withChats(agents(), chatAgents({ ...live, terminals: terms, hosted: shared(HOSTED) })) };
+  }
+
+  watch(cx) {
+    if (!this.live()) return;
+    let active, focus;
+    try {
+      active = Boolean(window()?.active);
+      focus = active && this.active === false ? focused() : null;
+    } catch {
+      return;
+    }
+    const cameForward = this.active === false && active;
+    this.active = active;
+    if (cameForward) cx.spawn(() => this.dockJump(Date.now(), focus));
+  }
+
+  async dockJump(seenAt, focus) {
+    const answer = await exec("/usr/bin/osascript", dockArgs(), { timeout: LATE }).catch(() => null);
+    try {
+      if (answer?.code !== 0 || Date.now() - seenAt > LATE || !window()?.active || !sameFocus(focus, focused())) return;
+      if (!dockClick(readFacts(answer.stdout), seenAt)) return;
+      const { terms, live, list } = this.read();
+      const target = firstWaiting(list, terms, shared(SIDEBAR_ORDER), live);
+      if (target) run(...focusOf(target));
+    } catch {}
   }
 
   badge(text) {
@@ -115,6 +148,7 @@ export default class AgentAlerts extends View {
 
   render(cx) {
     this.refresh(cx);
+    this.watch(cx);
     return div().id("agent-alerts").size_full();
   }
 }

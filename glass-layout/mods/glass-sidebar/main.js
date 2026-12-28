@@ -43,6 +43,7 @@ const listed = (saved, userHome) => clonesOf(saved).map(c => ({ ...c, name: plai
   .sort((a, b) => a.name.localeCompare(b.name) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 const BUTTONS = ["left", "right", "middle", "back", "forward"];
 const USAGE_WINDOW = "usage.window";
+const NEEDS_YOU = "glass-sidebar.needs-you";
 const openUsage = () => { try { run(USAGE_WINDOW); } catch {} };
 const usageLabel = rings => ["Open usage", ...rings.map(ringLabel)].join(". ");
 const kindWord = main => main === true ? "main checkout" : main === false ? "worktree" : null;
@@ -365,7 +366,7 @@ export default class GlassSidebar extends View {
 
   ask(cx) {
     const found = this.search.shown(), local = Object.values(this.pulls.shown()), asked = askable([...local, ...found.mine, ...found.review]);
-    if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now())) return;
+    if (!asked.length || this.search.pending || this.pulls.pending.size || this.git.pending.size || !this.details.due(Date.now(), local)) return;
     const groups = batches(askable([...local, ...found.mine.slice(0, CAP), ...found.review.slice(0, CAP)]), asked);
     cx.spawn(async () => {
       await this.details.look(groups);
@@ -389,6 +390,7 @@ export default class GlassSidebar extends View {
     if (this.peeked) closeOverlay(this.peeked);
     this.peeked = null;
     if (this.part === "ask") this.answer(false);
+    if (this.part === "list" && !checking() && shared(NEEDS_YOU) != null) setShared(NEEDS_YOU, null);
   }
 
   answer(yes) {
@@ -1049,6 +1051,9 @@ export default class GlassSidebar extends View {
   }
 
   order(data, folds = new Set()) {
+    const cards = this.arranged(data, "all", null).sections.find(s => s.status === "blocked")?.cards ?? [];
+    const waiting = [...new Set(cards.flatMap(c => [c.lead, ...c.rows].filter(r => r?.status === "blocked").map(r => r.pane)))];
+    if (!checking() && JSON.stringify(waiting) !== JSON.stringify(shared(NEEDS_YOU) ?? [])) setShared(NEEDS_YOU, waiting);
     const addresses = this.per(data, JSON.stringify(["order", [...folds]]), () => {
       const groups = [...this.arranged(data, "all", null).sections.map(s => [s.status, s.cards.flatMap(c => c.rows)]), ["others", data.cards.flatMap(c => c.rows)]];
       const shown = [...groups.filter(([key]) => !folds.has(key)), ...groups.filter(([key]) => folds.has(key))].flatMap(([, rows]) => rows);

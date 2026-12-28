@@ -36,7 +36,7 @@ test("the badge drops when the chat no longer waits", () => {
 
 test("a chat row carries the host's address and status, the pane's place and the chat's title", () => {
   assert.deepEqual(chatAgents(world("blocked")), [{
-    address: "t9", status: "blocked", chat: true, pane: "p1", space_name: "web", tab_name: "Chat",
+    address: "t9", status: "blocked", chat: true, pane: "p1", panes: ["p1"], tab: "tab-c", space_name: "web", tab_name: "Chat",
     title: "Fix the login", pane_name: null, program: { name: "Agent chat" },
   }]);
 });
@@ -64,6 +64,7 @@ test("two chat panes that point at the same host count once", () => {
 test("with two chat panes on one session in different tabs, the chat counts once under its first pane", () => {
   const live = world("blocked", { panes: [chatPane("p1", "tab-c"), chatPane("p2", "tab-d")], hosted: { p1: { session: S1 }, p2: { session: S1 } } });
   assert.deepEqual(chatAgents(live).map((c) => [c.pane, c.tab_name]), [["p1", "Chat"]]);
+  assert.deepEqual(chatAgents(live)[0].panes, ["p1", "p2"]);
   assert.equal(needsYou(watched([agent("t3", "blocked")], live), []), 2);
 });
 

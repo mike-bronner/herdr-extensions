@@ -565,7 +565,8 @@ function createStatus(cwd) {
       title = statusField("title", text, LIMITS.statusTitle);
     },
     update(state) {
-      const herdr = Object.hasOwn(HERDR_STATES, state.session_state) ? HERDR_STATES[state.session_state] : null;
+      const shown = state.session_state === "idle" && state.background_tasks.length ? "running" : state.session_state;
+      const herdr = Object.hasOwn(HERDR_STATES, shown) ? HERDR_STATES[shown] : null;
       if (done || !herdr) return;
       const open = state.requests.find((request) => request.type === "question") ?? state.requests[0];
       const blocked = herdr === "blocked" && open;
@@ -1016,6 +1017,7 @@ function observe(state, msg) {
   } else if (msg.subtype === "status" && typeof msg.permissionMode === "string") state.permission_mode = msg.permissionMode;
   else if (msg.subtype === "session_state_changed" && typeof msg.state === "string") state.session_state = msg.state;
   else if (msg.subtype?.startsWith("task_")) trackTask(state.tasks, msg);
+  else if (msg.subtype === "background_tasks_changed" && Array.isArray(msg.tasks)) state.background_tasks = msg.tasks.filter((task) => isObject(task) && typeof task.task_id === "string" && task.ambient !== true).map((task) => task.task_id).slice(0, LIMITS.tasks);
 }
 
 function keptOutput(stream) {
@@ -1772,7 +1774,7 @@ async function run(args) {
   const wire = createPush({ run: runNumber, protocol: version.protocol, version: version.version });
   const target = await wire.listen().catch(() => null);
   const now = Date.now();
-  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), config_dir: resolve(claudeFolder()), machine: hostname(), branch: null, upstream: null, pr: null, model: opts.model ?? defaults.model, permission_mode: opts.permissionMode ?? defaults.mode, effort: defaults.effort, session_state: "idle", main_turn: false, first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, push: target, ended: null };
+  const state = { protocol: version.protocol, version: version.version, id: opts.id, run: runNumber, pid: process.pid, started_at: now, beat_at: now, session_id: session, cwd: process.cwd(), config_dir: resolve(claudeFolder()), machine: hostname(), branch: null, upstream: null, pr: null, model: opts.model ?? defaults.model, permission_mode: opts.permissionMode ?? defaults.mode, effort: defaults.effort, session_state: "idle", main_turn: false, first_seq: 1, segments: [], requests: [], queue: { paused: false, items: [] }, bangs: [], pending_context: 0, tasks: [], background_tasks: [], spend: isObject(old?.spend) && old.spend.session === session ? old.spend : null, push: target, ended: null };
   let pending = null;
   let lost = false;
   const saveState = () => {

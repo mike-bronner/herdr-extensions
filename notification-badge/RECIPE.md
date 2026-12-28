@@ -1,6 +1,6 @@
 # Agent alerts
 
-Herdr tells you on macOS when an agent needs you, even when its window is in the background. A red badge on Herdr's Dock icon counts the top-level agents waiting for you, agent chats included. When an agent stops and needs you while Herdr's window is not active, a Notification Center banner says so. When an agent finishes then, a banner says that too. While Herdr's window is active, Herdr shows its own toast and the mod posts no banner. Each banner carries Herdr's icon, names the agent's program, its space and tab and its conversation title, and takes you to that agent when you click it. The mod never changes the space, tab or pane on screen by itself. The badge drops, and a banner leaves Notification Center, when its agent's status changes again. The mod draws nothing inside the Herdr window.
+Herdr tells you on macOS when an agent needs you, even when its window is in the background. A red badge on Herdr's Dock icon counts the top-level agents waiting for you, agent chats included. When an agent stops and needs you while Herdr's window is not active, a Notification Center banner says so. When an agent finishes then, a banner says that too. While Herdr's window is active, Herdr shows its own toast and the mod posts no banner. Each banner carries Herdr's icon, names the agent's program, its space and tab and its conversation title, and takes you to that agent when you click it. When a click on Herdr's Dock icon brings Herdr to the front while an agent needs you, Herdr shows the first one that needs you. Every other way back keeps the pane on screen. The badge drops, and a banner leaves Notification Center, when its agent's status changes again. The mod draws nothing inside the Herdr window.
 
 ![Agent alerts](preview.png)
 
@@ -34,7 +34,11 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
 - **Zero:** the badge is cleared.
 - **Close:** when the mod's copy closes, it clears the badge.
 - **Click on a banner:** Herdr comes to the front and the notifier runs `herdr-app do agent.focus '{"terminal":"<address>"}'`, which shows that agent. For a chat it runs `herdr-app do pane.focus '{"pane":"<pane>"}'` instead, because `agent.focus` cannot show a host with no pane.
-- **Herdr comes to the front:** the mod runs no Herdr command and leaves the space, tab and pane on screen as they are. A mod learns that the window became active only at its next check, up to 2 seconds later, when the person may already work in a pane. So only the person's own banner click shows an agent.
+- **Herdr comes to the front:** Herdr gives a mod no reason for an activation, so the mod checks for a Dock click itself. A 200 ms timer, and each render, read `window()?.active`. When it turns true after a read that was false, the mod notes the time and `focused()`, and runs `/usr/bin/osascript` once with a JavaScript script, with a 1-second timeout. The script reports the time, the seconds since the last left mouse press, key press and modifier change, the pointer in global display points with the origin at the top left, the bounds of each on-screen window of the Dock's process at level 20, the Dock's level, the Dock's `orientation`, `tilesize`, `show-recents` and `static-only`, the bundle ids of `persistent-apps`, `recent-apps` and `persistent-others`, the bundle ids of the running apps with a Dock icon, and the bundle id of the app in front, which is Herdr. It needs no macOS permission.
+  - It is a Dock click when all of these hold. The press came no more than 1 second before Herdr was seen active and not after. No key press and no modifier change came at or after the press, which rules out Cmd-Tab. Exactly one Dock window shows, and the pointer is inside its bounds, the screen the Dock is on. The pointer is less than one tile size from the Dock's edge, and along the edge inside Herdr's area, measured from the middle of the Dock window. The Dock lays its icons out in order from its middle: Finder, the kept apps, a separator, the recent and running apps that are not kept, a separator, the kept others and the Trash. With `show-recents` off, the running apps that are not kept follow the kept apps with no separator, so the Dock has one separator. Herdr's icon is in its own slot when it is kept, else anywhere in the recent and running section. Each icon is a tile wide, and each separator up to half a tile. Herdr's area runs from the leftmost to the rightmost center those give, widened by half a tile for the icon and another half tile for a miscounted item or spacing. An unset tile size or a broken list, Herdr in no section, `static-only` on, an orientation other than bottom, left or right, or any missing fact, is no Dock click.
+  - The mod then shows the first waiting top-level agent or chat, with its `focusOf` command, only when the answer came within 1 second of the activation, the window is still active, and the focus has the same space, tab, pane and terminal as at the activation. A failed, late or unreadable answer moves nothing.
+  - The first one is the waiting top-level agent or chat shown in the first pane of the shared `glass-sidebar.needs-you` record that holds one. The record lists the panes that need you on each Needs you card of the Glass sidebar, card by card, in the order it shows them. Without such a pane, it is the first by Herdr's space, then tab, then pane order.
+  - A Dock click while Herdr is already active changes no window state, so the mod runs no check and moves nothing. Neither does the first read after the mod starts.
 - **Checks:** a 2-second timer reads the agents, and so does each render. The timer keeps the alerts going when Herdr does not draw the block. The badge is set only when its text changes.
 - **Posting:** it tries, in order, the copy whose icon fits the macOS appearance, the other copy, Homebrew's `terminal-notifier`, and last AppleScript's `display notification`. The first one that exits 0 posts the banner. A program that is missing or fails is skipped.
 - **Banner text:** any `[`, `(`, `{`, `"`, `<`, `-`, `\` or white space at the start of the title, subtitle or message is dropped, so the notifier can read it. `[WIP] login` shows as `WIP] login`. A message left empty falls back to the next name.
@@ -48,6 +52,8 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
   - `topLevelAgents(agents, terminals)`: agents with an address that is not the address of a terminal with a `parent`. Missing lists and empty entries count as nothing.
   - `waiting(agents, terminals)`: the top-level agents with `status === "blocked"`, in the order of `agents`.
   - `needsYou(agents, terminals)`: the number of agents `waiting` returns.
+  - `SIDEBAR_ORDER`: `glass-sidebar.needs-you`.
+  - `firstWaiting(agents, terminals, shown, { panes, spaces })`: the first of `waiting` whose `pane`, or for a chat one of its `panes`, comes first in `shown`. Without one, the first of `waiting` by the index of its tab's space in `spaces`, then of its tab in that space, then of its pane in `panes`. One with no known place comes after the placed ones, in list order. `null` when none waits.
   - `badgeText(count)`: `String(count)` above zero, else `null`.
   - `compare(before, agents, terminals, herdrActive)`: takes the last statuses by address, or `null` for the first check, and returns the new statuses, the new banner keys by address and the alerts. The first check gives no alerts, and neither does any check with `herdrActive` true. Both still return the new statuses. A blocked alert needs `blocked` now and any other status, or none, before. A finished alert needs `working` before and `done` or `idle` now. Each alert carries `focus`, the `focusOf` command for its agent.
   - `readable(text)`: the text without its leading `[`, `(`, `{`, `"`, `<`, `-`, `\` and white space.
@@ -60,7 +66,7 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
   - `HOSTED`: `agent-chat.hosted`.
   - `chatStatus(host)`: `working` or `blocked` as given. `idle` reads `done` while `turn` is a positive whole number unlike the `herdr.seen` label, else `idle`. Anything else is `null`.
   - `hostOf(terminals, hosted, pane)`: the terminal with `state === "live"` and the label `agent-chat.session` equal to `hosted[pane].session`, when the record has its own entry for the pane and that session is a string that is a lowercase UUID. Else `null`, also when reading the record throws.
-  - `chatAgents({ panes, terminals, hosted, spaces })`: one row per `agent-chat` pane whose host has a status and an address: `address` (the host's), `status`, `chat: true`, `pane`, `space_name` and `tab_name` from `spaces`, `title` (the host's `report.title`, else the pane's name, else `Agent chat`), `pane_name` and `program: { name: "Agent chat" }`. A second pane on the same host adds no row. Missing lists and empty entries count as nothing.
+  - `chatAgents({ panes, terminals, hosted, spaces })`: one row per `agent-chat` pane whose host has a status and an address: `address` (the host's), `status`, `chat: true`, `pane`, `panes` (every pane that shows it), `tab`, `space_name` and `tab_name` from `spaces`, `title` (the host's `report.title`, else the pane's name, else `Agent chat`), `pane_name` and `program: { name: "Agent chat" }`. A second pane on the same host adds no row, only an entry in `panes`. Missing lists and empty entries count as nothing.
   - `withChats(agents, chats)`: `agents` in their own order, then each chat whose address `agents` does not hold.
 - `banner.js`: pure functions with no `herdr` import.
   - `notifierArgs(alert, click)`: the options for one banner. `-title`, `-subtitle` when not empty, `-message`, `-group herdr-agent-alerts-<address>`, `-activate dev.herdr.app`, and `-execute <click>` when there is a click command.
@@ -69,12 +75,22 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
   - `notifierOrder(dark, own, others)`, `firstToPost(commands, run)` (exit 0 posts, exit 3 is a refusal, anything else or a failure to start goes to the next one) and `deliver(...)`, which tries the order, asks for permission, and calls the AppleScript fallback when nothing posted. If the fallback fails, it still returns the copies it asked, so their banners can be removed.
   - `askOnce(refused, bundles, prompted, launch)`: launches each refused copy that has a bundle and was not asked before, and returns those that launched.
   - `rememberSenders(senders, address, sent)` and `removeEverywhere(senders, address, removeWith)`: keep every notifier that posted for an agent, and run the removal on each of them.
+- `dock.js`: pure functions and the check's script, with no `herdr` import.
+  - `WATCH` 200, `LEAD` 1000 and `LATE` 1000, in milliseconds.
+  - `SCRIPT` and `dockArgs()`: the JavaScript for `osascript -l JavaScript -e`, which prints the facts as JSON.
+  - `readFacts(text)`: the parsed object, else `null`.
+  - `herdrSlots(facts)`: Herdr's first and last possible slot from Finder's, the number of slots, the separators before it and in all. `null` when it cannot be placed.
+  - `herdrArea(facts)`: the range along the Dock, from its middle, where a press counts. `null` without slots or a tile size.
+  - `onDock(facts)`: one Dock window shows and the pointer is in Herdr's area, as described under Herdr comes to the front.
+  - `dockClick(facts, seenAt)`: the press lies from `LEAD` before `seenAt` up to `seenAt`, the last key press and modifier change are older than it, and `onDock`.
+  - `sameFocus(a, b)`: both exist and their `space`, `tab`, `pane` and `terminal` match.
 - `main.js`: the `View`.
-  - Reads `agents()`, `terminals()`, `panes()`, `spaces()`, `shared("agent-chat.hosted")` and `window()` from `herdr`, and finds its own folder with `appHome()`.
+  - Reads `agents()`, `terminals()`, `panes()`, `spaces()`, `shared("agent-chat.hosted")`, `shared("glass-sidebar.needs-you")`, `window()` and `focused()` from `herdr`, and finds its own folder with `appHome()`.
   - Runs only when `window()?.platform === "macos"` and `checking()` is false, so `herdr-app check` sets no badge and starts no timer.
-  - Starts `cx.timer.every(2000)` in `init`, with the last statuses at `null`.
+  - Starts `cx.timer.every(2000)` for the badge and banners and `cx.timer.every(200)` for the activation in `init`. Herdr re-renders a mod when its live data changes, but its guide does not count the window state among that data, so the timer stays. The last statuses and the last window state start at `null`.
   - Reads them once per check, and builds one list with `withChats(agents(), chatAgents(...))` for the badge and the banners. It passes `Boolean(window()?.active)` to `compare`.
-  - Imports neither `run` nor `focused()`, so it runs no Herdr command and never reads the focus.
+  - Reads `focused()` only when the window turns active, and runs a Herdr command only after a Dock click, through `run`.
+  - Runs the Dock check inside its own `cx.spawn`, so it never waits behind a banner.
   - Calls `setBadge(text)` when the text differs from the last one it set, and `setBadge(null)` in `close()`.
   - Runs its posts and removals one at a time, in order, inside `cx.spawn`.
   - Removal is `-remove herdr-agent-alerts-<address>` on each notifier that posted for that agent.
@@ -84,7 +100,7 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
   - `/usr/bin/defaults read -g AppleInterfaceStyle`, once per banner. `Dark` means dark mode.
   - `/usr/bin/open -n <copy>.app --args ...`, to raise the permission prompt.
   - `/usr/bin/which herdr-app`, the first time it posts after a start, for the click command.
-  - `/usr/bin/osascript`, as the last fallback.
+  - `/usr/bin/osascript`, as the last fallback for a banner, and with `-l JavaScript` for the Dock check each time the window turns active.
   - `herdr-app`, run by the notifier when you click a banner.
 - `make-notifier.sh [ivory|dark|all]`: builds the copies next to itself from Homebrew's `terminal-notifier.app`, or from `$TERMINAL_NOTIFIER_APP`.
   - `HerdrNotifier.app`: bundle id `local.herdr.notifier`, Herdr's own `Herdr.icns` copied from `/Applications/Herdr.app`. Used in dark mode.
@@ -106,6 +122,9 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
 - AppleScript banners cannot be removed and do not focus the agent on click.
 - When `herdr-app` is not on the PATH, a click only brings Herdr forward.
 - Use `terminals()` to find sub-agents. `agents()` has no `parent` field.
+- Never move on every activation. Cmd-Tab, a banner click and a closing popup also make `window().active` true, and a move then takes the person away from the pane they chose. Move only on a confirmed Dock click, and only while the focus is the one Herdr came forward with.
+- Herdr's area allows half a tile for a miscounted item or spacing. Minimized windows, which the Dock draws as extra tiles, a full Dock that macOS shrinks below the set tile size, and magnification can shift Herdr's icon past that tolerance. Then a real Dock click does not count, and nothing moves.
+- Find the Dock's windows by the process id of `com.apple.dock` and level 20. The Dock's process also owns windows at other levels, and with auto-hide its level-20 window is off screen while it hides.
 - `agents()` never lists a chat's host, and a chat's mod pane has no status. Read the host from `terminals()` through `agent-chat.hosted`. Show a chat with `pane.focus` on its pane, never `agent.focus` on its host.
 - If `agents()`, `terminals()`, `panes()`, `spaces()`, `shared()` or `window()` throws, that check is skipped. The last badge stays until the next good read.
 - Herdr runs the mod only in a layout that holds its block. It adds the block by itself to one layout, the one on screen when the folder first appears. Every other layout needs it pasted in: `{ "type": "block", "content": { "mod": "agent-alerts" }, "size": { "px": 0 } }`.
@@ -115,7 +134,7 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/agent-alerts` reports no errors.
-- `node --test tests/watch.test.mjs tests/banner.test.mjs tests/chats.test.mjs tests/main.test.mjs` passes: 69 tests.
+- `node --test tests/*.test.mjs` passes: 103 tests.
 - Each banner check below runs with another app in front, unless it says Herdr is active.
 - In any tab, a fake agent reports three states in a row, `working`, `blocked` and `working`. Switch to another app during the first 4 seconds:
 
@@ -128,7 +147,9 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
   Within 2 seconds of `blocked`, the Dock icon shows `1` and a `needs you` banner with the space, tab and title appears. Within 2 seconds of `working`, the badge clears and the banner leaves Notification Center.
 - Two blocked agents show `2` on the Dock icon.
 - A click on the banner opens Herdr at the fake agent.
-- With the fake agent blocked and another tab on screen, switch to another app, then click Herdr's Dock icon: the tab and pane on screen stay. Cmd-Tab back to Herdr does the same.
+- With the fake agent blocked and another tab on screen, switch to another app, then click Herdr's Dock icon: within about half a second Herdr shows the fake agent. With a second blocked agent earlier in the Glass sidebar's Needs you section, it shows that one.
+- With the fake agent blocked and another tab on screen, Cmd-Tab back to Herdr, click Herdr's window, or close another app's window or popup over it: the tab and pane on screen stay. With Herdr in front, click its Dock icon: the tab and pane stay.
+- With no agent or chat blocked, switch away and click Herdr's Dock icon: the tab and pane on screen stay.
 - With two banners up, click the second agent's banner while another app is in front: Herdr shows that agent, not the first.
 - A fake agent whose first state is `blocked`, started after the mod, gives a `needs you` banner.
 - A conversation title such as `[WIP] login` still posts through a notifier copy, with Herdr's icon, as `WIP] login`.
@@ -136,6 +157,6 @@ The idea comes from benjaminsicard's [desktop-notifications](https://github.com/
 - With Herdr active, on any tab, let one fake agent turn `blocked` and another finish: no banner appears, and the Dock icon shows `1`. Switch to another app: still no banner. Let the blocked agent turn `working` and then `blocked` again: a `needs you` banner appears.
 - A blocked sub-agent adds nothing to the badge and gives no banner.
 - With another app in front, let an agent chat ask a question: the Dock icon counts it with the blocked terminal agents, and an `Agent chat needs you` banner appears. A click on it shows the chat's pane. Answer it: the badge drops and the banner goes. Let it finish a turn while another app is in front: an `Agent chat finished` banner appears.
-- With a chat waiting and another tab on screen, switch away and back to Herdr: the tab and pane on screen stay.
+- With a chat waiting and another tab on screen, Cmd-Tab away and back to Herdr: the tab and pane on screen stay. Switch away and click Herdr's Dock icon: Herdr shows the chat's pane.
 - In light mode the banner shows the dark tile. In dark mode it shows the ivory icon.
 - With the two copies deleted, a blocked agent still gives a banner.

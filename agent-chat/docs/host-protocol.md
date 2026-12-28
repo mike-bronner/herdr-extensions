@@ -811,6 +811,9 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   `state`: `running` when a turn starts, `requires_action` just before each
   request, `running` again after the answer, and `idle` once the turn is
   over, which can be after `result` while background agents still run.
+  Background commands alone do not hold it: with the main turn over and
+  only background commands left, Claude Code sends `idle`, measured with
+  host 1.29.0 on 2026-12-28.
   The host derives none of these itself. Claude Code 2.1.347, run through
   SDK 0.3.332, sends all three.
   - Fallback: until Claude Code sends its first `session_state_changed` in
@@ -826,8 +829,8 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
     events come, Claude Code's `running` comes before `system/init`.
 - `main_turn` is true while the main agent's own turn runs, apart from
   background agents and background commands. `session_state` stays
-  `running` after the main turn's `result` until the last of those ends,
-  and `main_turn` tells that time from a turn in progress.
+  `running` after the main turn's `result` until the last background
+  agent ends, and `main_turn` tells that time from a turn in progress.
   - It is false at start. A message the host sends sets it true, and so
     do `system/init` and an `assistant` message with no
     `parent_tool_use_id`. So a turn a finished background agent starts,
@@ -954,6 +957,17 @@ The heartbeat, and what a mod needs to draw the session when it attaches.
   `last_tool_name` and `usage`. `task_notification` removes the task, and
   so does `task_updated` whose `patch.status` is `completed`, `failed` or
   `killed`. `description` and `step` are cut to 1 KiB.
+- `background_tasks` lists the `task_id` of each background task that
+  runs now, from Claude Code's last `system/background_tasks_changed`, in
+  its order, at most **tasks**. Each such message replaces the whole list.
+  An entry with `ambient: true` is left out, because Claude Code marks
+  tasks that are not activity that way, and so is an entry with no string
+  `task_id`. A message whose `tasks` is not an array changes nothing. The
+  list is empty at start, because Claude Code sends none at startup. Only
+  background work is in it: a foreground Bash call or agent joins it when
+  it moves to the background. Unlike `tasks`, a missed `task_notification`
+  cannot keep an entry in it. A host before 1.30.0 writes no
+  `background_tasks`.
 - `spend` holds the token totals of the session's agents, read from Claude
   Code's own transcripts, or null before the first count: `{session,
   folder, main, agents}`. `session` is the `session_id` counted, and
@@ -1298,8 +1312,8 @@ returns, then joins the same turn. So `sent` can come long before `taken`.
   paused, the host sends every held item as one message, in queue order,
   with the texts joined by a blank line. That happens at one of these:
   - The main turn's `result`, once Claude Code has sent a
-    `session_state_changed` in this run. With background agents or
-    background commands, `session_state` is still `running` then.
+    `session_state_changed` in this run. With background agents,
+    `session_state` is still `running` then.
   - **settle** after the main turn's `result`, with no
     `session_state_changed` in the run.
   - A `session_state` of `idle` with no `result`, unless it is the stale
@@ -1870,10 +1884,18 @@ ESC ] 7501 ; state=clear ESC \
 
 | `session_state` | Report |
 |---|---|
-| `idle` | `state=idle` |
+| `idle`, with `background_tasks` empty | `state=idle` |
+| `idle`, with `background_tasks` not empty | `state=working` |
 | `running` | `state=working` |
 | `requires_action` | `state=blocked`, with `kind=question` or `kind=permission` when a request is open |
 | any other | no report |
+
+So a chat whose main turn is over shows `working` while a background agent
+or background command runs, and `idle` once Claude Code's background task
+list is empty. An open request still shows `blocked`. `main_turn`, and so
+the queue and the mod's activity line, do not follow this report. A host
+before 1.30.0 maps `session_state` alone, so with only background commands
+left it reports `idle`.
 
 The host checks the report each time `state.json` changes in memory, and
 writes it only when it differs from the last one. When the run's outcome
@@ -2018,9 +2040,10 @@ user. It works the same on this computer and on a remote machine.
    own, number by number. A missing or malformed version is never older.
 2. Quiet means that a restart loses nothing: `ended` is null,
    `session_state` is `idle`, and `requests`, `queue.items`, `bangs` and
-   `tasks` are empty lists and `pending_context` is 0. The chat's own
+   `tasks` are empty lists and `pending_context` is 0. `background_tasks`
+   is an empty list, or missing, as in a host before 1.30.0. The chat's own
    outbox must have no row that is sending, queued, sent, running or waiting,
-   and no unacked control command. A
+   and no unacked control command. Any other
    missing field, or one of another type, is not quiet.
 3. The chat sends `stop`. From then until the restart ends it sends nothing
    else, and says that the host restarts on the current version.
@@ -2272,8 +2295,9 @@ copy and agent-chat block copy (see "The block copy") sweeps every
   none,
 - that are quiet: the terminal's `status` in `terminals()` is `idle`,
   `done`, or null or missing. The host reports `working` while a turn runs
-  and `blocked` while a question or a permission waits (see "Status in
-  Herdr"). Any other value counts as busy. A sweep does not count a busy
+  or background work runs, background commands included, and `blocked`
+  while a question or a permission waits (see "Status in Herdr"). So the
+  host of a closed chat stays until its background work ends. Any other value counts as busy. A sweep does not count a busy
   host as found, so its time without a pane starts again once it is quiet.
 
 A sweep finds nothing, and forgets what it saw, when any of these holds:
