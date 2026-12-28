@@ -10804,7 +10804,7 @@ test("each thing left for Mike keeps an idle card in Idle on its own: a draft, c
   assert.equal(placeOne(waitingOn(), { me: null }), "idle", "Mike's login unknown");
 });
 
-const othersPull = (extra = {}, n = 1, branch = "a") => pullAt(n, branch, { author: "rick", reviewers: [], wholeReviews: true, ...extra });
+const othersPull = (extra = {}, n = 1, branch = "a") => pullAt(n, branch, { author: "rick", reviewers: [], wholeReviews: true, namedRequests: true, ...extra });
 
 test("an idle card for someone else's pull request that asks no review of Mike and is not assigned to him sits under Waiting on others, whatever its conflicts, checks, threads, draft state, approval or reviews", () => {
   const whatever = {
@@ -10844,7 +10844,7 @@ test("someone else's pull request stays in Idle while a fact that decides whethe
   const team = { reviewers: [{ name: "core", state: "waiting", team: true }] }, other = othersPull({ author: "ann" }, 9, "z");
   const unknown = {
     "Mike's login": [{}, { me: null }], author: [{ author: null }, {}], assignees: [{ assignees: null }, {}], "assignees not saved": [{ assignees: undefined }, {}],
-    "reviewers or requests cut short": [{ wholeReviews: false }, {}], "reviews saved without the whole flag": [{ wholeReviews: undefined }, {}], "reviewers not read": [{ reviewers: null }, {}],
+    "reviewers or requests cut short": [{ wholeReviews: false }, {}], "a review request whose reviewer is unreadable": [{ namedRequests: false }, {}], "requests saved without the named flag": [{ namedRequests: undefined }, {}], "reviews saved without the whole flag": [{ wholeReviews: undefined }, {}], "reviewers not read": [{ reviewers: null }, {}],
     "a team with more review requests than loaded": [team, { review: [other], total: { review: 2 }, done: { review: false } }],
     "a team with the search finished short of its count": [team, { review: [other], total: { review: 2 }, done: { review: true } }],
     "a team with no count of review requests": [team, {}],
@@ -10867,6 +10867,33 @@ test("a card holding several pull requests sits under Waiting on others only whe
   assert.equal(both(othersPull({ draft: true }), othersPull({ author: "ann" }, 2, "b")), "waiting");
   assert.equal(both(othersPull(), othersPull({ assignees: ["mike"] }, 2, "b")), "idle");
   assert.equal(both(othersPull(), waitingOn({ conflicts: true }, 2, "b")), "idle");
+});
+
+test("a pull request whose author is Mike's login in another letter case sorts as his own, also when the author search does not list it", () => {
+  assert.equal(placeOne(waitingOn({ author: "Mike" })), "waiting");
+  assert.equal(placeOne(waitingOn({ author: "Mike", conflicts: true })), "idle");
+  assert.equal(placeOne(waitingOn({ author: "Mike", reviewers: [] })), "idle");
+});
+
+test("a review request whose reviewer GitHub does not name keeps someone else's card in Idle from the search and from the details read through its save, and leaves Mike's own sorting as before", () => {
+  const hidden = { reviewRequests: [{ __typename: "User", login: "ada" }, null] }, named = { reviewRequests: [{ __typename: "User", login: "ada" }] };
+  const searchedAs = (extra) => ({ ...viaSearch(node(7, { author: { login: "rick" }, ...extra })), threads: 0 });
+  assert.equal(placeOne(searchedAs(named)), "waiting");
+  assert.equal(placeOne(searchedAs(hidden)), "idle");
+  const savedAs = (extra) => searchOf(JSON.parse(JSON.stringify({ me: "mike", mine: [], review: [searchedAs(extra)], total: { mine: 0, review: 1 }, done: { mine: true, review: true } }))).review[0];
+  assert.equal(savedAs(named).namedRequests, true);
+  assert.equal(savedAs(hidden).namedRequests, false);
+  const detailed = (who, extra) => {
+    const n = node(7, { author: { login: who }, ...extra }), facts = viaDetails(n);
+    const saved = detailOf(JSON.parse(JSON.stringify({ [urlOf(7)]: { threads: 0, behind: 0, addressed: [], facts } })), urlOf(7)).facts;
+    const branch = (who === "mike" ? waitingOn : othersPull)({ wholeReviews: false, namedRequests: false, checks: "passing", threads: 0, oid: facts.oid, updated: facts.updated, url: urlOf(7) }, 7, "a");
+    return placeOne(withFacts(branch, saved));
+  };
+  assert.equal(detailed("rick", named), "waiting");
+  assert.equal(detailed("rick", hidden), "idle");
+  assert.equal(detailed("mike", named), "waiting");
+  assert.equal(detailed("mike", hidden), "waiting");
+  assert.equal(placeOne(waitingOn({ namedRequests: false })), "waiting");
 });
 
 test("Mike's own pull requests, a review asked of him aside, sort as before whatever the review search holds", () => {
@@ -10892,7 +10919,8 @@ test("someone else's pull request that would wait on others stays in Needs you, 
   const pr = othersPull();
   for (const status of ["blocked", "done", "working"]) assert.equal(placeOne(pr, {}, idleOn("a").map((p) => ({ ...p, status }))), status, status);
   const asked = othersPull({ reviewers: [{ name: "mike", state: "waiting" }] });
-  const github = gather({ panes: [], spaces: [], agents: [], away: { me: "mike", mine: [], review: [asked], total: { review: 1 } } }), shown = arrange(github, "all");
+  const github = gather({ panes: [], spaces: [], agents: [], away: { me: "mike", mine: [], review: [asked], total: { review: 1 } } });
+  const shown = arrange({ ...github, feed: github.feed.map((card) => ({ ...card, waiting: true })) }, "all");
   assert.deepEqual([shown.sections, shown.away.map((c) => c.pr.number)], [[], [1]]);
   assert.equal(placeOne(othersPull({ assignees: ["sam"] })), "waiting", "someone else's pull request is never handed off");
 });
@@ -11110,11 +11138,12 @@ test("reviews and review requests count as read whole only when GitHub holds no 
   }
   assert.equal(searchOf({ mine: [{ ...saved(7), wholeReviews: true }] }).mine[0].wholeReviews, true);
   assert.equal(searchOf({ mine: [saved(7)] }).mine[0].wholeReviews, false);
-  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [{ name: "ada", state: "waiting" }, { name: "core", state: "waiting", team: true }], checks: "none", failedChecks: [], otherChecks: "none", wholeReviews: true, namedRequests: true, updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   for (const bad of [{ ...facts, reviewers: [{ name: "ada", state: "asleep" }] }, { ...facts, reviewers: "ada" }, { ...facts, updated: "now" }, { ...facts, oid: "" }, "facts", null]) assert.equal(detailOf({ [urlOf(7)]: { facts: bad } }, urlOf(7)).facts, null, JSON.stringify(bad));
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, checks: "green", wholeReviews: "yes" } } }, urlOf(7)).facts, { ...facts, checks: null, wholeReviews: false });
-  assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, reviewers: null } } }, urlOf(7)).facts, { ...facts, reviewers: null, wholeReviews: false });
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, reviewers: null } } }, urlOf(7)).facts, { ...facts, reviewers: null, wholeReviews: false, namedRequests: false });
+  assert.deepEqual(detailOf({ [urlOf(7)]: { facts: { ...facts, namedRequests: "yes" } } }, urlOf(7)).facts, { ...facts, namedRequests: false });
   assert.equal(readDetails(JSON.stringify({ data: { p0: { reviewThreads: thread() } } }), [{ url: urlOf(7) }])[urlOf(7)].facts, null);
 });
 
@@ -11416,7 +11445,7 @@ test("both routes that read checks give the same section, and an unknown, errore
 });
 
 test("a saved pull request and saved details keep the failing checks' names and what the other checks say, and a saved value of the wrong shape reads as unknown", () => {
-  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", wholeReviews: true, updated: NOW, oid: "c0ffee" };
+  const facts = { reviewers: [], checks: "failing", failedChecks: ["run-checks"], otherChecks: "passing", wholeReviews: true, namedRequests: true, updated: NOW, oid: "c0ffee" };
   assert.deepEqual(detailOf({ [urlOf(7)]: { facts } }, urlOf(7)).facts, facts);
   const one = searchOf({ mine: [saved(7, { checks: "failing", failedChecks: ["run-checks"], otherChecks: "running" })] }).mine[0];
   assert.deepEqual([one.failedChecks, one.otherChecks], [["run-checks"], "running"]);
