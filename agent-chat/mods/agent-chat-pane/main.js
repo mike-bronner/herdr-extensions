@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { checking, exec, focused, hc, machines, nextCommand, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme, home, window } from "herdr";
 import { randomUUID } from "crypto";
-import { HANDBACK_MS, HOSTED_KEY, PROBE_MS, SEEN_LABEL, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, lineIn, lineback, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
+import { DECLINED_KEY, HANDBACK_MS, HOSTED_KEY, PROBE_MS, SEEN_LABEL, SWITCH_KEY, TAKEOVER_KEY, TAKING_KEY, chatHost, chatStatus, claudeIn, handback, hostedOf, lineIn, lineback, newChat, takingNow, unseenTurn, withSwitch, withTakeover, withTaking, withoutTaking } from "./pair.js";
 import { SWEEP_MS, sweep } from "./sweep.js";
 import { PUMP_MS, createPump } from "./pump.js";
 
@@ -123,6 +123,7 @@ export async function chatInPlace(p, pump, auto = false) {
       failed("Herdr does not list this terminal's tab in a space, so no chat was opened.");
       return;
     }
+    if (auto && takingNow(shared(DECLINED_KEY), p.terminal, Date.now())) return;
     if (takingNow(shared(TAKING_KEY), p.terminal, Date.now())) {
       if (auto) return;
       failed("A switch of this terminal to a chat already runs. Wait for its outcome.", "info");

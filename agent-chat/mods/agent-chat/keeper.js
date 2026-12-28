@@ -1,4 +1,4 @@
-import { HOSTED_KEY, PROBE_MS, SEEN_LABEL, TAKEOVER_KEY, TAKING_KEY, chatHost, claudeIn, handback, hostedOf, lineIn, lineback, takingNow, unseenTurn, withTakeover, withTaking, withoutTaking } from "./pair.js";
+import { DECLINED_KEY, HOSTED_KEY, PROBE_MS, SEEN_LABEL, TAKEOVER_KEY, TAKING_KEY, chatHost, claudeIn, handback, hostedOf, lineIn, lineback, takingNow, unseenTurn, withTakeover, withTaking, withoutTaking } from "./pair.js";
 
 export const HC_LINE = 'PATH="$PATH:$HOME/.local/bin" exec hc "$@"';
 
@@ -18,6 +18,7 @@ export async function takeTerminal(p, io, auto) {
   const terminal = p.terminal;
   const space = listOf(io.spaces()).find((item) => listOf(item.tabs).some((tab) => tab.id === p.tab));
   if (!space) return io.notify("Herdr does not list this terminal's tab in a space, so no chat was opened.");
+  if (auto && takingNow(io.shared(DECLINED_KEY), terminal, io.now())) return;
   if (takingNow(io.shared(TAKING_KEY), terminal, io.now())) {
     if (!auto) io.notify("A switch of this terminal to a chat already runs. Wait for its outcome.", "info");
     return;

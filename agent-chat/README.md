@@ -856,7 +856,13 @@ offers only the side the pane does not show now.
   folder under **New chat**, as the palette's **Continue in chat** does, and
   starts the one you pick. A terminal that **Continue in a terminal**
   opened still names its session after its Claude Code has exited. When the
-  folder has no session, a new chat starts at once. Once the chat is
+  folder has no session, a new chat starts at once. The chat lists the
+  sessions as soon as `/exit` is typed, so the switch stays fast. When
+  that early list still shows the old Claude Code process holding the
+  session, the chat lists again once Claude Code has exited, and resumes
+  the session in its own pane as soon as no process holds it. When a
+  process still holds it after 5 seconds, the chat starts nothing and says
+  so. Once the chat is
   attached, a terminal that **Continue in a terminal** opened is closed,
   unless Claude Code runs in it again, and a terminal you started is put
   away.
@@ -873,13 +879,18 @@ offers only the side the pane does not show now.
   It types nothing into the terminal. A chat pane opens beside the
   terminal while the chat checks the session, and takes the terminal's
   place only once the checks pass. When Claude Code runs there again,
-  when a live Claude Code process still holds the session, or when the
-  session has no message yet, that pane closes and the terminal stays as it
-  is. When a check fails instead, such as when the sessions cannot be
+  when a live Claude Code process still holds the session 5 seconds after
+  Claude Code exited, or when the session has no message yet, that pane
+  closes and the terminal stays as it is. When a check fails instead, such as when the sessions cannot be
   listed, the pane takes the terminal's place, says why, and offers **Back
   to terminal**. **Continue in chat** stays the manual way back.
 - When a step fails, the pane says why. A failed **Continue in chat** offers
-  **Back to terminal**, and so does the session list in the pane. When the
+  **Back to terminal**, and so does the session list in the pane. While
+  that pane stays open, the chat does not take that terminal back by
+  itself, so no second chat pane opens beside it. When the terminal has
+  closed, no way back can work, so the pane offers no **Back to terminal**
+  and asks you to close it, and says so when another chat pane runs the
+  session now. When the
   chat had already ended Claude Code in the terminal and knows its session,
   **Back to terminal** starts Claude Code on that session in a new
   terminal in the pane's place, puts your terminal away, and types nothing

@@ -10,7 +10,7 @@ import { outcomeOf, replyOf } from "./asked.js";
 import { MEASURE_WAIT_MS, SLIDE_MS, answerOf, answered, cardKey, cardStep, chatPane, finish, freshSlide, freshState, hiddenQuestion, lastOpen, newChatPane, slideHeight, slideStep, stillOpen, stopOf, stops, tabbed, tabOf, toTab, typed, unsentWhy, withoutCards } from "./card.js";
 import { createInstaller, installText } from "./install.js";
 import { START_KEY, START_MS, UUID, absolute, chatText, createStarting, endText, launchChat, offerStart, resumable, resumeChat, resumeText, sessionOf, startingText, takeStart, unsentList, unsentShown } from "./launch.js";
-import { HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, hostGone, retaking, selfHosted, switchNote, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
+import { DECLINED_KEY, HOSTED_KEY, RESUME_KEY, SWITCHING_KEY, SWITCHING_MS, SWITCH_KEY, SWITCH_MS, SWITCH_STEP_MS, TAKEOVER_KEY, TAKING_KEY, backText, claudeBack, closeTerminal, hostPid, hostedElsewhere, hostedPane, hostGone, retaking, selfHosted, strandedText, switchNote, switchTerminal, switchText, switchToChat, switchToTerminal, switchingNow, takeSwitch, takeTakeover, takeoverText, tookOver, withHosted, withSwitching, withoutSwitching, withoutTaking } from "./switch.js";
 import { agoText, claudeState, continueTarget, continueText, findSession, promptLine, startOf } from "./continue.js";
 import { DRAFTS_KEY, openChat } from "./open.js";
 import { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, PROJECT_FINDER, REFRESH_OVERLAY, accountName, listNote, matchingAccounts, matchingProjects, newChatRequest, ownPlace, projectAccounts, projectKey, projectName, projectsOf } from "./newchat.js";
@@ -284,6 +284,13 @@ function retake(terminal) {
   const kept = retaking(shared(TAKING_KEY), terminal, Date.now());
   if (kept) setShared(TAKING_KEY, kept);
 }
+
+function decline(terminal) {
+  const kept = retaking(shared(DECLINED_KEY), terminal, Date.now());
+  if (kept) setShared(DECLINED_KEY, kept);
+}
+
+const undecline = (terminal) => setShared(DECLINED_KEY, withoutTaking(shared(DECLINED_KEY), terminal, Date.now()));
 
 function parkTerminal(terminal) {
   try {
@@ -687,7 +694,7 @@ export default class AgentChat extends View {
     setShared(TAKEOVER_KEY, taken.rest);
     const { entry } = taken;
     this.takeoverChanged({ entry });
-    this.keepTaking(entry.terminal, () => this.takeover?.entry === entry && !this.takeover.back && (this.takeover.sessions || this.takeover.turn || !this.backOffered()));
+    this.keepTaking(entry.terminal, () => this.takeover?.entry === entry && !this.takeover.back && (this.takeover.sessions || this.takeover.turn || !this.backDue()));
     const io = { ...this.launchIo(), terminals: () => terminals(), uuid: () => randomUUID() };
     const still = () => !this.closed && this.takeover === over && !over.called && !over.back;
     const outcome = await switchToChat({ entry, installer: installerOf(), io, show: (patch) => this.turnChanged(patch), still })
@@ -697,10 +704,21 @@ export default class AgentChat extends View {
     if (entry.auto && !this.placeChat()) return;
     if (outcome.sessions) return this.takeoverChanged({ exiting: false, starting: false, turn: null, ...outcome });
     if (!outcome.id) {
+      this.keepDeclined(over);
       untake(entry.terminal);
       return this.takeoverChanged({ exiting: false, starting: false, turn: null, ...outcome });
     }
     this.pump.later((cx) => this.takeoverStart(outcome, cx));
+  }
+
+  async keepDeclined(over) {
+    const { terminal } = over.entry;
+    over.declined = true;
+    while (!this.closed && this.takeover === over && !over.back) {
+      decline(terminal);
+      await this.pump.sleep(SWITCH_STEP_MS);
+    }
+    undecline(terminal);
   }
 
   async keepTaking(terminal, going) {
@@ -726,6 +744,7 @@ export default class AgentChat extends View {
     const claude = await Promise.resolve().then(() => claudeState(terminals(), over.entry.terminal, (args) => hc(args))).catch(() => "unknown");
     if (this.closed || this.takeover !== over || over.back) return;
     if (claude !== "gone") {
+      this.keepDeclined(over);
       untake(over.entry.terminal);
       return this.takeoverChanged({ busy: false, sessions: null, refused: claude });
     }
@@ -769,12 +788,33 @@ export default class AgentChat extends View {
     this.repaint(cx);
   }
 
-  backOffered() {
+  backDue() {
     const over = this.takeover;
     if (!over?.entry || over.back) return false;
     if (over.refused || over.failure || over.sessions || over.turn) return true;
     const chat = this.chat;
     return Boolean(chat && !chat.attached && (chat.failure || chat.end || chat.install?.state === "failed"));
+  }
+
+  backOffered() {
+    return this.backDue() && !this.stranded();
+  }
+
+  takeoverStranded() {
+    const over = this.takeover;
+    return over?.entry && !over.back && (over.refused || over.failure) ? this.stranded() : null;
+  }
+
+  stranded() {
+    const { entry, own, session } = this.takeover;
+    try {
+      const listed = panes();
+      if (listed.some((p) => p?.terminal === entry.terminal)) return null;
+      const id = own?.id ?? session;
+      return id && hostedElsewhere(shared(HOSTED_KEY), listed, id, entry.chat) ? "hosted" : "closed";
+    } catch {
+      return null;
+    }
   }
 
   backToTerminal(cx) {
@@ -2575,6 +2615,7 @@ export default class AgentChat extends View {
 
   async close() {
     this.closed = true;
+    if (this.takeover?.declined) undecline(this.takeover.entry.terminal);
     this.header?.close();
     this.pump?.close();
     if (this.block) return;
@@ -2585,7 +2626,7 @@ export default class AgentChat extends View {
   }
 
   body(t) {
-    if (this.takeover && !this.chat) return this.takeover.sessions ? this.takeoverList(t) : this.empty(t, takeoverText(this.takeover, this.takeover.entry?.machine ?? null));
+    if (this.takeover && !this.chat) return this.takeover.sessions ? this.takeoverList(t) : this.empty(t, [takeoverText(this.takeover, this.takeover.entry?.machine ?? null), strandedText(this.takeoverStranded())].filter(Boolean).join(" "));
     const note = this.chat ? chatText(this.chat) : null;
     if (note) return this.empty(t, note);
     if (!this.chat) return this.empty(t, "Use Continue in chat on a terminal to open a chat.");

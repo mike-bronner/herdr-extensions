@@ -2,6 +2,7 @@ export const HOSTED_KEY = "agent-chat.hosted";
 export const SWITCH_KEY = "agent-chat.switch";
 export const TAKEOVER_KEY = "agent-chat.takeover";
 export const TAKING_KEY = "agent-chat.taking";
+export const DECLINED_KEY = "agent-chat.declined";
 export const SWITCH_MS = 10000;
 export const SWITCHING_MS = 120000;
 export const SWITCH_LABEL = "agent-chat.terminal";

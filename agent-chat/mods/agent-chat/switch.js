@@ -8,6 +8,7 @@ export const RESUME_KEY = "agent-chat.resume";
 export const SWITCHING_KEY = "agent-chat.switching";
 export const TAKEOVER_KEY = "agent-chat.takeover";
 export const TAKING_KEY = "agent-chat.taking";
+export const DECLINED_KEY = "agent-chat.declined";
 export const SWITCH_MS = 10000;
 export const SWITCHING_MS = 120000;
 export const END_WAIT_MS = 30000;
@@ -18,6 +19,8 @@ export const CLAUDE_WAIT_MS = 20000;
 export const TAKEN_STEP_MS = 1000;
 export const SWITCH_STEP_MS = 50;
 export const SWITCH_CHARS = 500;
+export const HELD_WAIT_MS = 5000;
+export const HELD_STEP_MS = 250;
 
 const listOf = (value) => (Array.isArray(value) ? value.filter((item) => item !== null && typeof item === "object") : []);
 const recordOf = (value) => (value !== null && typeof value === "object" && !Array.isArray(value) ? value : {});
@@ -308,15 +311,22 @@ export async function switchToChat({ entry, installer, io, show, still = () => t
   const state = await claude();
   if (state !== "gone") return left({ refused: state });
   show({ exiting: false, starting: true });
-  const [ready, label, made, listed, kept] = await look().found;
+  const [ready, label, made, early, kept] = await look().found;
+  let listed = early;
   if (!ready?.ok) return { failure: "install", reason: installText({ state: "failed", error: ready?.error ?? "failed", reason: ready?.reason ?? null }, entry.machine), made };
   if (!absolute(cwd)) return { refused: "folder" };
   if (!listed) return { failure: "sessions", cwd, made };
   const id = own?.id ?? label;
-  const mine = id && listed.find((item) => item.id === id);
+  let mine = id && listed.find((item) => item.id === id);
+  for (const until = io.now() + HELD_WAIT_MS; mine?.held && !mine.alive;) {
+    if (io.now() >= until) return { refused: "held", session: id };
+    listed = await listSessions({ machine: entry.machine, host: ready.host, io, cwd, configDir: own?.configDir ?? kept ?? null });
+    if (!listed) return { failure: "sessions", cwd, made };
+    mine = listed.find((item) => item.id === id);
+    if (mine?.held && !mine.alive) await io.sleep(HELD_STEP_MS);
+  }
   if (own) show({ own: { id: own.id, cwd, resume: Boolean(mine), configDir: own.configDir } });
   if (mine?.alive) return { refused: "alive" };
-  if (mine?.held) return { refused: "held" };
   if (entry.auto && !mine) return { refused: "session" };
   if ((await claude()) !== "gone") return { refused: "running" };
   if (mine) {
@@ -423,6 +433,12 @@ export function backText(outcome) {
   return `${failed}, so the terminal is back in its place without it.`;
 }
 
+export function strandedText(kind) {
+  if (kind === "closed") return "The terminal has closed, so there is no way back to it. Close this pane.";
+  if (kind === "hosted") return "Another chat pane runs this session now. Close this pane.";
+  return null;
+}
+
 export function takeoverText(state, machine) {
   const why = state.reason ? `: ${state.reason}` : "";
   if (state.failure === "lost") return "This chat pane got no switch from the terminal's header, so it changed nothing. Close this pane.";
@@ -436,7 +452,7 @@ export function takeoverText(state, machine) {
   if (state.refused === "unknown") return "Herdr cannot tell whether Claude Code runs in the terminal, so nothing was typed and the chat started nothing.";
   if (state.refused === "folder") return "Herdr does not know the terminal's folder, so the chat started nothing.";
   if (state.refused === "alive") return "An agent-chat host runs the terminal's session already, so the chat started nothing. Open its chat instead.";
-  if (state.refused === "held") return "A Claude Code process still holds the terminal's session, so the chat started nothing.";
+  if (state.refused === "held") return `A Claude Code process still holds the terminal's session after ${HELD_WAIT_MS / 1000} s, so the chat started nothing.`;
   if (state.refused === "session") return "The terminal's session has no transcript to resume, so the chat started nothing.";
   if (state.failure === "sessions") return `Herdr could not list the Claude Code sessions in ${state.cwd} on ${where(machine)}, so the chat started nothing.`;
   if (state.failure === "install") return state.reason;

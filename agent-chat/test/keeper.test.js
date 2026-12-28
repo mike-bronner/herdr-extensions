@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { HC_LINE, createKeeper } from "../mods/agent-chat/keeper.js";
-import { PROBE_MS, SEEN_LABEL, SESSION_LABEL, SWITCH_LABEL, TAKEOVER_KEY, TAKING_KEY } from "../mods/agent-chat/pair.js";
+import { HC_LINE, createKeeper, takeTerminal } from "../mods/agent-chat/keeper.js";
+import { DECLINED_KEY, PROBE_MS, SEEN_LABEL, SESSION_LABEL, SWITCHING_MS, SWITCH_LABEL, TAKEOVER_KEY, TAKING_KEY } from "../mods/agent-chat/pair.js";
 
 const SESSION = "5f0c2a9e-1b7d-4c3a-9e21-0d6f4b8a7c11";
 const TOKEN = "0b7e7a52-3c1d-4f0e-8a6b-2d9c4e1f5a37";
@@ -109,6 +109,38 @@ test("while a switch of the terminal to a chat runs, as when the header took it 
   await steps(keeper, w, 3);
   assert.deepEqual(w.splits, []);
   assert.deepEqual(w.notes, []);
+});
+
+test("while a refused or failed Chat pane marks the terminal in agent-chat.declined, the keeper takes nothing back for that exit, also after the mark goes, and shows no notice", async () => {
+  const w = world({ terminals: [switched(CLAUDE_RUNS)] });
+  const keeper = createKeeper(w.io);
+  await steps(keeper, w);
+  w.store[DECLINED_KEY] = { t2: w.at };
+  w.terminals = [switched(SHELL_BACK)];
+  await steps(keeper, w, 2);
+  assert.deepEqual(w.splits, []);
+  assert.equal(w.store[TAKING_KEY], undefined, "nothing is taken");
+  w.store[DECLINED_KEY] = {};
+  await steps(keeper, w, 2);
+  assert.deepEqual(w.splits, [], "the exit the mark covered starts nothing later");
+  assert.deepEqual(w.notes, []);
+});
+
+test("a declined mark older than the switch run, or on another terminal, holds no take-back, and never holds the header's own Chat", async () => {
+  for (const declined of [(at) => ({ t2: at - SWITCHING_MS }), (at) => ({ t5: at })]) {
+    const w = world({ terminals: [switched(CLAUDE_RUNS)] });
+    const keeper = createKeeper(w.io);
+    await steps(keeper, w);
+    w.store[DECLINED_KEY] = declined(w.at + 1000);
+    w.terminals = [switched(SHELL_BACK)];
+    await steps(keeper, w);
+    assert.equal(w.splits.length, 1);
+  }
+  const manual = world({ store: { [DECLINED_KEY]: { t2: 1_000_000 } } });
+  manual.io.run = () => null;
+  await takeTerminal(plain(), manual.io, false);
+  assert.equal(manual.splits.length, 1);
+  assert.deepEqual(manual.notes, []);
 });
 
 test("two keepers on one switch terminal, as two windows' blocks, take the session back exactly once", async () => {
