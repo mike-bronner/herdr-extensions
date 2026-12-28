@@ -1,6 +1,6 @@
 import { home, readTextFile, writeTextFile, exec } from "herdr";
 import { checked } from "./scan.js";
-import { savedAccount, PROBE_TIMEOUT_MS, TICK_MS } from "./usage.js";
+import { savedAccount, hashOf, PROBE_TIMEOUT_MS, TICK_MS } from "./usage.js";
 import { history, adopt } from "./history.js";
 
 export const VERSION = 1;
@@ -28,11 +28,7 @@ export const dropped = new Set();
 
 export const folder = () => `${home()}/.cache/herdr-usage`;
 
-export function resultName(key) {
-  let h = 0x811c9dc5;
-  for (const c of key) h = Math.imul(h ^ c.codePointAt(0), 0x01000193) >>> 0;
-  return `history-${h.toString(16).padStart(8, "0")}.json`;
-}
+export const resultName = (key) => `history-${hashOf(key)}.json`;
 
 export function bytes(text) {
   let n = text.length;
@@ -94,27 +90,31 @@ const FIELDS = ["input", "output", "cacheRead", "cacheWrite", "cacheWriteLong", 
 export function encode(result) {
   const projects = [...new Set([...result.rows.map((r) => r.project), ...result.time.map((t) => t.project)])];
   const models = [...new Set(result.rows.map((r) => r.model))];
+  const folders = [...new Set([...result.rows.map((r) => r.home), ...result.time.map((t) => t.home)])];
   const p = new Map(projects.map((x, i) => [x, i]));
   const m = new Map(models.map((x, i) => [x, i]));
+  const h = new Map(folders.map((x, i) => [x, i]));
   return {
     host: result.host ?? null,
     since: result.since ?? null,
     complete: result.complete === true,
     agents: result.agents,
     stats: result.stats ?? null,
+    homes: result.homes,
     projects,
     models,
-    rows: result.rows.map((r) => [r.day, r.agent, p.get(r.project), m.get(r.model), ...FIELDS.map((f) => r[f])]),
-    time: result.time.map((t) => [t.day, t.agent, p.get(t.project), t.seconds]),
+    folders,
+    rows: result.rows.map((r) => [r.day, r.agent, p.get(r.project), m.get(r.model), ...FIELDS.map((f) => r[f]), h.get(r.home)]),
+    time: result.time.map((t) => [t.day, t.agent, p.get(t.project), t.seconds, h.get(t.home)]),
   };
 }
 
 export function decode(data) {
-  if (!record(data) || !Array.isArray(data.projects) || !Array.isArray(data.models) || !Array.isArray(data.rows) || !Array.isArray(data.time)) return null;
-  const row = (r) => (Array.isArray(r) && r.length === 4 + FIELDS.length
-    ? { day: r[0], agent: r[1], project: data.projects[r[2]], model: data.models[r[3]], ...Object.fromEntries(FIELDS.map((f, i) => [f, r[4 + i]])) }
+  if (!record(data) || ![data.projects, data.models, data.folders, data.rows, data.time].every(Array.isArray)) return null;
+  const row = (r) => (Array.isArray(r) && r.length === 5 + FIELDS.length
+    ? { day: r[0], agent: r[1], home: data.folders[r[4 + FIELDS.length]], project: data.projects[r[2]], model: data.models[r[3]], ...Object.fromEntries(FIELDS.map((f, i) => [f, r[4 + i]])) }
     : null);
-  const spent = (t) => (Array.isArray(t) && t.length === 4 ? { day: t[0], agent: t[1], project: data.projects[t[2]], seconds: t[3] } : null);
+  const spent = (t) => (Array.isArray(t) && t.length === 5 ? { day: t[0], agent: t[1], home: data.folders[t[4]], project: data.projects[t[2]], seconds: t[3] } : null);
   return checked({ ...data, rows: data.rows.map(row), time: data.time.map(spent) });
 }
 

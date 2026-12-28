@@ -52,7 +52,7 @@ export function gather(state, list, now, { due = () => false, aged = false } = {
     const machine = m.name ?? "This computer";
     if (n) notices.push({ id, machine, n });
     (s?.accounts ?? []).forEach((a, i) => {
-      const found = { a, id: `${id}:a${i}`, ctx, machine };
+      const found = { a, id: `${id}:a${i}`, ctx, machine, key: keyOf(m.name) };
       const key = accountKey(a) ?? found.id;
       const g = groups.get(key);
       if (!g) groups.set(key, { id: found.id, best: found, copies: [found] });
@@ -70,6 +70,7 @@ export function gather(state, list, now, { due = () => false, aged = false } = {
       a: g.best.a,
       ctx: g.best.ctx,
       machines: [...new Set(g.copies.map((c) => c.machine))].map((name) => ({ name, n: failed.find((f) => f.machine === name)?.n ?? null })),
+      folders: g.copies.map((c) => ({ key: c.key, agent: c.a.agent, folder: c.a.folder })),
       others: failed.filter((f) => !f.best && f.n),
       apps: usedBy(g.copies.map((c) => c.a)),
       top: figures ? worst(figures.limits, now) : null,

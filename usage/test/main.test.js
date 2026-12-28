@@ -184,7 +184,7 @@ const grok = (overrides = {}) => ({
 
 const SCANNER = "print('scan')\n";
 const FOUND = { claude: { status: "found", files: 1, older: false }, codex: { status: "none", files: 0 }, opencode: { status: "none" } };
-const scanned = (rows, time = [], extra = {}) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 3, ok: true, host: "box", since: "2026-09-01", complete: true, agents: FOUND, rows, time, stats: { filesRead: 1, bytesRead: 1, pending: 0, ms: 5 }, ...extra }) });
+const scanned = (rows, time = [], extra = {}) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 4, ok: true, host: "box", since: "2026-09-01", complete: true, agents: FOUND, homes: [], rows, time, stats: { filesRead: 1, bytesRead: 1, pending: 0, ms: 5 }, ...extra }) });
 const answer = (accounts) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", os: "Darwin" }, generatedAt: "x", accounts }) });
 
 let disk, writes, savesFail, unpaired, cut, cutCalls, scans, scanReplies, now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites, overlays, commands, scrolled, area, sharedValues;
@@ -2510,8 +2510,8 @@ test("Trends can be chosen and shows the range and the cost or tokens switch, wi
   pick(view, cx, "limits");
 });
 
-const crow = (o = {}) => ({ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/shop", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, messages: 1, recordedCost: null, ...o });
-const scanFailed = (error) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 3, ok: false, error }) });
+const crow = (o = {}) => ({ day: dayOf(START), agent: "claude", home: "/Users/m/.claude", project: "/Users/m/Developer/shop", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, messages: 1, recordedCost: null, ...o });
+const scanFailed = (error) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 4, ok: false, error }) });
 const wakes = () => resized.filter((r) => r.name === "usage.scan").length;
 const minute = (win) => win.cx.timers.find((x) => x.ms === 60_000).handler(win.cx);
 
@@ -2533,7 +2533,7 @@ const spins = (node) => (typeof node === "string" ? false : node.calls.some(([k]
 
 test("Projects asks the block once for a scan of each machine and shows one card per project, most expensive first, one project on two machines as one", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }, { name: "lab", layout: "loading" }];
-  scanReplies[""] = scanned([crow({ project: "/r/cheap", input: 1e6 }), crow({ project: "/Users/m/Developer/dear", input: 3e6 })], [{ day: dayOf(START), agent: "claude", project: "/r/cheap", seconds: 3600 }]);
+  scanReplies[""] = scanned([crow({ project: "/r/cheap", input: 1e6 }), crow({ project: "/Users/m/Developer/dear", input: 3e6 })], [{ day: dayOf(START), agent: "claude", home: "/Users/m/.claude", project: "/r/cheap", seconds: 3600 }]);
   scanReplies.studio = scanned([crow({ project: "/home/m/src/dear", input: 1e6 })]);
   const { block, win } = await projects();
   assert.equal(wakes(), 1);
@@ -2838,7 +2838,7 @@ test("in a narrow window a card puts its name and cost on the first line and its
 
 test("no project name, folder or machine name reaches shared state or local storage", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
-  scanReplies[""] = scanned([crow({ project: "/Users/m/Developer/secret-shop", input: 1e6 })], [{ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/secret-shop", seconds: 60 }]);
+  scanReplies[""] = scanned([crow({ project: "/Users/m/Developer/secret-shop", input: 1e6 })], [{ day: dayOf(START), agent: "claude", home: "/Users/m/.claude", project: "/Users/m/Developer/secret-shop", seconds: 60 }]);
   scanReplies.studio = scanned([crow({ project: "/home/m/hidden-lab", input: 1e6 })]);
   const { block, win } = await projects();
   await deliver(block);
@@ -2920,7 +2920,7 @@ test("a card shows the project's own figures, and its spoken label carries them,
     crow({ agent: "opencode", model: "free-model", recordedCost: 1.25, input: 10 }),
     crow({ agent: "opencode", model: "free-model", input: 20 }),
     crow({ model: "mystery", input: 30 }),
-  ], [{ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/shop", seconds: 5400 }]);
+  ], [{ day: dayOf(START), agent: "claude", home: "/Users/m/.claude", project: "/Users/m/Developer/shop", seconds: 5400 }]);
   const { block, win } = await projects();
   await deliver(block);
   const { view } = win;
@@ -3034,8 +3034,8 @@ function realistic(projectCount) {
         rows.push(crow({ day: dayOf(START, d), agent, project, model, input: 1000 * (k + 1), output: 500, cacheRead: 2e6, cacheWrite: 1e4, messages: 40 }));
         rows.push(crow({ day: dayOf(START, d), agent, project, model: `${model} (fast)`, input: 10, output: 5, messages: 1 }));
       }
-      time.push({ day: dayOf(START, d), agent: "claude", project, seconds: 1800 });
-      time.push({ day: dayOf(START, d), agent: "codex", project, seconds: 600 });
+      time.push({ day: dayOf(START, d), agent: "claude", home: "/Users/m/.claude", project, seconds: 1800 });
+      time.push({ day: dayOf(START, d), agent: "codex", home: "/Users/m/.codex", project, seconds: 600 });
     }
   }
   return scanned(rows, time);
@@ -3587,6 +3587,14 @@ for (const [what, damage] of [
     data.result.rows = [["2026-11-29", "claude"]];
     return JSON.stringify(data);
   }],
+  ["written before figures named their home folder", (file) => {
+    const data = JSON.parse(file);
+    data.result.rows = data.result.rows.map((r) => r.slice(0, -1));
+    data.result.time = data.result.time.map((t) => t.slice(0, -1));
+    delete data.result.folders;
+    delete data.result.homes;
+    return JSON.stringify(data);
+  }],
 ]) {
   test(`a saved history ${what} counts as none: Projects shows the first-read line and no cards while the block reads`, async () => {
     await savedEverything();
@@ -3617,8 +3625,10 @@ test("the saved files hold no token, prompt or reply, the history is stored in s
   assert.ok(Array.isArray(result.result.rows[0]));
   const back = savedMod.parseResult(result, "", now).result;
   assert.deepEqual(back.rows, [crow({ input: 1e6 })]);
-  const timed = { ...back, time: [{ day: dayOf(START), agent: "claude", project: "/r/other", seconds: 90 }] };
-  assert.deepEqual(savedMod.decode(savedMod.encode(timed)).time, timed.time);
+  const timed = { ...back, homes: [{ agent: "claude", home: "/Users/m/.claude", names: ["/Users/m/.claude"], older: false }], time: [{ day: dayOf(START), agent: "claude", home: "/Users/m/.claude-insight", project: "/r/other", seconds: 90 }] };
+  const two = { ...timed, rows: [...back.rows, { ...back.rows[0], home: "/Users/m/.claude-insight", input: 7 }] };
+  const again = savedMod.decode(savedMod.encode(two));
+  assert.deepEqual([again.time, again.homes, again.rows.map((r) => [r.home, r.input])], [timed.time, timed.homes, [["/Users/m/.claude", 1e6], ["/Users/m/.claude-insight", 7]]]);
   for (const text of disk.values()) assert.ok(!/token"|prompt|"reply|"message"|Bearer/i.test(text), text.slice(0, 200));
   assert.equal(savedMod.bytes("aé€😀"), 1 + 2 + 3 + 4);
   writes = [];
@@ -4000,7 +4010,7 @@ test("token, prompt and reply fields in a probe answer or a scanner answer reach
   const leaky = { ...claude(), token: secret, prompt: secret, reply: secret, usage: { ...claude().usage, accessToken: secret } };
   replies[""] = { code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", token: secret }, generatedAt: "x", token: secret, accounts: [leaky] }) };
   scanReplies[""] = { code: 0, stderr: "", stdout: JSON.stringify({
-    version: 3, ok: true, host: "box", since: "2026-09-01", complete: true, prompt: secret,
+    version: 4, ok: true, host: "box", since: "2026-09-01", complete: true, prompt: secret, homes: [],
     agents: { ...FOUND, claude: { ...FOUND.claude, token: secret, reply: { text: secret } } },
     rows: [{ ...crow({ input: 1e6 }), prompt: secret }], time: [], stats: { filesRead: 1, bytesRead: 1, pending: 0, ms: 5, prompt: secret },
   }) };

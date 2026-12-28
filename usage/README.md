@@ -221,8 +221,9 @@ once, also after Herdr restarts or the mod reloads.
   name, and each machine's history state: when it was read, and whether a
   read runs or failed. It also holds when each running block was last heard
   from. Each `history-<hash>.json` holds the last good read of one machine:
-  counts, times, model names, project folders and the agent folders it could
-  not read, in a short form. Only known fields are kept, so no file holds a
+  counts, times, model names, project folders, the agent home folders the
+  figures came from and the agent folders it could not read, in a short
+  form. Only known fields are kept, so no file holds a
   token, a prompt or a reply.
 - A running block saves a small sign of life every 2 minutes. It does not
   raise the `usage.changed` count, so no mod redraws for it. An open window
@@ -246,7 +247,8 @@ once, also after Herdr restarts or the mod reloads.
   the window then keeps showing the last read that was saved.
 - A file that is missing, cut off, from another version or dated in the
   future counts as nothing saved, and the tab behaves as it does after a
-  first start.
+  first start. So does a history file saved before figures named their home
+  folder: the next read replaces it.
 - Figures saved in the mod's `localStorage` by an earlier version show after
   the update, move to `saved.json`, and are then removed from
   `localStorage`.
@@ -300,14 +302,42 @@ keep on disk. The Usage window's Projects and Trends tabs draw them.
   leaving out any pause longer than 5 minutes. Within one main session, its
   sub-agents included, each moment counts once, so a sub-agent's work and the
   main session's wait for it are not added together. Separate main sessions
-  add up. Time is given per day, agent and project, not per model.
+  add up. Time is given per day, agent, home folder and project, not per
+  model.
+- Each figure and each moment of working time names the agent home folder
+  it came from, such as `~/.claude` or `~/.claude-insight`, so two Claude
+  Code homes on one machine give two sets of figures. A response and its
+  moments of work copied into a second home still count once, both toward
+  the home of the file the scanner first saw last. Each home also says
+  whether it holds records older than the read, and lists every spelling it
+  was found under, such as a link or `CLAUDE_CONFIG_DIR` with a trailing
+  slash. A home the scanner no longer sees but whose records it keeps is
+  listed too.
+- The window sums the figures per account. A figure counts toward the
+  account its home folder is signed in to now, as the last check found it:
+  no record in the logs names an account, so use from before a folder
+  changed its sign-in counts toward the new account. One account signed in
+  on several machines, or in several folders, is one account, as in Limits.
+  A home with no sign-in, a home no check has named yet, and OpenCode's
+  database, which belongs to no probed account, each make a group of their
+  own, named by the agent and the folder, so the groups add up to the
+  totals. Figures kept from before this version whose session file was
+  already gone have no known folder, and make a group named by the agent
+  alone. The groups and their names stay in the window's memory and never
+  reach shared state or a saved file.
 - It only reads the agents' folders. It keeps its own state in
   `~/.cache/herdr-usage/`, or under `XDG_CACHE_HOME`, readable by you only,
   so a later scan reads only what the agents wrote since. Delete that folder
   to start over. On this Mac that also removes the saved figures (see Saved
   figures above).
-- The state holds counts, times, model names and project folders. No prompt,
-  reply or email is kept.
+- The state holds counts, times, model names, project folders and agent home
+  folders. No prompt, reply or email is kept. A state from the version
+  before figures named their home folder keeps its figures and working
+  time: those of a file the scanner still knows get that file's home, and
+  those of a file already gone keep no home. This keeps the days of session
+  files that Claude Code has already deleted. A folder not seen during the
+  update is read again when it is back. Older states are dropped and built
+  again.
 - Cost is an estimate at the providers' public API list prices, kept with
   their source page and date in `prices.js`. Fast mode and long prompts take
   their own rates where the page lists them. OpenCode's own recorded cost is
