@@ -128,7 +128,9 @@ test("when a chat moves to another pane while its banner is up, the banner goes 
   assert.deepEqual(badges, [null, "1"]);
 });
 
-const pressed = (ago, more = {}) => ({ at: clock, since: ago / 1000, key: 90, flags: 90, x: 1280, y: 1400, docks: [[0, 0, 2560, 1440]], orientation: null, tile: 69, apps: 11, others: 1, staticOnly: null, ...more });
+const HERDR = "dev.herdr.app";
+const dockLayout = { me: HERDR, kept: ["com.apple.Safari", "com.apple.mail", "com.apple.Terminal"], recent: [HERDR], others: [null], running: ["com.apple.finder", HERDR], showRecents: null, staticOnly: null };
+const pressed = (ago, more = {}) => ({ at: clock, since: ago / 1000, key: 90, flags: 90, x: 1280 + (4.5 - 3.5) * 69, y: 1400, docks: [[0, 0, 2560, 1440]], orientation: null, tile: 69, ...dockLayout, ...more });
 const checks = () => execs.filter(([command]) => command === "/usr/bin/osascript").length;
 
 async function bothWaiting() {
@@ -192,6 +194,7 @@ test("with the Dock shown and a fresh press, a click above or beside the Dock, o
   const ways = {
     "Herdr's window above the resting Dock": pressed(120, { y: 1340 }),
     "Herdr's window beside a centered Dock": pressed(120, { x: 200, y: 1430 }),
+    "another Dock icon far from Herdr's": pressed(120, { x: 1280 - 3 * 69 }),
     "the bottom of a second screen": pressed(120, { docks: [[0, 0, 2560, 1440]], x: 3000, y: 1430 }),
     "a Dock window on each of two screens": pressed(120, { docks: [[0, 0, 2560, 1440], [2560, 0, 1920, 1080]] }),
     "Cmd-Tab after a Dock press": pressed(400, { key: 0.1, flags: 0.2 }),
@@ -204,7 +207,7 @@ test("with the Dock shown and a fresh press, a click above or beside the Dock, o
     await watch();
     assert.deepEqual(runs, [], way);
   }
-  assert.equal(checks(), 6);
+  assert.equal(checks(), 7);
 });
 
 test("the render that sees Herdr turn active starts the check and the jump, without a timer tick", async () => {
