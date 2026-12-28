@@ -412,10 +412,20 @@ export class Search {
   }
 }
 
+const versionOf = pr => JSON.stringify([pr.url, pr.oid, pr.updated]);
+
 export class Details extends Search {
   constructor() {
     super();
     this.found = {};
+    this.tried = new Set();
+  }
+
+  due(now, local = []) {
+    const seen = askable(local).filter(pr => named(pr.oid) && Number.isFinite(pr.updated)), fresh = seen.some(pr => !this.tried.has(versionOf(pr)) && !current(pr, detailOf(this.found, pr.url).facts));
+    if (!(fresh || this.at === null || now - this.at >= this.wait) || !this.take()) return false;
+    this.tried = new Set(seen.map(versionOf));
+    return true;
   }
 
   async look(groups) {

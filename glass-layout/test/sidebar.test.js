@@ -5062,6 +5062,148 @@ test("the details call waits while git has not answered for a place, and runs on
   assert.equal(lookups.length, 1);
 });
 
+const LATER = 60000;
+const touched = (n = 1) => new Date(NOW + n * 1000).toISOString();
+const waitingPull = (extra = {}) => open(412, { reviewRequests: [{ __typename: "User", login: "ada" }], ...extra });
+const askedIds = (lookup) => lookup[0].filter((a) => /^i\d+=/.test(a)).map((a) => a.split("=")[1]);
+async function settledApart() {
+  livePanes = livePanes.filter((p) => p.pane !== "p7");
+  prs.feature = [waitingPull()];
+  threads.PR_412 = detail([], 0);
+  const mounted = await mount();
+  await mounted.tick();
+  Date.now = () => NOW + LATER;
+  await mounted.tick();
+  assert.equal(lookups.length, 1);
+  draw(mounted.view);
+  assert.equal(sectionOf(CARD), "section-waiting");
+  return mounted;
+}
+
+test("a branch read with a newer update time than the saved details runs the details query once the reads have answered, without its 3 minutes, and the card goes back to its section", async () => {
+  const { view, tick } = await settledApart();
+  prs.feature = [waitingPull({ updatedAt: touched() })];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  assert.equal(lookups.length, 1);
+  draw(view);
+  assert.equal(sectionOf(CARD), "section-idle");
+  await tick();
+  assert.equal(lookups.length, 2);
+  assert.deepEqual(askedIds(lookups[1]), ["PR_412"]);
+  draw(view);
+  assert.equal(sectionOf(CARD), "section-waiting");
+  await tick();
+  assert.equal(lookups.length, 2);
+});
+
+test("a branch read with a new head commit runs the details query early too", async () => {
+  const { view, tick } = await settledApart();
+  prs.feature = [waitingPull({ headRefOid: "beef" })];
+  Date.now = () => NOW + EVERY;
+  await tick();
+  await tick();
+  assert.equal(lookups.length, 2);
+  draw(view);
+  assert.equal(sectionOf(CARD), "section-waiting");
+});
+
+const lagging = {
+  "an answer older than the branch read": (real) => async (command, args, options) => {
+    const r = await real(command, args, options);
+    return { ...r, stdout: r.stdout.replaceAll(touched(), open(412).updatedAt) };
+  },
+  "a failed answer": () => async (command, args, options) => (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: timed out" }),
+  "an answer with no usable facts": () => async (command, args, options) => (lookups.push([args, options]), { code: 0, stdout: JSON.stringify({ data: { p0: detail([], 0) } }), stderr: "" }),
+};
+for (const [why, wrap] of Object.entries(lagging)) {
+  test(`after ${why}, one change gets no second early details query, and the next one waits 3 minutes from the early one`, async () => {
+    const { view, tick } = await settledApart();
+    const real = globalThis.host.exec;
+    const late = wrap(real);
+    globalThis.host.exec = (command, args, options) => (command === "gh" && args[0] === "api" && args[3]?.startsWith("query=query($i0") ? late(command, args, options) : real(command, args, options));
+    prs.feature = [waitingPull({ updatedAt: touched() })];
+    Date.now = () => NOW + EVERY;
+    await tick();
+    await tick();
+    assert.equal(lookups.length, 2);
+    for (let i = 0; i < 3; i++) await tick();
+    Date.now = () => NOW + 2 * EVERY - 1;
+    await tick();
+    await tick();
+    assert.equal(lookups.length, 2);
+    draw(view);
+    assert.equal(sectionOf(CARD), "section-idle");
+    globalThis.host.exec = real;
+    Date.now = () => NOW + 2 * EVERY;
+    await tick();
+    await tick();
+    assert.equal(lookups.length, 3);
+    draw(view);
+    assert.equal(sectionOf(CARD), "section-waiting");
+  });
+}
+
+test("while no pull request changes, the branch reads run no early details query and the details query keeps its 3 minutes", async () => {
+  const { tick } = await settledApart();
+  const [branchReads, searched] = [asks.length, searches.length];
+  Date.now = () => NOW + EVERY;
+  for (let i = 0; i < 3; i++) await tick();
+  assert.equal(asks.length - branchReads, branchReads);
+  assert.equal(searches.length - searched, 1);
+  Date.now = () => NOW + LATER + EVERY - 1;
+  for (let i = 0; i < 3; i++) await tick();
+  assert.equal(lookups.length, 1);
+  Date.now = () => NOW + LATER + EVERY;
+  for (let i = 0; i < 3; i++) await tick();
+  assert.equal(lookups.length, 2);
+});
+
+test("a details query on its 3 minutes that fails while no pull request changed runs no early query after it", async () => {
+  const { tick } = await settledApart();
+  const real = globalThis.host.exec;
+  globalThis.host.exec = (command, args, options) => (command === "gh" && args[0] === "api" && args[3]?.startsWith("query=query($i0") ? (lookups.push([args, options]), { code: 1, stdout: "", stderr: "gh: timed out" }) : real(command, args, options));
+  Date.now = () => NOW + LATER + EVERY;
+  for (let i = 0; i < 4; i++) await tick();
+  assert.equal(lookups.length, 2);
+  assert.equal(store.get(DETAILS)?.[open(412).url], undefined);
+  Date.now = () => NOW + LATER + 2 * EVERY - 1;
+  for (let i = 0; i < 3; i++) await tick();
+  assert.equal(lookups.length, 2);
+});
+
+test("after a restart with saved pull requests and details, the first details query runs once, as before, and no early one follows", async () => {
+  await settledApart();
+  assert.ok(store.get(DETAILS)?.[open(412).url]);
+  lookups = [];
+  const { tick } = await mount();
+  for (let i = 0; i < 4; i++) await tick();
+  assert.equal(lookups.length, 1);
+  Date.now = () => NOW + LATER + EVERY - 1;
+  for (let i = 0; i < 3; i++) await tick();
+  assert.equal(lookups.length, 1);
+});
+
+test("pull requests that change in the same round of branch reads share one early details query, also when one read answers later", async () => {
+  prs.main = [open(411, { headRefName: "main" })];
+  await settledApart().then(async ({ tick }) => {
+    assert.deepEqual(new Set(askedIds(lookups[0])), new Set(["PR_411", "PR_412"]));
+    prs.main = [open(411, { headRefName: "main", updatedAt: touched() })];
+    prs.feature = [waitingPull({ updatedAt: touched(2) })];
+    const release = holdBranch("main");
+    Date.now = () => NOW + EVERY;
+    await tick();
+    await tick();
+    assert.equal(lookups.length, 1);
+    release();
+    await settle();
+    await tick();
+    await tick();
+    assert.equal(lookups.length, 2);
+    assert.deepEqual(new Set(askedIds(lookups[1])), new Set(["PR_411", "PR_412"]));
+  });
+});
+
 test("a pull request card's spoken label names its size, unresolved threads, behind base and the linked issue", async () => {
   await shownCard();
   const label = globalThis.labels.get(CARD);
