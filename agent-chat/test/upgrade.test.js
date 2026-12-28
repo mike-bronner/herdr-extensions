@@ -21,7 +21,7 @@ test("a host is quiet when it is idle with no request, no queued item, no runnin
   assert.equal(quietHost({ ...QUIET, queue: { paused: true, items: [] } }), true, "a paused empty queue holds nothing");
 });
 
-test("a running turn, an open request, a queued item, a running ! line, a held ! result, a task or an exit makes the host not quiet", () => {
+test("a running turn, an open request, a queued item, a running ! line, a held ! result, a task, a background task or an exit makes the host not quiet", () => {
   const busy = {
     running: { session_state: "running" },
     "requires action": { session_state: "requires_action" },
@@ -31,6 +31,7 @@ test("a running turn, an open request, a queued item, a running ! line, a held !
     bang: { bangs: [{ qid: ITEM.qid, command: "make", at: 1 }] },
     "held result": { pending_context: 1 },
     task: { tasks: [{ task_id: "t1" }] },
+    "background task": { background_tasks: ["b1"] },
     ended: { ended: { at: 1, code: 0, reason: "stopped", unsent: [] } },
   };
   for (const [name, patch] of Object.entries(busy)) assert.equal(quietHost({ ...QUIET, ...patch }), false, name);
@@ -44,6 +45,13 @@ test("a state whose quiet fields are missing or malformed is not quiet", () => {
   const malformed = { requests: {}, queue: { items: "none" }, bangs: null, pending_context: "0", tasks: {}, session_state: "IDLE" };
   for (const [field, value] of Object.entries(malformed)) assert.equal(quietHost({ ...QUIET, [field]: value }), false, `${field} ${JSON.stringify(value)}`);
   for (const state of [null, undefined, "idle", []]) assert.equal(quietHost(state), false, String(state));
+});
+
+test("a state from a host before background_tasks is quiet without the field, and one with an empty list is quiet, but a list of another type is not", () => {
+  assert.equal("background_tasks" in QUIET, false);
+  assert.equal(quietHost({ ...QUIET, background_tasks: [] }), true);
+  for (const value of [null, {}, "b1", 0]) assert.equal(quietHost({ ...QUIET, background_tasks: value }), false, JSON.stringify(value));
+  assert.equal(upgradeDue({ ...QUIET, background_tasks: ["b1"] }, "1.5.0"), false, "an older host with background work waits");
 });
 
 test("an upgrade is due only for an older host that is quiet", () => {

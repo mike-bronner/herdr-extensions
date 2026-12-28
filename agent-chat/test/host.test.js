@@ -2068,6 +2068,9 @@ test("a lock never shows without its content, and a stale lock is taken over by 
   assert.ok(seen.length > 0 && seen.every((text) => Number.isInteger(JSON.parse(text).pid)));
   const winner = runs.find((_, index) => done[index] === null);
   assert.equal(readJson(join(folder(ctx), "lock")).pid, winner.child.pid);
+  await waitFor(() => kinds(log(ctx), "initialize").length === 1);
+  command(ctx, { cmd: "stop" });
+  assert.equal((await winner.done).code, 0);
   assert.deepEqual(readdirSync(folder(ctx)).filter((name) => name.startsWith(".")), []);
   assert.equal(kinds(log(ctx), "start").length, 1);
   assert.equal(runs.filter((run) => run.record().length > 0).length, 1);
@@ -2922,37 +2925,41 @@ const level = (tasks) => ({ type: "system", subtype: "background_tasks_changed",
 const BASH = levelTask("b1", "local_bash");
 const AGENT = levelTask("a1", "local_agent", { subagent_type: "general-purpose" });
 const WATCHER = levelTask("w1", "local_bash", { ambient: true });
+const lastReport = (run, expected) => waitFor(() => reports(run.stdout()).at(-1) === expected);
 
 test("after the main turn ends and Claude Code goes idle with background commands and a background agent left, Herdr sees working until the last one ends, and a new message goes out at once", async (t) => {
   const { ctx, run } = await session(t, (ctx) => [expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, out(level([BASH, AGENT])), awaitGate(ctx, "busy"), out(ended()), out(turnState("idle")), awaitGate(ctx, "agent"), out(level([BASH])), awaitGate(ctx, "bash"), out(level([])), awaitGate(ctx, "end")]);
   await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
   await waitFor(() => kinds(log(ctx), "taken").length === 1);
   openGate(ctx, "busy");
-  await waitFor(() => state(ctx).session_state === "idle");
-  assert.deepEqual([state(ctx).main_turn, state(ctx).background_tasks], [false, ["b1", "a1"]]);
-  assert.equal(reports(run.stdout()).at(-1), report("working", { title: "first" }));
+  const after = await waitFor(() => {
+    const current = state(ctx);
+    return current.session_state === "idle" && current.background_tasks.length === 2 && current;
+  });
+  assert.deepEqual([after.session_state, after.main_turn, after.background_tasks], ["idle", false, ["b1", "a1"]]);
+  await lastReport(run, report("working", { title: "first" }));
   assert.deepEqual((await ask(ctx, { cmd: "user", text: "next", paths: [], now: false })).result, { state: "sent" });
   await waitFor(() => userSent(run).length === 2);
   openGate(ctx, "agent");
   await waitFor(() => state(ctx).background_tasks.length === 1);
-  assert.equal(reports(run.stdout()).at(-1), report("working", { title: "first" }));
+  await lastReport(run, report("working", { title: "first" }));
   openGate(ctx, "bash");
   await waitFor(() => state(ctx).background_tasks.length === 0);
-  assert.equal(reports(run.stdout()).at(-1), report("idle", { title: "first" }));
+  await lastReport(run, report("idle", { title: "first" }));
 });
 
 test("an open request reports blocked while background work runs, and the background work reports working again once it is answered and the turn is over", async (t) => {
   const request = requestOf(PERMISSION);
   const { ctx, run } = await session(t, (ctx) => [out(level([BASH])), expectUser, out(turnState("running")), out(turn()), { dir: "replay" }, out(turnState("requires_action")), out(request), out(turnState("running")), awaitGate(ctx, "done"), out(ended()), out(turnState("idle")), awaitGate(ctx, "end")]);
   await waitFor(() => state(ctx).background_tasks.length === 1);
-  assert.equal(reports(run.stdout()).at(-1), report("working"));
+  await lastReport(run, report("working"));
   await ask(ctx, { cmd: "user", text: "first", paths: [], now: false });
   await opened(ctx);
-  assert.equal(reports(run.stdout()).at(-1), report("blocked", { kind: "permission", title: "first", msg: `${request.request.display_name}: ${request.request.input.command}` }));
+  await lastReport(run, report("blocked", { kind: "permission", title: "first", msg: `${request.request.display_name}: ${request.request.input.command}` }));
   await ask(ctx, { cmd: "answer", request_id: request.request_id, behavior: "allow" });
   openGate(ctx, "done");
-  await waitFor(() => state(ctx).session_state === "idle");
-  assert.equal(reports(run.stdout()).at(-1), report("working", { title: "first" }));
+  await waitFor(() => kinds(log(ctx), "sdk").some((line) => line.msg.type === "result") && state(ctx).session_state === "idle");
+  await lastReport(run, report("working", { title: "first" }));
 });
 
 test("Herdr sees working at idle only while Claude Code's last background task list holds a task that is not ambient, and a list that is not an array changes nothing", async (t) => {
@@ -2961,6 +2968,23 @@ test("Herdr sees working at idle only while Claude Code's last background task l
   assert.equal(result.code, 0);
   assert.deepEqual(reports(result.stdout), [report("idle"), report("working"), report("idle"), report("working"), CLEAR]);
   assert.deepEqual(state(ctx).background_tasks, ["a1"]);
+});
+
+test("a background task list whose only entries have no string task_id empties the list, and Herdr sees idle again", async (t) => {
+  const ctx = setup(t);
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [level([BASH]), level([{ task_id: 7, task_type: "local_bash" }]), level([AGENT]), level([{ task_type: "local_agent" }])]) });
+  assert.equal(result.code, 0);
+  assert.deepEqual(reports(result.stdout), [report("idle"), report("working"), report("idle"), report("working"), report("idle"), CLEAR]);
+  assert.deepEqual(state(ctx).background_tasks, []);
+});
+
+test("a background task list longer than the tasks limit keeps its first entries up to the limit, in order", async (t) => {
+  const ctx = setup(t);
+  const many = Array.from({ length: LIMITS.tasks + 5 }, (_, index) => levelTask(`b${index}`, "local_bash"));
+  const result = await host(ctx, ["run", "--id", ID], { wire: custom(ctx, [level(many)]) });
+  assert.equal(result.code, 0);
+  assert.deepEqual(state(ctx).background_tasks, many.slice(0, LIMITS.tasks).map((task) => task.task_id));
+  assert.deepEqual(reports(result.stdout), [report("idle"), report("working"), CLEAR]);
 });
 
 test("background work in an earlier run's state.json, and task_started lines with no background task list, leave a new run idle", async (t) => {

@@ -2040,9 +2040,10 @@ user. It works the same on this computer and on a remote machine.
    own, number by number. A missing or malformed version is never older.
 2. Quiet means that a restart loses nothing: `ended` is null,
    `session_state` is `idle`, and `requests`, `queue.items`, `bangs` and
-   `tasks` are empty lists and `pending_context` is 0. The chat's own
+   `tasks` are empty lists and `pending_context` is 0. `background_tasks`
+   is an empty list, or missing, as in a host before 1.30.0. The chat's own
    outbox must have no row that is sending, queued, sent, running or waiting,
-   and no unacked control command. A
+   and no unacked control command. Any other
    missing field, or one of another type, is not quiet.
 3. The chat sends `stop`. From then until the restart ends it sends nothing
    else, and says that the host restarts on the current version.
@@ -2294,8 +2295,9 @@ copy and agent-chat block copy (see "The block copy") sweeps every
   none,
 - that are quiet: the terminal's `status` in `terminals()` is `idle`,
   `done`, or null or missing. The host reports `working` while a turn runs
-  and `blocked` while a question or a permission waits (see "Status in
-  Herdr"). Any other value counts as busy. A sweep does not count a busy
+  or background work runs, background commands included, and `blocked`
+  while a question or a permission waits (see "Status in Herdr"). So the
+  host of a closed chat stays until its background work ends. Any other value counts as busy. A sweep does not count a busy
   host as found, so its time without a pane starts again once it is quiet.
 
 A sweep finds nothing, and forgets what it saw, when any of these holds:
