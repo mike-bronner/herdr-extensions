@@ -422,7 +422,7 @@ export class Details extends Search {
   }
 
   due(now, local = []) {
-    const seen = askable(local).filter(pr => named(pr.oid) && Number.isFinite(pr.updated)), fresh = seen.some(pr => !this.tried.has(versionOf(pr)) && !current(pr, detailOf(this.found, pr.url).facts));
+    const seen = local.filter(pr => pr?.url && pr.id && (pr.fork || pr.base) && named(pr.oid) && Number.isFinite(pr.updated)), fresh = seen.some(pr => !this.tried.has(versionOf(pr)) && !current(pr, detailOf(this.found, pr.url).facts));
     if (!(fresh || this.at === null || now - this.at >= this.wait) || !this.take()) return false;
     this.tried = new Set(seen.map(versionOf));
     return true;

@@ -71,7 +71,7 @@ const { Popup } = await import("gpui-base");
 const { FILTER, FILTERS, PALETTE, PROJECT, REASONS, STAMPS, age, ageWords, arrange, collapsed, countText, expand, openMin, openWidth, filtered, gather, ignoresIn, ignoresOf, inProject, leadOf, paneTitle, projects, reasonOf, usageRings } = await import("../mods/glass-sidebar/model.js");
 const { AWAY, CURRENT, REASON, STATUS, veil, arc, markSize, ringRadius, RING, initials, projectMark, reviewerFace, ringTone, ringLabel, faceLabel, behindWords, diffWords, issueWords, threadWords, assignedWords } = await import("../mods/glass-sidebar/look.js");
 const { Checkouts, LINKS, RETRY, WAIT, pullBranch, readLinks, readWorktrees, remoteRepos, remotesOf, repoName } = await import("../mods/glass-sidebar/repos.js");
-const { BATCH, CAP, DETAILS, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf, withFacts } = await import("../mods/glass-sidebar/pulls.js");
+const { BATCH, CAP, DETAILS, Details, EVERY, MORE, PAGES, PULLS, QUERY, RETRY: SOON, SEARCH, addressedBy, detailOf, detailsQuery, headKey, loginKey, pullOf, readDetails, readPage, readPull, readSearch, searchOf, withFacts } = await import("../mods/glass-sidebar/pulls.js");
 const { AGE, AVATARS, LIMIT, RETRY: AGAIN } = await import("../mods/glass-sidebar/avatars.js");
 const { CHAT, HOSTED, withChats } = await import("../mods/glass-sidebar/chats.js");
 
@@ -5171,6 +5171,49 @@ test("a details query on its 3 minutes that fails while no pull request changed 
   for (let i = 0; i < 3; i++) await tick();
   assert.equal(lookups.length, 2);
 });
+
+const AT = 1000;
+const version = (updated, extra = {}) => ({ url: open(412).url, id: "PR_412", base: "main", oid: "c0ffee", updated, ...extra });
+const answered = (details, at, updated) => Object.assign(details, { found: updated === null ? {} : { [open(412).url]: { facts: { reviewers: null, checks: null, updated, oid: "c0ffee" } } }, at, pending: false });
+const readOnce = () => {
+  const details = new Details();
+  assert.equal(details.due(AT, [version(1)]), true);
+  answered(details, AT, 1);
+  assert.equal(details.due(AT + 1, [version(1)]), false);
+  return details;
+};
+
+test("a pull request checked out in two places runs one early details query when either copy sees the change first, and none when the other copy catches up", () => {
+  for (const order of [[version(2), version(1)], [version(1), version(2)]]) {
+    const details = readOnce();
+    assert.equal(details.due(AT + 2, order), true, JSON.stringify(order));
+    answered(details, AT + 2, 1);
+    assert.equal(details.due(AT + 3, order), false);
+    assert.equal(details.due(AT + 4, [version(2), version(2)]), false);
+    assert.equal(details.due(AT + 2 + EVERY, [version(2), version(2)]), true);
+  }
+});
+
+test("a change seen while a details query is in flight runs one early query after an answer that does not match it, before the 3 minutes", () => {
+  const details = new Details();
+  assert.equal(details.due(AT, [version(1)]), true);
+  assert.equal(details.due(AT + 1, [version(2)]), false);
+  answered(details, AT + 2, 1);
+  assert.equal(details.due(AT + 3, [version(2)]), true);
+  answered(details, AT + 3, 1);
+  assert.equal(details.due(AT + 4, [version(2)]), false);
+});
+
+for (const [why, updated] of [["an early answer that was out of date", 1], ["an early answer that did not arrive", null]]) {
+  test(`after ${why}, a second change gets its own early details query, long before the 3 minutes`, () => {
+    const details = readOnce();
+    assert.equal(details.due(AT + 2, [version(2)]), true);
+    answered(details, AT + 2, updated);
+    assert.equal(details.due(AT + 3, [version(2)]), false);
+    assert.equal(details.due(AT + 4, [version(3)]), true);
+    assert.ok(AT + 4 < AT + 2 + EVERY);
+  });
+}
 
 test("after a restart with saved pull requests and details, the first details query runs once, as before, and no early one follows", async () => {
   await settledApart();
