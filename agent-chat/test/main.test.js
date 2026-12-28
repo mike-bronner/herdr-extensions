@@ -88,6 +88,7 @@ const { FOLDER, KEEP_DAYS, createPreviews } = await import("../mods/agent-chat/p
 const { BEAT_MS, LOST_MS, READ_LIMIT_MS, WATCH_MS } = await import("../mods/agent-chat/source.js");
 const { EXIT_WAIT_MS, accountsArgs, transcriptArgs } = await import("../mods/agent-chat/continue.js");
 const { DRAFTS_KEY } = await import("../mods/agent-chat/open.js");
+const { sessionHeading } = await import("../mods/agent-chat/tasks.js");
 const { HELD_WAIT_MS, HOSTED_KEY, RESUME_KEY, SWITCHING_MS, SWITCH_MS, TAKING_LINGER_MS, backText, strandedText, claudeLine, killArgs, labelArgs, splitArgs, withHosted } = await import("../mods/agent-chat/switch.js");
 const { draftKey } = await import("../mods/agent-chat/composer.js");
 const { NEW_DRAFT_KEY, OPEN_OVERLAY, PROJECTS_KEY, REFRESH_OVERLAY, listNote } = await import("../mods/agent-chat/newchat.js");
@@ -5714,6 +5715,46 @@ test("the strip's waiting count matches the open cards, and each card marks the 
   hostAppend(SESSION_ID, [{ kind: "cancelled", request_id: "q-32", reason: "withdrawn" }], { requests: [bashRequest("p-30"), bashRequest("p-31")] });
   await view.source.tick();
   assert.deepEqual(view.crew().filter((agent) => agent.waiting).map((agent) => agent.agentId), [LEAD_ID]);
+});
+
+const startTask = (id) => taskLine({ subtype: "task_started", task_id: id, tool_use_id: `toolu_${id}`, description: `Task ${id}`, subagent_type: "workbench-dev-team:watson", task_type: "local_agent" });
+
+test("under the message box one line holds the agents summary and the branch, each only when it exists, and the strip draws no heading of its own", async () => {
+  const { view } = await sessionPane();
+  hostAppend(SESSION_ID, [], { branch: "feat/agent-chat" });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(view.crew(), []);
+  assert.deepEqual(kidsOf("chat-composer-foot"), ["chat-branch"], "a branch and no agents");
+  assert.ok(!hasId("chat-agents") && !hasId("chat-agents-list"));
+  hostAppend(SESSION_ID, [startTask("a910")], { session_state: "running" });
+  await view.source.tick();
+  draw(view);
+  assert.ok(view.crew().length > 0);
+  assert.deepEqual(kidsOf("chat-composer-foot"), ["chat-agents", "chat-branch"], "the summary and the branch share the line");
+  assert.ok(globalThis.drawn.includes(sessionHeading(view.crew(), view.shownCards())));
+  assert.deepEqual(kidsOf("chat-dock").filter((id) => id !== "chat-dock-shadow"), ["chat-composer", "chat-agents-list"], "the agent rows follow the message box with nothing between");
+  assert.ok(hasId("agent-a910"));
+  hostAppend(SESSION_ID, [], { branch: null });
+  await view.source.tick();
+  draw(view);
+  assert.deepEqual(kidsOf("chat-composer-foot"), ["chat-agents"], "agents and no branch");
+  assert.equal(globalThis.tree.filter(([, kid]) => kid === "chat-agents").length, 1, "the summary shows once");
+});
+
+test("with no message box, the summary still shows above the agent rows", async () => {
+  const { view } = await sessionPane();
+  await hostInit(view);
+  hostAppend(SESSION_ID, [startTask("a910"), taskLine({ subtype: "task_notification", task_id: "a910", status: "completed" })], { branch: "feat/agent-chat" });
+  await view.source.tick();
+  hostAppend(SESSION_ID, [], { protocol: 2 });
+  await view.source.tick();
+  await until(() => view.chat.end);
+  draw(view);
+  assert.ok(!hasId("chat-composer") && !hasId("chat-composer-foot"));
+  const dock = kidsOf("chat-dock");
+  assert.ok(dock.includes("chat-agents") && dock.indexOf("chat-agents") < dock.indexOf("chat-agents-list"), "the summary sits above the rows");
+  assert.ok(globalThis.drawn.includes(sessionHeading(view.crew(), view.shownCards())));
 });
 
 test("when the host ends, a session pane's running task rows go and the main agent's row is done", async () => {

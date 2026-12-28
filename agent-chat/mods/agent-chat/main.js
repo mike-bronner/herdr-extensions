@@ -3383,10 +3383,14 @@ export default class AgentChat extends View {
   dock(t, crew) {
     return this.docks(crew) ? [v_flex().id("chat-dock").relative().min_h(0).bg(t.background)
       .child(v_flex().id("chat-dock-shadow").absolute().left(0).right(0).top(-DOCK_SHADOW_ROWS).h(DOCK_SHADOW_ROWS).children(DOCK_SHADOW.map((color, n) => div().id(`chat-dock-shadow-${n}`).h(1).bg(color))))
-      .children([...this.entry(t), ...(crew.length ? this.strip(t, crew) : [])])] : [];
+      .children([...this.entry(t, crew), ...(crew.length ? this.strip(t, crew, this.composerShown()) : [])])] : [];
   }
 
-  entry(t) {
+  composerShown() {
+    return this.entryShown() && !this.backOffered() && !this.switching && !this.chat.end;
+  }
+
+  entry(t, crew) {
     if (!this.entryShown()) return [];
     if (this.backOffered()) return [h_flex().id("chat-back").flex_none().px(12).py(8).border_t(1).border_color(t.border).child(div().flex_1())
       .child(this.endButton(t, "chat-back-terminal", "Back to terminal", Boolean(this.takeover?.backing), (cx) => this.backToTerminal(cx)))];
@@ -3395,7 +3399,7 @@ export default class AgentChat extends View {
       .child(div().min_w(0).whitespace_normal().child("Opening Claude Code in a terminal in this pane's place…"))];
     if (this.chat.end) return [this.endBar(t)];
     const link = this.chat.link === false ? [div().id("chat-link").flex_none().px(12).py(4).border_t(1).border_color(t.border).text_size(12).text_color(t.blocked).child("Reconnecting…")] : [];
-    return [...link, this.composer(t)];
+    return [...link, this.composer(t, crew)];
   }
 
   endBar(t) {
@@ -3443,7 +3447,7 @@ export default class AgentChat extends View {
     this.focusChips(undefined, cx);
   }
 
-  composer(t) {
+  composer(t, crew) {
     const { stopping, note } = this.compose;
     const text = this.box.value();
     const send = sendButton({ stopping, text: withPaths(text, this.files), working: this.working(), queues: this.queues() });
@@ -3464,6 +3468,7 @@ export default class AgentChat extends View {
     const items = this.menuItems(text);
     const loading = this.menuLoading(text);
     const branch = this.chat.branch;
+    const heading = crew.length ? sessionHeading(crew, this.shownCards()) : null;
     const blocks = this.box.parts.length > 1;
     const keys = (this.blockKeys = blocks ? this.box.keys() : { up: false, down: false });
     return v_flex().id("chat-composer").flex_none().px(12).pt(4).pb(8).child(column().gap(6)
@@ -3491,10 +3496,13 @@ export default class AgentChat extends View {
           .child(button("chat-compose-session", SESSION_ICON, this.panel ? "Close the session panel" : "Open the session panel", "Session · p in the chat", true, (cx) => this.togglePanel(cx)).when(Boolean(this.panel), (el) => el.bg(t.hover)))
           .when(Boolean(text || this.files.length), (el) => el.child(button("chat-compose-clear", CLEAR_ICON, "Clear the message", "Clear · ⌘⇧⌫", true, (cx) => this.clearDraft(cx))))
           .child(this.sendButton(t, sendIcon, send, (cx) => (send.act === "stop" ? this.stopTurn(cx) : this.sendChat(cx))))))
-      .when(Boolean(branch), (el) => el.child(h_flex().id("chat-branch").justify_end().gap(4).items_center().px(4).text_size(11).text_color(t.dim)
-        .tooltip("The session folder's git branch")
-        .child(svg(BRANCH_ICON).flex_none().size(12).text_color(t.dim))
-        .child(div().id("chat-branch-name").min_w(0).truncate().child(branch)))));
+      .when(Boolean(heading || branch), (el) => el.child(h_flex().id("chat-composer-foot").gap(8).items_center().min_w(0).px(4).text_size(11).text_color(t.dim)
+        .when(Boolean(heading), (row) => row.child(div().id("chat-agents").flex_shrink(1).min_w(0).truncate().child(heading)))
+        .child(div().flex_1())
+        .when(Boolean(branch), (row) => row.child(h_flex().id("chat-branch").flex_shrink(1).min_w(0).gap(4).items_center()
+          .tooltip("The session folder's git branch")
+          .child(svg(BRANCH_ICON).flex_none().size(12).text_color(t.dim))
+          .child(div().id("chat-branch-name").min_w(0).truncate().child(branch)))))));
   }
 
   composePart(t, part, at) {
@@ -3618,10 +3626,10 @@ export default class AgentChat extends View {
       .child(div().id("chat-commands-hint").px(8).pt(2).text_size(11).text_color(t.dim).child(`${items.length === 1 ? "1 command" : `${items.length} commands`} · ↑/↓ move · Tab or Enter picks · Esc closes`));
   }
 
-  strip(t, crew) {
+  strip(t, crew, headed) {
     const now = Date.now();
     return [
-      div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(column().child(sessionHeading(crew, this.shownCards()))),
+      ...(headed ? [] : [div().id("chat-agents").flex_none().px(12).pt(CREW_PAD).pb(2).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(column().child(sessionHeading(crew, this.shownCards())))]),
       v_flex().id("chat-agents-list").flex_shrink(1).min_h(0).max_h(CREW_ROWS * CREW_ROW_HEIGHT + CREW_PAD).px(12).pb(CREW_PAD).overflow_y_scroll()
         .child(column().children(crew.map((agent) => this.crewRow(t, agent, agentLine(agent, now))))),
     ];

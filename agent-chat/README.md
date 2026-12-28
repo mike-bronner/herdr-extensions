@@ -173,6 +173,10 @@ that contract.
 - Lists the agents below the message box: Claude first, with its current
   step, then each sub-agent and background task with what it does, its
   status, tokens, estimated spend and run time.
+  - The summary of the agents sits on the line right below the box, on
+    the left, with the branch on the right and no divider before the
+    rows. With no box, as after the chat ends, the summary sits above the
+    rows.
   - A finished agent shows only its green check, with no "done" word
     beside it. A screen reader reads the check as "done". A failed,
     interrupted or waiting agent still names its status in words.
@@ -407,8 +411,9 @@ that contract.
   - A host before 1.16.0 writes no machine, upstream or pull request, and a
     value the host leaves empty or cannot read is left out. A section with
     nothing to show is left out.
-- Shows the git branch of the session's folder below the box. The host reads
-  it at start and after each turn, on the session's machine.
+- Shows the git branch of the session's folder below the box, at the right
+  end of the line that holds the agents summary. The host reads it at start
+  and after each turn, on the session's machine.
 - Stays at the bottom as new rows arrive. Scroll up to read, and it stops
   following until you come back to the end, press End or Shift+G, or click
   the **Latest** pill above the box.
