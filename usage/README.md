@@ -112,7 +112,9 @@ round close button, or a click beside it closes it. Its content scrolls.
   Trends in the middle, and the close button at the right. The window opens
   on the tab chosen last while Herdr runs.
 - **Limits:** a line for each machine that cannot be read, then one card per
-  account, two to a row, or one in a narrow window. A card has the account's
+  account in two columns of the same width, or in one column in a narrow
+  window. Each card goes into the column that is shortest so far, so a short
+  card leaves no empty space under it. A card has the account's
   logo, title and label, its plan in a pill, the machines it is on, its email
   address and the apps that use it. Then its reason when it failed, and each
   other machine's reason. Then one block per limit: its name and percent, a
@@ -124,14 +126,26 @@ round close button, or a click beside it closes it. Its content scrolls.
   account kept from an earlier check. A machine with nothing saved says that
   it is checking while a check runs or is due, and that it is not checked
   yet when no usage block runs.
-- **Projects:** what each project cost over the last 7, 30 or 90 days, from
-  the agents' own records (see Usage history below). Choose the range at the
-  top.
-  - One card per project, most expensive first: its name, working time,
-    tokens in and out, and estimated cost.
+- **Projects:** what each account and each of its projects cost over the
+  last 7, 30 or 90 days, from the agents' own records (see Usage history
+  below). Choose the range at the top.
+  - One group per account with use in the range, most expensive first. Each
+    group is named as its chart in Trends is, and use in an agent folder
+    that no signed-in account owns, such as OpenCode's, is a group of its
+    own. A group shows its working time, tokens in and out, estimated cost
+    and a bar by model, which add up its projects.
+  - Every group starts closed. Click a group, or Tab to it and press Enter
+    or Space, to open it and show one card per project under its figures,
+    most expensive first: the project's name, working time, tokens in and
+    out, estimated cost, bar and models. Several groups can be open at
+    once. A group stays open through a change of range or tab, and in the
+    next window, while Herdr runs. A closed group draws none of its cards.
+  - A project used from two accounts has a card in each group, with that
+    account's share of it. The groups add up to all projects.
   - Tokens in include cached tokens: cache reads and cache writes.
-  - The bar splits the cost by model. All bars share one scale, so the
-    longest bar is the most expensive project.
+  - The bar splits the cost by model. All bars, groups and projects alike,
+    share one scale: the most expensive group has the longest bar, and the
+    bars of a group's projects together are as long as the group's bar.
   - Under the bar each model is named with its cost. A model keeps its color
     in every project: oranges for Claude Code, blues for Codex, green for
     OpenCode. Models past the first three Claude, two Codex or one OpenCode
@@ -143,7 +157,8 @@ round close button, or a click beside it closes it. Its content scrolls.
     folders. When one machine has several folders of that name, a folder on
     another machine joins the one whose path ends the same way, the same
     full path first, and stays its own card when only the name matches. No
-    two cards share a name.
+    two cards in one account share a name. A project used from two accounts
+    has a card of the same name in each.
   - A model without a list price is named and shown as "no price". When an
     agent recorded a cost for part of its use, that part counts and shows
     with a "+". A cost that leaves anything out ends in "+".
@@ -154,9 +169,17 @@ round close button, or a click beside it closes it. Its content scrolls.
 - **Trends:** use per day over the last 7, 30 or 90 days, from the same
   records and the same reads as Projects. Choose the range, and Cost or
   Tokens, at the top.
-  - A wide chart for all providers, then one chart each for Claude Code,
-    Codex and OpenCode, side by side, for each provider with use in the
-    range. Each has its total and its own value scale.
+  - A wide chart for all providers, then one chart for each account with
+    use in the range, most expensive first, two to a row, or one to a row
+    in a narrow window. Each account chart is named as its Limits card is,
+    by its title, label and plan, so two accounts of one provider stay
+    apart. When two accounts would still read the same, such as two seats
+    in one organization on one plan, each also shows its email, as its
+    Limits card does. Use in an agent folder that no signed-in account
+    owns, such as OpenCode's, has a chart named by its app, "no known
+    account" and its folder, with the machine
+    first when Herdr lists more than one. The account charts add up to the
+    total. Each chart has its total and its own value scale.
   - One bar per local day, split by model, with each model in the color it
     has in Projects. Grey models share one part on top. The legend names
     every model in the order the bars stack them, from the bottom, and
@@ -174,9 +197,10 @@ round close button, or a click beside it closes it. Its content scrolls.
     every day of the read is known there. Otherwise its use before its
     earliest record read on any machine is not known: those days have no
     figure and no average, and a line says when the average starts and
-    why. The tab speaks of a first Claude Code record, in a mark, a line
+    why. An account chart judges this from its own folders alone. The tab speaks of a first Claude Code record, in a mark, a line
     or a day, only for a machine whose records were read in full and hold
-    nothing older. That machine gets a dashed mark and a line that names
+    nothing older. That machine gets a dashed mark, on the total and on the
+    chart of the account or folder the record is in, and a line that names
     it when its first record lies inside the range, so a rise there
     explains itself. That machine gets no mark when its records were read
     only in part, are still being read, or the scan does not say whether
@@ -198,13 +222,23 @@ round close button, or a click beside it closes it. Its content scrolls.
 - **Keyboard:** the window takes the keyboard when it opens. Tab moves
   between the tabs and the close button, and Enter or Space uses the one in
   focus. Left and Right change the tab. On Projects and Trends, Tab also
-  reaches the range, and Left and Right on it change the range. On Trends,
-  Tab then reaches Cost and Tokens and each chart. Left and Right on a chart
+  reaches the range, and Left and Right on it change the range. On
+  Projects, Tab then reaches each account group in the order they show,
+  and Enter or Space opens or closes it. Right opens a group and Left
+  closes it, and neither changes the tab there. A change of tab moves the
+  keyboard to the new tab. When a group leaves, such as
+  after a change of range, the keyboard moves to the group in its place.
+  On Trends,
+  Tab then reaches Cost and Tokens and each chart, the total first and then
+  the accounts in the order they show. When an account chart leaves, such
+  as after a change of range, the keyboard moves to the chart in its place,
+  or to the window when no chart is left. Left and Right on a chart
   pick a day, and Home and End pick the first and the last day. Up and Down scroll a
   short step and Page Up and Page Down about a screen, from wherever the
   view stands, also after a wheel scroll. Home and End go to the top and the
   bottom. Escape closes the window. Each tab, the close button, each card and
-  each bar has a spoken label.
+  each bar has a spoken label. A Projects group says its account, its
+  figures, how many projects it has and whether it is open.
 
 ## Saved figures
 
@@ -219,8 +253,9 @@ once, also after Herdr restarts or the mod reloads.
   name, and each machine's history state: when it was read, and whether a
   read runs or failed. It also holds when each running block was last heard
   from. Each `history-<hash>.json` holds the last good read of one machine:
-  counts, times, model names, project folders and the agent folders it could
-  not read, in a short form. Only known fields are kept, so no file holds a
+  counts, times, model names, project folders, the agent home folders the
+  figures came from and the agent folders it could not read, in a short
+  form. Only known fields are kept, so no file holds a
   token, a prompt or a reply.
 - A running block saves a small sign of life every 2 minutes. It does not
   raise the `usage.changed` count, so no mod redraws for it. An open window
@@ -244,7 +279,8 @@ once, also after Herdr restarts or the mod reloads.
   the window then keeps showing the last read that was saved.
 - A file that is missing, cut off, from another version or dated in the
   future counts as nothing saved, and the tab behaves as it does after a
-  first start.
+  first start. So does a history file saved before figures named their home
+  folder: the next read replaces it.
 - Figures saved in the mod's `localStorage` by an earlier version show after
   the update, move to `saved.json`, and are then removed from
   `localStorage`.
@@ -298,14 +334,42 @@ keep on disk. The Usage window's Projects and Trends tabs draw them.
   leaving out any pause longer than 5 minutes. Within one main session, its
   sub-agents included, each moment counts once, so a sub-agent's work and the
   main session's wait for it are not added together. Separate main sessions
-  add up. Time is given per day, agent and project, not per model.
+  add up. Time is given per day, agent, home folder and project, not per
+  model.
+- Each figure and each moment of working time names the agent home folder
+  it came from, such as `~/.claude` or `~/.claude-insight`, so two Claude
+  Code homes on one machine give two sets of figures. A response and its
+  moments of work copied into a second home still count once, both toward
+  the home of the file the scanner first saw last. Each home also says
+  whether it holds records older than the read, and lists every spelling it
+  was found under, such as a link or `CLAUDE_CONFIG_DIR` with a trailing
+  slash. A home the scanner no longer sees but whose records it keeps is
+  listed too.
+- The window sums the figures per account. A figure counts toward the
+  account its home folder is signed in to now, as the last check found it:
+  no record in the logs names an account, so use from before a folder
+  changed its sign-in counts toward the new account. One account signed in
+  on several machines, or in several folders, is one account, as in Limits.
+  A home with no sign-in, a home no check has named yet, and OpenCode's
+  database, which belongs to no probed account, each make a group of their
+  own, named by the agent and the folder, so the groups add up to the
+  totals. Figures kept from before this version whose session file was
+  already gone have no known folder, and make a group named by the agent
+  alone. The groups and their names stay in the window's memory and never
+  reach shared state or a saved file.
 - It only reads the agents' folders. It keeps its own state in
   `~/.cache/herdr-usage/`, or under `XDG_CACHE_HOME`, readable by you only,
   so a later scan reads only what the agents wrote since. Delete that folder
   to start over. On this Mac that also removes the saved figures (see Saved
   figures above).
-- The state holds counts, times, model names and project folders. No prompt,
-  reply or email is kept.
+- The state holds counts, times, model names, project folders and agent home
+  folders. No prompt, reply or email is kept. A state from the version
+  before figures named their home folder keeps its figures and working
+  time: those of a file the scanner still knows get that file's home, and
+  those of a file already gone keep no home. This keeps the days of session
+  files that Claude Code has already deleted. A folder not seen during the
+  update is read again when it is back. Older states are dropped and built
+  again.
 - Cost is an estimate at the providers' public API list prices, kept with
   their source page and date in `prices.js`. Fast mode and long prompts take
   their own rates where the page lists them. OpenCode's own recorded cost is

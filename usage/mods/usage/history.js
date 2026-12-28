@@ -1,5 +1,5 @@
 import { estimate } from "./prices.js";
-import { keyOf, since } from "./usage.js";
+import { keyOf, since, accountKey, accountName, ownLabel, appOf, hashOf } from "./usage.js";
 import { SCAN_TIMEOUT_MS } from "./scan.js";
 
 export const DAYS = 90;
@@ -129,6 +129,7 @@ export function refresh(now) {
 }
 
 const modelKey = (r) => `${r.agent}\n${r.model}`;
+const homeOf = (r) => `${r.agent}\n${r.home ?? ""}`;
 const segmentsOf = (path) => (path === "" ? [""] : /^\/(Users|home)\/[^/]+$|^\/root$/.test(path) ? ["~"] : path.split("/").filter(Boolean));
 
 function bundle(result, now) {
@@ -138,22 +139,30 @@ function bundle(result, now) {
   const spent = new Map();
   const paths = new Set();
   const today = dayOf(now);
-  const daily = new Map();
-  const first = {};
+  const homes = new Map();
   const upTo = (day) => (day > today ? today : day);
-  const seen = (agent, day) => {
-    if (!first[agent] || day < first[agent]) first[agent] = day;
+  const homeAt = (r) => {
+    const key = homeOf(r);
+    if (!homes.has(key)) homes.set(key, { key, agent: r.agent, home: r.home ?? "", names: [], older: null, first: null, daily: new Map() });
+    return homes.get(key);
   };
-  const project = (range, path) => {
-    if (!range.has(path)) range.set(path, { path, seconds: 0, input: 0, uncached: 0, output: 0, models: new Map() });
-    return range.get(path);
+  for (const h of result.homes ?? []) Object.assign(homeAt(h), { names: h.names, older: h.older });
+  const seen = (r, day) => {
+    const h = homeAt(r);
+    if (!h.first || day < h.first) h.first = day;
+    return h;
+  };
+  const project = (range, r) => {
+    const key = `${homeOf(r)}\n${r.project}`;
+    if (!range.has(key)) range.set(key, { path: r.project, home: homeOf(r), seconds: 0, input: 0, uncached: 0, output: 0, models: new Map() });
+    return range.get(key);
   };
   for (const r of rows) {
     const key = modelKey(r);
     if (r.cost !== null) spent.set(key, (spent.get(key) ?? 0) + r.cost);
     paths.add(r.project);
     const on = upTo(r.day);
-    seen(r.agent, on);
+    const { daily } = seen(r, on);
     if (!daily.has(on)) daily.set(on, new Map());
     const day = daily.get(on);
     if (!day.has(key)) day.set(key, { cost: 0, tokens: 0, priced: false, unpriced: false });
@@ -166,7 +175,7 @@ function bundle(result, now) {
     }
     froms.forEach((from, i) => {
       if (r.day < from) return;
-      const p = project(ranges[i], r.project);
+      const p = project(ranges[i], r);
       p.uncached += r.input;
       p.input += r.input + r.cacheRead + r.cacheWrite + r.cacheWriteLong;
       p.output += r.output;
@@ -181,12 +190,14 @@ function bundle(result, now) {
   }
   for (const t of result.time) {
     paths.add(t.project);
-    seen(t.agent, upTo(t.day));
+    seen(t, upTo(t.day));
     froms.forEach((from, i) => {
-      if (t.day >= from) project(ranges[i], t.project).seconds += t.seconds;
+      if (t.day >= from) project(ranges[i], t).seconds += t.seconds;
     });
   }
-  return { today, spent, paths, daily, first, ranges: Object.fromEntries(RANGES.map((days, i) => [days, ranges[i]])) };
+  const first = {};
+  for (const h of homes.values()) if (h.first && (!first[h.agent] || h.first < first[h.agent])) first[h.agent] = h.first;
+  return { today, spent, paths, homes, first, ranges: Object.fromEntries(RANGES.map((days, i) => [days, ranges[i]])) };
 }
 
 function common(a, b) {
@@ -306,40 +317,86 @@ function noticesOf(list, extra, now) {
 
 const byCost = (a, b) => b.cost - a.cost || a.unpriced - b.unpriced || (a.key < b.key ? -1 : 1);
 
-function projectsOf(list, days) {
-  const key = `${history.version}|${days}|${JSON.stringify(list)}`;
+const plain = (path) => path.replace(/\/+/g, "/").replace(/(.)\/$/, "$1");
+const tilde = (path) => path.replace(/^(\/(Users|home)\/[^/]+|\/root)(?=\/|$)/, "~");
+
+export const ownerIdOf = (a) => {
+  const ref = accountKey(a);
+  return ref ? `account-${hashOf(ref)}` : null;
+};
+
+export function accountOf(a) {
+  const plan = a.plan ?? a.kept?.plan ?? null;
+  return { name: accountName(a), label: ownLabel(a, plan), plan, signedIn: true, machine: null };
+}
+
+function ownersOf(accounts) {
+  const owners = new Map();
+  for (const e of accounts ?? []) {
+    const id = ownerIdOf(e.a);
+    if (!id) continue;
+    const owner = { id, agent: e.a.agent, machines: new Set((e.folders ?? []).map((f) => f.key)), account: accountOf(e.a) };
+    for (const f of e.folders ?? []) owners.set(`${f.key}\n${f.agent}\n${plain(f.folder)}`, owner);
+  }
+  return owners;
+}
+
+const signature = (owners) => JSON.stringify([...owners].map(([k, o]) => [k, o.id, o.account]));
+
+function ownerOf(owners, machine, name, h) {
+  for (const path of [h.home, ...h.names]) {
+    const owner = owners.get(`${machine}\n${h.agent}\n${plain(path)}`);
+    if (owner) return owner;
+  }
+  return { id: `folder-${hashOf(`${machine}\n${h.key}`)}`, agent: h.agent, machines: new Set([machine]), account: { name: appOf({ agent: h.agent }), label: h.home ? tilde(h.home) : null, plan: null, signedIn: false, machine: name } };
+}
+
+const tally = (o) => ({ ...o, seconds: 0, input: 0, uncached: 0, output: 0, cost: 0, unpriced: false, models: new Map() });
+const byName = (a, b) => b.cost - a.cost || b.seconds - a.seconds || (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1);
+const byAccount = (a, b) => b.cost - a.cost || b.seconds - a.seconds || (a.id < b.id ? -1 : 1);
+const ranked = (q) => ({ ...q, models: [...q.models.values()].sort(byCost) });
+
+function projectsOf(list, days, accounts) {
+  const owners = ownersOf(accounts);
+  const key = `${history.version}|${days}|${JSON.stringify(list)}|${signature(owners)}`;
   if (memo.key === key) return memo.value;
-  const sources = list.map((m) => [keyOf(m.name), history.machines.get(keyOf(m.name))]).filter(([, s]) => s?.result);
+  const sources = list.map((m) => [keyOf(m.name), history.machines.get(keyOf(m.name)), m.name]).filter(([, s]) => s?.result);
   const ids = identify(sources.flatMap(([machine, s]) => [...s.bundle.paths].map((path) => ({ machine, path }))));
   const slots = colorSlots(sources.map(([, s]) => s.bundle.spent));
   const projects = new Map();
+  const groups = new Map();
   const unpriced = new Map();
-  for (const [machine, s] of sources) {
+  const add = (q, p) => {
+    q.seconds += p.seconds;
+    q.input += p.input;
+    q.uncached += p.uncached;
+    q.output += p.output;
+    for (const m of p.models.values()) {
+      if (!q.models.has(m.key)) q.models.set(m.key, { key: m.key, agent: m.agent, model: m.model, cost: 0, priced: false, unpriced: false, slot: slots.get(m.key) ?? OTHER });
+      const mm = q.models.get(m.key);
+      mm.cost += m.cost;
+      q.cost += m.cost;
+      mm.priced ||= m.priced;
+      if (!m.unpriced) continue;
+      mm.unpriced = true;
+      q.unpriced = true;
+      unpriced.set(m.key, { kind: "unpriced", agent: m.agent, model: m.model });
+    }
+  };
+  for (const [machine, s, where] of sources) {
     for (const p of s.bundle.ranges[days]?.values() ?? []) {
       const { id, name } = ids.get(`${machine}\n${p.path}`);
-      if (!projects.has(id)) projects.set(id, { id, name, seconds: 0, input: 0, uncached: 0, output: 0, cost: 0, unpriced: false, models: new Map() });
-      const q = projects.get(id);
-      q.seconds += p.seconds;
-      q.input += p.input;
-      q.uncached += p.uncached;
-      q.output += p.output;
-      for (const m of p.models.values()) {
-        if (!q.models.has(m.key)) q.models.set(m.key, { key: m.key, agent: m.agent, model: m.model, cost: 0, priced: false, unpriced: false, slot: slots.get(m.key) ?? OTHER });
-        const mm = q.models.get(m.key);
-        mm.cost += m.cost;
-        q.cost += m.cost;
-        mm.priced ||= m.priced;
-        if (!m.unpriced) continue;
-        mm.unpriced = true;
-        q.unpriced = true;
-        unpriced.set(m.key, { kind: "unpriced", agent: m.agent, model: m.model });
-      }
+      const owner = ownerOf(owners, machine, where, s.bundle.homes.get(p.home));
+      if (!groups.has(owner.id)) groups.set(owner.id, { ...tally({ id: owner.id, agent: owner.agent, account: owner.account }), projects: new Map() });
+      const g = groups.get(owner.id);
+      if (!projects.has(id)) projects.set(id, tally({ id, name }));
+      if (!g.projects.has(id)) g.projects.set(id, tally({ id, name }));
+      for (const q of [projects.get(id), g, g.projects.get(id)]) add(q, p);
     }
   }
-  const ranked = [...projects.values()]
-    .map((p) => ({ ...p, models: [...p.models.values()].sort(byCost) }))
-    .sort((a, b) => b.cost - a.cost || b.seconds - a.seconds || (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
-  const value = { projects: ranked, top: ranked[0]?.cost ?? 0, read: sources.length > 0, unpriced: [...unpriced.values()] };
+  const all = [...projects.values()].map(ranked).sort(byName);
+  const owned = [...groups.values()].map((g) => ({ ...ranked(g), projects: [...g.projects.values()].map(ranked).sort(byName) })).sort(byAccount);
+  const value = { projects: all, accounts: owned, top: all[0]?.cost ?? 0, read: sources.length > 0, unpriced: [...unpriced.values()] };
   memo.key = key;
   memo.value = value;
   return value;
@@ -347,14 +404,14 @@ function projectsOf(list, days) {
 
 const told = { key: null, base: null, value: null };
 
-export function summarize(list, days, now = null) {
-  const base = projectsOf(list, days);
+export function summarize(list, days, now = null, accounts = []) {
+  const base = projectsOf(list, days, accounts);
   const key = `${history.version}|${now === null ? "" : Math.floor(now / 60_000)}|${JSON.stringify(list)}`;
   if (told.key === key && told.base === base) return told.value;
   const busy = readable(list).filter((m) => reading(history.machines.get(keyOf(m.name)), now)).map((m) => m.name);
   const notices = noticesOf(list, base.unpriced, now);
   const complete = notices.every((n) => !PARTIAL.has(n.kind));
-  const value = { projects: base.projects, top: base.top, read: base.read, complete, busy, notices };
+  const value = { projects: base.projects, accounts: base.accounts, top: base.top, read: base.read, complete, busy, notices };
   Object.assign(told, { key, base, value });
   return value;
 }
@@ -372,12 +429,12 @@ export function back(day, n) {
 const slotRank = (slot) => (slot === OTHER ? Infinity : slot);
 const counts = (chartAgent, agent) => chartAgent === null || chartAgent === agent;
 
-function merged(sources, ext, slots, rangeStart) {
+function merged(dailies, ext, slots, rangeStart) {
   const daily = new Map();
   const models = new Map();
-  for (const [, s] of sources) {
+  for (const from of dailies) {
     for (const day of ext) {
-      const src = s.bundle.daily.get(day);
+      const src = from.get(day);
       if (!src) continue;
       if (!daily.has(day)) daily.set(day, new Map());
       const into = daily.get(day);
@@ -472,27 +529,70 @@ function readOf(result, agent) {
   return a.older === true ? "older" : a.older === false ? "none" : "unsure";
 }
 
-export function trends(list, days) {
-  const key = `${history.version}|${days}|${JSON.stringify(list)}`;
+function recordsOf(firsts, sure, start, range, today) {
+  const kept = firsts.filter((f) => f.day || f.read === "older");
+  const known = kept.some((f) => f.read === "older") ? start : kept.reduce((a, f) => (a === null || f.day < a ? f.day : a), null);
+  const marks = kept.filter((f) => f.read === "none" && f.day > range[0] && f.day <= today)
+    .map((f) => ({ day: f.day, machine: f.machine, at: range.indexOf(f.day) }))
+    .sort((a, b) => a.at - b.at || ((a.machine ?? "") < (b.machine ?? "") ? -1 : 1));
+  return { known: known ?? start, basis: sure ? "record" : "unread", marks };
+}
+
+const homeRead = (result, h) => (pendingOf(result) || typeof h.older !== "boolean" ? "unsure" : h.older ? "older" : "none");
+
+function machineFirsts(parts) {
+  const on = new Map();
+  for (const { key, machine, s, h } of parts) {
+    if (!on.has(key)) on.set(key, { machine, day: null, reads: [] });
+    const f = on.get(key);
+    if (h.first && (!f.day || h.first < f.day)) f.day = h.first;
+    f.reads.push(homeRead(s.result, h));
+  }
+  return [...on.values()].map(({ machine, day, reads }) => ({ machine, day, read: reads.includes("older") ? "older" : reads.includes("unsure") ? "unsure" : "none" }));
+}
+
+function accountCharts(sources, owners, unread, ext, range, today, start, slots) {
+  const groups = new Map();
+  for (const [name, s] of sources) {
+    for (const h of s.bundle.homes.values()) {
+      const owner = ownerOf(owners, keyOf(name), name, h);
+      if (!groups.has(owner.id)) groups.set(owner.id, { owner, parts: [] });
+      groups.get(owner.id).parts.push({ key: keyOf(name), machine: name, s, h });
+    }
+  }
+  const charts = [];
+  for (const { owner, parts } of groups.values()) {
+    const { daily, models } = merged(parts.map((p) => p.h.daily), ext, slots, range[0]);
+    const firsts = machineFirsts(parts);
+    const sure = firsts.every((f) => f.read !== "unsure") && ![...owner.machines].some((key) => unread.has(key));
+    const r = owner.agent === DELETES_RECORDS ? recordsOf(firsts, sure, start, range, today) : { known: start, basis: "record", marks: [] };
+    const chart = chartOf(null, models, daily, ext, range, today, r.known, r.basis, start, r.marks);
+    if (chart) charts.push({ ...chart, id: owner.id, agent: owner.agent, account: owner.account });
+  }
+  return charts.sort((a, b) => b.cost - a.cost || b.tokens - a.tokens || (a.id < b.id ? -1 : 1));
+}
+
+export function trends(list, days, accounts = []) {
+  const owners = ownersOf(accounts);
+  const key = `${history.version}|${days}|${JSON.stringify(list)}|${signature(owners)}`;
   if (trendMemo.key === key) return trendMemo.value;
   const sources = list.map((m) => [m.name, history.machines.get(keyOf(m.name))]).filter(([, s]) => s?.result);
   const today = sources.reduce((a, [, s]) => (s.bundle.today > a ? s.bundle.today : a), "");
-  let value = { today, days: [], charts: [] };
+  let value = { today, days: [], charts: [], accounts: [] };
   if (sources.length) {
     const start = back(today, DAYS - 1);
     const range = Array.from({ length: days }, (_, i) => back(today, days - 1 - i));
     const ext = [...Array.from({ length: AVERAGE - 1 }, (_, i) => back(range[0], AVERAGE - 1 - i)).filter((d) => d >= start), ...range];
-    const { daily, models } = merged(sources, ext, colorSlots(sources.map(([, s]) => s.bundle.spent)), range[0]);
-    const firsts = sources.map(([machine, s]) => ({ machine, day: s.bundle.first[DELETES_RECORDS], read: readOf(s.result, DELETES_RECORDS) })).filter((f) => f.day || f.read === "older");
-    const claudeKnown = firsts.some((f) => f.read === "older") ? start : firsts.reduce((a, f) => (a === null || f.day < a ? f.day : a), null);
-    const claudeBasis = list.every((m) => readOf(history.machines.get(keyOf(m.name))?.result, DELETES_RECORDS) !== "unsure") ? "record" : "unread";
-    const claudeMarks = firsts.filter((f) => f.read === "none" && f.day > range[0] && f.day <= today)
-      .map((f) => ({ day: f.day, machine: f.machine, at: range.indexOf(f.day) }))
-      .sort((a, b) => a.at - b.at || ((a.machine ?? "") < (b.machine ?? "") ? -1 : 1));
-    const knownOf = (agent) => ((agent === null || agent === DELETES_RECORDS) && claudeKnown ? claudeKnown : start);
-    const marksOf = (agent) => (agent === null || agent === DELETES_RECORDS ? claudeMarks : []);
-    const charts = [null, ...AGENT_ORDER].map((a) => chartOf(a, models, daily, ext, range, today, knownOf(a), claudeBasis, start, marksOf(a))).filter(Boolean);
-    value = { today, days: range, charts };
+    const slots = colorSlots(sources.map(([, s]) => s.bundle.spent));
+    const { daily, models } = merged(sources.flatMap(([, s]) => [...s.bundle.homes.values()].map((h) => h.daily)), ext, slots, range[0]);
+    const firsts = sources.map(([machine, s]) => ({ machine, day: s.bundle.first[DELETES_RECORDS], read: readOf(s.result, DELETES_RECORDS) }));
+    const sure = list.every((m) => readOf(history.machines.get(keyOf(m.name))?.result, DELETES_RECORDS) !== "unsure");
+    const claude = recordsOf(firsts, sure, start, range, today);
+    const knownOf = (agent) => (agent === null || agent === DELETES_RECORDS ? claude.known : start);
+    const marksOf = (agent) => (agent === null || agent === DELETES_RECORDS ? claude.marks : []);
+    const charts = [null, ...AGENT_ORDER].map((a) => chartOf(a, models, daily, ext, range, today, knownOf(a), claude.basis, start, marksOf(a))).filter(Boolean);
+    const unread = new Set(list.map((m) => keyOf(m.name)).filter((key) => !history.machines.get(key)?.result));
+    value = { today, days: range, charts, accounts: accountCharts(sources, owners, unread, ext, range, today, start, slots) };
   }
   trendMemo.key = key;
   trendMemo.value = value;

@@ -14,8 +14,12 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 
-VERSION = 3
-STATE = 5
+VERSION = 4
+STATE = 6
+KEPT = 5
+GROWN = (("msgs", (("home", "TEXT"), ("seq", "INTEGER"))), ("spans", (("home", "TEXT"), ("seq", "INTEGER"))), ("files", (("seq", "INTEGER"),)))
+CLAUDE_SUBS = ("projects",)
+CODEX_SUBS = ("sessions", "archived_sessions")
 IDLE_S = 300
 COMMIT_S = 2.0
 OUTPUT = threading.Lock()
@@ -27,20 +31,22 @@ CWD_KEY = b'"cwd":"'
 STRING = re.compile(rb'((?:[^"\\]|\\.)*)"')
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, agent TEXT, size INTEGER, mtime REAL, ino INTEGER, offset INTEGER, state TEXT, root TEXT);
+CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, agent TEXT, size INTEGER, mtime REAL, ino INTEGER, offset INTEGER, state TEXT, root TEXT, seq INTEGER);
 CREATE TABLE IF NOT EXISTS msgs (key TEXT PRIMARY KEY, fid TEXT, agent TEXT, ts REAL, cwd TEXT, model TEXT, input INTEGER, output INTEGER,
-  cache_read INTEGER, cache_write INTEGER, cache_write_long INTEGER, prompt INTEGER, cost REAL);
+  cache_read INTEGER, cache_write INTEGER, cache_write_long INTEGER, prompt INTEGER, cost REAL, home TEXT, seq INTEGER);
 CREATE INDEX IF NOT EXISTS msgs_ts ON msgs (ts);
 CREATE INDEX IF NOT EXISTS msgs_agent_ts ON msgs (agent, ts);
-CREATE TABLE IF NOT EXISTS spans (fid TEXT, start REAL, end REAL, agent TEXT, cwd TEXT, PRIMARY KEY (fid, start));
+CREATE INDEX IF NOT EXISTS msgs_home_ts ON msgs (home, ts);
+CREATE TABLE IF NOT EXISTS spans (fid TEXT, start REAL, end REAL, agent TEXT, cwd TEXT, home TEXT, seq INTEGER, PRIMARY KEY (fid, start));
 CREATE INDEX IF NOT EXISTS spans_end ON spans (end);
 CREATE TABLE IF NOT EXISTS links (fid TEXT, other TEXT, PRIMARY KEY (fid, other));
 CREATE TABLE IF NOT EXISTS roots (cwd TEXT PRIMARY KEY, project TEXT, repo INTEGER);
 """
 UPSERT = """
-INSERT INTO msgs (key, fid, agent, ts, cwd, model, input, output, cache_read, cache_write, cache_write_long, prompt, cost)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (key) DO UPDATE SET agent = excluded.agent, ts = excluded.ts, cwd = excluded.cwd, model = excluded.model,
+INSERT INTO msgs (key, fid, agent, home, seq, ts, cwd, model, input, output, cache_read, cache_write, cache_write_long, prompt, cost)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (key) DO UPDATE SET agent = excluded.agent, ts = excluded.ts,
+  home = CASE WHEN excluded.seq >= COALESCE(seq, -1) THEN excluded.home ELSE home END, seq = MAX(excluded.seq, COALESCE(seq, -1)), cwd = excluded.cwd, model = excluded.model,
   input = excluded.input, output = excluded.output, cache_read = excluded.cache_read, cache_write = excluded.cache_write,
   cache_write_long = excluded.cache_write_long, prompt = excluded.prompt, cost = excluded.cost
 """
@@ -91,7 +97,19 @@ class Scan:
         self.pending = 0
         self.fid = None
         self.agent = None
-        self.known = {r[0]: r[1:] for r in db.execute("SELECT id, size, mtime, ino, offset, state FROM files")}
+        self.home = None
+        self.seq = 0
+        self.known = {r[0]: r[1:] for r in db.execute("SELECT id, size, mtime, ino, offset, state, seq FROM files")}
+        saved = db.execute("SELECT value FROM meta WHERE key = 'seq'").fetchone()
+        self.last = max([int(saved[0]) if saved else 0] + [r[5] for r in self.known.values() if r[5] is not None])
+
+    def number(self, fid):
+        row = self.known.get(fid)
+        if row and row[5] is not None:
+            return row[5]
+        self.last += 1
+        self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('seq', ?)", (str(self.last),))
+        return self.last
 
     def tick(self):
         if time.monotonic() - self.committed >= COMMIT_S:
@@ -102,7 +120,7 @@ class Scan:
         return time.monotonic() >= self.deadline
 
     def upsert(self, key, ts, cwd, model, figures, prompt, cost=None):
-        self.db.execute(UPSERT, (key, self.fid, self.agent, ts, cwd, model) + tuple(figures) + (prompt, cost))
+        self.db.execute(UPSERT, (key, self.fid, self.agent, self.home, self.seq, ts, cwd, model) + tuple(figures) + (prompt, cost))
 
     def shared(self, key):
         row = self.db.execute("SELECT fid FROM msgs WHERE key = ?", (key,)).fetchone()
@@ -114,7 +132,8 @@ class Scan:
 
     def flush(self, span):
         if span and span[1] > span[0]:
-            self.db.execute("INSERT OR REPLACE INTO spans (fid, start, end, agent, cwd) VALUES (?, ?, ?, ?, ?)", (self.fid, span[0], span[1], self.agent, span[2]))
+            self.db.execute("INSERT OR REPLACE INTO spans (fid, start, end, agent, home, seq, cwd) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (self.fid, span[0], span[1], self.agent, self.home, self.seq, span[2]))
 
     def step(self, state, ts, cwd):
         prev = state.get("prev")
@@ -131,10 +150,10 @@ class Scan:
             self.flush(span)
             state["span"] = [prev, ts, cwd]
 
-    def save(self, fid, agent, size, mtime, ino, offset, state, root=None):
-        self.known[fid] = (size, mtime, ino, offset, state)
-        self.db.execute("INSERT OR REPLACE INTO files (id, agent, size, mtime, ino, offset, state, root) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        (fid, agent, size, mtime, ino, offset, state, root))
+    def save(self, fid, agent, size, mtime, ino, offset, state, root=None, seq=0):
+        self.known[fid] = (size, mtime, ino, offset, state, seq)
+        self.db.execute("INSERT OR REPLACE INTO files (id, agent, size, mtime, ino, offset, state, root, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (fid, agent, size, mtime, ino, offset, state, root, seq))
 
     def file(self, agent, path, st, reader, root):
         fid = digest(path)
@@ -144,7 +163,7 @@ class Scan:
         if self.out_of_time():
             self.pending += 1
             return
-        self.fid, self.agent = fid, agent
+        self.fid, self.agent, self.seq = fid, agent, self.number(fid)
         fresh = not row or row[2] != st.st_ino or st.st_size < row[3]
         if fresh:
             self.db.execute("DELETE FROM spans WHERE fid = ?", (fid,))
@@ -159,7 +178,7 @@ class Scan:
         self.flush(state.get("span"))
         self.files_read += 1
         self.bytes_read += offset - (0 if fresh else row[3])
-        self.save(fid, agent, st.st_size, st.st_mtime, st.st_ino, offset, json.dumps(state), root)
+        self.save(fid, agent, st.st_size, st.st_mtime, st.st_ino, offset, json.dumps(state), root, self.seq)
         self.tick()
 
 
@@ -354,50 +373,68 @@ def homes(home, base, env, failed):
         failed.append(os.path.realpath(home))
     if os.environ.get(env):
         found.append(os.environ[env])
-    unique = []
+    unique = {}
     for path in found:
         real = os.path.realpath(path)
-        if real not in unique and present(real, failed):
-            unique.append(real)
-    return unique
+        if real in unique:
+            if path not in unique[real]:
+                unique[real].append(path)
+        elif present(real, failed):
+            unique[real] = [path]
+    return list(unique.items())
 
 
 def saved_older(db, agent, since):
     return db.execute("SELECT 1 FROM msgs WHERE agent = ? AND ts < ? LIMIT 1", (agent, since)).fetchone() is not None
 
 
-def scan_logs(scan, agent, roots, keep, reader, since, failed):
+def home_older(db, agent, since, home):
+    return db.execute("SELECT 1 FROM msgs WHERE home IS ? AND ts < ? AND agent = ? LIMIT 1", (home or None, since, agent)).fetchone() is not None
+
+
+def scan_logs(scan, agent, homes, subs, keep, reader, since, failed):
     seen = 0
     aged = False
     listed = set()
     full = set()
-    for root in roots:
-        missed = []
-        if not present(root, missed):
-            failed.extend(missed)
-            continue
-        place = digest(root)
-        for path, st in walk(root, keep, missed):
-            seen += 1
-            fid = digest(path)
-            listed.add(fid)
-            if st.st_mtime < since:
-                aged = True
+    found = []
+    for home, names in homes:
+        scan.home = home
+        home_aged = False
+        lost = False
+        for root in (os.path.join(home, sub) for sub in subs):
+            missed = []
+            if not present(root, missed):
+                failed.extend(missed)
+                lost = lost or bool(missed)
                 continue
-            try:
-                scan.file(agent, path, st, reader, place)
-            except OSError:
-                failed.append(path)
-        failed.extend(missed)
-        if not missed:
-            full.add(place)
+            place = digest(root)
+            for path, st in walk(root, keep, missed):
+                seen += 1
+                fid = digest(path)
+                listed.add(fid)
+                if st.st_mtime < since:
+                    aged = home_aged = True
+                    continue
+                try:
+                    scan.file(agent, path, st, reader, place)
+                except OSError:
+                    failed.append(path)
+                    lost = True
+            failed.extend(missed)
+            if missed:
+                lost = True
+            else:
+                full.add(place)
+        older = home_aged or home_older(scan.db, agent, since, home)
+        found.append({"agent": agent, "home": home, "names": names, "older": True if older else None if lost else False})
     rows = scan.db.execute("SELECT id, mtime, root FROM files WHERE agent = ?", (agent,))
     gone = [(fid,) for (fid, mtime, place) in rows if fid not in listed and mtime >= since and place in full]
     scan.db.executemany("DELETE FROM files WHERE id = ?", gone)
     older = aged or saved_older(scan.db, agent, since)
     if failed:
-        return dict(unreadable(failed, seen), files=seen, older=True if older else None)
-    return {"status": "found" if seen else "none", "files": seen, "older": older}
+        return dict(unreadable(failed, seen), files=seen, older=True if older else None), found
+    return {"status": "found" if seen else "none", "files": seen, "older": older}, found
 
 
 def snapshot(path, work):
@@ -428,8 +465,12 @@ def opencode_message(raw):
     return model if isinstance(model, str) and model else UNKNOWN_MODEL, figures, float(cost) if recorded else None
 
 
+def opencode_home(data_home):
+    return os.path.join(os.path.realpath(data_home), "opencode")
+
+
 def scan_opencode(scan, data_home, work):
-    path = os.path.join(os.path.realpath(data_home), "opencode", "opencode.db")
+    path = os.path.join(opencode_home(data_home), "opencode.db")
     try:
         os.stat(path)
     except FileNotFoundError:
@@ -463,6 +504,8 @@ def scan_opencode(scan, data_home, work):
         sessions = {}
         counted = 0
         scan.agent = "opencode"
+        scan.home = opencode_home(data_home)
+        scan.seq = 0
         for mid, sid, kind, created, updated, raw, folder in rows:
             if not isinstance(created, (int, float)) or not isinstance(updated, (int, float)):
                 continue
@@ -594,22 +637,22 @@ def figures(db, since, limits, resolve):
     for (model,) in db.execute("SELECT DISTINCT model FROM msgs WHERE ts >= ?", (since,)).fetchall():
         if normal(model) in limits:
             db.execute("INSERT INTO temp.limits VALUES (?, ?)", (model, limits[normal(model)]))
-    query = ("SELECT date(m.ts, 'unixepoch', 'localtime'), m.agent, m.cwd, m.model, m.cost IS NOT NULL, l.tokens IS NOT NULL AND m.prompt > l.tokens, "
+    query = ("SELECT date(m.ts, 'unixepoch', 'localtime'), m.agent, m.home, m.cwd, m.model, m.cost IS NOT NULL, l.tokens IS NOT NULL AND m.prompt > l.tokens, "
              "SUM(m.input), SUM(m.output), SUM(m.cache_read), SUM(m.cache_write), SUM(m.cache_write_long), COUNT(*), SUM(m.cost) "
-             "FROM msgs m LEFT JOIN temp.limits l ON l.model = m.model WHERE m.ts >= ? GROUP BY 1, 2, 3, 4, 5, 6")
+             "FROM msgs m LEFT JOIN temp.limits l ON l.model = m.model WHERE m.ts >= ? GROUP BY 1, 2, 3, 4, 5, 6, 7")
     rows = db.execute(query, (since,)).fetchall()
-    resolve.warm(r[2] for r in rows)
+    resolve.warm(r[3] for r in rows)
     merged = {}
-    for day, agent, cwd, model, recorded, long, tin, tout, tread, write, write_long, n, cost in rows:
+    for day, agent, home, cwd, model, recorded, long, tin, tout, tread, write, write_long, n, cost in rows:
         name = model + " (long)" if long else model
-        key = (day, agent, resolve(cwd), name, recorded)
-        row = merged.setdefault(key, {"day": day, "agent": agent, "project": key[2], "model": name, "input": 0, "output": 0, "cacheRead": 0,
+        key = (day, agent, home or "", resolve(cwd), name, recorded)
+        row = merged.setdefault(key, {"day": day, "agent": agent, "home": key[2], "project": key[3], "model": name, "input": 0, "output": 0, "cacheRead": 0,
                                       "cacheWrite": 0, "cacheWriteLong": 0, "messages": 0, "recordedCost": 0.0 if recorded else None})
         for field, value in (("input", tin), ("output", tout), ("cacheRead", tread), ("cacheWrite", write), ("cacheWriteLong", write_long), ("messages", n)):
             row[field] += value
         if recorded:
             row["recordedCost"] = round(row["recordedCost"] + cost, 6)
-    return sorted(merged.values(), key=lambda r: (r["day"], r["agent"], r["project"], r["model"], r["recordedCost"] is None))
+    return sorted(merged.values(), key=lambda r: (r["day"], r["agent"], r["home"], r["project"], r["model"], r["recordedCost"] is None))
 
 
 def by_day(start, end):
@@ -636,21 +679,48 @@ def worktime(db, since, resolve):
             parents[max(a, b)] = min(a, b)
 
     groups = {}
-    for fid, start, end, agent, cwd in db.execute("SELECT fid, start, end, agent, cwd FROM spans WHERE end > ?", (since,)):
-        groups.setdefault(root(fid), []).append((max(start, since), end, agent, cwd))
-    resolve.warm(span[3] for spans in groups.values() for span in spans)
+    for fid, start, end, agent, home, seq, cwd in db.execute("SELECT fid, start, end, agent, home, seq, cwd FROM spans WHERE end > ?", (since,)):
+        groups.setdefault(root(fid), []).append((max(start, since), -(-1 if seq is None else seq), end, agent, home or "", cwd))
+    resolve.warm(span[5] for spans in groups.values() for span in spans)
     totals = {}
     for spans in groups.values():
         spans.sort()
         covered = float("-inf")
-        for start, end, agent, cwd in spans:
+        for start, _, end, agent, home, cwd in spans:
             if end <= covered:
                 continue
             start, covered = max(start, covered), end
             for day, secs in by_day(start, end):
-                key = (day, agent, resolve(cwd))
+                key = (day, agent, home, resolve(cwd))
                 totals[key] = totals.get(key, 0.0) + secs
-    return [{"day": d, "agent": a, "project": p, "seconds": round(s, 1)} for (d, a, p), s in sorted(totals.items())]
+    return [{"day": d, "agent": a, "home": h, "project": p, "seconds": round(s, 1)} for (d, a, h, p), s in sorted(totals.items())]
+
+
+def grow(db):
+    for table, columns in GROWN:
+        have = {r[1] for r in db.execute("PRAGMA table_info(%s)" % table)}
+        for name, kind in columns:
+            if name not in have:
+                db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, name, kind))
+
+
+def place_saved(db, places, opencode):
+    db.execute("UPDATE files SET seq = rowid WHERE seq IS NULL")
+    for root, home in places:
+        for table in ("msgs", "spans"):
+            db.execute("UPDATE %s SET home = ?, seq = (SELECT seq FROM files WHERE id = %s.fid) WHERE home IS NULL AND fid IN (SELECT id FROM files WHERE root = ?)"
+                       % (table, table), (home, root))
+    for table in ("msgs", "spans"):
+        db.execute("UPDATE %s SET home = ?, seq = 0 WHERE home IS NULL AND agent = 'opencode'" % table, (opencode,))
+    roots = [root for root, _ in places]
+    unplaced = " AND root NOT IN (%s)" % ",".join("?" * len(roots)) if roots else ""
+    db.execute("UPDATE files SET ino = -1 WHERE agent IN ('claude', 'codex')" + unplaced, roots)
+
+
+def unlisted(db, since, found):
+    listed = {(h["agent"], h["home"]) for h in found}
+    rows = db.execute("SELECT agent, COALESCE(home, '') FROM msgs WHERE ts >= ? UNION SELECT agent, COALESCE(home, '') FROM spans WHERE end > ?", (since, since))
+    return [{"agent": agent, "home": place, "names": [], "older": home_older(db, agent, since, place)} for agent, place in sorted(set(rows) - listed)]
 
 
 def arguments(argv):
@@ -721,21 +791,32 @@ def main(argv):
     db.execute("PRAGMA journal_mode = WAL")
     db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
     known = db.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
-    if known and known[0] != str(STATE):
+    if known and known[0] not in (str(STATE), str(KEPT)):
         db.executescript("".join("DROP TABLE IF EXISTS %s;" % t for t in ("files", "msgs", "spans", "groups", "links", "roots")))
+    upgrading = bool(known) and known[0] == str(KEPT)
+    if upgrading:
+        grow(db)
     db.executescript(SCHEMA)
-    db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)", (str(STATE),))
-    scan = Scan(db, budget)
     claude_failed, codex_failed = [], []
-    claude = [os.path.join(r, "projects") for r in homes(home, ".claude", "CLAUDE_CONFIG_DIR", claude_failed)]
-    codex = [os.path.join(r, sub) for r in homes(home, ".codex", "CODEX_HOME", codex_failed) for sub in ("sessions", "archived_sessions")]
-    agents = {
-        "claude": scan_logs(scan, "claude", claude, lambda n: n.endswith(".jsonl"), Claude, since, claude_failed),
-        "codex": scan_logs(scan, "codex", codex, lambda n: n.startswith("rollout-") and n.endswith(".jsonl"), Codex, since, codex_failed),
-        "opencode": scan_opencode(scan, os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), work),
-    }
+    claude = homes(home, ".claude", "CLAUDE_CONFIG_DIR", claude_failed)
+    codex = homes(home, ".codex", "CODEX_HOME", codex_failed)
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    if upgrading:
+        place_saved(db, [(digest(os.path.join(h, sub)), h) for found, subs in ((claude, CLAUDE_SUBS), (codex, CODEX_SUBS)) for h, _ in found for sub in subs], opencode_home(data_home))
+    db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)", (str(STATE),))
+    db.commit()
+    scan = Scan(db, budget)
+    agents = {}
+    agents["claude"], claude_homes = scan_logs(scan, "claude", claude, CLAUDE_SUBS, lambda n: n.endswith(".jsonl"), Claude, since, claude_failed)
+    agents["codex"], codex_homes = scan_logs(scan, "codex", codex, CODEX_SUBS, lambda n: n.startswith("rollout-") and n.endswith(".jsonl"), Codex, since, codex_failed)
+    agents["opencode"] = scan_opencode(scan, data_home, work)
+    found = claude_homes + codex_homes
     if agents["opencode"]["status"] in ("found", "none"):
         agents["opencode"]["older"] = saved_older(db, "opencode", since)
+    if agents["opencode"]["status"] == "found":
+        place = opencode_home(data_home)
+        found.append({"agent": "opencode", "home": place, "names": [os.path.join(data_home, "opencode")], "older": home_older(db, "opencode", since, place)})
+    found += unlisted(db, since, found)
     db.commit()
     resolve = resolver(db, home)
     rows = figures(db, since, limits, resolve)
@@ -745,7 +826,7 @@ def main(argv):
     private_folder(os.path.dirname(cache))
     return {
         "version": VERSION, "ok": True, "host": socket.gethostname(), "since": start.strftime("%Y-%m-%d"),
-        "complete": scan.pending == 0 and all(a["status"] in ("found", "none") for a in agents.values()), "agents": agents, "rows": rows, "time": spent,
+        "complete": scan.pending == 0 and all(a["status"] in ("found", "none") for a in agents.values()), "agents": agents, "homes": found, "rows": rows, "time": spent,
         "stats": {"filesRead": scan.files_read, "bytesRead": scan.bytes_read, "pending": scan.pending, "ms": round((time.monotonic() - began) * 1000)},
     }
 

@@ -19,6 +19,12 @@ const number = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 export const keyOf = (name) => name ?? LOCAL;
 
+export function hashOf(text) {
+  let h = 0x811c9dc5;
+  for (const c of text) h = Math.imul(h ^ c.codePointAt(0), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+}
+
 export function machineList(listed) {
   const rest = (listed ?? []).filter((m) => m && typeof m.name === "string" && m.name !== "");
   const local = (listed ?? []).find((m) => m?.name == null);

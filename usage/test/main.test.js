@@ -184,7 +184,7 @@ const grok = (overrides = {}) => ({
 
 const SCANNER = "print('scan')\n";
 const FOUND = { claude: { status: "found", files: 1, older: false }, codex: { status: "none", files: 0 }, opencode: { status: "none" } };
-const scanned = (rows, time = [], extra = {}) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 3, ok: true, host: "box", since: "2026-09-01", complete: true, agents: FOUND, rows, time, stats: { filesRead: 1, bytesRead: 1, pending: 0, ms: 5 }, ...extra }) });
+const scanned = (rows, time = [], extra = {}) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 4, ok: true, host: "box", since: "2026-09-01", complete: true, agents: FOUND, homes: [], rows, time, stats: { filesRead: 1, bytesRead: 1, pending: 0, ms: 5 }, ...extra }) });
 const answer = (accounts) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", os: "Darwin" }, generatedAt: "x", accounts }) });
 
 let disk, writes, savesFail, unpaired, cut, cutCalls, scans, scanReplies, now, listed, calls, replies, store, isChecking, visible, realNow, look, colors, tree, resized, given, sharedStore, sharedWrites, overlays, commands, scrolled, area, sharedValues;
@@ -2295,20 +2295,192 @@ test("Limits shows one account found on several machines as one card naming each
   assert.deepEqual(flat(byId(view, "win-usage-local:a0-other0")), ["studio: Locked there."]);
 });
 
-test("Limits puts two cards in a row, and one in a narrow window", async () => {
+const columnsOf = (view) => byId(view, "win-cards").kids.map((col) => col.kids.map((c) => c.id));
+const short = (n) => claude({ folder: `/Users/m/.claude-${n}`, usage: { ok: true, limits: claude().usage.limits.slice(0, 2), credits: null } });
+const lone = () => codex({ usage: { ok: true, limitReached: false, limits: codex().usage.limits.slice(0, 1), credits: null } });
+
+test("Limits puts the cards in two columns, and one in a narrow window", async () => {
   replies[""] = answer([claude(), codex(), opencode()]);
   (await start()).view.render();
   const { view, cx } = openWin();
   pick(view, cx, "limits");
-  const rows = () => byId(view, "usage-window-rows").kids;
-  assert.deepEqual(rows().map((r) => r.kids.length), [2, 2]);
-  assert.equal(rows()[1].kids[1].id, null);
+  assert.equal(columnsOf(view).length, 2);
+  assert.equal(columnsOf(view).flat().length, 3);
   const before = cx.notified;
   call(view.render().node, "on_size_change")[1]({ width: 500, height: 400 }, cx);
   assert.equal(cx.notified, before + 1);
-  assert.deepEqual(rows().map((r) => r.kids.length), [1, 1, 1]);
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0", "win-usage-local:a1", "win-usage-local:a2"]]);
+  grows(byId(view, "win-col-0"));
   call(view.render().node, "on_size_change")[1]({ width: 480, height: 400 }, cx);
   assert.equal(cx.notified, before + 1);
+});
+
+test("Limits places each card in the column that is shortest so far, so a short third card sits under the short first one", async () => {
+  replies[""] = answer([short(1), claude(), lone()]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0", "win-usage-local:a2"], ["win-usage-local:a1"]]);
+});
+
+test("Limits starts the columns left to right in account order, and puts a card under the tall one once the other column grows past it", async () => {
+  replies[""] = answer([claude(), short(1), short(2), short(3)]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0", "win-usage-local:a3"], ["win-usage-local:a1", "win-usage-local:a2"]]);
+});
+
+const grows = (col) => {
+  assert.ok(call(col, "flex_1"));
+  assert.deepEqual(call(col, "min_w"), ["min_w", 0]);
+  assert.deepEqual(col.calls.filter(([k]) => /^p[xytrbl]?$/.test(k)), []);
+};
+
+for (const [name, accounts] of [["one account", [claude()]], ["an odd number of accounts", [claude(), codex(), opencode()]], ["an even number of accounts", [claude(), codex()]]]) {
+  test(`Limits gives each of the two columns an equal share of the width with ${name}, so every card has the same width`, async () => {
+    replies[""] = answer(accounts);
+    (await start()).view.render();
+    const { view, cx } = openWin();
+    pick(view, cx, "limits");
+    const cols = byId(view, "win-cards").kids;
+    assert.equal(cols.length, 2);
+    for (const col of cols) grows(col);
+    for (const card of cols.flatMap((c) => c.kids)) assert.deepEqual(card.calls.filter(([k]) => k.startsWith("flex") || k === "w" || k === "w_full"), []);
+  });
+}
+
+test("Limits puts a third card under the second when the second is the short one", async () => {
+  replies[""] = answer([claude(), short(1), lone()]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0"], ["win-usage-local:a1", "win-usage-local:a2"]]);
+});
+
+const third = (view) => columnsOf(view).findIndex((col) => col.includes("win-usage-local:a2"));
+
+test("Limits counts a reason line and a kept-figures line in a card's height, and keeps the placement as the reason's time moves on", async () => {
+  const { view: block, cx } = await start();
+  replies[""] = answer([short(1), short(2), lone()]);
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.equal(third(view), 0);
+  now += REFRESH_MS;
+  replies[""] = answer([
+    claude({ folder: "/Users/m/.claude-1", usage: { ok: false, error: "idle", message: "m", expiredAt: now - 3600_000 } }),
+    short(2),
+    lone(),
+  ]);
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  assert.ok(byId(view, "win-usage-local:a0-notice"));
+  assert.ok(byId(view, "win-usage-local:a0-kept"));
+  const placed = columnsOf(view);
+  assert.equal(third(view), 1);
+  const idle = flat(byId(view, "win-usage-local:a0-notice"));
+  now += 24 * 3600_000;
+  assert.notDeepEqual(flat(byId(view, "win-usage-local:a0-notice")), idle);
+  assert.deepEqual(columnsOf(view), placed);
+});
+
+test("Limits counts another machine's reason line in a merged card's height", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies[""] = answer([short(1), short(2), lone()]);
+  replies.studio = answer([claude({ name: ".claude-x", folder: "/x", email: short(1).email, usage: { ok: false, error: "keychain-locked", message: "Locked there." } })]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.ok(byId(view, "win-usage-local:a0-other0"));
+  assert.equal(third(view), 1);
+});
+
+const empty = (folder) => claude({ folder, usage: { ok: true, limits: [], credits: null } });
+const locked = (folder) => claude({ folder, plan: null, usage: { ok: false, error: "keychain-locked", message: "The keychain is locked." } });
+const gemini = (folder) => ({ agent: "gemini", name: "gemini", folder, label: "gem", email: `${folder.slice(1)}@example.com`, usage: { ok: true, limits: [], credits: null } });
+
+test("Limits counts the not-supported line of an agent the mod does not know in a card's height", async () => {
+  replies[""] = answer([locked("/a"), gemini("/g"), gemini("/h")]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.ok(byId(view, "win-usage-local:a0-notice"));
+  assert.equal(byId(view, "win-usage-local:a0-figures"), null);
+  assert.ok(byId(view, "win-usage-local:a1-notice"));
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0", "win-usage-local:a2"], ["win-usage-local:a1"]]);
+});
+
+test("Limits counts a reason line in a card's height when the card has no figures", async () => {
+  replies[""] = answer([locked("/a"), empty("/b"), gemini("/g")]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0"], ["win-usage-local:a1", "win-usage-local:a2"]]);
+});
+
+test("Limits counts the gap above an empty figures box in a card's height", async () => {
+  replies[""] = answer([empty("/a"), opencode({ email: null, usage: { ok: false, error: "token-rejected", message: "Rejected." } }), gemini("/g")]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.ok(byId(view, "win-usage-local:a0-figures"));
+  assert.equal(byId(view, "win-usage-local:a1-who"), null);
+  assert.ok(byId(view, "win-usage-local:a1-notice"));
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0"], ["win-usage-local:a1", "win-usage-local:a2"]]);
+});
+
+test("Limits counts the kept-figures line in a card's height", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies[""] = answer([short(1), short(2), lone()]);
+  replies.studio = answer([claude({ name: ".claude-x", folder: "/x", email: short(2).email, usage: { ok: false, error: "keychain-locked", message: "Locked there." } })]);
+  const { view: block, cx } = await start();
+  block.render();
+  const { view } = openWin();
+  pick(view, context(), "limits");
+  assert.ok(byId(view, "win-usage-local:a1-other0"));
+  assert.equal(third(view), 0);
+  now += REFRESH_MS;
+  replies[""] = answer([claude({ folder: "/Users/m/.claude-1", usage: { ok: false, error: "idle", message: "m", expiredAt: now - 3600_000 } }), short(2), lone()]);
+  call(byId(block, "usage-refresh"), "on_click")[1]({}, cx);
+  await cx.settle();
+  block.render();
+  assert.ok(byId(view, "win-usage-local:a0-notice"));
+  assert.ok(byId(view, "win-usage-local:a0-kept"));
+  assert.ok(byId(view, "win-usage-local:a1-other0"));
+  assert.equal(third(view), 1);
+});
+
+test("Limits counts a credits meter with its detail and note as taller than one credits line", async () => {
+  const credits = (folder, c) => claude({ folder, usage: { ok: true, limits: claude().usage.limits.slice(0, 2), credits: { ...claude().usage.credits, ...c } } });
+  replies[""] = answer([
+    credits("/a", { capped: true, usedPercent: 100, resetsAt: new Date(2026, 11, 20).toISOString() }),
+    credits("/b", { enabled: false, disabledReason: "out_of_credits" }),
+    lone(),
+  ]);
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  assert.equal(flat(byId(view, "win-usage-local:a0-credits")).length, 4);
+  assert.equal(flat(byId(view, "win-usage-local:a1-credits")).length, 2);
+  assert.equal(third(view), 1);
+});
+
+test("Limits keeps the placement between redraws while the figures stay the same, with the notices above the cards", async () => {
+  replies[""] = answer([short(1), claude(), lone()]);
+  listed = [{ name: null, layout: "ready" }, { name: "down", layout: "unavailable" }];
+  (await start()).view.render();
+  const { view, cx } = openWin();
+  pick(view, cx, "limits");
+  const first = columnsOf(view);
+  now += 60_000;
+  assert.deepEqual(columnsOf(view), first);
+  assert.deepEqual(columnsOf(view), [["win-usage-local:a0", "win-usage-local:a2"], ["win-usage-local:a1"]]);
+  const rows = byId(view, "usage-window-rows").kids;
+  assert.deepEqual(rows.map((r) => r.id), ["win-notices", "win-cards"]);
 });
 
 test("the window follows the shared figures while it is open", async () => {
@@ -2338,8 +2510,8 @@ test("Trends can be chosen and shows the range and the cost or tokens switch, wi
   pick(view, cx, "limits");
 });
 
-const crow = (o = {}) => ({ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/shop", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, messages: 1, recordedCost: null, ...o });
-const scanFailed = (error) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 3, ok: false, error }) });
+const crow = (o = {}) => ({ day: dayOf(START), agent: "claude", home: "/Users/m/.claude", project: "/Users/m/Developer/shop", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, messages: 1, recordedCost: null, ...o });
+const scanFailed = (error) => ({ code: 0, stderr: "", stdout: JSON.stringify({ version: 4, ok: false, error }) });
 const wakes = () => resized.filter((r) => r.name === "usage.scan").length;
 const minute = (win) => win.cx.timers.find((x) => x.ms === 60_000).handler(win.cx);
 
@@ -2356,12 +2528,22 @@ async function deliver(block, command = "scan") {
   await block.cx.settle();
 }
 
-const cards = (view) => (byId(view, "proj-cards")?.kids ?? []).map((k) => flat(find(k, `${k.id}-name`))[0]);
+const groupsOf = (view) => byId(view, "proj-accounts")?.kids ?? [];
+const isOpen = (view, g) => call(byId(view, `${g.id}-sum`), "accessibility_label")[1].endsWith(", expanded");
+const toggle = (view, g) => call(byId(view, `${g.id}-sum`), "on_click")[1]({}, context());
+function openAll(view) {
+  for (const g of groupsOf(view)) if (!isOpen(view, g)) toggle(view, g);
+}
+const projectCards = (view) => {
+  openAll(view);
+  return groupsOf(view).flatMap((g) => find(g, `${g.id}-projects`)?.kids ?? []);
+};
+const cards = (view) => projectCards(view).map((k) => flat(find(k, `${k.id}-name`))[0]);
 const spins = (node) => (typeof node === "string" ? false : node.calls.some(([k]) => k === "spin") || node.kids.some(spins));
 
 test("Projects asks the block once for a scan of each machine and shows one card per project, most expensive first, one project on two machines as one", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }, { name: "lab", layout: "loading" }];
-  scanReplies[""] = scanned([crow({ project: "/r/cheap", input: 1e6 }), crow({ project: "/Users/m/Developer/dear", input: 3e6 })], [{ day: dayOf(START), agent: "claude", project: "/r/cheap", seconds: 3600 }]);
+  scanReplies[""] = scanned([crow({ project: "/r/cheap", input: 1e6 }), crow({ project: "/Users/m/Developer/dear", input: 3e6 })], [{ day: dayOf(START), agent: "claude", home: "/Users/m/.claude", project: "/r/cheap", seconds: 3600 }]);
   scanReplies.studio = scanned([crow({ project: "/home/m/src/dear", input: 1e6 })]);
   const { block, win } = await projects();
   assert.equal(wakes(), 1);
@@ -2412,7 +2594,7 @@ test("a draw never waits on a scan: the tab says a scan runs, keeps the figures 
   const first = deferred();
   scanReplies[""] = () => first.promise;
   await deliver(block);
-  assert.equal(byId(win.view, "proj-cards"), null);
+  assert.equal(byId(win.view, "proj-accounts"), null);
   assert.ok(spins(byId(win.view, "proj-notices")));
   assert.equal(byId(win.view, "proj-empty"), null);
   first.resolve(scanned([crow({ input: 1e6 })]));
@@ -2564,23 +2746,35 @@ test("the range shows 7, 30 or 90 days, by click and by keyboard, and stays chos
   pick(view, cx, "limits");
 });
 
-test("each card has a bar on one shared scale with one part per priced model, the same model alike in every card, and a legend naming every model", async () => {
+test("every account and project bar is on one shared scale, with one part per priced model, so an account's bar is as long as its projects' bars together, the same model alike in every card, and a legend naming every model", async () => {
   scanReplies[""] = scanned([
     crow({ project: "/r/a", input: 3e6 }),
-    crow({ project: "/r/a", agent: "codex", model: "gpt-6.2-sol", input: 1e6 }),
+    crow({ project: "/r/a", model: "claude-sonnet-5-6", input: 1e6 }),
+    crow({ project: "/r/a", agent: "codex", home: "/Users/m/.codex", model: "gpt-6.2-sol", input: 1e5 }),
     crow({ project: "/r/b", input: 1e6 }),
     crow({ project: "/r/b", model: "claude-new-9", input: 5 }),
   ]);
   const { block, win } = await projects();
   await deliver(block);
   const { view } = win;
-  const segs = (i) => byId(view, `proj-${i}-bar`).kids.map((k) => ({ w: parseFloat(call(k, "w")[1]), bg: call(k.kids[0], "bg")[1] }));
-  const a = segs(0);
-  const b = segs(1);
+  openAll(view);
+  const segs = (id) => byId(view, `${id}-bar`).kids.map((k) => ({ w: parseFloat(call(k, "w")[1]), bg: call(k.kids[0], "bg")[1] }));
+  const length = (parts) => parts.reduce((x, p) => x + p.w, 0);
+  const byColor = (parts) => parts.reduce((m, p) => m.set(p.bg, (m.get(p.bg) ?? 0) + p.w), new Map());
+  const [first, second] = groupsOf(view).map((g) => g.id);
+  const a = segs("proj-0");
+  const b = segs("proj-1");
+  const c = segs("proj-2");
   assert.equal(a.length, 2);
   assert.equal(b.length, 1);
-  assert.ok(Math.abs(a[0].w + a[1].w - 100) < 1e-9);
-  assert.ok(Math.abs(b[0].w - a[0].w / 3 * (3e6 / 3e6) * (1e6 / 3e6) * 3) < 1e-9);
+  assert.ok(Math.abs(length(segs(first)) - 100) < 1e-9);
+  const own = byColor(segs(first));
+  const parts = byColor([...a, ...b]);
+  assert.deepEqual([...own.keys()].sort(), [...parts.keys()].sort());
+  for (const [bg, w] of own) assert.ok(Math.abs(parts.get(bg) - w) < 1e-9, bg);
+  assert.ok(length(segs(second)) > 0 && length(segs(second)) < length(a));
+  assert.ok(Math.abs(length(c) - length(segs(second))) < 1e-9);
+  assert.ok(Math.abs(a[0].w - 3 * b[0].w) < 1e-9);
   assert.equal(b[0].bg, a[0].bg);
   assert.notEqual(a[1].bg, a[0].bg);
   assert.equal(byId(view, "proj-1-models").kids.length, 2);
@@ -2596,6 +2790,7 @@ test("a project whose models have no price draws no bar and is not shown as cost
   scanReplies[""] = scanned([crow({ model: "mystery", input: 5 })]);
   const { block, win } = await projects();
   await deliver(block);
+  openAll(win.view);
   assert.equal(byId(win.view, "proj-0-bar"), null);
   const { usd } = await import("../mods/usage/projects.js");
   assert.ok(!flat(byId(win.view, "proj-0-cost")).join("").startsWith(usd(0)));
@@ -2644,7 +2839,7 @@ test("with no usage in the range, Projects says so; before any read it does not"
   assert.equal(byId(win.view, "proj-empty"), null);
   await deliver(block);
   assert.ok(byId(win.view, "proj-empty"));
-  assert.equal(byId(win.view, "proj-cards"), null);
+  assert.equal(byId(win.view, "proj-accounts"), null);
   pick(win.view, win.cx, "limits");
 });
 
@@ -2653,6 +2848,7 @@ test("in a narrow window a card puts its name and cost on the first line and its
   const { block, win } = await projects();
   await deliver(block);
   const { view, cx } = win;
+  openAll(view);
   const direct = () => byId(view, "proj-0-head").kids.map((k) => k.id);
   assert.ok(direct().includes("proj-0-cost"));
   call(view.render().node, "on_size_change")[1]({ width: 480, height: 400 }, cx);
@@ -2666,7 +2862,7 @@ test("in a narrow window a card puts its name and cost on the first line and its
 
 test("no project name, folder or machine name reaches shared state or local storage", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
-  scanReplies[""] = scanned([crow({ project: "/Users/m/Developer/secret-shop", input: 1e6 })], [{ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/secret-shop", seconds: 60 }]);
+  scanReplies[""] = scanned([crow({ project: "/Users/m/Developer/secret-shop", input: 1e6 })], [{ day: dayOf(START), agent: "claude", home: "/Users/m/.claude", project: "/Users/m/Developer/secret-shop", seconds: 60 }]);
   scanReplies.studio = scanned([crow({ project: "/home/m/hidden-lab", input: 1e6 })]);
   const { block, win } = await projects();
   await deliver(block);
@@ -2745,15 +2941,16 @@ test("a card shows the project's own figures, and its spoken label carries them,
   const { summarize } = await import("../mods/usage/history.js");
   scanReplies[""] = scanned([
     crow({ input: 1e6, output: 2000, cacheRead: 5e6, cacheWrite: 1000 }),
-    crow({ agent: "opencode", model: "free-model", recordedCost: 1.25, input: 10 }),
-    crow({ agent: "opencode", model: "free-model", input: 20 }),
+    crow({ model: "free-model", recordedCost: 1.25, input: 10 }),
+    crow({ model: "free-model", input: 20 }),
     crow({ model: "mystery", input: 30 }),
-  ], [{ day: dayOf(START), agent: "claude", project: "/Users/m/Developer/shop", seconds: 5400 }]);
+  ], [{ day: dayOf(START), agent: "claude", home: "/Users/m/.claude", project: "/Users/m/Developer/shop", seconds: 5400 }]);
   const { block, win } = await projects();
   await deliver(block);
   const { view } = win;
   const [p] = summarize([{ name: null, layout: "ready" }], 30).projects;
   assert.equal(p.input, 1e6 + 5e6 + 1000 + 10 + 20 + 30);
+  openAll(view);
   assert.deepEqual(flat(byId(view, "proj-0-time")), [hours(5400)]);
   assert.ok(flat(byId(view, "proj-0-in"))[0].startsWith(tokens(p.input)));
   assert.ok(flat(byId(view, "proj-0-out"))[0].startsWith(tokens(2000)));
@@ -2767,8 +2964,8 @@ test("a card shows the project's own figures, and its spoken label carries them,
   const legend = byId(view, "proj-0-models").kids.map((k) => flat(k).join(" "));
   assert.equal(legend.length, 3);
   assert.ok(legend[0].includes(modelName("claude", "claude-opus-5-5")) && legend[0].includes(usd(p.models[0].cost)));
-  assert.ok(legend[1].includes(modelName("opencode", "free-model")) && legend[1].includes(usd(1.25)));
-  assert.notEqual(legend[1], `${modelName("opencode", "free-model")} ${usd(1.25)}`);
+  assert.ok(legend[1].includes(modelName("claude", "free-model")) && legend[1].includes(usd(1.25)));
+  assert.notEqual(legend[1], `${modelName("claude", "free-model")} ${usd(1.25)}`);
   assert.ok(legend[2].includes(modelName("claude", "mystery")) && !legend[2].includes("$"));
   pick(view, win.cx, "limits");
 });
@@ -2829,6 +3026,7 @@ test("a recorded cost on part of a model's use shows in the bar and the legend, 
   scanReplies[""] = scanned([crow({ agent: "opencode", model: "free-model", recordedCost: 1.25, input: 1 }), crow({ agent: "opencode", model: "free-model", input: 2 })]);
   const { block, win } = await projects();
   await deliver(block);
+  openAll(win.view);
   assert.equal(byId(win.view, "proj-0-bar").kids.length, 1);
   assert.ok(flat(byId(win.view, "proj-0-model0")).join(" ").includes(usd(1.25)));
   assert.ok(flat(byId(win.view, "proj-0-cost")).join(" ").includes(usd(1.25)));
@@ -2862,8 +3060,8 @@ function realistic(projectCount) {
         rows.push(crow({ day: dayOf(START, d), agent, project, model, input: 1000 * (k + 1), output: 500, cacheRead: 2e6, cacheWrite: 1e4, messages: 40 }));
         rows.push(crow({ day: dayOf(START, d), agent, project, model: `${model} (fast)`, input: 10, output: 5, messages: 1 }));
       }
-      time.push({ day: dayOf(START, d), agent: "claude", project, seconds: 1800 });
-      time.push({ day: dayOf(START, d), agent: "codex", project, seconds: 600 });
+      time.push({ day: dayOf(START, d), agent: "claude", home: "/Users/m/.claude", project, seconds: 1800 });
+      time.push({ day: dayOf(START, d), agent: "codex", home: "/Users/m/.codex", project, seconds: 600 });
     }
   }
   return scanned(rows, time);
@@ -2876,12 +3074,17 @@ for (const [count, label] of [[50, "the real count of projects"], [300, "six tim
     await deliver(block);
     const { view, cx } = win;
     call(byId(view, "usage-window-range-90"), "on_click")[1]({}, cx);
+    openAll(view);
     const time = (draw) => { const at = performance.now(); draw(); return performance.now() - at; };
     const median = (xs) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
     const cold = median(Array.from({ length: 7 }, () => { history.version++; return time(() => view.render()); }));
     const warm = median(Array.from({ length: 7 }, () => time(() => view.render())));
     t.diagnostic(`${count} projects: median first draw after a scan ${cold.toFixed(1)} ms, median later draw ${warm.toFixed(1)} ms`);
-    assert.equal(byId(view, "proj-cards").kids.length, count);
+    const { summarize } = await import("../mods/usage/history.js");
+    const { gather } = await import("../mods/usage/accounts.js");
+    const groups = summarize(listed, 90, now, gather(savedMod.trusted(now), listed, now).accounts).accounts;
+    assert.deepEqual(groups.map((g) => g.projects.length), [count, count, count, count / 2]);
+    assert.equal(projectCards(view).length, count * 7 / 2);
     assert.ok(cold < 50, `the median first draw took ${cold} ms`);
     assert.ok(warm < 50, `the median later draw took ${warm} ms`);
     call(byId(view, "usage-window-range-30"), "on_click")[1]({}, cx);
@@ -3415,6 +3618,14 @@ for (const [what, damage] of [
     data.result.rows = [["2026-11-29", "claude"]];
     return JSON.stringify(data);
   }],
+  ["written before figures named their home folder", (file) => {
+    const data = JSON.parse(file);
+    data.result.rows = data.result.rows.map((r) => r.slice(0, -1));
+    data.result.time = data.result.time.map((t) => t.slice(0, -1));
+    delete data.result.folders;
+    delete data.result.homes;
+    return JSON.stringify(data);
+  }],
 ]) {
   test(`a saved history ${what} counts as none: Projects shows the first-read line and no cards while the block reads`, async () => {
     await savedEverything();
@@ -3445,8 +3656,10 @@ test("the saved files hold no token, prompt or reply, the history is stored in s
   assert.ok(Array.isArray(result.result.rows[0]));
   const back = savedMod.parseResult(result, "", now).result;
   assert.deepEqual(back.rows, [crow({ input: 1e6 })]);
-  const timed = { ...back, time: [{ day: dayOf(START), agent: "claude", project: "/r/other", seconds: 90 }] };
-  assert.deepEqual(savedMod.decode(savedMod.encode(timed)).time, timed.time);
+  const timed = { ...back, homes: [{ agent: "claude", home: "/Users/m/.claude", names: ["/Users/m/.claude"], older: false }], time: [{ day: dayOf(START), agent: "claude", home: "/Users/m/.claude-insight", project: "/r/other", seconds: 90 }] };
+  const two = { ...timed, rows: [...back.rows, { ...back.rows[0], home: "/Users/m/.claude-insight", input: 7 }] };
+  const again = savedMod.decode(savedMod.encode(two));
+  assert.deepEqual([again.time, again.homes, again.rows.map((r) => [r.home, r.input])], [timed.time, timed.homes, [["/Users/m/.claude", 1e6], ["/Users/m/.claude-insight", 7]]]);
   for (const text of disk.values()) assert.ok(!/token"|prompt|"reply|"message"|Bearer/i.test(text), text.slice(0, 200));
   assert.equal(savedMod.bytes("aé€😀"), 1 + 2 + 3 + 4);
   writes = [];
@@ -3828,7 +4041,7 @@ test("token, prompt and reply fields in a probe answer or a scanner answer reach
   const leaky = { ...claude(), token: secret, prompt: secret, reply: secret, usage: { ...claude().usage, accessToken: secret } };
   replies[""] = { code: 0, stderr: "", stdout: JSON.stringify({ version: 1, machine: { host: "box", token: secret }, generatedAt: "x", token: secret, accounts: [leaky] }) };
   scanReplies[""] = { code: 0, stderr: "", stdout: JSON.stringify({
-    version: 3, ok: true, host: "box", since: "2026-09-01", complete: true, prompt: secret,
+    version: 4, ok: true, host: "box", since: "2026-09-01", complete: true, prompt: secret, homes: [],
     agents: { ...FOUND, claude: { ...FOUND.claude, token: secret, reply: { text: secret } } },
     rows: [{ ...crow({ input: 1e6 }), prompt: secret }], time: [], stats: { filesRead: 1, bytesRead: 1, pending: 0, ms: 5, prompt: secret },
   }) };
@@ -4110,7 +4323,8 @@ const { usd: usdOf, tokens: tokensOf, modelName: nameOfModel } = await import(".
 const { summarize: summarizeHistory, trends: trendsOf, SLOTS: slotsOf } = await import("../mods/usage/history.js");
 const { monthDay } = await import("../mods/usage/usage.js");
 const { scale: scaleOf, axisText } = await import("../mods/usage/trends.js");
-const HANDLE = { cost: 7, tokens: 8, total: 9, claude: 10, codex: 11, opencode: 12 };
+const { gather: gatherOf } = await import("../mods/usage/accounts.js");
+const HANDLE = { cost: 7, tokens: 8, charts: 9 };
 const DAY = 86_400_000;
 
 function painter() {
@@ -4125,7 +4339,12 @@ const polygonsOf = (p) => p.ops.filter(([k]) => k === "add_polygon").map(([, poi
 const pointsOf = (p) => p.ops.filter(([k]) => k === "move_to" || k === "line_to").map(([, x, y]) => [parseFloat(x), parseFloat(y)]);
 const text = (view, id) => flat(byId(view, id)).join(" ");
 const label = (view, id) => call(byId(view, id), "accessibility_label")[1];
-const chartIn = (days, id) => trendsOf(listed, days).charts.find((c) => c.id === id);
+const signedIn = () => gatherOf(savedMod.trusted(now), listed, now).accounts;
+const dataIn = (days) => trendsOf(listed, days, signedIn());
+const chartIn = (days, agent) => (agent === "total" ? dataIn(days).charts[0] : dataIn(days).accounts.find((c) => c.agent === agent));
+const cardOf = (agent) => `trend-${dataIn(90).accounts.find((c) => c.agent === agent).id}`;
+const focusOn = (view, id) => call(byId(view, id), "track_focus")[1].focus();
+const accountCards = (view) => (byId(view, "trend-accounts")?.kids ?? []).flatMap((row) => row.kids.flatMap((cell) => cell.kids.map((k) => k.id)));
 const notesIn = (view, id) => (byId(view, id)?.kids ?? []).filter((k) => typeof k !== "string" && /-mark\d+$/.test(k.id ?? "")).map((k) => flat(k).join(" "));
 const legendItem = (view, id, name) => byId(view, `${id}-models`).kids.find((k) => call(k, "accessibility_label")[1].includes(name));
 const markOf = (view, id, name) => legendItem(view, id, name).kids[0];
@@ -4147,6 +4366,7 @@ const leave = (win) => {
   pick(win.view, win.cx, "limits");
 };
 
+const homeOf = (older, agent = "claude", home = "/Users/m/.claude") => ({ agent, home, names: [home], older });
 const mixedRows = () => [
   crow({ input: 2e6, day: dayOf(START, 1) }),
   crow({ model: "claude-sonnet-5-6", input: 1e6, day: dayOf(START, 1) }),
@@ -4155,26 +4375,239 @@ const mixedRows = () => [
 ];
 const mixed = () => scanned(mixedRows());
 
-test("Trends asks the block for a scan once, as Projects does, and shows a total chart and one chart per provider with use in the range", async () => {
+test("Trends asks the block for a scan once, as Projects does, and shows a total chart and one chart per account with use in the range", async () => {
   scanReplies[""] = mixed();
   const { block, win } = await trendsWin();
   assert.equal(wakes(), 1);
   await deliver(block);
+  const C = cardOf("claude");
+  const X = cardOf("codex");
   assert.equal(scans.length, 1);
   const { view } = win;
-  for (const id of ["trend-total", "trend-claude", "trend-codex"]) {
+  for (const id of ["trend-total", C, X]) {
     assert.ok(byId(view, id), id);
     assert.ok(byId(view, `${id}-axis`), id);
     assert.ok(byId(view, `${id}-total`), id);
   }
-  assert.equal(byId(view, "trend-opencode"), null);
-  assert.deepEqual(byId(view, "trend-providers").kids.map((k) => k.id).sort(), ["trend-claude", "trend-codex"]);
+  assert.equal(dataIn(30).accounts.some((c) => c.agent === "opencode"), false);
+  assert.deepEqual(accountCards(view), dataIn(30).accounts.map((c) => `trend-${c.id}`));
+  assert.deepEqual(accountCards(view).sort(), [C, X].sort());
   assert.ok(byId(view, "trend-note"));
   range(view, win.cx, 7);
   assert.equal(trendsOf(listed, 7).days.length, 7);
   const dates = text(view, "trend-total-dates");
   assert.ok(dates.includes(monthDay(START - 6 * DAY)) && dates.includes(monthDay(START)), dates);
   assert.equal(scans.length, 1);
+  leave(win);
+});
+
+const beta = () => claude({ name: ".claude-insight", folder: "/Users/m/.claude-insight", label: "Beta Lab", organization: "Beta Lab" });
+const accountRows = () => [
+  crow({ input: 3e6 }),
+  crow({ home: "/Users/m/.claude-insight", model: "claude-sonnet-5-6", input: 2e6, day: dayOf(START, 1) }),
+  crow({ agent: "codex", home: "/Users/m/.codex", model: "gpt-6.2-sol", input: 1e6, day: dayOf(START, 10) }),
+];
+const opencodeRow = (home = "/Users/m/.local/share/opencode") => crow({ agent: "opencode", home, model: "big-pickle", input: 5e5 });
+const chartOf = (view, id) => dataIn(90).accounts.find((c) => `trend-${c.id}` === id);
+const later = (cx) => { for (const { handler } of cx.later.splice(0)) handler(cx); };
+const focusedCard = (view) => [byId(view, "trend-total") ? "trend-total" : null, ...accountCards(view)].filter(Boolean).find((id) => call(byId(view, id), "track_focus")?.[1].focused);
+const everything = (node) => (typeof node === "string" ? [node] : [node.id ?? "", ...node.calls.filter(([k]) => k === "accessibility_label").map(([, v]) => v), ...node.kids.flatMap(everything)]);
+
+test("Trends shows the total chart first and one chart per account with use in the range under it, each named as its Limits card is, and use of no known account named by its app and folder", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies[""] = answer([claude(), beta(), codex()]);
+  scanReplies[""] = scanned([...accountRows(), opencodeRow()]);
+  scanReplies.studio = scanned([opencodeRow("/home/m/.local/share/opencode")]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  const rows = byId(view, "usage-window-rows").kids.map((k) => k.id);
+  assert.ok(rows.indexOf("trend-total") >= 0 && rows.indexOf("trend-total") + 1 === rows.indexOf("trend-accounts"), `${rows}`);
+  for (const id of ["trend-claude", "trend-codex", "trend-opencode"]) assert.equal(byId(view, id), null);
+  const cards = accountCards(view);
+  assert.deepEqual(cards, dataIn(30).accounts.map((c) => `trend-${c.id}`));
+  assert.equal(cards.length, 5);
+  const named = (id) => ["name", "label", "plan"].map((k) => (byId(view, `${id}-${k}`) ? text(view, `${id}-${k}`) : null));
+  const signed = cards.filter((id) => chartOf(view, id).account.signedIn);
+  const heads = signed.map(named);
+  for (const [id, [name, place, plan]] of signed.map((id, k) => [id, heads[k]])) {
+    assert.ok(label(view, id).startsWith(`${[name, plan, place].filter(Boolean).join(", ")}: `), label(view, id));
+  }
+  const claudes = signed.filter((id) => chartOf(view, id).agent === "claude");
+  assert.equal(claudes.length, 2);
+  assert.notDeepEqual(named(claudes[0]), named(claudes[1]));
+  assert.notEqual(label(view, claudes[0]).split(":")[0], label(view, claudes[1]).split(":")[0]);
+  const unknown = cards.filter((id) => !chartOf(view, id).account.signedIn);
+  assert.deepEqual(unknown.map(named).sort(), [["OpenCode", "This computer · ~/.local/share/opencode", null], ["OpenCode", "studio · ~/.local/share/opencode", null]]);
+  for (const id of unknown) {
+    assert.ok(label(view, id).startsWith(`OpenCode, no known account, ${named(id)[1]}: `), label(view, id));
+    assert.equal(text(view, `${id}-unknown`), "no known account");
+  }
+  for (const id of signed) assert.equal(byId(view, `${id}-unknown`), null);
+  assert.ok(text(view, "trend-note").includes("each account has its own chart"));
+  const trendsSaid = everything(byId(view, "usage-window-trends")).join("\n");
+  assert.ok(!trendsSaid.includes("@") && !trendsSaid.includes("example.com"));
+  range(view, cx, 7);
+  assert.equal(accountCards(view).length, 4);
+  assert.ok(!accountCards(view).some((id) => chartOf(view, id).agent === "codex"));
+  pick(view, cx, "limits");
+  const limits = [0, 1, 2].map((i) => named(`win-usage-local:a${i}`)).map(([name, place, plan]) => [name, place || null, plan]);
+  assert.deepEqual([...heads].sort(), [...limits].sort());
+  pick(view, cx, "trends");
+  leave(win);
+});
+
+test("two signed-in accounts with the same name, plan and label are told apart by their emails, on screen and spoken, and their ids hold no email", async () => {
+  replies[""] = answer([claude(), claude({ name: ".claude-insight", folder: "/Users/m/.claude-insight" })]);
+  scanReplies[""] = scanned(accountRows().slice(0, 2));
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view } = win;
+  const cards = accountCards(view);
+  assert.equal(cards.length, 2);
+  const heads = cards.map((id) => text(view, `${id}-label`));
+  assert.deepEqual([...heads].sort(), ["Acme Inc · m@example.com", "Acme Inc · usersmclaudeinsight@example.com"]);
+  for (const [k, id] of cards.entries()) assert.ok(label(view, id).startsWith(`Claude, Max (20x), ${heads[k]}: `), label(view, id));
+  assert.ok(cards.every((id) => !id.includes("@")));
+  leave(win);
+});
+
+test("a folder of no known account on the only machine listed is named by its app and folder alone, on screen and spoken", async () => {
+  scanReplies[""] = scanned([crow({ input: 1e6 }), opencodeRow()]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view } = win;
+  const id = cardOf("opencode");
+  assert.equal(text(view, `${id}-name`), "OpenCode");
+  assert.equal(text(view, `${id}-unknown`), "no known account");
+  assert.equal(text(view, `${id}-label`), "~/.local/share/opencode");
+  assert.ok(label(view, id).startsWith("OpenCode, no known account, ~/.local/share/opencode: "), label(view, id));
+  leave(win);
+});
+
+test("a window being checked or already closed asks for no timer, even with more charts than handles", async () => {
+  replies[""] = answer([claude(), beta(), codex()]);
+  scanReplies[""] = scanned([...accountRows(), opencodeRow()]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  assert.equal(accountCards(win.view).length, 4);
+  isChecking = true;
+  const checked = openWin("overlay-5");
+  pick(checked.view, checked.cx, "trends");
+  checked.view.render(checked.cx);
+  assert.equal(accountCards(checked.view).length, 4);
+  assert.equal(checked.cx.later.length, 0);
+  isChecking = false;
+  const closed = openWin("overlay-6");
+  pick(closed.view, closed.cx, "trends");
+  call(byId(closed.view, "usage-window-close"), "on_click")[1]({}, closed.cx);
+  closed.view.render(closed.cx);
+  assert.equal(closed.cx.later.length, 0);
+  win.view.render(win.cx);
+  assert.equal(win.cx.later.length, 1);
+  leave(win);
+});
+
+test("the account charts add up to the total chart in cost and in tokens, in every range and on every day", async () => {
+  replies[""] = answer([claude(), beta(), codex()]);
+  scanReplies[""] = scanned([...accountRows(), opencodeRow(), crow({ agent: "codex", home: "/Users/m/.codex", model: "mystery", input: 70 })]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  const near = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
+  for (const days of [7, 30, 90]) {
+    range(view, cx, days);
+    const d = dataIn(days);
+    const [total] = d.charts;
+    assert.deepEqual(accountCards(view), d.accounts.map((c) => `trend-${c.id}`));
+    for (const f of ["cost", "tokens"]) {
+      assert.ok(near(d.accounts.reduce((a, c) => a + c[f], 0), total[f]), `${days} ${f}`);
+      total.days.forEach((day, i) => {
+        const sum = (m) => [...m.values()].reduce((a, x) => a + x[f], 0);
+        assert.ok(near(d.accounts.reduce((a, c) => a + sum(c.days[i]), 0), sum(day)), `${days} ${f} ${i}`);
+      });
+    }
+    metric(view, cx, "tokens");
+    assert.ok(text(view, "trend-total-total").includes(tokensOf(d.accounts.reduce((a, c) => a + c.tokens, 0))));
+    metric(view, cx, "cost");
+  }
+  leave(win);
+});
+
+test("every chart is reached with Tab in order and read by day with the keys, also when an account appears or vanishes while the window is open, and the keyboard never stays on a chart that is gone", async () => {
+  replies[""] = answer([claude(), beta(), codex()]);
+  scanReplies[""] = scanned([...accountRows(), opencodeRow()]);
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  view.render(cx);
+  const cards = () => ["trend-total", ...accountCards(view)];
+  assert.equal(cards().length, 5);
+  assert.equal(call(byId(view, cards()[4]), "track_focus"), undefined);
+  assert.equal(cx.later.length, 1);
+  later(cx);
+  view.render(cx);
+  assert.equal(cx.later.length, 0);
+  const handles = cards().map((id) => call(byId(view, id), "track_focus")[1]);
+  assert.equal(new Set(handles).size, 5);
+  assert.deepEqual(cards().map((id) => call(byId(view, id), "tab_index")[1]), [0, 1, 2, 3, 4].map((k) => HANDLE.charts + k));
+  const codexId = cards().find((id) => chartOf(view, id)?.agent === "codex");
+  const at = cards().indexOf(codexId);
+  focusOn(view, codexId);
+  press(view, cx, "home");
+  assert.ok(text(view, `${codexId}-caption`).includes(monthDay(START - 29 * DAY)));
+  press(view, cx, "end");
+  assert.ok(text(view, `${codexId}-caption`).includes(monthDay(START)));
+  range(view, cx, 7);
+  view.render(cx);
+  assert.equal(byId(view, codexId), null);
+  later(cx);
+  const now7 = cards();
+  assert.equal(cx.handles.filter((h) => h.focused).length, 1);
+  assert.equal(focusedCard(view), now7[Math.min(at, now7.length - 1)]);
+  press(view, cx, "home");
+  assert.ok(text(view, `${focusedCard(view)}-caption`).includes(monthDay(START - 6 * DAY)));
+  range(view, cx, 30);
+  view.render(cx);
+  later(cx);
+  view.render(cx);
+  assert.ok(byId(view, codexId));
+  assert.deepEqual(cards().map((id) => call(byId(view, id), "tab_index")[1]), [0, 1, 2, 3, 4].map((k) => HANDLE.charts + k));
+  focusOn(view, codexId);
+  press(view, cx, "end");
+  press(view, cx, "left");
+  assert.ok(text(view, `${codexId}-caption`).includes(monthDay(START - DAY)));
+  scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 50) })]);
+  now += 5 * 60_000;
+  minute(win);
+  await deliver(block);
+  view.render(cx);
+  assert.equal(byId(view, "trend-total"), null);
+  later(cx);
+  assert.equal(cx.handles[0].focused, true);
+  assert.equal(cx.handles.filter((h) => h.focused).length, 1);
+  leave(win);
+});
+
+test("with an odd number of account charts every chart has the same width at two columns, and the charts stack at full width in a narrow window", async () => {
+  replies[""] = answer([claude(), beta(), codex()]);
+  scanReplies[""] = scanned(accountRows());
+  const { block, win } = await trendsWin();
+  await deliver(block);
+  const { view, cx } = win;
+  const grid = () => byId(view, "trend-accounts").kids.map((row) => row.kids);
+  const shape = (cell) => cell.calls.filter(([k]) => k !== "id" && k !== "child" && k !== "children");
+  assert.deepEqual(grid().map((cells) => cells.length), [2, 2]);
+  const cells = grid().flat();
+  assert.equal(cells[3].kids.length, 0);
+  for (const cell of cells) assert.deepEqual(shape(cell), [["flex_1"], ["min_w", 0]]);
+  for (const cell of cells.slice(0, 3)) {
+    assert.equal(cell.kids.length, 1);
+    assert.ok(call(cell.kids[0], "flex_1") && call(cell.kids[0], "min_w")[1] === 0);
+  }
+  call(view.render().node, "on_size_change")[1]({ width: 500, height: 400 }, cx);
+  assert.deepEqual(grid().map((c) => c.length), [1, 1, 1]);
+  assert.deepEqual(grid().flat().map((cell) => cell.kids[0].id), accountCards(view));
   leave(win);
 });
 
@@ -4204,21 +4637,23 @@ test("every model part is one fill, today's apart from the full days, inside the
   scanReplies[""] = mixed();
   const { block, win } = await trendsWin();
   await deliver(block);
+  const C = cardOf("claude");
+  const X = cardOf("codex");
   const { view } = win;
   const slot = 100 / 30;
-  const today = painting(view, "trend-claude-part0-today");
-  const full = painting(view, "trend-claude-part0");
-  const sonnet = painting(view, "trend-claude-part1");
-  assert.equal(painting(view, "trend-claude-part1-today"), null);
+  const today = painting(view, `${C}-part0-today`);
+  const full = painting(view, `${C}-part0`);
+  const sonnet = painting(view, `${C}-part1`);
+  assert.equal(painting(view, `${C}-part1-today`), null);
   assert.equal(polygonsOf(today).length, 1);
   for (const [x] of polygonsOf(today)[0]) assert.ok(x >= 29 * slot && x <= 30 * slot, `${x}`);
   for (const p of [full, sonnet]) for (const poly of polygonsOf(p)) for (const [x] of poly) assert.ok(x >= 28 * slot && x <= 29 * slot, `${x}`);
-  assert.equal(paintedIn(byId(view, "trend-claude-plot")).filter((k) => /-part\d+(-today)?$/.test(k.id)).length, 3);
+  assert.equal(paintedIn(byId(view, `${C}-plot`)).filter((k) => /-part\d+(-today)?$/.test(k.id)).length, 3);
   assert.notEqual(today.color, full.color);
   assert.ok(today.color.startsWith(full.color), `${today.color} from ${full.color}`);
   assert.notEqual(full.color, sonnet.color);
   const tops = (id) => flat(byId(view, `${id}-axis`))[0];
-  assert.notEqual(tops("trend-claude"), tops("trend-codex"));
+  assert.notEqual(tops(C), tops(X));
   leave(win);
 });
 
@@ -4226,6 +4661,8 @@ test("each model has the color and the legend entry it has in Projects, in every
   scanReplies[""] = scanned([...mixedRows(), crow({ model: "claude-opus-4-1", input: 5e7, day: dayOf(START, 45) })]);
   const { block, win } = await trendsWin();
   await deliver(block);
+  const C = cardOf("claude");
+  const X = cardOf("codex");
   const { view, cx } = win;
   assert.equal(chartIn(7, "claude").models.find((m) => m.model === "claude-opus-5-5").slot, slotsOf.claude[1]);
   const names = [nameOfModel("claude", "claude-opus-5-5"), nameOfModel("claude", "claude-sonnet-5-6"), nameOfModel("codex", "gpt-6.2-sol")];
@@ -4238,18 +4675,18 @@ test("each model has the color and the legend entry it has in Projects, in every
     const seen = [];
     for (const m of ["cost", "tokens"]) {
       metric(view, cx, m);
-      seen.push(JSON.stringify(colors(["trend-claude", "trend-codex"])));
+      seen.push(JSON.stringify(colors([C, X])));
       seen.push(JSON.stringify(colors(["trend-total"])));
     }
     assert.equal(new Set(seen).size, 1, `${days}`);
-    const trend = colors(["trend-claude", "trend-codex"]);
+    const trend = colors([C, X]);
     pick(view, cx, "projects");
-    assert.deepEqual(colors(["proj-0", "proj-1"]), trend, `${days}`);
+    assert.deepEqual(colors(projectCards(view).map((k) => k.id)), trend, `${days}`);
     if (days === 90) {
       const old = nameOfModel("claude", "claude-opus-4-1");
-      const projectsOld = call(markOf(view, ["proj-0", "proj-1"].find((l) => legendItem(view, l, old)), old), "bg")[1];
+      const projectsOld = call(markOf(view, projectCards(view).map((k) => k.id).find((l) => legendItem(view, l, old)), old), "bg")[1];
       pick(view, cx, "trends");
-      assert.equal(call(markOf(view, "trend-claude", old), "bg")[1], projectsOld);
+      assert.equal(call(markOf(view, C, old), "bg")[1], projectsOld);
     } else pick(view, cx, "trends");
   }
   leave(win);
@@ -4259,6 +4696,7 @@ test("the switch shows cost or tokens by click and by keyboard, and both totals 
   scanReplies[""] = mixed();
   const { block, win } = await trendsWin();
   await deliver(block);
+  const X = cardOf("codex");
   const { view, cx } = win;
   const chosen = (m) => call(byId(view, `usage-window-metric-${m}`), "aria_selected")[1];
   for (const days of [7, 30, 90]) {
@@ -4269,7 +4707,7 @@ test("the switch shows cost or tokens by click and by keyboard, and both totals 
     const codex = s.projects.flatMap((p) => p.models).filter((m) => m.agent === "codex").reduce((a, m) => a + m.cost, 0);
     metric(view, cx, "cost");
     assert.ok(text(view, "trend-total-total").includes(usdOf(cost)));
-    assert.ok(text(view, "trend-codex-total").includes(usdOf(codex)));
+    assert.ok(text(view, `${X}-total`).includes(usdOf(codex)));
     cx.handles[HANDLE.tokens].focus();
     press(view, cx, "enter");
     assert.equal(chosen("tokens"), true);
@@ -4294,9 +4732,11 @@ test("a day's date, total and figure per model can be read by pointing at it, in
   scanReplies[""] = mixed();
   const { block, win } = await trendsWin();
   await deliver(block);
+  const C = cardOf("claude");
+  const X = cardOf("codex");
   const { view, cx } = win;
   const notes = cx.notified;
-  const move = (x) => call(byId(view, "trend-claude-plot"), "on_mouse_move")[1]({ local_position: { x, y: 5 }, bounds: { x: 0, y: 0, width: 300, height: 100 } }, cx);
+  const move = (x) => call(byId(view, `${C}-plot`), "on_mouse_move")[1]({ local_position: { x, y: 5 }, bounds: { x: 0, y: 0, width: 300, height: 100 } }, cx);
   move(300 * (28.5 / 30));
   assert.equal(cx.notified, notes + 1);
   move(300 * (28.6 / 30));
@@ -4304,18 +4744,18 @@ test("a day's date, total and figure per model can be read by pointing at it, in
   const d = chartIn(30, "claude").days[28];
   const opus = d.get("claude\nclaude-opus-5-5").cost;
   const sonnet = d.get("claude\nclaude-sonnet-5-6").cost;
-  const caption = text(view, "trend-claude-caption");
+  const caption = text(view, `${C}-caption`);
   assert.ok(caption.includes(monthDay(START - DAY)), caption);
   assert.ok(caption.includes(usdOf(opus + sonnet)), caption);
-  assert.ok(text(view, "trend-claude-models").includes(usdOf(opus)));
-  assert.ok(text(view, "trend-claude-models").includes(usdOf(sonnet)));
+  assert.ok(text(view, `${C}-models`).includes(usdOf(opus)));
+  assert.ok(text(view, `${C}-models`).includes(usdOf(sonnet)));
   assert.ok(text(view, "trend-total-caption").includes(usdOf(opus + sonnet)));
-  assert.ok(!text(view, "trend-codex-models").includes(usdOf(chartIn(30, "codex").cost)));
-  assert.deepEqual(call(byId(view, "trend-claude-caption"), "role"), ["role", "status"]);
-  assert.ok(byId(view, "trend-claude-day"));
-  call(byId(view, "trend-claude-plot"), "on_hover")[1](false, cx);
-  assert.ok(!text(view, "trend-claude-caption").includes(monthDay(START - DAY)));
-  assert.equal(byId(view, "trend-claude-day"), null);
+  assert.ok(!text(view, `${X}-models`).includes(usdOf(chartIn(30, "codex").cost)));
+  assert.deepEqual(call(byId(view, `${C}-caption`), "role"), ["role", "status"]);
+  assert.ok(byId(view, `${C}-day`));
+  call(byId(view, `${C}-plot`), "on_hover")[1](false, cx);
+  assert.ok(!text(view, `${C}-caption`).includes(monthDay(START - DAY)));
+  assert.equal(byId(view, `${C}-day`), null);
   leave(win);
 });
 
@@ -4323,35 +4763,37 @@ test("with the keyboard on a chart, Left, Right, Home and End pick a day, and th
   scanReplies[""] = mixed();
   const { block, win } = await trendsWin();
   await deliver(block);
+  const C = cardOf("claude");
   const { view, cx } = win;
   range(view, cx, 7);
-  assert.deepEqual(call(byId(view, "trend-claude"), "tab_index"), ["tab_index", HANDLE.claude]);
-  cx.handles[HANDLE.claude].focus();
+  assert.deepEqual(call(byId(view, "trend-total"), "tab_index"), ["tab_index", HANDLE.charts]);
+  assert.deepEqual(call(byId(view, C), "tab_index"), ["tab_index", HANDLE.charts + 1 + accountCards(view).indexOf(C)]);
+  focusOn(view, C);
   const stopped = cx.stopped;
   press(view, cx, "left");
   assert.equal(cx.stopped, stopped + 1);
   assert.ok(byId(view, "usage-window-trends"));
   const today = chartIn(7, "claude").days[6].get("claude\nclaude-opus-5-5").cost;
-  assert.ok(text(view, "trend-claude-caption").includes(usdOf(today)));
+  assert.ok(text(view, `${C}-caption`).includes(usdOf(today)));
   press(view, cx, "left");
-  const said = label(view, "trend-claude");
+  const said = label(view, C);
   assert.ok(said.includes(monthDay(START - DAY)), said);
   assert.ok(said.includes(nameOfModel("claude", "claude-opus-5-5")), said);
   assert.ok(said.includes(nameOfModel("claude", "claude-sonnet-5-6")), said);
   const d = chartIn(7, "claude").days[5];
   assert.ok(said.includes(usdOf(d.get("claude\nclaude-opus-5-5").cost + d.get("claude\nclaude-sonnet-5-6").cost)), said);
   press(view, cx, "home");
-  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START - 6 * DAY)));
+  assert.ok(text(view, `${C}-caption`).includes(monthDay(START - 6 * DAY)));
   press(view, cx, "left");
-  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START - 6 * DAY)));
+  assert.ok(text(view, `${C}-caption`).includes(monthDay(START - 6 * DAY)));
   press(view, cx, "end");
-  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START)));
+  assert.ok(text(view, `${C}-caption`).includes(monthDay(START)));
   press(view, cx, "right");
-  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START)));
-  call(byId(view, "trend-claude-plot"), "on_hover")[1](false, cx);
-  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START)));
-  assert.deepEqual(call(byId(view, "trend-claude"), "role"), ["role", "group"]);
-  cx.handles[HANDLE.total].focus();
+  assert.ok(text(view, `${C}-caption`).includes(monthDay(START)));
+  call(byId(view, `${C}-plot`), "on_hover")[1](false, cx);
+  assert.ok(text(view, `${C}-caption`).includes(monthDay(START)));
+  assert.deepEqual(call(byId(view, C), "role"), ["role", "group"]);
+  focusOn(view, "trend-total");
   press(view, cx, "home");
   assert.ok(text(view, "trend-total-caption").includes(monthDay(START - 6 * DAY)));
   leave(win);
@@ -4361,90 +4803,95 @@ test("each chart's line is its 7-day average, drawn only where its whole week is
   scanReplies[""] = scanned(Array.from({ length: 20 }, (_, b) => crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e5 * (b + 1), day: dayOf(START, b) })));
   const { block, win } = await trendsWin();
   await deliver(block);
+  const X = cardOf("codex");
   const { view, cx } = win;
   range(view, cx, 7);
-  const points = pointsOf(painting(view, "trend-codex-line"));
+  const points = pointsOf(painting(view, `${X}-line`));
   assert.equal(points.length, 6);
   assert.ok(Math.max(...points.map(([x]) => x)) < 100 * (6 / 7));
   const avg = chartIn(7, "codex").trend.cost[0];
   const days30 = chartIn(30, "codex").days;
   assert.ok(Math.abs(avg - [0, 1, 2, 3, 4, 5, 6].reduce((a, k) => a + days30[23 - k].get("codex\ngpt-6.2-sol").cost, 0) / 7) < 1e-9);
-  cx.handles[HANDLE.codex].focus();
+  focusOn(view, X);
   press(view, cx, "home");
-  assert.ok(text(view, "trend-codex-caption").includes(usdOf(avg)));
+  assert.ok(text(view, `${X}-caption`).includes(usdOf(avg)));
   press(view, cx, "end");
-  assert.ok(!text(view, "trend-codex-caption").includes(usdOf(avg)));
+  assert.ok(!text(view, `${X}-caption`).includes(usdOf(avg)));
   leave(win);
 });
 
 test("each machine whose Claude Code records start inside the range is marked by name, days before the earliest record read as not known, and the line waits a week after it and says so", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
-  scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 10) }), crow({ input: 1e6, day: dayOf(START, 1) }), crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6, day: dayOf(START, 20) }), crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6 })]);
-  scanReplies.studio = scanned([crow({ input: 1e6, day: dayOf(START, 5) })]);
+  scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 10) }), crow({ input: 1e6, day: dayOf(START, 1) }), crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6, day: dayOf(START, 20) }), crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6 })], [], { homes: [homeOf(false), homeOf(false, "codex")] });
+  scanReplies.studio = scanned([crow({ input: 1e6, day: dayOf(START, 5) })], [], { homes: [homeOf(false)] });
   const { block, win } = await trendsWin();
   await deliver(block);
+  const C = cardOf("claude");
+  const X = cardOf("codex");
   const { view, cx } = win;
-  const claude = notesIn(view, "trend-claude").join(" | ");
+  const claude = notesIn(view, C).join(" | ");
   for (const fact of [monthDay(START - 10 * DAY), monthDay(START - 5 * DAY), "studio", monthDay(START - 4 * DAY)]) assert.ok(claude.includes(fact), `${fact}: ${claude}`);
-  assert.deepEqual(notesIn(view, "trend-total"), notesIn(view, "trend-claude"));
-  assert.deepEqual(notesIn(view, "trend-codex"), []);
-  assert.ok(label(view, "trend-claude").includes("studio"));
-  assert.equal(pointsOf(painting(view, "trend-claude-marks")).length, 4);
-  assert.equal(painting(view, "trend-codex-marks"), null);
-  const xs = pointsOf(painting(view, "trend-claude-line")).map(([x]) => x);
+  assert.deepEqual(notesIn(view, "trend-total"), notesIn(view, C));
+  assert.deepEqual(notesIn(view, X), []);
+  assert.ok(label(view, C).includes("studio"));
+  assert.equal(pointsOf(painting(view, `${C}-marks`)).length, 4);
+  assert.equal(painting(view, `${X}-marks`), null);
+  const xs = pointsOf(painting(view, `${C}-line`)).map(([x]) => x);
   assert.ok(Math.min(...xs) > 100 * ((29 - 10 + 6) / 30));
-  cx.handles[HANDLE.claude].focus();
+  focusOn(view, C);
   press(view, cx, "home");
-  assert.ok(!text(view, "trend-claude-caption").includes("$"), text(view, "trend-claude-caption"));
-  assert.ok(!text(view, "trend-claude-models").includes("$"));
-  assert.ok(!label(view, "trend-claude").includes(usdOf(0)));
+  assert.ok(!text(view, `${C}-caption`).includes("$"), text(view, `${C}-caption`));
+  assert.ok(!text(view, `${C}-models`).includes("$"));
+  assert.ok(!label(view, C).includes(usdOf(0)));
   for (let i = 0; i < 9; i++) press(view, cx, "right");
   assert.ok(text(view, "trend-total-caption").includes(monthDay(START - 20 * DAY)));
   const codex = chartIn(30, "codex").days[9].get("codex\ngpt-6.2-sol").cost;
   assert.ok(text(view, "trend-total-caption").includes(usdOf(codex)));
   press(view, cx, "end");
-  assert.ok(text(view, "trend-claude-caption").includes("$"));
+  assert.ok(text(view, `${C}-caption`).includes("$"));
   leave(win);
 });
 
 test("a first record on the range's first day or a few days before it says why the line waits, with no mark in the plot", async () => {
-  scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 9) }), crow({ input: 1e6 })]);
+  scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 9) }), crow({ input: 1e6 })], [], { homes: [homeOf(false)] });
   const { block, win } = await trendsWin();
   await deliver(block);
+  const C = cardOf("claude");
   const { view, cx } = win;
   range(view, cx, 7);
-  const said = notesIn(view, "trend-claude").join(" ");
+  const said = notesIn(view, C).join(" ");
   assert.ok(said.includes(monthDay(START - 9 * DAY)) && said.includes(monthDay(START - 3 * DAY)), said);
-  assert.equal(painting(view, "trend-claude-marks"), null);
-  assert.ok(label(view, "trend-claude").includes(monthDay(START - 9 * DAY)));
+  assert.equal(painting(view, `${C}-marks`), null);
+  assert.ok(label(view, C).includes(monthDay(START - 9 * DAY)));
   range(view, cx, 30);
-  assert.ok(notesIn(view, "trend-claude").join(" ").includes(monthDay(START - 9 * DAY)));
+  assert.ok(notesIn(view, C).join(" ").includes(monthDay(START - 9 * DAY)));
   leave(win);
 });
 
 test("with Claude Code read in part, a read still pending, or no answer from the scanner, nothing in the tab names the earliest record read as a first record, and the line still waits with a reason", async () => {
   const cases = [
-    { complete: false, agents: { ...FOUND, claude: { status: "partial", older: true, error: "unreadable", unreadable: 2, paths: ["/x"] } } },
-    { agents: { ...FOUND, claude: { status: "found", older: true } }, stats: { filesRead: 1, bytesRead: 1, pending: 3, ms: 5 } },
-    { complete: false, agents: { ...FOUND, claude: { status: "partial", older: null, error: "unreadable", unreadable: 2, paths: ["/x"] } } },
+    { complete: false, agents: { ...FOUND, claude: { status: "partial", older: true, error: "unreadable", unreadable: 2, paths: ["/x"] } }, homes: [homeOf(null)] },
+    { agents: { ...FOUND, claude: { status: "found", older: true } }, stats: { filesRead: 1, bytesRead: 1, pending: 3, ms: 5 }, homes: [homeOf(true)] },
+    { complete: false, agents: { ...FOUND, claude: { status: "partial", older: null, error: "unreadable", unreadable: 2, paths: ["/x"] } }, homes: [homeOf(null)] },
     { agents: { ...FOUND, claude: { status: "found", files: 1 } } },
   ];
   for (const extra of cases) {
     scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 10) }), crow({ input: 1e6 })], [], extra);
     const { block, win } = await trendsWin();
     await deliver(block);
+    const C = cardOf("claude");
     const { view, cx } = win;
     const first = monthDay(START - 10 * DAY);
-    for (const id of ["trend-claude", "trend-total"]) {
+    for (const id of [C, "trend-total"]) {
       const said = notesIn(view, id);
       assert.ok(said.length > 0, JSON.stringify(extra));
       assert.ok(!said.join(" ").includes(first), said.join(" "));
       assert.ok(!label(view, id).includes(first), label(view, id));
       assert.equal(painting(view, `${id}-marks`), null);
     }
-    cx.handles[HANDLE.claude].focus();
+    focusOn(view, C);
     press(view, cx, "home");
-    const before = text(view, "trend-claude-caption");
+    const before = text(view, `${C}-caption`);
     assert.ok(!before.includes("$") && !before.includes(first), before);
     leave(win);
   }
@@ -4456,20 +4903,21 @@ test("unpriced models, failed machines, unreadable folders and unfinished scans 
   scanReplies.studio = scanFailed("no-python");
   const { block, win } = await trendsWin();
   await deliver(block);
+  const C = cardOf("claude");
   const { view, cx } = win;
   const lines = flat(byId(view, "trend-notices"));
   assert.ok(lines.some((l) => l.includes(nameOfModel("claude", "claude-new-9"))));
-  assert.ok(!text(view, "trend-claude-total").includes(usdOf(0)));
-  assert.ok(!text(view, "trend-claude-models").includes(usdOf(0)));
+  assert.ok(!text(view, `${C}-total`).includes(usdOf(0)));
+  assert.ok(!text(view, `${C}-models`).includes(usdOf(0)));
   const name = nameOfModel("claude", "claude-new-9");
-  const trendMark = markOf(view, "trend-claude", name);
-  cx.handles[HANDLE.claude].focus();
+  const trendMark = markOf(view, C, name);
+  focusOn(view, C);
   press(view, cx, "end");
-  assert.ok(!text(view, "trend-claude-caption").includes(usdOf(0)));
-  assert.ok(!text(view, "trend-claude-models").includes(usdOf(0)));
+  assert.ok(!text(view, `${C}-caption`).includes(usdOf(0)));
+  assert.ok(!text(view, `${C}-models`).includes(usdOf(0)));
   pick(view, cx, "projects");
   assert.deepEqual(flat(byId(view, "proj-notices")), lines);
-  const projectMark = markOf(view, ["proj-0", "proj-1"].find((l) => byId(view, `${l}-models`) && legendItem(view, l, name)), name);
+  const projectMark = markOf(view, projectCards(view).map((k) => k.id).find((l) => byId(view, `${l}-models`) && legendItem(view, l, name)), name);
   const style = (mark) => ["bg", "border", "border_color"].map((k) => Boolean(call(mark, k)));
   assert.deepEqual(style(trendMark), style(projectMark));
   assert.deepEqual(style(trendMark), [false, true, true]);
@@ -4484,20 +4932,21 @@ test("in cost, a week of unpriced use has no average and no line, and a day and 
   ]);
   const { block, win } = await trendsWin();
   await deliver(block);
+  const X = cardOf("codex");
   const { view, cx } = win;
   range(view, cx, 7);
-  const xs = pointsOf(painting(view, "trend-codex-line")).map(([x]) => x);
+  const xs = pointsOf(painting(view, `${X}-line`)).map(([x]) => x);
   assert.ok(Math.min(...xs) > 100 * (3 / 7), `${xs}`);
   metric(view, cx, "tokens");
-  assert.ok(Math.min(...pointsOf(painting(view, "trend-codex-line")).map(([x]) => x)) < 100 * (1 / 7));
+  assert.ok(Math.min(...pointsOf(painting(view, `${X}-line`)).map(([x]) => x)) < 100 * (1 / 7));
   metric(view, cx, "cost");
-  cx.handles[HANDLE.codex].focus();
+  focusOn(view, X);
   press(view, cx, "home");
-  assert.ok(!text(view, "trend-codex-caption").includes("$"), text(view, "trend-codex-caption"));
+  assert.ok(!text(view, `${X}-caption`).includes("$"), text(view, `${X}-caption`));
   for (let i = 0; i < 4; i++) press(view, cx, "right");
   const c = chartIn(7, "codex");
-  assert.ok(text(view, "trend-codex-caption").includes(`${usdOf(c.days[4].get("codex\ngpt-6.2-sol").cost)}+`), text(view, "trend-codex-caption"));
-  assert.ok(text(view, "trend-codex-caption").includes(`${usdOf(c.trend.cost[4])}+`), text(view, "trend-codex-caption"));
+  assert.ok(text(view, `${X}-caption`).includes(`${usdOf(c.days[4].get("codex\ngpt-6.2-sol").cost)}+`), text(view, `${X}-caption`));
+  assert.ok(text(view, `${X}-caption`).includes(`${usdOf(c.trend.cost[4])}+`), text(view, `${X}-caption`));
   leave(win);
 });
 
@@ -4544,7 +4993,7 @@ test("a Trends draw never waits on a scan, keeps its charts while a newer scan r
   assert.ok(spins(byId(win.view, "trend-notices")));
   second.resolve(scanned([crow({ input: 1e6 }), crow({ agent: "codex", model: "gpt-6.2-sol", input: 1e6 })]));
   await block.cx.settle();
-  assert.ok(byId(win.view, "trend-codex"));
+  assert.ok(byId(win.view, cardOf("codex")));
   leave(win);
 });
 
@@ -4569,19 +5018,20 @@ test("past midnight with the window open and a day picked, the next draw moves t
   scanReplies[""] = mixed();
   const { block, win } = await trendsWin();
   await deliver(block);
+  const C = cardOf("claude");
   const { view, cx } = win;
   range(view, cx, 7);
-  cx.handles[HANDLE.claude].focus();
+  focusOn(view, C);
   press(view, cx, "end");
-  assert.ok(text(view, "trend-claude-caption").includes(monthDay(START)));
+  assert.ok(text(view, `${C}-caption`).includes(monthDay(START)));
   now += DAY;
   block.view.tick(block.cx);
   await block.cx.settle();
-  const caption = text(view, "trend-claude-caption");
+  const caption = text(view, `${C}-caption`);
   assert.ok(caption.includes(monthDay(START + DAY)), caption);
   assert.ok(caption.includes(usdOf(0)), caption);
   press(view, cx, "left");
-  assert.ok(text(view, "trend-claude-caption").includes(usdOf(chartIn(7, "claude").days[5].get("claude\nclaude-opus-5-5").cost)));
+  assert.ok(text(view, `${C}-caption`).includes(usdOf(chartIn(7, "claude").days[5].get("claude\nclaude-opus-5-5").cost)));
   leave(win);
 });
 
@@ -4597,11 +5047,12 @@ test("without a path painter the tab still draws its charts' text and throws not
 
 test("no project name, folder or machine name reaches shared state or local storage from the Trends tab, though a mark names the machine", async () => {
   listed = [{ name: null, layout: "ready" }, { name: "studio-box", layout: "ready" }];
-  scanReplies[""] = scanned([crow({ project: "/Users/m/Developer/secret-shop", input: 1e6, day: dayOf(START, 40) }), crow({ project: "/Users/m/Developer/secret-shop", input: 1e6 })]);
-  scanReplies["studio-box"] = scanned([crow({ project: "/home/m/hidden-api", input: 1e6, day: dayOf(START, 3) })]);
+  scanReplies[""] = scanned([crow({ project: "/Users/m/Developer/secret-shop", input: 1e6, day: dayOf(START, 40) }), crow({ project: "/Users/m/Developer/secret-shop", input: 1e6 })], [], { homes: [homeOf(false)] });
+  scanReplies["studio-box"] = scanned([crow({ project: "/home/m/hidden-api", input: 1e6, day: dayOf(START, 3) })], [], { homes: [homeOf(false)] });
   const { block, win } = await trendsWin();
   await deliver(block);
-  assert.ok(notesIn(win.view, "trend-claude").join(" ").includes("studio-box"));
+  const C = cardOf("claude");
+  assert.ok(notesIn(win.view, C).join(" ").includes("studio-box"));
   block.view.render();
   for (const secret of ["secret-shop", "hidden-api", "studio-box", "/Users/m/Developer", "/home/m/hidden"]) assert.ok(!sharedValues.join("\n").includes(secret), `${secret} reached shared state`);
   for (const secret of ["secret-shop", "hidden-api", "/Users/m/Developer", "/home/m/hidden"]) assert.ok(![...store.values()].join("\n").includes(secret), `${secret} reached local storage`);
@@ -4623,7 +5074,7 @@ function trendData() {
   return { reply: scanned(rows), models: models.length };
 }
 
-test("a Trends draw with 90 days, three providers and the real count of models stays well under Herdr's 50 ms", async (t) => {
+test("a Trends draw with 90 days, three accounts and the real count of models stays well under Herdr's 50 ms", async (t) => {
   const { reply, models } = trendData();
   scanReplies[""] = reply;
   const { block, win } = await trendsWin();
@@ -4638,7 +5089,8 @@ test("a Trends draw with 90 days, three providers and the real count of models s
   const hover = median(Array.from({ length: 7 }, (_, i) => time(() => { move(i * 100 + 5); view.render(); })));
   const polygons = paintedIn(byId(view, "trend-total-plot")).reduce((a, k) => a + call(k, "painted")[1].ops.filter(([op]) => op === "add_polygon").length, 0);
   t.diagnostic(`${models} models: median first draw after a scan ${cold.toFixed(1)} ms, median later draw ${warm.toFixed(1)} ms, median draw after a pointer move ${hover.toFixed(1)} ms, ${polygons} bar parts in the total chart`);
-  assert.equal(byId(view, "trend-providers").kids.length, 3);
+  assert.deepEqual(dataIn(90).accounts.map((c) => c.agent).sort(), ["claude", "codex", "opencode"]);
+  assert.equal(accountCards(view).length, 3);
   assert.equal(trendsOf(listed, 90).charts[0].models.length, models);
   assert.ok(polygons > 500);
   assert.ok(cold < 50, `the median first draw took ${cold} ms`);
@@ -4651,10 +5103,11 @@ test("a lone day with an average draws a short line across that day", async () =
   scanReplies[""] = scanned([crow({ input: 1e6, day: dayOf(START, 7) }), crow({ input: 1e6 })]);
   const { block, win } = await trendsWin();
   await deliver(block);
+  const C = cardOf("claude");
   const { view, cx } = win;
   range(view, cx, 7);
   assert.deepEqual(chartIn(7, "claude").trend.tokens.map((v) => v !== null), [false, false, false, false, false, true, false]);
-  const points = pointsOf(painting(view, "trend-claude-line"));
+  const points = pointsOf(painting(view, `${C}-line`));
   assert.equal(points.length, 2);
   assert.equal(points[0][1], points[1][1]);
   for (const [x] of points) assert.ok(x > 100 * (5 / 7) && x < 100 * (6 / 7), `${x}`);
@@ -4670,25 +5123,255 @@ test("the spoken forms of a partly priced and a fully unpriced model say what Pr
   ]);
   const { block, win } = await trendsWin();
   await deliver(block);
+  const X = cardOf("codex");
   const { view, cx } = win;
   const partly = nameOfModel("codex", "mystery-a");
   const none = nameOfModel("codex", "mystery-b");
   const spoken = (id, name) => call(legendItem(view, id, name), "accessibility_label")[1];
-  const trend = [spoken("trend-codex", partly), spoken("trend-codex", none)];
+  const trend = [spoken(X, partly), spoken(X, none)];
   assert.ok(trend[0].includes(partly) && trend[0].includes(usdOf(2)), trend[0]);
   assert.ok(trend[1].includes(none) && !trend[1].includes("$"), trend[1]);
   assert.notEqual(trend[0].split(usdOf(2))[1], "");
   pick(view, cx, "projects");
+  openAll(view);
   assert.deepEqual([spoken("proj-0", partly), spoken("proj-0", none)], trend);
   pick(view, cx, "trends");
-  cx.handles[HANDLE.codex].focus();
+  focusOn(view, X);
   press(view, cx, "end");
-  const today = label(view, "trend-codex");
+  const today = label(view, X);
   assert.ok(today.includes(partly) && today.includes(usdOf(2)), today);
   assert.ok(today.includes(none), today);
-  assert.equal(spoken("trend-codex", none), trend[1]);
+  assert.equal(spoken(X, none), trend[1]);
   press(view, cx, "left");
-  const yesterday = spoken("trend-codex", partly);
+  const yesterday = spoken(X, partly);
   assert.ok(yesterday.includes(partly) && !yesterday.includes("$"), yesterday);
   leave(win);
+});
+
+
+const { hours: hoursOf } = await import("../mods/usage/projects.js");
+const gamma = () => claude({ name: ".claude-gamma", folder: "/Users/m/.claude-gamma", label: "Gamma Co", organization: "Gamma Co" });
+const gammaRows = () => [
+  crow({ home: "/Users/m/.claude-gamma", project: "/r/one", input: 3e6, output: 100 }),
+  crow({ home: "/Users/m/.claude-gamma", project: "/r/two", model: "claude-sonnet-5-6", input: 1e6, cacheRead: 2e6 }),
+  crow({ home: "/Users/m/.claude-gamma", project: "/r/two", model: "mystery", input: 40 }),
+  crow({ agent: "codex", home: "/Users/m/.codex-gamma", project: "/r/one", model: "gpt-6.2-sol", input: 2e6, output: 300, day: dayOf(START, 10) }),
+  crow({ agent: "opencode", home: "/Users/m/.local/share/opencode-gamma", project: "/r/two", model: "big-pickle", input: 5e5 }),
+];
+const gammaTime = () => [
+  { day: dayOf(START), agent: "claude", home: "/Users/m/.claude-gamma", project: "/r/one", seconds: 3600 },
+  { day: dayOf(START), agent: "claude", home: "/Users/m/.claude-gamma", project: "/r/two", seconds: 600 },
+  { day: dayOf(START, 10), agent: "codex", home: "/Users/m/.codex-gamma", project: "/r/one", seconds: 1200 },
+];
+const twin = () => claude({ name: ".claude-twin", folder: "/Users/m/.claude-twin" });
+const groupsIn = (days) => summarizeHistory(listed, days, now, signedIn()).accounts;
+const sumLabel = (view, g) => label(view, `${g.id}-sum`);
+const closeAll = (view) => { for (const g of groupsOf(view)) if (isOpen(view, g)) toggle(view, g); };
+const focusedGroup = (view) => groupsOf(view).find((g) => call(byId(view, `${g.id}-sum`), "track_focus")?.[1].focused)?.id;
+const focusedNode = (node) => (typeof node === "string" ? null : call(node, "track_focus")?.[1].focused ? node : node.kids.map(focusedNode).find(Boolean) ?? null);
+function typed(view, cx, key) {
+  press(view, cx, key);
+  const node = focusedNode(view.render().node);
+  const click = (key === "enter" || key === "space") && node && call(node, "on_click");
+  if (click) click[1]({}, cx);
+}
+const headOf = (view, g) => ["name", "unknown", "label", "plan", "time", "in", "out", "cost"].map((k) => (byId(view, `${g.id}-${k}`) ? text(view, `${g.id}-${k}`) : null));
+
+async function gammaWin() {
+  replies[""] = answer([gamma()]);
+  scanReplies[""] = scanned(gammaRows(), gammaTime());
+  const { block, win } = await projects();
+  await deliver(block);
+  return win;
+}
+
+test("Projects shows one collapsed group per account with use in the range, with its name, time, tokens, cost and a subtotal bar by model, says all of it aloud, and draws no project of a collapsed group", async () => {
+  const { view, cx } = await gammaWin();
+  const groups = groupsOf(view);
+  assert.deepEqual(groups.map((g) => g.id), groupsIn(30).map((g) => `proj-${g.id}`));
+  const [mine, codexFolder, opencodeFolder] = groups;
+  assert.deepEqual(headOf(view, mine), ["Claude", null, "Gamma Co", "Max (20x)", "1h 10m", "6.0M in", "100 out", "$14.20+"]);
+  assert.deepEqual(headOf(view, codexFolder), ["Codex", "no known account", "~/.codex-gamma", null, "20m", "2.0M in", "300 out", "$4.00"]);
+  assert.deepEqual(headOf(view, opencodeFolder).slice(0, 4), ["OpenCode", "no known account", "~/.local/share/opencode-gamma", null]);
+  assert.equal(sumLabel(view, mine), "Claude, Max (20x), Gamma Co: $14.20 estimated cost, leaving out part of 1 model that has no list price, 1h 10m working time, 6.0M tokens in including cached tokens, 4.0M of them not cached, 100 tokens out, 2 projects, collapsed");
+  assert.equal(sumLabel(view, codexFolder), "Codex, no known account, ~/.codex-gamma: $4.00 estimated cost, 20m working time, 2.0M tokens in including cached tokens, 2.0M of them not cached, 300 tokens out, 1 project, collapsed");
+  assert.equal(byId(view, `${mine.id}-bar`).kids.length, 2);
+  assert.equal(byId(view, `${mine.id}-models`).kids.length, 3);
+  assert.equal(byId(view, `${codexFolder.id}-bar`).kids.length, 1);
+  for (const g of groups) {
+    assert.equal(isOpen(view, g), false, g.id);
+    assert.equal(byId(view, `${g.id}-projects`), null, g.id);
+  }
+  assert.equal(byId(view, "proj-0"), null);
+  toggle(view, mine);
+  assert.equal(sumLabel(view, mine), "Claude, Max (20x), Gamma Co: $14.20 estimated cost, leaving out part of 1 model that has no list price, 1h 10m working time, 6.0M tokens in including cached tokens, 4.0M of them not cached, 100 tokens out, 2 projects, expanded");
+  toggle(view, mine);
+  const ids = everything(byId(view, "usage-window-projects")).filter((x) => /^proj-/.test(x));
+  assert.ok(ids.every((x) => !x.includes("@") && !x.includes("example")), ids.join(" "));
+  pick(view, cx, "limits");
+});
+
+test("accounts of the same name, plan and label show their emails, an account with a name of its own shows none, and folders of no known account on two machines are named by machine, on screen and spoken", async () => {
+  listed = [{ name: null, layout: "ready" }, { name: "studio", layout: "ready" }];
+  replies[""] = answer([claude(), twin(), beta()]);
+  scanReplies[""] = scanned([crow({ input: 3e6 }), crow({ home: "/Users/m/.claude-twin", input: 2e6 }), crow({ home: "/Users/m/.claude-insight", input: 1e6 }), opencodeRow()]);
+  scanReplies.studio = scanned([opencodeRow("/home/m/.local/share/opencode")]);
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view, cx } = win;
+  const shown = groupsOf(view).map((g) => [text(view, `${g.id}-name`), text(view, `${g.id}-label`)]);
+  assert.deepEqual(shown.sort(), [
+    ["Claude", "Acme Inc · m@example.com"],
+    ["Claude", "Acme Inc · usersmclaudetwin@example.com"],
+    ["Claude", "Beta Lab"],
+    ["OpenCode", "This computer · ~/.local/share/opencode"],
+    ["OpenCode", "studio · ~/.local/share/opencode"],
+  ]);
+  const said = groupsOf(view).map((g) => sumLabel(view, g).split(": ")[0]);
+  assert.deepEqual(said.sort(), [
+    "Claude, Max (20x), Acme Inc · m@example.com",
+    "Claude, Max (20x), Acme Inc · usersmclaudetwin@example.com",
+    "Claude, Max (20x), Beta Lab",
+    "OpenCode, no known account, This computer · ~/.local/share/opencode",
+    "OpenCode, no known account, studio · ~/.local/share/opencode",
+  ]);
+  assert.ok(groupsOf(view).every((g) => !g.id.includes("@")));
+  pick(view, cx, "limits");
+});
+
+test("an account whose name another signed-in account shares shows its email in Projects and in Trends alike, also when the other has no use in the range", async () => {
+  replies[""] = answer([claude(), twin()]);
+  scanReplies[""] = scanned([crow({ input: 3e6 }), crow({ home: "/Users/m/.claude-twin", input: 2e6, day: dayOf(START, 40) })]);
+  painter();
+  const { block, win } = await projects();
+  await deliver(block);
+  const { view, cx } = win;
+  const [g] = groupsOf(view);
+  assert.equal(groupsOf(view).length, 1);
+  assert.equal(text(view, `${g.id}-label`), "Acme Inc · m@example.com");
+  pick(view, cx, "trends");
+  assert.deepEqual(accountCards(view).map((id) => text(view, `${id}-label`)), ["Acme Inc · m@example.com"]);
+  leave(win);
+});
+
+test("an account opens by click into its projects, each with its own figures and bar, several stay open at once, and a click closes one again", async () => {
+  const { view, cx } = await gammaWin();
+  const groups = groupsIn(30);
+  const [first, second] = groups.map((g) => ({ id: `proj-${g.id}`, g }));
+  toggle(view, first);
+  assert.equal(isOpen(view, first), true);
+  const shown = byId(view, `${first.id}-projects`).kids;
+  assert.deepEqual(shown.map((k) => text(view, `${k.id}-name`)), ["one", "two"]);
+  assert.deepEqual(["time", "in", "out", "cost"].map((k) => text(view, `${shown[0].id}-${k}`)), ["1h 00m", "3.0M in", "100 out", "$12.00"]);
+  assert.deepEqual(["time", "in", "out", "cost"].map((k) => text(view, `${shown[1].id}-${k}`)), ["10m", "3.0M in", "0 out", "$2.20+"]);
+  assert.equal(byId(view, `${shown[0].id}-bar`).kids.length, 1);
+  assert.equal(byId(view, `${shown[1].id}-models`).kids.length, 2);
+  assert.equal(byId(view, `${second.id}-projects`), null);
+  toggle(view, second);
+  assert.equal(byId(view, `${first.id}-projects`).kids.length, 2);
+  assert.equal(byId(view, `${second.id}-projects`).kids.length, 1);
+  toggle(view, first);
+  assert.equal(byId(view, `${first.id}-projects`), null);
+  assert.ok(sumLabel(view, first).endsWith(", collapsed"));
+  assert.ok(byId(view, `${second.id}-projects`));
+  closeAll(view);
+  pick(view, cx, "limits");
+});
+
+test("an open account stays open through a redraw, a change of range, a change of tab, and closing and opening the window", async () => {
+  const { view, cx } = await gammaWin();
+  const [g] = groupsOf(view);
+  toggle(view, g);
+  view.render();
+  assert.equal(isOpen(view, g), true);
+  range(view, cx, 7);
+  assert.equal(isOpen(view, g), true);
+  range(view, cx, 90);
+  assert.equal(isOpen(view, g), true);
+  pick(view, cx, "trends");
+  pick(view, cx, "projects");
+  assert.equal(isOpen(view, g), true);
+  press(view, cx, "escape");
+  const next = openWin("overlay-9");
+  assert.ok(byId(next.view, "usage-window-projects"));
+  assert.equal(isOpen(next.view, g), true);
+  assert.ok(byId(next.view, `${g.id}-projects`));
+  closeAll(next.view);
+  range(next.view, next.cx, 30);
+  pick(next.view, next.cx, "limits");
+});
+
+test("each account is reached with Tab, opens and closes once per press of Enter or Space, opens with Right and closes with Left without changing the tab, and when one vanishes the keyboard moves to the account in its place", async () => {
+  const { view, cx } = await gammaWin();
+  view.render(cx);
+  later(cx);
+  const sums = () => groupsOf(view).map((g) => byId(view, `${g.id}-sum`));
+  assert.equal(sums().length, 3);
+  for (const s of sums()) assert.deepEqual(call(s, "role"), ["role", "button"]);
+  assert.deepEqual(sums().map((s) => call(s, "tab_index")[1]), [0, 1, 2].map((k) => HANDLE.charts + k));
+  assert.equal(new Set(sums().map((s) => call(s, "track_focus")[1])).size, 3);
+  const gone = { id: `proj-${groupsIn(30).find((g) => g.agent === "codex").id}` };
+  const at = groupsOf(view).findIndex((g) => g.id === gone.id);
+  focusOn(view, `${gone.id}-sum`);
+  typed(view, cx, "enter");
+  assert.equal(isOpen(view, gone), true);
+  typed(view, cx, "enter");
+  assert.equal(isOpen(view, gone), false);
+  typed(view, cx, "space");
+  assert.equal(isOpen(view, gone), true);
+  typed(view, cx, "space");
+  assert.equal(isOpen(view, gone), false);
+  for (const [key, open] of [["left", false], ["right", true], ["right", true], ["left", false]]) {
+    typed(view, cx, key);
+    assert.equal(isOpen(view, gone), open, key);
+    assert.ok(byId(view, "usage-window-projects"), key);
+    assert.equal(focusedGroup(view), gone.id, key);
+  }
+  typed(view, cx, "right");
+  range(view, cx, 7);
+  view.render(cx);
+  assert.equal(byId(view, gone.id), null);
+  later(cx);
+  const left = groupsOf(view).map((g) => g.id);
+  assert.equal(left.length, 2);
+  assert.equal(cx.handles.filter((h) => h.focused).length, 1);
+  assert.equal(focusedGroup(view), left[Math.min(at, left.length - 1)]);
+  range(view, cx, 30);
+  view.render(cx);
+  later(cx);
+  assert.equal(isOpen(view, gone), true);
+  assert.ok(call(byId(view, `${gone.id}-sum`), "track_focus"));
+  focusOn(view, `${gone.id}-sum`);
+  pick(view, cx, "trends");
+  assert.equal(cx.handles.filter((h) => h.focused).length, 1);
+  assert.equal(cx.handles[3].focused, true);
+  pick(view, cx, "projects");
+  closeAll(view);
+  pick(view, cx, "limits");
+});
+
+test("with more accounts than focus handles, a checked or closed window asks for no timer, an open one asks once, and then every account has its handle and its place in the Tab order", async () => {
+  scanReplies[""] = scanned([1, 2, 3, 4, 5, 6].map((i) => crow({ home: `/Users/m/.claude-p${i}`, input: i * 1e6 })));
+  const { block, win } = await projects();
+  await deliver(block);
+  win.view.render(win.cx);
+  assert.equal(groupsOf(win.view).length, 6);
+  assert.equal(win.cx.later.length, 1);
+  isChecking = true;
+  const checked = openWin("overlay-5");
+  pick(checked.view, checked.cx, "projects");
+  checked.view.render(checked.cx);
+  assert.equal(groupsOf(checked.view).length, 6);
+  assert.equal(checked.cx.later.length, 0);
+  isChecking = false;
+  const closed = openWin("overlay-6");
+  call(byId(closed.view, "usage-window-close"), "on_click")[1]({}, closed.cx);
+  closed.view.render(closed.cx);
+  assert.equal(closed.cx.later.length, 0);
+  later(win.cx);
+  const sums = groupsOf(win.view).map((g) => byId(win.view, `${g.id}-sum`));
+  assert.equal(new Set(sums.map((s) => call(s, "track_focus")?.[1])).size, 6);
+  assert.ok(sums.every((s) => call(s, "track_focus")));
+  assert.deepEqual(sums.map((s) => call(s, "tab_index")[1]), [0, 1, 2, 3, 4, 5].map((k) => HANDLE.charts + k));
+  pick(win.view, win.cx, "limits");
 });

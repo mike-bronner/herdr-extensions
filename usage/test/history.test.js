@@ -1,9 +1,10 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { history, reset, want, due, wake, begin, settle, abandon, adopt, summarize, trends, back, refresh, identify, sinceOf, dayOf, OTHER, SLOTS, FRESH_MS, RETRY_MS, WANT_MS, WAKE_MS, BUSY_MS, DAYS, OLD_MS, HEARD_FOR_MS } from "../mods/usage/history.js";
+import { history, reset, want, due, wake, begin, settle, abandon, adopt, summarize, trends, back, refresh, identify, sinceOf, dayOf, OTHER, RANGES, SLOTS, FRESH_MS, RETRY_MS, WANT_MS, WAKE_MS, BUSY_MS, DAYS, OLD_MS, HEARD_FOR_MS } from "../mods/usage/history.js";
 import { estimate } from "../mods/usage/prices.js";
 import { SCAN_TIMEOUT_MS } from "../mods/usage/scan.js";
-import { TICK_MS } from "../mods/usage/usage.js";
+import { TICK_MS, parseProbe, accountName, ownLabel } from "../mods/usage/usage.js";
+import { gather } from "../mods/usage/accounts.js";
 
 const NOW = new Date(2026, 11, 23, 15, 0).getTime();
 const LOCAL = [{ name: null, layout: "ready" }];
@@ -923,4 +924,216 @@ test("the project figures are built once per change, and only the notices follow
   const later = summarize(LOCAL, 7, NOW + OLD_MS);
   assert.equal(later.projects, first.projects);
   assert.notDeepEqual(later.notices, first.notices);
+});
+
+const MAIN = "/Users/m/.claude";
+const INSIGHT = "/Users/m/.claude-insight";
+const CACHE = "/Users/m/.claude-memory-cache";
+const CODEX = "/Users/m/.codex";
+const OPENCODE = "/Users/m/.local/share/opencode";
+const weekly = { ok: true, limits: [{ kind: "weekly", usedPercent: 10, resetsAt: new Date(NOW + 86_400_000).toISOString() }] };
+const signIn = (folder, email, o = {}) => ({ agent: "claude", name: folder.split("/").pop(), folder, label: email ?? "", email, organization: null, plan: "Max", planType: "max", usage: email ? weekly : { ok: false, error: "no-token", message: "No sign-in." }, ...o });
+const codexIn = (folder, email) => signIn(folder, email, { agent: "codex", label: email.split("@")[0], plan: "Plus", planType: "plus", usage: { ok: false, error: "idle", message: "Idle." } });
+const probed = (machines, list = LOCAL) => gather(Object.fromEntries(Object.entries(machines).map(([key, accounts]) => [key, {
+  at: NOW, accounts: parseProbe({ code: 0, stdout: JSON.stringify({ version: 1, accounts }) }).accounts,
+}])), list, NOW).accounts;
+const homesOf = (...list) => list.map(([agent, home, older = false, names = [home]]) => ({ agent, home, names, older }));
+const near = (a, b) => Math.abs(a - b) < 1e-9 * Math.max(1, Math.abs(b));
+const sumOf = (items, f) => items.reduce((a, x) => a + x[f], 0);
+
+function signedInMac() {
+  load("", result([
+    row({ home: MAIN, input: 1e6, output: 10 }),
+    row({ home: MAIN, project: "/Users/m/Developer/api", input: 2e6, day: dayOf(NOW, 12) }),
+    row({ home: INSIGHT, input: 3e6, day: dayOf(NOW, 40) }),
+    row({ home: CACHE, input: 4e5, project: "/Users/m/.claude-memory-cache" }),
+    row({ home: CODEX, agent: "codex", model: "gpt-6.2-sol", input: 5e5, day: dayOf(NOW, 3) }),
+    row({ home: OPENCODE, agent: "opencode", model: "x", recordedCost: 0.75, day: dayOf(NOW, 2) }),
+  ], [
+    spent({ home: MAIN, seconds: 600 }),
+    spent({ home: INSIGHT, seconds: 900, day: dayOf(NOW, 40) }),
+    spent({ home: CODEX, agent: "codex", seconds: 120, day: dayOf(NOW, 3) }),
+  ], { homes: homesOf(["claude", MAIN], ["claude", INSIGHT], ["claude", CACHE], ["codex", CODEX], ["opencode", OPENCODE]) }));
+  return probed({ "": [signIn(MAIN, "a@example.com"), signIn(INSIGHT, "b@example.com"), signIn(CACHE, null), codexIn(CODEX, "c@example.com")] });
+}
+
+test("each figure goes to the account signed in to its home folder, and a folder with no sign-in or no probed account is a group named by its agent and folder", () => {
+  const accounts = signedInMac();
+  const s = summarize(LOCAL, 90, NOW, accounts);
+  const named = (e) => ({ name: accountName(e.a), label: ownLabel(e.a, e.a.plan) });
+  const byEmail = Object.fromEntries(accounts.map((e) => [e.a.email ?? e.a.folder, e]));
+  assert.deepEqual(s.accounts.map((g) => [g.agent, g.account.name, g.account.label, g.account.signedIn, g.input]), [
+    ["claude", "Claude", "a@example.com", true, 3e6],
+    ["claude", "Claude", "b@example.com", true, 3e6],
+    ["claude", "Claude Code", "~/.claude-memory-cache", false, 4e5],
+    ["codex", "ChatGPT", "c", true, 5e5],
+    ["opencode", "OpenCode", "~/.local/share/opencode", false, 0],
+  ]);
+  for (const email of ["a@example.com", "b@example.com", "c@example.com"]) {
+    const g = s.accounts.find((x) => x.account.label === named(byEmail[email]).label);
+    assert.equal(g.account.name, named(byEmail[email]).name);
+    assert.equal(g.account.plan, byEmail[email].a.plan);
+  }
+  const a = s.accounts[0];
+  assert.deepEqual(a.projects.map((p) => [p.name, p.input, p.seconds]), [["api", 2e6, 0], ["shop", 1e6, 600]]);
+  assert.deepEqual(a.models.map((m) => [m.key, m.slot]), [["claude\nclaude-opus-5-5", 0]]);
+  assert.equal(new Set(s.accounts.map((g) => g.id)).size, 5);
+  assert.ok(s.accounts.every((g) => !g.id.includes("@") && !g.id.includes("/")));
+  assert.deepEqual(s.accounts.filter((g) => !g.account.signedIn).map((g) => g.account.machine), [null, null]);
+});
+
+test("in every range the account subtotals of cost, tokens and time add up to the overall figures, and each account's projects add up to its subtotal", () => {
+  const accounts = signedInMac();
+  for (const days of RANGES) {
+    const s = summarize(LOCAL, days, NOW, accounts);
+    assert.ok(s.accounts.length > 0);
+    for (const f of ["seconds", "input", "uncached", "output", "cost"]) {
+      assert.ok(near(sumOf(s.accounts, f), sumOf(s.projects, f)), `${days} ${f}`);
+      for (const g of s.accounts) assert.ok(near(sumOf(g.projects, f), g[f]), `${days} ${f} ${g.id}`);
+    }
+    assert.ok(near(sumOf(s.accounts.flatMap((g) => g.models), "cost"), sumOf(s.projects.flatMap((p) => p.models), "cost")));
+  }
+  assert.deepEqual(summarize(LOCAL, 7, NOW, accounts).accounts.map((g) => g.account.label), ["a@example.com", "~/.claude-memory-cache", "c", "~/.local/share/opencode"]);
+});
+
+test("one account signed in on two machines and in two folders is one group, and its project on both machines is one project", () => {
+  load("", result([row({ home: MAIN, input: 1e6 }), row({ home: INSIGHT, input: 2e6 })], [], { homes: homesOf(["claude", MAIN], ["claude", INSIGHT]) }));
+  load("studio", result([row({ home: "/home/m/.claude", project: "/home/m/src/shop", input: 3e6 })], [spent({ home: "/home/m/.claude", project: "/home/m/src/shop", seconds: 60 })], { homes: homesOf(["claude", "/home/m/.claude"]) }));
+  const accounts = probed({ "": [signIn(MAIN, "a@example.com"), signIn(INSIGHT, "A@Example.com")], studio: [signIn("/home/m/.claude", "a@example.com")] }, TWO);
+  const s = summarize(TWO, 30, NOW, accounts);
+  assert.equal(s.accounts.length, 1);
+  assert.deepEqual(s.accounts[0].projects.map((p) => [p.name, p.input, p.seconds]), [["shop", 6e6, 60]]);
+  assert.equal(s.accounts[0].account.signedIn, true);
+});
+
+test("a home matches the probe's folder through any spelling the scanner found it under, a doubled or trailing slash included", () => {
+  load("", result([row({ home: "/Volumes/data/claude", input: 1e6 }), row({ home: "/Volumes/data/other", input: 2e6 })], [],
+    { homes: homesOf(["claude", "/Volumes/data/claude", false, [MAIN]], ["claude", "/Volumes/data/other", false, ["/Users/m/.claude-other"]]) }));
+  const accounts = probed({ "": [signIn("/Users/m//.claude/", "a@example.com"), signIn("/Volumes/data/other", "b@example.com")] });
+  assert.deepEqual(summarize(LOCAL, 30, NOW, accounts).accounts.map((g) => [g.account.label, g.input]), [["b@example.com", 2e6], ["a@example.com", 1e6]]);
+});
+
+test("before the accounts arrive every home is its own group named by its folder, and the groups follow the accounts once they arrive", () => {
+  load("", result([row({ home: MAIN, input: 1e6 }), row({ home: INSIGHT, input: 2e6 })], [], { homes: homesOf(["claude", MAIN], ["claude", INSIGHT]) }));
+  const before = summarize(LOCAL, 30, NOW);
+  assert.deepEqual(before.accounts.map((g) => [g.account.name, g.account.label, g.account.signedIn]), [["Claude Code", "~/.claude-insight", false], ["Claude Code", "~/.claude", false]]);
+  const after = summarize(LOCAL, 30, NOW, probed({ "": [signIn(MAIN, "a@example.com"), signIn(INSIGHT, "a@example.com")] }));
+  assert.deepEqual(after.accounts.map((g) => [g.account.label, g.input]), [["a@example.com", 3e6]]);
+  assert.deepEqual(trends(LOCAL, 30).accounts.map((c) => c.account.label), ["~/.claude-insight", "~/.claude"]);
+});
+
+test("the same unknown folder on two machines is two groups, each naming its machine, and an account on one machine does not claim the other's folder", () => {
+  load("", result([row({ home: CACHE, input: 1e6 }), row({ home: MAIN, input: 5e6 })], [], { homes: homesOf(["claude", CACHE], ["claude", MAIN]) }));
+  load("studio", result([row({ home: CACHE, input: 2e6 }), row({ home: MAIN, input: 3e6 })], [], { homes: homesOf(["claude", CACHE], ["claude", MAIN]) }));
+  const accounts = probed({ "": [signIn(MAIN, "a@example.com")] }, TWO);
+  const s = summarize(TWO, 30, NOW, accounts);
+  assert.deepEqual(s.accounts.map((g) => [g.account.label, g.account.machine, g.input]), [
+    ["a@example.com", null, 5e6],
+    ["~/.claude", "studio", 3e6],
+    ["~/.claude-memory-cache", "studio", 2e6],
+    ["~/.claude-memory-cache", null, 1e6],
+  ]);
+});
+
+test("Trends gives one chart per account under the total, with the same ids as Projects, and their days add up to the total chart", () => {
+  const accounts = signedInMac();
+  for (const days of RANGES) {
+    const t = trends(LOCAL, days, accounts);
+    const s = summarize(LOCAL, days, NOW, accounts);
+    const [total] = t.charts;
+    assert.equal(total.id, "total");
+    assert.deepEqual(t.accounts.map((c) => c.id).sort(), s.accounts.map((g) => g.id).sort());
+    for (const f of ["cost", "tokens"]) assert.ok(near(sumOf(t.accounts, f), total[f]), `${days} ${f}`);
+    total.days.forEach((day, i) => {
+      const parts = t.accounts.flatMap((c) => [...c.days[i].values()]);
+      assert.ok(near(sumOf(parts, "tokens"), sumOf([...day.values()], "tokens")), `${days} day ${i}`);
+    });
+    for (const c of t.accounts) assert.equal(c.days.length, days);
+  }
+  assert.deepEqual(trends(LOCAL, 90, accounts).accounts.map((c) => [c.agent, c.account.label]), [
+    ["claude", "a@example.com"], ["claude", "b@example.com"], ["claude", "~/.claude-memory-cache"], ["codex", "c"], ["opencode", "~/.local/share/opencode"],
+  ]);
+});
+
+test("an account's chart knows its days from its own homes: a home with older records is known from the read's start, and a home whose records start inside the range gets a mark naming its machine", () => {
+  load("", result([row({ home: MAIN, input: 1e6, day: dayOf(NOW, 5) }), row({ home: INSIGHT, input: 1e6, day: dayOf(NOW, 10) }), row({ home: CODEX, agent: "codex", model: "gpt-6.2-sol", input: 1, day: dayOf(NOW, 4) })], [],
+    { homes: homesOf(["claude", MAIN, true], ["claude", INSIGHT, false], ["codex", CODEX, false]), agents: { ...agents, claude: { status: "found", older: true } } }));
+  load("studio", result([row({ home: "/home/m/.claude", input: 1e6, day: dayOf(NOW, 8) })], [], { homes: homesOf(["claude", "/home/m/.claude", false]) }));
+  const accounts = probed({ "": [signIn(MAIN, "a@example.com"), signIn(INSIGHT, "b@example.com"), codexIn(CODEX, "c@example.com")], studio: [signIn("/home/m/.claude", "b@example.com")] }, TWO);
+  const t = trends(TWO, 30, accounts);
+  const of = (label) => t.accounts.find((c) => c.account.label === label);
+  const start = back(dayOf(NOW), DAYS - 1);
+  assert.deepEqual([of("a@example.com").known, of("a@example.com").marks, of("a@example.com").held], [start, [], null]);
+  const b = of("b@example.com");
+  assert.equal(b.known, dayOf(NOW, 10));
+  assert.equal(b.basis, "record");
+  assert.deepEqual(b.marks, [{ day: dayOf(NOW, 10), machine: null, at: 19 }, { day: dayOf(NOW, 8), machine: "studio", at: 21 }]);
+  assert.equal(b.trend.tokens[19 + 5], null);
+  assert.notEqual(b.trend.tokens[19 + 6], null);
+  assert.deepEqual([of("c").known, of("c").marks], [start, []]);
+  assert.equal(t.charts[0].known, start);
+});
+
+test("an account read in part, or with a read still pending, claims no first record, and its days before the earliest record stay not known for want of a full read", () => {
+  load("", result([row({ home: INSIGHT, input: 1e6, day: dayOf(NOW, 10) })], [], { homes: homesOf(["claude", INSIGHT, null]) }));
+  const accounts = probed({ "": [signIn(INSIGHT, "b@example.com")] });
+  const c = trends(LOCAL, 30, accounts).accounts[0];
+  assert.deepEqual([c.known, c.basis, c.marks], [dayOf(NOW, 10), "unread", []]);
+  reset();
+  load("", result([row({ home: INSIGHT, input: 1e6, day: dayOf(NOW, 10) })], [], { homes: homesOf(["claude", INSIGHT, false]), stats: { filesRead: 1, bytesRead: 1, pending: 2, ms: 1 } }));
+  const p = trends(LOCAL, 30, accounts).accounts[0];
+  assert.deepEqual([p.known, p.basis, p.marks], [dayOf(NOW, 10), "unread", []]);
+});
+
+test("an account signed in on a listed machine that has no read yet has its days before the first record not known for want of a full read, as the provider chart has", () => {
+  load("", result([row({ home: MAIN, input: 1e6, day: dayOf(NOW, 10) })], [], { homes: homesOf(["claude", MAIN, false]) }));
+  const accounts = probed({ "": [signIn(MAIN, "a@example.com")], studio: [signIn("/home/m/.claude", "a@example.com")] }, TWO);
+  const t = trends(TWO, 30, accounts);
+  assert.deepEqual([t.accounts[0].basis, t.charts.find((c) => c.id === "claude").basis], ["unread", "unread"]);
+  assert.deepEqual(trends(LOCAL, 30, probed({ "": [signIn(MAIN, "a@example.com")] })).accounts[0].basis, "record");
+});
+
+test("a home the scanner lists only from saved records, and saved records with no home, read as fully known once the scanner says whether they hold older records", () => {
+  const gone = "/Users/m/.claude-gone";
+  load("", result([row({ home: gone, input: 1e6, day: dayOf(NOW, 10) }), row({ home: "", input: 2e6, day: dayOf(NOW, 8) })], [],
+    { homes: [{ agent: "claude", home: gone, names: [], older: false }, { agent: "claude", home: "", names: [], older: false }] }));
+  const t = trends(LOCAL, 30, []);
+  const of = (label) => t.accounts.find((c) => c.account.label === label);
+  assert.deepEqual([of("~/.claude-gone").basis, of("~/.claude-gone").marks.map((m) => m.day)], ["record", [dayOf(NOW, 10)]]);
+  assert.deepEqual([of(null).basis, of(null).known, of(null).account.name, of(null).account.signedIn], ["record", dayOf(NOW, 8), "Claude Code", false]);
+});
+
+test("two homes of one account on one machine give one mark at the earlier first record, and a home with older records makes every day known", () => {
+  load("", result([row({ home: MAIN, input: 1e6, day: dayOf(NOW, 5) }), row({ home: INSIGHT, input: 1e6, day: dayOf(NOW, 12) })], [],
+    { homes: homesOf(["claude", MAIN, false], ["claude", INSIGHT, false]) }));
+  const accounts = probed({ "": [signIn(MAIN, "a@example.com"), signIn(INSIGHT, "a@example.com")] });
+  const c = trends(LOCAL, 30, accounts).accounts[0];
+  assert.deepEqual([c.known, c.basis, c.marks], [dayOf(NOW, 12), "record", [{ day: dayOf(NOW, 12), machine: null, at: 17 }]]);
+  reset();
+  load("", result([row({ home: MAIN, input: 1e6, day: dayOf(NOW, 5) }), row({ home: INSIGHT, input: 1e6, day: dayOf(NOW, 12) })], [],
+    { homes: homesOf(["claude", MAIN, true], ["claude", INSIGHT, false]) }));
+  const d = trends(LOCAL, 30, accounts).accounts[0];
+  assert.deepEqual([d.known, d.basis, d.marks], [back(dayOf(NOW), DAYS - 1), "record", []]);
+  reset();
+  load("", result([row({ home: MAIN, input: 1e6, day: dayOf(NOW, 5) }), row({ home: INSIGHT, input: 1e6, day: dayOf(NOW, 12) })], [],
+    { homes: homesOf(["claude", MAIN, null], ["claude", INSIGHT, false]) }));
+  const e = trends(LOCAL, 30, accounts).accounts[0];
+  assert.deepEqual([e.known, e.basis, e.marks], [dayOf(NOW, 12), "unread", []]);
+});
+
+test("Trends on the same figures names its charts by folder with no accounts, and by account once the accounts arrive", () => {
+  load("", result([row({ home: MAIN, input: 1e6 }), row({ home: INSIGHT, input: 2e6 })], [], { homes: homesOf(["claude", MAIN], ["claude", INSIGHT]) }));
+  assert.deepEqual(trends(LOCAL, 30).accounts.map((c) => [c.account.label, c.account.signedIn]), [["~/.claude-insight", false], ["~/.claude", false]]);
+  const accounts = probed({ "": [signIn(MAIN, "a@example.com"), signIn(INSIGHT, "b@example.com")] });
+  assert.deepEqual(trends(LOCAL, 30, accounts).accounts.map((c) => [c.account.label, c.account.signedIn]), [["b@example.com", true], ["a@example.com", true]]);
+});
+
+test("OpenCode history stays a group with no account beside a probed OpenCode account", () => {
+  load("", result([row({ home: OPENCODE, agent: "opencode", model: "x", recordedCost: 1 })], [], { homes: homesOf(["opencode", OPENCODE]) }));
+  const go = { agent: "opencode", name: "opencode", folder: "opencode/ab12cd34", label: "Acme", email: "o@example.com", organization: "Acme", keyId: "ab12cd34", plan: "Go", planType: "go",
+    usage: { ok: true, limits: [{ kind: "rolling", usedPercent: 5, resetsAt: new Date(NOW + 3_600_000).toISOString() }] } };
+  const accounts = probed({ "": [go] });
+  assert.equal(accounts.length, 1);
+  assert.deepEqual(summarize(LOCAL, 30, NOW, accounts).accounts.map((g) => [g.account.name, g.account.label, g.account.signedIn]), [["OpenCode", "~/.local/share/opencode", false]]);
+  assert.deepEqual(trends(LOCAL, 30, accounts).accounts.map((c) => c.account.signedIn), [false]);
 });

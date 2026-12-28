@@ -3,13 +3,16 @@ import { v_flex, h_flex } from "gpui-base";
 import { isLight } from "./usage.js";
 import { tones } from "./accounts.js";
 import { summarize, OTHER } from "./history.js";
+import { namesOf, UNKNOWN_ACCOUNT } from "./names.js";
+import { CLAUDE_LOGO, OPENAI_LOGO, OPENCODE_LOGO } from "./logos.js";
 
 export const PALETTE = {
   light: ["#9a3412", "#dd5a1f", "#ee8f5e", "#1757ac", "#519ced", "#007a63"],
   dark: ["#f9b48f", "#e76624", "#a8431a", "#84b9f3", "#2370cd", "#5fd6bf"],
 };
+export const AGENT_LOGOS = { claude: [CLAUDE_LOGO, 1], codex: [OPENAI_LOGO, 1], opencode: [OPENCODE_LOGO, 0.8] };
 export const AGENTS = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
-const NOTE = "Cost is an estimate at API list prices. Tokens in include cached tokens.";
+const NOTE = "Each account adds up its projects. Open an account to see them. All bars share one scale, so a project's bar is its part of its account's bar. Cost is an estimate at API list prices. Tokens in include cached tokens.";
 
 export const colorOf = (t, slot) => (slot === OTHER ? t.muted : PALETTE[isLight(t.chrome) ? "light" : "dark"][slot]);
 
@@ -82,12 +85,16 @@ export function noticeText(n, many) {
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-export function spoken(p) {
+function figuresSaid(p) {
   const cost = p.cost > 0 || !p.unpriced ? `${usd(p.cost)} estimated cost` : "no estimated cost";
   const n = p.models.filter((m) => m.unpriced).length;
   const left = p.unpriced ? `, leaving out part of ${plural(n, "model")} that ${n === 1 ? "has" : "have"} no list price` : "";
-  return `${projectName(p)}: ${cost}${left}, ${hours(p.seconds)} working time, ${tokens(p.input)} tokens in including cached tokens, ${tokens(p.uncached)} of them not cached, ${tokens(p.output)} tokens out`;
+  return `${cost}${left}, ${hours(p.seconds)} working time, ${tokens(p.input)} tokens in including cached tokens, ${tokens(p.uncached)} of them not cached, ${tokens(p.output)} tokens out`;
 }
+
+export const spoken = (p) => `${projectName(p)}: ${figuresSaid(p)}`;
+
+export const spokenAccount = (g, title, open) => `${title.spoken}: ${figuresSaid(g)}, ${plural(g.projects.length, "project")}, ${open ? "expanded" : "collapsed"}`;
 
 export function costText(p) {
   if (p.unpriced && p.cost === 0) return "No price";
@@ -116,27 +123,56 @@ function legend(t, id, p) {
     }));
 }
 
-function card(t, p, i, top, narrow) {
-  const id = `proj-${i}`;
-  const name = div().id(`${id}-name`).min_w(0).truncate().text_size(13.5).font_semibold().text_color(t.foreground).child(projectName(p));
+function figures(t, id, p, top, narrow, lead) {
   const cost = div().id(`${id}-cost`).flex_none().text_right().text_size(13.5).font_semibold().text_color(t.foreground).child(costText(p));
-  const figures = [
+  const parts = [
     div().id(`${id}-time`).flex_none().child(hours(p.seconds)),
     div().id(`${id}-in`).flex_none().child(`${tokens(p.input)} in`),
     div().id(`${id}-out`).flex_none().child(`${tokens(p.output)} out`),
   ];
   const head = narrow
     ? v_flex().id(`${id}-head`).gap(2)
-      .child(h_flex().gap(12).items_center().child(name.flex_1()).child(cost))
-      .child(h_flex().gap(12).text_size(12).text_color(t.muted).children(figures))
+      .child(h_flex().gap(12).items_center().child(lead.flex_1()).child(cost))
+      .child(h_flex().gap(12).text_size(12).text_color(t.muted).children(parts))
     : h_flex().id(`${id}-head`).gap(20).items_center().text_size(12.5).text_color(t.muted)
-      .child(name.flex_1()).children(figures).child(cost.min_w(70));
+      .child(lead.flex_1()).children(parts).child(cost.min_w(70));
   const drawn = bar(t, id, p, top);
-  return v_flex().id(id).flex_none().px(14).py(9).gap(6).rounded(10).bg(t.foreground + "0a")
+  return [head, ...(drawn ? [drawn] : []), legend(t, id, p)];
+}
+
+function card(t, p, id, top, narrow) {
+  const name = div().id(`${id}-name`).min_w(0).truncate().text_size(13.5).font_semibold().text_color(t.foreground).child(projectName(p));
+  return v_flex().id(id).flex_none().px(12).py(9).gap(6).rounded(8).bg(t.foreground + "0a")
     .role("group").accessibility_label(spoken(p))
-    .child(head)
-    .when(Boolean(drawn), (el) => el.child(drawn))
-    .child(legend(t, id, p));
+    .children(figures(t, id, p, top, narrow, name));
+}
+
+export function accountHead(t, el, id, name, title) {
+  const { label, plan } = title;
+  return el.child(name.flex_none().child(title.name))
+    .when(!title.known, (el) => el.child(div().id(`${id}-unknown`).flex_none().text_size(12).text_color(t.muted).child(UNKNOWN_ACCOUNT)))
+    .child(div().id(`${id}-label`).flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).when(Boolean(label), (el) => el.child(label)))
+    .when(Boolean(plan), (el) => el.child(div().id(`${id}-plan`).flex_none().px(8).h(18).flex().items_center().rounded_full().bg(t.ansi5 + "26").text_size(10.5).font_semibold().text_color(t.ansi5).child(plan)));
+}
+
+function group(t, g, title, top, narrow, fold, focus, from) {
+  const id = `proj-${g.id}`;
+  const open = fold.open(g.id);
+  const logo = AGENT_LOGOS[g.agent];
+  const name = div().id(`${id}-name`).text_size(13.5).font_semibold().text_color(t.foreground);
+  const lead = h_flex().id(`${id}-title`).min_w(0).gap(6).items_center()
+    .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).flex_none().size(12).text_color(t.muted))
+    .when(Boolean(logo), (el) => el.child(svg(logo[0]).flex_none().w(13 * logo[1]).h(13).text_color(t.foreground)));
+  const sum = v_flex().id(`${id}-sum`).px(14).py(9).gap(6).cursor_pointer()
+    .when(Boolean(focus.handle), (el) => el.track_focus(focus.handle).tab_index(focus.index))
+    .role("button").accessibility_label(spokenAccount(g, title, open))
+    .on_click((_e, cx) => fold.toggle(g.id, cx))
+    .children(figures(t, id, g, top, narrow, accountHead(t, lead, id, name, title)));
+  return v_flex().id(id).flex_none().rounded(10).border(1).border_color(fold.ring(focus.handle)).bg(t.foreground + "0a")
+    .role("group").accessibility_label(title.spoken)
+    .child(sum)
+    .when(open, (el) => el.child(v_flex().id(`${id}-projects`).px(8).pb(8).gap(6).role("list").accessibility_label(`Projects of ${title.spoken}`)
+      .children(g.projects.map((p, i) => card(t, p, `proj-${from + i}`, top, narrow)))));
 }
 
 export function noticeLine(t, id, n) {
@@ -147,8 +183,8 @@ export function noticeLine(t, id, n) {
 
 export const emptyText = (s, days) => (s.complete ? `No agent usage in the last ${days} days.` : `No agent usage found in the last ${days} days, but the figures are incomplete. The lines above say why.`);
 
-export function projectsTab(t, { columns, list, range, now }) {
-  const s = summarize(list, range.days, now);
+export function projectsTab(t, { v, columns, list, range, now, fold }) {
+  const s = summarize(list, range.days, now, v.accounts);
   const many = list.length > 1;
   const rows = [
     h_flex().id("proj-top").flex_none().flex_wrap().gap(12).items_center().justify_between()
@@ -156,7 +192,17 @@ export function projectsTab(t, { columns, list, range, now }) {
       .child(div().id("proj-note").min_w(0).text_size(11.5).text_color(t.muted).child(NOTE)),
   ];
   if (s.notices.length) rows.push(v_flex().id("proj-notices").flex_none().gap(4).children(s.notices.map((n, k) => noticeLine(t, `proj-notice-${k}`, noticeText(n, many)))));
-  if (s.read && !s.projects.length) rows.push(div().id("proj-empty").text_color(t.muted).child(emptyText(s, range.days)));
-  if (s.projects.length) rows.push(v_flex().id("proj-cards").flex_none().gap(7).children(s.projects.map((p, i) => card(t, p, i, s.top, columns === 1))));
+  if (s.read && !s.accounts.length) rows.push(div().id("proj-empty").text_color(t.muted).child(emptyText(s, range.days)));
+  const focusOf = fold.track(s.accounts.map((g) => g.id));
+  if (!s.accounts.length) return rows;
+  const names = namesOf(s.accounts, v.accounts, many);
+  const top = s.accounts[0].cost;
+  let from = 0;
+  const groups = s.accounts.map((g) => {
+    const drawn = group(t, g, names.get(g.id), top, columns === 1, fold, focusOf(g.id), from);
+    if (fold.open(g.id)) from += g.projects.length;
+    return drawn;
+  });
+  rows.push(v_flex().id("proj-accounts").flex_none().gap(10).children(groups));
   return rows;
 }
